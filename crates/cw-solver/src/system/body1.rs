@@ -314,6 +314,40 @@ impl ConstraintSystem {
                 s.o_fixed = true;
                 Placed::Solved
             }
+            TRANSLATION_FIXED if state.o_fixed => {
+                // In the moving line's frame the held point turns by the
+                // opposite angle about the same pin.
+                let arm = p.minus(state.o);
+                let r = arm.len();
+                if state.rotation == ROTATION_FIXED || r <= tol {
+                    return if self.handle_met(id, c) {
+                        Placed::Redundant
+                    } else {
+                        Placed::Inconsistent
+                    };
+                }
+                let offset = state.o.minus(a).dot(normal);
+                let mut height = target - offset;
+                if height.abs() > r + tol && matches!(c, Constraint2D::PointLineDistance { .. }) {
+                    height = -target - offset;
+                }
+                if height.abs() > r + tol {
+                    return Placed::Inconsistent;
+                }
+                // Of the two intersections, retain the closest to the old pose.
+                height = height.clamp(-r, r);
+                let along = ((r - height.abs()) * (r + height.abs()))
+                    .sqrt()
+                    .copysign(arm.dot(dir));
+                let goal = normal.scale(height).plus(dir.scale(along));
+                let turn = arm.cross(goal).atan2(arm.dot(goal));
+                self.apply_to_body(
+                    b,
+                    &Mat2::rotation(if b == i { turn } else { -turn }, state.o),
+                );
+                self.fix_rotation(b);
+                Placed::Solved
+            }
             TRANSLATION_LINE if state.d_fixed => {
                 let slope = state.d.dot(normal);
                 if slope.abs() <= self.tol.angular_tolerance() {
@@ -726,6 +760,43 @@ mod tests {
         let body = s.body(1).unwrap();
         assert_eq!((body.x, body.y), (1., -4.));
         assert!(s.everything_met());
+    }
+
+    #[test]
+    fn a_pinned_point_or_line_turns_to_the_nearer_offset_intersection() {
+        for moving in [0, 1] {
+            for side in [-1., 1.] {
+                let mut s = ConstraintSystem::new();
+                for i in [0, 1] {
+                    let mut body = RigidBody::new(i, 3., 4., 0.);
+                    body.set_grounded(i != moving);
+                    s.add_body(body);
+                }
+                let geom = BodyPair {
+                    body_a: Some(0),
+                    body_b: Some(1),
+                };
+                let o = Local::pt(0., 0.);
+                s.add_constraint(Constraint2D::CoincidentPoints {
+                    geom,
+                    local1: o,
+                    local2: o,
+                })
+                .unwrap();
+                s.add_constraint(Constraint2D::SignedPointLineDistance {
+                    geom,
+                    point: Local::pt(2. * side, 0.),
+                    line1: o,
+                    line2: Local::pt(1., 0.),
+                    value: 1.,
+                })
+                .unwrap();
+                assert_eq!(s.solve().unwrap().iterations, 0);
+                let angle = side * std::f64::consts::FRAC_PI_6 * if moving == 0 { 1. } else { -1. };
+                assert!((s.body(moving).unwrap().angle - angle).abs() < 1e-10);
+                assert!(s.everything_met());
+            }
+        }
     }
 
     #[test]
