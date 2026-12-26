@@ -261,7 +261,7 @@ fn library(lib: &mut Element) {
 // is drawn with a finite stroke centred on its vertices.
 fn inset_stroke(p: &mut Element) -> Result<(), EcadError> {
     use super::number::units_to_mm_text;
-    use crate::clipper::{IntPoint, minkowski_sum, orientation};
+    use crate::clipper::{ClipType, Clipper, IntPoint, PolyFillType, PolyType};
     let bad = || EcadError::caller("cannot represent polygon as a single stroked boundary");
     let width = p.attr("width").and_then(mm_text_to_units).ok_or_else(bad)?;
     if width <= 0 {
@@ -282,18 +282,49 @@ fn inset_stroke(p: &mut Element) -> Result<(), EcadError> {
     if path.len() < 3 {
         return Err(bad());
     }
-    let pen = crate::outline::circle(0, 0, width, 0, 0., 16)
-        .points
-        .into_iter()
-        .map(|(x, y)| IntPoint::new(x.into(), y.into()))
-        .collect();
-    let band = minkowski_sum(&pen, &path, true).map_err(|_| bad())?;
-    let mut holes = band.into_iter().filter(|r| !orientation(r));
-    let mut inner = holes.next().ok_or_else(bad)?;
-    if holes.next().is_some() {
+    let mut clip = Clipper::new(0);
+    clip.add_path(&path, PolyType::Subject, true)
+        .map_err(|_| bad())?;
+    // Align each circular cap with its segment. A single pen orientation
+    // changes the stroke width on diagonal edges.
+    let pair = |q: IntPoint| -> Result<(i32, i32), EcadError> {
+        let safe = |v: i64| {
+            i32::try_from(v)
+                .ok()
+                .filter(|v| v.unsigned_abs() < (i32::MAX - width) as u32)
+                .ok_or_else(bad)
+        };
+        Ok((safe(q.x)?, safe(q.y)?))
+    };
+    for (&a, &b) in path.iter().zip(path.iter().cycle().skip(1)) {
+        if a == b {
+            continue;
+        }
+        if (a.x - b.x).abs() > i64::from(i32::MAX) || (a.y - b.y).abs() > i64::from(i32::MAX) {
+            return Err(bad());
+        }
+        let stroke = crate::outline::thick_line(pair(a)?, pair(b)?, width, 0, 3, -4);
+        let ring = stroke
+            .points
+            .into_iter()
+            .map(|(x, y)| IntPoint::new(x.into(), y.into()))
+            .collect();
+        clip.add_path(&ring, PolyType::Clip, true)
+            .map_err(|_| bad())?;
+    }
+    let paths = clip
+        .execute(
+            ClipType::Difference,
+            PolyFillType::NonZero,
+            PolyFillType::NonZero,
+        )
+        .map_err(|_| bad())?
+        .ok_or_else(bad)?;
+    let mut rings = paths.into_iter();
+    let mut inner = rings.next().ok_or_else(bad)?;
+    if rings.next().is_some() {
         return Err(bad());
     }
-    inner.reverse();
     let pos = inner
         .iter()
         .enumerate()
