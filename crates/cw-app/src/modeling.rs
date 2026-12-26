@@ -2124,12 +2124,12 @@ pub fn paint_bodies(
     selected: &[String],
     hovered: Option<&str>,
     edge: egui::Color32,
-    base: &dyn Fn(usize) -> Option<[f32; 3]>,
+    base: &dyn Fn(usize) -> Option<([f32; 3], u8)>,
 ) {
     use crate::theme::highlight;
     // A body's linear colour shaded by `light` and brought to display values.
     let shade = |body: usize, light: f64| {
-        let [r, g, b] = base(body).unwrap_or([0.6, 0.6, 0.6]);
+        let ([r, g, b], alpha) = base(body).unwrap_or(([0.6, 0.6, 0.6], 255));
         #[allow(clippy::cast_possible_truncation)]
         let k = (0.35 + 0.65 * light) as f32;
         let c = |v: f32| {
@@ -2137,7 +2137,7 @@ pub fn paint_bodies(
             let b = ((v * k).clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8;
             b
         };
-        egui::Color32::from_rgb(c(r), c(g), c(b))
+        egui::Color32::from_rgba_unmultiplied(c(r), c(g), c(b), alpha)
     };
     let (_, _, back) = camera.basis();
     #[allow(clippy::cast_possible_truncation)]

@@ -21,6 +21,34 @@ fn failure(e: impl std::fmt::Display) -> ApiError {
     ApiError::internal(e.to_string())
 }
 
+fn recipe_material(name: &str) -> Option<Material> {
+    use cw_render::render::trace::{
+        material::{Color, Opaque, Scalar, Surface, Transparent},
+        vec::V3,
+    };
+    let (rgb, alpha) = crate::materials::recipe_color(name)?;
+    let surface = Surface::default();
+    let [r, g, b] = rgb;
+    if alpha == 255 {
+        Some(Material::Opaque(Opaque {
+            surface,
+            albedo: Color::of(V3::new(r, g, b)),
+            f0: Scalar::of(0.04),
+            translucency: None,
+            emission: None,
+        }))
+    } else {
+        // Use a centimetre of material as the reference path for the tint.
+        let opacity = f32::from(alpha) / 255.;
+        let absorb = |channel: f32| -(1. - opacity * (1. - channel)).ln();
+        Some(Material::Transparent(Transparent {
+            surface,
+            ior: 1.5,
+            absorption: V3::new(absorb(r), absorb(g), absorb(b)),
+        }))
+    }
+}
+
 impl OpenDocument {
     fn render_material(
         &self,
@@ -38,6 +66,9 @@ impl OpenDocument {
                 .appearance(&AppearanceOwner::Body(b.source(), b.ordinal()))
                 .map_err(failure)?;
         }
+        if let Some(mat) = name.as_deref().and_then(recipe_material) {
+            return Ok(mat);
+        }
         if name.is_none() {
             let physical = match body {
                 Some(b) => d.body_material(b),
@@ -52,7 +83,7 @@ impl OpenDocument {
             .ok_or_else(|| ApiError::not_implemented("body appearance has no local shader"))
     }
 
-    fn render_bodies(&self) -> ApiResult<Vec<(BRepBody, Material)>> {
+    pub(crate) fn render_bodies(&self) -> ApiResult<Vec<(BRepBody, Material)>> {
         let d = self.design();
         let root = d.root_component_key();
         let mut instances = vec![(root, Matrix4::IDENTITY, AppearanceOwner::Root)];

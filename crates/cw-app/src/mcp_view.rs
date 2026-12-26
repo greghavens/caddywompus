@@ -20,7 +20,7 @@ pub(crate) struct Capture {
     pub selected: Vec<String>,
     pub background: Color32,
     pub edge: Color32,
-    pub colors: Vec<Option<[f32; 3]>>,
+    pub colors: Vec<Option<([f32; 3], u8)>>,
 }
 
 impl GraphicsView for Capture {

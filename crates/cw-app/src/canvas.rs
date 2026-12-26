@@ -1423,13 +1423,25 @@ impl Shell {
                 .map(|doc| doc.design().solid_body_components())
                 .unwrap_or_default()
         });
+        let overrides: std::collections::BTreeMap<_, _> = self
+            .app
+            .documents
+            .active()
+            .filter(|_| !component_colors)
+            .into_iter()
+            .flat_map(|doc| doc.design().solid_body_appearances())
+            .filter_map(|(i, name)| Some((i, crate::materials::recipe_color(name)?)))
+            .collect();
         let color = |b: usize| {
             if let Some(owners) = &owners {
                 let owner = owners.get(b)?;
                 let n = owners.iter().position(|o| o == owner)?;
-                Some(COMPONENT_COLORS[n % COMPONENT_COLORS.len()])
+                Some((COMPONENT_COLORS[n % COMPONENT_COLORS.len()], 255))
             } else {
-                body_color
+                overrides
+                    .get(&b)
+                    .copied()
+                    .or_else(|| body_color.map(|rgb| (rgb, 255)))
             }
         };
         crate::modeling::paint_bodies(

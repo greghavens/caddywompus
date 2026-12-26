@@ -184,3 +184,16 @@ impl Libraries {
         Some(m.color)
     }
 }
+
+/// Linear RGB and straight alpha for a recipe's eight-digit sRGB appearance.
+pub(crate) fn recipe_color(name: &str) -> Option<([f32; 3], u8)> {
+    let hex = name.strip_prefix('#')?;
+    if hex.len() != 8 || !hex.bytes().all(|v| v.is_ascii_hexdigit()) {
+        return None;
+    }
+    let [r, g, b, a] = u32::from_str_radix(hex, 16).ok()?.to_be_bytes();
+    Some((
+        [r, g, b].map(cw_render::render::trace::material::srgb_decode),
+        a,
+    ))
+}

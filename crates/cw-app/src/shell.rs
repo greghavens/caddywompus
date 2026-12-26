@@ -1081,6 +1081,14 @@ mod tests {
             Some(SceneOrientation::y_up())
         );
         assert_eq!(doc.design().solid_bodies().len(), 1);
+        let appearances = doc.design().solid_body_appearances();
+        assert_eq!(appearances[&0], "#ff7f00ff");
+        let ([r, g, b], a) = crate::materials::recipe_color(appearances[&0]).unwrap();
+        assert!(r > 0.99 && (0.21..0.22).contains(&g) && b < 0.001 && a == 255);
+        assert!(matches!(
+            doc.render_bodies().unwrap()[0].1,
+            cw_render::render::trace::material::Material::Opaque(_)
+        ));
         std::fs::write(&path, b"bad archive").unwrap();
         shell.open_launch_files(&launch, &mut NoAnswers);
         assert_eq!(shell.app.documents.active().unwrap().name(), "test");
