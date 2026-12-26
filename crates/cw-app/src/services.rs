@@ -284,6 +284,7 @@ impl Services {
 
         install_schema(core_schema());
         let mut session = HostSession::new(Rc::clone(&manager), env!("CARGO_PKG_VERSION"));
+        session.document = Rc::clone(&lent);
         session.log_file = Some(Rc::clone(&log));
         let weak = Rc::downgrade(&processor);
         session.text_commands = Some(Rc::new(move |line: &str| {

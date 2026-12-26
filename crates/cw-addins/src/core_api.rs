@@ -11,6 +11,8 @@
 //! hooks the application provides (the log file, the text-command processor, the idle
 //! turn that `doEvents` runs).
 
+mod design;
+pub type ActiveDocument = Rc<RefCell<Option<std::sync::Arc<std::sync::Mutex<cw_design::Document>>>>;
 use std::any::Any;
 use std::cell::RefCell;
 use std::fmt;
@@ -39,6 +41,8 @@ pub type IdleTurn = Rc<dyn Fn()>;
 /// What the API objects of the host reach in the running application.
 #[derive(Clone)]
 pub struct HostSession {
+    /// The desktop lends its active document during a script call.
+    pub document: ActiveDocument,
     /// The script manager.
     pub manager: SharedManager,
     /// The API preferences (`Preferences.apiPreferences`).
@@ -73,6 +77,7 @@ impl HostSession {
             .to_string_lossy()
             .into_owned();
         Self {
+            document:Rc::default(),
             manager,
             api_preferences: Rc::new(RefCell::new(ApiPreferences::new(default_path))),
             version: version.into(),
@@ -1470,6 +1475,8 @@ fn application_class() -> ClassDef {
         APPLICATION,
         Some(BASE),
         vec![
+            prop("activeProduct","cw.core.Product",|_|design::active(false)),
+            prop("activeDocument","cw.core.Document",|_|design::active(true)),
             static_fn("get", vec![], "cw.core.Application", |_| {
                 Ok(ApiValue::object(session().map(|_| application())))
             }),
@@ -1615,6 +1622,7 @@ pub fn core_classes() -> Vec<ClassDef> {
     classes.push(script_class());
     classes.push(script_input_class());
     classes.extend(preferences_classes());
+    classes.extend(design::classes());
     classes.push(application_class());
     classes.extend(enum_classes());
     classes
