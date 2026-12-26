@@ -255,9 +255,15 @@ pub(crate) fn deriv(p: &mut dyn Problems, law: &Law, which: i32) -> Result<Optio
         Kind::Multiple { class, subs } => match class {
             // The kernel differentiates the fit: a DCUR over the fitted spline as a curve item.
             C::Draft => {
-                return Err(LawError::Unported(
-                    "the derivative of a DRAFT, a DCUR over its fit as a curve item",
-                ));
+                if which != 0 {
+                    return Ok(Some(konst(0.0)));
+                }
+                let state = law.state();
+                let crate::law::State::Draft(draft) = &*state else {
+                    return Err(NO_DATA);
+                };
+                let item = draft.fit.clone().ok_or(NO_DATA)?;
+                build::multi_data(C::Dcurve, vec![item, kdata(1.0)])
             }
             C::Arctan => {
                 if list(subs)?.len() != 1 {

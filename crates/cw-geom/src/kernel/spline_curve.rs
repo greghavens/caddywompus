@@ -54,21 +54,22 @@ pub fn evaluate_sided(
 
 /// [`evaluate`] for a spline of the kernel's form 2 (`periodic`) as well: its parameter is
 /// taken into the range by whole periods first, as [`Bs3::evaluate_sided`] does it.
-pub fn eval_form(
+pub(super) fn eval_form(
     c: &NurbsCurve<Point3>,
     t: f64,
     order: usize,
     periodic: bool,
+    side: i8,
 ) -> Option<Vec<[f64; 3]>> {
     if !periodic {
-        return evaluate(c, t, order);
+        return evaluate_sided(c, t, order, side);
     }
     if c.is_periodic() {
         return None;
     }
     let mut b = Bs3::from_nurbs(c);
     b.periodic = true;
-    Some(b.evaluate_sided(t, order, 0))
+    Some(b.evaluate_sided(t, order, side))
 }
 
 /// The parameter at which the kernel evaluates a periodic spline over `[a, b]` asked for at
@@ -143,7 +144,7 @@ pub(crate) fn perp_newton(
     let mut prev: f64 = 0.0;
     let mut t = guess;
     for i in 0..20 {
-        let e = eval_form(c, t, 2, periodic)?;
+        let e = eval_form(c, t, 2, periodic, 0)?;
         let (p0, d1, mut d2) = (e[0], e[1], e[2]);
         let (dx, dy, dz) = (pos[0] - p0[0], pos[1] - p0[1], pos[2] - p0[2]);
         let u = normalise(d1);
@@ -216,7 +217,7 @@ pub(crate) fn perp_param(
     let p = c.degree();
     let (lo, hi) = (k[p], k[k.len() - p - 1]);
     let dist = |x: &[f64]| {
-        eval_form(c, x[0], 0, periodic).map_or(f64::NAN, |e| {
+        eval_form(c, x[0], 0, periodic, 0).map_or(f64::NAN, |e| {
             let d = [e[0][0] - pos[0], e[0][1] - pos[1], e[0][2] - pos[2]];
             d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
         })
@@ -233,7 +234,7 @@ pub(crate) fn perp_param(
         super::nmin::NminLimits::default(),
     );
     let tf = found.x[0];
-    let e = eval_form(c, tf, 1, periodic)?;
+    let e = eval_form(c, tf, 1, periodic, 0)?;
     let u = normalise(e[1]);
     let g = (pos[1] - e[0][1]) * u[1] + (pos[0] - e[0][0]) * u[0] + (pos[2] - e[0][2]) * u[2];
     Some(if RESABS * 1e-3 > g.abs() { tf } else { t })

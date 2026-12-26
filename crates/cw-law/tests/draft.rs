@@ -62,17 +62,38 @@ fn a_draft_is_exact_at_the_ends_of_its_fit() {
 
 #[test]
 fn a_closed_draft_repeats_outside_the_fit_interval() {
-    let period = std::f64::consts::TAU;
-    let text = draft("0.3");
+    // Parameterize slowly enough for the one-sided fitted tangents to agree at the seam.
+    let period = 4.0 * std::f64::consts::TAU;
+    let text = draft("0.3").replace("(X)", "(X/4)");
     let l = law(&text.replace("),0,1)", &format!("),0,{period})")));
-    for t in [0.0, 0.5, 2.125] {
-        let base = evaluate(&l, &[t], None).unwrap();
-        for n in [-2.0, -1.0, 1.0, 3.0] {
-            let v = evaluate(&l, &[t + n * period], None).unwrap();
-            assert!(
-                v.iter().zip(&base).all(|(a, b)| (a - b).abs() < 1e-10),
-                "{t} {n}: {v:?}, {base:?}"
-            );
+    let derivative = l.derivative(&mut { Session::CARRY_ON }, 0).unwrap();
+    for l in [l, derivative] {
+        for t in [0.0, 0.5, 2.125] {
+            let base = evaluate(&l, &[t], None).unwrap();
+            for n in [-2.0, -1.0, 1.0, 3.0] {
+                let v = evaluate(&l, &[t + n * period], None).unwrap();
+                assert!(
+                    v.iter().zip(&base).all(|(a, b)| (a - b).abs() < 1e-10),
+                    "{t} {n}: {v:?}, {base:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn draft_derivatives_follow_the_fitted_curve() {
+    let l = law(&draft("0.3"));
+    let first = l.derivative(&mut { Session::CARRY_ON }, 0).unwrap();
+    let second = first.derivative(&mut { Session::CARRY_ON }, 0).unwrap();
+    for (base, deriv) in [(&l, &first), (&first, &second)] {
+        let h = 1e-5;
+        let t = 0.37;
+        let hi = evaluate(base, &[t + h], None).unwrap();
+        let lo = evaluate(base, &[t - h], None).unwrap();
+        let value = evaluate(deriv, &[t], None).unwrap();
+        for i in 0..3 {
+            assert!(((hi[i] - lo[i]) / (2. * h) - value[i]).abs() < 1e-7);
         }
     }
 }

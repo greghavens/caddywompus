@@ -341,14 +341,14 @@ impl KernelCurve {
 
     /// The point at `t` by the kernel's position evaluator (the one a law over a curve reads):
     /// a straight's and an ellipse's [`Self::eval`]; a spline's point within its knot range
-    /// from [`Self::evaluate`], and outside it the end point carried along the end's first
+    /// from [`Self::evaluate`], and outside it a periodic wrap or the end point carried along the end's first
     /// derivative, `P(e) + P′(e)·(t − e)`. `None` where the kernel reports an error.
     pub fn eval_position(&self, t: f64) -> Option<[f64; 3]> {
         match self {
             Self::Straight { .. } | Self::Ellipse { .. } => self.eval(t).map(|(p, _)| p),
-            Self::Spline { curve, .. } => {
+            Self::Spline { curve, form, .. } => {
                 let r = curve.parameter_range();
-                if r.start <= t && t <= r.end {
+                if *form == SplineForm::Periodic || (r.start <= t && t <= r.end) {
                     return self.evaluate(t, 0, 0).map(|d| d.point);
                 }
                 let end = if r.start <= t { r.end } else { r.start };
@@ -640,8 +640,9 @@ impl KernelCurve {
                 }
                 Some(CurveDerivs { point, derivs })
             }
-            Self::Spline { curve: c, .. } => {
-                let e = evaluate_sided(c, t, nd, side)?;
+            Self::Spline { curve: c, form, .. } => {
+                let e =
+                    super::spline_curve::eval_form(c, t, nd, *form == SplineForm::Periodic, side)?;
                 Some(CurveDerivs {
                     point: e[0],
                     derivs: e[1..].to_vec(),

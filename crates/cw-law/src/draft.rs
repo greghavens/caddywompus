@@ -9,6 +9,8 @@
 //! to that within `resfit` when the law is made, and the law is evaluated on the fit from then
 //! on.
 
+use crate::data::{DataKind, LawData};
+use cw_geom::kernel::curve::{KernelCurve, SplineForm};
 use cw_geom::kernel::spline_curve;
 use cw_math::Point3;
 use cw_nurbs::NurbsCurve;
@@ -32,13 +34,7 @@ pub(crate) struct Draft {
     angle: f64,
     /// The fanning option's angles and directions, read and kept although the option is off.
     _fan: ([f64; 2], [[f64; 3]; 4]),
-    fit: Option<Fit>,
-}
-
-#[derive(Clone, Debug)]
-struct Fit {
-    curve: NurbsCurve<Point3>,
-    periodic: bool,
+    pub(crate) fit: Option<LawData>,
 }
 
 fn three(v: &[f64]) -> Result<[f64; 3]> {
@@ -108,7 +104,24 @@ pub(crate) fn make(p: &mut dyn Problems, laws: Vec<Option<Law>>) -> Result<Law> 
     let curve = NurbsCurve::create_non_rational(&points, 3, &fitted.knots, false)
         .map_err(|_| LawError::Unported("a fitted spline the spline type refuses"))?;
     let periodic = is_periodic(&curve)?;
-    draft.fit = Some(Fit { curve, periodic });
+    let form = if periodic {
+        SplineForm::Periodic
+    } else if curve.is_closed() {
+        SplineForm::Closed
+    } else {
+        SplineForm::Open
+    };
+    let spline = KernelCurve::Spline {
+        curve,
+        form,
+        subset: cw_geom::kernel::interval::Interval::unbounded(),
+    };
+    draft.fit = Some(LawData::with_curve(
+        DataKind::Curve,
+        spline,
+        range.low,
+        range.high,
+    ));
     law.set_state(State::Draft(Box::new(draft)));
     Ok(law)
 }
@@ -165,9 +178,13 @@ pub(crate) fn evaluate(
         .first()
         .ok_or(LawError::Crash("a law is evaluated with no input"))?;
     if let Some(fit) = &draft.fit {
-        let values = spline_curve::eval_form(&fit.curve, t, 0, fit.periodic)
-            .ok_or(LawError::Crash("a draft fit requires a clamped spline"))?;
-        return Ok(values[0].to_vec());
+        let Some(crate::data::Geometry::Curve(curve)) = fit.geometry() else {
+            return Err(LawError::Crash("a draft fit has no curve"));
+        };
+        return curve
+            .evaluate(t, 0, 0)
+            .map(|v| v.point.to_vec())
+            .ok_or(LawError::Crash("a draft fit requires a clamped spline"));
     }
     let first = need(
         subs.first()
