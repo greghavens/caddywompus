@@ -2,6 +2,7 @@
 mod assembly;
 mod drill;
 mod gerber;
+mod tokens;
 use super::{
     DrawingKind, EagleFile,
     export::ExportManager,
@@ -133,6 +134,7 @@ impl ExportManager<'_> {
         let board = file.board().ok_or_else(|| err("expected board"))?;
         let plot = flatten(board, board, board);
         let mut files = Vec::new();
+        let clock = tokens::Clock::now();
         let sch = opts
             .schematic_path
             .clone()
@@ -170,24 +172,30 @@ impl ExportManager<'_> {
                 let raw = o["filename_format"]
                     .as_str()
                     .ok_or_else(|| err("missing filename"))?;
-                let path = raw
-                    .replace("%TEAMHUBNAME/", "")
-                    .replace("%PROJECTNAME/", "")
-                    .replace("%DRILLPREFIX", prefix)
-                    .replace("%ASSEMBLYPREFIX", prefix)
-                    .replace("%PREFIX", prefix)
-                    .replace("%N", name);
+                let mut tokens = tokens::Replacer::new();
+                for key in [
+                    "%DRILLPREFIX",
+                    "%ASSEMBLYPREFIX",
+                    "%DRAWINGPREFIX",
+                    "%PREFIX",
+                ] {
+                    tokens.set(key, prefix)
+                }
+                tokens.set("%TEAMHUBNAME", "");
+                tokens.set("%PROJECTNAME", "");
+                tokens.set("%N", name);
+                tokens.set("%E", "brd");
+                tokens.set("%NAME", o["name"].as_str().unwrap_or_default());
+                let raw = raw
+                    .trim_start_matches("%TEAMHUBNAME/")
+                    .trim_start_matches("%PROJECTNAME/");
+                let path = tokens.expand_at(raw, &clock);
                 match o["type"].as_str().unwrap_or_default() {
                     "autodrills" | "excellon" => {
                         for ((from, to), data) in drill::render(board, &fmt, o) {
-                            files.push((
-                                relative(
-                                    &path
-                                        .replace("%FROM", &from.to_string())
-                                        .replace("%TO", &to.to_string()),
-                                )?,
-                                data,
-                            ))
+                            tokens.set("%FROM", &from.to_string());
+                            tokens.set("%TO", &to.to_string());
+                            files.push((relative(&tokens.expand_at(raw, &clock))?, data))
                         }
                     }
                     "pick_and_place" | "bom" => {
@@ -208,13 +216,14 @@ impl ExportManager<'_> {
                             }
                         } else {
                             for side in ["front", "back"] {
+                                tokens.set("%BOARDSIDE", side);
                                 let p =
                                     assembly::placement(board, side == "back", &opts.variant, sep);
                                 if !p.is_empty() {
                                     files.push((
                                         relative(&format!(
                                             "{}.{ext}",
-                                            path.replace("%BOARDSIDE", side)
+                                            tokens.expand_at(raw, &clock)
                                         ))?,
                                         p,
                                     ))
