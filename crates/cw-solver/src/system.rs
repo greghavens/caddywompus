@@ -1691,7 +1691,9 @@ impl ConstraintSystem {
         }
     }
 
-    /// Full solve over every active constraint. On return the active constraint handles
+    /// Full solve over every active constraint. A successful solve without
+    /// analysis leaves active handles at [`ConstraintStatus::NotSolved`].
+    /// With analysis, or on failure, active constraint handles
     /// carry the outcome: met constraints become [`ConstraintStatus::Solved`] (a
     /// redundant one stays [`ConstraintStatus::Redundant`]), unmet ones
     /// [`ConstraintStatus::Inconsistent`]. A failed solve leaves every body at its pose
@@ -1714,7 +1716,18 @@ impl ConstraintSystem {
                 self.positioned[i] = !self.bodies[i].grounded;
             }
         }
-        self.update_handle_statuses();
+        if result
+            .as_ref()
+            .is_ok_and(|r| r.status == ConstraintStatus::SolvedWithoutAnalysis)
+        {
+            for (handle, _) in &mut self.constraints {
+                if handle.active {
+                    handle.status = ConstraintStatus::NotSolved;
+                }
+            }
+        } else {
+            self.update_handle_statuses();
+        }
         self.record_failed(result.is_err());
         self.track_changes(&before);
         self.localize_after_solve();
@@ -7013,12 +7026,22 @@ mod tests {
 
     #[test]
     fn solve_flips_handle_statuses_from_the_outcome() {
-        // A successful solve marks every satisfied active constraint Met.
+        // The solve result and the analysis status are independent.
         let mut s = two_bodies();
         let h = s.add_constraint(unit_dist(10.0)).unwrap();
         assert_eq!(s.handle(h.id).unwrap().status, ConstraintStatus::NotSolved);
+        assert_eq!(
+            s.solve().unwrap().status,
+            ConstraintStatus::SolvedWithoutAnalysis
+        );
+        assert_eq!(s.handle(h.id).unwrap().status, ConstraintStatus::NotSolved);
+        s.set_solve_mode(solve_mode::WITH_ANALYSIS);
         s.solve().unwrap();
         assert_eq!(s.handle(h.id).unwrap().status, ConstraintStatus::Solved);
+
+        s.set_solve_mode(solve_mode::SINGLE_ATTEMPT);
+        s.solve().unwrap();
+        assert_eq!(s.handle(h.id).unwrap().status, ConstraintStatus::NotSolved);
 
         // A failed solve marks the unmet constraint Inconsistent; nothing resets it.
         let mut bad = two_bodies();

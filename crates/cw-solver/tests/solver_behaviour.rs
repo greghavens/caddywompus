@@ -336,8 +336,9 @@ fn the_status_enumeration_has_23_values() {
 }
 
 #[test]
-fn statuses_follow_the_solve_and_are_never_reset() {
+fn analyzed_statuses_are_preserved_on_inactive_constraints() {
     let mut s = anchored_pair();
+    s.set_solve_mode(solve_mode::WITH_ANALYSIS);
     let h = s.add_constraint(dist(10.0)).unwrap();
     assert_eq!(s.handle(h.id).unwrap().status, ConstraintStatus::NotSolved);
     s.solve().unwrap();
