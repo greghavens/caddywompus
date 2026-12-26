@@ -9381,7 +9381,13 @@ fn unresolved_sources_leave_transform_features_without_geometry() {
     .unwrap();
     let path_pattern_id = add_path_pattern(&mut comp, &path_pattern).unwrap();
 
-    for id in [mirror_id, move_id, path_pattern_id] {
+    // Move records its settled transform even when no source resolves.
+    comp.roll_to(move_id).unwrap();
+    let moved = comp.computed(move_id).unwrap();
+    assert!(moved.topology.is_none());
+    assert_eq!(moved.volume, 0.0);
+    assert!(comp.result_bodies(move_id).is_empty());
+    for id in [mirror_id, path_pattern_id] {
         comp.roll_to(id).unwrap();
         assert!(
             comp.computed(id).is_none(),
