@@ -2854,3 +2854,66 @@ mod path_pattern {
         );
     }
 }
+
+mod pipe_compute {
+    use super::*;
+    use cw_features::{
+        FeatureOperations, Path, PathEntity, PipeFeature, PipeFeatures, ValueInput, add_pipe,
+    };
+    use cw_geom::{Arc3D, Circle3D, Curve3D, Line3D};
+    use std::f64::consts::{FRAC_PI_2, PI};
+    fn pipe(curve: Curve3D, portion: f64) -> Component {
+        let mut c = Component::new();
+        let path = Path::from_entities(vec![PathEntity::SketchCurve(c.add_sketch_curve(curve))]);
+        let mut input =
+            PipeFeatures::create_input(path, FeatureOperations::NewBodyFeatureOperation);
+        input.set_distance_one(ValueInput::Real(portion)).unwrap();
+        add_pipe(&mut c, &mut input).unwrap();
+        c
+    }
+    #[test]
+    fn line_and_hollow() {
+        let line = Curve3D::Line(Line3D::create(Point3::ORIGIN, Point3::new(5., 0., 0.)).unwrap());
+        let mut c = pipe(line.clone(), 1.);
+        check(&bodies(&c)[0].1, true, 1.25 * PI, 5.5 * PI, [3, 2, 2]);
+        let id = PipeFeatures::new(&c).item(0).unwrap().id();
+        c.roll_to(id).unwrap();
+        PipeFeature::set_is_hollow(&mut c, id, true).unwrap();
+        let results = bodies(&c);
+        assert_eq!(results.len(), 1);
+        check(&results[0].1, true, 0.45 * PI, 9.18 * PI, [4, 4, 4]);
+        check(
+            &bodies(&pipe(line, 0.5))[0].1,
+            true,
+            0.625 * PI,
+            3. * PI,
+            [3, 2, 2],
+        );
+    }
+
+    #[test]
+    fn arc() {
+        let arc =
+            Arc3D::create_by_center(Point3::ORIGIN, Vector3::Z, Vector3::X, 5., 0., FRAC_PI_2)
+                .unwrap();
+        check(
+            &bodies(&pipe(Curve3D::Arc(arc), 1.))[0].1,
+            true,
+            0.625 * PI * PI,
+            2.5 * PI * PI + 0.5 * PI,
+            [3, 2, 2],
+        );
+    }
+
+    #[test]
+    fn full_circle() {
+        let circle = Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, 5.).unwrap();
+        check(
+            &bodies(&pipe(Curve3D::Circle(circle), 1.))[0].1,
+            true,
+            2.5 * PI * PI,
+            10. * PI * PI,
+            [1, 0, 0],
+        );
+    }
+}
