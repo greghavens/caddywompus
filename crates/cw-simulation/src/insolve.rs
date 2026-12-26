@@ -2705,6 +2705,20 @@ mod tests {
             let tag = part.tess.tag_of(face.entity).unwrap();
             assert!(!part.mesh.nodes_of_face(tag).is_empty());
         }
+        let cap_nodes = |m: &crate::fem::TetMesh| {
+            m.tets
+                .iter()
+                .flatten()
+                .copied()
+                .filter(|&i| (m.nodes[i][2] + 0.5).abs() < 1e-7)
+                .collect::<BTreeSet<_>>()
+                .len()
+        };
+        set_absolute_size(&mut sims, pos, 0.4);
+        let refined = build_model(sims.study_at(pos), sims.registry()).unwrap();
+        let finer = &refined.parts[0].mesh.mesh;
+        assert!(cap_nodes(finer) > cap_nodes(mesh));
+        assert!(finer.tets.len() > 2 * mesh.tets.len());
     }
 
     fn set_absolute_size(sims: &mut Simulations, pos: usize, size: f64) {

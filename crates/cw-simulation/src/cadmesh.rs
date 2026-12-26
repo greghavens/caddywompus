@@ -14,6 +14,12 @@ pub(crate) fn tessellate(
         return Err(MeshError::BadInput);
     }
     let body = &geometry.brep;
+    let bounds = body.bounding_box();
+    let mut spans = (bounds.max - bounds.min).as_array();
+    spans.sort_by(f64::total_cmp);
+    if (spans[2] / p.size) * (spans[1] / p.size).max(1.) > MAX_LATTICE_NODES as f64 {
+        return Err(MeshError::TooManyNodes);
+    }
     let mut out = BodyTessellation::default();
     for (&entity, &vertex) in &geometry.vertices {
         let v = body.vertex(vertex).ok_or(MeshError::BadInput)?;
@@ -59,7 +65,7 @@ pub(crate) fn tessellate(
     let settings = FaceSettings {
         surface_tol: p.size * p.min_size_fraction * 0.25,
         normal_tol: p.max_turn_deg,
-        max_edge_length: 0.,
+        max_edge_length: p.size,
         grid_aspect_ratio: 0.,
     };
     let meshes = facet_body(body, &settings).map_err(|_| MeshError::BadInput)?;
