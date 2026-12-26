@@ -321,3 +321,89 @@ impl ExportOptions {
         std::fs::write(path, bytes).map_err(|e| CamError::bad_call(e.to_string()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        additive::slice::BuildSettings,
+        machine::{MachineDefinition, mch::tests::SAMPLE},
+        model::InMemoryModel,
+    };
+    use cw_math::Point3;
+    #[test]
+    fn package_layers_and_supports() {
+        let mut model = InMemoryModel::new();
+        let part = model.add_box_body(
+            "A:1+B:1+C:2+Part",
+            Point3::new(0., 0., 1.),
+            Point3::new(1., 1., 2.),
+        );
+        let mut doc = CamDocument::new();
+        let mut input = doc.create_setup_input(OperationTypes::AdditiveOperation);
+        input.machine = Some(
+            MachineDefinition::from_json_text(&SAMPLE.replace("milling", "additive")).unwrap(),
+        );
+        input.models = vec![part];
+        let s = doc.add_setup(input).unwrap();
+        doc.add_operation(
+            s,
+            doc.create_operation_input("volume_support").unwrap(),
+            &model,
+        )
+        .unwrap();
+        let b = doc
+            .add_operation(
+                s,
+                doc.create_operation_input("additive_buildstyle").unwrap(),
+                &model,
+            )
+            .unwrap();
+        doc.set_build_settings(
+            b,
+            BuildSettings {
+                height: 1.,
+                hatch: None,
+            },
+        )
+        .unwrap();
+        let mut opt = ExportOptions::default();
+        let basic = opt.model_xml(&doc, s, &model).unwrap();
+        assert!(basic.contains("name=\"C:2+Part\""));
+        assert_eq!(basic.matches("<mesh>").count(), 1);
+        assert!(!basic.contains("xmlns:s="));
+        opt.metadata.as_mut().unwrap().title = "A & B".into();
+        opt.structure.start_at_root = true;
+        opt.structure.encapsulate_body = true;
+        opt.structure.mesh_parents = -1;
+        opt.structure.component_parents = 1;
+        opt.supports = Inclusion::IncludeAsSupportType;
+        opt.slices = true;
+        assert!(opt.model_xml(&doc, s, &model).is_err());
+        doc.generate_toolpath(&[s], &model).unwrap();
+        let path = std::env::temp_dir().join(format!("{}.3mf", uuid::Uuid::new_v4()));
+        let thumb = b"\x89PNG\r\n\x1a\n";
+        opt.export(&doc, s, &model, &path, Some(thumb)).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let archive = cw_zip::ZipArchive::new(&bytes).unwrap();
+        let entry = |name| archive.read(archive.by_name(name).unwrap()).unwrap();
+        assert_eq!(entry("Metadata/thumbnail.png"), thumb);
+        let xml = String::from_utf8(entry("3D/3dmodel.model")).unwrap();
+        for event in xml::reader::EventReader::from_str(&xml) {
+            event.unwrap();
+        }
+        assert!(xml.contains("A &amp; B"));
+        assert!(xml.contains("name=\"A:1+B:1+C:2+Part\""));
+        assert!(xml.contains("name=\"B:1+C:2\""));
+        assert!(xml.contains("z=\"20\""));
+        assert!(xml.contains("type=\"support\""));
+        assert!(xml.contains("s:slicestackid=\"3\""));
+        assert!(xml.contains("zbottom=\"10\"><s:slice ztop=\"11\""));
+        assert_eq!(xml.matches("<s:slice ").count(), 20);
+        assert_eq!(xml.matches("<s:segment v2=\"0\"").count(), 20);
+        assert_eq!(xml.matches("<item ").count(), 1);
+        model.add_box_body("other", Point3::new(0., 0., 0.), Point3::new(1., 1., 1.));
+        assert!(opt.model_xml(&doc, s, &model).is_err());
+    }
+}
