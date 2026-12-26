@@ -110,3 +110,46 @@ fn auto_constrain_refuses_a_3d_sketch() {
         Err(cw_sketch::SketchError::AutoConstrainInput("sketch_3d"))
     );
 }
+
+#[test]
+fn spatial_perpendicular_keeps_length_and_midpoint() {
+    let mut s = sketch();
+    let moving = s
+        .add_line_by_two_points(raw(p(0., 0., 0.)), raw(p(1., 2., 2.)))
+        .unwrap();
+    let fixed = s
+        .add_line_by_two_points(raw(p(3., 0., 0.)), raw(p(5., 1., 0.)))
+        .unwrap();
+    s.add_perpendicular(Some(fixed), Some(moving)).unwrap();
+    let Some(SketchEntity::Curve(c)) = s.entity_by_id(moving) else {
+        panic!()
+    };
+    let cw_sketch::CurveGeometry::Line(l) = &c.curve else {
+        panic!()
+    };
+    assert!((l.direction().length() - 3.).abs() < 1e-10);
+    assert!((l.start() + l.direction() * 0.5).distance_to(p(0.5, 1., 1.)) < 1e-10);
+    assert!(l.end().distance_to(p(0.1262953, 1.7474093, 2.2456822)) < 1e-7);
+}
+
+#[test]
+fn spatial_coincidence_projects_a_free_point_onto_the_line() {
+    let mut s = sketch();
+    let line = s
+        .add_line_by_two_points(raw(p(0., 0., 0.)), raw(p(1., 2., 2.)))
+        .unwrap();
+    let point = s.add_point(Some(p(4., 0., 1.))).unwrap();
+    s.add_coincident(Some(point), Some(line)).unwrap();
+    let Some(SketchEntity::Point(q)) = s.entity_by_id(point) else {
+        panic!()
+    };
+    assert!(q.point.distance_to(p(2. / 3., 4. / 3., 4. / 3.)) < 1e-10);
+    let Some(SketchEntity::Curve(c)) = s.entity_by_id(line) else {
+        panic!()
+    };
+    let cw_sketch::CurveGeometry::Line(l) = &c.curve else {
+        panic!()
+    };
+    assert_eq!(l.start(), p(0., 0., 0.));
+    assert_eq!(l.end(), p(1., 2., 2.));
+}
