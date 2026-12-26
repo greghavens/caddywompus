@@ -52,6 +52,7 @@ fn sheet(x: &mut XBody, faces: Vec<Vec<Vec<XCoedge>>>) {
                 surface: plane(),
                 same_sense: true,
                 loops,
+                blend: None,
             })
             .collect(),
         closed: false,
@@ -374,6 +375,7 @@ fn a_reversed_cone_with_its_tip_builds() {
                     surface: Surface::Cone(cone),
                     same_sense: false,
                     loops: vec![run(&[(0, true)]), run(&[(1, true)])],
+                    blend: None,
                 },
                 XFace {
                     surface: Surface::Plane(
@@ -384,6 +386,7 @@ fn a_reversed_cone_with_its_tip_builds() {
                     // +z normal.
                     same_sense: false,
                     loops: vec![run(&[(1, false)])],
+                    blend: None,
                 },
             ],
             closed: false,

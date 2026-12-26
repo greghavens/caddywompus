@@ -19,6 +19,7 @@
 
 #![warn(missing_docs)]
 
+pub mod blend;
 mod conic;
 mod conic_eval;
 pub mod conventions;

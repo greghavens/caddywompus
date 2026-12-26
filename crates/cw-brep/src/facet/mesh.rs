@@ -91,6 +91,12 @@ pub struct UseSet {
     pub uses: Vec<Use>,
     /// Uses that start at vertices, in the order recorded.
     pub vertex_uses: Vec<UseId>,
+    /// Whether model positions are kept up to date through the flips: set once the
+    /// edges with no model length have been flagged (see
+    /// [`mark_short_edges`](super::degenerate::mark_short_edges)). A flip then takes each
+    /// moved use's position from another use of its new vertex
+    /// ([`refresh_from_vertex`](super::degenerate::refresh_from_vertex)).
+    pub positions_kept: bool,
 }
 
 impl UseSet {

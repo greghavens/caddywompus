@@ -8,7 +8,7 @@
 use cw_math::{Point2, Vector3};
 
 use super::boundary::{RESABS, RESNOR};
-use super::degenerate::{PositionFn, mark_short_edges};
+use super::degenerate::{PositionFn, mark_short_edges, refresh_from_vertex};
 use super::mesh::{
     BIT23, BIT25, DELETED, MARK, ON_BOX, OUTSIDE, SEAM_SIDE, SINGULAR, UseId, UseSet,
 };
@@ -247,7 +247,13 @@ impl Flipper<'_> {
         splice(self.mesh, u, n2);
         splice(self.mesh, e, e2);
         self.mesh.copy_point(u, n2);
+        if self.mesh.positions_kept {
+            refresh_from_vertex(self.mesh, u);
+        }
         self.mesh.copy_point(e, e2);
+        if self.mesh.positions_kept {
+            refresh_from_vertex(self.mesh, e);
+        }
         self.push(n);
         self.push(e1);
         self.push(n2);

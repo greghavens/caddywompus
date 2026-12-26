@@ -93,6 +93,7 @@ pub fn from_topology(topo: &Topology, body: BodyId) -> Result<XBody> {
                     surface: f.surface.clone(),
                     same_sense: !f.reversed,
                     loops,
+                    blend: f.stored_blend.as_deref().cloned(),
                 });
             }
             shells.push(XShell {
@@ -216,6 +217,8 @@ pub fn to_topology(x: &XBody) -> Result<Built> {
                 if reversed {
                     t.parts_mut().faces[f.index() as usize].reversed = true;
                 }
+                t.parts_mut().faces[f.index() as usize].stored_blend =
+                    face.blend.clone().map(Box::new);
                 for lp in order.iter().map(|&k| &loops[k]) {
                     let lid = t.add_loop(f).map_err(topo_err)?;
                     for c in lp {

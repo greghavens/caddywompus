@@ -276,6 +276,7 @@ pub fn parts_from(
                 } else {
                     cw_topology::FaceSides::Sheet
                 },
+                stored_blend: None,
             })
             .collect(),
         shells: shells

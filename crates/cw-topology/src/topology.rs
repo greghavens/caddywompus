@@ -355,6 +355,7 @@ impl Topology {
             shell,
             loops: Vec::new(),
             stored_loop_order: Vec::new(),
+            stored_blend: None,
             reversed: false,
             sides,
         });

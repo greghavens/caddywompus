@@ -396,3 +396,98 @@ fn a_working_face_flips_by_the_face_rule() {
     assert!(!face_flip(0.05, 0.0, true, false));
     assert!(face_flip(0.05, 0.01, false, true));
 }
+
+/// Once the edges with no model length have been flagged, a stale inside use takes the
+/// position (and singular flag) of a use of its vertex at the same parameters whose
+/// position is current; an outside use, or one whose vertex has no such use, stays stale.
+#[test]
+fn a_stale_use_takes_its_vertex_position() {
+    use cw_brep::facet::degenerate::{mark_short_edges, refresh_from_vertex};
+    use cw_brep::facet::mesh::{DELETED, OUTSIDE, SINGULAR};
+    let s = plane();
+    let mut wf = face(&s, &[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]);
+    triangulate(&mut wf.mesh, None, false, false, &NoTopology).expect("monotone");
+    let lift = |p: Point2| Point3::new(p.x, p.y, p.x + 2.0 * p.y);
+    assert!(!wf.mesh.positions_kept);
+    mark_short_edges(&mut wf.mesh, &lift);
+    assert!(wf.mesh.positions_kept);
+    let m = &mut wf.mesh;
+    let live = |m: &cw_brep::facet::mesh::UseSet, f: u32| {
+        (0..m.uses.len())
+            .filter(|&u| m.get(u).flags & DELETED == 0 && m.get(u).flags & OUTSIDE == f)
+            .collect::<Vec<_>>()
+    };
+    // An inside use at a vertex with another inside use.
+    let u = live(m, 0)
+        .into_iter()
+        .find(|&u| {
+            let mut v = m.get(u).mate;
+            while v != u {
+                if m.get(v).flags & OUTSIDE == 0 {
+                    return true;
+                }
+                v = m.get(v).mate;
+            }
+            false
+        })
+        .expect("a shared vertex");
+    let mut v = m.get(u).mate;
+    while m.get(v).flags & OUTSIDE != 0 {
+        v = m.get(v).mate;
+    }
+    m.set_flag(v, SINGULAR, true);
+    m.get_mut(u).position = Point3::new(9.0, 9.0, 9.0);
+    m.get_mut(u).position_stale = true;
+    assert!(refresh_from_vertex(m, u));
+    let w = m.get(u);
+    assert!(!w.position_stale);
+    assert_eq!(w.position, lift(w.uv));
+    assert_ne!(w.flags & SINGULAR, 0);
+    // An outside use is not refreshed.
+    let o = live(m, OUTSIDE)[0];
+    m.get_mut(o).position_stale = true;
+    assert!(!refresh_from_vertex(m, o));
+    assert!(m.get(o).position_stale);
+    // Nor is a use whose vertex has no current use at its parameters.
+    let mut x = u;
+    loop {
+        m.get_mut(x).position_stale = true;
+        x = m.get(x).mate;
+        if x == u {
+            break;
+        }
+    }
+    assert!(!refresh_from_vertex(m, u));
+}
+
+/// A working face's flip moves two uses onto the new diagonal's ends; each takes the
+/// position the uses of its new vertex already have, so every inside use's position
+/// stays current and its own vertex's.
+#[test]
+fn a_flip_keeps_inside_positions_current() {
+    use cw_brep::facet::flip::{FaceFlip, flip_face_triangles};
+    use cw_brep::facet::mesh::{DELETED, OUTSIDE};
+    let s = plane();
+    let mut wf = face(&s, &[(1.0, 0.4995), (2.0, 0.0), (2.0, 1.0), (0.0, 1.0)]);
+    triangulate(&mut wf.mesh, None, false, false, &NoTopology).expect("monotone");
+    let position = |uv: Point2| Point3::new(uv.x, uv.y, 0.01 * (uv.x + 2.0 * uv.y - 2.0).powi(2));
+    let normal = |_: Point2| Vector3::Z;
+    let f = FaceFlip {
+        position: &position,
+        normal: &normal,
+        planar: false,
+    };
+    assert_eq!(
+        flip_face_triangles(&mut wf.mesh, false, (1.0, 1.0), 0.0, &f),
+        1
+    );
+    let m = &wf.mesh;
+    for u in 0..m.uses.len() {
+        let x = m.get(u);
+        if x.flags & (DELETED | OUTSIDE) != 0 {
+            continue;
+        }
+        assert!(!x.position_stale, "use {u} stale");
+        assert_eq!(x.position, position(x.uv), "use {u}");
+    }
+}

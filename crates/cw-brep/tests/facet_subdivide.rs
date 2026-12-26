@@ -214,3 +214,38 @@ fn stored_discontinuities_replace_the_curves_own() {
     }]);
     assert_eq!(at_two, vec![0.0, 1.0, 2.0, 2.5, 3.0]);
 }
+
+/// An edge's curve that a kernel file stores periodic is evaluated at any parameter, a
+/// period away from its range included, as the kernel evaluates it; an ordinary curve
+/// gives what its own evaluation gives.
+#[test]
+fn a_periodic_edge_curve_is_evaluated_a_period_away() {
+    use cw_brep::facet::edge::evaluate_curve;
+    let pts = [
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(1.0, 0.0, 0.0),
+        Point3::new(1.0, 1.0, 0.0),
+        Point3::new(0.0, 0.0, 0.0),
+    ];
+    let knots = [0.0, 0.0, 1.0, 2.0, 3.0, 3.0];
+    let plain = NurbsCurve3::create_non_rational(&pts, 1, &knots, false).expect("loop");
+    let wrapped = Curve3D::Nurbs(plain.clone().with_kernel_periodic(true));
+    let plain = Curve3D::Nurbs(plain);
+    for t in [0.25, 1.5, 2.75] {
+        let at = evaluate_curve(&wrapped, t, 1).expect("in range");
+        for k in [-2.0, 1.0, 3.0] {
+            let away = evaluate_curve(&wrapped, t + 3.0 * k, 1).expect("a period away");
+            assert!(away.point.distance_to(at.point) < 1e-12, "{t} {k}");
+            assert!((away.d1 - at.d1).length() < 1e-12);
+        }
+        let own = plain.evaluate(t, 1).expect("plain");
+        assert_eq!(
+            evaluate_curve(&plain, t, 1).expect("plain").point,
+            own.point
+        );
+    }
+    assert_eq!(
+        evaluate_curve(&plain, 4.0, 0).is_ok(),
+        plain.evaluate(4.0, 0).is_ok()
+    );
+}

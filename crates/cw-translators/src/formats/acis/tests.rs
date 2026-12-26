@@ -91,21 +91,25 @@ fn tube() -> BRepBody {
             surface: Surface::Plane(Plane::create(o, z * -1.0).unwrap()),
             same_sense: true,
             loops: vec![vec![c(0, false)], vec![c(2, true)]],
+            blend: None,
         },
         XFace {
             surface: Surface::Plane(Plane::create(Point3::new(0.0, 0.0, h), z).unwrap()),
             same_sense: true,
             loops: vec![vec![c(1, true)], vec![c(3, false)]],
+            blend: None,
         },
         XFace {
             surface: Surface::Cylinder(Cylinder::create(o, z, 2.0).unwrap()),
             same_sense: true,
             loops: vec![vec![c(0, true), c(4, true), c(1, false), c(4, false)]],
+            blend: None,
         },
         XFace {
             surface: Surface::Cylinder(Cylinder::create(o, z, 1.0).unwrap()),
             same_sense: false,
             loops: vec![vec![c(2, false), c(5, true), c(3, true), c(5, false)]],
+            blend: None,
         },
     ];
     let x = XBody {
@@ -452,16 +456,19 @@ fn half_turn_cylinder() -> BRepBody {
             surface: Surface::Cylinder(Cylinder::create(o, z, 2.0).unwrap()),
             same_sense: true,
             loops: vec![vec![c(0, true), c(2, true), c(1, false), c(2, false)]],
+            blend: None,
         },
         XFace {
             surface: Surface::Plane(Plane::create(Point3::new(0.0, 0.0, h), z).unwrap()),
             same_sense: true,
             loops: vec![vec![c(1, true)]],
+            blend: None,
         },
         XFace {
             surface: Surface::Plane(Plane::create(o, z * -1.0).unwrap()),
             same_sense: true,
             loops: vec![vec![c(0, false)]],
+            blend: None,
         },
     ];
     let x = XBody {

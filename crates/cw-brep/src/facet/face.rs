@@ -13,9 +13,9 @@ use cw_math::{Point2, Point3, Vector3};
 use cw_topology::{EdgeId, FaceId};
 
 use super::boundary::{BoundaryCoedge, WorkingFace, build_boundary};
-use super::degenerate::{mark_degenerate_loops, mark_short_edges};
+use super::degenerate::{at_edge_point, mark_degenerate_loops, mark_short_edges};
 use super::discontinuity::Discontinuity;
-use super::edge::{EdgeContext, EdgeFacetSettings, EdgePoint, facet_edge_in};
+use super::edge::{EdgeContext, EdgeFacetSettings, EdgePoint, evaluate_curve, facet_edge_in};
 use super::flip::{FaceFlip, flip_face_triangles};
 use super::grid::{Direction, GridSettings, analytic_scale, face_grid};
 use super::grid_lines::build_grids;
@@ -124,13 +124,18 @@ fn edge_points(
         // The edge's own parameters at its vertices, as the kernel takes them, when the
         // curve passes through the vertices there; otherwise the vertices' projections.
         let on = |t: f64, p: Point3| {
-            curve
-                .evaluate(t, 0)
+            evaluate_curve(curve, t, 0)
                 .is_ok_and(|d| d.point.distance_to(p) <= 1e-9 * p.as_vector().length().max(1.0))
         };
+        let fits =
+            |&(a, b): &(f64, f64)| on(a, p0) && on(b, p1) && (!closed || (b - a).abs() > 0.0);
+        // The kernel numbers an edge's points by the parameters the stored body gives its
+        // vertices (on a periodic curve these can lie a period away from the curve's
+        // range); otherwise by the edge's own range.
         let stated = e
-            .vertex_parameters()
-            .filter(|&(a, b)| on(a, p0) && on(b, p1) && (!closed || (b - a).abs() > 0.0));
+            .stored_parameters
+            .filter(fits)
+            .or_else(|| e.vertex_parameters().filter(fits));
         let (mut t0, mut t1) = match stated {
             Some(t) => t,
             None => (at(p0)?, at(p1)?),
@@ -291,6 +296,7 @@ fn facet_face(
         side(bb.max.x - bb.min.x) * side(bb.max.y - bb.min.y) * side(bb.max.z - bb.min.z);
     let loops = boundary_loops(body, face, points, edge_index)?;
     let mut wf = WorkingFace::new(surface, f.reversed, r);
+    wf.blend = f.stored_blend.as_deref();
     wf.needs_grid = r.grid_mode() != 0;
     build_boundary(&mut wf, &loops);
     let mut scale = (1.0, 1.0);
@@ -409,6 +415,9 @@ fn facet_face(
         };
         flip_face_triangles(&mut wf.mesh, true, scale, min, &flips);
     }
+    // The kernel's grading passes come next when the refinement asks for grading, but they
+    // are run with an edge-split threshold of 0 and never split an edge, so the setting
+    // changes no mesh and they are left out.
     // Before the mesh is handed on: positions current, collapsed edges flagged.
     mark_short_edges(&mut wf.mesh, &position);
     mark_degenerate_loops(&mut wf.mesh);
@@ -449,7 +458,13 @@ fn output(
                 let n = surface
                     .normal_at_parameter(uv)
                     .map_err(|_| FaceFacetError::Evaluation)?;
-                out.positions.push(e.point);
+                // A point of an edge's polyline is output where the edge has it.
+                let at_edge = at_edge_point(mesh, u) && !mesh.get(u).position_stale;
+                out.positions.push(if at_edge {
+                    mesh.get(u).position
+                } else {
+                    e.point
+                });
                 out.normals.push(if reversed { -n } else { n });
                 out.uvs.push(uv);
             }

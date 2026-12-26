@@ -324,6 +324,11 @@ pub struct Face {
     /// when it differs from `loops`: the order the faceter walks them, as the
     /// body's own kernel does. Empty when the loops are walked as they stand.
     pub stored_loop_order: Vec<u32>,
+    /// The exact parameterization of a rolling-ball blend whose surface is its fitted
+    /// spline, when the face was read from a stored body that records one: the faceter
+    /// gives boundary points their true parameters from it, as the kernel that wrote
+    /// the body does. `None` otherwise.
+    pub stored_blend: Option<Box<cw_geom::blend::RollingBall>>,
     /// True when the face's normal is opposite to its surface's normal
     /// (`BRepFace.isParamReversed`).
     pub reversed: bool,

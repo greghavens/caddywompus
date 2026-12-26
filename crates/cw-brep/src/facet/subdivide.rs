@@ -13,7 +13,7 @@
 //! same test, until the two walks meet.
 
 use super::discontinuity::{discontinuities, is_spline};
-use super::edge::EdgeFacetSettings;
+use super::edge::{EdgeFacetSettings, evaluate_curve};
 use cw_geom::Curve3D;
 use cw_math::Point3;
 use cw_math::eval::{CurveEvaluator, EvalError};
@@ -81,7 +81,7 @@ impl Sample {
 /// # Errors
 /// An evaluation failure.
 pub fn sample(curve: &Curve3D, t: f64) -> Result<Sample, EvalError> {
-    let d = curve.evaluate(t, 1)?;
+    let d = evaluate_curve(curve, t, 1)?;
     let v = [d.d1.x, d.d1.y, d.d1.z];
     Ok(Sample {
         point: [d.point.x, d.point.y, d.point.z],
@@ -92,7 +92,7 @@ pub fn sample(curve: &Curve3D, t: f64) -> Result<Sample, EvalError> {
 }
 
 fn position(curve: &Curve3D, t: f64) -> Result<Sample, EvalError> {
-    let p = curve.evaluate(t, 0)?.point;
+    let p = evaluate_curve(curve, t, 0)?.point;
     Ok(Sample {
         point: [p.x, p.y, p.z],
         t,

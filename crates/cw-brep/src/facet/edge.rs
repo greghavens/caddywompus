@@ -12,8 +12,8 @@
 //! subdivision.
 
 use cw_geom::Curve3D;
-use cw_math::Point3;
-use cw_math::eval::{CurveEvaluator, EvalError};
+use cw_math::eval::{CurveDerivatives, CurveEvaluator, EvalError};
+use cw_math::{Point3, Vector3};
 
 pub use super::subdivide::EdgeContext;
 use super::subdivide::{sample, subdivide_edge};
@@ -56,9 +56,34 @@ impl From<EvalError> for EdgeFacetError {
     }
 }
 
+/// The curve's point and derivatives up to `order` at `t`. The kernel evaluates a
+/// periodic curve at any parameter: one refused outside its range is evaluated there
+/// after moving `t` into the range by whole periods.
+///
+/// # Errors
+/// An evaluation failure.
+pub fn evaluate_curve(
+    curve: &Curve3D,
+    t: f64,
+    order: usize,
+) -> Result<CurveDerivatives<Point3, Vector3>, EvalError> {
+    match curve.evaluate(t, order) {
+        Err(e) => {
+            let r = curve.parameter_range();
+            match curve.period() {
+                Some(p) if p > 0.0 && r.start.is_finite() => {
+                    curve.evaluate(r.start + (t - r.start).rem_euclid(p), order)
+                }
+                _ => Err(e),
+            }
+        }
+        ok => ok,
+    }
+}
+
 fn point_at(curve: &Curve3D, t: f64) -> Result<EdgePoint, EvalError> {
     Ok(EdgePoint {
-        point: curve.evaluate(t, 0)?.point,
+        point: evaluate_curve(curve, t, 0)?.point,
         parameter: t,
     })
 }

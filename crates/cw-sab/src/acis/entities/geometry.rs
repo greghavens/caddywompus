@@ -162,7 +162,9 @@ pub fn trim_curve(curve: &Curve3D, p0: Point3, p1: Point3, closed: bool) -> Resu
                 // before it.
                 let a = n.extract(t0, range.end).map_err(fail)?;
                 let b = n.extract(range.start, t0).map_err(fail)?;
-                return Ok(Curve3D::Nurbs(join(&a, &b)?));
+                return Ok(Curve3D::Nurbs(
+                    join(&a, &b)?.with_kernel_periodic(n.is_kernel_periodic()),
+                ));
             }
             let t1 = curve
                 .parameter_at_point(p1)

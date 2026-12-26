@@ -115,6 +115,7 @@ fn parts() -> impl Strategy<Value = TopologyParts> {
                         stored_loop_order: Vec::new(),
                         reversed: false,
                         sides: cw_topology::FaceSides::Sheet,
+                        stored_blend: None,
                     })
                     .collect();
                 let shells: Vec<Shell> = raw_shells
@@ -281,6 +282,7 @@ fn valid_seed_reaches_dangling_face_through_partner() {
             stored_loop_order: Vec::new(),
             reversed: false,
             sides: cw_topology::FaceSides::Sheet,
+            stored_blend: None,
         }],
         shells: vec![Shell {
             faces: vec![FaceId::new(0)],

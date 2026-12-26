@@ -50,6 +50,9 @@ pub struct XFace {
     pub same_sense: bool,
     /// The loops, outer first; each runs with the face on its left.
     pub loops: Vec<Vec<XCoedge>>,
+    /// The exact parameterization of a rolling-ball blend whose surface is its fitted
+    /// spline, when the face was read from a stored body that records one.
+    pub blend: Option<cw_geom::blend::RollingBall>,
 }
 
 /// A shell.

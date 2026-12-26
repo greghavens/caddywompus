@@ -75,6 +75,7 @@ fn dangling_references_are_reported() {
             stored_loop_order: Vec::new(),
             reversed: false,
             sides: cw_topology::FaceSides::Sheet,
+            stored_blend: None,
         }],
         ..TopologyParts::default()
     };
