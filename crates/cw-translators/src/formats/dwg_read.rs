@@ -212,6 +212,8 @@ pub struct DwgDocument {
     pub objects: BTreeMap<u64, DwgObject>,
     /// File header variable section, including its framing.
     pub header: Vec<u8>,
+    /// DXF class names indexed by their file-specific object codes.
+    pub class_names: BTreeMap<u16, String>,
     /// Class definitions, including their framing.
     pub classes: Vec<u8>,
 }
@@ -368,6 +370,8 @@ pub fn read_dwg(file: &[u8]) -> Result<DwgDocument> {
         version,
         objects,
         header: s.remove("AcDb:Header").ok_or_else(invalid)?,
+        class_names: entity::class_names(s.get("AcDb:Classes").ok_or_else(invalid)?)
+            .unwrap_or_default(),
         classes: s.remove("AcDb:Classes").ok_or_else(invalid)?,
     })
 }

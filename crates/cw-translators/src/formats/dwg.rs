@@ -5466,11 +5466,7 @@ mod tests {
                         }
                     }
                 }
-                let expected: Vec<_> = db
-                    .entities
-                    .iter()
-                    .filter(|e| !matches!(e.kind, CadKind::Image { .. }))
-                    .collect();
+                let expected = &db.entities;
                 assert_eq!(model.len(), expected.len());
                 for (e, src) in model.iter().zip(expected) {
                     assert_eq!(e.kind, src.kind);

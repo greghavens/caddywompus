@@ -286,35 +286,76 @@ impl Bits<'_> {
     }
 }
 
+fn strings(data: &[u8], end: usize) -> Option<(Bits<'_>, usize)> {
+    let mut b = Bits {
+        data,
+        pos: end.checked_sub(1)?,
+    };
+    if b.bits(1)? == 0 {
+        return None;
+    }
+    let mut at = end.checked_sub(17)?;
+    b.pos = at;
+    let mut size = b.little(2)? as usize;
+    if size & 0x8000 != 0 {
+        at = at.checked_sub(16)?;
+        b.pos = at;
+        size = (size & 0x7fff) | ((b.little(2)? as usize) << 15);
+    }
+    b.pos = at.checked_sub(size)?;
+    Some((b, at))
+}
+
+fn string(b: &mut Bits<'_>, end: usize) -> Option<String> {
+    let n = b.short()?;
+    if b.pos + usize::from(n) * 16 > end {
+        return None;
+    }
+    let mut units = (0..n)
+        .map(|_| Some(b.little(2)? as u16))
+        .collect::<Option<Vec<_>>>()?;
+    if units.last() == Some(&0) {
+        units.pop();
+    }
+    String::from_utf16(&units).ok()
+}
+
+pub(super) fn class_names(section: &[u8]) -> Option<std::collections::BTreeMap<u16, String>> {
+    let offset = if super::word(section, 20)? == 0 {
+        24
+    } else {
+        20
+    };
+    let data = section.get(offset..)?;
+    let end = super::word(data, 0)? as usize;
+    let mut d = Bits { data, pos: 32 };
+    let last = d.short()?;
+    d.bits(17)?;
+    let (mut names, limit) = strings(data, end)?;
+    let stop = names.pos;
+    let mut classes = std::collections::BTreeMap::new();
+    for _ in 500..=last {
+        let id = d.short()?;
+        d.short()?;
+        string(&mut names, limit)?;
+        string(&mut names, limit)?;
+        let name = string(&mut names, limit)?;
+        d.bits(1)?;
+        d.short()?;
+        for _ in 0..5 {
+            d.long()?;
+        }
+        if d.pos > stop || classes.insert(id, name).is_some() {
+            return None;
+        }
+    }
+    Some(classes)
+}
+
 impl DwgObject {
     fn first_string(&self) -> Option<String> {
-        let mut b = Bits {
-            data: &self.body,
-            pos: self.handle_start.checked_sub(1)?,
-        };
-        if b.bits(1)? == 0 {
-            return None;
-        }
-        let mut at = self.handle_start.checked_sub(17)?;
-        b.pos = at;
-        let mut size = b.little(2)? as usize;
-        if size & 0x8000 != 0 {
-            at = at.checked_sub(16)?;
-            b.pos = at;
-            size = (size & 0x7fff) | ((b.little(2)? as usize) << 15);
-        }
-        b.pos = at.checked_sub(size)?;
-        let n = b.short()?;
-        if b.pos + usize::from(n) * 16 > at {
-            return None;
-        }
-        let mut units = (0..n)
-            .map(|_| Some(b.little(2)? as u16))
-            .collect::<Option<Vec<_>>>()?;
-        if units.last() == Some(&0) {
-            units.pop();
-        }
-        String::from_utf16(&units).ok()
+        let (mut b, at) = strings(&self.body, self.handle_start)?;
+        string(&mut b, at)
     }
     /// Symbol name of a block, layer, text style or linetype record.
     #[must_use]
@@ -430,19 +471,46 @@ impl DwgDocument {
         (owner == Space::Block(parent)).then_some(d)
     }
 
+    /// Raster definitions in the order used by image indices.
+    pub fn image_handles(&self) -> impl Iterator<Item = u64> + '_ {
+        self.objects.iter().filter_map(|(&key, o)| {
+            (self.class_names.get(&o.type_code)?.as_str() == "IMAGEDEF").then_some(key)
+        })
+    }
+
     /// Decode geometry, including block references, polyfaces and polylines
     /// with separately stored vertices. Unknown or unreadable records return `None`.
     #[must_use]
     pub fn entity(&self, handle: u64) -> Option<DwgEntity> {
         let obj = self.objects.get(&handle)?;
-        if !matches!(
-            obj.type_code,
-            1 | 7 | 0x10..=0x13 | 0x1b | 0x1d | 0x1f | 0x23 | 0x24 | 0x4d
-        ) {
+        let image = self
+            .class_names
+            .get(&obj.type_code)
+            .is_some_and(|n| n == "IMAGE");
+        if !image
+            && !matches!(
+                obj.type_code,
+                1 | 7 | 0x10..=0x13 | 0x1b | 0x1d | 0x1f | 0x23 | 0x24 | 0x4d
+            )
+        {
             return None;
         }
         let (mut d, mut h, space, layer, color, invisible) = self.streams(handle)?;
         let kind = match obj.type_code {
+            _ if image => {
+                d.long()?;
+                let origin = d.point()?;
+                let u = d.vector()?;
+                let v = d.vector()?;
+                let target = h.reference(handle)?;
+                let definition = self.image_handles().position(|k| k == target)?;
+                CadKind::Image {
+                    definition,
+                    origin,
+                    u,
+                    v,
+                }
+            }
             7 => {
                 let position = d.point()?;
                 let scale = match d.bits(2)? {
