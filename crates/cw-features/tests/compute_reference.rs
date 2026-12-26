@@ -3342,3 +3342,39 @@ mod untrim_compute {
         check(&bodies(&c)[0].1, false, 0., 6. * PI, [1, 2, 2]);
     }
 }
+
+#[test]
+fn web_extends_to_the_wall_and_changes_direction() {
+    use cw_features::{ValueInput, WebFeature, WebFeatures, add_web};
+    let mut c = Component::new();
+    let target = BodyId::new(0);
+    let cavity = block([-1.75, -1.75, 0.25], [1.75, 1.75, 3.]);
+    let shell =
+        cw_features::body_ops::boolean(&std_box(), &cavity, cw_brep::BooleanType::Difference)
+            .unwrap()
+            .unwrap();
+    c.register_body_geometry(target, shell);
+    let line =
+        cw_geom::Line3D::create(Point3::new(-1.75, 0., 1.5), Point3::new(1.75, 0., 1.5)).unwrap();
+    let curve = c.add_sketch_curve(cw_geom::Curve3D::Line(line));
+    c.register_sketch_curve_normal(curve, Vector3::Y);
+    let input = WebFeatures::create_input(vec![curve], ValueInput::Real(0.2), target).unwrap();
+    let id = add_web(&mut c, &input).unwrap();
+    let check_wall = |c: &Component, sign: f64| {
+        assert_eq!(c.result_bodies(id), &[target]);
+        check(&bodies(c)[0].1, true, 11.7875, 100.05, [15, 36, 24]);
+        let b = c.body_geometry(target).unwrap();
+        assert!(b.vertices().iter().any(|v| {
+            let p = b.vertex(*v).unwrap().point;
+            (p.z - 1.6).abs() < TOL && (p.y - sign * 1.75).abs() < TOL
+        }));
+    };
+    check_wall(&c, -1.);
+    c.roll_to(id).unwrap();
+    WebFeature::set_is_flipped(&mut c, id, true).unwrap();
+    check_wall(&c, 1.);
+    WebFeature::set_distance_extent(&mut c, id, Some(ValueInput::Real(1.))).unwrap();
+    check(&bodies(&c)[0].1, true, 11.2625, 96.5, [15, 36, 24]);
+    WebFeature::set_to_next_extent(&mut c, id).unwrap();
+    check_wall(&c, 1.);
+}

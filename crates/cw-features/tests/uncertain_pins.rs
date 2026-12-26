@@ -9688,27 +9688,13 @@ fn unstitch_untrim_unresolved_faces() {
     }
 }
 
-/// CF-221: web has no compute seam — the model records the curve array,
-/// thickness and target-body handle; the web body needs the chain grouping (a
-/// kernel property, CF-197) and resolved geometry (the rib wrapper,
-/// the tweak-reblend rib draft, the planar-wire offset).
+/// CF-221: A valid sketch without a registered target has no volume result.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn web_have_no_compute() {
-    use cw_features::{WebFeatures, add_web};
-    use cw_topology::BodyId;
-
+fn web_without_target_geometry() {
     let mut comp = Component::new();
-    // The web creation has no argument checks at this layer; the curve list
-    // may be empty.
-    let web = WebFeatures::create_input(vec![], ValueInput::Real(0.5), BodyId::new(7)).unwrap();
-    let id = add_web(&mut comp, &web).unwrap();
-
-    comp.roll_to(id).unwrap();
-    assert!(
-        comp.computed(id).is_none(),
-        "the compute layer models no web"
-    );
+    let input = web_input(&mut comp);
+    let id = cw_features::add_web(&mut comp, &input).unwrap();
+    assert!(comp.computed(id).is_none());
 }
 
 /// CF-222: the four direct-edit families with a feature class (OffsetFaces,
