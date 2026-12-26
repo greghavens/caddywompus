@@ -51,7 +51,7 @@ impl PdfExportOptions {
     /// Set true size (1) or a magnification.
     pub fn set_scale_factor(&mut self, v: f64) -> Result<(), EcadError> {
         if !(0.001..=1000.).contains(&v) {
-            return Err(EcadError::validation("invalid scale"));
+            return Err(EcadError::caller("invalid scale"));
         }
         self.scale = v;
         Ok(())
@@ -64,7 +64,7 @@ impl PdfExportOptions {
     pub fn set_page_limit(&mut self, v: i32) -> Result<(), EcadError> {
         self.limit = v
             .try_into()
-            .map_err(|_| EcadError::validation("negative page limit"))?;
+            .map_err(|_| EcadError::caller("negative page limit"))?;
         Ok(())
     }
 }
@@ -74,7 +74,7 @@ fn error(e: impl ToString) -> EcadError {
 impl ExportOptions for PdfExportOptions {
     fn write(&self, file: &EagleFile) -> Result<(), EcadError> {
         if self.output_path.as_os_str().is_empty() {
-            return Err(EcadError::validation("missing PDF destination"));
+            return Err(EcadError::caller("missing PDF destination"));
         }
         let doc = self.render(file)?;
         std::fs::write(&self.output_path, doc.to_bytes().map_err(error)?).map_err(error)
@@ -187,7 +187,7 @@ fn paint(c: &mut Canvas<'_>, plot: &Plot, layers: &Layers) {
 impl PdfExportOptions {
     fn render(&self, file: &EagleFile) -> Result<PdfDocument, EcadError> {
         if file.kind() != Some(self.kind) {
-            return Err(EcadError::validation("wrong drawing type"));
+            return Err(EcadError::caller("wrong drawing type"));
         }
         let mut layers = Layers::new();
         if let Some(list) = file.drawing().and_then(|d| d.child("layers")) {
@@ -226,7 +226,7 @@ impl PdfExportOptions {
             }
         }
         if doc.page_count() == 0 {
-            return Err(EcadError::validation("no printable sheet"));
+            return Err(EcadError::caller("no printable sheet"));
         }
         Ok(doc)
     }

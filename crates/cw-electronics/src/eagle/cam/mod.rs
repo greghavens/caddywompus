@@ -16,7 +16,7 @@ use std::{
 };
 type Result<T> = std::result::Result<T, EcadError>;
 fn err(e: impl ToString) -> EcadError {
-    EcadError::validation(&e.to_string())
+    EcadError::caller(e.to_string())
 }
 fn timestamp() -> String {
     chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()

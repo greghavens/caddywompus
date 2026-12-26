@@ -73,7 +73,7 @@ impl ExportOptions for EagleExportOptions {
     fn write(&self, file: &EagleFile) -> Result<(), EcadError> {
         let options = self;
         if file.kind() != Some(options.kind) || options.output_path.as_os_str().is_empty() {
-            return Err(EcadError::validation(
+            return Err(EcadError::caller(
                 "invalid EAGLE export destination or drawing type",
             ));
         }
@@ -591,7 +591,7 @@ fn converted(src: &EagleFile, kind: DrawingKind) -> Result<XmlDocument, EcadErro
     let d = doc
         .root
         .child_mut("drawing")
-        .ok_or_else(|| EcadError::validation("missing drawing"))?;
+        .ok_or_else(|| EcadError::caller("missing drawing"))?;
     let legacy = src
         .version()
         .split('.')

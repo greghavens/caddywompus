@@ -1,5 +1,5 @@
 //! Placement tables and grouped schematic parts.
-use super::super::plot::{mirror, rot, xy};
+use super::super::plot::{mirror, named, rot, transform, xy};
 use super::*;
 use std::collections::BTreeMap;
 fn value<'a>(e: &'a E, variant: &str) -> Option<&'a str> {
@@ -27,7 +27,31 @@ pub(super) fn placement(board: &E, back: bool, variant: &str, sep: char) -> Stri
         let Some(val) = value(e, variant) else {
             continue;
         };
-        let (x, y) = xy(e);
+        let mut center = xy(e);
+        if let Some(package) = named(board, "libraries", e.attr("library"))
+            .and_then(|l| named(l, "packages", e.attr("package")))
+        {
+            let mut lo = (f64::INFINITY, f64::INFINITY);
+            let mut hi = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+            for pad in package
+                .elements()
+                .filter(|v| matches!(v.name.as_str(), "pad" | "smd"))
+            {
+                let (x, y) = xy(pad);
+                lo = (lo.0.min(x), lo.1.min(y));
+                hi = (hi.0.max(x), hi.1.max(y));
+            }
+            if lo.0.is_finite() {
+                center = transform(
+                    ((lo.0 + hi.0) / 2., (lo.1 + hi.1) / 2.),
+                    center,
+                    rot(e),
+                    back,
+                )
+            }
+        }
+        let mm = |v: f64| (v * 320000.).round() * (1. / 320000.);
+        let (x, y) = (mm(center.0), mm(center.1));
         let angle = rot(e).to_degrees();
         let name = e.attr("name").unwrap_or_default();
         let package = e.attr("package").unwrap_or_default();
