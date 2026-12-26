@@ -33,6 +33,7 @@
 
 pub mod attributes;
 pub mod board;
+pub mod bsdl;
 pub mod builtin;
 pub mod bus;
 pub use cw_clipper::clipper;
