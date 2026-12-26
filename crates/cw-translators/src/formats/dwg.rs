@@ -5469,15 +5469,7 @@ mod tests {
                 let expected: Vec<_> = db
                     .entities
                     .iter()
-                    .filter(|e| {
-                        !matches!(
-                            e.kind,
-                            CadKind::Polyline3d { .. }
-                                | CadKind::PolyfaceMesh { .. }
-                                | CadKind::Insert { .. }
-                                | CadKind::Image { .. }
-                        )
-                    })
+                    .filter(|e| !matches!(e.kind, CadKind::Image { .. }))
                     .collect();
                 assert_eq!(model.len(), expected.len());
                 for (e, src) in model.iter().zip(expected) {

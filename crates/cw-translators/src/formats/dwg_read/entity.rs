@@ -327,10 +327,7 @@ impl DwgObject {
 }
 
 impl DwgDocument {
-    /// Decode a line, circle, arc, ellipse, spline, point, lightweight polyline,
-    /// solid or text. Other classes and unreadable records return `None`.
-    #[must_use]
-    pub fn entity(&self, handle: u64) -> Option<DwgEntity> {
+    fn streams(&self, handle: u64) -> Option<(Bits<'_>, Bits<'_>, Space, u64, CadColor, bool)> {
         let obj = self.objects.get(&handle)?;
         let mut d = Bits {
             data: &obj.body,
@@ -372,10 +369,15 @@ impl DwgDocument {
             d.long()?;
         }
         d.number()?;
-        d.bits(17)?;
+        let mut style_refs = 0;
+        for _ in 0..3 {
+            style_refs += usize::from(d.bits(2)? == 3);
+        }
+        d.bits(8)?;
+        style_refs += d.bits(3)?.count_ones() as usize;
         let invisible = d.short()? & 1 != 0;
         d.bits(8)?;
-        let kind = d.geometry(obj, self.version)?;
+
         if d.pos > obj.handle_start {
             return None;
         }
@@ -398,9 +400,119 @@ impl DwgDocument {
         if enc & 0x4000 != 0 {
             h.handle()?;
         }
+        let layer = h.reference(handle)?;
+        for _ in 0..style_refs {
+            h.handle()?;
+        }
+        if d.pos > obj.handle_start {
+            return None;
+        }
+        Some((d, h, space, layer, color, invisible))
+    }
+
+    /// Definition handles in the order used by decoded insert indices.
+    pub fn block_handles(&self) -> impl Iterator<Item = u64> + '_ {
+        self.objects.iter().filter_map(|(&key, o)| {
+            if o.type_code != 0x31 {
+                return None;
+            }
+            let name = o.symbol_name()?.to_ascii_lowercase();
+            (name != "*model_space" && !name.starts_with("*paper_space")).then_some(key)
+        })
+    }
+
+    fn child(&self, id: u64, parent: u64, ty: u16) -> Option<Bits<'_>> {
+        let o = self.objects.get(&id)?;
+        if o.type_code != ty {
+            return None;
+        }
+        let (d, _, owner, ..) = self.streams(id)?;
+        (owner == Space::Block(parent)).then_some(d)
+    }
+
+    /// Decode geometry, including block references, polyfaces and polylines
+    /// with separately stored vertices. Unknown or unreadable records return `None`.
+    #[must_use]
+    pub fn entity(&self, handle: u64) -> Option<DwgEntity> {
+        let obj = self.objects.get(&handle)?;
+        if !matches!(
+            obj.type_code,
+            1 | 7 | 0x10..=0x13 | 0x1b | 0x1d | 0x1f | 0x23 | 0x24 | 0x4d
+        ) {
+            return None;
+        }
+        let (mut d, mut h, space, layer, color, invisible) = self.streams(handle)?;
+        let kind = match obj.type_code {
+            7 => {
+                let position = d.point()?;
+                let scale = match d.bits(2)? {
+                    0 => {
+                        let x = d.raw()?;
+                        [x, d.delta(x)?, d.delta(x)?]
+                    }
+                    1 => [1., d.delta(1.)?, d.delta(1.)?],
+                    2 => [d.raw()?; 3],
+                    _ => [1.; 3],
+                };
+                let rotation = d.number()?;
+                let normal = d.vector()?;
+                let target = h.reference(handle)?;
+                let block = self.block_handles().position(|k| k == target)?;
+                CadKind::Insert {
+                    block,
+                    position,
+                    scale,
+                    rotation,
+                    normal,
+                }
+            }
+            0x10 => {
+                d.bits(8)?;
+                let closed = d.bits(8)? & 1 != 0;
+                let n = d.long()?;
+                let mut points = Vec::new();
+                for _ in 0..n {
+                    let mut c = self.child(h.reference(handle)?, handle, 0x0b)?;
+                    c.bits(8)?;
+                    points.push(c.point()?);
+                }
+                CadKind::Polyline3d { points, closed }
+            }
+            0x1d => {
+                let nv = usize::from(d.short()?);
+                let nf = usize::from(d.short()?);
+                if d.long()? != nv + nf {
+                    return None;
+                }
+                let mut vertices = Vec::new();
+                let mut faces = Vec::new();
+                for _ in 0..nv {
+                    let mut c = self.child(h.reference(handle)?, handle, 0x0d)?;
+                    c.bits(8)?;
+                    vertices.push(c.point()?);
+                }
+                for _ in 0..nf {
+                    let mut c = self.child(h.reference(handle)?, handle, 0x0e)?;
+                    let mut f = [0; 4];
+                    for (i, v) in f.iter_mut().enumerate() {
+                        let idx = (c.short()? as i16).unsigned_abs();
+                        if usize::from(idx) > nv || idx == 0 && i < 3 {
+                            return None;
+                        }
+                        *v = u32::from(idx);
+                    }
+                    faces.push(f);
+                }
+                CadKind::PolyfaceMesh { vertices, faces }
+            }
+            _ => d.geometry(obj, self.version)?,
+        };
+        if d.pos > obj.handle_start {
+            return None;
+        }
         Some(DwgEntity {
             space,
-            layer: h.reference(handle)?,
+            layer,
             color,
             invisible,
             kind,
