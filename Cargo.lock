@@ -2083,6 +2083,7 @@ dependencies = [
  "cw-textcmd",
  "cw-topology",
  "cw-units",
+ "cw-zip",
  "earcutr",
  "eframe",
  "jiff",

@@ -433,9 +433,44 @@ impl Shell {
         launch: &cw_platform::launch::Launch,
         prompter: &mut dyn Prompter,
     ) {
-        for path in &launch.files {
-            self.open_file(path, prompter);
+        for (index, path) in launch.files.iter().enumerate() {
+            if launch.recipes.contains(&index) {
+                let result = self.open_recipe(path);
+                self.report_result("Open", result);
+            } else {
+                self.open_file(path, prompter);
+            }
         }
+    }
+
+    fn open_recipe(&mut self, path: &std::path::Path) -> crate::error::AppResult<()> {
+        let bytes =
+            std::fs::read(path).map_err(|e| crate::error::AppError::bad_call(e.to_string()))?;
+        let import = cw_design::recipe::import_zip(&bytes)?;
+        let docs = &mut self.app.documents;
+        let previous = docs
+            .new_scene
+            .replace(crate::camera::SceneOrientation::z_up());
+        let id = docs.add(import.design);
+        docs.new_scene = previous;
+        let doc = docs.get_mut(id).expect("newly added document");
+        if !import.name.is_empty() {
+            doc.set_name(&import.name)?;
+        }
+        let bounds = doc
+            .design()
+            .solid_bodies()
+            .iter()
+            .map(cw_brep::BRepBody::bounding_box)
+            .reduce(|mut a, b| {
+                a.combine(&b);
+                a
+            });
+        if let Some(b) = bounds {
+            doc.camera.fit_box(b.min, b.max, self.rect.aspect());
+        }
+        self.app.sync_workspace();
+        Ok(())
     }
 
     /// A shell over an application.
@@ -1011,6 +1046,44 @@ mod tests {
         fn save_path(&mut self, _: &str) -> Option<PathBuf> {
             None
         }
+    }
+
+    #[test]
+    fn opening_a_local_recipe_uses_its_name_and_z_up_only_for_this_document() {
+        use crate::camera::SceneOrientation;
+        use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
+        use cw_math::{Point3, Vector3};
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("bundle.zip");
+        let bounds =
+            OrientedBoundingBox3D::create(Point3::ORIGIN, Vector3::X, Vector3::Y, 2., 2., 2.)
+                .unwrap();
+        let body = TemporaryBRepManager::get().create_box(&bounds).unwrap();
+        let smb = cw_brep::bodies_to_bytes(&[body]).unwrap();
+        let mut zip = cw_zip::ArchiveBuilder::new();
+        zip.add_file("test.smb", &smb).unwrap();
+        zip.add_file("recipe.json",br#"{"features":[{"id":"a","type":"importedBody","data":{"index":0,"color":[1,0.5,0,1]}}],"recipe":[["a"]]}"#).unwrap();
+        std::fs::write(&path, zip.to_vec(Default::default()).unwrap()).unwrap();
+        let mut shell = Shell::new(Application::start(None));
+        shell.app.documents.new_scene = Some(SceneOrientation::y_up());
+        let arg = format!(
+            "fusion360://command=open&privateInfo=Tinkercad&file=file://{}",
+            path.display()
+        );
+        let launch = cw_platform::launch::Launch::parse(&[arg], false);
+        shell.open_launch_files(&launch, &mut NoAnswers);
+        let doc = shell.app.documents.active().unwrap();
+        assert_eq!(doc.name(), "test");
+        assert!(!doc.is_saved());
+        assert_eq!(doc.scene, SceneOrientation::z_up());
+        assert_eq!(
+            shell.app.documents.new_scene,
+            Some(SceneOrientation::y_up())
+        );
+        assert_eq!(doc.design().solid_bodies().len(), 1);
+        std::fs::write(&path, b"bad archive").unwrap();
+        shell.open_launch_files(&launch, &mut NoAnswers);
+        assert_eq!(shell.app.documents.active().unwrap().name(), "test");
     }
 
     #[test]
