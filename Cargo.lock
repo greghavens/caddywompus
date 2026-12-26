@@ -2196,6 +2196,7 @@ dependencies = [
  "cw-math",
  "cw-nurbs",
  "cw-translators",
+ "cw-units",
  "cw-zip",
  "fancy-regex",
  "kurbo",

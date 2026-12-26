@@ -55,6 +55,7 @@ pub mod module;
 pub mod names;
 pub mod net;
 pub mod outline;
+pub mod pkggen;
 pub mod primitives;
 pub mod ring;
 pub mod rtree;
