@@ -2,6 +2,7 @@
 mod attributes;
 mod brep;
 mod occurrences;
+mod sketch;
 use super::*;
 use cw_design::{
     Design, DesignResult,
@@ -10,6 +11,7 @@ use cw_design::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Target {
+    Sketch(sketch::Item),
     Attributes(attributes::Owner),
     Attribute(cw_design::attributes::AttributeKey),
     Document,
@@ -28,6 +30,7 @@ use Target as T;
 impl Target {
     fn class(self) -> &'static str {
         match self {
+            T::Sketch(item) => item.class(),
             T::Attributes(_) => "cw::core::Attributes",
             T::Attribute(_) => "cw::core::Attribute",
             T::Document => "cw::core::Document",
@@ -60,6 +63,7 @@ impl ApiObject for Handle {
     fn is_valid(&self) -> bool {
         access(Some(self.0), |d| {
             Ok(match self.1 {
+                T::Sketch(item) => item.live(d),
                 T::Attributes(owner) => d.attributes(&owner.into()).is_ok(),
                 T::Attribute(key) => d.attribute_value(key).is_ok(),
                 T::Component(key) | T::Bodies(key) => d.component_name(key).is_ok(),
@@ -116,6 +120,9 @@ pub(super) fn active(document: bool) -> BindingResult<ApiValue> {
 
 fn list(d: &Design, t: Target) -> DesignResult<Vec<Target>> {
     Ok(match t {
+        T::Sketch(sketch::Item::Results(key)) => {
+            d.feature_bodies(key)?.into_iter().map(T::Body).collect()
+        }
         T::Components => d.all_components().into_iter().map(T::Component).collect(),
         T::Bodies(key) => d.component_bodies(key)?.into_iter().map(T::Body).collect(),
         T::Users => d
@@ -365,6 +372,7 @@ pub(super) fn classes() -> Vec<ClassDef> {
             ],
         ),
     ];
+    sketch::install(&mut classes);
     brep::install(&mut classes);
     occurrences::install(&mut classes);
     attributes::install(&mut classes);

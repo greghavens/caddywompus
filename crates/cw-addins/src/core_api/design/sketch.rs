@@ -1,0 +1,498 @@
+//! Placed sketches, live curve and profile collections and simple extrusions.
+use super::*;
+use crate::core_api::geometry::{Geometry, arg, wrap};
+use crate::dispatch::VectorValue;
+use cw_design::{construction::OriginItem, sketch_edits::SketchCurveInput, types::EntryKind};
+use cw_math::Point3;
+use cw_sketch::CurveKind;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Item {
+    Plane(ComponentKey, OriginItem),
+    Sketches(ComponentKey),
+    Sketch(EntryKey),
+    Curves(EntryKey, Option<CurveKind>),
+    Curve(EntryKey, usize, CurveKind),
+    Profiles(EntryKey),
+    Profile(EntryKey, usize),
+    Features(ComponentKey),
+    Extrudes(ComponentKey),
+    Extrude(EntryKey),
+    Results(EntryKey),
+}
+use Item::*;
+const SKETCH: &str = "cw::fusion::Sketch";
+const PLANE: &str = "cw::fusion::ConstructionPlane";
+const PROFILE: &str = "cw::fusion::Profile";
+const LINE: &str = "cw::fusion::SketchLine";
+const CIRCLE: &str = "cw::fusion::SketchCircle";
+const CURVE: &str = "cw::fusion::SketchCurve";
+const LINES: &str = "cw::fusion::SketchLines";
+const CIRCLES: &str = "cw::fusion::SketchCircles";
+const EXTRUDE: &str = "cw::fusion::ExtrudeFeature";
+impl Item {
+    pub(super) fn class(self) -> &'static str {
+        match self {
+            Plane(..) => PLANE,
+            Sketches(_) => "cw::fusion::Sketches",
+            Sketch(_) => SKETCH,
+            Curves(_, Some(CurveKind::Line)) => LINES,
+            Curves(_, Some(CurveKind::Circle)) => CIRCLES,
+            Curves(..) => "cw::fusion::SketchCurves",
+            Curve(_, _, CurveKind::Line) => LINE,
+            Curve(_, _, CurveKind::Circle) => CIRCLE,
+            Curve(..) => CURVE,
+            Profiles(_) => "cw::fusion::Profiles",
+            Profile(..) => PROFILE,
+            Features(_) => "cw::fusion::Features",
+            Extrudes(_) => "cw::fusion::ExtrudeFeatures",
+            Extrude(_) => EXTRUDE,
+            Results(_) => "cw::fusion::BRepBodies",
+        }
+    }
+    pub(super) fn live(self, d: &Design) -> bool {
+        match self {
+            Plane(k, _) | Sketches(k) | Features(k) | Extrudes(k) => d.component_name(k).is_ok(),
+            Curve(k, id, _) => curve(d, k, id).is_ok(),
+            Profile(k, i) => d.sketch_profile_count(k).is_ok_and(|n| i < n),
+            Sketch(k) | Curves(k, _) | Profiles(k) | Extrude(k) | Results(k) => {
+                d.entry_kind(k).is_some()
+            }
+        }
+    }
+}
+fn curve(d: &Design, key: EntryKey, id: usize) -> DesignResult<(usize, bool)> {
+    d.sketch_curves(key)?
+        .into_iter()
+        .find_map(|(item, index, _, flag)| (id == item).then_some((index, flag)))
+        .ok_or_else(|| cw_design::DesignError::bad_call("deleted sketch curve"))
+}
+fn item(d: &Design, s: Item) -> ApiValue {
+    value(d, T::Sketch(s))
+}
+fn on<R>(o: &ObjRef, f: impl FnOnce(&mut Design, Item) -> DesignResult<R>) -> BindingResult<R> {
+    with(o, |d, t| {
+        let T::Sketch(s) = t else { unreachable!() };
+        f(d, s)
+    })
+}
+fn input(a: &ApiValue) -> BindingResult<Item> {
+    let handle = downcast::<Handle>(a.as_object().ok_or_else(invalid)?, "sketch object")?;
+    let T::Sketch(s) = handle.1 else {
+        return Err(invalid());
+    };
+    access(Some(handle.0), |_| Ok(s))
+}
+fn origin(o: &ObjRef, which: OriginItem) -> BindingResult<ApiValue> {
+    with(o, |d, t| {
+        let T::Component(c) = t else { unreachable!() };
+        Ok(item(d, Plane(c, which)))
+    })
+}
+fn objects(d: &Design, s: Item) -> DesignResult<Vec<Item>> {
+    Ok(match s {
+        Sketches(c) => d
+            .component_entries(c)?
+            .into_iter()
+            .filter(|&k| matches!(d.entry_kind(k), Some(EntryKind::Sketch)))
+            .map(Sketch)
+            .collect(),
+        Extrudes(c) => d
+            .component_entries(c)?
+            .into_iter()
+            .filter(|&k| {
+                matches!(
+                    d.entry_kind(k),
+                    Some(EntryKind::Feature(cw_features::FeatureClass::Extrude))
+                )
+            })
+            .map(Extrude)
+            .collect(),
+        Curves(k, filter) => d
+            .sketch_curves(k)?
+            .into_iter()
+            .filter_map(|(id, _, kind, _)| {
+                filter
+                    .is_none_or(|f| f == kind)
+                    .then_some(Curve(k, id, kind))
+            })
+            .collect(),
+        Profiles(k) => (0..d.sketch_profile_count(k)?)
+            .map(|i| Profile(k, i))
+            .collect(),
+        _ => unreachable!(),
+    })
+}
+fn collection_members(ty: &'static str) -> Vec<MemberDef> {
+    vec![
+        prop("count", "int", |o| {
+            on(o, |d, s| Ok(ApiValue::Int(objects(d, s)?.len() as i64)))
+        }),
+        method(
+            "item",
+            vec![Param::new("index", ParamType::Int)],
+            ty,
+            |o, a| {
+                on(o, |d, s| {
+                    let list = objects(d, s)?;
+                    Ok(index_of(&a[0])
+                        .and_then(|i| list.get(i))
+                        .map_or(ApiValue::None, |s| item(d, *s)))
+                })
+            },
+        ),
+    ]
+}
+fn create_curve(d: &Design, k: EntryKey, index: usize) -> DesignResult<ApiValue> {
+    let (id, _, kind, _) = d
+        .sketch_curves(k)?
+        .into_iter()
+        .find(|(_, i, _, _)| *i == index)
+        .ok_or_else(|| cw_design::DesignError::bad_call("missing new curve"))?;
+    Ok(item(d, Curve(k, id, kind)))
+}
+fn point(name: &'static str) -> Param {
+    Param::new(name, object(Point3::CLASS))
+}
+fn point_arg(a: &ApiValue) -> BindingResult<[f64; 3]> {
+    Ok(arg::<Point3>(a)?.as_array())
+}
+fn rectangle(o: &ObjRef, a: &[ApiValue], center: bool) -> BindingResult<ApiValue> {
+    let mut p = point_arg(&a[0])?;
+    let q = point_arg(&a[1])?;
+    if center {
+        p = [2. * p[0] - q[0], 2. * p[1] - q[1], p[2]];
+    }
+    let points = [p, [q[0], p[1], p[2]], q, [p[0], q[1], p[2]]];
+    let edges = [0, 1, 2, 3].map(|i| SketchCurveInput::Line {
+        start: points[i],
+        end: points[(i + 1) % 4],
+    });
+    on(o, |d, s| {
+        let Curves(k, _) = s else { unreachable!() };
+        let first = d.add_sketch_curve_inputs(k, &edges, "create rectangle")?;
+        let items = (first..first + 4)
+            .map(|index| create_curve(d, k, index))
+            .collect::<DesignResult<_>>()?;
+        Ok(ApiValue::Vector(VectorValue {
+            element: "SketchLine".into(),
+            items,
+        }))
+    })
+}
+fn curves() -> Vec<ClassDef> {
+    let mut all = collection_members("cw.fusion.SketchCurve");
+    all.extend([
+        prop("sketchLines", "cw.fusion.SketchLines", |o| {
+            on(o, |d, s| {
+                let Curves(k, _) = s else { unreachable!() };
+                Ok(item(d, Curves(k, Some(CurveKind::Line))))
+            })
+        }),
+        prop("sketchCircles", "cw.fusion.SketchCircles", |o| {
+            on(o, |d, s| {
+                let Curves(k, _) = s else { unreachable!() };
+                Ok(item(d, Curves(k, Some(CurveKind::Circle))))
+            })
+        }),
+    ]);
+    let mut lines = collection_members("cw.fusion.SketchLine");
+    lines.extend([
+        method(
+            "addByTwoPoints",
+            vec![point("startPoint"), point("endPoint")],
+            "cw.fusion.SketchLine",
+            |o, a| {
+                let (start, end) = (point_arg(&a[0])?, point_arg(&a[1])?);
+                on(o, |d, s| {
+                    let Curves(k, _) = s else { unreachable!() };
+                    let i = d.add_sketch_line(k, start, end)?;
+                    create_curve(d, k, i)
+                })
+            },
+        ),
+        method(
+            "addTwoPointRectangle",
+            vec![point("pointOne"), point("pointTwo")],
+            "cw.fusion.SketchLine[]",
+            |o, a| rectangle(o, a, false),
+        ),
+        method(
+            "addCenterPointRectangle",
+            vec![point("centerPoint"), point("cornerPoint")],
+            "cw.fusion.SketchLine[]",
+            |o, a| rectangle(o, a, true),
+        ),
+    ]);
+    let mut circles = collection_members("cw.fusion.SketchCircle");
+    circles.push(method(
+        "addByCenterRadius",
+        vec![point("centerPoint"), Param::new("radius", ParamType::Float)],
+        "cw.fusion.SketchCircle",
+        |o, a| {
+            let center = point_arg(&a[0])?;
+            on(o, |d, s| {
+                let Curves(k, _) = s else { unreachable!() };
+                let i = d.add_sketch_circle(k, center, a[1].as_float())?;
+                create_curve(d, k, i)
+            })
+        },
+    ));
+    vec![
+        class("cw::fusion::SketchCurves", Some(BASE), all),
+        class(LINES, Some(BASE), lines),
+        class(CIRCLES, Some(BASE), circles),
+        class(
+            CURVE,
+            Some(BASE),
+            vec![
+                prop("parentSketch", "cw.fusion.Sketch", |o| {
+                    on(o, |d, s| {
+                        let Curve(k, ..) = s else { unreachable!() };
+                        Ok(item(d, Sketch(k)))
+                    })
+                }),
+                prop_rw(
+                    "isConstruction",
+                    "bool",
+                    |o| {
+                        on(o, |d, s| {
+                            let Curve(k, id, _) = s else { unreachable!() };
+                            Ok(ApiValue::Bool(curve(d, k, id)?.1))
+                        })
+                    },
+                    ParamType::Bool,
+                    |o, v| {
+                        on(o, |d, s| {
+                            let Curve(k, id, _) = s else { unreachable!() };
+                            d.set_sketch_curve_construction(k, curve(d, k, id)?.0, v.as_bool())
+                        })
+                    },
+                ),
+                method("deleteMe", vec![], "bool", |o, _| {
+                    on(o, |d, s| {
+                        let Curve(k, id, _) = s else { unreachable!() };
+                        d.delete_sketch_curves(k, &[curve(d, k, id)?.0])?;
+                        Ok(ApiValue::Bool(true))
+                    })
+                }),
+            ],
+        ),
+        class(LINE, Some(CURVE), vec![]),
+        class(CIRCLE, Some(CURVE), vec![]),
+    ]
+}
+fn entry_name() -> MemberDef {
+    prop_rw(
+        "name",
+        "str",
+        |o| {
+            on(o, |d, s| {
+                let (Sketch(k) | Extrude(k)) = s else {
+                    unreachable!()
+                };
+                d.entry_name(k).map(ApiValue::Str)
+            })
+        },
+        ParamType::Str,
+        |o, v| {
+            on(o, |d, s| {
+                let (Sketch(k) | Extrude(k)) = s else {
+                    unreachable!()
+                };
+                d.set_entry_name(k, v.as_str()).map(drop)
+            })
+        },
+    )
+}
+fn active(d: &Design, c: ComponentKey) -> DesignResult<()> {
+    if c != d.active_component() {
+        return Err(cw_design::DesignError::bad_call("inactive component"));
+    }
+    Ok(())
+}
+pub(super) fn install(classes: &mut Vec<ClassDef>) {
+    let c = classes
+        .iter_mut()
+        .find(|c| c.class_type == "cw::fusion::Component")
+        .unwrap();
+    c.members.extend([
+        prop("xYConstructionPlane", "cw.fusion.ConstructionPlane", |o| {
+            origin(o, OriginItem::XyPlane)
+        }),
+        prop("xZConstructionPlane", "cw.fusion.ConstructionPlane", |o| {
+            origin(o, OriginItem::XzPlane)
+        }),
+        prop("yZConstructionPlane", "cw.fusion.ConstructionPlane", |o| {
+            origin(o, OriginItem::YzPlane)
+        }),
+        prop("sketches", "cw.fusion.Sketches", |o| {
+            with(o, |d, t| {
+                let T::Component(c) = t else { unreachable!() };
+                Ok(item(d, Sketches(c)))
+            })
+        }),
+        prop("features", "cw.fusion.Features", |o| {
+            with(o, |d, t| {
+                let T::Component(c) = t else { unreachable!() };
+                Ok(item(d, Features(c)))
+            })
+        }),
+    ]);
+    let mut sketches = collection_members("cw.fusion.Sketch");
+    sketches.push(method(
+        "add",
+        vec![Param::new("planarEntity", object(PLANE))],
+        "cw.fusion.Sketch",
+        |o, a| {
+            let Plane(source, which) = input(&a[0])? else {
+                return Err(invalid());
+            };
+            on(o, |d, s| {
+                let Sketches(c) = s else { unreachable!() };
+                active(d, c)?;
+                let plane = d.origin_construction(source, which)?;
+                let k = d.add_sketch_on_plane(None, &plane)?;
+                Ok(item(d, Sketch(k)))
+            })
+        },
+    ));
+    let mut extrudes = collection_members("cw.fusion.ExtrudeFeature");
+    extrudes.push(method(
+        "addSimple",
+        vec![
+            Param::new("profile", object(PROFILE)),
+            Param::new("distance", object("cw::core::ValueInput")),
+            Param::new("operation", ParamType::Int),
+        ],
+        "cw.fusion.ExtrudeFeature",
+        |o, a| {
+            let Profile(k, index) = input(&a[0])? else {
+                return Err(invalid());
+            };
+            let distance =
+                match &downcast::<Input>(a[1].as_object().ok_or_else(invalid)?, "ValueInput")?.0 {
+                    ValueInput::Expression(expr) => expr.clone(),
+                    ValueInput::Real(cm) => format!("{cm} cm"),
+                    ValueInput::Boolean(_) => {
+                        return Err(BindingError::Type("expected a distance".into()));
+                    }
+                };
+            on(o, |d, s| {
+                let Extrudes(c) = s else { unreachable!() };
+                active(d, c)?;
+                let entry = d.add_extrude_simple(k, index, &distance, to_i32(&a[2]))?;
+                Ok(item(d, Extrude(entry)))
+            })
+        },
+    ));
+    classes.extend(curves());
+    classes.extend([
+        class(
+            PLANE,
+            Some(BASE),
+            vec![prop("name", "str", |o| {
+                on(o, |d, s| {
+                    let Plane(c, which) = s else { unreachable!() };
+                    d.construction_name(&d.origin_construction(c, which)?)
+                        .map(ApiValue::Str)
+                })
+            })],
+        ),
+        class("cw::fusion::Sketches", Some(BASE), sketches),
+        class(
+            SKETCH,
+            Some(BASE),
+            vec![
+                entry_name(),
+                prop("sketchCurves", "cw.fusion.SketchCurves", |o| {
+                    on(o, |d, s| {
+                        let Sketch(k) = s else { unreachable!() };
+                        Ok(item(d, Curves(k, None)))
+                    })
+                }),
+                prop("profiles", "cw.fusion.Profiles", |o| {
+                    on(o, |d, s| {
+                        let Sketch(k) = s else { unreachable!() };
+                        Ok(item(d, Profiles(k)))
+                    })
+                }),
+                method(
+                    "sketchToModelSpace",
+                    vec![point("sketchCoordinate")],
+                    "cw.core.Point3D",
+                    |o, a| convert(o, a, true),
+                ),
+                method(
+                    "modelToSketchSpace",
+                    vec![point("modelCoordinate")],
+                    "cw.core.Point3D",
+                    |o, a| convert(o, a, false),
+                ),
+            ],
+        ),
+        class(
+            "cw::fusion::Profiles",
+            Some(BASE),
+            collection_members("cw.fusion.Profile"),
+        ),
+        class(
+            PROFILE,
+            Some(BASE),
+            vec![prop("parentSketch", "cw.fusion.Sketch", |o| {
+                on(o, |d, s| {
+                    let Profile(k, _) = s else { unreachable!() };
+                    Ok(item(d, Sketch(k)))
+                })
+            })],
+        ),
+        class(
+            "cw::fusion::Features",
+            Some(BASE),
+            vec![prop("extrudeFeatures", "cw.fusion.ExtrudeFeatures", |o| {
+                on(o, |d, s| {
+                    let Features(c) = s else { unreachable!() };
+                    Ok(item(d, Extrudes(c)))
+                })
+            })],
+        ),
+        class("cw::fusion::ExtrudeFeatures", Some(BASE), extrudes),
+        class(
+            EXTRUDE,
+            Some(BASE),
+            vec![
+                entry_name(),
+                prop("bodies", "cw.fusion.BRepBodies", |o| {
+                    on(o, |d, s| {
+                        let Extrude(k) = s else { unreachable!() };
+                        Ok(item(d, Results(k)))
+                    })
+                }),
+            ],
+        ),
+        ClassDef {
+            class_type: "cw::fusion::FeatureOperations",
+            base: None,
+            kind: ClassKind::Enum(vec![
+                ("JoinFeatureOperation", 0),
+                ("CutFeatureOperation", 1),
+                ("IntersectFeatureOperation", 2),
+                ("NewBodyFeatureOperation", 3),
+                ("NewComponentFeatureOperation", 4),
+            ]),
+            members: vec![],
+        },
+    ]);
+}
+fn convert(o: &ObjRef, a: &[ApiValue], to_model: bool) -> BindingResult<ApiValue> {
+    let point = point_arg(&a[0])?;
+    on(o, |d, s| {
+        let Sketch(k) = s else { unreachable!() };
+        let [x, y, z] = if to_model {
+            d.sketch_to_model(k, point)?
+        } else {
+            d.sketch_model_to_sketch(k, point)?
+        };
+        Ok(wrap(Point3::new(x, y, z)))
+    })
+}
