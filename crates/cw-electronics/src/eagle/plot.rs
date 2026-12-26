@@ -68,7 +68,7 @@ impl Placement<'_> {
             l = match l {
                 1..=16 => 17 - l,
                 21..=42 | 51..=52 => {
-                    if l % 2 == 0 {
+                    if l.is_multiple_of(2) {
                         l - 1
                     } else {
                         l + 1
