@@ -803,6 +803,40 @@ impl Design {
             .collect()
     }
 
+    /// Body appearance overrides keyed by the same indices as solid_bodies.
+    /// Skip components whose geometric and history body counts disagree.
+    pub fn solid_body_appearances(&self) -> BTreeMap<usize, &str> {
+        use crate::assets::AppearanceOwner;
+        let names = &self.state().assets.appearance;
+        let mut overrides = BTreeMap::new();
+        if names.is_empty() {
+            return overrides;
+        }
+        let mut positions = BTreeMap::<u64, Vec<usize>>::new();
+        for (index, c) in self.built_bodies().1.iter().enumerate() {
+            positions.entry(*c).or_default().push(index);
+        }
+        let mut keys = BTreeMap::<u64, Vec<_>>::new();
+        for b in self.state().bodies() {
+            keys.entry(b.component)
+                .or_default()
+                .push(AppearanceOwner::Body(b.source, b.ordinal));
+        }
+        for (component, indices) in positions {
+            let Some(owners) = keys.get(&component) else {
+                continue;
+            };
+            if owners.len() == indices.len() {
+                for (index, key) in indices.into_iter().zip(owners) {
+                    if let Some(name) = names.get(key) {
+                        overrides.insert(index, name.as_str());
+                    }
+                }
+            }
+        }
+        overrides
+    }
+
     fn built_bodies(&self) -> (std::rc::Rc<Vec<BRepBody>>, std::rc::Rc<Vec<u64>>) {
         let key = (self.state.uid, self.state.revision);
         if let Some(found) = BODIES.with(|cache| {
