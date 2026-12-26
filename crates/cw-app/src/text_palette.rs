@@ -142,6 +142,9 @@ impl TextPalette {
             format!("{line}\r\n{}", processor.basic_help(true))
         } else if line.eq_ignore_ascii_case("cls") {
             self.clear();
+            if mode == PaletteMode::TypeScript {
+                self.queued.push_back((line, mode));
+            }
             String::new()
         } else {
             self.queued.push_back((line, mode));
@@ -194,7 +197,7 @@ impl TextPalette {
         };
         self.tab_index = Some(index);
         let candidate = match mode {
-            PaletteMode::TypeScript => return,
+            PaletteMode::TypeScript => self.tab_base.clone(),
             PaletteMode::Text => processor.complete(&self.tab_base, index),
             PaletteMode::Python => {
                 let python = python_api_completion(&self.tab_base, index);
@@ -305,7 +308,7 @@ fn mode_number(mode: PaletteMode) -> i64 {
     match mode {
         PaletteMode::Text => 0,
         PaletteMode::Python => 1,
-        PaletteMode::TypeScript => 2,
+        PaletteMode::TypeScript => 3,
     }
 }
 
@@ -315,7 +318,7 @@ fn read_mode(path: &Path) -> Option<PaletteMode> {
     match value.get("scriptType").and_then(Value::as_i64)? {
         0 => Some(PaletteMode::Text),
         1 => Some(PaletteMode::Python),
-        2 => Some(PaletteMode::TypeScript),
+        2 | 3 => Some(PaletteMode::TypeScript),
         _ => None,
     }
 }
@@ -548,5 +551,17 @@ mod tests {
         first.store_mode(PaletteMode::TypeScript);
         let _third = TextPalette::new(&processor, &restored, Some(file));
         assert_eq!(restored.get(), PaletteMode::TypeScript);
+        assert_eq!(mode_number(restored.get()), 3);
+        std::fs::write(dir.path().join(STATE_FILE), r#"{"scriptType":2}"#).unwrap();
+        assert_eq!(
+            read_mode(&dir.path().join(STATE_FILE)),
+            Some(PaletteMode::TypeScript)
+        );
+        first.input = "CLS".into();
+        first.enter(&processor, PaletteMode::TypeScript);
+        assert_eq!(
+            first.take_queued(),
+            [("CLS".into(), PaletteMode::TypeScript)]
+        );
     }
 }

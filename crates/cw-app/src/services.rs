@@ -395,6 +395,9 @@ impl Services {
             PaletteMode::Text => {
                 processor.execute(line, Origin::Palette);
             }
+            PaletteMode::TypeScript if line.eq_ignore_ascii_case("cls") => {
+                self.typescript_prompt = javascript::repl::Prompt::default();
+            }
             PaletteMode::TypeScript => {
                 self.typescript_prompt.execute_line(line, Some(&processor));
             }
