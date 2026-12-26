@@ -407,11 +407,19 @@ mod tests {
 
     #[test]
     fn paged_databases() {
-        for v in [CadVersion::R2010, CadVersion::R2013, CadVersion::R2018] {
+        for v in [
+            CadVersion::R2007,
+            CadVersion::R2010,
+            CadVersion::R2013,
+            CadVersion::R2018,
+        ] {
             let file = write_dwg(&CadDatabase::new(), v).unwrap();
             assert!(!read_dwg(&file).unwrap().objects.is_empty());
+            let mut damaged = file.clone();
+            damaged[128] ^= 1;
+            assert!(read_dwg(&damaged).is_err());
             for i in (0..file.len()).step_by(137) {
-                assert!(sections(&file[..i]).is_none());
+                assert!(read_dwg(&file[..i]).is_err());
             }
         }
         if let Some(path) = std::env::var_os("CW_DWG_SAMPLE") {
