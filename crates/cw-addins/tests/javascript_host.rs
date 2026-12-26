@@ -82,6 +82,22 @@ export function run(context) {
     record.same = oc.item(0).equals(app);
     record.cast = core.Scripts.cast(app) === null;
     record.badArg = attempt(() => oc.add(1));
+    const url = new URL('../a?x=1&x=2', 'https://EXAMPLE.org:443/base/child');
+    const params = url.searchParams;
+    record.repeated = params.getAll('x');
+    params.set('x', 'a b');
+    params.append('code', '+');
+    url.hash = 'fragment';
+    record.url = url.href;
+    url.search = '?q=%C2%B5';
+    record.live = params.get('q');
+    const encoder = new TextEncoder();
+    const bytes = encoder.encode('π🌍');
+    const decoder = new TextDecoder();
+    record.streaming = [decoder.decode(bytes.subarray(0,4), {stream:true}),decoder.decode(bytes.subarray(4))];
+    record.fatal = attempt(() => new TextDecoder('utf8',{fatal:true}).decode(new Uint8Array([255])));
+    record.bom = new TextDecoder().decode(new Uint8Array([239,187,191,120]));
+    record.legacy = new TextDecoder('windows-1252').decode(new Uint8Array([128]));
     record.twice = twice(21);
     record.enum = core.ProgrammingLanguages.TypeScriptProgrammingLanguage;
     record.autoBefore = cw.autoTerminate;
@@ -153,6 +169,16 @@ export function run(context) {
     assert_eq!(record["same"], true);
     assert_eq!(record["cast"], true);
     assert_eq!(record["badArg"][0], "TypeError");
+    assert_eq!(
+        record["url"],
+        "https://example.org/a?x=a+b&code=%2B#fragment"
+    );
+    assert_eq!(record["repeated"], serde_json::json!(["1", "2"]));
+    assert_eq!(record["live"], "µ");
+    assert_eq!(record["streaming"], serde_json::json!(["π", "🌍"]));
+    assert_eq!(record["fatal"][0], "TypeError");
+    assert_eq!(record["bom"], "x");
+    assert_eq!(record["legacy"], "€");
     assert_eq!(record["twice"], 42);
     assert_eq!(record["autoBefore"], true);
     assert_eq!(record["autoBad"][0], "TypeError");
