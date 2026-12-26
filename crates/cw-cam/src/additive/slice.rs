@@ -326,7 +326,11 @@ pub fn write_cli(
         write!(
             out,
             "$$LABEL/{id},{}\r\n",
-            if name.is_empty() { &fallback } else { name }
+            if name.is_empty() {
+                fallback.as_str()
+            } else {
+                *name
+            }
         )?;
     }
     write!(out, "$$HEADEREND\r\n$$GEOMETRYSTART\r\n")?;
