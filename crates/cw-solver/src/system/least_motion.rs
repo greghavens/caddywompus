@@ -267,6 +267,10 @@ impl ConstraintSystem {
         restore: bool,
     ) -> Result<LeastMotionOutcome, SolverError> {
         self.validate_poses(None)?;
+        // Build the distance helpers before choosing a solve path. In
+        // particular a coincident pair has no distance gradient until the
+        // two local endpoints of its distance helper are separated.
+        self.prepare();
         let plain = |status| LeastMotionOutcome {
             status,
             disturbed: [None, None],
@@ -563,8 +567,6 @@ impl ConstraintSystem {
         tol: f64,
         restore: bool,
     ) -> Result<Option<LeastMotionOutcome>, SolverError> {
-        // The compounds' pieces and helper bodies exist before any check reads them.
-        self.prepare();
         let all = self.active_solve_list();
         let without = |sys: &Self, drop: &[usize]| sys.active_solve_list_without(drop);
         let full_rank = self.rank_of(&all)?;
