@@ -4819,7 +4819,9 @@ impl AttemptProblem for SystemProblem<'_> {
         // unit length, so a length the normalisation row did not reach counts against the
         // constraints.
         for &u in &self.layout.unknowns {
-            if let Unknown::P0(b) = u {
+            if let Unknown::P0(b) = u
+                && !self.system.any_body(b).scalable
+            {
                 let [p0, p1, ..] = st.poses[b];
                 let len = p0.hypot(p1);
                 if len > 0.0 {
