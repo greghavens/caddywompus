@@ -265,6 +265,12 @@ pub(super) fn plan(
         {
             sections::round(*a, *r, *b, 0., solid)?
         }
+        [Section::Circle(a, n, r), Section::Point(b)]
+        | [Section::Point(b), Section::Circle(a, n, r)]
+            if (*b - *a).dot(*n).abs() > 1e-7 =>
+        {
+            circular_patch(*n, (*a, *r), None, (*b, 0.), solid)?
+        }
         [Section::Circle(center, n, r), Section::Ring(ring)]
         | [Section::Ring(ring), Section::Circle(center, n, r)]
             if ring.len() >= 4
@@ -413,7 +419,12 @@ fn circular_patch(
     let shell = builder.shell(solid, false)?;
     let seam = sections::rail(&mut builder, &points, points.len() - 1, knots)?;
     let lo = builder.circle_through(a, axis, p)?;
-    let hi = builder.circle_through(b, axis, q)?;
+    let hi = if s == 0. {
+        let tip = builder.vertex(b);
+        builder.degenerate_edge(tip)?
+    } else {
+        builder.circle_through(b, axis, q)?
+    };
     builder.face(
         shell,
         surface,
@@ -421,6 +432,9 @@ fn circular_patch(
     )?;
     if solid {
         for (point, normal, edge, forward) in [(a, -axis, lo, false), (b, axis, hi, true)] {
+            if forward && s == 0. {
+                continue;
+            }
             let plane = cw_geom::Plane::create(point, normal).map_err(|_| INVALID)?;
             builder.face(shell, Surface::Plane(plane), &[vec![(edge, forward)]])?;
         }

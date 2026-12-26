@@ -3457,6 +3457,24 @@ mod loft_compute {
     }
 
     #[test]
+    fn a_circle_lofts_to_an_offset_apex() {
+        let center = Point3::new(-1., 0., 0.);
+        let base = ProfileGeometry {
+            origin: center,
+            normal: Vector3::Z,
+            shape: ProfileShape::Circle { center, radius: 1. },
+        };
+        let c = loft(vec![base], true, true);
+        // Integrate half the slant height normal to the base tangent over the rim.
+        check_patch(
+            &bodies(&c)[0].1,
+            2. * PI / 3.,
+            10.446659717745549,
+            [2, 3, 2],
+        );
+    }
+
+    #[test]
     fn offset_parallel_circles_preserve_section_area() {
         for sign in [-1., 1.] {
             let center = Point3::new(1., 0., 2. * sign);
