@@ -434,10 +434,11 @@ mod tests {
     #[test]
     fn binary_input_is_not_transcoded() {
         let dir = temp();
-        let c = Configuration::parse(&config().to_string()).unwrap();
+        let mut c = Configuration::parse(&config().to_string()).unwrap();
         let parts = [msi::example()];
-        let mut c = c;
-        c.template_dir = PathBuf::new();
+        c.template_dir = dir.0.join("templates");
+        fs::create_dir(&c.template_dir).unwrap();
+        fs::write(c.template_dir.join("header"), "F20").unwrap();
         let out = c.post_msi("Nest.1", &parts, Some(&dir.0), |inv| {
             let bytes = fs::read(inv.directory.join("Nest_1.MSI")).unwrap();
             assert_eq!(msi::Part::read(&bytes)?, parts);
