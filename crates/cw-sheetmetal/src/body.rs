@@ -2273,6 +2273,40 @@ fn generate(body: &SheetBody) -> Result<Built, BuildError> {
     let cut_area = |&k: &usize| {
         let edge = &segs[k];
         if let Piece::Zone(z) = &body.pieces[edge.piece]
+            && let Some(end) = z.curved_end(edge.seg)
+        {
+            let angle = |p| z.angle.abs() * z.local(p).0 / z.width;
+            let a = angle(edge.seg.start());
+            let b = angle(edge.seg.end());
+            // Integrate over radius first, then over the angular span.
+            let density = |phi: f64| {
+                let d = (z.extensions[end] * phi.cos()).abs();
+                if z.flattened {
+                    return t * d.hypot(z.width / z.angle.abs());
+                }
+                if d < EPS {
+                    return t * (z.radius + 0.5 * t);
+                }
+                let primitive = |r: f64| 0.5 * (r * r.hypot(d) + d * d * (r / d).asinh());
+                primitive(z.radius + t) - primitive(z.radius)
+            };
+            let h = (b - a) / 32.;
+            return (0..=32)
+                .map(|i| {
+                    let weight = if i == 0 || i == 32 {
+                        1.
+                    } else if i % 2 == 0 {
+                        2.
+                    } else {
+                        4.
+                    };
+                    weight * density(a + f64::from(i) * h)
+                })
+                .sum::<f64>()
+                * h.abs()
+                / 3.;
+        }
+        if let Piece::Zone(z) = &body.pieces[edge.piece]
             && z.is_bent()
         {
             let (u, v) = z.local(edge.seg.start());
