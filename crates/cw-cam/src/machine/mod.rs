@@ -4,6 +4,7 @@
 
 pub mod attach;
 pub mod axis;
+pub mod builder;
 pub mod config;
 pub mod mch;
 pub mod overtravel;
