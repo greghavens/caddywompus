@@ -1739,6 +1739,7 @@ pub(crate) fn round_loft_surface(
     direction: Vector3,
     points: &[Point3],
     knots: &[f64],
+    span: f64,
 ) -> Result<Surface, FeatureError> {
     let curve = ProfileCurve {
         degree: points.len() - 1,
@@ -1746,9 +1747,7 @@ pub(crate) fn round_loft_surface(
         weights: vec![1.; points.len()],
         knots: knots.to_vec(),
     };
-    circular_rows(&curve, direction, 0., std::f64::consts::TAU, |j, _| {
-        centers[j]
-    })
+    circular_rows(&curve, direction, 0., span, |j, _| centers[j])
 }
 
 /// A perpendicular sweep along a circular arc is a revolution of the section.
