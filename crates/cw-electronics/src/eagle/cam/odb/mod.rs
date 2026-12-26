@@ -207,7 +207,7 @@ fn product(board: &E, j: &OdbJob) -> Result<Files> {
     Ok(files)
 }
 
-fn save(root: &Path, files: Files, job: &OdbHeader) -> Result<PathBuf> {
+fn save(root: &Path, files: Files, job: &OdbHeader, inputs: &[&Path]) -> Result<PathBuf> {
     let prefix = if job.filename_prefix.is_empty() {
         PathBuf::new()
     } else {
@@ -228,6 +228,14 @@ fn save(root: &Path, files: Files, job: &OdbHeader) -> Result<PathBuf> {
     }
     let target = if job.compress_output {
         let path = parent.join(format!("{name}.tgz"));
+        if path.try_exists().map_err(err)? {
+            let existing = path.canonicalize().map_err(err)?;
+            for input in inputs {
+                if existing == input.canonicalize().map_err(err)? {
+                    return Err(err("archive would overwrite an input"));
+                }
+            }
+        }
         let mut archive = tempfile::NamedTempFile::new_in(&parent).map_err(err)?;
         let encoder =
             flate2::write::GzEncoder::new(archive.as_file_mut(), flate2::Compression::default());
@@ -271,6 +279,89 @@ impl ExportManager<'_> {
         }
         j.layers.sort_by_key(|r| r.row);
         let files = product(board, &j)?;
-        save(output, files, &j.header)
+        let mut inputs = vec![board_path];
+        inputs.extend(cam_file);
+        save(output, files, &j.header, &inputs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    const BOARD: &str = r#"<eagle><drawing><board>
+<plain>
+<wire x1="0" y1="0" x2="25.4" y2="0" layer="20"/>
+<wire x1="25.4" y1="10" x2="25.4" y2="0" layer="20"/>
+<wire x1="0" y1="0" x2="0" y2="10" layer="20"/>
+<wire x1="0" y1="10" x2="25.4" y2="10" layer="20"/>
+<circle x="18" y="5" radius="1" layer="20"/>
+</plain>
+<libraries><library name="L"><packages><package name="P">
+<smd name="A" x="1" y="0" dx="1" dy="2" layer="1"/>
+</package></packages></library></libraries>
+<elements><element name="U1" x="4" y="3" rot="MR90" package="P" library="L"/></elements>
+<signals><signal name="SIG"><contactref element="U1" pad="A"/>
+<via x="5" y="2" drill="0.3" diameter="0.6" extent="1-16"/></signal></signals>
+</board></drawing></eagle>"#;
+    #[test]
+    fn compressed_product_indices_and_geometry() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("test.brd");
+        fs::write(&board, BOARD).unwrap();
+        let file = EagleFile::parse(BOARD).unwrap();
+        let path = file
+            .export_manager()
+            .execute_odb_export(&board, None, dir.path())
+            .unwrap();
+        let mut tar =
+            tar::Archive::new(flate2::read::GzDecoder::new(fs::File::open(path).unwrap()));
+        let mut data = Files::new();
+        for entry in tar.entries().unwrap() {
+            let mut e = entry.unwrap();
+            if e.header().entry_type().is_file() {
+                let mut body = String::new();
+                e.read_to_string(&mut body).unwrap();
+                data.insert(e.path().unwrap().to_str().unwrap().into(), body);
+            }
+        }
+        assert!(data["odb/steps/pcb/profile"].contains(" H\n"));
+        assert!(data["odb/steps/pcb/eda/data"].contains("NET NET1\nSNT VIA\nSNT TOP B 0 0"));
+        assert!(
+            data["odb/steps/pcb/layers/comp_+_bot/components"]
+                .contains("TOP 0 4.0000000 4.0000000 270.000000 M 1 1 A")
+        );
+        assert!(data["odb/steps/pcb/layers/through_+_hole/features"].contains("r300.00000"));
+        assert!(data["odb/steps/pcb/netlists/cadnet/netlist"].contains("4.0000000 4.0000000 D"));
+    }
+    #[test]
+    fn folder_output_and_input_protection() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("test.brd");
+        let job = dir.path().join("odb.tgz");
+        let file = EagleFile::parse(BOARD).unwrap();
+        let manager = file.export_manager();
+        fs::write(&board, BOARD).unwrap();
+        for body in [
+            "{}",
+            r#"{"outputs":[{"output_type":"odb++","filename_prefix":"../other"}]}"#,
+        ] {
+            fs::write(&job, body).unwrap();
+            assert!(
+                manager
+                    .execute_odb_export(&board, Some(&job), dir.path())
+                    .is_err()
+            );
+            assert_eq!(fs::read_to_string(&job).unwrap(), body)
+        }
+        fs::write(&job,r#"{"units":"imperial","outputs":[{"output_type":"odb++","output_name":"small","export_unit":true}]}"#).unwrap();
+        let folder = manager
+            .execute_odb_export(&board, Some(&job), dir.path())
+            .unwrap();
+        let profile = fs::read_to_string(folder.join("steps/pcb/profile")).unwrap();
+        assert!(profile.starts_with("UNITS=INCH\n"));
+        assert!(profile.contains("1.0000000 "));
+        assert!(!profile.contains(" H\n"));
+        assert!(!folder.join("steps/pcb/eda/data").exists());
     }
 }
