@@ -670,6 +670,13 @@ pub enum BodyOperation {
 pub enum FeatureGeometry {
     /// A base feature holding one imported solid in the local B-Rep exchange format.
     ImportedBody(Vec<u8>),
+    /// A recipe combine retains base-feature references across identity occurrences.
+    ImportedCombine {
+        target: u64,
+        tools: Vec<u64>,
+        operation: BodyOperation,
+        keep_tools: bool,
+    },
     /// An extrude of a sketch profile.
     Extrude {
         /// The sketch entry index.
@@ -1046,7 +1053,10 @@ impl DerivedSolids {
                     parameters: parameters.clone(),
                 })
                 .collect();
-            bodies = build_bodies(bodies, &features, &|i| layer.sketches.get(&i).cloned());
+            let imported = imported_bodies(features.iter().map(|f| (f.index, f.geometry)));
+            bodies = build_bodies(bodies, &features, &imported, &|i| {
+                layer.sketches.get(&i).cloned()
+            });
             if let Some(indices) = &layer.selected {
                 bodies = bodies
                     .into_iter()
@@ -1064,16 +1074,18 @@ impl DerivedSolids {
 pub(crate) fn build_bodies<'a>(
     mut bodies: Vec<BRepBody>,
     features: &[LiveFeature<'a>],
+    imported: &std::collections::BTreeMap<u64, BRepBody>,
     sketch: &dyn Fn(u64) -> Option<(SketchPlane, Vec<SketchProfile>)>,
 ) -> Vec<BRepBody> {
     let mut tools: Vec<(u64, Tool)> = Vec::new();
     for f in features {
         match f.geometry {
-            FeatureGeometry::ImportedBody(bytes) => {
-                if let Ok(imported) = cw_brep::bodies_from_bytes(bytes) {
-                    bodies.extend(imported);
+            FeatureGeometry::ImportedBody(_) => {
+                if let Some(body) = imported.get(&f.index) {
+                    bodies.push(body.clone());
                 }
             }
+            FeatureGeometry::ImportedCombine { .. } => {}
             FeatureGeometry::Extrude {
                 sketch: s,
                 profile,
@@ -2350,4 +2362,67 @@ mod curved_profile_tests {
             }
         }
     }
+}
+
+/// Replay the imported portion of an assembly before evaluating each component's
+/// native edits. A shared tool keeps its original component and source index.
+pub(crate) fn imported_bodies<'a>(
+    features: impl Iterator<Item = (u64, &'a FeatureGeometry)>,
+) -> std::collections::BTreeMap<u64, BRepBody> {
+    let mut bodies = std::collections::BTreeMap::new();
+    for (index, geometry) in features {
+        match geometry {
+            FeatureGeometry::ImportedBody(bytes) => {
+                if let Ok(mut imported) = cw_brep::bodies_from_bytes(bytes)
+                    && let Some(body) = imported.pop()
+                {
+                    bodies.insert(index, body);
+                }
+            }
+            FeatureGeometry::ImportedCombine {
+                target,
+                tools,
+                operation,
+                keep_tools,
+            } => {
+                if let Some(body) = combine_imports(&bodies, *target, tools, *operation) {
+                    bodies.insert(*target, body);
+                    if !keep_tools {
+                        for tool in tools {
+                            bodies.remove(tool);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    bodies
+}
+
+pub(crate) fn combine_imports(
+    bodies: &std::collections::BTreeMap<u64, BRepBody>,
+    target: u64,
+    tools: &[u64],
+    operation: BodyOperation,
+) -> Option<BRepBody> {
+    let mut result = bodies.get(&target)?.clone();
+    let kind = match operation {
+        BodyOperation::Cut => BooleanType::Difference,
+        BodyOperation::Intersect => BooleanType::Intersection,
+        _ => BooleanType::Union,
+    };
+    for key in tools {
+        let tool = bodies.get(key)?;
+        if *key == target {
+            return None;
+        }
+        if kind == BooleanType::Difference && !boxes_meet(&result, tool) {
+            continue;
+        }
+        TemporaryBRepManager::get()
+            .boolean_operation(Some(&mut result), Some(tool), kind.to_raw())
+            .ok()?;
+    }
+    Some(result)
 }

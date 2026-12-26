@@ -2174,6 +2174,7 @@ dependencies = [
  "cw-sketch",
  "cw-topology",
  "cw-units",
+ "cw-zip",
  "fancy-regex",
  "serde",
  "serde_json",

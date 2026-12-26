@@ -19,6 +19,7 @@ cw-pim = { path = "../cw-pim" }
 cw-sketch = { path = "../cw-sketch" }
 cw-topology = { path = "../cw-topology" }
 cw-units = { path = "../cw-units" }
+cw-zip = { path = "../cw-zip" }
 # The persisted design payload (journal and structure snapshot) is JSON; the same serde
 # versions cw-f3d already uses, so the lock file gains no new package.
 serde = { version = "1.0.230", features = ["derive"] }

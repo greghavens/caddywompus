@@ -826,6 +826,14 @@ impl State {
             let Some(r) = self.results.get(&e.index) else {
                 continue;
             };
+            if let Some(crate::geometry::FeatureGeometry::ImportedCombine {
+                tools,
+                keep_tools: false,
+                ..
+            }) = self.feature_geometry.get(&e.index)
+            {
+                out.retain(|body| !tools.contains(&body.source));
+            }
             let held = self.held_owners.get(&e.index);
             for k in 0..r.bodies {
                 let slot = k as usize;

@@ -658,6 +658,26 @@ impl Design {
         })
     }
 
+    pub(crate) fn combine_imports(
+        &mut self,
+        target: u64,
+        tools: Vec<u64>,
+        operation: BodyOperation,
+        keep_tools: bool,
+    ) -> DesignResult<EntryKey> {
+        self.add_feature_with_geometry(
+            FeatureClass::Combine,
+            &[],
+            &[],
+            FeatureGeometry::ImportedCombine {
+                target,
+                tools,
+                operation,
+                keep_tools,
+            },
+        )
+    }
+
     /// Adds a combine of bodies by their indexes in [`Self::solid_bodies`] (all of one
     /// component): `operation` the API value (join 0, cut 1, intersect 2); one undo
     /// step.
@@ -838,6 +858,8 @@ impl Design {
             let g = state.sketches.sketches.get(&index)?;
             Some((g.frame.into(), profiles_of(&g.sketch)))
         };
+        let imported =
+            crate::geometry::imported_bodies(live.iter().map(|(_, f)| (f.index, f.geometry)));
         let mut components: Vec<u64> = state
             .derived_solids
             .keys()
@@ -862,7 +884,7 @@ impl Design {
                 .get(&c)
                 .map(|s| s.build())
                 .unwrap_or_default();
-            for b in build_bodies(base, &features, &lookup) {
+            for b in build_bodies(base, &features, &imported, &lookup) {
                 all.push(b);
                 owners.push(c);
             }
