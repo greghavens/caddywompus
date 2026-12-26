@@ -45,6 +45,7 @@
 pub mod assembly;
 pub mod base_feature;
 pub mod body_ops;
+pub mod boss;
 pub mod boundary_fill;
 pub(crate) mod brep_build;
 pub mod chamfer;
