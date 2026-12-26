@@ -1725,11 +1725,13 @@ impl CamDocument {
         }
         let (parent, mut index) = self.placement(id, anchor, how)?;
         let old_setup = self.parent_setup(id)?;
+        self.invalidate_affected_builds(id);
         let (old_parent, old_index) = self.detach(id);
         if old_parent == parent && old_index < index {
             index -= 1;
         }
         self.insert_at(id, parent, index);
+        self.invalidate_affected_builds(id);
         if self.parent_setup(id)? != old_setup {
             let mut ops = Vec::new();
             self.collect_ops(id, &mut ops);
@@ -1802,6 +1804,18 @@ impl CamDocument {
             }
         }
         self.insert_at(new_id, parent, index);
+        self.invalidate_affected_builds(new_id);
+        if self.parent_setup(new_id).ok() != self.parent_setup(id).ok() {
+            for op in self.expand(&[new_id]) {
+                let o = self.objects.get_mut(&op).expect("copied operation");
+                if o.build.is_some()
+                    || o.orientation.is_some()
+                    || SupportKind::strategy(&o.strategy).is_some()
+                {
+                    o.valid = false;
+                }
+            }
+        }
         if matches!(self.objects[&new_id].kind, ObjectKind::Setup(_)) {
             self.events.push(SetupEvent {
                 kind: SetupEventKind::Created,

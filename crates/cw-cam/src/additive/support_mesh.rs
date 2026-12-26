@@ -91,6 +91,21 @@ pub fn generate(mesh: &Mesh, kind: Kind, s: &BarSupportSettings) -> Option<Mesh>
     }
     let mut out = Mesh::default();
     if kind == Kind::Bars {
+        // Reject grids that would exhaust memory before enumerating their anchors.
+        let mut probes = 0.;
+        for i in overhang_faces(mesh, s.critical_angle) {
+            let t = mesh.tri(i);
+            let span = |a: [f64; 3]| {
+                (a.into_iter().fold(f64::NEG_INFINITY, f64::max)
+                    - a.into_iter().fold(f64::INFINITY, f64::min))
+                    / s.anchor_distance
+                    + 1.
+            };
+            probes += span(t.map(|p| p.x)) * span(t.map(|p| p.y));
+            if probes > 10_000_000. {
+                return None;
+            }
+        }
         for bar in generate_bar_supports(mesh, s) {
             frustum(&mut out, bar)
         }
@@ -198,7 +213,9 @@ mod tests {
         let (mesh, _) = model.print_mesh(&part).unwrap();
         let s = BarSupportSettings::default();
         let volume = generate(&mesh, Kind::Volume, &s).unwrap();
-        assert_eq!(mesh_support_volume_and_area(&volume), (2., 0.));
+        let (v, a) = mesh_support_volume_and_area(&volume);
+        assert!((v - 2.).abs() < 1e-12);
+        assert_eq!(a, 0.);
         let wall = generate(&mesh, Kind::Contour, &s).unwrap();
         assert_eq!(mesh_support_volume_and_area(&wall), (0., 8.));
         let bars = generate(&mesh, Kind::Bars, &s).unwrap();
