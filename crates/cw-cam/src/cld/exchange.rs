@@ -496,17 +496,17 @@ mod tests {
         let bytes = fs::read_to_string(&file).unwrap();
         assert_eq!(d.export_cld(id, &file).unwrap(), file);
         let reexport = CldFile::parse(&fs::read_to_string(&file).unwrap()).unwrap();
-        let op = &reexport.operations[0];
+        let echo = &reexport.operations[0];
         assert_eq!(
-            op.value("OPERATION", "TYPE").unwrap().as_text(),
+            echo.value("OPERATION", "TYPE").unwrap().as_text(),
             "CLD Toolpath"
         );
         assert_eq!(
-            op.value("OPERATION", "ID"),
+            echo.value("OPERATION", "ID"),
             Some(&Value::Integer(id.into()))
         );
         assert_eq!(
-            op.records[1..],
+            echo.records[1..],
             CldFile::parse(&bytes).unwrap().operations[0].records[1..]
         );
         fs::write(
