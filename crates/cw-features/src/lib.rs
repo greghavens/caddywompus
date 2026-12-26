@@ -81,6 +81,7 @@ pub mod hole;
 pub mod hole_add;
 pub(crate) mod hole_geometry;
 pub mod hole_tables;
+pub mod lip;
 pub mod loft;
 pub mod mirror;
 pub mod r#move;
