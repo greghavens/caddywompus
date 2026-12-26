@@ -46,13 +46,13 @@ impl LawData {
         }
         Some(Self {
             range: (knots[degree], knots[n]),
-            geometry: Some(Geometry::Spline(SplineData {
+            geometry: Some(Geometry::Spline(Rc::new(SplineData {
                 degree,
                 width,
                 knots: knots.into(),
                 values: values.into(),
                 derivative: 0,
-            })),
+            }))),
             ..Self::spline(size)
         })
     }
@@ -68,7 +68,7 @@ impl LawData {
         let mut data = self.spline_data()?.clone();
         data.derivative = data.derivative.saturating_add(1);
         Ok(Self {
-            geometry: Some(Geometry::Spline(data)),
+            geometry: Some(Geometry::Spline(Rc::new(data))),
             ..self.fresh_copy(None)
         })
     }

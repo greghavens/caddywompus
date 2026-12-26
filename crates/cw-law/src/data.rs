@@ -76,7 +76,7 @@ pub enum Geometry {
     /// A curve.
     Curve(Rc<KernelCurve>),
     /// Spline-valued law data.
-    Spline(SplineData),
+    Spline(Rc<SplineData>),
     /// Edges ordered by increasing wire parameter.
     Wire(Rc<[WireEdge]>),
     /// Curve in the surface parameter plane.
