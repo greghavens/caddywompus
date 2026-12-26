@@ -395,7 +395,19 @@ mod tests {
         }
         if let Some(path) = std::env::var_os("CW_DWG_SAMPLE") {
             let file = std::fs::read(path).unwrap();
-            assert!(!read_dwg(&file).unwrap().objects.is_empty());
+            let doc = read_dwg(&file).unwrap();
+            assert!(!doc.class_names.is_empty());
+            assert!(
+                doc.objects
+                    .values()
+                    .any(|o| o.type_code == 0x33 && o.symbol_name().as_deref() == Some("0"))
+            );
+            for (&id, o) in &doc.objects {
+                if matches!(o.type_code, 0x11..=0x13 | 0x1b | 0x23 | 0x4d) {
+                    let e = doc.entity(id).expect("drawing geometry");
+                    assert_eq!(doc.objects[&e.layer].type_code, 0x33);
+                }
+            }
         }
     }
 }
