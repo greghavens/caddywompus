@@ -121,11 +121,6 @@ impl FeaOperationInput {
     pub fn run_local(&self, executable: &Path) -> CamResult<Vec<Pass>> {
         let generation = Generation::from_value(self.generation_type())
             .ok_or_else(|| CamError::bad_call("invalid generation type"))?;
-        if generation == Generation::MeshPreCheck {
-            return Err(CamError::not_implemented(
-                "mesh preview needs a precheck deck",
-            ));
-        }
         if self.text().is_empty() {
             return Err(CamError::bad_call("apply a deck before solving"));
         }
@@ -143,7 +138,10 @@ impl FeaOperationInput {
         fs::File::create_new(&path).map_err(ioerr)?;
         let _lock = Lock(path);
         let mut runs = Vec::new();
-        let dependency = self.dependent_thermal_study().zip(self.thermal_text());
+        let dependency = self
+            .dependent_thermal_study()
+            .zip(self.thermal_text())
+            .filter(|_| generation == Generation::Result);
         for (name, deck) in dependency
             .into_iter()
             .chain([(self.study_file_name(), self.text())])
@@ -158,6 +156,7 @@ impl FeaOperationInput {
             let before = fs::metadata(&signal).ok().and_then(|m| m.modified().ok());
             let output = Command::new(&exe)
                 .current_dir(dir)
+                .args((generation == Generation::MeshPreCheck).then_some("-m"))
                 .arg(name)
                 .output()
                 .map_err(ioerr)?;
@@ -183,5 +182,71 @@ impl FeaOperationInput {
             }
         }
         Ok(runs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn read_progress_and_failures() {
+        let signals=read_signals("{\"schema\":\"simsignal-1.0\"}\r\n{\"progress\":45.5}\n{\"message\":{\"type\":\"error\",\"code\":179,\"variables\":[\"test\"],\"tag\":\"A\"}}\r\n").unwrap();
+        assert_eq!(signals[0], Signal::Progress(45.5));
+        assert!(matches!(signals[1], Signal::Message { code: 179, .. }));
+        assert!(
+            !Pass {
+                input: PathBuf::new(),
+                signals,
+                exit_code: Some(0),
+                stdout: vec![],
+                stderr: vec![]
+            }
+            .succeeded()
+        );
+        assert!(read_signals("{}").is_err());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn staged_thermal_dependency_and_mesh_only() {
+        use crate::additive::fea::DeckBuilder;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&dir).unwrap();
+        let solver = dir.join("solve");
+        fs::write(
+            &solver,
+            r#"#!/bin/sh
+set -e
+if [ "$1" = "-m" ]; then test "$2" = pan_mechanical.in && echo preview; exit; fi
+if [ "$1" = pan_thermal.in ]; then
+    grep -q '^2$' "$1"
+    echo ok > dependency
+else
+    grep -q '^4$' "$1"
+    test -f dependency
+fi
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&solver, fs::Permissions::from_mode(0o700)).unwrap();
+        let deck = DeckBuilder::create();
+        deck.append(Some(&deck.create_generic_card("*ANTP", "24")))
+            .unwrap();
+        let mut input = FeaOperationInput::with_work_directory(dir.clone());
+        input.apply_deck(Some(&deck)).unwrap();
+        let failed = input.run_local(Path::new("/bin/false")).unwrap();
+        assert_eq!(failed.len(), 1);
+        assert!(!failed[0].succeeded());
+        assert!(!dir.join("pan_mechanical.in").exists());
+        let passes = input.run_local(&solver).unwrap();
+        assert_eq!(passes.len(), 2);
+        assert!(passes.iter().all(Pass::succeeded));
+        input
+            .set_generation_type(Generation::MeshPreCheck.value())
+            .unwrap();
+        let preview = input.run_local(&solver).unwrap();
+        assert_eq!(preview.len(), 1);
+        assert_eq!(preview[0].stdout, b"preview\n");
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
