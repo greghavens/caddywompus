@@ -307,3 +307,71 @@ pub(super) fn render(
     result.push_str("M02*\n");
     Ok(result)
 }
+
+// Compact single-stroke lettering on a three-column, five-row grid.
+impl Writer<'_> {
+    fn text(&mut self, p: Point, h: f64, angle: f64, text: &str) {
+        for (row, line) in text.lines().rev().enumerate() {
+            for (col, ch) in line.chars().enumerate() {
+                let strokes = match ch.to_ascii_uppercase() {
+                    'A' => "AJNLC GI",
+                    'B' => "AMNLHFBA GH",
+                    'C' => "ONJDBC",
+                    'D' => "AMNLFBA",
+                    'E' => "OMAC GH",
+                    'F' => "AMO GH",
+                    'G' => "ONJDBC IHF",
+                    'H' => "MA OC GI",
+                    'I' => "MO NB AC",
+                    'J' => "MOFBA",
+                    'K' => "MA GO GC",
+                    'L' => "MAC",
+                    'M' => "AMHOC",
+                    'N' => "AMCO",
+                    'O' => "DBFLNJD",
+                    'P' => "AMNLHG",
+                    'Q' => "DBFLNJD HC",
+                    'R' => "AMNLHG HC",
+                    'S' => "OMGICA",
+                    'T' => "MO NB",
+                    'U' => "MDBFLO",
+                    'V' => "MBO",
+                    'W' => "MAHCO",
+                    'X' => "MC AO",
+                    'Y' => "MHO HB",
+                    'Z' => "MOAC",
+                    '0' => "AMOCA AO",
+                    '1' => "JNB AC",
+                    '2' => "MOIGAC",
+                    '3' => "MOCA HI",
+                    '4' => "MGI OC",
+                    '5' => "OMGICA",
+                    '6' => "OMACIG",
+                    '7' => "MOA",
+                    '8' => "AMOCA GI",
+                    '9' => "GMOC GI",
+                    '-' => "GI",
+                    '_' => "AC",
+                    '.' => "BE",
+                    '/' => "AL",
+                    '+' => "GI EK",
+                    ':' => "HK BE",
+                    ' ' => "",
+                    _ => "AJLCA JC",
+                };
+                for stroke in strokes.split_whitespace() {
+                    let points: Vec<_> = stroke
+                        .bytes()
+                        .map(|b| {
+                            let i = b - b'A';
+                            let x = col as f64 * 0.8 + f64::from(i % 3) * 0.3;
+                            let y = row as f64 * 1.5 + f64::from(i / 3) * 0.25;
+                            super::super::plot::transform((x * h, y * h), p, angle, false)
+                        })
+                        .collect();
+                    self.path(&points, h * 0.1, false)
+                }
+            }
+        }
+    }
+}

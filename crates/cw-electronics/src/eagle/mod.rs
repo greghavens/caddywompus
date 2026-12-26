@@ -6,6 +6,7 @@
 //! - [`dotnet`]: number and length text as the board-to-database export reads it;
 //! - [`edb`]: board export to a layout database for field simulation.
 
+pub mod cam;
 pub mod dotnet;
 pub mod edb;
 pub mod export;
