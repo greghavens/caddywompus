@@ -3211,6 +3211,22 @@ pub(crate) fn classify_corner(
     Ok(CornerClosureTypes::Undefined)
 }
 
+fn corner_zone(body: &SheetBody, side: PanelEdge) -> Option<(usize, &Zone, bool)> {
+    body.pieces.iter().enumerate().find_map(|(i, p)| {
+        let Piece::Zone(z) = p else { return None };
+        let near = z.start.add(z.across.scale(z.width));
+        let far = near.add(z.along.scale(z.length));
+        let matches = |p: P2| p.near(side.point(side.s0, 0.)) || p.near(side.point(side.s1, 0.));
+        if matches(near) && side.outward.dot(z.along) < -0.9999999 {
+            Some((i, z, true))
+        } else if matches(far) && side.outward.dot(z.along) > 0.9999999 {
+            Some((i, z, false))
+        } else {
+            None
+        }
+    })
+}
+
 // A square centered on the intersection of two bend centerlines cuts
 // past each end of the bend allowance by half the remaining width.
 fn square_corner(
@@ -3231,25 +3247,7 @@ fn square_corner(
     }
     let mut cuts = Vec::with_capacity(2);
     for (side, extension) in sides {
-        let (index, z, at_start) = body
-            .pieces
-            .iter()
-            .enumerate()
-            .find_map(|(i, p)| {
-                let Piece::Zone(z) = p else { return None };
-                let near = z.start.add(z.across.scale(z.width));
-                let far = near.add(z.along.scale(z.length));
-                let matches =
-                    |p: P2| p.near(side.point(side.s0, 0.)) || p.near(side.point(side.s1, 0.));
-                if matches(near) && side.outward.dot(z.along) < -0.9999999 {
-                    Some((i, z, true))
-                } else if matches(far) && side.outward.dot(z.along) > 0.9999999 {
-                    Some((i, z, false))
-                } else {
-                    None
-                }
-            })
-            .ok_or_else(|| fail.clone())?;
+        let (index, z, at_start) = corner_zone(body, side).ok_or_else(|| fail.clone())?;
         let end = z.start.add(z.along.scale(z.length));
         let corner = if at_start { z.start } else { end };
         let base = body
@@ -3336,6 +3334,7 @@ pub(crate) fn close_corner(
     second: EdgeRef,
     gap: f64,
     square: Option<f64>,
+    weld: bool,
 ) -> Result<(), SheetMetalError> {
     let mut body = bodies
         .take_copy(first.body())
@@ -3364,6 +3363,19 @@ pub(crate) fn close_corner(
     for (edge, extension) in [(&a, da), (&b, db)] {
         if extension.abs() > EPS {
             cut_back(&mut body, edge, edge.s0, edge.s1, -extension)?;
+        }
+    }
+    if weld {
+        for (side, extension) in [(a, da), (b, db)] {
+            let (index, z, at_start) = corner_zone(&body, side)
+                .ok_or(SheetMetalError::Compute(failure::CORNER_NOT_ANALYSED))?;
+            if z.length + extension <= EPS {
+                return Err(SheetMetalError::Compute(NO_ROOM_MSG));
+            }
+            let Piece::Zone(z) = &mut body.pieces[index] else {
+                unreachable!()
+            };
+            z.extensions[usize::from(!at_start)] = extension;
         }
     }
     if let Some(size) = square {

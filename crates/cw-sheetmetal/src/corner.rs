@@ -718,7 +718,9 @@ impl ComputeStep for CornerStep {
             && data.alignment == CornerClosureAlignmentTypes::SymmetricGap
             && matches!(
                 data.two_bend_shape,
-                TwoBendReliefShapes::TrimToBend | TwoBendReliefShapes::Square
+                TwoBendReliefShapes::TrimToBend
+                    | TwoBendReliefShapes::Square
+                    | TwoBendReliefShapes::LinearWeld
             )
             && let (Some(a), Some(b)) = (data.dominant_edge, data.submissive_edge)
         {
@@ -728,6 +730,7 @@ impl ComputeStep for CornerStep {
                 b,
                 data.gap,
                 (data.two_bend_shape == TwoBendReliefShapes::Square).then_some(data.two_bend_size),
+                data.two_bend_shape == TwoBendReliefShapes::LinearWeld,
             );
         }
         match failures.as_slice() {
@@ -2050,6 +2053,57 @@ mod tests {
             assert!((body.flat_area() * body.thickness() - 23.2691058457).abs() < 1e-8);
             assert_eq!(body.vertices().len(), 36);
         }
+    }
+
+    #[test]
+    fn linear_weld_extends_the_bend_to_the_flange_end() {
+        let (timeline, mut features) = flanged_corner();
+        let (a, b) = corner_edges(&timeline);
+        let mut input = features
+            .create_corner_closure_feature_input(Some(a), Some(b))
+            .unwrap();
+        input
+            .two_bend_corner_override_mut()
+            .unwrap()
+            .set_override(
+                TwoBendReliefShapes::LinearWeld,
+                Some(real(0.8)),
+                TwoBendCornerOverridePlacements::Intersection,
+            )
+            .unwrap();
+        features.add(input).unwrap();
+        let body = crate::testing::body(&timeline);
+        assert_eq!(
+            [
+                body.faces().len(),
+                body.edges().len(),
+                body.vertices().len()
+            ],
+            [22, 44, 24]
+        );
+        // The developed cut is a straight diagonal. The recorded spline fit
+        // differs slightly in the integrated volume of the two bend ends.
+        assert!(
+            (body.volume() - 23.4219516812).abs() < 6e-5,
+            "{}",
+            body.volume()
+        );
+        let flat = geometry::flat_layout(&body, crate::testing::top_face(&timeline))
+            .unwrap()
+            .body;
+        assert_eq!(
+            [
+                flat.faces().len(),
+                flat.edges().len(),
+                flat.vertices().len()
+            ],
+            [10, 24, 16]
+        );
+        assert!(
+            (flat.volume() - 23.3272203655).abs() < 5e-6,
+            "{}",
+            flat.volume()
+        );
     }
 
     #[test]
