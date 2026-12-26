@@ -100,14 +100,14 @@ fn count(line: &str, label: &str) -> Option<i32> {
 
 /// Reads a results file. `None` when it is not a complete results file.
 pub fn parse(text: &str) -> Option<Results> {
-    let lines: Vec<&str> = text.split('\n').filter(|l| !l.is_empty()).collect();
+    let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
     if lines.len() < 7 {
         return None;
     }
     let plot = lines[2].trim();
     let flags = lines[3].trim();
     let n = count(lines[4], "No. Variables: ")?;
-    count(lines[5], "No. Points: ")?;
+    let points = usize::try_from(count(lines[5], "No. Points: ")?).ok()?;
     if n <= 0 {
         return None;
     }
@@ -201,6 +201,9 @@ pub fn parse(text: &str) -> Option<Results> {
             }
             index = (index + 1) % n;
         }
+    }
+    if state != 2 || variables.len() != n || values.iter().any(|v| v.len() != points) {
+        return None;
     }
     Some(Results {
         analysis,

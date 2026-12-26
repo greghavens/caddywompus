@@ -19,18 +19,26 @@ use std::{
 /// Files and parsed vectors retained after the private run directory is removed.
 #[derive(Debug)]
 pub struct Simulation {
+    /// Parsed plot data.
     pub results: Results,
+    /// Batch log text.
     pub log: String,
+    /// ASCII plot as written by the simulator.
     pub raw: String,
+    /// Verified schematic netlist.
     pub netlist: String,
+    /// Deck passed to the simulator.
     pub final_netlist: String,
 }
 
 /// Local console executable, model search path, and batch run deadline.
 #[derive(Clone, Debug)]
 pub struct Simulator {
+    /// Console program path.
     pub executable: PathBuf,
+    /// Model directories in search order.
     pub model_dirs: Vec<PathBuf>,
+    /// Wall-clock limit for a run.
     pub timeout: Duration,
 }
 
@@ -66,7 +74,7 @@ fn invalid(s: impl Into<String>) -> io::Error {
 }
 
 fn source_path(dir: &Path, name: &str) -> io::Result<PathBuf> {
-    let name = file_name(name);
+    let name = file_name(name).rsplit(char::from(92)).next().unwrap_or("");
     if name.is_empty()
         || name == "."
         || name == ".."
@@ -261,5 +269,73 @@ impl Simulator {
             netlist: text,
             final_netlist: final_net.text,
         })
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    fn circuit() -> Netlist {
+        Netlist{ground_connected:true,digital_connected:false,text:"* divider\n.TEMP=25.0\n* --------- .OPTIONS ---------\nV_SRC IN 0 2\nR_A IN OUT 1k\nR_B OUT 0 1k\n* --------- simulation ---------\n.END\n".into()}
+    }
+    fn program(dir: &Path, body: &str) -> Simulator {
+        let bin = dir.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let path = bin.join("ngspice_con.exe");
+        fs::write(&path, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        Simulator::find(&[bin]).unwrap()
+    }
+    #[test]
+    fn batch_environment_results_and_cleanup() {
+        let root = RunDir::create().unwrap();
+        let mut sim = program(
+            &root.0,
+            r#"
+test "$*" = "-b -o circuit.sch.sim.txt circuit.sch.final.net"
+test "$SPICE_USERINIT_DIR" = "$PWD"
+test "$SPICE_LIB_DIR/share/ngspice/scripts" -ef "$SPICE_SCRIPTS"
+test -s circuit.sch.net && test -s model.mdl
+grep -q 'set ngbehavior=psa' spice.rc
+grep -q 'write circuit.sch.sim' "$4"
+echo "$PWD" > "$3"
+printf 'Title: divider\r\nDate: d\r\nPlotname: Operating Point\r\nFlags: real\r\nNo. Variables: 1\r\nNo. Points: 1\r\nVariables:\r\n\t0\tout\tvoltage\r\nValues:\r\n 0\t1.0\r\n' > circuit.sch.sim
+"#,
+        );
+        fs::create_dir_all(root.0.join("share/ngspice/scripts")).unwrap();
+        let models = root.0.join("models");
+        fs::create_dir(&models).unwrap();
+        fs::write(models.join("model.mdl"), "model").unwrap();
+        fs::write(models.join("spice.rc"), "other").unwrap();
+        sim.model_dirs.push(models);
+        let run = sim.run(circuit(), &SimSettings::default()).unwrap();
+        assert_eq!(run.results.values, [vec![1.]]);
+        assert!(!Path::new(run.log.trim()).exists());
+        assert!(parse(&run.raw.replace("Points: 1", "Points: 2")).is_none());
+    }
+    #[test]
+    fn timeout_and_failures_do_not_reuse_output() {
+        let root = RunDir::create().unwrap();
+        let cfg = SimSettings::default();
+        let sim = program(&root.0, r#"echo invalid > "$3"; exit 2"#);
+        assert!(
+            sim.run(circuit(), &cfg)
+                .unwrap_err()
+                .to_string()
+                .contains("invalid")
+        );
+        let mut sim = program(&root.0, "exec sleep 5");
+        sim.timeout = Duration::from_millis(20);
+        assert_eq!(
+            sim.run(circuit(), &cfg).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        let mut net = circuit();
+        net.ground_connected = false;
+        assert_eq!(
+            sim.run(net, &cfg).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
     }
 }
