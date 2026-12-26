@@ -33,6 +33,7 @@ pub(super) struct Drawing {
     root: usize,
     doc: usize,
     path: String,
+    used: std::collections::BTreeSet<usize>,
     signals: BTreeMap<(String, String), usize>,
 }
 impl Drawing {
@@ -71,6 +72,11 @@ impl Drawing {
         let mut bounds = [(0., 0.); 2];
         if matches!(e.name.as_str(), "board" | "sheet" | "package" | "symbol") {
             let plot = crate::eagle::plot::flatten(e, e, e);
+            if matches!(e.name.as_str(), "board" | "sheet")
+                || self.e(parent).name == "packages" && self.ancestor(parent, "board") == 0
+            {
+                self.used.extend(plot.iter().map(|p| p.0));
+            }
             let (lo, hi) = crate::eagle::pdf::bounds(&plot);
             bounds = [lo, hi];
         }
@@ -399,6 +405,7 @@ impl Drawing {
             }
         }
         match k {
+            "used" if kind == "layer" => flag(self.used.contains(&(n(e, "number") as usize))),
             "name" if id == self.doc => Value::string(&self.path),
             "name" if kind == "instance" => Value::string(attr("part")),
             "value" if kind == "instance" => Value::string(self.attr(self.part(id), "value")),
@@ -518,5 +525,58 @@ impl Drawing {
             _ if m.ty == Base::Real => Real(n(e, k)),
             _ => Int(if a == "yes" { 1 } else { n(e, k) as i32 }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn eval(xml: &str, src: &[u8]) -> Vec<u8> {
+        let file = EagleFile::parse(&format!("<eagle><drawing>{xml}</drawing></eagle>")).unwrap();
+        run_drawing("probe", src, &mut Environment::default(), &file, "test")
+            .unwrap()
+            .stdout
+    }
+    #[test]
+    fn placed_contacts_and_signal_backlinks() {
+        let xml = r#"<layers><layer number="16"/><layer number="20"/></layers>
+ <board><libraries><library name="parts"><packages><package name="pair">
+ <smd name="A" x="1" y="2" layer="1" dx="0.4" dy="0.3"/>
+ </package></packages></library></libraries>
+ <elements><element name="IC2" library="parts" package="pair" x="6" y="3" rot="MR90"/></elements>
+ <signals><signal name="CLK"><contactref element="IC2" pad="A"/></signal></signals></board>"#;
+        let src=br#"board(b){
+ b.layers(l) if(l.used)printf("%d ",l.number);
+ b.elements(e)e.package.contacts(c)printf("%s %s %d %d %d %d ",c.name,c.signal,c.x,c.y,c.smd.layer,c.pad?1:0);
+ b.signals(s)s.contactrefs(r)printf("%s %s %s",r.element.name,r.contact.name,r.contact.signal);
+ }"#;
+        assert_eq!(eval(xml, src), b"16 A CLK 2560000 1280000 16 0 IC2 A CLK")
+    }
+    #[test]
+    fn schematic_hierarchy_and_library() {
+        let xml = r#"<schematic><libraries><library name="logic">
+ <symbols><symbol name="AND"><pin name="IN" x="1" y="0"/></symbol></symbols>
+ <devicesets><deviceset name="AND2"><gates><gate name="A" symbol="AND"/></gates></deviceset></devicesets>
+ </library></libraries>
+ <parts><part name="G1" library="logic" deviceset="AND2" value="dual"/></parts>
+ <sheets><sheet/><sheet><instances><instance part="G1" gate="A" x="3" y="0"/></instances>
+ <nets><net name="x"><segment><pinref part="G1" gate="A" pin="IN"/></segment></net></nets></sheet></sheets></schematic>"#;
+        assert_eq!(
+            eval(
+                xml,
+                br#"schematic(s){
+ s.parts(p)p.instances(i)printf("%s %d %s ",i.name,i.sheet,i.gate.symbol.name);
+ s.nets(n)n.pinrefs(r)printf("%s %s %d",r.part.value,r.pin.name,r.pin.x);
+ }"#
+            ),
+            b"G1 2 AND dual IN 1280000"
+        );
+        assert_eq!(
+            eval(
+                r#"<library><packages><package name="cap"/></packages></library>"#,
+                br#"library(l) l.footprints(p) printf("%s",p.name);"#
+            ),
+            b"cap"
+        )
     }
 }
