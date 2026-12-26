@@ -3167,3 +3167,76 @@ mod loft_compute {
         );
     }
 }
+
+mod boundary_fill_compute {
+    use super::*;
+    use cw_features::add_boundary_fill;
+    use cw_features::boundary_fill::{
+        BoundaryFillFeature, BoundaryFillFeatureInput, BoundaryFillFeatures, BoundaryFillTool,
+    };
+    use cw_features::extrude::FeatureOperations;
+    use std::f64::consts::PI;
+
+    fn setup(second: BRepBody) -> (Component, BoundaryFillFeatureInput) {
+        let mut c = Component::new();
+        c.register_body_geometry(BodyId::new(0), std_box());
+        c.register_body_geometry(BodyId::new(1), second);
+        let tools = (0..2)
+            .map(|i| BoundaryFillTool::BRepBody(BodyId::new(i)))
+            .collect();
+        (
+            c,
+            BoundaryFillFeatures::create_input(tools, FeatureOperations::NewBodyFeatureOperation),
+        )
+    }
+
+    #[test]
+    fn curved_tools_preserve_cylindrical_walls() {
+        let (mut c, mut input) = setup(cylinder(0., 0., 1., 0., 3.));
+        let mut cells = input.b_rep_cells(&c);
+        assert_eq!(cells.count().unwrap(), 3);
+        for (i, v) in [32. - 2. * PI, PI, 2. * PI].into_iter().enumerate() {
+            let cell = cells.item(i).unwrap();
+            let m = measure(cell.cell_body().unwrap()).unwrap();
+            assert!((m.volume - v).abs() < TOL, "{m:?}");
+        }
+        cells.set_selected(0, true).unwrap();
+        let id = add_boundary_fill(&mut c, &mut input).unwrap();
+        let result = c.body_geometry(c.result_bodies(id)[0]).unwrap();
+        let m = measure(result).unwrap();
+        assert_eq!(m.faces, 7);
+        assert!((m.volume - (32. - 2. * PI)).abs() < TOL);
+    }
+
+    #[test]
+    fn overlapping_tools_and_edit() {
+        let (mut c, mut input) = setup(block([0., -1., 0.], [4., 1., 1.]));
+        input.b_rep_cells(&c).set_selected(0, true).unwrap();
+        let id = add_boundary_fill(&mut c, &mut input).unwrap();
+        assert_eq!(bodies(&c).len(), 3);
+        let m = &bodies(&c)[2].1;
+        assert_eq!(m.faces, 10);
+        assert!((m.volume - 28.).abs() < TOL);
+        c.roll_to(id).unwrap();
+        BoundaryFillFeature::set_cell_selected(&mut c, id, 0, false).unwrap();
+        BoundaryFillFeature::set_cell_selected(&mut c, id, 2, true).unwrap();
+        BoundaryFillFeature::apply_cell_changes(&mut c, id).unwrap();
+        BoundaryFillFeature::set_is_remove_tools(&mut c, id, true).unwrap();
+        let remaining = bodies(&c);
+        assert_eq!(remaining.len(), 1);
+        check(&remaining[0].1, true, 4., 16., [6, 12, 8]);
+    }
+
+    #[test]
+    fn join_all_then_remove_tools() {
+        let (mut c, mut input) = setup(block([0., -1., 0.], [4., 1., 1.]));
+        input.set_operation(FeatureOperations::JoinFeatureOperation);
+        input.set_is_remove_tools(true);
+        for i in 0..3 {
+            input.b_rep_cells(&c).set_selected(i, true).unwrap();
+        }
+        let id = add_boundary_fill(&mut c, &mut input).unwrap();
+        assert!(c.result_bodies(id).is_empty());
+        assert!(bodies(&c).is_empty());
+    }
+}

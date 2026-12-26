@@ -3740,12 +3740,9 @@ fn unresolved_paths_leave_sweep_and_pipe_without_geometry() {
     );
 }
 
-/// CF-78: boundary fill has no compute seam — the creation records the tools
-/// and the placeholder cells but the compute layer models no cell-based fill
-/// the handle-only tools carry no geometry.
+/// CF-78: A selected unresolved body has no closed cell geometry.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn boundary_fill_has_no_compute() {
+fn boundary_fill_unresolved_tool() {
     use cw_features::add_boundary_fill;
     use cw_features::boundary_fill::{BoundaryFillFeatures, BoundaryFillTool};
     use cw_topology::BodyId;
@@ -3755,12 +3752,10 @@ fn boundary_fill_has_no_compute() {
         vec![BoundaryFillTool::BRepBody(BodyId::new(0))],
         FeatureOperations::NewBodyFeatureOperation,
     );
+    input.b_rep_cells(&comp).set_selected(0, true).unwrap();
     let id = add_boundary_fill(&mut comp, &mut input).unwrap();
     comp.roll_to(id).unwrap();
-    assert!(
-        comp.computed(id).is_none(),
-        "the compute layer models no boundary fill"
-    );
+    assert!(comp.computed(id).is_none());
 }
 
 /// CF-79: split and combine compute on registered bodies, checked against
