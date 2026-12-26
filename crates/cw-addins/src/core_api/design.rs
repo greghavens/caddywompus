@@ -1,5 +1,6 @@
 //! Script handles retain design keys, never a borrowed document or a lock.
 mod attributes;
+mod occurrences;
 use super::*;
 use cw_design::{
     Design, DesignResult,
@@ -363,6 +364,7 @@ pub(super) fn classes() -> Vec<ClassDef> {
             ],
         ),
     ];
+    occurrences::install(&mut classes);
     attributes::install(&mut classes);
     classes.extend(parameters());
     classes
