@@ -23,6 +23,7 @@
 //! Every failed API member returns its zero value and records a [`error::SimError`] as the
 //! thread's last error, following the precedence rules of [`error::LastError`].
 
+mod cadmesh;
 pub mod cmdline;
 pub mod config;
 pub mod connectors;

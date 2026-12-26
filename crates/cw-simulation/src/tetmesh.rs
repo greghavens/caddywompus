@@ -206,7 +206,7 @@ impl std::fmt::Display for MeshError {
 impl std::error::Error for MeshError {}
 
 /// The most lattice nodes one body may produce.
-const MAX_LATTICE_NODES: usize = 4_000_000;
+pub(crate) const MAX_LATTICE_NODES: usize = 4_000_000;
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]

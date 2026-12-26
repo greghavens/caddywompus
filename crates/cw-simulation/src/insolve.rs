@@ -7,11 +7,11 @@
 //! engineering treatment.
 //!
 //! * **Bodies.** Every live solid body of the study's model is meshed from
-//!   its tessellation in the registry. Its material is the study override,
-//!   else the body's design material. A body without a tessellation or a
+//!   its registered triangulation or CAD faces. Its material is the study override,
+//!   else the body's design material. A body without geometry or a
 //!   material fails the run.
 //! * **Element size.** An absolute size is used as given. A model-based size
-//!   is that fraction of the bounding-box diagonal of all bodies. A local
+//!   uses the largest model extent, reduced for short CAD edges. A local
 //!   mesh control on a body lowers that body's size to the control's size
 //!   (a multiplier scales the global size). No body goes below the minimum
 //!   element size, a fraction of the global size.
@@ -734,34 +734,58 @@ fn build_model(study: &Study, registry: &EntityRegistry) -> Result<Model, String
     if bodies.is_empty() {
         return Err("the study has no bodies to mesh".to_string());
     }
-    let mut tessellations = Vec::new();
-    for &body in &bodies {
-        let tess = registry
-            .tessellation(body)
-            .ok_or_else(|| format!("body {body} has no tessellation to mesh"))?;
-        tessellations.push(tess);
-    }
-    // The global size.
     let settings = study.settings();
     let mesh_settings = &settings.mesh;
-    let size = match mesh_settings.element_size_determination_type() {
-        ElementSizeDeterminationTypes::AbsoluteElementSizeDeterminationType => {
+    let fraction = mesh_settings.model_based_element_size();
+    let sizing = crate::meshsize::SizeSettings {
+        fraction,
+        fraction_in_shells: fraction,
+        absolute: if mesh_settings.element_size_determination_type()
+            == ElementSizeDeterminationTypes::AbsoluteElementSizeDeterminationType
+        {
             mesh_settings.absolute_element_size()
-        }
-        _ => {
-            let mut lo = [f64::INFINITY; 3];
-            let mut hi = [f64::NEG_INFINITY; 3];
-            for t in &tessellations {
-                for v in &t.surface.vertices {
-                    for k in 0..3 {
-                        lo[k] = lo[k].min(v[k]);
-                        hi[k] = hi[k].max(v[k]);
-                    }
-                }
+        } else {
+            0.
+        },
+        part_based: mesh_settings.is_scaling_mesh_size_per_part(),
+        adjust_thin_solids: true,
+        better_size_adjustment: true,
+    };
+    let cad = |id| {
+        registry.geometry(id).map(|g| crate::meshsize::SizedBody {
+            brep: g.brep.as_ref(),
+            shell: false,
+            local: 0.,
+            local_is_multiplier: false,
+        })
+    };
+    let size = if sizing.absolute > 0. {
+        sizing.absolute
+    } else if let Some(all) = bodies.iter().map(|&id| cad(id)).collect::<Option<Vec<_>>>() {
+        crate::meshsize::average_size(&all, &sizing).map_err(|_| "cannot measure model edges")?
+    } else {
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        let mut include = |v: [f64; 3]| {
+            for k in 0..3 {
+                lo[k] = lo[k].min(v[k]);
+                hi[k] = hi[k].max(v[k]);
             }
-            let d = sub(hi, lo);
-            mesh_settings.model_based_element_size() * dot(d, d).sqrt()
+        };
+        for &body in &bodies {
+            if let Some(t) = registry.tessellation(body) {
+                for &v in &t.surface.vertices {
+                    include(v);
+                }
+            } else if let Some(g) = registry.geometry(body) {
+                let bb = g.brep.bounding_box();
+                include(bb.min.as_array());
+                include(bb.max.as_array());
+            } else {
+                return Err(format!("body {body} has no geometry to mesh"));
+            }
         }
+        fraction * sub(hi, lo).into_iter().fold(0., f64::max)
     };
     if !size.is_finite() || size <= 0.0 {
         return Err("the element size is not usable".to_string());
@@ -773,7 +797,7 @@ fn build_model(study: &Study, registry: &EntityRegistry) -> Result<Model, String
     let mut conductivity = Vec::new();
     let mut expansion = Vec::new();
     let mut capacity = Vec::new();
-    for (&body, tess) in bodies.iter().zip(tessellations) {
+    for &body in &bodies {
         let material = body_material(study, registry, body)
             .ok_or_else(|| format!("body {body} has no material"))?;
         if !material.is_valid_for_simulation() {
@@ -781,7 +805,12 @@ fn build_model(study: &Study, registry: &EntityRegistry) -> Result<Model, String
                 "the material of body {body} is not valid for simulation"
             ));
         }
-        let mut body_size = size;
+        let mut body_size = if let Some(b) = cad(body) {
+            crate::meshsize::body_size(&b, size, &sizing)
+                .map_err(|_| format!("cannot measure edges of body {body}"))?
+        } else {
+            size
+        };
         for control in study.local_mesh_controls().items() {
             if control.deleted
                 || control.suppressed
@@ -798,6 +827,24 @@ fn build_model(study: &Study, registry: &EntityRegistry) -> Result<Model, String
             }
         }
         body_size = body_size.max(floor);
+        let tess = if let Some(t) = registry.tessellation(body) {
+            t.clone()
+        } else {
+            let geometry = registry
+                .geometry(body)
+                .ok_or_else(|| format!("body {body} has no geometry to mesh"))?;
+            crate::cadmesh::tessellate(
+                geometry,
+                &crate::edgemesh::EdgeMeshParams {
+                    size: body_size,
+                    max_turn_deg: mesh_settings.max_turn_angle().to_degrees(),
+                    min_size_fraction: mesh_settings.min_element_size(),
+                    even_segments: false,
+                    retry_criteria: false,
+                },
+            )
+            .map_err(|e| format!("body {body} surface: {e}"))?
+        };
         let mut body_mesh = tetmesh::mesh_body(&tess.surface, body_size)
             .map_err(|e| format!("body {body} could not be meshed: {e}"))?;
         // A parabolic study meshes with ten-node elements: an edge node on
@@ -831,7 +878,7 @@ fn build_model(study: &Study, registry: &EntityRegistry) -> Result<Model, String
             body,
             offset,
             mesh: body_mesh,
-            tess: tess.clone(),
+            tess,
             size: body_size,
             material: index,
         });
