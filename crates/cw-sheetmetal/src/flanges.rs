@@ -2155,6 +2155,12 @@ fn edge_flange_step(
         .map(|def| Ok((def.edge(), width_span(def, scope)?)))
         .collect::<Result<Vec<_>, SheetMetalError>>()?;
     let mut flange = geometry::EdgeFlangeGeometry {
+        relief: geometry::Relief {
+            shape: values.relief_shape,
+            width: values.relief_width,
+            depth: values.relief_depth,
+            remnant: values.relief_remnant,
+        },
         angle,
         distance: 0.0,
         position: input.bend_position_type(),

@@ -18,7 +18,8 @@ use crate::body::{
     reverse_loop,
 };
 use crate::enums::{
-    BendPositionTypes, FlangeHeightDatumTypes, FlangeOrientations, HemFeatureDefinitionTypes,
+    BendPositionTypes, BendReliefShapes, FlangeHeightDatumTypes, FlangeOrientations,
+    HemFeatureDefinitionTypes,
 };
 use crate::error::{SheetMetalError, failure};
 
@@ -365,6 +366,82 @@ pub(crate) fn cut_back(
     s1: f64,
     depth: f64,
 ) -> Result<(P2, P2), SheetMetalError> {
+    cut_with_relief(body, edge, s0, s1, depth, None)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Relief {
+    pub(crate) shape: BendReliefShapes,
+    pub(crate) width: f64,
+    pub(crate) depth: f64,
+    pub(crate) remnant: f64,
+}
+
+fn line(out: &mut Vec<Seg>, a: P2, b: P2) {
+    if b.sub(a).len() > EPS * 10. {
+        out.push(Seg::Line { a, b });
+    }
+}
+
+// Walk from one end of the bend toward the adjacent edge. A narrow
+// remnant is removed all the way to that edge, leaving only a quarter
+// of the round end in the sheet.
+fn relief_side(
+    edge: &PanelEdge,
+    s: f64,
+    dir: f64,
+    setback: f64,
+    relief: Option<Relief>,
+) -> (f64, f64, Vec<Seg>) {
+    let available = if dir < 0. { s } else { edge.seg_length - s };
+    let mut path = Vec::new();
+    let Some(spec) = relief.filter(|_| available > EPS * 10.) else {
+        return (s, setback, path);
+    };
+    let (width, depth, remnant) = if spec.shape == BendReliefShapes::Tear {
+        (0.001, 0.001, 0.)
+    } else {
+        (spec.width, spec.depth, spec.remnant)
+    };
+    if depth + setback <= EPS * 10. {
+        return (s, setback, path);
+    }
+    let open = available - width <= remnant + EPS * 10.;
+    let outer = s + dir * if open { available } else { width };
+    let bottom = setback + depth;
+    let r = if spec.shape == BendReliefShapes::Round {
+        (width / 2.).min(available)
+    } else {
+        0.
+    };
+    let tangent = edge.point(s, bottom - r);
+    line(&mut path, edge.point(s, setback), tangent);
+    let mut end = tangent;
+    if r > EPS * 10. {
+        let c = edge.point(s + dir * r, bottom - r);
+        let v = tangent.sub(c);
+        let arc = Seg::Arc {
+            c,
+            r,
+            start: v.y.atan2(v.x),
+            sweep: -dir * TAU / if open { 4. } else { 2. },
+        };
+        end = arc.end();
+        path.push(arc);
+    }
+    let d = if open { bottom } else { bottom - r };
+    line(&mut path, end, edge.point(outer, d));
+    (outer, d, path)
+}
+
+fn cut_with_relief(
+    body: &mut SheetBody,
+    edge: &PanelEdge,
+    s0: f64,
+    s1: f64,
+    depth: f64,
+    relief: Option<Relief>,
+) -> Result<(P2, P2), SheetMetalError> {
     let tol = EPS * 10.0;
     if s1 - s0 <= tol {
         return Err(SheetMetalError::Compute(NO_ROOM_MSG));
@@ -377,64 +454,73 @@ pub(crate) fn cut_back(
     let k = edge.seg_index;
     let a = edge.a;
     let b = edge.point(edge.seg_length, 0.0);
-    let p0 = edge.point(s0, depth);
-    let p1 = edge.point(s1, depth);
+    let bend_start = edge.point(s0, depth);
+    let bend_end = edge.point(s1, depth);
+    let (s0, d0, left) = relief_side(edge, s0, -1., depth, relief);
+    let (s1, d1, right) = relief_side(edge, s1, 1., depth, relief);
+    let p0 = edge.point(s0, d0);
+    let p1 = edge.point(s1, d1);
     let at_start = s0 <= tol;
     let at_end = s1 >= edge.seg_length - tol;
     let mut start_point = p0;
     let mut end_point = p1;
-    if depth.abs() > tol {
-        if at_start {
-            let prev = (k + n - 1) % n;
-            let Seg::Line { a: pa, b: pb } = segs[prev] else {
-                return Err(SheetMetalError::Compute(NEIGHBOUR_MSG));
-            };
-            let pd = pb.sub(pa);
-            let t =
-                line_meet(pa, pd, p0, edge.along).ok_or(SheetMetalError::Compute(NEIGHBOUR_MSG))?;
-            if t <= tol / pd.len() {
-                return Err(SheetMetalError::Compute(NO_ROOM_MSG));
-            }
-            start_point = pa.add(pd.scale(t));
-            segs[prev] = Seg::Line {
-                a: pa,
-                b: start_point,
-            };
+    if at_start && d0.abs() > tol {
+        let prev = (k + n - 1) % n;
+        let Seg::Line { a: pa, b: pb } = segs[prev] else {
+            return Err(SheetMetalError::Compute(NEIGHBOUR_MSG));
+        };
+        let pd = pb.sub(pa);
+        let t = line_meet(pa, pd, p0, edge.along).ok_or(SheetMetalError::Compute(NEIGHBOUR_MSG))?;
+        if t <= tol / pd.len() {
+            return Err(SheetMetalError::Compute(NO_ROOM_MSG));
         }
-        if at_end {
-            let next = (k + 1) % n;
-            let Seg::Line { a: na, b: nb } = segs[next] else {
-                return Err(SheetMetalError::Compute(NEIGHBOUR_MSG));
-            };
-            let nd = na.sub(nb);
-            let t =
-                line_meet(nb, nd, p1, edge.along).ok_or(SheetMetalError::Compute(NEIGHBOUR_MSG))?;
-            if t <= tol / nd.len() {
-                return Err(SheetMetalError::Compute(NO_ROOM_MSG));
-            }
-            end_point = nb.add(nd.scale(t));
-            segs[next] = Seg::Line {
-                a: end_point,
-                b: nb,
-            };
-        }
+        start_point = pa.add(pd.scale(t));
+        segs[prev] = Seg::Line {
+            a: pa,
+            b: start_point,
+        };
     }
+    if at_end && d1.abs() > tol {
+        let next = (k + 1) % n;
+        let Seg::Line { a: na, b: nb } = segs[next] else {
+            return Err(SheetMetalError::Compute(NEIGHBOUR_MSG));
+        };
+        let nd = na.sub(nb);
+        let t = line_meet(nb, nd, p1, edge.along).ok_or(SheetMetalError::Compute(NEIGHBOUR_MSG))?;
+        if t <= tol / nd.len() {
+            return Err(SheetMetalError::Compute(NO_ROOM_MSG));
+        }
+        end_point = nb.add(nd.scale(t));
+        segs[next] = Seg::Line {
+            a: end_point,
+            b: nb,
+        };
+    }
+
     let mut replacement = Vec::new();
-    let mut push = |from: P2, to: P2| {
-        if to.sub(from).len() > tol {
-            replacement.push(Seg::Line { a: from, b: to });
-        }
-    };
-    let s0_point = edge.point(s0, 0.0);
-    let s1_point = edge.point(s1, 0.0);
     if !at_start {
-        push(a, s0_point);
-        push(s0_point, start_point);
+        let q = edge.point(s0, 0.);
+        line(&mut replacement, a, q);
+        line(&mut replacement, q, start_point);
     }
-    push(start_point, end_point);
+    if !left.is_empty() {
+        line(&mut replacement, start_point, p0);
+        replacement.extend(reverse_loop(&left));
+        start_point = bend_start;
+    }
+    let end_outer = end_point;
+    let has_right = !right.is_empty();
+    if has_right {
+        end_point = bend_end;
+    }
+    line(&mut replacement, start_point, end_point);
+    replacement.extend(right);
     if !at_end {
-        push(end_point, s1_point);
-        push(s1_point, b);
+        let q = edge.point(s1, 0.);
+        line(&mut replacement, end_outer, q);
+        line(&mut replacement, q, b);
+    } else if has_right {
+        line(&mut replacement, p1, end_outer);
     }
     segs.splice(k..=k, replacement);
     if loop_area(segs) <= 0.0 && edge.loop_index == 0 {
@@ -568,7 +654,7 @@ pub(crate) enum WidthSpan {
     Symmetric(f64),
     /// `first` before and `second` after the edge midpoint (along the edge).
     TwoSided(f64, f64),
-    /// In from the edge start by `first` and in from its end by `second`.
+    /// Signed extensions from the two edge ends.
     TwoOffsets(f64, f64),
 }
 
@@ -581,9 +667,12 @@ impl WidthSpan {
             Self::Full => (0.0, length),
             Self::Symmetric(width) => (mid - width, mid + width),
             Self::TwoSided(first, second) => (mid - first, mid + second),
-            Self::TwoOffsets(first, second) => (first, length - second),
+            Self::TwoOffsets(first, second) => (-first, length + second),
         };
         let tol = EPS * 10.0;
+        if matches!(self, Self::TwoOffsets(..)) && s1.min(length) - s0.max(0.) > tol {
+            return Ok((s0, s1));
+        }
         if s0 < -tol || s1 > length + tol || s1 - s0 <= tol {
             return Err(SheetMetalError::Compute(WIDTH_OUTSIDE_EDGE_MSG));
         }
@@ -594,6 +683,7 @@ impl WidthSpan {
 /// The values of one edge flange compute.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct EdgeFlangeGeometry {
+    pub(crate) relief: Relief,
     /// The flange angle (radians); negative folds the other way.
     pub(crate) angle: f64,
     /// The flange height, measured from the height datum.
@@ -696,14 +786,8 @@ pub(crate) fn edge_flange(
         let depth = if flat { 0.0 } else { setback };
         let cut0 = base + s0.max(0.0);
         let cut1 = base + s1.min(length);
-        let (mut p0, mut p1) = cut_back(body, &located, cut0, cut1, depth)?;
-        // A flange wider than its edge overhangs the edge ends.
-        if s0 < 0.0 {
-            p0 = located.point(base + s0, depth);
-        }
-        if s1 > length {
-            p1 = located.point(base + s1, depth);
-        }
+        let relief = (!flat).then_some(geometry.relief);
+        let (p0, p1) = cut_with_relief(body, &located, cut0, cut1, depth, relief)?;
         let steps = if flat {
             vec![Step::Straight(geometry.distance)]
         } else {
@@ -728,25 +812,33 @@ pub(crate) fn edge_flange(
             geometry.bend.k_factor,
         )?;
         let last = *added.last().expect("a flange adds pieces");
-        let Piece::Panel(panel) = &body.pieces[last] else {
-            unreachable!("a flange ends in a flat stretch")
+        let run = if flat { geometry.distance } else { straight };
+        let offset = if flat {
+            0.
+        } else {
+            geometry.bend.allowance(geometry.angle, t)
         };
-        // The far side of the last stretch is its outline's third corner onward; take the
-        // midpoint of the start line moved across the whole stretch.
-        let far = panel.loops[0]
-            .iter()
-            .map(Seg::start)
-            .fold(P2::new(0.0, 0.0), |acc, p| acc.add(p))
-            .scale(1.0 / panel.loops[0].len() as f64);
-        let run = steps
-            .iter()
-            .rev()
-            .find_map(|step| match step {
-                Step::Straight(run) => Some(*run),
-                Step::Bend { .. } => None,
-            })
-            .unwrap_or(0.0);
-        let tip = far.add(located.outward.scale(run / 2.0));
+        let across = located.outward.scale(offset);
+        // Overhangs extend the straight wall only. The material beside
+        // the bend belongs to this wall, so cut its inside edge too.
+        let a = p0.add(across).add(located.along.scale(s0.min(0.)));
+        let b = p1
+            .add(across)
+            .add(located.along.scale((s1 - length).max(0.)));
+        let far = located.outward.scale(run);
+        if s0 < -EPS * 10. || s1 > length + EPS * 10. {
+            body.pieces[last] = Piece::Panel(Panel::new(polygon(&[a, b, b.add(far), a.add(far)])));
+            let inside = locate_edge(body, last, b, a, 0.)?;
+            cut_with_relief(
+                body,
+                &inside,
+                (s1 - length).max(0.),
+                inside.length() + s0.min(0.),
+                0.,
+                relief,
+            )?;
+        }
+        let tip = a.add(b).scale(0.5).add(far);
         tips.push((last, tip));
     }
     body.build().map_err(|e| SheetMetalError::Compute(e.0))?;
@@ -2734,6 +2826,12 @@ mod tests {
 
     fn flange(position: BendPositionTypes, angle: f64) -> EdgeFlangeGeometry {
         EdgeFlangeGeometry {
+            relief: Relief {
+                shape: BendReliefShapes::Straight,
+                width: 0.25,
+                depth: 0.125,
+                remnant: 0.5,
+            },
             angle,
             distance: 2.0,
             position,
