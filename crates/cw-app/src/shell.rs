@@ -971,6 +971,9 @@ impl Shell {
         }
         if let Some(services) = self.services.as_mut() {
             services.idle(&mut self.app.documents);
+            if let Some(delay) = cw_addins::javascript::next_timer_delay(&services.manager) {
+                ctx.request_repaint_after(delay);
+            }
             if self.mcp_capture {
                 services.mcp.borrow_mut().state.graphics = None;
                 self.mcp_capture = false;
