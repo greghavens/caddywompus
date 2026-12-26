@@ -211,3 +211,150 @@ impl PrintSetting {
         slice(mesh, (self.layer_thickness() * scale) as f32, None)
     }
 }
+
+impl Layer {
+    /// Clip parallel hatch lines to the closed boundaries using even-odd fill.
+    /// Pitch is in mm and the drive angle in radians.
+    pub fn hatch(&mut self, pitch: f64, angle: f64) -> CamResult<()> {
+        use crate::toolpath::slicer::BoundarySlicer;
+        if !pitch.is_finite() || pitch <= 0. || !angle.is_finite() {
+            return Err(CamError::bad_call("invalid hatch settings"));
+        }
+        let mut slicer = BoundarySlicer::new(angle, 0.);
+        for c in self.contours.iter().filter(|c| c.closed) {
+            let points: Vec<_> = c.points.iter().map(|p| p.map(f64::from)).collect();
+            slicer.add_boundary(&points, false);
+        }
+        let span = slicer.maximum() - slicer.minimum();
+        if span / pitch > 1_000_000. {
+            return Err(CamError::bad_call("too many hatch lines"));
+        }
+        let mut hatches = Vec::new();
+        if span > 0. {
+            slicer
+                .process(pitch.max(span / 1024.))
+                .map_err(CamError::bad_call)?;
+            for i in 0..(span / pitch).ceil() as usize {
+                let u = slicer.minimum() + (i as f64 + 0.5) * pitch;
+                if u >= slicer.maximum() {
+                    break;
+                }
+                let lines = slicer.slice_boundaries(u, false);
+                for j in 0..lines.size() {
+                    let (a, b) = lines.slice(j);
+                    hatches.push([a, b].map(|p| p.map(|v| v as f32)));
+                }
+            }
+        }
+        self.hatches = hatches;
+        Ok(())
+    }
+}
+
+fn decimal(value: f64, precision: usize) -> String {
+    let text = format!("{value:.precision$}");
+    let trimmed = text.trim_end_matches('0');
+    if trimmed.ends_with('.') {
+        format!("{trimmed}0")
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn coordinates(
+    out: &mut impl std::io::Write,
+    points: impl Iterator<Item = [f32; 2]>,
+) -> std::io::Result<()> {
+    for p in points {
+        for v in p {
+            write!(out, ",{}", decimal(f64::from(v), 12))?;
+        }
+    }
+    write!(out, "\r\n")
+}
+
+/// Write raw contours and any exposure hatches in ASCII Common Layer Interface format.
+/// All models use the same layer thickness. Missing labels default to Part plus model index.
+pub fn write_cli(
+    mut out: impl std::io::Write,
+    models: &[(&str, &SliceStack)],
+) -> std::io::Result<()> {
+    use std::io::ErrorKind::InvalidInput;
+    let height = models.first().ok_or(InvalidInput)?.1.height;
+    if !height.is_finite()
+        || height <= 0.
+        || models
+            .iter()
+            .any(|(name, m)| m.height != height || name.contains(['\n', '\r', ',', '\0']))
+    {
+        return Err(InvalidInput.into());
+    }
+    let mut layers = BTreeMap::<i64, Vec<(usize, &Layer)>>::new();
+    let mut exposure = false;
+    for (id, (_, stack)) in models.iter().enumerate() {
+        for (i, l) in stack.layers.iter().enumerate() {
+            layers
+                .entry(i64::from(stack.first) + i as i64)
+                .or_default()
+                .push((id, l));
+            exposure |= !l.hatches.is_empty();
+        }
+    }
+    write!(
+        out,
+        "$$HEADERSTART\r\n$$VERSION/200\r\n$$ASCII\r\n$$UNITS/1.0\r\n"
+    )?;
+    for name in [
+        "POINT_ATTRIBUTES",
+        "LOOP_ATTRIBUTES",
+        "LAYER_ATTRIBUTES",
+        "MODEL_ATTRIBUTES",
+        "LAYERSTACK_ATTRIBUTES",
+        "RAW_POLYLINES",
+        "ISLANDS",
+        "EXPOSURE_POLYLINES",
+    ] {
+        let enabled = name == "RAW_POLYLINES" || (name == "EXPOSURE_POLYLINES" && exposure);
+        write!(
+            out,
+            "$$USERDATA/\"EXPORT_{name}\",1,{}\r\n",
+            u8::from(enabled)
+        )?;
+    }
+    for (id, (name, _)) in models.iter().enumerate() {
+        let fallback = format!("Part{id}");
+        write!(
+            out,
+            "$$LABEL/{id},{}\r\n",
+            if name.is_empty() { &fallback } else { name }
+        )?;
+    }
+    write!(out, "$$HEADEREND\r\n$$GEOMETRYSTART\r\n")?;
+    for (index, sections) in layers {
+        write!(
+            out,
+            "$$LAYER/{}\r\n",
+            decimal(index as f64 * f64::from(height), 6)
+        )?;
+        for (id, l) in sections {
+            for c in &l.contours {
+                let area = c.signed_area();
+                let dir = if area < 0. {
+                    0
+                } else if area > 0. {
+                    1
+                } else {
+                    2
+                };
+                let n = c.points.len() + usize::from(c.closed && !c.points.is_empty());
+                write!(out, "$$POLYLINE/{id},{dir},{n}")?;
+                coordinates(&mut out, c.points.iter().copied().cycle().take(n))?;
+            }
+            if !l.hatches.is_empty() {
+                write!(out, "$$HATCHES/{id},{}", l.hatches.len())?;
+                coordinates(&mut out, l.hatches.iter().flatten().copied())?;
+            }
+        }
+    }
+    write!(out, "$$GEOMETRYEND\r\n")
+}
