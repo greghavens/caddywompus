@@ -120,6 +120,15 @@ lines = sketch.sketchCurves.sketchLines
 lines.addTwoPointRectangle(cw.core.Point3D.create(),cw.core.Point3D.create(2,3,0))
 extrude = root.features.extrudeFeatures.addSimple(sketch.profiles.item(0),cw.core.ValueInput.createByReal(4),cw.fusion.FeatureOperations.NewBodyFeatureOperation)
 REC['solid'] = [lines.count,sketch.profiles.count,extrude.bodies.count,extrude.bodies.item(0).volume]
+parent.activate()
+inside = parent.component
+drawing = inside.sketches.add(inside.xYConstructionPlane)
+circle = drawing.sketchCurves.sketchCircles.addByCenterRadius(cw.core.Point3D.create(),1)
+circle.isConstruction = True
+REC['inside'] = [design.activeOccurrence.isActive, inside.sketches.count, root.sketches.count, drawing.profiles.count]
+circle.isConstruction = False
+REC['inside'].append(drawing.profiles.count)
+design.activateRootComponent()
 REC['app_repr'] = repr(app)
 REC['object_type'] = app.objectType
 REC['class_type'] = cw.core.ObjectCollection.classType()
@@ -187,6 +196,7 @@ def stop(context):
         rec["attrs"],
         serde_json::json!([1, "new", "sample", true, 0])
     );
+    assert_eq!(rec["inside"], serde_json::json!([true, 1, 1, 0, 1]));
     let solid: [f64; 4] = serde_json::from_value(rec["solid"].clone()).unwrap();
     assert_eq!(&solid[..3], &[4., 1., 1.]);
     assert!((solid[3] - 24.).abs() < 1e-6);

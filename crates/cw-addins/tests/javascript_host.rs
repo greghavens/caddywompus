@@ -113,6 +113,15 @@ export function run(context) {
     lines.addTwoPointRectangle(core.Point3D.create(),core.Point3D.create(2,3,0));
     const extrude = root.features.extrudeFeatures.addSimple(sketch.profiles.item(0),core.ValueInput.createByString('40 mm'),cw.fusion.FeatureOperations.NewBodyFeatureOperation);
     record.solid = [lines.count,sketch.profiles.count,extrude.bodies.count,extrude.bodies.item(0).volume];
+    parent.activate();
+    const inside = parent.component;
+    const drawing = inside.sketches.add(inside.xYConstructionPlane);
+    const circle = drawing.sketchCurves.sketchCircles.addByCenterRadius(core.Point3D.create(),1);
+    circle.isConstruction = true;
+    record.inside = [design.activeOccurrence.isActive,inside.sketches.count,root.sketches.count,drawing.profiles.count];
+    circle.isConstruction = false;
+    record.inside.push(drawing.profiles.count);
+    design.activateRootComponent();
     record.objectType = app.objectType;
     record.sameDefault = cwDefault === cw && named === cw;
     record.classType = core.ObjectCollection.classType();
@@ -233,6 +242,7 @@ export function run(context) {
         record["attrs"],
         serde_json::json!([1, "new", "sample", true, 0])
     );
+    assert_eq!(record["inside"], serde_json::json!([true, 1, 1, 0, 1]));
     let solid: [f64; 4] = serde_json::from_value(record["solid"].clone()).unwrap();
     assert_eq!(&solid[..3], &[4., 1., 1.]);
     assert!((solid[3] - 24.).abs() < 1e-6);

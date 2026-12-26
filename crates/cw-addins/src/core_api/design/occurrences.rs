@@ -157,6 +157,21 @@ macro_rules! flag {
     };
 }
 pub(super) fn install(classes: &mut Vec<ClassDef>) {
+    let design = classes
+        .iter_mut()
+        .find(|c| c.class_type == T::Design.class())
+        .unwrap();
+    design.members.extend([
+        prop("activeOccurrence", "cw.fusion.Occurrence", |o| {
+            with(o, |d, _| {
+                Ok(d.active_occurrence()
+                    .map_or(ApiValue::None, |p| instance(d, P::Item(p))))
+            })
+        }),
+        method("activateRootComponent", vec![], "bool", |o, _| {
+            with(o, |d, _| d.activate_root_component().map(ApiValue::Bool))
+        }),
+    ]);
     let component_class = classes
         .iter_mut()
         .find(|c| c.class_type == "cw::fusion::Component")
@@ -241,6 +256,29 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
         vec![
             prop("name", "str", |o| {
                 path(o, |d, p| d.occurrence_name(p.leaf()).map(ApiValue::Str))
+            }),
+            method("activate", vec![], "bool", |o, _| {
+                path(o, |d, p| d.activate_occurrence(p).map(ApiValue::Bool))
+            }),
+            method("deleteMe", vec![], "bool", |o, _| {
+                path(o, |d, p| d.delete_occurrence(p).map(ApiValue::Bool))
+            }),
+            prop("isActive", "bool", |o| {
+                path(o, |d, p| d.occurrence_is_active(p).map(ApiValue::Bool))
+            }),
+            prop("isReferencedComponent", "bool", |o| {
+                path(o, |d, p| d.occurrence_is_referenced(p).map(ApiValue::Bool))
+            }),
+            prop("visibleOpacity", "float", |o| {
+                path(o, |d, p| {
+                    d.occurrence_visible_opacity(p).map(ApiValue::Float)
+                })
+            }),
+            prop("timelineObject", "cw.fusion.TimelineObject", |o| {
+                path(o, |d, p| {
+                    Ok(d.occurrence_timeline_object(p)?
+                        .map_or(ApiValue::None, |k| value(d, T::Entry(k))))
+                })
             }),
             prop("fullPathName", "str", |o| {
                 path(o, |d, p| d.occurrence_full_path_name(p).map(ApiValue::Str))
