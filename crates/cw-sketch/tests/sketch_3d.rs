@@ -268,3 +268,58 @@ fn spatial_offset_follows_the_common_normal() {
     assert!(l.start().distance_to(p(0., y, 2. * y)) < 1e-9);
     assert!(l.end().distance_to(p(3., y, 2. * y)) < 1e-9);
 }
+
+#[test]
+fn a_mixed_sketch_resizes_away_from_the_shared_endpoint() {
+    use cw_sketch::{DimensionOrientations, SketchPointHandle};
+    for attached in [true, false] {
+        let mut s = sketch();
+        let bottom = s
+            .add_line_by_two_points(raw(p(0., 0., 0.)), raw(p(4., 0., 0.)))
+            .unwrap();
+        let endpoints = |s: &Sketch, id| {
+            let Some(SketchEntity::Curve(c)) = s.entity_by_id(id) else {
+                panic!()
+            };
+            (c.point_refs()[0], c.point_refs()[1])
+        };
+        let (start, end) = endpoints(&s, bottom);
+        let shared = |id, pt| Some(PointArg::Handle(SketchPointHandle::new(s.id(), id, pt)));
+        let junction = shared(end, p(4., 0., 0.));
+        let side = s
+            .add_line_by_two_points(junction, raw(p(4., 3., 0.)))
+            .unwrap();
+        let (a, b) = if attached {
+            let top = endpoints(&s, side).1;
+            (
+                Some(PointArg::Handle(SketchPointHandle::new(
+                    s.id(),
+                    top,
+                    p(4., 3., 0.),
+                ))),
+                raw(p(4., 3., 2.)),
+            )
+        } else {
+            (raw(p(10., 0., 0.)), raw(p(10., 3., 2.)))
+        };
+        s.add_line_by_two_points(a, b).unwrap();
+        let dim = s
+            .add_distance_dimension(
+                start,
+                end,
+                DimensionOrientations::Aligned,
+                p(2., -1., 0.),
+                true,
+            )
+            .unwrap();
+        s.set_dimension_value(dim.id(), 5.).unwrap();
+        let Some(SketchEntity::Curve(c)) = s.entity_by_id(bottom) else {
+            panic!()
+        };
+        let cw_sketch::CurveGeometry::Line(l) = c.geometry() else {
+            panic!()
+        };
+        assert_eq!(l.start(), p(-1., 0., 0.));
+        assert_eq!(l.end(), p(4., 0., 0.));
+    }
+}

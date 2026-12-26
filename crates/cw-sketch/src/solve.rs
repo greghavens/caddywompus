@@ -756,7 +756,24 @@ impl Sketch {
                         }
                     }
                 };
-                self.plan_point(&mut plan, *entity_two, to)?;
+                // Keep a shared junction in place if the other end is
+                // free to move. This also covers planar chains in a 3D sketch.
+                let uses = |id| {
+                    self.iter()
+                        .filter(|e| matches!(e,SketchEntity::Curve(c) if c.point_refs.contains(id)))
+                        .count()
+                };
+                let fixed = |id| self.entity_by_id(id).is_some_and(SketchEntity::is_fixed);
+                if !fixed(*entity_one)
+                    && (fixed(*entity_two)
+                        || (uses(entity_one) == 1
+                            && uses(entity_two) > 1
+                            && self.solves_in_3d(None, &[])))
+                {
+                    self.plan_point(&mut plan, *entity_one, p1 + (p2 - to))?;
+                } else {
+                    self.plan_point(&mut plan, *entity_two, to)?;
+                }
             }
             DimensionKind::Offset { line, entity_two }
             | DimensionKind::LinearDiameter { line, entity_two } => {
