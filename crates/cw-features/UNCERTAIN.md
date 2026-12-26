@@ -2124,7 +2124,9 @@ Remove direct-design failure is code 3 (`RequestFailed`).
 **Pin:** `direct_edit_null_rejection_codes`.
 
 ### CF-215 — Draft, Emboss and Extend
-Registered faces and edges support draft, planar emboss and surface extension.
+Registered faces and edges support draft, planar and cylindrical emboss and surface extension.
+Cylindrical emboss supports interior polygons and circles on full cylinder walls.
+Diagonal trims and circular reliefs use spline approximations.
 See `tests/compute_reference.rs` for geometry and
 `draft_emboss_extend_without_registered_body` for topology-only selections.
 Emboss spanning multiple faces and arbitrary trim loops remains open.
