@@ -226,11 +226,16 @@ impl Calculator for Header {
         let mut line = |a, b, c, d| {
             let wire = Wire::new(a, b, c, d, stroke);
             out.push(wire.clone().into());
-            out.push(wire.on(51).into())
+            let mut assembly = wire.on(51);
+            // The straight SMD outline retains a point on its left assembly edge.
+            if self.smd() && !self.angled() && a == left && a == c {
+                assembly.y2 = b
+            }
+            out.push(assembly.into())
         };
         line(left, bottom, left, top);
         if self.smd() && !self.angled() {
-            let inner = x0 - w / 2. - ipc::SILK_CLEARANCE;
+            let inner = x0 - w - ipc::SILK_CLEARANCE;
             if inner > left {
                 line(left, bottom, inner, bottom);
                 line(left, top, inner, top)
