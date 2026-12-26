@@ -510,6 +510,58 @@ mod tests {
     }
 
     #[test]
+    fn drawing_notes_keep_lines_and_scaled_anchor_only_in_drawing_mode() {
+        use crate::options::DwgIgesDrawingOptions;
+        let mut u = Universe::new("Notes", Some(AtfUnit::Millimeter), false);
+        let anchor = Point3::new(-1.5, 2., 0.25);
+        let lines = "First, line;\n\nThird";
+        u.add_child(
+            u.root(),
+            AtfNode::new(
+                "Label",
+                AtfData::AnnotationCallout {
+                    text: lines.into(),
+                    position: anchor,
+                },
+            ),
+        );
+        let disabled = write_with(&u, &IgesConsumerOptions::default());
+        assert!(
+            !parse(disabled.as_bytes())
+                .unwrap()
+                .0
+                .entities
+                .iter()
+                .any(|e| e.kind == 212)
+        );
+        let opts = IgesConsumerOptions {
+            want_dwg_drawing: Some(DwgIgesDrawingOptions {
+                default_text_font: 3,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let data = write_with(&u, &opts);
+        let f = parse(data.as_bytes()).unwrap().0;
+        let note = f.entities.iter().find(|e| e.kind == 212).unwrap();
+        assert_eq!(note.int(0), Some(3));
+        assert_eq!(note.int(4), Some(3));
+        assert_eq!(note.real(9), Some(-15.));
+        let input = IgesProducerOptions {
+            want_iges_drawing: Some(Default::default()),
+            ..Default::default()
+        };
+        let back = read(
+            data.as_bytes(),
+            "Notes",
+            &input,
+            &mut EventManager::default(),
+        )
+        .unwrap();
+        assert!(back.nodes().iter().any(|n|matches!(&n.data,AtfData::AnnotationCallout{text,position} if text==lines && position.distance_to(anchor)<1e-10)));
+    }
+
+    #[test]
     fn consumer_run_and_reader_errors() {
         let dir = std::env::temp_dir().join(format!("cw-iges-run-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

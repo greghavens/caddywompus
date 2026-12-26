@@ -1292,16 +1292,27 @@ fn read_entity(
     }
 }
 
-/// A general note (212) as an annotation callout: its first string at its start point.
+/// A general note (212) as an annotation callout: all strings anchored at the first start point.
 fn note(r: &mut Reader<'_>, u: &mut Universe, i: usize) -> Result<AtfNode> {
     let e = &r.g.f.entities[i];
     if e.kind != 212 {
         return Err(bad("not a general note"));
     }
-    let text = match e.p(12) {
-        Some(Param::Str(s)) => s.clone(),
-        _ => String::new(),
-    };
+    let count = usize::try_from(e.int(0).unwrap_or(0)).unwrap_or(0);
+    if count == 0 || count > e.params.len().saturating_sub(1) / 12 {
+        return Err(bad("invalid general note string count"));
+    }
+    let mut text = String::new();
+    for k in 1..=count {
+        if k > 1 {
+            text.push('\n');
+        }
+        match e.p(12 * k) {
+            Some(Param::Str(s)) => text.push_str(s),
+            Some(Param::Null) if e.int(12 * k - 11) == Some(0) => (),
+            _ => return Err(bad("invalid general note string")),
+        }
+    }
     let s = r.g.s;
     let p = Point3::new(
         e.real(9).unwrap_or(0.0) * s,

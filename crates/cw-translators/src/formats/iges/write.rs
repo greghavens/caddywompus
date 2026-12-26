@@ -1245,6 +1245,45 @@ fn content(w: &mut W<'_>, c: &mut Ctx<'_>, id: NodeId) -> Result<(Written, i64)>
                     made.push(i);
                 }
             }
+            AtfData::AnnotationCallout { text, position } => {
+                let Some(opts) = w.options.want_dwg_drawing.as_ref() else {
+                    continue;
+                };
+                if !c.writes(ch) || text.is_empty() {
+                    continue;
+                }
+                // Neutral callouts carry an anchor and plain text only.
+                // Use a 2.5 mm cap height and one note string per line.
+                let height = 0.25 * w.s;
+                let [x, y, z] = w.pt(*position);
+                let mut params = vec![Param::Int(0)];
+                let mut count = 0;
+                for line in text.split('\n') {
+                    let line = line.strip_suffix('\r').unwrap_or(line);
+                    let n = line.chars().count();
+                    params.extend([
+                        Param::Int(n as i64),
+                        Param::Real(height * 0.6 * n.max(1) as f64),
+                        Param::Real(height),
+                        Param::Int(i64::from(opts.default_text_font)),
+                        Param::Real(std::f64::consts::FRAC_PI_2),
+                        Param::Real(0.),
+                        Param::Int(0),
+                        Param::Int(0),
+                        Param::Real(x),
+                        Param::Real(y - count as f64 * height * 1.2),
+                        Param::Real(z),
+                        Param::Str(line.to_owned()),
+                    ]);
+                    count += 1;
+                }
+                params[0] = Param::Int(count);
+                let mut e = Entity::new(212, 0, params);
+                e.status.use_flag = 1;
+                let i = w.add(e);
+                w.named(i, &child.name);
+                made.push(i);
+            }
             AtfData::Point(p) => {
                 if !c.writes(ch) {
                     continue;
