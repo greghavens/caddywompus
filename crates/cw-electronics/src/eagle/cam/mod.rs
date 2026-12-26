@@ -2,8 +2,8 @@
 mod assembly;
 mod drawing;
 mod drill;
-pub mod odb;
 mod gerber;
+pub mod odb;
 mod tokens;
 use super::{
     DrawingKind, EagleFile,

@@ -2199,10 +2199,12 @@ dependencies = [
  "cw-units",
  "cw-zip",
  "fancy-regex",
+ "flate2",
  "kurbo",
  "roxmltree",
  "rusqlite",
  "serde_json",
+ "tar",
  "tempfile",
 ]
 

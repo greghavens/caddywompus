@@ -41,27 +41,7 @@ pub(super) fn render(board: &E, format: &Format, output: &Value) -> BTreeMap<(u6
                 .push(p)
         }
     };
-    if let Some(plain) = board.child("plain") {
-        for e in plain.elements() {
-            add(e, xy(e))
-        }
-    }
-    if let Some(signals) = board.child("signals") {
-        for e in signals.elements().flat_map(E::elements) {
-            add(e, xy(e))
-        }
-    }
-    if let Some(elements) = board.child("elements") {
-        for item in elements.elements() {
-            if let Some(package) = named(board, "libraries", item.attr("library"))
-                .and_then(|lib| named(lib, "packages", item.attr("package")))
-            {
-                for e in package.elements() {
-                    add(e, transform(xy(e), xy(item), rot(item), mirror(item)))
-                }
-            }
-        }
-    }
+    visit(board, &mut add);
     groups
         .into_iter()
         .map(|(span, tools)| {
@@ -95,4 +75,28 @@ pub(super) fn render(board: &E, format: &Format, output: &Value) -> BTreeMap<(u6
             (span, s)
         })
         .collect()
+}
+
+pub(super) fn visit(board: &E, mut add: impl FnMut(&E, Point)) {
+    if let Some(plain) = board.child("plain") {
+        for e in plain.elements() {
+            add(e, xy(e))
+        }
+    }
+    if let Some(signals) = board.child("signals") {
+        for e in signals.elements().flat_map(E::elements) {
+            add(e, xy(e))
+        }
+    }
+    if let Some(elements) = board.child("elements") {
+        for item in elements.elements() {
+            if let Some(package) = named(board, "libraries", item.attr("library"))
+                .and_then(|lib| named(lib, "packages", item.attr("package")))
+            {
+                for e in package.elements() {
+                    add(e, transform(xy(e), xy(item), rot(item), mirror(item)))
+                }
+            }
+        }
+    }
 }

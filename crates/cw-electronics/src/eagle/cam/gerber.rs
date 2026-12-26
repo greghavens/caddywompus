@@ -50,7 +50,7 @@ pub(super) fn job(board: &E, name: &str, plot: &Plot) -> Result<String> {
     let size = |n: f64| (n.max(0.) * 1000000.).round() / 1000000.;
     serde_json::to_string_pretty(&json!({"Header":{"CreationDate":timestamp(),"Part":"Single","GenerationSoftware":{"Application":"cw-electronics","Version":env!("CARGO_PKG_VERSION")}},"Overall":{"BoardThickness":size(thickness),"LayerNumber":layers,"Name":{"ProjectId":name},"Size":{"X":size(max.0-min.0),"Y":size(max.1-min.1)}}})).map_err(err)
 }
-fn shapes(board: &E, layer: usize) -> Result<(Plot, crate::clipper::Paths)> {
+pub(super) fn shapes(board: &E, layer: usize) -> Result<(Plot, crate::clipper::Paths)> {
     let mut copy = board.clone();
     let mask = matches!(layer, 29..=32);
     let paste = layer >= 31;
@@ -224,7 +224,7 @@ impl Writer<'_> {
                 self.select(2. * r);
                 self.coord(*p, 3)
             }
-            Shape::Text(p, h, a, t) => self.text(*p, *h, *a, t),
+            Shape::Text(p, h, a, t) => text_paths(*p, *h, *a, t, |v, w| self.path(v, w, false)),
             Shape::Drill(..) => {}
         }
     }
@@ -313,68 +313,72 @@ pub(super) fn render(
 }
 
 // Compact single-stroke lettering on a three-column, five-row grid.
-impl Writer<'_> {
-    fn text(&mut self, p: Point, h: f64, angle: f64, text: &str) {
-        for (row, line) in text.lines().rev().enumerate() {
-            for (col, ch) in line.chars().enumerate() {
-                let strokes = match ch.to_ascii_uppercase() {
-                    'A' => "AJNLC GI",
-                    'B' => "AMNLHFBA GH",
-                    'C' => "ONJDBC",
-                    'D' => "AMNLFBA",
-                    'E' => "OMAC GH",
-                    'F' => "AMO GH",
-                    'G' => "ONJDBC IHF",
-                    'H' => "MA OC GI",
-                    'I' => "MO NB AC",
-                    'J' => "MOFBA",
-                    'K' => "MA GO GC",
-                    'L' => "MAC",
-                    'M' => "AMHOC",
-                    'N' => "AMCO",
-                    'O' => "DBFLNJD",
-                    'P' => "AMNLHG",
-                    'Q' => "DBFLNJD HC",
-                    'R' => "AMNLHG HC",
-                    'S' => "OMGICA",
-                    'T' => "MO NB",
-                    'U' => "MDBFLO",
-                    'V' => "MBO",
-                    'W' => "MAHCO",
-                    'X' => "MC AO",
-                    'Y' => "MHO HB",
-                    'Z' => "MOAC",
-                    '0' => "AMOCA AO",
-                    '1' => "JNB AC",
-                    '2' => "MOIGAC",
-                    '3' => "MOCA HI",
-                    '4' => "MGI OC",
-                    '5' => "OMGICA",
-                    '6' => "OMACIG",
-                    '7' => "MOA",
-                    '8' => "AMOCA GI",
-                    '9' => "GMOC GI",
-                    '-' => "GI",
-                    '_' => "AC",
-                    '.' => "BE",
-                    '/' => "AL",
-                    '+' => "GI EK",
-                    ':' => "HK BE",
-                    ' ' => "",
-                    _ => "AJLCA JC",
-                };
-                for stroke in strokes.split_whitespace() {
-                    let points: Vec<_> = stroke
-                        .bytes()
-                        .map(|b| {
-                            let i = b - b'A';
-                            let x = col as f64 * 0.8 + f64::from(i % 3) * 0.3;
-                            let y = row as f64 * 1.5 + f64::from(i / 3) * 0.25;
-                            super::super::plot::transform((x * h, y * h), p, angle, false)
-                        })
-                        .collect();
-                    self.path(&points, h * 0.1, false)
-                }
+pub(super) fn text_paths(
+    p: Point,
+    h: f64,
+    angle: f64,
+    text: &str,
+    mut draw: impl FnMut(&[Point], f64),
+) {
+    for (row, line) in text.lines().rev().enumerate() {
+        for (col, ch) in line.chars().enumerate() {
+            let strokes = match ch.to_ascii_uppercase() {
+                'A' => "AJNLC GI",
+                'B' => "AMNLHFBA GH",
+                'C' => "ONJDBC",
+                'D' => "AMNLFBA",
+                'E' => "OMAC GH",
+                'F' => "AMO GH",
+                'G' => "ONJDBC IHF",
+                'H' => "MA OC GI",
+                'I' => "MO NB AC",
+                'J' => "MOFBA",
+                'K' => "MA GO GC",
+                'L' => "MAC",
+                'M' => "AMHOC",
+                'N' => "AMCO",
+                'O' => "DBFLNJD",
+                'P' => "AMNLHG",
+                'Q' => "DBFLNJD HC",
+                'R' => "AMNLHG HC",
+                'S' => "OMGICA",
+                'T' => "MO NB",
+                'U' => "MDBFLO",
+                'V' => "MBO",
+                'W' => "MAHCO",
+                'X' => "MC AO",
+                'Y' => "MHO HB",
+                'Z' => "MOAC",
+                '0' => "AMOCA AO",
+                '1' => "JNB AC",
+                '2' => "MOIGAC",
+                '3' => "MOCA HI",
+                '4' => "MGI OC",
+                '5' => "OMGICA",
+                '6' => "OMACIG",
+                '7' => "MOA",
+                '8' => "AMOCA GI",
+                '9' => "GMOC GI",
+                '-' => "GI",
+                '_' => "AC",
+                '.' => "BE",
+                '/' => "AL",
+                '+' => "GI EK",
+                ':' => "HK BE",
+                ' ' => "",
+                _ => "AJLCA JC",
+            };
+            for stroke in strokes.split_whitespace() {
+                let points: Vec<_> = stroke
+                    .bytes()
+                    .map(|b| {
+                        let i = b - b'A';
+                        let x = col as f64 * 0.8 + f64::from(i % 3) * 0.3;
+                        let y = row as f64 * 1.5 + f64::from(i / 3) * 0.25;
+                        super::super::plot::transform((x * h, y * h), p, angle, false)
+                    })
+                    .collect();
+                draw(&points, h * 0.1)
             }
         }
     }

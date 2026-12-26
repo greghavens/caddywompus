@@ -17,6 +17,8 @@ cw-drawing = { path = "../cw-drawing" }
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 cw-clipper = { path = "../cw-clipper" }
 cw-zip = { path = "../cw-zip" }
+tar = "0.4.47"
+flate2 = { version = "1.1.9", default-features = false, features = ["zlib"] }
 fancy-regex = "0.22.0"
 roxmltree = "0.21.2"
 rusqlite = { version = "0.44.0", features = ["bundled", "functions", "hooks", "limits"] }
