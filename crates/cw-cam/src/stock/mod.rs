@@ -6,6 +6,7 @@
 //! Volumes and removal depend on the grid resolution, as in any dexel engine: a cell's whole
 //! area takes the material of the ray through its centre.
 
+pub mod playback;
 pub mod profile;
 
 use crate::toolpath::{Move, MoveKind, Toolpath};
