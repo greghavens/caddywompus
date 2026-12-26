@@ -124,7 +124,7 @@ fn spatial_perpendicular_keeps_length_and_midpoint() {
     let Some(SketchEntity::Curve(c)) = s.entity_by_id(moving) else {
         panic!()
     };
-    let cw_sketch::CurveGeometry::Line(l) = &c.curve else {
+    let cw_sketch::CurveGeometry::Line(l) = c.geometry() else {
         panic!()
     };
     assert!((l.direction().length() - 3.).abs() < 1e-10);
@@ -143,11 +143,11 @@ fn spatial_coincidence_projects_a_free_point_onto_the_line() {
     let Some(SketchEntity::Point(q)) = s.entity_by_id(point) else {
         panic!()
     };
-    assert!(q.point.distance_to(p(2. / 3., 4. / 3., 4. / 3.)) < 1e-10);
+    assert!(q.geometry().distance_to(p(2. / 3., 4. / 3., 4. / 3.)) < 1e-10);
     let Some(SketchEntity::Curve(c)) = s.entity_by_id(line) else {
         panic!()
     };
-    let cw_sketch::CurveGeometry::Line(l) = &c.curve else {
+    let cw_sketch::CurveGeometry::Line(l) = c.geometry() else {
         panic!()
     };
     assert_eq!(l.start(), p(0., 0., 0.));
