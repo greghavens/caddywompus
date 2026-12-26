@@ -1455,17 +1455,17 @@ fn arrangement(pieces: &[Piece]) -> Vec<ArrSeg> {
 /// of more than a quarter turn is made of parts, and the fold of one part carried past its
 /// own width traces the next part exactly, so the two become one edge.
 fn continues_bend(i: &ArrSeg, j: &ArrSeg, pieces: &[Piece]) -> bool {
-    let (Piece::Zone(zi), Piece::Zone(zj)) = (&pieces[i.piece], &pieces[j.piece]) else {
+    if i.partner.is_some() || j.partner.is_some() || i.piece == j.piece {
         return false;
-    };
-    if i.partner.is_some()
-        || j.partner.is_some()
-        || i.piece == j.piece
-        || zi.bend != zj.bend
-        || !zi.is_bent()
-        || !zj.is_bent()
-    {
-        return false;
+    }
+    // Flat bend allowances share the panel frame. A collinear free
+    // outline continues straight across their former tangent lines.
+    match (&pieces[i.piece], &pieces[j.piece]) {
+        (Piece::Zone(a), Piece::Zone(b))
+            if (a.is_bent() && b.is_bent() && a.bend == b.bend) || (a.flattened && b.flattened) => {
+        }
+        (Piece::Panel(_), Piece::Zone(z)) | (Piece::Zone(z), Piece::Panel(_)) if z.flattened => {}
+        _ => return false,
     }
     let (Seg::Line { a, b }, Seg::Line { a: c, b: d }) = (i.seg, j.seg) else {
         return false;
@@ -1504,9 +1504,9 @@ fn join_bend_parts(lp: &[usize], segs: &[ArrSeg], pieces: &[Piece]) -> Vec<(usiz
 /// [`join_bend_parts`] for an open run of segments (a run never wraps).
 fn join_open_bend_parts(run: &[usize], segs: &[ArrSeg], pieces: &[Piece]) -> Vec<ArrSeg> {
     let mut out: Vec<ArrSeg> = Vec::with_capacity(run.len());
-    for &k in run {
+    for (n, &k) in run.iter().enumerate() {
         match out.last_mut() {
-            Some(last) if continues_bend(last, &segs[k], pieces) => {
+            Some(last) if continues_bend(&segs[run[n - 1]], &segs[k], pieces) => {
                 if let (Seg::Line { a, .. }, Seg::Line { b, .. }) = (last.seg, segs[k].seg) {
                     last.seg = Seg::Line { a, b };
                 }
