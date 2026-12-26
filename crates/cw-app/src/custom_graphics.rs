@@ -417,3 +417,98 @@ fn clip_line(rect: egui::Rect, a: &mut Pos2, b: &mut Pos2) -> bool {
     *a += delta * start;
     true
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::documents::Documents;
+    use cw_design::Design;
+    use cw_math::Point2;
+    use cw_render::enums::ViewCorner;
+    use cw_render::graphics::{ViewPlacement, ViewScale};
+    use cw_render::host::Color;
+
+    const RECT: ViewRect = ViewRect {
+        width: 200.,
+        height: 100.,
+    };
+
+    #[test]
+    fn hidden_groups_and_reversed_triangles_do_not_reach_the_viewport() {
+        let mut docs = Documents::new();
+        docs.add(Design::new_parametric());
+        let doc = docs.active_mut().unwrap();
+        let root = doc.design().root_component_key();
+        let tree = doc.custom_graphics(root).unwrap();
+        let group = tree.add();
+        let nested = tree.add_group(group).unwrap();
+        tree.attributes_mut(group).unwrap().transform = Matrix4::from_translation(Vector3::X);
+        tree.set_color(group, Some(ColorEffect::Solid(Color::new(255, 0, 0, 0))))
+            .unwrap();
+        let coords = CustomGraphicsCoordinates::from_points(&[
+            Point3::ORIGIN,
+            Point3::ORIGIN + Vector3::X,
+            Point3::ORIGIN + Vector3::Y,
+        ]);
+        tree.add_mesh(nested, Some(&coords), &[0, 1, 2, 0, 2, 1], &[], &[])
+            .unwrap();
+        let ctx = egui::Context::default();
+        let draw = |doc: &OpenDocument| {
+            ctx.run_ui(Default::default(), |ui| {
+                doc.paint_graphics(
+                    ui.painter(),
+                    &Camera::create(),
+                    RECT,
+                    Pos2::ZERO,
+                    Color32::WHITE,
+                );
+            })
+            .shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                egui::Shape::Mesh(m) => Some(m),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+        };
+        let meshes = draw(doc);
+        assert_eq!(meshes.len(), 1);
+        assert_eq!(meshes[0].indices.len(), 3);
+        assert_eq!(meshes[0].vertices[0].pos, egui::pos2(110., 50.));
+        assert_eq!(meshes[0].vertices[0].color, Color32::RED);
+        doc.custom_graphics(root)
+            .unwrap()
+            .attributes_mut(group)
+            .unwrap()
+            .visible = false;
+        assert!(draw(doc).is_empty());
+        assert!(!doc.is_modified());
+    }
+
+    #[test]
+    fn screen_scale_and_placement_follow_the_view_corner() {
+        let camera = Camera::create();
+        let view = View {
+            camera: &camera,
+            rect: RECT,
+            origin: egui::pos2(10., 20.),
+            base: Color32::BLACK,
+        };
+        let mut a = EntityAttributes::default();
+        a.view_placement = Some(ViewPlacement::create(
+            Point3::ORIGIN,
+            ViewCorner::LowerRight,
+            Point2::new(30., 25.),
+        ));
+        a.view_scale = Some(ViewScale::create(4., Point3::ORIGIN).unwrap());
+        let transform = view.transform(Matrix4::IDENTITY, &a);
+        assert_eq!(
+            view.project(transform, Point3::ORIGIN),
+            Some(egui::pos2(180., 95.))
+        );
+        assert_eq!(
+            view.project(transform, Point3::ORIGIN + Vector3::Y),
+            Some(egui::pos2(180., 91.))
+        );
+    }
+}
