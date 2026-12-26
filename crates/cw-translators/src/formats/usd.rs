@@ -1102,6 +1102,67 @@ mod tests {
     }
 
     #[test]
+    fn materialx_texture_graph_and_package() {
+        use crate::atf::materialx::Texture;
+        use crate::formats::raster::{Raster, encode_png};
+        let dir = std::env::temp_dir().join(format!("cw-usd-graph-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut u = Universe::new("model", Some(AtfUnit::Centimeter), false);
+        let id = style(&mut u, "Paint", 255);
+        let mut surface = Surface::from(&RenderStyle {
+            color: Rgba::rgb(45, 64, 87),
+            texture: None,
+        });
+        surface.specular = 0.25;
+        surface.glossiness = Some(0.75);
+        let bytes = encode_png(&Raster {
+            width: 1,
+            height: 1,
+            rgba: vec![128, 128, 255, 255],
+        });
+        for channel in [
+            Channel::Diffuse,
+            Channel::Normal,
+            Channel::Opacity,
+            Channel::Emission,
+            Channel::Specular,
+        ] {
+            let file = dir.join(format!("{channel:?}.png"));
+            std::fs::write(&file, &bytes).unwrap();
+            surface.textures.insert(
+                channel,
+                Texture {
+                    file: file.to_string_lossy().into_owned(),
+                    u: Address::Mirror,
+                    v: Address::Clamp,
+                },
+            );
+        }
+        let content = surface.content().unwrap();
+        let read = Surface::read(&content.data).unwrap();
+        assert_eq!(read.textures, surface.textures);
+        u.node_mut(id).extensions.push(content);
+        let mut body = AtfNode::new("body", AtfData::PolygonMesh(tri()));
+        body.style = Some(id);
+        u.add_child(u.root(), body);
+        let path = dir.join("graph.usdz");
+        run(u, &path);
+        let data = std::fs::read(&path).unwrap();
+        let package = cw_zip::ZipArchive::new(&data).unwrap();
+        assert_eq!(package.len(), 6);
+        let normal = package.by_name("textures/Normal.png").unwrap();
+        assert_eq!(&*package.read(normal).unwrap(), bytes);
+        let normal = surface.textures.remove(&Channel::Normal).unwrap();
+        surface.textures.insert(Channel::Bump, normal);
+        assert_eq!(
+            Surface::read(&surface.content().unwrap().data)
+                .unwrap()
+                .textures,
+            surface.textures
+        );
+    }
+
+    #[test]
     fn stage_uses_materialx_surface_when_available() {
         let mut u = Universe::new("model", Some(AtfUnit::Centimeter), false);
         let id = style(&mut u, "Red", 255);
