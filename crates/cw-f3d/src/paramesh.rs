@@ -415,6 +415,48 @@ mod tests {
     }
 
     #[test]
+    fn legacy_polygon_caps_and_quad_sides_round_trip_as_a_closed_prism() {
+        let mut record = crate::creation::fresh_record(LEGACY_MESH_BODY).unwrap();
+        let body = record.part_mut(LEGACY_MESH_BODY).unwrap();
+        let mut points = crate::migrate::fresh("9876957F-F371-400C-A567-C9ACA2E54155").unwrap();
+        let ring = [[0f32, 0.], [2., 0.], [2., 2.], [1., 0.5], [0., 2.]];
+        let xyz = [0., 3.]
+            .into_iter()
+            .flat_map(|z| ring.into_iter().flat_map(move |[x, y]| [x, y, z]))
+            .map(|x| Value::F32(x.to_bits()))
+            .collect();
+        points.members[4].1 = Value::Seq(xyz);
+        points.members[5].1 = Value::U32(30);
+        body.set(Field::Slot(5), Value::Object(points)).unwrap();
+        let mut faces = crate::migrate::fresh("E7D27F90-6713-4C47-B69E-23B089A8944D").unwrap();
+        let caps = [2, 5, 4, 3, 2, 1, 0, 5, 5, 6, 7, 8, 9];
+        faces.members[2].1 = Value::U32(caps.len() as u32);
+        faces.members[5].1 = Value::Seq(caps.map(Value::U32).to_vec());
+        faces.members[3].1 = Value::U32(20);
+        faces.members[6].1 = Value::Seq(
+            (0..5)
+                .flat_map(|i| {
+                    let j = (i + 1) % 5;
+                    [i, j, j + 5, i + 5]
+                })
+                .map(Value::U32)
+                .collect(),
+        );
+        body.set(Field::Slot(6), Value::Object(faces)).unwrap();
+        let mesh = ParaMesh::from_legacy_body(&record).unwrap().unwrap();
+        assert_eq!(mesh.triangles.len(), 16);
+        let geometry = mesh
+            .encode_legacy(
+                record.part(LEGACY_MESH_BODY).unwrap(),
+                "00000000-0000-0000-0000-000000000000",
+            )
+            .unwrap();
+        assert!(geometry.closed);
+        assert_eq!(geometry.volume, 7.5);
+        assert_eq!(ParaMesh::parse(&geometry.bytes).unwrap(), mesh);
+    }
+
+    #[test]
     fn legacy_quads_split_across_the_first_diagonal() {
         let mut record = crate::creation::fresh_record(LEGACY_MESH_BODY).unwrap();
         let body = record.part_mut(LEGACY_MESH_BODY).unwrap();
