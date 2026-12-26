@@ -183,6 +183,36 @@ fn guide_shift(
     Some(shift.unwrap_or(0))
 }
 
+/// Triangular sides share one apex, without a collapsed end loop.
+fn pointed(ring: &[Point3], tip: Point3, solid: bool) -> Result<BRepBody, FeatureError> {
+    use crate::polyhedral::{PlanarFace, ShellSpec, build_topology};
+    let mut base = ring.to_vec();
+    let normal = newell(&base).try_normalized().ok_or(INVALID)?;
+    let height = (tip - base[0]).dot(normal);
+    if height.abs() < 1e-7 {
+        return Err(INVALID);
+    }
+    if height < 0. {
+        base.reverse();
+    }
+    let mut faces = Vec::new();
+    for i in 0..base.len() {
+        let triangle = vec![base[i], base[(i + 1) % base.len()], tip];
+        let normal = newell(&triangle).try_normalized().ok_or(INVALID)?;
+        faces.push(PlanarFace::polygon(normal, vec![triangle]));
+    }
+    if solid {
+        base.reverse();
+        faces.push(PlanarFace::polygon(newell(&base).normalized(), vec![base]));
+    }
+    let topo = build_topology(&[ShellSpec {
+        faces,
+        closed: solid,
+        void: false,
+    }])?;
+    Ok(BRepBody::from_built_topology(topo))
+}
+
 pub(super) fn plan(
     comp: &Component,
     inputs: &InputSnapshot,
@@ -216,6 +246,9 @@ pub(super) fn plan(
         (b - a).length() > 1e-7 && (b - a).cross(n).length() < 1e-7
     };
     let body = match sections.as_slice() {
+        [Section::Ring(ring), Section::Point(tip)] | [Section::Point(tip), Section::Ring(ring)] => {
+            pointed(ring, *tip, solid)?
+        }
         [Section::Circle(a, n, r), Section::Circle(b, m, s)]
             if axial(*a, *b, *n) && axial(*a, *b, *m) =>
         {

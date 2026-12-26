@@ -3497,6 +3497,36 @@ mod loft_compute {
         );
     }
     #[test]
+    fn pointed_polygon_sections() {
+        for solid in [false, true] {
+            for start in [false, true] {
+                let mut c = Component::new();
+                let mut input =
+                    LoftFeatures::create_input(FeatureOperations::NewBodyFeatureOperation);
+                input.set_is_solid(solid).unwrap();
+                let base = LoftSectionEntity::Profile(c.add_profile(square(0., 0., 1.)));
+                let apex =
+                    LoftSectionEntity::SketchPoint(c.add_sketch_point(Point3::new(0., 0., -2.)));
+                for section in if start { [base, apex] } else { [apex, base] } {
+                    input.loft_sections.add(section).unwrap();
+                }
+                LoftFeatures::add(&mut c, &input).unwrap();
+                let f = LoftFeatures::new(&c).item(0).unwrap();
+                assert_eq!(f.start_face().is_some(), solid && start);
+                assert_eq!(f.end_face().is_some(), solid && !start);
+                assert_eq!(f.side_faces().len(), 4);
+                check(
+                    &bodies(&c)[0].1,
+                    solid,
+                    if solid { 8. / 3. } else { 0. },
+                    4. * 5f64.sqrt() + if solid { 4. } else { 0. },
+                    [if solid { 5 } else { 4 }, 8, 5],
+                );
+            }
+        }
+    }
+
+    #[test]
     fn guides_select_matching_vertices() {
         use cw_features::loft::LoftRailEntity;
         use cw_geom::{Curve3D, Line3D};
