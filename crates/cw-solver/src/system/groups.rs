@@ -905,6 +905,43 @@ mod tests {
     }
 
     #[test]
+    fn a_fixed_later_member_sets_the_first_solve_radius() {
+        for driven in [false, true] {
+            let mut s = three_points();
+            s.set_grounded(2, true).unwrap();
+            let o = Local::pt(0., 0.);
+            let angle = std::f64::consts::TAU / 3.;
+            if driven {
+                let (v, _) = s.equations_mut().create_variable("turn", angle);
+                s.equations_mut().add_equation("turn = 2").unwrap();
+                s.add_driven_circular_point_pattern(
+                    &members(),
+                    0,
+                    o,
+                    angle,
+                    None,
+                    true,
+                    DimVar::Host(v),
+                )
+                .unwrap();
+            } else {
+                s.add_circular_point_pattern(&members(), 0, o, angle, None, true)
+                    .unwrap();
+            }
+            let (x, y) = world(&s, 2);
+            s.solve().unwrap();
+            assert_eq!(world(&s, 2), (x, y));
+            let step = if driven { 2. } else { angle };
+            for b in [1, 3] {
+                let a = y.atan2(x) + (b as f64 - 2.) * step;
+                let (u, v) = world(&s, b);
+                let r = x.hypot(y);
+                assert!((u - r * a.cos()).hypot(v - r * a.sin()) < 1e-6);
+            }
+        }
+    }
+
+    #[test]
     fn a_free_pattern_can_expand_from_zero_radius() {
         let mut s = three_points();
         for i in 1..=3 {
