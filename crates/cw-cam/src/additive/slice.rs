@@ -200,15 +200,80 @@ pub fn slice(mesh: &Mesh, height: f32, range: Option<[f32; 2]>) -> CamResult<Sli
     })
 }
 
+/// Layer thickness and optional hatch pitch in mm. Hatch angles are radians.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BuildSettings {
+    /// Layer thickness.
+    pub height: f32,
+    /// Optional (pitch, drive angle) for exposure generation.
+    pub hatch: Option<(f64, f64)>,
+}
+
 impl PrintSetting {
+    /// Convert selected FFF layer heights from mm and process block thicknesses from microns.
+    pub fn build_settings(&self) -> CamResult<BuildSettings> {
+        let scale = match self.technology_kind() {
+            Some(TechnologyKind::Fff)
+                if self.sets.iter().any(|s| {
+                    s.parameter(super::print_setting_doc::LAYER_HEIGHT)
+                        .is_some()
+                }) =>
+            {
+                1.
+            }
+            Some(_) => 0.001,
+            None => return Err(CamError::bad_call("unsupported print technology")),
+        };
+        Ok(BuildSettings {
+            height: (self.layer_thickness() * scale) as f32,
+            hatch: None,
+        })
+    }
     /// Build the automatic stack using the setting's selected thickness.
     pub fn slice_mesh(&self, mesh: &Mesh) -> CamResult<SliceStack> {
-        let scale = if self.technology_kind() == Some(TechnologyKind::Fff) {
-            1.
-        } else {
-            0.001
-        };
-        slice(mesh, (self.layer_thickness() * scale) as f32, None)
+        slice(mesh, self.build_settings()?.height, None)
+    }
+}
+
+/// Slice stacks in model order for one build operation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Build(pub Vec<(crate::model::EntityRef, SliceStack)>);
+impl Build {
+    /// Slice each part in its current placement.
+    pub fn generate(
+        parts: &[crate::model::EntityRef],
+        model: &dyn crate::model::DesignModel,
+        settings: BuildSettings,
+    ) -> CamResult<Self> {
+        if parts.is_empty() {
+            return Err(CamError::bad_call("empty build"));
+        }
+        let mut stacks = Vec::new();
+        for part in parts {
+            let (mesh, _) = model
+                .print_mesh(part)
+                .ok_or_else(|| CamError::bad_call("missing print mesh"))?;
+            let mut stack = slice(&mesh, settings.height, None)?;
+            if let Some((pitch, angle)) = settings.hatch {
+                for layer in &mut stack.layers {
+                    layer.hatch(pitch, angle)?;
+                }
+            }
+            stacks.push((part.clone(), stack));
+        }
+        Ok(Self(stacks))
+    }
+
+    /// Export the stack with default part labels. Keep design object paths local.
+    pub fn write_cli(&self, out: impl std::io::Write) -> std::io::Result<()> {
+        write_cli(
+            out,
+            &self
+                .0
+                .iter()
+                .map(|(_, stack)| ("", stack))
+                .collect::<Vec<_>>(),
+        )
     }
 }
 

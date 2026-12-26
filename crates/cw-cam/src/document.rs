@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 
 use cw_math::{BoundingBox3, Point3};
 
+use crate::additive::slice::{Build, BuildSettings};
 use crate::additive::{
     Platform,
     orientation::{self, OptimizedOrientationResults, OrientationSettings},
@@ -131,6 +132,8 @@ pub struct CamObject {
     toolpath: Option<Toolpath>,
     orientation: Option<(EntityRef, OptimizedOrientationResults)>,
     orientation_settings: OrientationSettings,
+    build_settings: Option<BuildSettings>,
+    build: Option<Build>,
     valid: bool,
     generated_revision: Option<u64>,
     /// Generation counter value stamped when generation last started.
@@ -509,6 +512,8 @@ impl CamDocument {
                 toolpath: None,
                 orientation: None,
                 orientation_settings: OrientationSettings::default(),
+                build_settings: None,
+                build: None,
                 valid: false,
                 generated_revision: None,
                 generation_stamp: 0,
@@ -2079,12 +2084,26 @@ impl CamDocument {
         if skip_valid && self.is_toolpath_valid(id) {
             return true;
         }
+        let mut build = None;
         let mut orientation = None;
         let result = if strategy.name == "automatic_orientation" {
             self.calculate_orientation(id, model).map(|result| {
                 orientation = Some(result);
                 Toolpath::default()
             })
+        } else if strategy.name == "additive_buildstyle" {
+            let parts = self
+                .parent_setup(id)
+                .ok()
+                .flatten()
+                .map_or(&[][..], |s| self.objects[&s].models.as_slice());
+            o.build_settings
+                .ok_or_else(|| "missing build settings".to_owned())
+                .and_then(|settings| Build::generate(parts, model, settings).map_err(|e| e.message))
+                .map(|data| {
+                    build = Some(data);
+                    Toolpath::default()
+                })
         } else if strategy.family == Family::Additive {
             Ok(Toolpath::default())
         } else {
@@ -2093,6 +2112,7 @@ impl CamDocument {
         };
         let revision = model.revision();
         let o = self.objects.get_mut(&id).expect("found");
+        o.build = build;
         o.orientation = orientation;
         match result {
             Ok(tp) => {
@@ -2109,6 +2129,26 @@ impl CamDocument {
                 false
             }
         }
+    }
+
+    /// Set the slicing and exposure settings for an additive build.
+    pub fn set_build_settings(&mut self, id: ObjectId, settings: BuildSettings) -> CamResult<()> {
+        let o = self.object_mut(id)?;
+        if o.strategy != "additive_buildstyle" {
+            return Err(bad("expected additive build operation"));
+        }
+        o.build_settings = Some(settings);
+        o.valid = false;
+        Ok(())
+    }
+
+    /// The last successful build while its source geometry and settings are valid.
+    pub fn additive_build(&self, id: ObjectId) -> Option<&Build> {
+        let o = self.objects.get(&id)?;
+        if !o.valid {
+            return None;
+        }
+        o.build.as_ref()
     }
 
     /// Select an occurrence or body for automatic orientation in a multi-part setup.
