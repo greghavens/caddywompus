@@ -1,16 +1,19 @@
 //! A geometry backend over B-rep bodies: the measurements the B-rep kernel provides,
 //! read through the [`GeometrySeam`] the Read tool's geometry queries use.
 //!
-//! The kernel lists a body's faces and edges, evaluates a face's area, and names each
-//! face's surface type and each edge's curve type. It does not yet compute body volume,
-//! edge length, centroids or edge convexity, so those queries find nothing here: the
-//! measurements that need them return `None` and the lists that carry them are empty.
+//! Body properties and bounded curve lengths use kernel measurements. Face
+//! centroids are area-weighted over the trimmed face mesh and are approximate
+//! on curved surfaces and outlines.
 //!
 //! Tokens name a body by its place in the list (`b0`), and a face or edge by its body
 //! and its kernel handle (`b0.f3`, `b0.e7`).
 
 use cw_brep::BRepBody;
-use cw_math::eval::SurfaceEvaluator;
+use cw_brep::facet::face::{FaceSettings, facet_body};
+use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
+use cw_math::{Point3, Vector3};
+
+const ACCURACY: f64 = 1e-6;
 use cw_topology::{EdgeId, FaceId};
 
 use crate::geometry::{BodyMeasure, EdgeMeasure, EdgeType, FaceMeasure, GeometrySeam};
@@ -32,7 +35,7 @@ pub struct BrepGeometry {
 
 /// What a token names.
 enum Entity {
-    Body,
+    Body(usize),
     Face(usize, FaceId),
     Edge(usize, EdgeId),
 }
@@ -71,7 +74,7 @@ impl BrepGeometry {
         let index: usize = body.parse().ok()?;
         let named = self.bodies.get(index)?;
         let Some(part) = part else {
-            return Some(Entity::Body);
+            return Some(Entity::Body(index));
         };
         if let Some(face) = part.strip_prefix('f') {
             let face = FaceId::new(face.parse().ok()?);
@@ -83,14 +86,74 @@ impl BrepGeometry {
         Some(Entity::Edge(index, edge))
     }
 
+    fn body_index(&self, token: &str) -> Option<usize> {
+        match self.parse(token)? {
+            Entity::Body(index) => Some(index),
+            _ => None,
+        }
+    }
+
+    fn length_of(&self, index: usize, edge: EdgeId) -> Option<f64> {
+        let e = self.bodies[index].body.edge(edge)?;
+        let Some(curve) = &e.curve else {
+            return Some(0.);
+        };
+        let range = e.range.unwrap_or_else(|| curve.parameter_range());
+        curve
+            .length_between(range.start, range.end)
+            .ok()
+            .filter(|x| x.is_finite())
+    }
+
+    fn measure_edges(&self, index: usize, edges: Vec<EdgeId>) -> Vec<EdgeMeasure> {
+        edges
+            .into_iter()
+            .filter_map(|edge| {
+                Some(EdgeMeasure {
+                    token: Self::edge_token(index, edge),
+                    length_cm: self.length_of(index, edge)?,
+                })
+            })
+            .collect()
+    }
+
+    fn face_center(&self, index: usize, face: FaceId) -> Option<Point3> {
+        let body = &self.bodies[index].body;
+        let slot = body.faces().iter().position(|&f| f == face)?;
+        let meshes = facet_body(
+            body,
+            &FaceSettings {
+                surface_tol: 0.001,
+                normal_tol: 5.,
+                max_edge_length: 0.,
+                grid_aspect_ratio: 0.,
+            },
+        )
+        .ok()?;
+        let mesh = meshes.get(slot)?;
+        let origin = *mesh.positions.first()?;
+        let mut total = 0.;
+        let mut moment = Vector3::new(0., 0., 0.);
+        for t in &mesh.triangles {
+            let [a, b, c] = t.map(|i| mesh.positions[i as usize] - origin);
+            let weight = (b - a).cross(c - a).length();
+            total += weight;
+            moment = moment + (a + b + c) * weight;
+        }
+        (total > 0.).then(|| origin + moment * (1. / (3. * total)))
+    }
+
     fn area_of(&self, index: usize, face: FaceId) -> Option<f64> {
         self.bodies[index].body.face_evaluator(face)?.area().ok()
     }
 }
 
 impl GeometrySeam for BrepGeometry {
-    fn body_volume(&self, _token: &str) -> Option<f64> {
-        None
+    fn body_volume(&self, token: &str) -> Option<f64> {
+        self.bodies[self.body_index(token)?]
+            .body
+            .volume(ACCURACY)
+            .ok()
     }
 
     fn face_area(&self, token: &str) -> Option<f64> {
@@ -100,12 +163,15 @@ impl GeometrySeam for BrepGeometry {
         }
     }
 
-    fn body_surface_area(&self, _token: &str) -> Option<f64> {
-        None
+    fn body_surface_area(&self, token: &str) -> Option<f64> {
+        self.bodies[self.body_index(token)?].body.area().ok()
     }
 
-    fn edge_length(&self, _token: &str) -> Option<f64> {
-        None
+    fn edge_length(&self, token: &str) -> Option<f64> {
+        let Entity::Edge(i, e) = self.parse(token)? else {
+            return None;
+        };
+        self.length_of(i, e)
     }
 
     fn edge_curve_type(&self, token: &str) -> Option<i32> {
@@ -131,8 +197,13 @@ impl GeometrySeam for BrepGeometry {
         }
     }
 
-    fn centroid(&self, _token: &str) -> Option<[f64; 3]> {
-        None
+    fn centroid(&self, token: &str) -> Option<[f64; 3]> {
+        let point = match self.parse(token)? {
+            Entity::Body(i) => self.bodies[i].body.mass_properties(ACCURACY).ok()?.centroid,
+            Entity::Face(i, f) => self.face_center(i, f)?,
+            Entity::Edge(..) => return None,
+        };
+        Some([point.x, point.y, point.z])
     }
 
     fn list_faces(&self) -> Vec<FaceMeasure> {
@@ -152,23 +223,55 @@ impl GeometrySeam for BrepGeometry {
     }
 
     fn list_bodies(&self) -> Vec<BodyMeasure> {
-        Vec::new()
+        self.bodies
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| {
+                Some(BodyMeasure {
+                    token: Self::body_token(i),
+                    name: b.name.clone(),
+                    volume_cm3: b.body.volume(ACCURACY).ok()?,
+                })
+            })
+            .collect()
     }
 
     fn list_edges(&self) -> Vec<EdgeMeasure> {
-        Vec::new()
+        self.bodies
+            .iter()
+            .enumerate()
+            .flat_map(|(i, b)| self.measure_edges(i, b.body.edges()))
+            .collect()
     }
 
-    fn body_edges(&self, _token: &str) -> Vec<EdgeMeasure> {
-        Vec::new()
+    fn body_edges(&self, token: &str) -> Vec<EdgeMeasure> {
+        self.body_edges_of_type(token, EdgeType::All)
     }
 
-    fn face_edges(&self, _token: &str) -> Vec<EdgeMeasure> {
-        Vec::new()
+    fn face_edges(&self, token: &str) -> Vec<EdgeMeasure> {
+        let Some(Entity::Face(i, f)) = self.parse(token) else {
+            return vec![];
+        };
+        let body = &self.bodies[i].body;
+        let Some(slot) = body.face_slot(f) else {
+            return vec![];
+        };
+        self.measure_edges(i, body.topology().face_edges(slot))
     }
 
-    fn body_edges_of_type(&self, _token: &str, _edge_type: EdgeType) -> Vec<EdgeMeasure> {
-        Vec::new()
+    fn body_edges_of_type(&self, token: &str, edge_type: EdgeType) -> Vec<EdgeMeasure> {
+        let Some(i) = self.body_index(token) else {
+            return vec![];
+        };
+        let body = &self.bodies[i].body;
+        self.measure_edges(
+            i,
+            match edge_type {
+                EdgeType::All => body.edges(),
+                EdgeType::Concave => body.concave_edges(),
+                EdgeType::Convex => body.convex_edges(),
+            },
+        )
     }
 }
 
@@ -212,5 +315,37 @@ mod tests {
         assert_eq!(geometry.face_area("b1.f0"), None);
         let edge = BrepGeometry::edge_token(0, EdgeId::new(0));
         assert_eq!(geometry.edge_curve_type(&edge), Some(0));
+    }
+
+    #[test]
+    fn body_face_and_edge_queries_agree_on_a_box() {
+        let g = BrepGeometry::new(vec![NamedBody {
+            name: "Block".into(),
+            body: box_body(2., 3., 4.),
+        }]);
+        let bodies = g.list_bodies();
+        assert_eq!(bodies.len(), 1);
+        let b = &bodies[0];
+        assert_eq!(b.name, "Block");
+        assert!((b.volume_cm3 - 24.).abs() < 1e-8);
+        assert_eq!(g.body_volume(&b.token), Some(b.volume_cm3));
+        assert!((g.body_surface_area(&b.token).unwrap() - 52.).abs() < 1e-8);
+        assert!(g.centroid(&b.token).unwrap().iter().all(|x| x.abs() < 1e-8));
+        let edges = g.list_edges();
+        assert_eq!(edges.len(), 12);
+        assert_eq!(g.body_edges("b0"), edges);
+        assert_eq!(g.body_edges_of_type("b0", EdgeType::Convex).len(), 12);
+        assert!(g.body_edges_of_type("b0", EdgeType::Concave).is_empty());
+        assert!((edges.iter().map(|e| e.length_cm).sum::<f64>() - 36.).abs() < 1e-8);
+        for e in edges {
+            assert_eq!(g.edge_length(&e.token), Some(e.length_cm));
+            assert_eq!(g.body_volume(&e.token), None);
+        }
+        for f in g.list_faces() {
+            assert_eq!(g.face_edges(&f.token).len(), 4);
+            let center = g.centroid(&f.token).unwrap();
+            let distance = center.iter().map(|x| x * x).sum::<f64>().sqrt();
+            assert!((distance * f.area_cm2 - 12.).abs() < 1e-8);
+        }
     }
 }
