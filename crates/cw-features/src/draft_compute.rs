@@ -1,4 +1,4 @@
-//! `draft_compute.rs`: the fixed-plane draft compute.
+//! `draft_compute.rs`: fixed-plane and planar edge parting drafts.
 //!
 //! The pull plane gives the neutral plane and the pull direction `P` (the
 //! plane's normal, or the outward normal of a planar pull face; a flipped
@@ -16,11 +16,12 @@
 //! mode makes it the face's angle. A zero angle leaves its faces as they
 //! are, and a non-planar pull face leaves the body unchanged.
 
+use crate::draft::{DraftPartingCurve, MovingPartingLineDirections as Direction};
 use cw_brep::BRepBody;
 use cw_geom::Surface;
 use cw_math::eval::SurfaceEvaluator;
 use cw_math::{Point3, Vector3};
-use cw_topology::FaceId;
+use cw_topology::{EdgeId, FaceId};
 
 use crate::body_ops::{BodyOutcome, InputSnapshot};
 use crate::component::Component;
@@ -42,6 +43,14 @@ pub(crate) struct DraftRun {
     pub along: f64,
     pub against: f64,
     pub mode: FixedPlaneAngleModes,
+    pub parting: Option<Parting>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Parting {
+    pub curves: Vec<DraftPartingCurve>,
+    pub moving: Option<Direction>,
+    pub fixed: Vec<EdgeId>,
 }
 
 /// The neutral plane: a point of it and the unit pull direction.
@@ -191,6 +200,97 @@ fn drafted_surface(
     }
 }
 
+/// On an existing parting edge the pull plane supplies direction only.
+/// A fixed line is its own hinge. A moving line leans about the opposite
+/// end of the selected wall, or its explicitly held edge.
+fn parting_changes(
+    body: &BRepBody,
+    faces: &[FaceId],
+    pull: Vector3,
+    run: &DraftRun,
+    line: &Parting,
+) -> Result<Vec<(FaceId, Surface)>, FeatureError> {
+    let bad = FeatureError::RequestFailed("the parting selection needs edges of the drafted walls");
+    let mut edges = Vec::new();
+    let mut plane = None;
+    for curve in &line.curves {
+        let DraftPartingCurve::BRepEdge(e) = curve else {
+            return Err(bad);
+        };
+        let edge = body.edge(*e).ok_or(bad.clone())?;
+        for v in [edge.start, edge.end] {
+            let point = body.vertex(v).ok_or(bad.clone())?.point;
+            let hinge = plane.get_or_insert(Neutral { point, pull });
+            if hinge.height(point).abs() > 1e-8 {
+                return Err(bad);
+            }
+        }
+        edges.push(*e);
+    }
+    let seam = plane.ok_or(bad.clone())?;
+    let mut changes = Vec::new();
+    for &face in faces {
+        let wall = body.face(face).ok_or(bad.clone())?;
+        let bounds: Vec<_> = wall
+            .loops
+            .iter()
+            .flat_map(|l| body.topology().loop_edges(*l))
+            .collect();
+        if !bounds.iter().any(|e| edges.contains(e)) {
+            return Err(bad);
+        }
+        let mut far = 0f64;
+        let mut held = None;
+        for e in bounds {
+            let edge = body.edge(e).ok_or(bad.clone())?;
+            for v in [edge.start, edge.end] {
+                let h = seam.height(body.vertex(v).ok_or(bad.clone())?.point);
+                if h * far < -1e-10 {
+                    return Err(bad);
+                }
+                if h.abs() > far.abs() {
+                    far = h;
+                }
+                if line.fixed.contains(&e) {
+                    if held.is_some_and(|prev: f64| (prev - h).abs() > 1e-8) {
+                        return Err(bad);
+                    }
+                    held = Some(h);
+                }
+            }
+        }
+        if far.abs() < 1e-9 {
+            return Err(bad);
+        }
+        let sign = far.signum();
+        let (hinge, angle) = if let Some(direction) = line.moving {
+            if matches!(direction, Direction::AngleAboveMovingPartingLineDirection) && sign < 0.
+                || matches!(direction, Direction::AngleBelowMovingPartingLineDirection) && sign > 0.
+            {
+                continue;
+            }
+            (
+                Neutral {
+                    point: seam.point + pull * held.unwrap_or(far),
+                    pull,
+                },
+                run.along,
+            )
+        } else {
+            if sign < 0. && run.sides == DraftRequestSides::OneSide {
+                return Err(FeatureError::RequestFailed(
+                    "the selected walls require a symmetric or two-sided draft",
+                ));
+            }
+            (seam, if sign > 0. { run.along } else { run.against })
+        };
+        if let Some(surface) = drafted_surface(body, face, hinge, sign, angle, run.mode)? {
+            changes.push((face, surface));
+        }
+    }
+    Ok(changes)
+}
+
 /// The draft compute on the captured bodies. `None` when no face resolves
 /// (the handle-only model).
 ///
@@ -223,45 +323,50 @@ pub(crate) fn plan_draft(
             continue;
         };
         let mut body = original.clone();
-        // Each face with its side of the neutral plane.
-        let mut pieces: Vec<(FaceId, f64)> = Vec::new();
-        for face in list {
-            if run.sides == DraftRequestSides::OneSide {
-                pieces.push((face, 1.0));
-                continue;
-            }
-            let cut = Cut {
-                surface: Surface::Plane(
-                    cw_geom::Plane::create(neutral.point, neutral.pull)
-                        .map_err(|_| failed("the neutral plane cannot be built"))?,
-                ),
-                bound: None,
-            };
-            match split_face(&body, face, &cut)? {
-                Some((split, front)) => {
-                    body = split;
-                    pieces.push((face, -1.0));
-                    pieces.extend(front.into_iter().map(|f| (f, 1.0)));
+        let changes = if let Some(line) = &run.parting {
+            parting_changes(&body, &list, neutral.pull, run, line)?
+        } else {
+            // Each face with its side of the neutral plane.
+            let mut pieces: Vec<(FaceId, f64)> = Vec::new();
+            for face in list {
+                if run.sides == DraftRequestSides::OneSide {
+                    pieces.push((face, 1.0));
+                    continue;
                 }
-                None => {
-                    let probe = crate::tweak::face_probe(&body, face)
-                        .ok_or(failed("a drafted face cannot be read"))?;
-                    let s = if neutral.height(probe) >= 0.0 {
-                        1.0
-                    } else {
-                        -1.0
-                    };
-                    pieces.push((face, s));
+                let cut = Cut {
+                    surface: Surface::Plane(
+                        cw_geom::Plane::create(neutral.point, neutral.pull)
+                            .map_err(|_| failed("the neutral plane cannot be built"))?,
+                    ),
+                    bound: None,
+                };
+                match split_face(&body, face, &cut)? {
+                    Some((split, front)) => {
+                        body = split;
+                        pieces.push((face, -1.0));
+                        pieces.extend(front.into_iter().map(|f| (f, 1.0)));
+                    }
+                    None => {
+                        let probe = crate::tweak::face_probe(&body, face)
+                            .ok_or(failed("a drafted face cannot be read"))?;
+                        let s = if neutral.height(probe) >= 0.0 {
+                            1.0
+                        } else {
+                            -1.0
+                        };
+                        pieces.push((face, s));
+                    }
                 }
             }
-        }
-        let mut changes = Vec::new();
-        for (face, s) in pieces {
-            let angle = if s > 0.0 { run.along } else { run.against };
-            if let Some(surface) = drafted_surface(&body, face, neutral, s, angle, run.mode)? {
-                changes.push((face, surface));
+            let mut changes = Vec::new();
+            for (face, s) in pieces {
+                let angle = if s > 0.0 { run.along } else { run.against };
+                if let Some(surface) = drafted_surface(&body, face, neutral, s, angle, run.mode)? {
+                    changes.push((face, surface));
+                }
             }
-        }
+            changes
+        };
         let drafted = if changes.is_empty() {
             body
         } else {
