@@ -110,7 +110,7 @@ pub(super) fn resolve(board: &mut E, layer: usize) -> Result<Paths> {
         }
         for prev in &earlier {
             c.add_paths(&expand(prev, gap)?, PolyType::Clip, true)
-                .map_err(err)?
+                .map_err(err)?;
         }
         earlier.push(raw.into_iter().next().unwrap().1);
         let areas = c
