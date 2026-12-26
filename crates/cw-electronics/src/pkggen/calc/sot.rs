@@ -168,7 +168,7 @@ impl Calculator for Sot {
             }
         }
         build_assembly_body_outline(&mut out, u.f("bodyWidthMax")?, u.f("bodyLengthMax")?, s);
-        build_footprint_text_default(&mut out, (self.kind() != "sotfl").then_some(0.))?;
+        build_footprint_text_default(&mut out, None)?;
         Ok(out)
     }
     fn package_name(&mut self) -> GenResult<String> {
