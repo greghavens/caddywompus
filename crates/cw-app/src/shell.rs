@@ -375,6 +375,7 @@ pub struct Shell {
     pub(crate) body_dialog: Option<crate::body_cmds::BodyDialog>,
     /// The scripting, MCP and compute services, once started.
     pub services: Option<crate::services::Services>,
+    pub(crate) mcp_capture: bool,
     /// The Text Commands palette, once the services run.
     pub(crate) text_palette: Option<crate::text_palette::TextPalette>,
     /// The MCP options while the Preferences dialog is open.
@@ -487,6 +488,7 @@ impl Shell {
             click_edit: None,
             body_dialog: None,
             services: None,
+            mcp_capture: false,
             text_palette: None,
             mcp_prefs: None,
         }
@@ -969,6 +971,10 @@ impl Shell {
         }
         if let Some(services) = self.services.as_mut() {
             services.idle(&mut self.app.documents);
+            if self.mcp_capture {
+                services.mcp.borrow_mut().state.graphics = None;
+                self.mcp_capture = false;
+            }
         }
     }
 }

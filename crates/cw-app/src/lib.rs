@@ -32,6 +32,7 @@ pub mod labels;
 pub mod material_dialogs;
 pub mod materials;
 pub mod mcp_prefs;
+mod mcp_view;
 pub mod menu_commands;
 pub mod modeling;
 mod params_dialog;

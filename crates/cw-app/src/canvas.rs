@@ -1422,6 +1422,22 @@ impl Shell {
                 .flatten();
             crate::materials::libraries().body_color(&material, appearance.as_deref())
         });
+        let owners = component_colors.then(|| {
+            self.app
+                .documents
+                .active()
+                .map(|doc| doc.design().solid_body_components())
+                .unwrap_or_default()
+        });
+        let color = |b: usize| {
+            if let Some(owners) = &owners {
+                let owner = owners.get(b)?;
+                let n = owners.iter().position(|o| o == owner)?;
+                Some(COMPONENT_COLORS[n % COMPONENT_COLORS.len()])
+            } else {
+                body_color
+            }
+        };
         crate::modeling::paint_bodies(
             &painter,
             &meshes,
@@ -1431,22 +1447,34 @@ impl Shell {
             &selected,
             hovered.as_deref(),
             model_edge,
-            &|b| {
-                if component_colors {
-                    let owners = self
-                        .app
-                        .documents
-                        .active()
-                        .map(|d| d.design().solid_body_components())
-                        .unwrap_or_default();
-                    let owner = owners.get(b)?;
-                    let n = owners.iter().position(|o| o == owner).unwrap_or(0);
-                    Some(COMPONENT_COLORS[n % COMPONENT_COLORS.len()])
-                } else {
-                    body_color
-                }
-            },
+            &color,
         );
+        if let Some(services) = &self.services
+            && let Ok(mut server) = services.mcp.try_borrow_mut()
+            && server.settings.enabled
+            && server.state.graphics.is_none()
+            && let Some(doc) = self.app.documents.active()
+            && doc.workspace == crate::documents::DEFAULT_WORKSPACE
+        {
+            let count = meshes
+                .faces
+                .iter()
+                .map(|face| face.body + 1)
+                .max()
+                .unwrap_or(0);
+            server.state.graphics = Some(Box::new(crate::mcp_view::Capture {
+                meshes: meshes.clone(),
+                scene: doc.scene,
+                original: camera,
+                camera,
+                rect,
+                selected: selected.clone(),
+                background: env.background,
+                edge: model_edge,
+                colors: (0..count).map(color).collect(),
+            }));
+            self.mcp_capture = true;
+        }
         if let Some(doc) = self.app.documents.active() {
             doc.paint_graphics(&painter, &camera, rect, origin, model_edge);
         }
