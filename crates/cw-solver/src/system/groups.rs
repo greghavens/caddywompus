@@ -179,7 +179,7 @@ impl ConstraintSystem {
     /// longer scale.
     ///
     /// Free members share the pivot and retain their relative orientation.
-    /// A spanning set of angle constraints leaves one common rotation.
+    /// A second shared point leaves one common rotation.
     fn build_centre_pattern(&mut self, gi: usize) {
         let g = self.patterns[gi].clone();
         let (cb, cl) = g.centre;
@@ -210,26 +210,24 @@ impl ConstraintSystem {
             .map(|&(b, _)| b)
             .filter(|&b| b != cb && !self.fixed_body(b) && seen.insert(b))
             .collect::<Vec<_>>();
-        let local_axis = |b: usize| {
-            let (cos, sin) = self.bodies[b].rotation_cos_sin();
-            Local::dir(cos, -sin)
+        let st = self.state();
+        let second = |b| {
+            let q = st.ctx().pose(b).inverse_point(c.plus(V2::new(1., 0.)));
+            Local::pt(q.x, q.y)
         };
         if let Some((&first, others)) = free.split_first() {
             for &other in others {
                 self.next_seq += 1;
                 children.push((
                     self.next_seq,
-                    Constraint2D::angle(
-                        BodyPair {
+                    Constraint2D::CoincidentPoints {
+                        geom: BodyPair {
                             body_a: Some(first),
                             body_b: Some(other),
                         },
-                        local_axis(first),
-                        local_axis(other),
-                        0,
-                        0.,
-                        0,
-                    ),
+                        local1: second(first),
+                        local2: second(other),
+                    },
                 ));
             }
         }
