@@ -11,32 +11,58 @@ pub enum DxfRecord {
     /// The unit the file declares: 0 when it declares none, 0xFF when the unit is not
     /// one the engine offers, else 1 (inch), 2 (foot), 4 (mm), 5 (cm), 6 (m), 9 (mil)
     /// or 13 (micron).
-    Header { unit: u8 },
+    Header {
+        /// Declared insertion unit code.
+        unit: u8,
+    },
     /// Opens a layer: its name and its 4×4 transform, row-major. The engine keeps the
     /// transform but does not apply it.
-    BeginLayer { name: String, transform: [f64; 16] },
+    BeginLayer {
+        /// Source layer name.
+        name: String,
+        /// Row-major layer transform.
+        transform: [f64; 16],
+    },
     /// Closes the layer opened last.
     EndLayer,
     /// A line segment.
-    LineSeg { start: [f64; 2], end: [f64; 2] },
+    LineSeg {
+        /// Start point.
+        start: [f64; 2],
+        /// End point.
+        end: [f64; 2],
+    },
     /// A circular arc: angles are measured from `reference` in the arc's own sense,
     /// counter-clockwise unless `clockwise`.
     CircArc {
+        /// Arc centre.
         center: [f64; 2],
+        /// Unit direction at zero angle.
         reference: [f64; 2],
+        /// Circle radius.
         radius: f64,
+        /// Start angle in radians.
         start: f64,
+        /// End angle in radians.
         end: f64,
+        /// Measure angles clockwise.
         clockwise: bool,
     },
     /// An elliptical arc with start and end angles (see [`ellipse_angle`]).
     EllipArc {
+        /// Arc centre.
         center: [f64; 2],
+        /// Unit major direction.
         major_axis: [f64; 2],
+        /// Unit minor direction.
         minor_axis: [f64; 2],
+        /// Semi-major length.
         major_radius: f64,
+        /// Semi-minor length.
         minor_radius: f64,
+        /// Start angle in radians.
         start: f64,
+        /// End angle in radians.
         end: f64,
     },
     /// A NURBS curve; `weights` is empty when it is not rational.
@@ -48,33 +74,56 @@ pub enum DxfRecord {
 /// A planar NURBS curve as the loaders receive it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Nurbs2 {
+    /// Polynomial degree.
     pub degree: u32,
+    /// Whether control points carry weights.
     pub rational: bool,
+    /// Whether the spline wraps.
     pub periodic: bool,
+    /// Full knot sequence.
     pub knots: Vec<f64>,
+    /// Planar control polygon.
     pub control_points: Vec<[f64; 2]>,
+    /// Weights in control point order.
     pub weights: Vec<f64>,
 }
 
 /// One text fragment, in the field order the engine keeps it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextFragment {
+    /// Baseline start.
     pub location: [f64; 2],
+    /// Baseline direction.
     pub direction: [f64; 2],
+    /// Fragment contents.
     pub text: String,
+    /// Font file.
     pub font: String,
+    /// Large character font file.
     pub big_font: String,
+    /// Capital letter height.
     pub cap_height: f64,
+    /// Horizontal stretch.
     pub width_factor: f64,
+    /// Slant angle.
     pub oblique: f64,
+    /// Letter spacing factor.
     pub tracking: f64,
+    /// Upper part of a stack.
     pub stack_top: bool,
+    /// Lower part of a stack.
     pub stack_bottom: bool,
+    /// Draw a line below the text.
     pub underline: bool,
+    /// Draw a line above the text.
     pub overline: bool,
+    /// Strike through the text.
     pub strikethrough: bool,
+    /// Typeface name.
     pub font_name: String,
+    /// Use a bold face.
     pub bold: bool,
+    /// Use an italic face.
     pub italic: bool,
 }
 
@@ -84,14 +133,20 @@ pub enum SvgRecord {
     /// The file path and the drawing's bounding box (minimum corner, width, height;
     /// width and height −1 when the file gave no proper box).
     Header {
+        /// Source file name.
         path: String,
+        /// Lower corner of the bounds.
         min: [f64; 2],
+        /// Horizontal extent.
         width: f64,
+        /// Vertical extent.
         height: f64,
     },
     /// Opens a layer (the host opens one, named `0`, with a y mirror).
     BeginLayer {
+        /// Source layer name.
         name: String,
+        /// Row-major layer transform.
         transform: [f64; 16],
     },
     /// Closes a layer (the host sends one per node).
@@ -99,40 +154,66 @@ pub enum SvgRecord {
     /// The style the following stroke records carry: two specification strings and
     /// the stroke width.
     SetStyle {
+        /// Stroke paint.
         first: String,
+        /// Fill paint.
         second: String,
+        /// Stroke width.
         width: f64,
     },
+    /// Line segment.
     LineSeg {
+        /// Start point.
         start: [f64; 2],
+        /// End point.
         end: [f64; 2],
     },
+    /// Circular arc.
     CircArc {
+        /// Arc centre.
         center: [f64; 2],
+        /// Unit direction at zero angle.
         reference: [f64; 2],
+        /// Circle radius.
         radius: f64,
+        /// Start angle in radians.
         start: f64,
+        /// End angle in radians.
         end: f64,
+        /// Measure angles clockwise.
         clockwise: bool,
     },
+    /// Elliptic arc.
     EllipArc {
+        /// Arc centre.
         center: [f64; 2],
+        /// Unit major direction.
         major_axis: [f64; 2],
+        /// Unit minor direction.
         minor_axis: [f64; 2],
+        /// Semi-major length.
         major_radius: f64,
+        /// Semi-minor length.
         minor_radius: f64,
+        /// Start angle in radians.
         start: f64,
+        /// End angle in radians.
         end: f64,
     },
+    /// Spline stroke.
     NurbsCurve(Nurbs2),
     /// A filled outline (`solid` is always set by the host).
     PolyShapePoints {
+        /// Planar vertices in drawing order.
         points: Vec<[f64; 2]>,
+        /// Fill the shape.
         solid: bool,
     },
     /// A set of filled triangles, three points each.
     TriangleShapePoints {
+        /// Planar vertices in drawing order.
         points: Vec<[f64; 2]>,
+        /// Fill the shape.
         solid: bool,
     },
 }
