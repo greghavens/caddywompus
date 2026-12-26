@@ -92,3 +92,54 @@ fn port_defaults_null_and_fan_in() {
         json!({"one":1,"two":[1],"empty":[],"fallback":7,"explicit":null,"undefined":null})
     );
 }
+
+#[test]
+fn resume_inside_a_fractional_while_loop() {
+    let graph:Graph=serde_json::from_value(json!({"nodes":[{"id":"outer","type":"subgraph","specialization":"while","properties":{"MaxIterations":2.5,"constant":4},"subgraph":{
+ "nodes":[{"id":"inputs","type":"graphInputs"},{"id":"local","type":"std/visit"},{"id":"foreign","type":"task","specialization":{"product":"other"}}],
+ "edges":[
+ {"source":"local","sourceHandle":"value","target":"foreign","targetHandle":"cached"},
+ {"source":"inputs","sourceHandle":"Index","target":"foreign","targetHandle":"index"},
+ {"source":"inputs","sourceHandle":"LoopResults","target":"foreign","targetHandle":"previous"},
+ {"source":"inputs","sourceHandle":"constant","target":"foreign","targetHandle":"constant"}
+ ]}}]})).unwrap();
+    let mut registry = Registry::default();
+    registry.register("std", "visit", module()).unwrap();
+    let mut outcome = graph.execute(&registry, &Values::new(), None).unwrap();
+    for index in 0..3 {
+        let Outcome::Suspended(request) = outcome else {
+            panic!("early exit")
+        };
+        let bytes = serde_json::to_vec(&request).unwrap();
+        let request: Suspension = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(request.inputs["index"], json!(index));
+        assert_eq!(request.inputs["previous"].as_array().unwrap().len(), index);
+        assert_eq!(request.inputs["constant"], json!(4));
+        assert_eq!(request.inputs["cached"], json!("local"));
+        outcome = request
+            .resume(
+                &graph,
+                &registry,
+                "foreign",
+                Ok(Values::from([("out".into(), json!(index))])),
+            )
+            .unwrap();
+    }
+    let Outcome::Done(result) = outcome else {
+        panic!("extra iteration")
+    };
+    assert_eq!(
+        result["LoopResults"],
+        json!([{"out":0},{"out":1},{"out":2}])
+    );
+    VISITS.with_borrow(|v| assert_eq!(*v, ["local", "local", "local"]));
+}
+
+#[test]
+fn foreach_seeds_an_isolated_graph_per_item() {
+    let graph:Graph=serde_json::from_value(json!({"nodes":[{"id":"each","type":"loop","specialization":{"forEach":{}},"properties":{"Items":["a","b"]},"subgraph":{
+ "nodes":[{"id":"inputs","type":"graphInputs"},{"id":"outputs","type":"graphOutputs"}],
+ "edges":[{"source":"inputs","sourceHandle":"Item","target":"outputs","targetHandle":"name"}]}}]})).unwrap();
+    let values = graph.run(&Registry::default(), &Values::new()).unwrap();
+    assert_eq!(values["LoopResults"], json!([{"name":"a"},{"name":"b"}]));
+}
