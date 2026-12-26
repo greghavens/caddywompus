@@ -121,6 +121,8 @@ pub struct OpenDocument {
     creation_id: String,
     /// The active workspace of this document.
     pub workspace: String,
+    /// Scene settings, environments and lights for this design.
+    pub render: cw_render::render::RenderManager,
     /// The current camera.
     pub camera: Camera,
     /// The home view.
@@ -167,6 +169,11 @@ impl OpenDocument {
             name,
             creation_id,
             workspace: DEFAULT_WORKSPACE.to_owned(),
+            render: cw_render::render::RenderManager::new(
+                &cw_render::render::RenderPreferences::factory(),
+                cw_render::render::RenderEnvironments::builtin(),
+                scene.up,
+            ),
             camera,
             home: camera,
             scene,

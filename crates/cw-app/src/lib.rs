@@ -40,6 +40,7 @@ pub mod prefs_dialog;
 pub mod recent;
 pub mod recovery;
 pub mod recovery_ui;
+pub mod render;
 pub mod save_prompt;
 mod select_tools;
 pub mod selection;
