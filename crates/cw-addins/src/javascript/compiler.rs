@@ -1,0 +1,133 @@
+//! Type checking and ES module emission in a short-lived compiler isolate.
+
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+const COMPILER: &str = include_str!(concat!(env!("OUT_DIR"), "/package/lib/typescript.js"));
+const LIBS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/libraries.rs"));
+
+struct Root(PathBuf);
+
+fn read(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue<v8::Value>,
+) {
+    let name = args.get(0).to_rust_string_lossy(scope);
+    let contents;
+    let text = if let Some(lib) = name.strip_prefix("/lib/") {
+        let Some((_, text)) = LIBS.iter().find(|(name, _)| *name == lib) else {
+            return;
+        };
+        *text
+    } else if let Some(file) = name.strip_prefix("/work/") {
+        let Some(Root(root)) = scope.get_slot::<Root>() else {
+            return;
+        };
+        let Ok(path) = root.join(file).canonicalize() else {
+            return;
+        };
+        if !path.starts_with(root) || !path.is_file() {
+            return;
+        }
+        let Ok(data) = std::fs::read_to_string(path) else {
+            return;
+        };
+        contents = data;
+        &contents
+    } else {
+        return;
+    };
+    if let Some(s) = v8::String::new(scope, text) {
+        rv.set(s.into());
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Output {
+    pub errors: Vec<String>,
+    pub sources: std::collections::HashMap<PathBuf, String>,
+    pub links: std::collections::HashMap<PathBuf, std::collections::HashMap<String, PathBuf>>,
+    pub maps: std::collections::HashMap<PathBuf, String>,
+}
+
+pub(super) fn compile(entry: &Path) -> Output {
+    let entry = entry.to_owned();
+    let result = std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || run(&entry))
+        .map_err(|e| e.to_string())
+        .and_then(|thread| {
+            thread
+                .join()
+                .map_err(|_| "compiler thread failed".to_owned())?
+        });
+    result.unwrap_or_else(|error| Output {
+        errors: vec![error],
+        ..Default::default()
+    })
+}
+
+fn run(entry: &Path) -> Result<Output, String> {
+    let parent = entry.parent().ok_or("missing script directory")?;
+    let root = std::fs::canonicalize(if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    })
+    .map_err(|e| e.to_string())?;
+    let name = entry
+        .file_name()
+        .ok_or("missing entry file")?
+        .to_string_lossy();
+    super::initialize_platform();
+    let mut isolate = v8::Isolate::new(v8::CreateParams::default());
+    isolate.set_slot(Root(root));
+    v8::scope!(let scope,&mut isolate);
+    let context = v8::Context::new(scope, v8::ContextOptions::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let catch = std::pin::pin!(v8::TryCatch::new(scope));
+    let scope = &mut catch.init();
+    let mut driver = None;
+    for text in [COMPILER, include_str!("compiler.js")] {
+        let code = v8::String::new(scope, text).ok_or("compiler input too large")?;
+        driver = v8::Script::compile(scope, code, None).and_then(|script| script.run(scope));
+        if driver.is_none() {
+            return Err(super::describe_exception(scope));
+        }
+    }
+    let function = v8::Local::<v8::Function>::try_from(driver.unwrap())
+        .map_err(|_| "invalid compiler driver")?;
+    let main = v8::String::new(scope, &format!("/work/{name}")).ok_or("invalid entry name")?;
+    let reader = v8::Function::new(scope, read).ok_or("compiler file reader unavailable")?;
+    let receiver = v8::undefined(scope);
+    let Some(result) = function.call(scope, receiver.into(), &[main.into(), reader.into()]) else {
+        return Err(super::describe_exception(scope));
+    };
+    let data: Value =
+        serde_json::from_str(&result.to_rust_string_lossy(scope)).map_err(|e| e.to_string())?;
+    let mut output = Output {
+        errors: serde_json::from_value(data["errors"].clone()).map_err(|e| e.to_string())?,
+        ..Default::default()
+    };
+    let local = |path: &str| path.strip_prefix("/work/").map(|s| parent.join(s));
+    for (source, file) in data["files"].as_object().ok_or("invalid compiler output")? {
+        let Some(path) = local(source) else { continue };
+        if let Some(text) = file["code"].as_str() {
+            output.sources.insert(path.clone(), text.to_owned());
+        }
+        if let Some(map) = file["map"]["mappings"].as_str() {
+            output.maps.insert(path.clone(), map.to_owned());
+        }
+        if let Some(names) = data["links"][source].as_object() {
+            output.links.insert(
+                path,
+                names
+                    .iter()
+                    .filter_map(|(name, resolved)| Some((name.clone(), local(resolved.as_str()?)?)))
+                    .collect(),
+            );
+        }
+    }
+    Ok(output)
+}

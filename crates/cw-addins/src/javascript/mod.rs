@@ -25,6 +25,8 @@
 //! and the `(Ln <line>, Col <col>)` location; a thrown value that is not an `Error` reports
 //! that no stack trace is available.
 
+mod compiler;
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -86,12 +88,15 @@ enum ModuleKey {
 /// a program (a native function, an event delivery, `doEvents` running another program)
 /// re-enters it through this pointer, the way the engine's own scopes do; every use opens
 /// its own handle scope.
-fn isolate() -> &'static mut v8::OwnedIsolate {
+fn initialize_platform() {
     PLATFORM.call_once(|| {
         let platform = v8::new_default_platform(0, false).make_shared();
         v8::V8::initialize_platform(platform);
         v8::V8::initialize();
     });
+}
+fn isolate() -> &'static mut v8::OwnedIsolate {
+    initialize_platform();
     ISOLATE.with(|slot| {
         if slot.get().is_null() {
             let mut isolate = v8::Isolate::new(v8::CreateParams::default());
@@ -840,33 +845,13 @@ fn normalize(path: &Path) -> PathBuf {
     out
 }
 
-fn resolve_file(referrer: &Path, specifier: &str) -> Result<PathBuf, String> {
-    let base = referrer.parent().unwrap_or_else(|| Path::new(""));
-    let candidate = if Path::new(specifier).is_absolute() {
-        PathBuf::from(specifier)
-    } else if specifier.starts_with("./") || specifier.starts_with("../") {
-        base.join(specifier)
-    } else {
-        return Err(format!("the module '{specifier}' was not found"));
-    };
-    let candidate = normalize(&candidate);
-    for suffix in ["", ".js", ".mjs"] {
-        let mut path = candidate.clone().into_os_string();
-        path.push(suffix);
-        let path = PathBuf::from(path);
-        if path.is_file() {
-            return Ok(path);
-        }
-    }
-    Err(format!("the module '{specifier}' was not found"))
-}
-
 /// Compiles the module graph of `entry` depth first, refusing cycles.
 fn compile_graph<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     entry: &Path,
     compiled: &mut HashMap<PathBuf, v8::Global<v8::Module>>,
     visiting: &mut Vec<PathBuf>,
+    output: &compiler::Output,
 ) -> Result<v8::Local<'s, v8::Module>, String> {
     if let Some(module) = compiled.get(entry) {
         return Ok(v8::Local::new(scope, module));
@@ -877,11 +862,13 @@ fn compile_graph<'s>(
             entry.display()
         ));
     }
-    let text =
-        std::fs::read_to_string(entry).map_err(|error| format!("{}: {error}", entry.display()))?;
+    let text = output
+        .sources
+        .get(entry)
+        .ok_or_else(|| format!("no emitted code for {}", entry.display()))?;
     let name = entry.to_string_lossy().into_owned();
     let resource = v8::String::new(scope, &name).ok_or("the module name is too long")?;
-    let source_text = v8::String::new(scope, &text).ok_or("the module is too large")?;
+    let source_text = v8::String::new(scope, text).ok_or("the module is too large")?;
     let origin = v8::ScriptOrigin::new(
         scope,
         resource.into(),
@@ -924,8 +911,12 @@ fn compile_graph<'s>(
         if builtin_module(&specifier).is_some() {
             continue;
         }
-        let path = resolve_file(entry, &specifier)?;
-        compile_graph(scope, &path, compiled, visiting)?;
+        let path = output
+            .links
+            .get(entry)
+            .and_then(|m| m.get(&specifier))
+            .ok_or_else(|| format!("unresolved import '{specifier}'"))?;
+        compile_graph(scope, path, compiled, visiting, output)?;
     }
     visiting.pop();
     compiled.insert(entry.to_path_buf(), v8::Global::new(scope, module));
@@ -933,6 +924,7 @@ fn compile_graph<'s>(
 }
 
 thread_local! {
+    static LINKS:RefCell<Option<Rc<compiler::Output>>>=const{RefCell::new(None)};
     /// The compiled modules of the program being instantiated.
     static INSTANTIATING: RefCell<HashMap<PathBuf, v8::Global<v8::Module>>> = RefCell::new(HashMap::new());
 }
@@ -956,7 +948,15 @@ fn resolve_module<'s>(
     let Some(ModuleKey::File(referrer)) = referrer else {
         return None;
     };
-    let path = resolve_file(&referrer, &specifier).ok()?;
+    let path = LINKS.with(|links| {
+        links
+            .borrow()
+            .as_ref()?
+            .links
+            .get(&referrer)?
+            .get(&specifier)
+            .cloned()
+    })?;
     INSTANTIATING.with(|modules| {
         modules
             .borrow()
@@ -1072,9 +1072,11 @@ pub struct JavaScriptLoader;
 
 impl ModuleLoader for JavaScriptLoader {
     fn load(&self, program: &ProgramSpec) -> Option<Box<dyn ProgramModule>> {
+        let entry = normalize(program.entry.path());
         Some(Box::new(JavaScriptProgram {
+            output: Rc::new(compiler::compile(&entry)),
             state: Rc::new(ProgramState {
-                entry: PathBuf::from(program.entry.as_str()),
+                entry,
                 runtime: RefCell::new(None),
                 parameters: RefCell::new("{}".to_owned()),
                 result: RefCell::new("{}".to_owned()),
@@ -1086,6 +1088,7 @@ impl ModuleLoader for JavaScriptLoader {
 
 /// One loaded JavaScript program.
 struct JavaScriptProgram {
+    output: Rc<compiler::Output>,
     state: Rc<ProgramState>,
 }
 
@@ -1194,10 +1197,18 @@ impl JavaScriptProgram {
         });
 
         let mut compiled = HashMap::new();
-        let module = compile_graph(scope, &self.state.entry, &mut compiled, &mut Vec::new())?;
+        let module = compile_graph(
+            scope,
+            &self.state.entry,
+            &mut compiled,
+            &mut Vec::new(),
+            &self.output,
+        )?;
+        LINKS.with(|links| *links.borrow_mut() = Some(self.output.clone()));
         INSTANTIATING.with(|modules| *modules.borrow_mut() = compiled);
         let instantiated = module.instantiate_module(scope, resolve_module);
         INSTANTIATING.with(|modules| modules.borrow_mut().clear());
+        LINKS.with(|links| links.borrow_mut().take());
         if instantiated != Some(true) {
             return Err(if scope.has_caught() {
                 describe_exception(scope)
@@ -1282,6 +1293,9 @@ impl JavaScriptProgram {
 }
 
 impl ProgramModule for JavaScriptProgram {
+    fn transpile_errors(&self) -> Vec<String> {
+        self.output.errors.clone()
+    }
     fn run(
         &mut self,
         context: &ContextArgument,
