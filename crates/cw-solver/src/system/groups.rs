@@ -178,8 +178,8 @@ impl ConstraintSystem {
     /// point at the centre's position coincident with the centre; the pattern may no
     /// longer scale.
     ///
-    /// Not modelled: when two or more such member bodies are free, the product also joins
-    /// them into one rigid set.
+    /// Free members share the pivot and retain their relative orientation.
+    /// A spanning set of angle constraints leaves one common rotation.
     fn build_centre_pattern(&mut self, gi: usize) {
         let g = self.patterns[gi].clone();
         let (cb, cl) = g.centre;
@@ -202,6 +202,35 @@ impl ConstraintSystem {
                     local2: Local::pt(at.x, at.y),
                 },
             ));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        let mut free = g
+            .members
+            .iter()
+            .map(|&(b, _)| b)
+            .filter(|&b| b != cb && !self.fixed_body(b) && seen.insert(b));
+        let local_axis = |b: usize| {
+            let (cos, sin) = self.bodies[b].rotation_cos_sin();
+            Local::dir(cos, -sin)
+        };
+        if let Some(first) = free.next() {
+            for other in free {
+                self.next_seq += 1;
+                children.push((
+                    self.next_seq,
+                    Constraint2D::angle(
+                        BodyPair {
+                            body_a: Some(first),
+                            body_b: Some(other),
+                        },
+                        local_axis(first),
+                        local_axis(other),
+                        0,
+                        0.,
+                        0,
+                    ),
+                ));
+            }
         }
         let gm = &mut self.patterns[gi];
         gm.children = children;
@@ -1016,6 +1045,30 @@ mod tests {
     }
 
     #[test]
+    fn collapsed_members_turn_together_about_the_centre() {
+        let mut s = three_points();
+        s.body_mut(3).unwrap().angle = 0.25;
+        let o = Local::pt(0., 0.);
+        s.add_circular_point_pattern(&[(0, o), (2, o), (3, o)], 0, o, 1., None, true)
+            .unwrap();
+        // Turn the second body about the origin by a quarter turn.
+        s.add_constraint(Constraint2D::CoincidentPoints {
+            geom: BodyPair {
+                body_a: Some(0),
+                body_b: Some(2),
+            },
+            local1: Local::pt(-1.5, -1.2),
+            local2: o,
+        })
+        .unwrap();
+        s.solve().unwrap();
+        let (x, y) = world(&s, 3);
+        assert!((x - 1.9).hypot(y + 0.8) < 1e-6, "{x} {y}");
+        let diff = s.body(3).unwrap().angle - s.body(2).unwrap().angle;
+        assert!((diff - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
     fn a_member_on_the_centre_ties_the_other_members_to_the_centre() {
         let mut s = three_points();
         // Member 1 is on the centre's body, at the centre.
@@ -1025,7 +1078,7 @@ mod tests {
             .unwrap();
         let g = &s.patterns[0];
         assert!(g.built && !g.allow_scale && g.helper.is_none());
-        assert_eq!(g.children.len(), 2);
+        assert_eq!(g.children.len(), 3);
         // Each other member body keeps its point under the centre on the centre.
         s.solve().unwrap();
         assert_eq!(world(&s, 2), (-1.2, 1.5));
