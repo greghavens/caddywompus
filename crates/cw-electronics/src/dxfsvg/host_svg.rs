@@ -84,7 +84,7 @@ fn geometry(n: Node<'_, '_>) -> Option<BezPath> {
                 return None;
             }
             p.move_to((v[0], v[1]));
-            for q in v[2..].chunks_exact(2) {
+            for q in v[2..].as_chunks::<2>().0 {
                 p.line_to((q[0], q[1]))
             }
             if n.has_tag_name("polygon") {

@@ -252,11 +252,8 @@ pub fn header_unit_code(flags: u64) -> u8 {
 pub fn ellipse_angle(ratio: f64, theta: f64) -> f64 {
     use std::f64::consts::{PI, TAU};
     let mut a = theta.sin().atan2(ratio * theta.cos());
-    while theta + PI < a {
-        a -= TAU;
-    }
-    while a < theta - PI {
-        a += TAU;
+    if (theta - a).abs() > PI {
+        a += ((theta - a) / TAU).round() * TAU;
     }
     a
 }
