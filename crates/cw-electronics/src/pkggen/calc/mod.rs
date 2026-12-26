@@ -561,12 +561,14 @@ pub fn two_digits(v: i64) -> String {
     }
 }
 
+mod dip;
 pub mod sod;
 
 /// The calculator of a package type.
 pub fn calculator(pkg_type: &str) -> GenResult<Box<dyn Calculator>> {
     let b = Base::new(pkg_type);
     Ok(match pkg_type {
+        "dip" | "dip_socket" => Box::new(dip::Dip(b)),
         constant::PKG_TYPE_SOD => Box::new(sod::Sod(b)),
         _ => return Err(GenError::UnknownType(pkg_type.into())),
     })
