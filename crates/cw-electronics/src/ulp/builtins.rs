@@ -159,7 +159,7 @@ pub fn signature(b: Builtin) -> (usize, usize, &'static [ArgForm]) {
         B::XmlElement | B::XmlText => (2, 2, V2),
         B::DlgDirectory => (1, 2, V2),
         B::DlgFileOpen | B::DlgFileSave => (1, 3, V3),
-        B::DlgMessageBox => (1, usize::MAX, V5),
+        B::DlgMessageBox => (1, 4, V5),
         B::DlgAccept | B::DlgReject => (0, 1, V1),
         B::DlgRedisplay | B::DlgReset | B::DlgSelectionChanged => (0, 0, &[]),
     }

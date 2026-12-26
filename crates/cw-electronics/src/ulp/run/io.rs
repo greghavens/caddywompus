@@ -134,6 +134,10 @@ impl Vm<'_> {
                 .next()
                 .unwrap_or_else(|| Value::string("")));
         }
+        if matches!(b, B::XmlAttributes | B::XmlTags) {
+            let mut seen = std::collections::BTreeSet::new();
+            result.retain(|item| seen.insert(item.bytes().to_vec()));
+        }
         let count = result.len();
         self.write(&refs[&0], Array(Rc::new(result)));
         Ok(Int(count as i32))
@@ -150,7 +154,7 @@ impl Vm<'_> {
         let stem = name.rfind('.').unwrap_or(name.len());
         Ok(match b {
             B::Time => Int(Utc::now().timestamp() as i32),
-            B::TimeMs => Int(Utc::now().timestamp_millis() as i32),
+            B::TimeMs => Int((self.start.elapsed().as_millis() % 86400000) as i32),
             B::T2String => Value::string(stamp(
                 v[0].int(),
                 &v.get(1)
@@ -189,14 +193,14 @@ impl Vm<'_> {
                 };
                 Value::string(format!("{dir}{}{dot}{ext}", &name[..stem]))
             }
-            B::FileError => Int(self.file_error as i32),
+            B::FileError => Int(std::mem::take(&mut self.file_error) as i32),
             B::FileSize | B::FileTime => {
                 let data = self
                     .out
                     .files
                     .get(&path)
                     .or_else(|| self.env.files.get(&path));
-                self.file_error = data.is_none();
+                self.file_error |= data.is_none();
                 if b == B::FileSize {
                     Int(data.map_or(-1, |a| a.len() as i32))
                 } else {
@@ -214,7 +218,7 @@ impl Vm<'_> {
                     self.file_error = true;
                     return Ok(Int(-1));
                 };
-                self.file_error = false;
+
                 let dest = &refs[&0];
                 let (value, count) = if !dest.ty.array {
                     (Value::string(data), data.len())

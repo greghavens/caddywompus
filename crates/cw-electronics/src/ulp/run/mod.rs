@@ -28,6 +28,11 @@ pub struct Environment {
     pub config: BTreeMap<String, String>,
     /// Active assembly variant.
     pub variant: String,
+    /// Resolve a message and explicit button labels to a zero-based selection.
+    /// Without a handler, take the cancel action.
+    pub message_box: Option<fn(&str, &[String]) -> usize>,
+    /// Choose a directory or file from a title, starting path and filter.
+    pub choose_path: Option<fn(B, &str, &str, &str) -> String>,
     /// Execution limit in statements and expressions. Zero selects ten million.
     pub step_limit: u64,
 }
@@ -66,6 +71,8 @@ struct Vm<'a> {
     steps: u64,
     depth: usize,
     exit: bool,
+    active: std::collections::BTreeSet<String>,
+    start: std::time::Instant,
     file_error: bool,
     drawing: Drawing,
     argv: Value,
@@ -110,6 +117,8 @@ fn evaluate(name: &str, source: &[u8], env: &mut Environment, drawing: Drawing) 
         target: None,
         depth: 0,
         exit: false,
+        start: std::time::Instant::now(),
+        active: Default::default(),
         file_error: false,
         drawing,
         argv,
@@ -469,11 +478,21 @@ impl Vm<'_> {
                 file, mode, body, ..
             } => {
                 let name = self.eval(file)?.text();
-                let append = if let Some(mode) = mode {
-                    self.eval(mode)?.bytes().contains(&b'a')
-                } else {
-                    false
-                };
+                let flags = mode
+                    .as_ref()
+                    .map(|m| self.eval(m).map(|v| v.text()))
+                    .transpose()?
+                    .unwrap_or_default();
+                let append = flags.chars().rev().find(|c| matches!(c, 'a' | 'w')) == Some('a');
+                if name.is_empty()
+                    || !flags.contains('F')
+                        && [".brd", ".sch", ".lbr"]
+                            .iter()
+                            .any(|ext| name.to_ascii_lowercase().ends_with(ext))
+                    || !self.active.insert(name.clone())
+                {
+                    return Err(self.err(file.pos, "invalid or already active output"));
+                }
                 if append {
                     self.out
                         .files
@@ -482,19 +501,25 @@ impl Vm<'_> {
                 } else {
                     self.out.files.insert(name.clone(), vec![]);
                 }
-                let saved = self.target.replace(name);
+                let saved = self.target.replace(name.clone());
                 let result = self.execute(body);
                 self.target = saved;
+                self.active.remove(&name);
                 return result;
             }
             Context {
-                kind, var, body, ..
+                kind,
+                var,
+                body,
+                pos,
+                ..
             } => {
                 let h = self.drawing.context(*kind);
                 if h.node != 0 {
                     *self.var(*var) = Value::Object(h);
                     return self.execute(body);
                 }
+                return Err(self.err(*pos, "drawing context not available"));
             }
             Loop {
                 obj,
@@ -551,7 +576,11 @@ impl Vm<'_> {
                 let i = usize::from(b == B::Sprintf);
                 let bytes = format::render(vals[i].bytes(), &vals[i + 1..])
                     .map_err(|m| self.err(pos, m))?;
-                let count = bytes.len();
+                let count = if i == 1 {
+                    bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len())
+                } else {
+                    bytes.len()
+                };
                 if i == 1 {
                     self.write(&refs[&0], Value::string(bytes));
                 } else {
@@ -637,5 +666,37 @@ mod tests {
         assert!(run("loop", b"for(;;);", &mut env).is_err());
         assert!(run("bad", b"int n[]; n[-1]=2;", &mut env).is_err());
         assert!(run("host", br#"system("noop");"#, &mut env).is_err());
+    }
+}
+
+#[cfg(test)]
+mod behavior {
+    use super::*;
+    #[test]
+    fn explicit_dialog_responses() {
+        let mut env = Environment::default();
+        let program = br#"if(dlgMessageBox("Proceed?", "Yes","No")) exit(4); printf("ok");"#;
+        assert_eq!(run("choice", program, &mut env).unwrap().status, 4);
+        env.message_box = Some(|_, _| 0);
+        assert_eq!(run("choice", program, &mut env).unwrap().stdout, b"ok");
+    }
+    #[test]
+    fn checked_domains_strings_and_output_scope() {
+        let mut env = Environment::default();
+        for src in [
+            r#"sqrt(-1);"#,
+            r#"output("a") output("a");"#,
+            r#"output("a.brd");"#,
+            r#"board(b);"#,
+        ] {
+            assert!(run("bad", src.as_bytes(), &mut env).is_err())
+        }
+        let program=br#"string a[]={"1","2"};
+ printf("%d [%s] [%s] %d %s",strchr("abc",'b',-2),strsub("abc",-1),strsub("abc",0,-1),urnversion("id"),strjoin(a,'\n'));
+ filesize("missing"); printf("%d%d",fileerror(),fileerror());"#;
+        assert_eq!(
+            run("ok", program, &mut env).unwrap().stdout,
+            b"1 [] [] -1 1\n2\n10"
+        );
     }
 }

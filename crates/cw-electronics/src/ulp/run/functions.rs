@@ -115,6 +115,22 @@ impl Vm<'_> {
         let test = |p: bool| Int(p as i32);
         let i = |k: usize| v.get(k).map(Value::int).unwrap_or_default();
         let start = |k: usize| i(k).max(0) as usize;
+        let offset = if i(2) < 0 {
+            s.len()
+                .checked_sub(i(2).unsigned_abs() as usize)
+                .unwrap_or(usize::MAX)
+        } else {
+            start(2)
+        };
+        if match b {
+            B::Acos | B::Asin => a.abs() > 1.,
+            B::Log | B::Log10 => a <= 0.,
+            B::Sqrt => a < 0.,
+            B::Pow => a.powf(v[1].real()).is_nan(),
+            _ => false,
+        } {
+            return Err(self.err(pos, format!("invalid argument to {}({a})", b.name())));
+        }
         Ok(match b {
             B::IsAlnum => test(c.is_ascii_alphanumeric()),
             B::IsAlpha => test(c.is_ascii_alphabetic()),
@@ -184,8 +200,8 @@ impl Vm<'_> {
             B::StrLwr => Value::string(s.to_ascii_lowercase()),
             B::StrUpr => Value::string(s.to_ascii_uppercase()),
             B::StrSub => {
-                let tail = s.get(start(1)..).unwrap_or_default();
-                Value::string(if v.len() > 2 && i(2) >= 0 {
+                let tail = s.get(i(1) as usize..).unwrap_or_default();
+                Value::string(if v.len() > 2 {
                     &tail[..start(2).min(tail.len())]
                 } else {
                     tail
@@ -202,13 +218,16 @@ impl Vm<'_> {
                 };
                 let found = if matches!(b, B::StrRchr | B::StrRstr) {
                     let end = if v.len() == 3 {
-                        start(2).min(s.len())
+                        if offset == usize::MAX {
+                            return Ok(Int(-1));
+                        }
+                        offset.min(s.len())
                     } else {
                         s.len()
                     };
                     (0..=end).rev().find(|&i| s[i..].starts_with(sub))
                 } else {
-                    (start(2)..=s.len()).find(|&i| s[i..].starts_with(sub))
+                    (offset..=s.len()).find(|&i| s[i..].starts_with(sub))
                 };
                 Int(found.map_or(-1, |p| p as i32))
             }
@@ -216,8 +235,8 @@ impl Vm<'_> {
                 let subject = first.text();
                 let re = fancy_regex::Regex::new(&v[1].text())
                     .map_err(|e| self.err(pos, e.to_string()))?;
-                let m = if subject.is_char_boundary(start(2)) {
-                    re.find_from_pos(&subject, start(2))
+                let m = if subject.is_char_boundary(offset) {
+                    re.find_from_pos(&subject, offset)
                         .map_err(|e| self.err(pos, e.to_string()))?
                 } else {
                     None
@@ -232,7 +251,11 @@ impl Vm<'_> {
                 if chunks.iter().map(|x| x.len()).sum::<usize>() > 16_777_216 {
                     return Err(self.err(pos, "join too long"));
                 }
-                Value::string(chunks.join(&(i(1) as u8)))
+                let mut joined = chunks.join(&(i(1) as u8));
+                if i(1) == 10 && !chunks.is_empty() {
+                    joined.push(10)
+                }
+                Value::string(joined)
             }
             B::StrSplit => {
                 let data = v[1].bytes();
@@ -279,7 +302,7 @@ impl Vm<'_> {
                 let (name, num) = text
                     .rsplit_once('/')
                     .and_then(|(p, n)| Some((p, n.parse::<i32>().ok()?)))
-                    .unwrap_or((&text, 0));
+                    .unwrap_or((&text, -1));
                 if b == B::UrnBase {
                     Value::string(name)
                 } else {
@@ -311,6 +334,30 @@ impl Vm<'_> {
                 .get(x as usize)
                 .copied()
                 .unwrap_or_default() as i32),
+            B::DlgMessageBox => {
+                let labels = v[1..].iter().map(Value::text).collect::<Vec<_>>();
+                let cancel = labels
+                    .iter()
+                    .position(|s| s.starts_with('-'))
+                    .unwrap_or_else(|| labels.len().saturating_sub(1));
+                let idx = self
+                    .env
+                    .message_box
+                    .map_or(cancel, |cb| cb(&first.text(), &labels));
+                if idx >= labels.len().max(1) {
+                    return Err(self.err(pos, "invalid button index"));
+                }
+                Int(idx as i32)
+            }
+            B::DlgFileOpen | B::DlgFileSave | B::DlgDirectory => {
+                let arg = |i| v.get(i).map(Value::text).unwrap_or_default();
+                Value::string(
+                    self.env
+                        .choose_path
+                        .map(|cb| cb(b, &arg(0), &arg(1), &arg(2)))
+                        .unwrap_or_default(),
+                )
+            }
             B::Status => Value::Void,
             _ => return self.io(b, v, refs, pos),
         })
