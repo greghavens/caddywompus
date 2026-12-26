@@ -551,6 +551,20 @@ impl Design {
         })
     }
 
+    /// Whether the body and its enclosing folders are shown within the
+    /// component. Test occurrence visibility separately for each placement.
+    ///
+    /// # Errors
+    /// The body does not belong to this design or no longer exists.
+    pub fn body_shown_in_component(&self, body: BodyKey) -> DesignResult<bool> {
+        api(|| {
+            let record = self.body_record(body)?;
+            Ok(self
+                .state
+                .body_shown(record.source, record.ordinal, record.component))
+        })
+    }
+
     /// `BRepBody.isVisible`: the body's own bulb, the bulb of every body group that
     /// encloses it, its component's bodies folder bulb, and every occurrence bulb on the
     /// first path from the root (depth first) to its component.
