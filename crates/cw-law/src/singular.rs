@@ -165,7 +165,14 @@ fn item(data: &LawData, inputs: usize) -> Result<Singularities> {
             }
             Ok(s)
         }
-        DataKind::Spline => Err(LawError::Unported("the knots of a spline item")),
+        DataKind::Spline => {
+            let mut s = Singularities::none(inputs);
+            for (t, k) in data.spline_data()?.singularities() {
+                s.at[0].push(t);
+                s.kind[0].push(k);
+            }
+            Ok(s)
+        }
         _ => Err(LawError::Crash(
             "an item that is not a path is asked its singularities",
         )),

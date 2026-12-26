@@ -336,3 +336,42 @@ fn pcurve_laws_keep_both_parameters_and_differentiate_in_knot_units() {
         Err(LawError::Hard(0x1773c))
     );
 }
+
+#[test]
+fn spline_law_extrapolates_and_differentiates() {
+    let item = LawData::with_spline(
+        2,
+        2,
+        vec![0., 0., 0., 1., 1., 1.],
+        vec![0., 0., 1., 0., 2., 4.],
+    )
+    .unwrap();
+    let l = law_over("SPLINE_LAW(SPLINE_LAW1)", item);
+    let d = l.derivative(&mut { Session::STOP }, 0).unwrap();
+    let dd = d.derivative(&mut { Session::STOP }, 0).unwrap();
+    assert_eq!(evaluate(&l, &[0.5], None).unwrap(), [1., 1.]);
+    assert_eq!(evaluate(&l, &[-1.], None).unwrap(), [-2., 0.]);
+    assert_eq!(evaluate(&l, &[2.], None).unwrap(), [4., 12.]);
+    assert_eq!(evaluate(&d, &[0.5], None).unwrap(), [2., 4.]);
+    assert_eq!(evaluate(&dd, &[1.], Some(-1)).unwrap(), [0., 8.]);
+    assert_eq!(evaluate(&dd, &[1.], Some(1)).unwrap(), [0., 0.]);
+}
+
+#[test]
+fn spline_knots_keep_their_sided_values_and_multiplicity() {
+    let item = LawData::with_spline(
+        1,
+        1,
+        vec![0., 0., 1., 2., 2., 3., 3.],
+        vec![0., 1., 1., 4., 5.],
+    )
+    .unwrap();
+    let l = law_over("SPLINE_LAW(SPLINE_LAW1)", item);
+    let s = cw_law::singular::singularities(&mut { Session::STOP }, &l, 0., 3.).unwrap();
+    assert_eq!(s.at[0], [1., 2.]);
+    assert_eq!(s.kind[0], [1, 0]);
+    assert_eq!(evaluate(&l, &[2.], Some(-1)).unwrap(), [1.]);
+    assert_eq!(evaluate(&l, &[2.], Some(1)).unwrap(), [4.]);
+    assert!(LawData::with_spline(1, 1, vec![0., 0., 0., 1., 1.], vec![0., 1., 2.]).is_none());
+    assert!(LawData::with_spline(1, 0, vec![], vec![]).is_none());
+}

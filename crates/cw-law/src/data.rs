@@ -5,6 +5,9 @@
 //! the symbol only says what kind of reference it is. Laws that take data check the item's
 //! [`DataKind::type_id`].
 
+mod spline;
+pub use spline::SplineData;
+
 use std::rc::Rc;
 
 use cw_geom::Surface;
@@ -72,6 +75,8 @@ pub struct WireEdge {
 pub enum Geometry {
     /// A curve.
     Curve(Rc<KernelCurve>),
+    /// Spline-valued law data.
+    Spline(SplineData),
     /// Edges ordered by increasing wire parameter.
     Wire(Rc<[WireEdge]>),
     /// Curve in the surface parameter plane.

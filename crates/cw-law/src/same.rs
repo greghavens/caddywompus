@@ -214,7 +214,7 @@ pub(crate) fn data_eq(p: &mut dyn Problems, a: &LawData, b: &LawData) -> Result<
             if !same_type {
                 return Ok(false);
             }
-            Err(LawError::Unported("comparing two spline items"))
+            Ok(a.spline_data()? == b.spline_data()?)
         }
     }
 }

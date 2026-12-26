@@ -441,7 +441,10 @@ pub(crate) fn deriv(p: &mut dyn Problems, law: &Law, which: i32) -> Result<Optio
                 let (u, v) = if which == 1 { (0.0, 1.0) } else { (1.0, 0.0) };
                 build::multi_data(C::Dsurface, vec![item, kdata(u), kdata(v)])
             }
-            C::Spline => return Err(LawError::Unported("the derivative of a SPLINE_LAW")),
+            C::Spline => Law::new(Kind::UnaryData {
+                class: C::Spline,
+                data: Some(data.as_ref().ok_or(NO_DATA)?.differentiated_spline()?),
+            }),
             _ => return Ok(None),
         },
         Kind::MultipleData { class, data } => match class {

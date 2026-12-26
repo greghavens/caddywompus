@@ -188,6 +188,7 @@ fn unary_data(
     use crate::geometry as g;
     let item = data.ok_or(NO_DATA)?;
     match class {
+        Class::Spline => Ok(item.spline_data()?.evaluate(input(x, 0)?, side_of(side))),
         Class::Pcurve => Ok(g::pcurve_eval(item, input(x, 0)?, 0)?.to_vec()),
         Class::Curve | Class::MinrotRail | Class::Wire => {
             Ok(g::curve_eval(item, input(x, 0)?, 0, side_of(side))?.to_vec())
