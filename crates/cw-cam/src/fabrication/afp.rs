@@ -46,7 +46,7 @@ pub struct Joint {
 /// Physical head data.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Head {
-    /// Allowed tow slots, in XML text order.
+    /// Allowed tow slots, indexed from zero internally.
     pub mask: Vec<bool>,
     /// Roller radius.
     pub radius: f64,
@@ -207,19 +207,26 @@ impl Machine {
         let count = required(mask, "numTows")?
             .parse::<usize>()
             .map_err(|_| CamError::bad_call("invalid tow count"))?;
-        let mask: Vec<bool> = mask
-            .text
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .map(|c| match c {
-                '1' => Ok(true),
-                '0' => Ok(false),
-                _ => Err(CamError::bad_call("invalid mask bit")),
-            })
-            .collect::<CamResult<_>>()?;
-        if mask.len() != count || !mask.iter().any(|&x| x) {
-            return Err(CamError::bad_call("invalid maximum tow mask"));
+        if count == 0 || count > i16::MAX as usize {
+            return Err(CamError::bad_call("invalid tow count"));
         }
+        let mut allowed = vec![false; count];
+        let slot = |s: &str| {
+            s.trim()
+                .parse::<usize>()
+                .ok()
+                .filter(|&n| n > 0 && n <= count)
+                .ok_or_else(|| CamError::bad_call("invalid tow number"))
+        };
+        for range in mask.text.split(',') {
+            let (start, end) = range.split_once('-').unwrap_or((range, range));
+            let (start, end) = (slot(start)?, slot(end)?);
+            if start > end {
+                return Err(CamError::bad_call("reversed tow range"));
+            }
+            allowed[start - 1..end].fill(true);
+        }
+        let mask = allowed;
         let length = |key: &str| -> CamResult<f64> {
             let n = scalar(required(&root, key)?)?;
             if n > 0. || (key == "add-pinch" && n == 0.) {
@@ -326,5 +333,67 @@ impl Machine {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::courses::Segment;
+    use super::*;
+    use cw_math::Point3;
+
+    const SAMPLE: &str = r#"<machine type="AFP" ncformat="IngersollAFPGCode"
+        roller-radius="2" tow-width="0.25" material-axis="feed"
+        head-travel="10" cut-distance="0.5" add-distance="1" add-pinch="0"
+        solver-config="tip-point:0,0,2; normal-tolerance:0.01">
+        <mask numTows="5">1-3, 5</mask>
+        <variables>
+          <variable name="feed" max-speed="10" max-accel="5"/>
+          <variable name="x" max-speed="12" max-accel="4" minimum="-3" maximum="8"/>
+          <variable name="r" type="rotary" max-speed="3" max-accel="5"/>
+        </variables>
+        <joints>
+          <joint name="slide" type="translation" variables="x" vector="2,0,0"/>
+          <joint name="turn" type="rotation" variables="r" vector="0,0,1" pivot="1,0,0" parent="slide"/>
+        </joints>
+    </machine>"#;
+
+    #[test]
+    fn composed_pivot_and_one_based_tow_ranges() -> CamResult<()> {
+        let machine = Machine::parse(SAMPLE)?;
+        assert_eq!(machine.head.mask, [true, true, true, false, true]);
+        assert_eq!(machine.references["tip-point"], [0., 0., 2.]);
+        let transforms = machine.forward(&[0., 4., std::f64::consts::FRAC_PI_2])?;
+        let p = transforms[1].apply([2., 0., 0.]);
+        assert!((p[0] - 5.).abs() < 1e-12 && (p[1] - 1.).abs() < 1e-12);
+        assert!(machine.forward(&[0., 9., 0.]).is_err());
+        let mut job = Procedure {
+            courses: vec![vec![Segment {
+                ends: [Point3::ORIGIN, Point3::new(1., 0., 0.)],
+                slots: vec![0, 2, 4],
+            }]],
+            links: vec![],
+        };
+        machine.validate_tows(&job)?;
+        job.courses[0][0].slots.push(3);
+        assert!(machine.validate_tows(&job).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_head_joints_and_options() {
+        for (from, to) in [
+            ("1-3, 5", "0"),
+            ("1-3, 5", "1-6"),
+            ("tip-point:", "unknown:"),
+            ("0,0,2;", "0,0;"),
+            ("pivot=", "p="),
+            ("parent=\"slide\"", "parent=\"missing\""),
+            ("minimum=\"-3\"", "minimum=\"9\""),
+            ("type=\"rotary\"", "type=\"linear\""),
+            ("add-pinch=\"0\"", "add-pinch=\"-1\""),
+        ] {
+            assert!(Machine::parse(&SAMPLE.replace(from, to)).is_err(), "{to}");
+        }
     }
 }
