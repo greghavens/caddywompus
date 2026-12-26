@@ -519,3 +519,70 @@ impl Vm<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn scopes_calls_and_outputs() {
+        let r = run(
+            "calc",
+            br#"
+ int sum(int n){if(n==0)return 0;return n+sum(n-1);}
+ int total;
+ for(int i=0;i<6;++i){
+ switch(i){case 1:continue;case 2:case 3:total+=2;break;default:total+=1;}
+ }
+ string a[];
+ a[1]="z";
+ a[1][0]='x';
+ char b=254; b+=3;
+ int k=0;
+ output("one"){
+ printf("%05d %d %s%s %d %.2f",sum(5),total,a[0],a[1],b,2.25);
+ output("two") printf("%d",0&&k++);
+ printf(" %d",k);
+ }
+ output("one","at")printf("!");
+ exit("done");
+ printf("unreachable");"#,
+            &mut Environment::default(),
+        )
+        .unwrap();
+        assert_eq!(r.files["one"], b"00015 7 x 1 2.25 0!");
+        assert_eq!(r.files["two"], b"0");
+        assert_eq!(r.commands, b"done");
+        assert!(r.stdout.is_empty())
+    }
+    #[test]
+    fn arrays_files_xml_and_units() {
+        let mut env = Environment::default();
+        env.files
+            .insert("data/a.xml".into(), b"<p><n>a</n><n>b</n></p>".to_vec());
+        let r=run("test",br#"
+ string names[],src,items[];
+ fileglob(names,"data/*.xml");
+ fileread(src,names[0]);
+ int n=xmlelements(items,src,"p/n");
+ numeric string refs[]={"A12","A2","A20"};
+ sort(3,refs);
+ int order[];sort(3,order,refs);
+ string text[ ];int k=0;
+ sprintf(text[k++],"%s %d %s %s %d",t2string(0,"Uyyyy-MM-dd"),n,xmltext(items[1],"n"),strjoin(refs,','),mm2u(1));
+ printf("%s %d %d",text[0],k,order[2]);
+ "#,&mut env).unwrap();
+        assert_eq!(r.stdout, b"1970-01-01 2 b A2,A12,A20 320000 1 2")
+    }
+    #[test]
+    fn runtime_errors_and_limits() {
+        let mut env = Environment {
+            step_limit: 100,
+            ..Default::default()
+        };
+        let e = run("broken", b"int a=1;\na/=0;", &mut env).unwrap_err();
+        assert_eq!(e.line, 2);
+        assert!(run("loop", b"for(;;);", &mut env).is_err());
+        assert!(run("bad", b"int n[]; n[-1]=2;", &mut env).is_err());
+        assert!(run("host", br#"system("noop");"#, &mut env).is_err());
+    }
+}
