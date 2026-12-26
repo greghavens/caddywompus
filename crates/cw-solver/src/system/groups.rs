@@ -432,6 +432,9 @@ impl ConstraintSystem {
         if let Some(h) = self.helpers.iter_mut().find(|h| h.key == key) {
             h.group = true;
             h.body.scalable = !pinned;
+            if !pinned {
+                h.body.norm = d;
+            }
         }
         let hb = HELPER_BASE + key;
         let k0 = g.order[g.first];
@@ -448,7 +451,7 @@ impl ConstraintSystem {
                     point: ml,
                     centre: Local::pt(0.0, 0.0),
                     k: f64::from(k.wrapping_sub(k0)),
-                    radius: d,
+                    radius: if pinned { d } else { 1. },
                     var,
                 },
             ));
@@ -786,12 +789,15 @@ impl ConstraintSystem {
         let (fb, fl) = g.members[g.first];
         let p = self.world_point(fb, fl);
         let u = p.minus(c);
-        let l = (u.y * u.y + u.x * u.x).sqrt();
-        let inv = if l != 0.0 { 1.0 / l } else { 0.0 };
-        let u = V2::new(u.x * inv, u.y * inv);
-        let d = {
-            let e = p.minus(c);
-            (e.y * e.y + e.x * e.x).sqrt()
+        let d = u.len();
+        let pinned = self.radius_pinned(&g);
+        // Unit slots keep the scale derivative even at a zero initial radius.
+        let u = if pinned {
+            u
+        } else if d == 0. {
+            V2::new(1., 0.)
+        } else {
+            u.unit()
         };
         let k0 = f64::from(g.order[g.first]);
         let slots: Vec<V2<f64>> = g
@@ -800,15 +806,16 @@ impl ConstraintSystem {
             .map(|&k| {
                 let a = (f64::from(k) - k0) * g.angle;
                 let (s, co) = a.sin_cos();
-                let r = V2::new(co * u.x - s * u.y, co * u.y + s * u.x);
-                V2::new(r.x * d + c.x, r.y * d + c.y)
+                V2::new(co * u.x - s * u.y, co * u.y + s * u.x)
             })
             .collect();
         let key = self.new_helper_at(owner, false, c);
-        let pinned = self.radius_pinned(&g);
         if let Some(h) = self.helpers.iter_mut().find(|h| h.key == key) {
             h.group = true;
             h.body.scalable = !pinned;
+            if !pinned {
+                h.body.norm = d;
+            }
         }
         // The helper stands for the members' bodies, then the centre's.
         let stands: Vec<usize> = g
@@ -819,7 +826,6 @@ impl ConstraintSystem {
             .collect();
         self.set_stands_for(key, &stands);
         let radius = if pinned { d } else { -1.0 };
-        let on_helper = |w: V2<f64>| Local::pt(w.x - c.x, w.y - c.y);
         let hb = HELPER_BASE + key;
         let mut children = Vec::new();
         for (&(mb, ml), &slot) in g.members.iter().zip(&slots) {
@@ -833,7 +839,7 @@ impl ConstraintSystem {
                         body_b: Some(hb),
                     },
                     local1: ml,
-                    local2: on_helper(slot),
+                    local2: Local::pt(slot.x, slot.y),
                 },
             ));
         }
@@ -846,7 +852,7 @@ impl ConstraintSystem {
                     body_b: Some(hb),
                 },
                 local1: g.centre.1,
-                local2: on_helper(c),
+                local2: Local::pt(0., 0.),
             },
         ));
         let gm = &mut self.patterns[gi];
@@ -896,6 +902,29 @@ mod tests {
 
     fn members() -> Vec<(usize, Local)> {
         (1..=3).map(|b| (b, Local::pt(0.0, 0.0))).collect()
+    }
+
+    #[test]
+    fn a_free_pattern_can_expand_from_zero_radius() {
+        let mut s = three_points();
+        for i in 1..=3 {
+            s.body_mut(i).unwrap().set_transform(0., 0., 0.);
+        }
+        let o = Local::pt(0., 0.);
+        s.add_circular_point_pattern(&members(), 0, o, std::f64::consts::FRAC_PI_2, None, true)
+            .unwrap();
+        s.add_constraint(Constraint2D::CoincidentPoints {
+            geom: BodyPair {
+                body_a: Some(0),
+                body_b: Some(1),
+            },
+            local1: Local::pt(2., 0.),
+            local2: o,
+        })
+        .unwrap();
+        s.solve().unwrap();
+        let (x, y) = world(&s, 2);
+        assert!(x.hypot(y - 2.) < 1e-6);
     }
 
     #[test]

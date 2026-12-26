@@ -2080,6 +2080,10 @@ impl ConstraintSystem {
                 Unknown::P0(b) => {
                     let [p0, p1, ..] = st.poses[b];
                     if p0 == 0.0 && p1 == 0.0 {
+                        let body = self.any_body_mut(b);
+                        if body.scalable {
+                            body.norm = 0.;
+                        }
                         continue;
                     }
                     let body = self.any_body_mut(b);
