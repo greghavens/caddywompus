@@ -133,7 +133,9 @@ pub(super) fn plan(
         return Ok(None);
     };
     let solid = state.is_solid;
-    let axial = |a: Point3, b: Point3, n: Vector3| (b - a).cross(n).length() < 1e-7;
+    let axial = |a: Point3, b: Point3, n: Vector3| {
+        (b - a).length() > 1e-7 && (b - a).cross(n).length() < 1e-7
+    };
     let body = match sections.as_slice() {
         [Section::Circle(a, n, r), Section::Circle(b, m, s)]
             if axial(*a, *b, *n) && axial(*a, *b, *m) =>

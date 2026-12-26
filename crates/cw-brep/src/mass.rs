@@ -590,12 +590,15 @@ fn lump_faces(topo: &Topology) -> Vec<Vec<FaceId>> {
         .collect()
 }
 
-/// Whether the face has an edge used by only one co-edge.
+/// Whether the face has a free boundary. A pole (such as the apex
+/// of a cone) has only one co-edge but spans no open boundary.
 fn has_free_edge(topo: &Topology, face: FaceId) -> bool {
     topo.face_loops(face).iter().any(|&l| {
         topo.loop_coedges(l).iter().any(|&c| {
-            topo.coedge(c)
-                .is_some_and(|ce| topo.edge_coedges(ce.edge).len() < 2)
+            topo.coedge(c).is_some_and(|ce| {
+                !topo.edge(ce.edge).is_some_and(|e| e.is_degenerate())
+                    && topo.edge_coedges(ce.edge).len() < 2
+            })
         })
     })
 }
