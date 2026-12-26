@@ -2885,7 +2885,7 @@ mod pipe_compute {
         input.set_section_type(kind);
         input.set_is_hollow(hollow);
         add_pipe(&mut c, &mut input).unwrap();
-        bodies(&c)[0].1.clone()
+        bodies(&c)[0].1
     }
     #[test]
     fn polygon_walls() {
