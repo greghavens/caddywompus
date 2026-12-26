@@ -3533,6 +3533,31 @@ mod loft_compute {
     }
 
     #[test]
+    fn circle_to_inscribed_triangle() {
+        let h = 3f64.sqrt() / 2.;
+        let tri = ProfileGeometry {
+            origin: Point3::new(0., 0., 2.),
+            normal: Vector3::Z,
+            shape: ProfileShape::Polygon {
+                points: vec![
+                    Point3::new(1., 0., 2.),
+                    Point3::new(-0.5, h, 2.),
+                    Point3::new(-0.5, -h, 2.),
+                ],
+                closed: true,
+            },
+        };
+        let c = loft(vec![circle(0., 1.), tri], true, false);
+        // Integrate the rulings from angle 2 pi u / 3 to chord fraction u.
+        check_patch(
+            &bodies(&c)[0].1,
+            4.3928149940021,
+            15.762109736126726,
+            [5, 9, 6],
+        );
+    }
+
+    #[test]
     fn round_to_square() {
         let c = loft(vec![circle(0., 1.), square(2., 0., 1.)], true, false);
         check_patch(

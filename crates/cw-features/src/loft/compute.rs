@@ -273,7 +273,7 @@ pub(super) fn plan(
         }
         [Section::Circle(center, n, r), Section::Ring(ring)]
         | [Section::Ring(ring), Section::Circle(center, n, r)]
-            if ring.len() >= 4
+            if ring.len() >= 3
                 && newell(ring).normalized().cross(*n).length() < 1e-8
                 && (ring[0] - *center).dot(*n).abs() > 1e-8 =>
         {
@@ -472,8 +472,8 @@ fn circular_patch(
 /// Match equal fractions of the circle's arc length and each polygon edge.
 /// The boundary edges remain exact arcs. The surface uses a polynomial
 /// representation of uniform angular motion so both rulings advance at
-/// constant speed. For a quarter turn the degree 12 midpoint Taylor remainder is
-/// below 8e-12 times the radius.
+/// constant speed. For a third of a turn the degree 12 midpoint Taylor remainder is
+/// below 3e-10 times the radius.
 fn transition(
     center: Point3,
     normal: Vector3,
