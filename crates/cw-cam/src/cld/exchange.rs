@@ -107,7 +107,7 @@ impl Operation {
                     }
                 }
                 Record::Line(to) | Record::Arc { to, .. } => {
-                    let rotate = |[a, b, c]| x * a + z.cross(x) * b + z * c;
+                    let rotate = |[a, b, c]: [f64; 3]| x * a + z.cross(x) * b + z * c;
                     let point = |p| vector(((o + rotate(p)) * 0.1).into());
                     let target = point(*to)?.into();
                     if path.moves.is_empty() {
