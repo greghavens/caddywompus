@@ -489,4 +489,55 @@ mod tests {
         assert!(text.contains("$$HATCHES/0,16,"));
         assert!(text.ends_with("$$GEOMETRYEND\r\n"));
     }
+    #[test]
+    fn generate_build_for_document() {
+        use crate::{
+            document::CamDocument,
+            enums::OperationTypes,
+            machine::{MachineDefinition, mch::tests::SAMPLE},
+        };
+        let xml = r#"<printsetting xmlns="http://example.org/xml/2019/printsetting" id="7"><solution_uuid>test</solution_uuid><name>Example</name><technology>FFF</technology><platform_parameters strategy="x"><parameter_group group_id="pg"><parameter parameter_id="prm_layer_height" parameter_type="1" parameter_real_selected="0.2"/></parameter_group></platform_parameters></printsetting>"#;
+        let mut settings = PrintSetting::from_xml(xml, None)
+            .unwrap()
+            .build_settings()
+            .unwrap();
+        assert_eq!(settings.height, 0.2);
+        settings.hatch = Some((1., 0.));
+        let mut model = InMemoryModel::new();
+        let part = model.add_box_body(
+            "local-object",
+            Point3::new(0., 0., 0.),
+            Point3::new(1., 1., 0.2),
+        );
+        let mut doc = CamDocument::new();
+        let mut setup = doc.create_setup_input(OperationTypes::AdditiveOperation);
+        setup.machine = Some(
+            MachineDefinition::from_json_text(&SAMPLE.replace("milling", "additive")).unwrap(),
+        );
+        setup.models = vec![part.clone()];
+        let s = doc.add_setup(setup).unwrap();
+        let id = doc
+            .add_operation(
+                s,
+                doc.create_operation_input("additive_buildstyle").unwrap(),
+                &model,
+            )
+            .unwrap();
+        doc.set_build_settings(id, settings).unwrap();
+        doc.generate_toolpath(&[s], &model).unwrap();
+        let mut bytes = Vec::new();
+        doc.additive_build(id)
+            .unwrap()
+            .write_cli(&mut bytes)
+            .unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        assert_eq!(text.matches("$$LAYER/").count(), 10);
+        assert_eq!(text.matches("$$HATCHES/0,10,").count(), 10);
+        assert!(!text.contains("local-object"));
+        model.remove(&part);
+        doc.check_validity(&model);
+        assert!(doc.additive_build(id).is_none());
+        doc.generate_toolpath(&[s], &model).unwrap();
+        assert!(!doc.is_toolpath_valid(id));
+    }
 }
