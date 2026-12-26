@@ -1231,16 +1231,39 @@ mod tests {
         DESIGN.with(|timeline| crate::testing::edge(timeline, a, b))
     }
 
-    /// The side of the x = 0 flange at the far corner.
+    // The side edges move after a previous closure on the same timeline.
+    // Reacquire each straight edge on its original flange face.
+    fn current_side(left: bool) -> EdgeRef {
+        DESIGN.with(|timeline| {
+            let body = crate::testing::body(timeline);
+            let mut sides = body.edges().into_iter().filter(|&edge| {
+                let Some((a, b)) = body.edge_ends(edge) else {
+                    return false;
+                };
+                let on_side = |p: cw_math::Point3| {
+                    if left {
+                        (p.x + 0.25).abs() < 1e-8 && p.y > 5.
+                    } else {
+                        (p.y - 6.25).abs() < 1e-8 && p.x < 1.
+                    }
+                };
+                on_side(a) && on_side(b) && ((a.z - b.z).abs() - 1.5).abs() < 1e-8
+            });
+            let edge = sides.next().expect("flange side");
+            assert!(sides.next().is_none());
+            edge
+        })
+    }
+
     fn left_flange_side() -> EdgeRef {
-        design_edge([-0.25, 6.0, -0.25], [-0.25, 6.0, -1.75])
+        current_side(true)
     }
 
     /// An input on the two-bend corner the far flange and the x = 0 flange make at (0, 6).
     fn two_bend_input() -> CornerClosureFeatureInput {
         let input = design_features()
             .create_corner_closure_feature_input(
-                Some(design_edge([0.0, 6.25, -1.75], [0.0, 6.25, -0.25])),
+                Some(current_side(false)),
                 Some(left_flange_side()),
             )
             .unwrap();
