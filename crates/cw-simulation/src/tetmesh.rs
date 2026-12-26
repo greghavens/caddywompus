@@ -113,6 +113,42 @@ impl BodyMesh {
     /// triangles keep their corners.
     #[must_use]
     pub fn to_quadratic(&self, surface: &Surface, curved: bool) -> Self {
+        self.quadratic_with_projection(curved, |p, f| surface.nearest_on_face(p, f))
+    }
+
+    pub(crate) fn quadratic_on_cad(
+        &self,
+        tess: &crate::reference::BodyTessellation,
+        body: &crate::reference::BodyGeometry,
+    ) -> Self {
+        use cw_math::eval::SurfaceEvaluator;
+        self.quadratic_with_projection(true, |p, f| {
+            let projection = || {
+                let entity = tess.faces.get(f as usize)?;
+                let face = body.brep.face(*body.faces.get(entity)?)?;
+                let surface = &face.surface;
+                if !matches!(
+                    surface,
+                    cw_geom::Surface::Plane(_)
+                        | cw_geom::Surface::Cylinder(_)
+                        | cw_geom::Surface::Sphere(_)
+                ) {
+                    return None;
+                }
+                let uv = surface
+                    .parameter_at_point(cw_math::Point3::new(p[0], p[1], p[2]))
+                    .ok()?;
+                Some(surface.point_at(uv).ok()?.as_array())
+            };
+            projection().unwrap_or_else(|| tess.surface.nearest_on_face(p, f))
+        })
+    }
+
+    fn quadratic_with_projection(
+        &self,
+        curved: bool,
+        project: impl Fn([f64; 3], u32) -> [f64; 3],
+    ) -> Self {
         let mut mesh = self.mesh.to_quadratic();
         if curved {
             let edges = mesh.edge_map();
@@ -141,7 +177,7 @@ impl BodyMesh {
                 let rounds = if faces.len() == 1 { 1 } else { 4 };
                 for _ in 0..rounds {
                     for &f in faces {
-                        p = surface.nearest_on_face(p, f);
+                        p = project(p, f);
                     }
                 }
                 mesh.nodes[n] = p;
@@ -756,7 +792,7 @@ fn snap_to_surface(mesh: &mut TetMesh, boundary: &[[usize; 3]], surface: &Surfac
         let mut p = old;
         for _ in 0..4 {
             for &(_, f) in &near {
-                p = surface.nearest_on_face(p, f);
+                p = project(p, f);
             }
         }
         mesh.nodes[n] = p;

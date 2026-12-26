@@ -869,10 +869,15 @@ fn build_model(study: &Study, registry: &EntityRegistry) -> Result<Model, String
         // A parabolic study meshes with ten-node elements: an edge node on
         // every edge, on the surface when the study creates curved elements.
         if mesh_settings.element_order_type() == ElementOrderTypes::ParabolicElementOrderType {
-            body_mesh = body_mesh.to_quadratic(
-                &tess.surface,
-                mesh_settings.is_creating_curved_mesh_elements(),
-            );
+            let curved = mesh_settings.is_creating_curved_mesh_elements();
+            body_mesh = if curved
+                && registry.tessellation(body).is_none()
+                && let Some(g) = registry.geometry(body)
+            {
+                body_mesh.quadratic_on_cad(&tess, g)
+            } else {
+                body_mesh.to_quadratic(&tess.surface, curved)
+            };
         }
         let offset = mesh.nodes.len();
         let index = materials.len();
@@ -2704,6 +2709,27 @@ mod tests {
         for face in &entities.faces {
             let tag = part.tess.tag_of(face.entity).unwrap();
             assert!(!part.mesh.nodes_of_face(tag).is_empty());
+        }
+        let geometry = sims.registry().geometry(entities.body).unwrap();
+        let wall = geometry
+            .faces
+            .iter()
+            .find(|&(_, id)| {
+                matches!(
+                    geometry.brep.face(*id).unwrap().surface,
+                    cw_geom::Surface::Cylinder(_)
+                )
+            })
+            .unwrap()
+            .0;
+        let tag = part.tess.tag_of(*wall).unwrap();
+        for v in part.mesh.nodes_of_face(tag) {
+            let [x, y, _] = mesh.nodes[v];
+            assert!(
+                (x.hypot(y) - 0.5).abs() < 1e-7,
+                "wall node {:?}",
+                mesh.nodes[v]
+            );
         }
         let cap_nodes = |m: &crate::fem::TetMesh| {
             m.tets
