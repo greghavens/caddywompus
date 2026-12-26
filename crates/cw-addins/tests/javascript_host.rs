@@ -238,6 +238,8 @@ export function run(context) {
 import fs from 'fs';
 import {readFile, writeFile, rename, unlink, rmdir} from 'fs/promises';
 export async function run(){
+    try { await cw.auth.authorize({grantType:"invalid"}); throw Error("accepted"); }
+    catch (e) { if (typeof e !== "string") throw e; }
     for (const op of [cw.secrets.get("blocked"), cw.secrets.set("blocked","x"), cw.secrets.delete("blocked")]) {
         try { await op; throw Error("unexpected access"); }
         catch (e) { if (e.message !== "Secret access denied") throw e; }

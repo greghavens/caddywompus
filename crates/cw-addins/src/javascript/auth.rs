@@ -190,12 +190,13 @@ impl Flow {
         let query = path.strip_prefix("/callback?")?;
         let mut state = None;
         let mut code = None;
+        let mut failed = false;
         for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
             match k.as_ref() {
                 "state" if state.is_none() => state = Some(v),
                 "code" if code.is_none() => code = Some(v),
                 "state" | "code" => return None,
-                "error" => code = None,
+                "error" => failed = true,
                 _ => {}
             }
         }
@@ -203,7 +204,7 @@ impl Flow {
             return None;
         }
         Some(
-            code.filter(|s| !s.is_empty())
+            code.filter(|s| !failed && !s.is_empty())
                 .map(|s| s.into_owned())
                 .ok_or(FAILED),
         )
@@ -261,6 +262,9 @@ impl Flow {
                     break;
                 }
                 data.extend_from_slice(&chunk[..n]);
+            }
+            if !data.windows(4).any(|w| w == b"\r\n\r\n") {
+                continue;
             }
             let Some(result) = self.callback(&String::from_utf8_lossy(&data)) else {
                 let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
@@ -388,5 +392,75 @@ pub(super) fn auth(
             let message = v8::String::new(scope, msg).unwrap();
             scope.throw_exception(message.into());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fixture() -> (Value, PermissionPolicy) {
+        let policy = json!({"allowedHttpDomainPrefixes":["login.example"],"allowedHttpListenHosts":["127.0.0.1"]});
+        (
+            json!({"clientId":"test","grantType":"pkce","authorizationEndpoint":"https://login.example/login",
+            "tokenEndpoint":"https://login.example/token","scopes":["read","write"],"timeoutMs":2000,"openBrowser":false}),
+            PermissionPolicy::from_json(policy.as_object().unwrap()),
+        )
+    }
+    #[test]
+    fn loopback_and_token_exchange() {
+        let (options, policy) = fixture();
+        let mut flow = Flow::new(&options, &policy).unwrap();
+        let listener = flow.listen(&policy).unwrap();
+        let addr = listener.local_addr().unwrap();
+        assert!(addr.ip().is_loopback());
+        let query: std::collections::HashMap<_, _> =
+            flow.authorize.query_pairs().into_owned().collect();
+        assert!(!query.contains_key("code_verifier"));
+        assert_eq!(query["code_challenge_method"], "S256");
+        assert_eq!(query["scope"], "read write");
+        let state = query["state"].clone();
+        let client = std::thread::spawn(move || {
+            for (nonce, status) in [("wrong", "400"), (state.as_str(), "204")] {
+                let mut stream = std::net::TcpStream::connect(addr).unwrap();
+                write!(
+                    stream,
+                    "GET /callback?state={nonce}&code=a%2Bb HTTP/1.1\r\nHost: {addr}\r\n\r\n"
+                )
+                .unwrap();
+                let mut response = String::new();
+                stream.read_to_string(&mut response).unwrap();
+                assert!(response.starts_with(&format!("HTTP/1.1 {status}")));
+            }
+        });
+        let result=flow.run(listener,&AtomicBool::new(false),|url,params,_|{
+            assert_eq!(url.as_str(),"https://login.example/token");
+            let fields:std::collections::HashMap<_,_>=params.iter().cloned().collect();
+            assert_eq!(fields["code"],"a+b");
+            assert_eq!(fields["redirect_uri"],query["redirect_uri"]);
+            let hash=digest::digest(&digest::SHA256,fields["code_verifier"].as_bytes());
+            assert_eq!(namespace_btoa(BtoaInput::Bytes(hash.as_ref()),true),query["code_challenge"]);
+            Ok(json!({"access_token":"test","token_type":"Bearer","expires_in":300,"scope":"read","refresh_token":"example"}))
+        }).unwrap();
+        client.join().unwrap();
+        assert_eq!(result["accessToken"], "test");
+        assert_eq!(result["expiresIn"], 300);
+        assert_eq!(result["refreshToken"], result["raw"]["refresh_token"]);
+    }
+    #[test]
+    fn restrictions_and_cancellation() {
+        let (mut options, mut policy) = fixture();
+        let mut flow = Flow::new(&options, &policy).unwrap();
+        let listener = flow.listen(&policy).unwrap();
+        assert_eq!(
+            flow.run(listener, &AtomicBool::new(true), |_, _, _| panic!()),
+            Err(CANCEL)
+        );
+        policy.block_all_oauth = true;
+        assert_eq!(Flow::new(&options, &policy).err(), Some(DENIED));
+        policy.block_all_oauth = false;
+        options["tokenEndpoint"] = json!("http://login.example/token");
+        assert_eq!(Flow::new(&options, &policy).err(), Some(INVALID));
+        options["tokenEndpoint"] = json!("https://unlisted.example/token");
+        assert_eq!(Flow::new(&options, &policy).err(), Some(DENIED));
     }
 }
