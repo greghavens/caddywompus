@@ -16,8 +16,55 @@ const INVALID: FeatureError =
 
 enum Section {
     Ring(Vec<Point3>),
+    Open(Vec<Point3>),
     Circle(Point3, Vector3, f64),
     Point(Point3),
+}
+
+fn path_section(c: &Component, path: &super::Path) -> Option<Section> {
+    use crate::path_eval::PathEval;
+    use cw_geom::Curve3D;
+    use cw_math::eval::CurveEvaluator;
+    let path = PathEval::new(c, path)?;
+    if let [segment] = path.segments.as_slice()
+        && let Curve3D::Circle(circle) = &segment.curve
+        && (segment.length - std::f64::consts::TAU * circle.radius()).abs() < 1e-8
+    {
+        return Some(Section::Circle(
+            circle.center(),
+            circle.normal(),
+            circle.radius(),
+        ));
+    }
+    let mut points: Vec<Point3> = Vec::new();
+    for seg in path.segments {
+        if !matches!(seg.curve, Curve3D::Line(_)) {
+            return None;
+        }
+        let (a, b) = if seg.reversed {
+            (seg.t1, seg.t0)
+        } else {
+            (seg.t0, seg.t1)
+        };
+        let start = seg.curve.evaluate(a, 0).ok()?.point;
+        if let Some(last) = points.last() {
+            if (start - *last).length() > 1e-7 {
+                return None;
+            }
+        } else {
+            points.push(start);
+        }
+        points.push(seg.curve.evaluate(b, 0).ok()?.point);
+    }
+    if (*points.last()? - points[0]).length() > 1e-7 {
+        return Some(Section::Open(points));
+    }
+    points.pop();
+    let normal = newell(&points).try_normalized()?;
+    points
+        .iter()
+        .all(|p| (*p - points[0]).dot(normal).abs() < 1e-7)
+        .then_some(Section::Ring(points))
 }
 
 fn resolve(c: &Component, e: &Entity) -> Option<Section> {
@@ -37,6 +84,16 @@ fn resolve(c: &Component, e: &Entity) -> Option<Section> {
                 _ => None,
             }
         }
+        Entity::Path(p) => path_section(c, p),
+        Entity::SketchCurve(id) => path_section(
+            c,
+            &super::Path::from_entities(vec![super::PathEntity::SketchCurve(*id)]),
+        ),
+        Entity::BRepEdge(id) => path_section(
+            c,
+            &super::Path::from_entities(vec![super::PathEntity::BRepEdge(*id)]),
+        ),
+        Entity::ProfileCollection(ids) if ids.len() == 1 => resolve(c, &Entity::Profile(ids[0])),
         Entity::BRepFace(id) => {
             let (_, body) = c.face_owner(*id)?;
             let mut loops = face_loops(body.topology(), *id)?;
@@ -133,6 +190,15 @@ pub(super) fn plan(
                 matches!(sections[0], Section::Circle(..)),
                 solid,
             )?
+        }
+        [Section::Open(a), Section::Open(b)] if !solid && a.len() == b.len() => {
+            let mut b = b.clone();
+            let n = a.len() - 1;
+            let cost = |i: usize| (a[0] - b[i]).length() + (a[n] - b[n - i]).length();
+            if cost(n) < cost(0) {
+                b.reverse();
+            }
+            sections::polygon(&[a.clone(), b], false, false)?
         }
         [Section::Ring(a), Section::Ring(b)] if a.len() == b.len() => {
             let mut rings = [a.clone(), b.clone()];

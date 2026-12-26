@@ -3351,6 +3351,59 @@ mod loft_compute {
     }
 
     #[test]
+    fn loft_path_sections() {
+        use cw_features::loft::{Path, PathEntity};
+        use cw_geom::{Circle3D, Curve3D, Line3D};
+        for kind in ["ring", "open", "circle"] {
+            let mut c = Component::new();
+            let mut input = LoftFeatures::create_input(FeatureOperations::NewBodyFeatureOperation);
+            input.set_is_solid(kind != "open").unwrap();
+            for (z, r) in [(0., 2.), (2., 1.)] {
+                let p = |x, y| Point3::new(x, y, z);
+                let line = |a, b| Curve3D::Line(Line3D::create(a, b).unwrap());
+                let section = match kind {
+                    "ring" => {
+                        let points = [p(-r, -r), p(r, -r), p(r, r), p(-r, r)];
+                        let entities = (0..4)
+                            .map(|i| {
+                                let a = points[i];
+                                let b = points[(i + 1) % 4];
+                                let edge = if i % 2 == 0 { line(a, b) } else { line(b, a) };
+                                PathEntity::SketchCurve(c.add_sketch_curve(edge))
+                            })
+                            .collect();
+                        LoftSectionEntity::Path(Path::from_entities(entities))
+                    }
+                    "circle" => {
+                        LoftSectionEntity::SketchCurve(c.add_sketch_curve(Curve3D::Circle(
+                            Circle3D::create_by_center(p(0., 0.), Vector3::Z, r).unwrap(),
+                        )))
+                    }
+                    _ => LoftSectionEntity::SketchCurve(c.add_sketch_curve(if z == 0. {
+                        line(p(-r, 0.), p(r, 0.))
+                    } else {
+                        line(p(r, 0.), p(-r, 0.))
+                    })),
+                };
+                input.loft_sections.add(section).unwrap();
+            }
+            LoftFeatures::add(&mut c, &input).unwrap();
+            let body = &bodies(&c)[0].1;
+            match kind {
+                "ring" => check(body, true, 56. / 3., 46.832815729997, [6, 12, 8]),
+                "circle" => check(
+                    body,
+                    true,
+                    14. * PI / 3.,
+                    PI * (5. + 3. * 5f64.sqrt()),
+                    [3, 2, 2],
+                ),
+                _ => check(body, false, 0., 6., [1, 4, 4]),
+            }
+        }
+    }
+
+    #[test]
     fn tapered_and_offset_square_sections() {
         for (offset, solid, area) in [
             (0., true, 46.832815729997),
