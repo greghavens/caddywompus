@@ -9257,19 +9257,10 @@ fn computed_square_prism(comp: &mut Component) -> (cw_features::FeatureId, cw_to
     (id, topology)
 }
 
-/// CF-215: draft, emboss and extend have no compute seam — the compute layer
-/// models none of the three families (the CF-76 precedent). The settled
-/// dispatch refusal (the extrude-only accessor failing the three families
-/// with code 2) is an active regression in the lib tests
-/// (`compute_extrude_rejects_draft_emboss_extend_code_2`). This pin records
-/// the unresolved differential observation on a topology-backed fixture: the
-/// three features select real faces and edges of a computed prism, and the
-/// prism's settled geometry is unchanged by them (no taper, no emboss, no
-/// extension). The oracle face/body reads for the three recomputes replace
-/// these assertions.
+/// CF-215: Selecting a computed prism's handles without registering
+/// a target body leaves the original computation intact.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn draft_emboss_extend_have_no_compute() {
+fn draft_emboss_extend_without_registered_body() {
     use cw_features::{
         DraftFeatures, DraftPlane, EmbossFeatures, ExtendFeatures, SurfaceExtendTypes, add_draft,
         add_emboss, add_extend,
@@ -9323,13 +9314,12 @@ fn draft_emboss_extend_have_no_compute() {
     );
     assert_eq!(comp.extend_state(extend_id).unwrap().edges(), &[edge]);
 
-    // The unresolved observation: none of the three produces a result, and
-    // the prism they select reads back its pre-feature geometry.
+    // A computed topology alone does not register a body.
     for id in [draft_id, emboss_id, extend_id] {
         comp.roll_to(id).unwrap();
         assert!(
             comp.computed(id).is_none(),
-            "the compute layer models no draft/emboss/extend"
+            "the feature has no registered input body"
         );
     }
     let after = comp.computed(prism).unwrap();
@@ -10130,40 +10120,32 @@ fn replace_face_keeps_handles_without_geometry() {
     assert_eq!(state.target_faces(), Some(ReplaceFaceTarget::Face(stale)));
 }
 
-/// CF-231: Sol r3 finding 6 records two compute-level observations the crate
-/// cannot confirm: a zero-thickness Emboss (an emboss whose depth settles to
-/// zero) and bodies coincident with the target geometry. Emboss has no
-/// compute seam at this layer (CF-215), so neither observable can be
-/// produced or asserted: creation records the handle-only state and no
-/// compute result exists.
+/// CF-231: A zero-depth feature retains its selections and target.
+/// Editing a nonzero depth through zero is covered by compute_reference.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn zero_thickness_emboss_and_coincident_bodies_unverified() {
-    use cw_features::{Component, EmbossFeatures, ValueInput, add_emboss};
-    use cw_topology::FaceId;
-
-    let mut comp = Component::new();
-    let face = FaceId::new(1);
-    // A zero-depth emboss: the creation accepts it (only a *missing* depth
-    // fails, code 3) and records the handle-only state.
-    let emboss_profile = comp.add_profile(square_geometry(0.5));
-    let emboss = EmbossFeatures::create_input(
-        &comp,
-        vec![emboss_profile],
-        vec![face],
-        ValueInput::Real(0.0),
-    )
-    .unwrap();
-    let emboss_id = add_emboss(&mut comp, &emboss).unwrap();
-
-    // The modelled state: the selection reads back as given and no compute
-    // result exists, so the zero-thickness observable cannot be produced.
-    assert_eq!(comp.emboss_state(emboss_id).unwrap().input_faces(), &[face]);
-    assert!(comp.computed(emboss_id).is_none());
-
-    // The open question (differential confirmation): the settled behaviour
-    // of a zero-thickness emboss and of bodies coincident with the target
-    // geometry, which no crate-layer fixture can observe.
+fn zero_depth_emboss_preserves_target() {
+    use cw_features::{EmbossFeatures, ValueInput, add_emboss};
+    let mut comp = blend_box();
+    let face = top_face(&comp);
+    let profile = comp.add_profile(square_geometry(0.5));
+    let input =
+        EmbossFeatures::create_input(&comp, vec![profile], vec![face], ValueInput::Real(0.))
+            .unwrap();
+    let before = cw_features::body_ops::measure(blend_body(&comp)).unwrap();
+    let id = add_emboss(&mut comp, &input).unwrap();
+    assert_eq!(comp.emboss_state(id).unwrap().input_faces(), &[face]);
+    assert!(comp.computed(id).is_none());
+    assert!(
+        !comp
+            .feature(id)
+            .unwrap()
+            .error_or_warning_message()
+            .is_empty()
+    );
+    assert_eq!(
+        cw_features::body_ops::measure(blend_body(&comp)).unwrap(),
+        before
+    );
 }
 
 type UiJob = Box<dyn FnOnce() + Send>;

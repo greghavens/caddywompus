@@ -2119,28 +2119,11 @@ Remove direct-design failure is code 3 (`RequestFailed`).
 **Needs:** differential confirmation of the null-rejection codes.
 **Pin:** `direct_edit_null_rejection_codes`.
 
-### CF-215 — Draft/Emboss/Extend compute gap
-The three families have settled compute entry points (§24.2) but no compute
-seam at this layer: draft tapers the selected faces about the draft plane and
-reblends them, emboss wraps the profile onto the target faces and then
-thickens it, and extend extends the sheet at the selected edges (with general,
-perpendicular and ruled variants). Creation records handle-only state (face/edge/profile
-handles; cw-features has no geometry registry — only the extrude `profiles`
-vector is resolved geometry), so no simplification preserves the settled
-observables and the dispatch permits registering the compute gap (the CF-76
-precedent). cw-nurbs (`NurbsSurface::create`, the ruled-surface route) is a
-workspace dependency reserved for when the compute layer lands. Finding 13:
-the settled dispatch refusal — the extrude-only compute accessor failing the
-three families with code 2 — is an active regression
-(`compute_extrude_rejects_draft_emboss_extend_code_2` in the extrude lib
-tests, with a valid-extrude contrast). The pin records the unresolved
-observation on a topology-backed fixture: the three features select real
-faces and edges of a computed prism (a profile id carries the emboss
-profile), none of them produces a compute result, and the prism's settled
-volume and face grouping read back unchanged — no taper, emboss or
-extension reaches the geometry.
-**Needs:** oracle face/body reads for draft, emboss and extend recomputes.
-**Pin:** `draft_emboss_extend_have_no_compute`.
+### CF-215 — Draft, Emboss and Extend
+Registered faces and edges support draft, planar emboss and surface extension.
+See `tests/compute_reference.rs` for geometry and
+`draft_emboss_extend_without_registered_body` for topology-only selections.
+Emboss spanning multiple faces and arbitrary trim loops remains open.
 
 ### CF-216 — Mirror, Move and PathPattern
 Registered geometry supports mirror and move. Path pattern copies use arc
@@ -2327,17 +2310,10 @@ unresolvable source/target face ids at `add` and at compute (an error
 vs a silent acceptance), and a face-resolution layer to test against.
 **Pin:** `replace_face_stores_face_ids_without_resolution`.
 
-### CF-231 — Zero-thickness Emboss and coincident-body geometry unverified
-Sol r3 finding 6 records two compute-level observations the crate cannot
-confirm: a zero-thickness Emboss (an emboss whose depth settles to zero)
-and bodies coincident with the target geometry. Emboss has no compute
-seam at this layer (CF-215), so neither observable can be produced or
-asserted: creation records the handle-only state and no compute result
-exists.
-**Needs:** oracle compute reads for zero-thickness emboss and
-coincident-body geometry (the differential confirmation CF-215 awaits
-for emboss in general).
-**Pin:** `zero_thickness_emboss_and_coincident_bodies_unverified`.
+### CF-231 — Zero-depth Emboss and coincident bodies
+A zero-depth emboss preserves its target and records a health diagnostic. See
+`zero_depth_emboss_preserves_target`. Exact diagnostic status codes and
+coincident bodies need further verification.
 
 ### CF-232 — A colliding foreign body handle resolves as local
 Sol r3 finding 4: `BodyId` is an index within a topology, and two topologies
