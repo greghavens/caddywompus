@@ -190,6 +190,109 @@ impl Wrist<'_> {
     }
 }
 
+/// A solved machine waypoint. Slots apply during travel to this point.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Waypoint {
+    /// Zero-based course, or the course preceding this link.
+    pub course: usize,
+    /// True during travel to the next course.
+    pub link: bool,
+    /// Controller values, in variable order.
+    pub values: Vec<f64>,
+    /// Active tow slots.
+    pub slots: Vec<usize>,
+}
+
+impl Wrist<'_> {
+    /// Solve the whole procedure in order. Supply one tool normal per course.
+    /// The tool X axis follows deposition. Interior link points retain the
+    /// preceding orientation until the second half of the link.
+    ///
+    /// # Errors
+    /// Returns no partial path if a mask is incompatible, a course frame
+    /// is invalid or a waypoint cannot be reached.
+    pub fn solve_procedure(
+        &self,
+        job: &super::Procedure,
+        normals: &[Vector3],
+        initial: &[f64],
+    ) -> CamResult<Vec<Waypoint>> {
+        use crate::sim::Frame;
+        self.machine.validate_tows(job)?;
+        if job.courses.is_empty()
+            || job.links.len() + 1 != job.courses.len()
+            || normals.len() != job.courses.len()
+        {
+            return Err(CamError::bad_call("invalid procedure layout"));
+        }
+        let mut frames = Vec::new();
+        for (i, course) in job.courses.iter().enumerate() {
+            let (Some(first), Some(last)) = (course.first(), course.last()) else {
+                return Err(CamError::bad_call(format!("empty course {i}")));
+            };
+            let x = (last.ends[1] - first.ends[0]).normalized();
+            let frame = Frame::make(
+                first.ends[0].as_array(),
+                x.as_array(),
+                normals[i].as_array(),
+            )
+            .ok_or_else(|| CamError::bad_call(format!("invalid frame for course {i}")))?;
+            frames.push(frame);
+        }
+        let mut out = Vec::new();
+        let mut previous = initial.to_vec();
+        for (i, course) in job.courses.iter().enumerate() {
+            let mut solve = |mut frame: Frame,
+                             point: cw_math::Point3,
+                             slots: &[usize],
+                             link: bool,
+                             j: usize|
+             -> CamResult<()> {
+                frame.origin = point.as_array();
+                previous = self
+                    .solve(Rigid::from_frame(&frame), &previous)
+                    .map_err(|e| {
+                        let kind = if link { "link" } else { "course" };
+                        CamError::bad_call(format!("{kind} {i}, point {j}: {e}"))
+                    })?;
+                out.push(Waypoint {
+                    course: i,
+                    link,
+                    values: previous.clone(),
+                    slots: slots.to_vec(),
+                });
+                Ok(())
+            };
+            if i == 0 {
+                solve(frames[i], course[0].ends[0], &[], false, 0)?;
+            }
+            let mut position = course[0].ends[0];
+            for (j, segment) in course.iter().enumerate() {
+                if position.distance_to(segment.ends[0]) > 1e-8 {
+                    return Err(CamError::bad_call(format!(
+                        "disconnected course {i}, point {j}"
+                    )));
+                }
+                position = segment.ends[1];
+                solve(frames[i], position, &segment.slots, false, j + 1)?;
+            }
+            if let Some(link) = job.links.get(i) {
+                let points = link.points();
+                if points[0].distance_to(position) > 1e-8
+                    || points[points.len() - 1].distance_to(job.courses[i + 1][0].ends[0]) > 1e-8
+                {
+                    return Err(CamError::bad_call(format!("disconnected link {i}")));
+                }
+                for (j, &point) in points.iter().enumerate().skip(1) {
+                    let next = usize::from(j * 2 >= points.len());
+                    solve(frames[i + next], point, &[], true, j)?;
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::Head;
@@ -261,6 +364,45 @@ mod tests {
         }
         assert!(wrist.solve(Rigid::translation([99.; 3]), &[0.; 6]).is_err());
         assert!(m.wrist(4).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn procedure_solves_clearance_and_reports_first_unreachable_point() -> CamResult<()> {
+        use crate::fabrication::{
+            courses::{Course, Procedure, Tow},
+            wireframe::Axes,
+        };
+        use cw_math::Point3;
+        let m = machine();
+        let wrist = m.wrist(5)?;
+        let pass = |y| {
+            let path = [Point3::new(1., y, 0.), Point3::new(2., y, 0.)];
+            Course {
+                region: 0,
+                path,
+                normal: Vector3::Z,
+                tows: vec![Tow {
+                    slot: 0,
+                    ends: path,
+                }],
+            }
+        };
+        let plane = Axes::new(Point3::new(0., 0., 4.), Vector3::Z, Vector3::X, false)?;
+        let mut job = Procedure::generate(&[pass(0.), pass(1.)], 1, Some(plane))?;
+        let poses = wrist.solve_procedure(&job, &[Vector3::Z; 2], &[0.; 6])?;
+        assert_eq!(poses.len(), 6);
+        assert_eq!(poses[1].slots, [0]);
+        assert!(poses[2..5].iter().all(|p| p.link && p.slots.is_empty()));
+        assert_eq!(
+            m.forward(&poses[3].values)?[5].apply(wrist.tip),
+            [1., 1., 4.]
+        );
+        job.links[0].edit(1, Some(Point3::new(0., 0., 100.)))?;
+        let err = wrist
+            .solve_procedure(&job, &[Vector3::Z; 2], &[0.; 6])
+            .unwrap_err();
+        assert!(err.to_string().contains("link 0, point 1"));
         Ok(())
     }
 }
