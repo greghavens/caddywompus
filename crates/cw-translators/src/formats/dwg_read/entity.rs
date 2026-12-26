@@ -179,7 +179,51 @@ impl Bits<'_> {
             halign,
         })
     }
-    fn geometry(&mut self, obj: &DwgObject) -> Option<CadKind> {
+    fn spline(&mut self, version: CadVersion) -> Option<CadKind> {
+        if self.long()? != 1 {
+            return None;
+        }
+        if version != CadVersion::R2010 {
+            self.long()?;
+            self.long()?;
+        }
+        let degree = self.long()? as u32;
+        self.bits(1)?;
+        let closed = self.bits(1)? != 0;
+        let periodic = self.bits(1)? != 0;
+        self.number()?;
+        self.number()?;
+        let nk = self.long()?;
+        let nc = self.long()?;
+        let weighted = self.bits(1)? != 0;
+        if nk != nc.checked_add(degree as usize)?.checked_add(1)?
+            || nk > self.data.len().saturating_mul(4)
+        {
+            return None;
+        }
+        let mut knots = Vec::new();
+        for _ in 0..nk {
+            knots.push(self.number()?);
+        }
+        let mut control_points = Vec::new();
+        let mut weights = Vec::new();
+        for _ in 0..nc {
+            control_points.push(self.point()?);
+            if weighted {
+                weights.push(self.number()?);
+            }
+        }
+        Some(CadKind::Spline {
+            degree,
+            knots,
+            control_points,
+            weights,
+            closed,
+            periodic,
+        })
+    }
+
+    fn geometry(&mut self, obj: &DwgObject, version: CadVersion) -> Option<CadKind> {
         Some(match obj.type_code {
             1 => self.text(obj.first_string()?)?,
             0x11 | 0x12 => {
@@ -235,6 +279,7 @@ impl Bits<'_> {
                 start: self.number()?,
                 end: self.number()?,
             },
+            0x24 => self.spline(version)?,
             0x4d => self.polyline()?,
             _ => return None,
         })
@@ -282,7 +327,7 @@ impl DwgObject {
 }
 
 impl DwgDocument {
-    /// Decode a line, circle, arc, ellipse, point, lightweight polyline,
+    /// Decode a line, circle, arc, ellipse, spline, point, lightweight polyline,
     /// solid or text. Other classes and unreadable records return `None`.
     #[must_use]
     pub fn entity(&self, handle: u64) -> Option<DwgEntity> {
@@ -330,7 +375,7 @@ impl DwgDocument {
         d.bits(17)?;
         let invisible = d.short()? & 1 != 0;
         d.bits(8)?;
-        let kind = d.geometry(obj)?;
+        let kind = d.geometry(obj, self.version)?;
         if d.pos > obj.handle_start {
             return None;
         }

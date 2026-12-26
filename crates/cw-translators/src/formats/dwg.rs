@@ -5443,6 +5443,64 @@ mod tests {
     }
 
     #[test]
+    fn paged_dwg_entity_roundtrip() {
+        use crate::formats::dwg_read::{Space, read_dwg};
+        for db in [sample(), drawing_sample()] {
+            for v in [CadVersion::R2010, CadVersion::R2013, CadVersion::R2018] {
+                let file = write_dwg(&db, v).unwrap();
+                let doc = read_dwg(&file).unwrap();
+                let mut model = Vec::new();
+                let mut block = Vec::new();
+                for &h in doc.objects.keys() {
+                    if let Some(e) = doc.entity(h) {
+                        match e.space {
+                            Space::Model => model.push(e),
+                            Space::Block(owner) => {
+                                assert_eq!(
+                                    doc.objects[&owner].symbol_name().as_deref(),
+                                    Some("Bolt")
+                                );
+                                block.push(e.kind);
+                            }
+                            Space::Paper => panic!("model-only drawing"),
+                        }
+                    }
+                }
+                let expected: Vec<_> = db
+                    .entities
+                    .iter()
+                    .filter(|e| {
+                        !matches!(
+                            e.kind,
+                            CadKind::Polyline3d { .. }
+                                | CadKind::PolyfaceMesh { .. }
+                                | CadKind::Insert { .. }
+                                | CadKind::Image { .. }
+                        )
+                    })
+                    .collect();
+                assert_eq!(model.len(), expected.len());
+                for (e, src) in model.iter().zip(expected) {
+                    assert_eq!(e.kind, src.kind);
+                    assert_eq!(e.color, src.color);
+                    assert_eq!(e.invisible, src.invisible);
+                    assert_eq!(
+                        doc.objects[&e.layer].symbol_name().unwrap(),
+                        db.layers[src.layer].name
+                    );
+                }
+                assert_eq!(
+                    block,
+                    db.blocks
+                        .iter()
+                        .flat_map(|b| b.entities.iter().map(|e| e.kind.clone()))
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn dwg_drawing_sample_reads_back_for_every_release() {
         let db = drawing_sample();
         assert_eq!(db.image_names(), ["logo", "logo2"]);
