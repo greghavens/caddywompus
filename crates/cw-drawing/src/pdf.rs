@@ -546,6 +546,12 @@ impl Canvas<'_> {
         self.op(&[x, y, w, h], "re");
     }
 
+    /// Intersect the current clip with the path using nonzero winding.
+    pub fn clip(&mut self) {
+        self.op(&[], "W");
+        self.end_path();
+    }
+
     /// Strokes the path.
     pub fn stroke(&mut self) {
         self.op(&[], "S");
