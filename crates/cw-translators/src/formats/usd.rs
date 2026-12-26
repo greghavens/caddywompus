@@ -1209,7 +1209,7 @@ mod tests {
         body.style = Some(id);
         u.add_child(u.root(), body);
         let path = dir.join("graph.usdz");
-        run(u, &path);
+        run(u.clone(), &path);
         let data = std::fs::read(&path).unwrap();
         let package = cw_zip::ZipArchive::new(&data).unwrap();
         assert_eq!(package.len(), 6);
@@ -1223,6 +1223,22 @@ mod tests {
                 .textures,
             surface.textures
         );
+        let other = dir.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let duplicate = other.join("Diffuse.png");
+        std::fs::write(&duplicate, &bytes).unwrap();
+        surface.textures.get_mut(&Channel::Opacity).unwrap().file =
+            duplicate.to_string_lossy().into_owned();
+        u.node_mut(id).extensions[0] = surface.content().unwrap();
+        let path = dir.join("bump.usdz");
+        run(u, &path);
+        let data = std::fs::read(path).unwrap();
+        let archive = cw_zip::ZipArchive::new(&data).unwrap();
+        assert_eq!(archive.len(), 6);
+        assert!(archive.by_name("textures/1_Diffuse.png").is_some());
+        let entry = archive.by_name("textures/Normal.png_normal.png").unwrap();
+        let image = crate::formats::raster::decode_png(&archive.read(entry).unwrap()).unwrap();
+        assert_eq!(image.rgba, [128, 128, 255, 255]);
     }
 
     #[test]
