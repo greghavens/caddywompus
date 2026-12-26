@@ -73,7 +73,7 @@ impl ExportOptions for EagleExportOptions {
     fn write(&self, file: &EagleFile) -> Result<(), EcadError> {
         let options = self;
         if file.kind() != Some(options.kind) || options.output_path.as_os_str().is_empty() {
-            return Err(EcadError::caller(
+            return Err(EcadError::validation(
                 "invalid EAGLE export destination or drawing type",
             ));
         }
@@ -274,7 +274,7 @@ fn library(lib: &mut Element) {
 fn inset_stroke(p: &mut Element) -> Result<(), EcadError> {
     use super::number::units_to_mm_text;
     use crate::clipper::{ClipType, Clipper, IntPoint, PolyFillType, PolyType};
-    let bad = || EcadError::caller("cannot represent polygon as a single stroked boundary");
+    let bad = || EcadError::validation("cannot represent polygon as a single stroked boundary");
     let width = p.attr("width").and_then(mm_text_to_units).ok_or_else(bad)?;
     if width <= 0 {
         return Ok(());
@@ -358,7 +358,7 @@ fn convert_nodes(e: &mut Element, stop: i32) -> Result<(), EcadError> {
         .and_then(|v| v.parse::<u32>().ok())
         .is_some_and(|n| n > 255)
     {
-        return Err(EcadError::caller(
+        return Err(EcadError::validation(
             "drawing uses a layer outside the EAGLE layer range",
         ));
     }
@@ -385,7 +385,7 @@ fn convert_nodes(e: &mut Element, stop: i32) -> Result<(), EcadError> {
                 .child("polygonoutlinesegments")
                 .or_else(|| e.child("polygonoutlineobjects"))
             else {
-                return Err(EcadError::caller("missing polygon boundary"));
+                return Err(EcadError::validation("missing polygon boundary"));
             };
             let mut p = Element::new("polygon")
                 .with_attr("width", e.attr("width").unwrap_or("0.1524"))
@@ -591,7 +591,7 @@ fn converted(src: &EagleFile, kind: DrawingKind) -> Result<XmlDocument, EcadErro
     let d = doc
         .root
         .child_mut("drawing")
-        .ok_or_else(|| EcadError::caller("missing drawing"))?;
+        .ok_or_else(|| EcadError::validation("missing drawing"))?;
     let legacy = src
         .version()
         .split('.')

@@ -267,7 +267,13 @@ pub(super) fn render(
     pour::draw(&mut writer, pours);
     for (l, s) in plot {
         if layers.contains(l) {
-            writer.draw(s)
+            if matches!(*l, 20 | 46)
+                && let Shape::Path(v, 0., false) = s
+            {
+                writer.path(v, 0.254, false);
+            } else {
+                writer.draw(s)
+            }
         }
     }
     let mut result = String::new();

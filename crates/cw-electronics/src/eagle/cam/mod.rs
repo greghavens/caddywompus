@@ -238,7 +238,9 @@ impl ExportManager<'_> {
         let mut paths = Vec::new();
         for (path, _) in &files {
             let p = destination(&root, path)?;
-            if paths.contains(&p)
+            if paths
+                .iter()
+                .any(|existing: &PathBuf| existing.starts_with(&p) || p.starts_with(existing))
                 || p.is_dir()
                 || p.canonicalize().is_ok_and(|v| inputs.contains(&v))
             {
@@ -249,11 +251,10 @@ impl ExportManager<'_> {
         for (p, (_, data)) in paths.iter().zip(files) {
             let dir = p.parent().ok_or_else(|| err("missing parent folder"))?;
             fs::create_dir_all(dir).map_err(err)?;
-            // Replace existing files without following hard links into other folders.
-            if p.exists() {
-                fs::remove_file(p).map_err(err)?
-            }
-            fs::write(p, data).map_err(err)?;
+            use std::io::Write;
+            let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(err)?;
+            tmp.write_all(data.as_bytes()).map_err(err)?;
+            tmp.persist(p).map_err(err)?;
         }
         Ok(paths)
     }
