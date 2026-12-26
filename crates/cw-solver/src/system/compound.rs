@@ -4407,6 +4407,32 @@ mod tests {
     }
 
     #[test]
+    fn swapping_the_variable_circle_rebuilds_the_offset_contact() {
+        let mut s = ConstraintSystem::new();
+        for (i, r) in [2., 1.].into_iter().enumerate() {
+            let mut b = crate::rigid::RigidBody::new(i, if i == 0 { 0. } else { 5. }, 0., 0.);
+            b.set_grounded(true);
+            s.add_body(b);
+            s.set_radius(i, r).unwrap();
+        }
+        s.set_radius_variable(1, true).unwrap();
+        s.add_constraint(Constraint2D::TangentCircles {
+            geom: pair(0, 1),
+            internal: false,
+            gap: 0.5,
+        })
+        .unwrap();
+        s.solve().unwrap();
+        assert!((s.radius(1).unwrap() - 3.5).abs() < 1e-8);
+        s.set_radius_variable(1, false).unwrap();
+        s.set_radius_variable(0, true).unwrap();
+        s.set_radius(1, 2.).unwrap();
+        s.solve().unwrap();
+        assert!((s.radius(0).unwrap() - 3.5).abs() < 1e-8);
+        assert!(s.all_constraints_met());
+    }
+
+    #[test]
     fn one_variable_circle_follows_the_contact_and_fixed_radius_edits() {
         for (internal, initial, fixed, distance, expected) in [
             (false, 1., 2., 5., 3.),
