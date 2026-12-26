@@ -1,6 +1,8 @@
 //! Import of paged DWG databases and drawing templates.
 
+mod entity;
 use super::dwg::{magic_sequence, page_checksum};
+pub use entity::{DwgEntity, Space};
 use std::collections::BTreeMap;
 
 fn take<'a>(src: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
