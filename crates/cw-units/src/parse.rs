@@ -286,31 +286,17 @@ fn mul_into(out: &mut Option<ComplexUnit>, u: &ComplexUnit) -> Result<(), UnitEr
     Ok(())
 }
 
-/// Multiplies `u` into `out` `n − 1` more times, as the power `^n` after a factor `u` already
-/// multiplied in once. A one-factor `u` merges with the factor it just added each time, so its
-/// power grows by `p·(n − 1)` at once ([`UnitError::TooComplex`] past the power range); a
-/// longer `u` is multiplied in that many times.
+/// The first copy has already been multiplied into the accumulator.
 fn repeat_into(out: &mut Option<ComplexUnit>, u: &ComplexUnit, n: f64) -> Result<(), UnitError> {
-    if let [f] = u.factors() {
-        let extra = i64::from(f.power) as f64 * (n - 1.0);
-        if extra == 0.0 {
-            return Ok(());
-        }
-        if extra.abs() > f64::from(crate::complex::MAX_POWER) {
-            return Err(UnitError::TooComplex);
-        }
-        let mut g = *f;
-        g.power = extra as i32;
-        let mut step = ComplexUnit::UNITLESS;
-        step.push(g)?;
-        return mul_into(out, &step);
+    if n == 1.0 || u.is_unitless() {
+        return Ok(());
     }
-    let mut k = 1.0;
-    while k < n {
-        mul_into(out, u)?;
-        k += 1.0;
+    if n > f64::from(crate::complex::MAX_POWER) {
+        return Err(UnitError::TooComplex);
     }
-    Ok(())
+    let mut extra = u.clone();
+    extra.powi(n as i32 - 1)?;
+    mul_into(out, &extra)
 }
 
 impl<'a> UnitParser<'a> {

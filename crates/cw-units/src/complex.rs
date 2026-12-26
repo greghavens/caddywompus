@@ -58,7 +58,7 @@ impl UnitFactor {
 }
 
 /// A product of simple units with integer powers, held as one ordered list in which positive
-/// powers form the numerator and negative powers the denominator. Repeated factors of the same
+/// powers form the numerator and negative powers the denominator. Adjacent factors of the same
 /// (prefixed) unit on the same side collapse into one factor with a summed power; a numerator
 /// factor and a denominator factor of the same unit are kept apart (no cancellation). The list
 /// has no length limit.
@@ -191,20 +191,44 @@ impl ComplexUnit {
     /// inverts).
     ///
     /// # Errors
-    /// [`UnitError::TooComplex`] when a power leaves `-MAX_POWER..=MAX_POWER`; the unit is
-    /// then unchanged.
+    /// [`UnitError::TooComplex`] on overflow or excessive expansion. The unit is unchanged.
     pub fn powi(&mut self, n: i32) -> Result<(), UnitError> {
         if n == 0 {
             *self = Self::UNITLESS;
             return Ok(());
         }
+        // A single factor on either side coalesces on every repetition. Longer
+        // products retain their order and may merge only across copy boundaries.
+        let top = self.numerator().count();
+        let bottom = self.factors.len() - top;
+        let repeats = |f: &UnitFactor| if f.power > 0 { top > 1 } else { bottom > 1 };
         let mut r = self.clone();
         for f in &mut r.factors {
-            let p = i64::from(f.power) * i64::from(n);
-            if p.abs() > i64::from(MAX_POWER) {
+            if !repeats(f) {
+                let p = i64::from(f.power) * i64::from(n).abs();
+                if p.abs() > i64::from(MAX_POWER) {
+                    return Err(UnitError::TooComplex);
+                }
+                f.power = p as i32;
+            }
+        }
+        if top > 1 || bottom > 1 {
+            // Bound work from a tiny exponent token without restricting compact powers.
+            const MAX_EXTRA_FACTORS: usize = 1 << 20;
+            let copies = n.unsigned_abs() as usize - 1;
+            if copies > MAX_EXTRA_FACTORS / self.factors.len() {
                 return Err(UnitError::TooComplex);
             }
-            f.power = p as i32;
+            for _ in 0..copies {
+                for f in &self.factors {
+                    if repeats(f) {
+                        r.push(*f)?;
+                    }
+                }
+            }
+        }
+        if n < 0 {
+            r.invert();
         }
         *self = r;
         Ok(())

@@ -510,3 +510,30 @@ fn display_context_and_conversion_aliases() {
         Err(UnitError::NoContext)
     );
 }
+
+#[test]
+fn ordered_product_powers() {
+    for (source, squared) in [
+        ("m*s", "m s m s"),
+        ("m*s*m", "m s m^2 s m"),
+        ("kg/(m*s)", "kg^2 / (m s m s)"),
+    ] {
+        let mut u = parse_unit(source).unwrap();
+        u.powi(2).unwrap();
+        assert_eq!(u.to_string(), squared);
+        assert_eq!(parse_unit(&format!("({source})^2")).unwrap(), u);
+        u.invert();
+        let mut inverse = parse_unit(source).unwrap();
+        inverse.powi(-2).unwrap();
+        assert_eq!(inverse, u);
+    }
+    let mut product = parse_unit("m*s").unwrap();
+    let before = product.clone();
+    assert_eq!(product.powi(i32::MIN), Err(UnitError::TooComplex));
+    assert_eq!(product, before);
+    assert_eq!(parse_unit("(m*s)^2147483647"), Err(UnitError::TooComplex));
+    assert_eq!(
+        parse_unit("(m/s)^2147483647").unwrap().factors()[0].power,
+        i32::MAX
+    );
+}
