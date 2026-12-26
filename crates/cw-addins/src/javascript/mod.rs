@@ -111,6 +111,7 @@ fn isolate() -> &'static mut v8::OwnedIsolate {
 
 /// What the natives of one program reach.
 struct ProgramState {
+    output: Rc<compiler::Output>,
     entry: PathBuf,
     runtime: RefCell<Option<Rc<ProgramRuntime>>>,
     parameters: RefCell<String>,
@@ -554,7 +555,7 @@ fn deliver(state: &Rc<ProgramState>, target: &Rc<v8::Weak<v8::Object>>, args: Ap
             let receiver = v8::undefined(try_catch).into();
             let called = notify.call(try_catch, receiver, &[instance.into(), args]);
             if called.is_none() {
-                report(&describe_exception(try_catch));
+                report(&describe_exception(try_catch, Some(&state.output)));
             }
             try_catch.perform_microtask_checkpoint();
         });
@@ -792,6 +793,7 @@ macro_rules! install_natives {
 /// The report of the exception a try-catch scope caught.
 fn describe_exception<'s, 'o: 's, 'i: 'o>(
     scope: &mut v8::PinnedRef<'_, v8::TryCatch<'s, 'o, v8::HandleScope<'i>>>,
+    output: Option<&compiler::Output>,
 ) -> String {
     let Some(exception) = scope.exception() else {
         return "the program was terminated".to_owned();
@@ -805,6 +807,9 @@ fn describe_exception<'s, 'o: 's, 'i: 'o>(
             .get_script_resource_name(scope)
             .map(|name| name.to_rust_string_lossy(scope))
             .unwrap_or_default();
+        let (line, column) = output
+            .and_then(|o| o.original(&resource, line, column))
+            .unwrap_or((line, column));
         (resource, line, column)
     });
     let mut report = format!("Uncaught exception: {text}");
@@ -822,7 +827,11 @@ fn describe_exception<'s, 'o: 's, 'i: 'o>(
         let stack = stack.to_rust_string_lossy(scope);
         if !stack.is_empty() {
             report.push('\n');
-            report.push_str(&stack);
+            if let Some(o) = output {
+                report.push_str(&o.stack(&stack));
+            } else {
+                report.push_str(&stack);
+            }
         }
     }
     report
@@ -888,7 +897,7 @@ fn compile_graph<'s>(
         let try_catch = &mut try_catch.init();
         match v8::script_compiler::compile_module(try_catch, &mut source) {
             Some(module) => v8::Global::new(try_catch, module),
-            None => return Err(describe_exception(try_catch)),
+            None => return Err(describe_exception(try_catch, Some(output))),
         }
     };
     let module = v8::Local::new(scope, &module);
@@ -1074,8 +1083,8 @@ impl ModuleLoader for JavaScriptLoader {
     fn load(&self, program: &ProgramSpec) -> Option<Box<dyn ProgramModule>> {
         let entry = normalize(program.entry.path());
         Some(Box::new(JavaScriptProgram {
-            output: Rc::new(compiler::compile(&entry)),
             state: Rc::new(ProgramState {
+                output: Rc::new(compiler::compile(&entry)),
                 entry,
                 runtime: RefCell::new(None),
                 parameters: RefCell::new("{}".to_owned()),
@@ -1088,7 +1097,6 @@ impl ModuleLoader for JavaScriptLoader {
 
 /// One loaded JavaScript program.
 struct JavaScriptProgram {
-    output: Rc<compiler::Output>,
     state: Rc<ProgramState>,
 }
 
@@ -1154,7 +1162,7 @@ impl JavaScriptProgram {
             .and_then(|script| script.run(scope))
             .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok());
         let Some(prelude) = prelude else {
-            return Err(describe_exception(scope));
+            return Err(describe_exception(scope, Some(&self.state.output)));
         };
         let handle_template = v8::ObjectTemplate::new(scope);
         handle_template.set_internal_field_count(1);
@@ -1169,7 +1177,7 @@ impl JavaScriptProgram {
             )
         });
         let Some(hooks) = hooks.and_then(|value| value.to_object(scope)) else {
-            return Err(describe_exception(scope));
+            return Err(describe_exception(scope, Some(&self.state.output)));
         };
         let function =
             |scope: &mut v8::PinScope<'_, '_>, name: &str| -> Option<v8::Global<v8::Function>> {
@@ -1202,16 +1210,16 @@ impl JavaScriptProgram {
             &self.state.entry,
             &mut compiled,
             &mut Vec::new(),
-            &self.output,
+            &self.state.output,
         )?;
-        LINKS.with(|links| *links.borrow_mut() = Some(self.output.clone()));
+        LINKS.with(|links| *links.borrow_mut() = Some(self.state.output.clone()));
         INSTANTIATING.with(|modules| *modules.borrow_mut() = compiled);
         let instantiated = module.instantiate_module(scope, resolve_module);
         INSTANTIATING.with(|modules| modules.borrow_mut().clear());
         LINKS.with(|links| links.borrow_mut().take());
         if instantiated != Some(true) {
             return Err(if scope.has_caught() {
-                describe_exception(scope)
+                describe_exception(scope, Some(&self.state.output))
             } else {
                 format!(
                     "the modules of {} could not be linked",
@@ -1222,14 +1230,14 @@ impl JavaScriptProgram {
         let evaluated = with_active(&self.state, || module.evaluate(scope));
         scope.perform_microtask_checkpoint();
         let Some(promise) = evaluated else {
-            return Err(describe_exception(scope));
+            return Err(describe_exception(scope, Some(&self.state.output)));
         };
         if let Ok(promise) = v8::Local::<v8::Promise>::try_from(promise)
             && promise.state() == v8::PromiseState::Rejected
         {
             let reason = promise.result(scope);
             scope.throw_exception(reason);
-            return Err(describe_exception(scope));
+            return Err(describe_exception(scope, Some(&self.state.output)));
         }
         let namespace = module
             .get_module_namespace()
@@ -1286,7 +1294,7 @@ impl JavaScriptProgram {
                 scope.cancel_terminate_execution();
                 return Ok(true);
             }
-            return Err(describe_exception(scope));
+            return Err(describe_exception(scope, Some(&self.state.output)));
         }
         Ok(true)
     }
@@ -1294,7 +1302,7 @@ impl JavaScriptProgram {
 
 impl ProgramModule for JavaScriptProgram {
     fn transpile_errors(&self) -> Vec<String> {
-        self.output.errors.clone()
+        self.state.output.errors.clone()
     }
     fn run(
         &mut self,

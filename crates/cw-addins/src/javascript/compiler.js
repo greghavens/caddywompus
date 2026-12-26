@@ -20,6 +20,14 @@
         if (!cache.has(path)) cache.set(path, read(path));
         return cache.get(path);
     }
+    const config = read('/work/tsconfig.json');
+    if (config !== undefined) {
+        const parsed = ts.parseConfigFileTextToJson('tsconfig.json', config);
+        const local = parsed.config?.compilerOptions;
+        if (local?.paths) options.paths = local.paths;
+        if (local?.baseUrl || local?.paths)
+            options.baseUrl = ts.resolvePath('/work', local.baseUrl || '.');
+    }
     const files = Object.create(null);
     const links = Object.create(null);
     const host = {
@@ -46,7 +54,15 @@
             const original = inputs?.[0]?.fileName;
             if (!original) return;
             const output = files[original] ??= {};
-            if (path.endsWith('.map')) output.map = JSON.parse(text);
+            if (path.endsWith('.map')) {
+                output.locations = [];
+                for (const location of ts.decodeMappings(JSON.parse(text).mappings)) {
+                    if (location.sourceIndex === 0) output.locations.push([
+                        location.generatedLine+1, location.generatedCharacter+1,
+                        location.sourceLine+1, location.sourceCharacter+1
+                    ]);
+                }
+            }
             else output.code = text;
         },
     };

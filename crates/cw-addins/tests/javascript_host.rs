@@ -116,7 +116,7 @@ export function run(context) {
         "script",
         &[(
             "Failing.ts",
-            "export function run(context) {\n    (null as any).x;\n}\n",
+            "interface Input {\n    name: string;\n}\nexport function run(context: Input) {\n    (null as any).x;\n}\n",
         )],
     );
 
@@ -205,7 +205,10 @@ export function run(context) {
         console.contains("Uncaught exception: TypeError"),
         "{console}"
     );
-    assert!(console.contains("(Ln 2, Col"), "{console}");
+    assert!(
+        console.contains("(Ln 5, Col") && console.contains("Failing.ts:5:"),
+        "{console}"
+    );
 
     assert!(ScriptManager::stop_shared(&manager, script.entry()));
 }

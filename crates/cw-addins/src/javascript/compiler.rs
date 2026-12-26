@@ -48,7 +48,7 @@ pub(super) struct Output {
     pub errors: Vec<String>,
     pub sources: std::collections::HashMap<PathBuf, String>,
     pub links: std::collections::HashMap<PathBuf, std::collections::HashMap<String, PathBuf>>,
-    pub maps: std::collections::HashMap<PathBuf, String>,
+    maps: std::collections::HashMap<PathBuf, Vec<[usize; 4]>>,
 }
 
 pub(super) fn compile(entry: &Path) -> Output {
@@ -93,7 +93,7 @@ fn run(entry: &Path) -> Result<Output, String> {
         let code = v8::String::new(scope, text).ok_or("compiler input too large")?;
         driver = v8::Script::compile(scope, code, None).and_then(|script| script.run(scope));
         if driver.is_none() {
-            return Err(super::describe_exception(scope));
+            return Err(super::describe_exception(scope, None));
         }
     }
     let function = v8::Local::<v8::Function>::try_from(driver.unwrap())
@@ -102,7 +102,7 @@ fn run(entry: &Path) -> Result<Output, String> {
     let reader = v8::Function::new(scope, read).ok_or("compiler file reader unavailable")?;
     let receiver = v8::undefined(scope);
     let Some(result) = function.call(scope, receiver.into(), &[main.into(), reader.into()]) else {
-        return Err(super::describe_exception(scope));
+        return Err(super::describe_exception(scope, None));
     };
     let data: Value =
         serde_json::from_str(&result.to_rust_string_lossy(scope)).map_err(|e| e.to_string())?;
@@ -116,8 +116,11 @@ fn run(entry: &Path) -> Result<Output, String> {
         if let Some(text) = file["code"].as_str() {
             output.sources.insert(path.clone(), text.to_owned());
         }
-        if let Some(map) = file["map"]["mappings"].as_str() {
-            output.maps.insert(path.clone(), map.to_owned());
+        if let Some(locations) = file.get("locations") {
+            output.maps.insert(
+                path.clone(),
+                serde_json::from_value(locations.clone()).map_err(|e| e.to_string())?,
+            );
         }
         if let Some(names) = data["links"][source].as_object() {
             output.links.insert(
@@ -130,4 +133,57 @@ fn run(entry: &Path) -> Result<Output, String> {
         }
     }
     Ok(output)
+}
+
+impl Output {
+    pub(super) fn original(
+        &self,
+        path: &str,
+        line: usize,
+        column: usize,
+    ) -> Option<(usize, usize)> {
+        let mappings = self.maps.get(Path::new(path))?;
+        let pos = mappings.partition_point(|m| (m[0], m[1]) <= (line, column));
+        let &[generated, _, row, col] = mappings.get(pos.checked_sub(1)?)?;
+        (generated == line).then_some((row, col))
+    }
+
+    pub(super) fn stack(&self, stack: &str) -> String {
+        stack
+            .lines()
+            .map(|frame| {
+                if !frame.trim_start().starts_with("at ") {
+                    return frame.to_owned();
+                }
+                let (body, suffix) = frame
+                    .strip_suffix(')')
+                    .map_or((frame, ""), |value| (value, ")"));
+                let mut parts = body.rsplitn(3, ':');
+                let Some(column) = parts.next().and_then(|s| s.parse().ok()) else {
+                    return frame.into();
+                };
+                let Some(line) = parts.next().and_then(|s| s.parse().ok()) else {
+                    return frame.into();
+                };
+                let Some(prefix) = parts.next() else {
+                    return frame.into();
+                };
+                let Some((row, col)) =
+                    self.maps
+                        .keys()
+                        .filter_map(|p| p.to_str())
+                        .find_map(|path| {
+                            prefix
+                                .strip_suffix(path)
+                                .filter(|s| s.ends_with('(') || s.ends_with("at "))?;
+                            self.original(path, line, column)
+                        })
+                else {
+                    return frame.into();
+                };
+                format!("{prefix}:{row}:{col}{suffix}")
+            })
+            .collect::<Vec<String>>()
+            .join("\n")
+    }
 }
