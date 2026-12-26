@@ -17,11 +17,92 @@ pub enum HoleExtent {
     BlindFull(f64),
 }
 
+/// Straight reinforcing webs radiating from a boss axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BossRibs {
+    pub count: u32,
+    /// Distance from the axis to each outer edge.
+    pub length: f64,
+    pub thickness: f64,
+    /// Recess from the parting end of the shank.
+    pub offset: f64,
+    /// Sketch X axis before rotation.
+    pub reference: Vector3,
+    pub rotation: f64,
+    pub total_angle: f64,
+}
+
+impl BossRibs {
+    fn build(
+        self,
+        body: &mut BRepBody,
+        p: Point3,
+        d: Vector3,
+        near: f64,
+        radius: f64,
+    ) -> Result<(), FeatureError> {
+        use std::f64::consts::TAU;
+        if self.count == 0 {
+            return Ok(());
+        }
+        let height = near - self.offset;
+        let x = self.reference - d * self.reference.dot(d);
+        if ![
+            self.length,
+            self.thickness,
+            self.offset,
+            self.rotation,
+            self.total_angle,
+            x.length(),
+        ]
+        .into_iter()
+        .all(f64::is_finite)
+            || x.length() <= EPS
+            || height <= EPS
+            || self.offset < 0.
+            || self.length <= radius
+            || self.thickness <= EPS
+            || self.total_angle <= 0.
+            || self.total_angle > TAU + EPS
+        {
+            return Err(Invalid("invalid boss ribs"));
+        }
+        let x = x.normalized();
+        let y = d.cross(x);
+        let intervals = if (self.total_angle - TAU).abs() <= EPS {
+            self.count
+        } else {
+            (self.count - 1).max(1)
+        };
+        for index in 0..self.count {
+            let angle = self.rotation + self.total_angle * f64::from(index) / f64::from(intervals);
+            let radial = x * angle.cos() + y * angle.sin();
+            let center = p + radial * (self.length * 0.5) + d * (self.offset + height * 0.5);
+            let bounds = cw_brep::OrientedBoundingBox3D::create(
+                center,
+                radial,
+                d.cross(radial),
+                self.length,
+                self.thickness,
+                height,
+            )
+            .map_err(|_| Invalid("invalid boss rib outline"))?;
+            let tool = TemporaryBRepManager::get()
+                .create_box(&bounds)
+                .map_err(|_| Invalid("invalid boss rib"))?;
+            *body = boolean(body, &tool, BooleanType::Union)?
+                .ok_or(Invalid("rib could not join the shank"))?;
+        }
+        Ok(())
+    }
+}
+
 /// A round shank and its optional axial opening. Dimensions are in centimetres.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BossSide {
     pub diameter: f64,
     pub clearance: f64,
+    pub ribs: Option<BossRibs>,
     pub hole_diameter: Option<f64>,
     pub counterbore: Option<(f64, f64)>,
     /// Included angle in radians. When set, the major bore ends in a taper.
@@ -35,6 +116,7 @@ impl BossSide {
         Self {
             diameter,
             clearance: 0.,
+            ribs: None,
             hole_diameter: None,
             counterbore: None,
             countersink_angle: None,
@@ -216,23 +298,29 @@ impl BossSide {
         if !valid(self.diameter) || !self.clearance.is_finite() || !valid(far - near) {
             return Err(Invalid("invalid boss dimensions"));
         }
-        let mut cylinder =
-            |diameter: f64, depth: f64, op: BooleanType| -> Result<(), FeatureError> {
-                let tool = TemporaryBRepManager::get()
-                    .create_cylinder_or_cone(p, diameter / 2., p + d * depth, diameter / 2.)
-                    .map_err(|_| Invalid("invalid boss cylinder"))?;
-                let result =
-                    boolean(body, &tool, op)?.ok_or(Invalid("boss removed the participant"))?;
-                if !is_solid_body(&result)
-                    || result.topology().parts().lumps.len() != body.topology().parts().lumps.len()
-                {
-                    return Err(Invalid("boss would split the participant"));
-                }
-                *body = result;
-                Ok(())
-            };
+        let cylinder = |body: &mut BRepBody,
+                        diameter: f64,
+                        depth: f64,
+                        op: BooleanType|
+         -> Result<(), FeatureError> {
+            let tool = TemporaryBRepManager::get()
+                .create_cylinder_or_cone(p, diameter / 2., p + d * depth, diameter / 2.)
+                .map_err(|_| Invalid("invalid boss cylinder"))?;
+            let result =
+                boolean(body, &tool, op)?.ok_or(Invalid("boss removed the participant"))?;
+            if !is_solid_body(&result)
+                || result.topology().parts().lumps.len() != body.topology().parts().lumps.len()
+            {
+                return Err(Invalid("boss would split the participant"));
+            }
+            *body = result;
+            Ok(())
+        };
         if near > EPS {
-            cylinder(self.diameter, near, BooleanType::Union)?;
+            cylinder(body, self.diameter, near, BooleanType::Union)?;
+        }
+        if let Some(ribs) = self.ribs {
+            ribs.build(body, p, d, near, self.diameter / 2.)?;
         }
         let Some(hole) = self.hole_diameter else {
             return if self.counterbore.is_none() {
@@ -245,7 +333,7 @@ impl BossSide {
         if !valid(hole) || hole >= self.diameter || !valid(depth) || depth > far {
             return Err(Invalid("invalid boss hole"));
         }
-        cylinder(hole, depth, BooleanType::Difference)?;
+        cylinder(body, hole, depth, BooleanType::Difference)?;
         if let Some((major, height)) = self.counterbore {
             if !valid(major)
                 || major <= hole
@@ -255,7 +343,7 @@ impl BossSide {
             {
                 return Err(Invalid("invalid counterbore"));
             }
-            cylinder(major, height, BooleanType::Difference)?;
+            cylinder(body, major, height, BooleanType::Difference)?;
         }
         Ok(())
     }
@@ -313,7 +401,7 @@ fn taper(
         .set_center(center + dir * run)
         .map_err(|_| Invalid("invalid countersink center"))?;
     let vertex = &mut parts.vertices[edge.start.index() as usize];
-    vertex.point = vertex.point + dir * run;
+    vertex.point += dir * run;
     parts.faces[face].surface = Surface::Cone(
         Cone::create(center, dir, outer, ((inner - outer) / run).atan())
             .map_err(|_| Invalid("invalid countersink cone"))?,
@@ -343,6 +431,32 @@ mod tests {
     }
     fn volume(b: &BRepBody) -> f64 {
         b.volume(1e-7).unwrap()
+    }
+
+    #[test]
+    fn radial_webs_are_trimmed_to_the_shank() {
+        let mut bodies = [plate(2.5)];
+        let mut input = BossFeatureInput::new(vec![Point3::ORIGIN], Vector3::Z);
+        input.side1 = Some(BossSide {
+            ribs: Some(BossRibs {
+                count: 4,
+                length: 1.,
+                thickness: 0.2,
+                offset: 0.25,
+                reference: Vector3::X,
+                rotation: 0.,
+                total_angle: 2. * PI,
+            }),
+            ..BossSide::simple(1., 0.4)
+        });
+        input.add_to(&mut bodies).unwrap();
+        let overlap = 0.1 * 0.24_f64.sqrt() + 0.25 * 0.2_f64.asin();
+        let expected = 60. + PI * (0.5 - 0.04 * 3.) + 4. * 1.75 * (0.2 - overlap);
+        assert!(
+            (volume(&bodies[0]) - expected).abs() < 1e-6,
+            "{}",
+            volume(&bodies[0])
+        );
     }
 
     #[test]
