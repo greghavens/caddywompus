@@ -259,3 +259,96 @@ impl ExportManager<'_> {
         Ok(paths)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    fn file(body: &str) -> EagleFile {
+        EagleFile::parse(&format!(
+            "<eagle><drawing><board>{body}</board></drawing></eagle>"
+        ))
+        .unwrap()
+    }
+    #[test]
+    fn saved_drills_paths_and_preflight() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = file("");
+        let manager = open.export_manager();
+        let mut opts = manager
+            .create_cam_export_options(dir.path().join("test.cam"))
+            .unwrap();
+        opts.board_path = dir.path().join("saved.brd");
+        fs::write(
+            &opts.board_path,
+            file(r#"<plain><hole x="2" y="3" drill="0.7"/></plain>"#).to_text("\n"),
+        )
+        .unwrap();
+        opts.output_folder = dir.path().join("out");
+        let job = |second: &str| {
+            json!({"outputs":[{"output_type":"odb++"},{"output_type":"image"},{"output_type":"drill","filename_prefix":"tools","format_specifier":{"integer":3,"decimal":3},"outputs":[{"type":"autodrills","filename_format":"%DRILLPREFIX/%N_%FROM_%TO.xln"},{"type":"excellon","filename_format":second,"drills":{"NPTH":false}}]}]}).to_string()
+        };
+        for path in [
+            "../outside",
+            "sub/../../outside",
+            r"..\outside",
+            "C:/outside",
+            "/outside",
+            "tools/saved_1_16.xln",
+        ] {
+            fs::write(opts.cam_file(), job(path)).unwrap();
+            assert_eq!(manager.execute_cam_export(&opts).unwrap_err().code(), 3);
+            assert!(!opts.output_folder.exists())
+        }
+        fs::write(opts.cam_file(), job("empty.xln")).unwrap();
+        let paths = manager.execute_cam_export(&opts).unwrap();
+        assert_eq!(
+            paths,
+            [
+                opts.output_folder.join("tools/saved_1_16.xln"),
+                opts.output_folder.join("empty.xln")
+            ]
+        );
+        assert!(
+            fs::read_to_string(&paths[0])
+                .unwrap()
+                .contains("T1\nX2000Y3000\nM30")
+        );
+        assert!(!fs::read_to_string(&paths[1]).unwrap().contains("T1C"));
+        assert_eq!(manager.execute_cam_export(&opts).unwrap(), paths);
+    }
+    #[test]
+    fn asymmetric_contacts_and_variant() {
+        let f = file(
+            r#"<libraries><library name="L"><packages><package name="P"><pad x="0" y="0"/><pad x="0" y="2"/></package></packages></library></libraries><elements><element name="U" x="3" y="5" rot="MR90" library="L" package="P" value="a"><variant name="alt" value="b"/><variant name="test" populate="no"/></element></elements>"#,
+        );
+        let board = f.board().unwrap();
+        assert_eq!(
+            assembly::placement(board, true, "alt", '\t'),
+            "U\t4.00\t5.00\t90.00\tb\tP\r\n"
+        );
+        assert!(assembly::placement(board, true, "test", '\t').is_empty());
+        assert!(assembly::placement(board, false, "alt", '\t').is_empty())
+    }
+    #[test]
+    fn gerber_profile() {
+        let f = file(r#"<plain><wire x1="1" x2="3" y1="0" y2="1" layer="20" width="0"/></plain>"#);
+        let b = f.board().unwrap();
+        let fmt = Format {
+            inch: false,
+            integer: 3,
+            decimal: 4,
+        };
+        let plot = flatten(b, b, b);
+        let image = gerber::render(
+            b,
+            &plot,
+            &fmt,
+            &json!({"board_outline":true,"layers":[],"config":{"file_function":"Profile"}}),
+            true,
+        )
+        .unwrap();
+        assert!(image.contains("%TF.FileFunction,Profile,NP*%"));
+        assert!(image.contains("%ADD10C,0.254000*%\nD10*\nX10000Y0D02*\nX30000Y10000D01*\nM02*"))
+    }
+}

@@ -147,3 +147,30 @@ pub(super) fn draw(writer: &mut Writer<'_>, mut paths: Paths) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn clear_foreign_via_but_join_own() {
+        let mut f=EagleFile::parse(r#"<eagle><drawing><board><signals>
+ <signal name="A"><polygon layer="1" width="0.1" isolate="0.4"><vertex x="0" y="0"/><vertex x="10" y="0"/><vertex x="10" y="10"/><vertex x="0" y="10"/></polygon><via x="2" y="5" diameter="1" drill="0.4"/></signal>
+ <signal name="B"><via x="7" y="5" diameter="1" drill="0.4"/></signal></signals></board></drawing></eagle>"#).unwrap();
+        let paths = resolve(f.drawing_mut().unwrap().child_mut("board").unwrap(), 1).unwrap();
+        let copper = |x: f64| {
+            paths
+                .iter()
+                .filter(|p| {
+                    crate::clipper::point_in_polygon(
+                        IntPoint::new((x * SCALE) as i64, (5. * SCALE) as i64),
+                        p,
+                    ) != 0
+                })
+                .count()
+                == 1
+        };
+        assert!(copper(2.));
+        assert!(!copper(7.8));
+        assert!(copper(8.1));
+    }
+}
