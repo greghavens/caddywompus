@@ -134,6 +134,7 @@ pub struct CamObject {
     /// Reference (rest machining) tool.
     pub reference_tool: Option<Tool>,
     toolpath: Option<Toolpath>,
+    pub(crate) imported_cld: Option<crate::cld::Operation>,
     orientation: Option<(EntityRef, OptimizedOrientationResults)>,
     orientation_settings: OrientationSettings,
     build_settings: Option<BuildSettings>,
@@ -516,6 +517,7 @@ impl CamDocument {
                 tool_preset_id: None,
                 reference_tool: None,
                 toolpath: None,
+                imported_cld: None,
                 orientation: None,
                 orientation_settings: OrientationSettings::default(),
                 build_settings: None,
@@ -2111,7 +2113,9 @@ impl CamDocument {
         let mut supports = Vec::new();
         let mut build = None;
         let mut orientation = None;
-        let result = if strategy.name == "automatic_orientation" {
+        let result = if let Some(source) = &o.imported_cld {
+            source.to_toolpath().map_err(|e| e.message)
+        } else if strategy.name == "automatic_orientation" {
             self.calculate_orientation(id, model).map(|result| {
                 orientation = Some(result);
                 Toolpath::default()
