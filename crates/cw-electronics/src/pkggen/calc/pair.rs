@@ -51,6 +51,9 @@ impl Calculator for Pair {
         let mut m = Record::new();
         m.set("type", self.kind());
         m.set("A", u.req("bodyHeightMax")?.clone());
+        if self.kind() == "radial_round_led" {
+            m.set("A1", u.req("bodyOffset")?.clone())
+        }
         if matches!(self.kind(), "crystal_hc49" | "axial_resistor") {
             m.set("E", u.req("bodyLengthMax")?.clone())
         }
@@ -59,6 +62,9 @@ impl Calculator for Pair {
             m.set("E", u.req("bodyLengthMax")?.clone())
         }
         m.set("b", self.wire()?);
+        if self.kind() == "radial_round_led" {
+            m.set("c", u.req("terminalThicknessMax")?.clone())
+        }
         if self.kind() == "axial_resistor" {
             let (r, l) = self.bend()?;
             m.set("R", r);
@@ -76,6 +82,11 @@ impl Calculator for Pair {
         if self.kind() != "crystal_hc49" {
             if self.kind() == "radial_dipped_rectangle" {
                 m.set("isLED", 0i64)
+            } else if self.kind() == "radial_round_led" {
+                m.set(
+                    "isRectangularTerminal",
+                    i64::from(u.is("leadShape", "Rectangle")?),
+                )
             } else {
                 m.set("isPolarized", i64::from(self.polarized()))
             }
@@ -94,7 +105,11 @@ impl Calculator for Pair {
     fn footprint(&mut self) -> GenResult<Vec<Elem>> {
         let u = &self.0.ui;
         let x = self.pitch()? / 2.;
-        let wire = self.wire()?;
+        let wire = if self.kind() == "radial_round_led" && u.is("leadShape", "Rectangle")? {
+            self.wire()?.hypot(u.f("terminalThicknessMax")?)
+        } else {
+            self.wire()?
+        };
         let density = u.i("densityLevel")?;
         let (d, h) = if u.b("hasCustomFootprint")? {
             (u.f("customPadDiameter")?, u.f("customHoleDiameter")?)
@@ -108,7 +123,11 @@ impl Calculator for Pair {
         for (i, p) in [-x, x].into_iter().enumerate() {
             let mut pad = Pad::new(p, 0., d, h);
             pad.shape = u.s("padShape")?.into();
-            pad.name = (i + 1).to_string();
+            pad.name = if self.kind() == "radial_round_led" {
+                ["A", "C"][i].into()
+            } else {
+                (i + 1).to_string()
+            };
             out.push(pad.into())
         }
         let map = u.req("silkscreenMappingTypeToBody")?;
@@ -135,13 +154,26 @@ impl Calculator for Pair {
                     }
                 }
             }
-            "radial_ecap" => {
+            "radial_ecap" | "radial_round_led" => {
+                let led = self.kind() == "radial_round_led";
+                if led {
+                    let r = w / 2.;
+                    let x = r * 0.9;
+                    let y = sqrt(r * r - x * x)?;
+                    let sweep = -(-0.9_f64).acos().to_degrees();
+                    out.push(Wire::new(-r, 0., x, y, s).arc(sweep).into());
+                    out.push(Wire::new(x, -y, -r, 0., s).arc(sweep).into());
+                    out.push(Wire::new(x, y, x, -y, s).into());
+                }
                 for (layer, r) in [(21, w / 2.), (51, mw / 2.)] {
+                    if led && layer == 21 {
+                        continue;
+                    }
                     let mut c = Circle::new(0., 0., s, r);
                     c.layer = layer;
                     out.push(c.into())
                 }
-                if self.polarized() {
+                if led || self.polarized() {
                     // The rounded angle affects the last exported coordinate digit.
                     let radius = w / 2. + ipc::SILK_CLEARANCE + s / 2.;
                     let angle = 2.35619_f64;
@@ -198,6 +230,7 @@ impl Calculator for Pair {
         Ok(match self.kind() {
             "crystal_hc49" => format!("XTALRR{pitch}W{wire}L{w}T{l}H{h}{level}"),
             "axial_resistor" => format!("RESAD{pitch}W{wire}L{w}D{l}{level}"),
+            "radial_round_led" => format!("LEDRD{pitch}W{wire}D{w}H{h}{level}"),
             "radial_ecap" => format!("{prefix}RD{pitch}W{wire}D{w}H{h}{level}"),
             _ => format!("{prefix}RR{pitch}W{wire}L{w}T{l}H{h}{level}"),
         })

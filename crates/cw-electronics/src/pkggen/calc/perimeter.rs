@@ -10,7 +10,7 @@ impl Perimeter {
         &self.0.pkg_type
     }
     fn quad(&self) -> bool {
-        matches!(self.kind(), "qfn" | "qfp")
+        matches!(self.kind(), "qfn" | "qfp" | "plcc")
     }
     fn flat(&self) -> bool {
         matches!(self.kind(), "qfn" | "son")
@@ -57,13 +57,18 @@ impl Perimeter {
                 })? - len,
             ));
         }
-        let goals = if self.kind() == "oscillator_j" {
+        let goals = if self.kind() == "plcc" {
+            ipc::PLCC
+        } else if self.kind() == "oscillator_j" {
             ipc::OSCILLATOR_JLEAD
         } else if self.kind() == "oscillator_l" {
             ipc::OSCILLATOR_LBEND
         } else if self.flat() {
             ipc::NOLEAD
-        } else if matches!(self.kind(), "soj" | "oscillator_j" | "oscillator_l") {
+        } else if matches!(
+            self.kind(),
+            "plcc" | "soj" | "oscillator_j" | "oscillator_l"
+        ) {
             ipc::SOJ
         } else if u.f("verticalPinPitch")? > ipc::GULLWING_PITCH_TH {
             ipc::GULLWING_GT
@@ -78,14 +83,26 @@ impl Perimeter {
         );
         let span = self.span(second);
         let (a, b) = (u.f(&format!("{span}Min"))?, u.f(&format!("{span}Max"))?);
-        let (c, d) = if matches!(self.kind(), "soj" | "oscillator_j" | "oscillator_l") {
-            let center = u.f("terminalCenterToCenterDistance")?;
+        let (c, d) = if matches!(
+            self.kind(),
+            "plcc" | "soj" | "oscillator_j" | "oscillator_l"
+        ) {
+            let center = u.f(if second {
+                "terminalCenterToCenterDistance2"
+            } else {
+                "terminalCenterToCenterDistance"
+            })?;
             (a - center, b - center)
         } else {
             (u.f("padWidthMin")?, u.f("padWidthMax")?)
         };
         let (e, f) = (u.f("padHeightMin")?, u.f("padHeightMax")?);
-        if self.flat() || matches!(self.kind(), "soj" | "oscillator_j" | "oscillator_l") {
+        if self.flat()
+            || matches!(
+                self.kind(),
+                "plcc" | "soj" | "oscillator_j" | "oscillator_l"
+            )
+        {
             smd_data(u, a, b, c, d, e, f, toe, heel, side)
         } else {
             smd_data1(
@@ -142,7 +159,11 @@ impl Calculator for Perimeter {
                 if rotated {
                     pad.angle = Some("R90.0".into())
                 }
-                pad.name = (out.len() + 1).to_string();
+                pad.name = if self.kind() == "plcc" {
+                    ((out.len() as i64 - n / 2).rem_euclid(2 * (n + m)) + 1).to_string()
+                } else {
+                    (out.len() + 1).to_string()
+                };
                 pad.roundness = Some(smd_pad_roundness(u)?);
                 out.push(pad.into())
             }
@@ -182,15 +203,27 @@ impl Calculator for Perimeter {
         let y = silkscreen_body_length(u, map)? / 2.;
         let stroke = ipc::SILK_STROKE_WIDTH;
         let top = (n - 1) as f64 * pitch / 2.;
-        build_silkscreen_pin_one_marker(
-            &mut out,
-            -first.2 / 2.,
-            top,
-            first.0,
-            first.1,
-            2. * x,
-            false,
-        );
+        if self.kind() == "plcc" {
+            build_silkscreen_pin_one_marker(
+                &mut out,
+                -first.2 / 2.,
+                0.,
+                first.0,
+                first.1,
+                2. * x,
+                true,
+            )
+        } else {
+            build_silkscreen_pin_one_marker(
+                &mut out,
+                -first.2 / 2.,
+                top,
+                first.0,
+                first.1,
+                2. * x,
+                false,
+            );
+        }
         let dy = top + first.1 / 2. + ipc::SILK_CLEARANCE;
         let dx = (m - 1) as f64 * pitch / 2. + second.1 / 2. + ipc::SILK_CLEARANCE;
         let mut wire = |a, b, c, d| out.push(Wire::new(a, b, c, d, stroke).into());
@@ -239,6 +272,17 @@ impl Calculator for Perimeter {
         let mut model = Record::new();
         model.set("type", self.kind());
         let fields: &[(&str, &str)] = match self.kind() {
+            "plcc" => &[
+                ("A", "bodyHeightMax"),
+                ("A1", "bodyOffsetMin"),
+                ("b", "padHeightMax"),
+                ("D", "verticalLeadToLeadSpanMax"),
+                ("E", "horizontalLeadToLeadSpanMax"),
+                ("E1", "bodyWidthMax"),
+                ("D1", "bodyLengthMax"),
+                ("D2", "terminalCenterToCenterDistance2"),
+                ("E2", "terminalCenterToCenterDistance"),
+            ],
             "soj" | "oscillator_j" | "oscillator_l" => &[
                 ("A", "bodyHeightMax"),
                 ("A1", "bodyOffsetMin"),
@@ -285,7 +329,10 @@ impl Calculator for Perimeter {
             model.set(k, u.req(v)?.clone())
         }
         model.set("e", u.req("verticalPinPitch")?.clone());
-        if !matches!(self.kind(), "soj" | "oscillator_j" | "oscillator_l") {
+        if !matches!(
+            self.kind(),
+            "plcc" | "soj" | "oscillator_j" | "oscillator_l"
+        ) {
             model.set(
                 "L",
                 if self.kind() == "son" {
@@ -296,7 +343,10 @@ impl Calculator for Perimeter {
             )
         }
         let (n, m) = self.counts()?;
-        if self.kind() == "qfn" {
+        if self.kind() == "plcc" {
+            model.set("EPins", m * 2);
+            model.set("DPins", n * 2)
+        } else if self.kind() == "qfn" {
             model.set("EPins", n);
             model.set("DPins", m)
         } else {

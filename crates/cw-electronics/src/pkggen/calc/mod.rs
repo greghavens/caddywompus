@@ -577,10 +577,12 @@ mod sot;
 pub fn calculator(pkg_type: &str) -> GenResult<Box<dyn Calculator>> {
     let b = Base::new(pkg_type);
     Ok(match pkg_type {
-        "crystal_hc49" | "axial_resistor" | "radial_ecap" | "radial_dipped_rectangle" => {
-            Box::new(pair::Pair(b))
-        }
-        "oscillator_j" | "oscillator_l" | "soic" | "soj" | "son" | "qfp" | "qfn" => {
+        "radial_round_led"
+        | "crystal_hc49"
+        | "axial_resistor"
+        | "radial_ecap"
+        | "radial_dipped_rectangle" => Box::new(pair::Pair(b)),
+        "plcc" | "oscillator_j" | "oscillator_l" | "soic" | "soj" | "son" | "qfp" | "qfn" => {
             Box::new(perimeter::Perimeter(b))
         }
         "chip" | "chip_led" | "moldedbody" | "melf" | "sodfl" => Box::new(discrete::Discrete(b)),
