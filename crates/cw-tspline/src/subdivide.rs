@@ -384,10 +384,10 @@ impl PatchMesh {
                 cw_math::libm::cos((i as f64 / f64::from(count) + 0.25) * std::f64::consts::TAU);
             if y != 0.0 && (1e-9 < y || y < -1e-9) {
                 if y <= 0.0 {
-                    neg = cw_math::libm::pow(span, -y) * neg;
+                    neg *= cw_math::libm::pow(span, -y);
                     neg_w -= y;
                 } else {
-                    pos = cw_math::libm::pow(span, y) * pos;
+                    pos *= cw_math::libm::pow(span, y);
                     pos_w += y;
                 }
             }
@@ -874,17 +874,70 @@ impl PatchMesh {
     /// One refinement step of the patch's blend: the new values of every
     /// face, edge and node worked out on the old mesh, then written onto
     /// the split one.
-    pub(crate) fn refine_step(&mut self, rules: Rules) {
+    pub(crate) fn refine_step(&mut self, rules: Rules, tol: f64) {
         let across = self.across_intervals(rules.star_rule);
         let face_values: Vec<f64> = (0..self.faces.len() as i32)
             .map(|f| self.face_point(f, &across))
             .collect();
-        let edge_values: Vec<f64> = (0..self.edges.len() as i32)
+        let mut edge_values: Vec<f64> = (0..self.edges.len() as i32)
             .map(|e| self.edge_point(e, &across).unwrap_or(0.0))
             .collect();
-        let node_values: Vec<f64> = (0..self.nodes.len() as i32)
+        let mut node_values: Vec<f64> = (0..self.nodes.len() as i32)
             .map(|n| self.vertex_point(n, &across, rules).unwrap_or(0.0))
             .collect();
+        // A partial ring has no two-sided subdivision stencil. Split its
+        // four-spoke basis by knot insertion along each real patch edge.
+        let (spans, marks) = self.home_spans(self.nodes[self.home as usize].half_edge, self.slot);
+        if let Some(knots) = crate::knots::KnotVectors::from_spokes(
+            &spans.iter().map(|s| s.1).collect::<Vec<_>>(),
+            &marks,
+        ) {
+            let kv = crate::refine::RecordVectors::from_knots(&knots);
+            let mut center = [1.0, 1.0];
+            let mut split = [false; 2];
+            let mut moves = vec![];
+            for j in 0..4 {
+                let (h, x) = spans[2 * j];
+                if h < 0 || x <= 0. {
+                    continue;
+                }
+                let d = [0, 3, 2, 1][j];
+                let (kept, moved, mut other) = kv.clone().insert_knot(d, 0, x * 0.5, tol);
+                if split[d % 2] {
+                    // Inserting the opposite knot also sends part of the
+                    // first split's outer function back to the centre.
+                    let mut first = kv.clone();
+                    let step = first.span(d ^ 2, 0) * 0.5;
+                    let (a, b, mut outer) = first.insert_knot(d ^ 2, 0, step, tol);
+                    let (inner, _, _) = first.insert_knot(d, 0, x * 0.5, tol);
+                    let (_, back, _) = outer.insert_knot(d, 1, x * 0.5, tol);
+                    center[d % 2] = a * inner + b * back;
+                } else {
+                    center[d % 2] = kept;
+                    split[d % 2] = true;
+                }
+                let adjacent = if spans[2 * j + 1].0 >= 0 {
+                    let (_, extra, _) = other.insert_knot(d, 1, spans[2 * j + 1].1 * 0.5, tol);
+                    moved * extra
+                } else {
+                    0.
+                };
+                moves.push((h, d, moved, adjacent));
+            }
+            if self.vertex_point(self.home, &across, rules).is_none() {
+                node_values[self.home as usize] = center[0] * center[1];
+            }
+            for (h, d, m, a) in moves {
+                let e = h >> 1;
+                if self.edge_point(e, &across).is_none() {
+                    edge_values[e as usize] = m * center[1 - d % 2];
+                }
+                let n = self.node_of(h ^ 1);
+                if self.vertex_point(n, &across, rules).is_none() {
+                    node_values[n as usize] = a * center[1 - d % 2];
+                }
+            }
+        }
         let (middles, on_edges) = self.split_topology();
         for (f, &n) in middles.iter().enumerate() {
             if n != NONE {

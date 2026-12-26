@@ -18,6 +18,9 @@
 //! The queued changes are then applied in a fixed order; passes repeat
 //! while any function changed. A function that matches settles.
 
+#[path = "rebuild.rs"]
+mod rebuild;
+
 use std::collections::BTreeMap;
 
 use crate::cage::Cage;
@@ -147,12 +150,14 @@ impl View {
 pub(crate) struct Refiner {
     meta: TsmSurface,
     tol: f64,
+    tensor_grid: bool,
     active: BTreeMap<i32, Vec<Record>>,
     done: BTreeMap<i32, Vec<Record>>,
     flag_fixes: Vec<FlagFix>,
     span_fixes: Vec<SpanFix>,
     record_splits: Vec<RecordSplit>,
     edge_splits: Vec<(i32, f64)>,
+    face_splits: Vec<(i32, i32, f64)>,
     extensions: Vec<(i32, usize, i32)>,
     split_records: Vec<(i32, usize)>,
     /// Functions whose non-tensor patch is to be rebuilt.
@@ -174,7 +179,17 @@ impl Refiner {
     /// stands for its own blending function.
     pub(crate) fn seed(cage: &Cage, meta: &TsmSurface) -> Result<Self, TsplineError> {
         let view = View::new(cage, meta);
+        // A raw quad grid can have four ring positions at every vertex,
+        // including virtual positions at its open corners. It needs no
+        // extraordinary patch even when its boundary lacks grip groups.
+        let links = Links::new(&view.surface);
+        let tensor_grid = cage.faces().all(|f| f.side_count() == 4)
+            && cage
+                .vertices()
+                .all(|v| links.is_regular(v.record() as i32) && v.grips().len() == 1)
+            && !cage.edges().any(|e| e.is_creased());
         let mut refiner = Refiner {
+            tensor_grid,
             meta: meta.clone(),
             tol: meta.tol,
             active: BTreeMap::new(),
@@ -183,6 +198,7 @@ impl Refiner {
             span_fixes: Vec::new(),
             record_splits: Vec::new(),
             edge_splits: Vec::new(),
+            face_splits: Vec::new(),
             extensions: Vec::new(),
             split_records: Vec::new(),
             rebuilds: Vec::new(),
@@ -220,7 +236,9 @@ impl Refiner {
             nt: None,
         };
         let groups = Groups::new(&self.view.surface);
-        if let Some((irregular, other)) = non_tensor_neighbours(&groups, grip) {
+        if !self.tensor_grid
+            && let Some((irregular, other)) = non_tensor_neighbours(&groups, grip)
+        {
             let Some(patch) = build(&groups, grip, &irregular, &other, knots.as_ref())
                 .filter(|p| !p.nodes.is_empty() || !p.faces.is_empty())
             else {
@@ -311,7 +329,8 @@ impl Refiner {
         let tol = self.tol;
         let list = self.active.get_mut(&grip).expect("pending");
         for (i, r) in list.iter_mut().enumerate() {
-            if r.kv.same_as(&piece.kv, tol) {
+            // Equal spans alone do not identify a non-tensor function.
+            if r.nt.is_none() && piece.nt.is_none() && r.kv.same_as(&piece.kv, tol) {
                 r.add_weights(&piece.weights);
                 return Ok(i);
             }
@@ -463,7 +482,21 @@ impl Refiner {
             self.edge_splits.push((edge, offset));
             return Ok(());
         }
-        Err(unsupported("a split inside a face"))
+        let mut far = w;
+        far.advance(links);
+        if far.param != AT_VERTEX {
+            return Ok(());
+        }
+        if w.param == AT_VERTEX {
+            self.face_splits.push((
+                groups.position_grip(links.vertex(w.link)),
+                w.heading_position(links, 0),
+                r,
+            ));
+            Ok(())
+        } else {
+            Err(unsupported("a split inside a face"))
+        }
     }
 
     /// One detection pass; `true` when any function needed work.
@@ -634,7 +667,13 @@ impl Refiner {
         let mut acted = false;
         let mut rebuild = false;
         for e in differences {
-            if !e.ended && (e.span == 0 || patch.get_span(e.spoke, 0) >= 0) {
+            // A cut in the original support propagates to its whole patch.
+            // Once distributed, a virtual outer span can split independently.
+            if !e.ended
+                && (e.span == 0
+                    || patch.get_span(e.spoke, 0) >= 0
+                    || (e.patch > e.surface && self.active[&grip][record].weights == [(grip, 1.)]))
+            {
                 rebuild = true;
                 continue;
             }
@@ -961,7 +1000,12 @@ impl Refiner {
                 if offset > interval + tol {
                     return Err(unsupported("a split past the end of an edge"));
                 }
-                self.split_edge(cage, slot, offset);
+                if let Some((v, _)) = self.split_edge(cage, slot, offset) {
+                    for f in cage.raw_vertex_faces(v) {
+                        cage.mark_t_junction(f, v);
+                    }
+                    self.refresh(cage);
+                }
                 if self.meta.end_conditions == 1 {
                     return Err(unsupported("a split on a clamped border"));
                 }
@@ -970,15 +1014,7 @@ impl Refiner {
         Ok(())
     }
 
-    /// Merges equal functions a split left on one grip.
-    /// Rebuilds the non-tensor functions detection asked for.
-    fn apply_rebuilds(&mut self) -> Result<(), TsplineError> {
-        if self.rebuilds.is_empty() {
-            return Ok(());
-        }
-        Err(unsupported("a non-tensor function rebuild"))
-    }
-
+    /// Merge functions a split left on the same grip.
     fn merge_duplicates(&mut self) {
         let tol = self.tol;
         let mut list = std::mem::take(&mut self.split_records);
@@ -991,7 +1027,11 @@ impl Refiner {
                 continue;
             }
             for j in 0..records.len() {
-                if j == i || !records[i].kv.same_as(&records[j].kv, tol) {
+                if j == i
+                    || records[i].nt.is_some()
+                    || records[j].nt.is_some()
+                    || !records[i].kv.same_as(&records[j].kv, tol)
+                {
                     continue;
                 }
                 let (lo, hi) = (i.min(j), i.max(j));
@@ -1007,6 +1047,27 @@ impl Refiner {
     /// new control points.
     pub(crate) fn run(&mut self, cage: &mut Cage) -> Result<(), TsplineError> {
         let mut last: Option<usize> = None;
+        let irregular = self.active.values().flatten().any(|r| r.nt.is_some());
+        if irregular {
+            // Place the opposite ends of extensions before rebuilding.
+            let groups = Groups::new(&self.view.surface);
+            let links = groups.links();
+            for (&g, records) in &self.done {
+                if !records.is_empty() {
+                    continue;
+                }
+                for d in 0..4 {
+                    let mut w = Walker::at_vertex(links, groups.owner(g), 0, d);
+                    if w.turn != 0 {
+                        w.advance(links);
+                        if let Some(x) = Self::edge_point(links, &w) {
+                            self.edge_splits.push(x);
+                        }
+                    }
+                }
+            }
+            self.apply_edge_splits(cage)?;
+        }
         loop {
             self.refresh(cage);
             let n = self.view.grip_slots.len();
@@ -1024,8 +1085,18 @@ impl Refiner {
             self.apply_span_fixes();
             self.apply_record_splits()?;
             self.apply_edge_splits(cage)?;
+            for (g, d, len) in std::mem::take(&mut self.face_splits) {
+                self.map_step(cage, g, d, len)?;
+            }
             self.apply_extensions(cage)?;
-            self.apply_rebuilds()?;
+            let changed = !self.rebuilds.is_empty();
+            self.apply_rebuilds(cage)?;
+            if irregular && (changed || n != self.view.grip_slots.len()) {
+                self.join_extensions(cage);
+            }
+            if irregular && n != self.view.grip_slots.len() {
+                self.active.append(&mut self.done);
+            }
             self.merge_duplicates();
             last = if quiet { Some(n) } else { None };
             if !more {
@@ -1075,6 +1146,7 @@ impl Refiner {
                 continue;
             }
             let mut sum = [0.0f64; 4];
+
             for (h, w) in weights {
                 let x = position(h);
                 for (acc, xi) in sum.iter_mut().zip(x) {

@@ -1761,20 +1761,65 @@ mod tests {
         tsm::write_tsm(&tsm::encode_cage(&cage, &before))
     }
 
-    /// Exact insertion beside one edge of a two-by-two box refines the
-    /// surface round its extraordinary corners as expected.
+    // Local record numbers and the edit counter depend on allocation order.
+    // Identify vertices by their unique homogeneous coordinates, then compare
+    // oriented face cycles including knot lengths and T-junctions.
+    fn box_loops(text: &str) -> Vec<Vec<([i64; 4], u64, i32)>> {
+        let surface = tsm::read_tsm(text).unwrap();
+        let cage = tsm::decode_cage(&surface).unwrap();
+        let mut positions = cage
+            .grips()
+            .map(|g| {
+                let p = g.position();
+                (
+                    [p.x, p.y, p.z, g.weight()].map(|x| (x * 1e12).round() as i64),
+                    g.record(),
+                )
+            })
+            .collect::<Vec<_>>();
+        positions.sort_unstable();
+        assert!(positions.windows(2).all(|w| w[0].0 != w[1].0));
+        let ids: std::collections::BTreeMap<_, _> =
+            positions.iter().map(|(xyz, v)| (*v as i32, *xyz)).collect();
+        let mut loops = vec![];
+        for [start, _] in surface.faces.iter().flatten() {
+            let mut ring = vec![];
+            let mut h = *start;
+            loop {
+                let link = surface.links[h as usize].unwrap();
+                let edge = surface.edges[link[5] as usize].unwrap();
+                ring.push((ids[&link[3]], edge.1.to_bits(), link[6]));
+                h = link[1];
+                if h == *start {
+                    break;
+                }
+                assert!(ring.len() < surface.links.len());
+            }
+            let first = ring.iter().enumerate().min_by_key(|(_, v)| **v).unwrap().0;
+            ring.rotate_left(first);
+            loops.push(ring);
+        }
+        loops.sort_unstable();
+        loops
+    }
+
     #[test]
-    fn exact_insertion_on_a_box_matches_the_expected_text() {
-        let ours = box_insertion(
-            include_str!("../tests/data/box2.tsm"),
-            [0.0, 0.0, 1.0],
-            [1.0, 0.0, 1.0],
-            0.5,
-        );
-        let (missing, extra) =
-            line_differences(include_str!("../tests/data/box2-one-edge-exact.tsm"), &ours);
-        assert_eq!(missing, Vec::<String>::new());
-        assert_eq!(extra, Vec::<String>::new());
+    fn exact_insertion_on_a_box_matches_the_expected_topology_and_weights() {
+        for (input, expected, x) in [
+            (
+                include_str!("../tests/data/box2.tsm"),
+                include_str!("../tests/data/box2-one-edge-exact.tsm"),
+                0.0,
+            ),
+            (
+                include_str!("../tests/data/box3.tsm"),
+                include_str!("../tests/data/box3-one-edge-exact.tsm"),
+                1.0,
+            ),
+        ] {
+            let ours = box_insertion(input, [x, 0.0, 1.0], [x + 1.0, 0.0, 1.0], 0.5);
+            assert_eq!(box_loops(&ours), box_loops(expected));
+        }
     }
 
     /// Simple insertion beside one edge matches the expected description
