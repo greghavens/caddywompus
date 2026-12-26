@@ -90,6 +90,15 @@ fn profile_geometry(plane: &SketchPlane, profile: &SketchProfile) -> ProfileGeom
             center: point(plane.to_world(*center)),
             radius: *radius,
         },
+        ProfileLoop::Spans(_) => ProfileShape::Polygon {
+            points: profile
+                .outer
+                .points()
+                .iter()
+                .map(|q| point(plane.to_world(*q)))
+                .collect(),
+            closed: true,
+        },
     };
     ProfileGeometry {
         normal: vector(plane.normal()),

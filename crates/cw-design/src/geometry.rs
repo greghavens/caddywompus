@@ -14,7 +14,9 @@
 //! times over `TotalAngle`. The solid operations run in the B-Rep layer (`cw-brep`).
 
 use cw_brep::{BRepBody, BRepBodyDefinition, BRepEntity, BooleanType, TemporaryBRepManager};
-use cw_geom::{Curve3D, Line3D, Plane, Surface};
+use cw_geom::{
+    Arc3D, Curve3D, Cylinder, EllipticalArc3D, EllipticalCylinder, Line3D, Plane, Surface,
+};
 use cw_math::{CurveEvaluator, Matrix4, Point3, Vector3};
 use cw_sketch::{CurveGeometry, Sketch};
 use serde::{Deserialize, Serialize};
@@ -151,6 +153,254 @@ pub enum ProfileLoop {
         /// The radius.
         radius: f64,
     },
+    /// A loop with curved spans, in loop order, each running the way the loop runs.
+    Spans(Vec<ProfileSpan>),
+}
+
+impl ProfileLoop {
+    /// The loop as points: a polygon's points, a curved loop's span starts with points
+    /// along its curved spans, or points around a circle.
+    #[must_use]
+    pub fn points(&self) -> Vec<[f64; 2]> {
+        match self {
+            Self::Polygon(p) => p.clone(),
+            Self::Spans(spans) => spans.iter().flat_map(ProfileSpan::points).collect(),
+            Self::Circle { center, radius } => (0..CIRCLE_POINTS)
+                .map(|i| {
+                    #[allow(clippy::cast_precision_loss)]
+                    let t = std::f64::consts::TAU * i as f64 / CIRCLE_POINTS as f64;
+                    [center[0] + radius * t.cos(), center[1] + radius * t.sin()]
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Points [`ProfileLoop::points`] puts around a circle.
+const CIRCLE_POINTS: usize = 64;
+
+/// One span of a curved profile loop, in sketch space. A curved span runs from angle
+/// `from` to angle `to` (`from` < `to`) anticlockwise about its normal, which is the
+/// sketch's +z when `normal_up` and −z otherwise; its frame's second axis is the normal
+/// crossed with the first.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ProfileSpan {
+    /// A straight span from `start` to where the next span starts.
+    Line {
+        /// The start.
+        start: [f64; 2],
+    },
+    /// A circular arc.
+    Arc {
+        /// The centre.
+        center: [f64; 2],
+        /// Whether the normal is the sketch's +z.
+        normal_up: bool,
+        /// The unit direction of angle 0.
+        reference: [f64; 2],
+        /// The radius.
+        radius: f64,
+        /// The start angle.
+        from: f64,
+        /// The end angle.
+        to: f64,
+    },
+    /// An elliptical arc.
+    EllipticalArc {
+        /// The centre.
+        center: [f64; 2],
+        /// Whether the normal is the sketch's +z.
+        normal_up: bool,
+        /// The unit major axis (angle 0).
+        major: [f64; 2],
+        /// The major radius.
+        major_radius: f64,
+        /// The minor radius.
+        minor_radius: f64,
+        /// The start angle.
+        from: f64,
+        /// The end angle.
+        to: f64,
+    },
+}
+
+impl ProfileSpan {
+    /// The frame axes of a curved span: angle 0 and a quarter turn about its normal.
+    fn axes(first: [f64; 2], normal_up: bool) -> ([f64; 2], [f64; 2]) {
+        let second = if normal_up {
+            [-first[1], first[0]]
+        } else {
+            [first[1], -first[0]]
+        };
+        (first, second)
+    }
+
+    /// The point at angle `t` of a curved span (a straight span's start).
+    fn point_at(&self, t: f64) -> [f64; 2] {
+        match self {
+            Self::Line { start } => *start,
+            Self::Arc {
+                center,
+                normal_up,
+                reference,
+                radius,
+                ..
+            } => {
+                let (x, y) = Self::axes(*reference, *normal_up);
+                let (c, s) = (radius * t.cos(), radius * t.sin());
+                [
+                    center[0] + c * x[0] + s * y[0],
+                    center[1] + c * x[1] + s * y[1],
+                ]
+            }
+            Self::EllipticalArc {
+                center,
+                normal_up,
+                major,
+                major_radius,
+                minor_radius,
+                ..
+            } => {
+                let (x, y) = Self::axes(*major, *normal_up);
+                let (c, s) = (major_radius * t.cos(), minor_radius * t.sin());
+                [
+                    center[0] + c * x[0] + s * y[0],
+                    center[1] + c * x[1] + s * y[1],
+                ]
+            }
+        }
+    }
+
+    /// The start angle and end angle of a curved span.
+    fn range(&self) -> Option<(f64, f64)> {
+        match self {
+            Self::Line { .. } => None,
+            Self::Arc { from, to, .. } | Self::EllipticalArc { from, to, .. } => Some((*from, *to)),
+        }
+    }
+
+    /// Where the span starts.
+    #[must_use]
+    pub fn start(&self) -> [f64; 2] {
+        match self.range() {
+            None => self.point_at(0.0),
+            Some((from, _)) => self.point_at(from),
+        }
+    }
+
+    /// Where a curved span ends (`None` for a straight span, which ends where the next
+    /// span starts).
+    #[must_use]
+    pub fn end(&self) -> Option<[f64; 2]> {
+        self.range().map(|(_, to)| self.point_at(to))
+    }
+
+    /// The span's start and points along it, up to (not including) its end.
+    fn points(&self) -> Vec<[f64; 2]> {
+        match self.range() {
+            None => vec![self.start()],
+            Some((a, b)) => (0..ARC_SPAN_POINTS)
+                .map(|i| {
+                    #[allow(clippy::cast_precision_loss)]
+                    let t = a + (b - a) * i as f64 / ARC_SPAN_POINTS as f64;
+                    self.point_at(t)
+                })
+                .collect(),
+        }
+    }
+
+    /// The span run the other way, a straight span starting at `end`.
+    #[must_use]
+    fn reversed(&self, end: [f64; 2]) -> Self {
+        match self {
+            Self::Line { .. } => Self::Line { start: end },
+            Self::Arc {
+                center,
+                normal_up,
+                reference,
+                radius,
+                from,
+                to,
+            } => Self::Arc {
+                center: *center,
+                normal_up: !normal_up,
+                reference: *reference,
+                radius: *radius,
+                from: -to,
+                to: -from,
+            },
+            Self::EllipticalArc {
+                center,
+                normal_up,
+                major,
+                major_radius,
+                minor_radius,
+                from,
+                to,
+            } => Self::EllipticalArc {
+                center: *center,
+                normal_up: !normal_up,
+                major: *major,
+                major_radius: *major_radius,
+                minor_radius: *minor_radius,
+                from: -to,
+                to: -from,
+            },
+        }
+    }
+
+    /// The span mirrored across the line x = y.
+    #[must_use]
+    fn swapped(&self) -> Self {
+        let sw = |q: [f64; 2]| [q[1], q[0]];
+        match self {
+            Self::Line { start } => Self::Line { start: sw(*start) },
+            Self::Arc {
+                center,
+                normal_up,
+                reference,
+                radius,
+                from,
+                to,
+            } => Self::Arc {
+                center: sw(*center),
+                normal_up: !normal_up,
+                reference: sw(*reference),
+                radius: *radius,
+                from: *from,
+                to: *to,
+            },
+            Self::EllipticalArc {
+                center,
+                normal_up,
+                major,
+                major_radius,
+                minor_radius,
+                from,
+                to,
+            } => Self::EllipticalArc {
+                center: sw(*center),
+                normal_up: !normal_up,
+                major: sw(*major),
+                major_radius: *major_radius,
+                minor_radius: *minor_radius,
+                from: *from,
+                to: *to,
+            },
+        }
+    }
+}
+
+/// A curved loop run the other way round.
+fn reversed_spans(spans: &[ProfileSpan]) -> Vec<ProfileSpan> {
+    let m = spans.len();
+    (0..m)
+        .rev()
+        .map(|i| {
+            let end = spans[i].end().unwrap_or_else(|| spans[(i + 1) % m].start());
+            spans[i].reversed(end)
+        })
+        .collect()
 }
 
 /// A profile of a sketch: the outer loop and the void loops inside it.
@@ -276,6 +526,76 @@ impl BodyOperation {
     }
 }
 
+/// The ends of a profile span: where it starts and where it ends.
+type SpanEnds = ([f64; 2], [f64; 2]);
+
+/// One profile curve as a span run from parameter `a` to `b`, with the points it starts
+/// and ends at. A span running against its curve's parameter has its angles negated and
+/// its normal turned over, so that it runs from `from` up to `to`. A whole ellipse is a
+/// span only when it is its loop's one curve.
+fn profile_span(
+    geometry: &CurveGeometry,
+    a: f64,
+    b: f64,
+    loop_len: usize,
+) -> Option<(ProfileSpan, SpanEnds)> {
+    let (forward, from, to) = if a <= b {
+        (true, a, b)
+    } else {
+        (false, -a, -b)
+    };
+    let xy = |v: Vector3| [v.x, v.y];
+    let span = match geometry {
+        CurveGeometry::Line(line) => {
+            let carrier = Line3D::create_proper(line.start(), line.end()).ok()?;
+            let p = carrier.point_at(a).ok()?;
+            let q = carrier.point_at(b).ok()?;
+            return Some((
+                ProfileSpan::Line { start: [p.x, p.y] },
+                ([p.x, p.y], [q.x, q.y]),
+            ));
+        }
+        CurveGeometry::Arc(arc) => {
+            let c = arc.center();
+            ProfileSpan::Arc {
+                center: [c.x, c.y],
+                normal_up: (arc.normal().z > 0.0) == forward,
+                reference: xy(arc.reference_vector()),
+                radius: arc.radius(),
+                from,
+                to,
+            }
+        }
+        CurveGeometry::EllipticalArc(arc) => {
+            let c = arc.center();
+            ProfileSpan::EllipticalArc {
+                center: [c.x, c.y],
+                normal_up: (arc.normal().z > 0.0) == forward,
+                major: xy(arc.major_axis().normalized()),
+                major_radius: arc.major_radius(),
+                minor_radius: arc.minor_radius(),
+                from,
+                to,
+            }
+        }
+        CurveGeometry::Ellipse(e) if loop_len == 1 => {
+            let c = e.center();
+            ProfileSpan::EllipticalArc {
+                center: [c.x, c.y],
+                normal_up: (e.normal().z > 0.0) == forward,
+                major: xy(e.major_axis().normalized()),
+                major_radius: e.major_radius(),
+                minor_radius: e.minor_radius(),
+                from,
+                to,
+            }
+        }
+        _ => return None,
+    };
+    let ends = (span.start(), span.end()?);
+    Some((span, ends))
+}
+
 /// The points an arc span of a profile loop goes in as.
 const ARC_SPAN_POINTS: usize = 16;
 
@@ -293,36 +613,42 @@ fn loop_shape<'a>(
             radius: circle.radius(),
         });
     }
-    let mut points = Vec::with_capacity(curves.len());
+    // A loop's curves come in loop order, but each keeps its own direction: a span runs
+    // the way that meets its neighbours, start to the previous span's end.
+    let mut built = Vec::with_capacity(curves.len());
     for span in &curves {
-        // An arc or ellipse span goes in as points along it, from its start up to (not
-        // including) its end, which the next span starts at.
         let (a, b) = (span.start_parameter(), span.end_parameter());
-        let along = |at: &dyn Fn(f64) -> Option<Point3>| -> Option<Vec<[f64; 2]>> {
-            (0..ARC_SPAN_POINTS)
-                .map(|i| {
-                    #[allow(clippy::cast_precision_loss)]
-                    let t = a + (b - a) * i as f64 / ARC_SPAN_POINTS as f64;
-                    at(t).map(|p| [p.x, p.y])
-                })
-                .collect()
-        };
-        match span.geometry() {
-            CurveGeometry::Line(line) => {
-                let carrier = Line3D::create_proper(line.start(), line.end()).ok()?;
-                let p = carrier.point_at(a).ok()?;
-                points.push([p.x, p.y]);
-            }
-            CurveGeometry::Arc(arc) => {
-                points.extend(along(&|t| arc.evaluate(t, 0).ok().map(|e| e.point))?);
-            }
-            CurveGeometry::EllipticalArc(arc) => {
-                points.extend(along(&|t| arc.evaluate(t, 0).ok().map(|e| e.point))?);
-            }
-            _ => return None,
-        }
+        let forward = profile_span(span.geometry(), a, b, curves.len())?;
+        let backward = profile_span(span.geometry(), b, a, curves.len())?;
+        built.push((forward, backward));
     }
-    (points.len() >= 3).then_some(ProfileLoop::Polygon(points))
+    let close = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]) <= 1e-7;
+    let mut spans: Vec<ProfileSpan> = Vec::with_capacity(built.len());
+    let mut last_end: Option<[f64; 2]> = None;
+    for (i, ((fwd, fwd_ends), (bwd, bwd_ends))) in built.iter().enumerate() {
+        let run_forward = match last_end {
+            Some(end) => close(fwd_ends.0, end),
+            // The first span runs forward unless only its start meets the next span.
+            None => match built.get(i + 1) {
+                Some(((_, next), _)) if built.len() > 1 => {
+                    close(fwd_ends.1, next.0) || close(fwd_ends.1, next.1)
+                }
+                _ => true,
+            },
+        };
+        let (span, ends) = if run_forward {
+            (fwd.clone(), *fwd_ends)
+        } else {
+            (bwd.clone(), *bwd_ends)
+        };
+        last_end = Some(ends.1);
+        spans.push(span);
+    }
+    if spans.iter().all(|s| matches!(s, ProfileSpan::Line { .. })) {
+        let points: Vec<[f64; 2]> = spans.iter().map(ProfileSpan::start).collect();
+        return (points.len() >= 3).then_some(ProfileLoop::Polygon(points));
+    }
+    Some(ProfileLoop::Spans(spans))
 }
 
 /// How an extrude's body combines with the bodies before it.
@@ -603,6 +929,12 @@ impl ToolSource {
                 center: swap(*center),
                 radius: *radius,
             },
+            ProfileLoop::Spans(spans) => ProfileLoop::Spans(
+                spans
+                    .iter()
+                    .map(|s| if improper { s.swapped() } else { s.clone() })
+                    .collect(),
+            ),
         };
         match self {
             Self::Extrude {
@@ -1376,7 +1708,193 @@ fn loop_solid(plane: &SketchPlane, shape: &ProfileLoop, start: f64, end: f64) ->
             let world: Vec<Vector3> = pts.iter().map(|p| vec3(plane.to_world(*p))).collect();
             prism(&world, n, start, end)
         }
+        ProfileLoop::Spans(spans) => {
+            // The loop runs anticlockwise about the normal.
+            let spans = if signed_area(&shape.points()) < 0.0 {
+                reversed_spans(spans)
+            } else {
+                spans.clone()
+            };
+            curved_prism(plane, &spans, start, end)
+        }
     }
+}
+
+/// A closed prism over an anticlockwise (about the plane normal) loop of straight and
+/// curved spans, from `start` to `end` along the normal: a plane on each straight span,
+/// a cylinder or elliptical cylinder on each curved one, its material on the side the
+/// loop encloses.
+fn curved_prism(
+    plane: &SketchPlane,
+    spans: &[ProfileSpan],
+    start: f64,
+    end: f64,
+) -> Option<BRepBody> {
+    let count = spans.len();
+    if count == 0 {
+        return None;
+    }
+    let n = vec3(plane.normal());
+    let (xa, ya) = (vec3(plane.x_axis), vec3(plane.y_axis));
+    let at = |p: [f64; 2], h: f64| vec3(plane.to_world(p)) + n * h;
+    let dir = |v: [f64; 2]| xa * v[0] + ya * v[1];
+    let up = |normal_up: bool| if normal_up { n } else { n * -1.0 };
+    let def = BRepBodyDefinition::create();
+    let starts: Vec<[f64; 2]> = spans.iter().map(ProfileSpan::start).collect();
+    let vb: Vec<_> = starts
+        .iter()
+        .map(|p| def.create_vertex_definition(point3v(at(*p, start))))
+        .collect();
+    let vt: Vec<_> = starts
+        .iter()
+        .map(|p| def.create_vertex_definition(point3v(at(*p, end))))
+        .collect();
+    let span_curve = |i: usize, h: f64| -> Option<Curve3D> {
+        let j = (i + 1) % count;
+        match &spans[i] {
+            ProfileSpan::Line { start: a } => {
+                Line3D::create(point3v(at(*a, h)), point3v(at(starts[j], h)))
+                    .ok()
+                    .map(Curve3D::Line)
+            }
+            ProfileSpan::Arc {
+                center,
+                normal_up,
+                reference,
+                radius,
+                from,
+                to,
+            } => Arc3D::create_proper(
+                point3v(at(*center, h)),
+                up(*normal_up),
+                dir(*reference),
+                *radius,
+                *from,
+                *to,
+            )
+            .ok()
+            .map(Curve3D::Arc),
+            ProfileSpan::EllipticalArc {
+                center,
+                normal_up,
+                major,
+                major_radius,
+                minor_radius,
+                from,
+                to,
+            } => EllipticalArc3D::create_proper(
+                point3v(at(*center, h)),
+                up(*normal_up),
+                dir(*major),
+                *major_radius,
+                *minor_radius,
+                *from,
+                *to,
+            )
+            .ok()
+            .map(Curve3D::EllipticalArc),
+        }
+    };
+    let mut eb = Vec::with_capacity(count);
+    let mut et = Vec::with_capacity(count);
+    let mut ev = Vec::with_capacity(count);
+    for i in 0..count {
+        let j = (i + 1) % count;
+        eb.push(def.create_edge_definition_by_curve(
+            vb[i].clone(),
+            vb[j].clone(),
+            span_curve(i, start)?,
+        ));
+        et.push(def.create_edge_definition_by_curve(
+            vt[i].clone(),
+            vt[j].clone(),
+            span_curve(i, end)?,
+        ));
+        ev.push(def.create_edge_definition_by_curve(
+            vb[i].clone(),
+            vt[i].clone(),
+            Curve3D::Line(
+                Line3D::create(point3v(at(starts[i], start)), point3v(at(starts[i], end))).ok()?,
+            ),
+        ));
+    }
+    let shell = def.lump_definitions().add().shell_definitions().add();
+    let cap = |h: f64, normal: Vector3| -> Option<Surface> {
+        Plane::create(point3v(at(starts[0], h)), normal)
+            .ok()
+            .map(Surface::Plane)
+    };
+    // The bottom cap faces −n: its loop runs the bottom edges backwards.
+    let face = shell.face_definitions().add(cap(start, n * -1.0)?, false);
+    let lp = face.loop_definitions().add();
+    for i in (0..count).rev() {
+        lp.b_rep_co_edge_definitions().add(eb[i].clone(), true);
+    }
+    // The top cap faces +n.
+    let face = shell.face_definitions().add(cap(end, n)?, false);
+    let lp = face.loop_definitions().add();
+    for e in &et {
+        lp.b_rep_co_edge_definitions().add(e.clone(), false);
+    }
+    // Each side faces out of the loop. A curved span turning anticlockwise about the
+    // plane normal bulges out (the surface's own normal, away from its axis); one turning
+    // clockwise is hollow, its face reversed.
+    for i in 0..count {
+        let j = (i + 1) % count;
+        let (surface, reversed) = match &spans[i] {
+            ProfileSpan::Line { start: a } => {
+                let d = at(starts[j], start) - at(*a, start);
+                let out = d.cross(n);
+                let len = out.length();
+                if !exceeds(len, 1e-12) {
+                    return None;
+                }
+                (
+                    Surface::Plane(Plane::create(point3v(at(*a, start)), out * (1.0 / len)).ok()?),
+                    false,
+                )
+            }
+            ProfileSpan::Arc {
+                center,
+                normal_up,
+                reference,
+                radius,
+                ..
+            } => {
+                let mut c = Cylinder::create(point3v(at(*center, start)), n, *radius).ok()?;
+                c.set_reference_direction(dir(*reference)).ok()?;
+                (Surface::Cylinder(c), !normal_up)
+            }
+            ProfileSpan::EllipticalArc {
+                center,
+                normal_up,
+                major,
+                major_radius,
+                minor_radius,
+                ..
+            } => (
+                Surface::EllipticalCylinder(
+                    EllipticalCylinder::create(
+                        point3v(at(*center, start)),
+                        n,
+                        dir(*major),
+                        *major_radius,
+                        *minor_radius,
+                    )
+                    .ok()?,
+                ),
+                !normal_up,
+            ),
+        };
+        let face = shell.face_definitions().add(surface, reversed);
+        let lp = face.loop_definitions().add();
+        let co = lp.b_rep_co_edge_definitions();
+        co.add(eb[i].clone(), false);
+        co.add(ev[j].clone(), false);
+        co.add(et[i].clone(), true);
+        co.add(ev[i].clone(), true);
+    }
+    def.create_body()
 }
 
 /// Twice the signed area of a 2D polygon (positive counter-clockwise).
@@ -1636,4 +2154,151 @@ fn point3v(v: Vector3) -> Point3 {
 /// Whether `value` is above `limit` (false for NaN).
 pub(crate) fn exceeds(value: f64, limit: f64) -> bool {
     value > limit
+}
+
+#[cfg(test)]
+mod curved_profile_tests {
+    use super::*;
+    use cw_sketch::patterns::ValueInput;
+    use cw_sketch::sketch::PointArg;
+
+    fn raw(x: f64, y: f64) -> Option<PointArg> {
+        Some(PointArg::Raw(Point3::new(x, y, 0.0)))
+    }
+
+    fn sketch() -> Sketch {
+        Sketch::new("S", Matrix4::IDENTITY)
+    }
+
+    /// The one profile's outer loop, extruded `h` along +z.
+    fn extruded(s: &Sketch, h: f64) -> (SketchProfile, BRepBody) {
+        let profiles = profiles_of(s);
+        let p = profiles.into_iter().max_by(|a, b| {
+            signed_area(&a.outer.points())
+                .abs()
+                .total_cmp(&signed_area(&b.outer.points()).abs())
+        });
+        let p = p.expect("a profile");
+        let body = extrude_body(&SketchPlane::XY, &p, h, 0.0).expect("a body");
+        (p, body)
+    }
+
+    fn kinds(body: &BRepBody) -> Vec<cw_geom::SurfaceType> {
+        let mut k: Vec<_> = body
+            .faces()
+            .into_iter()
+            .map(|f| body.face(f).expect("face").surface.surface_type())
+            .collect();
+        k.sort_by_key(|t| *t as i32);
+        k
+    }
+
+    /// A slot's two end arcs extrude to two cylinder faces, and the body has the exact
+    /// slot volume, not that of a polygon through points on the arcs.
+    #[test]
+    fn a_slot_extrudes_to_cylinder_faces() {
+        use cw_geom::SurfaceType::{Cylinder, Plane};
+        let mut s = sketch();
+        s.add_center_to_center_slot(
+            raw(0.0, 0.0),
+            raw(4.0, 0.0),
+            Some(&ValueInput::Real(2.0)),
+            false,
+            None,
+            None,
+        )
+        .expect("slot");
+        let (p, body) = extruded(&s, 3.0);
+        assert!(matches!(p.outer, ProfileLoop::Spans(_)));
+        assert_eq!(
+            kinds(&body),
+            [Plane, Plane, Plane, Plane, Cylinder, Cylinder]
+        );
+        let v = body.volume(1e-6).expect("volume");
+        let exact = (4.0 * 2.0 + std::f64::consts::PI) * 3.0;
+        assert!((v - exact).abs() < 1e-6 * exact, "{v} {exact}");
+    }
+
+    /// An arc bowing into the loop makes a hollow side: its cylinder face is reversed and
+    /// the volume is the rectangle's less the half disc.
+    #[test]
+    fn a_notch_arc_makes_a_reversed_cylinder_face() {
+        let mut s = sketch();
+        let l = |s: &mut Sketch, a: (f64, f64), b: (f64, f64)| {
+            s.add_line_by_two_points(raw(a.0, a.1), raw(b.0, b.1))
+                .expect("line");
+        };
+        l(&mut s, (0.0, 0.0), (1.0, 0.0));
+        l(&mut s, (3.0, 0.0), (4.0, 0.0));
+        l(&mut s, (4.0, 0.0), (4.0, 3.0));
+        l(&mut s, (4.0, 3.0), (0.0, 3.0));
+        l(&mut s, (0.0, 3.0), (0.0, 0.0));
+        s.add_arc_by_center_start_sweep(raw(2.0, 0.0), raw(3.0, 0.0), std::f64::consts::PI)
+            .expect("arc");
+        let (p, body) = extruded(&s, 2.0);
+        assert!(matches!(p.outer, ProfileLoop::Spans(_)));
+        let cyl: Vec<_> = body
+            .faces()
+            .into_iter()
+            .filter(|&f| matches!(body.face(f).unwrap().surface, Surface::Cylinder(_)))
+            .collect();
+        assert_eq!(cyl.len(), 1);
+        assert!(body.is_param_reversed(cyl[0]));
+        let v = body.volume(1e-6).expect("volume");
+        let exact = (12.0 - std::f64::consts::PI / 2.0) * 2.0;
+        assert!((v - exact).abs() < 1e-6 * exact, "{v} {exact}");
+    }
+
+    /// A whole ellipse extrudes to one elliptical side face and the exact elliptic
+    /// cylinder's volume.
+    #[test]
+    fn an_ellipse_extrudes_to_its_exact_volume() {
+        let mut s = sketch();
+        s.add_ellipse(
+            PointArg::Raw(Point3::new(1.0, 2.0, 0.0)),
+            Point3::new(4.0, 2.0, 0.0),
+            Point3::new(1.0, 3.5, 0.0),
+        )
+        .expect("ellipse");
+        let (p, body) = extruded(&s, 2.0);
+        assert!(matches!(p.outer, ProfileLoop::Spans(_)));
+        assert_eq!(body.faces().len(), 3);
+        let v = body.volume(1e-6).expect("volume");
+        let exact = std::f64::consts::PI * 3.0 * 1.5 * 2.0;
+        assert!((v - exact).abs() < 1e-6 * exact, "{v} {exact}");
+    }
+
+    /// A curved loop's points are its span starts and points on the sketch's own curves,
+    /// whichever way the loop runs them.
+    #[test]
+    fn curved_loop_points_lie_on_the_sketch_curves() {
+        let mut s = sketch();
+        s.add_center_to_center_slot(
+            raw(0.0, 0.0),
+            raw(4.0, 0.0),
+            Some(&ValueInput::Real(2.0)),
+            false,
+            None,
+            None,
+        )
+        .expect("slot");
+        let (p, _) = extruded(&s, 1.0);
+        let ProfileLoop::Spans(spans) = &p.outer else {
+            panic!("a curved loop");
+        };
+        for pts in [
+            p.outer.points(),
+            ProfileLoop::Spans(reversed_spans(spans)).points(),
+        ] {
+            for q in pts {
+                // On a side line (y = ±1 between the centres) or an end arc of radius 1.
+                let on_side =
+                    (q[1].abs() - 1.0).abs() < 1e-9 && (-1e-9..=4.0 + 1e-9).contains(&q[0]);
+                let on_end = [0.0, 4.0]
+                    .iter()
+                    .any(|c| ((q[0] - c).hypot(q[1]) - 1.0).abs() < 1e-9);
+                assert!(on_side || on_end, "{q:?}");
+            }
+        }
+    }
 }

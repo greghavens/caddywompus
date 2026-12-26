@@ -496,6 +496,7 @@ fn loop_points(l: &ProfileLoop) -> Vec<[f64; 2]> {
     match l {
         ProfileLoop::Polygon(p) => p.clone(),
         ProfileLoop::Circle { center, radius } => circle_points(*center, *radius),
+        ProfileLoop::Spans(_) => l.points(),
     }
 }
 
