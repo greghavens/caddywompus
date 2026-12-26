@@ -201,10 +201,10 @@ fn fill(
             let mix =
                 |values: [f32; 3]| weights.iter().zip(values).map(|(w, v)| w * v).sum::<f32>();
             let alpha = texture.map_or(1., |atlas| {
-                let [width, height] = atlas.resolution;
+                let [width, height] = atlas.resolution();
                 let x = (mix(vertices.map(|v| v.uv.x)) * width as f32) as usize;
                 let y = (mix(vertices.map(|v| v.uv.y)) * height as f32) as usize;
-                f32::from(atlas.pixels[y.min(height - 1) * width + x.min(width - 1)].a()) / 255.
+                f32::from(atlas.pixels()[y.min(height - 1) * width + x.min(width - 1)].a()) / 255.
             });
             let [r, g, b, a] = [0, 1, 2, 3]
                 .map(|k| (mix(vertices.map(|v| f32::from(v.color[k]))) * alpha).round() as u8);
@@ -257,6 +257,27 @@ mod tests {
         assert_eq!(image[3], 0);
         assert_eq!(image[(48 * 96 + 48) * 4 + 3], 255);
         assert_eq!(&view.capture(96, 96, false, false)[..4], &[255; 4]);
+        let mut docs = crate::documents::Documents::new();
+        docs.add(cw_design::Design::new_parametric());
+        let doc = docs.active_mut().unwrap();
+        let root = doc.design().root_component_key();
+        let tree = doc.custom_graphics(root).unwrap();
+        let group = tree.add();
+        tree.add_text(
+            group,
+            Some("A"),
+            Some("Sans"),
+            4.,
+            cw_math::Matrix4::IDENTITY,
+        )
+        .unwrap();
+        view.meshes = Rc::new(BodyMeshes::default());
+        view.graphics = doc.graphics_instances();
+        let text = view.capture(96, 96, true, true);
+        assert!(text.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0));
+        view.graphics = Default::default();
+        assert!(doc.custom_graphics(root).is_ok());
+        assert!(view.capture(96, 96, true, true).iter().all(|&c| c == 0));
         view.set_camera_direction("current");
         let args = serde_json::json!({"direction":"iso-top-left"});
         let png = cw_ai_automation::screenshot::run(&args, Some(&mut view));
