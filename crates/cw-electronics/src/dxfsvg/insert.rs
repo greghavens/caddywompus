@@ -301,3 +301,65 @@ impl EagleFile {
         builder.finish(self)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn board() -> EagleFile {
+        EagleFile::parse("<eagle><drawing><board/></drawing></eagle>").unwrap()
+    }
+    #[test]
+    fn inch_line_and_arc_on_second_sheet() {
+        let mut file=EagleFile::parse("<eagle><drawing><schematic><sheets><sheet/><sheet/></sheets></schematic></drawing></eagle>").unwrap();
+        let data=b"0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n1\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nLINE\n8\nL\n10\n0\n20\n0\n11\n1\n21\n0\n0\nARC\n8\nL\n10\n0\n20\n0\n40\n1\n50\n0\n51\n90\n0\nENDSEC\n0\nEOF\n";
+        let mut placement = Placement::new(97);
+        placement.sheet = 1;
+        assert_eq!(file.insert_dxf(data, placement).unwrap(), 2);
+        let mut sheets = file
+            .schematic()
+            .unwrap()
+            .child("sheets")
+            .unwrap()
+            .elements();
+        assert!(sheets.next().unwrap().child("plain").is_none());
+        let lines: Vec<_> = sheets
+            .next()
+            .unwrap()
+            .child("plain")
+            .unwrap()
+            .elements()
+            .collect();
+        assert!(lines.iter().any(|e| e.attr("x2") == Some("25.4")));
+        assert!(
+            lines
+                .iter()
+                .any(|e| e.attr("curve") == Some("90") && e.attr("y2") == Some("25.4"))
+        );
+    }
+    #[test]
+    fn transformed_strokes_and_keyhole_fill() {
+        let mut f = board();
+        let svg = r#"<svg><g transform="translate(0,96)" style="stroke:red;fill:none"><line x2="96"/><path d="M0 0 Q12 20 24 0"/></g><path fill-rule="evenodd" d="M0 0H10V10H0Z M2 2H4V4H2Z"/></svg>"#;
+        let count = f.insert_svg("test.svg", svg, Placement::new(21)).unwrap();
+        assert!(count > 4);
+        let plain = f.board().unwrap().child("plain").unwrap();
+        let first = plain.child("wire").unwrap();
+        assert_eq!(first.attr("x2"), Some("25.4"));
+        assert_eq!(first.attr("y1"), Some("-25.4"));
+        assert_eq!(plain.child("polygon").unwrap().elements().count(), 10);
+        assert_eq!(plain.children_named("polygon").count(), 1);
+    }
+    #[test]
+    fn failed_insertion_is_atomic() {
+        let mut f = board();
+        let original = f.clone();
+        let svg = r#"<svg stroke="red"><line x2="96"/><line x2="100000"/></svg>"#;
+        assert!(f.insert_svg("test.svg", svg, Placement::new(21)).is_err());
+        assert_eq!(f, original);
+        assert!(
+            f.insert_svg("test.svg", "<svg/>", Placement::new(21))
+                .is_err()
+        );
+        assert_eq!(f, original);
+    }
+}
