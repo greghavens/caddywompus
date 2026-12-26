@@ -2997,3 +2997,104 @@ mod sweep_compute {
         );
     }
 }
+
+mod loft_compute {
+    use super::*;
+    use cw_features::extrude::{FeatureOperations, ProfileGeometry, ProfileShape};
+    use cw_features::loft::{LoftFeatures, LoftSectionEntity};
+    use std::f64::consts::PI;
+
+    fn loft(profiles: Vec<ProfileGeometry>, solid: bool, apex: bool) -> Component {
+        let mut c = Component::new();
+        let mut input = LoftFeatures::create_input(FeatureOperations::NewBodyFeatureOperation);
+        input.set_is_solid(solid).unwrap();
+        for g in profiles {
+            input
+                .loft_sections
+                .add(LoftSectionEntity::Profile(c.add_profile(g)))
+                .unwrap();
+        }
+        if apex {
+            let p = c.add_sketch_point(Point3::new(0., 0., 2.));
+            input
+                .loft_sections
+                .add(LoftSectionEntity::SketchPoint(p))
+                .unwrap();
+        }
+        LoftFeatures::add(&mut c, &input).unwrap();
+        let f = LoftFeatures::new(&c).item(0).unwrap();
+        assert_eq!(f.start_face().is_some(), solid);
+        assert_eq!(f.end_face().is_some(), solid && !apex);
+        assert_eq!(
+            f.side_faces().len() + usize::from(solid) + usize::from(solid && !apex),
+            bodies(&c)[0].1.faces
+        );
+        c
+    }
+
+    fn square(z: f64, offset: f64, r: f64) -> ProfileGeometry {
+        let origin = Point3::new(offset, offset, z);
+        let points = [(-r, -r), (r, -r), (r, r), (-r, r)]
+            .map(|(x, y)| origin + Vector3::new(x, y, 0.))
+            .to_vec();
+        ProfileGeometry {
+            origin,
+            normal: Vector3::Z,
+            shape: ProfileShape::Polygon {
+                points,
+                closed: true,
+            },
+        }
+    }
+    fn circle(z: f64, radius: f64) -> ProfileGeometry {
+        let center = Point3::new(0., 0., z);
+        ProfileGeometry {
+            origin: center,
+            normal: Vector3::Z,
+            shape: ProfileShape::Circle { center, radius },
+        }
+    }
+
+    #[test]
+    fn tapered_and_offset_square_sections() {
+        for (offset, solid, area) in [
+            (0., true, 46.832815729997),
+            (1., true, 48.970562748477),
+            (0., false, 26.832815729997),
+        ] {
+            let c = loft(
+                vec![square(0., 0., 2.), square(2., offset, 1.)],
+                solid,
+                false,
+            );
+            check(
+                &bodies(&c)[0].1,
+                solid,
+                if solid { 56. / 3. } else { 0. },
+                area,
+                [if solid { 6 } else { 4 }, 12, 8],
+            );
+        }
+    }
+    #[test]
+    fn equal_tapered_and_pointed_circles() {
+        let c = loft(vec![circle(0., 1.), circle(2., 1.)], true, false);
+        check(&bodies(&c)[0].1, true, 2. * PI, 6. * PI, [3, 2, 2]);
+        let c = loft(vec![circle(0., 2.), circle(2., 1.)], true, false);
+        check(
+            &bodies(&c)[0].1,
+            true,
+            14. * PI / 3.,
+            PI * (5. + 3. * 5f64.sqrt()),
+            [3, 2, 2],
+        );
+        let c = loft(vec![circle(0., 1.)], true, true);
+        check(
+            &bodies(&c)[0].1,
+            true,
+            2. * PI / 3.,
+            PI * (1. + 5f64.sqrt()),
+            [2, 2, 2],
+        );
+    }
+}
