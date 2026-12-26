@@ -1,5 +1,5 @@
 //! The Text Commands palette: an output pane, one input line and the mode buttons (`Txt`
-//! for text commands, `Py` for Python).
+//! for text commands, `Py` for Python and `Js` for TypeScript).
 //!
 //! Behaviour:
 //!
@@ -194,6 +194,7 @@ impl TextPalette {
         };
         self.tab_index = Some(index);
         let candidate = match mode {
+            PaletteMode::TypeScript => return,
             PaletteMode::Text => processor.complete(&self.tab_base, index),
             PaletteMode::Python => {
                 let python = python_api_completion(&self.tab_base, index);
@@ -304,6 +305,7 @@ fn mode_number(mode: PaletteMode) -> i64 {
     match mode {
         PaletteMode::Text => 0,
         PaletteMode::Python => 1,
+        PaletteMode::TypeScript => 2,
     }
 }
 
@@ -313,6 +315,7 @@ fn read_mode(path: &Path) -> Option<PaletteMode> {
     match value.get("scriptType").and_then(Value::as_i64)? {
         0 => Some(PaletteMode::Text),
         1 => Some(PaletteMode::Python),
+        2 => Some(PaletteMode::TypeScript),
         _ => None,
     }
 }
@@ -384,6 +387,7 @@ impl Shell {
                     let prompt = match mode {
                         PaletteMode::Text => TEXT_PROMPT,
                         PaletteMode::Python => PYTHON_PROMPT,
+                        PaletteMode::TypeScript => "",
                     };
                     let id = ui.make_persistent_id("text-commands-input");
                     if ui.memory(|memory| memory.has_focus(id)) {
@@ -407,7 +411,7 @@ impl Shell {
                             palette.enter(&processor, mode);
                         }
                     }
-                    let buttons = 2.0 * (ui.spacing().interact_size.x + 8.0);
+                    let buttons = 3.0 * (ui.spacing().interact_size.x + 8.0);
                     ui.add(
                         TextEdit::singleline(&mut palette.input)
                             .id(id)
@@ -417,6 +421,7 @@ impl Shell {
                     );
                     ui.radio_value(&mut mode, PaletteMode::Text, "Txt");
                     ui.radio_value(&mut mode, PaletteMode::Python, "Py");
+                    ui.radio_value(&mut mode, PaletteMode::TypeScript, "Js");
                     if mode != mode_cell.get() {
                         mode_cell.set(mode);
                     }
@@ -538,7 +543,10 @@ mod tests {
         let mut first = TextPalette::new(&processor, &mode, Some(file.clone()));
         first.store_mode(PaletteMode::Python);
         let restored = Cell::new(PaletteMode::Text);
-        let _second = TextPalette::new(&processor, &restored, Some(file));
+        let _second = TextPalette::new(&processor, &restored, Some(file.clone()));
         assert_eq!(restored.get(), PaletteMode::Python);
+        first.store_mode(PaletteMode::TypeScript);
+        let _third = TextPalette::new(&processor, &restored, Some(file));
+        assert_eq!(restored.get(), PaletteMode::TypeScript);
     }
 }

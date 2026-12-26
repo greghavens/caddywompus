@@ -204,6 +204,7 @@ pub struct Services {
     pub processor: Rc<TextCommandProcessor>,
     /// The Text Commands palette's mode, which `Python.Enable` and `Python.Disable` switch.
     pub palette_mode: Rc<Cell<PaletteMode>>,
+    typescript_prompt: javascript::repl::Prompt,
     /// The backend automatic compute targets resolve to, or why selection failed.
     pub compute: Result<cw_compute::Backend, cw_compute::ComputeError>,
     /// Whether the embedded interpreter started, or why not.
@@ -328,6 +329,7 @@ impl Services {
             mcp,
             processor,
             palette_mode,
+            typescript_prompt: javascript::repl::Prompt::default(),
             compute,
             python,
             lent,
@@ -392,6 +394,9 @@ impl Services {
         lend_active(&self.lent, documents, |_| match mode {
             PaletteMode::Text => {
                 processor.execute(line, Origin::Palette);
+            }
+            PaletteMode::TypeScript => {
+                self.typescript_prompt.execute_line(line, Some(&processor));
             }
             PaletteMode::Python if line == PYTHON_OFF_LINE => {
                 processor.execute(line, Origin::Palette);
@@ -474,13 +479,15 @@ pub fn serve_mcp(server: &mut Server, documents: &mut Documents) -> usize {
     })
 }
 
-/// The mode of the Text Commands palette: plain text commands, or Python source.
+/// The mode of the Text Commands palette: text commands, Python or TypeScript.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaletteMode {
     /// Lines are text commands.
     Text,
     /// Lines are Python source.
     Python,
+    /// Lines share a TypeScript prompt context.
+    TypeScript,
 }
 
 /// Registers every text command the services provide.
