@@ -11,9 +11,8 @@
 //!
 //! Of the closed forms, the angle between directions is ported: with the rotation free it
 //! turns the body about the state's origin (see [`plane_math::angle_rotation`]) and fixes
-//! the rotation; with the rotation fixed it only tests the angle. The forms for a point on
-//! a line, a signed point-line distance, equal point-line distances and a
-//! gear leave the constraint undecided. A coincidence pins a point; a second
+//! the rotation. Point-on-line and signed point-line distances remove translation
+//! along the normal. A coincidence pins a point and a second
 //! distinct pin fixes the rotation about the first.
 //!
 //! **The quick solve** runs before the staged solve. It gives up (no verdict) when any
@@ -31,7 +30,7 @@
 use super::ConstraintSystem;
 use super::body_kinds::{self, code};
 use super::body_state::{
-    BodyState, ROTATION_FIXED, ROTATION_FREE, TRANSLATION_FIXED, TRANSLATION_FREE,
+    BodyState, ROTATION_FIXED, ROTATION_FREE, TRANSLATION_FIXED, TRANSLATION_FREE, TRANSLATION_LINE,
 };
 use super::edges::multiple_of_pi;
 use super::plane_math::{AngleRotation, Mat2, angle_rotation};
@@ -128,6 +127,9 @@ impl ConstraintSystem {
                 }
             } else {
                 match body_kinds::type_code(&c) {
+                    Some(code::POINT_ON_LINE | code::SIGNED_POINT_LINE) => {
+                        self.place_on_line(b, id, &c)
+                    }
                     Some(code::COINCIDENT) => self.place_by_pin(b, id, &c),
                     Some(code::ANGLE) => self.place_by_angle(b, id, &c),
                     _ => Placed::Undecided,
@@ -145,6 +147,86 @@ impl ConstraintSystem {
             }
         }
         status
+    }
+
+    /// Project the moving point or line along the line normal. A second
+    /// independent normal fixes the remaining translation along the first line.
+    fn place_on_line(&mut self, b: usize, id: usize, c: &Constraint2D) -> Placed {
+        let (geom, p, l1, l2, value) = match c {
+            Constraint2D::PointOnLine {
+                geom,
+                point,
+                line1,
+                line2,
+            } => (geom, *point, *line1, *line2, 0.),
+            Constraint2D::SignedPointLineDistance {
+                geom,
+                point,
+                line1,
+                line2,
+                value,
+            } => (geom, *point, *line1, *line2, *value),
+            _ => return Placed::Undecided,
+        };
+        let (Some(i), Some(j)) = (geom.body_a, geom.body_b) else {
+            return Placed::Undecided;
+        };
+        if i == j || (b != i && b != j) {
+            return Placed::Undecided;
+        }
+        let state = *self.body_state_mut(b);
+        if state.flag != 0 {
+            return Placed::Undecided;
+        }
+        let p = self.world_point(i, p);
+        let a = self.world_point(j, l1);
+        let d = self.world_point(j, l2).minus(a);
+        let tol = self.tol.linear_tolerance();
+        if d.len() <= tol {
+            return Placed::Undecided;
+        }
+        let dir = d.unit();
+        let normal = dir.perp();
+        let error = value - p.minus(a).dot(normal);
+        let travel = if b == i { error } else { -error };
+        match state.translation {
+            TRANSLATION_FREE => {
+                let delta = normal.scale(travel);
+                self.apply_to_body(b, &Mat2::translation(delta));
+                let s = self.body_state_mut(b);
+                s.translation = TRANSLATION_LINE;
+                s.d = dir;
+                s.d_fixed = b == i || state.rotation == ROTATION_FIXED;
+                if !s.d_fixed {
+                    s.d = crate::geom::V2::new(l2.x - l1.x, l2.y - l1.y).unit();
+                }
+                s.o = if b == i { p.plus(delta) } else { p };
+                s.o_fixed = true;
+                Placed::Solved
+            }
+            TRANSLATION_LINE if state.d_fixed => {
+                let slope = state.d.dot(normal);
+                if slope.abs() <= self.tol.angular_tolerance() {
+                    return if self.handle_met(id, c) {
+                        Placed::Redundant
+                    } else {
+                        Placed::Undecided
+                    };
+                }
+                // Without a fixed orientation, only two lines acting on the
+                // same moving point can be reduced to a pin this way.
+                if state.rotation != ROTATION_FIXED && (b != i || p.minus(state.o).len() > tol) {
+                    return Placed::Undecided;
+                }
+                let delta = state.d.scale(travel / slope);
+                self.apply_to_body(b, &Mat2::translation(delta));
+                let s = self.body_state_mut(b);
+                s.translation = TRANSLATION_FIXED;
+                s.o = s.o.plus(delta);
+                Placed::Solved
+            }
+            _ => Placed::Undecided,
+        }
     }
 
     fn place_by_pin(&mut self, b: usize, id: usize, c: &Constraint2D) -> Placed {
@@ -436,6 +518,39 @@ mod tests {
     use super::*;
     use crate::constraints::{BodyPair, Local};
     use crate::rigid::RigidBody;
+    #[test]
+    fn intersect_a_line_and_a_signed_offset() {
+        let mut s = ConstraintSystem::new();
+        let mut fixed = RigidBody::new(0, 0., 0., 0.);
+        fixed.set_grounded(true);
+        s.add_body(fixed);
+        s.add_body(RigidBody::new(1, 3., 4., 0.));
+        let geom = BodyPair {
+            body_a: Some(1),
+            body_b: Some(0),
+        };
+        let point = Local::pt(1., 2.);
+        s.add_constraint(Constraint2D::PointOnLine {
+            geom,
+            point,
+            line1: Local::pt(2., 1.),
+            line2: Local::pt(2., 2.),
+        })
+        .unwrap();
+        s.add_constraint(Constraint2D::SignedPointLineDistance {
+            geom,
+            point,
+            line1: Local::pt(0., 1.),
+            line2: Local::pt(1., 1.),
+            value: -3.,
+        })
+        .unwrap();
+        assert_eq!(s.solve().unwrap().iterations, 0);
+        let body = s.body(1).unwrap();
+        assert_eq!((body.x, body.y), (1., -4.));
+        assert!(s.everything_met());
+    }
+
     #[test]
     fn two_pins_turn_about_the_first_without_numeric_iterations() {
         for reversed in [false, true] {

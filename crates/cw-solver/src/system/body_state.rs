@@ -14,8 +14,7 @@ use crate::geom::V2;
 
 /// The translation freedom: fixed.
 pub(super) const TRANSLATION_FIXED: u32 = 0x10;
-/// The translation freedom: along a line (set by the point-on-line form, not ported yet).
-#[allow(dead_code)]
+/// The translation freedom: along a line.
 pub(super) const TRANSLATION_LINE: u32 = 0x20;
 /// The translation freedom: free.
 pub(super) const TRANSLATION_FREE: u32 = 0x30;
