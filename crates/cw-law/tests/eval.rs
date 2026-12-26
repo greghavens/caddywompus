@@ -224,3 +224,12 @@ fn a_trans_of_the_input_point_inverts() {
         .expect("gives a law");
     assert!(law.inverse(&mut s).expect("inverts").is_none());
 }
+
+#[test]
+fn vanishing_scalar_quotients_use_the_first_derivatives() {
+    assert_eq!(at("SIN(X)/X", &[0.]).unwrap(), [1.]);
+    assert_eq!(at("(3*X)/(2*X)", &[0.]).unwrap(), [1.5]);
+    assert_eq!(at("(X*X)/X", &[0.]).unwrap(), [0.]);
+    assert_eq!(at("(X*X)/(X*X)", &[0.]), Err(LawError::Hard(0x1773a)));
+    assert_eq!(at("1/X", &[0.]), Err(LawError::Hard(0x1771c)));
+}

@@ -674,9 +674,16 @@ fn division(
             }
             return Err(hard(0x1771c));
         }
-        return Err(LawError::Unported(
-            "the limit of a division of two small values",
-        ));
+        // For a vanishing pair the kernel differentiates with respect to
+        // the first input and evaluates both derivatives without a side.
+        let dl = l.derivative(p, 0)?;
+        let dr = right.as_ref().ok_or(NO_LAW)?.derivative(p, 0)?;
+        let da = first(p, &dl, x, None)?;
+        let db = first(p, &dr, x, None)?;
+        if da.abs() >= 1e-15 || db.abs() >= 1e-15 {
+            return Ok(vec![da / db]);
+        }
+        return Err(hard(0x1773a));
     }
     let num = eval_p(p, l, x, side)?;
     let mut d = sub_first(p, right, x, side)?;
