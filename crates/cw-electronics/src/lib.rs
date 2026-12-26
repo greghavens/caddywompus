@@ -67,6 +67,7 @@ pub mod scope;
 pub mod spice;
 pub mod stackup;
 pub use cw_clipper::stdsort;
+pub mod ulp;
 pub mod units;
 pub mod variant;
 pub mod width;
