@@ -10,7 +10,7 @@ use cw_features::component::Component;
 use cw_features::extent::ValueInput;
 use cw_features::extrude::{ProfileGeometry, ProfileShape};
 use cw_features::revolve::{
-    RevolveAxis, RevolveFeatures, RevolveProfileItem, compute_revolve_input,
+    RevolveAxis, RevolveFeatures, RevolveProfileItem, compute_revolve_input_with_voids,
 };
 use cw_features::shell::{ShellFeatures, ShellInputEntity, add_shell, compute_shell};
 use cw_math::{BoundingBox3, Matrix4, Point3, Vector3};
@@ -79,9 +79,9 @@ pub(crate) fn face_at(body: &BRepBody, p: [f64; 3]) -> Option<FaceId> {
         })
 }
 
-/// A sketch profile's outer loop as the feature layer's profile geometry, in model space.
-fn profile_geometry(plane: &SketchPlane, profile: &SketchProfile) -> ProfileGeometry {
-    let shape = match &profile.outer {
+/// A sketch profile loop as the feature layer's profile geometry, in model space.
+fn profile_geometry(plane: &SketchPlane, profile: &ProfileLoop) -> ProfileGeometry {
+    let shape = match profile {
         ProfileLoop::Polygon(points) => ProfileShape::Polygon {
             points: points.iter().map(|q| point(plane.to_world(*q))).collect(),
             closed: true,
@@ -92,7 +92,6 @@ fn profile_geometry(plane: &SketchPlane, profile: &SketchProfile) -> ProfileGeom
         },
         ProfileLoop::Spans(_) => ProfileShape::Polygon {
             points: profile
-                .outer
                 .points()
                 .iter()
                 .map(|q| point(plane.to_world(*q)))
@@ -116,7 +115,12 @@ pub(crate) fn revolve_body(
     angle: f64,
 ) -> Option<BRepBody> {
     let mut comp = Component::new();
-    let pid = comp.add_profile(profile_geometry(plane, profile));
+    let pid = comp.add_profile(profile_geometry(plane, &profile.outer));
+    let voids = profile
+        .voids
+        .iter()
+        .map(|v| comp.add_profile(profile_geometry(plane, v)))
+        .collect::<Vec<_>>();
     let start = point(origin);
     let line = RevolveAxis::SketchLine {
         id: 1,
@@ -129,10 +133,10 @@ pub(crate) fn revolve_body(
     input
         .set_angle_extent(false, Some(ValueInput::Real(angle)))
         .ok()?;
-    compute_revolve_input(&comp, &input)
+    compute_revolve_input_with_voids(&comp, &input, &voids)
         .ok()?
         .topology
-        .map(body_of)
+        .map(BRepBody::from_built_topology)
 }
 
 /// The bodies a shell of a body leaves: the faces at the open points removed (none: a
@@ -207,4 +211,66 @@ pub fn scale_matrix(origin: [f64; 3], factor: f64) -> [f64; 16] {
         0.0,
         1.0,
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f64::consts::PI;
+    #[test]
+    fn revolved_voids_cut_caps_or_make_separate_shells() {
+        for outer_circle in [false, true] {
+            for inner_circle in [false, true] {
+                let shape = |circle, r: f64| {
+                    if circle {
+                        ProfileLoop::Circle {
+                            center: [4., 0.],
+                            radius: r,
+                        }
+                    } else {
+                        ProfileLoop::Polygon(vec![
+                            [4. - r, -r],
+                            [4. + r, -r],
+                            [4. + r, r],
+                            [4. - r, r],
+                        ])
+                    }
+                };
+                let profile = SketchProfile {
+                    outer: shape(outer_circle, 2.),
+                    voids: vec![shape(inner_circle, 1.)],
+                };
+                for angle in [PI, 2. * PI] {
+                    let body =
+                        revolve_body(&SketchPlane::XY, &profile, [0.; 3], [0., 1., 0.], angle)
+                            .unwrap();
+                    let area = if outer_circle { 4. * PI } else { 16. }
+                        - if inner_circle { PI } else { 4. };
+                    let volume = body.volume(1e-6).unwrap();
+                    assert!(
+                        (volume - 4. * angle * area).abs() < 1e-6,
+                        "{outer_circle} {inner_circle} {angle} {volume}"
+                    );
+                    assert!(body.validate().is_empty(), "{:?}", body.validate());
+                    assert_eq!(
+                        body.topology().parts().shells.len(),
+                        if angle == PI { 1 } else { 2 }
+                    );
+                    if angle == PI {
+                        assert_eq!(
+                            body.faces()
+                                .iter()
+                                .filter(|&&f| body.face(f).unwrap().loops.len() == 2
+                                    && matches!(
+                                        body.face(f).unwrap().surface,
+                                        cw_geom::Surface::Plane(_)
+                                    ))
+                                .count(),
+                            2
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

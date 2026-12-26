@@ -580,6 +580,7 @@ struct AxisLine {
 /// that bound it (for the straddle test) and its edges (for the face count).
 #[derive(Clone, Debug)]
 struct Region {
+    void: bool,
     normal: Vector3,
     origin: Point3,
     area: f64,
@@ -635,6 +636,7 @@ fn resolve_region(comp: &Component, item: RevolveProfileItem) -> Option<Region> 
             let normal = geometry.normal.try_normalized()?;
             match &geometry.shape {
                 ProfileShape::Circle { center, radius } => Some(Region {
+                    void: false,
                     normal,
                     origin: *center,
                     area: PI * radius * radius,
@@ -664,6 +666,7 @@ fn resolve_region(comp: &Component, item: RevolveProfileItem) -> Option<Region> 
                         ring.reverse();
                     }
                     Some(Region {
+                        void: false,
                         normal,
                         origin: *points.first()?,
                         area,
@@ -733,6 +736,7 @@ fn polygon_region(loops: Vec<Vec<Point3>>) -> Option<Region> {
         }
     }
     Some(Region {
+        void: false,
         normal,
         origin: outer[0],
         area,
@@ -1070,7 +1074,7 @@ fn compute_from(
                 negative |= f < -POINT_TOL;
             }
         }
-        first_moment += r.area * fc;
+        first_moment += if r.void { -r.area * fc } else { r.area * fc };
     }
     if positive && negative {
         return Err(FeatureError::RequestFailed(
@@ -1105,7 +1109,7 @@ fn compute_from(
     let caps = if full_turn || !solid {
         0
     } else {
-        regions.len()
+        regions.iter().filter(|r| !r.void).count()
     };
     let (from, to) = if full_turn { (0.0, TAU) } else { (-two, one) };
     let topology = build_swept(regions, axis, from, to, full_turn, solid)?;
@@ -1137,7 +1141,7 @@ fn axial_radius(axis: &AxisLine, p: Point3) -> (f64, f64) {
 fn merged_loops(regions: &[Region], normal: Vector3) -> Vec<Vec<Point3>> {
     let mut segments: Vec<(Point3, Point3)> = Vec::new();
     for r in regions.iter().filter(|r| r.radius.is_none()) {
-        let flip = r.normal.dot(normal) < 0.0;
+        let flip = (r.normal.dot(normal) < 0.0) != r.void;
         for l in &r.loops {
             let n = l.len();
             let count = if r.closed { n } else { n.saturating_sub(1) };
@@ -1416,6 +1420,12 @@ fn build_swept(
     let mut cap_uses: Vec<Vec<(cw_topology::EdgeId, bool)>> = Vec::new();
     let mut end_uses: Vec<Vec<(cw_topology::EdgeId, bool)>> = Vec::new();
     for l in &loops {
+        // A full turn closes each internal loop into its own cavity.
+        let shell = if full && solid && newell(l).dot(n) < 0. {
+            b.shell(true, true)?
+        } else {
+            shell
+        };
         let m = l.len();
         let count = if closed_loops { m } else { m.saturating_sub(1) };
         let mut start_loop = Vec::new();
@@ -1516,6 +1526,11 @@ fn build_swept(
     let mut circle_caps: Vec<(Point3, f64, cw_topology::EdgeId, cw_topology::EdgeId)> = Vec::new();
     for r in regions {
         let Some(rho) = r.radius else { continue };
+        let shell = if full && solid && r.void {
+            b.shell(true, true)?
+        } else {
+            shell
+        };
         let (h, big) = axial_radius(axis, r.centroid);
         let center = axis.origin + d * h;
         let in_plane = r.normal.dot(d).abs() <= 1e-9
@@ -1540,6 +1555,7 @@ fn build_swept(
             from,
         );
         let out = rot_vec(radial(axis, r.centroid).normalized(), d, from);
+        let out = if r.void { -out } else { out };
         if full {
             let f = b.closed_face(shell, surface.clone())?;
             set_sense(&mut b, f, &surface, start_pt, out)?;
@@ -1547,7 +1563,7 @@ fn build_swept(
             let c0 = b.circle_through(rot(r.centroid, from), rot_vec(n, d, from), start_pt)?;
             let end_pt = rot(r.centroid + radial(axis, r.centroid).normalized() * rho, to);
             let c1 = b.circle_through(rot(r.centroid, to), rot_vec(n, d, to), end_pt)?;
-            let face_loops = if matches!(surface, Surface::Nurbs(_)) {
+            let mut face_loops = if matches!(surface, Surface::Nurbs(_)) {
                 // A spline band is bounded through a seam along the turn: the
                 // arc the circles' vertex traces, used both ways in one loop.
                 let p0 = r.centroid + radial(axis, r.centroid).normalized() * rho;
@@ -1563,16 +1579,32 @@ fn build_swept(
             } else {
                 vec![orient(vec![(c0, true)]), orient(vec![(c1, false)])]
             };
+            if r.void {
+                for lp in &mut face_loops {
+                    lp.reverse();
+                    for u in lp {
+                        u.1 = !u.1;
+                    }
+                }
+            }
             let f = b.face(shell, surface.clone(), &face_loops)?;
             set_sense(&mut b, f, &surface, start_pt, out)?;
-            circle_caps.push((r.centroid, rho, c0, c1));
+            if r.void {
+                cap_uses.push(vec![(c0, false)]);
+                end_uses.push(vec![(c1, false)]);
+            } else if regions.iter().any(|r| r.void) {
+                cap_uses.insert(0, vec![(c0, true)]);
+                end_uses.insert(0, vec![(c1, true)]);
+            } else {
+                circle_caps.push((r.centroid, rho, c0, c1));
+            }
         }
     }
     if !full && solid {
         let n0 = rot_vec(n, d, from);
         let n1 = rot_vec(n, d, to);
         // The start cap faces against the motion, the end cap with it.
-        if !loops.is_empty() {
+        if !cap_uses.is_empty() {
             let start: Vec<_> = cap_uses
                 .iter()
                 .map(|l| {
@@ -1584,14 +1616,14 @@ fn build_swept(
                     orient(l)
                 })
                 .collect();
-            let p0 = rot(loops[0][0], from);
+            let p0 = rot(first.origin, from);
             b.face(
                 shell,
                 Surface::Plane(Plane::create(p0, -n0 * s).map_err(fail("a revolve cap failed"))?),
                 &start,
             )?;
             let end: Vec<_> = end_uses.iter().map(|l| orient(l.clone())).collect();
-            let p1 = rot(loops[0][0], to);
+            let p1 = rot(first.origin, to);
             b.face(
                 shell,
                 Surface::Plane(Plane::create(p1, n1 * s).map_err(fail("a revolve cap failed"))?),
@@ -1895,6 +1927,19 @@ pub fn compute_revolve_input(
     comp: &Component,
     input: &RevolveFeatureInput,
 ) -> Result<RevolveComputed, FeatureError> {
+    compute_revolve_input_with_voids(comp, input, &[])
+}
+
+/// Revolve one sketch region with explicitly nested, disjoint inner loops.
+/// The sketch profile determines containment before the loops are registered.
+///
+/// # Errors
+/// Rejects unresolved or noncoplanar profiles, and holes on an open sweep.
+pub fn compute_revolve_input_with_voids(
+    comp: &Component,
+    input: &RevolveFeatureInput,
+    voids: &[ProfileId],
+) -> Result<RevolveComputed, FeatureError> {
     let profile = input
         .profile
         .clone()
@@ -1904,7 +1949,22 @@ pub fn compute_revolve_input(
     if !input.is_solid && !surface_allows(input.operation) {
         return Err(FeatureError::InvalidArgument("operation"));
     }
-    let regions = resolve_regions(comp, &profile, input.is_solid)?;
+    let mut profile = profile;
+    if !voids.is_empty() && (!input.is_solid || profile.len() != 1) {
+        return Err(FeatureError::InvalidArgument("profile"));
+    }
+    profile.extend(voids.iter().copied().map(RevolveProfileItem::Profile));
+    let mut regions = resolve_regions(comp, &profile, input.is_solid)?;
+    let normal = regions[0].normal;
+    for r in regions.iter_mut().skip(1).rev().take(voids.len()) {
+        r.void = true;
+        if r.normal.dot(normal) < 0. {
+            r.normal = -r.normal;
+            for l in &mut r.loops {
+                l.reverse();
+            }
+        }
+    }
     check_to_entities(comp, &input.extent)?;
     let axis = input.axis.ok_or(FeatureError::InvalidArgument("axis"))?;
     let line = resolve_line(comp, axis, input.is_project_axis, &regions[0])?;
