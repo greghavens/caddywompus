@@ -200,6 +200,19 @@ pub(crate) fn surface_point_perp(
     Ok(uv)
 }
 
+/// Parameter curves have two coordinates and support derivatives through order two.
+pub(crate) fn pcurve_eval(item: &LawData, t: f64, order: i32) -> Result<[f64; 2]> {
+    if !(0..=2).contains(&order) {
+        return Err(LawError::Hard(0x1773c));
+    }
+    let Some(Geometry::Pcurve(curve)) = item.geometry() else {
+        return Err(LawError::Crash("a parameter curve item has no curve"));
+    };
+    let order = order as usize;
+    let [u, v, _] = curve.eval_at(t, order)[order];
+    Ok([u, v])
+}
+
 /// The kernel's error for the curvature of a parameter curve.
 const NO_PCURVE_CURVATURE: LawError = LawError::Hard(0x1773c);
 

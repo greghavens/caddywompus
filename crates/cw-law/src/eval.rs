@@ -188,6 +188,7 @@ fn unary_data(
     use crate::geometry as g;
     let item = data.ok_or(NO_DATA)?;
     match class {
+        Class::Pcurve => Ok(g::pcurve_eval(item, input(x, 0)?, 0)?.to_vec()),
         Class::Curve | Class::MinrotRail | Class::Wire => {
             Ok(g::curve_eval(item, input(x, 0)?, 0, side_of(side))?.to_vec())
         }
@@ -256,6 +257,10 @@ fn multiple_data(
     let item = data.first().ok_or(NO_DATA)?;
     let held = |i: usize| -> Result<&Law> { data.get(i).and_then(LawData::held_law).ok_or(NO_LAW) };
     match class {
+        Class::Dpcurve => {
+            let order = truncate(eval1(p, held(1)?, 1.0)?);
+            Ok(g::pcurve_eval(item, input(x, 0)?, order)?.to_vec())
+        }
         Class::Dcurve | Class::Dwire => {
             let which = truncate(eval1(p, held(1)?, 1.0)?);
             Ok(g::curve_eval(item, input(x, 0)?, which, side_of(side))?.to_vec())

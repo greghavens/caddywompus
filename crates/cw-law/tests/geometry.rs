@@ -307,3 +307,32 @@ fn wire_joins_and_reversed_edge_derivatives() {
         Err(LawError::Hard(0x1771f))
     );
 }
+
+#[test]
+fn pcurve_laws_keep_both_parameters_and_differentiate_in_knot_units() {
+    use cw_math::Point2;
+    let curve = cw_nurbs::NurbsCurve2::create_non_rational(
+        &[
+            Point2::new(0., 0.),
+            Point2::new(1., 0.),
+            Point2::new(2., 4.),
+        ],
+        2,
+        &[1., 1., 1., 3., 3., 3.],
+        false,
+    )
+    .unwrap();
+    let item = LawData::with_pcurve(curve);
+    assert_eq!(item.range(), (1., 3.));
+    let pc = law_over("PCUR(PCURVE1)", item.clone());
+    assert_eq!(evaluate(&pc, &[2.], None).unwrap(), [1., 1.]);
+    let d = pc.derivative(&mut { Session::STOP }, 0).unwrap();
+    assert_eq!(evaluate(&d, &[2.], None).unwrap(), [1., 2.]);
+    let dd = law_over("DPCUR(PCURVE1,2)", item.clone());
+    assert_eq!(evaluate(&dd, &[2.], None).unwrap(), [0., 2.]);
+    let invalid = law_over("DPCUR(PCURVE1,3)", item);
+    assert_eq!(
+        evaluate(&invalid, &[2.], None),
+        Err(LawError::Hard(0x1773c))
+    );
+}

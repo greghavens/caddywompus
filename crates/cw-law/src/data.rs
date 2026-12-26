@@ -74,6 +74,8 @@ pub enum Geometry {
     Curve(Rc<KernelCurve>),
     /// Edges ordered by increasing wire parameter.
     Wire(Rc<[WireEdge]>),
+    /// Curve in the surface parameter plane.
+    Pcurve(Rc<cw_nurbs::NurbsCurve2>),
     /// A surface.
     Surface(Rc<Surface>),
 }
@@ -182,6 +184,15 @@ impl LawData {
         Self {
             geometry: Some(Geometry::Curve(Rc::new(curve))),
             ..Self::curve(kind, start, end)
+        }
+    }
+
+    /// A parameter-space spline with its native knot interval.
+    pub fn with_pcurve(curve: cw_nurbs::NurbsCurve2) -> Self {
+        let r = curve.parameter_range();
+        Self {
+            geometry: Some(Geometry::Pcurve(Rc::new(curve))),
+            ..Self::curve(DataKind::Pcurve, r.start, r.end)
         }
     }
 
