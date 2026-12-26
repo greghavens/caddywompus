@@ -161,7 +161,7 @@ fn sections(file: &[u8]) -> Option<BTreeMap<String, Vec<u8>>> {
             let mask = 0x4164536b ^ pos as u32;
             let mut hdr = *page.first_chunk::<32>()?;
             for w in hdr.as_chunks_mut::<4>().0 {
-                w.copy_from_slice(&(word(w, 0)? ^ mask).to_le_bytes());
+                *w = (u32::from_le_bytes(*w) ^ mask).to_le_bytes();
             }
             if word(&hdr, 0)? != 0x4163043b
                 || word(&hdr, 4)? != word(rec, 24)?
