@@ -5,6 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+#[derive(Default)]
 pub(super) struct Store {
     service: String,
     folder: Option<PathBuf>,

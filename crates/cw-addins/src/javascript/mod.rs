@@ -61,19 +61,30 @@ use crate::typescript::{
     ScriptException, builtin_module, global_atob, global_btoa, namespace_atob, namespace_btoa,
 };
 
-const PRELUDE: &str = concat!(
+macro_rules! web_prelude {
+    ($tail:expr) => {
+        concat!(
+            "((...args)=>{(",
+            include_str!("web.js"),
+            ")(args[0]);(",
+            include_str!("crypto.js"),
+            ")(args[0]);(",
+            include_str!("fetch.js"),
+            ")(args[0]);(",
+            include_str!("socket.js"),
+            ")(args[0]);return (",
+            $tail,
+            ")(...args);})"
+        )
+    };
+}
+const PRELUDE: &str = web_prelude!(concat!(
     "((...args)=>{(",
-    include_str!("web.js"),
-    ")(args[0]);(",
-    include_str!("crypto.js"),
-    ")(args[0]);(",
-    include_str!("fetch.js"),
-    ")(args[0]);(",
-    include_str!("socket.js"),
+    include_str!("worker.js"),
     ")(args[0]);return (",
     include_str!("prelude.js"),
     ")(...args);})"
-);
+));
 const NAMESPACES: [&str; 7] = [
     "core", "fusion", "cam", "volume", "sim", "electron", "drawing",
 ];
@@ -140,7 +151,9 @@ fn isolate() -> &'static mut v8::OwnedIsolate {
 }
 
 /// What the natives of one program reach.
+#[derive(Default)]
 struct ProgramState {
+    workers: worker::Workers,
     sockets: socket::Sockets,
     fetches: fetch::Fetches,
     auth: auth::Auth,
@@ -828,6 +841,8 @@ macro_rules! install_natives {
 
 // ---------------------------------------------------------------------------------------
 // Errors.
+mod worker;
+use worker::worker;
 
 /// The report of the exception a try-catch scope caught.
 fn describe_exception<'s, 'o: 's, 'i: 'o>(
@@ -1142,6 +1157,7 @@ impl ModuleLoader for JavaScriptLoader {
         let entry = normalize(program.entry.path());
         Some(Box::new(JavaScriptProgram {
             state: Rc::new(ProgramState {
+                workers: worker::Workers::default(),
                 sockets: socket::Sockets::default(),
                 fetches: fetch::Fetches::default(),
                 auth: auth::Auth::default(),
@@ -1203,6 +1219,7 @@ impl JavaScriptProgram {
             "crypto" => crypto,
             "fetch" => fetch,
             "socket" => socket,
+            "worker" => worker,
             "schema" => native_schema,
             "get" => native_get,
             "set" => native_set,

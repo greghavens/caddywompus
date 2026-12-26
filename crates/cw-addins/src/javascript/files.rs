@@ -19,6 +19,7 @@ impl FileAccessPrompt for NoPrompt {
     }
 }
 
+#[derive(Default, Clone)]
 pub(super) struct Files {
     root: PathBuf,
     pub(super) policy: PermissionPolicy,

@@ -116,7 +116,7 @@ impl Timers {
     pub(super) fn clear(&self) {
         self.pending.borrow_mut().clear();
     }
-    fn delay(&self) -> Option<Duration> {
+    pub(super) fn delay(&self) -> Option<Duration> {
         self.pending
             .borrow()
             .values()
@@ -124,7 +124,7 @@ impl Timers {
             .min()
             .map(|time| time.saturating_duration_since(Instant::now()))
     }
-    fn batch(&self, scope: &mut v8::PinScope, state: &ProgramState) -> usize {
+    pub(super) fn batch(&self, scope: &mut v8::PinScope, state: &ProgramState) -> usize {
         if self.delivering.replace(true) {
             return 0;
         }
