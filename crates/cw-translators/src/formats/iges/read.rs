@@ -20,7 +20,7 @@ use crate::atf::extension::ExtensionData;
 use crate::atf::model::{AtfData, AtfNode, NodeId, RenderStyle, Rgba, Universe};
 use crate::atf::processor::EventManager;
 use crate::error::{FileErrorCode, Result, TranslatorError};
-use crate::ext::dwg_iges::{EntityFlags, Group};
+use crate::ext::dwg_iges::{CopiousPair, Dimension, EntityFlags, Group, Leader, Planar};
 use crate::formats::construct;
 use crate::formats::exchange::{
     XBody, XCoedge, XEdge, XFace, XShell, face_walk, to_body, trim_curve,
@@ -76,6 +76,17 @@ fn own_len(e: &Entity) -> Option<usize> {
     Some(match e.kind {
         100 => 7,
         102 | 402 => 1 + int(0)?,
+        202 => 8,
+        206 | 216 => 5,
+        210 => int(1)?.checked_add(2)?,
+        214 => int(0)?.checked_mul(2)?.checked_add(6)?,
+        222 => {
+            if e.form == 1 {
+                5
+            } else {
+                4
+            }
+        }
         212 => int(0)?.checked_mul(12)?.checked_add(1)?,
         104 => 11,
         106 => {
@@ -1301,13 +1312,35 @@ fn read_entity(
             let n = r.node(u, i, AtfData::Instance { target, transform });
             Ok(add(r, u, i, parent, n))
         }
+        214 if r.options.want_iges_drawing.is_some() => {
+            let arrow = leader(r, i)?;
+            let [x, y] = arrow.tip;
+            let position = arrow.path.planar.plane * Point3::new(x, y, arrow.path.z);
+            let mut n = r.node(
+                u,
+                i,
+                AtfData::AnnotationCallout {
+                    text: String::new(),
+                    position,
+                },
+            );
+            n.extensions.push(arrow.to_content());
+            Ok(add(r, u, i, parent, n))
+        }
         212 if r.options.want_iges_drawing.is_some() => {
             let n = note(r, u, i)?;
             Ok(add(r, u, i, parent, n))
         }
         202 | 206 | 210 | 216 | 218 | 220 | 222 if r.options.want_iges_drawing.is_some() => {
             let ni = r.g.ptr(e, 0).ok_or_else(|| bad("dimension without note"))?;
-            let n = note(r, u, ni)?;
+            let label = note(r, u, ni)?;
+            let mut n = r.node(u, i, label.data);
+            if n.name.chars().all(|c| c.is_ascii_digit()) {
+                n.name = label.name;
+            }
+            if !matches!(e.kind, 218 | 220) {
+                dimension(r, i, &mut n)?;
+            }
             Ok(add(r, u, i, parent, n))
         }
         // Definitions, properties, matrices and structure entities are read through
@@ -1318,6 +1351,111 @@ fn read_entity(
             Ok(Vec::new())
         }
     }
+}
+
+fn planar(r: &Reader<'_>, i: usize) -> Planar {
+    Planar {
+        index: (2 * i + 1) as i64,
+        form: r.g.f.entities[i].form,
+        plane: r.g.placement(i, r.g.s),
+        ..Default::default()
+    }
+}
+
+fn coordinate(e: &Entity, k: usize, s: f64) -> Result<f64> {
+    e.real(k)
+        .map(|x| x * s)
+        .filter(|x| x.is_finite())
+        .ok_or_else(|| bad("invalid drawing coordinate"))
+}
+
+fn pair(e: &Entity, k: usize, s: f64) -> Result<[f64; 2]> {
+    Ok([coordinate(e, k, s)?, coordinate(e, k + 1, s)?])
+}
+
+fn path(r: &Reader<'_>, i: usize, arrow: bool) -> Result<CopiousPair> {
+    let e = &r.g.f.entities[i];
+    let (count, z, start) = if arrow && e.kind == 214 {
+        (0, 3, 6)
+    } else if !arrow && e.kind == 106 && e.int(0) == Some(1) {
+        (1, 2, 3)
+    } else {
+        return Err(bad("incorrect drawing path type"));
+    };
+    let n = e
+        .int(count)
+        .and_then(|v| usize::try_from(v).ok())
+        .filter(|&v| v > 0 && v <= e.params.len().saturating_sub(start) / 2)
+        .ok_or_else(|| bad("invalid drawing path length"))?;
+    Ok(CopiousPair {
+        planar: planar(r, i),
+        z: coordinate(e, z, r.g.s)?,
+        points: (0..n)
+            .map(|k| pair(e, start + 2 * k, r.g.s))
+            .collect::<Result<_>>()?,
+    })
+}
+
+fn leader(r: &Reader<'_>, i: usize) -> Result<Leader> {
+    let e = &r.g.f.entities[i];
+    Ok(Leader {
+        path: path(r, i, true)?,
+        tip: pair(e, 4, r.g.s)?,
+        height: coordinate(e, 1, r.g.s)?,
+        width: coordinate(e, 2, r.g.s)?,
+    })
+}
+
+fn dimension(r: &Reader<'_>, i: usize, n: &mut AtfNode) -> Result<()> {
+    let e = &r.g.f.entities[i];
+    let mut d = Dimension {
+        planar: planar(r, i),
+        kind: e.kind,
+        ..Default::default()
+    };
+    let (leaders, witnesses) = match e.kind {
+        202 => {
+            d.point = pair(e, 3, r.g.s)?;
+            d.radius = coordinate(e, 5, r.g.s)?;
+            (6..8, 1..3)
+        }
+        206 => {
+            d.point = pair(e, 3, r.g.s)?;
+            (1..3, 0..0)
+        }
+        210 => {
+            let end = own_len(e)
+                .filter(|&end| end > 2 && end <= e.params.len())
+                .ok_or_else(|| bad("invalid label leader count"))?;
+            (2..end, 0..0)
+        }
+        216 => (1..3, 3..5),
+        222 => {
+            d.point = pair(e, 2, r.g.s)?;
+            (1..2, 0..0)
+        }
+        _ => return Err(bad("invalid dimension type")),
+    };
+    n.extensions.push(d.to_content());
+    let second = (e.kind == 222 && e.form == 1).then_some(4);
+    for k in leaders.chain(second) {
+        let j =
+            r.g.ptr(e, k)
+                .ok_or_else(|| bad("missing dimension leader"))?;
+        n.extensions.push(leader(r, j)?.to_content());
+    }
+    for k in witnesses {
+        // Preserve the slot of an omitted witness line.
+        let witness = match r.g.ptr(e, k) {
+            Some(j) => path(r, j, false)?,
+            None if matches!(e.p(k), None | Some(Param::Null)) || e.int(k) == Some(0) => {
+                CopiousPair::default()
+            }
+            None => return Err(bad("invalid witness line pointer")),
+        };
+        n.extensions.push(witness.to_content());
+    }
+    Ok(())
 }
 
 /// A general note (212) as an annotation callout: all strings anchored at the first start point.
