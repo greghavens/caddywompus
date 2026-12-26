@@ -3,4 +3,5 @@
 //! export of a result.
 
 pub mod dxf;
+pub mod generate;
 pub mod model;
