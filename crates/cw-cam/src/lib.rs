@@ -46,6 +46,7 @@ pub mod adflow_toolpath;
 pub mod cld;
 pub mod document;
 pub mod enums;
+pub mod fabrication;
 pub mod error;
 pub mod expr;
 pub mod extended_enums;
