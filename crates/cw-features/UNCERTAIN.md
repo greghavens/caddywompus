@@ -2191,21 +2191,12 @@ target. The hollow-box cases in `tests/compute_reference.rs` cover flip,
 to-next and fixed depth. Curved webs, fillets and corner treatment need
 further work. See `web_without_target_geometry` for the unresolved case.
 
-### CF-222 — Direct-edit families compute gap
-The five §3 direct-edit families (OffsetFaces, ReplaceFace, ReverseNormal,
-Remove, MergeFaces; item 8f) model the request and state only — the module
-doc records "the request executes (compute layer — not modelled at this
-layer)". The settled kernel entry points are: ReverseNormal →
-the surface reverse-normal request; Remove → the soft-delete request;
-ReplaceFace → the replace-face operation (faces, tool faces, tool body,
-prepare, compute; with a reblend wrapper); OffsetFaces/MergeFaces → the
-local offset/move operations and the boolean kernels; the tangent-chain
-traversal is a tangent-face search restricted to convexity-2 edges. A direct design's result exists only as
-the modified B-Rep (§3.1); the handle-only state cannot supply geometry, so
-no simplification preserves the settled observables and the dispatch permits
-registering the compute gap.
-**Needs:** oracle B-Rep reads for the direct-edit operations.
-**Pin:** `direct_edit_families_have_no_compute`.
+### CF-222 — Direct edits
+Registered geometry participates in direct edits. Merge Faces dissolves
+boundaries of adjacent faces with identical oriented supporting surfaces,
+including tangent selection and trims split by a cut. Refitting different
+surfaces and general reblending remain open.
+**Pin:** `direct_edit_without_registered_targets`.
 
 ### CF-223 — The custom compute event on document open
 §22.9/§23.1 U-CU2: whether the `customFeatureCompute` event also fires on

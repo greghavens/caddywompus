@@ -9687,16 +9687,9 @@ fn web_without_target_geometry() {
     assert!(comp.computed(id).is_none());
 }
 
-/// CF-222: the four direct-edit families with a feature class (OffsetFaces,
-/// ReplaceFace, ReverseNormal, Remove) have no compute seam — the module
-/// records "the request executes (compute layer — not modelled at this
-/// layer)"; the settled kernel entry points (reverse normal, soft delete,
-/// replace face, local-ops offset/move) resolve geometry the handle-only
-/// state cannot supply.
-/// (MergeFaces has no feature class, so there is no feature to compute.)
+/// Direct edits with unresolved handles have no geometry to publish.
 #[test]
-#[ignore = "needs differential confirmation"]
-fn direct_edit_families_have_no_compute() {
+fn direct_edit_without_registered_targets() {
     use cw_features::{
         OffsetFacesFeatures, RemoveItem, ReplaceFaceFeatures, ReplaceFaceTarget, add_offset_faces,
         add_remove, add_replace_face, add_reverse_normal,
@@ -9722,7 +9715,7 @@ fn direct_edit_families_have_no_compute() {
         comp.roll_to(id).unwrap();
         assert!(
             comp.computed(id).is_none(),
-            "the compute layer models no direct-edit family"
+            "unresolved handles produced geometry"
         );
     }
 }
