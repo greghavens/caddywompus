@@ -411,6 +411,9 @@ fn apply_tool_parameters(p: &mut CamParameters, tool: &Tool, preset_id: Option<&
     let ctx = EditContext::default();
     let mm = |cm: f64| format!("{}mm", crate::sim::format::format_g17(cm * 10.0));
     let _ = p.set_expression("tool_diameter", &mm(tool.geometry.cutter_diameter), ctx);
+    if p.item_by_name("tool_cornerRadius").is_some() {
+        let _ = p.set_expression("tool_cornerRadius", &mm(tool.geometry.corner_radius), ctx);
+    }
     let preset = match preset_id {
         Some(id) => tool.preset_by_id(id),
         None => tool.default_preset(),
@@ -927,7 +930,20 @@ impl CamDocument {
             machine: None,
             parameters: CamParameters::new(
                 "setup",
-                setup_parameter_defs(),
+                {
+                    let mut defs = setup_parameter_defs();
+                    if operation_type == OperationTypes::MillingOperation {
+                        for d in &mut defs {
+                            if matches!(
+                                d.name.as_str(),
+                                "job_stockOffsetTop" | "job_stockOffsetSides"
+                            ) {
+                                d.default_expression = "1mm".into();
+                            }
+                        }
+                    }
+                    defs
+                },
                 Some(&self.user_defaults),
             ),
             is_using_previous_setup_data: false,
@@ -1221,13 +1237,42 @@ impl CamDocument {
         if s.is_container() {
             return Err(bad(format!("'{strategy}' is not an operation strategy")));
         }
+        let mut defs = operation_parameter_defs();
+        if s.name == "face" {
+            for d in &mut defs {
+                match d.name.as_str(){
+                    "stepover"=>d.default_expression="Math.max(0.7 * (tool_diameter - tool_cornerRadius * 2); 0.05 * tool_diameter)".into(),
+                    "maximumStepdown"=>d.default_expression="1mm".into(),
+                    _=>{}
+                }
+            }
+            defs.extend([
+                ParameterDef::length("tool_cornerRadius", "Corner radius", "0"),
+                ParameterDef::length("tolerance", "Tolerance", "0.01"),
+                ParameterDef::float(
+                    "passExtension",
+                    "Pass extension",
+                    Fv::LengthValueType,
+                    "tool_diameter / 2 + tolerance",
+                ),
+                ParameterDef::float(
+                    "entry_verticalRadius",
+                    "Entry radius",
+                    Fv::LengthValueType,
+                    "tool_diameter * 0.1",
+                ),
+                ParameterDef::float(
+                    "exit_verticalRadius",
+                    "Exit radius",
+                    Fv::LengthValueType,
+                    "entry_verticalRadius",
+                ),
+                ParameterDef::boolean("useMultipleDepths", "Multiple depths", false),
+            ]);
+        }
         Ok(OperationInput {
             strategy: s,
-            parameters: CamParameters::new(
-                s.name,
-                operation_parameter_defs(),
-                Some(&self.user_defaults),
-            ),
+            parameters: CamParameters::new(s.name, defs, Some(&self.user_defaults)),
             tool: None,
             tool_preset_id: None,
             reference_tool: None,
@@ -2415,7 +2460,7 @@ impl CamDocument {
             .ok_or_else(|| "the operation is not in a setup".to_string())?;
         let s = &self.objects[&setup];
         let mut model_box: Option<BoundingBox3> = None;
-        for m in s.models.iter().chain(&s.stock_solids) {
+        for m in &s.models {
             if let Some(b) = model.bounding_box(m) {
                 match &mut model_box {
                     Some(acc) => acc.combine(&b),
@@ -2431,10 +2476,21 @@ impl CamDocument {
             len(sp, "job_stockOffsetTop"),
             len(sp, "job_stockOffsetBottom"),
         );
-        let stock = BoundingBox3::new(
-            Point3::new(mbox.min.x - side, mbox.min.y - side, mbox.min.z - bottom),
-            Point3::new(mbox.max.x + side, mbox.max.y + side, mbox.max.z + top),
-        );
+        let stock = if s.stock_mode == SetupStockModes::SolidStock {
+            s.stock_solids
+                .iter()
+                .filter_map(|m| model.bounding_box(m))
+                .reduce(|mut a, b| {
+                    a.combine(&b);
+                    a
+                })
+                .ok_or_else(|| "missing stock solid".to_string())?
+        } else {
+            BoundingBox3::new(
+                Point3::new(mbox.min.x - side, mbox.min.y - side, mbox.min.z - bottom),
+                Point3::new(mbox.max.x + side, mbox.max.y + side, mbox.max.z + top),
+            )
+        };
         let setup_table = sp.table().clone();
         let parents = [&setup_table];
         let o = self.objects.get_mut(&id).expect("op");
@@ -2448,15 +2504,24 @@ impl CamDocument {
             Some(t) => t.geometry.cutter_diameter,
             None => f("tool_diameter"),
         };
+        let face = strategy.name == "face";
+        let retract_height = stock.max.z + f("retractHeight_offset");
+        let bottom_height = (if face { mbox.max.z } else { mbox.min.z }) + f("bottomHeight_offset");
+        let top_height = stock.max.z + f("topHeight_offset");
         Ok(GenerationInput {
             strategy,
             tool_diameter,
             stepover: f("stepover"),
-            stepdown: f("maximumStepdown"),
-            clearance_height: stock.max.z + f("clearanceHeight_offset"),
-            retract_height: stock.max.z + f("retractHeight_offset"),
-            top_height: stock.max.z + f("topHeight_offset"),
-            bottom_height: mbox.min.z + f("bottomHeight_offset"),
+            stepdown: if face && !p.boolean("useMultipleDepths", &parents).unwrap_or(false) {
+                (top_height - bottom_height).max(1e-9)
+            } else {
+                f("maximumStepdown")
+            },
+            clearance_height: (if face { retract_height } else { stock.max.z })
+                + f("clearanceHeight_offset"),
+            retract_height,
+            top_height,
+            bottom_height,
             stock_to_leave: f("stockToLeave"),
             cutting_feed: f("tool_feedCutting"),
             plunge_feed: f("tool_feedPlunge"),
