@@ -20,6 +20,7 @@ pub mod enums;
 pub mod error;
 pub mod events;
 pub mod globals;
+pub mod graph;
 pub mod hosts;
 pub mod javascript;
 pub mod json;
