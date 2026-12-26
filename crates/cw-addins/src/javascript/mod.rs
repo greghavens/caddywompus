@@ -1,9 +1,9 @@
-//! The JavaScript host: programs run as ES modules in the V8 engine.
+//! The TypeScript host checks and emits programs before running them as ES modules in V8.
 //!
-//! One isolate is created on the main thread the first time a program loads and is shared by
+//! A separate compiler isolate runs per load. One runtime isolate is created on the main thread the first time a program loads and is shared by
 //! every program; each program gets its own context (its own global object), so two programs
 //! never see each other's globals. A program's entry file is its main module. Its static
-//! imports are resolved before it runs: a relative or absolute specifier names a file
+//! imports are resolved before it runs. A local specifier names a file in the program
 //! (missing files and import cycles are errors), and the built-in specifiers of
 //! [`crate::typescript::builtin_module`] give generated modules that re-export the global
 //! `cw` object or one namespace of it.
@@ -985,6 +985,15 @@ fn builtin_module_for<'s>(
     let target = builtin_target(scope, builtin)?;
     let names = target.get_own_property_names(scope, v8::GetPropertyNamesArgs::default())?;
     let mut export_names = vec![v8::String::new(scope, "default")?];
+    if matches!(
+        builtin,
+        BuiltinModule::Api {
+            namespace: None,
+            ..
+        }
+    ) {
+        export_names.push(v8::String::new(scope, "cw")?);
+    }
     for index in 0..names.length() {
         let name = names.get_index(scope, index)?;
         export_names.push(name.to_string(scope)?);
@@ -1060,6 +1069,16 @@ fn builtin_evaluation_steps<'s>(
     let target = builtin_target(scope, &builtin)?;
     let default = v8::String::new(scope, "default")?;
     module.set_synthetic_module_export(scope, default, target.into())?;
+    if matches!(
+        builtin,
+        BuiltinModule::Api {
+            namespace: None,
+            ..
+        }
+    ) {
+        let cw = v8::String::new(scope, "cw")?;
+        module.set_synthetic_module_export(scope, cw, target.into())?;
+    }
     let names = target.get_own_property_names(scope, v8::GetPropertyNamesArgs::default())?;
     for index in 0..names.length() {
         let name = names.get_index(scope, index)?.to_string(scope)?;

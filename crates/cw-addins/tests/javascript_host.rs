@@ -62,9 +62,9 @@ fn javascript_programs_run_against_the_class_table() {
             (
                 "Probe.ts",
                 r#"
-import { core } from '@cw/fusion';
+import { core, cw as named } from '@cw/fusion';
 import cwDefault from '@cw/fusion';
-import { twice } from './util.js';
+import { twice } from 'helpers/util.js';
 const record: Record<string, any> = {};
 function attempt(f) {
     try { return ['ok', String(f())]; } catch (e) { return [e.constructor.name, e.message]; }
@@ -72,7 +72,7 @@ function attempt(f) {
 export function run(context) {
     const app = core.Application.get();
     record.objectType = app.objectType;
-    record.sameDefault = cwDefault === cw;
+    record.sameDefault = cwDefault === cw && named === cw;
     record.classType = core.ObjectCollection.classType();
     record.ctor = attempt(() => new core.ObjectCollection());
     const oc = core.ObjectCollection.create();
@@ -103,6 +103,10 @@ export function run(context) {
     cw.autoTerminate = false;
 }
 "#,
+            ),
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"baseUrl":".","paths":{"helpers/*":["*"]}}}"#,
             ),
             (
                 "util.ts",

@@ -14,6 +14,3 @@ export function run(_context: string): void {
     cw.log(failure);
   }
 }
-
-// The host evaluates the module at top level; this starts the program.
-run("");
