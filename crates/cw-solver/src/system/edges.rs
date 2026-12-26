@@ -849,6 +849,29 @@ mod tests {
     }
 
     #[test]
+    fn least_motion_separates_coincident_points_at_a_movable_line_intersection() {
+        let mut s = bodies(5);
+        on_line(&mut s, 1, (0., 0.), 2, (0., 0.), (1., 0.));
+        on_line(&mut s, 1, (0., 0.), 3, (0., 0.), (0., 1.));
+        let h = add(
+            &mut s,
+            Constraint2D::PointPointDistance {
+                geom: pair(0, 1),
+                local1: Local::pt(0., 0.),
+                local2: Local::pt(0., 0.),
+                value: 1.,
+                signed: false,
+                dir: Local::dir(1., 0.),
+            },
+        );
+        let result = s.least_motion_solve_with(Some(h), &[], 0x480002, true, false, 0.0002, true);
+        assert_eq!(result.status, crate::system::ConstraintStatus::Solved);
+        let b = s.body(1).unwrap();
+        assert!((b.x.hypot(b.y) - 1.).abs() < 1e-6);
+        assert!(s.all_constraints_met());
+    }
+
+    #[test]
     fn a_point_symmetry_builds_a_helper_and_a_pair_of_equal_distances() {
         let mut s = bodies(5);
         mirror(&mut s, 0.0);
