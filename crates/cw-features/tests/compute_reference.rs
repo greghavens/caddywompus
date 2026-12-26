@@ -2265,6 +2265,88 @@ mod draft {
     const PLUS_X: [[f64; 3]; 1] = [[1.0, 0.0, 0.0]];
 
     #[test]
+    fn parting_edge_direction_and_hinge() {
+        use cw_features::{
+            DraftPartingCurve, FeatureErrorCode, MovingPartingLineDirections as Direction,
+        };
+        let body = std_box();
+        let bottom = face_where(&body, |p| p.z == 0.);
+        let top = face_where(&body, |p| p.z == 2.);
+        let sides: Vec<_> = body
+            .faces()
+            .into_iter()
+            .filter(|f| *f != bottom && *f != top)
+            .collect();
+        let edges: Vec<_> = body
+            .topology()
+            .loop_edges(body.face(bottom).unwrap().loops[0])
+            .into_iter()
+            .map(DraftPartingCurve::BRepEdge)
+            .collect();
+        let angle = Some(ValueInput::Expression("5 deg".into()));
+        let template = DraftFeatures::create_input(sides, DraftPlane::BRepFace(bottom), false);
+        for direction in [
+            Direction::BothAnglesMovingPartingLineDirection,
+            Direction::AngleAboveMovingPartingLineDirection,
+            Direction::AngleBelowMovingPartingLineDirection,
+        ] {
+            let mut c = Component::new();
+            c.register_body_geometry(BodyId::new(0), body.clone());
+            let mut input = template.clone();
+            input
+                .set_moving_parting_line_draft_feature_type(
+                    edges.clone(),
+                    false,
+                    direction,
+                    angle.clone(),
+                    vec![],
+                )
+                .unwrap();
+            add_draft(&mut c, &input).unwrap();
+            if direction == Direction::AngleAboveMovingPartingLineDirection {
+                check(&bodies(&c)[0].1, true, 32., 64., [6, 12, 8]);
+            } else {
+                check(
+                    &bodies(&c)[0].1,
+                    true,
+                    34.88128273944879,
+                    68.44950599026515,
+                    [6, 12, 8],
+                );
+                check_com(&c, [0., 0., 0.9720757068618]);
+                let w = 2.174977327051848;
+                check_extent(&c, [[-w, -w, 0.], [w, w, 2.]]);
+            }
+        }
+        let mut c = Component::new();
+        c.register_body_geometry(BodyId::new(0), body);
+        let mut input = template;
+        input
+            .set_fixed_parting_line_draft_feature_type(Some(edges), false)
+            .unwrap();
+        input.set_single_angle(false, angle).unwrap();
+        assert_eq!(
+            add_draft(&mut c, &input).unwrap_err().code(),
+            FeatureErrorCode::BadApiCallError
+        );
+        let sketch = c.add_sketch_curve(cw_geom::Curve3D::Line(
+            cw_geom::Line3D::create(Point3::new(-2., -2., 1.), Point3::new(2., -2., 1.)).unwrap(),
+        ));
+        input
+            .set_fixed_parting_line_draft_feature_type(
+                Some(vec![DraftPartingCurve::SketchCurve(sketch)]),
+                false,
+            )
+            .unwrap();
+        assert_eq!(
+            add_draft(&mut c, &input).unwrap_err().code(),
+            FeatureErrorCode::BadApiCallError
+        );
+        check(&bodies(&c)[0].1, true, 32., 64., [6, 12, 8]);
+        assert_eq!(DraftFeatures::new(&c).count(), 0);
+    }
+
+    #[test]
     fn the_sides_lean_out_from_the_bottom() {
         let comp = run(&SIDES, Pull::Bottom, Angles::One(false, "5 deg"), false);
         let b = bodies(&comp);
