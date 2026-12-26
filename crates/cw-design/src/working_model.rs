@@ -11,12 +11,13 @@ use crate::{ComponentKey, Design, DesignError, DesignResult};
 
 /// A design prepared independently of its source. Refresh explicitly with
 /// [`WorkingModel::update`] after the source changes.
+#[derive(Debug)]
 pub struct WorkingModel {
     design: Design,
     link: Option<Link>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct Link {
     key: ComponentKey,
     id: String,
@@ -25,7 +26,7 @@ struct Link {
     layout: Vec<Layout>,
 }
 
-#[derive(PartialEq, Clone)]
+#[derive(PartialEq, Clone, Debug)]
 struct Layout {
     id: String,
     features: Vec<u64>,
@@ -269,7 +270,10 @@ impl WorkingModel {
             return Ok(false);
         }
         let mut fresh = source.derive_model(link.key, link.selection.clone())?;
-        let edits = &self.history()[1..];
+        let edits = self
+            .history()
+            .get(1..)
+            .ok_or_else(|| DesignError::bad_call("missing model base"))?;
         if (!edits.is_empty() || link.selection.is_some())
             && fresh.link.as_ref().is_none_or(|f| f.layout != link.layout)
         {
@@ -283,5 +287,74 @@ impl WorkingModel {
         fresh.design = design;
         *self = fresh;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry::{PrimitiveShape, SketchPlane};
+
+    fn volume(model: &Design, expected: f64) {
+        let solids = model.solid_bodies();
+        assert_eq!(solids.len(), 1);
+        let actual = solids[0].volume(1e-6).expect("closed solid");
+        assert!((actual - expected).abs() < 1e-6, "{actual} vs {expected}");
+    }
+
+    #[test]
+    fn refresh_replays_local_edits_without_changing_the_source() -> DesignResult<()> {
+        let mut source = Design::new_parametric();
+        let root = source.root_component_key();
+        let feature = source.add_primitive(
+            PrimitiveShape::Box,
+            SketchPlane::XY,
+            &["1 cm", "2 cm", "3 cm"],
+            3,
+        )?;
+        let length = source.entry_parameters(feature)[0];
+        let mut model = source.create_working_model(root)?;
+        assert_eq!(model.source_component(), Some(root));
+        assert!(!model.undo()?);
+        assert!(!model.update(&source)?);
+        model.add_scale_bodies(&[0], [0.; 3], "2")?;
+        volume(&source, 6.);
+        volume(&model, 48.);
+        let mut detached = model.duplicate()?;
+        detached.break_link();
+        assert!(detached.update(&source).is_err());
+        source.set_parameter_value(length, 2.)?;
+        assert!(model.update(&source)?);
+        volume(&model, 96.);
+        volume(&detached, 48.);
+        assert!(model.undo()?);
+        volume(&model, 12.);
+        assert!(model.redo()?);
+        source.add_primitive(PrimitiveShape::Sphere, SketchPlane::XY, &["1 cm"], 3)?;
+        assert!(model.update(&source).is_err());
+        volume(&model, 96.);
+        Ok(())
+    }
+
+    #[test]
+    fn selected_component_preserves_profile_geometry_and_omits_siblings() -> DesignResult<()> {
+        let mut d = Design::new_parametric();
+        let root = d.root_component_key();
+        d.add_primitive(PrimitiveShape::Sphere, SketchPlane::XY, &["2 cm"], 3)?;
+        let occ = d.add_new_component(root, IDENTITY)?;
+        let child = d.occurrence_component(occ)?;
+        d.activate_occurrence(occ)?;
+        let sketch = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        d.add_sketch_circle(sketch, [0.; 3], 1.)?;
+        d.add_extrude_simple(sketch, 0, "2 cm", 3)?;
+        d.activate_root_component()?;
+        let child_model = d.create_working_model(child)?;
+        volume(&child_model, 2. * std::f64::consts::PI);
+        assert_eq!(d.create_working_model(root)?.solid_bodies().len(), 2);
+        let selected = d.create_working_model_from_bodies(root, &[0])?;
+        volume(&selected, 4. * std::f64::consts::PI / 3.);
+        assert!(d.create_working_model_from_bodies(root, &[1]).is_err());
+        assert!(d.create_working_model_from_bodies(root, &[0, 0]).is_err());
+        Ok(())
     }
 }
