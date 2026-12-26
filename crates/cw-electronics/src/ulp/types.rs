@@ -968,6 +968,7 @@ pub fn loop_members(t: ObjType) -> &'static [LoopMember] {
                     l("dimensions", T::Dimension),
                     l("frames", T::Frame),
                     l("holes", T::Hole),
+                    l("polyShapes", T::Polygon),
                     l("polygons", T::Polygon),
                     l("rectangles", T::Rectangle),
                     l("texts", T::Text),
@@ -1103,6 +1104,7 @@ pub fn loop_members(t: ObjType) -> &'static [LoopMember] {
             &const {
                 [
                     l("contactrefs", T::ContactRef),
+                    l("polyPours", T::Polygon),
                     l("polygons", T::Polygon),
                     l("vias", T::Via),
                     l("wires", T::Wire),
