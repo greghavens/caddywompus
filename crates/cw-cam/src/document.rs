@@ -16,6 +16,10 @@ use crate::additive::{
     Platform,
     orientation::{self, OptimizedOrientationResults, OrientationSettings},
 };
+use crate::additive::{
+    support::{BarSupportSettings, Mesh},
+    support_mesh::{self, Kind as SupportKind},
+};
 use crate::enums::{
     AutomaticGenerationModes, CAMAdditiveContainerTypes, NoteIconColors, OperationStates,
     OperationTypes, SetupStockModes,
@@ -134,6 +138,8 @@ pub struct CamObject {
     orientation_settings: OrientationSettings,
     build_settings: Option<BuildSettings>,
     build: Option<Build>,
+    support_settings: Option<BarSupportSettings>,
+    supports: Vec<(EntityRef, Mesh)>,
     valid: bool,
     generated_revision: Option<u64>,
     /// Generation counter value stamped when generation last started.
@@ -514,6 +520,8 @@ impl CamDocument {
                 orientation_settings: OrientationSettings::default(),
                 build_settings: None,
                 build: None,
+                support_settings: None,
+                supports: Vec::new(),
                 valid: false,
                 generated_revision: None,
                 generation_stamp: 0,
@@ -1525,6 +1533,7 @@ impl CamDocument {
             return Err(bad("this object cannot be suppressed"));
         }
         self.object_mut(id)?.is_suppressed = v;
+        self.invalidate_affected_builds(id);
         Ok(())
     }
 
@@ -1594,6 +1603,7 @@ impl CamDocument {
                 setup: id,
             });
         }
+        self.invalidate_affected_builds(id);
         let mut doomed = Vec::new();
         self.subtree(id, &mut doomed);
         if let Some(p) = self.objects[&id].parent {
@@ -2084,6 +2094,7 @@ impl CamDocument {
         if skip_valid && self.is_toolpath_valid(id) {
             return true;
         }
+        let mut supports = Vec::new();
         let mut build = None;
         let mut orientation = None;
         let result = if strategy.name == "automatic_orientation" {
@@ -2091,6 +2102,13 @@ impl CamDocument {
                 orientation = Some(result);
                 Toolpath::default()
             })
+        } else if let Some(kind) = SupportKind::strategy(strategy.name) {
+            self.calculate_supports(id, model, kind)
+                .map(|data| {
+                    supports = data;
+                    Toolpath::default()
+                })
+                .map_err(|e| e.message)
         } else if strategy.name == "additive_buildstyle" {
             let parts = self
                 .parent_setup(id)
@@ -2099,7 +2117,40 @@ impl CamDocument {
                 .map_or(&[][..], |s| self.objects[&s].models.as_slice());
             o.build_settings
                 .ok_or_else(|| "missing build settings".to_owned())
-                .and_then(|settings| Build::generate(parts, model, settings).map_err(|e| e.message))
+                .and_then(|settings| {
+                    let mut data =
+                        Build::generate(parts, model, settings).map_err(|e| e.message)?;
+                    let setup = self.parent_setup(id).map_err(|e| e.message)?;
+                    let mut selected = Vec::new();
+                    for op in self
+                        .all_operations(setup)
+                        .into_iter()
+                        .take_while(|&op| op != id)
+                    {
+                        if self.is_effectively_suppressed(op) {
+                            continue;
+                        }
+                        let name = &self.objects[&op].strategy;
+                        if name == "delete_supports" {
+                            selected.clear();
+                        }
+                        if let Some(kind) = SupportKind::strategy(name) {
+                            if self.is_toolpath_valid(op) {
+                                selected.extend(self.objects[&op].supports.clone())
+                            } else {
+                                selected.extend(
+                                    self.calculate_supports(op, model, kind)
+                                        .map_err(|e| e.message)?,
+                                )
+                            }
+                        }
+                    }
+                    for (part, mesh) in selected {
+                        data.add_mesh(part, &mesh, settings)
+                            .map_err(|e| e.message)?;
+                    }
+                    Ok(data)
+                })
                 .map(|data| {
                     build = Some(data);
                     Toolpath::default()
@@ -2112,6 +2163,7 @@ impl CamDocument {
         };
         let revision = model.revision();
         let o = self.objects.get_mut(&id).expect("found");
+        o.supports = supports;
         o.build = build;
         o.orientation = orientation;
         match result {
@@ -2129,6 +2181,87 @@ impl CamDocument {
                 false
             }
         }
+    }
+
+    fn calculate_supports(
+        &self,
+        id: ObjectId,
+        model: &dyn DesignModel,
+        kind: SupportKind,
+    ) -> CamResult<Vec<(EntityRef, Mesh)>> {
+        let setup = self
+            .parent_setup(id)?
+            .ok_or_else(|| bad("support has no setup"))?;
+        let settings = self.objects[&id]
+            .support_settings
+            .unwrap_or_else(|| BarSupportSettings {
+                platform_z: self
+                    .machine(setup)
+                    .and_then(|m| m.platform)
+                    .map_or(0., |(origin, _)| origin[2] * 0.1),
+                ..Default::default()
+            });
+        let mut supports = Vec::new();
+        for part in &self.objects[&setup].models {
+            let (mesh, _) = model
+                .print_mesh(part)
+                .ok_or_else(|| bad("missing support mesh"))?;
+            let geometry = support_mesh::generate(&mesh, kind, &settings)
+                .ok_or_else(|| bad("invalid support geometry"))?;
+            if !geometry.faces.is_empty() {
+                supports.push((part.clone(), geometry))
+            }
+        }
+        Ok(supports)
+    }
+
+    fn invalidate_affected_builds(&mut self, id: ObjectId) {
+        if self.expand(&[id]).iter().any(|op| {
+            let name = &self.objects[op].strategy;
+            SupportKind::strategy(name).is_some() || name == "delete_supports"
+        }) {
+            self.invalidate_support_builds(id)
+        }
+    }
+
+    fn invalidate_support_builds(&mut self, id: ObjectId) {
+        if let Ok(Some(setup)) = self.parent_setup(id) {
+            for op in self.all_operations(Some(setup)) {
+                if let Some(o) = self.objects.get_mut(&op)
+                    && o.build.is_some()
+                {
+                    o.valid = false
+                }
+            }
+        }
+    }
+
+    /// Configure anchor spacing, widths, overhang angle and platform height.
+    pub fn set_support_settings(
+        &mut self,
+        id: ObjectId,
+        settings: BarSupportSettings,
+    ) -> CamResult<()> {
+        let o = self.object_mut(id)?;
+        if SupportKind::strategy(&o.strategy).is_none() {
+            return Err(bad("expected a support operation"));
+        }
+        o.support_settings = Some(settings);
+        o.valid = false;
+        self.invalidate_support_builds(id);
+        Ok(())
+    }
+
+    /// Generated support meshes paired with their parent models.
+    pub fn support_meshes(&self, id: ObjectId) -> Option<&[(EntityRef, Mesh)]> {
+        let o = self.objects.get(&id)?;
+        if !o.valid
+            || self.is_effectively_suppressed(id)
+            || SupportKind::strategy(&o.strategy).is_none()
+        {
+            return None;
+        }
+        Some(&o.supports)
     }
 
     /// Set the slicing and exposure settings for an additive build.

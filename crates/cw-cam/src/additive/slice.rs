@@ -248,20 +248,30 @@ impl Build {
         if parts.is_empty() {
             return Err(CamError::bad_call("empty build"));
         }
-        let mut stacks = Vec::new();
+        let mut build = Self(Vec::new());
         for part in parts {
             let (mesh, _) = model
                 .print_mesh(part)
                 .ok_or_else(|| CamError::bad_call("missing print mesh"))?;
-            let mut stack = slice(&mesh, settings.height, None)?;
-            if let Some((pitch, angle)) = settings.hatch {
-                for layer in &mut stack.layers {
-                    layer.hatch(pitch, angle)?;
-                }
-            }
-            stacks.push((part.clone(), stack));
+            build.add_mesh(part.clone(), &mesh, settings)?;
         }
-        Ok(Self(stacks))
+        Ok(build)
+    }
+
+    pub(crate) fn add_mesh(
+        &mut self,
+        part: crate::model::EntityRef,
+        mesh: &Mesh,
+        settings: BuildSettings,
+    ) -> CamResult<()> {
+        let mut stack = slice(mesh, settings.height, None)?;
+        if let Some((pitch, angle)) = settings.hatch {
+            for layer in &mut stack.layers {
+                layer.hatch(pitch, angle)?;
+            }
+        }
+        self.0.push((part, stack));
+        Ok(())
     }
 
     /// Export the stack with default part labels. Keep design object paths local.
