@@ -21,6 +21,8 @@ const SWITCHES: &[&str] = &[
 pub struct Launch {
     switches: BTreeSet<&'static str>,
     pub files: Vec<PathBuf>,
+    /// Indices of local recipe archives in the ordered file list.
+    pub recipes: BTreeSet<usize>,
     pub unknown: Vec<String>,
     pub ambiguous: Vec<String>,
 }
@@ -34,20 +36,24 @@ fn local_file(text: &str) -> Option<PathBuf> {
     (path.is_absolute() && !path.as_os_str().as_encoded_bytes().contains(&0)).then_some(path)
 }
 
-fn target(arg: &str) -> Option<PathBuf> {
+fn target(arg: &str) -> Option<(PathBuf, bool)> {
     if let Some((scheme, body)) = arg.split_once("://") {
         if scheme.eq_ignore_ascii_case("file") {
-            return local_file(arg);
+            return local_file(arg).map(|path| (path, false));
         }
         if !scheme.eq_ignore_ascii_case("fusion360") {
             return None;
         }
         let mut open = false;
+        let mut recipe = false;
         let mut file = None;
         for pair in body.trim_start_matches('?').split('&') {
             let (key, value) = pair.split_once('=')?;
             if key.eq_ignore_ascii_case("command") {
                 open = value.eq_ignore_ascii_case("open")
+            }
+            if key.eq_ignore_ascii_case("privateInfo") {
+                recipe = url::form_urlencoded::parse(pair.as_bytes()).next()?.1 == "Tinkercad";
             }
             if key.eq_ignore_ascii_case("file") {
                 if file.is_some() {
@@ -59,9 +65,13 @@ fn target(arg: &str) -> Option<PathBuf> {
                 });
             }
         }
-        return if open { file } else { None };
+        return if open {
+            file.map(|path| (path, recipe))
+        } else {
+            None
+        };
     }
-    (!arg.is_empty()).then(|| PathBuf::from(arg))
+    (!arg.is_empty()).then(|| (PathBuf::from(arg), false))
 }
 
 impl Launch {
@@ -106,7 +116,10 @@ impl Launch {
                 } else {
                     out.unknown.push(arg.clone());
                 }
-            } else if let Some(path) = target(arg) {
+            } else if let Some((path, recipe)) = target(arg) {
+                if recipe {
+                    out.recipes.insert(out.files.len());
+                }
                 out.files.push(path);
             } else {
                 out.unknown.push(arg.clone());
@@ -255,6 +268,23 @@ impl Startup {
     pub fn ready(&self, dir: &Path) -> std::io::Result<()> {
         save(dir, 0)
     }
+}
+
+#[test]
+fn recipe_requests_are_local_and_scoped_to_one_open() {
+    let launch = Launch::parse(
+        &[
+            "model.zip".into(),
+            "fusion360://command=open&privateInfo=Tinkercad&file=file%3A%2F%2F%2Fpart.zip".into(),
+            "fusion360://command=open&privateInfo=Tinkercad&file=https://example.org/file.zip"
+                .into(),
+            "fusion360://command=open&privateInfo=tinkercad&file=file:///part.zip".into(),
+        ],
+        false,
+    );
+    assert_eq!(launch.files.len(), 3);
+    assert_eq!(launch.recipes, BTreeSet::from([1]));
+    assert_eq!(launch.unknown.len(), 1);
 }
 
 #[cfg(test)]
