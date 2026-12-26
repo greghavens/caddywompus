@@ -2241,6 +2241,7 @@ dependencies = [
  "cw-math",
  "cw-sab",
  "cw-zip",
+ "earcutr",
  "lzma-rs",
  "proptest",
  "serde",

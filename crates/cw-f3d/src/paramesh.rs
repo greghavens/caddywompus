@@ -122,13 +122,89 @@ fn legacy_index(value: &Value, count: usize) -> Result<u32> {
     }
 }
 
+/// The polygon stream holds a face count and one length-prefixed index
+/// list per face. Project on the dominant plane of the area normal so a
+/// vertical or concave face can be triangulated without changing winding.
+fn legacy_polygons(
+    raw: &[Value],
+    vertices: &[[f32; 3]],
+    triangles: &mut Vec<[u32; 3]>,
+) -> Result<()> {
+    if raw.is_empty() {
+        return Ok(());
+    }
+    let mut data = raw;
+    let read_count = |data: &mut &[Value]| -> Result<usize> {
+        let Some((Value::U32(n), rest)) = data.split_first() else {
+            return Err(invalid("missing legacy polygon count"));
+        };
+        *data = rest;
+        Ok(*n as usize)
+    };
+    let count = read_count(&mut data)?;
+    for _ in 0..count {
+        let n = read_count(&mut data)?;
+        if n < 3 || n > data.len() {
+            return Err(invalid("invalid legacy polygon size"));
+        }
+        let (face, rest) = data.split_at(n);
+        data = rest;
+        let ids = face
+            .iter()
+            .map(|v| legacy_index(v, vertices.len()))
+            .collect::<Result<Vec<_>>>()?;
+        let point = |i: u32| vertices[i as usize].map(f64::from);
+        let mut normal = [0f64; 3];
+        for (&a, &b) in ids.iter().zip(ids.iter().cycle().skip(1)) {
+            let (p, q) = (point(a), point(b));
+            for (i, v) in normal.iter_mut().enumerate() {
+                let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+                *v += (p[j] - q[j]) * (p[k] + q[k]);
+            }
+        }
+        let axis = if normal[0].abs() >= normal[1].abs() {
+            0
+        } else {
+            1
+        };
+        let axis = if normal[axis].abs() >= normal[2].abs() {
+            axis
+        } else {
+            2
+        };
+        if normal[axis] == 0. {
+            return Err(invalid("degenerate legacy polygon"));
+        }
+        let coords: Vec<_> = ids
+            .iter()
+            .flat_map(|&i| {
+                let p = point(i);
+                [p[(axis + 1) % 3], p[(axis + 2) % 3]]
+            })
+            .collect();
+        let indices =
+            earcutr::earcut(&coords, &[], 2).map_err(|_| invalid("invalid legacy polygon"))?;
+        if indices.len() / 3 != n - 2 {
+            return Err(invalid("incomplete legacy polygon triangulation"));
+        }
+        for &[a, b, c] in indices.as_chunks::<3>().0 {
+            let (b, c) = if normal[axis] < 0. { (c, b) } else { (b, c) };
+            triangles.push([ids[a], ids[b], ids[c]]);
+        }
+    }
+    if !data.is_empty() {
+        return Err(invalid("trailing legacy polygon data"));
+    }
+    Ok(())
+}
+
 impl ParaMesh {
     /// Extract local geometry from an inline mesh body after member migration.
     /// Body transforms are separate from the stored vertices. Other records return `None`.
     ///
     /// # Errors
     /// Rejects inconsistent arrays, invalid indices, non-finite coordinates and
-    /// polygon runs whose triangulation is unknown.
+    /// malformed or degenerate polygon runs.
     pub fn from_legacy_body(record: &MigratedRecord) -> Result<Option<Self>> {
         let Some(body) = record.part(LEGACY_MESH_BODY) else {
             return Ok(None);
@@ -145,9 +221,7 @@ impl ParaMesh {
             1 => 2,
             _ => return Err(invalid("unknown legacy facet version")),
         };
-        if !legacy_array(faces, start + 3, start)?.is_empty() {
-            return Err(invalid("unsupported legacy polygons"));
-        }
+        let polygons = legacy_array(faces, start + 3, start)?;
         let quads = legacy_array(faces, start + 4, start + 1)?;
         let tris = legacy_array(faces, start + 5, start + 2)?;
         if !xyz.len().is_multiple_of(3)
@@ -175,6 +249,7 @@ impl ParaMesh {
         for [a, b, c] in tris.as_chunks::<3>().0 {
             triangles.push([index(a)?, index(b)?, index(c)?]);
         }
+        legacy_polygons(polygons, &vertices, &mut triangles)?;
         for [a, b, c, d] in quads.as_chunks::<4>().0 {
             let (a, b, c, d) = (index(a)?, index(b)?, index(c)?, index(d)?);
             triangles.extend([[a, b, c], [a, c, d]]);
@@ -307,6 +382,36 @@ mod tests {
             .collect();
         stream(&mut blob, b"\x82\xa1D\x03\xa1T\x03", &vertices);
         blob
+    }
+
+    #[test]
+    fn concave_legacy_polygons_preserve_both_windings_in_a_vertical_plane() {
+        let vertices = [[0., 0.], [2., 0.], [2., 2.], [1., 0.5], [0., 2.]].map(|[y, z]| [3., y, z]);
+        let raw = [2, 5, 0, 1, 2, 3, 4, 5, 4, 3, 2, 1, 0].map(Value::U32);
+        let mut triangles = Vec::new();
+        legacy_polygons(&raw, &vertices, &mut triangles).unwrap();
+        assert_eq!(triangles.len(), 6);
+        for (face, sign) in triangles.chunks_exact(3).zip([1., -1.]) {
+            let mut area = 0.;
+            for tri in face {
+                let [a, b, c] = tri.map(|i| vertices[i as usize]);
+                let twice = (b[1] - a[1]) * (c[2] - a[2]) - (c[1] - a[1]) * (b[2] - a[2]);
+                assert!(twice * sign > 0.);
+                area += twice / 2.;
+            }
+            assert_eq!(area, sign * 2.5);
+        }
+        for prefix in 1..raw.len() {
+            assert!(legacy_polygons(&raw[..prefix], &vertices, &mut Vec::new()).is_err());
+        }
+        for bad in [
+            [0, 3, 0, 1, 2],
+            [1, 3, 0, 1, 5],
+            [1, 3, 0, 1, 0],
+            [1, u32::MAX, 0, 1, 2],
+        ] {
+            assert!(legacy_polygons(&bad.map(Value::U32), &vertices, &mut Vec::new()).is_err());
+        }
     }
 
     #[test]

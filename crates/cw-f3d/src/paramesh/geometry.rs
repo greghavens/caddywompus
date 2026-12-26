@@ -132,9 +132,10 @@ fn groups(body: &MigratedPart, count: usize) -> Result<(Vec<u32>, usize)> {
     } else {
         legacy_array(faces, 0, 1)?
     };
-    let triangles = count
-        .checked_sub(2 * quads)
-        .ok_or_else(|| invalid("invalid quad count"))?;
+    let triangles = legacy_array(faces, start + 5, start + 2)?.len() / 3;
+    if triangles + 2 * quads > count {
+        return Err(invalid("invalid legacy facet count"));
+    }
     let mut groups = expand_runs(raw, triangles)?;
     groups.resize(count, 0);
     Ok((groups, quads))
