@@ -53,6 +53,7 @@
 // (`SweepAxisSource`) over `SketchCurveId` and a `ConstructionAxisId`
 // handle.
 
+mod compute;
 use crate::assembly::OccurrenceId;
 use crate::component::Component;
 use crate::error::{FeatureError, record_feature_error};
@@ -983,7 +984,9 @@ fn path_sides(comp: &Component, profile: Option<&SweepProfile>, path: &Path) -> 
     };
     let (Some((origin, normal)), Some((start, end))) = (
         profile_plane(comp, profile),
-        crate::paths::path_end_points(path),
+        crate::path_eval::PathEval::new(comp, path)
+            .and_then(|p| Some((p.at(0.)?.0, p.at(p.total)?.0)))
+            .or_else(|| crate::paths::path_end_points(path)),
     ) else {
         return ahead_only;
     };
@@ -1659,6 +1662,8 @@ fn create_sweep(
     // (code 3).
     comp.check_occurrence_inputs(&input.creation_occurrence)?;
 
+    let inputs = crate::body_ops::InputSnapshot::capture_all(comp);
+    let planned = compute::plan(comp, &inputs, input)?;
     // The six parameters in SWEEP_ROLES order. The path fractions are
     // unitless and written as generated from their values: distanceOne goes
     // to the side ahead of the profile (behind when nothing is ahead), and
@@ -1706,15 +1711,52 @@ fn create_sweep(
     if comp.is_parametric_component() {
         let state = SweepState::new(input, &param_ids, sides);
         comp.set_sweep_state(id, state);
+        comp.set_feature_inputs(id, inputs);
     }
+    crate::body_ops::apply_planned(comp, id, planned)?;
 
     Ok(id)
+}
+
+pub(crate) fn recompute(comp: &mut Component, id: FeatureId) {
+    crate::body_ops::recompute_with(comp, id, |comp, inputs| {
+        let Some(state) = comp.sweep_state(id) else {
+            return Ok(None);
+        };
+        let read = |p| {
+            comp.params()
+                .value(p, comp.document_units())
+                .map(ValueInput::Real)
+        };
+        let input = SweepFeatureInput {
+            operation: state.operation,
+            path: state.path.clone(),
+            profile: state.profile.clone(),
+            is_solid: state.is_solid,
+            orientation: state.orientation,
+            guide_rail: state.guide_rail.clone(),
+            guide_surfaces: state.guide_surfaces.clone(),
+            solid_body: state.solid_body,
+            participant_bodies: state.participant_bodies.clone(),
+            distance_one: read(if state.sides.ahead {
+                state.along_distance
+            } else {
+                state.against_distance
+            })?,
+            distance_two: read(state.against_distance)?,
+            twist_angle: read(state.twist_angle)?,
+            taper_angle: read(state.taper_angle)?,
+            ..SweepFeatureInput::default()
+        };
+        compute::plan(comp, inputs, &input)
+    });
 }
 
 fn mark_recompute(comp: &mut Component, id: FeatureId) {
     if let Some(f) = comp.feature_mut(id) {
         f.recompute_pending = true;
     }
+    recompute(comp, id);
 }
 
 // ---------------------------------------------------------------------------
