@@ -8,6 +8,13 @@ pub struct Prompt {
     program: Option<JavaScriptProgram>,
     history: String,
 }
+impl std::fmt::Debug for Prompt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Prompt")
+            .field("loaded", &self.program.is_some())
+            .finish_non_exhaustive()
+    }
+}
 impl Prompt {
     /// Execute one input and publish its output through the palette's result observer.
     pub fn execute_line(
@@ -75,6 +82,22 @@ impl Prompt {
         let value = with_active(state, || {
             let result = v8::Script::compile(scope, source, None)?.run(scope)?;
             scope.perform_microtask_checkpoint();
+            if let Ok(promise) = v8::Local::<v8::Promise>::try_from(result) {
+                if promise.state() == v8::PromiseState::Rejected {
+                    let reason = promise.result(scope);
+                    scope.throw_exception(reason);
+                    return None;
+                }
+                if promise.state() == v8::PromiseState::Pending {
+                    throw_script(
+                        scope,
+                        &ScriptException::Type(
+                            "Background execution is unavailable in the prompt".into(),
+                        ),
+                    );
+                    return None;
+                }
+            }
             if result.is_undefined() {
                 let text = state.result.borrow();
                 Some(if *text == previous {

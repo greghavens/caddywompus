@@ -52,6 +52,14 @@ pub(super) fn schedule(
     mut rv: v8::ReturnValue<v8::Value>,
 ) {
     let Some(state) = active() else { return };
+    if state.prompt_log.borrow().is_some() {
+        return throw_script(
+            scope,
+            &super::ScriptException::Type(
+                "Background execution is unavailable in the prompt".into(),
+            ),
+        );
+    }
     let callback = v8::Local::<v8::Function>::try_from(args.get(0));
     let delay = args.get(1);
     let millis = match crate::typescript::timer_delay(
