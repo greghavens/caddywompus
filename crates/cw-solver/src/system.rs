@@ -2086,8 +2086,8 @@ impl ConstraintSystem {
                     let turn = (-p1).atan2(p0) - body.angle;
                     let turn = (turn + pi).rem_euclid(2.0 * pi) - pi;
                     body.angle += turn;
-                    // The solved rotation is re-orthogonalised to unit length.
-                    body.norm = 1.0;
+                    // A scalable pattern stores its radial scale in the rotation pair.
+                    body.norm = if body.scalable { p0.hypot(p1) } else { 1.0 };
                 }
                 Unknown::X(b) => self.any_body_mut(b).x = st.poses[b][2],
                 Unknown::Y(b) => self.any_body_mut(b).y = st.poses[b][3],
@@ -2324,7 +2324,7 @@ impl ConstraintSystem {
             if st.translation_dof > 1 {
                 unknowns.push(Unknown::Y(b));
             }
-            if rotates {
+            if rotates && !self.any_body(b).scalable {
                 rows.push(RowItem::Norm(b));
             }
             for &i in &by_seq {
@@ -3280,8 +3280,8 @@ impl ConstraintSystem {
             .unknowns
             .iter()
             .filter_map(|&u| match u {
-                Unknown::P0(b) => Some(Unknown::Angle(b)),
-                Unknown::P1(_) => None,
+                Unknown::P0(b) if !self.any_body(b).scalable => Some(Unknown::Angle(b)),
+                Unknown::P1(b) if !self.any_body(b).scalable => None,
                 other => Some(other),
             })
             .collect();
@@ -4789,6 +4789,9 @@ impl AttemptProblem for SystemProblem<'_> {
         let unknowns = &self.layout.unknowns;
         for (i, &u) in unknowns.iter().enumerate() {
             let Unknown::P0(b) = u else { continue };
+            if self.system.any_body(b).scalable {
+                continue;
+            }
             let Some(j) = unknowns.iter().position(|&v| v == Unknown::P1(b)) else {
                 continue;
             };

@@ -123,8 +123,7 @@ impl ConstraintSystem {
     /// A member on the centre's body sitting on the centre makes the pattern collapse
     /// (see [`Self::build_centre_pattern`]).
     ///
-    /// Not modelled yet: a pattern driven by a dimension variable, and a helper that
-    /// scales (it stays rigid).
+    /// For a variable angle see [`Self::add_driven_circular_point_pattern`].
     pub fn add_circular_point_pattern(
         &mut self,
         members: &[(usize, Local)],
@@ -327,26 +326,17 @@ impl ConstraintSystem {
         if !g.built {
             return true;
         }
-        if g.var.is_some() {
-            return false;
-        }
         let pinned = self.radius_pinned(&g);
         let helper = g
             .helper
             .and_then(|k| self.helpers.iter().position(|h| h.key == k));
         let radii_fixed = self.solve_mode & super::solve_mode::RADII_AS_FIXED != 0;
-        if !radii_fixed || !Self::scale_allowed(&g) {
-            if let Some(i) = helper
-                && self.helpers[i].body.scalable == pinned
-            {
-                self.helpers[i].body.scalable = !pinned;
-            }
-            return false;
-        }
-        if let Some(i) = helper
-            && self.helpers[i].body.scalable == pinned
-        {
+        // Rebuild the slots at the current radius when switching to a rigid helper.
+        if helper.is_some_and(|i| self.helpers[i].body.scalable == pinned) {
             return true;
+        }
+        if !radii_fixed || !Self::scale_allowed(&g) {
+            return false;
         }
         let first_fixed = g.members.iter().position(|&(b, _)| self.fixed_body(b));
         if let Some(f) = first_fixed
@@ -388,9 +378,6 @@ impl ConstraintSystem {
     /// the first member, each member at its slot of that circle (turned by
     /// `(order[k] − order[first])·v` from the helper's x axis, the slot difference taken
     /// as an unsigned 32-bit number), the centre coincident with the helper's centre.
-    ///
-    /// Not modelled: a radius left to the solve when the pattern may scale (the circle
-    /// keeps the radius it was built with).
     fn build_driven_pattern(&mut self, gi: usize) {
         let owner = GROUP_BASE + gi;
         self.helpers.retain(|h| h.owner != owner);
@@ -413,8 +400,10 @@ impl ConstraintSystem {
             .chain(std::iter::once(g.centre.0))
             .collect();
         self.set_stands_for(key, &stands);
+        let pinned = self.radius_pinned(&g);
         if let Some(h) = self.helpers.iter_mut().find(|h| h.key == key) {
             h.group = true;
+            h.body.scalable = !pinned;
         }
         let hb = HELPER_BASE + key;
         let k0 = g.order[g.first];
@@ -450,7 +439,7 @@ impl ConstraintSystem {
         ));
         let gm = &mut self.patterns[gi];
         gm.built = true;
-        gm.radius = d;
+        gm.radius = if pinned { d } else { -1.0 };
         gm.helper = Some(key);
         gm.children = children;
     }
@@ -879,6 +868,58 @@ mod tests {
 
     fn members() -> Vec<(usize, Local)> {
         (1..=3).map(|b| (b, Local::pt(0.0, 0.0))).collect()
+    }
+
+    #[test]
+    fn scalable_circles_follow_radius_edits_with_constant_or_driven_angles() {
+        for driven in [false, true] {
+            let mut s = three_points();
+            let o = Local::pt(0.0, 0.0);
+            let angle = std::f64::consts::TAU / 3.0;
+            if driven {
+                let (v, _) = s.equations_mut().create_variable("a", angle);
+                s.equations_mut().add_equation("a = 2.0").unwrap();
+                s.add_driven_circular_point_pattern(
+                    &members(),
+                    0,
+                    o,
+                    angle,
+                    None,
+                    true,
+                    DimVar::Host(v),
+                )
+                .unwrap();
+            } else {
+                s.add_circular_point_pattern(&members(), 0, o, angle, None, true)
+                    .unwrap();
+            }
+            let h = s
+                .add_constraint(Constraint2D::PointPointDistance {
+                    geom: BodyPair {
+                        body_a: Some(0),
+                        body_b: Some(1),
+                    },
+                    local1: o,
+                    local2: o,
+                    value: 3.0,
+                    signed: false,
+                    dir: Local::pt(1.0, 0.0),
+                })
+                .unwrap();
+            for radius in [3.0, 1.25, 1.25] {
+                s.set_value(h.id, radius).unwrap();
+                s.solve().unwrap();
+                let (x, y) = world(&s, 1);
+                for b in 1..=3 {
+                    let a = y.atan2(x) + (b - 1) as f64 * if driven { 2.0 } else { angle };
+                    let (u, v) = world(&s, b);
+                    assert!(
+                        (u - radius * a.cos()).hypot(v - radius * a.sin()) < 1e-6,
+                        "driven={driven}, radius={radius}, member={b}, ({u},{v})"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
