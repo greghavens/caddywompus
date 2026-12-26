@@ -812,6 +812,17 @@ impl Design {
         if names.is_empty() {
             return overrides;
         }
+        for (index, key) in self.solid_body_keys() {
+            if let Some(name) = names.get(&AppearanceOwner::Body(key.source(), key.ordinal())) {
+                overrides.insert(index, name.as_str());
+            }
+        }
+        overrides
+    }
+
+    /// Indices in solid_bodies that can be matched to native history bodies.
+    pub fn solid_body_keys(&self) -> BTreeMap<usize, crate::types::BodyKey> {
+        let mut matched = BTreeMap::new();
         let mut positions = BTreeMap::<u64, Vec<usize>>::new();
         for (index, c) in self.built_bodies().1.iter().enumerate() {
             positions.entry(*c).or_default().push(index);
@@ -820,7 +831,7 @@ impl Design {
         for b in self.state().bodies() {
             keys.entry(b.component)
                 .or_default()
-                .push(AppearanceOwner::Body(b.source, b.ordinal));
+                .push(self.body_key(b.source, b.ordinal));
         }
         for (component, indices) in positions {
             let Some(owners) = keys.get(&component) else {
@@ -828,13 +839,11 @@ impl Design {
             };
             if owners.len() == indices.len() {
                 for (index, key) in indices.into_iter().zip(owners) {
-                    if let Some(name) = names.get(key) {
-                        overrides.insert(index, name.as_str());
-                    }
+                    matched.insert(index, *key);
                 }
             }
         }
-        overrides
+        matched
     }
 
     fn built_bodies(&self) -> (std::rc::Rc<Vec<BRepBody>>, std::rc::Rc<Vec<u64>>) {
