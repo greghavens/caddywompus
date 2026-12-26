@@ -55,6 +55,8 @@ pub enum AttributeTarget {
     ContactSet(ContactSetKey),
     /// An assembly constraint.
     Constraint(ConstraintKey),
+    /// A native body, shared by all of its occurrences.
+    Body(BodyKey),
     /// A B-Rep face of a body, by its id within the body (a face seen through an
     /// occurrence carries the attributes of its native face).
     Face {
@@ -98,6 +100,8 @@ pub enum StoredOwner {
     ContactSet(u64),
     /// An assembly constraint: its set and its id.
     Constraint(u64, u64),
+    /// The source entry and ordinal of a native body.
+    Body(u64, u32),
     /// A B-Rep face or edge: the saved naming tag that names it.
     Topology(Vec<u8>),
     /// A B-Rep face or edge of a body whose compute tracks naming: whether it is an edge,
@@ -384,6 +388,10 @@ impl Design {
                 }
                 StoredOwner::ContactSet(s.index)
             }
+            AttributeTarget::Body(body) => {
+                self.body_check(*body).map_err(invalid)?;
+                StoredOwner::Body(body.source(), body.ordinal())
+            }
             AttributeTarget::Face { body, id } => {
                 self.body_check(*body).map_err(invalid)?;
                 match self.reported_tag(*body, false, *id) {
@@ -457,6 +465,11 @@ impl Design {
                         design: state.uid,
                         index: *i,
                     }))
+            }
+            StoredOwner::Body(source, ordinal) => {
+                let body = self.body_key(*source, *ordinal);
+                self.body_check(body).ok()?;
+                Some(AttributeTarget::Body(body))
             }
             StoredOwner::Topology(tag) => {
                 let (source, ordinal, id, kind) = named_entity(tag)?;
