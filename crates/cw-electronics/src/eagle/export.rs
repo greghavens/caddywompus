@@ -734,3 +734,120 @@ fn converted(src: &EagleFile, kind: DrawingKind) -> Result<XmlDocument, EcadErro
     convert_nodes(d, stop)?;
     Ok(doc)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn drawing(body: &str) -> EagleFile {
+        EagleFile::parse(&format!(
+            r#"<eagle version="7.1.0"><drawing><settings/><layers/>{body}</drawing></eagle>"#
+        ))
+        .unwrap()
+    }
+    #[test]
+    fn board_manager_defers_validation_and_exports_a_copy() {
+        let file = drawing(
+            r#"<board><designrules><param name="mlViaStopLimit" value="5mil"/><param name="maxErrors" value="30"/></designrules><signals><signal name="X"><via drill="0.81"/><via drill="0.127"/></signal></signals></board>"#,
+        );
+        let manager = file.export_manager();
+        assert!(manager.create_eagle_sch_export_options("x").is_none());
+        let mut options = manager.create_eagle_brd_export_options("").unwrap();
+        assert_eq!(manager.execute(&options).unwrap_err().code(), 2);
+        options.output_path = std::env::temp_dir().join(format!(
+            "exchange-{}-{}.brd",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        assert!(manager.execute(&options).unwrap());
+        let out = EagleFile::load(&options.output_path).unwrap();
+        std::fs::remove_file(&options.output_path).unwrap();
+        assert_eq!(out.version(), "9.7.0");
+        assert_eq!(file.version(), "7.1.0");
+        let settings = out
+            .drawing()
+            .unwrap()
+            .path(&["settings", "drillsymbolsettings"])
+            .unwrap();
+        assert!(
+            settings
+                .children_named("drill")
+                .any(|n| n.attr("diameter") == Some("259200"))
+        );
+        let vias: Vec<_> = out
+            .board()
+            .unwrap()
+            .path(&["signals", "signal"])
+            .unwrap()
+            .children_named("via")
+            .map(|v| v.attr("alwaysstop"))
+            .collect();
+        assert_eq!(vias, [Some("yes"), None]);
+        assert!(!file.to_text("\n").contains("alwaysstop"));
+    }
+    #[test]
+    fn library_attributes_and_stroke_centre() {
+        let file = drawing(
+            r#"<library><packages><package name="PAD"><polygonshape layer="39"><polygonoutlinesegments>
+ <vertex x="0" y="0"/><vertex x="2" y="0"/><vertex x="2" y="1"/><vertex x="0" y="1"/><vertex x="0" y="0"/>
+ </polygonoutlinesegments></polygonshape></package></packages>
+ <atts><att name="PART"/><att name="SIZE"/></atts><att_values><att_value name="PART" value="C"/></att_values>
+ <devicesets><deviceset name="A"><att_values><att_value name="SIZE" value="large"/></att_values>
+ <devices><device name="Z"><att_sets><att_set name="X"><att_value name="SIZE" value="small"/></att_set></att_sets></device></devices>
+ </deviceset></devicesets></library>"#,
+        );
+        let doc = converted(&file, DrawingKind::Library).unwrap();
+        let poly = doc
+            .root
+            .path(&["drawing", "library", "packages", "package", "polygon"])
+            .unwrap();
+        let points: Vec<_> = poly
+            .elements()
+            .map(|p| (p.attr("x").unwrap(), p.attr("y").unwrap()))
+            .collect();
+        assert_eq!(
+            points,
+            [
+                ("0.0762", "0.0762"),
+                ("1.9238", "0.0762"),
+                ("1.9238", "0.9238"),
+                ("0.0762", "0.9238")
+            ]
+        );
+        let attrs: Vec<_> = doc
+            .root
+            .descendants()
+            .into_iter()
+            .filter(|v| v.name == "attribute")
+            .map(|v| v.attr("value"))
+            .collect();
+        assert_eq!(attrs, [Some("C"), Some("small")]);
+    }
+    #[test]
+    fn legacy_schematic_labels_follow_the_gate() {
+        let file = drawing(
+            r#"<schematic><libraries><library name="L"><symbols><symbol name="S"><text x="1" y="2" size="1" layer="95">&gt;NAME</text></symbol></symbols>
+ <devicesets><deviceset name="D"><gates><gate name="G" symbol="S"/></gates></deviceset></devicesets></library></libraries>
+ <parts><part name="R" library="L" deviceset="D"/></parts><sheets><sheet><instances><instance part="R" gate="G" x="5" y="3" rot="MR90"/></instances></sheet></sheets></schematic>"#,
+        );
+        let doc = converted(&file, DrawingKind::Schematic).unwrap();
+        let a = doc
+            .root
+            .path(&[
+                "drawing",
+                "schematic",
+                "sheets",
+                "sheet",
+                "instances",
+                "instance",
+                "attribute",
+            ])
+            .unwrap();
+        assert_eq!(
+            (a.attr("x"), a.attr("y"), a.attr("rot")),
+            (Some("7"), Some("4"), Some("MR90"))
+        );
+    }
+}
