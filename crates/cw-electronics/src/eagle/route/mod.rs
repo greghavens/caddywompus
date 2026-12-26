@@ -1,5 +1,6 @@
 //! Local board routing in integer drawing units. Only complete routes are
 //! appended to the signal. Existing copper is preserved.
+mod connect;
 mod search;
 mod space;
 use super::{
@@ -173,7 +174,7 @@ impl EagleFile {
         opt.check(board)?;
         let signal = named(board, "signals", Some(name)).ok_or_else(|| err("unknown signal"))?;
         let (start, end) = (pin(board, signal, from)?, pin(board, signal, to)?);
-        if from == to {
+        if from == to || connect::Graph::new(board, signal).joined(start, end) {
             return Ok(0);
         }
         let space = Space::new(board, signal, opt.clearance);
@@ -186,6 +187,85 @@ impl EagleFile {
             .elements_mut()
             .find(|s| s.attr("name") == Some(name))
             .unwrap();
-        write_path(target, &path, &opt)
+        let count = write_path(target, &path, &opt)?;
+        target.children.retain(|node| {
+            if let Node::Element(w) = node
+                && w.name == "wire"
+                && w.attr("layer") == Some("19")
+            {
+                let [a, b] = connect::ends(w);
+                return !(a == start.at && b == end.at || b == start.at && a == end.at);
+            }
+            true
+        });
+        Ok(count)
     }
 }
+
+impl EagleFile {
+    /// Connect the remaining contact groups of a signal, trying shorter
+    /// connections first. All edits are discarded if a group is unreachable.
+    pub fn quick_route_signal(&mut self, name: &str, opt: Options) -> Result<usize> {
+        let board = self.board().ok_or_else(|| err("expected a board"))?;
+        opt.check(board)?;
+        let net = named(board, "signals", Some(name)).ok_or_else(|| err("unknown signal"))?;
+        let contacts = net
+            .children_named("contactref")
+            .map(|r| Contact {
+                element: r.attr("element").unwrap_or_default(),
+                pad: r.attr("pad").unwrap_or_default(),
+            })
+            .collect::<Vec<_>>();
+        let pins = contacts
+            .iter()
+            .map(|&c| pin(board, net, c))
+            .collect::<Result<Vec<_>>>()?;
+        if pins.len() < 2 {
+            return Ok(0);
+        }
+        let mut work = self.clone();
+        let mut count = 0;
+        loop {
+            let board = work.board().unwrap();
+            let net = named(board, "signals", Some(name)).unwrap();
+            let graph = connect::Graph::new(board, net);
+            let connected: Vec<_> = pins.iter().map(|&p| graph.joined(pins[0], p)).collect();
+            if connected.iter().all(|b| *b) {
+                break;
+            }
+            let mut candidates = vec![];
+            for (i, a) in pins.iter().enumerate().filter(|(i, _)| connected[*i]) {
+                let mut nearest = None;
+                for (k, b) in pins.iter().enumerate().filter(|(i, _)| !connected[*i]) {
+                    let dx = i64::from(a.at.0 - b.at.0);
+                    let dy = i64::from(a.at.1 - b.at.1);
+                    let key = (dx * dx + dy * dy, i, k);
+                    if nearest.is_none_or(|p| key < p) {
+                        nearest = Some(key)
+                    }
+                }
+                candidates.extend(nearest)
+            }
+            candidates.sort_unstable();
+            let mut added = false;
+            for (_, i, k) in candidates {
+                if let Ok(n) = work.quick_route(name, contacts[i], contacts[k], opt)
+                    && n > 0
+                {
+                    count += n;
+                    added = true;
+                    break;
+                }
+            }
+            if !added {
+                return Err(err("unreachable signal contact"));
+            }
+        }
+        if count > 0 {
+            *self = work
+        }
+        Ok(count)
+    }
+}
+#[cfg(test)]
+mod tests;
