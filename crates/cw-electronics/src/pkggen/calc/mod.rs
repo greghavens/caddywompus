@@ -568,6 +568,7 @@ mod discrete;
 mod pair;
 mod perimeter;
 pub mod sod;
+mod sot;
 
 /// The calculator of a package type.
 pub fn calculator(pkg_type: &str) -> GenResult<Box<dyn Calculator>> {
@@ -580,6 +581,7 @@ pub fn calculator(pkg_type: &str) -> GenResult<Box<dyn Calculator>> {
         "chip" | "chip_led" | "moldedbody" | "melf" | "sodfl" => Box::new(discrete::Discrete(b)),
         "dfn2" | "dfn3" | "dfn4" => Box::new(dfn::Dfn(b)),
         "bga" => Box::new(bga::Bga(b)),
+        "sot143" | "sot223" | "sot23" | "sotfl" => Box::new(sot::Sot(b)),
         "dip" | "dip_socket" => Box::new(dip::Dip(b)),
         constant::PKG_TYPE_SOD => Box::new(sod::Sod(b)),
         _ => return Err(GenError::UnknownType(pkg_type.into())),
