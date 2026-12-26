@@ -346,22 +346,48 @@ impl NestingAsset {
                 report.total_plate_area += p.length * p.width * f64::from(layout.repeats);
                 usable +=
                     (p.length - 2. * frame) * (p.width - 2. * frame) * f64::from(layout.repeats);
-                let sheet = ResultSheet {
-                    label: format!("{}-{}", p.name, output.sheets.len() + 1),
-                    packaging: p.name.clone(),
-                    lower: (0., 0., 0.),
-                    upper: (p.length, p.width, material.thickness),
-                    thickness: material.thickness,
-                    stack: 1,
-                    quantity: layout.repeats as u32,
-                    costs: costs.clone(),
-                    items,
-                    result_file: String::new(),
-                    working_model: None,
-                };
-                report.total_cost += sheet.total_cost();
-                report.total_nested_cost += sheet.total_nested_cost();
-                output.sheets.push(sheet);
+                let paths = items
+                    .iter()
+                    .map(|item| {
+                        let source = self.source(&item.url).expect("source used for packing");
+                        let (sin, cos) = item.angle.sin_cos();
+                        source
+                            .outline
+                            .iter()
+                            .map(|&(x, y)| {
+                                let x = if item.mirrored { -x } else { x };
+                                [
+                                    item.position.0 + x * cos - y * sin,
+                                    item.position.1 + x * sin + y * cos,
+                                ]
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>();
+                let result_file = serde_json::to_string(&paths).map_err(|e| e.to_string())?;
+                let repeats = layout.repeats as u32;
+                let limit = (prop("stackSize") as u32).max(1);
+                for (stack, quantity) in [(limit, repeats / limit), (repeats % limit, 1)] {
+                    if stack == 0 || quantity == 0 {
+                        continue;
+                    }
+                    let sheet = ResultSheet {
+                        label: format!("{}-{}", p.name, output.sheets.len() + 1),
+                        packaging: p.name.clone(),
+                        lower: (0., 0., 0.),
+                        upper: (p.length, p.width, material.thickness),
+                        thickness: material.thickness,
+                        stack,
+                        quantity,
+                        costs: costs.clone(),
+                        items: items.clone(),
+                        result_file: result_file.clone(),
+                        working_model: None,
+                    };
+                    report.total_cost += sheet.total_cost();
+                    report.total_nested_cost += sheet.total_nested_cost();
+                    output.sheets.push(sheet);
+                }
             }
             if parts.iter().all(|p| p.quantity <= 0) {
                 break;
@@ -590,5 +616,17 @@ mod tests {
                 .len(),
             1
         );
+    }
+    #[test]
+    fn stack_remainder_and_costs() {
+        let mut a = asset();
+        a.manufacture_ready = true;
+        a.studies[0].props.insert("stackSize".into(), 3.);
+        let result = a.generate_study(0).result(&a).unwrap();
+        let sheets = &result.nests[0].sheets;
+        assert_eq!(sheets.len(), 2);
+        assert_eq!((sheets[0].stack, sheets[1].stack), (3, 1));
+        assert_eq!(sheets.iter().map(ResultSheet::total_cost).sum::<f64>(), 20.);
+        assert!(a.unused_items(0).unwrap().is_empty());
     }
 }
