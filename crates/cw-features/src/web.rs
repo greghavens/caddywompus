@@ -616,6 +616,34 @@ fn create_web(comp: &mut Component, input: &WebFeatureInput) -> Result<FeatureId
     comp.check_body_inputs(&[target_body])?;
     comp.check_occurrence_inputs(&input.creation_occurrence)?;
 
+    let state = WebState {
+        curves: input.curves.clone(),
+        chains,
+        is_symmetric: input.is_symmetric,
+        is_thickness_from_top: input.is_thickness_from_top,
+        is_extended: input.is_extended,
+        is_flipped: input.is_flipped,
+        extent_type: input.extent_type,
+        target_body: Some(target_body),
+    };
+    let inputs = crate::body_ops::InputSnapshot::capture(comp, &[target_body]);
+    let planned = if inputs.is_empty() {
+        None
+    } else {
+        plan(
+            comp,
+            &inputs,
+            &state,
+            evaluate(comp, thickness, "cm")?,
+            if distance {
+                Some(evaluate(comp, &input.depth, "cm")?)
+            } else {
+                None
+            },
+            evaluate(comp, &input.draft_angle, "rad")?,
+            evaluate(comp, &input.fillet_radius, "cm")?,
+        )?
+    };
     let parametric = comp.is_parametric_component();
     let id = if parametric {
         comp.add_feature(FeatureClass::Web)
@@ -638,21 +666,133 @@ fn create_web(comp: &mut Component, input: &WebFeatureInput) -> Result<FeatureId
     }
 
     if parametric {
-        comp.set_web_state(
-            id,
-            WebState {
-                curves: input.curves.clone(),
-                chains,
-                is_symmetric: input.is_symmetric,
-                is_thickness_from_top: input.is_thickness_from_top,
-                is_extended: input.is_extended,
-                is_flipped: input.is_flipped,
-                extent_type: input.extent_type,
-                target_body: Some(target_body),
-            },
-        );
+        comp.set_web_state(id, state);
+        comp.set_feature_inputs(id, inputs);
     }
+    crate::body_ops::apply_planned(comp, id, planned)?;
     Ok(id)
+}
+
+/// Sweep the thickness strip along the sketch normal. The next wall
+/// and the two optional end extensions are measured on the original body.
+fn plan(
+    comp: &Component,
+    inputs: &crate::body_ops::InputSnapshot,
+    state: &WebState,
+    thickness: f64,
+    depth: Option<f64>,
+    draft: f64,
+    fillet: f64,
+) -> Result<Option<crate::body_ops::BodyOutcome>, FeatureError> {
+    use crate::body_ops::BodyOutcome;
+    use crate::csg::{CsgOp, combine};
+    use cw_math::eval::CurveEvaluator;
+    let Some(id) = state.target_body else {
+        return Ok(None);
+    };
+    let Some(source) = inputs.body(id) else {
+        return Ok(None);
+    };
+    if !essentially_zero(fillet) {
+        return Ok(None);
+    }
+    let bad = FeatureError::InternalValidation("the web cannot reach the target");
+    if thickness <= 0. || depth.is_some_and(|d| d <= 0.) {
+        return Err(bad);
+    }
+    let mut result = source.clone();
+    let hits = |p, n, min| {
+        crate::ray::ray_hits(source.topology(), p, n, min)
+            .into_iter()
+            .min_by(f64::total_cmp)
+    };
+    for chain in &state.chains {
+        for (i, curve) in chain.iter().enumerate() {
+            let Some(cw_geom::Curve3D::Line(line)) = comp.sketch_curve_geometry(*curve) else {
+                return Ok(None);
+            };
+            let Some(normal) = comp
+                .sketch_curve_normal(*curve)
+                .and_then(|n| n.try_normalized())
+            else {
+                return Ok(None);
+            };
+            let Ok((Some(mut a), Some(mut b))) = line.end_points() else {
+                return Ok(None);
+            };
+            let tangent = (b - a).try_normalized().ok_or(bad.clone())?;
+            let along = if state.is_flipped { normal } else { -normal };
+            let width = along.cross(tangent).try_normalized().ok_or(bad.clone())?;
+            let mid = a + (b - a) * 0.5;
+            let length = depth
+                .or_else(|| hits(mid, along, 1e-7))
+                .ok_or(bad.clone())?;
+            if state.is_extended {
+                if i == 0 {
+                    a = a - tangent * hits(a, -tangent, -1e-7).unwrap_or(0.).max(0.);
+                }
+                if i + 1 == chain.len() {
+                    b = b + tangent * hits(b, tangent, -1e-7).unwrap_or(0.).max(0.);
+                }
+            }
+            let offset = if state.is_symmetric {
+                0.
+            } else if state.is_thickness_from_top {
+                -0.5 * thickness
+            } else {
+                0.5 * thickness
+            };
+            let section = |d: f64| -> Result<Vec<_>, FeatureError> {
+                let half = thickness * 0.5 + draft.tan() * d;
+                if half <= 0. {
+                    return Err(bad.clone());
+                }
+                let lo = along * d + width * (offset - half);
+                let hi = along * d + width * (offset + half);
+                Ok(vec![a + lo, b + lo, b + hi, a + hi])
+            };
+            let tool = crate::sections::polygon(&[section(0.)?, section(length)?], true, true)?;
+            result = combine(&result, &tool, CsgOp::Union)?;
+        }
+    }
+    Ok(Some(BodyOutcome {
+        bodies: vec![(Some(id), result)],
+        ..BodyOutcome::default()
+    }))
+}
+
+pub(crate) fn recompute(comp: &mut Component, id: FeatureId) {
+    crate::body_ops::recompute_with(comp, id, |comp, inputs| {
+        let Some(state) = comp.web_state(id) else {
+            return Ok(None);
+        };
+        if inputs.is_empty() {
+            return Ok(None);
+        }
+        let read = |role: &str| {
+            let pid = comp
+                .feature(id)
+                .and_then(|f| {
+                    f.parameters()
+                        .iter()
+                        .find(|p| comp.param(**p).is_some_and(|v| v.role() == role))
+                })
+                .ok_or(FeatureError::EmptySlot)?;
+            comp.params().value(*pid, comp.document_units())
+        };
+        let depth = (state.extent_type == RibWebExtentTypes::DistanceRibWebExtentType)
+            .then(|| read(DEPTH_ROLE))
+            .transpose()?;
+        plan(
+            comp,
+            inputs,
+            state,
+            read(THICKNESS_ROLE)?,
+            depth,
+            read(DRAFT_ANGLE_ROLE)?,
+            read(FILLET_RADIUS_ROLE)?,
+        )
+    });
 }
 
 fn allocate(
@@ -810,6 +950,7 @@ impl<'a> WebFeature<'a> {
             s.curves = curves;
             s.chains = chains;
         }
+        recompute(comp, feature);
         Ok(())
     }
 
@@ -822,6 +963,7 @@ impl<'a> WebFeature<'a> {
         if let Some(s) = comp.web_state_mut(feature) {
             set(s);
         }
+        recompute(comp, feature);
         Ok(())
     }
 
@@ -912,6 +1054,7 @@ impl<'a> WebFeature<'a> {
         if let Some(s) = comp.web_state_mut(feature) {
             s.extent_type = RibWebExtentTypes::DistanceRibWebExtentType;
         }
+        recompute(comp, feature);
         Ok(true)
     }
 
@@ -947,6 +1090,7 @@ impl<'a> WebFeature<'a> {
         if let Some(s) = comp.web_state_mut(feature) {
             s.extent_type = RibWebExtentTypes::ToNextRibWebExtentType;
         }
+        recompute(comp, feature);
         Ok(true)
     }
 }
