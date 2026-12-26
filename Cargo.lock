@@ -2194,6 +2194,7 @@ dependencies = [
  "cw-clipper",
  "cw-drawing",
  "cw-math",
+ "cw-nurbs",
  "cw-translators",
  "cw-zip",
  "fancy-regex",
