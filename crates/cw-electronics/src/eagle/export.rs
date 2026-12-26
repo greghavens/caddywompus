@@ -16,7 +16,7 @@ use std::{
 
 /// Export manager for a loaded electronics drawing.
 #[derive(Debug, Clone, Copy)]
-pub struct ExportManager<'a>(&'a EagleFile);
+pub struct ExportManager<'a>(pub(super) &'a EagleFile);
 /// The destination is validated at execution time.
 #[derive(Debug, Clone)]
 pub struct EagleExportOptions {
