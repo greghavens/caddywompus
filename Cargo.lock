@@ -2197,6 +2197,7 @@ dependencies = [
  "fancy-regex",
  "roxmltree",
  "rusqlite",
+ "serde_json",
 ]
 
 [[package]]

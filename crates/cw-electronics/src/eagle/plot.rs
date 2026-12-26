@@ -8,26 +8,26 @@ pub(super) enum Shape {
     Drill(Point, f64, bool),
 }
 pub(super) type Plot = Vec<(usize, Shape)>;
-fn n(e: &E, k: &str) -> f64 {
+pub(super) fn n(e: &E, k: &str) -> f64 {
     e.attr(k)
         .and_then(|v| v.parse::<f64>().ok())
         .filter(|v| v.is_finite())
         .unwrap_or_default()
 }
-fn xy(e: &E) -> Point {
+pub(super) fn xy(e: &E) -> Point {
     (n(e, "x"), n(e, "y"))
 }
-fn rot(e: &E) -> f64 {
+pub(super) fn rot(e: &E) -> f64 {
     e.attr("rot")
         .and_then(|s| s.split_once('R')?.1.parse::<f64>().ok())
         .filter(|a| a.is_finite())
         .unwrap_or_default()
         .to_radians()
 }
-fn mirror(e: &E) -> bool {
+pub(super) fn mirror(e: &E) -> bool {
     e.attr("rot").is_some_and(|r| r.contains('M'))
 }
-fn transform((x, y): Point, (u, v): Point, a: f64, m: bool) -> Point {
+pub(super) fn transform((x, y): Point, (u, v): Point, a: f64, m: bool) -> Point {
     let (s, c) = a.sin_cos();
     (
         u + if m { -1. } else { 1. } * (c * x - s * y),
@@ -248,7 +248,7 @@ impl Placement<'_> {
         }
     }
 }
-fn named<'a>(e: &'a E, list: &str, key: Option<&str>) -> Option<&'a E> {
+pub(super) fn named<'a>(e: &'a E, list: &str, key: Option<&str>) -> Option<&'a E> {
     e.child(list)?.elements().find(|x| x.attr("name") == key)
 }
 pub(super) fn flatten(root: &E, scope: &E, sheet: &E) -> Plot {
