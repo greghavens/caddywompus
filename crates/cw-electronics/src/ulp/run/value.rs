@@ -8,7 +8,7 @@ pub(super) enum Value {
     Real(f64),
     Str(Rc<[u8]>),
     Array(Rc<Vec<Value>>),
-    Object(usize),
+    Object(Handle),
 }
 impl Value {
     pub(super) fn string(s: impl AsRef<[u8]>) -> Self {
@@ -22,7 +22,7 @@ impl Value {
             Base::Void => Self::Void,
             Base::Str => Self::Str(Rc::default()),
             Base::Real => Self::Real(0.),
-            Base::Obj(_) => Self::Object(0),
+            Base::Obj(_) => Self::Object(Handle::default()),
             _ => Self::Int(0),
         }
     }
@@ -30,7 +30,7 @@ impl Value {
         match self {
             Self::Int(i) => *i,
             Self::Real(r) => *r as i32,
-            Self::Object(id) => i32::from(*id != 0),
+            Self::Object(id) => i32::from(id.node != 0),
             Self::Str(s) => i32::from(!s.is_empty()),
             _ => 0,
         }

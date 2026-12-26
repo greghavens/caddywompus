@@ -82,7 +82,7 @@ impl ExportOptions for PdfExportOptions {
 }
 type Layers = BTreeMap<usize, Option<u32>>;
 const FONT: StandardFont = StandardFont::Helvetica;
-fn bounds(plot: &Plot) -> (Point, Point) {
+pub(crate) fn bounds(plot: &Plot) -> (Point, Point) {
     let mut lo = (f64::INFINITY, f64::INFINITY);
     let mut hi = (f64::NEG_INFINITY, f64::NEG_INFINITY);
     let mut add = |(x, y): Point, r: f64| {

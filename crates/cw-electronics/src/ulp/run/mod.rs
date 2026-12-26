@@ -1,5 +1,6 @@
 //! Evaluate a parsed ULP with in-memory files. Output paths and exit commands
 //! are returned as data. The evaluator never invokes a command interpreter.
+mod drawing;
 mod format;
 mod functions;
 mod io;
@@ -10,6 +11,7 @@ use super::{
     error::{UlpError, UlpResult as Result},
     types::*,
 };
+use drawing::{Drawing, Handle};
 use std::{collections::BTreeMap, rc::Rc};
 use value::Value;
 
@@ -65,10 +67,24 @@ struct Vm<'a> {
     depth: usize,
     exit: bool,
     file_error: bool,
+    drawing: Drawing,
     argv: Value,
 }
 /// Evaluate source in the supplied environment.
 pub fn run(name: &str, source: &[u8], env: &mut Environment) -> Result<Output> {
+    evaluate(name, source, env, Drawing::new(None, ""))
+}
+/// Evaluate a program with a read-only drawing and its logical file name.
+pub fn run_drawing(
+    name: &str,
+    source: &[u8],
+    env: &mut Environment,
+    file: &crate::eagle::EagleFile,
+    path: &str,
+) -> Result<Output> {
+    evaluate(name, source, env, Drawing::new(Some(file), path))
+}
+fn evaluate(name: &str, source: &[u8], env: &mut Environment, drawing: Drawing) -> Result<Output> {
     let p = super::parser::parse_with_includes(name, source, &env.files)?;
     let argv = Value::Array(Rc::new(
         std::iter::once(Value::string(name))
@@ -95,6 +111,7 @@ pub fn run(name: &str, source: &[u8], env: &mut Environment) -> Result<Output> {
         depth: 0,
         exit: false,
         file_error: false,
+        drawing,
         argv,
     };
     let result = vm.block(&p.top).and_then(|flow| match flow {
@@ -328,7 +345,14 @@ impl Vm<'_> {
                 self.call(*id, values)?
             }
             K::Builtin(b, args) => self.builtin(*b, args, e.pos)?,
-            K::ContextFlag(_) => Int(0),
+            K::ContextFlag(kind) => Int((self.drawing.context(*kind).node != 0) as i32),
+            K::Member(base, member, index) => {
+                let Value::Object(h) = self.eval(base)? else {
+                    return Err(self.err(e.pos, "expected object"));
+                };
+                let arg = index.as_ref().map(|e| self.eval(e)).transpose()?;
+                self.drawing.field(h, base.ty.base, member, arg.as_ref())
+            }
             _ => return Err(self.err(e.pos, "unsupported expression")),
         })
     }
@@ -463,7 +487,36 @@ impl Vm<'_> {
                 self.target = saved;
                 return result;
             }
-            Context { .. } => (),
+            Context {
+                kind, var, body, ..
+            } => {
+                let h = self.drawing.context(*kind);
+                if h.node != 0 {
+                    *self.var(*var) = Value::Object(h);
+                    return self.execute(body);
+                }
+            }
+            Loop {
+                obj,
+                member,
+                var,
+                arg,
+                body,
+                pos,
+            } => {
+                let Value::Object(h) = self.eval(obj)? else {
+                    return Err(self.err(*pos, "expected drawing"));
+                };
+                let arg = arg.as_ref().map(|e| self.eval(e)).transpose()?;
+                for handle in self.drawing.items(h, member, arg.as_ref()) {
+                    *self.var(*var) = Value::Object(handle);
+                    match self.execute(body)? {
+                        Flow::Break => break,
+                        r @ Flow::Return(_) => return Ok(r),
+                        _ => (),
+                    }
+                }
+            }
             _ => return Err(self.err(Pos::default(), "unsupported statement")),
         }
         Ok(Flow::Next)

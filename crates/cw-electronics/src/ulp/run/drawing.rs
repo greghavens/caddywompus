@@ -24,6 +24,7 @@ impl Handle {
 struct Node {
     e: E,
     children: Vec<usize>,
+    bounds: [(f64, f64); 2],
     parent: usize,
 }
 #[derive(Default)]
@@ -67,7 +68,14 @@ impl Drawing {
         if matches!(e.name.as_str(), "text" | "description" | "attribute") {
             elem = elem.with_text(e.text())
         }
+        let mut bounds = [(0., 0.); 2];
+        if matches!(e.name.as_str(), "board" | "sheet" | "package" | "symbol") {
+            let plot = crate::eagle::plot::flatten(e, e, e);
+            let (lo, hi) = crate::eagle::pdf::bounds(&plot);
+            bounds = [lo, hi];
+        }
         self.nodes.push(Node {
+            bounds,
             e: elem,
             parent,
             children: vec![],
@@ -325,6 +333,190 @@ impl Drawing {
             Handle::default()
         } else {
             Handle { node: n, place }
+        }
+    }
+}
+impl Drawing {
+    pub fn field(&self, h: Handle, owner: Base, m: &DataMember, arg: Option<&Value>) -> Value {
+        let id = h.node;
+        if id == 0 {
+            return Value::default_for(Ty::scalar(m.ty));
+        }
+        if let Base::Obj(t) = m.ty {
+            return Object(self.relation(h, t));
+        }
+        let k = m.name;
+        let e = self.e(id);
+        let place = self.e(h.place);
+        let placed = |p| transform(p, xy(place), rot(place), mirror(place));
+        let unit = |x: f64| Int((x * crate::units::MM_U as f64).round() as i32);
+        let flag = |x: bool| Int(i32::from(x));
+        let attr = |k| self.attr(id, k);
+        let a = attr(k);
+        let kind = e.name.as_str();
+        let point = |i| placed((n(e, &format!("x{i}")), n(e, &format!("y{i}"))));
+        let flips = mirror(place);
+        let curve = n(e, "curve") * if flips { -1. } else { 1. };
+        if owner == Base::Obj(T::Area) {
+            let [lo, hi] = self.nodes[id].bounds;
+            let corners = [
+                placed(lo),
+                placed(hi),
+                placed((lo.0, hi.1)),
+                placed((hi.0, lo.1)),
+            ];
+            let coords = corners
+                .into_iter()
+                .map(|p| if k.starts_with('x') { p.0 } else { p.1 });
+            return unit(if k.ends_with('1') {
+                coords.fold(f64::INFINITY, f64::min)
+            } else {
+                coords.fold(f64::NEG_INFINITY, f64::max)
+            });
+        }
+        if owner == Base::Obj(T::Arc) {
+            let (mut p, mut q) = (point(1), point(2));
+            if curve < 0. {
+                std::mem::swap(&mut p, &mut q)
+            }
+            let f = 0.5 / (curve.abs().to_radians() / 2.).tan();
+            let (u, v) = (
+                (p.0 + q.0) / 2. - (q.1 - p.1) * f,
+                (p.1 + q.1) / 2. + (q.0 - p.0) * f,
+            );
+            let start = (p.1 - v).atan2(p.0 - u).to_degrees().rem_euclid(360.);
+            match k {
+                "angle1" => return Real(start),
+                "angle2" => return Real(start + curve.abs()),
+                "radius" => return unit((p.0 - u).hypot(p.1 - v)),
+                "xc" => return unit(u),
+                "yc" => return unit(v),
+                "x1" => return unit(p.0),
+                "x2" => return unit(q.0),
+                "y1" => return unit(p.1),
+                "y2" => return unit(q.1),
+                _ => (),
+            }
+        }
+        match k {
+            "name" if id == self.doc => Value::string(&self.path),
+            "name" if kind == "instance" => Value::string(attr("part")),
+            "value" if kind == "instance" => Value::string(self.attr(self.part(id), "value")),
+            "value" if kind == "text" => Value::string(e.text()),
+            "library" => Value::string(self.attr(self.library(id), "name")),
+            "libraryurn" => Value::string(self.attr(self.library(id), "urn")),
+            "attribute" => {
+                let key = arg.map(Value::text).unwrap_or_default();
+                let v = self.nodes[id]
+                    .children
+                    .iter()
+                    .find(|&&i| self.e(i).name == "attribute" && self.attr(i, "name") == key)
+                    .map(|&i| self.attr(i, "value"))
+                    .unwrap_or_default();
+                Value::string(v)
+            }
+            "headline" | "description" => {
+                let desc = self.e(self.child(id, "description")).text();
+                Value::string(if k == "headline" {
+                    desc.lines().next().unwrap_or_default()
+                } else {
+                    &desc
+                })
+            }
+            "signal" => {
+                let net = self
+                    .signals
+                    .get(&(self.attr(h.place, "name").into(), attr("name").into()))
+                    .copied()
+                    .unwrap_or(0);
+                Value::string(self.attr(net, "name"))
+            }
+            "number" if kind == "sheet" => Int(1 + self.nodes[self.nodes[id].parent]
+                .children
+                .iter()
+                .position(|&i| i == id)
+                .unwrap_or_default() as i32),
+            "sheet" => {
+                let sheet = self.ancestor(id, "sheet");
+                Int(self
+                    .list(self.doc, "sheets")
+                    .iter()
+                    .position(|&i| i == sheet)
+                    .map_or(0, |i| 1 + i as i32))
+            }
+            "x" | "y" => {
+                let p = placed(xy(e));
+                unit(if k == "x" { p.0 } else { p.1 })
+            }
+            "x1" | "x2" | "y1" | "y2" | "x3" | "y3" => {
+                let p = point((k.as_bytes()[1] - b'0') as i32);
+                unit(if k.starts_with('x') { p.0 } else { p.1 })
+            }
+            "dx" | "dy" | "radius" | "width" | "size" | "drill" | "spacing" | "isolate"
+            | "diameter" | "extlength" | "offset" => unit(n(e, k)),
+            "angle" => Real((rot(place) + rot(e)).to_degrees().rem_euclid(360.)),
+            "curve" => Real(curve),
+            "mirror" => flag(flips ^ mirror(e)),
+            "spin" => flag(attr("rot").contains('S')),
+            "layer" if flips => Int(match n(e, k) as i32 {
+                l @ 1..=16 => 17 - l,
+                l @ (21..=42 | 51..=52) => {
+                    if l % 2 == 0 {
+                        l - 1
+                    } else {
+                        l + 1
+                    }
+                }
+                l => l,
+            }),
+            "unit" | "unitdist" => Int(match a {
+                "mm" => 1,
+                "mil" => 2,
+                "inch" => 3,
+                _ => 0,
+            }),
+            "on" if kind == "grid" => flag(attr("display") == "yes"),
+            "dots" => flag(attr("style") == "dots"),
+            "shape" => Int(match a {
+                "square" => 0,
+                "octagon" => 2,
+                "long" => 3,
+                "offset" => 4,
+                _ => 1,
+            }),
+            "flags" => Int(i32::from(attr("stop") != "no")
+                | if kind != "via" && attr("thermals") != "no" {
+                    4
+                } else {
+                    0
+                }
+                | if (kind == "smd" && attr("cream") != "no") || attr("first") == "yes" {
+                    8
+                } else {
+                    0
+                }),
+            "style" => Int(match a {
+                "longdash" => 1,
+                "shortdash" => 2,
+                "dashdot" => 3,
+                _ => 0,
+            }),
+            "cap" => flag(a != "flat"),
+            "route" => flag(a == "any"),
+            "font" => Int(match a {
+                "proportional" => 1,
+                "fixed" => 2,
+                _ => 0,
+            }),
+            "populate" | "visible" | "thermals" | "orphans" => flag(a != "no"),
+            "start" | "end" if kind == "via" => Int(attr("extent")
+                .split('-')
+                .nth(usize::from(k == "end"))
+                .and_then(|s| s.parse().ok())
+                .unwrap_or_default()),
+            _ if m.ty == Base::Str => Value::string(a),
+            _ if m.ty == Base::Real => Real(n(e, k)),
+            _ => Int(if a == "yes" { 1 } else { n(e, k) as i32 }),
         }
     }
 }

@@ -1,33 +1,33 @@
 //! Flatten drawing primitives into millimetres, resolving placed packages and gates.
 use super::xml::Element as E;
-pub(super) type Point = (f64, f64);
-pub(super) enum Shape {
+pub(crate) type Point = (f64, f64);
+pub(crate) enum Shape {
     Path(Vec<Point>, f64, bool),
     Disk(Point, f64, f64),
     Text(Point, f64, f64, String),
     Drill(Point, f64, bool),
 }
-pub(super) type Plot = Vec<(usize, Shape)>;
-pub(super) fn n(e: &E, k: &str) -> f64 {
+pub(crate) type Plot = Vec<(usize, Shape)>;
+pub(crate) fn n(e: &E, k: &str) -> f64 {
     e.attr(k)
         .and_then(|v| v.parse::<f64>().ok())
         .filter(|v| v.is_finite())
         .unwrap_or_default()
 }
-pub(super) fn xy(e: &E) -> Point {
+pub(crate) fn xy(e: &E) -> Point {
     (n(e, "x"), n(e, "y"))
 }
-pub(super) fn rot(e: &E) -> f64 {
+pub(crate) fn rot(e: &E) -> f64 {
     e.attr("rot")
         .and_then(|s| s.split_once('R')?.1.parse::<f64>().ok())
         .filter(|a| a.is_finite())
         .unwrap_or_default()
         .to_radians()
 }
-pub(super) fn mirror(e: &E) -> bool {
+pub(crate) fn mirror(e: &E) -> bool {
     e.attr("rot").is_some_and(|r| r.contains('M'))
 }
-pub(super) fn transform((x, y): Point, (u, v): Point, a: f64, m: bool) -> Point {
+pub(crate) fn transform((x, y): Point, (u, v): Point, a: f64, m: bool) -> Point {
     let (s, c) = a.sin_cos();
     (
         u + if m { -1. } else { 1. } * (c * x - s * y),
@@ -248,14 +248,14 @@ impl Placement<'_> {
         }
     }
 }
-pub(super) fn named<'a>(e: &'a E, list: &str, key: Option<&str>) -> Option<&'a E> {
+pub(crate) fn named<'a>(e: &'a E, list: &str, key: Option<&str>) -> Option<&'a E> {
     e.child(list)?.elements().find(|x| x.attr("name") == key)
 }
-pub(super) fn flatten(root: &E, scope: &E, sheet: &E) -> Plot {
+pub(crate) fn flatten(root: &E, scope: &E, sheet: &E) -> Plot {
     excluding(root, scope, sheet, None)
 }
 /// For isolation, omit routes and individual package contacts on the pour net.
-pub(super) fn excluding(root: &E, scope: &E, sheet: &E, own: Option<&E>) -> Plot {
+pub(crate) fn excluding(root: &E, scope: &E, sheet: &E, own: Option<&E>) -> Plot {
     let mut out = Plot::new();
     for x in sheet.elements() {
         if x.name == "signals"

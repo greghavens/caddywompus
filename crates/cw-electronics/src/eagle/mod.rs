@@ -12,7 +12,7 @@ pub mod edb;
 pub mod export;
 pub mod number;
 pub mod pdf;
-mod plot;
+pub(crate) mod plot;
 pub mod xml;
 
 use std::path::Path;
