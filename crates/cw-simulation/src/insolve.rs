@@ -845,7 +845,17 @@ fn build_model(study: &Study, registry: &EntityRegistry) -> Result<Model, String
             )
             .map_err(|e| format!("body {body} surface: {e}"))?
         };
-        let mut body_mesh = tetmesh::mesh_body(&tess.surface, body_size)
+        let mut body_mesh = registry
+            .geometry(body)
+            .and_then(|geometry| {
+                tetmesh::mapped_block(
+                    &geometry.brep,
+                    &tess.surface,
+                    body_size,
+                    mesh_settings.max_aspect_ratio(),
+                )
+            })
+            .unwrap_or_else(|| tetmesh::mesh_body(&tess.surface, body_size))
             .map_err(|e| format!("body {body} could not be meshed: {e}"))?;
         // A parabolic study meshes with ten-node elements: an edge node on
         // every edge, on the surface when the study creates curved elements.
@@ -2595,6 +2605,47 @@ mod tests {
             l.suppressed = true;
         }
         pos
+    }
+
+    #[test]
+    fn registered_cad_block_and_plate_mesh_without_an_input_triangulation() {
+        use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
+        use cw_math::{Point3, Vector3};
+        for (width, thickness, corners, elements, quadratic) in
+            [(2., 1., 66, 120, 315), (10., 0.1, 882, 2400, 5043)]
+        {
+            let mut sims = Simulations::new();
+            let bounds = OrientedBoundingBox3D::create(
+                Point3::ORIGIN,
+                Vector3::X,
+                Vector3::Y,
+                10.,
+                width,
+                thickness,
+            )
+            .unwrap();
+            let brep = TemporaryBRepManager::get().create_box(&bounds).unwrap();
+            let entities = sims.registry_mut().add_brep_body(0, brep);
+            assert!(
+                sims.registry_mut()
+                    .set_design_material(entities.body, steel())
+            );
+            let pos = static_study(&mut sims);
+            let model = build_model(sims.study_at(pos), sims.registry()).unwrap();
+            let part = &model.parts[0];
+            assert_eq!(part.mesh.mesh.tets.len(), elements);
+            assert_eq!(part.mesh.mesh.nodes.len(), quadratic);
+            let nodes: BTreeSet<_> = part.mesh.mesh.tets.iter().flatten().collect();
+            assert_eq!(nodes.len(), corners);
+            let v: f64 = (0..elements).map(|i| part.mesh.mesh.volume(i)).sum();
+            assert!((v - 10. * width * thickness).abs() < 1e-7);
+            assert_eq!(part.tess.edges.len(), 12);
+            assert_eq!(part.tess.vertices.len(), 8);
+            for face in &entities.faces {
+                let tag = part.tess.tag_of(face.entity).unwrap();
+                assert!(!part.mesh.nodes_of_face(tag).is_empty());
+            }
+        }
     }
 
     fn set_absolute_size(sims: &mut Simulations, pos: usize, size: f64) {

@@ -422,16 +422,7 @@ pub fn mesh_body(surface: &Surface, size: f64) -> Result<BodyMesh, MeshError> {
                         nodes.len() - 1
                     })
                 });
-                for t in [
-                    [0, 1, 2, 6],
-                    [0, 2, 3, 6],
-                    [0, 3, 7, 6],
-                    [0, 7, 4, 6],
-                    [0, 4, 5, 6],
-                    [0, 5, 1, 6],
-                ] {
-                    tets.push(t.map(|v| ids[v]));
-                }
+                split_cell(&mut tets, ids);
             }
         }
     }
@@ -447,6 +438,10 @@ pub fn mesh_body(surface: &Surface, size: f64) -> Result<BodyMesh, MeshError> {
     orient(&mut mesh);
     let boundary = boundary_faces(&mesh);
     snap_to_surface(&mut mesh, &boundary, surface, size);
+    Ok(tagged_mesh(mesh, boundary, surface))
+}
+
+fn tagged_mesh(mesh: TetMesh, boundary: Vec<[usize; 3]>, surface: &Surface) -> BodyMesh {
     let tagged = boundary
         .into_iter()
         .map(|t| {
@@ -456,10 +451,126 @@ pub fn mesh_body(surface: &Surface, size: f64) -> Result<BodyMesh, MeshError> {
             (t, surface.face_of.get(tri).copied().unwrap_or(0))
         })
         .collect();
-    Ok(BodyMesh {
+    BodyMesh {
         mesh,
         boundary: tagged,
-    })
+    }
+}
+
+/// The three orthogonal spans at one corner of a rectangular extrusion.
+/// Require the full corner set, not just a rectangular bounding box.
+fn block_axes(body: &cw_brep::BRepBody) -> Option<(cw_math::Point3, [cw_math::Vector3; 3])> {
+    let vertices = body.vertices();
+    if vertices.len() != 8
+        || body.edges().len() != 12
+        || body.faces().len() != 6
+        || !body.faces().iter().all(|&id| {
+            body.face(id)
+                .is_some_and(|f| matches!(f.surface, cw_geom::Surface::Plane(_)))
+        })
+    {
+        return None;
+    }
+    let v = vertices[0];
+    let origin = body.vertex(v)?.point;
+    let mut axes = Vec::new();
+    for id in body.edges() {
+        let e = body.edge(id)?;
+        if !matches!(e.curve, Some(cw_geom::Curve3D::Line(_))) {
+            return None;
+        }
+        let other = if e.start == v {
+            e.end
+        } else if e.end == v {
+            e.start
+        } else {
+            continue;
+        };
+        let axis = body.vertex(other)?.point - origin;
+        if !axis.length().is_finite() || axis.length() <= 1e-6 {
+            return None;
+        }
+        axes.push(axis);
+    }
+    let axes: [cw_math::Vector3; 3] = axes.try_into().ok()?;
+    let [x, y, z] = axes.map(|a| a.normalized());
+    if x.dot(y).abs().max(x.dot(z).abs()).max(y.dot(z).abs()) > 1e-9 {
+        return None;
+    }
+    let mut mask = 0u16;
+    for vertex in vertices {
+        let delta = body.vertex(vertex)?.point - origin;
+        let mut corner = 0;
+        for (i, a) in axes.iter().enumerate() {
+            let t = delta.dot(a.normalized());
+            if (t - a.length()).abs() < 1e-7 {
+                corner |= 1 << i;
+            } else if t.abs() > 1e-7 {
+                return None;
+            }
+        }
+        mask |= 1 << corner;
+    }
+    (mask == 255).then_some((origin, axes))
+}
+
+/// Map a regular grid through the thickness, sharing the same diagonal
+/// across adjacent cells. Thin plates always retain one complete layer.
+pub(crate) fn mapped_block(
+    body: &cw_brep::BRepBody,
+    surface: &Surface,
+    size: f64,
+    aspect: f64,
+) -> Option<Result<BodyMesh, MeshError>> {
+    let (origin, axes) = block_axes(body)?;
+    let lengths = axes.map(|a| a.length());
+    let thin = lengths.into_iter().fold(f64::INFINITY, f64::min);
+    let step = size.min(thin * (aspect * 0.5).max(1.));
+    let [nx, ny, nz] = lengths.map(|l| ((l / step).round() as usize).max(1).saturating_add(1));
+    let count = nx.saturating_mul(ny).saturating_mul(nz);
+    if count > MAX_LATTICE_NODES {
+        return Some(Err(MeshError::TooManyNodes));
+    }
+    let [x, y, z] = axes;
+    let mut mesh = TetMesh::default();
+    mesh.nodes.reserve(count);
+    for k in 0..nz {
+        for j in 0..ny {
+            for i in 0..nx {
+                let p = origin
+                    + x * (i as f64 / (nx - 1) as f64)
+                    + y * (j as f64 / (ny - 1) as f64)
+                    + z * (k as f64 / (nz - 1) as f64);
+                mesh.nodes.push(p.as_array());
+                if i == 0 || j == 0 || k == 0 {
+                    continue;
+                }
+                let a = i - 1 + nx * (j - 1 + ny * (k - 1));
+                let b = a + nx * ny;
+                split_cell(
+                    &mut mesh.tets,
+                    [a, a + 1, a + nx + 1, a + nx, b, b + 1, b + nx + 1, b + nx],
+                );
+            }
+        }
+    }
+    mesh.material.resize(mesh.tets.len(), 0);
+    orient(&mut mesh);
+    let boundary = boundary_faces(&mesh);
+    Some(Ok(tagged_mesh(mesh, boundary, surface)))
+}
+
+fn split_cell(tets: &mut Vec<[usize; 4]>, ids: [usize; 8]) {
+    for t in [
+        [0, 1, 2, 6],
+        [0, 2, 3, 6],
+        [0, 3, 7, 6],
+        [0, 7, 4, 6],
+        [0, 4, 5, 6],
+        [0, 5, 1, 6],
+    ] {
+        tets.push(t.map(|v| ids[v]));
+    }
 }
 
 /// The triangles that belong to one element only, wound outward.
