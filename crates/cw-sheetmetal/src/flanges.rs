@@ -2484,6 +2484,58 @@ mod tests {
         (timeline, features)
     }
 
+    #[test]
+    fn signed_offsets_and_reliefs_preserve_the_bend_span() {
+        use BendReliefShapes::{Round, Straight, Tear};
+        for (offset, shape, width, depth, folded, flat) in [
+            (-2., None, 0., 0., 17.5956857782, 17.5662333471),
+            (-2., Some(Straight), 0.3, 0.2, 17.5813107782, 17.5518583471),
+            (-2., Some(Round), 0.3, 0.2, 17.5861393195, 17.5566868884),
+            (-2., Some(Tear), 0., 0., 17.6113102782, 17.5818583471),
+            (-2., Some(Straight), 0.4, 1., 17.4113107782, 17.3818583471),
+            (-2., Some(Round), 0.4, 1., 17.4198948516, 17.3904424205),
+            (-2., Some(Straight), 0.3, 0., 17.6113107782, 17.5818583471),
+            (-0.3, Some(Straight), 0.3, 0.2, 18.4691564428, 18.4296901851),
+            (-0.3, Some(Round), 0.3, 0.2, 18.4727778488, 18.433311591),
+            (-0.6, Some(Straight), 0.3, 0.2, 18.2974777961, 18.2597786842),
+            (0., Some(Straight), 0.3, 0.2, 18.6408350895, 18.5996016859),
+            (1., Some(Straight), 0.3, 0.2, 19.0008350895, 18.9596016859),
+            (-2., Some(Straight), 1.5, 0.2, 17.4363107782, 17.4068583471),
+        ] {
+            let (timeline, mut features) = on_plate();
+            let mut input = EdgeFlangeInput::new(vec![], Some(ValueInput::Real(2.)));
+            let _ = input.add_two_offsets_edge(
+                crate::testing::far_bottom_edge(&timeline),
+                ValueInput::Real(offset),
+                ValueInput::Real(-3.),
+            );
+            if let Some(kind) = shape {
+                let dim = |x| (kind != Tear).then_some(ValueInput::Real(x));
+                input
+                    .bend_relief_override_mut()
+                    .set_override(kind, dim(width), dim(depth), dim(0.5))
+                    .unwrap();
+            }
+            features.add(FlangeFeatureInput::Edge(input)).unwrap();
+            let body = crate::testing::body(&timeline);
+            assert!(
+                (body.volume() - folded).abs() < 1e-8,
+                "{offset} {shape:?}: {}",
+                body.volume()
+            );
+            // The flat solid can omit the two micron-scale tear slots.
+            let tolerance = if shape == Some(Tear) { 6e-7 } else { 1e-8 };
+            assert!((body.flat_area() * body.thickness() - flat).abs() < tolerance);
+            assert!(
+                body.find_edge(
+                    cw_math::Point3::new(3., 6., 0.),
+                    cw_math::Point3::new(10. + offset.min(0.), 6., 0.)
+                )
+                .is_some()
+            );
+        }
+    }
+
     /// A 2 cm edge flange input on the plate's near bottom edge (y = 0).
     fn near_edge_input(timeline: &Timeline) -> EdgeFlangeInput {
         EdgeFlangeInput::new(
