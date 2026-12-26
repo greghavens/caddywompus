@@ -2202,20 +2202,11 @@ trimmed spline surfaces remain open.
 
 See `tests/compute_reference.rs` and `unstitch_untrim_unresolved_faces`.
 
-### CF-221 — Web compute gap
-Web (M-Z §20) computes through the persisted web feature and the rib
-wrapper (the rib draft reaches a tweak-reblend operation, and the
-wire-offset path uses a planar-wire offset); the health keys `INVALID_WEB_TOOL`, `INVALID_RIB_TOOL` and
-`RIB_COMPUTE_FAILED` are in the §24.5 identifier map. The model records the
-curve array, thickness, target-body handle and extent state (ToNext default);
-the web body itself needs the chain grouping (a kernel property, CF-197) and
-resolved curve/face geometry — the ToNext extent intersects with the nearest
-faces of the target body. The state layer is handle-only, so no simplification
-preserves the settled observables and the dispatch permits registering the
-compute gap. (Rib §9.2 is not modelled as a separate family in this crate;
-only `RibWebExtentTypes` is shared with Web.)
-**Needs:** oracle body reads for a web recompute.
-**Pin:** `web_have_no_compute`.
+### CF-221 — Web
+Straight segments with a registered sketch normal form strips on a planar
+target. The hollow-box cases in `tests/compute_reference.rs` cover flip,
+to-next and fixed depth. Curved webs, fillets and corner treatment need
+further work. See `web_without_target_geometry` for the unresolved case.
 
 ### CF-222 — Direct-edit families compute gap
 The five §3 direct-edit families (OffsetFaces, ReplaceFace, ReverseNormal,
