@@ -6,6 +6,7 @@
 //! Volumes and removal depend on the grid resolution, as in any dexel engine: a cell's whole
 //! area takes the material of the ray through its centre.
 
+pub mod compare;
 pub mod playback;
 pub mod profile;
 
@@ -145,7 +146,26 @@ impl DexelStock {
                 max[1] = max[1].max(p[1]);
             }
         }
-        let mut s = Self::empty(min, max, cell);
+        Self::rasterize(Self::empty(min, max, cell), triangles)
+    }
+
+    /// Sample a closed target mesh at this stock's ray centres. Material outside
+    /// the XY footprint is excluded.
+    #[must_use]
+    pub fn mesh_on_grid(&self, triangles: &[[[f64; 3]; 3]]) -> Self {
+        Self::rasterize(
+            Self {
+                origin: self.origin,
+                cell: self.cell,
+                nx: self.nx,
+                ny: self.ny,
+                rays: vec![Vec::new(); self.rays.len()],
+            },
+            triangles,
+        )
+    }
+
+    fn rasterize(mut s: Self, triangles: &[[[f64; 3]; 3]]) -> Self {
         let mut hits: Vec<Vec<f64>> = vec![Vec::new(); s.nx * s.ny];
         for t in triangles {
             let tmin = [
