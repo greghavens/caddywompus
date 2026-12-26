@@ -306,7 +306,7 @@ impl PdfExportOptions {
                 let tx = 12. + (pw * cols as f64 - dx * f) / 2. - x * f - pw * i as f64;
                 let ty = 12. + footer + (ph * rows as f64 - dy * f) / 2.
                     - y * f
-                    - ph * (rows - 1 - j) as f64;
+                    - ph * j as f64;
                 page.transform([f, 0., 0., f, tx, ty]);
                 paint(&mut page, &plot, layers);
                 page.restore();
