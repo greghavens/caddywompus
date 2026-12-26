@@ -100,7 +100,7 @@ const SCHEMATIC_NAMES: [(usize, &str); 11] = [
 ];
 
 /// The default black-background palette (0xAARRGGBB), entries 0–31.
-const PALETTE: [u32; 32] = [
+pub(crate) const PALETTE: [u32; 32] = [
     0xFF00_0000,
     0xCC06_96D7,
     0xCC3D_DC97,

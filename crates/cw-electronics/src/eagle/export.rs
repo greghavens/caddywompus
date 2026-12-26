@@ -58,14 +58,26 @@ impl ExportManager<'_> {
     ) -> Option<EagleExportOptions> {
         self.options(DrawingKind::Library, path)
     }
-    /// Write an EAGLE exchange file with LF line breaks.
-    pub fn execute(&self, options: &EagleExportOptions) -> Result<bool, EcadError> {
-        if self.0.kind() != Some(options.kind) || options.output_path.as_os_str().is_empty() {
+    /// Write a drawing using its exchange or print settings.
+    pub fn execute(&self, options: &impl ExportOptions) -> Result<bool, EcadError> {
+        options.write(self.0)?;
+        Ok(true)
+    }
+}
+/// A drawing export accepted by the export manager.
+pub trait ExportOptions {
+    /// Write the selected format to the destination.
+    fn write(&self, file: &EagleFile) -> Result<(), EcadError>;
+}
+impl ExportOptions for EagleExportOptions {
+    fn write(&self, file: &EagleFile) -> Result<(), EcadError> {
+        let options = self;
+        if file.kind() != Some(options.kind) || options.output_path.as_os_str().is_empty() {
             return Err(EcadError::validation(
                 "invalid EAGLE export destination or drawing type",
             ));
         }
-        let doc = converted(self.0, options.kind)?;
+        let doc = converted(file, options.kind)?;
         let text = doc
             .write("\n")
             .split_inclusive('\n')
@@ -80,7 +92,7 @@ impl ExportManager<'_> {
         std::fs::write(&options.output_path, text).map_err(|e| {
             EcadError::engine(EngineStatus::GenericException as i32, Some(&e.to_string()))
         })?;
-        Ok(true)
+        Ok(())
     }
 }
 fn remove(e: &mut Element, tags: &[&str]) {

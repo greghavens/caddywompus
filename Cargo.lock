@@ -2190,7 +2190,9 @@ dependencies = [
 name = "cw-electronics"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "cw-clipper",
+ "cw-drawing",
  "cw-zip",
  "fancy-regex",
  "roxmltree",

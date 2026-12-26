@@ -6,6 +6,8 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+cw-drawing = { path = "../cw-drawing" }
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 cw-clipper = { path = "../cw-clipper" }
 cw-zip = { path = "../cw-zip" }
 fancy-regex = "0.22.0"
