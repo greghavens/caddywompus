@@ -580,6 +580,7 @@ struct AxisLine {
 /// that bound it (for the straddle test) and its edges (for the face count).
 #[derive(Clone, Debug)]
 struct Region {
+    curves: Vec<cw_geom::Curve3D>,
     void: bool,
     normal: Vector3,
     origin: Point3,
@@ -636,6 +637,7 @@ fn resolve_region(comp: &Component, item: RevolveProfileItem) -> Option<Region> 
             let normal = geometry.normal.try_normalized()?;
             match &geometry.shape {
                 ProfileShape::Circle { center, radius } => Some(Region {
+                    curves: Vec::new(),
                     void: false,
                     normal,
                     origin: *center,
@@ -666,6 +668,7 @@ fn resolve_region(comp: &Component, item: RevolveProfileItem) -> Option<Region> 
                         ring.reverse();
                     }
                     Some(Region {
+                        curves: Vec::new(),
                         void: false,
                         normal,
                         origin: *points.first()?,
@@ -736,6 +739,7 @@ fn polygon_region(loops: Vec<Vec<Point3>>) -> Option<Region> {
         }
     }
     Some(Region {
+        curves: Vec::new(),
         void: false,
         normal,
         origin: outer[0],
@@ -1414,14 +1418,45 @@ fn build_swept(
         }
         Ok(())
     };
-    let loops = merged_loops(regions, n);
+    use cw_math::eval::CurveEvaluator;
+    let curved = regions.iter().any(|r| !r.curves.is_empty());
+    let mut loops = Vec::new();
+    if curved {
+        for r in regions.iter().filter(|r| r.radius.is_none()) {
+            if r.curves.is_empty() {
+                for l in &r.loops {
+                    let mut points = l.clone();
+                    if r.void {
+                        points.reverse();
+                    }
+                    loops.push((points, &[][..], r.void));
+                }
+            } else {
+                let points = r
+                    .curves
+                    .iter()
+                    .map(|c| {
+                        c.evaluate(c.parameter_range().start, 0)
+                            .map(|p| p.point)
+                            .map_err(|_| FeatureError::InvalidArgument("profile"))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                loops.push((points, &r.curves[..], r.void));
+            }
+        }
+    } else {
+        for l in merged_loops(regions, n) {
+            let void = newell(&l).dot(n) < 0.;
+            loops.push((l, &[][..], void));
+        }
+    }
     let closed_loops = regions.iter().all(|r| r.closed);
     // Side faces: one per segment off the axis.
     let mut cap_uses: Vec<Vec<(cw_topology::EdgeId, bool)>> = Vec::new();
     let mut end_uses: Vec<Vec<(cw_topology::EdgeId, bool)>> = Vec::new();
-    for l in &loops {
+    for (l, curves, void) in loops {
         // A full turn closes each internal loop into its own cavity.
-        let shell = if full && solid && newell(l).dot(n) < 0. {
+        let shell = if full && solid && void {
             b.shell(true, true)?
         } else {
             shell
@@ -1433,14 +1468,46 @@ fn build_swept(
         for i in 0..count {
             let (a, bp) = (l[i], l[(i + 1) % m]);
             let ((ha, ra), (hb, rb)) = (axial_radius(axis, a), axial_radius(axis, bp));
+            let arc = curves
+                .get(i)
+                .filter(|c| !matches!(c, cw_geom::Curve3D::Line(_)));
+            let mut meridian = |builder: &mut BodyBuilder, angle: f64| {
+                let (p, q) = (rot(a, angle), rot(bp, angle));
+                let Some(c) = arc else {
+                    return line(builder, p, q);
+                };
+                let mut edge = c.clone();
+                edge.transform_by(&cw_math::Matrix4::rotation(angle, d, axis.origin))
+                    .map_err(fail("a meridian rotation failed"))?;
+                let start = builder.vertex(p);
+                let end = builder.vertex(q);
+                Ok((builder.edge(edge, start, end)?, true))
+            };
             if !full {
-                start_loop.push(line(&mut b, rot(a, from), rot(bp, from))?);
-                end_loop.push(line(&mut b, rot(a, to), rot(bp, to))?);
+                start_loop.push(meridian(&mut b, from)?);
+                end_loop.push(meridian(&mut b, to)?);
             }
-            if ra <= POINT_TOL && rb <= POINT_TOL {
+            if arc.is_none() && ra <= POINT_TOL && rb <= POINT_TOL {
                 continue;
             }
-            let surface = if !coplanar_with_axis(axis, a, bp) {
+            let surface = if let Some(c) = arc {
+                let spline = c
+                    .as_nurbs_curve()
+                    .map_err(fail("a meridian conversion failed"))?;
+                let points = spline.control_points();
+                let weights = spline.weights().unwrap_or_else(|| vec![1.; points.len()]);
+                revolution_surface(
+                    &ProfileCurve {
+                        degree: spline.degree(),
+                        points,
+                        weights,
+                        knots: spline.knots().to_vec(),
+                    },
+                    axis,
+                    from,
+                    to,
+                )?
+            } else if !coplanar_with_axis(axis, a, bp) {
                 revolution_surface(&ProfileCurve::segment(a, bp), axis, from, to)?
             } else if (ha - hb).abs() <= POINT_TOL {
                 // Perpendicular to the axis: the outward side of the segment.
@@ -1465,14 +1532,23 @@ fn build_swept(
             let tb = trace(&mut b, bp)?;
             // The outward side of the segment in the profile plane, where the
             // face's material is left behind.
-            let out = rot_vec((bp - a).cross(n), d, from);
-            let mid = rot(a + (bp - a) * 0.5, from);
+            let (point, tangent) = if let Some(c) = arc {
+                let r = c.parameter_range();
+                let jet = c
+                    .evaluate(0.5 * (r.start + r.end), 1)
+                    .map_err(|_| FeatureError::InvalidArgument("profile"))?;
+                (jet.point, jet.d1)
+            } else {
+                (a + (bp - a) * 0.5, bp - a)
+            };
+            let out = rot_vec(tangent.cross(n), d, from);
+            let mid = rot(point, from);
             if full && matches!(surface, Surface::Nurbs(_)) {
                 // A closed spline face of revolution is bounded through a seam
                 // along the generating segment: one loop, the rims joined by
                 // the seam used both ways (a rim on the axis is a point, held
                 // by a degenerate edge).
-                let seam = line(&mut b, rot(a, from), rot(bp, from))?;
+                let seam = meridian(&mut b, from)?;
                 let mut uses = Vec::with_capacity(4);
                 match ta {
                     Some(e) => uses.push((e, false)),
@@ -1507,11 +1583,12 @@ fn build_swept(
                 let f = b.face(shell, surface.clone(), &face_loops)?;
                 set_sense(&mut b, f, &surface, mid, out)?;
             } else {
-                let mut uses = vec![line(&mut b, rot(a, from), rot(bp, from))?];
+                let mut uses = vec![start_loop[i]];
                 if let Some(e) = tb {
                     uses.push((e, true));
                 }
-                uses.push(line(&mut b, rot(bp, to), rot(a, to))?);
+                let (edge, forward) = end_loop[i];
+                uses.push((edge, !forward));
                 if let Some(e) = ta {
                     uses.push((e, false));
                 }
@@ -1927,18 +2004,31 @@ pub fn compute_revolve_input(
     comp: &Component,
     input: &RevolveFeatureInput,
 ) -> Result<RevolveComputed, FeatureError> {
-    compute_revolve_input_with_voids(comp, input, &[])
+    compute_contours(comp, input, &[], &[])
 }
 
 /// Revolve one sketch region with explicitly nested, disjoint inner loops.
 /// The sketch profile determines containment before the loops are registered.
+/// Each contour supplies its ordered spans with material on the left, or
+/// an empty list for a polygon or full circle. Only topology is returned
+/// since the coarse profile is used for extent and axis validation.
 ///
 /// # Errors
 /// Rejects unresolved or noncoplanar profiles, and holes on an open sweep.
-pub fn compute_revolve_input_with_voids(
+pub fn revolve_sketch_topology(
     comp: &Component,
     input: &RevolveFeatureInput,
     voids: &[ProfileId],
+    curves: &[Vec<cw_geom::Curve3D>],
+) -> Result<Option<cw_topology::Topology>, FeatureError> {
+    Ok(compute_contours(comp, input, voids, curves)?.topology)
+}
+
+fn compute_contours(
+    comp: &Component,
+    input: &RevolveFeatureInput,
+    voids: &[ProfileId],
+    curves: &[Vec<cw_geom::Curve3D>],
 ) -> Result<RevolveComputed, FeatureError> {
     let profile = input
         .profile
@@ -1956,7 +2046,13 @@ pub fn compute_revolve_input_with_voids(
     profile.extend(voids.iter().copied().map(RevolveProfileItem::Profile));
     let mut regions = resolve_regions(comp, &profile, input.is_solid)?;
     let normal = regions[0].normal;
-    for r in regions.iter_mut().skip(1).rev().take(voids.len()) {
+    if !curves.is_empty() && curves.len() != regions.len() {
+        return Err(FeatureError::InvalidArgument("profile"));
+    }
+    for (r, c) in regions.iter_mut().zip(curves) {
+        r.curves.clone_from(c);
+    }
+    for r in regions.iter_mut().rev().take(voids.len()) {
         r.void = true;
         if r.normal.dot(normal) < 0. {
             r.normal = -r.normal;

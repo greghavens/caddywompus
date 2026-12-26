@@ -1781,6 +1781,80 @@ fn loop_solid(plane: &SketchPlane, shape: &ProfileLoop, start: f64, end: f64) ->
     }
 }
 
+/// The exact contour in winding order, with the material to the left.
+pub(crate) fn revolve_curves(
+    plane: &SketchPlane,
+    profile: &ProfileLoop,
+    void: bool,
+) -> Option<Vec<Curve3D>> {
+    let ProfileLoop::Spans(spans) = profile else {
+        return Some(Vec::new());
+    };
+    let reversed;
+    let spans = if (signed_area(&profile.points()) < 0.) != void {
+        reversed = reversed_spans(spans);
+        &reversed
+    } else {
+        spans
+    };
+    (0..spans.len())
+        .map(|i| span_curve(plane, spans, i, 0.))
+        .collect()
+}
+
+fn span_curve(plane: &SketchPlane, spans: &[ProfileSpan], i: usize, h: f64) -> Option<Curve3D> {
+    let count = spans.len();
+    let n = vec3(plane.normal());
+    let (xa, ya) = (vec3(plane.x_axis), vec3(plane.y_axis));
+    let at = |p: [f64; 2], h: f64| vec3(plane.to_world(p)) + n * h;
+    let dir = |v: [f64; 2]| xa * v[0] + ya * v[1];
+    let up = |normal_up: bool| if normal_up { n } else { n * -1.0 };
+    let j = (i + 1) % count;
+    match &spans[i] {
+        ProfileSpan::Line { start: a } => {
+            Line3D::create(point3v(at(*a, h)), point3v(at(spans[j].start(), h)))
+                .ok()
+                .map(Curve3D::Line)
+        }
+        ProfileSpan::Arc {
+            center,
+            normal_up,
+            reference,
+            radius,
+            from,
+            to,
+        } => Arc3D::create_proper(
+            point3v(at(*center, h)),
+            up(*normal_up),
+            dir(*reference),
+            *radius,
+            *from,
+            *to,
+        )
+        .ok()
+        .map(Curve3D::Arc),
+        ProfileSpan::EllipticalArc {
+            center,
+            normal_up,
+            major,
+            major_radius,
+            minor_radius,
+            from,
+            to,
+        } => EllipticalArc3D::create_proper(
+            point3v(at(*center, h)),
+            up(*normal_up),
+            dir(*major),
+            *major_radius,
+            *minor_radius,
+            *from,
+            *to,
+        )
+        .ok()
+        .map(Curve3D::EllipticalArc),
+    }
+}
+
 /// A closed prism over an anticlockwise (about the plane normal) loop of straight and
 /// curved spans, from `start` to `end` along the normal: a plane on each straight span,
 /// a cylinder or elliptical cylinder on each curved one, its material on the side the
@@ -1810,52 +1884,7 @@ fn curved_prism(
         .iter()
         .map(|p| def.create_vertex_definition(point3v(at(*p, end))))
         .collect();
-    let span_curve = |i: usize, h: f64| -> Option<Curve3D> {
-        let j = (i + 1) % count;
-        match &spans[i] {
-            ProfileSpan::Line { start: a } => {
-                Line3D::create(point3v(at(*a, h)), point3v(at(starts[j], h)))
-                    .ok()
-                    .map(Curve3D::Line)
-            }
-            ProfileSpan::Arc {
-                center,
-                normal_up,
-                reference,
-                radius,
-                from,
-                to,
-            } => Arc3D::create_proper(
-                point3v(at(*center, h)),
-                up(*normal_up),
-                dir(*reference),
-                *radius,
-                *from,
-                *to,
-            )
-            .ok()
-            .map(Curve3D::Arc),
-            ProfileSpan::EllipticalArc {
-                center,
-                normal_up,
-                major,
-                major_radius,
-                minor_radius,
-                from,
-                to,
-            } => EllipticalArc3D::create_proper(
-                point3v(at(*center, h)),
-                up(*normal_up),
-                dir(*major),
-                *major_radius,
-                *minor_radius,
-                *from,
-                *to,
-            )
-            .ok()
-            .map(Curve3D::EllipticalArc),
-        }
-    };
+    let span_curve = |i, h| span_curve(plane, spans, i, h);
     let mut eb = Vec::with_capacity(count);
     let mut et = Vec::with_capacity(count);
     let mut ev = Vec::with_capacity(count);

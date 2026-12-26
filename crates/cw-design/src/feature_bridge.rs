@@ -10,7 +10,7 @@ use cw_features::component::Component;
 use cw_features::extent::ValueInput;
 use cw_features::extrude::{ProfileGeometry, ProfileShape};
 use cw_features::revolve::{
-    RevolveAxis, RevolveFeatures, RevolveProfileItem, compute_revolve_input_with_voids,
+    RevolveAxis, RevolveFeatures, RevolveProfileItem, revolve_sketch_topology,
 };
 use cw_features::shell::{ShellFeatures, ShellInputEntity, add_shell, compute_shell};
 use cw_math::{BoundingBox3, Matrix4, Point3, Vector3};
@@ -133,9 +133,13 @@ pub(crate) fn revolve_body(
     input
         .set_angle_extent(false, Some(ValueInput::Real(angle)))
         .ok()?;
-    compute_revolve_input_with_voids(&comp, &input, &voids)
+    let curves = std::iter::once(&profile.outer)
+        .chain(&profile.voids)
+        .enumerate()
+        .map(|(i, p)| crate::geometry::revolve_curves(plane, p, i != 0))
+        .collect::<Option<Vec<_>>>()?;
+    revolve_sketch_topology(&comp, &input, &voids, &curves)
         .ok()?
-        .topology
         .map(BRepBody::from_built_topology)
 }
 
@@ -217,6 +221,46 @@ pub fn scale_matrix(origin: [f64; 3], factor: f64) -> [f64; 16] {
 mod tests {
     use super::*;
     use std::f64::consts::PI;
+    #[test]
+    fn revolve_half_ellipse() {
+        use crate::geometry::ProfileSpan;
+        for minor in [1., 0.5] {
+            let arc = if minor == 1. {
+                ProfileSpan::Arc {
+                    center: [3., 0.],
+                    radius: 1.,
+                    normal_up: true,
+                    reference: [1., 0.],
+                    from: 0.,
+                    to: PI,
+                }
+            } else {
+                ProfileSpan::EllipticalArc {
+                    center: [3., 0.],
+                    major: [1., 0.],
+                    major_radius: 1.,
+                    minor_radius: minor,
+                    normal_up: true,
+                    from: 0.,
+                    to: PI,
+                }
+            };
+            let profile = SketchProfile {
+                outer: ProfileLoop::Spans(vec![arc, ProfileSpan::Line { start: [2., 0.] }]),
+                voids: vec![],
+            };
+            for angle in [PI, -PI, 2. * PI] {
+                let body =
+                    revolve_body(&SketchPlane::XY, &profile, [0.; 3], [0., 1., 0.], angle).unwrap();
+                assert_eq!(body.faces().len(), if angle == 2. * PI { 2 } else { 4 });
+                assert!(body.validate().is_empty(), "{:?}", body.validate());
+                let volume = body.volume(1e-6).unwrap();
+                let expected = 0.5 * PI * minor * 3. * angle.abs();
+                assert!((volume - expected).abs() < 1e-6, "{volume} vs {expected}");
+            }
+        }
+    }
+
     #[test]
     fn revolved_voids_cut_caps_or_make_separate_shells() {
         for outer_circle in [false, true] {
