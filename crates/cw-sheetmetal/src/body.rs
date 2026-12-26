@@ -1545,11 +1545,6 @@ fn arrangement(pieces: &[Piece]) -> Vec<ArrSeg> {
     segs
 }
 
-/// Chains segments (by flat end points) into closed loops.
-/// Whether outline segment `j` carries on segment `i` around one bend: both free, on two
-/// parts of the same bent bend, straight in the flat and running on along one line. A bend
-/// of more than a quarter turn is made of parts, and the fold of one part carried past its
-/// own width traces the next part exactly, so the two become one edge.
 fn extend_segment(first: &mut Seg, next: Seg) {
     match (first, next) {
         (Seg::Line { b, .. }, Seg::Line { b: end, .. }) => *b = end,
@@ -1557,6 +1552,9 @@ fn extend_segment(first: &mut Seg, next: Seg) {
         _ => unreachable!(),
     }
 }
+
+/// Free segments can continue around a split bend, or across the tangent
+/// lines of a flattened bend as one line or circular relief arc.
 fn continues_bend(i: &ArrSeg, j: &ArrSeg, pieces: &[Piece]) -> bool {
     if i.partner.is_some() || j.partner.is_some() || i.piece == j.piece {
         return false;

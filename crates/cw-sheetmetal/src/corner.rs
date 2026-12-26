@@ -2051,6 +2051,7 @@ mod tests {
             features.add(input).unwrap();
             let body = crate::testing::body(&timeline);
 
+            check_bend_trims(&body, 0.1627535946, [0.4718272131, 0.827460927].repeat(2));
             let flat = geometry::flat_layout(&body, crate::testing::top_face(&timeline))
                 .unwrap()
                 .body;
@@ -2101,37 +2102,38 @@ mod tests {
         }
     }
 
+    fn check_bend_trims(body: &crate::body::SheetBody, area: f64, mut expected: Vec<f64>) {
+        use cw_math::eval::CurveEvaluator;
+        let mut lengths: Vec<_> = body
+            .edges()
+            .into_iter()
+            .filter_map(|e| {
+                let curve @ cw_geom::Curve3D::Nurbs(_) = body.edge_curve(e)? else {
+                    return None;
+                };
+                let range = curve.parameter_range();
+                Some(curve.length_between(range.start, range.end).unwrap())
+            })
+            .collect();
+        lengths.sort_by(f64::total_cmp);
+        expected.sort_by(f64::total_cmp);
+        assert_eq!(lengths.len(), expected.len());
+        for (actual, target) in lengths.into_iter().zip(expected) {
+            assert!((actual - target).abs() < 2e-6, "{actual} vs {target}");
+        }
+        let sides: Vec<_> = body
+            .faces()
+            .into_iter()
+            .filter(|&f| matches!(body.face_surface(f), Some(cw_geom::Surface::Nurbs(_))))
+            .collect();
+        assert_eq!(sides.len(), 2);
+        for f in sides {
+            assert!((body.face_area(f).unwrap() - area).abs() < 2e-7);
+        }
+    }
+
     #[test]
     fn curved_weld_ends() {
-        use cw_math::eval::CurveEvaluator;
-        let check = |body: &crate::body::SheetBody, area: f64, mut expected: Vec<f64>| {
-            let mut lengths: Vec<_> = body
-                .edges()
-                .into_iter()
-                .filter_map(|e| {
-                    let curve @ cw_geom::Curve3D::Nurbs(_) = body.edge_curve(e)? else {
-                        return None;
-                    };
-                    let range = curve.parameter_range();
-                    Some(curve.length_between(range.start, range.end).unwrap())
-                })
-                .collect();
-            lengths.sort_by(f64::total_cmp);
-            expected.sort_by(f64::total_cmp);
-            assert_eq!(lengths.len(), expected.len());
-            for (actual, target) in lengths.into_iter().zip(expected) {
-                assert!((actual - target).abs() < 2e-6, "{actual} vs {target}");
-            }
-            let sides: Vec<_> = body
-                .faces()
-                .into_iter()
-                .filter(|&f| matches!(body.face_surface(f), Some(cw_geom::Surface::Nurbs(_))))
-                .collect();
-            assert_eq!(sides.len(), 2);
-            for f in sides {
-                assert!((body.face_area(f).unwrap() - area).abs() < 2e-7);
-            }
-        };
         for (shape, formed, developed) in [
             (TwoBendReliefShapes::ArcWeld, 23.4018721122, 23.3079415229),
             (TwoBendReliefShapes::LaserWeld, 23.395736189, 23.3018055998),
@@ -2152,7 +2154,7 @@ mod tests {
                 .unwrap();
             features.add(input).unwrap();
             let body = crate::testing::body(&timeline);
-            check(
+            check_bend_trims(
                 &body,
                 0.1628798328,
                 [0.4309445639, 0.2645238752, 0.21300182, 0.4014513381].repeat(2),
