@@ -1,5 +1,6 @@
 //! Fibre-placement machine definitions and forward kinematics.
 
+pub mod wrist;
 use super::courses::Procedure;
 use crate::{
     CamError, CamResult,
