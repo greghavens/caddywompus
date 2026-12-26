@@ -187,7 +187,8 @@ impl Calculator for Dfn {
         ))
     }
     fn metadata(&mut self) -> GenResult<Record> {
-        let mut m = base_metadata(self, true)?;
+        let rotated = self.pins() != 4;
+        let mut m = base_metadata(self, rotated)?;
         let u = &self.0.ui;
         m.set("ipcFamily", "DFN");
         m.set("pins", u.i("horizontalPadCount")?.to_string());
