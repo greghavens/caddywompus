@@ -851,4 +851,91 @@ mod tests {
                 .all(|p| (p[0].0[2] - p[1].0[2]).abs() <= 0.1)
         );
     }
+
+    #[test]
+    fn playback_stops_on_contacts_and_recuts_from_uncut_stock() -> crate::CamResult<()> {
+        let stock = DexelStock::from_box([0.; 3], [2.; 3], 0.1);
+        let mut rapid = lin([1., 1., 1.]);
+        rapid.kind = MoveKind::Rapid;
+        let passes = [(7, rapid), (12, lin([1., 1., 0.5]))]
+            .into_iter()
+            .map(|(id, m)| playback::Pass {
+                id,
+                tool: flat(1., 3.),
+                path: Toolpath {
+                    start: [1., 1., 3.],
+                    moves: vec![m],
+                    ..Toolpath::default()
+                },
+            })
+            .collect();
+        let mut sim = playback::Playback::new(stock, passes, CutOptions::default())?;
+        assert_eq!(sim.seek(2, true)?, 1);
+        assert_eq!(sim.steps()[0].contacts[0].kind, ContactKind::RapidCutter);
+        assert_eq!(sim.current(), sim.initial());
+        assert_eq!(sim.seek(2, true)?, 2);
+        assert_eq!((sim.steps()[1].operation, sim.steps()[1].index), (12, 0));
+        let result = sim.current().clone();
+        let steps = sim.steps().to_vec();
+        assert!(sim.seek(3, false).is_err());
+        assert_eq!(sim.steps(), steps);
+        sim.seek(0, false)?;
+        assert_eq!(sim.current(), sim.initial());
+        sim.seek(2, false)?;
+        assert_eq!(sim.steps(), steps);
+        sim.recalculate(CutOptions {
+            cut_during_rapid: true,
+            ..CutOptions::default()
+        });
+        assert!(sim.steps()[0].removed > 0.);
+        assert!(sim.steps()[0].contacts.is_empty());
+        assert_eq!(sim.current(), &result);
+        assert!(
+            (sim.initial().volume()
+                - result.volume()
+                - sim.steps().iter().map(|s| s.removed).sum::<f64>())
+            .abs()
+                < 1e-9
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn generated_setup_faces_box_to_model_height() -> crate::CamResult<()> {
+        use crate::{
+            document::CamDocument, enums::OperationTypes, model::InMemoryModel, tool::Tool,
+        };
+        use cw_math::Point3;
+        let mut model = InMemoryModel::new();
+        let mut doc = CamDocument::new();
+        let mut input = doc.create_setup_input(OperationTypes::MillingOperation);
+        input.models.push(model.add_box_body(
+            "part",
+            Point3::new(0., 0., 0.),
+            Point3::new(4., 2., 1.),
+        ));
+        let setup = doc.add_setup(input)?;
+        let mut face = doc.create_operation_input("face")?;
+        let mut tool = Tool::new("flat", ToolType::FlatEndMill);
+        tool.geometry.cutter_diameter = 1.;
+        tool.geometry.flute_length = 2.;
+        tool.geometry.body_length = 3.;
+        face.set_tool(tool);
+        let op = doc.add_operation(setup, face, &model)?;
+        doc.generate_toolpath(&[op], &model)?;
+        let initial = DexelStock::from_box([0.; 3], [4., 2., 1.1], 0.1);
+        let mut sim = doc.stock_playback(setup, initial.clone(), CutOptions::default())?;
+        sim.seek(sim.command_count(), false)?;
+        assert!(
+            (sim.current().volume() - 8.).abs() < 1e-8,
+            "{}",
+            sim.current().volume()
+        );
+        doc.clear_toolpath(&[op])?;
+        assert!(
+            doc.stock_playback(setup, initial, CutOptions::default())
+                .is_err()
+        );
+        Ok(())
+    }
 }
