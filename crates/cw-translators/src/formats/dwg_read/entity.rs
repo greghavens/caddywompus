@@ -370,20 +370,7 @@ impl DwgObject {
 impl DwgDocument {
     fn streams(&self, handle: u64) -> Option<(Bits<'_>, Bits<'_>, Space, u64, CadColor, bool)> {
         let obj = self.objects.get(&handle)?;
-        let mut d = Bits {
-            data: &obj.body,
-            pos: 0,
-        };
-        d.object_type()?;
-        d.handle()?;
-        loop {
-            let n = d.short()?;
-            if n == 0 {
-                break;
-            }
-            d.handle()?;
-            d.pos = d.pos.checked_add(usize::from(n) * 8)?;
-        }
+        let mut d = obj.data()?;
         if d.bits(1)? != 0 {
             let n = d.bits(3)? as usize;
             let bytes = usize::try_from(d.little(n)?).ok()?;
@@ -585,5 +572,136 @@ impl DwgDocument {
             invisible,
             kind,
         })
+    }
+}
+
+impl DwgObject {
+    fn data(&self) -> Option<Bits<'_>> {
+        let mut d = Bits {
+            data: &self.body,
+            pos: 0,
+        };
+        d.object_type()?;
+        d.handle()?;
+        loop {
+            let n = d.short()?;
+            if n == 0 {
+                break;
+            }
+            d.handle()?;
+            d.pos = d.pos.checked_add(usize::from(n) * 8)?;
+        }
+        Some(d)
+    }
+}
+/// A paper-space layout in tab order.
+#[derive(Debug)]
+pub struct DwgLayout {
+    /// Displayed tab name.
+    pub name: String,
+    /// Tab position (one-based).
+    pub tab: usize,
+    /// Sheet width and height in millimetres.
+    pub paper_mm: [f64; 2],
+    /// The corresponding block table record.
+    pub block: u64,
+    /// Whether the owning block is the current paper space.
+    pub active: bool,
+    /// Drawing units per paper millimetre.
+    pub scale: f64,
+}
+
+impl DwgDocument {
+    /// Paper-space sheets, excluding the model tab.
+    #[must_use]
+    pub fn layouts(&self) -> Vec<DwgLayout> {
+        let mut found: Vec<_> = self
+            .objects
+            .iter()
+            .filter_map(|(&id, o)| {
+                if self.class_names.get(&o.type_code)?.as_str() != "LAYOUT" {
+                    return None;
+                }
+                let mut d = o.data()?;
+                let reactors = d.long()?;
+                let dictionary = d.bits(1)? == 0;
+                if self.version != CadVersion::R2010 {
+                    d.bits(1)?;
+                }
+                let (mut names, end) = strings(&o.body, o.handle_start)?;
+                for _ in 0..4 {
+                    string(&mut names, end)?;
+                }
+                let name = string(&mut names, end)?;
+                d.short()?;
+                for _ in 0..4 {
+                    d.number()?;
+                }
+                let mut paper_mm = [d.number()?, d.number()?];
+                d.number()?;
+                d.number()?;
+                let units = d.short()?;
+                if units == 0 {
+                    paper_mm = paper_mm.map(|x| x * 25.4);
+                }
+                if d.short()? % 2 == 1 {
+                    paper_mm.swap(0, 1);
+                }
+                d.short()?;
+                for _ in 0..6 {
+                    d.number()?;
+                }
+                d.short()?;
+                for _ in 0..3 {
+                    d.number()?;
+                }
+                for _ in 0..3 {
+                    d.short()?;
+                }
+                let tab = d.long()?;
+                if tab == 0 || !paper_mm.iter().all(|&n| n > 0.) {
+                    return None;
+                }
+                d.short()?;
+                d.point()?;
+                let min = d.raw()?;
+                d.raw()?;
+                let max = d.raw()?;
+                let scale = if ((max - min) * 25.4 - paper_mm[0]).abs() < 0.1 {
+                    1. / 25.4
+                } else {
+                    1.
+                };
+                let mut refs = Bits {
+                    data: &o.body,
+                    pos: o.handle_start,
+                };
+                refs.handle()?;
+                for _ in 0..reactors {
+                    refs.handle()?;
+                }
+                if dictionary {
+                    refs.handle()?;
+                }
+                refs.handle()?;
+                refs.handle()?;
+                let block = refs.reference(id)?;
+                let active = self
+                    .objects
+                    .get(&block)?
+                    .symbol_name()?
+                    .eq_ignore_ascii_case("*Paper_Space");
+                Some(DwgLayout {
+                    name,
+                    tab,
+                    paper_mm,
+                    block,
+                    active,
+                    scale,
+                })
+            })
+            .collect();
+        found.sort_by_key(|l| l.tab);
+        found
     }
 }

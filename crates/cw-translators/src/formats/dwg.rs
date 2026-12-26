@@ -5548,6 +5548,16 @@ mod tests {
         let db = layouts_sample();
         for v in ALL {
             let (file, index) = write_indexed(&db, v, stamp()).unwrap();
+            if v != CadVersion::R2007 {
+                let read = crate::formats::dwg_read::read_dwg(&file).unwrap();
+                let layouts = read.layouts();
+                assert_eq!(layouts.len(), db.layouts.len());
+                for (i, (layout, source)) in layouts.iter().zip(&db.layouts).enumerate() {
+                    assert_eq!(layout.name, source.name);
+                    assert_eq!(layout.active, i == db.active_layout);
+                    assert_eq!(layout.paper_mm, source.paper);
+                }
+            }
             let _ = check_file(&file, v, &index);
             let count = |t: u16| index.iter().filter(|o| o.1 == t).count();
             assert_eq!(count(ty::BLOCK_HEADER), 4, "model and three sheets");
