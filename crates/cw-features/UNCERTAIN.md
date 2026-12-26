@@ -776,46 +776,27 @@ check), so the constraint has no surface to run on at the model layer.
 where it runs), outside it, and on a plain parametric design.
 **Pin:** `combine_is_new_component_base_feature_unmodelled`.
 
-### CF-76 — the loft compute gap
-The loft family has no compute seam: `LoftFeatures::add` records the settled
-state (sections, rails, centerlines, end conditions, flags) but no geometry is
-computed. The stored state is the settled API observable; what the kernel
-produces — the ruled/smooth loft through the sections, the rail and centerline loft
-kernels (§24.4) — is the open part.
-The state layer is handle-only (sections are BRepFace/BRepEdge/Profile/
-SketchCurve/Path handles; the Path doc comment records that the handle layer
-carries no geometry) and cw-features has no geometry registry to resolve them,
-so no simplification preserves the settled observables and the dispatch permits
-registering the compute gap. cw-nurbs (`NurbsSurface::create`, the ruled-surface
-route) is now a workspace dependency of cw-features, reserved for when the
-compute layer lands; cw-topology supplies the handle types only.
-**Needs:** oracle volume reads for a loft recompute.
-**Pin:** `loft_has_no_compute`.
+### CF-76 — Loft sections
+Free lofts resolve planar polygon pairs, coaxial circles, pointed caps, round-
+to-polygon transitions and quadratic three-section profiles. The spline area
+tests use a relative tolerance of 0.0001. Rails, constrained ends and longer
+section sequences remain open.
 
-### CF-77 — the sweep/pipe compute gap
-Sweep and pipe have no compute seam: creation records the path, profile and
-parameter state but no geometry is computed for either family. The kernel entry
-points are settled in the map but unreachable from the handle-only state: §24.4
-lists the extrude-sweep entry and the dispatch groups sweep/pipe along the
-path; the §21.2 sweep line of features-m-z.md lists the perpendicular, rigid,
-two-rail, guide-surface and solid sweep kernel wrappers and the
-computeVersion birthday ladder. Pipe has no separate kernel line in the map. The state is
-handle-only (the Path carries no geometry; the sweep profile is a ProfileId/
-FaceId handle), so no simplification preserves the settled observables and the
-dispatch permits registering the compute gap.
-**Needs:** oracle volume reads for a sweep and a pipe recompute.
-**Pin:** `sweep_and_pipe_have_no_compute`.
+See `tests/compute_reference.rs` and `coincident_loft_sections_have_no_volume_result`.
 
-### CF-78 — the boundary-fill compute gap
-Boundary fill has no compute seam: the creation records the tools and the
-generated placeholder cells (one cell per tool, no cell bodies — CF-59) but no
-geometry is computed. The kernel entry points are settled — the two-stage selective boolean
-with cellular topology (§24.4's boundary-fill-cells row) — but the cell-based fill needs
-resolved BRep bodies, which the handle-only tool list (BodyId/PlaneId handles)
-cannot supply; no simplification preserves the settled observables and the
-dispatch permits registering the compute gap.
-**Needs:** oracle volume reads for a boundary-fill recompute.
-**Pin:** `boundary_fill_has_no_compute`.
+### CF-77 — Sweep and pipe paths
+Sweeps resolve straight and mitered polygon sections and circular turns.
+Circular pipes support hollow walls, partial lengths, bends and full circles.
+Guided, twisted and tapered sweeps and noncircular pipe sections remain open.
+
+See `tests/compute_reference.rs` and `unresolved_paths_leave_sweep_and_pipe_without_geometry`.
+
+### CF-78 — Boundary fill
+Selected cells build result bodies from planar arrangements and supported
+pairs of curved tools. The tests cover selection changes, operation and tool
+removal. Larger curved arrangements remain open.
+
+See `tests/compute_reference.rs` and `boundary_fill_unresolved_tool`.
 
 ### CF-79 — the split/combine compute gap
 Split and combine have no compute seam: creation records the target/tool body
@@ -2161,22 +2142,12 @@ extension reaches the geometry.
 **Needs:** oracle face/body reads for draft, emboss and extend recomputes.
 **Pin:** `draft_emboss_extend_have_no_compute`.
 
-### CF-216 — Mirror/Move/PathPattern compute gap
-The transform request values are settled and modelled (MirrorPlane/MirrorEntity
-with the same-kind rule; the six `MoveFeatureDefinition` variants plus the
-`MoveTransform` matrix; PathPattern's startPoint/flip/symmetric/orientation
-flags and the §4.4 endpoint rule). What the kernel applies them to — the
-entity geometry — is handle-only: the transform kernels are the move-faces and
-local-ops move operations and the pattern wrappers. PathPattern recompute
-reads the stored reference point first (for birthdays through 133 it is
-retained) and from 134 replaces the
-point by the path evaluation (§22.1) — path evaluation needs the resolved
-Path geometry the handle layer does not carry, and the per-instance
-translations are geometry-dependent. No simplification preserves the settled
-observables; the dispatch permits registering the compute gap.
-**Needs:** oracle instance positions for mirror, move and path-pattern
-recomputes.
-**Pin:** `mirror_move_path_pattern_have_no_compute`.
+### CF-216 — Mirror, Move and PathPattern
+Registered geometry supports mirror and move. Path pattern copies use arc
+length, start and direction, symmetry, orientation and suppression. Legacy
+stored reference points and general spatial frame transport remain open.
+
+See `tests/compute_reference.rs` and `unresolved_sources_leave_transform_features_without_geometry`.
 
 ### CF-217 — Rectangular-pattern element positions compute gap
 The per-instance spacing formula is settled and already wired:
@@ -2223,18 +2194,13 @@ CF-47/CF-76 precedent).
 **Needs:** oracle body reads for a delete-face recompute.
 **Pin:** `delete_face_have_no_compute`.
 
-### CF-220 — Unstitch/Untrim compute gap
-Untrim has the settled request and kernel entry points the dispatch names:
-the parametric and direct untrim requests and the patch-hole operation for
-the surface untrim; the loops are stored
-as edge references, so face-based inputs are reduced to their loop edges at
-creation (M-Z compute table). Unstitch is the stitch inverse
-and belongs to the same patch-holes/remove-and-repair kernel family. Both families record
-handle-only state (face/body/edge handles) and cw-features has no geometry
-registry, so no simplification preserves the settled observables and the
-dispatch permits registering the compute gap.
-**Needs:** oracle surface reads for unstitch and untrim recomputes.
-**Pin:** `unstitch_untrim_have_no_compute`.
+### CF-220 — Unstitch and Untrim
+Unstitch separates registered sheets. Untrim fills free holes and extends
+selected exterior edges. The reference cases cover planar sheets with holes,
+explicit loop selection, cylindrical sheets and distance edits. More general
+trimmed spline surfaces remain open.
+
+See `tests/compute_reference.rs` and `unstitch_untrim_unresolved_faces`.
 
 ### CF-221 — Web compute gap
 Web (M-Z §20) computes through the persisted web feature and the rib
