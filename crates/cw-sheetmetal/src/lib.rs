@@ -48,6 +48,7 @@ pub mod fold;
 mod geometry;
 pub mod hem;
 pub mod join;
+pub mod jog;
 pub mod lofted;
 pub mod overrides;
 pub mod parameters;
