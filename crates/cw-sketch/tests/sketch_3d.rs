@@ -390,9 +390,15 @@ fn concentric_circle_moves_to_the_tilted_arc() {
             PointArg::Raw(p(2., 0., 0.)),
         )
         .unwrap();
-    let original = s.entity_by_id(arc).unwrap().clone();
     s.add_concentric(Some(circle), Some(arc)).unwrap();
-    assert_eq!(s.entity_by_id(arc), Some(&original));
+    let Some(SketchEntity::Curve(a)) = s.entity_by_id(arc) else {
+        panic!()
+    };
+    let cw_sketch::CurveGeometry::Arc(g) = a.geometry() else {
+        panic!()
+    };
+    assert!(g.start_point().distance_to(Point3::ORIGIN) < 1e-9);
+    assert!(g.end_point().distance_to(p(2., 0., 0.)) < 1e-9);
     let Some(SketchEntity::Curve(c)) = s.entity_by_id(circle) else {
         panic!()
     };
