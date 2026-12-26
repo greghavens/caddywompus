@@ -2,7 +2,7 @@
 //!
 //! **The one-body solver** places a single body from the constraints listed for it, in
 //! order, each by a closed form. The body's state (see `body_state`) is first reset to
-//! free in translation and rotation. Each constraint then either moves the body and fixes
+//! free in translation, retaining any rotation lock. Each constraint then either moves the body and fixes
 //! part of its freedom, finds it already met (redundant) or cannot be met (inconsistent),
 //! or is left undecided (no closed form for the state the body is in). An undecided
 //! constraint is tried once more after the others, when the last of them was solved. An
@@ -11,7 +11,7 @@
 //!
 //! Of the closed forms, the angle between directions is ported: with the rotation free it
 //! turns the body about the state's origin (see [`plane_math::angle_rotation`]) and fixes
-//! the rotation. Point-on-line and signed point-line distances remove translation
+//! the rotation. Point-on-line and point-line distances remove translation
 //! along the normal. A coincidence pins a point and a second
 //! distinct pin fixes the rotation about the first.
 //!
@@ -127,7 +127,7 @@ impl ConstraintSystem {
                 }
             } else {
                 match body_kinds::type_code(&c) {
-                    Some(code::POINT_ON_LINE | code::SIGNED_POINT_LINE) => {
+                    Some(code::POINT_ON_LINE | code::SIGNED_POINT_LINE | code::POINT_LINE) => {
                         self.place_on_line(b, id, &c)
                     }
                     Some(code::COINCIDENT) => self.place_by_pin(b, id, &c),
@@ -152,23 +152,40 @@ impl ConstraintSystem {
     /// Project the moving point or line along the line normal. A second
     /// independent normal fixes the remaining translation along the first line.
     fn place_on_line(&mut self, b: usize, id: usize, c: &Constraint2D) -> Placed {
-        let (geom, p, l1, l2, value) = match c {
+        let (i, j, p, l1, l2, value) = match c {
+            Constraint2D::PointLineDistance {
+                point,
+                point_body,
+                line1,
+                line1_body,
+                line2,
+                line2_body,
+                value,
+                ..
+            } if line1_body == line2_body => (
+                Some(*point_body),
+                Some(*line1_body),
+                *point,
+                *line1,
+                *line2,
+                *value,
+            ),
             Constraint2D::PointOnLine {
                 geom,
                 point,
                 line1,
                 line2,
-            } => (geom, *point, *line1, *line2, 0.),
+            } => (geom.body_a, geom.body_b, *point, *line1, *line2, 0.),
             Constraint2D::SignedPointLineDistance {
                 geom,
                 point,
                 line1,
                 line2,
                 value,
-            } => (geom, *point, *line1, *line2, *value),
+            } => (geom.body_a, geom.body_b, *point, *line1, *line2, *value),
             _ => return Placed::Undecided,
         };
-        let (Some(i), Some(j)) = (geom.body_a, geom.body_b) else {
+        let (Some(i), Some(j)) = (i, j) else {
             return Placed::Undecided;
         };
         if i == j || (b != i && b != j) {
@@ -187,7 +204,17 @@ impl ConstraintSystem {
         }
         let dir = d.unit();
         let normal = dir.perp();
-        let error = value - p.minus(a).dot(normal);
+        let measured = p.minus(a).dot(normal);
+        let target = if matches!(c, Constraint2D::PointLineDistance { .. }) {
+            if measured < 0. {
+                -value.abs()
+            } else {
+                value.abs()
+            }
+        } else {
+            value
+        };
+        let error = target - measured;
         let travel = if b == i { error } else { -error };
         match state.translation {
             TRANSLATION_FREE => {
@@ -518,6 +545,36 @@ mod tests {
     use super::*;
     use crate::constraints::{BodyPair, Local};
     use crate::rigid::RigidBody;
+    #[test]
+    fn unsigned_distance_preserves_side_for_a_moving_line_or_point() {
+        for moving in [0, 1] {
+            for side in [-1., 1.] {
+                let mut s = ConstraintSystem::new();
+                for i in [0, 1] {
+                    let mut body = RigidBody::new(i, 0., if i == 0 { side } else { 0. }, 0.);
+                    body.set_grounded(i != moving);
+                    s.add_body(body);
+                }
+                s.add_constraint(Constraint2D::PointLineDistance {
+                    geom: BodyPair {
+                        body_a: Some(0),
+                        body_b: Some(1),
+                    },
+                    point: Local::pt(0., 0.),
+                    point_body: 0,
+                    line1: Local::pt(0., 0.),
+                    line1_body: 1,
+                    line2: Local::pt(1., 0.),
+                    line2_body: 1,
+                    value: -3.,
+                })
+                .unwrap();
+                assert_eq!(s.solve().unwrap().iterations, 0);
+                assert_eq!(s.body(0).unwrap().y - s.body(1).unwrap().y, 3. * side);
+            }
+        }
+    }
+
     #[test]
     fn intersect_a_line_and_a_signed_offset() {
         let mut s = ConstraintSystem::new();
