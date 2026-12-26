@@ -107,6 +107,12 @@ export function run(context) {
     const moved = manager.copy(block);
     manager.transform(moved,matrix);
     record.volume = [block.volume,tool.volume,moved.boundingBox.maxPoint.z,block.boundingBox.maxPoint.z];
+    const root = design.rootComponent;
+    const sketch = root.sketches.add(root.xYConstructionPlane);
+    const lines = sketch.sketchCurves.sketchLines;
+    lines.addTwoPointRectangle(core.Point3D.create(),core.Point3D.create(2,3,0));
+    const extrude = root.features.extrudeFeatures.addSimple(sketch.profiles.item(0),core.ValueInput.createByString('40 mm'),cw.fusion.FeatureOperations.NewBodyFeatureOperation);
+    record.solid = [lines.count,sketch.profiles.count,extrude.bodies.count,extrude.bodies.item(0).volume];
     record.objectType = app.objectType;
     record.sameDefault = cwDefault === cw && named === cw;
     record.classType = core.ObjectCollection.classType();
@@ -227,6 +233,9 @@ export function run(context) {
         record["attrs"],
         serde_json::json!([1, "new", "sample", true, 0])
     );
+    let solid: [f64; 4] = serde_json::from_value(record["solid"].clone()).unwrap();
+    assert_eq!(&solid[..3], &[4., 1., 1.]);
+    assert!((solid[3] - 24.).abs() < 1e-6);
     let measured: [f64; 4] = serde_json::from_value(record["volume"].clone()).unwrap();
     for (v, want) in measured.into_iter().zip([56., 8., 8., 2.]) {
         assert!((v - want).abs() < 1e-6, "{measured:?}");
@@ -242,6 +251,11 @@ export function run(context) {
     {
         let guard = document.lock().unwrap();
         let d = guard.design();
+        let bytes = cw_design::document::export_f3d_bytes(d).unwrap();
+        let loaded = cw_design::document::import_f3d_bytes(&bytes).unwrap();
+        let bodies = loaded.solid_bodies();
+        assert_eq!(bodies.len(), 1);
+        assert!((bodies[0].volume(1e-6).unwrap() - 24.).abs() < 1e-6);
         let param = d.user_parameter_by_name(Some("width")).unwrap().unwrap();
         assert!((d.parameter_value(param).unwrap() - 1.2).abs() < 1.0e-9);
     }

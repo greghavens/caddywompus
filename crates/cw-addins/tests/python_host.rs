@@ -114,6 +114,12 @@ manager.booleanOperation(block,tool,cw.fusion.BooleanTypes.DifferenceBooleanType
 moved = manager.copy(block)
 manager.transform(moved,matrix)
 REC['volume'] = [block.volume,tool.volume,moved.boundingBox.maxPoint.z,block.boundingBox.maxPoint.z]
+root = design.rootComponent
+sketch = root.sketches.add(root.xYConstructionPlane)
+lines = sketch.sketchCurves.sketchLines
+lines.addTwoPointRectangle(cw.core.Point3D.create(),cw.core.Point3D.create(2,3,0))
+extrude = root.features.extrudeFeatures.addSimple(sketch.profiles.item(0),cw.core.ValueInput.createByReal(4),cw.fusion.FeatureOperations.NewBodyFeatureOperation)
+REC['solid'] = [lines.count,sketch.profiles.count,extrude.bodies.count,extrude.bodies.item(0).volume]
 REC['app_repr'] = repr(app)
 REC['object_type'] = app.objectType
 REC['class_type'] = cw.core.ObjectCollection.classType()
@@ -181,6 +187,9 @@ def stop(context):
         rec["attrs"],
         serde_json::json!([1, "new", "sample", true, 0])
     );
+    let solid: [f64; 4] = serde_json::from_value(rec["solid"].clone()).unwrap();
+    assert_eq!(&solid[..3], &[4., 1., 1.]);
+    assert!((solid[3] - 24.).abs() < 1e-6);
     let measured: [f64; 4] = serde_json::from_value(rec["volume"].clone()).unwrap();
     for (v, want) in measured.into_iter().zip([56., 8., 8., 2.]) {
         assert!((v - want).abs() < 1e-6, "{measured:?}");
@@ -196,6 +205,11 @@ def stop(context):
     {
         let guard = document.lock().unwrap();
         let d = guard.design();
+        let bytes = cw_design::document::export_f3d_bytes(d).unwrap();
+        let loaded = cw_design::document::import_f3d_bytes(&bytes).unwrap();
+        let bodies = loaded.solid_bodies();
+        assert_eq!(bodies.len(), 1);
+        assert!((bodies[0].volume(1e-6).unwrap() - 24.).abs() < 1e-6);
         let param = d.user_parameter_by_name(Some("width")).unwrap().unwrap();
         assert!((d.parameter_value(param).unwrap() - 1.2).abs() < 1.0e-9);
     }
