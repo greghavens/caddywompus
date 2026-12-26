@@ -67,7 +67,7 @@ impl GraphicsView for Capture {
             screen_rect: Some(screen),
             ..Default::default()
         };
-        let frame = ctx.run_ui(input, |ui| {
+        let mut frame = ctx.run_ui(input, |ui| {
             crate::modeling::paint_bodies(
                 ui.painter(),
                 &self.meshes,
@@ -80,6 +80,8 @@ impl GraphicsView for Capture {
                 &|i| self.colors.get(i).copied().flatten(),
             );
         });
+        // Body painting uses only vertex colors, with no texture uploads.
+        frame.textures_delta.clear();
         // Supersample the opaque body triangles and strokes. Averaging
         // premultiplied samples keeps the transparent silhouette clean.
         let scale = if aa { 2 } else { 1 };

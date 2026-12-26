@@ -1452,7 +1452,8 @@ impl Shell {
         if let Some(services) = &self.services
             && let Ok(mut server) = services.mcp.try_borrow_mut()
             && server.settings.enabled
-            && server.state.graphics.is_none()
+            // The active pane is drawn last. Preserve any external backend.
+            && (self.mcp_capture || server.state.graphics.is_none())
             && let Some(doc) = self.app.documents.active()
             && doc.workspace == crate::documents::DEFAULT_WORKSPACE
         {
