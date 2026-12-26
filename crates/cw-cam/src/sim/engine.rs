@@ -305,6 +305,78 @@ fn overlap_centre(a: &BoxPart, ao: [f64; 3], b: &BoxPart, bo: [f64; 3]) -> [f64;
     c
 }
 
+// Each of the six signed face separations is affine in time. Inside the
+// overlap, the signed gap is their maximum, whose minimum occurs at an
+// endpoint or a crossing. Outside, the squared gap is the sum of squares
+// of positive separations, a quadratic between consecutive zero crossings.
+fn closest_time(pa: &BoxPart, a: &CheckedObject, pb: &BoxPart, b: &CheckedObject) -> f64 {
+    let mut faces = [(0., 0.); 6];
+    for k in 0..3 {
+        let delta = b.previous_offset[k] - a.previous_offset[k];
+        let speed = (b.offset[k] - a.offset[k]) - delta;
+        faces[2 * k] = (pb.min[k] - pa.max[k] + delta, speed);
+        faces[2 * k + 1] = (pa.min[k] - pb.max[k] - delta, -speed);
+    }
+    let mut best = f64::INFINITY;
+    let mut time = 0.;
+    let mut consider = |t: f64| {
+        if !(0. ..=1.).contains(&t) {
+            return;
+        }
+        let mut largest = f64::NEG_INFINITY;
+        let mut squared = 0.;
+        for (d, v) in faces {
+            let x = d + v * t;
+            largest = largest.max(x);
+            squared += x.max(0.).powi(2);
+        }
+        let gap = if largest > 0. {
+            squared.sqrt()
+        } else {
+            largest
+        };
+        if gap < best || (gap == best && t < time) {
+            best = gap;
+            time = t;
+        }
+    };
+    consider(0.);
+    consider(1.);
+    let mut breaks = [0.; 8];
+    breaks[1] = 1.;
+    let mut n = 2;
+    for (i, &(d, v)) in faces.iter().enumerate() {
+        if v != 0. {
+            let t = -d / v;
+            if t > 0. && t < 1. {
+                breaks[n] = t;
+                n += 1;
+                consider(t);
+            }
+        }
+        for &(e, w) in &faces[..i] {
+            if v != w {
+                consider((e - d) / (v - w));
+            }
+        }
+    }
+    breaks[..n].sort_by(f64::total_cmp);
+    for window in breaks[..n].windows(2) {
+        let mid = (window[0] + window[1]) * 0.5;
+        let (mut slope, mut curvature) = (0., 0.);
+        for (d, v) in faces {
+            if d + v * mid > 0. {
+                slope += d * v;
+                curvature += v * v;
+            }
+        }
+        if curvature > 0. {
+            consider((-slope / curvature).clamp(window[0], window[1]));
+        }
+    }
+    time
+}
+
 impl CollisionChecker {
     /// An empty checker in static mode with zero tolerance.
     #[must_use]
@@ -447,55 +519,28 @@ impl CollisionChecker {
         if !a.enabled || !b.enabled || !p.enabled {
             return;
         }
-        let placements: Vec<([f64; 3], [f64; 3])> = if mode == 0 {
-            vec![(a.offset, b.offset)]
-        } else {
-            (0..=8)
-                .map(|s| {
-                    let t = f64::from(s) / 8.0;
-                    let lerp = |p: [f64; 3], q: [f64; 3]| {
-                        [
-                            p[0] + (q[0] - p[0]) * t,
-                            p[1] + (q[1] - p[1]) * t,
-                            p[2] + (q[2] - p[2]) * t,
-                        ]
-                    };
-                    (
-                        lerp(a.previous_offset, a.offset),
-                        lerp(b.previous_offset, b.offset),
-                    )
-                })
-                .collect()
-        };
         for pa in &a.parts {
             let mut best = f64::INFINITY;
-            let mut best_place = placements[0];
-            for &(ao, bo) in &placements {
-                for pb in &b.parts {
-                    let g = gap(pa, ao, pb, bo);
-                    if g < best {
-                        best = g;
-                        best_place = (ao, bo);
-                    }
+            let mut witness = None;
+            for pb in &b.parts {
+                let (ao, bo) = if mode == 0 {
+                    (a.offset, b.offset)
+                } else {
+                    let t = closest_time(pa, a, pb, b);
+                    let at = |o: &CheckedObject| {
+                        std::array::from_fn(|k| {
+                            o.previous_offset[k] + t * (o.offset[k] - o.previous_offset[k])
+                        })
+                    };
+                    (at(a), at(b))
+                };
+                let distance = gap(pa, ao, pb, bo);
+                if distance < best {
+                    best = distance;
+                    witness = self.witness_points.then(|| overlap_centre(pa, ao, pb, bo));
                 }
             }
             if best <= self.tolerance {
-                let witness = self.witness_points.then(|| {
-                    let pb = b
-                        .parts
-                        .iter()
-                        .min_by(|x, y| {
-                            gap(pa, best_place.0, x, best_place.1).total_cmp(&gap(
-                                pa,
-                                best_place.0,
-                                y,
-                                best_place.1,
-                            ))
-                        })
-                        .copied()
-                        .unwrap_or(*pa);
-                    overlap_centre(pa, best_place.0, &pb, best_place.1)
-                });
                 out.push(CollisionEvent::Collision {
                     first: p.first,
                     second: p.second,
@@ -747,5 +792,45 @@ mod tests {
         assert_eq!(validate_job_setup(&entries, &[1]).unwrap().name, "tool");
         assert_eq!(validate_job_setup(&entries, &[1, 7]).unwrap().name, "ta");
         assert!(validate_job_setup(&entries[1..], &[1, 7]).is_none());
+    }
+
+    #[test]
+    fn fast_relative_motion_cannot_skip_a_thin_part() {
+        let mut c = CollisionChecker::new();
+        c.add_object(1, vec![cube(10, 0., 0.01)]);
+        c.add_object(2, vec![cube(20, 0., 0.01)]);
+        c.add_collision_pair(1, 2);
+        c.set_witness_points(true);
+        c.set_check_mode(1);
+        c.move_object(1, [1., 0., 0.]);
+        c.move_object(2, [-3.1, 0., 0.]);
+        c.move_object(2, [7.9, 0., 0.]);
+        assert!(c.check_collision(false));
+        let CollisionEvent::Collision {
+            witness: Some(point),
+            ..
+        } = c.events()[0]
+        else {
+            panic!("expected witness")
+        };
+        assert!((point[0] - 0.315).abs() < 1e-12);
+        assert!(!c.check_collision(true));
+    }
+
+    #[test]
+    fn closest_approach_can_lie_between_face_crossings() {
+        let mut c = CollisionChecker::new();
+        c.add_object(1, vec![cube(10, 0., 1.)]);
+        c.add_object(2, vec![cube(20, 0., 1.)]);
+        c.add_collision_pair(1, 2);
+        c.set_check_mode(1);
+        c.set_safety_distances(vec![2f64.sqrt() + 1e-6]);
+        c.move_object(2, [0.7, 3.3, 0.]);
+        c.move_object(2, [4.7, -0.7, 0.]);
+        assert!(!c.check_collision(false));
+        let CollisionEvent::Proximity { left_margin, .. } = c.events()[0] else {
+            panic!("expected near miss")
+        };
+        assert!((left_margin - 2f64.sqrt()).abs() < 1e-12);
     }
 }
