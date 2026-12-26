@@ -184,6 +184,31 @@
     if (typeof key !== "string" || typeof value !== "string") throw new TypeError("Expected a string");
     return native.secret(op, key, value);
   };
+  let authPending;
+  cw.auth = Object.freeze({
+    authorize(options) {
+      return new Promise((resolve, reject) => {
+        native.auth("start", JSON.stringify(options));
+        const timer = native.schedule(() => {
+          try {
+            const result = native.auth("poll");
+            if (result === undefined) return;
+            resolve(JSON.parse(result));
+          } catch (error) { reject(error); }
+          native.cancel(timer);
+          authPending = undefined;
+        }, 25, true);
+        authPending = { timer, reject };
+      });
+    },
+    cancel() {
+      if (!authPending) return;
+      native.cancel(authPending.timer);
+      native.auth("cancel");
+      try { native.auth("poll"); } catch (error) { authPending.reject(error); }
+      authPending = undefined;
+    }
+  });
   cw.secrets = Object.freeze({
     async get(key) { return secret("get", key); },
     async set(key, value) {

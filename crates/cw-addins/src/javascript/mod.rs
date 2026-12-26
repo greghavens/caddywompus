@@ -25,6 +25,8 @@
 //! and the `(Ln <line>, Col <col>)` location; a thrown value that is not an `Error` reports
 //! that no stack trace is available.
 
+mod auth;
+use auth::auth;
 mod compiler;
 mod files;
 mod secrets;
@@ -127,6 +129,7 @@ fn isolate() -> &'static mut v8::OwnedIsolate {
 
 /// What the natives of one program reach.
 struct ProgramState {
+    auth: auth::Auth,
     secrets: secrets::Store,
     timers: timers::Timers,
     decoders: RefCell<HashMap<u32, encoding_rs::Decoder>>,
@@ -1125,6 +1128,7 @@ impl ModuleLoader for JavaScriptLoader {
         let entry = normalize(program.entry.path());
         Some(Box::new(JavaScriptProgram {
             state: Rc::new(ProgramState {
+                auth: auth::Auth::default(),
                 secrets: secrets::Store::new(&entry),
                 timers: timers::Timers::default(),
                 decoders: RefCell::default(),
@@ -1149,6 +1153,7 @@ impl Drop for JavaScriptProgram {
     fn drop(&mut self) {
         // An idle batch can still hold the context when another callback stops it.
         self.state.timers.clear();
+        self.state.auth.cancel();
         self.state.hooks.borrow_mut().take();
     }
 }
@@ -1178,6 +1183,7 @@ impl JavaScriptProgram {
             "encode"=>encode, "decode"=>decode, "url"=>url,
             "file" => native_file,
             "secret" => secret,
+            "auth" => auth,
             "schema" => native_schema,
             "get" => native_get,
             "set" => native_set,
@@ -1422,6 +1428,7 @@ impl ProgramModule for JavaScriptProgram {
         *self.state.runtime.borrow_mut() = Some(Rc::clone(runtime));
         let outcome = cw_features::error::outside_member_calls(|| self.call_entry("stop", context));
         self.state.timers.clear();
+        self.state.auth.cancel();
         *self.state.hooks.borrow_mut() = None;
         match outcome {
             Ok(_) => Ok(true),
