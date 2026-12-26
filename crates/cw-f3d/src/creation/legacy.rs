@@ -255,6 +255,7 @@ fn feature(
     out: &mut Creation,
     refs: &mut BTreeMap<u64, u64>,
 ) -> Result<()> {
+    let started = std::time::Instant::now();
     let collection = owner(records, old)?;
     let operations = owner(records, collection)?;
     let component = owner(records, operations)?;
@@ -387,6 +388,7 @@ fn feature(
             list(&mut fields[2])?.extend(retired);
         }
     }
+    part(&mut feature, PERFORMANCE)?[1] = Value::F64(started.elapsed().as_secs_f64().to_bits());
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

@@ -132,18 +132,26 @@ fn groups(body: &MigratedPart, count: usize) -> Result<(Vec<u32>, usize)> {
     } else {
         legacy_array(faces, 0, 1)?
     };
-    let mut groups = Vec::with_capacity(count);
-    for v in raw {
-        let Value::U32(n) = v else {
-            return Err(invalid("invalid mesh group"));
-        };
-        groups.push(*n);
-    }
-    if groups.len() > count {
-        return Err(invalid("too many face groups"));
-    }
+    let triangles = count
+        .checked_sub(2 * quads)
+        .ok_or_else(|| invalid("invalid quad count"))?;
+    let mut groups = expand_runs(raw, triangles)?;
     groups.resize(count, 0);
     Ok((groups, quads))
+}
+
+// Runs cover only the original triangles. Quad pairs get their own attribute.
+fn expand_runs(raw: &[Value], triangles: usize) -> Result<Vec<u32>> {
+    let mut groups = Vec::with_capacity(triangles);
+    for run in raw.chunks(2) {
+        let [Value::U32(len), Value::U32(group)] = run else {
+            return Err(invalid("invalid mesh group run"));
+        };
+        let end = groups.len().saturating_add(*len as usize).min(triangles);
+        groups.resize(end, *group);
+    }
+    groups.resize(triangles, 0);
+    Ok(groups)
 }
 
 impl ParaMesh {
@@ -229,5 +237,19 @@ impl ParaMesh {
             center,
             closed,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_group_runs_are_bounded_by_triangle_count() {
+        let runs = [0, 9, 2, 11, 4, 13, u32::MAX, 15].map(Value::U32);
+        assert_eq!(expand_runs(&runs, 7).unwrap(), [11, 11, 13, 13, 13, 13, 15]);
+        assert_eq!(expand_runs(&runs[..4], 3).unwrap(), [11, 11, 0]);
+        assert!(expand_runs(&runs, 0).unwrap().is_empty());
+        assert!(expand_runs(&runs[..3], 1).is_err());
     }
 }
