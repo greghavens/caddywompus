@@ -2267,7 +2267,11 @@ fn bend_flat_lines(zones: &[Zone]) -> (Vec<(P2, P2)>, Vec<(P2, P2)>, f64, f64) {
     }
     let line_at = |z: &Zone, at: f64| -> (P2, P2) {
         let s = z.start.add(across.scale(at - offset(z)));
-        (s, s.add(along.scale(z.length)))
+        let fraction = (at - offset(z)) / z.width;
+        (
+            s.sub(along.scale(z.extensions[0] * fraction)),
+            s.add(along.scale(z.length + z.extensions[1] * fraction)),
+        )
     };
     let mut centre = Vec::new();
     let mut start_lines = Vec::new();

@@ -1492,6 +1492,11 @@ fn join_bend_parts(lp: &[usize], segs: &[ArrSeg], pieces: &[Piece]) -> Vec<(usiz
             k += 1;
             last = (first + k) % n;
             if let (Seg::Line { a, .. }, Seg::Line { b, .. }) = (joined.seg, segs[lp[last]].seg) {
+                // A flat edge spans several pieces. Its newest constituent
+                // determines where the flat-pattern face walk starts.
+                if !matches!(&pieces[joined.piece], Piece::Zone(z) if z.is_bent()) {
+                    joined.piece = joined.piece.max(segs[lp[last]].piece);
+                }
                 joined.seg = Seg::Line { a, b };
             }
         }
