@@ -165,7 +165,7 @@ impl BrepGeometry {
             let [a, b, c] = t.map(|i| mesh.positions[i as usize] - origin);
             let weight = (b - a).cross(c - a).length();
             total += weight;
-            moment = moment + (a + b + c) * weight;
+            moment += (a + b + c) * weight;
         }
         (total > 0.).then(|| origin + moment * (1. / (3. * total)))
     }
