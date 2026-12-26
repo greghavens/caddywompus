@@ -106,6 +106,7 @@ pub mod ruled_surface;
 pub mod scale;
 pub mod shell;
 pub mod sketch_driven;
+pub mod snap_fit;
 pub mod sphere_torus;
 pub mod split;
 pub(crate) mod split_compute;

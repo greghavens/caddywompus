@@ -1,18 +1,12 @@
 //! Raised landing platforms on plastic parts.
 
 use crate::body_ops::{is_solid_body, measure};
-use crate::csg::{CsgOp, body_polygons, csg, polygons_to_solid};
+use crate::csg::{CsgOp, combine};
 use crate::error::FeatureError::{self, RequestFailed as Fail};
 use crate::extrude_solid::{Section, SideTool, build_single, miters, ring_keeps_shape};
 use crate::polyhedral::newell;
 use cw_brep::BRepBody;
 
-fn combine(a: &BRepBody, b: &BRepBody, op: CsgOp) -> Result<BRepBody, FeatureError> {
-    let left = body_polygons(a.topology(), a.body_id())?;
-    let right = body_polygons(b.topology(), b.body_id())?;
-    let solid = polygons_to_solid(&csg(left, right, op))?;
-    Ok(BRepBody::from_built_topology(solid.topology))
-}
 use cw_math::{Point3, Vector3, tolerance::kernel};
 
 /// A platform raised from a planar footprint. Positive draft narrows the top.
