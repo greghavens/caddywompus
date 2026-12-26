@@ -272,3 +272,84 @@ pub fn tessellate(
     )
     .map_err(|e| CamError::bad_call(e.to_string()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn planar_curves_and_limits() -> CamResult<()> {
+        let p = Point3::ORIGIN;
+        assert!(Axes::new(p, Vector3::ZERO, Vector3::X, false).is_err());
+        let plane = Axes::new(p, Vector3::Z * 5., Vector3::X + Vector3::Z, true)?.offset(2.)?;
+        assert_eq!(plane.y, -Vector3::Y);
+        assert!(plane.project_geometry(&[p, p + Vector3::Z]).is_err());
+        let limit = |y| [Point3::new(-1., y, -1.), Point3::new(1., y, 1.)];
+        let [a, b] = plane.curve(
+            p,
+            Method::ConstantAngle {
+                direction: Vector3::X,
+                radians: std::f64::consts::FRAC_PI_2,
+            },
+            End::Length(1.),
+            End::Limits(&[limit(5.), limit(2.)]),
+        )?;
+        assert!(a.distance_to(Point3::new(0., -1., 2.)) < 1e-9);
+        assert!(b.distance_to(Point3::new(0., 2., 2.)) < 1e-9);
+        assert!(
+            plane
+                .curve(
+                    p,
+                    Method::PointDirection(Vector3::Z),
+                    End::Length(1.),
+                    End::Length(1.)
+                )
+                .is_err()
+        );
+        let segment = plane.curve(
+            p,
+            Method::PointToPoint(Point3::new(3., 0., 7.)),
+            End::Length(1.),
+            End::Length(2.),
+        )?;
+        assert_eq!(segment, [Point3::new(-1., 0., 2.), Point3::new(5., 0., 2.)]);
+        Ok(())
+    }
+
+    #[test]
+    fn stl_import_keeps_previous_result_on_failed_reload() -> CamResult<()> {
+        let path = std::env::temp_dir().join(format!("{}.stl", uuid::Uuid::new_v4()));
+        let write = |x, seconds| {
+            use std::io::Write;
+            let mut f = std::fs::File::create(&path).unwrap();
+            writeln!(f,"solid shape\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex {x} 0 0\nvertex 0 10 0\nendloop\nendfacet\nendsolid shape").unwrap();
+            f.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+                .unwrap();
+        };
+        write(10, 100);
+        let mut surface = StlImport::open(&path, AtfUnit::Millimeter)?;
+        assert!(!surface.refresh()?);
+        assert!(surface.mesh().positions.contains(&Point3::new(1., 0., 0.)));
+        write(20, 200);
+        assert!(surface.refresh()?);
+        std::fs::remove_file(path).unwrap();
+        assert!(surface.refresh().is_err());
+        assert!(surface.mesh().positions.contains(&Point3::new(2., 0., 0.)));
+        Ok(())
+    }
+
+    #[test]
+    fn support_tessellation_tracks_surface() -> CamResult<()> {
+        let body = cw_brep::TemporaryBRepManager::get()
+            .create_sphere(Point3::ORIGIN, 1.)
+            .unwrap();
+        let mesh = tessellate(&body, 0.05, 0.5, 2., 30.)?;
+        assert!(!mesh.triangles.is_empty());
+        assert!(
+            mesh.positions
+                .iter()
+                .all(|p| (p.distance_to(Point3::ORIGIN) - 1.).abs() < 1e-6)
+        );
+        assert!(tessellate(&body, 0., 0.5, 2., 30.).is_err());
+        Ok(())
+    }
+}
