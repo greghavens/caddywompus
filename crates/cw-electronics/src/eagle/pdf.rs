@@ -102,7 +102,7 @@ fn bounds(plot: &Plot) -> (Point, Point) {
             Shape::Drill(p, d, _) => add(*p, d / 2.),
             Shape::Text((x, y), h, a, t) => {
                 let (s, c) = a.sin_cos();
-                let w = FONT.text_width(t, *h / FONT.cap_height());
+                let w = FONT.text_width(t, *h * 1000. / FONT.cap_height());
                 for u in [0., w] {
                     for v in [0., *h] {
                         add((x + c * u - s * v, y + s * u + c * v), 0.)
@@ -169,7 +169,7 @@ fn paint(c: &mut Canvas<'_>, plot: &Plot, layers: &Layers) {
                     let offset = i as f64 * h * 1.5;
                     c.text(
                         FONT,
-                        h / FONT.cap_height(),
+                        h * 1000. / FONT.cap_height(),
                         x + offset * a.sin(),
                         y - offset * a.cos(),
                         *a,
