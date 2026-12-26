@@ -87,6 +87,7 @@ fn movements(w: &mut NciWriter, path: &Toolpath) -> io::Result<()> {
 }
 
 /// A setup-sheet post run. Paths are local to the post host.
+#[derive(Debug)]
 pub struct SetupSheet<'a> {
     /// Selected system post.
     pub configuration: &'static str,
@@ -233,5 +234,82 @@ impl CamDocument {
         host: &mut dyn SetupSheetHost,
     ) -> CamResult<bool> {
         self.generate_setup_sheet(&self.setups(), format, folder, open_document, host)
+    }
+}
+
+/// A local post installation and the host application's document viewer.
+#[derive(Debug)]
+pub struct LocalSetupSheetHost<F> {
+    /// Post engine executable.
+    pub engine: PathBuf,
+    /// Directory containing the system posts and their dependencies.
+    pub posts: PathBuf,
+    /// Called only on request after a successful post.
+    pub viewer: F,
+}
+
+struct Stage(PathBuf);
+impl Stage {
+    fn new(folder: &Path) -> io::Result<Self> {
+        let dir = folder.join(format!(".{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir)?;
+        Ok(Self(dir))
+    }
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn local_post(engine: &Path, configuration: PathBuf, sheet: &SetupSheet<'_>) -> io::Result<bool> {
+    use crate::post::{PostRunSettings, run_engine};
+    use std::fs;
+    let stage = Stage::new(sheet.output.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    let input = stage.0.join("path.cnc");
+    fs::write(&input, &sheet.input)?;
+    let output = stage.0.join(
+        sheet
+            .output
+            .file_name()
+            .ok_or(io::ErrorKind::InvalidInput)?,
+    );
+    let settings = PostRunSettings {
+        configuration,
+        input,
+        output,
+        builtin_properties: vec![
+            ("programName".into(), serde_json::to_string(sheet.program)?),
+            (
+                "programComment".into(),
+                serde_json::to_string(sheet.comment)?,
+            ),
+            ("unit".into(), "1".into()),
+        ],
+        log: stage.0.join("post.log"),
+        sandbox: true,
+        ..Default::default()
+    };
+    if run_engine(engine, &settings)?.exit_code != 0
+        || !fs::symlink_metadata(&settings.output).is_ok_and(|m| m.is_file() && m.len() > 0)
+    {
+        return Ok(false);
+    }
+    fs::rename(settings.output, &sheet.output)?;
+    Ok(true)
+}
+
+impl<F: FnMut(&Path) -> CamResult<()>> SetupSheetHost for LocalSetupSheetHost<F> {
+    fn post(&mut self, sheet: &SetupSheet<'_>) -> CamResult<bool> {
+        let configuration = self.posts.join(sheet.configuration);
+        if !configuration.is_file() || !self.posts.join(sheet.dependency).is_file() {
+            return Err(CamError::bad_call("missing setup sheet post or dependency"));
+        }
+        local_post(&self.engine, configuration, sheet)
+            .map_err(|e| CamError::unexpected(e.to_string()))
+    }
+    fn open(&mut self, path: &Path) -> CamResult<()> {
+        (self.viewer)(path)
     }
 }
