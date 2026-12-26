@@ -2751,6 +2751,45 @@ mod tests {
     }
 
     #[test]
+    fn facing_targets_model_top_and_links_each_level() {
+        use crate::toolpath::{MoveKind, movement};
+        let (mut doc, model, s) = doc_with_box();
+        let id = op(&mut doc, s, "face", &model);
+        doc.set_parameter_expression(id, "tool_diameter", "12 mm")
+            .unwrap();
+        let settings = &doc.object(id).unwrap().parameters;
+        assert!((settings.float("stepover", &[]).unwrap() - 0.84).abs() < 1e-10);
+        assert!((settings.float("passExtension", &[]).unwrap() - 0.601).abs() < 1e-10);
+        for (depth, multiple, levels) in [(0, false, 1), (-4, false, 1), (-4, true, 5)] {
+            doc.set_parameter_expression(id, "bottomHeight_offset", &format!("{depth} mm"))
+                .unwrap();
+            doc.set_parameter_value(id, "useMultipleDepths", ParameterValue::Boolean(multiple))
+                .unwrap();
+            doc.generate_toolpath(&[id], &model).unwrap();
+            let tp = doc.toolpath(id).unwrap();
+            assert!((tp.start[2] - 3.6).abs() < 1e-10);
+            let cuts: Vec<_> = tp
+                .moves
+                .iter()
+                .filter(|m| matches!(m.movement, movement::CUTTING | movement::FINISH_CUTTING))
+                .collect();
+            assert_eq!(cuts.len(), 8 * levels);
+            assert!((cuts.last().unwrap().target[2] - 2. - f64::from(depth) / 10.).abs() < 1e-9);
+            let links: Vec<_> = tp
+                .moves
+                .iter()
+                .filter(|m| m.movement == movement::LINK_TRANSITION)
+                .collect();
+            assert_eq!(links.len(), 7 * levels);
+            for (i, m) in links.iter().take(7).enumerate() {
+                assert!(matches!(m.kind,MoveKind::Arc{clockwise,..} if clockwise==(i%2==0)));
+            }
+            assert!((cuts[0].target[0] + 0.701).abs() < 1e-9);
+            assert!((cuts[1].target[0] - 10.701).abs() < 1e-9);
+        }
+    }
+
+    #[test]
     fn default_names_use_titles_and_a_counter_that_only_goes_up() {
         let (mut doc, model, s1) = doc_with_box();
         assert_eq!(doc.object(s1).unwrap().name, "Setup1");
