@@ -342,8 +342,8 @@ fn circular_patch(
 /// Match equal fractions of the circle's arc length and each polygon edge.
 /// The boundary edges remain exact arcs. The surface uses a polynomial
 /// representation of uniform angular motion so both rulings advance at
-/// constant speed. For a quarter turn the degree 18 Taylor remainder is
-/// below 5e-14 times the radius.
+/// constant speed. For a quarter turn the degree 12 midpoint Taylor remainder is
+/// below 8e-12 times the radius.
 fn transition(
     center: Point3,
     normal: Vector3,
@@ -353,7 +353,7 @@ fn transition(
     solid: bool,
 ) -> Result<BRepBody, FeatureError> {
     use cw_nurbs::{NurbsSurface, NurbsSurfaceProperties as Props};
-    const DEGREE: usize = 18;
+    const DEGREE: usize = 12;
     let mut points = polygon.to_vec();
     let n = points.len();
     let mut axis = normal;
@@ -390,16 +390,23 @@ fn transition(
         base.push((lo, false));
         top.push((hi, true));
         let mut controls = Vec::new();
-        for k in 0..=DEGREE {
-            // Convert the power series to Bernstein coefficients. The
-            // coefficient of t^m at k is choose(k,m)/choose(degree,m).
-            let mut term = circle[i] - center;
-            let mut v = term;
-            for m in 1..=k {
-                term =
-                    axis.cross(term) * (angle * (k + 1 - m) as f64 / (m * (DEGREE + 1 - m)) as f64);
-                v = v + term;
+        // Evaluate the centered Taylor series in Bernstein form by
+        // Horner recursion. Multiplication by (2t-1) elevates the degree
+        // by one with opposite signs for the left and right coefficients.
+        let mid = ((circle[i] - center) + (circle[j] - center)).normalized() * radius;
+        let mut arc = [mid; DEGREE + 1];
+        for m in (1..=DEGREE).rev() {
+            let degree = DEGREE + 1 - m;
+            for k in (0..=degree).rev() {
+                let t = k as f64 / degree as f64;
+                let left = arc[k.saturating_sub(1)] * t;
+                let right = arc[k] * (1. - t);
+                arc[k] = mid + axis.cross(left - right) * (angle * 0.5 / m as f64);
             }
+        }
+        arc[0] = circle[i] - center;
+        arc[DEGREE] = circle[j] - center;
+        for (k, v) in arc.into_iter().enumerate() {
             controls.push(center + v);
             controls.push(points[i] + (points[j] - points[i]) * (k as f64 / DEGREE as f64));
         }

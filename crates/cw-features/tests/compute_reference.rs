@@ -3027,7 +3027,7 @@ mod loft_compute {
         assert_eq!(f.end_face().is_some(), solid && !apex);
         assert_eq!(
             f.side_faces().len() + usize::from(solid) + usize::from(solid && !apex),
-            bodies(&c)[0].1.faces
+            c.resolved_body_geometries()[0].1.faces().len()
         );
         c
     }
