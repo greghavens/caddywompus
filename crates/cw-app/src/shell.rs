@@ -395,6 +395,11 @@ impl std::fmt::Debug for Shell {
 /// # Errors
 /// The window system's failure to open a window.
 pub fn run() -> eframe::Result {
+    let environment =
+        cw_platform::launch::Environment::read(|key| std::env::var(key).unwrap_or_default());
+    environment.wait_for_parent();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let launch = cw_platform::launch::Launch::parse(&args, false);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("caddywompus")
@@ -405,24 +410,34 @@ pub fn run() -> eframe::Result {
     eframe::run_native(
         "caddywompus",
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             let mut shell = Shell::new(Application::start(UserFiles::for_user()));
             let recovery = crate::recovery::Recovery::default_root()
                 .and_then(|root| crate::recovery::Recovery::start(&root).ok());
             shell.start_recovery(recovery);
             if let Some(folders) = crate::services::ServiceFolders::for_user() {
-                let args: Vec<String> = std::env::args().skip(1).collect();
                 let ctx = cc.egui_ctx.clone();
                 let wake: std::sync::Arc<dyn Fn() + Send + Sync> =
                     std::sync::Arc::new(move || ctx.request_repaint());
                 shell.services = Some(crate::services::Services::start(folders, &args, Some(wake)));
             }
+            shell.open_launch_files(&launch, &mut DesktopPrompter);
             Ok(Box::new(shell))
         }),
     )
 }
 
 impl Shell {
+    fn open_launch_files(
+        &mut self,
+        launch: &cw_platform::launch::Launch,
+        prompter: &mut dyn Prompter,
+    ) {
+        for path in &launch.files {
+            self.open_file(path, prompter);
+        }
+    }
+
     /// A shell over an application.
     #[must_use]
     pub fn new(app: Application) -> Self {
@@ -996,6 +1011,24 @@ mod tests {
         fn save_path(&mut self, _: &str) -> Option<PathBuf> {
             None
         }
+    }
+
+    #[test]
+    fn opening_a_design_from_a_launch_url_updates_recent_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test file.c3d");
+        let mut app = Application::start(None);
+        let id = app.documents.active_id().unwrap();
+        assert!(app.save_as(id, &path, "").unwrap());
+        drop(app);
+        let mut shell = Shell::new(Application::start(None));
+        let arg = format!(
+            "fusion360://command=open&file=file://{}",
+            path.to_string_lossy().replace(' ', "%20")
+        );
+        let launch = cw_platform::launch::Launch::parse(&["--nologo".into(), arg], false);
+        shell.open_launch_files(&launch, &mut NoAnswers);
+        assert_eq!(shell.app.recent.entries().last().unwrap().path, path);
     }
 
     #[test]
