@@ -194,12 +194,17 @@ impl Operation {
         if let Some(Value::Profile(points)) = self.value("HOLDER", "PROFILE") {
             for pair in points.windows(2) {
                 let [[a, z], [b, w]] = [pair[0], pair[1]];
-                if ![a, b, z, w].into_iter().all(f64::is_finite) || a < 0. || b < 0. || w < z {
+                if ![a, b, z, w].into_iter().all(f64::is_finite)
+                    || a < 0.
+                    || b < 0.
+                    || z < 0.
+                    || w < 0.
+                {
                     return Err(invalid());
                 }
-                if w > z {
+                if w > 0. {
                     g.holder_sections.push(Segment {
-                        height: (w - z) / 10.,
+                        height: w / 10.,
                         lower_diameter: a / 5.,
                         upper_diameter: b / 5.,
                     })
@@ -249,5 +254,183 @@ impl CamDocument {
         }
         *self = doc;
         Ok(ids)
+    }
+}
+
+fn pairs<const N: usize>(word: &str, items: [(&str, Value); N]) -> Record {
+    Record::Pairs {
+        word: word.into(),
+        pairs: items.into_iter().map(|(k, v)| (k.into(), v)).collect(),
+    }
+}
+fn quoted(text: &str) -> CamResult<Value> {
+    if text.contains(['"', '\r', '\n']) {
+        return Err(CamError::bad_call("invalid CLD field"));
+    }
+    Ok(Value::Quoted(text.into()))
+}
+fn write_tool(records: &mut Vec<Record>, t: &Tool) -> CamResult<()> {
+    use Value::{Bare, Integer as I, Number as N};
+    let g = &t.geometry;
+    let mut profile = Vec::new();
+    let mut gauge = 0.;
+    for seg in &g.holder_sections {
+        let start = seg.lower_diameter * 5.;
+        if profile.last().is_none_or(|p: &[f64; 2]| p[0] != start) {
+            profile.push([start, 0.])
+        }
+        profile.push([seg.upper_diameter * 5., seg.height * 10.]);
+        gauge += seg.height;
+    }
+    if t.guid.contains([',', '\r', '\n', '"']) {
+        return Err(invalid());
+    }
+    records.push(pairs(
+        "TOOL",
+        [
+            ("DESCRIPTION", quoted(&t.description)?),
+            ("TYPE", quoted(t.tool_type.type_name())?),
+            ("GUID", Bare(t.guid.clone())),
+            ("ID", I(1)),
+            ("NUMBER", I(t.number.into())),
+            ("LENGTH_COMP_ID", I(t.length_offset.into())),
+            ("RADIUS_COMP_ID", I(t.diameter_offset.into())),
+            ("DIAM", N(g.cutter_diameter * 10.)),
+            ("CORNER_RAD", N(g.corner_radius * 10.)),
+            ("LENGTH", N(g.overall_length * 10.)),
+            ("FLUTE_LENGTH", N(g.flute_length * 10.)),
+            ("FLUTES", I(g.number_of_flutes.into())),
+            ("SHAFT_DIAMETER", N(g.shaft_diameter * 10.)),
+            (
+                "SHAFT_LENGTH",
+                N(g.shaft_sections.iter().map(|s| s.height * 10.).sum()),
+            ),
+            ("SHOULDER_DIAMETER", N(g.shoulder_diameter * 10.)),
+            ("SHOULDER_LENGTH", N(g.shoulder_length * 10.)),
+            ("STICK_OUT", N(g.body_length * 10.)),
+            ("GAUGE_LENGTH", N((g.body_length + gauge) * 10.)),
+        ],
+    ));
+    if !profile.is_empty() {
+        records.push(pairs(
+            "HOLDER",
+            [
+                ("HOLDER_GAUGE_LENGTH", N(gauge * 10.)),
+                ("PROFILE", Value::Profile(profile)),
+            ],
+        ))
+    }
+    Ok(())
+}
+impl CamDocument {
+    /// Write one current operation. The extension is optional and compared case-insensitively.
+    pub fn export_cld(&self, id: ObjectId, path: &Path) -> CamResult<std::path::PathBuf> {
+        let o = self.object(id)?;
+        if !self.is_toolpath_valid(id)
+            || self.is_effectively_suppressed(id)
+            || path.file_name().is_none()
+        {
+            return Err(invalid());
+        }
+        let tp = self.toolpath(id).ok_or_else(invalid)?;
+        let mut op = if let Some(source) = &o.imported_cld {
+            source.clone()
+        } else {
+            let mut records = vec![pairs(
+                "OPERATION",
+                [
+                    ("NAME", quoted(&o.name)?),
+                    (
+                        "TYPE",
+                        quoted(crate::strategy::Strategy::from_name(&o.strategy)?.title)?,
+                    ),
+                    ("ID", Value::Integer(id.into())),
+                ],
+            )];
+            if let Some(t) = &o.tool {
+                write_tool(&mut records, t)?
+            }
+            records.push(pairs(
+                "SPINDLE",
+                [
+                    ("SPEED", Value::Number(tp.spindle_speed)),
+                    ("RAMPING_SPEED", Value::Number(tp.spindle_speed)),
+                    ("MODE", Value::Bare("RPM".into())),
+                    ("DIR", Value::Bare("CW".into())),
+                ],
+            ));
+            records.push(Record::Workplane {
+                x_axis: X,
+                z_axis: Z,
+                origin: [0.; 3],
+            });
+            let mm = |p: [f64; 3]| p.map(|v| v * 10.);
+            let mut current = 0;
+            records.push(Record::Movement("RAPID".into()));
+            records.push(Record::Line(mm(tp.start)));
+            let mut feeds = [None; 20];
+            if tp.moves.is_empty() {
+                return Err(invalid());
+            }
+            for m in &tp.moves {
+                if m.tool_axis != Z {
+                    return Err(CamError::bad_call("expected a vertical tool axis"));
+                }
+                let k = if m.kind == MoveKind::Rapid {
+                    0
+                } else {
+                    m.movement
+                };
+                let movement = super::movement_name(k).ok_or_else(invalid)?;
+                if k != 0 && feeds[k as usize] != Some(m.feed) {
+                    records.push(Record::Feed {
+                        movement: movement.into(),
+                        value: m.feed,
+                    });
+                    feeds[k as usize] = Some(m.feed);
+                }
+                if current != k {
+                    records.push(Record::Movement(movement.into()));
+                    current = k
+                }
+                let to = mm(m.target);
+                records.push(match m.kind {
+                    MoveKind::Arc { center, clockwise } => Record::Arc {
+                        to,
+                        center: mm(center),
+                        normal: [0., 0., if clockwise { -1. } else { 1. }],
+                    },
+                    _ => Record::Line(to),
+                })
+            }
+            Operation { records }
+        };
+        if let Some(Record::Pairs { pairs, .. }) = op
+            .records
+            .iter_mut()
+            .find(|r| matches!(r,Record::Pairs{word,..} if word=="OPERATION"))
+        {
+            for (key, v) in pairs {
+                if key == "NAME" {
+                    *v = quoted(&o.name)?
+                }
+            }
+        }
+        let data = CldFile {
+            version: VERSION.into(),
+            comments: vec![],
+            operations: vec![op],
+        }
+        .to_text();
+        let mut dest = path.as_os_str().to_owned();
+        if !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(super::FILE_TYPE))
+        {
+            dest.push(".");
+            dest.push(super::FILE_TYPE)
+        }
+        fs::write(&dest, data).map_err(|e| CamError::bad_call(e.to_string()))?;
+        Ok(dest.into())
     }
 }
