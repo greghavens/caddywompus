@@ -2432,7 +2432,9 @@ dependencies = [
  "cw-units",
  "cw-zip",
  "flate2",
+ "rusqlite",
  "serde_json",
+ "uuid",
  "xml-rs",
 ]
 

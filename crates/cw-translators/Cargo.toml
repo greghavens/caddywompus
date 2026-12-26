@@ -35,6 +35,10 @@ serde_json = { version = "1.0.157", features = ["preserve_order"] }
 # 3MF metadata reading (the same XML crate cw-mesh uses).
 xml-rs = "0.8"
 
+# Local viewer derivatives include a property database and scene identifiers.
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+uuid = { version = "1.29.3", features = ["v4"] }
+
 [dev-dependencies]
 # Feature classes for the design exporter tests' boxes.
 cw-features = { path = "../cw-features" }

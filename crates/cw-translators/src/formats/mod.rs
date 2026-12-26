@@ -25,6 +25,7 @@ pub mod sketch_dxf;
 pub mod sketch_save_dxf;
 pub mod step;
 pub mod stl;
+pub mod svf;
 pub mod system_fonts;
 pub mod thumbnail;
 pub mod tmf;
