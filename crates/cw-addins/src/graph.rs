@@ -288,6 +288,15 @@ impl<'g> Run<'g> {
         } else {
             None
         };
+        // Avoid serializing an ever-growing history when no input reads it.
+        let reads_history = graph
+            .edges
+            .iter()
+            .any(|edge| edge.source_handle == "LoopResults")
+            || graph
+                .nodes
+                .iter()
+                .any(|n| n.kind == "graphInputs" && graph.terminals.contains(&n.id));
         let mut index = 0;
         let mut results = vec![];
         let mut saved = None;
@@ -306,10 +315,12 @@ impl<'g> Run<'g> {
             }
             if each || repeat {
                 inputs.insert("Index".into(), Value::from(index));
-                inputs.insert(
-                    "LoopResults".into(),
-                    serde_json::to_value(&results).map_err(|e| e.to_string())?,
-                );
+                if reads_history {
+                    inputs.insert(
+                        "LoopResults".into(),
+                        serde_json::to_value(&results).map_err(|e| e.to_string())?,
+                    );
+                }
             }
             match graph.execute(self.registry, &inputs, saved.take())? {
                 Outcome::Suspended(mut request) => {
@@ -438,7 +449,10 @@ impl Graph {
             terminals.extend(
                 self.nodes
                     .iter()
-                    .filter(|n| n.kind == "graphOutputs" || !sources.contains(&n.id))
+                    .filter(|n| {
+                        n.kind == "graphOutputs"
+                            || (n.kind != "graphInputs" && !sources.contains(&n.id))
+                    })
                     .map(|n| &n.id),
             );
         }

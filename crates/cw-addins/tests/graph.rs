@@ -143,3 +143,20 @@ fn foreach_seeds_an_isolated_graph_per_item() {
     let values = graph.run(&Registry::default(), &Values::new()).unwrap();
     assert_eq!(values["LoopResults"], json!([{"name":"a"},{"name":"b"}]));
 }
+
+#[test]
+fn while_limits_without_a_history_consumer() {
+    for (properties, expected) in [
+        (json!({}), 10000),
+        (json!({"MaxIterations":0}), 10000),
+        (json!({"MaxIterations":20000}), 20000),
+    ] {
+        let graph:Graph=serde_json::from_value(json!({"nodes":[{"id":"bounded","type":"loop","specialization":"WHILE","properties":properties,"subgraph":{
+ "nodes":[{"id":"inputs","type":"graphInputs"},{"id":"outputs","type":"graphOutputs"}],
+ "edges":[{"source":"inputs","sourceHandle":"Index","target":"outputs","targetHandle":"index"}]}}]})).unwrap();
+        let values = graph.run(&Registry::default(), &Values::new()).unwrap();
+        let rows = values["LoopResults"].as_array().unwrap();
+        assert_eq!(rows.len(), expected);
+        assert_eq!(rows.last().unwrap()["index"], json!(expected - 1));
+    }
+}
