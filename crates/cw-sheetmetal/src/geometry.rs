@@ -3218,7 +3218,17 @@ fn square_corner(
     size: f64,
 ) -> Result<(), SheetMetalError> {
     let fail = SheetMetalError::Compute(failure::CORNER_NOT_ANALYSED);
-    let mut cuts = Vec::new();
+    struct Cut {
+        index: usize,
+        at_start: bool,
+        corner: P2,
+        base: PanelEdge,
+        margin: f64,
+        wall: PanelEdge,
+        root: P2,
+        extension: f64,
+    }
+    let mut cuts = Vec::with_capacity(2);
     for (side, extension) in sides {
         let (index, z, at_start) = body
             .pieces
@@ -3248,7 +3258,7 @@ fn square_corner(
             .find_map(|(j, _)| locate_edge(body, j, z.start, end, 0.).ok())
             .ok_or_else(|| fail.clone())?;
         let margin = (size - z.width) * 0.5;
-        if margin <= EPS || margin >= z.length - EPS || margin + extension <= EPS {
+        if margin <= EPS {
             return Err(SheetMetalError::Compute(NO_ROOM_MSG));
         }
         let root = corner
@@ -3261,12 +3271,19 @@ fn square_corner(
             side.point(side.s1, -extension),
             side.w,
         )?;
-        cuts.push((
-            index, at_start, corner, base, margin, moved, root, extension,
-        ));
+        cuts.push(Cut {
+            index,
+            at_start,
+            corner,
+            base,
+            margin,
+            wall: moved,
+            root,
+            extension,
+        });
     }
     let (first, second) = (&cuts[0], &cuts[1]);
-    if !first.2.near(second.2) || first.3.piece != second.3.piece {
+    if !first.corner.near(second.corner) || first.base.piece != second.base.piece {
         return Err(fail);
     }
     let trim = |body: &mut SheetBody, e: &PanelEdge, corner: P2, length: f64, depth: f64| {
@@ -3282,27 +3299,36 @@ fn square_corner(
         };
         cut_back(body, e, a, b, depth).map(|_| ())
     };
-    trim(body, &first.3, first.2, second.4, first.4)?;
-    for (i, (index, at_start, _, _, margin, wall, root, extension)) in cuts.iter().enumerate() {
-        let shorten = cuts[1 - i].4;
-        let Piece::Zone(z) = &mut body.pieces[*index] else {
+    trim(body, &first.base, first.corner, second.margin, first.margin)?;
+    for (cut, other) in [(first, second), (second, first)] {
+        let shorten = other.margin;
+        if shorten + cut.extension <= EPS {
+            return Err(SheetMetalError::Compute(NO_ROOM_MSG));
+        }
+        let Piece::Zone(z) = &mut body.pieces[cut.index] else {
             unreachable!()
         };
         if shorten >= z.length - EPS {
             return Err(SheetMetalError::Compute(NO_ROOM_MSG));
         }
-        if *at_start {
+        if cut.at_start {
             z.start = z.start.add(z.along.scale(shorten));
         }
         z.length -= shorten;
-        trim(body, wall, *root, *margin, shorten + extension)?;
+        trim(
+            body,
+            &cut.wall,
+            cut.root,
+            cut.margin,
+            shorten + cut.extension,
+        )?;
     }
     Ok(())
 }
 
 /// Close perpendicular flange sides at their inner faces. At a symmetric
 /// corner the clearance runs along the diagonal between the two inner
-/// edges. Keep the ends of the cylindrical bends at the original width.
+/// edges. A square relief also trims the adjoining bends.
 pub(crate) fn close_corner(
     bodies: &mut crate::timeline::BodySet,
     first: EdgeRef,
