@@ -158,6 +158,14 @@ impl ConstraintSystem {
     /// children always.
     pub(super) fn link_active(&self, link: &Link) -> bool {
         link.owner.is_none_or(|o| {
+            if link.piece
+                && self
+                    .prepared
+                    .get(&o)
+                    .is_some_and(|p| matches!(p.shape, super::compound::Shape::Bound { .. }))
+            {
+                return false;
+            }
             self.constraints
                 .iter()
                 .find(|(h, _)| h.id == o)
@@ -846,6 +854,42 @@ mod tests {
                 value: 0.0,
             },
         )
+    }
+
+    #[test]
+    fn bounded_point_distances_keep_the_helper_coincidences_inactive() {
+        use crate::constraints::DistanceMode;
+        for mode in [DistanceMode::AtMost, DistanceMode::AtLeast] {
+            let mut s = bodies(3);
+            let id = add(
+                &mut s,
+                Constraint2D::PointPointDistance {
+                    geom: pair(1, 2),
+                    local1: Local::pt(0., 0.),
+                    local2: Local::pt(2., 0.),
+                    value: 1.,
+                    signed: false,
+                    dir: Local::dir(1., 0.),
+                },
+            );
+            s.set_distance_mode(id, mode).unwrap();
+            s.initialize();
+            for b in [1, 2] {
+                let report = s.edge_report(b);
+                assert_eq!(report[0].1[0].precedence, 3);
+                assert!(report[0].1[0].active);
+                assert_eq!(report[1].0, 3);
+                let piece = &report[1].1[0];
+                assert_eq!(
+                    (piece.code, piece.precedence, piece.active),
+                    (Some(0x4a), 3, false)
+                );
+            }
+            assert_eq!(s.all_constraints_met(), mode == DistanceMode::AtLeast);
+            s.set_distance_mode(id, DistanceMode::Equal).unwrap();
+            s.initialize();
+            assert!(s.edge_report(1)[1].1[0].active);
+        }
     }
 
     #[test]

@@ -100,6 +100,9 @@ pub(super) enum Shape {
     Kept,
     /// Pieces that are never re-snapped.
     Single,
+    /// The bound supplies the one-sided row; the two coincidences on
+    /// its distance helper are inactive until an equality is requested.
+    Bound { value: f64, at_most: bool },
     /// Point-point stick: `[A ~ stick, stick end ~ B]`.
     Stick { value: f64 },
     /// Signed point-point stick: `[A ~ stick, stick end ~ B, lower limit, upper limit]`.
@@ -406,7 +409,8 @@ impl ConstraintSystem {
         let rebuild = match self.prepared.get(&id) {
             None => (UNBUILT - value).abs() >= lin,
             Some(p) => {
-                (p.value - value).abs() >= lin
+                matches!((p.shape,&c),(Shape::Bound{value,at_most},Constraint2D::PointPointLimit{value:v,at_most:m,..}) if value!=*v||at_most!=*m)
+                    || (p.value - value).abs() >= lin
                     || p.sense != sense
                     || p.kind != kind
                     || p.fixed != fixed
@@ -1746,10 +1750,39 @@ impl ConstraintSystem {
                 }
                 (Shape::Single, pieces)
             }
-            // A one-sided bound, or a distance a free dimension variable drives, stands in
-            // for its distance under the distance's own attach order.
-            Constraint2D::PointPointLimit { .. }
-            | Constraint2D::PointLineLimit { .. }
+            Constraint2D::PointPointLimit {
+                geom,
+                local1,
+                local2,
+                value,
+                at_most,
+            } => {
+                let (Some(a), Some(b)) = (geom.body_a, geom.body_b) else {
+                    return (Shape::Direct, Vec::new());
+                };
+                let origin = self.world_point(a, *local1);
+                let delta = self.world_point(b, *local2).minus(origin);
+                let direction = if delta.len() <= ang {
+                    V2::new(1., 0.)
+                } else {
+                    delta.unit()
+                };
+                let s = helper(self.new_helper(id, false));
+                self.set_stands_for(s - HELPER_BASE, &[a, b]);
+                let end = origin.plus(direction.scale(*value));
+                (
+                    Shape::Bound {
+                        value: *value,
+                        at_most: *at_most,
+                    },
+                    vec![
+                        (self.next_seq(), coincidence(a, *local1, s, lp(origin))),
+                        (self.next_seq(), coincidence(s, lp(end), b, *local2)),
+                    ],
+                )
+            }
+            // Other bounds and free dimension variables use the original attach order.
+            Constraint2D::PointLineLimit { .. }
             | Constraint2D::PointPointVarDistance { .. }
             | Constraint2D::PointLineVarDistance { .. }
             | Constraint2D::SignedPointLineVarDistance { .. } => {
@@ -2945,6 +2978,11 @@ impl ConstraintSystem {
     ) {
         let resolve = |piece: &Constraint2D| self.resolved(piece);
         match self.prepared.get(&id) {
+            Some(p) if matches!(p.shape, Shape::Bound { .. }) => {
+                if let Some(c) = resolve(&self.moded(id, c.clone())) {
+                    out.push((seq, c));
+                }
+            }
             Some(p) if p.shape == Shape::Empty => {}
             Some(p) if !p.pieces.is_empty() => {
                 for (i, (piece_seq, piece)) in p.pieces.iter().enumerate() {
@@ -3925,6 +3963,9 @@ impl ConstraintSystem {
             return Self::own_row_passes(&resolved, rows[0], lin);
         }
         match self.prepared.get(&id) {
+            Some(p) if matches!(p.shape, Shape::Bound { .. }) => {
+                self.constraint_met(&self.moded(id, resolved))
+            }
             Some(p) if p.shape == Shape::Empty => false,
             Some(p) if !p.pieces.is_empty() => {
                 p.pieces.iter().enumerate().all(|(i, (_, piece))| {
