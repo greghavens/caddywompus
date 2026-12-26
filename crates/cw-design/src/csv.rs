@@ -80,6 +80,10 @@ pub struct ImportReport {
 
 /// Splits CSV text into rows of fields. `None` for an unterminated quoted field.
 fn parse_csv(text: &str) -> Option<Vec<Vec<String>>> {
+    parse_rows(text, false)
+}
+
+pub(crate) fn parse_rows(text: &str, skip_spaces: bool) -> Option<Vec<Vec<String>>> {
     let mut rows = Vec::new();
     let mut row = Vec::new();
     let mut field = String::new();
@@ -103,6 +107,7 @@ fn parse_csv(text: &str) -> Option<Vec<Vec<String>>> {
             continue;
         }
         match c {
+            ' ' if skip_spaces && at_field_start => {}
             '"' if at_field_start => {
                 quoted = true;
                 at_field_start = false;
@@ -135,7 +140,7 @@ fn parse_csv(text: &str) -> Option<Vec<Vec<String>>> {
 }
 
 /// Writes one CSV field.
-fn write_field(out: &mut String, field: &str) {
+pub(crate) fn write_field(out: &mut String, field: &str) {
     if field.contains([',', '"', '\n', '\r']) {
         out.push('"');
         out.push_str(&field.replace('"', "\"\""));

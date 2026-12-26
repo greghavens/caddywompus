@@ -298,6 +298,7 @@ impl Emissions {
     }
 }
 
+pub mod exchange;
 pub mod history;
 
 #[cfg(test)]
