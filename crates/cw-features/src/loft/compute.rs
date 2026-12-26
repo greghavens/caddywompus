@@ -136,13 +136,59 @@ fn align(rings: &mut [Vec<Point3>]) -> Result<(), FeatureError> {
     Ok(())
 }
 
+/// A straight guide through two section vertices chooses the cyclic
+/// correspondence. Additional guides must preserve that same ordering.
+fn guide_shift(
+    c: &Component,
+    rails: &[super::LoftRailState],
+    a: &[Point3],
+    b: &[Point3],
+) -> Option<usize> {
+    use super::{LoftRailEntity as Rail, Path, PathEntity};
+    let mut shift = None;
+    for rail in rails {
+        if rail.is_center_line || rail.edge_condition != super::LoftRailEdgeConditions::G0 {
+            return None;
+        }
+        let path = match &rail.entity {
+            Rail::SketchCurve(id) => Path::from_entities(vec![PathEntity::SketchCurve(*id)]),
+            Rail::BRepEdge(id) => Path::from_entities(vec![PathEntity::BRepEdge(*id)]),
+            Rail::Path(p) => p.clone(),
+            Rail::Profile(_) => return None,
+        };
+        let Section::Open(points) = path_section(c, &path)? else {
+            return None;
+        };
+        let start = points[0];
+        let axis = (*points.last()? - start).try_normalized()?;
+        let t = |p: Point3| (p - start).dot(axis);
+        if points
+            .windows(2)
+            .any(|pair| t(pair[1]) <= t(pair[0]) || (pair[1] - start).cross(axis).length() > 1e-7)
+        {
+            return None;
+        }
+        let index = |ring: &[Point3]| {
+            ring.iter().position(|&p| {
+                (p - start).cross(axis).length() < 1e-7
+                    && t(p) >= -1e-7
+                    && t(p) <= t(points[points.len() - 1]) + 1e-7
+            })
+        };
+        let offset = (index(b)? + a.len() - index(a)?) % a.len();
+        if shift.replace(offset).is_some_and(|v| v != offset) {
+            return None;
+        }
+    }
+    Some(shift.unwrap_or(0))
+}
+
 pub(super) fn plan(
     comp: &Component,
     inputs: &InputSnapshot,
     state: &LoftState,
 ) -> Result<Option<BodyOutcome>, FeatureError> {
     if state.is_closed
-        || !state.rails.is_empty()
         || state.sections.iter().any(|s| {
             !matches!(
                 s.end_condition,
@@ -160,6 +206,11 @@ pub(super) fn plan(
     else {
         return Ok(None);
     };
+    if !state.rails.is_empty()
+        && !matches!(sections.as_slice(), [Section::Ring(_), Section::Ring(_)])
+    {
+        return Ok(None);
+    }
     let solid = state.is_solid;
     let axial = |a: Point3, b: Point3, n: Vector3| {
         (b - a).length() > 1e-7 && (b - a).cross(n).length() < 1e-7
@@ -203,6 +254,10 @@ pub(super) fn plan(
         [Section::Ring(a), Section::Ring(b)] if a.len() == b.len() => {
             let mut rings = [a.clone(), b.clone()];
             align(&mut rings)?;
+            let Some(shift) = guide_shift(comp, &state.rails, &rings[0], &rings[1]) else {
+                return Ok(None);
+            };
+            rings[1].rotate_left(shift);
             if (0..a.len()).any(|i| {
                 let j = (i + 1) % a.len();
                 let [x, y] = &rings;

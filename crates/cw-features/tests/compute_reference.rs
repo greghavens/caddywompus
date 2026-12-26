@@ -3497,6 +3497,45 @@ mod loft_compute {
         );
     }
     #[test]
+    fn guides_select_matching_vertices() {
+        use cw_features::loft::LoftRailEntity;
+        use cw_geom::{Curve3D, Line3D};
+        for reverse in [false, true] {
+            let mut c = Component::new();
+            let mut input = LoftFeatures::create_input(FeatureOperations::NewBodyFeatureOperation);
+            for z in [0., 2.] {
+                let id = c.add_profile(square(z, 0., 1.));
+                input
+                    .loft_sections
+                    .add(LoftSectionEntity::Profile(id))
+                    .unwrap();
+            }
+            for s in [-1., 1.] {
+                let a = Point3::new(s, s, 0.);
+                let b = Point3::new(-s, s, 2.);
+                let guide = if reverse {
+                    Line3D::create(b, a)
+                } else {
+                    Line3D::create(a, b)
+                }
+                .unwrap();
+                let id = c.add_sketch_curve(Curve3D::Line(guide));
+                input
+                    .center_line_or_rails_mut()
+                    .add_rail(LoftRailEntity::SketchCurve(id))
+                    .unwrap();
+            }
+            LoftFeatures::add(&mut c, &input).unwrap();
+            // Interpolating between a square and its quarter turn scales
+            // area by (1-t)^2+t^2. The integrated volume is 2/3 of the box.
+            let body = &bodies(&c)[0].1;
+            assert!(body.is_solid);
+            assert_eq!([body.faces, body.edges, body.vertices], [6, 12, 8]);
+            assert!((body.volume - 16. / 3.).abs() < TOL, "{body:?}");
+        }
+    }
+
+    #[test]
     fn rotated_square() {
         let mut top = square(2., 0., 1.);
         let r = 2f64.sqrt();
