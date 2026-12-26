@@ -94,7 +94,10 @@ impl DwgDocument {
             }
         }
         drawing.activate_sheet(active)?;
+        let blocks: Vec<_> = self.block_handles().collect();
+        let mut symbols = BTreeMap::new();
         let mut sketches = BTreeMap::new();
+        let mut placements = Vec::new();
         for &key in self.objects.keys() {
             let Some(e) = self.entity(key) else { continue };
             if e.invisible {
@@ -104,11 +107,50 @@ impl DwgDocument {
                 Space::Paper => (active, current_scale),
                 Space::Block(block) => match sheets.get(&block) {
                     Some(&pair) => pair,
-                    None => continue,
+                    None => {
+                        if !is_curve(&e.kind) {
+                            continue;
+                        }
+                        let Some(base) = self.block_base(block) else {
+                            continue;
+                        };
+                        let name = self.objects[&block].symbol_name().unwrap_or_default();
+                        if name.is_empty() || name.starts_with('*') {
+                            continue;
+                        }
+                        if let std::collections::btree_map::Entry::Vacant(entry) =
+                            symbols.entry(block)
+                        {
+                            let Ok(symbol) = drawing.add_sketch_symbol(&name) else {
+                                continue;
+                            };
+                            entry.insert((symbol, base));
+                        }
+                        let owner = SketchOwner::Symbol(name);
+                        curve(&mut drawing, &owner, current_scale, e.kind)?;
+                        continue;
+                    }
                 },
                 Space::Model if layouts.is_empty() => (active, 1.),
                 Space::Model => continue,
             };
+            if let CadKind::Insert {
+                block,
+                position,
+                scale,
+                rotation,
+                normal,
+            } = e.kind
+            {
+                if scale == [1.; 3]
+                    && rotation == 0.
+                    && normal == Vector3::Z
+                    && let Some(&handle) = blocks.get(block)
+                {
+                    placements.push((id, handle, position, factor));
+                }
+                continue;
+            }
             if let CadKind::Text {
                 position,
                 text,
@@ -128,15 +170,7 @@ impl DwgDocument {
                 }
                 continue;
             }
-            if !matches!(
-                e.kind,
-                CadKind::Line { .. }
-                    | CadKind::Circle { .. }
-                    | CadKind::Arc { .. }
-                    | CadKind::Ellipse { .. }
-                    | CadKind::LwPolyline { .. }
-                    | CadKind::Polyline3d { .. }
-            ) {
+            if !is_curve(&e.kind) {
                 continue;
             }
             let owner = match sketches.entry((id, e.layer)) {
@@ -152,7 +186,29 @@ impl DwgDocument {
             };
             curve(&mut drawing, owner, factor, e.kind)?;
         }
+        for (sheet, handle, position, factor) in placements {
+            if let Some((name, base)) = symbols.get(&handle) {
+                let v = position - *base;
+                drawing.insert_sketch_symbol(
+                    sheet,
+                    name,
+                    Point2::new(v.x * factor, v.y * factor),
+                )?;
+            }
+        }
         Ok(drawing)
+    }
+}
+
+fn is_curve(k: &CadKind) -> bool {
+    match k {
+        CadKind::Line { .. }
+        | CadKind::Circle { .. }
+        | CadKind::Arc { .. }
+        | CadKind::LwPolyline { .. }
+        | CadKind::Polyline3d { .. } => true,
+        CadKind::Ellipse { start, end, .. } => (end - start).abs() >= std::f64::consts::TAU - 1e-9,
+        _ => false,
     }
 }
 

@@ -438,6 +438,27 @@ impl DwgDocument {
         Some((d, h, space, layer, color, invisible))
     }
 
+    pub(in crate::formats) fn block_base(&self, handle: u64) -> Option<Point3> {
+        let obj = self.objects.get(&handle)?;
+        if obj.type_code != 0x31 {
+            return None;
+        }
+        let mut d = obj.data()?;
+        d.long()?;
+        d.bits(1)?;
+        if self.version != CadVersion::R2010 {
+            d.bits(1)?;
+        }
+        d.short()?;
+        d.bits(2)?;
+        if d.bits(2)? != 0 {
+            return None;
+        }
+        d.bits(1)?;
+        d.long()?;
+        d.point()
+    }
+
     /// Definition handles in the order used by decoded insert indices.
     pub fn block_handles(&self) -> impl Iterator<Item = u64> + '_ {
         self.objects.iter().filter_map(|(&key, o)| {

@@ -5449,6 +5449,15 @@ mod tests {
             for v in [CadVersion::R2010, CadVersion::R2013, CadVersion::R2018] {
                 let file = write_dwg(&db, v).unwrap();
                 let doc = read_dwg(&file).unwrap();
+                if !db.blocks.is_empty() {
+                    let drawing = doc.to_drawing().unwrap();
+                    let symbol = drawing.sketch_symbol_by_name("Bolt").unwrap().unwrap();
+                    assert_eq!(symbol.entities().len(), 2);
+                    assert_eq!(
+                        doc.block_base(doc.block_handles().next().unwrap()),
+                        Some(db.blocks[0].base)
+                    );
+                }
                 let mut model = Vec::new();
                 let mut block = Vec::new();
                 for &h in doc.objects.keys() {
