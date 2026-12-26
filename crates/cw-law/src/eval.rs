@@ -189,6 +189,14 @@ fn unary_data(
     let item = data.ok_or(NO_DATA)?;
     match class {
         Class::Spline => Ok(item.spline_data()?.evaluate(input(x, 0)?, side_of(side))),
+        Class::Patterntrans => {
+            let transform = item.pattern_transform(x)?;
+            let mut values = Vec::with_capacity(13);
+            values.extend(transform.matrix);
+            values.extend(transform.translation);
+            values.push(transform.scale);
+            Ok(values)
+        }
         Class::Pcurve => Ok(g::pcurve_eval(item, input(x, 0)?, 0)?.to_vec()),
         Class::Curve | Class::MinrotRail | Class::Wire => {
             Ok(g::curve_eval(item, input(x, 0)?, 0, side_of(side))?.to_vec())

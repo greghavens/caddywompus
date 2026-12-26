@@ -77,6 +77,8 @@ pub enum Geometry {
     Curve(Rc<KernelCurve>),
     /// Spline-valued law data.
     Spline(Rc<SplineData>),
+    /// Pattern axis counts and resolved transforms, last axis varying fastest.
+    Pattern(Rc<[i32]>, Rc<[Transf]>),
     /// Edges ordered by increasing wire parameter.
     Wire(Rc<[WireEdge]>),
     /// Curve in the surface parameter plane.
@@ -165,6 +167,54 @@ impl LawData {
             geometry: None,
             token: Rc::new(()),
         }
+    }
+
+    /// A rectangular pattern with one transform per element. The last input
+    /// is the fastest varying index. Counts must be positive and the whole
+    /// pattern must fit a signed 32-bit element index.
+    pub fn with_pattern(counts: Vec<i32>, transforms: Vec<Transf>) -> Option<Self> {
+        if counts.is_empty() || counts.iter().any(|&n| n <= 0) {
+            return None;
+        }
+        let count = counts
+            .iter()
+            .try_fold(1i32, |total, &n| total.checked_mul(n))?;
+        if count as usize != transforms.len() {
+            return None;
+        }
+        let size = i32::try_from(counts.len()).ok()?;
+        Some(Self {
+            geometry: Some(Geometry::Pattern(counts.into(), transforms.into())),
+            ..Self::pattern(size)
+        })
+    }
+
+    pub(crate) fn pattern_domain(&self, term: i32) -> crate::Result<Option<Interval>> {
+        let Some(Geometry::Pattern(counts, _)) = self.geometry() else {
+            return Err(crate::LawError::Crash(
+                "a pattern without data is asked its range",
+            ));
+        };
+        Ok(counts
+            .get(term as usize)
+            .map(|n| Interval::new(0., f64::from(n - 1))))
+    }
+
+    pub(crate) fn pattern_transform(&self, x: &[f64]) -> crate::Result<Transf> {
+        let Some(Geometry::Pattern(counts, transforms)) = self.geometry() else {
+            return Err(crate::LawError::Crash("a pattern has no transforms"));
+        };
+        let inputs = x
+            .get(..counts.len())
+            .ok_or(crate::LawError::Crash("a pattern index is missing"))?;
+        let mut stride = 1;
+        let mut index = 0i32;
+        for (&v, &n) in inputs.iter().zip(counts.iter()).rev() {
+            let offset = crate::problem::truncate(v * f64::from(stride));
+            index = index.wrapping_add(offset);
+            stride *= n;
+        }
+        Ok(transforms.get(index as usize).copied().unwrap_or_default())
     }
 
     /// A curve, wire or parameter curve item over the parameter range `start` to `end`.

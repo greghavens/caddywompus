@@ -375,3 +375,22 @@ fn spline_knots_keep_their_sided_values_and_multiplicity() {
     assert!(LawData::with_spline(1, 1, vec![0., 0., 0., 1., 1.], vec![0., 1., 2.]).is_none());
     assert!(LawData::with_spline(1, 0, vec![], vec![]).is_none());
 }
+
+#[test]
+fn pattern_transforms_use_the_last_axis_as_the_fast_index() {
+    use cw_law::transf::Transf;
+    let transforms = (0..6)
+        .map(|i| Transf::translate([f64::from(i), 2., 3.]))
+        .collect();
+    let item = LawData::with_pattern(vec![2, 3], transforms).unwrap();
+    let law = law_over("PATTRANS(PAT1)", item);
+    assert_eq!(law.take_dim().unwrap(), 2);
+    let v = evaluate(&law, &[1., 1.], None).unwrap();
+    assert_eq!(&v[..9], &Transf::IDENTITY.matrix);
+    assert_eq!(&v[9..], &[4., 2., 3., 1.]);
+    assert_eq!(evaluate(&law, &[0.5, 1.], None).unwrap()[9], 2.);
+    assert_eq!(evaluate(&law, &[0., -1.], None).unwrap()[9..12], [0.; 3]);
+    assert!(evaluate(&law, &[0.], None).is_err());
+    assert!(LawData::with_pattern(vec![2, 3], vec![]).is_none());
+    assert!(LawData::with_pattern(vec![i32::MAX, 2], vec![]).is_none());
+}

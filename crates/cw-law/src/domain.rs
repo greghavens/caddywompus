@@ -102,7 +102,12 @@ pub fn term_domain(p: &mut dyn Problems, law: &Law, term: i32, out: &mut Interva
                     Ok(true)
                 }
                 C::Patterntrans => {
-                    Err(LawError::Crash("a pattern without data is asked its range"))
+                    if let Some(interval) = data.pattern_domain(term)? {
+                        *out = interval;
+                        Ok(true)
+                    } else {
+                        Ok(false)
+                    }
                 }
                 C::DistanceI | C::IntersectI => Err(LawError::Unported(
                     "the range of a distance or intersection law",
