@@ -41,7 +41,7 @@ pub use convert::{
 pub use dims::{Dimensions, Quantity};
 pub use display::{
     DegreeDisplay, DisplaySettings, FootAndInchDisplay, FormatOptions, default_length_units,
-    format_internal_value, format_units, format_value, format_value_in,
+    format_internal_value, format_units, format_units_with, format_value, format_value_in,
 };
 pub use error::{
     API_FAILURE_VALUE, EXPRESSION_ERROR_CODE, INTERNAL_ERROR_CODE, INVALID_ARGUMENT_ERROR_CODE,

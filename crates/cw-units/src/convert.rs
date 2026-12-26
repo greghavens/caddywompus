@@ -27,7 +27,7 @@ pub enum UnitSpec {
 pub fn resolve_units(s: &str, ctx: Option<&UnitContext>) -> Result<UnitSpec, UnitError> {
     match s {
         INTERNAL_UNITS => Ok(UnitSpec::Internal),
-        DEFAULT_DISTANCE => ctx
+        name if name == DEFAULT_DISTANCE || name.eq_ignore_ascii_case("DefaultLength") => ctx
             .map(|c| UnitSpec::Units(c.length.clone()))
             .ok_or(UnitError::NoContext),
         _ => parse_unit(s).map(UnitSpec::Units),
@@ -133,8 +133,15 @@ pub fn convert(
     to: &str,
     ctx: Option<&UnitContext>,
 ) -> Result<f64, UnitError> {
-    let f = resolve_units(from, ctx)?;
-    let t = resolve_units(to, ctx)?;
+    let resolve = |s: &str| {
+        if s.eq_ignore_ascii_case(INTERNAL_UNITS) || s.eq_ignore_ascii_case("Text") {
+            Ok(UnitSpec::Internal)
+        } else {
+            resolve_units(s, ctx)
+        }
+    };
+    let f = resolve(from)?;
+    let t = resolve(to)?;
     Ok(Conversion::between(&f, &t)?.apply(value))
 }
 

@@ -345,7 +345,7 @@ pub const CANONICAL_DIVIDE: &str = " / ";
 
 /// One side of a unit in canonical order: derived units first, then base units (each group in
 /// written order), as `(factor, count)` runs of the same prefixed unit.
-fn side_runs(factors: &[UnitFactor]) -> Vec<(UnitFactor, u32)> {
+pub(crate) fn side_runs(factors: &[UnitFactor]) -> Vec<(UnitFactor, u32)> {
     let derived = factors.iter().filter(|f| !f.unit.def().base);
     let base = factors.iter().filter(|f| f.unit.def().base);
     let mut runs: Vec<(UnitFactor, u32)> = Vec::new();

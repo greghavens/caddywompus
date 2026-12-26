@@ -67,6 +67,9 @@ pub struct DisplaySettings {
     pub display_abbreviated: bool,
     /// Display unit symbols (`"`, `°`) where a unit has one.
     pub display_symbol: bool,
+    /// Merge repeated factors into powers. Powers outside the positive 16-bit display
+    /// range stay compressed to avoid expanding very large inputs.
+    pub compress_units: bool,
 }
 
 impl Default for DisplaySettings {
@@ -89,6 +92,7 @@ impl Default for DisplaySettings {
             length_display: FootAndInchDisplay::Decimal,
             display_abbreviated: true,
             display_symbol: false,
+            compress_units: true,
         }
     }
 }
@@ -169,69 +173,69 @@ pub fn unit_text_is_attached(text: &str) -> bool {
     matches!(text, "\"" | "°")
 }
 
-fn write_factor_named<W: core::fmt::Write>(out: &mut W, f: &UnitFactor) -> core::fmt::Result {
-    if let Some(p) = f.prefix {
-        out.write_str(p.long())?;
+fn write_side(out: &mut String, runs: &[(UnitFactor, u32)], settings: &DisplaySettings) {
+    for (index, (factor, count)) in runs.iter().enumerate() {
+        let mut symbol = None;
+        if settings.display_symbol && factor.prefix.is_none() {
+            symbol = unit_display_symbol(factor.unit);
+        }
+        let expanded = !settings.compress_units && *count <= i16::MAX as u32;
+        let copies = if expanded { *count } else { 1 };
+        for copy in 0..copies {
+            if index != 0 || copy != 0 {
+                out.push_str(CANONICAL_MULTIPLY);
+            }
+            if let Some(text) = symbol {
+                out.push_str(text);
+            } else {
+                if let Some(prefix) = factor.prefix {
+                    out.push_str(if settings.display_abbreviated {
+                        prefix.short()
+                    } else {
+                        prefix.long()
+                    });
+                }
+                out.push_str(if settings.display_abbreviated {
+                    factor.unit.abbreviation()
+                } else {
+                    factor.unit.name()
+                });
+            }
+        }
+        if !expanded && *count > 1 {
+            let _ = write!(out, "^{}", *count as i16);
+        }
     }
-    out.write_str(f.unit.name())?;
-    let p = f.power.unsigned_abs();
-    if p != 1 {
-        write!(out, "^{p}")?;
-    }
-    Ok(())
 }
 
-fn write_named<W: core::fmt::Write>(u: &ComplexUnit, out: &mut W) -> core::fmt::Result {
-    let mut first = true;
-    for f in u.numerator() {
-        if !first {
-            out.write_str(CANONICAL_MULTIPLY)?;
-        }
-        write_factor_named(out, f)?;
-        first = false;
-    }
-    let den = u.denominator().count();
-    if den == 0 {
-        return Ok(());
-    }
-    if first {
-        out.write_char('1')?;
-    }
-    out.write_str(CANONICAL_DIVIDE)?;
-    if den > 1 {
-        out.write_char('(')?;
-    }
-    let mut first = true;
-    for f in u.denominator() {
-        if !first {
-            out.write_str(CANONICAL_MULTIPLY)?;
-        }
-        write_factor_named(out, f)?;
-        first = false;
-    }
-    if den > 1 {
-        out.write_char(')')?;
-    }
-    Ok(())
-}
-
-/// Appends the display text of a unit per the settings: the symbol (`"`) when symbols are on
-/// and the unit has one, else the abbreviation (`in`) or the spelled-out name (`inch`).
+/// Appends unit text, choosing symbols, names and compression for each factor.
 pub fn write_unit_text(out: &mut String, unit: &ComplexUnit, settings: &DisplaySettings) {
-    if settings.display_symbol
-        && let Some(f) = unit.as_simple()
-        && f.prefix.is_none()
-        && let Some(sym) = unit_display_symbol(f.unit)
-    {
-        out.push_str(sym);
+    if unit.dimensions() == crate::Dimensions::NONE {
         return;
     }
-    // Writing into a String cannot fail.
-    let _ = if settings.display_abbreviated {
-        unit.write_canonical(out)
-    } else {
-        write_named(unit, out)
-    };
+    if settings.compress_units && settings.display_abbreviated && !settings.display_symbol {
+        let _ = unit.write_canonical(out);
+        return;
+    }
+    let num = crate::complex::side_runs(&unit.numerator().copied().collect::<Vec<_>>());
+    let den = crate::complex::side_runs(&unit.denominator().copied().collect::<Vec<_>>());
+    write_side(out, &num, settings);
+    if !den.is_empty() {
+        out.push_str(if num.is_empty() {
+            "/ "
+        } else {
+            CANONICAL_DIVIDE
+        });
+        let brackets = den.len() > 1
+            || (!settings.compress_units && (2..=i16::MAX as u32).contains(&den[0].1));
+        if brackets {
+            out.push('(');
+        }
+        write_side(out, &den, settings);
+        if brackets {
+            out.push(')');
+        }
+    }
 }
 
 /// The current default length unit as displayed (`defaultLengthUnits`).
@@ -258,11 +262,31 @@ pub fn default_length_units(
 /// [`UnitError::InvalidArgument`] (API code 3) for empty text, which names no unit here;
 /// parse errors of the unit string.
 pub fn format_units(units: &str, out: &mut String) -> Result<(), UnitError> {
+    format_units_with(units, &DisplaySettings::default(), None, out)
+}
+
+/// Formats unit text with explicit display preferences and optional document units.
+///
+/// # Errors
+/// Empty text is invalid, `Text` gives an internal error and `DefaultLength` needs a
+/// document context. Other names must parse as units.
+pub fn format_units_with(
+    units: &str,
+    settings: &DisplaySettings,
+    ctx: Option<&UnitContext>,
+    out: &mut String,
+) -> Result<(), UnitError> {
     if units.is_empty() {
         return Err(UnitError::InvalidArgument);
     }
-    let u = parse_unit(units)?;
-    let _ = u.write_canonical(out);
+    if units.eq_ignore_ascii_case("Text") {
+        return Err(UnitError::Internal);
+    }
+    if units.eq_ignore_ascii_case("DefaultLength") {
+        write_unit_text(out, &ctx.ok_or(UnitError::NoContext)?.length, settings);
+    } else {
+        write_unit_text(out, &parse_unit(units)?, settings);
+    }
     Ok(())
 }
 
@@ -285,6 +309,9 @@ pub fn format_value(
 ) -> Result<(), UnitError> {
     if opts.precision < -1 || opts.minimum_precision < -1 {
         return Err(UnitError::InvalidArgument);
+    }
+    if units.eq_ignore_ascii_case("Text") {
+        return Err(UnitError::Internal);
     }
     let spec = resolve_units(units, Some(ctx))?;
     let unit = match spec {

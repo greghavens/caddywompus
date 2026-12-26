@@ -444,3 +444,66 @@ fn complex_unit_operations() {
     big.powi(1000).unwrap();
     assert_eq!(big.to_string(), "m^1000");
 }
+
+#[test]
+fn unit_text_forms() {
+    use cw_units::{DisplaySettings, format_units_with};
+    let with = |s: &str, settings: &DisplaySettings| {
+        let mut out = String::new();
+        format_units_with(s, settings, None, &mut out).unwrap();
+        out
+    };
+    let named = DisplaySettings {
+        display_abbreviated: false,
+        ..DisplaySettings::default()
+    };
+    let symbols = DisplaySettings {
+        display_symbol: true,
+        ..DisplaySettings::default()
+    };
+    let uncompressed = DisplaySettings {
+        compress_units: false,
+        ..DisplaySettings::default()
+    };
+    for (s, name, symbol) in [
+        ("in", "inch", "\""),
+        ("in^2", "inch^2", "\"^2"),
+        ("deg/s", "degree / second", "° / s"),
+        ("mm", "millimeter", "mm"),
+        ("kg/(m*s)", "kilogram / (meter second)", "kg / (m s)"),
+    ] {
+        assert_eq!(with(s, &named), name, "{s}");
+        assert_eq!(with(s, &symbols), symbol, "{s}");
+    }
+    assert_eq!(with("m*m/s", &uncompressed), "m m / s");
+    assert_eq!(with("m^2", &uncompressed), "m m");
+    assert_eq!(with("m/s/s", &uncompressed), "m / (s s)");
+}
+
+#[test]
+fn display_context_and_conversion_aliases() {
+    let ctx = UnitContext::for_system(UnitSystem::MillimeterGram);
+    let settings = cw_units::DisplaySettings {
+        compress_units: false,
+        ..Default::default()
+    };
+    let mut s = String::new();
+    cw_units::format_units_with("DEFAULTLENGTH", &settings, Some(&ctx), &mut s).unwrap();
+    assert_eq!(s, "mm");
+    s.clear();
+    cw_units::format_units_with("m^2147483647", &settings, None, &mut s).unwrap();
+    assert_eq!(s, "m^-1");
+    assert_eq!(
+        convert(1.0, "defaultlength", "INTERNALUNITS", Some(&ctx)).unwrap(),
+        0.1
+    );
+    assert_eq!(
+        convert(3.0, "Text", "internalUnits", Some(&ctx)).unwrap(),
+        3.
+    );
+    assert_eq!(format_units("TEXT", &mut s), Err(UnitError::Internal));
+    assert_eq!(
+        format_units("DefaultLength", &mut s),
+        Err(UnitError::NoContext)
+    );
+}
