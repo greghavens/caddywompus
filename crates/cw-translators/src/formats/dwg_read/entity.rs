@@ -619,7 +619,7 @@ impl DwgDocument {
             .objects
             .iter()
             .filter_map(|(&id, o)| {
-                if self.class_names.get(&o.type_code)?.as_str() != "LAYOUT" {
+                if o.type_code != 0x52 && self.class_names.get(&o.type_code)?.as_str() != "LAYOUT" {
                     return None;
                 }
                 let mut d = o.data()?;
@@ -641,9 +641,6 @@ impl DwgDocument {
                 d.number()?;
                 d.number()?;
                 let units = d.short()?;
-                if units == 0 {
-                    paper_mm = paper_mm.map(|x| x * 25.4);
-                }
                 if d.short()? % 2 == 1 {
                     paper_mm.swap(0, 1);
                 }
@@ -659,15 +656,25 @@ impl DwgDocument {
                     d.short()?;
                 }
                 let tab = d.long()?;
-                if tab == 0 || !paper_mm.iter().all(|&n| n > 0.) {
+                if tab == 0 {
                     return None;
                 }
                 d.short()?;
                 d.point()?;
                 let min = d.raw()?;
-                d.raw()?;
+                let bottom = d.raw()?;
                 let max = d.raw()?;
-                let scale = if ((max - min) * 25.4 - paper_mm[0]).abs() < 0.1 {
+                let top = d.raw()?;
+                // Plot dimensions are stored in millimetres even for an
+                // inch plot. An unconfigured printer can leave both zero.
+                if paper_mm == [0.; 2] {
+                    let mm = if units == 0 { 25.4 } else { 1. };
+                    paper_mm = [(max - min) * mm, (top - bottom) * mm];
+                }
+                if !paper_mm.iter().all(|&v| v.is_finite() && v > 0.) {
+                    return None;
+                }
+                let scale = if units == 0 || ((max - min) * 25.4 - paper_mm[0]).abs() < 0.1 {
                     1. / 25.4
                 } else {
                     1.
