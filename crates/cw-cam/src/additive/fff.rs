@@ -59,7 +59,7 @@ impl Stack {
             0
         };
         let mut path = Toolpath::new();
-        for p in xy.chunks_exact(2) {
+        for p in xy.as_chunks::<2>().0 {
             path.add_point_coordinates(p[0], p[1], self.z)
         }
         layer[channel].toolpaths.push(path);
