@@ -457,6 +457,11 @@ impl ConstraintSystem {
             let list = self.placement_list(b);
             let saved = self.poses();
             let r = self.place_one_body(b, &list, self.solve_mode, false);
+            if r == ConstraintStatus::Solved {
+                for &id in &list {
+                    self.align_line_stick(id);
+                }
+            }
             status = if r == ConstraintStatus::Solved && self.everything_met() {
                 ConstraintStatus::Solved
             } else {

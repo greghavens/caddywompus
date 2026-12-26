@@ -3907,6 +3907,62 @@ impl ConstraintSystem {
         }
     }
 
+    /// Carry a distance helper along with a closed-form placement. Its
+    /// first point meets the user point, its other point meets the foot
+    /// on the line. Either orientation of the parallel helper is valid.
+    pub(super) fn align_line_stick(&mut self, id: usize) {
+        let Some(prep) = self.prepared.get(&id) else {
+            return;
+        };
+        let Shape::LineStick {
+            at: 0, line_body, ..
+        } = prep.shape
+        else {
+            return;
+        };
+        let [
+            (
+                _,
+                Constraint2D::CoincidentPoints {
+                    geom,
+                    local1,
+                    local2,
+                },
+            ),
+            _,
+            (
+                _,
+                Constraint2D::PointOnLine {
+                    point,
+                    line1,
+                    line2,
+                    ..
+                },
+            ),
+        ] = prep.pieces.as_slice()
+        else {
+            return;
+        };
+        let (Some(i), Some(index)) = (geom.body_a, self.helper_index(id, 0)) else {
+            return;
+        };
+        let p = self.world_point(i, *local1);
+        let a = self.world_point(line_body, *line1);
+        let n = self.world_point(line_body, *line2).minus(a).unit().perp();
+        let target = n.scale(a.minus(p).dot(n));
+        let origin = V2::new(local2.x, local2.y);
+        let gap = V2::new(point.x, point.y).minus(origin);
+        if target.len() <= self.tol.linear_tolerance() || gap.len() <= self.tol.linear_tolerance() {
+            return;
+        }
+        let angle = gap.cross(target).atan2(gap.dot(target));
+        let (sin, cos) = angle.sin_cos();
+        let h = &mut self.helpers[index - self.bodies.len()].body;
+        h.angle = angle;
+        h.x = p.x - (origin.x * cos - origin.y * sin);
+        h.y = p.y - (origin.x * sin + origin.y * cos);
+    }
+
     /// The helper poses, for the snapshot.
     pub(super) fn helper_poses(&self) -> Vec<(f64, f64, f64, f64)> {
         self.helpers
