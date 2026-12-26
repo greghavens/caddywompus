@@ -5555,7 +5555,9 @@ mod tests {
                 for (i, (layout, source)) in layouts.iter().zip(&db.layouts).enumerate() {
                     assert_eq!(layout.name, source.name);
                     assert_eq!(layout.active, i == db.active_layout);
-                    assert_eq!(layout.paper_mm, source.paper);
+                    let mm = if db.measurement == 0 { 25.4 } else { 1. };
+                    assert_eq!(layout.paper_mm, source.paper.map(|x| x * mm));
+                    assert_eq!(layout.scale, 1. / mm);
                 }
             }
             let _ = check_file(&file, v, &index);
