@@ -6082,6 +6082,12 @@ mod tests {
         v: CadVersion,
         index: &[(u64, u16)],
     ) -> std::collections::BTreeMap<u64, Found> {
+        if v != CadVersion::R2007 {
+            let doc = crate::formats::dwg_read::read_dwg(file).unwrap();
+            assert_eq!(doc.version, v);
+            let read: Vec<_> = doc.objects.iter().map(|(&h, o)| (h, o.type_code)).collect();
+            assert_eq!(read, index);
+        }
         assert_eq!(&file[..6], v.acadver().as_bytes());
         assert_eq!(file[0x11], 0x21);
         let sections = if v == CadVersion::R2007 {
