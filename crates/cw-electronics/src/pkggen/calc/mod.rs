@@ -565,6 +565,7 @@ mod bga;
 mod dfn;
 mod dip;
 mod discrete;
+mod hardware;
 mod header;
 mod pair;
 mod perimeter;
@@ -590,6 +591,7 @@ pub fn calculator(pkg_type: &str) -> GenResult<Box<dyn Calculator>> {
         | "surface_mount_header_female"
         | "surface_mount_pin_header_straight"
         | "surface_mount_pin_header_right_angle" => Box::new(header::Header(b)),
+        "snap_lock" | "female_standoff" | "male_female_standoff" => Box::new(hardware::Hardware(b)),
         "dip" | "dip_socket" => Box::new(dip::Dip(b)),
         constant::PKG_TYPE_SOD => Box::new(sod::Sod(b)),
         _ => return Err(GenError::UnknownType(pkg_type.into())),
