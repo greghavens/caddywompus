@@ -160,7 +160,7 @@ impl Calculator for Header {
         };
         let first_y = if !self.smd() {
             y0
-        } else if self.angled() && !centered {
+        } else if !centered && !up {
             h / 2. - u.f("padHeightMax")?
         } else {
             cy + spacing / 2.
@@ -263,7 +263,7 @@ impl Calculator for Header {
         }
         build_footprint_text_default(&mut out, Some(0.))?;
         if self.angled() && self.smd() {
-            out.push(Circle::new(x0, marker + ipc::TEXT_CLEARANCE, 0., r).into())
+            out.push(Circle::new(x0, first_y + (b / 2.).max(h / 2.) + gap, 0., r).into())
         }
         Ok(out)
     }
