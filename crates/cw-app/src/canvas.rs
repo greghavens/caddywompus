@@ -1447,6 +1447,9 @@ impl Shell {
                 }
             },
         );
+        if let Some(doc) = self.app.documents.active() {
+            doc.paint_graphics(&painter, &camera, rect, origin, model_edge);
+        }
         for (i, prim) in prims.iter().enumerate() {
             let id = prim.entity.as_ref().map(|e| e.id().to_owned());
             let is_sel = id.as_ref().is_some_and(|i| selected.contains(i));

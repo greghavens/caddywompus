@@ -121,6 +121,10 @@ pub struct OpenDocument {
     creation_id: String,
     /// The active workspace of this document.
     pub workspace: String,
+    pub(crate) graphics: std::collections::BTreeMap<
+        cw_design::types::ComponentKey,
+        cw_render::graphics::CustomGraphicsGroups,
+    >,
     /// Scene settings, environments and lights for this design.
     pub render: cw_render::render::RenderManager,
     /// The current camera.
@@ -169,6 +173,7 @@ impl OpenDocument {
             name,
             creation_id,
             workspace: DEFAULT_WORKSPACE.to_owned(),
+            graphics: Default::default(),
             render: cw_render::render::RenderManager::new(
                 &cw_render::render::RenderPreferences::factory(),
                 cw_render::render::RenderEnvironments::builtin(),
