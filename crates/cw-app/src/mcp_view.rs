@@ -10,6 +10,7 @@ use eframe::egui::{self, Color32, Pos2};
 use std::rc::Rc;
 
 pub(crate) struct Capture {
+    pub overlay: Option<crate::canvas::Overlay>,
     pub meshes: Rc<BodyMeshes>,
     pub scene: SceneOrientation,
     pub original: Camera,
@@ -67,6 +68,7 @@ impl GraphicsView for Capture {
             screen_rect: Some(screen),
             ..Default::default()
         };
+        ctx.tessellation_options_mut(|o| o.feathering = false);
         let mut frame = ctx.run_ui(input, |ui| {
             crate::modeling::paint_bodies(
                 ui.painter(),
@@ -79,6 +81,17 @@ impl GraphicsView for Capture {
                 self.edge,
                 &|i| self.colors.get(i).copied().flatten(),
             );
+            if let Some(overlay) = &self.overlay {
+                overlay.paint(
+                    ui.painter(),
+                    &self.camera,
+                    rect,
+                    Pos2::ZERO,
+                    &self.selected,
+                    None,
+                    self.edge,
+                );
+            }
         });
         // Body painting uses only vertex colors, with no texture uploads.
         frame.textures_delta.clear();
@@ -93,29 +106,13 @@ impl GraphicsView for Capture {
             self.background
         };
         let mut pixels = vec![clear; w * h];
-        for clipped in frame.shapes {
-            match clipped.shape {
-                egui::Shape::Mesh(mesh) => {
-                    for ids in mesh.indices.chunks_exact(3) {
-                        let v = [ids[0], ids[1], ids[2]].map(|i| mesh.vertices[i as usize]);
-                        let points = v.map(|p| p.pos * scale as f32);
-                        fill(&mut pixels, w, points, v[0].color);
-                    }
+        for clipped in ctx.tessellate(frame.shapes, frame.pixels_per_point) {
+            if let egui::epaint::Primitive::Mesh(mesh) = clipped.primitive {
+                for ids in mesh.indices.as_chunks::<3>().0 {
+                    let v = ids.map(|i| mesh.vertices[i as usize]);
+                    let points = v.map(|p| p.pos * scale as f32);
+                    fill(&mut pixels, w, points, v[0].color);
                 }
-                egui::Shape::Path(path) => {
-                    let egui::epaint::ColorMode::Solid(color) = path.stroke.color else {
-                        continue;
-                    };
-                    for pair in path.points.windows(2) {
-                        let a = pair[0] * scale as f32;
-                        let b = pair[1] * scale as f32;
-                        let n =
-                            (b - a).normalized().rot90() * (path.stroke.width * scale as f32 * 0.5);
-                        fill(&mut pixels, w, [a + n, a - n, b + n], color);
-                        fill(&mut pixels, w, [b + n, a - n, b - n], color);
-                    }
-                }
-                _ => {}
             }
         }
         let mut result = Vec::with_capacity(width as usize * height as usize * 4);
@@ -163,7 +160,14 @@ fn fill(pixels: &mut [Color32], width: usize, points: [Pos2; 3], color: Color32)
         };
         let lo = start(left.min(right)).min(width);
         let hi = start(left.max(right)).min(width);
-        pixels[row * width + lo..row * width + hi].fill(color);
+        let span = &mut pixels[row * width + lo..row * width + hi];
+        if color.a() == 255 {
+            span.fill(color)
+        } else {
+            for pixel in span {
+                *pixel = pixel.blend(color);
+            }
+        }
     }
 }
 
@@ -190,6 +194,7 @@ mod tests {
             ..Default::default()
         };
         let mut view = Capture {
+            overlay: None,
             meshes: Rc::new(meshes),
             scene,
             original: camera,

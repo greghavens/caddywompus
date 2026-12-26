@@ -1193,7 +1193,6 @@ impl Shell {
             origins.push(None);
             prims.push(p);
         }
-        let grid_count = prims.len() - origins.len();
         // A line or point under the pointer wins over a face; a face over a plane or profile.
         let priority = self.priority;
         let drag_mode = self.drag_mode;
@@ -1399,11 +1398,6 @@ impl Shell {
             .hover_pos()
             .and_then(|p| pick_at(local(p)))
             .map(|h| h.entity.id().to_owned());
-        #[allow(clippy::cast_possible_truncation)]
-        let to_screen = |p: Point3| {
-            viewport::project(&camera, rect, p)
-                .map(|q| pos2(origin.x + q[0] as f32, origin.y + q[1] as f32))
-        };
         let model_edge = if env.background.r() < 128 {
             Color32::from_gray(200)
         } else {
@@ -1449,6 +1443,23 @@ impl Shell {
             model_edge,
             &color,
         );
+        if let Some(doc) = self.app.documents.active() {
+            doc.paint_graphics(&painter, &camera, rect, origin, model_edge);
+        }
+        let overlay = Overlay {
+            prims,
+            origins,
+            env,
+        };
+        overlay.paint(
+            &painter,
+            &camera,
+            rect,
+            origin,
+            &selected,
+            hovered.as_deref(),
+            model_edge,
+        );
         if let Some(services) = &self.services
             && let Ok(mut server) = services.mcp.try_borrow_mut()
             && server.settings.enabled
@@ -1469,99 +1480,13 @@ impl Shell {
                 original: camera,
                 camera,
                 rect,
-                selected: selected.clone(),
+                selected,
+                overlay: Some(overlay),
                 background: env.background,
                 edge: model_edge,
                 colors: (0..count).map(color).collect(),
             }));
             self.mcp_capture = true;
-        }
-        if let Some(doc) = self.app.documents.active() {
-            doc.paint_graphics(&painter, &camera, rect, origin, model_edge);
-        }
-        for (i, prim) in prims.iter().enumerate() {
-            let id = prim.entity.as_ref().map(|e| e.id().to_owned());
-            let is_sel = id.as_ref().is_some_and(|i| selected.contains(i));
-            let is_hover = id.is_some() && id == hovered;
-            let origin_item = i
-                .checked_sub(grid_count)
-                .and_then(|j| origins.get(j))
-                .copied()
-                .flatten();
-            let base = match (&prim.source, &prim.shape, origin_item) {
-                (Source::Grid, _, _) => env.grid,
-                (Source::Sketch(_), _, _) => env.sketch_line,
-                (Source::Profile(..), _, _) => env.sketch_profile,
-                (_, _, Some(OriginItem::XAxis)) => highlight::AXIS_X,
-                (_, _, Some(OriginItem::YAxis)) => highlight::AXIS_Y,
-                (_, _, Some(OriginItem::ZAxis)) => highlight::AXIS_Z,
-                (_, Shape::Polygon(_), _) => env.work_plane,
-                _ => model_edge,
-            };
-            let (color, width) = if is_sel {
-                (highlight::SELECTED_EDGE, highlight::SELECTED_EDGE_WIDTH)
-            } else if is_hover {
-                (highlight::HOVER_EDGE, highlight::HOVER_EDGE_WIDTH)
-            } else {
-                (base, 1.0)
-            };
-            let halo = if is_sel {
-                Some((highlight::selected_halo(), highlight::SELECTED_HALO_WIDTH))
-            } else if is_hover {
-                Some((highlight::hover_halo(), highlight::HOVER_HALO_WIDTH))
-            } else {
-                None
-            };
-            match &prim.shape {
-                Shape::Point(p) => {
-                    if let Some(q) = to_screen(*p) {
-                        if let Some((h, w)) = halo {
-                            painter.circle_filled(q, 3.5 + w, h);
-                        }
-                        painter.circle_filled(q, 3.5, color);
-                    }
-                }
-                Shape::Line(a, b) => {
-                    if let (Some(a), Some(b)) = (to_screen(*a), to_screen(*b)) {
-                        if let Some((h, w)) = halo {
-                            painter.line_segment([a, b], Stroke::new(width + 2.0 * w, h));
-                        }
-                        painter.line_segment([a, b], Stroke::new(width, color));
-                    }
-                }
-                Shape::Polygon(pts) => {
-                    let s: Option<Vec<Pos2>> = pts.iter().map(|p| to_screen(*p)).collect();
-                    if let Some(s) = s {
-                        let fill = if is_sel {
-                            highlight::selected_fill()
-                        } else if is_hover {
-                            highlight::hover_fill()
-                        } else if matches!(prim.source, Source::Profile(..)) {
-                            env.sketch_profile
-                        } else {
-                            env.work_plane
-                        };
-                        if let Some((h, w)) = halo {
-                            painter.add(egui::Shape::closed_line(
-                                s.clone(),
-                                Stroke::new(width + 2.0 * w, h),
-                            ));
-                        }
-                        painter.add(egui::Shape::convex_polygon(
-                            s,
-                            fill,
-                            Stroke::new(
-                                width,
-                                if is_sel || is_hover {
-                                    color
-                                } else {
-                                    base.to_opaque()
-                                },
-                            ),
-                        ));
-                    }
-                }
-            }
         }
         pressed
     }
@@ -2448,6 +2373,123 @@ fn inside(poly: &[Pos2], p: Pos2) -> bool {
         }
     }
     true
+}
+
+/// Visible grid, construction geometry and sketch entities in model space.
+pub(crate) struct Overlay {
+    pub prims: Vec<Primitive>,
+    pub origins: Vec<Option<OriginItem>>,
+    pub env: theme::Environment,
+}
+
+impl Overlay {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn paint(
+        &self,
+        painter: &egui::Painter,
+        camera: &Camera,
+        rect: ViewRect,
+        origin: Pos2,
+        selected: &[String],
+        hovered: Option<&str>,
+        model_edge: Color32,
+    ) {
+        let Self {
+            prims,
+            origins,
+            env,
+        } = self;
+        let grid_count = prims.len() - origins.len();
+        #[allow(clippy::cast_possible_truncation)]
+        let to_screen = |p: Point3| {
+            viewport::project(camera, rect, p)
+                .map(|q| pos2(origin.x + q[0] as f32, origin.y + q[1] as f32))
+        };
+        for (i, prim) in prims.iter().enumerate() {
+            let id = prim.entity.as_ref().map(|e| e.id().to_owned());
+            let is_sel = id.as_ref().is_some_and(|i| selected.contains(i));
+            let is_hover = id.is_some() && id.as_deref() == hovered;
+            let origin_item = i
+                .checked_sub(grid_count)
+                .and_then(|j| origins.get(j))
+                .copied()
+                .flatten();
+            let base = match (&prim.source, &prim.shape, origin_item) {
+                (Source::Grid, _, _) => env.grid,
+                (Source::Sketch(_), _, _) => env.sketch_line,
+                (Source::Profile(..), _, _) => env.sketch_profile,
+                (_, _, Some(OriginItem::XAxis)) => highlight::AXIS_X,
+                (_, _, Some(OriginItem::YAxis)) => highlight::AXIS_Y,
+                (_, _, Some(OriginItem::ZAxis)) => highlight::AXIS_Z,
+                (_, Shape::Polygon(_), _) => env.work_plane,
+                _ => model_edge,
+            };
+            let (color, width) = if is_sel {
+                (highlight::SELECTED_EDGE, highlight::SELECTED_EDGE_WIDTH)
+            } else if is_hover {
+                (highlight::HOVER_EDGE, highlight::HOVER_EDGE_WIDTH)
+            } else {
+                (base, 1.0)
+            };
+            let halo = if is_sel {
+                Some((highlight::selected_halo(), highlight::SELECTED_HALO_WIDTH))
+            } else if is_hover {
+                Some((highlight::hover_halo(), highlight::HOVER_HALO_WIDTH))
+            } else {
+                None
+            };
+            match &prim.shape {
+                Shape::Point(p) => {
+                    if let Some(q) = to_screen(*p) {
+                        if let Some((h, w)) = halo {
+                            painter.circle_filled(q, 3.5 + w, h);
+                        }
+                        painter.circle_filled(q, 3.5, color);
+                    }
+                }
+                Shape::Line(a, b) => {
+                    if let (Some(a), Some(b)) = (to_screen(*a), to_screen(*b)) {
+                        if let Some((h, w)) = halo {
+                            painter.line_segment([a, b], Stroke::new(width + 2.0 * w, h));
+                        }
+                        painter.line_segment([a, b], Stroke::new(width, color));
+                    }
+                }
+                Shape::Polygon(pts) => {
+                    let s: Option<Vec<Pos2>> = pts.iter().map(|p| to_screen(*p)).collect();
+                    if let Some(s) = s {
+                        let fill = if is_sel {
+                            highlight::selected_fill()
+                        } else if is_hover {
+                            highlight::hover_fill()
+                        } else if matches!(prim.source, Source::Profile(..)) {
+                            env.sketch_profile
+                        } else {
+                            env.work_plane
+                        };
+                        if let Some((h, w)) = halo {
+                            painter.add(egui::Shape::closed_line(
+                                s.clone(),
+                                Stroke::new(width + 2.0 * w, h),
+                            ));
+                        }
+                        painter.add(egui::Shape::convex_polygon(
+                            s,
+                            fill,
+                            Stroke::new(
+                                width,
+                                if is_sel || is_hover {
+                                    color
+                                } else {
+                                    base.to_opaque()
+                                },
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
