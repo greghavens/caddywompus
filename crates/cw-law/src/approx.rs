@@ -8,7 +8,7 @@
 //! it ended. The curve's points are kept in a cache sorted by parameter, so that a piece's end
 //! is evaluated once and shared with the next piece.
 
-use cw_geom::kernel::cvec::{NULL_VALUE, RESNOR, is_zero};
+use cw_geom::kernel::cvec::{NULL_VALUE, RESNOR, is_zero, normalise};
 use cw_geom::kernel::function::{Finder, RootFunction};
 use cw_geom::kernel::fval::Fval;
 use cw_geom::kernel::spline_curve::Bs3;
@@ -542,6 +542,58 @@ pub enum SplineForm {
     Periodic,
 }
 
+/// Keep a short tangent handle at a stationary endpoint. The second
+/// derivative points into the span at either end when the first vanishes.
+fn kink_handle(node: &Node, side: f64) -> [f64; 3] {
+    let mut tangent = normalise(node.d[0]);
+    if tangent == [0.; 3] {
+        tangent = normalise(node.d[1]).map(|x| x * side);
+    }
+    std::array::from_fn(|k| node.p[k] + side * tangent[k] * 5. * RESABS)
+}
+
+/// Adjust the opposite handle when curvature also vanishes. Only a reversal
+/// of the polygon's turn needs correction. Project the chord onto the far
+/// handle's line in the plane of the two tangent directions.
+fn opposite_handle(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> [f64; 3] {
+    use cw_math::Vector3;
+    let [start, mid, end] = [sub(b, a), sub(c, b), sub(d, c)].map(Vector3::from);
+    if start.cross(mid).dot(mid.cross(end)) > 0. {
+        return c;
+    }
+    let u = Vector3::from(normalise(start.into()));
+    let v = Vector3::from(normalise((-end).into()));
+    let chord = Vector3::from(sub(d, a));
+    let length = chord.length();
+    let axis = u.cross(v);
+    let tol = if length <= RESABS {
+        RESABS
+    } else {
+        RESABS / length
+    };
+    if is_zero(axis.into(), tol) {
+        if u.dot(v) <= 0. && length < end.length() {
+            return (Vector3::from(d) + v * (end.length() - 10. * RESABS)).into();
+        }
+        return c;
+    }
+    let normal = u.cross(axis);
+    let divisor = normal.dot(v);
+    if divisor.abs() <= RESNOR {
+        return c;
+    }
+    let mut distance = normal.dot(chord) / divisor;
+    if distance.abs() < 5. * RESABS {
+        distance = 5. * RESABS;
+    }
+    let projected = (Vector3::from(d) - v * distance).into();
+    if same_point(projected, b, 5. * RESABS) {
+        (Vector3::from(b) + start).into()
+    } else {
+        projected
+    }
+}
+
 /// The kernel's error for a spline whose knot range is empty.
 const BAD_KNOTS: u32 = 0x157c1;
 
@@ -564,11 +616,6 @@ impl<C: ApproxCurve + ?Sized> Segm<'_, C> {
     /// the ends), each piece's inner control points a third of the piece along the curve's
     /// derivatives at its ends. Nothing is built where a point fails on the way.
     pub(crate) fn build(&mut self) -> Result<Option<(Bs3, SplineForm)>> {
-        if self.settings.allow_kinks {
-            return Err(LawError::Unported(
-                "the spline's end tangents at kinks of a curve approximated with kinks allowed",
-            ));
-        }
         let n = self.knots.len();
         let mut points = vec![[0.0; 3]; 3 * n - 2];
         let mut knots = vec![0.0; 3 * n + 2];
@@ -599,6 +646,21 @@ impl<C: ApproxCurve + ?Sized> Segm<'_, C> {
             points[3 * i - 2] = [ca[0] + a.p[0], ca[1] + a.p[1], ca[2] + a.p[2]];
             points[3 * i - 1] = sub(b.p, cb);
             points[3 * i] = b.p;
+            if self.settings.allow_kinks {
+                let j = 3 * i - 2;
+                if is_zero(ca, RESABS) {
+                    points[j] = kink_handle(&a, 1.);
+                    if is_zero(a.d[1], RESABS) {
+                        points[j + 1] = opposite_handle(a.p, points[j], points[j + 1], b.p);
+                    }
+                }
+                if is_zero(cb, RESABS) {
+                    points[j + 1] = kink_handle(&b, -1.);
+                    if is_zero(b.d[1], RESABS) {
+                        points[j] = opposite_handle(b.p, points[j + 1], points[j], a.p);
+                    }
+                }
+            }
             hint = Some(hi);
         }
         knots[3 * n + 1] = self.knots[n - 1];
@@ -984,6 +1046,26 @@ mod tests {
         let (bs, _) = r.segm.build().unwrap().unwrap();
         assert_eq!(bs.points[0], [2., 16., 0.]);
         assert_eq!(bs.points.last(), Some(&[3., 81., 0.]));
+    }
+
+    #[test]
+    fn stationary_end_handles_point_into_the_span_when_kinks_are_allowed() {
+        for (lo, hi, index) in [(0., 1., 1), (-1., 0., 2)] {
+            let c = curve("VEC(X^2,X^3,0)", lo, hi);
+            let s = &mut { Session::STOP };
+            let settings = Settings {
+                allow_kinks: true,
+                ..SETTINGS
+            };
+            let mut fit = find_pieces(&c, s, c.range(), 1e-3, settings).unwrap();
+            let (bs, _) = fit.segm.build().unwrap().unwrap();
+            assert_eq!(bs.points.len(), 4);
+            assert_eq!(bs.points[index], [5. * RESABS, 0., 0.]);
+        }
+        let a = [0.; 3];
+        let d = [1., 0., 0.];
+        let handle = opposite_handle(a, [0.5, 0., 0.], [-1., 0., 0.], d);
+        assert!((handle[0] - (-1. + 10. * RESABS)).abs() < 1e-12);
     }
 
     #[test]
