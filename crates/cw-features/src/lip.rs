@@ -1,6 +1,6 @@
 //! Tapered lips and matching grooves along planar polygonal paths.
 
-use crate::body_ops::{boolean, is_solid_body};
+use crate::body_ops::{boolean, is_solid_body, measure};
 use crate::error::FeatureError::{self, RequestFailed as Fail};
 use crate::polyhedral::{PlanarFace, ShellSpec, build_topology, newell};
 use cw_brep::{BRepBody, BooleanType};
@@ -176,6 +176,9 @@ impl Lip {
         {
             return Err(Fail("lip must meet the part"));
         }
+        if self.groove && measure(&result)?.volume >= measure(body)?.volume {
+            return Err(Fail("groove misses the part"));
+        }
         Ok(result)
     }
 }
@@ -216,6 +219,9 @@ mod tests {
             .unwrap();
         let path = [Point3::new(-2., 0., 0.), Point3::new(2., 0., 0.)];
         let mut lip = Lip::new(0.5, 0.4);
+        lip.groove = true;
+        let outside = path.map(|point| point + Vector3::Y * 5.);
+        assert!(lip.apply(&b, &outside, Vector3::Z).is_err());
         for (groove, expected) in [(false, 24.8), (true, 23.2)] {
             lip.groove = groove;
             let part = lip.apply(&b, &path, Vector3::Z).unwrap();
