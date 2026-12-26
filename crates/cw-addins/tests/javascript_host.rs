@@ -313,6 +313,71 @@ export async function run(){
         "ABé".as_bytes()
     );
 
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = server.local_addr().unwrap();
+    let responder = std::thread::spawn(move || {
+        use std::io::{BufRead, Write};
+        for (path, reply) in [
+            (
+                "/start",
+                "302 Found\r\nLocation: /end\r\nContent-Length: 0\r\n\r\n",
+            ),
+            (
+                "/end",
+                "404 Not Found\r\nX-Probe: hello\r\nContent-Length: 7\r\n\r\n{\"a\":1}",
+            ),
+            (
+                "/blocked",
+                "307 Temporary Redirect\r\nLocation: http://unlisted.invalid/\r\nContent-Length: 0\r\n\r\n",
+            ),
+        ] {
+            let (mut stream, _) = server.accept().unwrap();
+            let mut reader = std::io::BufReader::new(&stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.starts_with(&format!("GET {path} ")));
+            for header in reader.lines() {
+                if header.unwrap().is_empty() {
+                    break;
+                }
+            }
+            write!(stream, "HTTP/1.1 {reply}").unwrap();
+        }
+    });
+    let source=r#"
+const base = "http://ADDRESS";
+const response = await fetch(base+"/start");
+if (response.ok || !response.redirected || response.status!==404 || response.url!==base+"/end") throw Error("redirect");
+if (response.headers.get("X-PROBE")!=="hello" || response.headers.get("missing")!==null) throw Error("headers");
+if (response.bodyUsed || (await response.json()).a!==1 || !response.bodyUsed) throw Error("body");
+try { await response.text(); throw Error("reused"); } catch (e) { if (!(e instanceof TypeError)) throw e; }
+try { await fetch(base+"/blocked"); throw Error("allowed"); } catch (e) { if (!e.message.includes("denied")) throw e; }
+try { await fetch(base,{method:"GET",body:"x"}); throw Error("accepted"); } catch (e) { if (!(e instanceof TypeError)) throw e; }
+export function run() { cw.log("fetch checked"); }
+"#.replace("ADDRESS",&address.to_string());
+    let network = write_program(
+        &programs,
+        "Fetch",
+        "script",
+        &[
+            ("Fetch.ts", &source),
+            (
+                cw_addins::permissions::POLICY_FILE,
+                r#"{"allowedHttpDomainPrefixes":["127.0.0.1"]}"#,
+            ),
+        ],
+    );
+    let net_script = scripts
+        .add_existing(Some(&network.to_string_lossy()))
+        .unwrap();
+    assert!(
+        ScriptManager::run_shared(&manager, net_script.entry()),
+        "{:?}",
+        manager.borrow().console().lines()
+    );
+    assert!(lines.borrow().iter().any(|s| s == "fetch checked"));
+    responder.join().unwrap();
+
     let invalid = write_program(
         &programs,
         "Invalid",

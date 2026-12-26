@@ -270,3 +270,22 @@ pub(super) fn fetch(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn literal_network_blocks() {
+        let mut policy = PermissionPolicy::default();
+        policy.http_domains.allowed =
+            vec!["127.0.0.1".into(), "::1".into(), "::ffff:7f00:1".into()];
+        let rules = vec!["127.0.0.0/8".into(), "::1/128".into()];
+        for address in ["http://127.1", "http://[::1]", "http://[::ffff:127.0.0.1]"] {
+            let url = Url::parse(address).unwrap();
+            assert!(check(&url, &policy, &[]).is_ok());
+            assert_eq!(check(&url, &policy, &rules), Err(DENIED));
+        }
+        assert!(!blocked("127.0.0.1".parse().unwrap(), "127.0.0.0/33"));
+        assert!(!blocked("128.0.0.1".parse().unwrap(), "127.0.0.0/8"));
+    }
+}
