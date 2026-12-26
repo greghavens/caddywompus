@@ -1,0 +1,260 @@
+//! Local CAM jobs. Resolve every path before writing the first output.
+mod assembly;
+mod drill;
+mod gerber;
+use super::{
+    DrawingKind, EagleFile,
+    export::ExportManager,
+    plot::{Point, flatten},
+    xml::Element as E,
+};
+use crate::error::EcadError;
+use serde_json::Value;
+use std::{
+    fs,
+    path::{Component, Path, PathBuf},
+};
+type Result<T> = std::result::Result<T, EcadError>;
+fn err(e: impl ToString) -> EcadError {
+    EcadError::validation(&e.to_string())
+}
+fn timestamp() -> String {
+    chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+/// A job file and its saved design inputs.
+#[derive(Clone, Debug)]
+pub struct CamExportOptions {
+    cam_file: PathBuf,
+    /// Saved board to reload for this job.
+    pub board_path: PathBuf,
+    /// Explicit schematic link. Otherwise look alongside the board.
+    pub schematic_path: Option<PathBuf>,
+    /// Destination directory.
+    pub output_folder: PathBuf,
+    /// Active assembly variant on the open design.
+    pub variant: String,
+}
+impl CamExportOptions {
+    /// Original job path, only ever opened for reading.
+    pub fn cam_file(&self) -> &Path {
+        &self.cam_file
+    }
+}
+struct Format {
+    inch: bool,
+    integer: usize,
+    decimal: usize,
+}
+impl Format {
+    fn unit(&self) -> f64 {
+        if self.inch { 25.4 } else { 1. }
+    }
+    fn coord(&self, (mut x, mut y): Point, o: &Value) -> String {
+        let a = &o["advanced_options"];
+        if a["rotate"] == true {
+            (x, y) = (-y, x)
+        }
+        if a["mirror"] == true {
+            x = -x
+        }
+        if a["upside_down"] == true {
+            y = -y
+        }
+        let scale = 10f64.powi(self.decimal as i32) / self.unit();
+        format!(
+            "X{}Y{}",
+            ((x + a["offset_x"].as_f64().unwrap_or_default()) * scale).round() as i64,
+            ((y + a["offset_y"].as_f64().unwrap_or_default()) * scale).round() as i64
+        )
+    }
+}
+fn relative(s: &str) -> Result<PathBuf> {
+    let path = s.replace('\\', "/");
+    if path.contains([':', '\0'])
+        || path.split('/').any(|v| v == ".." || v == ".")
+        || path.starts_with('/')
+        || path.is_empty()
+    {
+        return Err(err("invalid CAM output path"));
+    }
+    Ok(PathBuf::from(path))
+}
+fn destination(root: &Path, path: &Path) -> Result<PathBuf> {
+    let mut p = root.to_owned();
+    for c in path.components() {
+        if !matches!(c, Component::Normal(_)) {
+            return Err(err("invalid CAM output path"));
+        }
+        p.push(c);
+        match p.symlink_metadata() {
+            Ok(m) if m.is_symlink() || (!m.is_dir() && !m.is_file()) => {
+                return Err(err("unsafe CAM output"));
+            }
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(err(e)),
+            _ => {}
+        }
+    }
+    Ok(p)
+}
+impl ExportManager<'_> {
+    /// Only boards support CAM jobs.
+    pub fn create_cam_export_options(&self, path: impl Into<PathBuf>) -> Option<CamExportOptions> {
+        let board = self.0.board()?;
+        let variant = board
+            .child("variantdefs")
+            .and_then(|v| v.elements().find(|e| e.attr("current") == Some("yes")))
+            .and_then(|e| e.attr("name"))
+            .unwrap_or_default()
+            .to_owned();
+        Some(CamExportOptions {
+            cam_file: path.into(),
+            board_path: PathBuf::new(),
+            output_folder: PathBuf::new(),
+            schematic_path: None,
+            variant,
+        })
+    }
+    /// Reload the saved design and return absolute paths in job order.
+    pub fn execute_cam_export(&self, opts: &CamExportOptions) -> Result<Vec<PathBuf>> {
+        if self.0.kind() != Some(DrawingKind::Board)
+            || opts.output_folder.as_os_str().is_empty()
+            || opts.cam_file.as_os_str().is_empty()
+        {
+            return Err(err("missing CAM board, job or destination"));
+        }
+        let job: Value =
+            serde_json::from_slice(&fs::read(&opts.cam_file).map_err(err)?).map_err(err)?;
+        let file = EagleFile::load(&opts.board_path).map_err(err)?;
+        let name = opts
+            .board_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| err("invalid board path"))?;
+        let board = file.board().ok_or_else(|| err("expected board"))?;
+        let plot = flatten(board, board, board);
+        let mut files = Vec::new();
+        let sch = opts
+            .schematic_path
+            .clone()
+            .unwrap_or_else(|| opts.board_path.with_extension("sch"));
+        for section in job["outputs"]
+            .as_array()
+            .ok_or_else(|| err("missing CAM outputs"))?
+        {
+            let kind = section["output_type"].as_str().unwrap_or_default();
+            if matches!(kind, "image" | "odb++") {
+                continue;
+            }
+            let prefix = section["filename_prefix"].as_str().unwrap_or_default();
+            let spec = &section["format_specifier"];
+            let fmt = Format {
+                inch: job["units"] == "imperial",
+                integer: spec["integer"].as_u64().unwrap_or(3) as usize,
+                decimal: spec["decimal"].as_u64().unwrap_or(4) as usize,
+            };
+            if fmt.integer > 9 || fmt.decimal > 9 {
+                return Err(err("invalid coordinate precision"));
+            }
+            if kind == "gerber" && section["generate_job_file"] == true {
+                let path = if prefix.is_empty() {
+                    "gerber_job.gbrjob".into()
+                } else {
+                    format!("{prefix}/gerber_job.gbrjob")
+                };
+                files.push((relative(&path)?, gerber::job(board, name, &plot)?));
+            }
+            for o in section["outputs"]
+                .as_array()
+                .ok_or_else(|| err("missing CAM section outputs"))?
+            {
+                let raw = o["filename_format"]
+                    .as_str()
+                    .ok_or_else(|| err("missing filename"))?;
+                let path = raw
+                    .replace("%TEAMHUBNAME/", "")
+                    .replace("%PROJECTNAME/", "")
+                    .replace("%DRILLPREFIX", prefix)
+                    .replace("%ASSEMBLYPREFIX", prefix)
+                    .replace("%PREFIX", prefix)
+                    .replace("%N", name);
+                match o["type"].as_str().unwrap_or_default() {
+                    "autodrills" | "excellon" => {
+                        for ((from, to), data) in drill::render(board, &fmt, o) {
+                            files.push((
+                                relative(
+                                    &path
+                                        .replace("%FROM", &from.to_string())
+                                        .replace("%TO", &to.to_string()),
+                                )?,
+                                data,
+                            ))
+                        }
+                    }
+                    "pick_and_place" | "bom" => {
+                        let (ext, sep) = match o["output_format"].as_str() {
+                            Some("csv") => ("csv", ','),
+                            Some("txt") | None => ("txt", '\t'),
+                            _ => return Err(err("unsupported assembly format")),
+                        };
+                        if o["type"] == "bom" {
+                            if sch.is_file() {
+                                let f = EagleFile::load(&sch).map_err(err)?;
+                                let schematic =
+                                    f.schematic().ok_or_else(|| err("expected schematic"))?;
+                                files.push((
+                                    relative(&format!("{path}.{ext}"))?,
+                                    assembly::bom(schematic, &opts.variant, sep),
+                                ))
+                            }
+                        } else {
+                            for side in ["front", "back"] {
+                                let p =
+                                    assembly::placement(board, side == "back", &opts.variant, sep);
+                                if !p.is_empty() {
+                                    files.push((
+                                        relative(&format!(
+                                            "{}.{ext}",
+                                            path.replace("%BOARDSIDE", side)
+                                        ))?,
+                                        p,
+                                    ))
+                                }
+                            }
+                        }
+                    }
+                    "gerber_layer" => files.push((
+                        relative(&path)?,
+                        gerber::render(board, &plot, &fmt, o, section["version"] == "X2")?,
+                    )),
+                    _ => return Err(err("unsupported CAM output")),
+                }
+            }
+        }
+        let root = std::path::absolute(&opts.output_folder).map_err(err)?;
+        let inputs = [&opts.cam_file, &opts.board_path, &sch]
+            .into_iter()
+            .filter_map(|p| p.canonicalize().ok())
+            .collect::<Vec<_>>();
+        let mut paths = Vec::new();
+        for (path, _) in &files {
+            let p = destination(&root, path)?;
+            if paths.contains(&p)
+                || p.is_dir()
+                || p.canonicalize().is_ok_and(|v| inputs.contains(&v))
+            {
+                return Err(err("conflicting CAM output path"));
+            }
+            paths.push(p);
+        }
+        for (p, (_, data)) in paths.iter().zip(files) {
+            let dir = p.parent().ok_or_else(|| err("missing parent folder"))?;
+            fs::create_dir_all(dir).map_err(err)?;
+            // Replace existing files without following hard links into other folders.
+            if p.exists() {
+                fs::remove_file(p).map_err(err)?
+            }
+            fs::write(p, data).map_err(err)?;
+        }
+        Ok(paths)
+    }
+}
