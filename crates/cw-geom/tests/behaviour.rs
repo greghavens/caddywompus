@@ -1319,3 +1319,39 @@ fn sphere_on_its_own_axes() {
     internal(Sphere::with_axes(o, 1.0, pole, pole * 2.0, false).unwrap_err());
     internal(Sphere::with_axes(o, -1.0, pole, reference, false).unwrap_err());
 }
+
+/// A torus with its own reference direction: `v = 0` on it, `v = π/2` towards
+/// `axis × reference` (or the other way with the longitude reversed). The reference
+/// direction is made perpendicular to the axis.
+#[test]
+fn torus_with_its_own_reference_direction() {
+    let o = p3(0.5, 1.0, -2.0);
+    let axis = v3(0.0, 0.6, 0.8);
+    let reference = v3(1.0, 0.0, 0.0);
+    let at = |t: &Torus, u: f64, v: f64| t.evaluate(p2(u, v), 0).unwrap().point;
+    for reversed in [false, true] {
+        let t = Torus::with_reference(o, axis * 2.0, 1.1, 0.4, reference + axis * 0.3, reversed)
+            .unwrap();
+        assert!((t.reference_direction() - reference).length() < 1e-12);
+        assert_eq!(t.longitude_reversed(), reversed);
+        // The outer equator at v = 0 lies on the reference direction.
+        assert!(at(&t, 0.0, 0.0).distance_to(o + reference * 1.5) < 1e-12);
+        let side = if reversed {
+            reference.cross(axis)
+        } else {
+            axis.cross(reference)
+        };
+        assert!(at(&t, 0.0, FRAC_PI_2).distance_to(o + side * 1.5) < 1e-12);
+        // The top of the tube lies along the axis.
+        assert!(at(&t, FRAC_PI_2, 0.0).distance_to(o + reference * 1.1 + axis * 0.4) < 1e-12);
+        for (u, v) in [(0.3, -2.0), (-1.1, 0.4), (2.5, 3.0)] {
+            let back = t.parameter_at_point(at(&t, u, v)).unwrap();
+            assert!(
+                (back.x - u).abs() < 1e-12 && (back.y - v).abs() < 1e-12,
+                "{back:?}"
+            );
+        }
+    }
+    internal(Torus::with_reference(o, axis, 1.1, 0.4, axis, false).unwrap_err());
+    internal(Torus::with_reference(o, Vector3::ZERO, 1.1, 0.4, reference, false).unwrap_err());
+}

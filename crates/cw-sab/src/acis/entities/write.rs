@@ -613,7 +613,11 @@ impl Records {
                     f.push(lit(Field::Real(big)));
                     f.push(lit(Field::Real(small)));
                     f.push(lit(dir(t.reference_direction().normalized())));
-                    f.push(lit(Field::Bool(false, "forward_v", "reverse_v")));
+                    f.push(lit(Field::Bool(
+                        t.longitude_reversed(),
+                        "forward_v",
+                        "reverse_v",
+                    )));
                     tail(&mut f);
                     (
                         "torus-surface",

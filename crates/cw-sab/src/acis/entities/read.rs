@@ -646,8 +646,21 @@ impl Build<'_, '_> {
                 let axis = pl.dir(c.vec3()?).normalized();
                 let big = c.real()?;
                 let small = c.real()?;
-                let s = Torus::create(center, axis, pl.length(big.abs()), pl.length(small.abs()))
-                    .map_err(geom)?;
+                // The direction of v = 0: the faceter lays its lines round the axis from it.
+                let reference = pl.dir(c.vec3()?);
+                let mut reversed = c.logical("forward_v", "reverse_v")?;
+                if pl.mirrors() {
+                    reversed = !reversed;
+                }
+                let s = Torus::with_reference(
+                    center,
+                    axis,
+                    pl.length(big.abs()),
+                    pl.length(small.abs()),
+                    reference,
+                    reversed,
+                )
+                .map_err(geom)?;
                 let big_l = pl.length(big.abs());
                 let sign = if small < 0.0 { -1.0 } else { 1.0 };
                 Ok(FaceSurface {

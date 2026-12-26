@@ -617,3 +617,57 @@ fn read_bodies_get_their_exact_extent() {
         }
     }
 }
+
+/// A torus turned off the world axes keeps its own reference direction (`v = 0`) through a
+/// save and a read, in text and binary: the faceter lays its lines round the axis from it.
+#[test]
+fn a_torus_keeps_its_reference_direction() {
+    let m = TemporaryBRepManager::get();
+    let mut body = m
+        .create_torus(
+            Point3::new(1.0, 2.0, -1.0),
+            Vector3::new(0.0, 0.0, 1.0),
+            1.1,
+            0.4,
+        )
+        .unwrap();
+    let turn = cw_math::Matrix4::rotation_about_axis(2.3, Vector3::new(1.0, -2.0, 0.5));
+    m.transform(Some(&mut body), Some(turn)).unwrap();
+    let frame = |b: &BRepBody| {
+        let topo = b.topology();
+        let tori: Vec<(Vector3, Vector3, bool)> = b
+            .faces()
+            .into_iter()
+            .filter_map(|f| match &topo.face(f).unwrap().surface {
+                Surface::Torus(t) => Some((
+                    t.get_data().1.normalized(),
+                    t.reference_direction(),
+                    t.longitude_reversed(),
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tori.len(), 1);
+        tori[0]
+    };
+    let (axis, reference, reversed) = frame(&body);
+    // The turned reference is not the one the axis alone would give.
+    let derived = cw_geom::conventions::torus_reference_direction(axis);
+    assert!(
+        (reference - derived).length() > 0.1,
+        "{reference:?} {derived:?}"
+    );
+    assert!(!reversed);
+    for version in [7, 232] {
+        let o = opts(version);
+        let text = sat_text(std::slice::from_ref(&body), &o).unwrap();
+        let bin = sab_bytes(std::slice::from_ref(&body), &o).unwrap();
+        for (form, data) in [("text", text.into_bytes()), ("binary", bin)] {
+            let back = read_bodies(&data).unwrap();
+            let (a, r, rev) = frame(&back[0]);
+            assert!((a - axis).length() < 1e-12, "{version} {form}: {a:?}");
+            assert!((r - reference).length() < 1e-12, "{version} {form}: {r:?}");
+            assert!(!rev, "{version} {form}");
+        }
+    }
+}

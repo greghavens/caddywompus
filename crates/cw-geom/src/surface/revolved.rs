@@ -279,7 +279,8 @@ impl SurfaceEvaluator for Sphere {
 /// `S(u, v) = origin + (R + r·cos u)·(cos v·X + sin v·Y) + r·sin u·Z`: `u` is the angle around
 /// the tube (0 on the outer equator, `π/2` on the side the axis points to) and `v` the angle
 /// around the axis, both in `[−π, π]` and periodic. `X` is the reference direction of
-/// [`torus_reference_direction`]. The normal points out of the tube everywhere (the unit
+/// [`torus_reference_direction`], or the torus's own for one made with
+/// [`Torus::with_reference`]. The normal points out of the tube everywhere (the unit
 /// direction from the tube's centre circle).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Torus {
@@ -313,6 +314,46 @@ impl Torus {
             ));
         }
         Ok(Self::build(origin, axis, major_radius, minor_radius))
+    }
+
+    /// Creates the torus with its own reference direction (`v = 0`, made perpendicular to
+    /// the axis) in place of [`torus_reference_direction`]'s. With `reversed_longitude` `v`
+    /// runs the other way round the axis, from the reference direction towards
+    /// `reference × axis` instead of `axis × reference`.
+    ///
+    /// # Errors
+    /// [`Torus::create`]'s, and an internal validation error for an axis of zero length or
+    /// a reference direction parallel to the axis.
+    pub fn with_reference(
+        origin: Point3,
+        axis: Vector3,
+        major_radius: f64,
+        minor_radius: f64,
+        reference: Vector3,
+        reversed_longitude: bool,
+    ) -> Result<Self, GeomError> {
+        let mut t = Self::create(origin, axis, major_radius, minor_radius)?;
+        let z = axis
+            .try_normalized()
+            .ok_or(GeomError::InternalValidation("the axis must not be zero"))?;
+        let x = (reference - z * reference.dot(z)).try_normalized().ok_or(
+            GeomError::InternalValidation(
+                "the reference direction must not be parallel to the axis",
+            ),
+        )?;
+        t.frame = Frame::from_axes(origin, z, x);
+        if reversed_longitude {
+            t.frame.y = -t.frame.y;
+        }
+        Ok(t)
+    }
+
+    /// Whether `v` runs from the reference direction towards `reference × axis` (the other
+    /// way round from [`Torus::create`]'s tori).
+    #[inline]
+    #[must_use]
+    pub fn longitude_reversed(&self) -> bool {
+        self.frame.z.cross(self.frame.x).dot(self.frame.y) < 0.0
     }
 
     fn build(origin: Point3, axis: Vector3, major_radius: f64, minor_radius: f64) -> Self {
