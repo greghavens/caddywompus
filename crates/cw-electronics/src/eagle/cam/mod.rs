@@ -2,6 +2,7 @@
 mod assembly;
 mod drawing;
 mod drill;
+pub mod odb;
 mod gerber;
 mod tokens;
 use super::{
