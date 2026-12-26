@@ -134,6 +134,7 @@ pub struct CamObject {
     /// Reference (rest machining) tool.
     pub reference_tool: Option<Tool>,
     toolpath: Option<Toolpath>,
+    pub(crate) face_path: Option<crate::cld::Operation>,
     pub(crate) imported_cld: Option<crate::cld::Operation>,
     orientation: Option<(EntityRef, OptimizedOrientationResults)>,
     orientation_settings: OrientationSettings,
@@ -521,6 +522,7 @@ impl CamDocument {
                 reference_tool: None,
                 toolpath: None,
                 imported_cld: None,
+                face_path: None,
                 orientation: None,
                 orientation_settings: OrientationSettings::default(),
                 build_settings: None,
@@ -2158,8 +2160,18 @@ impl CamDocument {
         let mut supports = Vec::new();
         let mut build = None;
         let mut orientation = None;
+        let mut face_path = None;
         let result = if let Some(source) = &o.imported_cld {
             source.to_toolpath().map_err(|e| e.message)
+        } else if strategy.name == "face" {
+            self.generation_input(id, strategy, model).and_then(|i| {
+                let op = crate::toolpath::generate::linked_face(&i, &self.objects[&id].parameters)
+                    .map_err(|e| e.to_string())?;
+                let mut tp = op.to_toolpath().map_err(|e| e.message)?;
+                tp.spindle_speed = i.spindle_speed;
+                face_path = Some(op);
+                Ok(tp)
+            })
         } else if strategy.name == "automatic_orientation" {
             self.calculate_orientation(id, model).map(|result| {
                 orientation = Some(result);
@@ -2208,6 +2220,7 @@ impl CamDocument {
         o.supports = supports;
         o.build = build;
         o.orientation = orientation;
+        o.face_path = face_path;
         match result {
             Ok(tp) => {
                 o.toolpath = Some(tp);
@@ -2559,6 +2572,7 @@ impl CamDocument {
         for op in self.expand(ids) {
             let o = self.objects.get_mut(&op).expect("op");
             o.toolpath = None;
+            o.face_path = None;
             o.valid = false;
         }
         Ok(true)

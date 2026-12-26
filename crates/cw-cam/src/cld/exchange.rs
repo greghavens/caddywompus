@@ -364,44 +364,48 @@ impl CamDocument {
                 z_axis: Z,
                 origin: [0.; 3],
             });
-            let mm = |p: [f64; 3]| p.map(|v| v * 10.);
-            let mut current = 0;
-            records.push(Record::Movement("RAPID".into()));
-            records.push(Record::Line(mm(tp.start)));
-            let mut feeds = [None; 20];
-            if tp.moves.is_empty() {
-                return Err(invalid());
-            }
-            for m in &tp.moves {
-                if m.tool_axis != Z {
-                    return Err(CamError::bad_call("expected a vertical tool axis"));
+            if let Some(face) = &o.face_path {
+                records.extend_from_slice(&face.records)
+            } else {
+                let mm = |p: [f64; 3]| p.map(|v| v * 10.);
+                let mut current = 0;
+                records.push(Record::Movement("RAPID".into()));
+                records.push(Record::Line(mm(tp.start)));
+                let mut feeds = [None; 20];
+                if tp.moves.is_empty() {
+                    return Err(invalid());
                 }
-                let k = if m.kind == MoveKind::Rapid {
-                    0
-                } else {
-                    m.movement
-                };
-                let movement = super::movement_name(k).ok_or_else(invalid)?;
-                if k != 0 && feeds[k as usize] != Some(m.feed) {
-                    records.push(Record::Feed {
-                        movement: movement.into(),
-                        value: m.feed,
-                    });
-                    feeds[k as usize] = Some(m.feed);
+                for m in &tp.moves {
+                    if m.tool_axis != Z {
+                        return Err(CamError::bad_call("expected a vertical tool axis"));
+                    }
+                    let k = if m.kind == MoveKind::Rapid {
+                        0
+                    } else {
+                        m.movement
+                    };
+                    let movement = super::movement_name(k).ok_or_else(invalid)?;
+                    if k != 0 && feeds[k as usize] != Some(m.feed) {
+                        records.push(Record::Feed {
+                            movement: movement.into(),
+                            value: m.feed,
+                        });
+                        feeds[k as usize] = Some(m.feed);
+                    }
+                    if current != k {
+                        records.push(Record::Movement(movement.into()));
+                        current = k
+                    }
+                    let to = mm(m.target);
+                    records.push(match m.kind {
+                        MoveKind::Arc { center, clockwise } => Record::Arc {
+                            to,
+                            center: mm(center),
+                            normal: [0., 0., if clockwise { -1. } else { 1. }],
+                        },
+                        _ => Record::Line(to),
+                    })
                 }
-                if current != k {
-                    records.push(Record::Movement(movement.into()));
-                    current = k
-                }
-                let to = mm(m.target);
-                records.push(match m.kind {
-                    MoveKind::Arc { center, clockwise } => Record::Arc {
-                        to,
-                        center: mm(center),
-                        normal: [0., 0., if clockwise { -1. } else { 1. }],
-                    },
-                    _ => Record::Line(to),
-                })
             }
             Operation { records }
         };

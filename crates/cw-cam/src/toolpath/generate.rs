@@ -256,11 +256,18 @@ fn closed_ring(b: &mut Builder, ring: &[[f64; 2]], z: f64, i: &GenerationInput, 
     }
 }
 
-fn face(i: &GenerationInput) -> Result<Toolpath, GenerationError> {
+fn face_passes(
+    i: &GenerationInput,
+    extension: f64,
+    corner: f64,
+    tolerance: f64,
+) -> Result<super::face::FacePasses, GenerationError> {
     use super::face::{FaceContour, FaceError, FaceParams, generate_passes};
     // The facing kernel works in millimetres.
     let mm = 10.0;
-    let mut p = FaceParams::kernel_defaults(i.tool_diameter / 2.0 * mm, 0.01);
+    let mut p = FaceParams::kernel_defaults(i.tool_diameter / 2.0 * mm, tolerance);
+    p.pass_extension = extension;
+    p.corner_radius = corner;
     p.maximum_stepover = i.stepover * mm;
     p.reduce_machining_area = p.maximum_stepover * 0.01;
     p.maximum_stepdown = i.stepdown * mm;
@@ -276,13 +283,19 @@ fn face(i: &GenerationInput) -> Result<Toolpath, GenerationError> {
             [s.min.x * mm, s.max.y * mm],
         ],
     };
-    let passes = generate_passes(&[stock], &p).map_err(|e| match e {
+    generate_passes(&[stock], &p).map_err(|e| match e {
         FaceError::NoContours => GenerationError::NoGeometry,
         FaceError::EmptyOffset => GenerationError::EmptyToolpath,
         FaceError::InvalidParameters | FaceError::ExtendEndPassesUnsupported => {
             GenerationError::InvalidParameter("face")
         }
-    })?;
+    })
+}
+
+fn face(i: &GenerationInput) -> Result<Toolpath, GenerationError> {
+    let passes = face_passes(i, 0., 0., 0.01)?;
+    let s = &i.stock;
+    let mm = 10.;
     let first = passes
         .passes
         .first()
@@ -301,6 +314,124 @@ fn face(i: &GenerationInput) -> Result<Toolpath, GenerationError> {
     }
     b.rapid([b.pos[0], b.pos[1], i.clearance_height]);
     Ok(b.tp)
+}
+
+/// Link rectangular stock passes in alternating directions. Retain the vertical
+/// circular leads for exchange even though the simulator needs linear chords.
+pub(crate) fn linked_face(
+    i: &GenerationInput,
+    params: &crate::params::CamParameters,
+) -> Result<crate::cld::Operation, GenerationError> {
+    use crate::cld::{
+        Motion::{Arc, Line},
+        Operation, Record,
+    };
+    validate(i)?;
+    let mm = |name| params.float(name, &[]).unwrap_or(f64::NAN) * 10.;
+    let (ext, corner, tol, entry, exit) = (
+        mm("passExtension"),
+        mm("tool_cornerRadius"),
+        mm("tolerance"),
+        mm("entry_verticalRadius"),
+        mm("exit_verticalRadius"),
+    );
+    if [ext, corner, tol, entry, exit]
+        .iter()
+        .any(|&v| !v.is_finite() || v < 0.)
+        || tol == 0.
+        || corner > i.tool_diameter * 5.
+    {
+        return Err(GenerationError::InvalidParameter("face"));
+    }
+    let data = face_passes(i, ext, corner, tol)?;
+    if data.passes.is_empty() {
+        return Err(GenerationError::EmptyToolpath);
+    }
+    let mut op = Operation::default();
+    for (name, value) in [
+        ("CUTTING", i.cutting_feed),
+        ("LEAD_IN", i.cutting_feed),
+        ("LEAD_OUT", i.cutting_feed),
+        ("PLUNGE", i.plunge_feed),
+        ("LINK_TRANSITION", i.cutting_feed),
+    ] {
+        op.records.push(Record::Feed {
+            movement: name.into(),
+            value,
+        });
+    }
+    let mut motions = Vec::new();
+    for level in data.passes.chunk_by(|a, b| a.major_level == b.major_level) {
+        let [x, y, z] = level[0].start;
+        let radius = i.tool_diameter * 5.;
+        let outside = (i.stock.min.y * 10. - y).max(0.);
+        let safe = ((radius * 1.1).powi(2) - outside.powi(2)).max(0.).sqrt();
+        let lead = x + (safe - ext).max(0.);
+        let x0 = lead + entry;
+        for (h, movement) in [
+            (i.clearance_height * 10., movement::RAPID),
+            (i.retract_height * 10., movement::RAPID),
+            (z + entry, movement::PLUNGE),
+        ] {
+            motions.push(Line {
+                movement,
+                to: [x0, y, h],
+            })
+        }
+        if entry > 0. {
+            motions.push(Arc {
+                movement: movement::LEAD_IN,
+                to: [lead, y, z],
+                center: [lead, y, z + entry],
+                normal: [0., 1., 0.],
+            })
+        }
+        if lead > x {
+            motions.push(Line {
+                movement: movement::LEAD_IN,
+                to: [x, y, z],
+            })
+        }
+        let mut end = level[0].start;
+        let mut sign = -1.;
+        for (n, q) in level.iter().enumerate() {
+            let (start, finish) = if n % 2 == 0 {
+                (q.start, q.end)
+            } else {
+                (q.end, q.start)
+            };
+            if n > 0 {
+                motions.push(Arc {
+                    movement: movement::LINK_TRANSITION,
+                    to: start,
+                    center: [start[0], (start[1] + end[1]) * 0.5, z],
+                    normal: [0., 0., sign],
+                });
+                sign = -sign;
+            }
+            motions.push(Line {
+                movement: q.movement,
+                to: finish,
+            });
+            end = finish;
+        }
+        if exit > 0. {
+            let center = [end[0], end[1], z + exit];
+            end = [end[0] + sign * exit, end[1], z + exit];
+            motions.push(Arc {
+                movement: movement::LEAD_OUT,
+                to: end,
+                center,
+                normal: [0., -sign, 0.],
+            });
+        }
+        motions.push(Line {
+            movement: movement::RAPID,
+            to: [end[0], end[1], i.clearance_height * 10.],
+        });
+    }
+    op.push_motions(&motions, None);
+    Ok(op)
 }
 
 fn contour2d(i: &GenerationInput, kerf_only: bool) -> Result<Toolpath, GenerationError> {
