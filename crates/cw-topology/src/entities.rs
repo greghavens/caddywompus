@@ -79,6 +79,11 @@ pub struct Edge {
     /// read from one: the faceter numbers points along a straight edge by these (a line
     /// may run over its length or over 0 to 1). `None` otherwise.
     pub stored_parameters: Option<(f64, f64)>,
+    /// The discontinuities a stored body records for the edge's curve (parameter and
+    /// order, 1 to 3), when it was read from one: an intersection curve keeps its own,
+    /// which the fitted spline standing for it need not show, and the faceter splits the
+    /// edge at these. `None` otherwise, when they follow from the curve itself.
+    pub stored_discontinuities: Option<Vec<(f64, u8)>>,
 }
 
 impl Edge {
@@ -95,6 +100,7 @@ impl Edge {
             coedge: None,
             convexity: EdgeConvexity::Unknown,
             stored_parameters: None,
+            stored_discontinuities: None,
         }
     }
 
@@ -110,6 +116,7 @@ impl Edge {
             coedge: None,
             convexity: EdgeConvexity::Unknown,
             stored_parameters: None,
+            stored_discontinuities: None,
         }
     }
 

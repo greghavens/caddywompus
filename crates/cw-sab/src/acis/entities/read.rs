@@ -433,9 +433,11 @@ impl Build<'_, '_> {
                 end: e,
                 degenerate: true,
                 params: None,
+                discontinuities: None,
             });
             (self.x.edges.len() - 1, true)
         } else {
+            let discontinuities = self.stored_discontinuities(curve);
             let (curve, exact) = self.curve(curve)?;
             // The exchange edge runs along its curve.
             let (a, b) = if reversed { (e, s) } else { (s, e) };
@@ -465,11 +467,42 @@ impl Build<'_, '_> {
                 params: start_param
                     .zip(end_param)
                     .map(|(t0, t1)| if reversed { (t1, t0) } else { (t0, t1) }),
+                discontinuities,
             });
             (self.x.edges.len() - 1, !reversed)
         };
         self.edges.insert(p, out);
         Ok(out)
+    }
+
+    /// The discontinuities an intersection curve record stores (parameter and order, 1 to
+    /// 3, in the parameters of the curve [`Build::curve`] reads); `None` for any other
+    /// curve, or a record whose data does not read as an intersection curve's.
+    fn stored_discontinuities(&self, p: i64) -> Option<Vec<(f64, u8)>> {
+        let r = self.rd.rec(p).ok()?;
+        if r.name != "intcurve-curve" {
+            return None;
+        }
+        let (_, mut c) = self.rd.entity(p, "curve").ok()?;
+        let reversed = c.logical("forward", "reversed").ok()?;
+        c.open().ok()?;
+        let mut sub = self.rd.block(&mut c, &r.name).ok()?;
+        let (n, _) = self.spline_curve(&mut sub, &r.name).ok()?;
+        let range = n.parameter_range();
+        let stored = int_cur_discontinuities(&mut sub, self.rd.v).ok()?;
+        // A reversed curve is read reversed: its parameters run the other way.
+        Some(
+            stored
+                .into_iter()
+                .map(|(t, o)| {
+                    if reversed {
+                        (range.start + range.end - t, o)
+                    } else {
+                        (t, o)
+                    }
+                })
+                .collect(),
+        )
     }
 
     /// The kernel curve of a curve record and whether it is exact (not a fitted
@@ -593,7 +626,11 @@ impl Build<'_, '_> {
                 let cone = super::geometry::ConeSense::new(sine, cosine);
                 let surface = if sine.abs() <= 1e-15 {
                     if (ratio - 1.0).abs() <= 1e-12 {
-                        Surface::Cylinder(Cylinder::create(center, axis, a).map_err(geom)?)
+                        // v = 0 on the stored major axis: the faceter lays its lines round
+                        // the axis from there.
+                        let mut cyl = Cylinder::create(center, axis, a).map_err(geom)?;
+                        cyl.set_reference_direction(x).map_err(geom)?;
+                        Surface::Cylinder(cyl)
                     } else {
                         let (dir, big, small) = major_minor(axis, x, a, ratio);
                         Surface::EllipticalCylinder(
@@ -604,7 +641,9 @@ impl Build<'_, '_> {
                 } else {
                     let (kaxis, half) = cone.kernel_axis_and_half_angle(axis);
                     if (ratio - 1.0).abs() <= 1e-12 {
-                        Surface::Cone(Cone::create(center, kaxis, a, half).map_err(geom)?)
+                        let mut cone = Cone::create(center, kaxis, a, half).map_err(geom)?;
+                        cone.set_reference_direction(x).map_err(geom)?;
+                        Surface::Cone(cone)
                     } else {
                         let (dir, big, small) = major_minor(axis, x, a, ratio);
                         Surface::EllipticalCone(
@@ -757,6 +796,89 @@ fn whole_surface_point(s: &Surface) -> Option<Point3> {
         ),
         _ => None,
     }
+}
+
+/// The tail of an intersection curve's data after its approximation: the fit tolerance,
+/// the two surfaces and two parameter curves it lies on, its range, and its stored
+/// discontinuities, three counted lists of parameters (first, second and third order).
+fn int_cur_discontinuities(c: &mut Cursor<'_>, v: Version) -> Result<Vec<(f64, u8)>> {
+    // Discontinuity lists are stored from version 3.0, the range from version 1.7.
+    if v.0 < 300 {
+        return Err(bad("intersection curve data older than version 3.0"));
+    }
+    c.real()?;
+    skip_surface(c)?;
+    skip_surface(c)?;
+    layout::skip_bs2_curve(c)?;
+    layout::skip_bs2_curve(c)?;
+    skip_interval(c)?;
+    let mut out = Vec::new();
+    for order in 1..=3u8 {
+        let n = c.int()?;
+        for _ in 0..n {
+            out.push((c.real()?, order));
+        }
+    }
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Ok(out)
+}
+
+/// Skips a range: each end `I` (unbounded) or `F` and its value.
+fn skip_interval(c: &mut Cursor<'_>) -> Result<()> {
+    for _ in 0..2 {
+        if c.logical("I", "F")? {
+            c.real()?;
+        }
+    }
+    Ok(())
+}
+
+/// Skips a surface held inside other data: its kind, its fields and, for any surface but
+/// none, its u and v ranges.
+fn skip_surface(c: &mut Cursor<'_>) -> Result<()> {
+    match c.ident()? {
+        "null_surface" => return Ok(()),
+        "plane" => {
+            c.vec3()?;
+            c.vec3()?;
+            c.vec3()?;
+            c.logical("forward_v", "reverse_v")?;
+        }
+        "cone" => {
+            c.vec3()?;
+            c.vec3()?;
+            c.vec3()?;
+            c.real()?;
+            skip_interval(c)?;
+            c.real()?;
+            c.real()?;
+            c.real()?;
+            c.logical("forward", "reversed")?;
+        }
+        "sphere" => {
+            c.vec3()?;
+            c.real()?;
+            c.vec3()?;
+            c.vec3()?;
+            c.logical("forward_v", "reverse_v")?;
+        }
+        "torus" => {
+            c.vec3()?;
+            c.vec3()?;
+            c.real()?;
+            c.real()?;
+            c.vec3()?;
+            c.logical("forward_v", "reverse_v")?;
+        }
+        "spline" => {
+            c.logical("forward", "reversed")?;
+            c.open()?;
+            c.close_block()?;
+        }
+        other => return Err(bad(format!("surface kind {other} inside curve data"))),
+    }
+    skip_interval(c)?;
+    skip_interval(c)
 }
 
 /// Moves the cursor to the first full B-spline description at the top level of a

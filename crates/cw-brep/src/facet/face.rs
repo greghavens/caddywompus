@@ -14,7 +14,8 @@ use cw_topology::{EdgeId, FaceId};
 
 use super::boundary::{BoundaryCoedge, WorkingFace, build_boundary};
 use super::degenerate::{mark_degenerate_loops, mark_short_edges};
-use super::edge::{EdgeFacetSettings, EdgePoint, facet_edge};
+use super::discontinuity::Discontinuity;
+use super::edge::{EdgeContext, EdgeFacetSettings, EdgePoint, facet_edge_in};
 use super::flip::{FaceFlip, flip_face_triangles};
 use super::grid::{Direction, GridSettings, analytic_scale, face_grid};
 use super::grid_lines::build_grids;
@@ -152,12 +153,34 @@ fn edge_points(
         {
             t1 += period;
         }
+        // A stored curve's own discontinuities, moved by whole periods into the edge's
+        // span on a periodic curve.
+        let discontinuities = e.stored_discontinuities.as_ref().map(|d| {
+            let lo = t0.min(t1);
+            let mut moved: Vec<Discontinuity> = d
+                .iter()
+                .map(|&(t, order)| Discontinuity {
+                    parameter: match curve.period() {
+                        Some(p) if p > 0.0 => lo + (t - lo).rem_euclid(p),
+                        _ => t,
+                    },
+                    order: i32::from(order),
+                })
+                .collect();
+            moved.sort_by(|a, b| a.parameter.total_cmp(&b.parameter));
+            moved
+        });
+        let ctx = EdgeContext {
+            discontinuities,
+            ..EdgeContext::manifold()
+        };
         let mut pts = if t1 < t0 {
-            let mut p = facet_edge(curve, t1, t0, &es).map_err(|_| FaceFacetError::Evaluation)?;
+            let mut p =
+                facet_edge_in(curve, t1, t0, &es, &ctx).map_err(|_| FaceFacetError::Evaluation)?;
             p.reverse();
             p
         } else {
-            facet_edge(curve, t0, t1, &es).map_err(|_| FaceFacetError::Evaluation)?
+            facet_edge_in(curve, t0, t1, &es, &ctx).map_err(|_| FaceFacetError::Evaluation)?
         };
         // A line here runs over [0, 1] from end to end. The kernel numbers a straight
         // edge's points by the parameters the stored body gives its vertices (a line may

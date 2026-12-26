@@ -28,6 +28,7 @@ fn lines(vertices: Vec<Point3>, edges: &[(usize, usize)]) -> XBody {
             end: b,
             degenerate: false,
             params: None,
+            discontinuities: None,
         })
         .collect();
     XBody {
@@ -356,6 +357,7 @@ fn a_reversed_cone_with_its_tip_builds() {
                 end: 0,
                 degenerate: true,
                 params: None,
+                discontinuities: None,
             },
             XEdge {
                 curve: rim_curve,
@@ -363,6 +365,7 @@ fn a_reversed_cone_with_its_tip_builds() {
                 end: 1,
                 degenerate: false,
                 params: None,
+                discontinuities: None,
             },
         ],
         lumps: vec![vec![XShell {

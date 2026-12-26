@@ -559,6 +559,23 @@ impl Cylinder {
         }
     }
 
+    /// Puts parameter `v = 0` on `reference` (made perpendicular to the axis); `v` runs
+    /// towards `axis × reference`. The points of the surface stay where they are.
+    ///
+    /// # Errors
+    /// An internal validation error for a reference direction parallel to the axis or of
+    /// zero length; the surface is unchanged on error.
+    pub fn set_reference_direction(&mut self, reference: Vector3) -> Result<(), GeomError> {
+        let f = &mut self.core.frame;
+        let x = (reference - f.z * reference.dot(f.z))
+            .try_normalized()
+            .ok_or(GeomError::InternalValidation(
+                "the reference direction must not be parallel to the axis",
+            ))?;
+        *f = Frame::from_axes(f.origin, f.z, x);
+        Ok(())
+    }
+
     /// The surface type.
     #[inline]
     #[must_use]
@@ -652,6 +669,23 @@ impl Cone {
         Self {
             core: RuledCore::new(axis_frame(origin, axis), radius, radius, c, s, false),
         }
+    }
+
+    /// Puts parameter `v = 0` on `reference` (made perpendicular to the axis); `v` runs
+    /// towards `axis × reference`. The points of the surface stay where they are.
+    ///
+    /// # Errors
+    /// An internal validation error for a reference direction parallel to the axis or of
+    /// zero length; the surface is unchanged on error.
+    pub fn set_reference_direction(&mut self, reference: Vector3) -> Result<(), GeomError> {
+        let f = &mut self.core.frame;
+        let x = (reference - f.z * reference.dot(f.z))
+            .try_normalized()
+            .ok_or(GeomError::InternalValidation(
+                "the reference direction must not be parallel to the axis",
+            ))?;
+        *f = Frame::from_axes(f.origin, f.z, x);
+        Ok(())
     }
 
     /// The surface type.

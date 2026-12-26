@@ -70,6 +70,7 @@ pub fn from_topology(topo: &Topology, body: BodyId) -> Result<XBody> {
                                     end: s1,
                                     degenerate: e.is_degenerate(),
                                     params: e.stored_parameters,
+                                    discontinuities: e.stored_discontinuities.clone(),
                                 });
                                 emap.insert(co.edge, x.edges.len() - 1);
                                 x.edges.len() - 1
@@ -167,6 +168,7 @@ pub fn to_topology(x: &XBody) -> Result<Built> {
         };
         let id = id.map_err(topo_err)?;
         t.parts_mut().edges[id.index() as usize].stored_parameters = e.params;
+        t.parts_mut().edges[id.index() as usize].stored_discontinuities = e.discontinuities.clone();
         eids.push(id);
     }
     let mut points: Vec<Point3> = x.vertices.clone();

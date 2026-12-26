@@ -26,6 +26,10 @@ pub struct XEdge {
     /// The parameters the stored edge gives its `start` and `end` vertex, when the
     /// file records them.
     pub params: Option<(f64, f64)>,
+    /// The discontinuities the stored curve records (parameter and order, 1 to 3), when it
+    /// records them: an intersection curve's own, which its fitted approximation's knots
+    /// need not show.
+    pub discontinuities: Option<Vec<(f64, u8)>>,
 }
 
 /// One use of an edge in a loop.

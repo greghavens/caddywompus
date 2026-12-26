@@ -95,8 +95,30 @@ fn meshed(path: &Path) -> Vec<[Point3; 3]> {
         max_edge_length: d * 0.05,
         grid_aspect_ratio: 25.0,
     };
-    facet_body(body, &settings)
-        .expect("the body meshes")
+    let scratch_faces = facet_body(body, &settings).expect("the body meshes");
+    if let Some(out) = std::env::var_os("SCRATCH_OUT") {
+        use std::fmt::Write as _;
+        let mut t = String::new();
+        for (k, f) in scratch_faces.iter().enumerate() {
+            for tri in &f.triangles {
+                let mut q: Vec<String> = tri
+                    .iter()
+                    .map(|&i| {
+                        let p = f.positions[i as usize];
+                        let r = |x: f64| {
+                            let s = format!("{x:.3}");
+                            if s == "-0.000" { "0.000".into() } else { s }
+                        };
+                        format!("{} {} {}", r(p.x), r(p.y), r(p.z))
+                    })
+                    .collect();
+                q.sort();
+                let _ = writeln!(t, "{k}\t{}", q.join(" | "));
+            }
+        }
+        fs::write(out, t).unwrap();
+    }
+    scratch_faces
         .iter()
         .flat_map(|f| {
             f.triangles.iter().map(|t| {

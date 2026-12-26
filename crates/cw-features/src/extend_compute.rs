@@ -425,6 +425,7 @@ fn pin_corners(body: &BRepBody, edges: &[EdgeId], distance: f64) -> Result<BRepB
                 coedge: Some(cn),
                 convexity: edge.convexity,
                 stored_parameters: None,
+                stored_discontinuities: None,
             });
             // The loop runs the new edge toward the corner after the
             // extended edge, away from it before.

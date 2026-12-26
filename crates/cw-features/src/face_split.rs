@@ -146,6 +146,8 @@ fn split_edge_at(parts: &mut TopologyParts, e: EdgeId, t: f64, p: Point3) -> Ver
         coedge: None,
         convexity: old.convexity,
         stored_parameters: None,
+        // The same curve: the same discontinuities.
+        stored_discontinuities: old.stored_discontinuities.clone(),
     });
     // The old end now meets the new edge, not the shortened one.
     for stored in &mut parts.vertices[old.end.index() as usize].edges {

@@ -157,6 +157,32 @@ pub fn read_bs3_curve(c: &mut Cursor<'_>) -> Result<Bs3Curve> {
     })
 }
 
+/// Skips a 2D B-spline curve: `nullbs` for none, else `nubs|nurbs degree closure
+/// knot-count knots… points…`, each point two reals and its weight after it.
+///
+/// # Errors
+/// A malformed block.
+pub fn skip_bs2_curve(c: &mut Cursor<'_>) -> Result<()> {
+    let rational = match c.ident()? {
+        "nullbs" => return Ok(()),
+        "nubs" => false,
+        "nurbs" => true,
+        other => return Err(bad(format!("unknown B-spline kind {other}"))),
+    };
+    let degree = degree(c)?;
+    c.enumeration(&CLOSURE)?;
+    let n = c.int()?;
+    let (_, ncp) = knots(c, n, degree)?;
+    for _ in 0..ncp {
+        c.real()?;
+        c.real()?;
+        if rational {
+            c.real()?;
+        }
+    }
+    Ok(())
+}
+
 /// Reads a 3D B-spline surface: `nubs du dv` (or `nurbs du dv` and the rational
 /// directions `u`, `v` or `both`), `closure-u closure-v singularity-u singularity-v
 /// knot-count-u knot-count-v knots-u… knots-v… points…`, the points with u varying

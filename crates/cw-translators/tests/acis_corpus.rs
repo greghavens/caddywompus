@@ -204,3 +204,64 @@ fn corpus_closed_bodies_facet_watertight() {
     assert!(faceted > 0);
     assert!(open.is_empty(), "{} meshes are not watertight", open.len());
 }
+
+/// Every spline edge read from the corpus carries its stored discontinuity list, which the
+/// faceter splits the edge at. The list is the stored curve's own: for the fitted splines
+/// that stand for intersection curves it often differs from what the spline's knots
+/// show (a fit's interior knots are not breaks in the true curve), so at least one must
+/// differ, or the stored list would be adding nothing.
+#[test]
+fn corpus_spline_edges_carry_stored_discontinuities() {
+    use cw_brep::facet::discontinuity::discontinuities;
+    let (mut carried, mut missing, mut differ) = (0usize, Vec::new(), 0usize);
+    for path in samples() {
+        let bytes = fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let archive =
+            cw_zip::ZipArchive::new(&bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        for entry in archive.entries() {
+            let Some(name) = entry.name() else { continue };
+            if !(name.ends_with(".smb") || name.ends_with(".smbh")) {
+                continue;
+            }
+            let data = archive
+                .read(entry)
+                .unwrap_or_else(|e| panic!("{}:{name}: {e}", path.display()))
+                .into_owned();
+            let Ok(bodies) = acis::read_bodies(&data) else {
+                continue;
+            };
+            for body in &bodies {
+                let topo = body.topology();
+                for id in body.edges() {
+                    let edge = topo.edge(id).expect("edge");
+                    let Some(curve @ cw_geom::Curve3D::Nurbs(_)) = &edge.curve else {
+                        continue;
+                    };
+                    let Some(stored) = &edge.stored_discontinuities else {
+                        missing.push(format!(
+                            "{}:{name}",
+                            path.file_name().unwrap_or_default().to_string_lossy()
+                        ));
+                        continue;
+                    };
+                    carried += 1;
+                    let computed = discontinuities(curve);
+                    let same = stored.len() == computed.len()
+                        && stored.iter().zip(&computed).all(|(&(t, o), d)| {
+                            (t - d.parameter).abs() < 1e-9 && i32::from(o) == d.order
+                        });
+                    if !same {
+                        differ += 1;
+                    }
+                }
+            }
+        }
+    }
+    println!("spline edges {carried}, stored list differs from the knots on {differ}");
+    assert!(
+        missing.is_empty(),
+        "spline edges without a stored list: {missing:?}"
+    );
+    assert!(carried > 0, "the corpus holds no spline edges");
+    assert!(differ > 0, "no stored list differs from the spline's knots");
+}

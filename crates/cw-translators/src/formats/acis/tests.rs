@@ -65,6 +65,7 @@ fn tube() -> BRepBody {
         end: v,
         degenerate: false,
         params: None,
+        discontinuities: None,
     };
     let line = |a: usize, b: usize| XEdge {
         curve: Curve3D::Line(Line3D::create(vertices[a], vertices[b]).unwrap()),
@@ -72,6 +73,7 @@ fn tube() -> BRepBody {
         end: b,
         degenerate: false,
         params: None,
+        discontinuities: None,
     };
     let edges = vec![
         closed(circle(0.0, 2.0), 0),
@@ -428,6 +430,7 @@ fn half_turn_cylinder() -> BRepBody {
             end: v,
             degenerate: false,
             params: None,
+            discontinuities: None,
         }
     };
     let edges = vec![
@@ -439,6 +442,7 @@ fn half_turn_cylinder() -> BRepBody {
             end: 1,
             degenerate: false,
             params: None,
+            discontinuities: None,
         },
     ];
     let c = |edge: usize, forward: bool| XCoedge { edge, forward };
@@ -668,6 +672,53 @@ fn a_torus_keeps_its_reference_direction() {
             assert!((a - axis).length() < 1e-12, "{version} {form}: {a:?}");
             assert!((r - reference).length() < 1e-12, "{version} {form}: {r:?}");
             assert!(!rev, "{version} {form}");
+        }
+    }
+}
+
+/// A cylinder turned off the world axes keeps its stored major axis as the direction of
+/// `v = 0` through a save and a read: the faceter lays its lines round the axis from it.
+#[test]
+fn a_cylinder_keeps_its_reference_direction() {
+    let m = TemporaryBRepManager::get();
+    let mut body = m
+        .create_cylinder_or_cone(
+            Point3::new(0.0, 0.0, 0.0),
+            1.5,
+            Point3::new(0.0, 0.0, 3.0),
+            1.5,
+        )
+        .unwrap();
+    let turn = cw_math::Matrix4::rotation_about_axis(1.9, Vector3::new(1.0, -2.0, 0.5));
+    m.transform(Some(&mut body), Some(turn)).unwrap();
+    let frame = |b: &BRepBody| {
+        let topo = b.topology();
+        let found: Vec<(Vector3, Vector3)> = b
+            .faces()
+            .into_iter()
+            .filter_map(|f| match &topo.face(f).unwrap().surface {
+                Surface::Cylinder(c) => Some((c.axis(), c.reference_direction())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(found.len(), 1);
+        found[0]
+    };
+    let (axis, reference) = frame(&body);
+    let derived = cw_geom::conventions::circle_reference_direction(axis);
+    assert!(
+        (reference - derived).length() > 0.1,
+        "{reference:?} {derived:?}"
+    );
+    for version in [7, 232] {
+        let o = opts(version);
+        let text = sat_text(std::slice::from_ref(&body), &o).unwrap();
+        let bin = sab_bytes(std::slice::from_ref(&body), &o).unwrap();
+        for (form, data) in [("text", text.into_bytes()), ("binary", bin)] {
+            let back = read_bodies(&data).unwrap();
+            let (a, r) = frame(&back[0]);
+            assert!((a - axis).length() < 1e-12, "{version} {form}: {a:?}");
+            assert!((r - reference).length() < 1e-12, "{version} {form}: {r:?}");
         }
     }
 }

@@ -249,6 +249,7 @@ pub fn parts_from(
                 coedge: None,
                 convexity: cw_topology::convexity::EdgeConvexity::Unknown,
                 stored_parameters: None,
+                stored_discontinuities: None,
             })
             .collect(),
         coedges: coedges

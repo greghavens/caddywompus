@@ -112,6 +112,10 @@ pub struct EdgeContext {
     /// Whether a face's refinement contributed parameters (this drops the depth
     /// reduction).
     pub face_parameters: bool,
+    /// The curve's discontinuities as its stored body records them, in place of those
+    /// found from the curve: an intersection curve keeps its own, which the spline
+    /// standing for it need not show.
+    pub discontinuities: Option<Vec<super::discontinuity::Discontinuity>>,
 }
 
 impl EdgeContext {
@@ -122,6 +126,7 @@ impl EdgeContext {
             coedge_count: 2,
             forced: Vec::new(),
             face_parameters: false,
+            discontinuities: None,
         }
     }
 }
@@ -519,7 +524,10 @@ pub fn subdivide_edge(
         max_levels += 2;
     }
     let min_levels = min_raw + 3;
-    let all = discontinuities(curve);
+    let all = ctx
+        .discontinuities
+        .clone()
+        .unwrap_or_else(|| discontinuities(curve));
     let spline = is_spline(curve);
     let mut reduction = if spline && !all.is_empty() { 2 } else { 0 };
     match ctx.coedge_count {

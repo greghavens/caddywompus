@@ -179,3 +179,38 @@ fn periodic_seam_is_not_a_discontinuity() {
     let n = (r.end - r.start).round() as usize;
     assert_eq!(d.len(), n - 1);
 }
+
+/// A stored body's own discontinuity list stands in for the one found from the curve:
+/// the spline above breaks in curvature at 1, but given an empty stored list it is cut as
+/// a curve without breaks (no depth reduction, the first midpoint stays at 1.5: 0, 1.5,
+/// 3), and given a break at 2 the top two levels are forced and the first midpoint snaps
+/// to 2 (0, 1, 2, 2.5, 3).
+#[test]
+fn stored_discontinuities_replace_the_curves_own() {
+    let pts = [
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(1.0, 1.0, 0.0),
+        Point3::new(2.0, 1.0, 0.0),
+        Point3::new(3.0, 1.0, 0.0),
+        Point3::new(6.0, 1.0, 0.0),
+        Point3::new(9.0, 0.5, 0.0),
+        Point3::new(12.0, 0.0, 0.0),
+    ];
+    let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 3.0, 3.0, 3.0, 3.0];
+    let c =
+        Curve3D::Nurbs(NurbsCurve3::create_non_rational(&pts, 3, &knots, false).expect("spline"));
+    let s = settings(10.0, 89.0);
+    let with = |d: Vec<cw_brep::facet::discontinuity::Discontinuity>| {
+        let ctx = EdgeContext {
+            discontinuities: Some(d),
+            ..EdgeContext::manifold()
+        };
+        parameters(&facet_edge_in(&c, 0.0, 3.0, &s, &ctx).expect("facet"))
+    };
+    assert_eq!(with(Vec::new()), vec![0.0, 1.5, 3.0]);
+    let at_two = with(vec![cw_brep::facet::discontinuity::Discontinuity {
+        parameter: 2.0,
+        order: 2,
+    }]);
+    assert_eq!(at_two, vec![0.0, 1.0, 2.0, 2.5, 3.0]);
+}
