@@ -34,7 +34,7 @@ pub(super) fn write(package: &mut Package, nodes: &[Node]) -> Result<()> {
         ]));
     }
     for node in nodes {
-        let id = ids.len();
+        let id = ids.len() as i64;
         let external = node.guid.to_string();
         tx.execute(
             "INSERT INTO _objects_id VALUES(?1,?2,NULL)",
@@ -43,7 +43,7 @@ pub(super) fn write(package: &mut Package, nodes: &[Node]) -> Result<()> {
         .map_err(failed)?;
         ids.push(json!(external));
         offsets.push(avs.len() / 2);
-        let mut add = |attr: usize, value: Value| -> Result<()> {
+        let mut add = |attr: i64, value: Value| -> Result<()> {
             let sql = match &value {
                 Value::String(s) => rusqlite::types::Value::Text(s.clone()),
                 _ => rusqlite::types::Value::Integer(value.as_i64().unwrap()),
@@ -57,7 +57,7 @@ pub(super) fn write(package: &mut Package, nodes: &[Node]) -> Result<()> {
                 == 1
             {
                 vals.push(value);
-                vals.len() - 1
+                vals.len() as i64 - 1
             } else {
                 tx.query_row("SELECT id FROM _objects_val WHERE value=?1", [&sql], |r| {
                     r.get(0)
