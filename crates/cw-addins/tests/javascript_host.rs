@@ -428,6 +428,81 @@ export function run() { cw.log("fetch checked"); }
     assert!(lines.borrow().iter().any(|s| s == "fetch checked"));
     responder.join().unwrap();
 
+    let workers = write_program(
+        &programs,
+        "Workers",
+        "script",
+        &[
+            (
+                "Workers.ts",
+                r#"
+for (const bad of ['../outside.ts','https://unlisted.invalid/script.js','data:text/plain,','file.txt']) {
+    try { new Worker(bad); throw Error("accepted invalid path"); }
+    catch(e) { if (!(e instanceof TypeError)) throw e; }
+}
+await new Promise<void>((resolve,reject) => {
+    const worker = new Worker("echo.ts");
+    worker.onerror = e => reject(Error(e.message));
+    worker.onmessage = e => {
+        if (e.data === "started") {
+            const bytes = new Uint8Array([9,2,3,8]);
+            worker.postMessage(bytes.subarray(1,3));
+            bytes.fill(0);
+        } else {
+            if (!(e.data instanceof ArrayBuffer) || new Uint8Array(e.data).join() !== "3,2") reject(Error("copy"));
+            resolve();
+        }
+    };
+    worker.postMessage("start");
+});
+await new Promise<void>((resolve,reject) => {
+    const worker = new Worker("bad.ts");
+    worker.onmessage = () => reject(Error("worker evaluated"));
+    worker.onerror = e => {
+        if (!e.message.includes("standalone")) reject(Error(e.message));
+        resolve();
+    };
+});
+await new Promise<void>((resolve,reject) => {
+    const worker = new Worker("busy.js");
+    worker.onerror = e => reject(Error(e.message));
+    worker.onmessage = () => {
+        worker.terminate();
+        worker.terminate();
+        resolve();
+    };
+});
+export function run(){cw.log("workers checked")}
+"#,
+            ),
+            (
+                "echo.ts",
+                r#"
+if (!self.location.href.endsWith("/echo.ts") || "cw" in self || "Worker" in self) throw Error("worker globals");
+self.onmessage = event => {
+    if (event.data === "start") setTimeout(()=>postMessage("started"),1);
+    else {
+        const bytes: Uint8Array = new Uint8Array(event.data);
+        postMessage(bytes.reverse());
+        close();
+    }
+};
+"#,
+            ),
+            ("bad.ts", "import fs from 'fs'; postMessage('bad');"),
+            ("busy.js", "postMessage('ready'); while (true) {}"),
+        ],
+    );
+    let worker_script = scripts
+        .add_existing(Some(&workers.to_string_lossy()))
+        .unwrap();
+    assert!(
+        ScriptManager::run_shared(&manager, worker_script.entry()),
+        "{:?}",
+        manager.borrow().console().lines()
+    );
+    assert!(lines.borrow().iter().any(|s| s == "workers checked"));
+
     let invalid = write_program(
         &programs,
         "Invalid",
