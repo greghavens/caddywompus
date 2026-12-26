@@ -139,7 +139,7 @@ fn severity(code: u32) -> usize {
 fn diagnostics(codes: &[u32]) -> Vec<Json> {
     codes.iter().map(|&code|{
  let s=severity(code);
- json!({"code":code,"codeName":issue(code).0,"severity":s,"severityName":["LibraryBlocking","ToolBlocking","Warning","Info"][s],"detail":""})
+ json!({"code":code,"codeName":issue(code).0,"severity":s,"severityName":(["LibraryBlocking","ToolBlocking","Warning","Info"][s]),"detail":""})
  }).collect()
 }
 #[derive(Clone, Debug)]
