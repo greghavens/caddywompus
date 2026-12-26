@@ -134,6 +134,8 @@ impl Space {
                         })
                         .collect();
                     v.push(v[0]);
+                    s.outline
+                        .extend(v.windows(2).filter(|_| layer == 20).map(|p| (p[0], p[1])));
                     s.add(mask, g + w / 2. + 0.00031 * r, v, false)
                 }
                 Shape::Disk(p, r, w) => s.add(mask, g + r + w / 2., vec![p], false),
@@ -151,6 +153,28 @@ impl Space {
                     s.add(mask, g + h * 0.1, rect.to_vec(), true)
                 }
             }
+        }
+        // A same-net SMD may accept a trace but must not be drilled.
+        for contact in signal.children_named("contactref") {
+            let Some(item) = named(board, "elements", contact.attr("element")) else {
+                continue;
+            };
+            let Some(land) = named(board, "libraries", item.attr("library"))
+                .and_then(|lib| named(lib, "packages", item.attr("package")))
+                .and_then(|p| {
+                    p.children_named("smd")
+                        .find(|l| l.attr("name") == contact.attr("pad"))
+                })
+            else {
+                continue;
+            };
+            let w = n(land, "dx") / 2.;
+            let h = n(land, "dy") / 2.;
+            let points = [(-w, -h), (w, -h), (w, h), (-w, h)].map(|q| {
+                let local = transform(q, xy(land), rot(land), false);
+                transform(local, xy(item), rot(item), mirror(item))
+            });
+            s.add(VIA, 0., points.to_vec(), true);
         }
         for (_, shape) in crate::eagle::plot::flatten(board, board, board) {
             if let Shape::Drill(p, d, _) = shape {

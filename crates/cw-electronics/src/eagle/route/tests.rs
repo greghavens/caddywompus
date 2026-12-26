@@ -73,5 +73,9 @@ fn via_links_opposite_sides() {
     });
     f.quick_route_signal("N", opt).unwrap();
     assert_eq!(signal(&f).children_named("via").count(), 1);
+    let (x, y) = xy(signal(&f).child("via").unwrap());
+    for center in [1., 9.] {
+        assert!((x - center).abs().max((y - 4.).abs()) >= 0.72)
+    }
     assert_eq!(f.quick_route("N", A, B, opt).unwrap(), 0);
 }
