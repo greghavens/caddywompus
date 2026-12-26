@@ -362,7 +362,7 @@ pub fn in_domain(p: &mut dyn Problems, law: &Law, x: &[f64]) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Session, str_to_law, transf::Transf};
+    use crate::{LawData, Session, str_to_law, transf::Transf};
     #[test]
     fn pattern_inputs_have_separate_index_ranges() {
         let mut session = Session::STOP;
