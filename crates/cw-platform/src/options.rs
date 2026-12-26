@@ -79,12 +79,14 @@ fn invalid() -> io::Error {
 }
 pub(crate) fn decode(data: &[u8]) -> io::Result<String> {
     if let Some(bytes) = data.strip_prefix(&[255, 254]) {
-        if bytes.len() % 2 != 0 {
+        let (pairs, remainder) = bytes.as_chunks::<2>();
+        if !remainder.is_empty() {
             return Err(invalid());
         }
-        let units = bytes
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        let units = pairs
+            .iter()
+            .copied()
+            .map(u16::from_le_bytes)
             .collect::<Vec<_>>();
         return String::from_utf16(&units).map_err(|_| invalid());
     }
