@@ -172,6 +172,49 @@ export function run(context) {
     );
     assert!(manager.borrow().is_running(script.entry()));
 
+    let files = write_program(
+        &programs,
+        "Files",
+        "script",
+        &[(
+            "Files.ts",
+            r#"
+import fs from 'fs';
+import {readFile, writeFile, rename, unlink, rmdir} from 'fs/promises';
+export async function run(){
+    fs.mkdirSync('work/sub');
+    await writeFile('work/sub/data', new Uint8Array([65,66]));
+    fs.appendFileSync('work/sub/data', 'é');
+    const data = await readFile('work/sub/data');
+    if (!(data instanceof Uint8Array) || String(data)!=='65,66,195,169') throw Error('binary');
+    fs.copyFileSync('work/sub/data','work/copy');
+    await rename('work/copy','work/copy2');
+    if (fs.readdirSync('work/sub').join() !== 'data') throw Error('listing');
+    const content=await new Promise((resolve,reject) =>
+        fs.readFile('work/copy2','utf-8',(err,text) => err ? reject(err) : resolve(text)));
+    if (content !== 'ABé') throw Error('text');
+    await unlink('work/sub/data');
+    await rmdir('work/sub');
+    try { await readFile('../outside'); } catch (e) { cw.log('files checked'); return; }
+    throw Error('unexpected read');
+}
+"#,
+        )],
+    );
+    let fs_script = scripts
+        .add_existing(Some(&files.to_string_lossy()))
+        .unwrap();
+    assert!(
+        ScriptManager::run_shared(&manager, fs_script.entry()),
+        "{:?}",
+        manager.borrow().console().lines()
+    );
+    assert!(lines.borrow().iter().any(|s| s == "files checked"));
+    assert_eq!(
+        std::fs::read(files.join("work/copy2")).unwrap(),
+        "ABé".as_bytes()
+    );
+
     let invalid = write_program(
         &programs,
         "Invalid",

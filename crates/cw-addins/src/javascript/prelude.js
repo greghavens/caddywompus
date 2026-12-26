@@ -153,6 +153,34 @@
     enumerable: true,
   });
 
+  // All three forms share the same native permission and path checks.
+  const files = {}, promises = {};
+  for (const method of ['readFile', 'writeFile', 'appendFile', 'rename', 'copyFile',
+                        'unlink', 'mkdir', 'rmdir', 'readdir']) {
+    const sync = (path, argument) => {
+      if (typeof path !== 'string') throw new TypeError('expected a file path');
+      if (method === 'writeFile') {
+        if (typeof argument !== 'string' && !(argument instanceof Uint8Array))
+          throw new TypeError('expected text or bytes');
+      } else if (method === 'appendFile' || method === 'rename' || method === 'copyFile') {
+        if (typeof argument !== 'string') throw new TypeError('expected a string');
+      } else if (method !== 'readFile' || typeof argument !== 'string') {
+        argument = undefined;
+      }
+      return native.file(method, path, argument);
+    };
+    files[method + 'Sync'] = sync;
+    promises[method] = async (...args) => sync(...args);
+    files[method] = (...args) => {
+      const done = args.pop();
+      if (typeof done !== 'function') throw new TypeError('expected a callback');
+      promises[method](...args).then(result => done(null, result), error => done(error));
+    };
+  }
+  cw.fsPromises = Object.freeze(promises);
+  files.promises = cw.fsPromises;
+  cw.fs = Object.freeze(files);
+
   globalThis.cw = cw;
   globalThis.process = Object.freeze({
     title: processInfo.title,

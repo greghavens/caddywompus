@@ -1251,8 +1251,11 @@ impl JavaScriptProgram {
                 )
             });
         }
-        let evaluated = with_active(&self.state, || module.evaluate(scope));
-        scope.perform_microtask_checkpoint();
+        let evaluated = with_active(&self.state, || {
+            let result = module.evaluate(scope);
+            scope.perform_microtask_checkpoint();
+            result
+        });
         let Some(promise) = evaluated else {
             return Err(describe_exception(scope, Some(&self.state.output)));
         };
@@ -1311,8 +1314,19 @@ impl JavaScriptProgram {
         let text = v8::String::new(scope, &text).ok_or("the context")?;
         let argument = v8::json::parse(scope, text).ok_or("the context is not JSON")?;
         let receiver = v8::undefined(scope).into();
-        let called = with_active(&self.state, || entry.call(scope, receiver, &[argument]));
-        scope.perform_microtask_checkpoint();
+        let called = with_active(&self.state, || {
+            let result = entry.call(scope, receiver, &[argument]);
+            scope.perform_microtask_checkpoint();
+            result
+        });
+        if let Some(value) = called
+            && let Ok(promise) = v8::Local::<v8::Promise>::try_from(value)
+            && promise.state() == v8::PromiseState::Rejected
+        {
+            let reason = promise.result(scope);
+            scope.throw_exception(reason);
+            return Err(describe_exception(scope, Some(&self.state.output)));
+        }
         if called.is_none() {
             if scope.has_terminated() {
                 scope.cancel_terminate_execution();
