@@ -514,7 +514,7 @@ mod tests {
         use crate::options::DwgIgesDrawingOptions;
         let mut u = Universe::new("Notes", Some(AtfUnit::Millimeter), false);
         let anchor = Point3::new(-1.5, 2., 0.25);
-        let lines = "First, line;\n\nThird";
+        let lines = "First, line;  \n\nØ 12 ± 0.2  repeated across a record boundary with a final diameter Ø 12";
         u.add_child(
             u.root(),
             AtfNode::new(

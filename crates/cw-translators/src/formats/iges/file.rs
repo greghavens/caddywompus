@@ -239,7 +239,7 @@ pub fn real(v: f64) -> String {
 /// A Hollerith constant.
 #[must_use]
 pub fn hollerith(s: &str) -> String {
-    format!("{}H{s}", s.len())
+    format!("{}H{s}", s.chars().count())
 }
 
 /// Lays parameter tokens into records of `width` columns: a token that does not fit
@@ -248,7 +248,7 @@ fn lay_out(tokens: &[String], width: usize) -> Vec<String> {
     let mut lines = Vec::new();
     let mut cur = String::new();
     for t in tokens {
-        if cur.len() + t.len() <= width {
+        if cur.chars().count() + t.chars().count() <= width {
             cur.push_str(t);
             continue;
         }
@@ -256,11 +256,7 @@ fn lay_out(tokens: &[String], width: usize) -> Vec<String> {
             lines.push(std::mem::take(&mut cur));
         }
         let mut rest = t.as_str();
-        while rest.len() > width {
-            let mut cut = width;
-            while !rest.is_char_boundary(cut) {
-                cut -= 1;
-            }
+        while let Some((cut, _)) = rest.char_indices().nth(width) {
             lines.push(rest[..cut].to_string());
             rest = &rest[cut..];
         }
@@ -458,8 +454,14 @@ fn tokens(text: &str, pd: char, rd: char) -> Result<Vec<Option<String>>> {
         let c = b[i];
         if c == pd || c == rd {
             out.push(
-                have.then(|| cur.trim().to_string())
-                    .filter(|s| !s.is_empty()),
+                have.then(|| {
+                    if cur.starts_with('\u{1}') {
+                        cur.clone()
+                    } else {
+                        cur.trim().to_string()
+                    }
+                })
+                .filter(|s| !s.is_empty()),
             );
             cur.clear();
             have = false;
@@ -477,8 +479,13 @@ fn tokens(text: &str, pd: char, rd: char) -> Result<Vec<Option<String>>> {
                 if s.chars().count() < n {
                     return Err(bad("Hollerith string cut short"));
                 }
+                // Consume the delimiter padding separately from the string:
+                // trailing spaces before the Hollerith boundary are data.
                 cur = format!("\u{1}{s}");
                 i += 1 + n;
+                while b.get(i).is_some_and(|c| c.is_whitespace()) {
+                    i += 1;
+                }
                 continue;
             }
         }
