@@ -4,6 +4,7 @@
 
 pub mod extension;
 pub mod filter;
+pub mod materialx;
 pub mod model;
 pub mod processor;
 pub mod settings;
