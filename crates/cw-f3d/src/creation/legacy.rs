@@ -183,8 +183,8 @@ fn body_objects(
         (8, 4),
         (10, 8),
         (11, 17),
-        (13, 13),
-        (15, 9),
+        (13, 9),
+        (15, 19),
         (17, 10),
         (18, 11),
     ] {
@@ -508,7 +508,7 @@ pub(super) fn convert(
     let count = collections.values().map(Vec::len).sum::<usize>();
     // Temporary objects used to prepare each old mesh, followed by the
     // permanent collection, body records, and replacement features.
-    for _ in 0..4 * count {
+    for _ in 0..(1 + 3 * count) {
         out.skipped.push(take());
     }
     for (old, mut bodies) in collections {
