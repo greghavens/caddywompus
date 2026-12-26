@@ -17,6 +17,7 @@ use crate::enums::{
 };
 use crate::error::{CamError, CamResult};
 use crate::machine::MachineDefinition;
+use crate::machine::builder::{BuilderError, MachineAsset};
 use crate::model::{DesignModel, EntityRef};
 use crate::params::FloatParameterValueTypes as Fv;
 use crate::params::{
@@ -428,6 +429,7 @@ pub struct CamDocument {
     /// Setup events in order.
     pub events: Vec<SetupEvent>,
     machines: Vec<MachineDefinition>,
+    machine_assets: BTreeMap<MachineId, MachineAsset>,
     name_counters: BTreeMap<String, u32>,
 }
 
@@ -458,6 +460,7 @@ impl CamDocument {
             active_setup: None,
             events: Vec::new(),
             machines: Vec::new(),
+            machine_assets: BTreeMap::new(),
             name_counters: BTreeMap::new(),
         }
     }
@@ -580,6 +583,49 @@ impl CamDocument {
     #[must_use]
     pub fn machine(&self, id: ObjectId) -> Option<&MachineDefinition> {
         self.objects.get(&id)?.machine.map(|m| &self.machines[m])
+    }
+
+    /// Retrieve an editable snapshot of a stored machine and its design bindings.
+    pub fn machine_asset(&self, id: MachineId) -> Result<MachineAsset, BuilderError> {
+        if let Some(asset) = self.machine_assets.get(&id) {
+            return Ok(asset.clone());
+        }
+        MachineAsset::new(self.machines.get(id).ok_or(BuilderError::Machine)?.clone())
+    }
+
+    /// Store a new asset or replace a shared machine, invalidating dependent paths.
+    /// Validate before changing either the machine list or the model bindings.
+    pub fn save_machine_asset(
+        &mut self,
+        id: Option<MachineId>,
+        asset: MachineAsset,
+        model: &dyn DesignModel,
+    ) -> Result<MachineId, BuilderError> {
+        asset.validate_model(model)?;
+        let machine = asset.definition().clone();
+        let index = if let Some(index) = id {
+            let old = self.machines.get_mut(index).ok_or(BuilderError::Machine)?;
+            if old != &machine {
+                *old = machine;
+                let roots: Vec<_> = self
+                    .objects
+                    .values()
+                    .filter(|o| o.machine == Some(index))
+                    .map(|o| o.id)
+                    .collect();
+                for op in self.expand(&roots) {
+                    if let Some(o) = self.objects.get_mut(&op) {
+                        o.valid = false;
+                    }
+                }
+            }
+            index
+        } else {
+            self.machines.push(machine);
+            self.machines.len() - 1
+        };
+        self.machine_assets.insert(index, asset);
+        Ok(index)
     }
 
     fn store_machine(&mut self, m: Option<MachineDefinition>) -> Option<MachineId> {
