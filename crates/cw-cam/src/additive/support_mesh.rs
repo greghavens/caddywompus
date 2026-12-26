@@ -177,3 +177,80 @@ pub fn generate(mesh: &Mesh, kind: Kind, s: &BarSupportSettings) -> Option<Mesh>
     }
     Some(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        additive::{
+            slice::BuildSettings,
+            support::{bars_volume, mesh_support_volume_and_area},
+        },
+        document::CamDocument,
+        enums::OperationTypes,
+        machine::{MachineDefinition, mch::tests::SAMPLE},
+        model::{DesignModel, InMemoryModel},
+    };
+    #[test]
+    fn only_boundary_walls_and_closed_solids() {
+        let mut model = InMemoryModel::new();
+        let part = model.add_box_body("floating", Point3::new(0., 0., 2.), Point3::new(1., 1., 3.));
+        let (mesh, _) = model.print_mesh(&part).unwrap();
+        let s = BarSupportSettings::default();
+        let volume = generate(&mesh, Kind::Volume, &s).unwrap();
+        assert_eq!(mesh_support_volume_and_area(&volume), (2., 0.));
+        let wall = generate(&mesh, Kind::Contour, &s).unwrap();
+        assert_eq!(mesh_support_volume_and_area(&wall), (0., 8.));
+        let bars = generate(&mesh, Kind::Bars, &s).unwrap();
+        let expected = bars_volume(&generate_bar_supports(&mesh, &s));
+        let (v, a) = mesh_support_volume_and_area(&bars);
+        assert_eq!(a, 0.);
+        assert!((v / expected - 1.).abs() < 0.01);
+        let edge = generate(&mesh, Kind::EdgeBars, &s).unwrap();
+        assert_eq!(edge.nodes.len(), 12 * 64);
+    }
+    #[test]
+    fn suppression_invalidates_build_and_omits_support() {
+        let mut model = InMemoryModel::new();
+        let part = model.add_box_body("part", Point3::new(0., 0., 1.), Point3::new(1., 1., 2.));
+        let mut doc = CamDocument::new();
+        let mut setup = doc.create_setup_input(OperationTypes::AdditiveOperation);
+        setup.machine = Some(
+            MachineDefinition::from_json_text(&SAMPLE.replace("milling", "additive")).unwrap(),
+        );
+        setup.models = vec![part];
+        let s = doc.add_setup(setup).unwrap();
+        let support = doc
+            .add_operation(
+                s,
+                doc.create_operation_input("volume_support").unwrap(),
+                &model,
+            )
+            .unwrap();
+        let build = doc
+            .add_operation(
+                s,
+                doc.create_operation_input("additive_buildstyle").unwrap(),
+                &model,
+            )
+            .unwrap();
+        doc.set_build_settings(
+            build,
+            BuildSettings {
+                height: 1.,
+                hatch: None,
+            },
+        )
+        .unwrap();
+        doc.generate_toolpath(&[s], &model).unwrap();
+        assert_eq!(doc.support_meshes(support).unwrap().len(), 1);
+        let stacks = &doc.additive_build(build).unwrap().0;
+        assert_eq!(stacks.len(), 2);
+        assert_eq!(stacks[1].1.first, 1);
+        assert_eq!(stacks[0].1.first, 11);
+        doc.set_suppressed(support, true).unwrap();
+        assert!(doc.additive_build(build).is_none());
+        doc.generate_all_toolpaths(true, &model);
+        assert_eq!(doc.additive_build(build).unwrap().0.len(), 1);
+    }
+}
