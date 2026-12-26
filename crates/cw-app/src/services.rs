@@ -640,6 +640,66 @@ mod tests {
     use super::*;
 
     #[test]
+    fn script_objects_follow_the_lent_design_without_crossing_documents() {
+        use cw_addins::{
+            core_api::{application, clear_session},
+            dispatch::ApiValue,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let manager = Rc::new(RefCell::new(ScriptManager::new(
+            HostPaths::under(dir.path()),
+            ReaderSettings::default(),
+            Default::default(),
+        )));
+        let session = HostSession::new(manager, "test");
+        let slot = Rc::clone(&session.document);
+        install_session(session);
+        let schema = core_schema();
+        let app = application();
+        let mut docs = Documents::new();
+        assert!(matches!(
+            schema.get(&app, "activeProduct").unwrap(),
+            ApiValue::None
+        ));
+        let first = docs.add(Design::new_parametric());
+        let root = lend_active(&slot, &mut docs, |_| {
+            let design = schema.get(&app, "activeProduct").unwrap();
+            let root = schema
+                .get(design.as_object().unwrap(), "rootComponent")
+                .unwrap();
+            let attrs = schema.get(root.as_object().unwrap(), "attributes").unwrap();
+            schema
+                .call(
+                    attrs.as_object().unwrap(),
+                    "add",
+                    &["body", "id", "first"].map(|s| ApiValue::Str(s.into())),
+                )
+                .unwrap();
+            root
+        });
+        let handle = root.as_object().unwrap();
+        let d = docs.get(first).unwrap().design();
+        assert!(
+            d.attribute_by_name(
+                &cw_design::attributes::AttributeTarget::Component(d.root_component_key()),
+                "body",
+                "id"
+            )
+            .unwrap()
+            .is_some()
+        );
+        lend_active(&slot, &mut docs, |_| {
+            assert!(schema.get(handle, "name").is_ok())
+        });
+        docs.add(Design::new_parametric());
+        lend_active(&slot, &mut docs, |_| {
+            assert!(!handle.object().is_valid());
+            assert!(schema.get(handle, "name").is_err());
+        });
+        clear_session();
+    }
+
+    #[test]
     fn mcp_settings_round_trip_and_fall_back_member_by_member() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(MCP_SETTINGS_FILE);
