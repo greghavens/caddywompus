@@ -151,16 +151,16 @@ fn sections(file: &[u8]) -> Option<BTreeMap<String, Vec<u8>>> {
             continue;
         }
         budget = budget.checked_sub(size)?;
-        if block > 16 << 20 || size > block.checked_mul(n)? {
+        if block == 0 || block > 16 << 20 || size.div_ceil(block) != n {
             return None;
         }
         let mut data = Vec::new();
-        for r in refs.chunks_exact(16) {
+        for r in refs.as_chunks::<16>().0 {
             let (pos, len) = *pages.get(&word(r, 0)?)?;
             let page = file.get(pos..)?.get(..len)?;
             let mask = 0x4164536b ^ pos as u32;
             let mut hdr = *page.first_chunk::<32>()?;
-            for w in hdr.chunks_exact_mut(4) {
+            for w in hdr.as_chunks_mut::<4>().0 {
                 w.copy_from_slice(&(word(w, 0)? ^ mask).to_le_bytes());
             }
             if word(&hdr, 0)? != 0x4163043b
