@@ -356,7 +356,10 @@ export async function run(){
             ws.send(expected).unwrap();
         }
         assert!(ws.read().unwrap().is_close());
-        ws.flush().unwrap();
+        assert!(matches!(
+            ws.flush(),
+            Ok(()) | Err(tungstenite::Error::ConnectionClosed)
+        ));
     });
     let source=r#"
 const base = "http://ADDRESS";
