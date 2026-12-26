@@ -24,6 +24,7 @@ struct Link {
     revision: u64,
     selection: Option<Vec<usize>>,
     layout: Vec<Layout>,
+    components: Vec<(ComponentKey, String)>,
 }
 
 #[derive(PartialEq, Clone, Debug)]
@@ -73,6 +74,72 @@ impl Design {
         self.derive_model(component, Some(selected))
     }
 
+    /// Aggregate selected components of the open design, each placed at
+    /// its first occurrence. The root remains the link to the open design.
+    ///
+    /// # Errors
+    /// Rejects empty, overlapping, duplicate, unplaced or foreign sources.
+    pub fn create_working_model_from_components(
+        &self,
+        keys: &[ComponentKey],
+    ) -> DesignResult<WorkingModel> {
+        committed(self)?;
+        if keys.is_empty() {
+            return Err(DesignError::bad_call("expected at least one component"));
+        }
+        let mut layout = Vec::new();
+        let mut components = Vec::new();
+        let mut ops = Vec::new();
+        for &key in keys {
+            let c = self.component_index(key)?;
+            let id = self.component_id(key)?;
+            let path = self
+                .state
+                .first_path_to(c)
+                .filter(|path| !path.is_empty())
+                .ok_or_else(|| DesignError::bad_call("expected a placed component"))?;
+            let transform = self.occurrence_transform2(self.path_handle(path))?;
+            let mut tree = self
+                .state
+                .component_tree(c, true, true, true, &mut |d| (d.id.clone(), d.color));
+            let offset = layout.len();
+            self.capture(c, &mut tree, None, &mut layout)?;
+            if layout[offset..]
+                .iter()
+                .any(|new| layout[..offset].iter().any(|old| old.id == new.id))
+            {
+                return Err(DesignError::bad_call("overlapping component sources"));
+            }
+            components.push((key, id));
+            ops.push(Op::PasteTree {
+                parent: ROOT,
+                transform,
+                tree,
+                mode: PasteMode::Embed,
+            });
+        }
+        let mut design = Design::from_history(
+            *self.seed(),
+            vec![Transaction {
+                label: "derive".into(),
+                undoable: false,
+                ops,
+            }],
+        )?;
+        design.state.root_name.clone_from(&self.state.root_name);
+        Ok(WorkingModel {
+            design,
+            link: Some(Link {
+                key: self.root_component_key(),
+                id: self.root_id(),
+                revision: self.state.revision,
+                selection: None,
+                layout,
+                components,
+            }),
+        })
+    }
+
     fn derive_model(
         &self,
         key: ComponentKey,
@@ -118,6 +185,7 @@ impl Design {
                 revision: self.state.revision,
                 selection,
                 layout,
+                components: Vec::new(),
             }),
         })
     }
@@ -231,6 +299,60 @@ impl WorkingModel {
         self.link.as_ref().map(|l| l.key)
     }
 
+    /// Component sources of a local aggregation, in insertion order.
+    #[must_use]
+    pub fn component_sources(&self) -> Vec<ComponentKey> {
+        self.link
+            .iter()
+            .flat_map(|l| l.components.iter().map(|(key, _)| *key))
+            .collect()
+    }
+
+    /// Add or remove component sources as a single change. Reacquire design
+    /// handles after replacement.
+    ///
+    /// # Errors
+    /// Requires an aggregate with no preparation operations depending on the
+    /// previous layout, and a valid selection from the same design.
+    pub fn set_component_sources(
+        &mut self,
+        source: &Design,
+        keys: &[ComponentKey],
+    ) -> DesignResult<()> {
+        committed(self)?;
+        if self.link.as_ref().is_none_or(|l| {
+            l.components.is_empty()
+                || l.key != source.root_component_key()
+                || l.id != source.root_id()
+        }) || self.history().len() != 1
+        {
+            return Err(DesignError::bad_call("cannot replace component sources"));
+        }
+        let mut next = source.create_working_model_from_components(keys)?;
+        next.design.set_root_id(self.root_id());
+        *self = next;
+        Ok(())
+    }
+
+    /// Add a local instance of an aggregated source under the model root.
+    ///
+    /// # Errors
+    /// Rejects missing sources and invalid placements.
+    pub fn add_source_instance(
+        &mut self,
+        source: ComponentKey,
+        transform: crate::types::Transform,
+    ) -> DesignResult<crate::OccurrenceKey> {
+        let component = self
+            .link
+            .as_ref()
+            .and_then(|l| l.components.iter().find(|(k, _)| *k == source))
+            .and_then(|(_, id)| self.component_by_id(id))
+            .ok_or_else(|| DesignError::bad_call("missing component source"))?;
+        let root = self.root_component_key();
+        self.add_existing_component(root, component, transform)
+    }
+
     /// Detach at the current state, retaining all preparation edits.
     pub fn break_link(&mut self) {
         self.link = None;
@@ -269,7 +391,16 @@ impl WorkingModel {
         if source.state.revision == link.revision {
             return Ok(false);
         }
-        let mut fresh = source.derive_model(link.key, link.selection.clone())?;
+        let mut fresh = if link.components.is_empty() {
+            source.derive_model(link.key, link.selection.clone())?
+        } else {
+            for (key, id) in &link.components {
+                if source.component_id(*key)? != *id {
+                    return Err(DesignError::bad_call("component source changed"));
+                }
+            }
+            source.create_working_model_from_components(&self.component_sources())?
+        };
         let edits = self
             .history()
             .get(1..)
@@ -355,6 +486,34 @@ mod tests {
         volume(&selected, 4. * std::f64::consts::PI / 3.);
         assert!(d.create_working_model_from_bodies(root, &[1]).is_err());
         assert!(d.create_working_model_from_bodies(root, &[0, 0]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn aggregate_preserves_instances_and_rejects_overlapping_sources() -> DesignResult<()> {
+        let mut d = Design::new_parametric();
+        let root = d.root_component_key();
+        let mut placement = IDENTITY;
+        placement[3] = 7.;
+        let first = d.add_new_component(root, placement)?;
+        let a = d.occurrence_component(first)?;
+        let second = d.add_new_component(root, IDENTITY)?;
+        let b = d.occurrence_component(second)?;
+        let mut model = d.create_working_model_from_components(&[a])?;
+        assert!(model.set_component_sources(&d, &[a, a]).is_err());
+        assert_eq!(model.component_sources(), vec![a]);
+        model.set_component_sources(&d, &[b, a])?;
+        model.set_component_sources(&d, &[a])?;
+        model.add_source_instance(a, IDENTITY)?;
+        d.set_component_description(a, "revised")?;
+        assert!(model.update(&d)?);
+        let instances = model.component_occurrences(model.root_component_key())?;
+        assert_eq!(instances.len(), 2);
+        let local = model.occurrence_component(instances[0])?;
+        assert_eq!(model.component_description(local)?, "revised");
+        assert_eq!(model.occurrence_transform2(instances[0])?, placement);
+        assert_eq!(model.occurrence_component(instances[1])?, local);
+        assert_eq!(d.component_occurrences(root)?.len(), 2);
         Ok(())
     }
 }
