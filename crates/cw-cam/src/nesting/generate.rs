@@ -353,3 +353,192 @@ impl NestingAsset {
         Ok(output)
     }
 }
+
+fn fields(r: &NestReport) -> BTreeMap<&'static str, f64> {
+    BTreeMap::from([
+        ("actualEfficiency", r.actual_efficiency * 100.),
+        ("nestingEfficiency", r.nesting_efficiency * 100.),
+        (
+            "actualRemnantEfficiency",
+            r.actual_remnant_efficiency * 100.,
+        ),
+        (
+            "nestingRemnantEfficiency",
+            r.nesting_remnant_efficiency * 100.,
+        ),
+        ("nestingTime", r.nesting_time),
+        ("numberOfParts", f64::from(r.number_of_parts)),
+        ("numberOfSheets", f64::from(r.number_of_sheets)),
+        ("numberOfRemnants", f64::from(r.number_of_remnants)),
+        ("remnantAreaLeft", r.remnant_area_left * 0.01),
+        ("totalCost", r.total_cost),
+        ("totalPlateArea", r.total_plate_area * 0.01),
+        ("totalNestedCost", r.total_nested_cost),
+        ("totalRemnantCost", r.total_remnant_cost),
+    ])
+}
+fn json(fields: BTreeMap<&str, String>) -> String {
+    let pairs = fields
+        .into_iter()
+        .map(|(k, v)| format!("\"{k}\":{v}"))
+        .collect::<Vec<_>>();
+    format!("{{{}}}", pairs.join(","))
+}
+
+impl StudyRecord {
+    /// Compact study and per-material statistics in API units. Efficiencies are weighted
+    /// by each report's positive plate area.
+    pub fn statistics_json(&self) -> String {
+        use cw_render::arrange::format_number;
+        let mut totals = BTreeMap::new();
+        let mut weight = 0.;
+        let mut nests = Vec::new();
+        for (i, n) in self.nests.iter().enumerate() {
+            let Some(r) = &n.report else { continue };
+            let area = r.total_plate_area.max(0.);
+            weight += area;
+            let mut entry = BTreeMap::new();
+            for (key, value) in fields(r) {
+                *totals.entry(key).or_insert(0.) += if key.ends_with("Efficiency") {
+                    value * area
+                } else {
+                    value
+                };
+                entry.insert(key, format_number(value));
+            }
+            entry.insert("index", i.to_string());
+            nests.push(json(entry));
+        }
+        if nests.is_empty() {
+            return String::new();
+        }
+        let mut result = BTreeMap::new();
+        for (key, v) in totals {
+            let normalized = if key.ends_with("Efficiency") && weight > 0. {
+                v / weight
+            } else {
+                v
+            };
+            result.insert(key, format_number(normalized));
+        }
+        result.insert("numberOfNests", self.nests.len().to_string());
+        result.insert("nests", format!("[{}]", nests.join(",")));
+        json(result)
+    }
+}
+impl NestingAsset {
+    /// Part quantities left unplaced across the live study's sheets.
+    pub fn unused_items(&self, index: usize) -> Result<Vec<StudyComponent>, String> {
+        let study = self.studies.get(index).ok_or("missing study")?;
+        let mut counts = BTreeMap::new();
+        for sheet in study.nests.iter().flat_map(|n| &n.sheets) {
+            for item in &sheet.items {
+                let v = counts.entry(&item.url).or_insert(0u64);
+                *v = v.saturating_add(u64::from(sheet.quantity) * u64::from(sheet.stack));
+            }
+        }
+        let mut unused = Vec::new();
+        for c in &study.components {
+            let requested = quantity(study, c, self.source(&c.url).ok_or("missing source")?)?;
+            let placed = counts.entry(&c.url).or_insert(0);
+            let used = (*placed).min(requested as u64);
+            *placed -= used;
+            if used < requested as u64 {
+                unused.push(StudyComponent {
+                    quantity_override: Some(requested - used as i32),
+                    job_quantity: 1,
+                    ..c.clone()
+                });
+            }
+        }
+        Ok(unused)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn asset() -> NestingAsset {
+        let mut a = NestingAsset::default();
+        a.materials.push(NestMaterial {
+            id: "m".into(),
+            thickness: 2.,
+            nesting: Some(MaterialNesting {
+                frame_width: 2.,
+                item_separation: 1.,
+            }),
+        });
+        a.sources.push(NestSource {
+            url: "p".into(),
+            occurrence: None,
+            data_file: None,
+            material_id: "m".into(),
+            kind: SourceKind::Body,
+            outline: vec![(1., 2.), (11., 2.), (11., 22.), (1., 22.)],
+            quantity: 2,
+        });
+        a.packagings.push(DocumentPackaging {
+            name: "stock".into(),
+            material_id: "m".into(),
+            length: 24.,
+            width: 14.,
+            is_active: true,
+            cost: 5.,
+            remnant_value: 1.,
+        });
+        a.studies.push(StudyRecord {
+            label: "study".into(),
+            props: BTreeMap::from([("jobQuantity".into(), 2.)]),
+            comment: String::new(),
+            single_job_quantity: true,
+            components: vec![StudyComponent {
+                url: "p".into(),
+                quantity_override: None,
+                authored_type: None,
+                job_quantity: 1,
+            }],
+            packagings: vec![],
+            nests: vec![],
+            compute_status: 3,
+        });
+        a
+    }
+    #[test]
+    fn rotated_stock_and_partial_inventory() {
+        let mut a = asset();
+        let f = a.generate_study(0);
+        assert!(f.is_generation_completed() && f.result(&a).is_none());
+        assert_eq!(f.progress(), 100.);
+        a.manufacture_ready = true;
+        let f = a.generate_study(0);
+        assert!(f.error.is_empty(), "{}", f.error);
+        let study = f.result(&a).unwrap();
+        let s = &study.nests[0].sheets[0];
+        assert_eq!(s.quantity, 4);
+        assert_eq!(s.total_nested_cost(), 16.);
+        let item = &s.items[0];
+        assert_eq!(item.angle, -std::f64::consts::FRAC_PI_2);
+        assert_eq!(item.position, (0., 13., 0.));
+        assert!(a.unused_items(0).unwrap().is_empty());
+        let stats: serde_json::Value = serde_json::from_str(&study.statistics_json()).unwrap();
+        assert_eq!(stats["numberOfParts"], 4);
+        assert_eq!(stats["totalPlateArea"], 13.44);
+        a.studies[0].nests[0].packagings.push(PackagingEntry {
+            name: "stock".into(),
+            material_id: "m".into(),
+            length: 24.,
+            width: 14.,
+            inventory: 1,
+        });
+        let prior = a.studies.clone();
+        let f = a.generate_nest(0, 0);
+        assert!(f.result(&a).is_some());
+        assert_eq!(a.unused_items(0).unwrap()[0].quantity_override, Some(3));
+        assert!(a.undo());
+        assert_eq!(a.studies, prior);
+        a.studies[0].nests[0].packagings[0].inventory = 0;
+        let before = a.studies.clone();
+        assert!(a.generate_nest(0, 0).result(&a).is_none());
+        assert_eq!(a.studies, before);
+    }
+}
