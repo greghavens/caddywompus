@@ -311,10 +311,13 @@ pub(crate) fn sew(sheets: &[&BRepBody], tolerance: f64) -> Result<BRepBody, Feat
     split_at_corners(&mut faces, tol)?;
     // Shared vertices and edges.
     let mut points: Vec<Point3> = Vec::new();
+    let mut vertex_gaps = Vec::<f64>::new();
     let mut vertex_of = |p: Point3| -> usize {
         if let Some(i) = points.iter().position(|q| (*q - p).length() <= tol) {
+            vertex_gaps[i] = vertex_gaps[i].max(points[i].distance_to(p));
             return i;
         }
+        vertex_gaps.push(0.);
         points.push(p);
         points.len() - 1
     };
@@ -329,6 +332,7 @@ pub(crate) fn sew(sheets: &[&BRepBody], tolerance: f64) -> Result<BRepBody, Feat
         dir: Vector3,
         /// How many face uses the edge has.
         uses: usize,
+        gap: f64,
     }
     let mut edges: Vec<KeyEdge> = Vec::new();
     let mut use_keys: Vec<Vec<Vec<(usize, bool)>>> = Vec::new();
@@ -361,6 +365,7 @@ pub(crate) fn sew(sheets: &[&BRepBody], tolerance: f64) -> Result<BRepBody, Feat
                             curve: u.curve.clone(),
                             dir: if u.along { u.dir } else { -u.dir },
                             uses: 1,
+                            gap: 0.,
                         });
                         (edges.len() - 1, u.along)
                     }
@@ -377,10 +382,13 @@ pub(crate) fn sew(sheets: &[&BRepBody], tolerance: f64) -> Result<BRepBody, Feat
                             curve,
                             dir: u.dir,
                             uses: 1,
+                            gap: 0.,
                         });
                         (edges.len() - 1, true)
                     }
                 };
+                let edge = &mut edges[k];
+                edge.gap = edge.gap.max(edge.mid.distance_to(u.mid));
                 ul.push((k, sense));
             }
             fl.push(ul);
@@ -445,6 +453,23 @@ pub(crate) fn sew(sheets: &[&BRepBody], tolerance: f64) -> Result<BRepBody, Feat
             }
         }
         let mut topo = b.finish()?;
+        // Only the seams that actually moved need a stored radius. The
+        // requested search distance is not a tolerance for the entire part.
+        let parts = topo.parts_mut();
+        for (&v, &gap) in vids.iter().zip(&vertex_gaps) {
+            if gap > cw_topology::validity::RESOLUTION {
+                let r = &mut parts.vertices[v.index() as usize].tolerance;
+                *r = Some(r.unwrap_or(0.).max(gap));
+            }
+        }
+        for (&e, k) in eids.iter().zip(&edges) {
+            if k.uses > 1 {
+                let gap = k.gap.max(vertex_gaps[k.a]).max(vertex_gaps[k.b]);
+                if gap > cw_topology::validity::RESOLUTION {
+                    parts.edges[e.index() as usize].tolerance = Some(gap);
+                }
+            }
+        }
         if !closed {
             for f in &mut topo.parts_mut().faces {
                 f.sides = FaceSides::Sheet;
@@ -576,4 +601,43 @@ pub(crate) fn planar_sheet(
         f.sides = FaceSides::Sheet;
     }
     Some(BRepBody::from_built_topology(topo))
+}
+
+#[cfg(test)]
+mod seam_tests {
+    use super::*;
+
+    fn square(x: f64, z: f64) -> BRepBody {
+        let corners = [
+            Point3::new(x, 0., z),
+            Point3::new(x + 1., 0., z),
+            Point3::new(x + 1., 1., z),
+            Point3::new(x, 1., z),
+        ];
+        let edges = (0..4)
+            .map(|i| crate::brep_build::line_curve(corners[i], corners[(i + 1) % 4]).unwrap())
+            .collect();
+        planar_sheet(&[edges], Some(Vector3::Z)).unwrap()
+    }
+
+    #[test]
+    fn stitch_records_the_mismatch_only_on_the_join() {
+        let gap = 0.0001;
+        let body = sew(&[&square(0., 0.), &square(1., gap)], 0.01).unwrap();
+        let topo = body.topology();
+        let parts = topo.parts();
+        let edges: Vec<_> = parts.edges.iter().filter_map(|e| e.tolerance).collect();
+        let vertices: Vec<_> = parts.vertices.iter().filter_map(|v| v.tolerance).collect();
+        assert_eq!(edges, [gap]);
+        assert_eq!(vertices, [gap, gap]);
+        assert!(
+            !cw_topology::validity::check(topo)
+                .iter()
+                .any(|err| matches!(
+                    err,
+                    cw_topology::TopologyError::CoEdgeOffFace { .. }
+                        | cw_topology::TopologyError::VertexToleranceTooSmall { .. }
+                ))
+        );
+    }
 }
