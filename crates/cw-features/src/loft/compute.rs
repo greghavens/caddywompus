@@ -419,22 +419,17 @@ fn circular_patch(
     let shell = builder.shell(solid, false)?;
     let seam = sections::rail(&mut builder, &points, points.len() - 1, knots)?;
     let lo = builder.circle_through(a, axis, p)?;
-    let hi = if s == 0. {
-        let tip = builder.vertex(b);
-        builder.degenerate_edge(tip)?
-    } else {
-        builder.circle_through(b, axis, q)?
-    };
-    builder.face(
-        shell,
-        surface,
-        &[vec![(lo, true), (seam, true), (hi, false), (seam, false)]],
-    )?;
+    let mut boundary = vec![(lo, true), (seam, true)];
+    let mut caps = vec![(a, -axis, lo, false)];
+    if s != 0. {
+        let hi = builder.circle_through(b, axis, q)?;
+        boundary.push((hi, false));
+        caps.push((b, axis, hi, true));
+    }
+    boundary.push((seam, false));
+    builder.face(shell, surface, &[boundary])?;
     if solid {
-        for (point, normal, edge, forward) in [(a, -axis, lo, false), (b, axis, hi, true)] {
-            if forward && s == 0. {
-                continue;
-            }
+        for (point, normal, edge, forward) in caps {
             let plane = cw_geom::Plane::create(point, normal).map_err(|_| INVALID)?;
             builder.face(shell, Surface::Plane(plane), &[vec![(edge, forward)]])?;
         }
