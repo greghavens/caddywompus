@@ -5,7 +5,7 @@
 //! arguments in order (a sum or product, or a commutative list law, in any order), data laws
 //! by their data items.
 
-use crate::data::{DataKind, LawData};
+use crate::data::{DataKind, Geometry, LawData};
 use crate::eval::eval1;
 use crate::law::{Kind, Law, need};
 use crate::problem::{LawError, Problems, Result};
@@ -190,25 +190,42 @@ pub(crate) fn data_eq(p: &mut dyn Problems, a: &LawData, b: &LawData) -> Result<
             if !same_type || a.range() != b.range() {
                 return Ok(false);
             }
-            Err(LawError::Unported(
-                "comparing the curves of two curve items",
-            ))
+            match (a.geometry(), b.geometry()) {
+                (Some(Geometry::Curve(u)), Some(Geometry::Curve(v))) => Ok(same_curve(u, v)),
+                _ => Ok(false),
+            }
         }
         DataKind::Surface => {
-            if !same_type {
+            if !same_type
+                || p.version() < 2_200_000
+                || a.surface_range(0) != b.surface_range(0)
+                || a.surface_range(1) != b.surface_range(1)
+            {
                 return Ok(false);
             }
-            Err(LawError::Unported(
-                "comparing the surfaces of two surface items",
-            ))
+            Ok(
+                matches!((a.geometry(),b.geometry()),(Some(Geometry::Surface(u)),Some(Geometry::Surface(v))) if u==v),
+            )
         }
         DataKind::Transform => {
-            if !same_type {
+            let (Some(u), Some(v)) = (a.transf(), b.transf()) else {
                 return Ok(false);
-            }
-            Err(LawError::Unported(
-                "comparing the transforms of two transform items",
-            ))
+            };
+            let exact = p.version() < 2_220_000;
+            let same = |x: f64, y: f64| {
+                if exact {
+                    x == y
+                } else {
+                    (x - y).abs() <= 1e-11
+                }
+            };
+            Ok(same_type
+                && same(u.scale, v.scale)
+                && u.translation
+                    .iter()
+                    .zip(v.translation)
+                    .all(|(&x, y)| same(x, y))
+                && u.matrix.iter().zip(v.matrix).all(|(&x, y)| same(x, y)))
         }
         DataKind::Spline => {
             if !same_type {
@@ -216,5 +233,108 @@ pub(crate) fn data_eq(p: &mut dyn Problems, a: &LawData, b: &LawData) -> Result<
             }
             Ok(a.spline_data()? == b.spline_data()?)
         }
+    }
+}
+
+fn same_curve(
+    a: &cw_geom::kernel::curve::KernelCurve,
+    b: &cw_geom::kernel::curve::KernelCurve,
+) -> bool {
+    use crate::{eval::RESNOR, interval::RESABS};
+    use cw_geom::kernel::curve::KernelCurve::*;
+    if a.subset() != b.subset() {
+        return false;
+    }
+    match (a, b) {
+        (
+            Straight {
+                root: r,
+                direction: d,
+                scale: s,
+                ..
+            },
+            Straight {
+                root: q,
+                direction: e,
+                scale: t,
+                ..
+            },
+        ) => r.distance_to(*q) <= RESABS && (*d - *e).length() <= RESNOR && (s - t).abs() <= RESNOR,
+        (
+            Ellipse {
+                centre: c,
+                normal: n,
+                major: m,
+                ratio: r,
+                ..
+            },
+            Ellipse {
+                centre: d,
+                normal: o,
+                major: l,
+                ratio: s,
+                ..
+            },
+        ) => {
+            c.distance_to(*d) <= RESABS
+                && (*n - *o).length() <= RESNOR
+                && (*m - *l).length() <= RESABS
+                && r == s
+        }
+        (
+            Spline {
+                curve: c, form: f, ..
+            },
+            Spline {
+                curve: d, form: g, ..
+            },
+        ) => f == g && c == d,
+        (Evaluated { curve: c, .. }, Evaluated { curve: d, .. }) => std::sync::Arc::ptr_eq(c, d),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Session, interval::Interval, transf::Transf};
+    use cw_math::{Point3, Vector3};
+    #[test]
+    fn geometry_and_transform_comparisons() {
+        let line = |x, end| {
+            LawData::with_curve(
+                DataKind::Curve,
+                cw_geom::kernel::curve::KernelCurve::Straight {
+                    root: Point3::new(x, 0., 0.),
+                    direction: Vector3::X,
+                    scale: 1.,
+                    subset: cw_geom::kernel::interval::Interval::unbounded(),
+                },
+                0.,
+                end,
+            )
+        };
+        let mut p = Session::STOP;
+        let a = line(0., 1.);
+        assert!(data_eq(&mut p, &a, &line(1e-7, 1.)).unwrap());
+        assert!(!data_eq(&mut p, &a, &line(1e-5, 1.)).unwrap());
+        assert!(!data_eq(&mut p, &a, &line(0., 2.)).unwrap());
+        let plane = |u| {
+            LawData::with_surface(
+                cw_geom::Surface::Plane(
+                    cw_geom::Plane::create(Point3::new(0., 0., 0.), Vector3::Z).unwrap(),
+                ),
+                Interval::new(0., u),
+                Interval::INFINITE,
+            )
+        };
+        assert!(data_eq(&mut p, &plane(1.), &plane(1.)).unwrap());
+        assert!(!data_eq(&mut p, &plane(1.), &plane(2.)).unwrap());
+        let mut old = Session::STOP.at_version(2_199_999);
+        assert!(!data_eq(&mut old, &plane(1.), &plane(1.)).unwrap());
+        let t = |x| LawData::transform(Transf::translate([0., x, 0.]));
+        assert!(data_eq(&mut p, &t(0.), &t(1e-11)).unwrap());
+        assert!(!data_eq(&mut p, &t(0.), &t(2e-11)).unwrap());
+        assert!(!data_eq(&mut old, &t(0.), &t(1e-11)).unwrap());
     }
 }
