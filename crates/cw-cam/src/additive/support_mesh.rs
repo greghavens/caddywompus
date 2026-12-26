@@ -1,5 +1,5 @@
 //! Support geometry from the downward-facing regions of a print mesh.
-use super::support::{Bar, BarSupportSettings, Mesh, generate_bar_supports, overhang_faces};
+use super::support::{Bar, BarSupportSettings, Mesh, bars_on_faces, overhang_faces};
 use cw_math::Point3;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -70,6 +70,15 @@ fn foot(mesh: &Mesh, p: Point3, s: &BarSupportSettings) -> Point3 {
 /// Generate closed solids or open sheets in centimetres. Shared facets use one set of
 /// boundary edges even when the input has separate indices on adjoining faces.
 pub fn generate(mesh: &Mesh, kind: Kind, s: &BarSupportSettings) -> Option<Mesh> {
+    generate_selected(mesh, kind, s, |_| true)
+}
+
+fn generate_selected(
+    mesh: &Mesh,
+    kind: Kind,
+    s: &BarSupportSettings,
+    select: impl Fn(usize) -> bool,
+) -> Option<Mesh> {
     if mesh.faces.iter().flatten().any(|&i| i >= mesh.nodes.len())
         || ![
             s.anchor_distance,
@@ -89,11 +98,15 @@ pub fn generate(mesh: &Mesh, kind: Kind, s: &BarSupportSettings) -> Option<Mesh>
     {
         return None;
     }
+    let faces: Vec<_> = overhang_faces(mesh, s.critical_angle)
+        .into_iter()
+        .filter(|&f| select(f))
+        .collect();
     let mut out = Mesh::default();
     if kind == Kind::Bars {
         // Reject grids that would exhaust memory before enumerating their anchors.
         let mut probes = 0.;
-        for i in overhang_faces(mesh, s.critical_angle) {
+        for &i in &faces {
             let t = mesh.tri(i);
             let span = |a: [f64; 3]| {
                 (a.into_iter().fold(f64::NEG_INFINITY, f64::max)
@@ -106,7 +119,7 @@ pub fn generate(mesh: &Mesh, kind: Kind, s: &BarSupportSettings) -> Option<Mesh>
                 return None;
             }
         }
-        for bar in generate_bar_supports(mesh, s) {
+        for bar in bars_on_faces(mesh, s, &faces) {
             frustum(&mut out, bar)
         }
         return Some(out);
@@ -114,7 +127,7 @@ pub fn generate(mesh: &Mesh, kind: Kind, s: &BarSupportSettings) -> Option<Mesh>
     let mut vertices = BTreeMap::new();
     let mut top = Vec::new();
     let mut boundary = BTreeSet::new();
-    for f in overhang_faces(mesh, s.critical_angle) {
+    for f in faces {
         let mut tri = mesh.tri(f);
         if tri.iter().all(|p| p.z < s.platform_z + s.min_height) {
             continue;
@@ -193,13 +206,79 @@ pub fn generate(mesh: &Mesh, kind: Kind, s: &BarSupportSettings) -> Option<Mesh>
     Some(out)
 }
 
+use super::script::{FaceGroup, ScriptError, SupportScript, action};
+
+impl SupportScript {
+    /// Execute enabled geometry actions in script order. Face groups restrict anchor
+    /// placement only, so unselected faces can still stop descending supports.
+    /// Each mesh is tagged with its originating action serial.
+    pub fn generate(
+        &self,
+        mesh: &Mesh,
+        defaults: BarSupportSettings,
+        groups: &[FaceGroup],
+    ) -> Result<Vec<(u32, Mesh)>, ScriptError> {
+        let mut outputs = Vec::new();
+        for a in self.actions.iter().filter(|a| a.enabled) {
+            if !a.face_groups.is_empty() && groups.len() != mesh.faces.len() {
+                return Err(ScriptError("expected a group for every triangle".into()));
+            }
+            let kind = match a.action_type {
+                action::AREA => Kind::Volume,
+                action::BAR_AREA => Kind::Bars,
+                action::BAR_EDGE => Kind::EdgeBars,
+                action::EDGE | action::POLYLINE_CONTOUR => Kind::Contour,
+                action::DELETE
+                    if a.face_groups.is_empty() && !a.options.iter().any(|o| o.enabled) =>
+                {
+                    outputs.clear();
+                    continue;
+                }
+                t => return Err(ScriptError(format!("unsupported support action {t}"))),
+            };
+            let mut settings = defaults;
+            let mut seen = BTreeSet::new();
+            for opt in a.options.iter().filter(|o| o.enabled) {
+                if !seen.insert(&opt.id) {
+                    return Err(ScriptError(format!("duplicate option {}", opt.id)));
+                }
+                let Some((_, v)) = opt.attrs.iter().find(|(name, _)| name == "value") else {
+                    continue;
+                };
+                let number = || {
+                    v.parse::<f64>()
+                        .map_err(|_| ScriptError(format!("invalid value for {}", opt.id)))
+                };
+                match opt.id.as_str() {
+                    "bar_area_anchor_distance" | "edge_anchor_distance" => {
+                        settings.anchor_distance = number()? * 0.1
+                    }
+                    "bar_part_width" => settings.part_width = number()? * 0.1,
+                    "bar_platform_width" => settings.platform_width = number()? * 0.1,
+                    "cluster_critical_angle" => settings.critical_angle = number()?.to_radians(),
+                    "action_description" => {}
+                    _ => return Err(ScriptError(format!("unsupported option {}", opt.id))),
+                }
+            }
+            let result = generate_selected(mesh, kind, &settings, |i| {
+                a.face_groups.is_empty() || a.face_groups.contains(&groups[i])
+            })
+            .ok_or_else(|| ScriptError("invalid support input".into()))?;
+            if !result.faces.is_empty() {
+                outputs.push((a.serial, result))
+            }
+        }
+        Ok(outputs)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
         additive::{
             slice::BuildSettings,
-            support::{bars_volume, mesh_support_volume_and_area},
+            support::{bars_volume, generate_bar_supports, mesh_support_volume_and_area},
         },
         document::CamDocument,
         enums::OperationTypes,
@@ -269,5 +348,50 @@ mod tests {
         assert!(doc.additive_build(build).is_none());
         doc.generate_all_toolpaths(true, &model);
         assert_eq!(doc.additive_build(build).unwrap().0.len(), 1);
+    }
+
+    #[test]
+    fn script_restricts_anchors_without_removing_obstacles() {
+        use super::super::script::ActionOption;
+        let mut model = InMemoryModel::new();
+        let top = model.add_box_body("top", Point3::new(0., 0., 2.), Point3::new(1., 1., 3.));
+        let low = model.add_box_body("low", Point3::new(0., 0., 0.), Point3::new(1., 1., 1.));
+        let (mut mesh, _) = model.print_mesh(&top).unwrap();
+        let (lower, _) = model.print_mesh(&low).unwrap();
+        let g = FaceGroup {
+            id: 1,
+            collection: 0,
+        };
+        let mut groups = vec![g; mesh.faces.len()];
+        let n = mesh.nodes.len();
+        mesh.nodes.extend(lower.nodes);
+        mesh.faces
+            .extend(lower.faces.into_iter().map(|f| f.map(|v| n + v)));
+        groups.resize(
+            mesh.faces.len(),
+            FaceGroup {
+                id: 2,
+                collection: 0,
+            },
+        );
+        let mut script = SupportScript::new("supports");
+        script.add_action(action::AREA).unwrap();
+        script.add_action(action::DELETE).unwrap();
+        script.add_action(action::MODIFY).unwrap().enabled = false;
+        let a = script.add_action(action::BAR_AREA).unwrap();
+        a.face_groups.push(g);
+        a.options.push(ActionOption {
+            id: "bar_area_anchor_distance".into(),
+            enabled: true,
+            attrs: vec![("value".into(), "5".into())],
+        });
+        let serial = a.serial;
+        let output = script
+            .generate(&mesh, BarSupportSettings::default(), &groups)
+            .unwrap();
+        assert_eq!(output.len(), 1);
+        assert_eq!(output[0].0, serial);
+        assert_eq!(output[0].1.nodes.len(), 9 * 64);
+        assert!(output[0].1.nodes.iter().all(|p| p.z >= 1.));
     }
 }

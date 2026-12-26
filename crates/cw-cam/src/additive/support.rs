@@ -1297,13 +1297,17 @@ pub fn overhang_faces(mesh: &Mesh, critical_angle: f64) -> Vec<usize> {
 /// below or to the platform. Bars shorter than `min_height` are dropped.
 #[must_use]
 pub fn generate_bar_supports(mesh: &Mesh, s: &BarSupportSettings) -> Vec<Bar> {
+    bars_on_faces(mesh, s, &overhang_faces(mesh, s.critical_angle))
+}
+
+pub(super) fn bars_on_faces(mesh: &Mesh, s: &BarSupportSettings, faces: &[usize]) -> Vec<Bar> {
     let mut bars = Vec::new();
     let step = s.anchor_distance;
     if step <= 0.0 {
         return bars;
     }
     let mut seen = std::collections::HashSet::new();
-    for f in overhang_faces(mesh, s.critical_angle) {
+    for &f in faces {
         let [a, b, c] = mesh.tri(f);
         let (x0, x1) = (a.x.min(b.x).min(c.x), a.x.max(b.x).max(c.x));
         let (y0, y1) = (a.y.min(b.y).min(c.y), a.y.max(b.y).max(c.y));
