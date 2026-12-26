@@ -2124,6 +2124,7 @@ dependencies = [
  "cw-features",
  "cw-math",
  "cw-render",
+ "cw-translators",
  "regex-lite",
  "serde_json",
  "unicode-properties",

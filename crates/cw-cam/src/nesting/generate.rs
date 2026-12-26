@@ -629,4 +629,46 @@ mod tests {
         assert_eq!(sheets.iter().map(ResultSheet::total_cost).sum::<f64>(), 20.);
         assert!(a.unused_items(0).unwrap().is_empty());
     }
+
+    #[test]
+    fn dxf_keeps_earlier_sheets_and_reads_saved_outlines() {
+        use crate::nesting::dxf::NestDxfExportOptions;
+        use cw_translators::formats::{cad::CadKind, dxf::read_dxf};
+        let mut a = asset();
+        a.manufacture_ready = true;
+        a.studies[0].props.insert("stackSize".into(), 3.);
+        a.generate_study(0);
+        a.sources.clear();
+        let study = &mut a.studies[0];
+        for s in &mut study.nests[0].sheets {
+            s.label = "sheet 1".into();
+        }
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let options = NestDxfExportOptions::create();
+        options.set_directory_path(&dir.to_string_lossy());
+        options
+            .layer_mappings()
+            .item(1)
+            .unwrap()
+            .set_dxf_layer_name("CUT");
+        assert!(study.export_dxf(&options, None).is_err());
+        let files = study.export_dxf(&options, Some(false)).unwrap();
+        assert_eq!(files[1], dir.join("sheet_1_2.dxf"));
+        let (db, _) = read_dxf(&std::fs::read(&files[0]).unwrap()).unwrap();
+        assert_eq!(db.insunits, 4);
+        assert_eq!(db.entities[0].layer, db.find_layer("CUT").unwrap());
+        let CadKind::LwPolyline {
+            vertices, closed, ..
+        } = &db.entities[0].kind
+        else {
+            panic!()
+        };
+        assert!(*closed && vertices.len() == 4);
+        assert!((vertices[0].x - 2.).abs() < 1e-9 && (vertices[0].y - 12.).abs() < 1e-9);
+        study.nests[0].sheets[1].result_file.clear();
+        std::fs::remove_file(&files[0]).unwrap();
+        assert!(study.export_dxf(&options, Some(false)).is_err());
+        assert!(files[0].exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
