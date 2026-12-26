@@ -147,6 +147,46 @@ impl RenderQueue {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Snapshots a design and the requested camera before handing the job
+    /// to the background worker. The caller supplies its monotonic clock.
+    ///
+    /// # Errors
+    /// Invalid image dimensions, unsupported emitters or failed faceting.
+    pub fn render_design(
+        &mut self,
+        manager: &super::RenderManager,
+        bodies: Vec<crate::scene_mesh::SceneBody<'_>>,
+        mut view: super::job_scene::RenderView,
+        request: LocalRenderRequest,
+        now: std::time::Duration,
+    ) -> crate::ApiResult<super::RenderFuture> {
+        let valid = super::rendering::MIN_RENDER_SIDE..=super::rendering::MAX_RENDER_SIDE;
+        if !valid.contains(&request.width)
+            || !valid.contains(&request.height)
+            || view.viewport.0 == 0
+            || view.viewport.1 == 0
+        {
+            return Err(crate::ApiError::bad_call("invalid render dimensions"));
+        }
+        if let Some(camera) = &request.camera {
+            view.eye = camera.eye;
+            view.target = camera.target;
+            view.up = camera.up;
+        }
+        let lights = super::job_scene::scene_lights(&manager.lights)?;
+        let scene = super::job_scene::build(
+            bodies,
+            &manager.scene,
+            &view,
+            request.width as u32,
+            request.height as u32,
+            lights,
+        )
+        .map_err(|e| crate::ApiError::internal(e.to_string()))?;
+        let id = self.submit(scene, request.clone());
+        Ok(super::RenderFuture::new(id, &request, now))
+    }
+
     /// Queues `scene` to render as `request` asks; returns the job's id.
     pub fn submit(&mut self, scene: Scene, request: LocalRenderRequest) -> u64 {
         let id = self.next;

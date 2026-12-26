@@ -1,9 +1,8 @@
 //! Render: scene settings, environments, local background renders, in-canvas rendering and
 //! scene lights. None of these create design-timeline items.
 //!
-//! The model stops at the render request: the ray tracer and the encoder belong to the
-//! application's graphics layer, which receives [`LocalRenderRequest`]s and reports job
-//! status back as [`JobStatus`] records.
+//! [`queue::RenderQueue::render_design`] turns a [`LocalRenderRequest`] into a
+//! background job and returns a [`RenderFuture`] for its status.
 
 pub mod appearance;
 pub mod encode;

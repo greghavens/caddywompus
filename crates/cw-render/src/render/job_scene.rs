@@ -276,3 +276,70 @@ pub fn build(
         tone,
     ))
 }
+
+/// The active point, spot and distant lights in a design's scene.
+///
+/// # Errors
+/// Photometric emitters need their distribution and intensity units resolved
+/// before the tracer can sample them.
+pub fn scene_lights(lights: &super::Lights) -> crate::ApiResult<Vec<Light>> {
+    use crate::enums::LightType;
+    if !lights.is_light_bulb_on() {
+        return Ok(Vec::new());
+    }
+    lights
+        .lights()
+        .iter()
+        .filter(|l| !l.is_suppressed() && l.record().enabled)
+        .map(|l| {
+            let r = l.record();
+            let [red, green, blue, _] = r.emission_color();
+            let intensity = V3::new(red, green, blue) * r.multiplier;
+            let position = v3(r.position);
+            Ok(match r.light_type() {
+                LightType::Point => Light::Point {
+                    position,
+                    intensity,
+                },
+                LightType::Directional => Light::Directional {
+                    direction: v3v(r.direction).normalize(),
+                    irradiance: intensity,
+                },
+                LightType::Spot => Light::Spot {
+                    position,
+                    direction: v3v(r.direction).normalize(),
+                    intensity,
+                    cos_inner: (0.5 * r.spot_cone[0]).cos(),
+                    cos_outer: (0.5 * r.spot_cone[1]).cos(),
+                },
+                LightType::Photometric => {
+                    return Err(crate::ApiError::not_implemented(
+                        "photometric light distribution",
+                    ));
+                }
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::Lights;
+    #[test]
+    fn active_lights_use_world_space_and_the_scene_switches() {
+        let mut lights = Lights::new(true);
+        let id = lights.add_point_light(Point3::new(4., 2., 3.)).unwrap();
+        lights.set_intensity(id, 8.).unwrap();
+        lights.add_spot_light(Point3::ORIGIN, Vector3::Z).unwrap();
+        let traced = scene_lights(&lights).unwrap();
+        let (dir, dist, energy) = traced[0].sample(V3::new(2., 2., 3.)).unwrap();
+        assert_eq!((dir, dist, energy), (V3::new(1., 0., 0.), 2., V3::ONE * 2.));
+        assert!(traced[1].sample(V3::new(0., 0., 1.)).is_some());
+        assert!(traced[1].sample(V3::new(1., 0., 0.)).is_none());
+        lights.set_suppressed(id, true).unwrap();
+        assert_eq!(scene_lights(&lights).unwrap().len(), 1);
+        lights.set_light_bulb_on(false);
+        assert!(scene_lights(&lights).unwrap().is_empty());
+    }
+}
