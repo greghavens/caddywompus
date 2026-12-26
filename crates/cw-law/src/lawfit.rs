@@ -8,7 +8,7 @@ use crate::approx::{Settings, SplineForm, make_approx};
 use crate::build;
 use crate::data::LawData;
 use crate::eval::eval1;
-use crate::fit::RESFIT;
+use crate::fit::{KnotRemoval, RESFIT, law_to_spline};
 use crate::interval::{Interval, RESABS};
 use crate::law::{Kind, Law};
 use crate::lawcur::{Form, LawCurve, end_form};
@@ -65,12 +65,10 @@ pub fn sg_curve_law(
     } else {
         -1.0
     };
-    if 0.0 <= tol && p.version() < CUSTOM_CUR_FROM {
-        return Err(LawError::Unported(
-            "the law curve fit of algorithm versions before 22.0",
-        ));
-    }
     let curve = LawCurve::new(p, chosen, t0, t1)?;
+    if 0.0 <= tol && p.version() < CUSTOM_CUR_FROM {
+        return legacy_fit(p, curve, tol);
+    }
     let mut fit = None;
     let mut fitol = tol_in;
     if 0.0 <= tol {
@@ -79,6 +77,41 @@ pub fn sg_curve_law(
         fit = a.spline;
     }
     Ok(LawFit { curve, fit, fitol })
+}
+
+/// The earlier path refines Bézier spans, then measures the resulting spline
+/// independently at two samples per control point plus the two endpoints.
+fn legacy_fit(p: &mut dyn Problems, curve: LawCurve, tol: f64) -> Result<LawFit> {
+    let (lo, hi) = curve.range();
+    let fit = law_to_spline(p, curve.law(), lo, hi, tol, KnotRemoval::Tolerant)?;
+    let spline = Bs3 {
+        degree: 3,
+        points: fit.points,
+        knots: fit.knots,
+        weights: None,
+        periodic: false,
+    };
+    let intervals = 2 * spline.points.len() + 1;
+    let step = (fit.end - fit.start) / intervals as f64;
+    let mut t = fit.start;
+    let mut worst = 0_f64;
+    for _ in 0..=intervals {
+        let point = crate::frame::position_side(p, curve.law(), t, None)?;
+        let approx = spline.evaluate_sided(t, 0, 0)[0];
+        let d = std::array::from_fn(|i| point[i] - approx[i]);
+        worst = worst.max(cw_geom::kernel::cvec::len_sq(d));
+        t += step;
+    }
+    let form = match curve.form() {
+        Form::Open => SplineForm::Open,
+        Form::Closed => SplineForm::Closed,
+        Form::Periodic => SplineForm::Periodic,
+    };
+    Ok(LawFit {
+        curve,
+        fit: Some((spline, form)),
+        fitol: worst.sqrt(),
+    })
 }
 
 /// A cubic spline in a surface's parameter space.
@@ -137,6 +170,22 @@ mod tests {
     use super::*;
     use crate::parse::str_to_law;
     use crate::problem::Session;
+
+    #[test]
+    fn legacy_fit_uses_refined_spans_and_measures_the_result() {
+        let s = &mut Session::STOP.at_version(CUSTOM_CUR_FROM - 1);
+        let law = str_to_law(b"VEC(X,X^4,0)", &[], s).unwrap().unwrap();
+        let f = sg_curve_law(s, &law, 0., 1., 1e-4).unwrap();
+        let (bs, form) = f.fit.unwrap();
+        assert_eq!(form, SplineForm::Open);
+        assert!(bs.points.len() > 4);
+        assert!(f.fitol > 0. && f.fitol <= 1e-4);
+        for i in 0..=100 {
+            let t = f64::from(i) / 100.;
+            let q = bs.evaluate_sided(t, 0, 0)[0];
+            assert!((q[0] - t).abs() < 1e-4 && (q[1] - t.powi(4)).abs() < 1e-4);
+        }
+    }
 
     #[test]
     fn a_circle_law_is_fitted_within_its_tolerance() {
