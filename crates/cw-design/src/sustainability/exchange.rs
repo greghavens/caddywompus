@@ -292,3 +292,123 @@ pub fn import_history(
     }
     Ok(pending)
 }
+
+const HEADER: [&str; 10] = [
+    "Timestamp",
+    "Mass (kg)",
+    "Impact (kg CO2e)",
+    "Process",
+    "Processing (kg CO2e)",
+    "Material (kg CO2e)",
+    "Transport (kg CO2e)",
+    "Material",
+    "Region",
+    "Overrides",
+];
+
+fn fields(row: &Lookup) -> [String; 10] {
+    let q = &row.quantity;
+    let e = &row.emissions;
+    let process = q.manufacturing_process;
+    let b = e
+        .process_breakdowns
+        .iter()
+        .find(|r| Some(r.manufacturing_process) == process);
+    let number = |v: Option<f64>| v.map_or_else(|| "-".into(), |n| format!("{n:.4}"));
+    let label = PROCESSES
+        .iter()
+        .find(|(p, _)| Some(*p) == process)
+        .map_or("-", |(_, n)| *n);
+    let material = match q.material {
+        Material::Custom => q.custom_material.clone().unwrap_or("-".into()),
+        Material::Unknown => "-".into(),
+        m => material_name(m),
+    };
+    [
+        time(&row.timestamp).map_or_else(
+            || row.timestamp.clone(),
+            |t| t.format("%m/%d/%y %H:%M:%S").to_string(),
+        ),
+        number(Some(q.mass_in_kgs)),
+        format!("{:.5} — {:.5}", e.min_co2e_in_kgs, e.max_co2e_in_kgs),
+        label.into(),
+        number(b.and_then(|r| r.processing_emissions)),
+        number(b.map(|r| r.material_emissions)),
+        number(b.and_then(|r| r.transportation_emissions)),
+        material,
+        q.manufacturing_region.clone().unwrap_or("-".into()),
+        row.was_overriden.clone(),
+    ]
+}
+pub fn history_csv(rows: &[Lookup]) -> String {
+    let mut out = String::new();
+    line(&mut out, HEADER.map(String::from));
+    for row in rows {
+        line(&mut out, fields(row));
+    }
+    out
+}
+pub fn assembly_csv(rows: &[([String; 3], Lookup)]) -> String {
+    let mut out = String::new();
+    line(
+        &mut out,
+        ["First component", "Last component", "Body"]
+            .into_iter()
+            .chain(HEADER)
+            .map(String::from),
+    );
+    for (path, row) in rows {
+        line(&mut out, path.iter().cloned().chain(fields(row)));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn custom_names_validation_and_legacy_encoding() {
+        let mut list = vec![];
+        let data=b"Material Name,CO2 per kg,Resembling,Dens\r\n \"A,B\",1,StainlessSteel,2\r\n\"A,B\",1,ABS,3\r\nBad,101,Steel,5\r\nCaf\xe9,3,Nylon,1\r\n";
+        assert_eq!(import_custom(data, &mut list).unwrap(), Some(3));
+        assert_eq!(list[0].name, "A,B");
+        assert_eq!(list[0].most_resembling_material, Material::Steel);
+        assert_eq!(list[1].name, "A,B (1)");
+        assert_eq!(list[2].name, "Café");
+        let mut restored = vec![];
+        import_custom(custom_csv(&list).as_bytes(), &mut restored).unwrap();
+        assert_eq!(restored, list);
+        assert_eq!(import_custom(b"", &mut restored).unwrap(), None);
+        assert!(import_custom(b"name,co2e,material,unknown", &mut restored).is_err());
+    }
+    #[test]
+    fn history_deduplication_and_assembly() {
+        let now = time("2026-01-01T01:02:03").unwrap();
+        let input = "a,b,c,d,e,f,g,h,i,j\ninvalid,1.5,1 — 5,CNC Milling,1,,3,-,North America,Recycling Stock\n,1.5000001,1-5,x,,,,,,\nshort\n,3,< 0.01,-,,,,,,";
+        let data = import_history(input.as_bytes(), &[], now).unwrap();
+        assert_eq!(data.len(), 2);
+        assert_eq!(
+            data[0].quantity.manufacturing_type.as_deref(),
+            Some("Subtractive")
+        );
+        assert_eq!(data[0].quantity.custom_material.as_deref(), Some("-"));
+        assert_eq!(data[0].was_overriden, "['Stock', 'Recycling_Policy']");
+        assert_eq!(data[1].emissions.max_co2e_in_kgs, 0.009);
+        assert_eq!(range("-5"), (0., 0.));
+        let text = history_csv(&data);
+        assert!(
+            import_history(text.as_bytes(), &data, now)
+                .unwrap()
+                .is_empty()
+        );
+        let restored = import_history(text.as_bytes(), &[], now).unwrap();
+        assert_eq!(restored[0].timestamp, data[0].timestamp);
+        let text = assembly_csv(&[(
+            ["Root".into(), "End".into(), "Body, 1".into()],
+            data[0].clone(),
+        )]);
+        let rows = read(text.as_bytes(), false).unwrap();
+        assert_eq!(rows[1].len(), 13);
+        assert_eq!(rows[1][2], "Body, 1");
+    }
+}
