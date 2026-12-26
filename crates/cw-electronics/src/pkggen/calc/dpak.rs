@@ -173,7 +173,7 @@ impl Calculator for Dpak {
         Ok(format!(
             "TO{}P{}X{}-{}{suffix}",
             (u.f("verticalPinPitch")? * 1000.) as i64,
-            (self.span()? * 1000.) as i64,
+            (self.span()? * 1000.).round() as i64,
             (u.f("bodyHeightMax")? * 1000.) as i64,
             self.pins()?
         ))
