@@ -86,7 +86,28 @@ pub(super) fn plan(
     } else {
         plane.unit_normal()
     };
-    let boundary = crate::body_ops::face_outer_polyline(body, *face).ok_or(MISSED)?;
+    // Internal seams between selected pieces of the same plane do not
+    // bound the emboss. Grow the clipping face in adjacency order, leaving
+    // the original target available for the boolean.
+    let mut selected = if state.is_tangent_chain {
+        crate::topology_query::tangent_chain(body.topology(), &state.input_faces)
+    } else {
+        state.input_faces.clone()
+    };
+    selected.retain(|id| id != face);
+    let mut joined = None;
+    while let Some((i, merged)) = selected.iter().enumerate().find_map(|(i, &next)| {
+        joined
+            .as_ref()
+            .unwrap_or(body)
+            .merge_faces(*face, next)
+            .map(|b| (i, b))
+    }) {
+        joined = Some(merged);
+        selected.remove(i);
+    }
+    let boundary = crate::body_ops::face_outer_polyline(joined.as_ref().unwrap_or(body), *face)
+        .ok_or(MISSED)?;
     let mut result = body.clone();
     let op = if depth > 0. {
         BooleanType::Union

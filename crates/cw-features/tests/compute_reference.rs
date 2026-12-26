@@ -3956,6 +3956,58 @@ mod emboss_compute {
         (c, id)
     }
     #[test]
+    fn emboss_crosses_a_split_plane_with_selected_or_tangent_faces() {
+        use cw_features::body_ops::face_outer_polyline;
+        use cw_features::extent::PlaneId;
+        use cw_features::split::{SplitFaceFeatures, SplitTool, SplitToolSource};
+        use cw_geom::Plane;
+        for chain in [false, true] {
+            let mut c = Component::new();
+            let body = std_box();
+            let tops = |b: &BRepBody| {
+                b.faces()
+                    .into_iter()
+                    .filter(|f| {
+                        face_outer_polyline(b, *f).is_some_and(|p| p.iter().all(|q| q.z == 2.))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let top = tops(&body);
+            c.register_body_geometry(BodyId::new(0), body);
+            c.register_plane_geometry(
+                PlaneId::new(1),
+                Plane::create(Point3::ORIGIN, Vector3::X).unwrap(),
+            );
+            let mut split = SplitFaceFeatures::create_input(
+                top,
+                SplitToolSource::Entity(SplitTool::ConstructionPlane(PlaneId::new(1))),
+                true,
+            );
+            cw_features::add_split_face(&mut c, &mut split).unwrap();
+            let mut faces = tops(c.body_geometry(BodyId::new(0)).unwrap());
+            assert_eq!(faces.len(), 2);
+            if chain {
+                faces.truncate(1);
+            }
+            let profile = c.add_profile(ProfileGeometry {
+                normal: Vector3::Z,
+                origin: Point3::ORIGIN,
+                shape: polygon(&[(-1., -0.5), (1., -0.5), (1., 0.5), (-1., 0.5)]),
+            });
+            let mut input =
+                EmbossFeatures::create_input(&c, vec![profile], faces, ValueInput::Real(0.2))
+                    .unwrap();
+            input.set_is_tangent_chain(chain);
+            add_emboss(&mut c, &input).unwrap();
+            let m = bodies(&c)[0].1;
+            assert!(
+                (m.volume - 32.4).abs() < TOL && (m.area - 65.2).abs() < TOL,
+                "chain={chain} {m:?}"
+            );
+        }
+    }
+
+    #[test]
     fn rotated_corner_and_depth_edits() {
         let l = polygon(&[
             (0., 0.),
