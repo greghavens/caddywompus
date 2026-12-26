@@ -130,6 +130,9 @@ impl ConstraintSystem {
                     Some(code::POINT_ON_LINE | code::SIGNED_POINT_LINE | code::POINT_LINE) => {
                         self.place_on_line(b, id, &c)
                     }
+                    Some(code::SYMMETRIC_POINTS | code::EQUAL_POINT_LINE) => {
+                        self.place_by_equal_distance(b, id, &c)
+                    }
                     Some(code::COINCIDENT) => self.place_by_pin(b, id, &c),
                     Some(code::ANGLE) => self.place_by_angle(b, id, &c),
                     _ => Placed::Undecided,
@@ -147,6 +150,86 @@ impl ConstraintSystem {
             }
         }
         status
+    }
+
+    /// With the other point and both lines held, equal distances reduce
+    /// to a single offset. A symmetry stores both orders of the pair.
+    fn place_by_equal_distance(&mut self, b: usize, id: usize, c: &Constraint2D) -> Placed {
+        use crate::constraints::BodyPair;
+        let piece = if matches!(c, Constraint2D::MirroredPoints { .. }) {
+            let Some(piece) = self.prepared.get(&id).and_then(|p| {
+                p.pieces.iter().find_map(|(_, piece)| match piece {
+                    Constraint2D::EqualPointLineDistances { point1_body, .. }
+                        if *point1_body == b =>
+                    {
+                        Some(piece)
+                    }
+                    _ => None,
+                })
+            }) else {
+                return Placed::Undecided;
+            };
+            piece
+        } else {
+            c
+        };
+        let Constraint2D::EqualPointLineDistances {
+            point1,
+            point1_body,
+            line1a,
+            line1b,
+            line1_body,
+            point2,
+            point2_body,
+            line2a,
+            line2b,
+            line2_body,
+            absolute,
+            ..
+        } = *piece
+        else {
+            return Placed::Undecided;
+        };
+        let mut own = (point1_body, point1, line1_body, line1a, line1b);
+        let mut other = (point2_body, point2, line2_body, line2a, line2b);
+        if other.0 == b {
+            std::mem::swap(&mut own, &mut other);
+        }
+        if own.0 != b || other.0 == b || own.2 == b || other.2 == b {
+            return Placed::Undecided;
+        }
+        let a = self.world_point(other.2, other.3);
+        let d = self.world_point(other.2, other.4).minus(a);
+        if d.len() <= self.tol.linear_tolerance() {
+            return Placed::Undecided;
+        }
+        let value = d.unit().cross(self.world_point(other.0, other.1).minus(a));
+        let (point_body, point, line_body, line1, line2) = own;
+        let geom = BodyPair {
+            body_a: Some(point_body),
+            body_b: Some(line_body),
+        };
+        let offset = if absolute {
+            Constraint2D::PointLineDistance {
+                geom,
+                point,
+                point_body,
+                line1,
+                line1_body: line_body,
+                line2,
+                line2_body: line_body,
+                value,
+            }
+        } else {
+            Constraint2D::SignedPointLineDistance {
+                geom,
+                point,
+                line1,
+                line2,
+                value,
+            }
+        };
+        self.place_on_line(b, id, &offset)
     }
 
     /// Project the moving point or line along the line normal. A second
@@ -550,6 +633,38 @@ mod tests {
     use super::*;
     use crate::constraints::{BodyPair, Local};
     use crate::rigid::RigidBody;
+    #[test]
+    fn changed_symmetry_offset_moves_only_the_later_point() {
+        let mut s = ConstraintSystem::new();
+        for id in 0..3 {
+            let mut body = RigidBody::new(id, 0., 0., 0.);
+            body.set_grounded(id == 2);
+            s.add_body(body);
+        }
+        let h = s
+            .add_constraint(Constraint2D::MirroredPoints {
+                geom: BodyPair {
+                    body_a: Some(0),
+                    body_b: Some(1),
+                },
+                local1: Local::pt(1., 0.5),
+                local2: Local::pt(-1., 0.),
+                line1: Local::pt(0., 0.),
+                line2: Local::pt(0., 1.),
+                line1_body: 2,
+                line2_body: 2,
+                value: 0.,
+            })
+            .unwrap();
+        s.set_value(h.id, 0.5).unwrap();
+        assert_eq!(s.solve().unwrap().iterations, 0);
+        for (id, x) in [(0, 0.), (1, -0.5)] {
+            let body = s.body(id).unwrap();
+            assert_eq!((body.x, body.y, body.angle), (x, 0., 0.));
+        }
+        assert!(s.everything_met());
+    }
+
     #[test]
     fn unsigned_distance_preserves_side_for_a_moving_line_or_point() {
         for moving in [0, 1] {
