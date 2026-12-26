@@ -313,3 +313,117 @@ impl<F: FnMut(&Path) -> CamResult<()>> SetupSheetHost for LocalSetupSheetHost<F>
         (self.viewer)(path)
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::{
+        enums::{OperationTypes, SetupSheetFormats::HTMLFormat},
+        model::InMemoryModel,
+        tool::ToolType,
+    };
+    use cw_math::Point3;
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    #[test]
+    fn post_selected_paths_and_keep_last_sheet_on_failure() {
+        let tmp = Stage::new(&std::env::temp_dir()).unwrap();
+        let folder = &tmp.0;
+        let engine = folder.join("engine");
+        fs::write(
+            &engine,
+            r#"#!/bin/sh
+while [ "$#" -gt 3 ]; do shift; done
+test -f "$1" && test -s "$2" && cp "$2" "$3"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&engine, fs::Permissions::from_mode(0o700)).unwrap();
+        let output = folder.join("1001.html");
+        let opened = std::cell::Cell::new(0);
+        let mut host = LocalSetupSheetHost {
+            engine,
+            posts: folder.clone(),
+            viewer: |p: &Path| {
+                assert_eq!(p, output);
+                assert!(p.is_file());
+                opened.set(opened.get() + 1);
+                Ok(())
+            },
+        };
+        let mut model = InMemoryModel::new();
+        let body = model.add_box_body("body", Point3::new(0., 0., 0.), Point3::new(10., 6., 2.));
+        let mut doc = CamDocument::new();
+        let mut input = doc.create_setup_input(OperationTypes::MillingOperation);
+        input.models = vec![body];
+        let setup = doc.add_setup(input).unwrap();
+        let mut input = doc.create_operation_input("face").unwrap();
+        let mut tool = Tool::new("tool", ToolType::FlatEndMill);
+        tool.geometry.cutter_diameter = 1.25;
+        input.set_tool(tool);
+        let op = doc.add_operation(setup, input, &model).unwrap();
+        assert!(
+            !doc.generate_all_setup_sheets(HTMLFormat, folder, true, &mut host)
+                .unwrap()
+        );
+        doc.generate_toolpath(&[setup], &model).unwrap();
+        fs::write(folder.join("setup-sheet.cps"), "").unwrap();
+        assert!(
+            doc.generate_all_setup_sheets(HTMLFormat, folder, true, &mut host)
+                .is_err()
+        );
+        fs::write(folder.join("setup-sheet.css"), "").unwrap();
+        assert!(
+            doc.generate_setup_sheet(&[setup, op], HTMLFormat, folder, true, &mut host)
+                .unwrap()
+        );
+        let bytes = fs::read(&output).unwrap();
+        let records = crate::nci::read(&bytes).unwrap();
+        assert_eq!(
+            records
+                .iter()
+                .filter(|r| matches!(r, Record::Section))
+                .count(),
+            1
+        );
+        assert!(
+            records
+                .iter()
+                .any(|r| matches!(r,Record::Tool(t) if t.core.cutter_diameter==12.5))
+        );
+        let path = doc.toolpath(op).unwrap();
+        assert!(
+            records.iter().any(
+                |r| matches!(r,Record::Rapid{end,..} if *end==path.start.map(|v|(v*10.) as f32))
+            )
+        );
+        assert!(
+            records
+                .iter()
+                .any(|r| matches!(r,Record::Linear{feed,..} if *feed>0.))
+        );
+        assert!(
+            doc.generate_all_setup_sheets(HTMLFormat, folder, false, &mut host)
+                .unwrap()
+        );
+        host.engine = "/bin/false".into();
+        assert!(
+            !doc.generate_all_setup_sheets(HTMLFormat, folder, true, &mut host)
+                .unwrap()
+        );
+        assert_eq!(fs::read(output.as_path()).unwrap(), bytes);
+        assert_eq!(opened.get(), 1);
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 4);
+        doc.set_parameter_expression(setup, "job_programName", "'../unsafe'")
+            .unwrap();
+        assert!(
+            doc.generate_all_setup_sheets(HTMLFormat, folder, true, &mut host)
+                .is_err()
+        );
+        doc.set_suppressed(op, true).unwrap();
+        assert!(
+            !doc.generate_all_setup_sheets(HTMLFormat, folder, true, &mut host)
+                .unwrap()
+        );
+    }
+}
