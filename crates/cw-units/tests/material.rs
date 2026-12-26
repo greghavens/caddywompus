@@ -25,7 +25,8 @@ fn table_sizes() {
     let no_symbol = material::units()
         .filter(|u| u.symbols().next().is_none())
         .count();
-    assert_eq!(no_symbol, 130);
+    // Every unit has at least its long name, except the metric ton.
+    assert_eq!(no_symbol, 1);
     let total: u32 = material::groups().map(|g| g.unit_count()).sum();
     assert_eq!(total, 835);
 }
@@ -99,42 +100,65 @@ fn golden_factors() {
 fn symbols() {
     let inch = material::unit(INCH).unwrap();
     assert_eq!(inch.symbol_count(), 10);
+    // Kind 1 is the long name.
+    assert_eq!(inch.symbol(1), Some(SymText::Text("inch")));
     assert_eq!(inch.symbol(2), Some(SymText::Text("in")));
     assert_eq!(inch.symbol(4), Some(SymText::Text("″")));
     assert_eq!(inch.symbol(5), Some(SymText::Pattern("x′x″")));
-    assert_eq!(inch.symbol(1), None);
     let ids: Vec<_> = material::unit_symbols(INCH).collect();
     assert_eq!(ids.len(), 10);
     assert_eq!(ids[0], (1 << 20) | INCH);
     assert_eq!(ids[9], (10 << 20) | INCH);
-    // CO2 units start at kind 1.
+    // Meter: its long name, then `m`.
+    let meter = material::unit(METER).unwrap();
+    assert_eq!(meter.symbol_count(), 2);
+    assert_eq!(meter.symbol(1), Some(SymText::Text("meter")));
+    // CO2 units list a text of their own at kind 1.
     let co2 = material::unit(0x4a001).unwrap();
     assert_eq!(co2.symbol(1), Some(SymText::Text("kgCO₂e/m")));
-    // Keys without en-US text.
+    // Catalog texts.
     assert_eq!(
         material::unit(DEGREE).unwrap().symbol(2),
-        Some(SymText::Untranslated("degree_sym"))
+        Some(SymText::Text("°"))
     );
     assert_eq!(
         material::unit(0x21015).unwrap().symbol(2),
-        Some(SymText::Untranslated("torr_sym"))
+        Some(SymText::Text("Torr"))
     );
     assert_eq!(
         material::unit(0x2036).unwrap().symbol(3),
-        Some(SymText::Untranslated("mil_sweden_norway"))
+        Some(SymText::Text("mil (Sweden and Norway)"))
     );
-    // The survey-foot symbol row carries the crate-owned identifier of its display text.
+    assert_eq!(
+        material::unit(0x26002).unwrap().symbol(3),
+        Some(SymText::Text("㏀"))
+    );
     assert_eq!(
         material::unit(0x201c).unwrap().symbol(2),
-        Some(SymText::Key("ft_us_survey"))
+        Some(SymText::Text("ft (U.S. Survey)"))
+    );
+    assert_eq!(
+        material::unit(0x201c).unwrap().symbol(1),
+        Some(SymText::Text("foot (U.S. Survey)"))
     );
     assert_eq!(
         material::symbol_text((2 << 20) | METER),
         Some(SymText::Text("m"))
     );
-    // No symbol at all.
-    assert_eq!(material::unit(0x202b).unwrap().symbol_count(), 0);
-    assert_eq!(material::unit_symbols(0x202b).count(), 0);
+    // A unit without catalog symbols still has its long name.
+    let cable = material::unit(0x202b).unwrap();
+    assert_eq!(cable.symbol_count(), 1);
+    assert_eq!(cable.symbol(1), Some(SymText::Text("cable")));
+    // The metric ton has no symbols at all.
+    assert_eq!(material::unit(0x502c).unwrap().symbol_count(), 0);
+    assert_eq!(material::unit_symbols(0x502c).count(), 0);
+    // The unitless unit shows nothing at kind 1 and parses from its long name.
+    let unitless = material::unit(material::UNITLESS).unwrap();
+    assert_eq!(unitless.symbol(1), Some(SymText::Hidden("unitless")));
+    assert_eq!(unitless.symbol(1).unwrap().as_str(), "");
+    assert_eq!(unitless.symbol(1).unwrap().parse_str(), "unitless");
+    let total: usize = material::units().map(|u| u.symbols().count()).sum();
+    assert_eq!(total, material::SYMBOL_COUNT);
 }
 
 #[test]
@@ -154,11 +178,13 @@ fn id_predicates_are_exact_bit_tests() {
 
     assert!(!is_unit_symbol(0x2001));
     assert!(is_unit_symbol((2 << 20) | METER));
-    assert!(!is_unit_symbol((1 << 20) | METER)); // kind 1 is not in the catalog for the metre
+    assert!(is_unit_symbol((1 << 20) | METER)); // kind 1 is the long name
     assert!(is_unit_symbol((1 << 20) | 0x4a001));
     assert!(is_unit_symbol((10 << 20) | INCH));
     assert!(!is_unit_symbol((11 << 20) | INCH));
     assert!(!is_unit_symbol((2 << 20) | 0x202b));
+    assert!(is_unit_symbol((1 << 20) | 0x202b));
+    assert!(!is_unit_symbol((1 << 20) | 0x502c));
 }
 
 #[test]
@@ -532,7 +558,7 @@ fn unit_formatting() {
     s.clear();
     f.set_symbol_formatting_string((2 << 20) | METER, "metres");
     f.format(1.0, METER, 0, &mut s).unwrap();
-    assert_eq!(s, "1.00 metres");
+    assert_eq!(s, "1.00metres");
     s.clear();
     assert_eq!(f.format(1.0, 0x9999, 0, &mut s), Err(ErrorCode::NotFound));
     assert_eq!(
@@ -623,9 +649,12 @@ fn parse_string_override() {
     let mut f = UnitsFormatter::default();
     f.set_symbol_parsing_string((2 << 20) | METER, "metre");
     assert_eq!(f.parse("2 metre", METER).unwrap(), 2.0);
-    assert_eq!(f.parse("2 m", METER), Err(ErrorCode::ParseFailure));
+    assert_eq!(f.parse("2 m", METER), Ok(2.0));
     assert_eq!(f.symbol_parsing_string((2 << 20) | METER), Ok("metre"));
-    assert_eq!(f.symbol_parsing_string((2 << 20) | FOOT), Ok("ft"));
+    assert_eq!(
+        f.symbol_parsing_string((2 << 20) | FOOT),
+        Err(ErrorCode::NotFound)
+    );
 }
 
 #[test]
@@ -634,23 +663,23 @@ fn pattern_formatting() {
     let mut s = String::new();
     f.set_default_symbol(INCH, (5 << 20) | INCH);
     f.format(63.25, INCH, 0, &mut s).unwrap();
-    assert_eq!(s, "5′3.25″");
+    assert_eq!(s, "5'3.25\"");
     s.clear();
     f.set_default_symbol(INCH, (7 << 20) | INCH);
     f.format(63.25, INCH, 0, &mut s).unwrap();
-    assert_eq!(s, "5′3 1/4″");
+    assert_eq!(s, "5'3 1/4\"");
     s.clear();
     f.set_default_symbol(INCH, (10 << 20) | INCH);
     f.format(3.5, INCH, 0, &mut s).unwrap();
-    assert_eq!(s, "3-1/2″");
+    assert_eq!(s, "3-1/2\"");
     s.clear();
     f.set_default_symbol(DEGREE, (4 << 20) | DEGREE);
     f.format(45.5, DEGREE, 0, &mut s).unwrap();
-    assert_eq!(s, "45°30′0.00″");
+    assert_eq!(s, "45°30'");
     s.clear();
     f.set_default_symbol(DEGREE, (5 << 20) | DEGREE);
     f.format(135.0, DEGREE, 0, &mut s).unwrap();
-    assert_eq!(s, "S 45°0′0.00″ E");
+    assert_eq!(s, "N 45°0' W");
     s.clear();
     f.set_numeric_format(NumberFormat::Fraction);
     f.format_number(-2.375, 0, &mut s).unwrap();
@@ -658,17 +687,11 @@ fn pattern_formatting() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
-fn kind_one_symbol_display_matches_fusion() {
-    // In this crate, on the parse side, a bare number parses to a value (recorded parse
-    // statuses and values), and a failing parse-symbol check makes the parser fail.
-    // The display fallback to the global name for units whose catalog starts at kind 2 is not
-    // established. Format a metre value with no default symbol set; this port shows the global name
-    // for the kind-1 symbol. Compare with the reference formatter's output in a harness.
+fn kind_one_uses_display_name() {
     let f = UnitsFormatter::default();
     let mut s = String::new();
     f.format(1.0, METER, 0, &mut s).unwrap();
-    assert_eq!(s, "1.00 Meter");
+    assert_eq!(s, "1.00 meter");
 }
 
 #[test]
@@ -695,44 +718,25 @@ fn number_post_processing_matches_fusion() {
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
-fn parse_edge_cases_match_fusion() {
-    // Empty text fails with the parse error; a bare number parses to a value
-    // (recorded parse statuses and values); ambiguous symbols
-    // resolve dimension-driven. The first-in-table-order fallback, sign-at-start-only,
-    // segment summing and whitespace trim remain unconfirmed.
-    // Parse with empty text, a bare negative number and ambiguous symbols (″ for inch, arc
-    // second and second), and record the status and out value.
+fn parse_empty_and_negative() {
     let f = UnitsFormatter::default();
     assert_eq!(f.parse("", METER), Err(ErrorCode::ParseFailure));
     assert_eq!(f.parse("-5", METER).unwrap(), -5.0);
 }
 
 #[test]
-#[ignore = "needs differential confirmation"]
-fn missing_symbol_text_display() {
-    // Four catalog keys have no en-US text (degree_sym kind 2 of 0x8002, torr_sym kind 2 of
-    // 0x21015, mil_sweden_norway kind 3 of 0x2036 and k_omega_one_char kind 3 of 0x26002).
-    // The reference's display for these four is open. This port displays and parses
-    // a crate-owned identifier for each. Record the reference's formatting and parsing of these
-    // units in a harness.
-    let f = UnitsFormatter::default();
-    assert_eq!(
-        f.symbol_formatting_string((2 << 20) | DEGREE).unwrap(),
-        "degree_sym"
-    );
-    assert_eq!(
-        f.symbol_formatting_string((2 << 20) | 0x21015).unwrap(),
-        "torr_sym"
-    );
-    assert_eq!(
-        f.symbol_formatting_string((3 << 20) | 0x2036).unwrap(),
-        "mil_sweden_norway"
-    );
-    assert_eq!(
-        f.symbol_formatting_string((3 << 20) | 0x26002).unwrap(),
-        "k_omega_one_char"
-    );
+fn bearings_round_trip() {
+    let mut f = UnitsFormatter::default();
+    f.set_default_symbol(DEGREE, (5 << 20) | DEGREE);
+    for a in [-135., -90., -45., 0., 45., 90., 135., 180.] {
+        let mut s = String::new();
+        f.format(a, DEGREE, 0, &mut s).unwrap();
+        assert!((f.parse(&s, DEGREE).unwrap() - a).abs() < 1e-10, "{s}");
+    }
+    assert!(f.parse("N 91° E", DEGREE).is_err());
+    assert!(f.parse("1/0′", INCH).is_err());
+    assert!(f.parse("1 (m^2)^2147483647", METER).is_err());
+    assert!((f.parse("-1°2'3\"", DEGREE).unwrap() + 1. + 2. / 60. + 3. / 3600.).abs() < 1e-10);
 }
 
 #[test]
@@ -827,18 +831,17 @@ fn bounded_buffer_has_no_hidden_cap() {
 }
 
 #[test]
-fn catalog_key_symbols_display_and_parse_as_their_key() {
+fn qualified_symbols_display_and_parse_as_their_text() {
     let mut f = UnitsFormatter::default();
     let survey_foot = 0x201c;
     let sym = (2 << 20) | survey_foot;
     f.set_default_symbol(survey_foot, sym);
     let mut s = String::new();
     f.format(1.0, survey_foot, 0, &mut s).unwrap();
-    assert_eq!(s, "1.00 ft_us_survey");
+    assert_eq!(s, "1.00 ft (U.S. Survey)");
     assert_eq!(f.parse(&s, survey_foot).unwrap(), 1.0);
 }
 
-/// The text up to the first NUL code unit, as the display-name writers terminate their output.
 fn wide(buf: &[u16]) -> String {
     let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     String::from_utf16_lossy(&buf[..end])

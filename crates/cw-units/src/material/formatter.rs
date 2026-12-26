@@ -14,16 +14,51 @@ use super::number::{
     NumberFormat, NumberStyle, RAW_CAPACITY, StackBuf, c_printf, format_uses_grouping, post_process,
 };
 use super::patterns::{self, Pattern};
-use super::{DEGREE_ID, DIMENSIONLESS_TAG, DimTag, symbol_rows, unit, unit_index, unit_rows};
+use super::{DIMENSIONLESS_TAG, DimTag, symbol_rows, unit, unit_index, unit_rows};
 
 /// Bit 0 of the formatting flags: render with zero decimals instead of the formatter's
 /// precision.
 pub const FLAG_ZERO_PRECISION: u32 = 1;
 
-/// Text placed between a formatted number and its unit symbol. The material engine's scope
-/// decision: a single space — no material-formatter reference capture exists (the recorded
-/// single-space outputs belong to the parameter engine; UNCERTAIN.md item 20).
+/// Text placed between a formatted number and its unit symbol, except for the symbols listed
+/// in [`ATTACHED_SYMBOLS`].
 pub const VALUE_SYMBOL_SEPARATOR: &str = " ";
+
+/// Symbols written directly after the number, as `(unit id, symbol kind)`: the inch, foot,
+/// minute and second marks, the degree sign, the one-letter grad and radian, the arc minute
+/// and second marks, the degree-sign temperatures and temperature rates, and the empty
+/// unitless symbol.
+pub const ATTACHED_SYMBOLS: [(u32, u32); 23] = [
+    (0x1001, 1),
+    (0x2016, 4),
+    (0x2017, 3),
+    (0x2018, 3),
+    (0x2019, 3),
+    (0x201a, 3),
+    (0x201b, 3),
+    (0x201c, 3),
+    (0x8001, 4),
+    (0x8002, 2),
+    (0x8004, 3),
+    (0x8008, 5),
+    (0x8009, 3),
+    (0x2a002, 2),
+    (0x2a002, 4),
+    (0x2a003, 2),
+    (0x2a003, 4),
+    (0x2a004, 2),
+    (0x2a004, 3),
+    (0x2b001, 2),
+    (0x2b002, 2),
+    (0x2c001, 4),
+    (0x2c016, 3),
+];
+
+/// Whether a catalog symbol is written without the value-symbol separator.
+#[must_use]
+pub fn symbol_is_attached(symbol: SymbolId) -> bool {
+    ATTACHED_SYMBOLS.contains(&(symbol & 0xfffff, symbol >> 20))
+}
 
 /// Maximum number of parse symbols one input may produce.
 const MAX_TOKENS: usize = 64;
@@ -261,16 +296,16 @@ impl UnitsFormatter {
         }
     }
 
-    /// The display string of a symbol: the override if one is set, else the catalog text.
+    /// The display override of a symbol.
     ///
     /// # Errors
-    /// [`ErrorCode::NotFound`] when the symbol is neither overridden nor in the catalog.
+    /// [`ErrorCode::NotFound`] when no override is set for the symbol; the catalog text is
+    /// never returned here.
     pub fn symbol_formatting_string(&self, symbol: SymbolId) -> Result<&str, ErrorCode> {
-        if let Some((_, s)) = self.formatting_strings.iter().find(|(id, _)| *id == symbol) {
-            return Ok(s);
-        }
-        super::symbol_text(symbol)
-            .map(|t| t.as_str())
+        self.formatting_strings
+            .iter()
+            .find(|(id, _)| *id == symbol)
+            .map(|(_, s)| s.as_str())
             .ok_or(ErrorCode::NotFound)
     }
 
@@ -279,21 +314,20 @@ impl UnitsFormatter {
         set_override(&mut self.formatting_strings, symbol, text);
     }
 
-    /// The parse string of a symbol: the override if one is set, else the catalog text.
+    /// The parse override of a symbol.
     ///
     /// # Errors
-    /// [`ErrorCode::NotFound`] when the symbol is neither overridden nor in the catalog.
+    /// [`ErrorCode::NotFound`] when no override is set for the symbol; the catalog text is
+    /// never returned here.
     pub fn symbol_parsing_string(&self, symbol: SymbolId) -> Result<&str, ErrorCode> {
-        if let Some((_, s)) = self.parsing_strings.iter().find(|(id, _)| *id == symbol) {
-            return Ok(s);
-        }
-        super::symbol_text(symbol)
-            .map(|t| t.as_str())
+        self.parsing_strings
+            .iter()
+            .find(|(id, _)| *id == symbol)
+            .map(|(_, s)| s.as_str())
             .ok_or(ErrorCode::NotFound)
     }
 
-    /// Overrides the parse string of a symbol: the catalog text no longer parses as this
-    /// symbol, `text` does.
+    /// Adds a parse string for a symbol. The catalog text keeps parsing as the symbol too.
     pub fn set_symbol_parsing_string(&mut self, symbol: SymbolId, text: &str) {
         set_override(&mut self.parsing_strings, symbol, text);
     }
@@ -364,47 +398,92 @@ impl UnitsFormatter {
         format: NumberFormat,
         flags: u32,
     ) -> core::fmt::Result {
+        self.write_number_p(out, value, format, self.precision(flags))
+    }
+
+    /// Writes `value` in `format` at `precision` decimals (the fraction format reads the
+    /// precision as the power of two of its denominator). A negative zero is written as +0.
+    fn write_number_p<W: core::fmt::Write>(
+        &self,
+        out: &mut W,
+        value: f64,
+        format: NumberFormat,
+        precision: u32,
+    ) -> core::fmt::Result {
         let v = if value == 0.0 { 0.0 } else { value };
-        let precision = self.precision(flags);
         let Some(letter) = format.conversion_letter() else {
-            return self.write_fraction(out, v, precision);
+            let den = 2f64.powi(precision as i32);
+            return self.write_fraction(
+                out,
+                away_from_zero(v, 0.5 / den),
+                den,
+                " ",
+                "",
+                NumberFormat::Number,
+            );
         };
         let mut raw = StackBuf::<RAW_CAPACITY>::new();
         c_printf(&mut raw, v, letter, precision as usize)?;
         post_process(out, raw.as_str(), &self.style(format))
     }
 
-    fn write_sign<W: core::fmt::Write>(&self, out: &mut W, negative: bool) -> core::fmt::Result {
-        if negative {
-            if self.include_negative_sign_in_number {
-                out.write_str(&self.negative_sign)?;
-            }
-        } else if self.include_positive_sign_in_number {
-            out.write_str(&self.positive_sign)?;
+    /// Writes a whole number of a mixed layout in the current numeric format with no decimals;
+    /// `negative_zero` writes a zero as `-0`.
+    fn write_whole<W: core::fmt::Write>(
+        &self,
+        out: &mut W,
+        x: f64,
+        negative_zero: bool,
+    ) -> core::fmt::Result {
+        if negative_zero && x == 0.0 {
+            out.write_str(&self.negative_sign)?;
         }
-        Ok(())
+        self.write_number_p(out, x, self.numeric_format, 0)
     }
 
+    /// Writes an already shifted value as `whole sep num/den` followed by `mark`: the whole
+    /// part is truncated and the numerator truncated to sixteenths (or whatever `den` is), then
+    /// reduced by powers of two. A whole-only value is written as the whole number and `mark`;
+    /// a value below one has no whole part and carries its sign on the numerator.
     fn write_fraction<W: core::fmt::Write>(
         &self,
         out: &mut W,
         v: f64,
-        precision: u32,
+        den: f64,
+        sep: &str,
+        mark: &str,
+        whole_format: NumberFormat,
     ) -> core::fmt::Result {
-        let den = patterns::fraction_denominator(precision);
-        let (whole, num, d) = patterns::split_fraction(v.abs(), den);
-        self.write_sign(out, v < 0.0 && (whole != 0 || num != 0))?;
-        patterns::write_mixed(out, whole, num, d, " ", &self.native_digits)
+        let whole = v.trunc();
+        let mut num = ((v - whole) * den).trunc();
+        let mut den = den;
+        if num == 0.0 || whole != 0.0 {
+            self.write_number_p(out, whole, whole_format, 0)?;
+            if num == 0.0 {
+                return out.write_str(mark);
+            }
+            out.write_str(sep)?;
+        }
+        if whole < 0.0 && num < 0.0 {
+            num = -num;
+        }
+        while num % 2.0 == 0.0 && den > 1.0 {
+            num /= 2.0;
+            den /= 2.0;
+        }
+        self.write_number_p(out, num, NumberFormat::Number, 0)?;
+        out.write_char('/')?;
+        self.write_number_p(out, den, NumberFormat::Number, 0)?;
+        out.write_str(mark)
     }
 
     /// Formats `value` (expressed in `unit_id`) with the unit's symbol, appending to `out`.
     ///
-    /// The symbol is the unit's default symbol if set, else symbol kind 1. A symbol without
-    /// catalog text displays as the unit's global name. Pattern symbols (feet-inch,
-    /// degree-minute-second, bearings) render the value in their layout. In this crate, on
-    /// the parse side a bare number parses to a value (recorded parse statuses and values),
-    /// and a failing parse-symbol check makes the parser fail; the
-    /// display-side fallback to the global name is not established (UNCERTAIN.md item 17).
+    /// The symbol is the unit's default symbol if set, else symbol kind 1 (the unit's long
+    /// name). A user formatting override is written literally right after the number. A
+    /// catalog symbol is written after one space, or directly after the number when it is one
+    /// of the [`ATTACHED_SYMBOLS`]. Pattern symbols (feet-inch, degree-minute-second,
+    /// bearings) render the value in their own layout.
     ///
     /// # Errors
     /// [`ErrorCode::NotFound`] for an unknown unit; [`ErrorCode::ParseFailure`] when the
@@ -419,17 +498,21 @@ impl UnitsFormatter {
         let base = unit_id & 0xfffff;
         let info = unit(base).ok_or(ErrorCode::NotFound)?;
         let symbol = self.default_symbol(base).unwrap_or((1 << 20) | base);
-        let text: &str = match self.symbol_formatting_string(symbol) {
-            Ok(t) => t,
-            Err(_) => info.global_name(),
-        };
+        if let Ok(text) = self.symbol_formatting_string(symbol) {
+            self.format_number(value, flags, out)?;
+            out.push_str(text);
+            return Ok(());
+        }
+        let text = super::symbol_text(symbol).map_or(info.global_name(), |t| t.as_str());
         if let Some(p) = Pattern::from_text(text) {
             return self
                 .write_pattern(out, value, p, info.global_name(), flags)
                 .map_err(|_| ErrorCode::ParseFailure);
         }
         self.format_number(value, flags, out)?;
-        out.push_str(VALUE_SYMBOL_SEPARATOR);
+        if !symbol_is_attached(symbol) {
+            out.push_str(VALUE_SYMBOL_SEPARATOR);
+        }
         out.push_str(text);
         Ok(())
     }
@@ -442,94 +525,179 @@ impl UnitsFormatter {
         unit_name: &str,
         flags: u32,
     ) -> core::fmt::Result {
-        let neg = value < 0.0;
-        let a = value.abs();
         let precision = self.precision(flags);
-        let native = &self.native_digits;
-        let fixed = |w: &mut W, x: f64| self.write_number(w, x, NumberFormat::FixedPoint, flags);
         match p {
-            Pattern::PrimeDouble | Pattern::PrimeDashDouble => {
-                let per = patterns::minor_per_major(unit_name == "Inch");
-                let (major, minor) = split_major_minor(a, per, precision);
-                self.write_sign(out, neg)?;
-                patterns::write_native_int(out, major, native)?;
-                out.write_char('′')?;
-                if p == Pattern::PrimeDashDouble {
-                    out.write_char('–')?;
-                }
-                fixed(out, minor)?;
-                out.write_char('″')
+            Pattern::PrimeDouble => {
+                self.write_feet_inch(out, value, unit_name, true, false, false, precision)
             }
-            Pattern::PrimeFraction | Pattern::PrimeDashFraction => {
-                let den = patterns::fraction_denominator(precision);
-                let total_frac = patterns::split_fraction(a, den);
-                let inches_total = total_frac.0;
-                let feet = inches_total / 12;
-                let inch_whole = inches_total % 12;
-                self.write_sign(out, neg)?;
-                patterns::write_native_int(out, feet, native)?;
-                out.write_char('′')?;
-                if p == Pattern::PrimeDashFraction {
-                    out.write_char('–')?;
-                }
-                patterns::write_mixed(out, inch_whole, total_frac.1, total_frac.2, " ", native)?;
-                out.write_char('″')
+            Pattern::PrimeDashDouble => {
+                self.write_feet_inch(out, value, unit_name, true, true, false, precision)
             }
-            Pattern::Fraction | Pattern::DashFraction => {
-                let den = patterns::fraction_denominator(precision);
-                let (w, n, d) = patterns::split_fraction(a, den);
-                self.write_sign(out, neg && (w != 0 || n != 0))?;
-                let sep = if p == Pattern::DashFraction { "-" } else { " " };
-                patterns::write_mixed(out, w, n, d, sep, native)?;
-                out.write_char('″')
+            Pattern::PrimeFraction => {
+                self.write_feet_inch(out, value, unit_name, true, false, true, precision)
             }
-            Pattern::DegreeMinuteSecond | Pattern::DegreeLetter => {
-                let (d, m, s) = split_dms(a, precision);
-                self.write_sign(out, neg)?;
-                patterns::write_native_int(out, d, native)?;
-                out.write_char(if p == Pattern::DegreeLetter {
-                    'd'
-                } else {
-                    '°'
-                })?;
-                patterns::write_native_int(out, m, native)?;
-                out.write_char('′')?;
-                fixed(out, s)?;
-                out.write_char('″')
+            Pattern::PrimeDashFraction => {
+                self.write_feet_inch(out, value, unit_name, true, true, true, precision)
             }
+            Pattern::Fraction => {
+                self.write_feet_inch(out, value, unit_name, false, false, true, precision)
+            }
+            Pattern::DashFraction => {
+                self.write_feet_inch(out, value, unit_name, false, true, true, precision)
+            }
+            Pattern::DegreeMinuteSecond => self.write_dms(out, value, '°', precision),
+            Pattern::DegreeLetter => self.write_dms(out, value, 'd', precision),
             Pattern::Bearing => {
-                let az = a.rem_euclid(360.0);
-                let (ns, angle, ew) = if az <= 90.0 {
-                    ('N', az, 'E')
-                } else if az <= 180.0 {
-                    ('S', 180.0 - az, 'E')
-                } else if az <= 270.0 {
-                    ('S', az - 180.0, 'W')
+                let mut a = value % 360.0;
+                if a > 180.0 {
+                    a -= 360.0;
+                } else if a <= -180.0 {
+                    a += 360.0;
+                }
+                #[allow(clippy::float_cmp)]
+                let exact = if a == 0.0 {
+                    Some("E")
+                } else if a == 90.0 {
+                    Some("N")
+                } else if a == -90.0 {
+                    Some("S")
+                } else if a == 180.0 {
+                    Some("W")
                 } else {
-                    ('N', 360.0 - az, 'W')
+                    None
                 };
-                let (d, m, s) = split_dms(angle, precision);
-                out.write_char(ns)?;
-                out.write_char(' ')?;
-                patterns::write_native_int(out, d, native)?;
-                out.write_char('°')?;
-                patterns::write_native_int(out, m, native)?;
-                out.write_char('′')?;
-                fixed(out, s)?;
-                out.write_char('″')?;
-                out.write_char(' ')?;
-                out.write_char(ew)
+                if let Some(e) = exact {
+                    return out.write_str(e);
+                }
+                let (prefix, angle, suffix) = if a > 0.0 && a < 90.0 {
+                    ("N ", 90.0 - a, " E")
+                } else if a > 90.0 && a < 180.0 {
+                    ("N ", a - 90.0, " W")
+                } else if a > -90.0 && a < 0.0 {
+                    ("S ", a + 90.0, " E")
+                } else {
+                    ("S ", -90.0 - a, " W")
+                };
+                out.write_str(prefix)?;
+                self.write_dms(out, angle, '°', precision)?;
+                out.write_str(suffix)
             }
         }
     }
 
+    /// The feet-inch layouts (minutes-seconds for a time value): an optional major part
+    /// followed by a prime and an optional dash, then the minor part as a decimal or a
+    /// fraction, closed by a double prime. Nothing carries from the minor into the major part.
+    #[allow(clippy::too_many_arguments)]
+    fn write_feet_inch<W: core::fmt::Write>(
+        &self,
+        out: &mut W,
+        value: f64,
+        unit_name: &str,
+        feet: bool,
+        dash: bool,
+        fraction: bool,
+        precision: u32,
+    ) -> core::fmt::Result {
+        let den = 2f64.powi(precision as i32);
+        let v = if fraction {
+            away_from_zero(value, 0.5 / den)
+        } else {
+            away_from_zero(value, rounding_nudge(precision))
+        };
+        let rem = if feet {
+            let per = patterns::minor_per_major(unit_name == "Inch");
+            let major = (v / per).trunc();
+            self.write_whole(out, major, v < 0.0)?;
+            out.write_char('\'')?;
+            if dash {
+                out.write_char('-')?;
+            }
+            (v - major * per).abs()
+        } else {
+            v
+        };
+        if !fraction {
+            self.write_number_p(out, rem, self.numeric_format, precision)?;
+            return out.write_char('"');
+        }
+        self.write_fraction(
+            out,
+            rem,
+            den,
+            if dash { "-" } else { " " },
+            "\"",
+            self.numeric_format,
+        )
+    }
+
+    /// The degree-minute-second layout. Precision 0 shows whole degrees, 1 and 2 add whole
+    /// minutes, 3 and 4 add whole seconds, and from 5 on the seconds carry `precision - 4`
+    /// decimals. Each dropped part rounds half up into the part before it.
+    fn write_dms<W: core::fmt::Write>(
+        &self,
+        out: &mut W,
+        value: f64,
+        mark: char,
+        precision: u32,
+    ) -> core::fmt::Result {
+        let a = away_from_zero(value, rounding_nudge(precision));
+        let mut deg = a.trunc();
+        let minutes = (a - deg).abs() * 60.0;
+        let mut m = minutes.floor();
+        let mut s = (minutes - m) * 60.0;
+        let seconds_precision = precision.saturating_sub(4);
+        match precision {
+            0 => {
+                if m >= 30.0 {
+                    deg += 1.0;
+                }
+            }
+            1 | 2 => {
+                if s >= 30.0 {
+                    m += 1.0;
+                }
+            }
+            3 | 4 => {
+                s = if s.fract() >= 0.5 {
+                    s.floor() + 1.0
+                } else {
+                    s.floor()
+                }
+            }
+            _ => {
+                let scale = 10f64.powi(seconds_precision as i32);
+                s = (s * scale + 0.5).floor() / scale;
+            }
+        }
+        if s >= 60.0 {
+            s -= 60.0;
+            m += 1.0;
+        }
+        if m >= 60.0 {
+            m -= 60.0;
+            deg += 1.0;
+        }
+        self.write_whole(out, deg, a < 0.0)?;
+        out.write_char(mark)?;
+        if precision == 0 {
+            return Ok(());
+        }
+        self.write_number_p(out, m, self.numeric_format, 0)?;
+        out.write_char('\'')?;
+        if precision <= 2 {
+            return Ok(());
+        }
+        self.write_number_p(out, s, self.numeric_format, seconds_precision)?;
+        out.write_char('"')
+    }
+
     /// Parses `text` as a quantity and returns it in `unit_id`.
     ///
-    /// In this crate, the text is split into parse symbols, evaluated against the target
-    /// unit's dimension tag, and converted into
-    /// the unit. A bare number is accepted as an SI value when the target tag is all zero;
-    /// otherwise it takes the target group's default unit. The parse statuses and values are
-    /// recorded reference observations.
+    /// The text is split into numbers and symbols, then read in one of three shapes: a
+    /// feet-inch, minute-second or degree-minute-second value written with the fixed marks
+    /// (with an optional surveyor bearing for an angle target), a number followed by a unit
+    /// expression, or a number alone. Separate `number unit` parts are never added together.
     ///
     /// # Errors
     /// [`ErrorCode::ParseFailure`] for any failure (including an unknown target unit).
@@ -537,8 +705,8 @@ impl UnitsFormatter {
         let conv = find_converter(unit_id).ok_or(ErrorCode::ParseFailure)?;
         let tag = *conv.tag();
         let si = self
-            .parse_core(text, &tag, Some(unit_id & 0xff000))
-            .map_err(|_| ErrorCode::ParseFailure)?;
+            .parse_core(text, &tag, unit_id & 0xff000)
+            .map_err(|()| ErrorCode::ParseFailure)?;
         conv.convert_to(si, &tag)
             .map_err(|_| ErrorCode::ParseFailure)
     }
@@ -549,190 +717,285 @@ impl UnitsFormatter {
     /// # Errors
     /// [`ErrorCode::ParseFailure`] for any failure.
     pub fn parse_si(&self, text: &str, tag: &DimTag) -> Result<f64, ErrorCode> {
-        self.parse_core(text, tag, None)
-            .map_err(|_| ErrorCode::ParseFailure)
+        self.parse_core(text, tag, super::find_unit_group(tag))
+            .map_err(|()| ErrorCode::ParseFailure)
     }
 
-    /// The symbol parser. Returns the SI value, or a parse failure code.
-    fn parse_core(&self, text: &str, tag: &DimTag, group: Option<GroupId>) -> Result<f64, i32> {
-        let mut toks = [Tok::Space; MAX_TOKENS];
-        let n = self.tokenize(text.trim(), tag, &mut toks)?;
-        let toks = &toks[..n];
-        if toks.is_empty() {
-            return Err(2);
+    /// The symbol parser. Returns the SI value.
+    fn parse_core(&self, text: &str, tag: &DimTag, group: GroupId) -> Result<f64, ()> {
+        let mut raw = TokBuf::new();
+        self.tokenize(text, tag, &mut raw)?;
+        if raw.is_empty() {
+            return Err(());
         }
-        let wide_tag = widen(tag);
-        match evaluate(toks) {
-            Ok(q) if q.tag == wide_tag => return Ok(q.value),
-            Ok(_) | Err(()) => {}
-        }
-        // A lone number in a dimensioned context: append the default symbol and retry.
-        if let [Tok::Number(v)] = toks {
-            if *tag == DIMENSIONLESS_TAG {
-                return Ok(*v);
-            }
-            let g = match group {
-                Some(g) => g,
-                None => super::find_unit_group(tag),
-            };
-            let unit_id = self.default_unit(g).unwrap_or(g | 1);
-            let explicit = self.default_symbol(unit_id);
-            let symbol = explicit.unwrap_or(unit_id | 0x10_0000);
-            // An explicitly chosen default symbol must be a parse symbol (a catalog symbol or
-            // an override). The kind-1 fallback stands for the unit itself.
-            if explicit.is_some() && self.symbol_parsing_string(symbol).is_err() {
-                return Err(1);
-            }
-            let Some(idx) = unit_index(symbol & 0xfffff) else {
-                return Err(1);
-            };
-            let q = evaluate(&[Tok::Number(*v), Tok::Unit(idx)]).map_err(|()| 2)?;
-            if q.tag == wide_tag {
-                return Ok(q.value);
-            }
-        }
-        Err(2)
-    }
+        let angle = *tag == DIMENSIONLESS_TAG;
 
-    fn tokenize(
-        &self,
-        text: &str,
-        tag: &DimTag,
-        out: &mut [Tok; MAX_TOKENS],
-    ) -> Result<usize, i32> {
-        let mut n = 0usize;
-        let mut i = 0usize;
-        let bytes_len = text.len();
-        while i < bytes_len {
-            let rest = &text[i..];
-            let c = rest.chars().next().unwrap_or(' ');
-            if c.is_whitespace() {
-                if n > 0 && !matches!(out[n - 1], Tok::Space) {
-                    push_tok(out, &mut n, Tok::Space)?;
+        // The compass letters of a surveyor bearing (angle targets only).
+        let mut bearing: Option<(bool, bool)> = None;
+        if angle {
+            match raw.last() {
+                Some(Tok::Letter('N')) => return Ok(arc_seconds_to_si(QUARTER_TURN_SECONDS)),
+                Some(Tok::Letter('S')) => return Ok(arc_seconds_to_si(-QUARTER_TURN_SECONDS)),
+                _ => {}
+            }
+            if raw.len() == 1 {
+                match raw.last() {
+                    Some(Tok::Letter('E')) => return Ok(0.0),
+                    Some(Tok::Letter('W')) => {
+                        return Ok(arc_seconds_to_si(2.0 * QUARTER_TURN_SECONDS));
+                    }
+                    _ => {}
                 }
-                i += c.len_utf8();
+            }
+            let mut north = false;
+            if let Some(i) = raw.position(|t| matches!(t, Tok::Letter('N' | 'S'))) {
+                north = matches!(raw.get(i), Some(Tok::Letter('N')));
+                raw.remove(i);
+                if !matches!(raw.last(), Some(Tok::Letter('E' | 'W'))) {
+                    return Err(());
+                }
+            }
+            if let Some(Tok::Letter(c @ ('E' | 'W'))) = raw.last() {
+                bearing = Some((c == 'E', north));
+                raw.pop();
+            }
+            if raw
+                .position(|t| matches!(t, Tok::Letter('N' | 'S' | 'E' | 'W')))
+                .is_some()
+            {
+                return Err(());
+            }
+        }
+
+        // Letters become units or the degree mark by target; a space between two unit
+        // operands multiplies, any other space is dropped.
+        let mut toks = TokBuf::new();
+        for i in 0..raw.len() {
+            let t = match raw.get(i) {
+                Some(Tok::Letter(c)) => letter_token(c, angle)?,
+                Some(Tok::Space) => {
+                    let left = toks.left_operand();
+                    let right = matches!(raw.get(i + 1), Some(Tok::Unit(_) | Tok::LParen));
+                    if !(left && right) {
+                        continue;
+                    }
+                    Tok::Mul
+                }
+                Some(Tok::Dash)
+                    if matches!(toks.last(), Some(Tok::Prime))
+                        && matches!(raw.get(i + 1), Some(Tok::Number(_))) =>
+                {
+                    continue;
+                }
+                Some(t) => t,
+                None => return Err(()),
+            };
+            toks.push(t)?;
+        }
+
+        let has_marks = toks
+            .position(|t| matches!(t, Tok::Degree | Tok::Prime | Tok::DoublePrime))
+            .is_some();
+        if has_marks || bearing.is_some() {
+            let kind = if angle {
+                MarkKind::Angle
+            } else if group == LENGTH_GROUP {
+                MarkKind::Length
+            } else if group == TIME_GROUP {
+                MarkKind::Time
+            } else {
+                return Err(());
+            };
+            let minor = read_marks(&mut toks, kind)?;
+            let Some((east, north)) = bearing else {
+                return Ok(minor * kind.minor_factor());
+            };
+            if !(0.0..=QUARTER_TURN_SECONDS).contains(&minor) {
+                return Err(());
+            }
+            let q = QUARTER_TURN_SECONDS;
+            let s = match (east, north) {
+                (true, true) => q - minor,
+                (true, false) => minor - q,
+                (false, true) => minor + q,
+                (false, false) => -q - minor,
+            };
+            return Ok(arc_seconds_to_si(s));
+        }
+
+        if toks.position(|t| matches!(t, Tok::Dash)).is_some() {
+            return Err(());
+        }
+        let first_unit = toks.position(|t| matches!(t, Tok::Unit(_) | Tok::LParen));
+        let Some(u) = first_unit else {
+            // A number alone takes the default symbol; a fraction or mixed number is read in
+            // the SI unit of the target dimension.
+            if let (1, Some(Tok::Number(n))) = (toks.len(), toks.get(0)) {
+                return self.parse_bare_number(n.value, tag, group);
+            }
+            return read_amount(toks.slice(0, toks.len()));
+        };
+        let amount = read_amount(toks.slice(0, u))?;
+        let mut c = Cursor {
+            toks: toks.slice(u, toks.len()),
+            pos: 0,
+        };
+        let unit = read_unit_expr(&mut c)?;
+        if c.pos != c.toks.len() || unit.tag != widen(tag) {
+            return Err(());
+        }
+        Ok(match unit.lone.map(|i| unit_rows()[i as usize]) {
+            Some(row) => match row.offset {
+                Some(o) => amount * row.factor + o,
+                None => amount * row.factor,
+            },
+            None => amount * unit.factor,
+        })
+    }
+
+    /// A lone number: the target group's default unit with its default symbol (else the
+    /// unit's kind-1 symbol) is appended. An explicitly chosen default symbol must be a parse
+    /// symbol.
+    fn parse_bare_number(&self, v: f64, tag: &DimTag, group: GroupId) -> Result<f64, ()> {
+        if group == 0 && *tag == DIMENSIONLESS_TAG {
+            return Ok(v);
+        }
+        let unit_id = self.default_unit(group).unwrap_or(group | 1);
+        let explicit = self.default_symbol(unit_id);
+        let symbol = explicit.unwrap_or(unit_id | 0x10_0000);
+        if explicit.is_some()
+            && super::symbol_text(symbol).is_none()
+            && self.symbol_parsing_string(symbol).is_err()
+        {
+            return Err(());
+        }
+        let row = unit_rows()[unit_index(symbol & 0xfffff).ok_or(())? as usize];
+        if row.tag != *tag {
+            return Err(());
+        }
+        Ok(match row.offset {
+            Some(o) => v * row.factor + o,
+            None => v * row.factor,
+        })
+    }
+
+    /// Splits `text` into numbers and symbols. At each position a number is tried first, then
+    /// the longest symbol; a fixed symbol wins over a catalog symbol of the same text.
+    fn tokenize(&self, text: &str, tag: &DimTag, out: &mut TokBuf) -> Result<(), ()> {
+        let mut i = 0usize;
+        while i < text.len() {
+            let rest = &text[i..];
+            if let Some((len, n)) = self.lex_number(rest) {
+                out.push(Tok::Number(n))?;
+                i += len;
                 continue;
             }
-            let unit_match = self.longest_unit(rest, tag);
-            let unit_len = unit_match.map_or(0, |(len, _)| len);
-            // The negative sign belongs to a number only at the start of the input; elsewhere a
-            // dash is a separator.
-            let number_len = self.number_prefix_len(rest, n == 0);
-            let op = operator(c);
-            let op_len = if op.is_some() { c.len_utf8() } else { 0 };
-            if number_len > 0 && number_len >= unit_len {
-                let v = self.parse_number(&rest[..number_len]).ok_or(2)?;
-                push_tok(out, &mut n, Tok::Number(v))?;
-                i += number_len;
-            } else if let Some((len, idx)) = unit_match.filter(|&(len, _)| len >= op_len) {
-                push_tok(out, &mut n, Tok::Unit(idx))?;
-                i += len;
-            } else if let Some(t) = op {
-                push_tok(out, &mut n, t)?;
-                i += op_len;
-            } else {
-                return Err(2);
+            let c = rest.chars().next().ok_or(())?;
+            let fixed = fixed_symbol(c);
+            let fixed_len = if fixed.is_some() { c.len_utf8() } else { 0 };
+            match self.longest_unit(rest, tag) {
+                Some((len, idx)) if len > fixed_len => {
+                    out.push(Tok::Unit(idx))?;
+                    i += len;
+                }
+                _ => {
+                    out.push(fixed.ok_or(())?)?;
+                    i += fixed_len;
+                }
             }
         }
-        if n > 0 && matches!(out[n - 1], Tok::Space) {
-            n -= 1;
-        }
-        Ok(n)
+        Ok(())
     }
 
-    /// Length of a number at the start of `s` (negative or positive sign when `allow_sign`,
-    /// native digits with group separators, decimal separator, exponent). An `e`/`E` is an
-    /// exponent only when no longer unit symbol starts there.
-    fn number_prefix_len(&self, s: &str, allow_sign: bool) -> usize {
-        let mut i = 0usize;
-        let neg = self.negative_sign.as_str();
+    /// A number at the start of `s`: an optional sign (only when digits follow),
+    /// digits with group separators after the first digit, an optional decimal separator with
+    /// digits, and an exponent letter with an optional sign, taken only when digits
+    /// follow it.
+    fn lex_number(&self, s: &str) -> Option<(usize, Num)> {
         let pos = self.positive_sign.as_str();
-        if allow_sign {
-            if !neg.is_empty() && s.starts_with(neg) {
-                i += neg.len();
-            } else if !pos.is_empty() && s.starts_with(pos) {
-                i += pos.len();
+        let neg = self.negative_sign.as_str();
+        let dec = self.decimal_separator.as_str();
+        let grp = self.group_separator.as_str();
+        let starts_digit = |r: &str| {
+            r.chars()
+                .next()
+                .is_some_and(|c| self.digit_value(c).is_some())
+        };
+        let starts_number = |r: &str| {
+            starts_digit(r)
+                || (!dec.is_empty() && r.starts_with(dec) && starts_digit(&r[dec.len()..]))
+        };
+        let mut i = 0usize;
+        let mut minus = false;
+        if !neg.is_empty() && s.starts_with(neg) {
+            if !starts_number(&s[neg.len()..]) {
+                return None;
             }
+            minus = true;
+            i = neg.len();
+        } else if !pos.is_empty() && s.starts_with(pos) {
+            i = pos.len();
+        }
+        if !starts_number(&s[i..]) {
+            return None;
+        }
+        let mut buf = StackBuf::<RAW_CAPACITY>::new();
+        if minus {
+            buf.write_char('-').ok()?;
         }
         let mut digits = 0usize;
-        let mut seen_decimal = false;
+        let mut point = false;
         loop {
             let rest = &s[i..];
             if let Some(c) = rest.chars().next()
-                && self.digit_value(c).is_some()
+                && let Some(d) = self.digit_value(c)
             {
+                buf.write_char(char::from_digit(d, 10)?).ok()?;
                 i += c.len_utf8();
                 digits += 1;
-                continue;
+            } else if !point && !dec.is_empty() && rest.starts_with(dec) {
+                buf.write_char('.').ok()?;
+                point = true;
+                i += dec.len();
+            } else if digits > 0 && !point && !grp.is_empty() && rest.starts_with(grp) {
+                i += grp.len();
+            } else {
+                break;
             }
-            if !seen_decimal
-                && !self.decimal_separator.is_empty()
-                && rest.starts_with(self.decimal_separator.as_str())
-            {
-                let after = &rest[self.decimal_separator.len()..];
-                if after
-                    .chars()
-                    .next()
-                    .is_some_and(|c| self.digit_value(c).is_some())
-                    || digits > 0
-                {
-                    seen_decimal = true;
-                    i += self.decimal_separator.len();
-                    continue;
-                }
-            }
-            if digits > 0
-                && !seen_decimal
-                && !self.group_separator.is_empty()
-                && rest.starts_with(self.group_separator.as_str())
-            {
-                let after = &rest[self.group_separator.len()..];
-                if after
-                    .chars()
-                    .next()
-                    .is_some_and(|c| self.digit_value(c).is_some())
-                {
-                    i += self.group_separator.len();
-                    continue;
-                }
-            }
-            break;
         }
-        if digits == 0 {
-            return 0;
-        }
-        // Exponent.
         let rest = &s[i..];
-        if let Some(c) = rest.chars().next()
-            && (c == 'e' || c == 'E')
-        {
-            // A unit symbol longer than the exponent marker wins (longest match).
-            if self.longest_unit_any(rest).is_some_and(|len| len > 1) {
-                return i;
-            }
+        if rest.starts_with(['e', 'E']) {
             let mut j = 1usize;
-            let after = &rest[1..];
-            if !neg.is_empty() && after.starts_with(neg) {
+            let mut exp_minus = false;
+            if !neg.is_empty() && rest[1..].starts_with(neg) {
                 j += neg.len();
-            } else if !self.positive_sign.is_empty()
-                && after.starts_with(self.positive_sign.as_str())
-            {
-                j += self.positive_sign.len();
+                exp_minus = true;
+            } else if !pos.is_empty() && rest[1..].starts_with(pos) {
+                j += pos.len();
             }
-            let mut ed = 0usize;
-            while let Some(c) = rest[j..].chars().next() {
-                if self.digit_value(c).is_some() {
-                    j += c.len_utf8();
-                    ed += 1;
-                } else {
-                    break;
+            if starts_digit(&rest[j..]) {
+                buf.write_char('e').ok()?;
+                if exp_minus {
+                    buf.write_char('-').ok()?;
                 }
-            }
-            if ed > 0 {
+                while let Some(c) = rest[j..].chars().next()
+                    && let Some(d) = self.digit_value(c)
+                {
+                    buf.write_char(char::from_digit(d, 10)?).ok()?;
+                    j += c.len_utf8();
+                }
                 i += j;
             }
         }
-        i
+        let value = buf.as_str().parse::<f64>().ok()?;
+        Some((
+            i,
+            Num {
+                value,
+                minus,
+                point,
+            },
+        ))
     }
 
     fn digit_value(&self, c: char) -> Option<u32> {
@@ -742,62 +1005,12 @@ impl UnitsFormatter {
             .map(|p| p as u32)
     }
 
-    /// Converts a number token to f64 by mapping it onto ASCII.
-    fn parse_number(&self, s: &str) -> Option<f64> {
-        let mut buf = StackBuf::<RAW_CAPACITY>::new();
-        let mut i = 0usize;
-        let neg = self.negative_sign.as_str();
-        if !neg.is_empty() && s.starts_with(neg) {
-            buf.write_char('-').ok()?;
-            i += neg.len();
-        } else if !self.positive_sign.is_empty() && s.starts_with(self.positive_sign.as_str()) {
-            i += self.positive_sign.len();
-        }
-        let mut in_exp = false;
-        while i < s.len() {
-            let rest = &s[i..];
-            let c = rest.chars().next()?;
-            if let Some(d) = self.digit_value(c) {
-                buf.write_char(char::from_digit(d, 10)?).ok()?;
-                i += c.len_utf8();
-            } else if !in_exp
-                && !self.decimal_separator.is_empty()
-                && rest.starts_with(self.decimal_separator.as_str())
-            {
-                buf.write_char('.').ok()?;
-                i += self.decimal_separator.len();
-            } else if !in_exp
-                && !self.group_separator.is_empty()
-                && rest.starts_with(self.group_separator.as_str())
-            {
-                i += self.group_separator.len();
-            } else if c == 'e' || c == 'E' {
-                in_exp = true;
-                buf.write_char('e').ok()?;
-                i += 1;
-                let r = &s[i..];
-                if !neg.is_empty() && r.starts_with(neg) {
-                    buf.write_char('-').ok()?;
-                    i += neg.len();
-                } else if !self.positive_sign.is_empty()
-                    && r.starts_with(self.positive_sign.as_str())
-                {
-                    i += self.positive_sign.len();
-                }
-            } else {
-                return None;
-            }
-        }
-        buf.as_str().parse::<f64>().ok()
-    }
-
-    /// The longest unit symbol at the start of `s`, as `(byte_len, unit_index)`. Among symbols
-    /// with the same text, the one whose unit's tag equals `tag` is preferred, else the first in
-    /// table order.
+    /// The longest unit symbol at the start of `s` (a parse override or a catalog text), as
+    /// `(byte_len, unit_index)`. Among catalog symbols with the same text the one whose unit's
+    /// tag equals `tag` is taken, else the first in table order.
     fn longest_unit(&self, s: &str, tag: &DimTag) -> Option<(usize, u16)> {
         let index = symbol_index();
         let mut best: Option<(usize, u16)> = None;
-        // Per-instance parse-string overrides.
         for (sym, text) in &self.parsing_strings {
             if !text.is_empty()
                 && s.starts_with(text.as_str())
@@ -807,12 +1020,11 @@ impl UnitsFormatter {
                 best = Some((text.len(), idx));
             }
         }
-        let max = index.max_len.min(s.len());
-        let mut len = max;
-        while len > 0 {
-            if s.is_char_boundary(len) && best.is_none_or(|(l, _)| len > l) {
+        let mut len = index.max_len.min(s.len());
+        while len > 0 && best.is_none_or(|(l, _)| len > l) {
+            if s.is_char_boundary(len) {
                 let cand = &s[..len];
-                if let Some(idx) = self.lookup_exact(index, cand, tag) {
+                if let Some(idx) = lookup_exact(index, cand, tag) {
                     best = Some((len, idx));
                     break;
                 }
@@ -820,29 +1032,6 @@ impl UnitsFormatter {
             len -= 1;
         }
         best
-    }
-
-    /// Length of the longest unit symbol at the start of `s`, regardless of tag.
-    fn longest_unit_any(&self, s: &str) -> Option<usize> {
-        self.longest_unit(s, &DIMENSIONLESS_TAG).map(|(l, _)| l)
-    }
-
-    fn lookup_exact(&self, index: &SymbolIndex, text: &str, tag: &DimTag) -> Option<u16> {
-        let entries = &index.entries;
-        let lo = entries.partition_point(|e| e.0 < text);
-        let mut first: Option<u16> = None;
-        for e in entries[lo..].iter().take_while(|e| e.0 == text) {
-            let row = &symbol_rows()[e.1 as usize];
-            let sym_id = (u32::from(row.kind) << 20) | unit_rows()[row.unit as usize].id;
-            if self.parsing_strings.iter().any(|(id, _)| *id == sym_id) {
-                continue;
-            }
-            if unit_rows()[row.unit as usize].tag == *tag {
-                return Some(row.unit);
-            }
-            first.get_or_insert(row.unit);
-        }
-        first
     }
 
     /// The display name of a unit, unit group or symbol id (the product `GetDisplayName`),
@@ -922,29 +1111,70 @@ fn set_override(list: &mut Vec<(SymbolId, String)>, symbol: SymbolId, text: &str
     }
 }
 
-/// Splits a value into a whole major part and a minor remainder rounded to `precision`
-/// decimals, carrying into the major part when the remainder rounds up to a full major unit.
-fn split_major_minor(a: f64, per: f64, precision: u32) -> (u64, f64) {
-    let mut major = (a / per).floor();
-    let mut minor = a - major * per;
-    let scale = 10f64.powi(precision as i32);
-    if (minor * scale).round() / scale >= per {
-        major += 1.0;
-        minor = 0.0;
-    }
-    (major.max(0.0) as u64, minor.max(0.0))
+/// Moves `v` by `d` away from zero; zero itself moves down.
+#[inline]
+fn away_from_zero(v: f64, d: f64) -> f64 {
+    if v <= 0.0 { v - d } else { v + d }
 }
 
-fn split_dms(deg: f64, precision: u32) -> (u64, u64, f64) {
-    let (d, rem_min) = split_major_minor(deg * 60.0, 60.0, 9);
-    let (m, s) = split_major_minor(rem_min * 60.0, 60.0, precision);
-    let (d, m) = if m >= 60 { (d + 1, m - 60) } else { (d, m) };
-    (d, m, s)
+/// The nudge that settles values sitting just below a rounding edge before the decimal and
+/// sexagesimal layouts split them: `1 / (10^precision * 200000)`.
+#[inline]
+fn rounding_nudge(precision: u32) -> f64 {
+    1.0 / (10f64.powi(precision as i32) * 2e5)
+}
+
+fn lookup_exact(index: &SymbolIndex, text: &str, tag: &DimTag) -> Option<u16> {
+    let entries = &index.entries;
+    let lo = entries.partition_point(|e| e.0 < text);
+    let mut first: Option<u16> = None;
+    for e in entries[lo..].iter().take_while(|e| e.0 == text) {
+        let row = &symbol_rows()[e.1 as usize];
+        if unit_rows()[row.unit as usize].tag == *tag {
+            return Some(row.unit);
+        }
+        first.get_or_insert(row.unit);
+    }
+    first
+}
+
+/// The length unit group: the prime and double prime are feet and inches.
+const LENGTH_GROUP: GroupId = 0x2000;
+/// The time unit group: the prime and double prime are minutes and seconds.
+const TIME_GROUP: GroupId = 0x2c000;
+/// Arc seconds in a quarter turn.
+const QUARTER_TURN_SECONDS: f64 = 324_000.0;
+
+/// Units the letters stand for outside an angle target, and the grad inside one.
+const GRAM_ID: u32 = 0x5002;
+const DAY_ID: u32 = 0x2c018;
+const GRAD_ID: u32 = 0x8004;
+const NEWTON_ID: u32 = 0x1_7001;
+const SIEMENS_ID: u32 = 0x2_7001;
+const WATT_ID: u32 = 0x1_d001;
+const INCH_ID: u32 = 0x2016;
+const ARC_SECOND_ID: u32 = 0x8009;
+
+fn unit_factor(id: u32) -> f64 {
+    unit(id).map_or(f64::NAN, |u| u.factor())
+}
+
+fn arc_seconds_to_si(s: f64) -> f64 {
+    s * unit_factor(ARC_SECOND_ID)
+}
+
+/// A number token: its value (sign included), whether it was written with a leading minus,
+/// and whether it has a decimal separator.
+#[derive(Debug, Clone, Copy)]
+struct Num {
+    value: f64,
+    minus: bool,
+    point: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
 enum Tok {
-    Number(f64),
+    Number(Num),
     Unit(u16),
     Space,
     Dash,
@@ -955,20 +1185,272 @@ enum Tok {
     Cube,
     LParen,
     RParen,
+    Prime,
+    DoublePrime,
+    Degree,
+    /// `N`, `E`, `S`, `W`, `d` or `g`: read by target.
+    Letter(char),
 }
 
-fn operator(c: char) -> Option<Tok> {
+/// The fixed parse symbols, registered ahead of the catalog symbols.
+fn fixed_symbol(c: char) -> Option<Tok> {
     Some(match c {
-        '*' | '·' | '×' => Tok::Mul,
+        ' ' => Tok::Space,
         '/' => Tok::Div,
+        '·' => Tok::Mul,
         '^' => Tok::Caret,
         '²' => Tok::Square,
         '³' => Tok::Cube,
-        '(' => Tok::LParen,
-        ')' => Tok::RParen,
-        '-' | '–' => Tok::Dash,
+        '(' | '（' => Tok::LParen,
+        ')' | '）' => Tok::RParen,
+        '′' | '\'' | 'ʹ' | '’' | 'ʼ' | '‘' => Tok::Prime,
+        '″' | '"' | 'ʺ' | '”' | '“' => Tok::DoublePrime,
+        '‐' | '‒' | '–' | '—' | '―' | '-' | '⁃' => Tok::Dash,
+        '°' => Tok::Degree,
+        'N' | 'E' | 'S' | 'W' | 'd' | 'g' => Tok::Letter(c),
         _ => return None,
     })
+}
+
+/// What a letter stands for: in an angle target `g` is the grad and `d` the degree mark;
+/// elsewhere `g` is the gram, `d` the day, `N` the newton, `S` the siemens and `W` the watt.
+fn letter_token(c: char, angle: bool) -> Result<Tok, ()> {
+    let id = match (c, angle) {
+        ('d', true) => return Ok(Tok::Degree),
+        ('g', true) => GRAD_ID,
+        ('g', false) => GRAM_ID,
+        ('d', false) => DAY_ID,
+        ('N', false) => NEWTON_ID,
+        ('S', false) => SIEMENS_ID,
+        ('W', false) => WATT_ID,
+        _ => return Err(()),
+    };
+    unit_index(id).map(Tok::Unit).ok_or(())
+}
+
+/// Parse symbols of one input.
+struct TokBuf {
+    toks: [Tok; MAX_TOKENS],
+    len: usize,
+}
+
+impl TokBuf {
+    fn new() -> Self {
+        Self {
+            toks: [Tok::Space; MAX_TOKENS],
+            len: 0,
+        }
+    }
+    fn len(&self) -> usize {
+        self.len
+    }
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+    fn get(&self, i: usize) -> Option<Tok> {
+        self.toks[..self.len].get(i).copied()
+    }
+    fn last(&self) -> Option<Tok> {
+        self.len.checked_sub(1).and_then(|i| self.get(i))
+    }
+    fn slice(&self, a: usize, b: usize) -> &[Tok] {
+        &self.toks[a..b]
+    }
+    fn push(&mut self, t: Tok) -> Result<(), ()> {
+        if self.len >= MAX_TOKENS {
+            return Err(());
+        }
+        self.toks[self.len] = t;
+        self.len += 1;
+        Ok(())
+    }
+    fn pop(&mut self) {
+        self.len = self.len.saturating_sub(1);
+    }
+    fn remove(&mut self, i: usize) {
+        self.toks.copy_within(i + 1..self.len, i);
+        self.len -= 1;
+    }
+    fn position(&self, f: impl Fn(Tok) -> bool) -> Option<usize> {
+        self.toks[..self.len].iter().position(|&t| f(t))
+    }
+    /// Whether the last symbol ends a unit operand: a unit, a closing bracket, a power mark
+    /// or the exponent of a `^`.
+    fn left_operand(&self) -> bool {
+        match self.last() {
+            Some(Tok::Unit(_) | Tok::RParen | Tok::Square | Tok::Cube) => true,
+            Some(Tok::Number(_)) => {
+                self.len >= 2 && matches!(self.get(self.len - 2), Some(Tok::Caret))
+            }
+            _ => false,
+        }
+    }
+}
+
+/// What the prime and double prime stand for.
+#[derive(Debug, Clone, Copy)]
+enum MarkKind {
+    /// Feet and inches.
+    Length,
+    /// Minutes and seconds.
+    Time,
+    /// Arc minutes and arc seconds.
+    Angle,
+}
+
+impl MarkKind {
+    /// Minor units per major unit.
+    fn per(self) -> f64 {
+        match self {
+            Self::Length => 12.0,
+            Self::Time | Self::Angle => 60.0,
+        }
+    }
+    /// SI value of one minor unit.
+    fn minor_factor(self) -> f64 {
+        match self {
+            Self::Length => unit_factor(INCH_ID),
+            Self::Time => 1.0,
+            Self::Angle => unit_factor(ARC_SECOND_ID),
+        }
+    }
+}
+
+fn num_at(t: &TokBuf, i: usize) -> Option<Num> {
+    match t.get(i) {
+        Some(Tok::Number(n)) => Some(n),
+        _ => None,
+    }
+}
+
+/// Reads a value written with the degree, prime and double-prime marks and returns it in
+/// minor units (inches, seconds or arc seconds).
+///
+/// `D°` is whole degrees and `D°M′…` folds into `D·60 ± M` minutes. `P′` alone (or `C/P′`) is
+/// a major unit; `P′A…` turns `P` into minor units and needs a double prime (appended when
+/// missing). The double prime closes `A`, `B A`, `C/A`, `W C/A` or `X W C/A`; only the first
+/// number's minus sign subtracts the parts after it.
+fn read_marks(t: &mut TokBuf, kind: MarkKind) -> Result<f64, ()> {
+    if let Some(d) = t.position(|x| matches!(x, Tok::Degree)) {
+        if !matches!(kind, MarkKind::Angle) || d != 1 {
+            return Err(());
+        }
+        let deg = num_at(t, 0).ok_or(())?;
+        if d + 1 == t.len() {
+            return Ok(deg.value * 3600.0);
+        }
+        let m = num_at(t, d + 1).ok_or(())?;
+        if m.minus || !matches!(t.get(d + 2), Some(Tok::Prime)) {
+            return Err(());
+        }
+        let folded = if deg.minus {
+            deg.value * 60.0 - m.value
+        } else {
+            deg.value * 60.0 + m.value
+        };
+        t.remove(0);
+        t.remove(0);
+        t.toks[0] = Tok::Number(Num {
+            value: folded,
+            minus: deg.minus,
+            point: false,
+        });
+    }
+    if let Some(p) = t.position(|x| matches!(x, Tok::Prime)) {
+        let major = num_at(t, p.checked_sub(1).ok_or(())?).ok_or(())?;
+        if p + 1 == t.len() {
+            return match p {
+                1 => Ok(major.value * kind.per()),
+                3 if major.value != 0.0 && matches!(t.get(1), Some(Tok::Div)) => {
+                    let c = num_at(t, 0).ok_or(())?;
+                    Ok(c.value / major.value * kind.per())
+                }
+                _ => Err(()),
+            };
+        }
+        if p != 1 {
+            return Err(());
+        }
+        let tail_ok = match (t.get(2), t.get(3), t.get(4), t.get(5), t.get(6)) {
+            (Some(Tok::Number(_)), None | Some(Tok::DoublePrime), _, _, _) => t.len() <= 4,
+            (
+                Some(Tok::Number(_)),
+                Some(Tok::Number(_)),
+                Some(Tok::Div),
+                Some(Tok::Number(_)),
+                None | Some(Tok::DoublePrime),
+            ) => t.len() <= 7,
+            _ => false,
+        };
+        if !tail_ok {
+            return Err(());
+        }
+        t.toks[0] = Tok::Number(Num {
+            value: major.value * kind.per(),
+            ..major
+        });
+        t.remove(1);
+        if !matches!(t.last(), Some(Tok::DoublePrime)) {
+            t.push(Tok::DoublePrime)?;
+        }
+    }
+    let q = t.len().checked_sub(1).ok_or(())?;
+    if !matches!(t.get(q), Some(Tok::DoublePrime))
+        || t.position(|x| matches!(x, Tok::DoublePrime)) != Some(q)
+    {
+        return Err(());
+    }
+    let n = |i: usize| num_at(t, i).ok_or(());
+    let is_div = |i: usize| matches!(t.get(i), Some(Tok::Div));
+    let add = |first: Num, v: f64| {
+        if first.minus {
+            first.value - v
+        } else {
+            first.value + v
+        }
+    };
+    match q {
+        1 => Ok(n(0)?.value),
+        2 => Ok(add(n(0)?, n(1)?.value.abs())),
+        3 if is_div(1) => {
+            let a = n(2)?.value;
+            if a == 0.0 {
+                return Err(());
+            }
+            Ok(n(0)?.value / a)
+        }
+        4 if is_div(2) => {
+            let a = n(3)?.value;
+            if a == 0.0 {
+                return Err(());
+            }
+            Ok(add(n(0)?, n(1)?.value.abs() / a))
+        }
+        5 if is_div(3) => {
+            let a = n(4)?.value;
+            if a == 0.0 {
+                return Err(());
+            }
+            Ok(add(n(0)?, n(2)?.value.abs() / a + n(1)?.value.abs()))
+        }
+        _ => Err(()),
+    }
+}
+
+/// The number in front of a unit (or alone): `a`, `a/b` with `b > 0`, or `w a/b` with
+/// `a >= 0`, where only `w`'s minus sign subtracts the fraction.
+fn read_amount(t: &[Tok]) -> Result<f64, ()> {
+    match *t {
+        [Tok::Number(a)] => Ok(a.value),
+        [Tok::Number(a), Tok::Div, Tok::Number(b)] if b.value > 0.0 => Ok(a.value / b.value),
+        [Tok::Number(w), Tok::Number(a), Tok::Div, Tok::Number(b)]
+            if a.value >= 0.0 && b.value > 0.0 =>
+        {
+            let f = a.value / b.value;
+            Ok(if w.minus { w.value - f } else { w.value + f })
+        }
+        _ => Err(()),
+    }
 }
 
 struct SymbolIndex {
@@ -984,26 +1466,12 @@ fn symbol_index() -> &'static SymbolIndex {
             .iter()
             .enumerate()
             .filter(|(_, r)| r.text.is_literal())
-            .map(|(i, r)| (r.text.as_str(), i as u16))
+            .map(|(i, r)| (r.text.parse_str(), i as u16))
             .collect();
-        // The degree sign is a parse symbol of its own and stands for the degree.
-        if let Some(row) = symbol_rows()
-            .iter()
-            .position(|r| unit_rows()[r.unit as usize].id == DEGREE_ID && r.kind == 2)
-        {
-            entries.push(("°", row as u16));
-        }
         entries.sort_by(|a, b| a.0.cmp(b.0).then(a.1.cmp(&b.1)));
         let max_len = entries.iter().map(|e| e.0.len()).max().unwrap_or(0);
         SymbolIndex { entries, max_len }
     })
-}
-
-#[derive(Debug, Clone, Copy)]
-struct Quantity {
-    value: f64,
-    tag: WideTag,
-    has_unit: bool,
 }
 
 /// A unit expression's accumulated factor and tag, plus the single linear converter it
@@ -1024,9 +1492,6 @@ impl Cursor<'_> {
     fn peek(&self) -> Option<Tok> {
         self.toks.get(self.pos).copied()
     }
-    fn peek_at(&self, k: usize) -> Option<Tok> {
-        self.toks.get(self.pos + k).copied()
-    }
     fn bump(&mut self) -> Option<Tok> {
         let t = self.peek();
         self.pos += 1;
@@ -1034,126 +1499,32 @@ impl Cursor<'_> {
     }
 }
 
-/// Evaluates the parse symbols: one or more segments `number [unit-expression]`, separated by
-/// spaces or dashes, summed in SI. All segments must carry the same tag. A segment's number may
-/// be a fraction (`1/2`) or a mixed number (`3 1/2`, `3-1/2`).
-fn evaluate(toks: &[Tok]) -> Result<Quantity, ()> {
-    let mut c = Cursor { toks, pos: 0 };
-    let mut total: Option<Quantity> = None;
-    let mut first_negative = false;
-    let mut segments = 0usize;
-    while c.peek().is_some() {
-        if segments > 0 && matches!(c.peek(), Some(Tok::Space | Tok::Dash)) {
-            c.bump();
-            if matches!(c.peek(), Some(Tok::Space)) {
-                c.bump();
-            }
-        }
-        let n = read_numeric(&mut c)?;
-        if segments == 0 {
-            first_negative = n.is_sign_negative();
-        } else if n.is_sign_negative() {
-            return Err(());
-        }
-        let has_unit = matches!(c.peek(), Some(Tok::Unit(_) | Tok::LParen))
-            || (matches!(c.peek(), Some(Tok::Space))
-                && matches!(c.peek_at(1), Some(Tok::Unit(_) | Tok::LParen)));
-        let q = if has_unit {
-            if matches!(c.peek(), Some(Tok::Space)) {
-                c.bump();
-            }
-            let u = read_unit_expr(&mut c)?;
-            let value = match u.lone.map(|i| unit_rows()[i as usize]) {
-                Some(row) => match row.offset {
-                    Some(o) => n * row.factor + o,
-                    None => n * row.factor,
-                },
-                None => n * u.factor,
-            };
-            Quantity {
-                value,
-                tag: u.tag,
-                has_unit: true,
-            }
-        } else {
-            Quantity {
-                value: n,
-                tag: [0; 7],
-                has_unit: false,
-            }
-        };
-        total = Some(match total {
-            None => q,
-            // Later segments continue the first one: `-5′3″` is minus five feet three inches.
-            Some(t) if t.has_unit && q.has_unit && t.tag == q.tag => {
-                let v = if first_negative {
-                    t.value - q.value
-                } else {
-                    t.value + q.value
-                };
-                Quantity { value: v, ..t }
-            }
-            Some(_) => return Err(()),
-        });
-        segments += 1;
-    }
-    total.ok_or(())
-}
-
-fn read_numeric(c: &mut Cursor<'_>) -> Result<f64, ()> {
-    let Some(Tok::Number(a)) = c.bump() else {
-        return Err(());
-    };
-    // a/b
-    if let (Some(Tok::Div), Some(Tok::Number(b))) = (c.peek(), c.peek_at(1)) {
-        c.pos += 2;
-        return Ok(a / b);
-    }
-    // a b/c or a-b/c
-    if let (
-        Some(Tok::Space | Tok::Dash),
-        Some(Tok::Number(b)),
-        Some(Tok::Div),
-        Some(Tok::Number(d)),
-    ) = (c.peek(), c.peek_at(1), c.peek_at(2), c.peek_at(3))
-        && b >= 0.0
-    {
-        c.pos += 4;
-        let f = b / d;
-        return Ok(if a.is_sign_negative() { a - f } else { a + f });
-    }
-    Ok(a)
-}
-
+/// `term (('·' | '/' | space) term)*`, left to right.
 fn read_unit_expr(c: &mut Cursor<'_>) -> Result<UnitAcc, ()> {
     let mut acc = read_unit_term(c)?;
     loop {
-        match c.peek() {
-            Some(Tok::Mul) => {
-                c.bump();
-                let t = read_unit_term(c)?;
-                acc = UnitAcc {
-                    factor: acc.factor * t.factor,
-                    tag: add_tag(&acc.tag, &t.tag, 1)?,
-                    lone: None,
-                };
-            }
-            Some(Tok::Div) => {
-                c.bump();
-                let t = read_unit_term(c)?;
-                acc = UnitAcc {
-                    factor: acc.factor / t.factor,
-                    tag: add_tag(&acc.tag, &t.tag, -1)?,
-                    lone: None,
-                };
-            }
+        let sign = match c.peek() {
+            Some(Tok::Mul) => 1,
+            Some(Tok::Div) => -1,
             _ => return Ok(acc),
-        }
+        };
+        c.bump();
+        let t = read_unit_term(c)?;
+        acc = UnitAcc {
+            factor: if sign > 0 {
+                acc.factor * t.factor
+            } else {
+                acc.factor / t.factor
+            },
+            tag: add_tag(&acc.tag, &t.tag, sign)?,
+            lone: None,
+        };
     }
 }
 
+/// A unit or a bracketed expression with optional positive integer powers.
 fn read_unit_term(c: &mut Cursor<'_>) -> Result<UnitAcc, ()> {
-    let base = match c.bump() {
+    let mut acc = match c.bump() {
         Some(Tok::Unit(i)) => {
             let row = &unit_rows()[i as usize];
             UnitAcc {
@@ -1174,44 +1545,38 @@ fn read_unit_term(c: &mut Cursor<'_>) -> Result<UnitAcc, ()> {
         }
         _ => return Err(()),
     };
-    let power: i32 = match c.peek() {
-        Some(Tok::Square) => {
-            c.bump();
-            2
-        }
-        Some(Tok::Cube) => {
-            c.bump();
-            3
-        }
-        Some(Tok::Caret) => {
-            c.bump();
-            match c.bump() {
-                Some(Tok::Number(p)) if p.fract() == 0.0 && p.abs() <= 16.0 => p as i32,
-                _ => return Err(()),
+    loop {
+        let power: i32 = match c.peek() {
+            Some(Tok::Square) => 2,
+            Some(Tok::Cube) => 3,
+            Some(Tok::Caret) => {
+                c.bump();
+                match c.peek() {
+                    Some(Tok::Number(p))
+                        if !p.point
+                            && !p.minus
+                            && p.value >= 1.0
+                            && p.value <= f64::from(i32::MAX) =>
+                    {
+                        p.value as i32
+                    }
+                    _ => return Err(()),
+                }
             }
+            _ => return Ok(acc),
+        };
+        c.bump();
+        let mut tag = [0i32; 7];
+        for (t, b) in tag.iter_mut().zip(acc.tag) {
+            *t = b.checked_mul(power).ok_or(())?;
         }
-        _ => 1,
-    };
-    if power == 1 {
-        return Ok(base);
+        check_tag(&tag)?;
+        acc = UnitAcc {
+            factor: acc.factor.powi(power),
+            tag,
+            lone: None,
+        };
     }
-    let mut f = 1.0;
-    for _ in 0..power.unsigned_abs() {
-        f *= base.factor;
-    }
-    if power < 0 {
-        f = 1.0 / f;
-    }
-    let mut tag = [0i32; 7];
-    for (t, b) in tag.iter_mut().zip(base.tag) {
-        *t = b.checked_mul(power).ok_or(())?;
-    }
-    check_tag(&tag)?;
-    Ok(UnitAcc {
-        factor: f,
-        tag,
-        lone: None,
-    })
 }
 
 /// A dimension tag accumulated while parsing. Its components are wider than a stored tag so an
@@ -1227,7 +1592,9 @@ fn widen(t: &DimTag) -> WideTag {
 }
 
 fn check_tag(t: &WideTag) -> Result<(), ()> {
-    if t.iter().all(|x| x.abs() <= MAX_TAG_EXPONENT) {
+    if t.iter()
+        .all(|x| x.unsigned_abs() <= MAX_TAG_EXPONENT as u32)
+    {
         Ok(())
     } else {
         Err(())
@@ -1241,15 +1608,6 @@ fn add_tag(a: &WideTag, b: &WideTag, sign: i32) -> Result<WideTag, ()> {
     }
     check_tag(&r)?;
     Ok(r)
-}
-
-fn push_tok(out: &mut [Tok; MAX_TOKENS], n: &mut usize, t: Tok) -> Result<(), i32> {
-    if *n >= MAX_TOKENS {
-        return Err(2);
-    }
-    out[*n] = t;
-    *n += 1;
-    Ok(())
 }
 
 /// Writes into a caller buffer, always keeping one byte free for a terminator; a write that
@@ -1371,7 +1729,7 @@ static NUMBER_FORMAT_DISPLAY_NAMES: [(i32, &str); 7] = [
 /// The embedded en-US display names of the units (the product `UnitType` catalogue), keyed by
 /// unit id. The engine lists 835 units but the catalogue names 834 of them: `MetricTon`
 /// (0x502c) has no display name.
-static UNIT_DISPLAY_NAMES: [(u32, &str); 834] = [
+pub(super) static UNIT_DISPLAY_NAMES: [(u32, &str); 834] = [
     (0x1001, "unitless"),
     (0x2001, "meter"),
     (0x2002, "yottameter"),
@@ -2228,7 +2586,7 @@ static UNIT_DISPLAY_NAMES: [(u32, &str); 834] = [
 
 /// The display name for `id` in a sorted `(id, name)` table; a miss reads as an empty name,
 /// as the product lookup does.
-fn lookup_display_name<'a, T: Ord + Copy>(table: &'a [(T, &'a str)], id: T) -> &'a str {
+pub(super) fn lookup_display_name<'a, T: Ord + Copy>(table: &'a [(T, &'a str)], id: T) -> &'a str {
     match table.binary_search_by_key(&id, |&(k, _)| k) {
         Ok(i) => table[i].1,
         Err(_) => "",

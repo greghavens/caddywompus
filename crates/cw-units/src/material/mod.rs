@@ -26,7 +26,12 @@ pub use ids::{
     is_unit_symbol, unit_count,
 };
 pub use number::NumberFormat;
-pub use table::{GROUP_COUNT, SYMBOL_COUNT, UNIT_COUNT};
+pub use table::{GROUP_COUNT, UNIT_COUNT};
+
+/// Number of display symbols over all units: the catalog symbols plus one kind-1 long-name
+/// symbol for every unit whose catalog lists no kind-1 text (every unit but the 28 carbon units
+/// and the metric ton, which has no symbols).
+pub const SYMBOL_COUNT: usize = table::SYMBOL_COUNT + 806;
 
 /// A 7-int dimension tag: exponents of length, mass, time, electric current, temperature,
 /// amount of substance and luminous intensity, in that order.
@@ -70,32 +75,43 @@ pub(crate) struct UnitRow {
 /// Text of a display symbol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SymText {
-    /// Plain en-US symbol text.
+    /// Plain en-US symbol text, used to display and to parse the symbol.
     Text(&'static str),
-    /// The en-US text carries a descriptive qualifier in words; only the catalog key is known.
-    /// The crate-owned key identifier is used as the default display and parse text; the
-    /// reference resolves the key to its own text. This port does not load
-    /// that catalogue and shows the identifier — a documented scope divergence (UNCERTAIN.md
-    /// item 16).
+    /// Legacy catalog key.
     Key(&'static str),
-    /// The catalog has no en-US text for this key; the crate-owned identifier is used as
-    /// display and parse text. Four catalog keys have no en-US text at all (mil_sweden_norway,
-    /// degree_sym, torr_sym, k_omega_one_char); the reference's display for those four is
-    /// unconfirmed, so the identifier stands here (UNCERTAIN.md item 16).
+    /// Legacy placeholder for a missing translation.
     Untranslated(&'static str),
+    /// A symbol shown as nothing but parsed from the given text (the kind-1 symbol of the
+    /// unitless unit, parsed from its long name).
+    Hidden(&'static str),
     /// A formatting pattern (feet-inch, degree-minute-second); `x` marks a number slot.
     Pattern(&'static str),
 }
 
 impl SymText {
-    /// The string used to display (and by default to parse) the symbol.
+    /// The string used to display the symbol (and, except for [`SymText::Hidden`], to parse
+    /// it).
     #[inline]
     #[must_use]
     pub const fn as_str(&self) -> &'static str {
         match *self {
-            SymText::Text(s) | SymText::Key(s) | SymText::Untranslated(s) | SymText::Pattern(s) => {
+            SymText::Key(s) | SymText::Untranslated(s) | SymText::Text(s) | SymText::Pattern(s) => {
                 s
             }
+            SymText::Hidden(_) => "",
+        }
+    }
+
+    /// The string the parser matches for the symbol.
+    #[inline]
+    #[must_use]
+    pub const fn parse_str(&self) -> &'static str {
+        match *self {
+            SymText::Key(s)
+            | SymText::Untranslated(s)
+            | SymText::Text(s)
+            | SymText::Hidden(s)
+            | SymText::Pattern(s) => s,
         }
     }
 
@@ -181,11 +197,12 @@ impl UnitInfo {
         self.symbols().map(|(k, _)| k).max().unwrap_or(0)
     }
 
-    /// The listed symbols as `(kind, text)` pairs, in kind order.
+    /// The listed symbols as `(kind, text)` pairs, in kind order. Kind 1 is the unit's long
+    /// name unless the catalog lists a kind-1 text of its own.
     pub fn symbols(&self) -> impl Iterator<Item = (u32, SymText)> + use<> {
-        let start = self.row.sym_start as usize;
-        let end = start + self.row.sym_len as usize;
-        table::SYMBOLS[start..end]
+        let c = catalog();
+        let i = unit_index(self.row.id).map_or(0, usize::from);
+        c.rows[c.start[i] as usize..c.start[i + 1] as usize]
             .iter()
             .map(|s| (u32::from(s.kind), s.text))
     }
@@ -269,9 +286,6 @@ pub(crate) fn unit_index(id: u32) -> Option<u16> {
     Some(group.first_unit + (u - 1) as u16)
 }
 
-/// The unit id of the degree (angle group).
-pub(crate) const DEGREE_ID: u32 = 0x8002;
-
 /// Looks up a group by its id (`group << 12`). Returns `None` for anything that is not a valid
 /// group id.
 #[must_use]
@@ -327,9 +341,45 @@ pub fn symbol_text(symbol_id: SymbolId) -> Option<SymText> {
 }
 
 pub(crate) fn symbol_rows() -> &'static [SymbolRow] {
-    &table::SYMBOLS
+    &catalog().rows
 }
 
 pub(crate) fn unit_rows() -> &'static [UnitRow] {
     &table::UNITS
+}
+
+/// Every display symbol, grouped by unit in unit-table order and by kind within a unit.
+struct SymbolCatalog {
+    rows: Vec<SymbolRow>,
+    /// `start[i]..start[i + 1]` are the rows of unit `i`.
+    start: Vec<u32>,
+}
+
+fn catalog() -> &'static SymbolCatalog {
+    static CATALOG: std::sync::OnceLock<SymbolCatalog> = std::sync::OnceLock::new();
+    CATALOG.get_or_init(|| {
+        let mut rows = Vec::with_capacity(SYMBOL_COUNT);
+        let mut start = Vec::with_capacity(table::UNITS.len() + 1);
+        for (i, u) in table::UNITS.iter().enumerate() {
+            start.push(rows.len() as u32);
+            let listed = &table::SYMBOLS[u.sym_start as usize..][..u.sym_len as usize];
+            let long = formatter::lookup_display_name(&formatter::UNIT_DISPLAY_NAMES, u.id);
+            if !long.is_empty() && !listed.iter().any(|s| s.kind == 1) {
+                // The unitless unit shows nothing; its long name only parses.
+                let text = if u.id == UNITLESS {
+                    SymText::Hidden(long)
+                } else {
+                    SymText::Text(long)
+                };
+                rows.push(SymbolRow {
+                    unit: i as u16,
+                    kind: 1,
+                    text,
+                });
+            }
+            rows.extend_from_slice(listed);
+        }
+        start.push(rows.len() as u32);
+        SymbolCatalog { rows, start }
+    })
 }
