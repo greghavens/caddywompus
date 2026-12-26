@@ -5,6 +5,7 @@ mod operations;
 pub use operations::{Connection, Fanout, Guide};
 mod search;
 mod space;
+mod tune;
 use super::{
     EagleFile,
     number::{UNITS_PER_MM as SCALE, units_to_mm_text},

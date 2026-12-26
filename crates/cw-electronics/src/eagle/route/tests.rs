@@ -124,3 +124,27 @@ fn group_and_fanout() {
         assert_eq!(y == 4., pattern == Fanout::Rectangle)
     }
 }
+
+#[test]
+fn tune_both_sides_and_preserve_endpoints() {
+    let mut f = board(
+        r#"<rectangle layer="41" x1="0" x2="10" y1="4.5" y2="8"/>"#,
+        "R0",
+    );
+    f.quick_route("N", A, B, options()).unwrap();
+    let before = f.clone();
+    assert!(f.tune_wire("N", 0, 7., 0.25).is_err());
+    assert_eq!(before, f);
+    let target = 10.12345;
+    let actual = f.tune_wire("N", 0, target, 0.25).unwrap();
+    assert!((actual - target).abs() < 0.000004);
+    let mut saved = EagleFile::parse(&f.to_text("\n")).unwrap();
+    let mut total = 0.;
+    for w in signal(&saved).children_named("wire") {
+        let [a, b] = connect::ends(w).map(mm);
+        assert!(a.1 <= 4. && b.1 <= 4.);
+        total += (b.0 - a.0).hypot(b.1 - a.1)
+    }
+    assert!((total - target).abs() < 0.000004);
+    assert_eq!(saved.quick_route_signal("N", options()).unwrap(), 0)
+}
