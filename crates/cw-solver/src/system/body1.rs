@@ -12,8 +12,9 @@
 //! Of the closed forms, the angle between directions is ported: with the rotation free it
 //! turns the body about the state's origin (see [`plane_math::angle_rotation`]) and fixes
 //! the rotation; with the rotation fixed it only tests the angle. The forms for a point on
-//! a line, a signed point-line distance, a coincidence, equal point-line distances and a
-//! gear are not ported yet: they leave the constraint undecided.
+//! a line, a signed point-line distance, equal point-line distances and a
+//! gear leave the constraint undecided. A coincidence pins a point; a second
+//! distinct pin fixes the rotation about the first.
 //!
 //! **The quick solve** runs before the staged solve. It gives up (no verdict) when any
 //! constraint is held in the exact directed mode. Otherwise it collects the bodies that
@@ -29,7 +30,9 @@
 
 use super::ConstraintSystem;
 use super::body_kinds::{self, code};
-use super::body_state::{BodyState, ROTATION_FIXED, ROTATION_FREE};
+use super::body_state::{
+    BodyState, ROTATION_FIXED, ROTATION_FREE, TRANSLATION_FIXED, TRANSLATION_FREE,
+};
 use super::edges::multiple_of_pi;
 use super::plane_math::{AngleRotation, Mat2, angle_rotation};
 use crate::angle::AngleMode;
@@ -94,7 +97,8 @@ impl ConstraintSystem {
         mode: u32,
         held: bool,
     ) -> ConstraintStatus {
-        self.body_state_mut(b).reset(false, false, false);
+        let locked = self.bodies[b].rotation_locked;
+        self.body_state_mut(b).reset(locked, false, false);
         let mut status = ConstraintStatus::Solved;
         let mut deferred: Option<usize> = None;
         let mut last = Placed::Undecided;
@@ -124,6 +128,7 @@ impl ConstraintSystem {
                 }
             } else {
                 match body_kinds::type_code(&c) {
+                    Some(code::COINCIDENT) => self.place_by_pin(b, id, &c),
                     Some(code::ANGLE) => self.place_by_angle(b, id, &c),
                     _ => Placed::Undecided,
                 }
@@ -140,6 +145,68 @@ impl ConstraintSystem {
             }
         }
         status
+    }
+
+    fn place_by_pin(&mut self, b: usize, id: usize, c: &Constraint2D) -> Placed {
+        let Constraint2D::CoincidentPoints {
+            geom,
+            local1,
+            local2,
+        } = c
+        else {
+            return Placed::Undecided;
+        };
+        let (Some(i), Some(j)) = (geom.body_a, geom.body_b) else {
+            return Placed::Undecided;
+        };
+        if i == j || (b != i && b != j) {
+            return Placed::Undecided;
+        }
+        let (p, q) = {
+            let st = self.state();
+            let ctx = st.ctx();
+            let first = ctx.pose(i).point(*local1);
+            let second = ctx.pose(j).point(*local2);
+            if b == i {
+                (first, second)
+            } else {
+                (second, first)
+            }
+        };
+        let state = *self.body_state_mut(b);
+        if state.flag != 0 {
+            return Placed::Undecided;
+        }
+        match state.translation {
+            TRANSLATION_FREE => {
+                self.apply_to_body(b, &Mat2::translation(q.minus(p)));
+                let state = self.body_state_mut(b);
+                state.o = q;
+                state.o_fixed = true;
+                state.translation = TRANSLATION_FIXED;
+                Placed::Solved
+            }
+            TRANSLATION_FIXED if state.o_fixed => {
+                let u = p.minus(state.o);
+                let v = q.minus(state.o);
+                let tol = self.tol.linear_tolerance();
+                if state.rotation == ROTATION_FIXED || u.len() <= tol || v.len() <= tol {
+                    return if self.handle_met(id, c) {
+                        Placed::Redundant
+                    } else {
+                        Placed::Inconsistent
+                    };
+                }
+                if (u.len() - v.len()).abs() > tol {
+                    return Placed::Inconsistent;
+                }
+                let angle = u.cross(v).atan2(u.dot(v));
+                self.apply_to_body(b, &Mat2::rotation(angle, state.o));
+                self.fix_rotation(b);
+                Placed::Solved
+            }
+            _ => Placed::Undecided,
+        }
     }
 
     /// The angle form of the one-body solver for body `b` and angle `c` (handle `id`).
@@ -360,6 +427,41 @@ impl ConstraintSystem {
             out.into_iter().map(|(_, id)| id).collect()
         } else {
             Vec::new()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::constraints::{BodyPair, Local};
+    use crate::rigid::RigidBody;
+    #[test]
+    fn two_pins_turn_about_the_first_without_numeric_iterations() {
+        for reversed in [false, true] {
+            let mut s = ConstraintSystem::new();
+            let mut fixed = RigidBody::new(0, 3., 4., 0.);
+            fixed.set_grounded(true);
+            s.add_body(fixed);
+            s.add_body(RigidBody::new(1, 0., 0., 0.));
+            for x in [0., 2.] {
+                let (a, b) = (Local::pt(0., x), Local::pt(1. + x, 0.));
+                let (i, j, local1, local2) = if reversed { (1, 0, b, a) } else { (0, 1, a, b) };
+                s.add_constraint(Constraint2D::CoincidentPoints {
+                    geom: BodyPair {
+                        body_a: Some(i),
+                        body_b: Some(j),
+                    },
+                    local1,
+                    local2,
+                })
+                .unwrap();
+            }
+            let result = s.solve().unwrap();
+            assert_eq!(result.iterations, 0);
+            let b = s.body(1).unwrap();
+            assert!((b.x - 3.).abs() < 1e-10 && (b.y - 3.).abs() < 1e-10);
+            assert!(s.everything_met());
         }
     }
 }
