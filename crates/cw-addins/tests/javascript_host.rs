@@ -87,6 +87,15 @@ export function run(context) {
     const attribute = attrs.add('impact','sample','old');
     attribute.value = 'new';
     record.attrs = [attrs.count,attrs.itemByName('impact','sample').value,design.findAttributes('impact','sample')[0].name,attribute.deleteMe(),attrs.count];
+    const matrix = core.Matrix3D.create();
+    matrix.translation = core.Vector3D.create(1, 2, 3);
+    const parent = design.rootComponent.occurrences.addNewComponent(matrix);
+    matrix.translation = core.Vector3D.create(4, 5, 6);
+    const child = parent.component.occurrences.addNewComponent(matrix);
+    const proxy = parent.childOccurrences.item(0);
+    const point = core.Point3D.create();
+    point.transformBy(proxy.transform2);
+    record.placement = [point.x, point.y, point.z, proxy.nativeObject.transform2.translation.x, design.rootComponent.allOccurrences.count];
     record.objectType = app.objectType;
     record.sameDefault = cwDefault === cw && named === cw;
     record.classType = core.ObjectCollection.classType();
@@ -207,6 +216,8 @@ export function run(context) {
         record["attrs"],
         serde_json::json!([1, "new", "sample", true, 0])
     );
+    let coords: Vec<f64> = serde_json::from_value(record["placement"].clone()).unwrap();
+    assert_eq!(coords, [5., 7., 9., 4., 2.]);
     let mut values = record["design"].as_array().unwrap().clone();
     assert!((values.remove(4).as_f64().unwrap() - 1.2).abs() < 1e-12);
     assert_eq!(

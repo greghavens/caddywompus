@@ -94,6 +94,15 @@ attrs = design.rootComponent.attributes
 attribute = attrs.add('impact','sample','old')
 attribute.value = 'new'
 REC['attrs'] = [attrs.count, attrs.itemByName('impact','sample').value, design.findAttributes('impact','sample')[0].name, attribute.deleteMe(), attrs.count]
+matrix = cw.core.Matrix3D.create()
+matrix.translation = cw.core.Vector3D.create(1, 2, 3)
+parent = design.rootComponent.occurrences.addNewComponent(matrix)
+matrix.translation = cw.core.Vector3D.create(4, 5, 6)
+child = parent.component.occurrences.addNewComponent(matrix)
+proxy = parent.childOccurrences.item(0)
+point = cw.core.Point3D.create()
+point.transformBy(proxy.transform2)
+REC['placement'] = [point.x, point.y, point.z, proxy.nativeObject.transform2.translation.x, design.rootComponent.allOccurrences.count]
 REC['app_repr'] = repr(app)
 REC['object_type'] = app.objectType
 REC['class_type'] = cw.core.ObjectCollection.classType()
@@ -161,6 +170,8 @@ def stop(context):
         rec["attrs"],
         serde_json::json!([1, "new", "sample", true, 0])
     );
+    let coords: Vec<f64> = serde_json::from_value(rec["placement"].clone()).unwrap();
+    assert_eq!(coords, [5., 7., 9., 4., 2.]);
     let mut values = rec["design"].as_array().unwrap().clone();
     assert!((values.remove(4).as_f64().unwrap() - 1.2).abs() < 1e-12);
     assert_eq!(
