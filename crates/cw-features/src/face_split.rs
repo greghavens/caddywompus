@@ -121,6 +121,7 @@ fn coedge_mid(parts: &TopologyParts, c: CoEdgeId) -> Option<Point3> {
 fn split_edge_at(parts: &mut TopologyParts, e: EdgeId, t: f64, p: Point3) -> VertexId {
     let v = VertexId::new(parts.vertices.len() as u32);
     parts.vertices.push(Vertex {
+        tolerance: parts.edges[e.index() as usize].tolerance,
         point: p,
         edges: Vec::new(),
     });
@@ -477,6 +478,7 @@ pub(crate) fn split_face(
                 if inside(mid) && inside(start) {
                     let v = VertexId::new(parts.vertices.len() as u32);
                     parts.vertices.push(Vertex {
+                        tolerance: None,
                         point: start,
                         edges: Vec::new(),
                     });

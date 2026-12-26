@@ -413,6 +413,7 @@ fn pin_corners(body: &BRepBody, edges: &[EdgeId], distance: f64) -> Result<BRepB
             let n = EdgeId::new(parts.edges.len() as u32);
             let cn = CoEdgeId::new(parts.coedges.len() as u32);
             parts.vertices.push(Vertex {
+                tolerance: None,
                 point: p2,
                 edges: vec![n],
             });
@@ -424,7 +425,7 @@ fn pin_corners(body: &BRepBody, edges: &[EdgeId], distance: f64) -> Result<BRepB
                 range: None,
                 coedge: Some(cn),
                 convexity: edge.convexity,
-                tolerance: edge.tolerance,
+                tolerance: None,
                 stored_parameters: None,
                 stored_discontinuities: None,
             });
