@@ -3,9 +3,11 @@
 //! # Layout
 //!
 //! - [`cpu`]: the reference implementation (rayon + autovectorized loops). Every other backend
-//!   must mirror it; expression order matches `cw-math` cell for cell.
+//!   must mirror it; its transforms, products and vector kernels match `cw-math` cell for cell.
 //! - [`gpu`]: CubeCL kernels (CUDA and wgpu/Vulkan) mirroring [`cpu`], behind the `cuda` and
-//!   `wgpu` cargo features.
+//!   `wgpu` cargo features. Their results are bit-identical to [`cpu`] — values, inverses,
+//!   knot spans, basis rows and the chosen `min_distance` pair — so the backend never
+//!   changes an answer.
 //! - [`backend`]: device probing ([`probe`]) and selection ([`select`], [`Target`],
 //!   [`DeviceInfo`]), with the `CW_COMPUTE_BACKEND` environment override.
 //! - [`Compute`]: the routing facade. Each method takes a [`Target`], picks the backend and
@@ -15,26 +17,94 @@
 //!
 //! Points and vectors are packed `[x, y, z]` triples (`3n` f64s for `n` of them); 4×4 matrices
 //! are row-major (`m[row * 4 + col]`), column-vector convention, translation in the last
-//! column; 3×3 matrices are 2D homogeneous, row-major. A point transform divides by the
-//! homogeneous coordinate `w` when `w != 1`; a vector transform uses the linear part only.
-//! Inversion is the cofactor inverse; a matrix is singular when `|det| <= 1e-12` or the
-//! determinant is not finite (see [`cpu::SINGULAR_DETERMINANT_TOLERANCE`]).
+//! column; 3×3 matrices are 2D homogeneous, row-major. A point transform multiplies by the
+//! reciprocal of the homogeneous coordinate `w`; a vector transform uses the linear part only.
+//! Inversion never fails and matches `cw-math` cell for cell (3×3 cofactor inverse; 4×4 affine
+//! closed form or Gauss-Jordan elimination): a singular matrix gives infinite or NaN cells.
+//!
+//! # Quick start
+//!
+//! ```
+//! use cw_compute::{Compute, Target};
+//!
+//! # fn main() -> Result<(), cw_compute::ComputeError> {
+//! let m = [1.0, 0.0, 0.0, 2.0, 0.0, 1.0, 0.0, 3.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+//! let src = vec![1.0, 2.0, 3.0];
+//! let mut dst = vec![0.0; 3];
+//! Compute::transform_points(Target::Cpu, &m, &src, &mut dst)?;
+//! assert_eq!(dst, [3.0, 5.0, 3.0]);
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # Kernels
+//!
+//! Every batch kernel processes `n` items per launch from flat f64 slices:
+//! point/vector transforms by one matrix or one matrix per item (`transform_points`,
+//! `transform_points_multi`, `transform_vectors`, `transform_vectors_multi`), `dot`, `cross`,
+//! `normalize` (scales by `1/len` only when `len > 1e-12`, shorter vectors pass through),
+//! `lengths`, `matmul3`/`matmul4`, one `gemm` (`m×k` times `k×n`), `determinant3`/
+//! `determinant4` (upper-left block determinants, as `cw-math`), `inverse3`/`inverse4` (never
+//! failing; singular matrices give non-finite cells), `pair_distances`, `min_distance`, and
+//! the NURBS basis kernels (`find_spans`, `basis_derivatives`).
+//!
+//! # Cargo features
+//!
+//! - *(default)*: the CPU reference only.
+//! - `cuda`: the CUDA backend through CubeCL (driver and NVRTC loaded at run time).
+//! - `wgpu`: the Vulkan backend through CubeCL's wgpu runtime with the SPIR-V compiler.
+//!
+//! GPU features are purely additive; the CPU reference is always available. Building `cuda`
+//! needs a C++17 compiler (set `CXX`), an order-insensitive linker (`lld` or `mold`, set through
+//! `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER`, because GNU `ld` can fail on the circular
+//! library dependencies CubeCL emits) and an unversioned `libstdc++.so` reachable through
+//! `LIBRARY_PATH`. The first launch of each CUDA kernel includes its JIT compilation; later
+//! runs use the CubeCL kernel cache.
+//!
+//! # Device probing and selection
+//!
+//! [`probe`] returns one [`DeviceInfo`] per device; the CPU is always present. Software
+//! rasterizers are excluded, and a device that panics while being queried is reported with
+//! `f64: false` instead of aborting the probe. [`select`] never picks a device without f64
+//! support. [`ComputeError::BackendNotCompiled`] means the requested GPU feature is not built
+//! in; [`ComputeError::NoDevice`] means it is built but no f64-capable device was found.
+//!
+//! # Release check
+//!
+//! [`record`] keeps, on request, the backend each completed batch ran on; [`release`] runs
+//! the eligible batches on the CPU reference and on the automatically selected backend and
+//! fails the accelerated case when a batch did not run on the machine's accelerator (or the
+//! machine has none). `cargo run -p cw-compute --example release_check` prints the report.
 //!
 //! # Environment
 //!
-//! - `CW_COMPUTE_BACKEND` (`cpu` | `cuda` | `wgpu`): force the backend for [`Target::Auto`].
-//! - `CW_COMPUTE_DEVICE_INDEX`: which device (within the chosen backend) to open.
+//! - `CW_COMPUTE_BACKEND` (`cpu` | `cuda` | `wgpu`, trimmed, case-insensitive): force the
+//!   backend for [`Target::Auto`]. Any other value is [`ComputeError::InvalidInput`], never a
+//!   silent fallback.
+//! - `CW_COMPUTE_DEVICE_INDEX`: which device (within the chosen backend) to open; the default
+//!   is the first f64-capable one.
 //! - `CW_CUDA_LIB_DIR` (with the `cuda` feature): a directory of CUDA driver libraries
 //!   (`libcuda*`, `libnvrtc*`, `libcudart*`) to `dlopen` with `RTLD_GLOBAL` before CubeCL
 //!   loads the driver itself, for driver libraries outside the default linker search path.
+//!   Preloading is best-effort: a missing library surfaces at kernel launch. Extending
+//!   `LD_LIBRARY_PATH` works as well.
 //!
 //! All kernels are f64. A device without f64 support is rejected by selection.
+//!
+//! # Tests and benchmarks
+//!
+//! The CPU semantics, backend selection and NURBS basis parity tests always run; the GPU
+//! equality tests are compiled with `cuda`/`wgpu` and skip with a notice when no f64-capable
+//! device is present. `benches/kernels.rs` sweeps batch sizes from 1e2 to 1e7 on the CPU
+//! reference and on every compiled GPU backend with a device.
 
 pub mod backend;
 pub mod cpu;
 mod error;
 #[cfg(any(feature = "cuda", feature = "wgpu"))]
 pub mod gpu;
+pub mod record;
+pub mod release;
 
 pub use backend::{Backend, DeviceInfo, Selected, Target};
 pub use cpu::MinPair;
@@ -69,7 +139,7 @@ impl Compute {
         dst: &mut [f64],
     ) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
+        let result = match selected.backend {
             Backend::Cpu => {
                 cpu::transform_points(m, src, dst);
                 Ok(())
@@ -86,7 +156,8 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("transform_points", selected.backend, result)
     }
 
     /// Transform each point of `src` by its own matrix (`16n` cells) into `dst`.
@@ -97,7 +168,7 @@ impl Compute {
         dst: &mut [f64],
     ) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
+        let result = match selected.backend {
             Backend::Cpu => {
                 cpu::transform_points_multi(mats, src, dst);
                 Ok(())
@@ -114,7 +185,8 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("transform_points_multi", selected.backend, result)
     }
 
     /// Transform `src` vectors by one 4×4 matrix (linear part only) into `dst`.
@@ -125,7 +197,7 @@ impl Compute {
         dst: &mut [f64],
     ) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
+        let result = match selected.backend {
             Backend::Cpu => {
                 cpu::transform_vectors(m, src, dst);
                 Ok(())
@@ -142,7 +214,8 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("transform_vectors", selected.backend, result)
     }
 
     /// Transform each vector of `src` by its own matrix (`16n` cells), linear part only.
@@ -153,7 +226,7 @@ impl Compute {
         dst: &mut [f64],
     ) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
+        let result = match selected.backend {
             Backend::Cpu => {
                 cpu::transform_vectors_multi(mats, src, dst);
                 Ok(())
@@ -170,13 +243,14 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("transform_vectors_multi", selected.backend, result)
     }
 
     /// Dot product of `n` pairs of 3D vectors into `n` scalars.
     pub fn dot(target: Target, a: &[f64], b: &[f64], dst: &mut [f64]) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
+        let result = match selected.backend {
             Backend::Cpu => {
                 cpu::dot(a, b, dst);
                 Ok(())
@@ -193,7 +267,8 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("dot", selected.backend, result)
     }
 
     /// Cross product of `n` pairs of 3D vectors into `3n` cells.
@@ -204,7 +279,7 @@ impl Compute {
         dst: &mut [f64],
     ) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
+        let result = match selected.backend {
             Backend::Cpu => {
                 cpu::cross(a, b, dst);
                 Ok(())
@@ -221,13 +296,14 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("cross", selected.backend, result)
     }
 
     /// Normalize `src` vectors into `dst` (zero-length vectors pass through unchanged).
     pub fn normalize(target: Target, src: &[f64], dst: &mut [f64]) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
+        let result = match selected.backend {
             Backend::Cpu => {
                 cpu::normalize(src, dst);
                 Ok(())
@@ -244,13 +320,14 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("normalize", selected.backend, result)
     }
 
     /// Euclidean length of `n` 3D vectors into `n` scalars.
     pub fn lengths(target: Target, src: &[f64], dst: &mut [f64]) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
+        let result = match selected.backend {
             Backend::Cpu => {
                 cpu::lengths(src, dst);
                 Ok(())
@@ -267,7 +344,8 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("lengths", selected.backend, result)
     }
 
     /// Batch 3×3 matrix multiply into `dst`.
@@ -278,7 +356,7 @@ impl Compute {
         dst: &mut [f64],
     ) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
+        let result = match selected.backend {
             Backend::Cpu => {
                 cpu::matmul3(a, b, dst);
                 Ok(())
@@ -295,7 +373,8 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("matmul3", selected.backend, result)
     }
 
     /// Batch 4×4 matrix multiply into `dst`.
@@ -306,7 +385,7 @@ impl Compute {
         dst: &mut [f64],
     ) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
+        let result = match selected.backend {
             Backend::Cpu => {
                 cpu::matmul4(a, b, dst);
                 Ok(())
@@ -323,7 +402,8 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("matmul4", selected.backend, result)
     }
 
     /// General matrix multiply `C = A · B` (row-major, `A` is `m × k`, `B` is `k × n`).
@@ -337,7 +417,7 @@ impl Compute {
         k: usize,
     ) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
+        let result = match selected.backend {
             Backend::Cpu => {
                 cpu::gemm(a, b, dst, m, n, k);
                 Ok(())
@@ -354,13 +434,15 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("gemm", selected.backend, result)
     }
 
-    /// Determinant of `n` 3×3 matrices into `n` scalars.
+    /// Determinant of `n` 3×3 matrices into `n` scalars: the upper-left 2×2 block, as
+    /// `cw-math`'s `Matrix3::determinant` (see [`cpu::determinant3`]).
     pub fn determinant3(target: Target, mats: &[f64], dst: &mut [f64]) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
+        let result = match selected.backend {
             Backend::Cpu => {
                 cpu::determinant3(mats, dst);
                 Ok(())
@@ -377,13 +459,15 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("determinant3", selected.backend, result)
     }
 
-    /// Determinant of `n` 4×4 matrices into `n` scalars.
+    /// Determinant of `n` 4×4 matrices into `n` scalars: the upper-left 3×3 block, as
+    /// `cw-math`'s `Matrix4::determinant` (see [`cpu::determinant4`]).
     pub fn determinant4(target: Target, mats: &[f64], dst: &mut [f64]) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
+        let result = match selected.backend {
             Backend::Cpu => {
                 cpu::determinant4(mats, dst);
                 Ok(())
@@ -400,19 +484,20 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("determinant4", selected.backend, result)
     }
 
-    /// Cofactor inverse of `n` 3×3 matrices into `dst`; returns the indices of the singular
-    /// matrices (their `dst` cells are left untouched).
-    pub fn inverse3(
-        target: Target,
-        mats: &[f64],
-        dst: &mut [f64],
-    ) -> Result<Vec<usize>, ComputeError> {
+    /// Inverse of `n` 3×3 matrices into `dst`, as `cw-math` inverts them (see
+    /// [`cpu::inverse3`]). It never fails: a singular matrix gives infinite or
+    /// NaN cells.
+    pub fn inverse3(target: Target, mats: &[f64], dst: &mut [f64]) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
-            Backend::Cpu => Ok(cpu::inverse3(mats, dst)),
+        let result = match selected.backend {
+            Backend::Cpu => {
+                cpu::inverse3(mats, dst);
+                Ok(())
+            }
             _ => {
                 #[cfg(any(feature = "cuda", feature = "wgpu"))]
                 {
@@ -425,19 +510,20 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("inverse3", selected.backend, result)
     }
 
-    /// Cofactor inverse of `n` 4×4 matrices into `dst`; returns the indices of the singular
-    /// matrices (their `dst` cells are left untouched).
-    pub fn inverse4(
-        target: Target,
-        mats: &[f64],
-        dst: &mut [f64],
-    ) -> Result<Vec<usize>, ComputeError> {
+    /// Inverse of `n` 4×4 matrices into `dst`, as `cw-math` inverts them (see
+    /// [`cpu::inverse4`]). It never fails: a singular matrix gives infinite or
+    /// NaN cells.
+    pub fn inverse4(target: Target, mats: &[f64], dst: &mut [f64]) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
-            Backend::Cpu => Ok(cpu::inverse4(mats, dst)),
+        let result = match selected.backend {
+            Backend::Cpu => {
+                cpu::inverse4(mats, dst);
+                Ok(())
+            }
             _ => {
                 #[cfg(any(feature = "cuda", feature = "wgpu"))]
                 {
@@ -450,7 +536,8 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("inverse4", selected.backend, result)
     }
 
     /// Euclidean distance of `n` pairs of 3D points into `n` scalars.
@@ -461,7 +548,7 @@ impl Compute {
         dst: &mut [f64],
     ) -> Result<(), ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
+        let result = match selected.backend {
             Backend::Cpu => {
                 cpu::pair_distances(a, b, dst);
                 Ok(())
@@ -478,14 +565,15 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("pair_distances", selected.backend, result)
     }
 
     /// Minimum Euclidean distance over pairs of 3D points, with the index of the winning pair
     /// (smallest index wins ties).
     pub fn min_distance(target: Target, a: &[f64], b: &[f64]) -> Result<MinPair, ComputeError> {
         let selected = backend::select(target)?;
-        match selected.backend {
+        let result = match selected.backend {
             Backend::Cpu => cpu::min_distance(a, b),
             _ => {
                 #[cfg(any(feature = "cuda", feature = "wgpu"))]
@@ -499,7 +587,8 @@ impl Compute {
                     unreachable!("GPU backends are not compiled in")
                 }
             }
-        }
+        };
+        record::batch("min_distance", selected.backend, result)
     }
 
     /// Batch NURBS knot-span lookup. `dst[i]` is the knot span of `params[i]` as an f64 (spans
@@ -678,7 +767,7 @@ fn dispatch_find_spans(
     params: &[f64],
     dst: &mut [f64],
 ) -> Result<(), ComputeError> {
-    match selected.backend {
+    let result = match selected.backend {
         Backend::Cpu => {
             cpu::find_spans(degree, knots, n, params, dst);
             Ok(())
@@ -695,7 +784,8 @@ fn dispatch_find_spans(
                 unreachable!("GPU backends are not compiled in")
             }
         }
-    }
+    };
+    record::batch("find_spans", selected.backend, result)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -708,7 +798,7 @@ fn dispatch_basis_derivatives(
     order: usize,
     dst: &mut [f64],
 ) -> Result<(), ComputeError> {
-    match selected.backend {
+    let result = match selected.backend {
         Backend::Cpu => {
             cpu::basis_derivatives(degree, knots, spans, params, order, dst);
             Ok(())
@@ -725,7 +815,8 @@ fn dispatch_basis_derivatives(
                 unreachable!("GPU backends are not compiled in")
             }
         }
-    }
+    };
+    record::batch("basis_derivatives", selected.backend, result)
 }
 
 /// The client a GPU selection carries, or an error when it does not (which cannot happen for a

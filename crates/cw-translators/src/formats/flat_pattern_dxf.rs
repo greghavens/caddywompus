@@ -1,0 +1,474 @@
+//! The flat-pattern DXF route (translators-and-derivatives.md §11.2): the curves of a
+//! flat pattern are placed on a temporary sketch, each mapped to the layer of its role,
+//! and the sketch DXF writer ([`super::sketch_dxf`]) writes that sketch.
+//!
+//! This is the route the flat-pattern DXF export takes while the unified 2D export is off
+//! (the default). A flat-pattern DWG export has no such route: with the unified 2D export
+//! off it is refused ([`export_flat_pattern_dwg`]). The layers are fixed by
+//! role: `OUTER_PROFILES`, `INTERIOR_PROFILES`, `BEND`, `BEND_EXTENT` and `TEXT`. They are
+//! not declared in the layer table (the sketch writer declares only layer `0`); a reader
+//! creates them from the entities that name them. No layer template applies.
+//!
+//! The steps, in order:
+//! 1. With spline approximation on, every NURBS curve of the outer profile, the inner
+//!    profiles and the text becomes a polyline within the tolerance. Bend centre and
+//!    bend extent lines are left as they are.
+//! 2. The curves go onto the sketch group by group: outer profile, inner profiles, bend
+//!    centre lines, bend extent lines, text. Each sketch curve made from them is projected
+//!    geometry and is mapped to its group's layer.
+//! 3. When no curve was mapped to a layer the export fails.
+//! 4. The sketch is written with the export unit, the design's unit system and the two
+//!    line switches; every other switch of the sketch writer keeps its default (points,
+//!    construction and projected geometry written, splines kept as splines).
+
+use std::path::Path;
+
+use cw_geom::{Curve3D, Polyline3D};
+use cw_math::CurveEvaluator;
+
+use super::export2d::sample_curve;
+use super::flat_pattern::FlatPatternCurves;
+use super::sketch_dxf::{DxfSketch, DxfSketchCurve, SketchDxfOptions, write_sketch_dxf};
+use crate::error::{Result, TranslatorError};
+
+/// The name of the temporary sketch the curves are placed on.
+pub const SKETCH_NAME: &str = "Sketch DXF";
+
+/// The layer names of the route, one per curve group.
+pub mod layers {
+    /// The outer profile.
+    pub const OUTER_PROFILES: &str = "OUTER_PROFILES";
+    /// The inner profiles.
+    pub const INTERIOR_PROFILES: &str = "INTERIOR_PROFILES";
+    /// The bend centre lines.
+    pub const BEND: &str = "BEND";
+    /// The bend extent lines.
+    pub const BEND_EXTENT: &str = "BEND_EXTENT";
+    /// The outline curves of the pattern's sketch text.
+    pub const TEXT: &str = "TEXT";
+}
+
+/// The message id of a failed flat-pattern DXF export.
+pub const EXPORT_FAILED: &str = "FPExportDXFError";
+
+/// The options of a flat-pattern DXF export, with the request's defaults.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlatPatternDxfOptions {
+    /// The unit to write in (a unit system id); empty uses `active_unit_system`.
+    pub export_units: String,
+    /// The design's active unit system id; empty means none (nothing is written).
+    pub active_unit_system: String,
+    /// The length unit of a `Custom` unit system.
+    pub custom_length_unit: Option<String>,
+    /// Approximate the NURBS curves of the profiles and the text by polylines.
+    pub spline_to_polyline: bool,
+    /// The approximation tolerance (cm).
+    pub spline_to_polyline_tolerance: f64,
+    /// Write bend centre lines.
+    pub include_center_line: bool,
+    /// Write bend extent lines.
+    pub include_extent_line: bool,
+}
+
+impl Default for FlatPatternDxfOptions {
+    fn default() -> Self {
+        Self {
+            export_units: String::new(),
+            active_unit_system: String::new(),
+            custom_length_unit: None,
+            spline_to_polyline: true,
+            spline_to_polyline_tolerance: 0.01,
+            include_center_line: true,
+            include_extent_line: true,
+        }
+    }
+}
+
+impl FlatPatternDxfOptions {
+    /// The options the sketch writer is given: the unit, the unit system and the two
+    /// line switches; the writer's other switches keep their defaults.
+    #[must_use]
+    pub fn sketch_options(&self) -> SketchDxfOptions {
+        SketchDxfOptions {
+            save_to_units: self.export_units.clone(),
+            active_unit_system: self.active_unit_system.clone(),
+            custom_length_unit: self.custom_length_unit.clone(),
+            include_center_line: self.include_center_line,
+            include_extent_line: self.include_extent_line,
+            ..SketchDxfOptions::default()
+        }
+    }
+}
+
+/// A NURBS curve as a polyline within `tol`; any other curve unchanged.
+fn approximated(c: &Curve3D, tol: f64) -> Result<Curve3D> {
+    if !matches!(c, Curve3D::Nurbs(_)) {
+        return Ok(c.clone());
+    }
+    let r = c.parameter_range();
+    let points = sample_curve(c, r.start, r.end, tol);
+    Polyline3D::create(points)
+        .map(Curve3D::Polyline)
+        .map_err(|e| {
+            TranslatorError::failed(format!("spline approximation: {e}"))
+                .with_message_id(EXPORT_FAILED)
+        })
+}
+
+/// The temporary sketch of a flat pattern's curves: every curve projected and mapped to
+/// its group's layer, groups in route order.
+///
+/// # Errors
+/// A spline cannot be approximated.
+pub fn flat_pattern_sketch(
+    curves: &FlatPatternCurves,
+    options: &FlatPatternDxfOptions,
+) -> Result<DxfSketch> {
+    let convert = |list: &[Curve3D]| -> Result<Vec<Curve3D>> {
+        if options.spline_to_polyline {
+            list.iter()
+                .map(|c| approximated(c, options.spline_to_polyline_tolerance))
+                .collect()
+        } else {
+            Ok(list.to_vec())
+        }
+    };
+    let groups: [(Vec<Curve3D>, &str); 5] = [
+        (convert(&curves.outer)?, layers::OUTER_PROFILES),
+        (convert(&curves.inner)?, layers::INTERIOR_PROFILES),
+        (curves.bend_centre.clone(), layers::BEND),
+        (curves.bend_extent.clone(), layers::BEND_EXTENT),
+        (convert(&curves.text)?, layers::TEXT),
+    ];
+    let mut sketch = DxfSketch::default();
+    for (list, layer) in groups {
+        for curve in list {
+            sketch.curves.push(DxfSketchCurve {
+                curve,
+                construction: false,
+                projected: true,
+                layer: Some(layer.to_owned()),
+            });
+        }
+    }
+    Ok(sketch)
+}
+
+/// The DXF text of a flat pattern; `Ok(None)` when no unit system is set (the writer
+/// then writes nothing).
+///
+/// # Errors
+/// [`EXPORT_FAILED`] when the pattern has no curve to write, or a spline cannot be
+/// approximated.
+pub fn write_flat_pattern_dxf(
+    curves: &FlatPatternCurves,
+    options: &FlatPatternDxfOptions,
+) -> Result<Option<String>> {
+    let sketch = flat_pattern_sketch(curves, options)?;
+    if sketch.curves.is_empty() {
+        return Err(
+            TranslatorError::failed("the flat pattern has no curve to export")
+                .with_message_id(EXPORT_FAILED),
+        );
+    }
+    Ok(write_sketch_dxf(&[sketch], &options.sketch_options()))
+}
+
+/// Writes a flat pattern to `path` as DXF with CR LF line ends.
+///
+/// # Errors
+/// [`EXPORT_FAILED`] when the pattern has no curve to write, a spline cannot be
+/// approximated, no unit system is set (nothing is written) or the file cannot be
+/// written.
+pub fn export_flat_pattern_dxf(
+    path: &Path,
+    curves: &FlatPatternCurves,
+    options: &FlatPatternDxfOptions,
+) -> Result<()> {
+    let Some(text) = write_flat_pattern_dxf(curves, options)? else {
+        return Err(
+            TranslatorError::failed("no unit system to write the flat pattern in")
+                .with_message_id(EXPORT_FAILED),
+        );
+    };
+    std::fs::write(path, text.replace('\n', "\r\n"))
+        .map_err(|e| TranslatorError::io(path, &e, true).with_message_id(EXPORT_FAILED))
+}
+
+/// A flat-pattern DWG export. DWG goes only through the unified 2D export, which is off,
+/// so the request is refused and nothing is written.
+///
+/// # Errors
+/// Always: DWG output needs the unified 2D export.
+pub fn export_flat_pattern_dwg(
+    _path: &Path,
+    _curves: &FlatPatternCurves,
+    _options: &FlatPatternDxfOptions,
+) -> Result<()> {
+    Err(TranslatorError::unsupported(
+        "flat-pattern DWG output needs the unified 2D export, which is turned off",
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cw_geom::{Circle3D, Line3D};
+    use cw_math::{Point3, Vector3};
+
+    fn p(x: f64, y: f64) -> Point3 {
+        Point3::new(x, y, 0.0)
+    }
+
+    fn line(a: Point3, b: Point3) -> Curve3D {
+        Curve3D::Line(Line3D::create(a, b).unwrap())
+    }
+
+    fn spline() -> Curve3D {
+        Curve3D::Nurbs(
+            cw_nurbs::NurbsCurve3::create_non_rational(
+                &[p(0.0, 6.0), p(3.0, 8.0), p(7.0, 4.0), p(10.0, 6.0)],
+                3,
+                &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                false,
+            )
+            .unwrap(),
+        )
+    }
+
+    /// A 10 x 6 plate with one hole, one bend line and two extent lines.
+    fn plate() -> FlatPatternCurves {
+        FlatPatternCurves {
+            outer: vec![
+                line(p(0.0, 0.0), p(10.0, 0.0)),
+                line(p(10.0, 0.0), p(10.0, 6.0)),
+                line(p(10.0, 6.0), p(0.0, 6.0)),
+                line(p(0.0, 6.0), p(0.0, 0.0)),
+            ],
+            inner: vec![Curve3D::Circle(
+                Circle3D::create_by_center(p(3.0, 3.0), Vector3::Z, 1.0).unwrap(),
+            )],
+            bend_centre: vec![line(p(0.0, 5.0), p(10.0, 5.0))],
+            bend_extent: vec![
+                line(p(0.0, 4.5), p(10.0, 4.5)),
+                line(p(0.0, 5.5), p(10.0, 5.5)),
+            ],
+            text: Vec::new(),
+        }
+    }
+
+    fn mm() -> FlatPatternDxfOptions {
+        FlatPatternDxfOptions {
+            active_unit_system: "MmMKS".into(),
+            ..FlatPatternDxfOptions::default()
+        }
+    }
+
+    fn entities(text: &str) -> &str {
+        let a = text.find("2\nENTITIES\n").unwrap() + "2\nENTITIES\n".len();
+        let b = text[a..].find("0\nENDSEC\n").unwrap();
+        &text[a..a + b]
+    }
+
+    fn entity_layers(text: &str) -> Vec<(String, String)> {
+        let lines: Vec<&str> = entities(text).lines().collect();
+        let mut out = Vec::new();
+        let mut kind = String::new();
+        for pair in lines.chunks(2) {
+            match pair {
+                ["0", k] => kind = (*k).to_owned(),
+                ["8", l] => out.push((kind.clone(), (*l).to_owned())),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn request_defaults() {
+        let o = FlatPatternDxfOptions::default();
+        assert!(o.spline_to_polyline && o.include_center_line && o.include_extent_line);
+        assert_eq!(o.spline_to_polyline_tolerance, 0.01);
+        let s = mm().sketch_options();
+        // The sketch writer's own switches keep their defaults.
+        assert!(!s.spline_to_polyline && s.export_points && s.export_construction);
+        assert!(s.export_projected);
+        assert_eq!(s.save_to_units, "");
+        assert_eq!(s.active_unit_system, "MmMKS");
+    }
+
+    #[test]
+    fn groups_in_route_order_on_their_layers() {
+        let mut c = plate();
+        c.text = vec![line(p(1.0, 1.0), p(2.0, 1.0))];
+        let sketch = flat_pattern_sketch(&c, &mm()).unwrap();
+        let layers: Vec<&str> = sketch
+            .curves
+            .iter()
+            .map(|c| c.layer.as_deref().unwrap())
+            .collect();
+        assert_eq!(
+            layers,
+            [
+                "OUTER_PROFILES",
+                "OUTER_PROFILES",
+                "OUTER_PROFILES",
+                "OUTER_PROFILES",
+                "INTERIOR_PROFILES",
+                "BEND",
+                "BEND_EXTENT",
+                "BEND_EXTENT",
+                "TEXT"
+            ]
+        );
+        assert!(sketch.curves.iter().all(|c| c.projected && !c.construction));
+        assert!(sketch.points.is_empty() && sketch.text.is_empty());
+    }
+
+    #[test]
+    fn written_entities_and_undeclared_layers() {
+        let text = write_flat_pattern_dxf(&plate(), &mm()).unwrap().unwrap();
+        assert_eq!(
+            entity_layers(&text),
+            [
+                ("LWPOLYLINE".to_owned(), "OUTER_PROFILES".to_owned()),
+                ("CIRCLE".to_owned(), "INTERIOR_PROFILES".to_owned()),
+                ("LINE".to_owned(), "BEND".to_owned()),
+                ("LINE".to_owned(), "BEND_EXTENT".to_owned()),
+                ("LINE".to_owned(), "BEND_EXTENT".to_owned()),
+            ]
+        );
+        // Only layer 0 is declared; the route's layers come from the entities.
+        assert_eq!(text.matches("\n0\nLAYER\n").count(), 1);
+        assert!(!text.contains("2\nOUTER_PROFILES\n"));
+        // Millimetres.
+        assert!(text.contains("9\n$INSUNITS\n70\n4\n"));
+        assert!(entities(&text).contains("10\n100\n20\n0\n"));
+        let inch = FlatPatternDxfOptions {
+            export_units: "InchImperial".into(),
+            ..mm()
+        };
+        let text = write_flat_pattern_dxf(&plate(), &inch).unwrap().unwrap();
+        assert!(text.contains("9\n$INSUNITS\n70\n1\n"));
+    }
+
+    #[test]
+    fn downward_hole_in_object_coordinates() {
+        // A flat body facing down gives its holes the normal (0, 0, -1): the circle is
+        // written in that normal's object coordinates, so its X is mirrored.
+        let mut c = plate();
+        c.inner = vec![Curve3D::Circle(
+            Circle3D::create_by_center(p(7.0, 5.0), Vector3::new(0.0, 0.0, -1.0), 1.0).unwrap(),
+        )];
+        let text = write_flat_pattern_dxf(&c, &mm()).unwrap().unwrap();
+        assert!(entities(&text).contains(
+            "8\nINTERIOR_PROFILES\n100\nAcDbCircle\n10\n-70\n20\n50\n30\n0\n40\n10\n210\n0\n220\n0\n230\n-1\n"
+        ));
+    }
+
+    #[test]
+    fn line_switches() {
+        let o = FlatPatternDxfOptions {
+            include_center_line: false,
+            include_extent_line: false,
+            ..mm()
+        };
+        let text = write_flat_pattern_dxf(&plate(), &o).unwrap().unwrap();
+        let layers: Vec<String> = entity_layers(&text).into_iter().map(|(_, l)| l).collect();
+        assert_eq!(layers, ["OUTER_PROFILES", "INTERIOR_PROFILES"]);
+        let o = FlatPatternDxfOptions {
+            include_extent_line: false,
+            ..mm()
+        };
+        let text = write_flat_pattern_dxf(&plate(), &o).unwrap().unwrap();
+        let layers: Vec<String> = entity_layers(&text).into_iter().map(|(_, l)| l).collect();
+        assert_eq!(layers, ["OUTER_PROFILES", "INTERIOR_PROFILES", "BEND"]);
+    }
+
+    #[test]
+    fn splines_of_profiles_and_text_only_become_polylines() {
+        let mut c = plate();
+        c.outer[2] = spline();
+        c.text = vec![spline()];
+        c.bend_centre = vec![spline()];
+        let sketch = flat_pattern_sketch(&c, &mm()).unwrap();
+        let kinds: Vec<(&str, bool)> = sketch
+            .curves
+            .iter()
+            .map(|k| {
+                (
+                    k.layer.as_deref().unwrap(),
+                    matches!(k.curve, Curve3D::Polyline(_)),
+                )
+            })
+            .collect();
+        assert!(kinds.contains(&("OUTER_PROFILES", true)));
+        assert!(kinds.contains(&("TEXT", true)));
+        assert!(kinds.contains(&("BEND", false)));
+        let Curve3D::Polyline(poly) = &sketch.curves[2].curve else {
+            panic!("not a polyline");
+        };
+        let pts = poly.points();
+        assert!(pts[0].distance_to(p(0.0, 6.0)) < 1e-12);
+        assert!(pts[pts.len() - 1].distance_to(p(10.0, 6.0)) < 1e-12);
+        assert!(pts.len() > 4);
+        // Off: splines stay splines.
+        let keep = FlatPatternDxfOptions {
+            spline_to_polyline: false,
+            ..mm()
+        };
+        let sketch = flat_pattern_sketch(&c, &keep).unwrap();
+        assert!(matches!(sketch.curves[2].curve, Curve3D::Nurbs(_)));
+        // A coarser tolerance gives fewer points.
+        let coarse = FlatPatternDxfOptions {
+            spline_to_polyline_tolerance: 0.5,
+            ..mm()
+        };
+        let Curve3D::Polyline(rough) = &flat_pattern_sketch(&c, &coarse).unwrap().curves[2].curve
+        else {
+            panic!("not a polyline");
+        };
+        assert!(rough.points().len() < pts.len());
+    }
+
+    #[test]
+    fn nothing_to_write_fails() {
+        let e = write_flat_pattern_dxf(&FlatPatternCurves::default(), &mm()).unwrap_err();
+        assert_eq!(e.message_id, Some(EXPORT_FAILED));
+        // No unit system: the writer writes nothing.
+        assert!(
+            write_flat_pattern_dxf(&plate(), &FlatPatternDxfOptions::default())
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn dwg_is_refused_without_writing() {
+        let dir = std::env::temp_dir().join(format!("cw_fp_dwg_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("fp.dwg");
+        let e = export_flat_pattern_dwg(&f, &plate(), &mm()).unwrap_err();
+        assert_eq!(e.kind, crate::error::ErrorKind::Unsupported);
+        assert!(!f.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_has_crlf_line_ends() {
+        let dir = std::env::temp_dir().join(format!("cw_fp_dxf_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("fp.dxf");
+        export_flat_pattern_dxf(&f, &plate(), &mm()).unwrap();
+        let bytes = std::fs::read(&f).unwrap();
+        assert!(bytes.ends_with(b"0\r\nEOF\r\n"));
+        let e = export_flat_pattern_dxf(
+            &dir.join("x.dxf"),
+            &plate(),
+            &FlatPatternDxfOptions::default(),
+        )
+        .unwrap_err();
+        assert_eq!(e.message_id, Some(EXPORT_FAILED));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

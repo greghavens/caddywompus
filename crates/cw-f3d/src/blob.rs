@@ -1,11 +1,12 @@
 //! Blob parts: binary bodies (`.smb`, `.smbh`), material packages (`.protein`), design
 //! configuration parts (`.dsgcfg`, `.dsgcfgrule`), the physical-material member
-//! (`PersistMembers.physmat`) and images, each stored as its own member in a `*.BlobParts`
-//! folder of a sub-asset. Every kind except the physical-material member is referenced by file
-//! name from exactly one record of the sub-asset's `BulkStream.dat`; no known document
-//! references the physical-material member.
+//! (`PersistMembers.physmat`) and images (`Image.<guid>.<extension>`), each stored as its own
+//! member in a `*.BlobParts` folder of a sub-asset. Every kind except the physical-material
+//! member is referenced by file name from exactly one record of the sub-asset's
+//! `BulkStream.dat`; no known document references the physical-material member, and an image
+//! part no record references is dropped when the document is saved.
 
-use cw_sab::SabFile;
+use cw_sab::{Restore, SabFile};
 use cw_zip::ZipArchive;
 
 use crate::error::Result;
@@ -45,6 +46,8 @@ pub enum BlobKind {
     /// `.dsgcfgrule`): a JSON object recording the document's design configuration. Every
     /// part of the corpus is the empty object `{}`.
     DesignConfiguration,
+    /// Indexed triangle geometry stored in a `.paramesh` member.
+    ParaMesh,
     /// Any other member of a `*.BlobParts` folder.
     Other,
 }
@@ -59,6 +62,7 @@ impl BlobKind {
         }
         let ext = file_name.rsplit_once('.').map_or("", |(_, e)| e);
         Some(match (folder, ext) {
+            ("ParaMeshGeometry.BlobParts", "paramesh") => Self::ParaMesh,
             (BREPS_FOLDER, "smb") => Self::Body,
             (BREPS_FOLDER, "smbh") => Self::BodyHistory,
             (PROTEIN_FOLDER, "protein") => Self::Protein,
@@ -107,6 +111,35 @@ impl<'n> BlobName<'n> {
     pub fn format(prefix: &str, guid: &str, extension: &str) -> String {
         format!("{prefix}.{guid}.{extension}")
     }
+}
+
+/// File-name prefix of image parts.
+pub const IMAGE_PREFIX: &str = "Image";
+
+/// The file name of a new image part of [`IMAGES_FOLDER`] with identity `guid`, holding a
+/// source image whose file extension is `source_extension` (with or without its dot):
+/// `Image.<guid in lowercase>.<extension>`. The extension is lowercased; `jpeg` becomes `jpg`,
+/// `tiff` becomes `tif`, and a missing or empty one becomes `jpg`. The part holds the source
+/// file's bytes unchanged.
+#[must_use]
+pub fn image_part_name(guid: &str, source_extension: Option<&str>) -> String {
+    let ext = source_extension
+        .map(|e| e.trim_start_matches('.').to_ascii_lowercase())
+        .unwrap_or_default();
+    let ext = match ext.as_str() {
+        "" | "jpeg" => "jpg",
+        "tiff" => "tif",
+        other => other,
+    };
+    BlobName::format(IMAGE_PREFIX, &guid.to_ascii_lowercase(), ext)
+}
+
+/// Whether a record's image reference `recorded` names the image part `file_name`. Image
+/// names are compared ignoring ASCII case, and any name is accepted: neither the prefix nor
+/// the GUID is checked when reading.
+#[must_use]
+pub fn image_name_matches(file_name: &str, recorded: &str) -> bool {
+    file_name.eq_ignore_ascii_case(recorded)
 }
 
 /// Whether `text` is a GUID in the 8-4-4-4-12 hexadecimal layout (either case).
@@ -165,13 +198,20 @@ pub fn scan_blob_references(bulk: &[u8]) -> Vec<(usize, String)> {
     found
 }
 
-/// A binary body part, parsed with the body format reader.
+/// A binary body part of `kind`, parsed with the body format reader as Fusion restores it:
+/// a body with history ([`BlobKind::BodyHistory`]) with its history section, any other
+/// without, both carrying on past problems.
 ///
 /// # Errors
 ///
 /// The body reader's error for a malformed stream.
-pub fn parse_body(data: &[u8]) -> Result<SabFile<'_>> {
-    Ok(SabFile::parse(data)?)
+pub fn parse_body(data: &[u8], kind: BlobKind) -> Result<SabFile<'_>> {
+    let restore = if kind == BlobKind::BodyHistory {
+        Restore::FUSION_HISTORY
+    } else {
+        Restore::FUSION_BODY
+    };
+    Ok(SabFile::parse(data, restore)?)
 }
 
 /// A material package opened as the ZIP archive it is. Its content is not interpreted.

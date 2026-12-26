@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Palette Sample</title>
+  <style>
+    body { font-family: sans-serif; margin: 12px; }
+    #fromAddIn { margin-top: 12px; padding: 8px; border: 1px solid #3a6ea5; min-height: 2em; }
+  </style>
+</head>
+<body>
+  <p>Messages between this page and the add-in.</p>
+  <input id="text" type="text" placeholder="Text to send">
+  <button onclick="sendToAddIn()">Send to the add-in</button>
+  <div id="fromAddIn"></div>
+  <script src="static/palette.js"></script>
+</body>
+</html>

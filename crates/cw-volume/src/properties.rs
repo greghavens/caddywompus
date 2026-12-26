@@ -1,5 +1,5 @@
 //! The node-property model: the property container, the control-point
-//! maps (scalar and colour) with their settled evaluation, the `BeamNetwork` value object,
+//! maps (scalar and colour) with their evaluation, the `BeamNetwork` value object,
 //! the shared-slot geometry property and the transform-reference property.
 //!
 //! Every mutating operation here obeys the edit preconditions through an
@@ -7,6 +7,8 @@
 //! marker must sit immediately after it, or the edit fails with code 3 and the model is
 //! left unchanged. The two documented exceptions (`registerCustomSDFCallback`, the
 //! `GraphNode.name` setter) live in their own modules.
+
+use cw_math::Matrix4;
 
 use crate::error::VolumeError;
 use crate::timeline::EditContext;
@@ -28,83 +30,54 @@ pub struct ControlPoint<V> {
 
 /// What a control-point-map value can be: a scalar or a colour.
 ///
-/// The operations are the per-channel primitives the settled evaluation needs; colour maps
-/// run the same search and interpolate the four channels.
+/// Colour maps run the scalar evaluation on each of the four channels independently.
 pub trait CpValue: Clone + PartialEq {
     /// The value an empty map evaluates to: 0 for scalars, all four channels 0 for colours.
     const EMPTY: Self;
 
-    /// Linear interpolation between `self` (at 0) and `other` (at 1).
-    fn lerp(&self, other: &Self, s: f64) -> Self;
+    /// The number of channels (1 for scalars, 4 for colours).
+    const CHANNELS: usize;
 
-    /// `self − other`.
-    fn sub(&self, other: &Self) -> Self;
+    /// Channel `c` of the value.
+    fn channel(&self, c: usize) -> f64;
 
-    /// `self · k`.
-    fn scale(&self, k: f64) -> Self;
-
-    /// `self + other`.
-    fn add(&self, other: &Self) -> Self;
-
-    /// The Nearest pick at segment parameter `s`: the nearer end; the midpoint ties to the
-    /// left end (`UNCERTAIN.md` item 4, pinned by `uncertain_interpolator_maths`).
-    fn nearest(&self, other: &Self, s: f64) -> Self {
-        if s <= 0.5 {
-            self.clone()
-        } else {
-            other.clone()
-        }
-    }
-
-    /// The Hermite segment form with `self` as y0:
-    /// `y0 + m0·s + (3Δy − 2m0 − m1)·s² + (m0 + m1 − 2Δy)·s³`, Δy = y1 − y0.
-    fn hermite(&self, y1: &Self, m0: &Self, m1: &Self, s: f64) -> Self {
-        let dy = y1.sub(self);
-        let s2 = s * s;
-        let s3 = s2 * s;
-        let c2 = dy.scale(3.0).sub(&m0.scale(2.0)).sub(m1);
-        let c3 = m0.add(m1).sub(&dy.scale(2.0));
-        self.add(&m0.scale(s)).add(&c2.scale(s2)).add(&c3.scale(s3))
-    }
+    /// Sets channel `c` of the value.
+    fn set_channel(&mut self, c: usize, v: f64);
 }
 
 impl CpValue for f64 {
     const EMPTY: Self = 0.0;
+    const CHANNELS: usize = 1;
 
-    fn lerp(&self, other: &Self, s: f64) -> Self {
-        *self + (*other - *self) * s
+    fn channel(&self, _: usize) -> f64 {
+        *self
     }
 
-    fn sub(&self, other: &Self) -> Self {
-        *self - *other
-    }
-
-    fn scale(&self, k: f64) -> Self {
-        *self * k
-    }
-
-    fn add(&self, other: &Self) -> Self {
-        *self + *other
+    fn set_channel(&mut self, _: usize, v: f64) {
+        *self = v;
     }
 }
 
 impl CpValue for Color {
     const EMPTY: Self = Color::ZERO;
+    const CHANNELS: usize = 4;
 
-    fn lerp(&self, other: &Self, s: f64) -> Self {
-        Color::lerp(*self, *other, s)
+    fn channel(&self, c: usize) -> f64 {
+        match c {
+            0 => self.r,
+            1 => self.g,
+            2 => self.b,
+            _ => self.a,
+        }
     }
 
-    fn sub(&self, other: &Self) -> Self {
-        *self + other.scale(-1.0)
-    }
-
-    fn scale(&self, k: f64) -> Self {
-        *self * k
-    }
-
-    fn add(&self, other: &Self) -> Self {
-        *self + *other
+    fn set_channel(&mut self, c: usize, v: f64) {
+        match c {
+            0 => self.r = v,
+            1 => self.g = v,
+            2 => self.b = v,
+            _ => self.a = v,
+        }
     }
 }
 
@@ -155,10 +128,10 @@ impl<V: CpValue> ControlPointMap<V> {
 
     /// `addPoint(parameter, value, interpolator)`.
     ///
-    /// The interpolator is passed as the raw ordinal the API boundary receives; values
-    /// outside the four enum values are refused with code 2. Check order: edit
-    /// preconditions, then the crate's binary search (an exactly-equal parameter is
-    /// refused with code 2, map unchanged), then the interpolator.
+    /// The interpolator is passed as the raw ordinal the API boundary receives. Check order:
+    /// an interpolator outside the four enum values (code 2), then an exactly-equal
+    /// parameter (code 2), then the edit preconditions (code 3). The map is unchanged on any
+    /// failure.
     pub fn add_point(
         &mut self,
         parameter: f64,
@@ -166,7 +139,8 @@ impl<V: CpValue> ControlPointMap<V> {
         interpolator: u8,
         ctx: &EditContext,
     ) -> Result<bool, VolumeError> {
-        ctx.check()?;
+        let interp = ControlPointInterpolators::from_ord(interpolator)
+            .ok_or(VolumeError::InvalidInterpolator)?;
         // Binary search: the insertion point is the first index whose parameter is not less.
         let at = self.points.partition_point(|p| p.parameter < parameter);
         if self
@@ -176,8 +150,7 @@ impl<V: CpValue> ControlPointMap<V> {
         {
             return Err(VolumeError::DuplicateControlPointParameter);
         }
-        let interp = ControlPointInterpolators::from_ord(interpolator)
-            .ok_or(VolumeError::InvalidInterpolator)?;
+        ctx.check()?;
         let id = self.next_id;
         self.next_id += 1;
         self.points.insert(
@@ -192,28 +165,23 @@ impl<V: CpValue> ControlPointMap<V> {
         Ok(true)
     }
 
-    /// `removePoint(index)`: `false` when the index is out of range or the edit
-    /// preconditions fail; the map is unchanged then.
-    pub fn remove_point(&mut self, index: usize, ctx: &EditContext) -> bool {
-        if ctx.check().is_err() {
-            return false;
+    /// `removePoint(index)`: an index out of range is code 3, checked before the edit
+    /// preconditions (code 3). The map is unchanged on any failure.
+    pub fn remove_point(&mut self, index: usize, ctx: &EditContext) -> Result<(), VolumeError> {
+        if index >= self.points.len() {
+            return Err(VolumeError::ControlPointIndexOutOfRange);
         }
-        if index < self.points.len() {
-            self.points.remove(index);
-            true
-        } else {
-            false
-        }
+        ctx.check()?;
+        self.points.remove(index);
+        Ok(())
     }
 
-    /// `clear()`: `false` when the edit preconditions fail; the running id keeps increasing.
-    pub fn clear(&mut self, ctx: &EditContext) -> bool {
-        if ctx.check().is_ok() {
-            self.points.clear();
-            true
-        } else {
-            false
-        }
+    /// `clear()`: the edit preconditions fail with code 3 and leave the map unchanged; the
+    /// running id keeps increasing.
+    pub fn clear(&mut self, ctx: &EditContext) -> Result<(), VolumeError> {
+        ctx.check()?;
+        self.points.clear();
+        Ok(())
     }
 
     /// The evaluation at parameter `t`: see [`cpmap_eval`].
@@ -229,71 +197,116 @@ impl<V: CpValue> Default for ControlPointMap<V> {
     }
 }
 
-/// The crate's central-difference tangent (`UNCERTAIN.md` item 4): the slope between the
-/// neighbours `i−1` and `i+1`. Which of Cubic and Smooth uses the Hermite form, and each
-/// one's true tangent rule, are pinned by `uncertain_interpolator_maths`.
-fn central_tangent<V: CpValue>(points: &[ControlPoint<V>], i: usize) -> V {
-    let dt = points[i + 1].parameter - points[i - 1].parameter;
-    points[i + 1]
-        .value
-        .sub(&points[i - 1].value)
-        .scale(1.0 / dt)
+/// The slope from point `a` to point `b` of one channel, or 0 when their parameters are
+/// equal.
+fn slope<V: CpValue>(a: &ControlPoint<V>, b: &ControlPoint<V>, c: usize) -> f64 {
+    let dt = b.parameter - a.parameter;
+    if dt == 0.0 {
+        0.0
+    } else {
+        (b.value.channel(c) - a.value.channel(c)) * (1.0 / dt)
+    }
 }
 
-/// The control-point-map evaluation:
-///
-/// - an empty map evaluates to [`CpValue::EMPTY`] (0, or all four channels 0);
-/// - a one-point map, or any `t` ≤ the first parameter, gives the first point's value; any
-///   `t` ≥ the last parameter gives the last point's value (the ends clamp);
-/// - otherwise `t` falls in the segment between two neighbouring points (`t` exactly on an
-///   interior point returns that point's value), and the **left** point's interpolator
-///   evaluates it:
-///   - `Linear` interpolates linearly;
-///   - `Nearest` picks the nearer end, ties to the left (`UNCERTAIN.md` item 4);
-///   - `Cubic` and `Smooth` both use the settled Hermite form with central-difference
-///     neighbour tangents, m0 forced to zero on the first segment and m1 forced to zero
-///     on the last (`UNCERTAIN.md` item 4).
-///
-/// A NaN `t` satisfies no comparison; the crate falls through to the last segment instead
-/// of panicking (an unregistered corner, not a Fusion behaviour claim).
-#[must_use]
-pub fn cpmap_eval<V: CpValue>(points: &[ControlPoint<V>], t: f64) -> V {
-    match points.len() {
-        0 => V::EMPTY,
-        1 => points[0].value.clone(),
-        _ => {
-            if t <= points[0].parameter {
-                return points[0].value.clone();
-            }
-            let last = points.len() - 1;
-            if t >= points[last].parameter {
-                return points[last].value.clone();
-            }
-            let i = (0..last)
-                .find(|&i| points[i + 1].parameter >= t)
-                .unwrap_or(last - 1);
-            let p0 = &points[i];
-            let p1 = &points[i + 1];
-            let s = (t - p0.parameter) / (p1.parameter - p0.parameter);
-            match p0.interpolator {
-                ControlPointInterpolators::Linear => p0.value.lerp(&p1.value, s),
-                ControlPointInterpolators::Nearest => p0.value.nearest(&p1.value, s),
-                ControlPointInterpolators::Cubic | ControlPointInterpolators::Smooth => {
-                    let m0 = if i == 0 {
-                        V::EMPTY
-                    } else {
-                        central_tangent(points, i)
-                    };
-                    let m1 = if i + 1 == last {
-                        V::EMPTY
-                    } else {
-                        central_tangent(points, i + 1)
-                    };
-                    p0.value.hermite(&p1.value, &m0, &m1, s)
-                }
+/// The point at index `k` clamped into the map.
+fn clamped<V>(points: &[ControlPoint<V>], k: isize) -> &ControlPoint<V> {
+    &points[k.clamp(0, points.len() as isize - 1) as usize]
+}
+
+/// The left (`right == false`) or right tangent of point `k` of one channel, by that
+/// point's own interpolator.
+fn tangent<V: CpValue>(points: &[ControlPoint<V>], k: usize, right: bool, c: usize) -> f64 {
+    let k = k as isize;
+    match points[k as usize].interpolator {
+        ControlPointInterpolators::Smooth => {
+            if right {
+                slope(clamped(points, k), clamped(points, k + 2), c)
+            } else {
+                slope(clamped(points, k - 1), clamped(points, k + 1), c)
             }
         }
+        ControlPointInterpolators::Linear => slope(clamped(points, k), clamped(points, k + 1), c),
+        ControlPointInterpolators::Nearest | ControlPointInterpolators::Cubic => 0.0,
     }
+}
+
+/// The control-point-map evaluation, per channel:
+///
+/// - an empty map, or a NaN `t`, evaluates to [`CpValue::EMPTY`] (0, or all channels 0);
+/// - a one-point map, or any `t` ≤ the first parameter, gives the first value; any `t` ≥
+///   the last parameter gives the last value;
+/// - otherwise the segment from point `i` (A) to point `i + 1` (B) is the first with
+///   `t_B ≥ t`, and A's interpolator evaluates it:
+///   - `Linear`: with `u = (t_B − t)/(t_B − t_A)`, the value `(1 − u)·y_B + u·y_A`;
+///   - `Nearest`: `y_A` when the segment midpoint is above `t`, otherwise `y_B` (an exact
+///     midpoint goes to B);
+///   - `Cubic`: the smoothstep `w = (3 − 2u)·u²` and the value `(1 − w)·y_B + w·y_A`;
+///   - `Smooth`: the Hermite segment with tangents scaled by the segment length
+///     `Δ = t_B − t_A`; the start tangent is the right tangent of point `i − 1` and the end
+///     tangent the left tangent of point `i + 1`, each by that point's own interpolator
+///     (Smooth: the slope across its neighbours, `P(k−1)→P(k+1)` on the left and
+///     `P(k)→P(k+2)` on the right; Linear: the slope of its own segment; Nearest and Cubic:
+///     0), and 0 on the first and last segments.
+#[must_use]
+pub fn cpmap_eval<V: CpValue>(points: &[ControlPoint<V>], t: f64) -> V {
+    let n = points.len();
+    if n == 0 || t.is_nan() {
+        return V::EMPTY;
+    }
+    if n == 1 || t <= points[0].parameter {
+        return points[0].value.clone();
+    }
+    if t >= points[n - 1].parameter {
+        return points[n - 1].value.clone();
+    }
+    let i = (0..n - 1)
+        .find(|&i| points[i + 1].parameter >= t)
+        .unwrap_or(n - 2);
+    let a = &points[i];
+    let b = &points[i + 1];
+    let mut out = a.value.clone();
+    for c in 0..V::CHANNELS {
+        let (ya, yb) = (a.value.channel(c), b.value.channel(c));
+        let v = match a.interpolator {
+            ControlPointInterpolators::Linear => {
+                let u = (b.parameter - t) / (b.parameter - a.parameter);
+                (1.0 - u) * yb + u * ya
+            }
+            ControlPointInterpolators::Nearest => {
+                if (a.parameter + b.parameter) * 0.5 > t {
+                    ya
+                } else {
+                    yb
+                }
+            }
+            ControlPointInterpolators::Cubic => {
+                let u = (b.parameter - t) / (b.parameter - a.parameter);
+                let w = (3.0 - (u + u)) * u * u;
+                (1.0 - w) * yb + w * ya
+            }
+            ControlPointInterpolators::Smooth => {
+                let delta = b.parameter - a.parameter;
+                let s = (t - a.parameter) / delta;
+                let m0 = if i == 0 {
+                    0.0
+                } else {
+                    tangent(points, i - 1, true, c)
+                };
+                let m1 = if i + 2 >= n {
+                    0.0
+                } else {
+                    tangent(points, i + 1, false, c)
+                };
+                let (m0, m1) = (m0 * delta, m1 * delta);
+                let dy = yb - ya;
+                let ca = (m1 + m0) - (dy + dy);
+                let cb = (3.0 * dy - m1) - (m0 + m0);
+                ((ca * s + cb) * s + m0) * s + ya
+            }
+        };
+        out.set_channel(c, v);
+    }
+    out
 }
 
 /// The seven geometry entity kinds accepted by the `value` setter.
@@ -440,8 +453,8 @@ impl GeometryProperty {
         Ok(())
     }
 
-    /// The `beamNetwork` setter: the network is validated here (not at its own set time);
-    /// every validation failure is code 3.
+    /// The `beamNetwork` setter: the network is validated here (not at its own set time,
+    /// see [`validate_beam_network`]); on any failure the slot is left unchanged.
     pub fn set_beam_network(
         &mut self,
         net: Option<&BeamNetwork>,
@@ -530,8 +543,7 @@ impl BeamNetwork {
         }
     }
 
-    /// The beam segments as index pairs, read left to right. An odd `beams` length is not
-    /// rejected (`UNCERTAIN.md` item 10): the trailing index stays unpaired and produces no segment.
+    /// The beam segments as index pairs: beam `k` joins `beams[2k]` and `beams[2k + 1]`.
     #[must_use]
     pub fn beam_segments(&self) -> Vec<(usize, usize)> {
         self.beams
@@ -541,12 +553,44 @@ impl BeamNetwork {
             .map(|pair| (pair[0], pair[1]))
             .collect()
     }
+
+    /// The signed distance of a validated network at `p`: the minimum over the beams of the
+    /// tapered-capsule distance. For beam `k` from `A` to `B` with radii `r0 = radii[2k]` and
+    /// `r1 = radii[2k + 1]`, the closest axis point `C` has parameter `τ` (0 when
+    /// `(p − A)·(B − A) < 0`, otherwise the projection, with `τ ≥ 1` — and a zero-length beam —
+    /// taking `τ = 1`, `C = B`), and the distance is `|p − C| − ((1 − τ)·r0 + τ·r1)`.
+    #[must_use]
+    pub fn signed_distance(&self, p: Point3D) -> f64 {
+        let mut best = f64::MAX;
+        for (k, &(ia, ib)) in self.beam_segments().iter().enumerate() {
+            let (a, b) = (self.vertices[ia], self.vertices[ib]);
+            let (r0, r1) = (self.radii[2 * k], self.radii[2 * k + 1]);
+            let ab = b - a;
+            let e = (p - a).dot(ab);
+            let (tau, c) = if e < 0.0 {
+                (0.0, a)
+            } else {
+                let tau = e / ab.length_squared();
+                if tau < 1.0 {
+                    (tau, a + ab * tau)
+                } else {
+                    (1.0, b)
+                }
+            };
+            let d = (p - c).length() - ((1.0 - tau) * r0 + tau * r1);
+            if d < best {
+                best = d;
+            }
+        }
+        best
+    }
 }
 
-/// The validation run when a `BeamNetwork` is assigned to a geometry property. Every failure is code 3: a null network, no vertices, no beams, no radii, a
-/// `beams` length different from the `radii` length, any beam index not smaller than the
-/// vertex count, or any negative radius. An odd `beams` length is **not** rejected
-/// (`UNCERTAIN.md` item 10).
+/// The validation run when a `BeamNetwork` is assigned to a geometry property, in order: a
+/// null network, no vertices, no beams, no radii, a `beams` length different from the
+/// `radii` length, any beam index not smaller than the vertex count, or any negative radius
+/// fails with code 3; then the distance field's own check refuses an odd `beams` length
+/// with code 2.
 pub fn validate_beam_network(net: Option<&BeamNetwork>) -> Result<(), VolumeError> {
     let Some(net) = net else {
         return Err(VolumeError::InvalidBeamNetwork);
@@ -569,18 +613,26 @@ pub fn validate_beam_network(net: Option<&BeamNetwork>) -> Result<(), VolumeErro
     if net.radii.iter().any(|&r| r < 0.0) {
         return Err(VolumeError::InvalidBeamNetwork);
     }
+    if net.beams.len() % 2 != 0 {
+        return Err(VolumeError::Internal(
+            "beam network: the beams array must hold index pairs",
+        ));
+    }
     Ok(())
 }
 
-/// The `TransformReferenceGraphNodeProperty`: the stored value is an occurrence reference,
-/// not a matrix, so the effective transform follows the occurrence when it moves
-/// (`UNCERTAIN.md` item 9, pinned in `model`).
+/// The `TransformReferenceGraphNodeProperty`: an occurrence reference plus the copy of the
+/// occurrence's transform taken when the reference was set.
 ///
-/// The setter obeys the edit preconditions. A null reference is not refused; the crate
-/// stores it as empty.
+/// Evaluation reads only the stored copy. The copy is refreshed when the model recomputes
+/// (see [`crate::model::VolFieldModel::recompute`]): a moved occurrence is picked up then,
+/// not by an evaluation made before; a deleted occurrence keeps its last copy. An unset
+/// reference has no copy. The setter obeys the edit preconditions; a null reference is
+/// stored as empty.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct TransformReferenceProperty {
     occurrence: Option<String>,
+    transform: Option<Matrix4>,
 }
 
 impl TransformReferenceProperty {
@@ -596,17 +648,36 @@ impl TransformReferenceProperty {
         self.occurrence.as_deref()
     }
 
-    /// The `value` setter: stores the occurrence reference (or null as empty).
+    /// The stored transform copy evaluation reads, if any.
+    #[must_use]
+    pub fn transform(&self) -> Option<&Matrix4> {
+        self.transform.as_ref()
+    }
+
+    /// The `value` setter: stores the occurrence reference with a copy of its current
+    /// transform (or clears both for null).
     pub fn set_value(
         &mut self,
-        occurrence: Option<&str>,
+        occurrence: Option<(&str, Matrix4)>,
         ctx: &EditContext,
     ) -> Result<(), VolumeError> {
         ctx.check()?;
-        self.occurrence = occurrence.map(str::to_owned);
+        self.occurrence = occurrence.map(|(id, _)| id.to_owned());
+        self.transform = occurrence.map(|(_, m)| m);
         Ok(())
     }
+
+    /// Replaces the stored copy (the recompute refresh of a live occurrence).
+    pub fn refresh(&mut self, transform: Matrix4) {
+        if self.occurrence.is_some() {
+            self.transform = Some(transform);
+        }
+    }
 }
+
+/// The operator names the `op` property of the `BinaryOperator*` nodes accepts, matched
+/// exactly; setting any other name fails with code 1 and the old value stays.
+pub const BINARY_OPERATOR_OPS: [&str; 5] = ["add", "subtract", "multiply", "minimum", "maximum"];
 
 /// One property instance of a node: the non-localised name, the localised
 /// description, and the value.
@@ -620,11 +691,8 @@ pub struct NodePropertyInstance {
     pub value: NodePropertyValue,
 }
 
-/// The value of a node property, covering the simple subtypes.
-///
-/// Per-property valid ranges of integer properties are not recorded (`UNCERTAIN.md` item 2);
-/// the crate stores any value and performs no range check. The geometry, transform-reference and
-/// control-point-map subtypes live in their own structs.
+/// The value of a node property. Values have no declared ranges: any value of the property's
+/// kind is stored as given.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NodePropertyValue {
     /// A boolean.
@@ -637,10 +705,18 @@ pub enum NodePropertyValue {
     Str(String),
     /// A vector.
     Vector(Vector3D),
-    /// A 3×3 matrix.
-    Matrix([[f64; 3]; 3]),
     /// A colour.
     Color(Color),
+    /// A transform reference.
+    TransformRef(TransformReferenceProperty),
+    /// A geometry reference (the shared-slot property).
+    Geometry(GeometryProperty),
+    /// A reference to an external resource by id (the texture image); `None` when unset.
+    Reference(Option<String>),
+    /// A scalar control-point map.
+    ScalarMap(ControlPointMap<f64>),
+    /// A colour control-point map.
+    ColorMap(ControlPointMap<Color>),
 }
 
 /// `GraphNodeProperties`: `count`, `item(index)` and `itemByName(propertyName)`. Names are
@@ -680,9 +756,11 @@ impl NodeProperties {
         self.items.push(prop);
     }
 
-    /// The gated `value` setter shared by every simple subtype: the edit preconditions
-    /// first (code 3), then the store. The crate has no per-kind range check
-    /// (`UNCERTAIN.md` item 2).
+    /// The gated `value` setter: the edit preconditions first (code 3); a value of another
+    /// kind than the stored one is refused with code 2, leaving the old value in place. An `op`
+    /// name outside [`BINARY_OPERATOR_OPS`] is refused by the node's change handler with
+    /// code 1, also leaving the old value. A name the node does not have is accepted and
+    /// stores nothing.
     pub fn set_value(
         &mut self,
         name: &str,
@@ -690,10 +768,31 @@ impl NodeProperties {
         ctx: &EditContext,
     ) -> Result<(), VolumeError> {
         ctx.check()?;
-        if let Some(prop) = self.items.iter_mut().find(|p| p.name == name) {
-            prop.value = value;
+        let Some(prop) = self.items.iter_mut().find(|p| p.name == name) else {
+            return Ok(());
+        };
+        if std::mem::discriminant(&prop.value) != std::mem::discriminant(&value) {
+            return Err(VolumeError::Internal(
+                "the value has another kind than the property",
+            ));
         }
+        if name == "op"
+            && let NodePropertyValue::Str(op) = &value
+            && !BINARY_OPERATOR_OPS.contains(&op.as_str())
+        {
+            return Err(VolumeError::Unexpected("the operator name is not known"));
+        }
+        prop.value = value;
         Ok(())
+    }
+
+    /// Mutable access to a stored value by name (for the reference, geometry and map
+    /// properties, which carry their own gated setters).
+    pub fn value_mut(&mut self, name: &str) -> Option<&mut NodePropertyValue> {
+        self.items
+            .iter_mut()
+            .find(|p| p.name == name)
+            .map(|p| &mut p.value)
     }
 }
 
@@ -753,6 +852,11 @@ mod tests {
             crate::error::VolumeErrorCode::InternalValidationError
         );
         assert_eq!(m.count(), 0);
+        // The interpolator is checked before the duplicate parameter and the preconditions.
+        let mut m = scalar_map();
+        let err = m.add_point(2.0, 9.0, 4, &blocked()).unwrap_err();
+        assert_eq!(err, VolumeError::InvalidInterpolator);
+        let mut m = ControlPointMap::new();
         // Ordinals 0..=3 are accepted.
         for ord in 0..=3 {
             assert!(m.add_point(ord as f64, 0.0, ord, &ctx()).is_ok());
@@ -761,24 +865,34 @@ mod tests {
 
     #[test]
     fn map_edits_obey_edit_preconditions() {
+        use crate::error::VolumeErrorCode;
         let mut m = ControlPointMap::new();
-        assert!(m.add_point(0.0, 0.0, 0, &blocked()).is_err());
+        let err = m.add_point(0.0, 0.0, 0, &blocked()).unwrap_err();
+        assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
         assert_eq!(m.count(), 0);
         m.add_point(0.0, 0.0, 0, &ctx()).unwrap();
-        assert!(!m.remove_point(0, &blocked()));
+        // A duplicate parameter is code 2 even when the marker blocks edits.
+        let err = m.add_point(0.0, 1.0, 0, &blocked()).unwrap_err();
+        assert_eq!(err, VolumeError::DuplicateControlPointParameter);
+        let err = m.remove_point(0, &blocked()).unwrap_err();
+        assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
         assert_eq!(m.count(), 1);
-        assert!(!m.clear(&blocked()));
+        let err = m.clear(&blocked()).unwrap_err();
+        assert_eq!(err.code(), VolumeErrorCode::BadApiCallError);
         assert_eq!(m.count(), 1);
-        assert!(m.remove_point(0, &ctx()));
-        assert!(m.clear(&ctx()));
+        m.remove_point(0, &ctx()).unwrap();
+        m.clear(&ctx()).unwrap();
         assert_eq!(m.count(), 0);
     }
 
     #[test]
-    fn remove_out_of_range_is_false() {
+    fn remove_out_of_range_is_code_3_before_the_preconditions() {
         let mut m = scalar_map();
-        assert!(!m.remove_point(2, &ctx()));
-        assert!(!m.remove_point(usize::MAX, &ctx()));
+        for index in [2, usize::MAX] {
+            let err = m.remove_point(index, &blocked()).unwrap_err();
+            assert_eq!(err, VolumeError::ControlPointIndexOutOfRange);
+            assert_eq!(err.code(), crate::error::VolumeErrorCode::BadApiCallError);
+        }
         assert_eq!(m.count(), 2);
     }
 
@@ -822,9 +936,9 @@ mod tests {
     }
 
     #[test]
-    fn hermite_form_and_forced_zero_ends() {
-        // Two-point map: the segment is both first and last, so m0 = m1 = 0 and the
-        // value is 3Δy·s² − 2Δy·s³ (Cubic and Smooth agree in the crate — `UNCERTAIN.md` item 4).
+    fn two_point_cubic_and_smooth_agree() {
+        // A lone segment: Cubic is the smoothstep and Smooth has zero end tangents, so both
+        // give 3Δy·s² − 2Δy·s³.
         for ord in [2u8, 3] {
             let mut m = ControlPointMap::new();
             m.add_point(0.0, 0.0, ord, &ctx()).unwrap();
@@ -832,15 +946,75 @@ mod tests {
             assert_eq!(m.evaluate(0.5), 0.5, "ord {ord}");
             assert_eq!(m.evaluate(0.25), 3.0 * 0.0625 - 2.0 * 0.015625, "ord {ord}");
         }
-        // A three-point Cubic map with a central-difference tangent at the interior
-        // point: segment 1 gets m0 = (y2 − y0)/(t2 − t0).
+    }
+
+    fn map_of(keys: &[(f64, f64, u8)]) -> ControlPointMap<f64> {
         let mut m = ControlPointMap::new();
-        m.add_point(0.0, 0.0, 2, &ctx()).unwrap();
-        m.add_point(1.0, 1.0, 2, &ctx()).unwrap();
-        m.add_point(2.0, 0.0, 2, &ctx()).unwrap();
-        // Segment 0: m0 = 0 (first), m1 = (y2 − y0)/(t2 − t0) = 0.
-        // s = 0.5: y = 0 + 0 + (3·1 − 0 − 0)·0.25 + (0 + 0 − 2)·0.125 = 0.75 − 0.25 = 0.5
-        assert_eq!(m.evaluate(0.5), 0.5);
+        for &(t, y, ord) in keys {
+            m.add_point(t, y, ord, &ctx()).unwrap();
+        }
+        m
+    }
+
+    #[test]
+    fn smooth_cubic_and_linear_segments() {
+        let keys = |ord| {
+            map_of(&[
+                (0.0, 0.0, ord),
+                (1.0, 1.0, ord),
+                (2.0, 0.0, ord),
+                (3.0, 3.0, ord),
+            ])
+        };
+        let (smooth, cubic, linear) = (keys(3), keys(2), keys(0));
+        let table: [(f64, f64, f64, f64); 9] = [
+            (0.25, 0.15625, 0.15625, 0.25),
+            (0.5, 0.5, 0.5, 0.5),
+            (0.75, 0.84375, 0.84375, 0.75),
+            (1.25, 0.796875, 0.84375, 0.75),
+            (1.5, 0.375, 0.5, 0.5),
+            (1.75, 0.015625, 0.15625, 0.25),
+            (2.25, 0.609375, 0.46875, 0.75),
+            (2.5, 1.625, 1.5, 1.5),
+            (2.75, 2.578125, 2.53125, 2.25),
+        ];
+        for (t, s, c, l) in table {
+            assert_eq!(smooth.evaluate(t), s, "smooth {t}");
+            assert_eq!(cubic.evaluate(t), c, "cubic {t}");
+            assert_eq!(linear.evaluate(t), l, "linear {t}");
+        }
+    }
+
+    #[test]
+    fn smooth_tangents_scale_with_the_segment_and_follow_neighbour_kinds() {
+        let uneven = map_of(&[(0.0, 0.0, 3), (2.0, 1.0, 3), (3.0, 0.0, 3), (5.0, 3.0, 3)]);
+        assert!((uneven.evaluate(4.0) - 1.6666666666666665).abs() < 1e-15);
+        assert_eq!(uneven.evaluate(1.0), 0.5);
+        let mixed = map_of(&[(0.0, 0.0, 0), (1.0, 1.0, 3), (2.0, 0.0, 3), (3.0, 3.0, 0)]);
+        assert_eq!(mixed.evaluate(1.5), 0.5);
+        assert_eq!(mixed.evaluate(1.25), 0.9375);
+        let nearest_neighbour =
+            map_of(&[(0.0, 0.0, 3), (1.0, 1.0, 3), (2.0, 0.0, 1), (3.0, 3.0, 3)]);
+        assert_eq!(nearest_neighbour.evaluate(1.5), 0.5);
+        let bump = |ord| map_of(&[(0.0, 0.0, ord), (1.0, 0.5, ord), (2.0, 0.0, ord)]);
+        assert_eq!(bump(2).evaluate(0.5), 0.25);
+        assert_eq!(bump(3).evaluate(0.5), 0.25);
+    }
+
+    #[test]
+    fn nearest_midpoint_goes_right_and_nan_is_zero() {
+        let nearest = map_of(&[(0.0, 7.0, 1), (1.0, 9.0, 1)]);
+        assert_eq!(nearest.evaluate(0.5), 9.0);
+        assert_eq!(nearest.evaluate(0.4999), 7.0);
+        assert_eq!(nearest.evaluate(f64::NAN), 0.0);
+        let mut colour = ControlPointMap::<Color>::new();
+        colour
+            .add_point(0.0, Color::new(1.0, 1.0, 1.0, 1.0), 0, &ctx())
+            .unwrap();
+        colour
+            .add_point(1.0, Color::new(2.0, 2.0, 2.0, 2.0), 0, &ctx())
+            .unwrap();
+        assert_eq!(colour.evaluate(f64::NAN), Color::ZERO);
     }
 
     #[test]
@@ -859,7 +1033,7 @@ mod tests {
         let mut m = ControlPointMap::new();
         m.add_point(0.0, 0.0, 0, &ctx()).unwrap();
         assert_eq!(m.item(0).unwrap().id, 0);
-        assert!(m.clear(&ctx()));
+        m.clear(&ctx()).unwrap();
         assert_eq!(m.count(), 0);
         m.add_point(0.0, 0.0, 0, &ctx()).unwrap();
         assert_eq!(m.item(0).unwrap().id, 1);
@@ -897,11 +1071,41 @@ mod tests {
     }
 
     #[test]
-    fn odd_beams_length_is_accepted_and_trailing_index_unpaired() {
-        // `UNCERTAIN.md` item 10: accepted; pairs read left to right, the trailing index unpaired.
+    fn odd_beams_length_is_code_2_after_the_code_3_checks() {
         let n = net(3, vec![0, 1, 2], vec![0.1, 0.2, 0.3]);
+        let err = validate_beam_network(Some(&n)).unwrap_err();
+        assert_eq!(
+            err.code(),
+            crate::error::VolumeErrorCode::InternalValidationError
+        );
+        // The slot is left unchanged: a fresh property still has no beam network.
+        let mut g = GeometryProperty::new();
+        assert!(g.set_beam_network(Some(&n), &ctx()).is_err());
+        assert_eq!(
+            g.get_beam_network().unwrap_err().code(),
+            crate::error::VolumeErrorCode::BadApiCallError
+        );
+        // A negative radius is caught by the earlier code-3 check.
+        let neg = net(3, vec![0, 1, 2], vec![0.1, -0.2, 0.3]);
+        assert_eq!(
+            validate_beam_network(Some(&neg)).unwrap_err().code(),
+            crate::error::VolumeErrorCode::BadApiCallError
+        );
+    }
+
+    #[test]
+    fn beam_network_distance_is_the_tapered_capsule() {
+        let n = BeamNetwork::new(
+            vec![Point3D::new(0.0, 0.0, 0.0), Point3D::new(10.0, 0.0, 0.0)],
+            vec![0, 1],
+            vec![0.5, 0.25],
+        );
         assert!(validate_beam_network(Some(&n)).is_ok());
-        assert_eq!(n.beam_segments(), vec![(0, 1)]);
+        assert_eq!(n.signed_distance(Point3D::new(5.0, 3.0, 0.0)), 2.625);
+        assert_eq!(n.signed_distance(Point3D::new(-2.0, 0.0, 0.0)), 1.5);
+        assert!(
+            (n.signed_distance(Point3D::new(12.0, 1.0, 0.0)) - 1.9860679774997896).abs() < 1e-15
+        );
     }
 
     fn entity(kind: u8, path: &str, ctx_ok: bool) -> GeometryEntity {
@@ -1014,15 +1218,61 @@ mod tests {
     }
 
     #[test]
-    fn transform_reference_setter_is_gated_and_stores_the_reference() {
+    fn transform_reference_setter_is_gated_and_stores_a_copy() {
+        let m = Matrix4::from_translation(cw_math::Vector3::new(1.0, 0.0, 0.0));
         let mut t = TransformReferenceProperty::new();
-        assert!(t.set_value(Some("occ-1"), &blocked()).is_err());
+        assert!(t.set_value(Some(("occ-1", m)), &blocked()).is_err());
         assert_eq!(t.occurrence(), None);
-        assert!(t.set_value(Some("occ-1"), &ctx()).is_ok());
+        assert!(t.set_value(Some(("occ-1", m)), &ctx()).is_ok());
         assert_eq!(t.occurrence(), Some("occ-1"));
-        // Null stores as empty, no error.
+        assert_eq!(t.transform(), Some(&m));
+        // A refresh replaces the copy.
+        let moved = Matrix4::from_translation(cw_math::Vector3::new(5.0, 0.0, 0.0));
+        t.refresh(moved);
+        assert_eq!(t.transform(), Some(&moved));
+        // Null stores as empty, no error; an empty reference ignores refreshes.
         assert!(t.set_value(None, &ctx()).is_ok());
         assert_eq!(t.occurrence(), None);
+        t.refresh(m);
+        assert_eq!(t.transform(), None);
+    }
+
+    #[test]
+    fn refused_values_keep_the_old_value() {
+        let mut props = NodeProperties::new();
+        props.push(NodePropertyInstance {
+            name: "op".to_owned(),
+            description: String::new(),
+            value: NodePropertyValue::Str("add".to_owned()),
+        });
+        for op in ["subtract", "multiply", "minimum", "maximum", "add"] {
+            props
+                .set_value("op", NodePropertyValue::Str(op.to_owned()), &ctx())
+                .unwrap();
+        }
+        // An unknown operator name fails with code 1 and changes nothing.
+        for bad in ["blend", "Add", "min", "+", "divide"] {
+            let err = props
+                .set_value("op", NodePropertyValue::Str(bad.to_owned()), &ctx())
+                .unwrap_err();
+            assert_eq!(err.code(), crate::error::VolumeErrorCode::UnexpectedError);
+            assert_eq!(
+                props.item_by_name("op").unwrap().value,
+                NodePropertyValue::Str("add".to_owned())
+            );
+        }
+        // A value of another kind is code 2.
+        let err = props
+            .set_value("op", NodePropertyValue::Scalar(1.0), &ctx())
+            .unwrap_err();
+        assert_eq!(
+            err.code(),
+            crate::error::VolumeErrorCode::InternalValidationError
+        );
+        assert_eq!(
+            props.item_by_name("op").unwrap().value,
+            NodePropertyValue::Str("add".to_owned())
+        );
     }
 
     #[test]
@@ -1066,55 +1316,5 @@ mod tests {
                 .is_ok()
         );
         assert_eq!(props.count(), 1);
-    }
-
-    /// `UNCERTAIN.md` item 4. Settled: an empty map gives 0.0 and values clamp at both ends
-    /// (x ≤ first key → first value; x ≥ last key → last value). Open: which of Cubic and Smooth uses the Hermite form, each one's
-    /// tangent rule, and Nearest's tie at the midpoint. The crate uses the
-    /// Hermite form with central-difference neighbour tangents for Cubic and Smooth
-    /// (m0 forced to 0 on the first segment, m1 forced to 0 on the last), and
-    /// nearest-ties-to-left. Compare these values against Fusion:
-    #[test]
-    #[ignore = "needs differential confirmation"]
-    fn uncertain_interpolator_maths() {
-        // `UNCERTAIN.md` item 4: which of Cubic and Smooth uses the Hermite form, each one's
-        // tangent rule, and Nearest's tie at the midpoint are open. The crate uses the
-        // Hermite form with central-difference neighbour tangents for Cubic and Smooth
-        // (m0 forced to 0 on the first segment, m1 forced to 0 on the last), and
-        // nearest-ties-to-left. Compare these values against Fusion:
-        let mut cubic = ControlPointMap::new();
-        cubic.add_point(0.0, 0.0, 2, &ctx()).unwrap();
-        cubic.add_point(1.0, 0.5, 2, &ctx()).unwrap();
-        cubic.add_point(2.0, 0.0, 2, &ctx()).unwrap();
-        // Segment 0 of the crate: m0 = 0 (first segment), m1 = (y2 − y0)/(t2 − t0) = 0,
-        // so y(0.5) = 3·0.5·0.25 − 2·0.5·0.125 = 0.25.
-        assert_eq!(cubic.evaluate(0.5), 0.25);
-        // Smooth runs the same crate maths (the distinction is the open question).
-        let mut smooth = ControlPointMap::new();
-        smooth.add_point(0.0, 0.0, 3, &ctx()).unwrap();
-        smooth.add_point(1.0, 0.5, 3, &ctx()).unwrap();
-        smooth.add_point(2.0, 0.0, 3, &ctx()).unwrap();
-        assert_eq!(smooth.evaluate(0.5), 0.25);
-        // Nearest at the exact midpoint ties to the left point.
-        let mut nearest = ControlPointMap::new();
-        nearest.add_point(0.0, 7.0, 1, &ctx()).unwrap();
-        nearest.add_point(1.0, 9.0, 1, &ctx()).unwrap();
-        assert_eq!(nearest.evaluate(0.5), 7.0);
-    }
-
-    /// `UNCERTAIN.md` item 10: Fusion does not reject an odd `beams` length; what it draws
-    /// for the trailing index is open.
-    #[test]
-    #[ignore = "needs differential confirmation"]
-    fn uncertain_odd_beams() {
-        // `UNCERTAIN.md` item 10: an odd `beams` length is not rejected by an explicit check; the
-        // crate accepts it, pairs are read left to right and the trailing index stays
-        // unpaired. Compare the validation outcome and the segment reading against
-        // Fusion for a three-entry beams array.
-        let n = net(3, vec![0, 1, 2], vec![0.1, 0.2, 0.3]);
-        assert!(validate_beam_network(Some(&n)).is_ok());
-        assert_eq!(n.beam_segments(), vec![(0, 1)]);
-        let mut g = GeometryProperty::new();
-        assert!(g.set_beam_network(Some(&n), &ctx()).is_ok());
     }
 }

@@ -35,7 +35,7 @@ use std::path::Path;
 use cw_c3d::Container;
 use cw_c3d::RECORD_GROUP;
 use cw_c3d::chunk::ChunkCodec;
-use cw_zip::{DosDateTime, WriterOptions};
+use cw_zip::{Clock, DosDateTime, Method, WriterOptions};
 use serde_json::{Value, json};
 
 use crate::Design;
@@ -51,7 +51,9 @@ pub const DOC_PROPS: &str = "doc/props";
 pub const DOC_COMPONENT_REFS: &str = "doc/component-refs";
 /// Section id of the ordered member layout (folders included): a JSON array of member names.
 pub const DOC_LAYOUT: &str = "doc/layout";
-/// Section id of the ZIP writer options: a JSON object with the raw DOS date and time.
+/// Section id of the ZIP writer options: a JSON object with the raw DOS date and time, and
+/// under `methods` the ZIP method code of every member whose compression differs from
+/// Fusion's rule ([`F3dDocument::method_2707`]), keyed by member name.
 pub const DOC_WRITER_OPTIONS: &str = "doc/writer-options";
 /// Section id prefix of the sub-asset manifests: `asset/<guid>`.
 pub const ASSET_PREFIX: &str = "asset/";
@@ -84,12 +86,12 @@ impl Routing {
     /// member is the section `asset_section`.
     fn add_asset(&mut self, folder: String, asset_section: String, manifest: &SubAssetManifest) {
         self.assets.insert(folder.clone(), asset_section);
-        for seg in &manifest.segments {
+        for (seg, seg_folder) in manifest.segments.iter().zip(manifest.segment_folders()) {
             let kind = seg.segment_type.to_string();
             let index = seg.index;
             let base = format!("{SEGMENT_PREFIX}{folder}/{kind}/{index}");
             self.segments.insert(
-                (folder.clone(), seg.folder()),
+                (folder.clone(), seg_folder),
                 SegmentSections {
                     meta: base.clone(),
                     records: format!("{base}{RECORDS_SUFFIX}"),
@@ -178,7 +180,18 @@ pub fn to_c3d(path: &Path, doc: &F3dDocument<'_>, message: &str) -> Result<()> {
     let layout: Vec<&str> = doc.member_names().collect();
     let layout = serde_json::to_vec(&layout).map_err(|e| F3dError::Json(e.to_string()))?;
     container.set_section(DOC_LAYOUT, &layout)?;
-    let options = options_to_json(doc.writer_options());
+    let mut options = options_to_json(doc.writer_options());
+    let mut methods = serde_json::Map::new();
+    for name in doc.member_names() {
+        let Some(method) = doc.member_method(name) else {
+            continue;
+        };
+        let size = doc.member_data(name)?.len() as u64;
+        if method != F3dDocument::method_2707(size) {
+            methods.insert(name.to_owned(), json!(method.code()));
+        }
+    }
+    options["methods"] = Value::Object(methods);
     let options = serde_json::to_vec(&options).map_err(|e| F3dError::Json(e.to_string()))?;
     container.set_section(DOC_WRITER_OPTIONS, &options)?;
     container.save(message)?;
@@ -188,9 +201,9 @@ pub fn to_c3d(path: &Path, doc: &F3dDocument<'_>, message: &str) -> Result<()> {
 /// Rebuild the f3d document stored in the c3d container at `path`.
 ///
 /// The members are replayed in the order [`DOC_LAYOUT`] records, with the ZIP writer options
-/// stored in [`DOC_WRITER_OPTIONS`]. Saving the result with [`crate::SaveOptions::default`]
-/// (no re-encoding, the stored save time) reproduces the archive the container was written
-/// from byte for byte.
+/// stored in [`DOC_WRITER_OPTIONS`]. Saving the result with the kept stamp
+/// ([`crate::SaveStamp::Kept`]: the stored save time, flags and modes) and no re-encoding
+/// reproduces the archive the container was written from byte for byte.
 ///
 /// # Errors
 ///
@@ -215,14 +228,14 @@ pub fn from_c3d(path: &Path) -> Result<F3dDocument<'static>> {
             .ok_or_else(|| missing_section(DOC_LAYOUT))?,
     )
     .map_err(|e| F3dError::Json(format!("doc/layout: {e}")))?;
-    let options = writer_options_from_json(
-        &serde_json::from_slice::<Value>(
-            sections
-                .get(DOC_WRITER_OPTIONS)
-                .ok_or_else(|| missing_section(DOC_WRITER_OPTIONS))?,
-        )
-        .map_err(|e| F3dError::Json(format!("doc/writer-options: {e}")))?,
-    )?;
+    let options_json = serde_json::from_slice::<Value>(
+        sections
+            .get(DOC_WRITER_OPTIONS)
+            .ok_or_else(|| missing_section(DOC_WRITER_OPTIONS))?,
+    )
+    .map_err(|e| F3dError::Json(format!("doc/writer-options: {e}")))?;
+    let options = writer_options_from_json(&options_json)?;
+    let methods = member_methods_from_json(&options_json)?;
     let manifest = Manifest::parse(
         sections
             .get(DOC_META)
@@ -241,6 +254,9 @@ pub fn from_c3d(path: &Path) -> Result<F3dDocument<'static>> {
                 .ok_or_else(|| missing_section(&id))?
                 .clone();
             doc.set_member(name, content)?;
+            if let Some(&method) = methods.get(name.as_str()) {
+                doc.set_member_method(name, Some(method));
+            }
         }
     }
     doc.set_writer_options(options);
@@ -340,14 +356,42 @@ fn record_groups(meta: &[u8], bulk: &[u8]) -> Result<Vec<(Vec<u8>, ChunkCodec)>>
     Ok(groups)
 }
 
-/// The writer options as a JSON object; the DOS date and time are the raw header words.
+/// The writer options as a JSON object; a fixed clock's DOS date and time are the raw header
+/// words, any other clock is `null` (the system clock when read back).
 fn options_to_json(options: &WriterOptions) -> Value {
+    let modified = match options.clock {
+        Clock::Fixed(t) => json!({ "date": t.date, "time": t.time }),
+        Clock::System | Clock::Custom(_) => Value::Null,
+    };
     json!({
-        "modified": { "date": options.modified.date, "time": options.modified.time },
-        "flags": options.flags,
+        "modified": modified,
         "directory_mode": options.directory_mode,
         "file_mode": options.file_mode,
     })
+}
+
+/// The per-member methods stored in [`DOC_WRITER_OPTIONS`] (none when the object has no
+/// `methods` member, as in containers written before it was recorded).
+fn member_methods_from_json(value: &Value) -> Result<BTreeMap<&str, Method>> {
+    let Some(methods) = value.get("methods") else {
+        return Ok(BTreeMap::new());
+    };
+    let bad = || mapping_error("writer-options: methods must map names to method codes".into());
+    methods
+        .as_object()
+        .ok_or_else(bad)?
+        .iter()
+        .map(|(name, code)| {
+            let code = code
+                .as_u64()
+                .and_then(|c| u16::try_from(c).ok())
+                .ok_or_else(bad)?;
+            let method = Method::from_code(code).ok_or_else(|| {
+                mapping_error(format!("writer-options: {name}: unknown method {code}"))
+            })?;
+            Ok((name.as_str(), method))
+        })
+        .collect()
 }
 
 /// The writer options stored in [`DOC_WRITER_OPTIONS`].
@@ -377,11 +421,14 @@ fn writer_options_from_json(value: &Value) -> Result<WriterOptions> {
         })
     };
     Ok(WriterOptions {
-        modified: DosDateTime::from_raw(
-            word16(&["modified", "date"])?,
-            word16(&["modified", "time"])?,
-        ),
-        flags: word16(&["flags"])?,
+        clock: if value.get("modified").is_some_and(Value::is_null) {
+            Clock::System
+        } else {
+            Clock::Fixed(DosDateTime::from_raw(
+                word16(&["modified", "date"])?,
+                word16(&["modified", "time"])?,
+            ))
+        },
         directory_mode: word32(&["directory_mode"])?,
         file_mode: word32(&["file_mode"])?,
     })

@@ -1,8 +1,12 @@
 //! The machine-simulation stream (`.sim`): records, motion flags, NC commands, issue severity,
-//! the text writer and the reader (with tail mode for a stream still being written).
+//! the text writer and the reader (with tail mode for a stream still being written); the engine
+//! options and the collision checker ([`engine`]).
 
 pub mod chain;
+pub mod engine;
+pub mod euler;
 pub mod format;
+pub mod radius;
 
 use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
@@ -149,7 +153,9 @@ impl SectionType {
     }
 }
 
-/// One stream event. `NCContext:`/`NCTool:` and unknown keywords produce no event.
+/// One stream event. Reading, `NCContext:`/`NCTool:` and unknown keywords produce no event;
+/// the post chain writes the context and tool records it passes on as the bare
+/// `NCContext: 1` and `NCTool: 1` lines.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Record {
     /// `ApiVersion:`.
@@ -232,6 +238,10 @@ pub enum Record {
     Section(SectionType),
     /// `SectionEnd:`.
     SectionEnd,
+    /// `NCContext:` (written only; the context data does not go to the file).
+    NcContext,
+    /// `NCTool:` (written only; the tool data does not go to the file).
+    NcTool,
     /// `SimGroup:`.
     SimGroup(String),
     /// `SimGroupEnd:`.
@@ -277,6 +287,8 @@ impl Record {
     pub fn to_line(&self) -> String {
         match self {
             Record::ApiVersion(a, b) => format!("ApiVersion: {a} {b}"),
+            Record::NcContext => "NCContext: 1".to_string(),
+            Record::NcTool => "NCTool: 1".to_string(),
             Record::AxisOrdering(list) => {
                 let mut s = format!("AxisOrdering: 2 {}", list.len());
                 for (n, p) in list {
@@ -351,8 +363,8 @@ impl Record {
             Record::SpindleSpeed(v) => format!("SpindleSpeed: 1 {}", format_g17(*v)),
             Record::TaggedFrame { tag, base, frame } => format!(
                 "TaggedFrame: 1 {} {} {} {} {}",
-                escape(tag.as_bytes()),
-                escape(base.as_bytes()),
+                escape(until_nul(tag)),
+                escape(until_nul(base)),
                 pts(&frame.origin),
                 pts(&frame.x),
                 pts(&frame.z)
@@ -361,22 +373,38 @@ impl Record {
     }
 }
 
-/// Writer of the text stream. A write error clears `is_ok`; writing continues.
+/// The bytes of a string up to its first NUL.
+fn until_nul(s: &str) -> &[u8] {
+    let b = s.as_bytes();
+    &b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]
+}
+
+/// Writer of the text stream. Before its first record it writes `ApiVersion: 1 0` unless that
+/// record is itself an `ApiVersion`. A write error clears `is_ok`, after which nothing more is
+/// written.
 #[derive(Debug)]
 pub struct TextFileSimulationStream<W: Write> {
     out: W,
     is_ok: bool,
+    api_version_seen: bool,
 }
 
 impl<W: Write> TextFileSimulationStream<W> {
     /// Starts a stream: writes the signature line `TextFileSimulationStream: 1 0`.
     pub fn new(out: W) -> Self {
-        let mut s = TextFileSimulationStream { out, is_ok: true };
+        let mut s = TextFileSimulationStream {
+            out,
+            is_ok: true,
+            api_version_seen: false,
+        };
         s.line(&format!("{SIGNATURE} 1 0"));
         s
     }
 
     fn line(&mut self, l: &str) {
+        if !self.is_ok {
+            return;
+        }
         if self.out.write_all(l.as_bytes()).is_err() || self.out.write_all(b"\n").is_err() {
             self.is_ok = false;
         }
@@ -384,6 +412,12 @@ impl<W: Write> TextFileSimulationStream<W> {
 
     /// Writes one record.
     pub fn write(&mut self, r: &Record) {
+        if !self.api_version_seen {
+            self.api_version_seen = true;
+            if !matches!(r, Record::ApiVersion(..)) {
+                self.line(&Record::ApiVersion(1, 0).to_line());
+            }
+        }
         self.line(&r.to_line());
     }
 
@@ -461,8 +495,8 @@ impl StreamReader {
         if !self.signature_read {
             self.signature_read = true;
             let sig = c.read_string();
-            let major = c.read_i64();
-            let minor = c.read_i64();
+            let major = c.read_long();
+            let minor = c.read_long();
             if sig != SIGNATURE.as_bytes() || major != 1 || minor > 0 {
                 self.is_ok = false;
             }
@@ -477,8 +511,8 @@ impl StreamReader {
 
     fn parse(&mut self, kw: &[u8], c: &mut LineCursor<'_>) -> Option<Record> {
         if kw == b"ApiVersion:" {
-            let a = c.read_i64() as i32;
-            let b = c.read_i64() as i32;
+            let a = c.read_long();
+            let b = c.read_long();
             return Some(Record::ApiVersion(a, b));
         }
         let known = matches!(
@@ -513,12 +547,12 @@ impl StreamReader {
         if !known {
             return None;
         }
-        let version = c.read_i64();
+        let version = c.read_long();
         if kw == b"AxisOrdering:" {
             if version != 1 && version != 2 {
                 return None;
             }
-            let n = c.read_i64();
+            let n = c.read_long();
             if n <= 0 {
                 return None;
             }
@@ -539,10 +573,10 @@ impl StreamReader {
             return None;
         }
         let p3 = |c: &mut LineCursor<'_>| [c.read_f64(), c.read_f64(), c.read_f64()];
-        let int = |c: &mut LineCursor<'_>| c.read_i64() as i32;
+        let int = |c: &mut LineCursor<'_>| c.read_long();
         Some(match kw {
             b"AxisValues:" => {
-                let n = c.read_i64();
+                let n = c.read_long();
                 if n == 0 {
                     return None;
                 }
@@ -554,7 +588,8 @@ impl StreamReader {
             }
             b"Command:" => Record::Command(int(c)),
             b"Error:" | b"Warning:" => {
-                let code = int(c);
+                // The code is read as 64 bits and then truncated.
+                let code = c.read_i64() as i32;
                 Record::Issue {
                     code,
                     text: c.read_text(),
@@ -571,7 +606,7 @@ impl StreamReader {
                     helix: Helix::from_reals(&a),
                     end,
                     feed,
-                    flags: c.read_i64() as u32,
+                    flags: c.read_ulong(),
                 }
             }
             b"Linear:" => {
@@ -580,7 +615,7 @@ impl StreamReader {
                 Record::Linear {
                     target,
                     feed,
-                    flags: c.read_i64() as u32,
+                    flags: c.read_ulong(),
                 }
             }
             b"Linear5D:" => {
@@ -591,14 +626,14 @@ impl StreamReader {
                     target,
                     axis,
                     feed,
-                    flags: c.read_i64() as u32,
+                    flags: c.read_ulong(),
                 }
             }
             b"Rapid:" => {
                 let target = p3(c);
                 Record::Rapid {
                     target,
-                    flags: c.read_i64() as u32,
+                    flags: c.read_ulong(),
                 }
             }
             b"Rapid5D:" => {
@@ -607,7 +642,7 @@ impl StreamReader {
                 Record::Rapid5D {
                     target,
                     axis,
-                    flags: c.read_i64() as u32,
+                    flags: c.read_ulong(),
                 }
             }
             b"MachineId:" => Record::MachineId(int(c)),
@@ -662,6 +697,9 @@ pub fn read_stream<R: BufRead>(mut input: R) -> ReadResult {
             Ok(_) => {
                 if line.last() == Some(&b'\n') {
                     line.pop();
+                } else if r.signature_read {
+                    // A last line without its LF is not read (the signature line excepted).
+                    break;
                 }
                 if !r.feed_line(&line) {
                     break;
@@ -713,7 +751,8 @@ pub fn import_file(
             std::thread::sleep(std::time::Duration::from_secs(1));
         }
     }
-    if !pending.is_empty() {
+    // A last line without its LF is not read, unless it is the signature line.
+    if !pending.is_empty() && !r.signature_read {
         r.feed_line(&pending);
     }
     Ok(r.finish())
@@ -1006,6 +1045,69 @@ mod tests {
     }
 
     #[test]
+    fn writer_adds_the_api_version_and_stops_after_an_error() {
+        let mut s = TextFileSimulationStream::new(Vec::new());
+        s.write(&Record::Command(9));
+        s.write(&Record::TaggedFrame {
+            tag: "Work\0CS".into(),
+            base: "ModelCS".into(),
+            frame: Frame::IDENTITY,
+        });
+        let text = String::from_utf8(s.finish()).unwrap();
+        assert!(text.starts_with("TextFileSimulationStream: 1 0\nApiVersion: 1 0\nCommand: 1 9\n"));
+        assert!(text.contains("TaggedFrame: 1 \"Work\" \"ModelCS\""));
+
+        struct Failing(usize);
+        impl Write for Failing {
+            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                self.0 += 1;
+                if self.0 == 3 {
+                    Err(io::Error::other("full"))
+                } else {
+                    Ok(b.len())
+                }
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut s = TextFileSimulationStream::new(Failing(0));
+        s.write(&Record::Command(1));
+        let calls = s.out.0;
+        s.write(&Record::Command(2));
+        assert!(!s.is_ok());
+        assert_eq!(s.out.0, calls);
+    }
+
+    #[test]
+    fn context_and_tool_records_are_bare_lines() {
+        assert_eq!(Record::NcContext.to_line(), "NCContext: 1");
+        assert_eq!(Record::NcTool.to_line(), "NCTool: 1");
+        // Reading them back gives no record.
+        let r = read_stream(&b"TextFileSimulationStream: 1 0\nNCContext: 1\nNCTool: 1\n"[..]);
+        assert!(r.is_ok);
+        assert!(r.records.is_empty());
+    }
+
+    #[test]
+    fn last_line_without_lf_is_skipped() {
+        let r = read_stream(&b"TextFileSimulationStream: 1 0\nCommand: 1 4\nCommand: 1 5"[..]);
+        assert_eq!(r.records, vec![Record::Command(4)]);
+        // The signature line alone is still read.
+        assert!(read_stream(&b"TextFileSimulationStream: 1 0"[..]).is_ok);
+        assert!(!read_stream(&b"Bad: 1 0"[..]).is_ok);
+        // Flags saturate at the unsigned 32-bit maximum.
+        let r = read_stream(&b"TextFileSimulationStream: 1 0\nRapid: 1 0 0 0 99999999999\n"[..]);
+        assert_eq!(
+            r.records,
+            vec![Record::Rapid {
+                target: [0.0; 3],
+                flags: u32::MAX
+            }]
+        );
+    }
+
+    #[test]
     fn signature_rules() {
         assert!(read_stream(&b"TextFileSimulationStream: 1\n"[..]).is_ok);
         assert!(read_stream(&b"TextFileSimulationStream: 1 -3\n"[..]).is_ok);
@@ -1114,12 +1216,20 @@ Command: 1 4\n";
             calls += 1;
             if calls == 1 {
                 let mut f = std::fs::OpenOptions::new().append(true).open(&p2).unwrap();
-                f.write_all(b"Command: 1 3").unwrap();
+                f.write_all(b"Command: 1 3\nCommand: 1 4").unwrap();
             }
             true
         };
         let r = import_file(&path, Some(&mut cb)).unwrap();
-        assert_eq!(r.records, vec![Record::Command(1), Record::Command(3)]);
+        // The writer added the API version; the unterminated last line is not read.
+        assert_eq!(
+            r.records,
+            vec![
+                Record::ApiVersion(1, 0),
+                Record::Command(1),
+                Record::Command(3)
+            ]
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

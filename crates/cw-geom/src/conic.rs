@@ -9,8 +9,6 @@ use std::f64::consts::TAU;
 use cw_math::eval::CurveDerivatives;
 use cw_math::{EuclideanPoint, EuclideanVector};
 
-use crate::conventions::MAX_STROKE_SEGMENTS;
-
 /// A parametric conic `c + cos(t)·a + sin(t)·b`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Conic<P: EuclideanPoint> {
@@ -46,6 +44,14 @@ impl<P: EuclideanPoint> Conic<P> {
         self.center + (self.a * c + self.b * s)
     }
 
+    /// True when the two axes are perpendicular (every conic except the image of one under a
+    /// shear or a non-uniform scale).
+    #[inline]
+    fn axes_perpendicular(&self) -> bool {
+        let (la, lb) = (self.a.length(), self.b.length());
+        self.a.dot(self.b).abs() <= 1e-12 * la * lb
+    }
+
     /// Local coordinates of `p` along the unit first and second axes (the projection onto the
     /// conic's plane).
     #[inline]
@@ -58,9 +64,15 @@ impl<P: EuclideanPoint> Conic<P> {
         (ra, rb, x, y)
     }
 
-    /// Angle in `[0, 2π)` of the closest point of the full conic to `p`.
+    /// Angle in `[0, 2π)` of the closest point of the full conic to `p`. Perpendicular axes
+    /// use the closed-form ellipse projection; oblique axes (the image of a conic under a
+    /// shear) search the whole turn.
     #[inline]
     pub fn closest_angle(&self, p: P) -> f64 {
+        if !self.axes_perpendicular() {
+            let t = self.closest_parameter_in(p, 0.0, TAU);
+            return crate::conventions::normalize_angle(t);
+        }
         let (ra, rb, x, y) = self.local(p);
         let t = ellipse_closest_angle(ra, rb, x, y);
         crate::conventions::normalize_angle(t)
@@ -68,10 +80,12 @@ impl<P: EuclideanPoint> Conic<P> {
 
     /// Parameter in `[lo, hi]` (with `hi − lo <= 2π`) of the closest point of the arc to `p`.
     pub fn closest_parameter_in(&self, p: P, lo: f64, hi: f64) -> f64 {
-        let global = self.closest_angle(p);
-        let mapped = lo + (global - lo).rem_euclid(TAU);
-        if mapped <= hi {
-            return mapped;
+        if self.axes_perpendicular() {
+            let global = self.closest_angle(p);
+            let mapped = lo + (global - lo).rem_euclid(TAU);
+            if mapped <= hi {
+                return mapped;
+            }
         }
         // The global closest point is outside the arc: compare both ends with the local minima
         // found from seeds spread over the arc.
@@ -197,25 +211,26 @@ fn root_of_stationarity(r0: f64, z0: f64, z1: f64, g: f64) -> f64 {
     s
 }
 
-/// Number of equal steps a circular sweep of `sweep` radians and radius `radius` needs so that
-/// the chord deviation `r(1 − cos(Δ/2))` stays within `tolerance` (at least 1), or `None` when
-/// that is more than [`MAX_STROKE_SEGMENTS`].
-///
-/// The largest step solves `r(1 − cos(Δ/2)) = tolerance` in the cancellation-free form
-/// `Δ = 4·asin(√(tolerance / 2r))`, so tiny tolerances still give a non-zero step.
-#[inline]
-pub(crate) fn circle_stroke_steps(radius: f64, sweep: f64, tolerance: f64) -> Option<usize> {
-    let ratio = tolerance / radius;
-    let max_step = if ratio >= 1.0 {
-        std::f64::consts::PI
-    } else {
-        4.0 * (0.5 * ratio).sqrt().asin()
-    };
-    let n = (sweep.abs() / max_step).ceil();
-    if n.is_nan() || n > MAX_STROKE_SEGMENTS as f64 {
-        return None;
+/// The orientation test of the circular arc length: the component of `a × b` along the
+/// conic's normal `A × B` (first axis cross second axis). Only its sign is used; a negative
+/// value means `b` lies clockwise of `a` about the normal.
+pub(crate) trait ConicTurn: Sized {
+    /// `(a × b)·(axis_a × axis_b)`.
+    fn turn(a: Self, b: Self, axis_a: Self, axis_b: Self) -> f64;
+}
+
+impl ConicTurn for cw_math::Vector2 {
+    #[inline]
+    fn turn(a: Self, b: Self, axis_a: Self, axis_b: Self) -> f64 {
+        a.cross(b) * axis_a.cross(axis_b)
     }
-    Some((n as usize).max(1))
+}
+
+impl ConicTurn for cw_math::Vector3 {
+    #[inline]
+    fn turn(a: Self, b: Self, axis_a: Self, axis_b: Self) -> f64 {
+        a.cross(b).dot(axis_a.cross(axis_b))
+    }
 }
 
 #[cfg(test)]
@@ -269,16 +284,13 @@ mod tests {
         assert_eq!(t, 0.0);
         let t = c.closest_parameter_in(Point2::new(0.0, 2.0), 0.0, FRAC_PI_2);
         assert_eq!(t, FRAC_PI_2);
-        assert_eq!(circle_stroke_steps(1.0, PI, 2.0), Some(1));
-        assert_eq!(
-            circle_stroke_steps(1.0, TAU, 1.0 - (PI / 8.0).cos()),
-            Some(8)
-        );
-        // A tolerance far below the radius still subdivides (r(1 − cos) would cancel to 0).
-        let n = circle_stroke_steps(1.0, 1e-4, 1e-17).unwrap();
-        let deviation = |k: usize| 2.0 * (1e-4 / (4.0 * k as f64)).sin().powi(2);
-        assert!(deviation(n) <= 1e-17 && deviation(n - 1) > 1e-17, "{n}");
-        assert_eq!(circle_stroke_steps(1.0, TAU, 1e-20), None);
-        assert_eq!(circle_stroke_steps(1.0, 1e20, 0.01), None);
+        // Oblique axes: the closest point is found by search.
+        let sheared = Conic {
+            center: Point2::ORIGIN,
+            a: Vector2::new(1.0, 0.0),
+            b: Vector2::new(1.0, 1.0),
+        };
+        let q = sheared.point(1.0);
+        assert!((sheared.closest_angle(q) - 1.0).abs() < 1e-9);
     }
 }

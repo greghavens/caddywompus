@@ -1,0 +1,278 @@
+//! A local render's tracer scene from a design's render settings and the view being
+//! rendered.
+//!
+//! The render job states the camera as the view's eye, target and up with one extent:
+//! for a perspective view the horizontal field of view of the viewport
+//! ([`horizontal_field_of_view`]), which the render keeps horizontal at its own aspect;
+//! for an orthographic view the width that field covers at the target
+//! ([`orthographic_width`]). Depth of field passes an aperture of twice the setting's blur,
+//! focused at the target.
+//!
+//! The scene file states the rest:
+//! - the environment: the selected library or custom map (the first studio when there is
+//!   none), its illuminance the scene's brightness and its centre angle the environment's
+//!   angle less the light angle, wrapped to [−π, π];
+//! - the exposure: the tone mapper's exposure value is `0.526 − cameraExposure`;
+//! - the ground: shown with the scene's ground setting, at the model's lowest point plus the
+//!   ground offset; a solid-colour background makes it a matte object of the background's
+//!   colour, an environment background de-lights the environment onto it; a flattened
+//!   ground projects the environment from the ground position.
+
+use std::f64::consts::PI;
+use std::sync::Arc;
+
+use cw_math::{Point3, Vector3};
+
+use super::envlib;
+use super::scene::SceneSettings;
+use super::trace::bsdf::Ndf;
+use super::trace::env::LatLong;
+use super::trace::material::{Ground, GroundShading, Material};
+use super::trace::scene::{
+    Background, Camera, Environment, Light, Mesh, Projection, Scene, model_bounds,
+};
+use super::trace::tonemap::{self, ToneMap};
+use super::trace::vec::V3;
+use crate::enums::RenderSceneBackgroundType;
+use crate::scene_mesh::{SceneBody, effective_level, trace_mesh};
+
+/// The environment a scene without one renders with.
+pub const FALLBACK_ENVIRONMENT: &str = "Studio1";
+
+/// The exposure value the tone mapper adds to the negated camera exposure.
+pub const EXPOSURE_BASE: f32 = 0.526;
+
+/// The view a render is taken from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RenderView {
+    /// Eye (cm).
+    pub eye: Point3,
+    /// Target (cm).
+    pub target: Point3,
+    /// Up.
+    pub up: Vector3,
+    /// The view's vertical field of view (rad), as its perspective angle.
+    pub perspective_angle: f64,
+    /// Whether the view is orthographic.
+    pub orthographic: bool,
+    /// The viewport's width and height (pixels).
+    pub viewport: (u32, u32),
+}
+
+/// The horizontal field of view of `view`'s viewport: the job's perspective extent.
+#[must_use]
+pub fn horizontal_field_of_view(view: &RenderView) -> f64 {
+    let (w, h) = view.viewport;
+    (2.0 * ((view.perspective_angle / 2.0).tan() * f64::from(w) / f64::from(h.max(1))).atan()).abs()
+}
+
+/// The width an orthographic `view` shows: the width its horizontal field of view covers
+/// at the target.
+#[must_use]
+pub fn orthographic_width(view: &RenderView) -> f64 {
+    2.0 * view.eye.distance_to(view.target) * (horizontal_field_of_view(view) / 2.0).tan()
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn v3(p: Point3) -> V3 {
+    V3::new(p.x as f32, p.y as f32, p.z as f32)
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn v3v(p: Vector3) -> V3 {
+    V3::new(p.x as f32, p.y as f32, p.z as f32)
+}
+
+/// The tracer camera of `view` for a `width` × `height` image: the horizontal extent
+/// kept, the vertical one following the image's aspect.
+#[must_use]
+#[allow(clippy::cast_possible_truncation)]
+pub fn camera(view: &RenderView, settings: &SceneSettings, width: u32, height: u32) -> Camera {
+    let aspect = f64::from(height) / f64::from(width.max(1));
+    let projection = if view.orthographic {
+        Projection::Orthographic {
+            height: (orthographic_width(view) * aspect) as f32,
+        }
+    } else {
+        let h = horizontal_field_of_view(view);
+        Projection::Perspective {
+            fov_y: (2.0 * ((h / 2.0).tan() * aspect).atan()) as f32,
+        }
+    };
+    let mut c = Camera::look_at(v3(view.eye), v3(view.target), v3v(view.up), projection);
+    if settings.is_depth_of_field_enabled() && !view.orthographic {
+        // The job's aperture is twice the blur, read as the lens diameter.
+        let aperture = 2.0 * settings.depth_of_field_blur() as f32;
+        c.lens_radius = aperture / 2.0;
+        c.focal_distance = view.eye.distance_to(view.target) as f32;
+    }
+    c
+}
+
+/// The environment's centre angle: its own angle (the library's centre angle, negated)
+/// less the light angle, wrapped to [−π, π].
+#[must_use]
+pub fn center_angle(settings: &SceneSettings) -> f64 {
+    let mut a = settings.environment_angle() - settings.light_angle();
+    while a > PI {
+        a -= 2.0 * PI;
+    }
+    while a < -PI {
+        a += 2.0 * PI;
+    }
+    a
+}
+
+/// The environment map of `settings`: a custom environment's file, the library map of the
+/// selected environment, or the fallback studio's.
+fn environment_map(settings: &SceneSettings) -> Option<Arc<LatLong>> {
+    if let Some(e) = settings.environment() {
+        if e.is_custom {
+            if let Some(m) = e.file.as_deref().and_then(|f| LatLong::load(f).ok()) {
+                return Some(Arc::new(m));
+            }
+        } else if let Some(m) = envlib::find(&e.id).and_then(|d| d.radiance_map().ok()) {
+            return Some(m);
+        }
+    }
+    envlib::find(FALLBACK_ENVIRONMENT).and_then(|d| d.radiance_map().ok())
+}
+
+/// The tone mapper of `settings`: the camera tone mapping at the scene's base exposure, in its
+/// colour-preserving form (a scene's camera tone map selects the renderer's first tone
+/// mapper, the one that preserves colour; the scene writer's solid ground colour is that
+/// mapper's inverse too).
+#[must_use]
+#[allow(clippy::cast_possible_truncation)]
+pub fn tone(settings: &SceneSettings) -> ToneMap {
+    ToneMap {
+        ev: EXPOSURE_BASE - settings.camera_exposure() as f32,
+        color_preserving: true,
+    }
+}
+
+/// The solid background's display colour, when the background is a solid colour.
+fn solid_background(settings: &SceneSettings) -> Option<[u8; 3]> {
+    (settings.background_type() == RenderSceneBackgroundType::SolidColor)
+        .then(|| settings.background_solid_color().ok())
+        .flatten()
+        .map(|c| [c.red, c.green, c.blue])
+}
+
+/// The ground's quad and material for meshes `meshes`, when the ground is shown.
+fn ground(
+    settings: &SceneSettings,
+    meshes: &[Mesh],
+    environment: &Environment,
+    tone: ToneMap,
+    material: usize,
+) -> Option<(Mesh, Material)> {
+    if !settings.is_ground_displayed() {
+        return None;
+    }
+    let (lo, hi) = model_bounds(meshes)?;
+    #[allow(clippy::cast_possible_truncation)]
+    let height = settings.ground_offset() as f32 + lo.z;
+    let center = V3::new((lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5, height);
+    let radius = (hi - lo).length() * 0.5;
+    let solid = solid_background(settings);
+    let reflections = settings.is_ground_reflections();
+    let fade = reflections && solid.is_none();
+    #[allow(clippy::cast_possible_truncation)]
+    let g = Ground {
+        cull_backface: true,
+        shading: match solid {
+            Some(c) => GroundShading::SolidColorHdr(tonemap::display_to_scene_radiance(c, tone.ev)),
+            None => GroundShading::Delighting,
+        },
+        reflections,
+        f0: 0.04,
+        roughness: settings.ground_roughness() as f32,
+        ndf: Ndf::Ggx,
+        fade,
+        pivot: if settings.is_ground_flattened() {
+            settings.ground_position().ok().map(v3)
+        } else {
+            None
+        },
+        center,
+        radius,
+        sky_color: environment.sky_color(),
+        env_gain: environment.gain,
+        fade_scales: [3.0, 10.0, 11.0],
+        tone,
+        matte: solid.is_some(),
+    };
+    // A quad 22 radii across, just under the ground height.
+    let r = 11.0 * radius;
+    let z = height - (height.abs() * 1.0e-4).max(1.0e-4);
+    let c = V3::new(center.x, center.y, z);
+    let quad = Mesh {
+        positions: vec![
+            c + V3::new(-r, -r, 0.0),
+            c + V3::new(r, -r, 0.0),
+            c + V3::new(r, r, 0.0),
+            c + V3::new(-r, r, 0.0),
+        ],
+        indices: vec![[0, 1, 2], [0, 2, 3]],
+        material,
+        is_ground: true,
+        ..Mesh::default()
+    };
+    Some((quad, Material::Ground(Box::new(g))))
+}
+
+/// The tracer scene of `bodies` rendered from `view` at `width` × `height` with `settings`
+/// and `lights`.
+///
+/// # Errors
+/// A face the faceter cannot evaluate.
+#[allow(clippy::cast_possible_truncation)]
+pub fn build(
+    bodies: Vec<SceneBody<'_>>,
+    settings: &SceneSettings,
+    view: &RenderView,
+    width: u32,
+    height: u32,
+    lights: Vec<Light>,
+) -> cw_translators::Result<Scene> {
+    let mut meshes = Vec::with_capacity(bodies.len() + 1);
+    let mut materials = Vec::with_capacity(bodies.len() + 1);
+    for b in bodies {
+        meshes.push(trace_mesh(
+            b.body,
+            effective_level(b.level),
+            materials.len(),
+        )?);
+        materials.push(b.material);
+    }
+    let tone = tone(settings);
+    let map = environment_map(settings).unwrap_or_else(|| Arc::new(LatLong::constant(V3::ONE)));
+    let gain = map.illuminance_gain(settings.brightness() as f32);
+    let environment = Environment::new(
+        map,
+        Environment::rotation(center_angle(settings) as f32),
+        gain,
+    );
+    if let Some((quad, material)) = ground(settings, &meshes, &environment, tone, materials.len()) {
+        meshes.push(quad);
+        materials.push(material);
+    }
+    let background = match solid_background(settings) {
+        Some(c) => Background::Color(V3::new(
+            f32::from(c[0]) / 255.0,
+            f32::from(c[1]) / 255.0,
+            f32::from(c[2]) / 255.0,
+        )),
+        None => Background::Environment,
+    };
+    Ok(Scene::new(
+        meshes,
+        materials,
+        camera(view, settings, width, height),
+        environment,
+        background,
+        lights,
+        tone,
+    ))
+}

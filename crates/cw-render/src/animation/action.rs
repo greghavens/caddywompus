@@ -33,7 +33,8 @@ pub enum ActorKey {
     Component(OccurrencePath),
     /// The camera (view actions).
     Camera,
-    /// An annotation. Annotation actors and actions are excluded from the API collections.
+    /// An annotation. Annotation actors are listed with the other actors; their actions have
+    /// no API object and are left out of the API action list.
     Annotation(u64),
 }
 

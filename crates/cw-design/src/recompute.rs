@@ -355,6 +355,31 @@ pub struct ComputeOutput {
     /// of the component the entry belongs to (cm). A body without a box has no known
     /// size.
     pub extents: Vec<BodyExtent>,
+    /// The solid of each body it produces, in the order of the bodies, in the space of the
+    /// component the entry belongs to. A missing or empty solid is unknown: mass
+    /// properties and interference skip the body.
+    pub solids: Vec<crate::properties::solid::BodySolid>,
+    /// The exact B-Rep body of each body, in the order of the bodies, when the compute
+    /// has one; mass properties prefer it to the body's solid.
+    pub breps: Vec<Option<cw_brep::BRepBody>>,
+    /// The naming tag of each face and edge of each body, in the order of the bodies, when
+    /// the compute tracks them. The modelling layer applies the tag rules of splitting
+    /// and merging (`cw_pim::topology::AttributeSet::split_owner` and `merge_owner_into`)
+    /// before it reports them: the pieces of a split face carry copies of its tag, and a
+    /// merged face carries the merged tag. Attributes on faces and edges follow these
+    /// tags; a body without them is named by its body and entity ids alone.
+    pub naming: Vec<Vec<EntityNaming>>,
+}
+
+/// The naming tag of one face or edge of a body.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EntityNaming {
+    /// True for an edge, false for a face.
+    pub edge: bool,
+    /// The entity's id in the body.
+    pub id: u32,
+    /// Its naming tag.
+    pub tag: cw_pim::tags::GenericTagAttribDef,
 }
 
 /// An axis-aligned box around a body (cm).
@@ -424,6 +449,17 @@ impl FeatureComputer for DefaultComputer {
                         min: [0.0; 3],
                         max: [x.abs(), y.abs(), z.abs()],
                     });
+                    // A box is exactly its extent.
+                    out.solids.push(crate::properties::solid::BodySolid::cuboid(
+                        [0.0; 3],
+                        [x.abs(), y.abs(), z.abs()],
+                    ));
+                    out.breps.push(crate::properties::brep::solid_body(
+                        &crate::properties::solid::BodySolid::cuboid(
+                            [0.0; 3],
+                            [x.abs(), y.abs(), z.abs()],
+                        ),
+                    ));
                 }
             }
             EntryKind::Feature(FeatureClass::Cylinder) => {
@@ -433,6 +469,17 @@ impl FeatureComputer for DefaultComputer {
                         min: [-r, -r, 0.0],
                         max: [r, r, h.abs()],
                     });
+                    // The exact cylinder: its axis is Z, its base at the origin.
+                    out.breps.push(
+                        cw_brep::TemporaryBRepManager::get()
+                            .create_cylinder_or_cone(
+                                cw_math::Point3::new(0.0, 0.0, 0.0),
+                                r,
+                                cw_math::Point3::new(0.0, 0.0, h.abs()),
+                                r,
+                            )
+                            .ok(),
+                    );
                 }
             }
             _ => {}
@@ -448,6 +495,7 @@ fn compute_edited(
     events: &mut Vec<DesignEvent>,
 ) -> DesignResult<()> {
     events.push(DesignEvent::ComputeStarted);
+    state.last_computed.clear();
     // Parameters first: the table settles every value in evaluation order.
     state.params.recompute_all();
     state.write_through();
@@ -471,6 +519,10 @@ fn compute_edited(
             state.edited.remove(&Node::Entry(index));
             continue;
         }
+        if matches!(entry.data, EntryData::Assembly { .. }) {
+            // Assembly entries compute after the rest, in timeline order.
+            continue;
+        }
         let parameters = state.entry_parameters(index);
         let name = state.entry_name(&entry);
         let key = state.entry_key(index);
@@ -484,19 +536,33 @@ fn compute_edited(
             .cloned()
             .unwrap_or_default();
         computer.pre_compute(key);
-        let output = computer.compute(&ComputeInput {
-            entry: key,
-            kind: entry.kind(),
-            name: &name,
-            parameters: &parameters,
-            component: &state.component,
-            feature,
-            held_bodies: state.held_bodies.get(&index).copied().unwrap_or(0),
-            lost_references: &lost,
-        });
+        let started = std::time::Instant::now();
+        let construction = matches!(entry.data, EntryData::Construction { .. });
+        let ucs = matches!(entry.data, EntryData::Ucs);
+        let output = if ucs {
+            // A coordinate system places itself from its definition; a placement that
+            // cannot be made keeps the last good one with an error.
+            state.compute_ucs(index)
+        } else if construction {
+            // Construction geometry is the design layer's own: its definition is
+            // evaluated here, and a lost input leaves a warning, not an error.
+            state.compute_construction(index, &lost)
+        } else {
+            computer.compute(&ComputeInput {
+                entry: key,
+                kind: entry.kind(),
+                name: &name,
+                parameters: &parameters,
+                component: &state.component,
+                feature,
+                held_bodies: state.held_bodies.get(&index).copied().unwrap_or(0),
+                lost_references: &lost,
+            })
+        };
+        let seconds = started.elapsed().as_secs_f64();
         let mut output = output;
         // An entry that lost an input fails: one error per lost reference, no bodies.
-        for identifier in &lost {
+        for identifier in lost.iter().filter(|_| !construction) {
             if !output
                 .statuses
                 .iter()
@@ -508,20 +574,29 @@ fn compute_edited(
         if !lost.is_empty() {
             output.bodies = 0;
             output.extents.clear();
+            output.solids.clear();
+            output.breps.clear();
+            output.naming.clear();
         }
         computer.post_compute(key, &output);
         let r = state.results.entry(index).or_default();
         r.statuses = output.statuses;
         r.bodies = output.bodies;
         r.extents = output.extents;
+        r.solids = output.solids;
+        r.breps = output.breps;
+        r.naming = output.naming;
         r.values = parameters;
         r.computations += 1;
+        r.compute_seconds = seconds;
+        state.last_computed.push(index);
         state.edited.remove(&Node::Entry(index));
         events.push(DesignEvent::EntryComputed {
             entry: key,
             health: state.entry_health(index),
         });
     }
+    state.refresh_assemblies(events);
     events.push(DesignEvent::ComputeFinished);
     Ok(())
 }
@@ -536,8 +611,60 @@ pub(crate) fn compute_minimum(
         state.edited.clear();
         return Ok(());
     }
+    crate::sketch_geometry::drive_sketch_dimensions(state);
     propagate_edited(state, false);
     compute_edited(state, computer, events)
+}
+
+/// The smallest compute time a cluster is given, in seconds.
+const MIN_CLUSTER_SECONDS: f64 = 0.0001;
+
+/// The compute time of one parallel cluster: the last compute times of its live
+/// entries (not suppressed, not rolled back), at least [`MIN_CLUSTER_SECONDS`].
+fn cluster_seconds(state: &State, entries: &[u64]) -> f64 {
+    let total: f64 = entries
+        .iter()
+        .filter(|i| !state.is_rolled_back(**i) && state.entry(**i).is_some_and(|e| !e.suppressed))
+        .filter_map(|i| state.results.get(i))
+        .map(|r| r.compute_seconds)
+        .sum();
+    total.max(MIN_CLUSTER_SECONDS)
+}
+
+/// The predicted serial and parallel compute times, in seconds, from the last compute
+/// times, with `cores` workers. The entries are grouped into parallel clusters, one per
+/// component that owns features; every feature of this design belongs to the root
+/// component, so there is one cluster. The serial time is the sum of the cluster
+/// times. With fewer than two cores the parallel time equals the serial time;
+/// otherwise the clusters are scheduled on the cores as their predecessors finish,
+/// and the parallel time is when the last one finishes. `None` for a direct design.
+pub(crate) fn compute_time_in_theory(state: &State, cores: usize) -> Option<(f64, f64)> {
+    if !state.parametric() {
+        return None;
+    }
+    let entries: Vec<u64> = state.entries.iter().map(|e| e.index).collect();
+    let clusters: Vec<f64> = if entries.is_empty() {
+        Vec::new()
+    } else {
+        vec![cluster_seconds(state, &entries)]
+    };
+    let serial: f64 = clusters.iter().sum();
+    if cores < 2 {
+        return Some((serial, serial));
+    }
+    // One cluster per component and no dependencies between them: each core takes the
+    // next cluster as soon as it is free.
+    let mut finish = vec![0.0_f64; cores];
+    for time in &clusters {
+        let slot = finish
+            .iter()
+            .enumerate()
+            .min_by(|a, b| a.1.total_cmp(b.1))
+            .map_or(0, |(i, _)| i);
+        finish[slot] += time;
+    }
+    let parallel = finish.iter().copied().fold(0.0, f64::max);
+    Some((serial, parallel))
 }
 
 /// Compute all: every node is marked edited (the dependency map is rebuilt on every
@@ -552,6 +679,7 @@ pub(crate) fn compute_all(
     if !state.parametric() {
         return true;
     }
+    crate::sketch_geometry::drive_sketch_dimensions(state);
     for node in state.node_list() {
         state.edited.insert(node);
     }

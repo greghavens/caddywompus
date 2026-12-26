@@ -3,9 +3,9 @@
 use std::io;
 
 use crate::error::{ErrorKind, Result, SabError};
-use crate::format::{Endian, Format, Magic};
+use crate::format::{Endian, Format};
 use crate::header::Header;
-use crate::token::{Str, StrForm, Token, tag};
+use crate::token::{Str, StrForm, Token, tag, written_len};
 
 /// Appends tokens to a byte buffer in a given format.
 ///
@@ -32,11 +32,7 @@ impl Writer {
 
     /// A writer whose buffer starts with `header`, in the header's format.
     pub fn for_header(header: &Header<'_>) -> Result<Self> {
-        let format = header
-            .magic
-            .format()
-            .ok_or(SabError::new(ErrorKind::BadMagic, 0))?;
-        let mut w = Self::with_buffer(Vec::with_capacity(header.encoded_len()), format);
+        let mut w = Self::with_buffer(Vec::with_capacity(header.encoded_len()), header.format);
         w.header(header)?;
         Ok(w)
     }
@@ -71,9 +67,11 @@ impl Writer {
         self.out.truncate(len);
     }
 
-    /// Writes a header. Its magic must stand for this writer's format.
+    /// Writes a header. Its format must be this writer's, and a magic that fixes a format must
+    /// fix that one. The block of strings and doubles is written only when the header carries
+    /// it ([`Header::has_block`]).
     pub fn header(&mut self, header: &Header<'_>) -> Result<()> {
-        if header.magic.format() != Some(self.format) {
+        if header.format != self.format || header.magic.format().is_some_and(|f| f != self.format) {
             return Err(self.error(ErrorKind::BadMagic));
         }
         let start = self.out.len();
@@ -88,6 +86,9 @@ impl Writer {
         self.out.extend_from_slice(&h.magic.bytes());
         for v in [h.version, h.record_count, h.entity_count, h.flags] {
             self.int(v)?;
+        }
+        if !h.has_block() {
+            return Ok(());
         }
         for s in [h.product_id, h.kernel_version, h.save_date] {
             self.str(s)?;
@@ -106,11 +107,12 @@ impl Writer {
     #[inline]
     fn int(&mut self, v: i64) -> Result<()> {
         let le = self.format.endian() == Endian::Little;
+        // The kernel reads only signed 32-bit values, on 8-byte streams too.
+        let v32 = i32::try_from(v).map_err(|_| self.error(ErrorKind::IntegerOutOfRange(v)))?;
         if self.format.width() == 8 {
             let b = if le { v.to_le_bytes() } else { v.to_be_bytes() };
             self.out.extend_from_slice(&b);
         } else {
-            let v32 = i32::try_from(v).map_err(|_| self.error(ErrorKind::IntegerOutOfRange(v)))?;
             let b = if le {
                 v32.to_le_bytes()
             } else {
@@ -130,32 +132,57 @@ impl Writer {
         self.out.extend_from_slice(&b);
     }
 
+    /// Writes a string token as the kernel's writer does: no limit on the length, which it
+    /// takes as its low 32 bits ([`written_len`]), so a string of 2^31 bytes or more is cut
+    /// short, or fails when that value is negative ([`StrForm::written_count`]).
     #[inline]
     fn str(&mut self, s: Str<'_>) -> Result<()> {
         let len = s.bytes.len();
-        if len > s.form.max_len() {
+        if matches!(s.form, StrForm::Text { .. }) {
+            return Err(self.error(ErrorKind::Misplaced("a string read from a text block")));
+        }
+        let Some(count) = s.form.written_count(len) else {
             return Err(self.error(ErrorKind::StringTooLong {
                 tag: s.form.tag(),
                 len,
             }));
-        }
+        };
         self.out.push(s.form.tag());
-        let le = self.format.endian() == Endian::Little;
-        // The length fits the form, checked above.
+        // The length prefix holds the low bits of the length.
         match s.form {
             StrForm::Short => self.out.push(len as u8),
-            StrForm::Medium => {
-                let n = len as u16;
-                let b = if le { n.to_le_bytes() } else { n.to_be_bytes() };
-                self.out.extend_from_slice(&b);
-            }
-            StrForm::Long => {
-                let n = len as u32;
-                let b = if le { n.to_le_bytes() } else { n.to_be_bytes() };
-                self.out.extend_from_slice(&b);
+            StrForm::Medium => self.u16(len as u16),
+            StrForm::Long | StrForm::Text { .. } => {
+                self.int(i64::from(written_len(len)))?;
             }
         }
-        self.out.extend_from_slice(s.bytes);
+        self.out.extend_from_slice(&s.bytes[..count]);
+        Ok(())
+    }
+
+    #[inline]
+    fn u16(&mut self, n: u16) {
+        let b = match self.format.endian() {
+            Endian::Little => n.to_le_bytes(),
+            Endian::Big => n.to_be_bytes(),
+        };
+        self.out.extend_from_slice(&b);
+    }
+
+    /// Writes an embedded text block: tag, stream-width length, bytes. The length is a signed
+    /// 32-bit value on every stream, so a block may hold up to `i32::MAX` bytes (a restore that
+    /// carries on past problems reads blocks above [`crate::token::MAX_WIDE_LEN`]).
+    fn text(&mut self, bytes: &[u8]) -> Result<()> {
+        let len = bytes.len();
+        if len > i32::MAX as usize {
+            return Err(self.error(ErrorKind::StringTooLong {
+                tag: tag::TEXT,
+                len,
+            }));
+        }
+        self.out.push(tag::TEXT);
+        self.int(len as i64)?;
+        self.out.extend_from_slice(bytes);
         Ok(())
     }
 
@@ -200,6 +227,39 @@ impl Writer {
                 Ok(())
             }
             Token::Str(s) => self.str(s),
+            Token::Text(bytes) => self.text(bytes),
+            Token::Byte(b) | Token::Char(b) => {
+                self.out.extend_from_slice(&[token.tag(), b]);
+                Ok(())
+            }
+            Token::Short(v) => {
+                self.out.push(tag::SHORT);
+                self.u16(v.cast_unsigned());
+                Ok(())
+            }
+            Token::Unknown(t) if (tag::BYTE..=tag::INT64).contains(&t) => {
+                Err(self.error(ErrorKind::Misplaced("an unknown token with a token tag")))
+            }
+            Token::Unknown(t) => {
+                self.out.push(t);
+                Ok(())
+            }
+            Token::Int64(v) => {
+                self.out.push(tag::INT64);
+                let b = match self.format.endian() {
+                    Endian::Little => v.to_le_bytes(),
+                    Endian::Big => v.to_be_bytes(),
+                };
+                self.out.extend_from_slice(&b);
+                Ok(())
+            }
+            Token::ParamPosition(v) => {
+                self.out.push(tag::PARAM_POSITION);
+                for c in v {
+                    self.f64(c);
+                }
+                Ok(())
+            }
             Token::Ident(name) => self.name(tag::IDENT, name),
             Token::SubIdent(name) => self.name(tag::SUB_IDENT, name),
             Token::Bool(_) | Token::SubtypeOpen | Token::SubtypeClose | Token::EndRecord => {
@@ -256,10 +316,10 @@ impl Writer {
         self.out.extend_from_slice(bytes);
     }
 
-    /// Writes the marker that ends every stream: sub-identifiers `End`, `of`, `ASM` and the
-    /// identifier `data` (with the product word of [`crate::record::marker_word`]).
-    pub fn end_marker(&mut self, magic: Magic) -> Result<()> {
-        self.type_name(crate::record::end_marker_parts(magic))
+    /// Writes the marker that ends every stream: sub-identifiers `End`, `of`, the product
+    /// `word` ([`Header::marker_word`]) and the identifier `data`.
+    pub fn end_marker(&mut self, word: &[u8]) -> Result<()> {
+        self.type_name(crate::record::end_marker_parts(word))
     }
 
     /// Copies the buffer to `out`.

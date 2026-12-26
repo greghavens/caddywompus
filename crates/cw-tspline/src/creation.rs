@@ -11,36 +11,38 @@
 //! values below its minimum; the kernel's own limits (radius ≤ 1e8 cm and
 //! friends) are applied at build time.
 //!
-//! A shape input stores the caller's vectors **by reference** (§5.2): the
-//! input keeps the objects the caller passed, so mutating a direction after
-//! assigning it changes what the input carries. This crate's model keeps the
-//! values; the by-reference aliasing behaviour is an implementation-layer
-//! detail (UNCERTAIN pin).
+//! A shape input keeps the values the caller assigned (§5.2); in this crate
+//! a direction is a value, so changing the caller's copy after assigning it
+//! does not change the input: assign the new value to change it.
 //!
-//! The primitive cages are model choices of this crate, not settled spec:
-//! box and quadball are the boundary grid of their control lattice (a hollow
-//! shell, topologically a sphere, whose face count matches the §5.3 budget
-//! 2·(xy + yz + xz)); cylinder is an open tube (no caps — the TSM cap type
-//! handles the ends); sphere is pole-collapsed with triangle bands; torus is
-//! a closed wrapped grid (genus 1); plane is an open grid.
+//! The primitive cages are numbered and shaped as the kernel builds them, so
+//! a fresh primitive's TSM description is the kernel's: the box and the
+//! quadball come from the lattice builder (the quadball's lattice moved onto
+//! its sphere); the plane, cylinder, sphere and torus come from the converter
+//! grid, which puts one vertex at each knot and hangs the extra clamped end
+//! control points on the border vertices as extra grips. The cylinder is an
+//! open tube; each sphere pole is a ring of coincident vertices; the torus is
+//! closed in both directions.
 //!
-//! **Symmetry.** Circular symmetry builds `symmetricFaceCount` copies of the
-//! sector: the cylinder and sphere get `radial × symmetricFaceCount` faces
-//! around the axis and the torus `major × symmetricFaceCount`, and the body
-//! keeps a circular relation of that many sectors about the local Z axis
-//! (the mirror flags are ignored). Mirror flags give the body a mirror
-//! relation about the shape's centre planes; the revolved shapes start their
-//! angular grid at π/2 when X symmetry meets an odd count, so the cage is
-//! symmetric. The relation is kept for editing: moving a vertex moves its
-//! partners.
+//! **Symmetry.** Circular symmetry revolves `radialFaceCount` segments
+//! (longitude for the sphere, major for the torus) of `symmetricFaceCount`
+//! columns each, so the shape has their product of columns around the axis;
+//! the cage carries the radial symmetry record and the body a circular
+//! relation of that many segments about the local Z axis (the mirror flags
+//! are ignored). Mirror flags give the body a mirror relation about the
+//! shape's centre planes. Revolved grids start on local +X. The relation is
+//! kept for editing: moving a vertex moves its partners.
 
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use crate::cage::Cage;
+use crate::cage::{Cage, Mirror, Radial};
 use crate::design::{BodiesContext, BodiesOwner, Design};
+use crate::fbx::{mesh_cages, read_fbx_meshes};
 use crate::manager::{Manager, ManagerOwner};
 use crate::symmetry::Symmetry;
-use crate::tsm::{TsmSurface, decode_cage, read_tsm, read_tsm_file};
+use crate::tsm::{TsmSurface, VertexDirection, decode_cage, read_tsm, read_tsm_file};
+use crate::tss::read_tss_file;
 use crate::{TsplineBody, TsplineError};
 use cw_math::{Matrix4, Point3, Tolerance, Vector3};
 
@@ -1027,17 +1029,16 @@ const KERNEL_RADIUS_MAX: f64 = 1e8;
 /// The status text of a refused primitive (this crate's wording).
 pub const KERNEL_REFUSAL_TEXT: &str = "the primitive could not be built within the kernel limits";
 
-/// The refusal a kernel validator produces (§5.3): `addByShapeInput` fails
-/// with code 3 carrying a status text and nothing is created. The kernel's
-/// outcome code (1 accepted, 22 below minimum, 21 above maximum, 6 refused
-/// symmetry) is not carried past the API layer.
+/// with code 3 carrying a status text and nothing is created, whichever
+/// limit refused the input (a value below its minimum, above its maximum,
+/// or a symmetry the shape cannot have).
 fn kernel_refusal() -> TsplineError {
     TsplineError::status(KERNEL_REFUSAL_TEXT)
 }
 
-/// The plane kernel checks (§5.3): the symmetry/count rules first (outcome
-/// 22), then the 1,024 cap (outcome 21). A size that is not finite cannot be
-/// built and is refused here too (this crate's rule).
+/// The plane kernel checks (§5.3): the symmetry/count minimums first,
+/// then the 1,024 cap. Sizes are not checked here: an infinite size is
+/// built into a cage that is not finite.
 fn kernel_limits_plane(input: &PlaneInput) -> Result<(), TsplineError> {
     if (input.base.is_x_symmetric && input.x_face_count < 2)
         || (input.base.is_y_symmetric && input.y_face_count < 2)
@@ -1049,15 +1050,12 @@ fn kernel_limits_plane(input: &PlaneInput) -> Result<(), TsplineError> {
     if input.x_face_count > 1024 || input.y_face_count > 1024 {
         return Err(kernel_refusal());
     }
-    if !input.x_size.is_finite() || !input.y_size.is_finite() {
-        return Err(kernel_refusal());
-    }
     Ok(())
 }
 
-/// The box kernel checks (§5.3): a zero count (22) or a count above 128
-/// (21). A size that is not finite cannot be built and is refused too (this
-/// crate's rule; UNCERTAIN-16 records the reference behaviour as open).
+/// The box kernel checks (§5.3): a zero count or a count above 128. Sizes
+/// are not checked here: an infinite size is built into a cage that is not
+/// finite.
 fn kernel_limits_box(input: &BoxInput) -> Result<(), TsplineError> {
     if input.x_face_count == 0
         || input.y_face_count == 0
@@ -1068,15 +1066,12 @@ fn kernel_limits_box(input: &BoxInput) -> Result<(), TsplineError> {
     {
         return Err(kernel_refusal());
     }
-    if !input.x_size.is_finite() || !input.y_size.is_finite() || !input.z_size.is_finite() {
-        return Err(kernel_refusal());
-    }
     Ok(())
 }
 
 /// The shared revolved-shape count caps (§5.3): without circular symmetry
 /// each count must be ≤ 256; with it, each count ≤ 64 and
-/// `symmetricFaceCount` ≤ 16 (and `symmetricFaceCount` 0 is outcome 22).
+/// `symmetricFaceCount` ≤ 16 (and `symmetricFaceCount` 0 is below the minimum).
 fn revolved_count_caps(
     counts: [u32; 2],
     circular: bool,
@@ -1096,7 +1091,7 @@ fn revolved_count_caps(
 }
 
 /// The cylinder kernel checks (§5.3), in order: the radius and height bounds
-/// (22/21), the count minimums (22), the mirror rules (22/6), then the caps.
+/// the count minimums, the mirror rules, then the caps.
 /// With circular symmetry on the API sends the mirror flags as false, so the
 /// mirror rules cannot fire and the circular caps apply.
 fn kernel_limits_cylinder(input: &CylinderInput) -> Result<(), TsplineError> {
@@ -1132,8 +1127,8 @@ fn kernel_limits_cylinder(input: &CylinderInput) -> Result<(), TsplineError> {
     )
 }
 
-/// The sphere kernel checks (§5.3), in order: the radius bounds (22/21), the
-/// count minimums (22), the mirror rules (22/6 — Z symmetry has no extra
+/// The sphere kernel checks (§5.3), in order: the radius bounds, the
+/// count minimums, the mirror rules (Z symmetry has no extra
 /// check), then the caps as for the cylinder.
 fn kernel_limits_sphere(input: &SphereInput) -> Result<(), TsplineError> {
     if input.radius < KERNEL_RADIUS_MIN {
@@ -1161,8 +1156,8 @@ fn kernel_limits_sphere(input: &SphereInput) -> Result<(), TsplineError> {
     )
 }
 
-/// The quadball kernel checks (§5.3): the radius bounds (22/21) and the
-/// face-count bounds (0 is 22, above 32 is 21).
+/// The quadball kernel checks (§5.3): the radius bounds and the
+/// face-count bounds (at least 1, at most 32).
 fn kernel_limits_quadball(input: &QuadballInput) -> Result<(), TsplineError> {
     if input.radius < KERNEL_RADIUS_MIN {
         return Err(kernel_refusal());
@@ -1176,9 +1171,9 @@ fn kernel_limits_quadball(input: &QuadballInput) -> Result<(), TsplineError> {
     Ok(())
 }
 
-/// The torus kernel checks (§5.3), in order: the radius bounds (22/21 — both
-/// radii are checked), the count minimums (22), the mirror rules (22; X and
-/// Y with **majorFaceCount** not a multiple of 4 is outcome 6 — the API
+/// The torus kernel checks (§5.3), in order: the radius bounds (both
+/// radii are checked), the count minimums, the mirror rules (X and
+/// Y with **majorFaceCount** not a multiple of 4 is refused — the API
 /// checked `minorFaceCount`, §5.3 consequences), then the caps.
 fn kernel_limits_torus(input: &TorusInput) -> Result<(), TsplineError> {
     if input.minor_radius < KERNEL_RADIUS_MIN || input.major_radius < KERNEL_RADIUS_MIN {
@@ -1227,28 +1222,6 @@ fn kernel_limits(input: &ShapeInput) -> Result<(), TsplineError> {
 // The primitive cage builders
 // ---------------------------------------------------------------------------
 
-/// The fraction `i / n` of a grid step. Positions are computed as
-/// `size · (i / n)` so a finite size never overflows on the way.
-fn step(i: usize, n: usize) -> f64 {
-    i as f64 / n as f64
-}
-
-/// The angle of step `i` of `n` around a full turn, starting at `start`.
-fn turn(start: f64, i: usize, n: usize) -> f64 {
-    start + std::f64::consts::TAU * step(i, n)
-}
-
-/// The start angle of a revolved grid of `count` steps: π/2 when X mirror
-/// symmetry meets an odd count (so the grid is symmetric about the local
-/// Y-Z plane), 0 otherwise.
-fn start_angle(x_symmetric: bool, count: usize) -> f64 {
-    if x_symmetric && count % 2 == 1 {
-        std::f64::consts::FRAC_PI_2
-    } else {
-        0.0
-    }
-}
-
 /// The mirror relation of the flags, about the planes through `centre`
 /// (local coordinates).
 fn mirror_relation(flags: [bool; 3], centre: Point3) -> Symmetry {
@@ -1262,8 +1235,8 @@ fn mirror_relation(flags: [bool; 3], centre: Point3) -> Symmetry {
     Symmetry::mirror(&planes)
 }
 
-/// The circular relation of `count` sectors about local Z through the
-/// origin; none for a single sector.
+/// The circular relation of `count` segments about local Z through the
+/// origin; none for a single segment.
 fn circular_relation(count: usize) -> Symmetry {
     if count > 1 {
         Symmetry::circular(Point3::ORIGIN, Vector3::Z, count as u32)
@@ -1272,141 +1245,514 @@ fn circular_relation(count: usize) -> Symmetry {
     }
 }
 
-/// The plane cage: an open (nx+1)×(ny+1) vertex grid with nx·ny quad faces
-/// (the §5.3 budget). The origin is the minimum corner; the grid spans xSize
-/// along local X and ySize along local Y at z = 0.
-fn build_plane_cage(input: &PlaneInput) -> Cage {
-    let nx = input.x_face_count as usize;
-    let ny = input.y_face_count as usize;
-    debug_assert!(nx >= 1 && ny >= 1, "validated before the build");
-    let mut cage = Cage::new();
-    let grid: Vec<Vec<u32>> = (0..=ny)
-        .map(|j| {
-            (0..=nx)
-                .map(|i| {
-                    cage.push_vertex(Point3::new(
-                        input.x_size * step(i, nx),
-                        input.y_size * step(j, ny),
-                        0.0,
-                    ))
-                })
-                .collect()
-        })
-        .collect();
-    for j in 0..ny {
-        for i in 0..nx {
-            cage.push_face_loop(&[
-                grid[j][i],
-                grid[j][i + 1],
-                grid[j + 1][i + 1],
-                grid[j + 1][i],
-            ]);
-        }
+/// The lattice coordinate of index `i` of `n` between `min` and `max`:
+/// `min + (i/n)·(max − min)`, and `max` itself for the last index.
+fn lattice(min: f64, max: f64, i: usize, n: usize) -> f64 {
+    if i == n {
+        max
+    } else {
+        min + (i as f64 / n as f64) * (max - min)
     }
-    cage
 }
 
-/// The box cage: the **boundary grid** of the (nx+1)×(ny+1)×(nz+1) control
-/// lattice — every vertex with at least one coordinate on the boundary and
-/// one quad per boundary cell of the six sides, wound outward (the faces
-/// create every boundary lattice edge). The topology is a sphere and the
-/// face count matches the §5.3 budget 2·(xy + yz + xz).
+/// A box lattice point `(i, j, k)`.
+type Lattice = (usize, usize, usize);
+
+/// The two thirds and one third the clamped end rows are blended with.
+const TWO_THIRDS: f64 = 0.666_666_666_666_666_6;
+const ONE_THIRD: f64 = 0.333_333_333_333_333_3;
+
+/// The control fractions of a clamped direction of `n` spans: `n + 3`
+/// values, `0`, `(1/n)/3`, `i/n` for `i` in `1..n`, `((n−1)/n)/3 + 2/3`, `1`.
+fn clamped_fractions(n: usize) -> Vec<f64> {
+    let nf = n as f64;
+    let mut out = vec![0.0, (1.0 / nf) * ONE_THIRD];
+    out.extend((1..n).map(|i| i as f64 / nf));
+    out.push(((n - 1) as f64 / nf) * ONE_THIRD + TWO_THIRDS);
+    out.push(1.0);
+    out
+}
+
+/// The radial factor of a revolve or a closed profile of `n` spans: the
+/// control ring sits outside the circle by `3 / (cos(2π/n) + 2)`.
+fn ring_factor(n: usize) -> f64 {
+    3.0 / ((std::f64::consts::TAU / n as f64).cos() + 2.0)
+}
+
+/// The four lattice directions of the box walk, in link order: +Y, −Y, −X,
+/// +X, −Z, +Z.
+const BOX_LINK_ORDER: [(i64, i64, i64); 6] = [
+    (0, 1, 0),
+    (0, -1, 0),
+    (-1, 0, 0),
+    (1, 0, 0),
+    (0, 0, -1),
+    (0, 0, 1),
+];
+
+/// The box cage (§5.3): the boundary of the (nx+1)×(ny+1)×(nz+1) lattice
+/// between `min` and `max`, numbered as the kernel builds it.
 ///
-/// `corner` and `size` are the minimum corner and the extents in the local
-/// placement frame: the box passes the frame origin and (xSize, ySize,
-/// zSize); the quadball passes the centred cube of half-edge `radius / √3`.
-fn build_box_cage(nx: usize, ny: usize, nz: usize, corner: Point3, size: Vector3) -> Cage {
+/// * Vertices: for k (outer) and i (inner), (i,0,k) then (i,ny,k); then for
+///   j in 1..ny (outer) and k (inner), (0,j,k) then (nx,j,k); then for j in
+///   1..ny (outer) and i in 1..nx (inner), (i,j,0) then (i,j,nz). Each
+///   vertex owns one grip with its own number.
+/// * Edges, faces and links walk the surface lattice points sorted by
+///   (i, j, k): at each point the X, Y and Z edges that start there, the
+///   faces whose minimum corner it is (XY on a z side, XZ on a y side, YZ on
+///   an x side), and the links leaving it in the order +Y, −Y, −X, +X, −Z,
+///   +Z. An edge starts at its lower end.
+/// * Every face is counter-clockwise about its outward normal; its loop
+///   starts as the kernel's does (see [`box_face_loop`]).
+/// * A vertex is oriented by its +Y link, else its +Z link, else its −Z
+///   link, running `NORTH`.
+pub(crate) fn build_box_cage(n: [usize; 3], min: Point3, max: Point3) -> Cage {
+    let [nx, ny, nz] = n;
     debug_assert!(nx >= 1 && ny >= 1 && nz >= 1, "validated before the build");
+    let on_surface =
+        |i: usize, j: usize, k: usize| i == 0 || i == nx || j == 0 || j == ny || k == 0 || k == nz;
+    let position = |i: usize, j: usize, k: usize| {
+        Point3::new(
+            lattice(min.x, max.x, i, nx),
+            lattice(min.y, max.y, j, ny),
+            lattice(min.z, max.z, k, nz),
+        )
+    };
     let mut cage = Cage::new();
-    let mut grid = std::collections::HashMap::new();
+    let mut vertex: HashMap<(usize, usize, usize), u32> = HashMap::new();
+    let mut add = |cage: &mut Cage, i, j, k| {
+        let v = cage.push_vertex(position(i, j, k));
+        vertex.insert((i, j, k), v);
+    };
     for k in 0..=nz {
-        for j in 0..=ny {
-            for i in 0..=nx {
-                let boundary = i == 0 || i == nx || j == 0 || j == ny || k == 0 || k == nz;
-                if !boundary {
-                    continue;
-                }
-                let position = Point3::new(
-                    corner.x + size.x * step(i, nx),
-                    corner.y + size.y * step(j, ny),
-                    corner.z + size.z * step(k, nz),
-                );
-                grid.insert((i, j, k), cage.push_vertex(position));
+        for i in 0..=nx {
+            add(&mut cage, i, 0, k);
+            add(&mut cage, i, ny, k);
+        }
+    }
+    for j in 1..ny {
+        for k in 0..=nz {
+            add(&mut cage, 0, j, k);
+            add(&mut cage, nx, j, k);
+        }
+    }
+    for j in 1..ny {
+        for i in 1..nx {
+            add(&mut cage, i, j, 0);
+            add(&mut cage, i, j, nz);
+        }
+    }
+    let mut points: Vec<(usize, usize, usize)> = vertex.keys().copied().collect();
+    points.sort_unstable();
+    let step = |(i, j, k): (usize, usize, usize), (di, dj, dk): (i64, i64, i64)| {
+        let (a, b, c) = (i as i64 + di, j as i64 + dj, k as i64 + dk);
+        if a < 0 || b < 0 || c < 0 || a > nx as i64 || b > ny as i64 || c > nz as i64 {
+            return None;
+        }
+        let q = (a as usize, b as usize, c as usize);
+        // A lattice segment lies on the surface when both ends share a side.
+        let shares_side = (q.0 == i && (i == 0 || i == nx))
+            || (q.1 == j && (j == 0 || j == ny))
+            || (q.2 == k && (k == 0 || k == nz));
+        (on_surface(q.0, q.1, q.2) && shares_side).then_some(q)
+    };
+    // Edges: X, Y, Z at each point, starting at the lower end.
+    let mut edge: HashMap<(Lattice, Lattice), u32> = HashMap::new();
+    for &p in &points {
+        for d in [(1, 0, 0), (0, 1, 0), (0, 0, 1)] {
+            if let Some(q) = step(p, d) {
+                let e = cage.push_edge(vertex[&p], vertex[&q]);
+                edge.insert((p, q), e);
+                edge.insert((q, p), e);
             }
         }
     }
-    let g = |i, j, k| grid[&(i, j, k)];
-    for i in 0..nx {
-        for j in 0..ny {
-            // Side z = 0 (outward −Z), then z = nz (outward +Z).
-            cage.push_face_loop(&[
-                g(i, j, 0),
-                g(i, j + 1, 0),
-                g(i + 1, j + 1, 0),
-                g(i + 1, j, 0),
-            ]);
-            cage.push_face_loop(&[
-                g(i, j, nz),
-                g(i + 1, j, nz),
-                g(i + 1, j + 1, nz),
-                g(i, j + 1, nz),
-            ]);
+    // Faces.
+    for &(i, j, k) in &points {
+        let mut faces = Vec::new();
+        if (k == 0 || k == nz) && i < nx && j < ny {
+            faces.push(box_face_loop(2, k == nz, (i, j, k)));
+        }
+        if (j == 0 || j == ny) && i < nx && k < nz {
+            faces.push(box_face_loop(1, j == ny, (i, j, k)));
+        }
+        if (i == 0 || i == nx) && j < ny && k < nz {
+            faces.push(box_face_loop(0, i == nx, (i, j, k)));
+        }
+        for corners in faces {
+            let vertices: Vec<u32> = corners.iter().map(|c| vertex[c]).collect();
+            let edges: Vec<u32> = (0..4)
+                .map(|s| edge[&(corners[s], corners[(s + 1) % 4])])
+                .collect();
+            cage.push_face_on(vertices, edges);
         }
     }
-    for i in 0..nx {
-        for k in 0..nz {
-            // Side y = 0 (outward −Y), then y = ny (outward +Y).
-            cage.push_face_loop(&[
-                g(i, 0, k),
-                g(i + 1, 0, k),
-                g(i + 1, 0, k + 1),
-                g(i, 0, k + 1),
-            ]);
-            cage.push_face_loop(&[
-                g(i, ny, k),
-                g(i, ny, k + 1),
-                g(i + 1, ny, k + 1),
-                g(i + 1, ny, k),
-            ]);
+    // Links, in walk order; each belongs to the edge it runs along.
+    let mut next_link = 0u32;
+    let mut leaving: HashMap<(Lattice, (i64, i64, i64)), u32> = HashMap::new();
+    let mut links: HashMap<u32, [u32; 2]> = HashMap::new();
+    for &p in &points {
+        for d in BOX_LINK_ORDER {
+            if let Some(q) = step(p, d) {
+                let e = edge[&(p, q)];
+                let lower = d.0 + d.1 + d.2 > 0;
+                let pair = links.entry(e).or_insert([u32::MAX; 2]);
+                pair[usize::from(!lower)] = next_link;
+                leaving.insert((p, d), next_link);
+                next_link += 1;
+            }
         }
     }
-    for j in 0..ny {
-        for k in 0..nz {
-            // Side x = 0 (outward −X), then x = nx (outward +X).
-            cage.push_face_loop(&[
-                g(0, j, k),
-                g(0, j, k + 1),
-                g(0, j + 1, k + 1),
-                g(0, j + 1, k),
-            ]);
-            cage.push_face_loop(&[
-                g(nx, j, k),
-                g(nx, j + 1, k),
-                g(nx, j + 1, k + 1),
-                g(nx, j, k + 1),
-            ]);
+    for (&e, &pair) in &links {
+        cage.set_links(e, pair);
+    }
+    cage.rebuild_records();
+    for (&p, &v) in &vertex {
+        let link = [(0, 1, 0), (0, 0, 1), (0, 0, -1)]
+            .iter()
+            .find_map(|d| leaving.get(&(p, *d)).copied());
+        if let Some(link) = link {
+            cage.set_orientation(v, Some(link), VertexDirection::North);
         }
     }
     cage
 }
 
-/// The quadball cage: the box boundary grid with three equal counts and the
-/// centred cube whose half-edge is `radius / √3` (§5.3 kernel rule: the cage
-/// corners lie on the sphere of the input radius).
-fn build_quadball_cage(input: &QuadballInput) -> Cage {
-    let n = input.face_count as usize;
-    let half = input.radius / 3.0f64.sqrt();
-    build_box_cage(
-        n,
-        n,
-        n,
-        Point3::new(-half, -half, -half),
-        Vector3::new(2.0 * half, 2.0 * half, 2.0 * half),
+/// The loop of the box face whose minimum lattice corner is `p`, on the
+/// side normal to `axis` (0 x, 1 y, 2 z) at its minimum (`top` false) or
+/// maximum: counter-clockwise about the outward normal, starting where the
+/// kernel's face loop starts.
+fn box_face_loop(
+    axis: usize,
+    top: bool,
+    (i, j, k): (usize, usize, usize),
+) -> [(usize, usize, usize); 4] {
+    match (axis, top) {
+        (2, false) => [(i + 1, j, k), (i, j, k), (i, j + 1, k), (i + 1, j + 1, k)],
+        (2, true) => [(i, j, k), (i + 1, j, k), (i + 1, j + 1, k), (i, j + 1, k)],
+        (1, false) => [(i, j, k), (i + 1, j, k), (i + 1, j, k + 1), (i, j, k + 1)],
+        (1, true) => [(i, j, k + 1), (i + 1, j, k + 1), (i + 1, j, k), (i, j, k)],
+        (0, false) => [(i, j, k), (i, j, k + 1), (i, j + 1, k + 1), (i, j + 1, k)],
+        _ => [(i, j, k + 1), (i, j, k), (i, j + 1, k), (i, j + 1, k + 1)],
+    }
+}
+
+/// A direction of a converter grid: its span count, whether it closes on
+/// itself, and the control positions along it.
+struct GridAxis {
+    spans: usize,
+    periodic: bool,
+}
+
+impl GridAxis {
+    /// The number of distinct vertex columns.
+    fn vertices(&self) -> usize {
+        if self.periodic {
+            self.spans
+        } else {
+            self.spans + 1
+        }
+    }
+
+    /// The number of control points along the direction.
+    fn controls(&self) -> usize {
+        if self.periodic {
+            self.spans
+        } else {
+            self.spans + 3
+        }
+    }
+
+    /// The control indices vertex `i` owns: its position control first,
+    /// then the extra one at a clamped end.
+    fn owned(&self, i: usize) -> (usize, Option<usize>) {
+        if self.periodic {
+            (i, None)
+        } else if i == 0 {
+            (0, Some(1))
+        } else if i == self.spans {
+            (self.spans + 2, Some(self.spans + 1))
+        } else {
+            (i + 1, None)
+        }
+    }
+
+    /// The edge count along the direction for one row.
+    fn edges(&self) -> usize {
+        self.spans
+    }
+}
+
+/// A converter grid cage (plane, cylinder, sphere, torus), numbered as the
+/// kernel's converter builds it from a control grid of `u.controls() ×
+/// v.controls()` points (`control(column, row)`):
+///
+/// * one vertex per distinct knot, id `j·NU + i`; a clamped end vertex owns
+///   the end control point (its position grip) and the extra end rows, so
+///   corner vertices own four grips and border vertices two; grip ids are
+///   `row·MU + column`;
+/// * u-edges row by row (id `j·Su + i`), then v-edges column by column (id
+///   `U + i·Sv + j`); edge `e` has links `2e` (leaving its start) and
+///   `2e + 1`;
+/// * face `(i, j)` has id `j·Su + i` and the loop (i,j), (i+1,j), (i+1,j+1),
+///   (i,j+1), counter-clockwise about +u × +v;
+/// * vertices are oriented by the link of their u-edge running `EAST`; on a
+///   clamped last row by the second link of the v-edge below, `SOUTH`; on a
+///   clamped last column by the second link of the u-edge before, `WEST`;
+/// * every edge on a clamped border gets the end condition 0.
+fn build_grid_cage(
+    u: &GridAxis,
+    v: &GridAxis,
+    control: &dyn Fn(usize, usize) -> Point3,
+    interval: (f64, f64),
+) -> Cage {
+    let (nu, nv) = (u.vertices(), v.vertices());
+    let (mu, mv) = (u.controls(), v.controls());
+    let mut cage = Cage::new();
+    for row in 0..mv {
+        for column in 0..mu {
+            cage.push_loose_grip(control(column, row));
+        }
+    }
+    let grip = |column: usize, row: usize| (row * mu + column) as u32;
+    // Offsets of the four layout directions in (column, row) steps.
+    let directions: [(i64, i64); 4] = [(0, 1), (-1, 0), (0, -1), (1, 0)];
+    for j in 0..nv {
+        for i in 0..nu {
+            let (cu, eu) = u.owned(i);
+            let (cv, ev) = v.owned(j);
+            let mut rows = [0u32; 4];
+            if let Some(e) = ev {
+                rows[if e > cv { 0 } else { 2 }] = 1;
+            }
+            if let Some(e) = eu {
+                rows[if e > cu { 3 } else { 1 }] = 1;
+            }
+            let mut grips = vec![grip(cu, cv)];
+            for k in 0..4 {
+                for r in 1..=rows[k] as i64 {
+                    for s in 0..=rows[(k + 1) % 4] as i64 {
+                        let (a, b) = (directions[k], directions[(k + 1) % 4]);
+                        let column = cu as i64 + r * a.0 + s * b.0;
+                        let row = cv as i64 + r * a.1 + s * b.1;
+                        grips.push(grip(column as usize, row as usize));
+                    }
+                }
+            }
+            cage.push_vertex_on(grips, rows);
+        }
+    }
+    let vertex = |i: usize, j: usize| (j % nv * nu + i % nu) as u32;
+    let (su, sv) = (u.edges(), v.edges());
+    let mut u_edge = vec![vec![0u32; su]; nv];
+    for (j, row) in u_edge.iter_mut().enumerate() {
+        for (i, slot) in row.iter_mut().enumerate() {
+            *slot = cage.push_edge(vertex(i, j), vertex(i + 1, j));
+            cage.set_knot_interval(*slot, interval.0);
+        }
+    }
+    let mut v_edge = vec![vec![0u32; sv]; nu];
+    for (i, column) in v_edge.iter_mut().enumerate() {
+        for (j, slot) in column.iter_mut().enumerate() {
+            *slot = cage.push_edge(vertex(i, j), vertex(i, j + 1));
+            cage.set_knot_interval(*slot, interval.1);
+        }
+    }
+    let edge_count = (nv * su + nu * sv) as u32;
+    for e in 0..edge_count {
+        cage.set_links(e, [2 * e, 2 * e + 1]);
+    }
+    for j in 0..sv {
+        for i in 0..su {
+            let vertices = vec![
+                vertex(i, j),
+                vertex(i + 1, j),
+                vertex(i + 1, j + 1),
+                vertex(i, j + 1),
+            ];
+            let edges = vec![
+                u_edge[j][i],
+                v_edge[(i + 1) % nu][j],
+                u_edge[(j + 1) % nv][i],
+                v_edge[i][j],
+            ];
+            cage.push_face_on(vertices, edges);
+        }
+    }
+    cage.rebuild_records();
+    // Orientation.
+    for (j, row) in u_edge.iter().enumerate().take(nv.min(sv)) {
+        for (i, &e) in row.iter().enumerate().take(nu.min(su)) {
+            cage.set_orientation(vertex(i, j), Some(2 * e), VertexDirection::East);
+        }
+    }
+    if !v.periodic {
+        for (i, column) in v_edge.iter().enumerate().take(nu) {
+            let e = column[sv - 1];
+            cage.set_orientation(vertex(i, nv - 1), Some(2 * e + 1), VertexDirection::South);
+        }
+    }
+    if !u.periodic {
+        for (j, row) in u_edge.iter().enumerate().take(nv) {
+            let e = row[su - 1];
+            cage.set_orientation(vertex(nu - 1, j), Some(2 * e + 1), VertexDirection::West);
+        }
+    }
+    // Clamped borders.
+    if !v.periodic {
+        for j in [0, nv - 1] {
+            for &e in &u_edge[j] {
+                cage.set_end_condition(e, Some(0.0));
+            }
+        }
+    }
+    if !u.periodic {
+        for i in [0, nu - 1] {
+            for &e in &v_edge[i] {
+                cage.set_end_condition(e, Some(0.0));
+            }
+        }
+    }
+    cage
+}
+
+/// The plane cage (§5.3): the converter grid of an `nx × ny` clamped
+/// surface over `[0, xSize] × [0, ySize]`: control fractions from
+/// [`clamped_fractions`], one vertex per knot, knot interval `1/n` along
+/// each direction.
+pub(crate) fn build_plane_cage(input: &PlaneInput) -> Cage {
+    let (nx, ny) = (input.x_face_count as usize, input.y_face_count as usize);
+    debug_assert!(nx >= 1 && ny >= 1, "validated before the build");
+    let fu = clamped_fractions(nx);
+    let fv = clamped_fractions(ny);
+    let control = |c: usize, r: usize| {
+        Point3::new(
+            fu[c] * (input.x_size - 0.0) + 0.0,
+            fv[r] * (input.y_size - 0.0) + 0.0,
+            0.0,
+        )
+    };
+    build_grid_cage(
+        &GridAxis {
+            spans: nx,
+            periodic: false,
+        },
+        &GridAxis {
+            spans: ny,
+            periodic: false,
+        },
+        &control,
+        (1.0 / nx as f64, 1.0 / ny as f64),
     )
 }
 
-/// The number of steps around the axis of a revolved shape: the count times
-/// `symmetricFaceCount` under circular symmetry.
+/// The quadball cage (§5.3): the box cage of the centred cube of half-edge
+/// `r/√3` with `c` faces per side, each vertex then moved onto the sphere of
+/// radius `r`: on each cube face, with corners A, B, C, D on the sphere,
+/// the vertex at grid step (s, t) goes to
+/// `slerp(slerp(A, B, s/c), slerp(D, C, s/c), t/c)`.
+fn build_quadball_cage(input: &QuadballInput) -> Cage {
+    let c = input.face_count as usize;
+    let a = input.radius / 3.0f64.sqrt();
+    let mut cage = build_box_cage([c, c, c], Point3::new(-a, -a, -a), Point3::new(a, a, a));
+    let corner = |x: f64, y: f64, z: f64| Vector3::new(x * a, y * a, z * a);
+    // Faces in processing order: the side, its corners A, B, C, D, and how
+    // the lattice indices give (s, t).
+    type Side = (
+        fn(usize, usize, usize, usize) -> Option<(usize, usize)>,
+        [Vector3; 4],
+    );
+    let sides: [Side; 6] = [
+        (
+            |i, j, k, _| (k == 0).then_some((i, j)),
+            [
+                corner(-1.0, -1.0, -1.0),
+                corner(1.0, -1.0, -1.0),
+                corner(1.0, 1.0, -1.0),
+                corner(-1.0, 1.0, -1.0),
+            ],
+        ),
+        (
+            |i, j, k, _| (j == 0).then_some((i, k)),
+            [
+                corner(-1.0, -1.0, -1.0),
+                corner(1.0, -1.0, -1.0),
+                corner(1.0, -1.0, 1.0),
+                corner(-1.0, -1.0, 1.0),
+            ],
+        ),
+        (
+            |i, j, k, c| (i == c).then_some((j, k)),
+            [
+                corner(1.0, -1.0, -1.0),
+                corner(1.0, 1.0, -1.0),
+                corner(1.0, 1.0, 1.0),
+                corner(1.0, -1.0, 1.0),
+            ],
+        ),
+        (
+            |i, j, k, c| (j == c).then_some((c - i, k)),
+            [
+                corner(1.0, 1.0, -1.0),
+                corner(-1.0, 1.0, -1.0),
+                corner(-1.0, 1.0, 1.0),
+                corner(1.0, 1.0, 1.0),
+            ],
+        ),
+        (
+            |i, j, k, c| (i == 0).then_some((c - j, k)),
+            [
+                corner(-1.0, 1.0, -1.0),
+                corner(-1.0, -1.0, -1.0),
+                corner(-1.0, -1.0, 1.0),
+                corner(-1.0, 1.0, 1.0),
+            ],
+        ),
+        (
+            |i, j, k, c| (k == c).then_some((i, j)),
+            [
+                corner(-1.0, -1.0, 1.0),
+                corner(1.0, -1.0, 1.0),
+                corner(1.0, 1.0, 1.0),
+                corner(-1.0, 1.0, 1.0),
+            ],
+        ),
+    ];
+    let index = |x: f64| (((x + a) / (2.0 * a)) * c as f64).round() as usize;
+    let moves: Vec<(u32, Point3)> = cage
+        .vertices()
+        .map(|v| {
+            let p = v.position();
+            let (i, j, k) = (index(p.x), index(p.y), index(p.z));
+            let (s, t, abcd) = sides
+                .iter()
+                .find_map(|(on, abcd)| on(i, j, k, c).map(|(s, t)| (s, t, abcd)))
+                .expect("a lattice vertex lies on a side");
+            let (fs, ft) = (s as f64 / c as f64, t as f64 / c as f64);
+            let bottom = slerp(abcd[0], abcd[1], fs);
+            let top = slerp(abcd[3], abcd[2], fs);
+            (v.id().index(), slerp(bottom, top, ft).as_point())
+        })
+        .collect();
+    for (v, p) in moves {
+        cage.set_vertex_position(v, p);
+    }
+    cage
+}
+
+/// Spherical interpolation between two vectors of equal length:
+/// `(sin((1−f)Ω)·a + sin(fΩ)·b) / sin Ω`, Ω the angle between them.
+fn slerp(a: Vector3, b: Vector3, f: f64) -> Vector3 {
+    let cos = (a.dot(b) / (a.length() * b.length())).clamp(-1.0, 1.0);
+    let omega = cos.acos();
+    if omega.abs() < 1e-15 {
+        return a;
+    }
+    (a * ((1.0 - f) * omega).sin() + b * (f * omega).sin()) / omega.sin()
+}
+
+/// The number of columns around the axis of a revolved shape: the count
+/// times `symmetricFaceCount` under circular symmetry.
 fn around(count: u32, circular: bool, symmetric: u32) -> usize {
     if circular {
         count as usize * symmetric as usize
@@ -1415,11 +1761,19 @@ fn around(count: u32, circular: bool, symmetric: u32) -> usize {
     }
 }
 
-/// The cylinder cage: an open tube — `n` vertices per ring (`n` is the
-/// radial count, times `symmetricFaceCount` under circular symmetry), one
-/// ring per length step, `n·length` quad side faces and no caps (the TSM cap
-/// type handles the ends). The origin is the centre of the base; the axis is
-/// local +Z and the height extends from z = 0 to z = height.
+/// Revolves a profile point `(x, z)` (x the distance from the axis) to
+/// column `a` of `n`: the distance is scaled by the ring factor and the
+/// point turned counter-clockwise from local +X.
+fn revolve(x: f64, z: f64, a: usize, n: usize, factor: f64) -> Point3 {
+    let theta = (a as f64 / n as f64) * std::f64::consts::TAU;
+    let r = x * factor;
+    Point3::new(r * theta.cos(), r * theta.sin(), z)
+}
+
+/// The cylinder cage (§5.3): an open tube, the converter grid of a periodic
+/// revolve (`radial` columns, counter-clockwise from local +X) by a clamped
+/// line of `length` spans from z = 0 to z = height. Control rings sit at
+/// radius `r · 3/(cos(2π/radial) + 2)`.
 fn build_cylinder_cage(input: &CylinderInput) -> Cage {
     let radial = around(
         input.radial_face_count,
@@ -1428,40 +1782,55 @@ fn build_cylinder_cage(input: &CylinderInput) -> Cage {
     );
     let length = input.length_face_count as usize;
     debug_assert!(radial >= 3 && length >= 1, "validated before the build");
-    let start = start_angle(
-        !input.is_circular_symmetry && input.base.is_x_symmetric,
-        radial,
-    );
-    let mut cage = Cage::new();
-    let rings: Vec<Vec<u32>> = (0..=length)
-        .map(|l| {
-            let z = input.height * step(l, length);
-            (0..radial)
-                .map(|i| {
-                    let theta = turn(start, i, radial);
-                    cage.push_vertex(Point3::new(
-                        input.radius * theta.cos(),
-                        input.radius * theta.sin(),
-                        z,
-                    ))
-                })
-                .collect()
-        })
-        .collect();
-    for l in 0..length {
-        for i in 0..radial {
-            let j = (i + 1) % radial;
-            cage.push_face_loop(&[rings[l][i], rings[l][j], rings[l + 1][j], rings[l + 1][i]]);
-        }
-    }
-    cage
+    let fv = clamped_fractions(length);
+    let factor = ring_factor(radial);
+    let control =
+        |c: usize, r: usize| revolve(input.radius, fv[r] * input.height, c, radial, factor);
+    build_grid_cage(
+        &GridAxis {
+            spans: radial,
+            periodic: true,
+        },
+        &GridAxis {
+            spans: length,
+            periodic: false,
+        },
+        &control,
+        (1.0 / radial as f64, 1.0 / length as f64),
+    )
 }
 
-/// The sphere cage: two poles and (latitude−1) rings of `n` vertices (`n` is
-/// the longitude count, times `symmetricFaceCount` under circular symmetry)
-/// — the top and bottom bands are triangles meeting at the poles, the middle
-/// bands are quads; `latitude·n` faces in total. The origin is the centre;
-/// the pole axis is local Z. Winding is outward everywhere.
+/// The control points of a clamped circular arc of `n` spans from angle
+/// `a0` to `a1` and radius `r`, as `(cos, sin)` pairs: the exact ends, the
+/// blended rows next to them, and the scaled interior points
+/// `P_i = r·f·(cos θ_i, sin θ_i)` with `f = 3/(cos((a1−a0)/n) + 2)`.
+fn arc_controls(r: f64, a0: f64, a1: f64, n: usize) -> Vec<(f64, f64)> {
+    let f = 3.0 / (((a1 - a0) / n as f64).cos() + 2.0);
+    let p = |i: usize| {
+        let theta = a0 + (i as f64 / n as f64) * (a1 - a0);
+        (r * f * theta.cos(), r * f * theta.sin())
+    };
+    let mut out = vec![(r * a0.cos(), r * a0.sin())];
+    let (p0, p1) = (p(0), p(1));
+    out.push((
+        p0.0 * TWO_THIRDS + p1.0 * ONE_THIRD,
+        p0.1 * TWO_THIRDS + p1.1 * ONE_THIRD,
+    ));
+    out.extend((1..n).map(p));
+    let (pn, pm) = (p(n), p(n - 1));
+    out.push((
+        pn.0 * TWO_THIRDS + pm.0 * ONE_THIRD,
+        pn.1 * TWO_THIRDS + pm.1 * ONE_THIRD,
+    ));
+    out.push((r * a1.cos(), r * a1.sin()));
+    out
+}
+
+/// The sphere cage (§5.3): the converter grid of a periodic revolve
+/// (`longitude` columns) of a clamped half-circle profile (`latitude`
+/// spans) from the −Z pole to the +Z pole. Each pole is a ring of
+/// coincident vertices joined by zero-length border edges; there are no
+/// triangles.
 fn build_sphere_cage(input: &SphereInput) -> Cage {
     let lon = around(
         input.longitude_face_count,
@@ -1470,53 +1839,32 @@ fn build_sphere_cage(input: &SphereInput) -> Cage {
     );
     let lat = input.latitude_face_count as usize;
     debug_assert!(lon >= 3 && lat >= 2, "validated before the build");
-    let start = start_angle(
-        !input.is_circular_symmetry && input.base.is_x_symmetric,
-        lon,
-    );
-    let mut cage = Cage::new();
-    let rings: Vec<Vec<u32>> = (1..lat)
-        .map(|r| {
-            let phi = std::f64::consts::PI * step(r, lat);
-            let ring_radius = input.radius * phi.sin();
-            let z = input.radius * phi.cos();
-            (0..lon)
-                .map(|i| {
-                    let theta = turn(start, i, lon);
-                    cage.push_vertex(Point3::new(
-                        ring_radius * theta.cos(),
-                        ring_radius * theta.sin(),
-                        z,
-                    ))
-                })
-                .collect()
-        })
-        .collect();
-    let north = cage.push_vertex(Point3::new(0.0, 0.0, input.radius));
-    let south = cage.push_vertex(Point3::new(0.0, 0.0, -input.radius));
-    for i in 0..lon {
-        cage.push_face_loop(&[north, rings[0][i], rings[0][(i + 1) % lon]]);
-    }
-    for b in 0..lat - 2 {
-        for i in 0..lon {
-            let j = (i + 1) % lon;
-            cage.push_face_loop(&[rings[b][i], rings[b + 1][i], rings[b + 1][j], rings[b][j]]);
-        }
-    }
-    let last = lat - 2;
-    for i in 0..lon {
-        cage.push_face_loop(&[rings[last][(i + 1) % lon], rings[last][i], south]);
-    }
-    cage
+    let profile = arc_controls(input.radius, 0.0, std::f64::consts::PI, lat);
+    let factor = ring_factor(lon);
+    // The profile frame maps (cos θ, sin θ) to (sin θ, 0, −cos θ).
+    let control = |c: usize, r: usize| {
+        let (px, py) = profile[r];
+        revolve(py, -px, c, lon, factor)
+    };
+    build_grid_cage(
+        &GridAxis {
+            spans: lon,
+            periodic: true,
+        },
+        &GridAxis {
+            spans: lat,
+            periodic: false,
+        },
+        &control,
+        (1.0 / lon as f64, 1.0 / lat as f64),
+    )
 }
 
-/// The torus cage: a closed wrapped grid — `n·minor` vertices and faces (`n`
-/// is the major count, times `symmetricFaceCount` under circular symmetry),
-/// wrapped in both directions (genus 1). The origin is the centre; the axis
-/// is local +Z; the ring centre circle of radius `majorRadius` lies in the
-/// local X-Y plane and the tube radius is `minorRadius`. A `minorRadius ≥
-/// majorRadius` is **not** refused anywhere (§5.1): the cage self-intersects
-/// (UNCERTAIN-16).
+/// The torus cage (§5.3): the converter grid of a periodic revolve
+/// (`major` columns) of a periodic circle profile (`minor` spans) starting
+/// on the outer equator and turning toward +Z. Profile points sit at
+/// `(R + f·r·cos φ, f·r·sin φ)` with `f = 3/(cos(2π/minor) + 2)`; a
+/// `minorRadius ≥ majorRadius` is not refused (the cage self-intersects).
 fn build_torus_cage(input: &TorusInput) -> Cage {
     let major = around(
         input.major_face_count,
@@ -1525,35 +1873,175 @@ fn build_torus_cage(input: &TorusInput) -> Cage {
     );
     let minor = input.minor_face_count as usize;
     debug_assert!(major >= 3 && minor >= 3, "validated before the build");
-    let start = start_angle(
-        !input.is_circular_symmetry && input.base.is_x_symmetric,
-        major,
-    );
-    let mut cage = Cage::new();
-    let grid: Vec<Vec<u32>> = (0..major)
-        .map(|i| {
-            let theta = turn(start, i, major);
-            (0..minor)
-                .map(|j| {
-                    let phi = turn(0.0, j, minor);
-                    let ring_radius = input.major_radius + input.minor_radius * phi.cos();
-                    cage.push_vertex(Point3::new(
-                        ring_radius * theta.cos(),
-                        ring_radius * theta.sin(),
-                        input.minor_radius * phi.sin(),
-                    ))
-                })
-                .collect()
-        })
-        .collect();
-    for i in 0..major {
-        let i2 = (i + 1) % major;
-        for j in 0..minor {
-            let j2 = (j + 1) % minor;
-            cage.push_face_loop(&[grid[i][j], grid[i2][j], grid[i2][j2], grid[i][j2]]);
+    let f = ring_factor(minor);
+    let g = ring_factor(major);
+    let control = |c: usize, r: usize| {
+        let phi = (r as f64 / minor as f64) * std::f64::consts::TAU;
+        revolve(
+            input.major_radius + f * input.minor_radius * phi.cos(),
+            f * input.minor_radius * phi.sin(),
+            c,
+            major,
+            g,
+        )
+    };
+    build_grid_cage(
+        &GridAxis {
+            spans: major,
+            periodic: true,
+        },
+        &GridAxis {
+            spans: minor,
+            periodic: true,
+        },
+        &control,
+        (1.0 / major as f64, 1.0 / minor as f64),
+    )
+}
+
+/// The radial symmetry record of a revolved grid of `columns` columns in
+/// `segments` segments: the local frame, sweep 1, and the forward partner
+/// of every face, edge and vertex one segment further, except in the last
+/// segment.
+fn radial_record(
+    cage: &Cage,
+    columns: usize,
+    segments: usize,
+    v_spans: usize,
+    v_vertices: usize,
+) -> Radial {
+    let step = columns / segments;
+    let mut radial = Radial {
+        plane: [0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        segments: segments as i32,
+        sweep: 1.0,
+        isolate: Vec::new(),
+        faces: BTreeMap::new(),
+        edges: BTreeMap::new(),
+        vertices: BTreeMap::new(),
+    };
+    for c in 0..columns - step {
+        for j in 0..v_vertices {
+            radial
+                .vertices
+                .insert((j * columns + c) as u32, (j * columns + c + step) as u32);
+            radial
+                .edges
+                .insert((j * columns + c) as u32, (j * columns + c + step) as u32);
+        }
+        for j in 0..v_spans {
+            radial
+                .faces
+                .insert((j * columns + c) as u32, (j * columns + c + step) as u32);
+            let u = v_vertices * columns;
+            radial.edges.insert(
+                (u + c * v_spans + j) as u32,
+                (u + (c + step) * v_spans + j) as u32,
+            );
         }
     }
-    cage
+    debug_assert!(radial.edges.keys().all(|&e| cage.raw_edge(e).is_some()));
+    radial
+}
+
+/// The mirror flags that apply to a shape and the centre its mirror planes
+/// pass through (local coordinates): none under circular symmetry, and the
+/// plane ignores its Z flag.
+fn mirror_setup(input: &ShapeInput) -> ([bool; 3], Point3) {
+    let base = input.base();
+    let flags = [
+        base.is_x_symmetric,
+        base.is_y_symmetric,
+        base.is_z_symmetric,
+    ];
+    match input {
+        ShapeInput::Box(b) => (
+            flags,
+            Point3::new(b.x_size / 2.0, b.y_size / 2.0, b.z_size / 2.0),
+        ),
+        ShapeInput::Plane(p) => (
+            [flags[0], flags[1], false],
+            Point3::new(p.x_size / 2.0, p.y_size / 2.0, 0.0),
+        ),
+        ShapeInput::Cylinder(c) if c.is_circular_symmetry => ([false; 3], Point3::ORIGIN),
+        ShapeInput::Cylinder(c) => (flags, Point3::new(0.0, 0.0, c.height / 2.0)),
+        ShapeInput::Sphere(s) if s.is_circular_symmetry => ([false; 3], Point3::ORIGIN),
+        ShapeInput::Torus(t) if t.is_circular_symmetry => ([false; 3], Point3::ORIGIN),
+        _ => (flags, Point3::ORIGIN),
+    }
+}
+
+/// The mirror symmetry records of a fresh cage, one per flag in X, Y, Z
+/// order (local coordinates), each about the plane through `centre` normal
+/// to its axis. Every face, edge and vertex is paired with its exact mirror
+/// image (matched by centroid, midpoint and position); elements on the
+/// positive side of the plane are flagged, and elements on the plane are
+/// their own image. The frame's origin is the midpoint of the first vertex
+/// and its image, its first axis is local X made orthogonal to the normal
+/// (local Y when X is the normal), and its second axis is the normal crossed
+/// with the first. `None` when some element has no image: the kernel then
+/// refuses the symmetry. A cage that is not finite gets no records.
+fn mirror_records(cage: &Cage, flags: [bool; 3], centre: Point3) -> Option<Vec<Mirror>> {
+    if !cage.is_finite() {
+        return Some(Vec::new());
+    }
+    let scale = cage
+        .bounding_box()
+        .map_or(1.0, |b| (b.max() - b.min()).length().max(1.0));
+    let tolerance = 1e-9 * scale;
+    let mut records = Vec::new();
+    for (axis, normal) in [Vector3::X, Vector3::Y, Vector3::Z].into_iter().enumerate() {
+        if !flags[axis] {
+            continue;
+        }
+        let reflect = |p: Point3| p - normal * (2.0 * (p - centre).dot(normal));
+        let side = |p: Point3| (p - centre).dot(normal) > tolerance;
+        let pair = |points: &[(u32, Point3)]| -> Option<BTreeMap<u32, (u32, bool)>> {
+            points
+                .iter()
+                .map(|&(slot, p)| {
+                    let image = reflect(p);
+                    points
+                        .iter()
+                        .find(|(_, q)| q.distance_to(image) <= tolerance)
+                        .map(|&(other, _)| (slot, (other, side(p))))
+                })
+                .collect()
+        };
+        let vertices: Vec<(u32, Point3)> = cage
+            .vertices()
+            .map(|v| (v.id().index(), v.position()))
+            .collect();
+        let faces: Vec<(u32, Point3)> = cage
+            .faces()
+            .map(|f| (f.id().index(), cage.face_centroid(f.id().index())))
+            .collect();
+        let edges: Vec<(u32, Point3)> = cage
+            .edges()
+            .map(|e| (e.id().index(), cage.edge_midpoint(e.id().index())))
+            .collect();
+        let vertex_map = pair(&vertices)?;
+        let face_map = pair(&faces)?;
+        let edge_map = pair(&edges)?;
+        let first = vertices.first().map_or(centre, |&(_, p)| p);
+        let origin = first.midpoint(reflect(first));
+        let mut a = Vector3::X - normal * Vector3::X.dot(normal);
+        if a.length() <= 1e-12 {
+            a = Vector3::Y - normal * Vector3::Y.dot(normal);
+        }
+        let a = a / a.length();
+        let b = normal.cross(a);
+        records.push(Mirror {
+            plane: [
+                origin.x, origin.y, origin.z, 1.0, a.x, a.y, a.z, 0.0, b.x, b.y, b.z, 0.0,
+            ],
+            isolate: Vec::new(),
+            faces: face_map,
+            edges: edge_map,
+            vertices: vertex_map,
+        });
+    }
+    Some(records)
 }
 
 /// Builds the cage of a primitive and its symmetry relation in the **local
@@ -1569,11 +2057,13 @@ fn build_cage(input: &ShapeInput) -> (Cage, Symmetry) {
     };
     match input {
         ShapeInput::Box(input) => {
-            let size = Vector3::new(input.x_size, input.y_size, input.z_size);
+            let size = Point3::new(input.x_size, input.y_size, input.z_size);
             let cage = build_box_cage(
-                input.x_face_count as usize,
-                input.y_face_count as usize,
-                input.z_face_count as usize,
+                [
+                    input.x_face_count as usize,
+                    input.y_face_count as usize,
+                    input.z_face_count as usize,
+                ],
                 Point3::ORIGIN,
                 size,
             );
@@ -1590,9 +2080,19 @@ fn build_cage(input: &ShapeInput) -> (Cage, Symmetry) {
             )
         }
         ShapeInput::Cylinder(input) => {
-            let cage = build_cylinder_cage(input);
+            let mut cage = build_cylinder_cage(input);
             let symmetry = if input.is_circular_symmetry {
-                circular_relation(input.symmetric_face_count as usize)
+                let columns = cage.vertex_count() / (input.length_face_count as usize + 1);
+                let segments = input.radial_face_count as usize;
+                let length = input.length_face_count as usize;
+                cage.set_radial(Some(radial_record(
+                    &cage,
+                    columns,
+                    segments,
+                    length,
+                    length + 1,
+                )));
+                circular_relation(segments)
             } else {
                 mirror_relation(
                     flags(&input.base),
@@ -1602,9 +2102,13 @@ fn build_cage(input: &ShapeInput) -> (Cage, Symmetry) {
             (cage, symmetry)
         }
         ShapeInput::Sphere(input) => {
-            let cage = build_sphere_cage(input);
+            let mut cage = build_sphere_cage(input);
             let symmetry = if input.is_circular_symmetry {
-                circular_relation(input.symmetric_face_count as usize)
+                let lat = input.latitude_face_count as usize;
+                let columns = cage.vertex_count() / (lat + 1);
+                let segments = input.longitude_face_count as usize;
+                cage.set_radial(Some(radial_record(&cage, columns, segments, lat, lat + 1)));
+                circular_relation(segments)
             } else {
                 mirror_relation(flags(&input.base), Point3::ORIGIN)
             };
@@ -1615,9 +2119,13 @@ fn build_cage(input: &ShapeInput) -> (Cage, Symmetry) {
             mirror_relation(flags(&input.base), Point3::ORIGIN),
         ),
         ShapeInput::Torus(input) => {
-            let cage = build_torus_cage(input);
+            let mut cage = build_torus_cage(input);
             let symmetry = if input.is_circular_symmetry {
-                circular_relation(input.symmetric_face_count as usize)
+                let minor = input.minor_face_count as usize;
+                let columns = cage.vertex_count() / minor;
+                let segments = input.major_face_count as usize;
+                cage.set_radial(Some(radial_record(&cage, columns, segments, minor, minor)));
+                circular_relation(segments)
             } else {
                 mirror_relation(flags(&input.base), Point3::ORIGIN)
             };
@@ -1625,7 +2133,6 @@ fn build_cage(input: &ShapeInput) -> (Cage, Symmetry) {
         }
     }
 }
-
 // ---------------------------------------------------------------------------
 // §5.1 the TSplineBodies collection
 // ---------------------------------------------------------------------------
@@ -1691,11 +2198,12 @@ impl TsplineBodies {
         )
     }
 
-    /// The browser name of the next created body: sequential
-    /// `"T-Spline{n}"` — a model choice of this crate; the spec does not
-    /// settle the naming scheme.
+    /// The default browser name of the next created body: `Body{n}`, with
+    /// `n` from the owning component's body-creation counter (it only goes
+    /// up, so a deleted body's number is not reused). A default name another
+    /// body already carries is made unique when the body is created.
     fn next_body_name(&self) -> String {
-        format!("T-Spline{}", self.bodies.len() + 1)
+        self.context.next_default_body_name()
     }
 
     // ------------------------------------------------------------------
@@ -1734,6 +2242,26 @@ impl TsplineBodies {
         &mut self.bodies
     }
 
+    /// Adds a blank body (no cage entities) with the next default name, as
+    /// a points-only `addFace` does, and returns its index.
+    pub(crate) fn add_blank_body(&mut self) -> usize {
+        let body = TsplineBody::new(
+            self.context.clone(),
+            &self.next_body_name(),
+            TsmSurface::primitive(),
+            Cage::new(),
+            Symmetry::none(),
+        );
+        self.bodies.push(body);
+        self.bodies.len() - 1
+    }
+
+    /// Removes the body at an index from the collection (a body a merge
+    /// absorbed); later bodies move down.
+    pub(crate) fn remove_body(&mut self, index: usize) -> TsplineBody {
+        self.bodies.remove(index)
+    }
+
     /// The manager of the collection's owner (§6.1) over its bodies.
     pub fn manager(&mut self) -> Manager<'_> {
         let owner = match self.context.owner() {
@@ -1741,7 +2269,7 @@ impl TsplineBodies {
             BodiesOwner::FormFeature(_) => ManagerOwner::FormFeature,
         };
         let direct = self.context.design().is_direct_modeling();
-        Manager::new(owner, direct, self.bodies.iter_mut().collect())
+        Manager::over_collection(owner, direct, self)
     }
 
     /// Undoes the latest undoable change made to the collection's bodies (one
@@ -1899,8 +2427,10 @@ impl TsplineBodies {
     /// input fails with code 3 and a status text). The cage and its symmetry
     /// relation are built in the placement frame's local coordinates — X is
     /// xDirection, Y is yDirection and Z is X × Y (right-handed), both
-    /// directions normalised — and mapped into the frame. A cage that would
-    /// not be finite in the frame is refused like a kernel limit.
+    /// directions normalised — and mapped into the frame. Nothing checks
+    /// that the result is finite: an infinite box or plane size gives a cage
+    /// with infinite and NaN positions (an index 0 grid point is 0 · ∞), and
+    /// the body is created all the same.
     pub fn add_by_shape_input(
         &mut self,
         input: Option<&ShapeInput>,
@@ -1917,13 +2447,10 @@ impl TsplineBodies {
         let z = x.cross(y);
         let frame = Matrix4::from_coordinate_system(input.base().origin, x, y, z);
         let (mut cage, symmetry) = build_cage(input);
-        if !cage.is_finite() {
-            return Err(kernel_refusal());
-        }
+        let (flags, centre) = mirror_setup(input);
+        let mirrors = mirror_records(&cage, flags, centre).ok_or_else(kernel_refusal)?;
+        cage.set_mirrors(mirrors);
         cage.transform_all(&frame);
-        if !cage.is_finite() {
-            return Err(kernel_refusal());
-        }
         let symmetry = symmetry.conjugated(&frame);
         let body = TsplineBody::new(
             self.context.clone(),
@@ -1936,10 +2463,17 @@ impl TsplineBodies {
         Ok(self.bodies.last().expect("the body was just pushed"))
     }
 
-    /// `addByTSMFile` (§5.1): reads a TSM file and creates a body. A null
-    /// path is code 3; a read or parse failure is null with code 3. The
-    /// reader checks the version tag before anything else and reads at most
-    /// the size the format allows.
+    /// `addByTSMFile` (§5.1): imports a file chosen by its extension,
+    /// case-insensitively, and returns the last body it created; every body
+    /// it creates stays in the collection.
+    ///
+    /// * `.tsm`: one TSM text, read with the bounds of [`read_tsm_file`];
+    /// * `.tss`: a TSS container, one body per surface that loads;
+    /// * `.fbx`: one body per connected piece of every polygon mesh that
+    ///   converts (see [`crate::fbx`]).
+    ///
+    /// A null path, any other extension, a file that cannot be read and an
+    /// import that creates no body are code 3.
     pub fn add_by_tsm_file(
         &mut self,
         tsm_filename: Option<&str>,
@@ -1950,16 +2484,55 @@ impl TsplineBodies {
         let Some(path) = tsm_filename else {
             return Err(TsplineError::validation("tsmFilename"));
         };
-        let surface = read_tsm_file(path).map_err(|error| {
-            TsplineError::validation_message(format!("TSM read failed: {}", error.message()))
-        })?;
-        self.import_surface(&surface)
+        let extension = std::path::Path::new(path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase);
+        let failed = |message: &str| {
+            TsplineError::validation_message(format!(
+                "the file could not be converted to a T-Spline: {message}"
+            ))
+        };
+        match extension.as_deref() {
+            Some("tsm") => {
+                let surface = read_tsm_file(path).map_err(|e| failed(e.message()))?;
+                self.import_surface(&surface)
+            }
+            Some("tss") => {
+                let surfaces = read_tss_file(path).map_err(|e| failed(e.message()))?;
+                let before = self.bodies.len();
+                for surface in &surfaces {
+                    // A surface whose tables do not describe a cage is skipped.
+                    let _ = self.import_surface(surface);
+                }
+                if self.bodies.len() == before {
+                    return Err(failed("no surface of the container is a valid cage"));
+                }
+                Ok(self.bodies.last().expect("a body was created"))
+            }
+            Some("fbx") => {
+                let bytes = std::fs::read(path).map_err(|e| failed(&e.to_string()))?;
+                let meshes = read_fbx_meshes(&bytes).map_err(|e| failed(e.message()))?;
+                let before = self.bodies.len();
+                for mesh in &meshes {
+                    for cage in mesh_cages(mesh) {
+                        self.push_imported(TsmSurface::primitive(), cage);
+                    }
+                }
+                if self.bodies.len() == before {
+                    return Err(failed("the file holds no mesh that converts"));
+                }
+                Ok(self.bodies.last().expect("a body was created"))
+            }
+            _ => Err(TsplineError::validation_message(
+                "the file is not a TSM, TSS or FBX file",
+            )),
+        }
     }
 
     /// `addByTSMDescription` (§5.1): creates a body from in-memory TSM text.
     /// A null text is code 3; a parse failure is code 3 — the reader refuses
-    /// anything whose first seven bytes are not the version tag (kernel
-    /// outcome 6).
+    /// anything whose first seven bytes are not the version tag.
     pub fn add_by_tsm_description(
         &mut self,
         tsm_description: Option<&str>,
@@ -1976,9 +2549,10 @@ impl TsplineBodies {
         self.import_surface(&surface)
     }
 
-    /// The import shared by both TSM entry points: the cage is decoded from
+    /// The import shared by the TSM entry points: the cage is decoded from
     /// the body tables (a table that does not describe a valid cage is code
-    /// 3) and the header and trailer are kept for the next write.
+    /// 3), the header and trailer are kept for the next write, and the
+    /// symmetry records the text carries give the body its symmetry.
     fn import_surface(&mut self, surface: &TsmSurface) -> Result<&TsplineBody, TsplineError> {
         let cage = decode_cage(surface).map_err(|error| {
             TsplineError::validation_message(format!("TSM parse failed: {}", error.message()))
@@ -1988,16 +2562,51 @@ impl TsplineBodies {
                 "TSM parse failed: a position is not finite",
             ));
         }
+        Ok(self.push_imported(surface.without_tables(), cage))
+    }
+
+    /// Adds an imported body over a cage, its symmetry from the cage's
+    /// symmetry records.
+    fn push_imported(&mut self, surface: TsmSurface, cage: Cage) -> &TsplineBody {
+        let symmetry = symmetry_of_records(&cage);
         let body = TsplineBody::new(
             self.context.clone(),
             &self.next_body_name(),
-            surface.without_tables(),
+            surface,
             cage,
-            Symmetry::none(),
+            symmetry,
         );
         self.bodies.push(body);
-        Ok(self.bodies.last().expect("the body was just pushed"))
+        self.bodies.last().expect("the body was just pushed")
     }
+}
+
+/// The symmetry relation the symmetry records of a cage describe: circular
+/// about the radial record's frame Z axis (X × Y) with its segment count,
+/// otherwise mirror about each mirror record's plane (normal first axis ×
+/// second axis). A record with a degenerate frame is ignored.
+fn symmetry_of_records(cage: &Cage) -> Symmetry {
+    let point = |p: &[f64]| Point3::new(p[0], p[1], p[2]);
+    let vector = |p: &[f64]| Vector3::new(p[0], p[1], p[2]);
+    let normal = |plane: &[f64; 12]| {
+        let n = vector(&plane[4..8]).cross(vector(&plane[8..12]));
+        let length = n.length();
+        (length > 0.0 && length.is_finite()).then(|| n * (1.0 / length))
+    };
+    if let Some(radial) = cage.radial() {
+        return match normal(&radial.plane) {
+            Some(axis) if radial.segments > 1 => {
+                Symmetry::circular(point(&radial.plane[..4]), axis, radial.segments as u32)
+            }
+            _ => Symmetry::none(),
+        };
+    }
+    let planes: Vec<(Point3, Vector3)> = cage
+        .mirrors()
+        .iter()
+        .filter_map(|m| Some((point(&m.plane[..4]), normal(&m.plane)?)))
+        .collect();
+    Symmetry::mirror(&planes)
 }
 
 #[cfg(test)]
@@ -2159,7 +2768,7 @@ mod tests {
         assert!(collection.add_by_tsm_description(None).is_err());
         assert_eq!(collection.count(), 0);
         assert!(collection.item(0).is_err());
-        assert!(collection.item_by_name("T-Spline1").is_none());
+        assert!(collection.item_by_name("Body1").is_none());
     }
 
     #[test]
@@ -2172,7 +2781,7 @@ mod tests {
         let body = collection
             .add_by_shape_input(Some(&ShapeInput::Box(input)))
             .expect("created");
-        assert_eq!(body.name(), "T-Spline1");
+        assert_eq!(body.name(), "Body1");
         // A Component-owned body has no owning form feature (code 2).
         let (feature, error) = body.parent_form_feature();
         assert!(feature.is_none());
@@ -2244,6 +2853,7 @@ mod tests {
 
     #[test]
     fn cylinder_cage_is_an_open_tube() {
+        // Control rings sit outside the circle by 3/(cos(2π/4) + 2) = 1.5.
         let mut collection = bodies();
         let (origin, x, y) = frame();
         let mut input = CylinderInput::new(origin, x, y, 5.0, 10.0).expect("valid");
@@ -2263,12 +2873,12 @@ mod tests {
         assert!(
             positions
                 .iter()
-                .all(|p| (p.x * p.x + p.y * p.y - 25.0).abs() < 1e-12)
+                .all(|p| (p.x * p.x + p.y * p.y - 7.5 * 7.5).abs() < 1e-9)
         );
     }
 
     #[test]
-    fn sphere_cage_has_poles_and_triangle_bands() {
+    fn sphere_cage_has_collapsed_ring_poles() {
         let mut collection = bodies();
         let (origin, x, y) = frame();
         let mut input = SphereInput::new(origin, x, y, 7.0).expect("valid");
@@ -2278,20 +2888,26 @@ mod tests {
             .add_by_shape_input(Some(&ShapeInput::Sphere(input)))
             .expect("created");
         let cage = body.cage();
-        assert_eq!(cage.vertex_count(), 14);
+        // Five rings of four vertices; each pole is a ring of four coincident
+        // vertices joined by zero-length border edges, and every face is a quad.
+        assert_eq!(cage.vertex_count(), 20);
+        assert_eq!(cage.edge_count(), 36);
         assert_eq!(cage.face_count(), 16);
-        assert_eq!(euler(cage), 2);
-        assert!(cage.edges().all(|e| e.faces().len() == 2));
-        let poles = cage
+        assert!(cage.faces().all(|f| f.vertices().len() == 4));
+        let bottom = cage
             .vertices()
-            .filter(|v| {
-                let p = v.position();
-                p.x == 0.0 && p.y == 0.0 && (p.z.abs() - 7.0).abs() < 1e-12
-            })
+            .filter(|v| v.position() == Point3::new(0.0, 0.0, -7.0))
             .count();
-        assert_eq!(poles, 2);
-        let triangles = cage.faces().filter(|f| f.vertices().len() == 3).count();
-        assert_eq!(triangles, 8);
+        assert_eq!(bottom, 4);
+        let degenerate = cage.edges().filter(|e| cage.is_degenerate(e.id())).count();
+        assert_eq!(degenerate, 8);
+        assert_eq!(
+            cage.edges()
+                .filter(|e| e.end_condition() == Some(0.0))
+                .count(),
+            8
+        );
+        assert_eq!(cage.grip_count(), 4 * 7);
     }
 
     #[test]
@@ -2352,7 +2968,7 @@ mod tests {
     fn circular_symmetry_builds_the_sectors() {
         let mut collection = bodies();
         let (origin, x, y) = frame();
-        // radial 4 × symmetricFaceCount 3 → 12 faces around, 120° sectors.
+        // radial 4 × symmetricFaceCount 3 → 12 faces around: 4 segments of 90°.
         let mut cyl = CylinderInput::new(origin, x, y, 5.0, 5.0).expect("valid");
         cyl.radial_face_count = 4;
         cyl.length_face_count = 1;
@@ -2362,12 +2978,15 @@ mod tests {
             .add_by_shape_input(Some(&ShapeInput::Cylinder(cyl)))
             .expect("created");
         assert_eq!(body.cage().face_count(), 12);
-        assert_eq!(body.symmetry().order(), 3);
+        assert_eq!(body.symmetry().order(), 4);
         assert!(body.symmetry().holds_for(body.cage()));
         let rotation = body.symmetry().elements()[0];
         let p = rotation.transform_point(Point3::new(1.0, 0.0, 0.0));
         let angle = p.y.atan2(p.x);
-        assert!((angle - std::f64::consts::TAU / 3.0).abs() < 1e-12);
+        assert!((angle - std::f64::consts::TAU / 4.0).abs() < 1e-12);
+        let radial = body.cage().radial().expect("a radial record");
+        assert_eq!(radial.segments, 4);
+        assert_eq!(radial.vertices.get(&0), Some(&3));
         // Sphere and torus multiply the count around the axis too.
         let mut sphere = SphereInput::new(origin, x, y, 5.0).expect("valid");
         sphere.longitude_face_count = 3;
@@ -2395,9 +3014,18 @@ mod tests {
     fn mirror_symmetry_is_applied_and_kept_for_editing() {
         let mut collection = bodies();
         let (origin, x, y) = frame();
-        // X-only mirror with an odd radial count: the grid starts at π/2.
+        // Revolved grids start on local +X, so an odd radial count has no
+        // mirror image across the plane normal to X: the kernel refuses it.
+        let mut odd = CylinderInput::new(origin, x, y, 5.0, 4.0).expect("valid");
+        odd.radial_face_count = 5;
+        odd.base.is_x_symmetric = true;
+        let error = collection
+            .add_by_shape_input(Some(&ShapeInput::Cylinder(odd)))
+            .unwrap_err();
+        assert_eq!(error.code(), GenericErrorCode::BadApiCallError);
+        assert_eq!(collection.count(), 0);
         let mut cyl = CylinderInput::new(origin, x, y, 5.0, 4.0).expect("valid");
-        cyl.radial_face_count = 5;
+        cyl.radial_face_count = 6;
         cyl.length_face_count = 2;
         cyl.base.is_x_symmetric = true;
         cyl.base.is_z_symmetric = true;
@@ -2425,6 +3053,8 @@ mod tests {
             .expect("created");
         let body = collection.item(1).unwrap();
         assert_eq!(body.symmetry().order(), 8);
+        // One mirror record per flag, X first.
+        assert_eq!(body.cage().mirrors().len(), 3);
         assert!(body.symmetry().holds_for(body.cage()));
         // Editing one vertex moves its partners and keeps the relation.
         let vertex = body.cage().vertices().next().unwrap().id();
@@ -2451,7 +3081,8 @@ mod tests {
             .add_by_shape_input(Some(&ShapeInput::Cylinder(cyl)))
             .expect("mirror flags ignored under circular symmetry");
         assert_eq!(body.cage().face_count(), 12);
-        assert_eq!(body.symmetry().order(), 2);
+        assert_eq!(body.symmetry().order(), 3);
+        assert!(body.cage().mirrors().is_empty());
     }
 
     // -- §5.1 direction checks (last) ------------------------------------
@@ -2591,12 +3222,25 @@ mod tests {
         assert_refused(&mut collection, ShapeInput::Cylinder(cyl));
         let cyl = CylinderInput::new(origin, x, y, 2e8, 5.0).expect("valid");
         assert_refused(&mut collection, ShapeInput::Cylinder(cyl));
-        // An infinite box or plane size cannot be built.
+        // An infinite box or plane size is not checked: the body is created
+        // with a cage that is not finite (0 · ∞ is NaN at index 0, and the
+        // frame mapping spreads it), and its bounding box is an internal error.
         let b = BoxInput::new(origin, x, y, f64::INFINITY, 1.0, 1.0).expect("valid");
-        assert_refused(&mut collection, ShapeInput::Box(b));
+        let body = collection
+            .add_by_shape_input(Some(&ShapeInput::Box(b)))
+            .expect("created");
+        assert!(!body.cage().is_finite());
+        assert!(body.cage().vertices().any(|v| v.position().x.is_nan()));
+        assert_eq!(
+            body.bounding_box().unwrap_err().code(),
+            GenericErrorCode::InternalValidationError
+        );
         let plane = PlaneInput::new(origin, x, y, 1.0, f64::INFINITY).expect("valid");
-        assert_refused(&mut collection, ShapeInput::Plane(plane));
-        // Finite sizes and origin whose placed cage overflows.
+        let body = collection
+            .add_by_shape_input(Some(&ShapeInput::Plane(plane)))
+            .expect("created");
+        assert!(!body.cage().is_finite());
+        // A finite size whose placed cage overflows is created as well.
         let b = BoxInput::new(
             Some(Point3::new(f64::MAX, 0.0, 0.0)),
             x,
@@ -2606,7 +3250,10 @@ mod tests {
             1.0,
         )
         .expect("valid");
-        assert_refused(&mut collection, ShapeInput::Box(b));
+        let body = collection
+            .add_by_shape_input(Some(&ShapeInput::Box(b)))
+            .expect("created");
+        assert!(!body.cage().is_finite());
         // A huge finite size builds a finite grid (no i·size overflow).
         let mut b = BoxInput::new(origin, x, y, f64::MAX / 2.0, 1.0, 1.0).expect("valid");
         b.x_face_count = 4;
@@ -2719,12 +3366,12 @@ mod tests {
         assert_eq!(collection.count(), 2);
         assert!(collection.item(0).is_ok());
         assert!(collection.item(2).is_err());
-        assert!(collection.item_by_name("T-Spline1").is_some());
-        assert!(collection.item_by_name("T-Spline2").is_some());
+        assert!(collection.item_by_name("Body1").is_some());
+        assert!(collection.item_by_name("Body2").is_some());
         assert!(collection.item_by_name("t-spline1").is_none());
-        assert!(collection.item_by_name("T-Spline3").is_none());
-        assert_eq!(collection.item(0).unwrap().name(), "T-Spline1");
-        assert_eq!(collection.item(1).unwrap().name(), "T-Spline2");
+        assert!(collection.item_by_name("Body3").is_none());
+        assert_eq!(collection.item(0).unwrap().name(), "Body1");
+        assert_eq!(collection.item(1).unwrap().name(), "Body2");
     }
 
     /// A crate-authored nonempty fixture: a box with one vertex moved, one
@@ -2741,7 +3388,11 @@ mod tests {
         assert!(body.set_edge_is_creased(edge, true).0);
         let tangent = body
             .cage_mut()
-            .add_tangency_grip(vertex, Point3::new(-1.5, 0.25, 0.5))
+            .add_tangency_grip(
+                vertex,
+                crate::tsm::VertexDirection::East,
+                Point3::new(-1.5, 0.25, 0.5),
+            )
             .unwrap();
         assert!(body.move_grip(tangent, Point3::new(-1.5, 0.5, 0.5)).0);
         body.get_tsm_description().expect("description")
@@ -2757,7 +3408,7 @@ mod tests {
         let body = collection
             .add_by_tsm_description(Some(&text))
             .expect("imported");
-        assert_eq!(body.name(), "T-Spline2");
+        assert_eq!(body.name(), "Body2");
         assert_eq!(*body.cage(), source);
         assert_eq!(body.get_tsm_description().unwrap(), text);
         // addByTSMFile, through a file the source body saved.
@@ -2848,5 +3499,99 @@ mod tests {
         let mut collection = bodies();
         let error = collection.add_by_shape_input(None).unwrap_err();
         assert_eq!(error.code(), GenericErrorCode::BadApiCallError);
+    }
+
+    /// A scratch file path unique to one test.
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("cw-tspline-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join(name)
+    }
+
+    #[test]
+    fn an_import_takes_its_symmetry_from_the_records() {
+        let (_, x, y) = frame();
+        let origin = Some(Point3::new(1.0, 2.0, 3.0));
+        let mut mirrored = BoxInput::new(origin, x, y, 2.0, 3.0, 4.0).unwrap();
+        mirrored.base.is_x_symmetric = true;
+        let mut cylinder = CylinderInput::new(origin, x, y, 5.0, 4.0).unwrap();
+        cylinder.is_circular_symmetry = true;
+        cylinder.symmetric_face_count = 1;
+        for input in [ShapeInput::Box(mirrored), ShapeInput::Cylinder(cylinder)] {
+            let mut collection = bodies();
+            let made = collection.add_by_shape_input(Some(&input)).unwrap();
+            let order = made.symmetry().order();
+            assert!(order > 1);
+            let text = made.get_tsm_description().unwrap();
+            let imported = collection.add_by_tsm_description(Some(&text)).unwrap();
+            assert_eq!(imported.symmetry().order(), order);
+            assert!(imported.symmetry().holds_for(imported.cage()));
+        }
+        let mut collection = bodies();
+        let plain = collection
+            .add_by_shape_input(Some(&ShapeInput::Box(box_input())))
+            .unwrap()
+            .get_tsm_description()
+            .unwrap();
+        let imported = collection.add_by_tsm_description(Some(&plain)).unwrap();
+        assert!(imported.symmetry().is_none());
+    }
+
+    #[test]
+    fn a_file_import_dispatches_on_the_extension() {
+        let mut collection = bodies();
+        let text = collection
+            .add_by_shape_input(Some(&ShapeInput::Box(box_input())))
+            .unwrap()
+            .get_tsm_description()
+            .unwrap();
+        let surface = read_tsm(&text).unwrap();
+        // .tsm, any letter case.
+        let tsm = scratch("box.TSM");
+        std::fs::write(&tsm, &text).unwrap();
+        let body = collection.add_by_tsm_file(tsm.to_str()).unwrap();
+        assert_eq!(body.get_tsm_description().unwrap(), text);
+        assert_eq!(collection.count(), 2);
+        // .tss: one body per surface; the last one is returned.
+        let tss = scratch("two.tss");
+        std::fs::write(&tss, crate::tss::write_tss(&[surface.clone(), surface])).unwrap();
+        let last = collection
+            .add_by_tsm_file(tss.to_str())
+            .unwrap()
+            .name()
+            .to_string();
+        assert_eq!(collection.count(), 4);
+        assert_eq!(collection.item(3).unwrap().name(), last);
+        // .fbx: one body per mesh piece.
+        let fbx = scratch("quads.fbx");
+        std::fs::write(
+            &fbx,
+            "Objects: {\n Geometry: 1, \"Geometry::A\", \"Mesh\" {\n  Vertices: *24 {\n   a: 0,0,0,1,0,0,1,1,0,0,1,0,5,0,0,6,0,0,6,1,0,5,1,0\n  }\n  PolygonVertexIndex: *8 {\n   a: 0,1,2,-4,4,5,6,-8\n  }\n }\n Model: 2, \"Model::A\", \"Mesh\" {\n }\n}\nConnections: {\n C: \"OO\",2,0\n C: \"OO\",1,2\n}\n",
+        )
+        .unwrap();
+        let body = collection.add_by_tsm_file(fbx.to_str()).unwrap();
+        assert_eq!(body.cage().face_count(), 1);
+        assert_eq!(collection.count(), 6);
+        let quad = &collection.bodies()[4];
+        assert_eq!(
+            quad.cage().vertices().next().unwrap().position(),
+            Point3::ORIGIN
+        );
+        // Refusals: code 3 and nothing created.
+        let empty = scratch("empty.fbx");
+        std::fs::write(&empty, "Objects: {\n}\n").unwrap();
+        let other = scratch("box.obj");
+        std::fs::write(&other, &text).unwrap();
+        let missing = scratch("missing.tsm");
+        for path in [&empty, &other, &missing] {
+            let error = collection.add_by_tsm_file(path.to_str()).unwrap_err();
+            assert_eq!(error.code(), GenericErrorCode::BadApiCallError, "{path:?}");
+        }
+        assert_eq!(
+            collection.add_by_tsm_file(None).unwrap_err().code(),
+            GenericErrorCode::BadApiCallError
+        );
+        assert_eq!(collection.count(), 6);
+        std::fs::remove_dir_all(tsm.parent().unwrap()).unwrap();
     }
 }

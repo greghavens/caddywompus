@@ -2,7 +2,8 @@
 
 use crate::error::{ErrorKind, Result, SabError};
 use crate::format::{Endian, Format};
-use crate::token::{Str, StrForm, Token, tag};
+use crate::restore::Problems;
+use crate::token::{MAX_WIDE_LEN, Str, StrForm, Token, tag};
 
 /// Reads tokens from a byte slice without copying or allocating.
 ///
@@ -14,21 +15,69 @@ pub struct Tokenizer<'a> {
     data: &'a [u8],
     pos: usize,
     format: Format,
+    problems: Problems,
+    /// The first problem met, and whether it was recoverable (a later non-recoverable one
+    /// replaces a recoverable one).
+    first_problem: Option<bool>,
 }
 
 impl<'a> Tokenizer<'a> {
-    /// A tokenizer over `data`, a sequence of whole tokens in `format`.
+    /// A tokenizer over `data`, a sequence of whole tokens in `format`, that stops on
+    /// problems ([`Problems::Stop`]).
     pub const fn new(data: &'a [u8], format: Format) -> Self {
-        Self {
-            data,
-            pos: 0,
-            format,
-        }
+        Self::at(data, 0, format)
     }
 
     /// A tokenizer over `data` starting at byte `pos`; error offsets are positions in `data`.
     pub const fn at(data: &'a [u8], pos: usize, format: Format) -> Self {
-        Self { data, pos, format }
+        Self {
+            data,
+            pos,
+            format,
+            problems: Problems::Stop,
+            first_problem: None,
+        }
+    }
+
+    /// This tokenizer, treating problems (lengths out of bounds, non-finite numbers) as
+    /// `problems` says: with [`Problems::Continue`] a non-finite number is kept, a length of
+    /// a billion or more is read as it is, and a negative string length fails only as an
+    /// over-long identifier.
+    #[must_use]
+    pub const fn with_problems(mut self, problems: Problems) -> Self {
+        self.problems = problems;
+        self
+    }
+
+    /// How problems are treated.
+    pub const fn problems(&self) -> Problems {
+        self.problems
+    }
+
+    /// Whether a problem has been met (and carried on from) since the tokenizer was made.
+    pub const fn problem_found(&self) -> bool {
+        self.first_problem.is_some()
+    }
+
+    /// Reports a problem: it is recorded (the first one, or a non-recoverable one after a
+    /// recoverable one), then it is an [`ErrorKind::Inconsistent`] error when problems stop
+    /// the restore and nothing when it carries on.
+    pub(crate) fn problem(
+        &mut self,
+        recoverable: bool,
+        what: &'static str,
+        at: usize,
+    ) -> Result<()> {
+        match self.first_problem {
+            None => self.first_problem = Some(recoverable),
+            Some(true) if !recoverable => self.first_problem = Some(false),
+            Some(_) => {}
+        }
+        if self.problems.carry_on() {
+            Ok(())
+        } else {
+            Err(SabError::new(ErrorKind::Inconsistent(what), at))
+        }
     }
 
     /// The integer width and byte order in use.
@@ -124,32 +173,128 @@ impl<'a> Tokenizer<'a> {
         }))
     }
 
+    /// Moves past `n` bytes the caller has looked at.
+    pub(crate) const fn advance(&mut self, n: usize) {
+        self.pos += n;
+    }
+
+    /// The next `len` bytes.
+    pub(crate) fn take_bytes(&mut self, len: usize) -> Result<&'a [u8]> {
+        self.take(len)
+    }
+
+    /// One byte.
+    pub(crate) fn take_u8(&mut self) -> Result<u8> {
+        self.u8()
+    }
+
+    /// A signed 2-byte value in the stream's byte order.
+    pub(crate) fn take_i16(&mut self) -> Result<i16> {
+        self.u16().map(u16::cast_signed)
+    }
+
+    /// A double in the stream's byte order, unchecked.
+    pub(crate) fn take_f64(&mut self) -> Result<f64> {
+        self.f64()
+    }
+
+    /// A single-precision value in the stream's byte order, unchecked.
+    pub(crate) fn take_f32(&mut self) -> Result<f32> {
+        self.f32()
+    }
+
+    /// A signed 8-byte value in the stream's byte order.
+    pub(crate) fn take_i64(&mut self) -> Result<i64> {
+        self.i64()
+    }
+
+    #[inline]
+    fn f64x2(&mut self) -> Result<[f64; 2]> {
+        Ok([self.finite()?, self.finite()?])
+    }
+
     #[inline]
     fn f64x3(&mut self) -> Result<[f64; 3]> {
-        Ok([self.f64()?, self.f64()?, self.f64()?])
+        Ok([self.finite()?, self.finite()?, self.finite()?])
     }
 
     /// Reads a raw (untagged) signed integer of the stream's width, as the header stores them.
+    /// On an 8-byte stream the value must lie in the signed 32-bit range, as the kernel
+    /// requires; otherwise the read fails with [`ErrorKind::IntegerOutOfRange`].
     #[inline]
     pub fn raw_int(&mut self) -> Result<i64> {
         if self.format.width() == 8 {
-            let b = self.take_array()?;
-            Ok(match self.format.endian() {
-                Endian::Little => i64::from_le_bytes(b),
-                Endian::Big => i64::from_be_bytes(b),
-            })
+            let at = self.pos;
+            let v = self.i64()?;
+            if i32::try_from(v).is_err() {
+                self.pos = at;
+                return Err(SabError::new(ErrorKind::IntegerOutOfRange(v), at));
+            }
+            Ok(v)
         } else {
             Ok(i64::from(self.u32()?.cast_signed()))
         }
     }
 
     #[inline]
-    fn str(&mut self, form: StrForm) -> Result<Str<'a>> {
+    fn i64(&mut self) -> Result<i64> {
+        let b = self.take_array()?;
+        Ok(match self.format.endian() {
+            Endian::Little => i64::from_le_bytes(b),
+            Endian::Big => i64::from_be_bytes(b),
+        })
+    }
+
+    /// Reads the length of a string token: one unsigned byte, a signed 2-byte value or a
+    /// signed integer of the stream's width. The kernel bounds the length plus one when it
+    /// reads a string token whole: a length of -1 passes and is
+    /// [`ErrorKind::IdentifierTooLong`]; one of -2 or less, or of [`MAX_WIDE_LEN`] or more, is a
+    /// problem, [`ErrorKind::Inconsistent`] when problems stop the restore. Carrying on, a
+    /// negative length then fails as [`ErrorKind::IdentifierTooLong`] and a large one is read.
+    #[inline]
+    fn str_len(&mut self, form: StrForm) -> Result<usize> {
+        let at = self.pos;
         let len = match form {
-            StrForm::Short => usize::from(self.u8()?),
-            StrForm::Medium => usize::from(self.u16()?),
-            StrForm::Long => self.u32()? as usize,
+            StrForm::Short => return Ok(usize::from(self.u8()?)),
+            StrForm::Medium => i64::from(self.u16()?.cast_signed()),
+            StrForm::Long | StrForm::Text { .. } => self.raw_int()?,
         };
+        match len {
+            -1 => Err(SabError::new(ErrorKind::IdentifierTooLong, at)),
+            ..-1 => {
+                self.problem(false, "negative string length", at)?;
+                Err(SabError::new(ErrorKind::IdentifierTooLong, at))
+            }
+            _ if len >= MAX_WIDE_LEN as i64 => {
+                self.problem(false, "string length too large", at)?;
+                Ok(len as usize)
+            }
+            // Non-negative; a 4-byte or checked 8-byte value fits `usize`.
+            _ => Ok(len as usize),
+        }
+    }
+
+    /// Reads the length of a text block: a signed integer of the stream's width. A negative
+    /// length or one above [`MAX_WIDE_LEN`] is a problem, [`ErrorKind::Inconsistent`] when
+    /// problems stop the restore; carrying on, a negative length then fails as
+    /// [`ErrorKind::IdentifierTooLong`] and a large one is read as it is.
+    #[inline]
+    pub(crate) fn text_len(&mut self) -> Result<usize> {
+        let at = self.pos;
+        let len = self.raw_int()?;
+        if len < 0 {
+            self.problem(false, "negative text block length", at)?;
+            return Err(SabError::new(ErrorKind::IdentifierTooLong, at));
+        }
+        if len > MAX_WIDE_LEN as i64 {
+            self.problem(false, "text block length too large", at)?;
+        }
+        Ok(len as usize)
+    }
+
+    #[inline]
+    fn str(&mut self, form: StrForm) -> Result<Str<'a>> {
+        let len = self.str_len(form)?;
         Ok(Str {
             form,
             bytes: self.take(len)?,
@@ -162,8 +307,22 @@ impl<'a> Tokenizer<'a> {
         self.take(len)
     }
 
-    /// Reads the next token; `Ok(None)` at the end of the data. On error the position is left
-    /// at the start of the offending token.
+    /// A double that must be finite, as every double the kernel reads (a problem).
+    #[inline]
+    fn finite(&mut self) -> Result<f64> {
+        let at = self.pos;
+        let v = self.f64()?;
+        if !v.is_finite() {
+            self.problem(true, "non-finite number", at)?;
+        }
+        Ok(v)
+    }
+
+    /// Reads the next token as the kernel reads one whole token: `Ok(None)` at the end of the
+    /// data. A byte that is not a token tag is a token of its own ([`Token::Unknown`]). The
+    /// kernel's checks apply: lengths (see [`Tokenizer::str_len`]), the 32-bit range of the
+    /// integers of 8-byte streams, finite numbers. On error the position is left at the start
+    /// of the offending token.
     #[inline]
     pub fn next_token(&mut self) -> Result<Option<Token<'a>>> {
         let start = self.pos;
@@ -172,9 +331,20 @@ impl<'a> Tokenizer<'a> {
         };
         self.pos += 1;
         let token = match t {
+            tag::BYTE => self.u8().map(Token::Byte),
+            tag::CHAR => self.u8().map(Token::Char),
+            tag::SHORT => self.u16().map(|v| Token::Short(v.cast_signed())),
             tag::INT => self.raw_int().map(Token::Int),
-            tag::FLOAT => self.f32().map(Token::Float),
-            tag::DOUBLE => self.f64().map(Token::Double),
+            tag::FLOAT => {
+                let at = self.pos;
+                self.f32().and_then(|v| {
+                    if !v.is_finite() {
+                        self.problem(true, "non-finite number", at)?;
+                    }
+                    Ok(Token::Float(v))
+                })
+            }
+            tag::DOUBLE => self.finite().map(Token::Double),
             tag::STR_SHORT => self.str(StrForm::Short).map(Token::Str),
             tag::STR_MEDIUM => self.str(StrForm::Medium).map(Token::Str),
             tag::TRUE => Ok(Token::Bool(true)),
@@ -186,10 +356,16 @@ impl<'a> Tokenizer<'a> {
             tag::SUBTYPE_CLOSE => Ok(Token::SubtypeClose),
             tag::END_RECORD => Ok(Token::EndRecord),
             tag::STR_LONG => self.str(StrForm::Long).map(Token::Str),
+            tag::TEXT => self
+                .text_len()
+                .and_then(|len| self.take(len))
+                .map(Token::Text),
             tag::POSITION => self.f64x3().map(Token::Position),
             tag::VECTOR => self.f64x3().map(Token::Vector),
             tag::ENUM => self.raw_int().map(Token::Enum),
-            other => Err(SabError::new(ErrorKind::UnknownTag(other), start)),
+            tag::PARAM_POSITION => self.f64x2().map(Token::ParamPosition),
+            tag::INT64 => self.i64().map(Token::Int64),
+            other => Ok(Token::Unknown(other)),
         };
         match token {
             Ok(token) => Ok(Some(token)),
@@ -203,22 +379,25 @@ impl<'a> Tokenizer<'a> {
         }
     }
 
-    /// Skips the next token without decoding its value; returns its tag, or `None` at the end.
+    /// Skips the next token, with the checks of [`Tokenizer::next_token`]; returns its tag, or
+    /// `None` at the end.
     #[inline]
     pub fn skip_token(&mut self) -> Result<Option<u8>> {
         let start = self.pos;
         let Some(&t) = self.data.get(start) else {
             return Ok(None);
         };
-        let w = usize::from(self.format.width());
+        // Integers of 8-byte streams are range-checked and numbers must be finite, so only
+        // these skip unread.
+        let narrow = self.format.width() == 4;
         let fixed = match t {
-            tag::INT | tag::POINTER | tag::ENUM => Some(w),
-            tag::FLOAT => Some(4),
-            tag::DOUBLE => Some(8),
+            tag::INT | tag::POINTER | tag::ENUM if narrow => Some(4),
+            tag::BYTE | tag::CHAR => Some(1),
+            tag::SHORT => Some(2),
+            tag::INT64 => Some(8),
             tag::TRUE | tag::FALSE | tag::SUBTYPE_OPEN | tag::SUBTYPE_CLOSE | tag::END_RECORD => {
                 Some(0)
             }
-            tag::POSITION | tag::VECTOR => Some(24),
             _ => None,
         };
         if let Some(n) = fixed {

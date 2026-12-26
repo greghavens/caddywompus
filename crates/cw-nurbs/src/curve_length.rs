@@ -1,315 +1,470 @@
-//! Knot-aware arc length, inverse arc length and certified stroking for NURBS curves.
+//! Arc length, parameter at arc length and stroking of NURBS curves.
 //!
-//! All three walk the curve piece by piece, a piece being the part between two consecutive
-//! distinct knots (repeating with the period on a periodic curve), so the integrand or the
-//! polynomial being approximated is smooth inside each piece:
-//!
-//! - Arc length integrates the speed over each piece. On a rational curve a piece is further
-//!   bisected until its weights vary by at most a factor of 2, because a strongly varying
-//!   weight concentrates the speed in a small part of the piece where quadrature nodes can miss
-//!   it.
-//! - The inverse (parameter at a given length) accumulates whole pieces and solves inside the
-//!   piece that holds the target, so a short piece that carries most of the length is never
-//!   skipped.
-//! - Stroking extracts each piece's Bézier control points and bisects them until every control
-//!   point lies within the tolerance of the chord. The curve lies in the convex hull of those
-//!   points (positive weights) and distance to a segment is convex, so this certifies the
-//!   chord deviation instead of estimating it from samples.
+//! All three evaluate the curve through an [`EvalCache`] created for the call, so values
+//! repeat the same arithmetic wherever the curve is evaluated the same way.
 
-use cw_math::EuclideanVector;
-use cw_math::eval::numeric::{ARC_LENGTH_TOLERANCE, STROKES_MAX_DEPTH, integrate_speed};
-use cw_math::eval::{CurveEvaluator, EvalError, check_parameter};
+use cw_math::eval::EvalError;
 
-use crate::basis::{MAX_ORDER, find_span};
-use crate::curve::NurbsCurve;
-use crate::point::{ControlPoint, Homogeneous, blend};
+use crate::curve::{KNOT_TOLERANCE, NurbsCurve, POINT_TOLERANCE};
+use crate::point::ControlPoint;
+use crate::power::SpanPoly;
 
-/// Largest ratio between the largest and smallest Bézier weight of a rational piece that is
-/// integrated directly; pieces with more weight variation are bisected first.
-const WEIGHT_RATIO_FOR_QUADRATURE: f64 = 2.0;
+/// Deepest recursion level of the stroke sampler.
+pub const STROKE_MAX_DEPTH: u32 = 20;
 
-/// Maximum bisection depth used to bring a rational piece's weight ratio down.
-const WEIGHT_SPLIT_MAX_DEPTH: u32 = 64;
+/// Narrowest parameter interval the stroke sampler still splits.
+pub const STROKE_MIN_WIDTH: f64 = 1e-9;
 
-/// Bézier control points of one polynomial piece: up to `MAX_ORDER` homogeneous points.
-type Bezier = [Homogeneous; MAX_ORDER];
+/// Fractions of the two extra samples the stroke sampler compares against its chord.
+const STROKE_NEAR: f64 = 0.31026371807130004;
+const STROKE_FAR: f64 = 0.6897362819287;
 
-/// Cartesian coordinates of a homogeneous point.
-#[inline]
-fn cart(h: Homogeneous) -> [f64; 3] {
-    [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
+/// Last row (counted from 0) of the Romberg table.
+const ROMBERG_MAX_ROW: usize = 19;
+
+/// Newton steps of the parameter-at-length solver before it bisects.
+const AT_LENGTH_NEWTON_STEPS: usize = 24;
+
+/// An evaluation object: one curve evaluated for the duration of one call through its own
+/// cached span in power form (see [`SpanPoly::point_d1`]).
+pub(crate) struct EvalCache<'a, P: ControlPoint> {
+    curve: &'a NurbsCurve<P>,
+    poly: SpanPoly,
 }
 
-/// Distance from `p` to the segment `[a, b]`.
-fn distance_to_segment(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
-    let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-    let ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
-    let len2: f64 = ab.iter().map(|x| x * x).sum();
-    let t = if len2 > 0.0 {
-        ((0..3).map(|i| ap[i] * ab[i]).sum::<f64>() / len2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    (0..3)
-        .map(|i| (ap[i] - ab[i] * t).powi(2))
-        .sum::<f64>()
-        .sqrt()
-}
-
-/// Splits a degree-`p` Bézier curve at its parameter midpoint (de Casteljau).
-fn split_half(b: &Bezier, p: usize) -> (Bezier, Bezier) {
-    let mut left = [[0.0; 4]; MAX_ORDER];
-    let mut right = [[0.0; 4]; MAX_ORDER];
-    let mut w = *b;
-    for r in 0..=p {
-        left[r] = w[0];
-        right[p - r] = w[p - r];
-        for j in 0..p - r {
-            w[j] = blend(0.5, w[j + 1], w[j]);
+impl<'a, P: ControlPoint> EvalCache<'a, P> {
+    /// A fresh evaluation object.
+    pub(crate) fn new(curve: &'a NurbsCurve<P>) -> Self {
+        Self {
+            curve,
+            poly: SpanPoly::default(),
         }
     }
-    (left, right)
+
+    /// Point at `t`.
+    pub(crate) fn point(&mut self, t: f64) -> [f64; 3] {
+        self.poly.point_d1(self.curve, t).0
+    }
+
+    /// Point and first derivative at `t`.
+    pub(crate) fn d1(&mut self, t: f64) -> ([f64; 3], [f64; 3]) {
+        self.poly.point_d1(self.curve, t)
+    }
+
+    /// Speed `√(x′² + y′² + z′²)` at `t`.
+    fn speed(&mut self, t: f64) -> f64 {
+        let d = self.d1(t).1;
+        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+    }
+}
+
+/// Distance `√(dy² + dx² + dz²)` between two points.
+#[inline]
+pub(crate) fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let (dx, dy, dz) = (a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    (dy * dy + dx * dx + dz * dz).sqrt()
+}
+
+/// Romberg integration of `f` over `[a, b]` with absolute tolerance `tol`.
+///
+/// Row 0 is the trapezoid `(f(b) + f(a))·(h/2)`; row `k` adds `2^(k−1)` midpoints and
+/// extrapolates `R[k][j] = (4^j·R[k][j−1] − R[k−1][j−1]) / (4^j − 1)`. From row 2 on the
+/// result is returned when `|R[k][k] − R[k][k−1]| < tol`; when row 19 still misses it the
+/// integral is taken as 0.
+fn romberg(mut f: impl FnMut(f64) -> f64, a: f64, b: f64, tol: f64) -> f64 {
+    let mut h = b - a;
+    let fb = f(b);
+    let fa = f(a);
+    let mut prev = vec![(fb + fa) * (h * 0.5)];
+    for k in 1..=ROMBERG_MAX_ROW {
+        let n = 1usize << (k - 1);
+        let mut s = 0.0;
+        for i in 1..=n {
+            s += f((i as f64 - 0.5) * h + a);
+        }
+        let mut row = Vec::with_capacity(k + 1);
+        row.push((s * h + prev[0]) * 0.5);
+        let mut four = 1.0;
+        for j in 1..=k {
+            four *= 4.0;
+            row.push((four * row[j - 1] - prev[j - 1]) / (four - 1.0));
+        }
+        if k >= 2 && (row[k] - row[k - 1]).abs() < tol {
+            return row[k];
+        }
+        h *= 0.5;
+        prev = row;
+    }
+    0.0
+}
+
+/// Relative tolerance of the end-weight Simpson rule.
+const SIMPSON_TOLERANCE: f64 = 1e-10;
+
+/// Refinement steps of one Simpson panel.
+const SIMPSON_MAX_STEPS: usize = 12;
+
+/// End-weight ratio below which an end span is integrated specially.
+const END_WEIGHT_RATIO: f64 = 0.1;
+
+/// Simpson's rule on `[a, b]` by trapezoid refinement: step 1 is the trapezoid, step `j`
+/// adds `2^(j−2)` midpoints, and from step 5 on the estimate is accepted when it moved by at
+/// most its relative tolerance. `None` when 12 steps do not settle it.
+fn simpson(f: &mut impl FnMut(f64) -> f64, a: f64, b: f64) -> Option<f64> {
+    let fb = f(b);
+    let fa = f(a);
+    let mut st = ((fa + fb) * (b - a)) * 0.5;
+    let mut os = (st * 4.0 - 1e21) / 3.0;
+    let mut ost = st;
+    for j in 2..=SIMPSON_MAX_STEPS {
+        let n = 1usize << (j - 2);
+        let del = (b - a) / n as f64;
+        if del.abs() >= 1e-12 {
+            let mut x = del * 0.5 + a;
+            let mut sum = 0.0;
+            for _ in 0..n {
+                sum += f(x);
+                x += del;
+            }
+            st = (st + sum * del) * 0.5;
+        }
+        let est = (st * 4.0 - ost) / 3.0;
+        if j > 4 && (est - os).abs() <= os.abs() * SIMPSON_TOLERANCE {
+            return Some(est);
+        }
+        os = est;
+        ost = st;
+    }
+    None
+}
+
+/// Integral over `[a, b]` by Simpson panels laid from the right end leftwards: the first
+/// panel is `h` wide and each later one twice the previous; a panel that does not settle is
+/// halved and retried. The last panel is the rest of the interval once it is narrower than
+/// the next width.
+fn adaptive_from_end(f: &mut impl FnMut(f64) -> f64, a: f64, b: f64, h: f64) -> f64 {
+    let (mut b, mut h) = (b, h);
+    let mut total = 0.0;
+    loop {
+        let (s, r) = loop {
+            let s = if a <= b - h { b - h } else { a };
+            if let Some(r) = simpson(f, s, b) {
+                break (s, r);
+            }
+            h *= 0.5;
+        };
+        total += r;
+        if s < a + 1e-8 {
+            return total;
+        }
+        if (s - a) < h
+            && let Some(r) = simpson(f, a, s)
+        {
+            return total + r;
+        }
+        h = h + h;
+        b = s;
+    }
 }
 
 impl<P: ControlPoint> NurbsCurve<P> {
-    /// The next breakpoint (distinct knot value of the parameter range, repeated with the
-    /// period on a periodic curve) strictly beyond `x` in direction `dir` (`+1` or `−1`), or
-    /// an infinite value past the end of a non-periodic curve.
-    fn next_breakpoint(&self, x: f64, dir: f64) -> f64 {
-        let p = self.degree();
-        let n = self.control_point_count();
-        let knots = &self.knots()[p..=n];
-        let after = |y: f64| {
-            let i = knots.partition_point(|&k| k <= y);
-            knots.get(i).copied()
-        };
-        let before = |y: f64| {
-            let i = knots.partition_point(|&k| k < y);
-            (i > 0).then(|| knots[i - 1])
-        };
-        let Some(period) = self.period() else {
-            let found = if dir > 0.0 { after(x) } else { before(x) };
-            return found.unwrap_or(f64::INFINITY * dir);
-        };
-        let a = knots[0];
-        let mut shift = ((x - a) / period).floor() * period;
-        let mut y = x - shift;
-        for _ in 0..=2 * knots.len() {
-            let found = if dir > 0.0 { after(y) } else { before(y) };
-            match found {
-                Some(k) => {
-                    let c = k + shift;
-                    if (c - x) * dir > 0.0 {
-                        return c;
-                    }
-                    // Rounding put the shifted knot back on `x`: step past it.
-                    y = k;
-                }
-                None => {
-                    // Past the end of the principal knots: continue in the adjacent period.
-                    shift += dir * period;
-                    y -= dir * period;
-                }
-            }
+    /// The on-curve parameter check for the length and stroke calls.
+    fn check_on_curve(&self, t: f64) -> Result<(), EvalError> {
+        if self.accepts_parameter(t) {
+            Ok(())
+        } else {
+            Err(EvalError::ParameterOutOfRange { parameter: t })
         }
-        x + dir * period
     }
 
-    /// The knot span and range-mapped ends of the piece `[a, b]` (inside one piece).
-    fn piece_span(&self, a: f64, b: f64) -> (usize, f64, f64) {
-        let mid = 0.5 * (a + b);
-        let mm = self.map_parameter(mid);
-        let shift = mid - mm;
-        let span = find_span(self.degree(), self.knots(), self.control_point_count(), mm);
+    /// Arc length from `from` to `to` (negative when `to < from`), integrated with absolute
+    /// tolerance `tol`.
+    ///
+    /// The knot spans `[Kᵢ, Kᵢ₊₁]` at least [`KNOT_TOLERANCE`] wide that meet
+    /// `[min(from, to), max(from, to)]` are integrated in knot order by [`romberg`] over
+    /// their overlap with it. The piece ending at the curve's last knot when the upper bound
+    /// is there stops [`KNOT_TOLERANCE`] short and adds the speed there times that width.
+    /// Parameters outside the knots contribute nothing.
+    pub(crate) fn length_with(&self, from: f64, to: f64, tol: f64) -> f64 {
+        let (lo, hi) = if to < from { (to, from) } else { (from, to) };
         let k = self.knots();
-        let lo = (a - shift).clamp(k[span], k[span + 1]);
-        let hi = (b - shift).clamp(k[span], k[span + 1]);
-        (span, lo, hi)
-    }
-
-    /// Arc length of `[a, b]` (`a <= b`) inside one piece.
-    fn piece_length(&self, a: f64, b: f64) -> Result<f64, EvalError> {
-        if self.weights().is_some() {
-            self.rational_piece_length(a, b, 0)
-        } else {
-            integrate_speed(self, a, b)
+        if k.len() < 2 {
+            return 0.0;
         }
-    }
-
-    fn rational_piece_length(&self, a: f64, b: f64, depth: u32) -> Result<f64, EvalError> {
-        if depth < WEIGHT_SPLIT_MAX_DEPTH && b > a {
-            let (span, lo, hi) = self.piece_span(a, b);
-            let bz = self.bezier(span, lo, hi);
-            let (mut wmin, mut wmax) = (f64::INFINITY, 0.0f64);
-            for h in &bz[..=self.degree()] {
-                wmin = wmin.min(h[3]);
-                wmax = wmax.max(h[3]);
-            }
-            let m = 0.5 * (a + b);
-            if wmax > WEIGHT_RATIO_FOR_QUADRATURE * wmin && m > a && m < b {
-                return Ok(self.rational_piece_length(a, m, depth + 1)?
-                    + self.rational_piece_length(m, b, depth + 1)?);
-            }
-        }
-        integrate_speed(self, a, b)
-    }
-
-    /// Arc length from `lo` to `hi` (`lo <= hi`), piece by piece.
-    fn length_walk(&self, lo: f64, hi: f64) -> Result<f64, EvalError> {
+        let last = k[k.len() - 1];
+        let (first_special, last_special, r1) = self.end_weight_spans(from, to);
+        let mut ev = EvalCache::new(self);
         let mut total = 0.0;
-        let mut x = lo;
-        while x < hi {
-            let next = self.next_breakpoint(x, 1.0).min(hi);
-            total += self.piece_length(x, next)?;
-            x = next;
-        }
-        Ok(total)
-    }
-
-    /// Knot-aware arc length between two parameters (the order does not matter). Whole
-    /// periods of a periodic curve are counted with one period's length.
-    pub(crate) fn arc_length(&self, from: f64, to: f64) -> Result<f64, EvalError> {
-        let range = self.parameter_range();
-        check_parameter(range, self.period(), from)?;
-        check_parameter(range, self.period(), to)?;
-        let (lo, hi) = if from <= to { (from, to) } else { (to, from) };
-        if lo == hi {
-            self.evaluate(lo, 0)?;
-            return Ok(0.0);
-        }
-        if let Some(period) = self.period() {
-            let whole = ((hi - lo) / period).floor();
-            if whole >= 1.0 {
-                let one = self.length_walk(range.start, range.end)?;
-                let rest = self.length_walk(lo, (hi - whole * period).max(lo))?;
-                return Ok(whole * one + rest);
+        for i in 0..k.len() - 1 {
+            if !(k[i + 1] - k[i] >= KNOT_TOLERANCE && lo <= k[i + 1]) {
+                continue;
             }
-        }
-        self.length_walk(lo, hi)
-    }
-
-    /// Solves `length(x, u) = target` for `u` between `x` and `end` (one piece, travelled in
-    /// direction `dir`) by safeguarded Newton iteration on the accumulated length.
-    fn solve_in_piece(
-        &self,
-        x: f64,
-        end: f64,
-        dir: f64,
-        target: f64,
-        piece: f64,
-        tol: f64,
-    ) -> Result<f64, EvalError> {
-        // Work in the distance `s` from `x` along `dir`; g(s) = length(x, x + dir·s) − target.
-        let (mut s_lo, mut s_hi) = (0.0, (end - x) * dir);
-        let frac = if piece > 0.0 {
-            (target / piece).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let mut s = s_hi * frac;
-        let length = |a: f64, b: f64| -> Result<f64, EvalError> {
-            let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-            self.piece_length(lo, hi)
-        };
-        let mut g = length(x, x + dir * s)? - target;
-        for _ in 0..100 {
-            if g.abs() <= tol {
+            if hi < k[i] {
                 break;
             }
-            if g < 0.0 {
-                s_lo = s;
+            let a = k[i].max(lo);
+            let b = k[i + 1].min(hi);
+            let (is_first, is_last) = (first_special == Some(i), last_special == Some(i));
+            if is_first || is_last {
+                let mut f = |t: f64| ev.speed(t);
+                total += if is_first && is_last {
+                    0.0 + adaptive_from_end(&mut f, (hi + lo) * 0.5, hi, r1)
+                } else if is_first {
+                    0.0
+                } else {
+                    adaptive_from_end(&mut f, a, b, r1)
+                };
+                continue;
+            }
+            let piece = if (last - hi).abs() < KNOT_TOLERANCE && (b - hi).abs() < KNOT_TOLERANCE {
+                let end = b - KNOT_TOLERANCE;
+                let r = romberg(|t| ev.speed(t), a, end, tol);
+                r + ev.speed(end) * KNOT_TOLERANCE
             } else {
-                s_hi = s;
-            }
-            let speed = self.evaluate(x + dir * s, 1)?.d1.length();
-            let mut next = if speed > 0.0 { s - g / speed } else { f64::NAN };
-            if !(next > s_lo && next < s_hi) {
-                next = 0.5 * (s_lo + s_hi);
-            }
-            if next == s || s_hi - s_lo <= f64::EPSILON * s_hi.abs().max(x.abs()).max(1.0) {
-                break;
-            }
-            let step = length(x + dir * s, x + dir * next)?;
-            g += if next > s { step } else { -step };
-            s = next;
-        }
-        Ok(x + dir * s)
-    }
-
-    /// Knot-aware inverse arc length: the parameter reached by travelling `length` from
-    /// `from` (negative lengths travel toward smaller parameters).
-    pub(crate) fn parameter_at_arc_length(&self, from: f64, length: f64) -> Result<f64, EvalError> {
-        if !from.is_finite() || !length.is_finite() {
-            return Err(EvalError::NonFinite);
-        }
-        self.evaluate(from, 0)?;
-        if length == 0.0 {
-            return Ok(from);
-        }
-        let dir = length.signum();
-        let mut target = length.abs();
-        let tol = ARC_LENGTH_TOLERANCE * target.max(1.0);
-        let range = self.parameter_range();
-        let mut x = from;
-        if let Some(period) = self.period() {
-            let one = self.length_walk(range.start, range.end)?;
-            if one > 0.0 && target >= one {
-                let whole = (target / one).floor();
-                x += dir * whole * period;
-                target -= whole * one;
-                if target <= tol {
-                    return Ok(x);
-                }
-            }
-        }
-        let bound = match self.period() {
-            Some(_) => f64::INFINITY * dir,
-            None if dir > 0.0 => range.end,
-            None => range.start,
-        };
-        let mut travelled = 0.0;
-        loop {
-            if (bound - x) * dir <= 0.0 {
-                if target - travelled <= tol {
-                    return Ok(bound);
-                }
-                return Err(EvalError::ParameterOutOfRange { parameter: bound });
-            }
-            let next = if dir > 0.0 {
-                self.next_breakpoint(x, dir).min(bound)
-            } else {
-                self.next_breakpoint(x, dir).max(bound)
+                romberg(|t| ev.speed(t), a, b, tol)
             };
-            let (lo, hi) = if x <= next { (x, next) } else { (next, x) };
-            let piece = self.piece_length(lo, hi)?;
-            if travelled + piece >= target - tol {
-                return self.solve_in_piece(x, next, dir, target - travelled, piece, tol);
+            total += piece;
+        }
+        let total = total.abs();
+        if to < from { -total } else { total }
+    }
+
+    /// The end spans of a rational curve whose end weight is small against its neighbour's.
+    ///
+    /// With more than two weights, `r0 = w₀ / w₁` and `r1 = w_(n−1) / w_(n−2)` (stored
+    /// order). The first nonempty span is special when `r0 < 0.1` and
+    /// `21·r0 + K₀ >= from`: it contributes nothing. The last nonempty span is special when
+    /// `r1 < 0.1` and `to >= K_last − 21·r1`: it is integrated by [`adaptive_from_end`] with
+    /// a first panel of width `r1`. Returns the two span indices and `r1`.
+    fn end_weight_spans(&self, from: f64, to: f64) -> (Option<usize>, Option<usize>, f64) {
+        let hw = self.homogeneous_points();
+        let k = self.knots();
+        let n = hw.len();
+        if !self.is_rational() || self.is_periodic() || n <= 2 || k.is_empty() {
+            return (None, None, 1.0);
+        }
+        let mut r0 = hw[0][3] / hw[1][3];
+        let mut r1 = hw[n - 1][3] / hw[n - 2][3];
+        let last = k[k.len() - 1];
+        if END_WEIGHT_RATIO < r0 || (r0 * 21.0 + k[0]) < from {
+            r0 = 1.0;
+        }
+        if END_WEIGHT_RATIO < r1 || to < (last - r1 * 21.0) {
+            r1 = 1.0;
+        }
+        let first = (r0 < END_WEIGHT_RATIO).then(|| {
+            let mut i = 0;
+            while i + 1 < k.len() && (k[i + 1] - k[0]).abs() < KNOT_TOLERANCE {
+                i += 1;
             }
-            travelled += piece;
-            x = next;
+            i
+        });
+        let last_span = (r1 < END_WEIGHT_RATIO).then(|| {
+            let mult = k
+                .iter()
+                .rev()
+                .take_while(|&&x| (x - last).abs() < KNOT_TOLERANCE)
+                .count();
+            k.len() - mult - 1
+        });
+        (first, last_span, r1)
+    }
+
+    /// API `getLengthAtParameter`-style arc length between two parameters on the curve.
+    pub(crate) fn arc_length(&self, from: f64, to: f64) -> Result<f64, EvalError> {
+        self.check_on_curve(from)?;
+        self.check_on_curve(to)?;
+        Ok(self.length_with(from, to, POINT_TOLERANCE))
+    }
+
+    /// API `getParameterAtLength`.
+    ///
+    /// A 2D curve returns its end when the length past `from` is shorter than `length`, and
+    /// its start when `length` is below the (non-positive) length back to the start; other
+    /// requests, and every 3D request, go to the solver (see
+    /// [`solve_at_length`](Self::solve_at_length)).
+    pub(crate) fn parameter_at_arc_length(&self, from: f64, length: f64) -> Result<f64, EvalError> {
+        self.check_on_curve(from)?;
+        let r = self.parameter_range();
+        if P::DIM == 2 {
+            if self.length_with(from, r.end, POINT_TOLERANCE) < length {
+                return Ok(r.end);
+            }
+            if length < self.length_with(from, r.start, POINT_TOLERANCE) {
+                return Ok(r.start);
+            }
+        }
+        Ok(self.solve_at_length(from, length))
+    }
+
+    /// The parameter `length` along the curve from `from`, by Newton steps on the arc length
+    /// with bisection.
+    ///
+    /// The bracket is the parameter range (`[from, from + period]` on a periodic curve).
+    /// When the length to its end differs from `length` by less than [`POINT_TOLERANCE`] the
+    /// end is returned, when it falls short by more the result is `0`. Otherwise up to 24
+    /// Newton steps are taken from `from` (clamped into the bracket; three clamps end
+    /// them), then the bracket is bisected on the sign of the remaining length, the Newton
+    /// steps resuming after each bisection, until the bracket is narrower than the length
+    /// resolution `length(bracket)·tol / width`.
+    pub(crate) fn solve_at_length(&self, from: f64, length: f64) -> f64 {
+        let tol = POINT_TOLERANCE;
+        let r = self.parameter_range();
+        let (mut lo, mut hi) = match self.period() {
+            Some(period) => (from, from + period),
+            None => (r.start, r.end),
+        };
+        let d = self.length_with(from, hi, tol) - length;
+        if !(tol <= d) {
+            return if d > -tol { hi } else { 0.0 };
+        }
+        let mut rem = -length;
+        let mut t = from;
+        let mut minw = 0.0;
+        if hi - lo < 0.0 {
+            return hi;
+        }
+        let mut ev = EvalCache::new(self);
+        loop {
+            let mut clamps = 0;
+            let width = hi - lo;
+            for _ in 0..AT_LENGTH_NEWTON_STEPS {
+                if tol > rem.abs() {
+                    return t;
+                }
+                let old = t;
+                let sp = ev.speed(t);
+                if tol > width * sp {
+                    break;
+                }
+                let tn = t - rem / sp;
+                if lo > tn {
+                    t = lo;
+                    clamps += 1;
+                } else {
+                    t = tn;
+                }
+                if t > hi {
+                    t = hi;
+                    clamps += 1;
+                }
+                if clamps > 2 {
+                    t = old;
+                    break;
+                }
+                if t >= old {
+                    rem += self.length_with(old, t, tol);
+                } else {
+                    rem -= self.length_with(t, old, tol);
+                }
+            }
+            let mid = (hi + lo) * 0.5;
+            if minw == 0.0 {
+                let total = self.length_with(lo, hi, 0.1);
+                minw = if width > tol {
+                    (total * tol) / width
+                } else {
+                    tol
+                };
+            }
+            if minw > width {
+                return t;
+            }
+            if mid >= t {
+                rem += self.length_with(t, mid, tol);
+            } else {
+                rem -= self.length_with(mid, t, tol);
+            }
+            t = mid;
+            if rem >= 0.0 {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+            if !((hi - lo) >= minw) {
+                return hi;
+            }
         }
     }
 
-    /// Strokes one Bézier piece into `out` (its start is already there), bisecting until
-    /// every control point lies within `tol` of the chord.
-    fn stroke_bezier(&self, b: &Bezier, tol: f64, depth: u32, out: &mut Vec<P>) {
-        let p = self.degree();
-        let (c0, cp) = (cart(b[0]), cart(b[p]));
-        let deviation = (1..p)
-            .map(|i| distance_to_segment(cart(b[i]), c0, cp))
-            .fold(0.0f64, f64::max);
-        if deviation <= tol || depth >= STROKES_MAX_DEPTH {
-            out.push(P::from_xyz(cp));
+    /// Samples `[from, to]` into `prm` / `pts` with the stroke sampler (see
+    /// [`stroke`](Self::stroke)), evaluating through `ev`.
+    pub(crate) fn sample(
+        ev: &mut EvalCache<'_, P>,
+        from: f64,
+        to: f64,
+        tol: f64,
+        prm: &mut Vec<f64>,
+        pts: &mut Vec<[f64; 3]>,
+    ) {
+        let a = ev.point(from);
+        let b = ev.point(to);
+        prm.push(from);
+        pts.push(a);
+        Self::sample_rec(ev, from, to, a, b, tol, 1, prm, pts);
+        prm.push(to);
+        pts.push(b);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sample_rec(
+        ev: &mut EvalCache<'_, P>,
+        a: f64,
+        b: f64,
+        pa: [f64; 3],
+        pb: [f64; 3],
+        tol: f64,
+        depth: u32,
+        prm: &mut Vec<f64>,
+        pts: &mut Vec<[f64; 3]>,
+    ) {
+        if depth > STROKE_MAX_DEPTH || STROKE_MIN_WIDTH > b - a {
             return;
         }
-        let (l, r) = split_half(b, p);
-        self.stroke_bezier(&l, tol, depth + 1, out);
-        self.stroke_bezier(&r, tol, depth + 1, out);
+        let m = (b + a) * 0.5;
+        let pm = ev.point(m);
+        let mid = [
+            (pa[0] + pb[0]) * 0.5,
+            (pa[1] + pb[1]) * 0.5,
+            (pa[2] + pb[2]) * 0.5,
+        ];
+        let mut flat = distance(pm, mid) < tol;
+        if flat {
+            let t2 = b * STROKE_NEAR + a * STROKE_FAR;
+            let c2 = ev.point(t2);
+            let q2 = [
+                (pa[0] - pb[0]) * STROKE_FAR + pb[0],
+                (pa[1] - pb[1]) * STROKE_FAR + pb[1],
+                (pa[2] - pb[2]) * STROKE_FAR + pb[2],
+            ];
+            flat = distance(c2, q2) < tol;
+        }
+        if flat {
+            let t3 = a * STROKE_NEAR + b * STROKE_FAR;
+            let c3 = ev.point(t3);
+            let q3 = [
+                (pb[0] - pa[0]) * STROKE_FAR + pa[0],
+                (pb[1] - pa[1]) * STROKE_FAR + pa[1],
+                (pb[2] - pa[2]) * STROKE_FAR + pa[2],
+            ];
+            flat = distance(c3, q3) < tol;
+        }
+        if flat {
+            return;
+        }
+        Self::sample_rec(ev, a, m, pa, pm, tol, depth + 1, prm, pts);
+        prm.push(m);
+        pts.push(pm);
+        Self::sample_rec(ev, m, b, pm, pb, tol, depth + 1, prm, pts);
     }
 
-    /// Polyline from `from` to `to` (either order) whose chords deviate from the curve by at
-    /// most `tolerance`, certified per Bézier piece. `out` is cleared and receives both end
-    /// points; a jump inside the range appears as a segment between its two sides.
+    /// API `getStrokes`: a polyline from `from` to `to`.
+    ///
+    /// The interval is bisected recursively (at most 20 levels, never below a width of
+    /// `1e-9`). A part is kept as one chord when the curve point at its middle and at the
+    /// fractions 0.31026… from either end lie strictly within `tolerance` of the matching
+    /// points of the chord; otherwise it is split at its middle. The points are the start,
+    /// the split points in parameter order and the end.
     pub(crate) fn stroke(
         &self,
         from: f64,
@@ -317,42 +472,17 @@ impl<P: ControlPoint> NurbsCurve<P> {
         tolerance: f64,
         out: &mut Vec<P>,
     ) -> Result<(), EvalError> {
-        if tolerance.is_nan() || tolerance <= 0.0 {
+        self.check_on_curve(from)?;
+        self.check_on_curve(to)?;
+        if tolerance <= 0.0 {
             return Err(EvalError::InvalidTolerance);
         }
-        let start = self.evaluate(from, 0)?.point;
-        let end = self.evaluate(to, 0)?.point;
+        let mut ev = EvalCache::new(self);
+        let mut prm = Vec::new();
+        let mut pts = Vec::new();
+        Self::sample(&mut ev, from, to, tolerance, &mut prm, &mut pts);
         out.clear();
-        if from == to {
-            out.push(start);
-            return Ok(());
-        }
-        let (lo, hi) = if from <= to { (from, to) } else { (to, from) };
-        out.push(if from <= to { start } else { end });
-        let mut x = lo;
-        while x < hi {
-            let next = self.next_breakpoint(x, 1.0).min(hi);
-            let (span, a, b) = self.piece_span(x, next);
-            let bz = self.bezier(span, a, b);
-            // Across a jump, connect the two sides.
-            let first = P::from_xyz(cart(bz[0]));
-            if out
-                .last()
-                .is_some_and(|&l| l.distance_to(first) > tolerance)
-            {
-                out.push(first);
-            }
-            self.stroke_bezier(&bz, tolerance, 0, out);
-            x = next;
-        }
-        // The public end point (right-hand value at a jump or wrapped seam).
-        let last = if from <= to { end } else { start };
-        if out.last().is_some_and(|&l| l.distance_to(last) > tolerance) {
-            out.push(last);
-        }
-        if from > to {
-            out.reverse();
-        }
+        out.extend(pts.into_iter().map(P::from_xyz));
         Ok(())
     }
 }

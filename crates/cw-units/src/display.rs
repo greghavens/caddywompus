@@ -247,8 +247,12 @@ pub fn default_length_units(
 /// collapsed to `^n`, normalized spacing.
 ///
 /// # Errors
-/// Parse errors of the unit string.
+/// [`UnitError::InvalidArgument`] (API code 3) for empty text, which names no unit here;
+/// parse errors of the unit string.
 pub fn format_units(units: &str, out: &mut String) -> Result<(), UnitError> {
+    if units.is_empty() {
+        return Err(UnitError::InvalidArgument);
+    }
     let u = parse_unit(units)?;
     let _ = u.write_canonical(out);
     Ok(())

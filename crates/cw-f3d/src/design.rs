@@ -12,8 +12,8 @@
 //! The body follows and runs to the next record. For objects with a secondary-index entry the
 //! body is split: the application part comes first, then, at the secondary offset, an embedded
 //! base section with its own header (the tag of the core ancestor type, the same id and root
-//! name) followed by the core part. The per-member encoding of bodies is not specified here:
-//! bodies are opaque bytes and are written back exactly.
+//! name) followed by the core part. Bodies are kept as bytes and written back exactly;
+//! [`crate::typed`] decodes them member by member.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -32,7 +32,8 @@ const BULK: &str = "BulkStream.dat";
 pub struct RecordHeader<'d> {
     /// The tag's digits as stored.
     pub tag_text: &'d [u8],
-    /// The tag's value.
+    /// The tag's value; 0 for an empty tag, which names no type (Fusion skips such an
+    /// object; [`Design::check`] reports it).
     pub tag: u32,
     /// Object id.
     pub id: u64,
@@ -47,8 +48,8 @@ impl<'d> RecordHeader<'d> {
     ///
     /// # Errors
     ///
-    /// [`F3dError::Truncated`], or [`F3dError::Invalid`] for a tag that is not a decimal number
-    /// that fits in 32 bits.
+    /// [`F3dError::Truncated`], or [`F3dError::Invalid`] for a non-empty tag that is not a
+    /// decimal number that fits in 32 bits (Fusion reports such a file as corrupt).
     pub fn parse(data: &'d [u8], offset: usize) -> Result<Self> {
         let mut r = Reader::at(data, offset, BULK);
         let tag_text = r.narrow_bytes()?;
@@ -87,7 +88,10 @@ impl<'d> RecordHeader<'d> {
 }
 
 fn parse_tag(text: &[u8]) -> Option<u32> {
-    if text.is_empty() || !text.iter().all(u8::is_ascii_digit) {
+    if text.is_empty() {
+        return Some(0);
+    }
+    if !text.iter().all(u8::is_ascii_digit) {
         return None;
     }
     std::str::from_utf8(text).ok()?.parse().ok()
@@ -325,6 +329,16 @@ impl<'a> Design<'a> {
         Self::from_parts(MetaStream::parse(meta)?, bulk)
     }
 
+    /// Parse the two streams of a segment in a sub-asset of `asset_type`, with that asset
+    /// type's build refusals ([`MetaStream::parse_in`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::parse`].
+    pub fn parse_in(meta: &[u8], bulk: Cow<'a, [u8]>, asset_type: &[u8]) -> Result<Self> {
+        Self::from_parts(MetaStream::parse_in(meta, asset_type)?, bulk)
+    }
+
     /// Combine a parsed `MetaStream.dat` with the `BulkStream.dat` bytes it indexes.
     ///
     /// # Errors
@@ -356,9 +370,27 @@ impl<'a> Design<'a> {
     /// repeat the record's root name. A segment built without error satisfies [`Self::check`].
     pub fn build(
         header: MetaHeader,
+        types: Vec<TypeEntry>,
+        records: &[RecordData<'_>],
+        next_object_id: u64,
+    ) -> Result<Design<'static>> {
+        Self::build_over(header, types, records, next_object_id, &[])
+    }
+
+    /// Write a segment from its records over the stream it was loaded from, as Fusion re-saves
+    /// a loaded segment: the new stream is written into a buffer as long as `loaded`, so when
+    /// the records are shorter the stream keeps that length, and the bytes past the records are
+    /// those of `loaded` at the same offsets. Building over an empty stream is [`Self::build`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::build`].
+    pub fn build_over(
+        header: MetaHeader,
         mut types: Vec<TypeEntry>,
         records: &[RecordData<'_>],
         next_object_id: u64,
+        loaded: &[u8],
     ) -> Result<Design<'static>> {
         let invalid = |detail: String| F3dError::invalid(BULK, None, detail);
         let hierarchy = TypeHierarchy::new(&types)?;
@@ -437,6 +469,9 @@ impl<'a> Design<'a> {
                 bulk.extend_from_slice(&s.data);
             }
         }
+        if let Some(rest) = loaded.get(bulk.len()..) {
+            bulk.extend_from_slice(rest);
+        }
         if previous.is_some_and(|max| next_object_id <= max) {
             return Err(F3dError::invalid(
                 BULK,
@@ -451,9 +486,10 @@ impl<'a> Design<'a> {
             primary,
             secondary,
             next_object_id,
-            // The 2707 grammar stores a trailer table; set it via [`Design::meta_mut`] when
-            // building with a 2707 header.
-            trailer: None,
+            // Cross references and migrators are set via [`Design::meta_mut`] for a revision
+            // that stores them.
+            cross_references: Vec::new(),
+            migrators: Vec::new(),
         };
         Design::from_parts(meta, Cow::Owned(bulk))
     }
@@ -892,6 +928,30 @@ fn frame_records(meta: &MetaStream, bulk: &[u8]) -> Result<Vec<Frame>> {
 mod tests {
     use super::*;
 
+    /// An empty tag reads as 0, naming no type, and is not the writer's spelling; a non-empty
+    /// tag that is not decimal is refused.
+    #[test]
+    fn record_tags() {
+        let header = |tag: &[u8]| {
+            let mut out = Vec::new();
+            out.extend_from_slice(&(tag.len() as u32).to_le_bytes());
+            out.extend_from_slice(tag);
+            out.extend_from_slice(&7u64.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out
+        };
+        let empty = header(b"");
+        let h = RecordHeader::parse(&empty, 0).unwrap();
+        assert_eq!((h.tag, h.id, h.type_index()), (0, 7, None));
+        assert!(!h.tag_is_canonical());
+        let ok = header(b"385");
+        let h = RecordHeader::parse(&ok, 0).unwrap();
+        assert_eq!((h.tag, h.type_index()), (385, Some(129)));
+        assert!(h.tag_is_canonical());
+        assert!(RecordHeader::parse(&header(b"38x"), 0).is_err());
+        assert!(RecordHeader::parse(&header(b"99999999999"), 0).is_err());
+    }
+
     fn types() -> Vec<TypeEntry> {
         let t = |id: &str, parent: &str, module: &str| TypeEntry {
             id: id.into(),
@@ -950,6 +1010,27 @@ mod tests {
             again.record_at_offset(r.offset as usize + 3).unwrap().id(),
             4
         );
+    }
+
+    #[test]
+    fn building_over_a_longer_stream_keeps_its_length_and_tail() {
+        let plain = Design::build(MetaHeader::design(1), types(), &records(), 7).unwrap();
+        let n = plain.bulk().len();
+        // A stream longer than the records: the rebuilt one keeps its length, and the bytes
+        // past the records are the loaded stream's at the same offsets.
+        let mut loaded = vec![0xEE; n];
+        loaded.extend_from_slice(b"tail");
+        let over =
+            Design::build_over(MetaHeader::design(1), types(), &records(), 7, &loaded).unwrap();
+        assert_eq!(&over.bulk()[..n], plain.bulk());
+        assert_eq!(&over.bulk()[n..], b"tail");
+        // The last record runs to the end of the stream, as the reader frames it.
+        let last = over.records().last().unwrap();
+        assert!(last.bytes.ends_with(b"tail"));
+        // A shorter loaded stream changes nothing.
+        let short = Design::build_over(MetaHeader::design(1), types(), &records(), 7, &loaded[..3])
+            .unwrap();
+        assert_eq!(short.bulk(), plain.bulk());
     }
 
     #[test]

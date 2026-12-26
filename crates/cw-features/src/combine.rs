@@ -6,7 +6,7 @@
 // stores and the feature readback surface (the §10 member tables + the §28
 // member listing).
 //
-// Modelled exactly from the ground truth:
+// The behaviour modelled:
 //
 // - §10 (collection): `item`, `count`, `createInput(targetBody, toolBodies)`,
 //   `add(input)`, `itemByName`. `createInput`: a null target body fails with
@@ -67,24 +67,25 @@
 //    setters, after the gate on the feature side (U-CB1; §24.7's general rule:
 //    edits run the roll-back gate first).
 //
-// Divergences from the original (deliberate, recorded):
+// 4. An empty (non-null) tool collection is accepted by `createInput`; `add`
+//    rejects it with code 3 and creates no feature.
 //
-// - An empty (non-null) tool collection is accepted at `createInput`/`add`:
-//   §10's prose says "one or more tool bodies" but the settled behaviour list
-//   fixes only the null checks; the ground truth is silent on the empty
-//   collection — CF-74.
+// Model-layer notes:
+//
 // - The input's `targetBody` has no null representation in the model layer
-//   (the typed `BodyId`); the constructor's zero-init value is `BodyId(0)`
-//   (the pipe CF-62 constructor precedent). The API's null target fails
+//   (the typed `BodyId`); the constructor's zero-init value is `BodyId(0)`.
+//   The API's null target fails
 //   `createInput` with code 3 — modelled by `create_input_raw`.
 // - `isNewComponent` "not supported inside a base feature" is unmodelled: the
 //   base-feature edit state is not modelled at this layer (the pipe/split
 //   l.138 precedent), so the constraint has no surface to run on.
 
+use crate::body_ops::{BodyOutcome, InputSnapshot, apply_outcome, boolean, lumps};
 use crate::component::Component;
 use crate::error::{FeatureError, record_feature_error};
 use crate::extrude::FeatureOperations;
-use crate::feature::{Feature, FeatureClass, FeatureId};
+use crate::feature::{Feature, FeatureClass, FeatureHealthState, FeatureId};
+use cw_brep::{BRepBody, BooleanType};
 use cw_topology::BodyId;
 
 // ---------------------------------------------------------------------------
@@ -114,8 +115,7 @@ impl Default for CombineFeatureInput {
         Self {
             // The constructor zero-inits the fields (§10):
             // operation 0 = Join, both flags false. The target body comes from
-            // createInput; BodyId(0) is the zero-init value (the pipe CF-62
-            // precedent).
+            // createInput; BodyId(0) is the zero-init value.
             target_body: BodyId::new(0),
             tool_bodies: Vec::new(),
             operation: FeatureOperations::default(),
@@ -155,8 +155,8 @@ impl CombineFeatureInput {
     }
 
     /// `toolBodies(value)` (§10): a null collection fails with code 3. An
-    /// empty (non-null) collection is accepted (the ground truth is silent —
-    /// CF-74).
+    /// empty (non-null) collection is accepted here; `add` rejects it with
+    /// code 3.
     pub fn set_tool_bodies(&mut self, bodies: Option<Vec<BodyId>>) -> Result<(), FeatureError> {
         let Some(bodies) = bodies else {
             return Err(FeatureError::NullArgument("toolBodies"));
@@ -250,6 +250,8 @@ pub struct CombineState {
     operation: FeatureOperations,
     is_new_component: bool,
     is_keep_tool_bodies: bool,
+    /// The target and tool geometry at the feature's timeline position.
+    inputs: InputSnapshot,
 }
 
 impl CombineState {
@@ -261,6 +263,7 @@ impl CombineState {
             operation: input.operation,
             is_new_component: input.is_new_component,
             is_keep_tool_bodies: input.is_keep_tool_bodies,
+            inputs: InputSnapshot::default(),
         }
     }
 
@@ -489,6 +492,129 @@ fn mark_recompute(comp: &mut Component, id: FeatureId) {
     if let Some(f) = comp.feature_mut(id) {
         f.recompute_pending = true;
     }
+    recompute_combine(comp, id);
+}
+
+/// Recomputes a combine after an edit (the marker sits before it, so its
+/// inputs are the captured ones): the inputs are put back and the combine
+/// runs again. A combine that no longer builds keeps its inputs and is
+/// marked failed.
+fn recompute_combine(comp: &mut Component, id: FeatureId) {
+    let Some(state) = comp.combine_state(id).cloned() else {
+        return;
+    };
+    if state.inputs.is_empty() {
+        return;
+    }
+    state.inputs.restore(comp, id);
+    let planned = plan_combine(
+        &state.inputs,
+        state.target_body,
+        &state.tool_bodies,
+        state.operation,
+        state.is_keep_tool_bodies,
+        state.is_new_component,
+    );
+    match planned {
+        Ok(Some(outcome)) => {
+            let _ = apply_outcome(
+                comp,
+                id,
+                outcome,
+                FeatureHealthState::HealthyFeatureHealthState,
+                String::new(),
+            );
+        }
+        Ok(None) => {}
+        Err(err) => {
+            comp.set_result_bodies(id, Vec::new());
+            if let Some(f) = comp.feature_mut(id) {
+                f.compute_health = FeatureHealthState::ErrorFeatureHealthState;
+                f.error_or_warning_message = err.message();
+            }
+        }
+    }
+}
+
+/// The status of a combine that leaves no body.
+const NOTHING_LEFT: &str = "the combine leaves no body";
+
+/// The combine compute: the target joined with every tool in turn, cut by
+/// every tool in turn, or intersected with the union of the tools. A result
+/// in disconnected pieces becomes one body per piece, the first keeping the
+/// target's identity (with a new component, every piece is a new body there
+/// and the target stays as it was). The tools are consumed unless kept.
+/// `None` when a body has no registered geometry (the handle-only model).
+///
+/// # Errors
+/// Code 3 when nothing is left (a cut that removes the whole target, an
+/// intersection of bodies that share no volume); code 2 when the kernel
+/// Boolean cannot handle the operands.
+pub(crate) fn plan_combine(
+    inputs: &InputSnapshot,
+    target: BodyId,
+    tools: &[BodyId],
+    operation: FeatureOperations,
+    keep_tools: bool,
+    new_component: bool,
+) -> Result<Option<BodyOutcome>, FeatureError> {
+    let Some(target_geometry) = inputs.body(target) else {
+        return Ok(None);
+    };
+    let tool_bodies: Vec<BodyId> = tools.iter().copied().filter(|t| *t != target).collect();
+    let mut tool_geometry: Vec<&BRepBody> = Vec::with_capacity(tool_bodies.len());
+    for t in &tool_bodies {
+        match inputs.body(*t) {
+            Some(g) => tool_geometry.push(g),
+            None => return Ok(None),
+        }
+    }
+    let nothing_left = || FeatureError::RequestFailed(NOTHING_LEFT);
+    let result: BRepBody = match operation {
+        FeatureOperations::CutFeatureOperation => {
+            let mut acc = target_geometry.clone();
+            for tool in &tool_geometry {
+                acc = boolean(&acc, tool, BooleanType::Difference)?.ok_or_else(nothing_left)?;
+            }
+            acc
+        }
+        FeatureOperations::IntersectFeatureOperation => {
+            let mut tools_union: Option<BRepBody> = None;
+            for tool in &tool_geometry {
+                tools_union = Some(match tools_union {
+                    None => (*tool).clone(),
+                    Some(acc) => {
+                        boolean(&acc, tool, BooleanType::Union)?.ok_or_else(nothing_left)?
+                    }
+                });
+            }
+            match tools_union {
+                None => target_geometry.clone(),
+                Some(u) => boolean(target_geometry, &u, BooleanType::Intersection)?
+                    .ok_or_else(nothing_left)?,
+            }
+        }
+        _ => {
+            let mut acc = target_geometry.clone();
+            for tool in &tool_geometry {
+                acc = boolean(&acc, tool, BooleanType::Union)?.ok_or_else(nothing_left)?;
+            }
+            acc
+        }
+    };
+    let pieces = lumps(&result);
+    let mut outcome = BodyOutcome {
+        new_component,
+        ..BodyOutcome::default()
+    };
+    for (i, piece) in pieces.into_iter().enumerate() {
+        let id = (i == 0 && !new_component).then_some(target);
+        outcome.bodies.push((id, piece));
+    }
+    if !keep_tools {
+        outcome.removed = tool_bodies;
+    }
+    Ok(Some(outcome))
 }
 
 // ---------------------------------------------------------------------------
@@ -620,12 +746,50 @@ fn create_combine(
     comp: &mut Component,
     input: &mut CombineFeatureInput,
 ) -> Result<Option<FeatureId>, FeatureError> {
+    // The target base feature is checked before anything else, on direct and
+    // parametric designs alike.
+    if let Some(target) = input.target_base_feature {
+        comp.check_target_base_feature(target)?;
+        // Inside a base-feature edit the combine runs as a direct operation
+        // and creates no timeline feature.
+        return Ok(None);
+    }
     if !comp.is_parametric_component() {
         return Ok(None);
     }
     // §3.5: a target or tool body an active Remove has removed is absent in
     // the current timeline state (code 3).
     comp.check_body_inputs(std::iter::once(&input.target_body).chain(&input.tool_bodies))?;
+    // A combine needs at least one tool body (code 3).
+    if input.tool_bodies.is_empty() {
+        return Err(FeatureError::RequestFailed(
+            "a combine needs at least one tool body",
+        ));
+    }
+
+    // The combine runs as part of the creation: a combine that cannot be
+    // built fails the add and leaves no feature behind.
+    let mut state = CombineState::new(input);
+    let mut bodies = vec![input.target_body];
+    bodies.extend(input.tool_bodies.iter().copied());
+    state.inputs = InputSnapshot::capture(comp, &bodies);
+    let outcome = plan_combine(
+        &state.inputs,
+        state.target_body,
+        &state.tool_bodies,
+        state.operation,
+        state.is_keep_tool_bodies,
+        state.is_new_component,
+    )
+    .map_err(|err| match err {
+        // The reference names the feature the add would have created.
+        FeatureError::RequestFailed(NOTHING_LEFT) => comp.compute_failed(
+            FeatureClass::Combine,
+            "FEATURE_FAILED_TO_CREATE",
+            "Failed to create feature",
+        ),
+        other => other,
+    })?;
 
     let id = comp.add_feature_with_roles(FeatureClass::Combine, &[]);
     if comp.feature(id).is_none() {
@@ -636,8 +800,16 @@ fn create_combine(
 
     // The state copies the request fields (§10: target body, tool bodies,
     // operation, keep-tools and new-component flags).
-    let state = CombineState::new(input);
     comp.set_combine_state(id, state);
+    if let Some(outcome) = outcome {
+        apply_outcome(
+            comp,
+            id,
+            outcome,
+            FeatureHealthState::HealthyFeatureHealthState,
+            String::new(),
+        )?;
+    }
 
     Ok(Some(id))
 }

@@ -44,8 +44,7 @@ fn vectors(c: &mut Criterion) {
 }
 
 fn matrices(c: &mut Criterion) {
-    let r =
-        Matrix4::rotation(0.3, Vector3::new(1.0, 2.0, 3.0), Point3::new(4.0, 5.0, 6.0)).unwrap();
+    let r = Matrix4::rotation(0.3, Vector3::new(1.0, 2.0, 3.0), Point3::new(4.0, 5.0, 6.0));
     let s = Matrix4::rotate_to(Vector3::X, Vector3::new(1.0, 1.0, 1.0), None).unwrap();
     c.bench_function("matrix4/mul", |bn| {
         bn.iter(|| black_box(black_box(r) * black_box(s)))

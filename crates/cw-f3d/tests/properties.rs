@@ -33,7 +33,6 @@ fn modules() -> impl Strategy<Value = ModuleVersions> {
 prop_compose! {
     fn manifest()(
         strings in proptest::collection::vec(wide(), 7),
-        texts in proptest::collection::vec(narrow(), 2),
         build_stamp in any::<u32>(),
         format_constant in proptest::sample::select(vec![
             cw_f3d::manifest::FORMAT_CONSTANT,
@@ -45,24 +44,25 @@ prop_compose! {
         asset_names in proptest::collection::vec(wide(), 0..4),
         reserved in any::<u32>(),
         original_file_name in proptest::option::of(wide()),
-        format_words in proptest::option::of((any::<u32>(), any::<u32>())),
+        build_version in proptest::option::of(any::<u64>()),
         trailing_name in proptest::option::of(wide()),
     ) -> Manifest {
-        // The 2707 grammar always stores the two words and the trailing name; the old grammar
+        // The writer always stores its own container version and type fields, so those are
+        // fixed. The 2707 grammar always stores the build version and the trailing name; the old grammar
         // stores neither, which is what the reader produces for it.
         let is_2707 = format_constant == cw_f3d::manifest::FORMAT_CONSTANT_2707;
         Manifest {
-            container_version: texts[0].clone(),
-            document_type: texts[1].clone(),
-            extension: strings[0].clone(),
-            type_name: strings[1].clone(),
-            type_description: strings[2].clone(),
+            container_version: cw_f3d::manifest::CONTAINER_VERSION.into(),
+            document_type: cw_f3d::manifest::DOCUMENT_TYPE.into(),
+            extension: cw_f3d::manifest::EXTENSION.into(),
+            type_name: cw_f3d::manifest::DOCUMENT_TYPE_NAME.into(),
+            type_description: cw_f3d::manifest::DOCUMENT_TYPE_DESCRIPTION.into(),
             document_id: strings[3].clone(),
             version_id: strings[4].clone(),
             build_stamp,
             format_constant,
-            format_words: if is_2707 {
-                Some(format_words.map_or([0, 0], |(a, b)| [a, b]))
+            build_version: if is_2707 {
+                Some(build_version.unwrap_or(0))
             } else {
                 None
             },
@@ -112,6 +112,7 @@ prop_compose! {
             base_asset_type: texts[1].clone(),
             flag,
             sub_type: texts[2].clone(),
+            physical_change_guid: None,
             dependencies: deps
                 .into_iter()
                 .map(|(kind, asset_id, version_id, flag, value)| Dependency {

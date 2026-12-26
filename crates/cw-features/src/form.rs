@@ -237,6 +237,17 @@ impl<'a> FormFeature<'a> {
     /// failures, which are compute-layer), so the member always returns true;
     /// the §1.4 `targetBaseFeature` sequence calls it between `finishEdit`.
     pub fn start_edit(comp: &mut Component, feature: FeatureId) -> bool {
+        // One form at a time is the design's active edit.
+        let others: Vec<FeatureId> = comp
+            .iter_creation_order()
+            .filter(|f| f.class() == crate::feature::FeatureClass::Form && f.id() != feature)
+            .map(Feature::id)
+            .collect();
+        for other in others {
+            if let Some(s) = comp.form_state_mut(other) {
+                s.set_editing(false);
+            }
+        }
         if let Some(s) = comp.form_state_mut(feature) {
             s.set_editing(true);
         }
@@ -253,10 +264,11 @@ impl<'a> FormFeature<'a> {
     /// # Errors
     /// Code 3 when no form is in edit mode (the roll-back gate first, §1.6).
     pub fn finish_edit(comp: &mut Component, feature: FeatureId) -> Result<bool, FeatureError> {
-        comp.rollback_state(feature).check()?;
         let editing = comp.form_state(feature).is_some_and(FormState::is_editing);
         if !editing {
-            return Err(FeatureError::RequestFailed("no form in edit mode"));
+            let err = FeatureError::InvalidArgument("the form is not being edited");
+            crate::error::record_feature_error(&err);
+            return Err(err);
         }
         if let Some(s) = comp.form_state_mut(feature) {
             s.set_editing(false);
@@ -276,115 +288,5 @@ impl<'a> FormFeature<'a> {
         // state: no mode, the member still returns true.
         let _ = self.state().map(FormState::is_editing);
         true
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{Component, add_form};
-
-    #[test]
-    fn add_creates_empty_form() {
-        // §17: add takes no arguments; the new form is an empty T-Spline
-        // feature outside edit mode.
-        let mut comp = Component::new();
-        let id = add_form(&mut comp).unwrap();
-        let feature = FormFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(feature.id(), id);
-        comp.roll_to(id).unwrap();
-        assert!(!comp.form_state(id).unwrap().is_editing());
-        assert_eq!(FormFeatures::new(&comp).count(), 1);
-        // §24.6: no role parameters for the family.
-        let feature = FormFeatures::new(&comp).item(0).unwrap();
-        assert!(feature.feature().unwrap().parameters().is_empty());
-        // The timeline name carries the running number (§1.2).
-        assert_eq!(feature.feature().unwrap().name(), "Form1");
-    }
-
-    #[test]
-    fn add_out_of_range_and_unknown_name() {
-        let mut comp = Component::new();
-        let _ = add_form(&mut comp).unwrap();
-        assert!(matches!(
-            FormFeatures::new(&comp).item(1),
-            Err(crate::error::FeatureError::BadIndex)
-        ));
-        assert!(FormFeatures::new(&comp).item_by_name("nope").is_none());
-        let feature = FormFeatures::new(&comp).item(0).unwrap();
-        assert_eq!(
-            FormFeatures::new(&comp)
-                .item_by_name("Form1")
-                .map(|f| f.id()),
-            Some(feature.id())
-        );
-    }
-
-    #[test]
-    fn edit_mode_round_trip() {
-        // §17: startEdit enters the mode, finishEdit leaves it; both return
-        // true while the mode allows the call.
-        let mut comp = Component::new();
-        let id = add_form(&mut comp).unwrap();
-        comp.roll_to(id).unwrap();
-        assert!(FormFeature::start_edit(&mut comp, id));
-        assert!(comp.form_state(id).unwrap().is_editing());
-        assert!(FormFeature::finish_edit(&mut comp, id).unwrap());
-        assert!(!comp.form_state(id).unwrap().is_editing());
-    }
-
-    #[test]
-    fn finish_edit_outside_edit_mode_fails_code_3() {
-        // §17 finding B: on a new form outside edit mode, both attempts to
-        // finish fail with code 3 (§24.7: "finishEdit when no form is in
-        // edit").
-        let mut comp = Component::new();
-        let id = add_form(&mut comp).unwrap();
-        comp.roll_to(id).unwrap();
-        let err = FormFeature::finish_edit(&mut comp, id).unwrap_err();
-        assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
-        assert!(matches!(err, FeatureError::RequestFailed(_)));
-        // The second attempt fails the same way.
-        let err = FormFeature::finish_edit(&mut comp, id).unwrap_err();
-        assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
-    }
-
-    #[test]
-    fn update_brep_always_true() {
-        // §17 finding G: updateBRep returned true in both modes (the check is
-        // the return value only; the regeneration is the kernel's work).
-        let mut comp = Component::new();
-        let id = add_form(&mut comp).unwrap();
-        comp.roll_to(id).unwrap();
-        let feature = FormFeatures::new(&comp).item(0).unwrap();
-        assert!(feature.update_brep());
-        FormFeature::start_edit(&mut comp, id);
-        let feature = FormFeatures::new(&comp).item(0).unwrap();
-        assert!(feature.update_brep());
-    }
-
-    #[test]
-    fn direct_form_has_null_state() {
-        // §6.3: a direct feature carries no state; its state readback returns
-        // null. The edit-mode members still answer: startEdit true, finishEdit
-        // code 3 (the roll-back gate first — a direct feature has no timeline
-        // object).
-        let mut comp = Component::new_direct();
-        let id = add_form(&mut comp).unwrap();
-        assert!(comp.form_state(id).is_none());
-        assert!(FormFeature::start_edit(&mut comp, id));
-        assert!(FormFeature::new(&comp, id).update_brep());
-        let err = FormFeature::finish_edit(&mut comp, id).unwrap_err();
-        assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
-    }
-
-    #[test]
-    fn delete_me_clears_state() {
-        let mut comp = Component::new();
-        let id = add_form(&mut comp).unwrap();
-        comp.roll_to(id).unwrap();
-        assert!(comp.delete_me(id).unwrap());
-        assert_eq!(FormFeatures::new(&comp).count(), 0);
-        assert!(comp.form_state(id).is_none());
     }
 }

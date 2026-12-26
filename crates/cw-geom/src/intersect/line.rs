@@ -6,6 +6,7 @@ use cw_math::{Point3, Tolerance, Vector3};
 use crate::conic::Conic;
 use crate::conventions::INTERSECTION_TOLERANCE;
 use crate::curve3d::{Curve3D, InfiniteLine3D, Line3D};
+use crate::error::GeomError;
 use crate::intersect::hits::PointHits;
 use crate::intersect::solve::{
     Cand, Cands, Params, accept, polynomial_candidates, quadratic_candidates,
@@ -91,27 +92,132 @@ fn points(line: &LineRef, params: &Params) -> PointHits {
     out
 }
 
-/// Points where `line` meets the bounded curve `curve`. Fusion's `intersectWithCurve` reports
-/// hits in curve-parameter order (angle 0 first, counter-clockwise on a circle). cw-geom
-/// re-orders the accepted hits by the curve parameter of the hit; hits without a resolvable
-/// curve parameter keep their line order.
-pub(crate) fn line_curve(line: &LineRef, curve: &Curve3D) -> PointHits {
-    let mut cands = Cands::new();
-    if let Some(other) = LineRef::of(curve) {
-        // Closest points of two non-parallel lines; parallel (or overlapping) lines give
-        // nothing. The parameter comes from the cross product of the directions, which keeps
-        // its precision for nearly parallel lines (unlike the normal-equation determinant).
-        let (d1, d2) = (line.dir, other.dir);
-        if d1.is_parallel_to_with(d2, Tolerance::GLOBAL) {
-            return PointHits::new();
-        }
-        let n = d1.cross(d2);
+/// The line parameter where `line` meets `other`, both bounded by their ranges. Crossing lines
+/// meet at their closest points (accepted within the intersection tolerance). Parallel lines
+/// meet only when they are collinear and their ranges touch at an end within the tolerance;
+/// an overlap of positive length gives nothing.
+fn line_line(line: &LineRef, other: &LineRef) -> Option<f64> {
+    let (d1, d2) = (line.dir, other.dir);
+    if d1.is_parallel_to_with(d2, Tolerance::GLOBAL) {
         let w = other.origin - line.origin;
-        cands.push(Cand {
-            t: w.cross(d2).dot(n) / n.length_squared(),
-            critical: false,
-        });
-    } else if let Curve3D::Nurbs(c) = curve {
+        let len2 = d1.length_squared();
+        let s0 = w.dot(d1) / len2;
+        if (w - d1 * s0).length() > INTERSECTION_TOLERANCE {
+            return None;
+        }
+        // The other line's range in this line's parameter.
+        let k = d2.dot(d1) / len2;
+        let (a, b) = (s0 + k * other.lo, s0 + k * other.hi);
+        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        let (lo, hi) = (a.max(line.lo), b.min(line.hi));
+        let slack = INTERSECTION_TOLERANCE / d1.length().max(f64::MIN_POSITIVE);
+        if lo.is_nan() || hi.is_nan() || lo > hi + slack || (hi - lo) > slack {
+            return None;
+        }
+        return Some(0.5 * (lo + hi));
+    }
+    // The parameter comes from the cross product of the directions, which keeps its
+    // precision for nearly parallel lines (unlike the normal-equation determinant).
+    let n = d1.cross(d2);
+    let w = other.origin - line.origin;
+    let t = w.cross(d2).dot(n) / n.length_squared();
+    let s = w.cross(d1).dot(n) / n.length_squared();
+    let p = line.point_in_range(t)?;
+    let q = other.point_in_range(s)?;
+    (p.distance_to(q) <= INTERSECTION_TOLERANCE).then_some(t)
+}
+
+/// Appends `p` unless a point within the intersection tolerance is already there.
+fn push_merged(out: &mut PointHits, p: Point3) {
+    if !out
+        .iter()
+        .any(|q| q.distance_to(p) <= INTERSECTION_TOLERANCE)
+    {
+        out.push(p);
+    }
+}
+
+/// Line × polyline, segment by segment in the polyline's order.
+///
+/// A hit lies at a joint when it is within the tolerance of its segment's start point and in
+/// the first half of the segment (the joint with the previous segment), or within the
+/// tolerance of its end point and in the second half (the joint with the next segment). The
+/// first and last segments are neighbours only when the polyline closes within the
+/// tolerance. Hits are taken in order; each hit at a joint removes every later hit on the
+/// segments meeting there that lies within the tolerance of it, and its own point is kept.
+fn line_polyline(line: &LineRef, pts: &[Point3]) -> PointHits {
+    let tol2 = INTERSECTION_TOLERANCE * INTERSECTION_TOLERANCE;
+    let segs = pts.len().saturating_sub(1);
+    let mut raw: Vec<(usize, f64, Point3)> = Vec::new();
+    for (i, w) in pts.windows(2).enumerate() {
+        let seg = LineRef {
+            origin: w[0],
+            dir: w[1] - w[0],
+            lo: 0.0,
+            hi: 1.0,
+        };
+        if seg.dir.length_squared() == 0.0 {
+            continue;
+        }
+        let Some(p) = line_line(line, &seg).and_then(|t| line.point_in_range(t)) else {
+            continue;
+        };
+        let t = (p - w[0]).dot(seg.dir) / seg.dir.length_squared();
+        raw.push((i, t, p));
+    }
+    let mut out = PointHits::new();
+    while !raw.is_empty() {
+        let (i, t, p) = raw.remove(0);
+        let (start, end) = (pts[i], pts[i + 1]);
+        let mut lower = i;
+        if p.distance_squared_to(start) <= tol2 && 1.0 - t > t {
+            lower = if i == 0 { segs - 1 } else { i - 1 };
+            if i == 0 && pts[segs].distance_squared_to(start) > tol2 {
+                lower = i;
+            }
+        }
+        let mut upper = i;
+        if p.distance_squared_to(end) <= tol2 && 1.0 - t < t {
+            upper = if i == segs - 1 { 0 } else { i + 1 };
+            if i == segs - 1 && pts[0].distance_squared_to(end) > tol2 {
+                upper = i;
+            }
+        }
+        if lower != i || upper != i {
+            raw.retain(|&(j, _, q)| {
+                !((j == lower || j == upper) && q.distance_squared_to(p) <= tol2)
+            });
+        }
+        out.push(p);
+    }
+    out
+}
+
+/// Points where `line` meets the bounded curve `curve`.
+///
+/// - Another line: the crossing point; collinear lines give the point where their ranges
+///   touch at an end, and nothing when they overlap over a positive length.
+/// - Circle or circular arc: the hits in curve-parameter order (angle 0 first, counter-
+///   clockwise).
+/// - Ellipse, elliptical arc or NURBS curve: the hits in line-parameter order, each the
+///   midpoint of the line point and its closest curve point; a run where the curve lies on
+///   the line gives one point at its start in line order.
+/// - Polyline: one point per segment crossing, in the polyline's order; a crossing at a joint
+///   reported by both segments that meet there is kept once (see `line_polyline`).
+pub(crate) fn line_curve(line: &LineRef, curve: &Curve3D) -> PointHits {
+    if let Some(other) = LineRef::of(curve) {
+        let mut out = PointHits::new();
+        if let Some(p) = line_line(line, &other).and_then(|t| line.point_in_range(t)) {
+            out.push(p);
+        }
+        return out;
+    }
+    if let Curve3D::Polyline(poly) = curve {
+        return line_polyline(line, poly.points());
+    }
+    let mut cands = Cands::new();
+    let circular = matches!(curve, Curve3D::Circle(_) | Curve3D::Arc(_));
+    if let Curve3D::Nurbs(c) = curve {
         crate::intersect::nurbs::line_nurbs_curve(line, c, &mut cands);
     } else if let Some(k) = conic_of(curve) {
         conic_candidates(line, &k, &mut cands);
@@ -121,17 +227,28 @@ pub(crate) fn line_curve(line: &LineRef, curve: &Curve3D) -> PointHits {
         None => f64::INFINITY,
     });
     let mut out = points(line, &params);
-    out.as_mut_slice().sort_by(|a, b| {
-        let (pa, pb) = (
-            curve.parameter_at_point(*a).ok(),
-            curve.parameter_at_point(*b).ok(),
-        );
-        match (pa, pb) {
-            (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal),
-            _ => std::cmp::Ordering::Equal,
-        }
-    });
-    out
+    if circular {
+        out.as_mut_slice().sort_by(|a, b| {
+            let (pa, pb) = (
+                curve.parameter_at_point(*a).ok(),
+                curve.parameter_at_point(*b).ok(),
+            );
+            match (pa, pb) {
+                (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal),
+                _ => std::cmp::Ordering::Equal,
+            }
+        });
+        return out;
+    }
+    let mut mid = PointHits::new();
+    for &p in out.iter() {
+        let q = curve
+            .parameter_at_point(p)
+            .and_then(|t| curve.point_at(t))
+            .unwrap_or(p);
+        push_merged(&mut mid, p.midpoint(q));
+    }
+    mid
 }
 
 /// Candidate line parameters where the line meets the conic's full curve.
@@ -181,12 +298,145 @@ fn conic_candidates(line: &LineRef, k: &Conic<Point3>, cands: &mut Cands) {
     }
 }
 
+/// The overlap of `line` with an analytic surface it lies on, as the line-parameter interval
+/// of the overlap: a plane or cylinder containing the line holds all of it, a cone holds the
+/// part of a generator from the apex on the side of the cone. `None` when the line does not
+/// lie on the surface.
+fn analytic_overlap(line: &LineRef, surface: &Surface) -> Option<(f64, f64)> {
+    let len = line.dir.length();
+    let u = line.dir / len;
+    let all = (f64::NEG_INFINITY, f64::INFINITY);
+    match surface {
+        Surface::Plane(p) => {
+            let n = p.unit_normal();
+            (n.is_perpendicular_to_with(u, Tolerance::GLOBAL)
+                && n.dot(line.origin - p.origin()).abs() <= INTERSECTION_TOLERANCE)
+                .then_some(all)
+        }
+        Surface::Cylinder(_)
+        | Surface::Cone(_)
+        | Surface::EllipticalCylinder(_)
+        | Surface::EllipticalCone(_) => {
+            let core = match surface {
+                Surface::Cylinder(c) => c.core(),
+                Surface::Cone(c) => c.core(),
+                Surface::EllipticalCylinder(c) => c.core(),
+                Surface::EllipticalCone(c) => c.core(),
+                _ => unreachable!(),
+            };
+            let f = &core.frame;
+            if !core.is_cone() {
+                let d = f.vector_to_local(u);
+                if !Vector3::Z.is_parallel_to_with(d, Tolerance::GLOBAL) {
+                    return None;
+                }
+                return (surface.distance_to(line.origin) <= INTERSECTION_TOLERANCE).then_some(all);
+            }
+            if !core.ka.is_finite() {
+                return None;
+            }
+            let apex = f.world_point(Vector3::new(0.0, 0.0, core.apex_v()));
+            let w = apex - line.origin;
+            if (w - u * w.dot(u)).length() > INTERSECTION_TOLERANCE {
+                return None;
+            }
+            // Through the apex: on the cone when a point one unit along lies on it.
+            let t_apex = w.dot(u) / len;
+            let ahead = apex + u;
+            let behind = apex - u;
+            let tol = INTERSECTION_TOLERANCE;
+            if surface.distance_to(ahead) <= tol {
+                Some((t_apex, f64::INFINITY))
+            } else if surface.distance_to(behind) <= tol {
+                Some((f64::NEG_INFINITY, t_apex))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Hits of `line` on a ruled surface whose major radius is zero.
+///
+/// A cylinder (sine of the half-angle below the normal tolerance) is never met: its
+/// on-surface test divides by the zero major radius. A cone (whichever its minor radius) is
+/// met by a line through its apex (the origin), at the apex: the line passes within the point
+/// tolerance of it, or the sine times its distance from the line is below the normal
+/// tolerance. A generator gives the same single point. Any other line fails: the
+/// intersection runs on the cone's zero-size cross-section and reports an error.
+fn degenerate_cone_apex_hit(line: &LineRef, surface: &Surface) -> Result<PointHits, GeomError> {
+    let core = match surface {
+        Surface::Cone(c) => c.core(),
+        Surface::EllipticalCone(c) => c.core(),
+        _ => return Ok(PointHits::new()),
+    };
+    let resnor = cw_math::tolerance::kernel::resnor();
+    if core.sin_h.is_nan() || core.sin_h.abs() < resnor {
+        return Ok(PointHits::new());
+    }
+    let apex = core.frame.origin;
+    let len2 = line.dir.dot(line.dir);
+    let t = (apex - line.origin).dot(line.dir) / len2;
+    let dist = (line.origin + line.dir * t).distance_to(apex);
+    let through_apex = dist <= INTERSECTION_TOLERANCE || core.sin_h.abs() * dist < resnor;
+    if !through_apex {
+        return Err(GeomError::InternalValidation(
+            "line intersection with a zero-radius cone failed",
+        ));
+    }
+    let mut out = PointHits::new();
+    if line.point_in_range(t).is_some() {
+        out.push(apex);
+    }
+    Ok(out)
+}
+
+/// [`line_surface`] with its failure: a line that misses the apex of a cone whose major
+/// radius is zero.
+pub(crate) fn line_surface_checked(
+    line: &LineRef,
+    surface: &Surface,
+) -> Result<PointHits, GeomError> {
+    if surface.is_degenerate_ruled() {
+        return degenerate_cone_apex_hit(line, surface);
+    }
+    Ok(line_surface(line, surface))
+}
+
 /// Points where `line` meets the (untrimmed) surface, in ascending line parameter.
 ///
 /// Each surface is solved in its own frame along the unit direction of the line, measured
 /// from the point of the line closest to the surface's centre (or axis, or apex), so that a
 /// far-away line origin does not cost the precision of the polynomial coefficients.
+///
+/// A line lying on the surface gives one point, at the low end of the overlap in line order.
+/// An overlap unbounded at both ends starts 10000 cm behind the line's origin; one unbounded
+/// only below starts 20000 cm before its high end.
 pub(crate) fn line_surface(line: &LineRef, surface: &Surface) -> PointHits {
+    if surface.is_degenerate_ruled() {
+        return degenerate_cone_apex_hit(line, surface).unwrap_or_default();
+    }
+    if let Some((a, b)) = analytic_overlap(line, surface) {
+        let (lo, hi) = (a.max(line.lo), b.min(line.hi));
+        let mut out = PointHits::new();
+        if lo <= hi {
+            // An unbounded end of the overlap is replaced by a point on the line, measured by
+            // arc length along the unit direction from the line's origin: with both ends
+            // unbounded the run starts at −10000; with only the low end unbounded it starts
+            // 20000 before the high end.
+            let speed = line.dir.length();
+            let unit = line.dir / speed;
+            let at = |s: f64| line.origin + unit * s;
+            let p = match (lo.is_finite(), hi.is_finite()) {
+                (true, _) => line.origin + line.dir * lo,
+                (false, false) => at(-10000.0),
+                (false, true) => at(hi * speed - 20000.0),
+            };
+            out.push(p);
+        }
+        return out;
+    }
     let len = line.dir.length();
     let u = line.dir / len;
     let mut cands = Cands::new();
@@ -232,8 +482,7 @@ pub(crate) fn line_surface(line: &LineRef, surface: &Surface) -> PointHits {
                 let l = l0 + d * s0;
                 ruled_cylinder_candidates(l, d, a, b, &mut cands);
             } else if core.ka.is_finite() && core.kb.is_finite() {
-                // A non-finite slope (an accepted NaN half-angle) makes the cone unevaluable:
-                // no candidates. Current choice (UNCERTAIN item 6).
+                // A non-finite slope (a NaN half-angle) evaluates to NaN: no candidates.
                 // Closest approach to the apex; x² + q²·y² = (a + ka·z)², q = a/b (1 for a
                 // circular cone).
                 s0 = -(l0 - Vector3::new(0.0, 0.0, core.apex_v())).dot(d);
@@ -319,36 +568,38 @@ fn ruled_cylinder_candidates(l: Vector3, d: Vector3, a: f64, b: f64, cands: &mut
 }
 
 impl Line3D {
-    /// Points where this segment meets `curve` (bounded on both sides), in curve-parameter
-    /// order (Fusion's `intersectWithCurve` reports hits by the curve parameter, not the
-    /// line parameter). Parallel lines and overlapping geometry give no points (see
-    /// [`OVERLAP_REPORTS_NOTHING`](crate::conventions::OVERLAP_REPORTS_NOTHING)); a tangency
-    /// gives one point.
+    /// Points where this segment meets `curve` (bounded on both sides); the order and the
+    /// overlap rules depend on the curve (see `line_curve`). A tangency gives one point.
     #[must_use]
     pub fn intersect_with_curve(&self, curve: &Curve3D) -> PointHits {
         line_curve(&LineRef::segment(self), curve)
     }
 
     /// Points where this segment meets `surface`, in ascending order along the segment.
-    #[must_use]
-    pub fn intersect_with_surface(&self, surface: &Surface) -> PointHits {
-        line_surface(&LineRef::segment(self), surface)
+    ///
+    /// # Errors
+    /// [`GeomError::InternalValidation`] for a cone whose major radius is zero, when the line
+    /// misses its apex.
+    pub fn intersect_with_surface(&self, surface: &Surface) -> Result<PointHits, GeomError> {
+        line_surface_checked(&LineRef::segment(self), surface)
     }
 }
 
 impl InfiniteLine3D {
-    /// Points where this line meets `curve` (bounded where the curve is), in curve-parameter
-    /// order (Fusion's `intersectWithCurve` reports hits by the curve parameter, not the
-    /// line parameter). Rules as [`Line3D::intersect_with_curve`].
+    /// Points where this line meets `curve` (bounded where the curve is). Rules as
+    /// [`Line3D::intersect_with_curve`].
     #[must_use]
     pub fn intersect_with_curve(&self, curve: &Curve3D) -> PointHits {
         line_curve(&LineRef::infinite(self), curve)
     }
 
     /// Points where this line meets `surface`, in ascending parameter order.
-    #[must_use]
-    pub fn intersect_with_surface(&self, surface: &Surface) -> PointHits {
-        line_surface(&LineRef::infinite(self), surface)
+    ///
+    /// # Errors
+    /// [`GeomError::InternalValidation`] for a cone whose major radius is zero, when the line
+    /// misses its apex.
+    pub fn intersect_with_surface(&self, surface: &Surface) -> Result<PointHits, GeomError> {
+        line_surface_checked(&LineRef::infinite(self), surface)
     }
 }
 
@@ -384,9 +635,52 @@ mod tests {
         // Skew lines.
         let d = Line3D::create(p(0.0, -1.0, 1e-6), p(0.0, 1.0, 1e-6)).unwrap();
         assert!(a.intersect_with_curve(&Curve3D::Line(d)).is_empty());
-        // Parallel and overlapping.
+        // Parallel and overlapping: nothing; collinear and touching at an end: that point.
         let e = Line3D::create(p(0.0, 0.0, 0.0), p(3.0, 0.0, 0.0)).unwrap();
         assert!(a.intersect_with_curve(&Curve3D::Line(e)).is_empty());
+        let f = Line3D::create(p(1.0, 0.0, 0.0), p(2.0, 0.0, 0.0)).unwrap();
+        assert_eq!(
+            a.intersect_with_curve(&Curve3D::Line(f)).as_slice(),
+            &[p(1.0, 0.0, 0.0)]
+        );
+        let g = Line3D::create(p(1.0 + 1e-9, 0.0, 0.0), p(2.0, 0.0, 0.0)).unwrap();
+        assert!(a.intersect_with_curve(&Curve3D::Line(g)).is_empty());
+        // A polyline: one point per segment crossing, in the polyline's order.
+        let poly = crate::curve3d::Polyline3D::create(vec![
+            p(0.2, -1.0, 0.0),
+            p(0.2, 1.0, 0.0),
+            p(0.4, -1.0, 0.0),
+        ])
+        .unwrap();
+        let h = a.intersect_with_curve(&Curve3D::Polyline(poly.clone()));
+        assert_eq!(h.len(), 2);
+        assert!(close(h[0], p(0.2, 0.0, 0.0)) && close(h[1], p(0.3, 0.0, 0.0)));
+        let back = Line3D::create(p(1.0, 0.0, 0.0), p(-1.0, 0.0, 0.0)).unwrap();
+        let h = back.intersect_with_curve(&Curve3D::Polyline(poly));
+        assert!(close(h[0], p(0.2, 0.0, 0.0)) && close(h[1], p(0.3, 0.0, 0.0)));
+        // Through a joint: one point, from the earlier segment.
+        let vee = crate::curve3d::Polyline3D::create(vec![
+            p(0.5, 1.0, 0.0),
+            p(0.5, 0.0, 0.0),
+            p(0.7, 1.0, 0.0),
+        ])
+        .unwrap();
+        let h = a.intersect_with_curve(&Curve3D::Polyline(vee));
+        assert_eq!(h.as_slice(), &[p(0.5, 0.0, 0.0)]);
+        // A closed square crossed through two corners: the joint at the closing vertex joins
+        // the last segment to the first, so each corner is reported once.
+        let square = crate::curve3d::Polyline3D::create(vec![
+            p(0.0, 0.0, 0.0),
+            p(1.0, 0.0, 0.0),
+            p(1.0, 1.0, 0.0),
+            p(0.0, 1.0, 0.0),
+            p(0.0, 0.0, 0.0),
+        ])
+        .unwrap();
+        let diag = Line3D::create(p(-1.0, -1.0, 0.0), p(2.0, 2.0, 0.0)).unwrap();
+        let h = diag.intersect_with_curve(&Curve3D::Polyline(square));
+        assert_eq!(h.len(), 2);
+        assert!(close(h[0], p(0.0, 0.0, 0.0)) && close(h[1], p(1.0, 1.0, 0.0)));
     }
 
     #[test]
@@ -414,7 +708,10 @@ mod tests {
         let e = Ellipse3D::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0).unwrap();
         let h = l.intersect_with_curve(&Curve3D::Ellipse(e));
         assert_eq!(h.len(), 2);
-        // Curve-parameter order: eccentric angle 0 (2,0,0) first, then π (−2,0,0).
+        // Ellipses keep line order.
+        assert!(close(h[0], p(-2.0, 0.0, 0.0)) && close(h[1], p(2.0, 0.0, 0.0)));
+        let r = Line3D::create(p(2.0, 0.0, 0.0), p(-2.0, 0.0, 0.0)).unwrap();
+        let h = r.intersect_with_curve(&Curve3D::Ellipse(e));
         assert!(close(h[0], p(2.0, 0.0, 0.0)) && close(h[1], p(-2.0, 0.0, 0.0)));
     }
 
@@ -422,38 +719,53 @@ mod tests {
     fn line_surfaces() {
         let l = InfiniteLine3D::create(p(-5.0, 0.0, 0.0), Vector3::X).unwrap();
         let s = Surface::Sphere(Sphere::create(Point3::ORIGIN, 2.0).unwrap());
-        let h = l.intersect_with_surface(&s);
+        let h = l.intersect_with_surface(&s).unwrap();
         assert_eq!(h.len(), 2);
         assert!(close(h[0], p(-2.0, 0.0, 0.0)) && close(h[1], p(2.0, 0.0, 0.0)));
         let c = Surface::Cylinder(Cylinder::create(Point3::ORIGIN, Vector3::Z, 1.0).unwrap());
-        let h = l.intersect_with_surface(&c);
+        let h = l.intersect_with_surface(&c).unwrap();
         assert!(close(h[0], p(-1.0, 0.0, 0.0)) && close(h[1], p(1.0, 0.0, 0.0)));
-        // Along the axis: nothing.
-        let ax = InfiniteLine3D::create(p(1.0, 0.0, 0.0), Vector3::Z).unwrap();
-        assert!(ax.intersect_with_surface(&c).is_empty());
+        // Along a generator, unbounded both ways: 10000 behind the line's origin.
+        let ax = InfiniteLine3D::create(p(1.0, 0.0, 3.0), Vector3::Z).unwrap();
+        assert_eq!(
+            ax.intersect_with_surface(&c).unwrap().as_slice(),
+            &[p(1.0, 0.0, 3.0 - 10000.0)]
+        );
+        // In a plane: the low end in line order.
+        let xy = Surface::Plane(Plane::create(Point3::ORIGIN, Vector3::Z).unwrap());
+        let seg = Line3D::create(p(0.0, 0.0, 0.0), p(2.0, 0.0, 0.0)).unwrap();
+        assert_eq!(
+            seg.intersect_with_surface(&xy).unwrap().as_slice(),
+            &[p(0.0, 0.0, 0.0)]
+        );
+        let rev = Line3D::create(p(2.0, 0.0, 0.0), p(0.0, 0.0, 0.0)).unwrap();
+        assert_eq!(
+            rev.intersect_with_surface(&xy).unwrap().as_slice(),
+            &[p(2.0, 0.0, 0.0)]
+        );
         let pl = Surface::Plane(Plane::create(p(3.0, 0.0, 0.0), Vector3::X).unwrap());
         assert_eq!(
-            l.intersect_with_surface(&pl).as_slice(),
+            l.intersect_with_surface(&pl).unwrap().as_slice(),
             &[p(3.0, 0.0, 0.0)]
         );
         // Cone widening along +Z from radius 1 at z = 0: the line z = 1 meets it at |x| = 2.
         let k = Surface::Cone(Cone::create(Point3::ORIGIN, Vector3::Z, 1.0, FRAC_PI_4).unwrap());
         let l1 = InfiniteLine3D::create(p(-5.0, 0.0, 1.0), Vector3::X).unwrap();
-        let h = l1.intersect_with_surface(&k);
+        let h = l1.intersect_with_surface(&k).unwrap();
         assert_eq!(h.len(), 2);
         assert!(close(h[0], p(-2.0, 0.0, 1.0)) && close(h[1], p(2.0, 0.0, 1.0)));
         // Below the apex (z = −3) the other nappe does not count.
         let l2 = InfiniteLine3D::create(p(-5.0, 0.0, -3.0), Vector3::X).unwrap();
-        assert!(l2.intersect_with_surface(&k).is_empty());
+        assert!(l2.intersect_with_surface(&k).unwrap().is_empty());
         let t = Surface::Torus(Torus::create(Point3::ORIGIN, Vector3::Z, 3.0, 1.0).unwrap());
-        let h = l.intersect_with_surface(&t);
+        let h = l.intersect_with_surface(&t).unwrap();
         assert_eq!(h.len(), 4);
         for (got, want) in h.iter().zip([-4.0, -2.0, 2.0, 4.0]) {
             assert!(close(*got, p(want, 0.0, 0.0)), "{got:?}");
         }
         // Tangent to the top of the torus: one circle of contact, the line touches at two points.
         let top = InfiniteLine3D::create(p(-5.0, 0.0, 1.0), Vector3::X).unwrap();
-        let h = top.intersect_with_surface(&t);
+        let h = top.intersect_with_surface(&t).unwrap();
         assert_eq!(h.len(), 2);
         assert!(close(h[0], p(-3.0, 0.0, 1.0)) && close(h[1], p(3.0, 0.0, 1.0)));
     }

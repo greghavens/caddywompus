@@ -239,6 +239,12 @@ pub struct Part {
     pub max: Option<f64>,
     /// Home.
     pub home: Option<f64>,
+    /// Axis value at which the part is modelled (`value_as_modelled`, 0 when absent); axis
+    /// motion is measured from it.
+    pub value_as_modelled: f64,
+    /// Fixed frame of the part (`attach_frame`: point, z and x directions), carried by head and
+    /// table parts.
+    pub attach_frame: Option<crate::sim::Frame>,
     /// Spindle.
     pub spindle: Option<SpindleData>,
     /// Tool station.
@@ -480,21 +486,38 @@ fn parse_part(v: &Json, path: &str) -> R<Part> {
     } else {
         None
     };
+    // A rotary part needs both the point and the direction of its axis, and a linear part its
+    // direction: each must be three numbers.
+    let need = |m: &Map<String, Json>, key: &str| -> R<[f64; 3]> {
+        get_triple(m, key, &path)?
+            .ok_or_else(|| MachineFileError::ExpectedTriple(format!("{path}.{key}")))
+    };
     let axis_of_rotation = match m.get("axis_of_rotation").and_then(Json::as_object) {
-        Some(a) => Some((
-            get_triple(a, "point", &path)?.unwrap_or([0.0; 3]),
-            get_triple(a, "direction", &path)?
-                .ok_or_else(|| MachineFileError::ExpectedTriple(format!("{path}.direction")))?,
-        )),
+        Some(a) => Some((need(a, "point")?, need(a, "direction")?)),
+        None if kind == PartType::Rotary => {
+            return Err(MachineFileError::ExpectedTriple(format!(
+                "{path}.axis_of_rotation"
+            )));
+        }
         None => None,
     };
-    if let Some(f) = m.get("attach_frame").and_then(Json::as_object) {
-        let x = get_triple(f, "x_direction", &path)?.unwrap_or([1.0, 0.0, 0.0]);
-        let z = get_triple(f, "z_direction", &path)?.unwrap_or([0.0, 0.0, 1.0]);
-        if crate::sim::Frame::make([0.0; 3], x, z).is_none() {
-            return Err(MachineFileError::AttachFrame(id));
+    let direction = if kind == PartType::Linear {
+        Some(need(m, "direction")?)
+    } else {
+        get_triple(m, "direction", &path)?
+    };
+    let attach_frame = match m.get("attach_frame").and_then(Json::as_object) {
+        Some(f) => {
+            let point = get_triple(f, "point", &path)?.unwrap_or([0.0; 3]);
+            let x = get_triple(f, "x_direction", &path)?.unwrap_or([1.0, 0.0, 0.0]);
+            let z = get_triple(f, "z_direction", &path)?.unwrap_or([0.0, 0.0, 1.0]);
+            Some(
+                crate::sim::Frame::make(point, x, z)
+                    .ok_or_else(|| MachineFileError::AttachFrame(id.clone()))?,
+            )
         }
-    }
+        None => None,
+    };
     let spindle = match m.get("spindle").and_then(Json::as_object) {
         Some(s) => {
             let d = SpindleData {
@@ -588,12 +611,14 @@ fn parse_part(v: &Json, path: &str) -> R<Part> {
         kind,
         name,
         control,
-        direction: get_triple(m, "direction", &path)?,
+        direction,
         axis_of_rotation,
         offset: get_triple(m, "offset", &path)?.unwrap_or([0.0; 3]),
         min: get_num(m, "min", &path)?,
         max: get_num(m, "max", &path)?,
         home: get_num(m, "home", &path)?,
+        value_as_modelled: get_num(m, "value_as_modelled", &path)?.unwrap_or(0.0),
+        attach_frame,
         spindle,
         tool_station,
         turret_index_count,
@@ -1148,6 +1173,15 @@ pub(crate) mod tests {
             with("\"direction\": [0,1,0]", "\"direction\": [0,1]"),
             Err(MachineFileError::ExpectedTriple(_))
         ));
+        // The pivot point of a rotary axis and the direction of a linear axis are required.
+        assert!(matches!(
+            with("\"point\": [0,0,0], \"direction\": [-1", "\"direction\": [-1"),
+            Err(MachineFileError::ExpectedTriple(p)) if p.ends_with(".point")
+        ));
+        assert!(matches!(
+            with("\"direction\": [0,1,0], ", ""),
+            Err(MachineFileError::ExpectedTriple(p)) if p.ends_with(".direction")
+        ));
         assert!(matches!(
             with("\"min\": -300", "\"min\": \"low\""),
             Err(MachineFileError::ExpectedNumber(_))
@@ -1220,5 +1254,27 @@ pub(crate) mod tests {
             MachineDefinition::from_json_text("{"),
             Err(MachineFileError::Syntax(_))
         ));
+    }
+
+    #[test]
+    fn reads_modelled_values_and_attach_frames() {
+        let text = SAMPLE
+            .replace(
+                "\"id\": \"table\", \"type\": \"table\"",
+                "\"id\": \"table\", \"type\": \"table\", \"attach_frame\": {\"point\": [1,2,3], \"x_direction\": [0,2,0], \"z_direction\": [0,0,1]}",
+            )
+            .replace(
+                "\"name\": \"A\", ",
+                "\"name\": \"A\", \"value_as_modelled\": 90, ",
+            );
+        let d = MachineDefinition::from_json_text(&text).unwrap();
+        let part = |id: &str| *d.all_parts().iter().find(|p| p.id == id).unwrap();
+        assert_eq!(part("a").value_as_modelled, 90.0);
+        // A missing key reads as 0.
+        assert_eq!(part("x").value_as_modelled, 0.0);
+        let f = part("table").attach_frame.unwrap();
+        assert_eq!(f.origin, [1.0, 2.0, 3.0]);
+        assert_eq!(f.x, [0.0, 1.0, 0.0]);
+        assert!(part("head").attach_frame.is_none());
     }
 }

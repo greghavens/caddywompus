@@ -8,6 +8,8 @@ cw-math = { path = "../cw-math" }
 cw-geom = { path = "../cw-geom" }
 cw-topology = { path = "../cw-topology" }
 cw-nurbs = { path = "../cw-nurbs" }
+cw-sab = { path = "../cw-sab" }
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 # cw-units / cw-expr are re-added by the step that first uses them (cw-nurbs: the
 # helix wire; unused_dependencies is warn-level, keep the manifest warning-free between
 # steps, as crates/cw-features does).

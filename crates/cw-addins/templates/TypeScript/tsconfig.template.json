@@ -1,0 +1,19 @@
+{
+	"compilerOptions":	{
+		"target":	"ES2022",
+		"module":	"ESNext",
+		"moduleResolution":	"bundler",
+		"strict":	true,
+		"esModuleInterop":	true,
+		"skipLibCheck":	true,
+		"forceConsistentCasingInFileNames":	true,
+		"outDir":	"./dist",
+		"paths":	{
+			"@cw/*":	["<path-to-api-folder>/@cw/*"],
+			"fs":	["<path-to-api-folder>/fs/index.d.ts"],
+			"fs/promises":	["<path-to-api-folder>/fs/promises.d.ts"]
+		}
+	},
+	"include":	["**/*.ts"],
+	"exclude":	["node_modules", "dist"]
+}

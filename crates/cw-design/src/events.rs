@@ -172,11 +172,24 @@ pub struct SubscriptionId(u64);
 
 type Handler = Box<dyn FnMut(&DesignEvent)>;
 
+/// The notice a document sends before it writes a save: a handler may cancel the save
+/// by setting [`DocumentSaving::is_operation_cancelled`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DocumentSaving {
+    /// Whether the save writes a new file (save as).
+    pub is_save_as: bool,
+    /// Set by a handler to cancel the save; once set, later handlers see it set.
+    pub is_operation_cancelled: bool,
+}
+
+type SavingHandler = Box<dyn FnMut(&mut DocumentSaving)>;
+
 /// The subscribers of one design.
 #[derive(Default)]
 pub(crate) struct EventBus {
     next: u64,
     handlers: Vec<(SubscriptionId, Handler)>,
+    saving: Vec<(SubscriptionId, SavingHandler)>,
 }
 
 impl fmt::Debug for EventBus {
@@ -196,11 +209,33 @@ impl EventBus {
         id
     }
 
-    /// Removes a handler; false when it was not subscribed.
+    /// Adds a handler of the saving notice.
+    pub fn subscribe_saving(&mut self, handler: SavingHandler) -> SubscriptionId {
+        let id = SubscriptionId(self.next);
+        self.next += 1;
+        self.saving.push((id, handler));
+        id
+    }
+
+    /// Removes a handler of either kind; false when it was not subscribed.
     pub fn unsubscribe(&mut self, id: SubscriptionId) -> bool {
-        let before = self.handlers.len();
+        let before = self.handlers.len() + self.saving.len();
         self.handlers.retain(|(h, _)| *h != id);
-        self.handlers.len() != before
+        self.saving.retain(|(h, _)| *h != id);
+        self.handlers.len() + self.saving.len() != before
+    }
+
+    /// Sends the saving notice to every saving handler, in subscription order; true when
+    /// a handler cancelled the save.
+    pub fn saving(&mut self, is_save_as: bool) -> bool {
+        let mut notice = DocumentSaving {
+            is_save_as,
+            is_operation_cancelled: false,
+        };
+        for (_, handler) in &mut self.saving {
+            handler(&mut notice);
+        }
+        notice.is_operation_cancelled
     }
 
     /// Delivers events to every handler, in subscription order per event.

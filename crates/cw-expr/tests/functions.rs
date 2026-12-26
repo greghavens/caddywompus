@@ -3,7 +3,7 @@
 mod common;
 
 use common::{close, compile_any, ev, kind};
-use cw_expr::{ErrorKind, Function, NoVariables, set_random_seed};
+use cw_expr::{ErrorKind, Function, NoVariables};
 
 const DEG: f64 = core::f64::consts::PI / 180.0;
 
@@ -55,7 +55,11 @@ fn inverse_trigonometry_returns_angles() {
     close(ev("asin(1 mm / 2 mm)", "deg").unwrap(), 0.5f64.asin());
     assert_eq!(kind("asin(1)", "mm"), ErrorKind::UnitMismatch);
     // Outside the domain.
-    assert_eq!(kind("asin(2)", "deg"), ErrorKind::NonFiniteResult);
+    assert_eq!(kind("asin(2)", "deg"), ErrorKind::OutsideDomain);
+    assert_eq!(kind("acos(-1.5)", "deg"), ErrorKind::OutsideDomain);
+    assert_eq!(kind("acosh(0)", "rad"), ErrorKind::OutsideDomain);
+    assert_eq!(kind("atanh(2)", "rad"), ErrorKind::OutsideDomain);
+    assert_eq!(kind("atanh(1)", "rad"), ErrorKind::NonFiniteResult);
 }
 
 #[test]
@@ -95,19 +99,26 @@ fn rounding_acts_in_the_value_unit() {
 }
 
 #[test]
-fn abs_and_sign_keep_the_unit() {
+fn abs_keeps_the_unit_and_sign_is_unitless() {
     close(ev("abs(-3 mm)", "mm").unwrap(), 0.3);
     assert_eq!(ev("abs(-3)", "").unwrap(), 3.0);
-    close(ev("sign(-3 mm)", "mm").unwrap(), -0.1);
-    close(ev("sign(3 in)", "in").unwrap(), 2.54);
+    // sign is 1 above zero, else 0, with no unit.
+    assert_eq!(ev("sign(-3 mm)", "").unwrap(), 0.0);
+    assert_eq!(ev("sign(3 in)", "").unwrap(), 1.0);
     assert_eq!(ev("sign(0)", "").unwrap(), 0.0);
+    assert_eq!(
+        compile_any("sign(3 in)").unit(),
+        Some(cw_units::ComplexUnit::UNITLESS)
+    );
 }
 
 #[test]
 fn max_and_min() {
-    assert_eq!(ev("max(1; 5; 3)", "").unwrap(), 5.0);
-    assert_eq!(ev("min(1; 5; 3)", "").unwrap(), 1.0);
-    assert_eq!(ev("max(4)", "").unwrap(), 4.0);
+    assert_eq!(ev("max(1; 5)", "").unwrap(), 5.0);
+    assert_eq!(ev("min(1; 5)", "").unwrap(), 1.0);
+    // Exactly two arguments.
+    assert_eq!(kind("max(1; 5; 3)", ""), ErrorKind::FailedToParse);
+    assert_eq!(kind("max(4)", ""), ErrorKind::FailedToParse);
     close(ev("max(1 in; 30 mm)", "mm").unwrap(), 3.0);
     close(ev("min(1 in; 30 mm)", "mm").unwrap(), 2.54);
     assert_eq!(
@@ -126,9 +137,10 @@ fn if_and_logic() {
     assert_eq!(ev("if(not(false); 1; 2)", "").unwrap(), 1.0);
     // Only the chosen branch is evaluated.
     assert_eq!(ev("if(true; 1; 1 / 0)", "").unwrap(), 1.0);
-    assert_eq!(kind("if(false; 1; 1 / 0)", ""), ErrorKind::NonFiniteResult);
-    // Branches must have equivalent units; a bare branch takes the other's unit.
-    close(ev("if(true; 1; 2 in)", "mm").unwrap(), 2.54);
+    assert_eq!(kind("if(false; 1; 1 / 0)", ""), ErrorKind::DivisionByZero);
+    // Branches must have equivalent units; a bare branch takes its own default unit when it
+    // is a length (here the expected millimetre).
+    close(ev("if(true; 1; 2 in)", "mm").unwrap(), 0.1);
     close(ev("if(false; 1; 2 in)", "mm").unwrap(), 5.08);
     // Numbers as conditions: non-zero is true.
     assert_eq!(ev("if(2; 1; 0)", "").unwrap(), 1.0);
@@ -137,19 +149,54 @@ fn if_and_logic() {
     assert_eq!(ev("if(1 > 2; 1; if(2 > 1; 2; 3))", "").unwrap(), 2.0);
 }
 
+/// The C runtime generator's draws from a seed: the state steps as `state * 214013 +
+/// 2531011` and each draw is bits 16 to 30 of the new state, over 32767.
+fn crt_draws(seed: u32, n: usize) -> Vec<f64> {
+    let mut state = seed;
+    (0..n)
+        .map(|_| {
+            state = state.wrapping_mul(214_013).wrapping_add(2_531_011);
+            f64::from((state >> 16) & 0x7fff) / 32767.0
+        })
+        .collect()
+}
+
 #[test]
 fn random_is_in_unit_interval() {
-    set_random_seed(42);
-    let e = compile_any("random()");
-    assert!(e.uses_random());
-    let draws: Vec<f64> = (0..10_000)
-        .map(|_| e.evaluate(&NoVariables).unwrap())
-        .collect();
-    assert!(draws.iter().all(|v| (0.0..1.0).contains(v)));
-    // Spread over the interval, not a constant: every tenth of it is hit about equally.
+    // A fresh thread seeds its generator from the clock (whole seconds) on its first draw.
+    let (before, draws, after) = std::thread::spawn(|| {
+        let secs = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+        };
+        let e = compile_any("random()");
+        assert!(e.uses_random());
+        let before = secs();
+        let draws: Vec<f64> = (0..10_000)
+            .map(|_| e.evaluate(&NoVariables).unwrap())
+            .collect();
+        (before, draws, secs())
+    })
+    .join()
+    .unwrap();
+    // The sequence is the C runtime generator's from the seed of that second.
+    assert!(
+        (before..=after).any(|s| crt_draws(s as u32, draws.len()) == draws),
+        "the draws follow no clock seed between {before} and {after}"
+    );
+    // A whole number from 0 to 32767 over 32767: the interval is closed.
+    assert!(draws.iter().all(|v| (0.0..=1.0).contains(v)));
+    assert!(
+        draws
+            .iter()
+            .all(|v| (v * 32767.0 - (v * 32767.0).round()).abs() < 1e-6)
+    );
+    // Spread over the interval: every tenth of it is hit about equally.
     let mut buckets = [0usize; 10];
     for v in &draws {
-        buckets[(v * 10.0) as usize] += 1;
+        buckets[((v * 10.0) as usize).min(9)] += 1;
     }
     assert!(
         buckets.iter().all(|&n| (800..1200).contains(&n)),
@@ -157,21 +204,14 @@ fn random_is_in_unit_interval() {
     );
     let mean = draws.iter().sum::<f64>() / draws.len() as f64;
     assert!((mean - 0.5).abs() < 0.02, "{mean}");
-    let mut sorted = draws.clone();
-    sorted.sort_by(f64::total_cmp);
-    sorted.dedup();
-    assert_eq!(sorted.len(), draws.len());
-    // A seed makes the sequence reproducible (no other test of this binary draws numbers).
-    set_random_seed(42);
-    let again: Vec<f64> = (0..10_000)
-        .map(|_| e.evaluate(&NoVariables).unwrap())
-        .collect();
-    assert_eq!(again, draws);
     assert!(!compile_any("1 + 2").uses_random());
 }
 
 #[test]
 fn division_by_zero() {
-    assert_eq!(kind("1 / 0", ""), ErrorKind::NonFiniteResult);
+    // A divisor within 1e-8 of zero is a division by zero; modulo by zero is non-finite.
+    assert_eq!(kind("1 / 0", ""), ErrorKind::DivisionByZero);
+    assert_eq!(kind("1 / 1e-9", ""), ErrorKind::DivisionByZero);
+    assert_eq!(ev("1 / 1e-7", "").unwrap(), 1e7);
     assert_eq!(kind("1 % 0", ""), ErrorKind::NonFiniteResult);
 }

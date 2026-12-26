@@ -725,28 +725,47 @@ impl Drawing {
     }
 
     /// The placed geometry (paper mm) of every sketch and symbol instance on a sheet.
-    pub(crate) fn sheet_sketch_geometry(&self, sheet: SheetId) -> DrawingResult<Vec<ViewGeometry>> {
+    /// The sheet's sketch geometry by layer: each sketch on a layer named like the sketch,
+    /// then the placed sketch symbols, each symbol on its own layer
+    /// ([`sketch_symbol_layer`]).
+    pub(crate) fn sheet_sketch_geometry(
+        &self,
+        sheet: SheetId,
+    ) -> DrawingResult<Vec<(String, Vec<ViewGeometry>)>> {
         let s = self.sheet(sheet)?;
         let unit = drawing_length_unit_mm(self.standard());
-        let mut out = Vec::new();
+        let mut out: Vec<(String, Vec<ViewGeometry>)> = Vec::new();
         for k in &s.content.sketches {
-            out.extend(
+            out.push((
+                k.name.clone(),
                 k.entities
                     .iter()
-                    .filter_map(|e| e.geometry(unit, Point2::ORIGIN)),
-            );
+                    .filter_map(|e| e.geometry(unit, Point2::ORIGIN))
+                    .collect(),
+            ));
         }
+        // Placed sketch symbols: each symbol's instances on the layer named after it.
         for i in &s.content.symbol_instances {
             if let Some(def) = self.sketch_symbols.iter().find(|d| d.name == i.symbol) {
-                out.extend(
-                    def.entities
-                        .iter()
-                        .filter_map(|e| e.geometry(unit, i.position)),
-                );
+                let layer = sketch_symbol_layer(&def.name);
+                let geometry = def
+                    .entities
+                    .iter()
+                    .filter_map(|e| e.geometry(unit, i.position));
+                match out.iter_mut().find(|(n, _)| *n == layer) {
+                    Some((_, g)) => g.extend(geometry),
+                    None => out.push((layer, geometry.collect())),
+                }
             }
         }
         Ok(out)
     }
+}
+
+/// The layer (and block) name of a sketch symbol's placed instances.
+#[must_use]
+pub fn sketch_symbol_layer(symbol: &str) -> String {
+    format!("FD_SKETCH_SYMBOL_{symbol}")
 }
 
 #[cfg(test)]
@@ -814,7 +833,12 @@ mod tests {
             d.sketch_geometry_item(&o, SketchGeometryKind::Circle, 1)
                 .is_err()
         );
-        let g = d.sheet_sketch_geometry(s).unwrap();
+        let g: Vec<ViewGeometry> = d
+            .sheet_sketch_geometry(s)
+            .unwrap()
+            .into_iter()
+            .flat_map(|(_, g)| g)
+            .collect();
         assert_eq!(g.len(), 5);
         let ViewGeometry::Arc {
             start_angle,
@@ -864,7 +888,13 @@ mod tests {
             d.rename_sketch_symbol("Sketch Symbol1", "Weld Mark")
                 .unwrap()
         );
-        let g = d.sheet_sketch_geometry(s).unwrap();
+        let layers = d.sheet_sketch_geometry(s).unwrap();
+        assert!(
+            layers
+                .iter()
+                .any(|(n, g)| n == "FD_SKETCH_SYMBOL_Weld Mark" && !g.is_empty())
+        );
+        let g: Vec<ViewGeometry> = layers.into_iter().flat_map(|(_, g)| g).collect();
         let ViewGeometry::Circle { center, radius } = g[0] else {
             panic!()
         };

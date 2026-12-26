@@ -108,6 +108,7 @@ fn synthetic() -> Vec<u8> {
             base_asset_type: "Neutron3DAssetType".into(),
             flag: 0,
             sub_type: "".into(),
+            physical_change_guid: None,
             dependencies: Vec::new(),
             counter: 1,
             extended: None,
@@ -131,7 +132,7 @@ fn synthetic() -> Vec<u8> {
 
 /// A binary body part of about 200 kB.
 fn body_part() -> Vec<u8> {
-    let header = Header::fusion("ASM 227.0.0.0 SYNTH", "", 1, false);
+    let header = Header::fusion("ASM 227.0.0.0 SYNTH", "", 1, false).unwrap();
     let mut w = Writer::for_header(&header).unwrap();
     w.record(
         [&b"asmheader"[..]],
@@ -154,7 +155,7 @@ fn body_part() -> Vec<u8> {
         )
         .unwrap();
     }
-    w.end_marker(header.magic).unwrap();
+    w.end_marker(header.marker_word()).unwrap();
     w.into_inner()
 }
 

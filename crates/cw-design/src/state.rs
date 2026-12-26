@@ -92,6 +92,22 @@ pub(crate) enum EntryData {
         /// The captured position overrides, by occurrence path.
         paths: Vec<(Vec<u64>, Transform)>,
     },
+    /// A user coordinate system feature; its record is in the construction store under
+    /// the same index.
+    Ucs,
+    /// A construction plane, axis or point feature; its record is in the construction
+    /// store under the same index.
+    Construction {
+        /// The kind.
+        kind: crate::construction::ConstructionKind,
+    },
+    /// An assembly object (joint origin, joint, as-built joint, rigid group, motion link,
+    /// tangent relationship or assembly constraint set); its record is in the assembly
+    /// store under the same index.
+    Assembly {
+        /// The kind.
+        kind: crate::assemblies::store::AssemblyKind,
+    },
     /// A timeline group.
     Group {
         /// The group name.
@@ -131,6 +147,9 @@ impl Entry {
             EntryData::Ground { .. } => EntryKind::Ground,
             EntryData::Snapshot { .. } => EntryKind::Snapshot,
             EntryData::Group { .. } => EntryKind::Group,
+            EntryData::Construction { kind } => EntryKind::Construction(*kind),
+            EntryData::Ucs => EntryKind::UserCoordinateSystem,
+            EntryData::Assembly { kind } => EntryKind::Assembly(*kind),
         }
     }
 
@@ -215,8 +234,16 @@ pub(crate) struct EntryResult {
     pub bodies: u32,
     /// The size box of each body, when the compute reported one.
     pub extents: Vec<crate::recompute::BodyExtent>,
+    /// The solid of each body, when the compute reported one (empty when unknown).
+    pub solids: Vec<crate::properties::solid::BodySolid>,
+    /// The exact B-Rep body of each body, when the compute reported one.
+    pub breps: Vec<Option<cw_brep::BRepBody>>,
+    /// The naming tags of the faces and edges of each body, when the compute reported them.
+    pub naming: Vec<Vec<crate::recompute::EntityNaming>>,
     /// How many times the entry was computed.
     pub computations: u64,
+    /// The wall-clock seconds the last compute of the entry took.
+    pub compute_seconds: f64,
 }
 
 /// The running numbers of default names.
@@ -302,6 +329,10 @@ pub(crate) struct State {
     pub op_digest: u64,
     /// The number of operations applied.
     pub op_count: u64,
+    /// The geometric inputs of feature entries, by entry index.
+    pub feature_geometry: BTreeMap<u64, crate::geometry::FeatureGeometry>,
+    /// A process-wide unique number that changes with every applied operation.
+    pub revision: u64,
     /// Light bulbs set on occurrence paths through proxies.
     pub path_bulbs: BTreeMap<Vec<u64>, bool>,
     /// The occurrence paths that are not selectable.
@@ -313,8 +344,38 @@ pub(crate) struct State {
     pub results: HashMap<u64, EntryResult>,
     /// Nodes edited since their last compute.
     pub edited: BTreeSet<Node>,
+    /// The entries the last compute computed, in compute order.
+    pub last_computed: Vec<u64>,
+    /// Whether nodes that project faces are computed as early as their inputs allow.
+    pub compute_earliest_for_project_face: bool,
     pub next_index: u64,
     pub names: NameCounters,
+    /// The construction entities.
+    pub construction: crate::construction::record::ConstructionStore,
+    /// The design analyses.
+    pub analyses: crate::analyses::AnalysisStore,
+    /// The contact sets and contact-analysis flags.
+    pub contacts: crate::assemblies::contact::ContactStore,
+    /// The attributes of design objects.
+    pub attributes: crate::attributes::AttributeStore,
+    /// Materials, appearances and rules.
+    pub assets: crate::assets::AssetStore,
+    /// The geometry of placed sketches and the profile inputs of features.
+    pub sketches: crate::sketch_geometry::SketchStore,
+    /// The fillet and chamfer definitions.
+    pub(crate) blends: crate::blends::BlendStore,
+    /// The named selection sets.
+    pub(crate) selection_sets: crate::selection_sets::SelectionSetStore,
+    /// The configuration tables.
+    pub configs: crate::configurations::table::ConfigStore,
+    /// The joint origins, joints, rigid groups, motion links, tangent relationships and
+    /// assembly constraint sets.
+    pub assemblies: crate::assemblies::store::AssemblyStore,
+    /// The solids of bodies without history that were added with one, by source.
+    pub direct_solids: BTreeMap<u64, crate::properties::solid::BodySolid>,
+    /// The exact B-Rep bodies of bodies without history that were added with one, by
+    /// source.
+    pub direct_breps: BTreeMap<u64, crate::properties::brep::InlineBrep>,
 }
 
 /// Interns a role string for the feature layer, which keeps roles as static strings.
@@ -369,6 +430,12 @@ pub(crate) fn internal_literal(value: f64, role: &str) -> String {
 /// The internal unit of a role: a sketch dimension measures an angle (radians) or a
 /// length (centimetres); every other role is the feature layer's.
 fn param_role_units(role: &str) -> &'static str {
+    if let Some(units) = crate::construction::record::role_internal_unit(role) {
+        return units;
+    }
+    if let Some(units) = crate::assemblies::record::role_unit(role) {
+        return units;
+    }
     match SketchDimensionKind::of_role(role) {
         Some(kind) if kind.is_angle() => "rad",
         Some(_) => "cm",
@@ -459,6 +526,8 @@ impl State {
             root_name: UNSAVED_ROOT_NAME.to_owned(),
             op_digest: 0,
             op_count: 0,
+            feature_geometry: BTreeMap::new(),
+            revision: next_revision(),
             browser_groups: BTreeMap::new(),
             top_groups: BTreeMap::new(),
             group_counters: BTreeMap::new(),
@@ -468,8 +537,22 @@ impl State {
             deps: Vec::new(),
             results: HashMap::new(),
             edited: BTreeSet::new(),
+            last_computed: Vec::new(),
+            compute_earliest_for_project_face: false,
             next_index: 1,
             names: NameCounters::default(),
+            construction: crate::construction::record::ConstructionStore::default(),
+            analyses: crate::analyses::AnalysisStore::default(),
+            contacts: crate::assemblies::contact::ContactStore::default(),
+            attributes: crate::attributes::AttributeStore::default(),
+            configs: crate::configurations::table::ConfigStore::default(),
+            assets: crate::assets::AssetStore::default(),
+            sketches: crate::sketch_geometry::SketchStore::default(),
+            blends: crate::blends::BlendStore::default(),
+            selection_sets: crate::selection_sets::SelectionSetStore::default(),
+            assemblies: crate::assemblies::store::AssemblyStore::default(),
+            direct_solids: BTreeMap::new(),
+            direct_breps: BTreeMap::new(),
         }
     }
 
@@ -553,10 +636,29 @@ impl State {
             EntryData::Occurrence { occurrence } => {
                 self.occurrence_name(*occurrence).unwrap_or_default()
             }
+            EntryData::Ucs => self
+                .construction
+                .ucs
+                .records
+                .get(&entry.index)
+                .map(|r| r.name.clone())
+                .unwrap_or_default(),
+            EntryData::Construction { .. } => self
+                .construction
+                .records
+                .get(&entry.index)
+                .map(|r| r.name.clone())
+                .unwrap_or_default(),
+            EntryData::Assembly { .. } => self
+                .assemblies
+                .name(entry.index)
+                .map(str::to_owned)
+                .unwrap_or_default(),
         }
     }
 
-    /// The placement of an occurrence after the live snapshots, before pending moves.
+    /// The placement of an occurrence after the live snapshots and assembly solves,
+    /// before pending moves.
     pub fn computed_transform(&self, occurrence: u64) -> Option<Transform> {
         let o = self.occurrences.get(&occurrence)?;
         let mut t = o.base;
@@ -567,8 +669,19 @@ impl State {
             if e.suppressed {
                 continue;
             }
-            if let EntryData::Snapshot { captured, .. } = &e.data
-                && let Some((_, c)) = captured.iter().find(|(o, _)| *o == occurrence)
+            let captured = match &e.data {
+                EntryData::Snapshot { captured, .. } => Some(captured.as_slice()),
+                EntryData::Assembly { .. } => self
+                    .assemblies
+                    .solved
+                    .get(&e.index)
+                    .map(|x| x.captured.as_slice()),
+                _ => None,
+            };
+            if let Some((_, c)) = captured
+                .into_iter()
+                .flatten()
+                .find(|(o, _)| *o == occurrence)
             {
                 t = *c;
             }
@@ -586,8 +699,19 @@ impl State {
             if e.suppressed {
                 continue;
             }
-            if let EntryData::Snapshot { paths, .. } = &e.data
-                && let Some((_, c)) = paths.iter().find(|(p, _)| p.as_slice() == path)
+            let paths = match &e.data {
+                EntryData::Snapshot { paths, .. } => Some(paths.as_slice()),
+                EntryData::Assembly { .. } => self
+                    .assemblies
+                    .solved
+                    .get(&e.index)
+                    .map(|x| x.paths.as_slice()),
+                _ => None,
+            };
+            if let Some((_, c)) = paths
+                .into_iter()
+                .flatten()
+                .find(|(p, _)| p.as_slice() == path)
             {
                 t = Some(*c);
             }
@@ -750,6 +874,7 @@ impl State {
         let marker_before = self.marker_position();
         let mut events = Vec::new();
         self.op_count += 1;
+        self.revision = next_revision();
         self.op_digest = {
             let text = serde_json::to_vec(op).unwrap_or_default();
             let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ self.op_count;
@@ -837,6 +962,16 @@ impl State {
                     &mut events,
                 )?;
             }
+            Op::AttachGeometry(geometry) => {
+                let index = self
+                    .marker
+                    .checked_sub(1)
+                    .and_then(|at| self.entries.get(at))
+                    .filter(|e| matches!(e.data, EntryData::Feature { .. }))
+                    .map(|e| e.index)
+                    .ok_or_else(|| DesignError::internal("geometry without a new feature"))?;
+                self.feature_geometry.insert(index, geometry.clone());
+            }
             Op::AddSketchDimension {
                 sketch,
                 kind,
@@ -851,6 +986,7 @@ impl State {
                 id,
                 kind,
                 color,
+                ground_to_parent,
             } => {
                 if !self.component_live(*parent) {
                     return Err(DesignError::internal(
@@ -864,6 +1000,9 @@ impl State {
                 self.new_component(component, name.clone(), id, *color, kind.clone());
                 let occurrence = self.alloc();
                 self.place_instance(occurrence, *parent, component, *transform);
+                if let Some(o) = self.occurrences.get_mut(&occurrence) {
+                    o.ground_to_parent = *ground_to_parent;
+                }
                 if self.parametric() {
                     let entry =
                         self.insert_at_marker(EntryData::Occurrence { occurrence }, &mut events)?;
@@ -990,7 +1129,7 @@ impl State {
                 let paths: Vec<(Vec<u64>, Transform)> = std::mem::take(&mut self.pending_paths)
                     .into_iter()
                     .collect();
-                self.insert_at_marker(
+                let snapshot = self.insert_at_marker(
                     EntryData::Snapshot {
                         name,
                         captured,
@@ -998,6 +1137,8 @@ impl State {
                     },
                     &mut events,
                 )?;
+                // Driven joint values are captured with the placements.
+                self.capture_pending_values(snapshot);
                 events.push(DesignEvent::PositionsChanged);
             }
             Op::RevertPendingSnapshot => {
@@ -1005,11 +1146,21 @@ impl State {
                     o.pending = None;
                 }
                 self.pending_paths.clear();
+                self.assemblies.pending_values.clear();
                 events.push(DesignEvent::PositionsChanged);
             }
             Op::SetLightBulbs(items) => {
                 for (target, on) in items {
                     match target {
+                        BulbTarget::Construction(i) => {
+                            self.construction
+                                .records
+                                .get_mut(i)
+                                .ok_or_else(|| {
+                                    DesignError::internal("light bulb of an unknown construction")
+                                })?
+                                .light_bulb = *on;
+                        }
                         BulbTarget::Sketch(i) => match self.entry_mut(*i).map(|e| &mut e.data) {
                             Some(EntryData::Sketch { light_bulb, .. }) => *light_bulb = *on,
                             _ => return Err(DesignError::internal("light bulb of a non-sketch")),
@@ -1118,6 +1269,60 @@ impl State {
             | Op::MoveIntoGroup { .. }
             | Op::RenameBrowserGroup(..)
             | Op::DeleteBrowserGroup(..) => self.apply_group_op(op, &mut events)?,
+            Op::Construction(c) => self.apply_construction(c, &mut events)?,
+            Op::Analysis(a) => self.apply_analysis(a)?,
+            Op::Contact(c) => self.apply_contact(c)?,
+            Op::Attribute(a) => self.apply_attribute(a)?,
+            Op::Config(c) => self.apply_config(c, &mut events)?,
+            Op::Asset(a) => self.apply_asset(a)?,
+            Op::Sketch(s) => self.apply_sketch_op(s, &mut events)?,
+            Op::Blend(b) => self.apply_blend_op(b)?,
+            Op::SelectionSet(s) => self.apply_selection_set_op(s)?,
+            Op::Assembly(a) => self.apply_assembly_op(a, &mut events)?,
+            Op::AddSolidBodies(component, solids) => {
+                if !self.components.contains_key(component) {
+                    return Err(DesignError::internal("bodies for an unknown component"));
+                }
+                for solid in solids {
+                    let source = self.alloc();
+                    self.direct_bodies.push(DirectBody {
+                        source,
+                        ordinal: 0,
+                        component: *component,
+                        extent: solid.extent(),
+                    });
+                    self.direct_solids.insert(source, solid.clone());
+                }
+                self.touch(*component);
+            }
+            Op::AddDirectBodies(component, solids) => {
+                use crate::properties::brep::DirectSolid;
+                if !self.components.contains_key(component) {
+                    return Err(DesignError::internal("bodies for an unknown component"));
+                }
+                for solid in solids {
+                    let source = self.alloc();
+                    let extent = match solid {
+                        DirectSolid::Pieces(s) => s.extent(),
+                        DirectSolid::Exact(b) => Some(b.extent()),
+                    };
+                    self.direct_bodies.push(DirectBody {
+                        source,
+                        ordinal: 0,
+                        component: *component,
+                        extent,
+                    });
+                    match solid {
+                        DirectSolid::Pieces(s) => {
+                            self.direct_solids.insert(source, s.clone());
+                        }
+                        DirectSolid::Exact(b) => {
+                            self.direct_breps.insert(source, b.clone());
+                        }
+                    }
+                }
+                self.touch(*component);
+            }
             Op::DeleteParameter(index) => {
                 let name = self
                     .params
@@ -1135,6 +1340,9 @@ impl State {
                 self.edited.remove(&Node::Param(*index));
                 events.push(DesignEvent::ParameterDeleted { name });
             }
+        }
+        if !matches!(op, Op::Config(_)) {
+            self.config_echo();
         }
         let marker_after = self.marker_position();
         if marker_before != marker_after {
@@ -1567,6 +1775,17 @@ impl State {
                     *n = name.to_owned();
                 }
             }
+            EntryData::Ucs => {
+                if let Some(r) = self.construction.ucs.records.get_mut(&index) {
+                    r.name = name.to_owned();
+                }
+            }
+            EntryData::Construction { .. } => {
+                if let Some(r) = self.construction.records.get_mut(&index) {
+                    r.name = name.to_owned();
+                }
+            }
+            EntryData::Assembly { .. } => self.assemblies.rename(index, name),
             _ => {
                 if let Some(e) = self.entry_mut(index) {
                     match &mut e.data {
@@ -1807,6 +2026,9 @@ impl State {
                 }
             }
             EntryData::Sketch { .. } | EntryData::Snapshot { .. } => {}
+            EntryData::Construction { .. } => self.forget_construction(index),
+            EntryData::Ucs => self.forget_ucs(index),
+            EntryData::Assembly { .. } => self.assemblies.forget(index),
         }
         // Parameters owned by the entry go with it, unless something still references
         // them; the feature layer's mirrors of non-feature owners go too.
@@ -1946,6 +2168,12 @@ impl State {
                 .any(|b| b.source == source && b.ordinal == ordinal)
                 .then(|| self.body_bulb(source, ordinal)),
             BulbTarget::Group(g) => self.browser_groups.get(&g).map(|g| g.light_bulb),
+            BulbTarget::Construction(i) => self
+                .construction
+                .records
+                .get(&i)
+                .filter(|_| self.construction_live(i))
+                .map(|r| r.light_bulb),
         }
     }
 
@@ -1979,6 +2207,12 @@ fn rebuild_units(mut units: DesignUnits, seed: &Seed) -> DesignUnits {
         }
     }
     units
+}
+
+/// The next process-wide state revision.
+fn next_revision() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 #[cfg(test)]

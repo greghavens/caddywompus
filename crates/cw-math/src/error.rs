@@ -4,33 +4,25 @@ use std::fmt;
 
 /// Failure of a point, vector, matrix or bounding-box operation.
 ///
-/// The variants cover this crate's failure classes; the two documented below mirror the
-/// documented shared failure classes Fusion reports for its transient geometry, so an API
-/// layer can map them to Fusion's error codes and messages. The remaining variants
-/// (`SingularMatrix`, `IndexOutOfRange`) are cw-math's own rejections — the reference reports
-/// no error for singular affine 3D inversion or the recorded 3D cell operations (`UNCERTAIN.md`
-/// items 7 and 9):
-///
-/// - [`MathError::InvalidArgument`] corresponds to Fusion's argument-validation failure — a
-///   message naming the offending argument, reported with Fusion's generic error code.
-/// - [`MathError::ZeroLengthParallelTest`] and [`MathError::ZeroLengthPerpendicularTest`]
-///   correspond to the class-specific failure Fusion reports when a zero-length vector is
-///   tested for parallelism or perpendicularity.
+/// - [`MathError::InvalidArgument`] is an argument-validation failure naming the offending
+///   argument.
+/// - [`MathError::ZeroLengthParallelTest`] and [`MathError::ZeroLengthPerpendicularTest`] are
+///   reported when a zero-length vector is tested for parallelism or perpendicularity.
+/// - [`MathError::IndexOutOfRange`] is reported for a matrix cell whose flat row-major offset
+///   lies outside the matrix; the access is refused and nothing is read or written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MathError {
     /// An argument is invalid. The payload is the failing argument's name in this crate's API
-    /// (for example `"from"`, `"axis"`, `"cells"`, `"coordinates"`, `"length_direction"`);
-    /// the API layer translates it to the reference's own spelling when reporting.
+    /// (for example `"from"`, `"to"`, `"cells"`, `"coordinates"`, `"length_direction"`);
+    /// the API layer translates it to the public argument name when reporting.
     InvalidArgument(&'static str),
     /// A parallelism test was asked for with a zero-length vector (this vector or the
-    /// argument), which Fusion refuses with a class-specific error.
+    /// argument).
     ZeroLengthParallelTest,
     /// A perpendicularity test was asked for with a zero-length vector (this vector or the
-    /// argument), which Fusion refuses with a class-specific error.
+    /// argument).
     ZeroLengthPerpendicularTest,
-    /// The matrix is singular and cannot be inverted.
-    SingularMatrix,
-    /// A matrix cell index is outside the matrix.
+    /// A matrix cell's flat row-major offset (`row · width + column`) is outside the matrix.
     IndexOutOfRange {
         /// Requested row.
         row: usize,
@@ -49,7 +41,6 @@ impl fmt::Display for MathError {
             MathError::ZeroLengthPerpendicularTest => {
                 f.write_str("zero-length vectors cannot be tested for perpendicularity")
             }
-            MathError::SingularMatrix => f.write_str("the matrix is singular"),
             MathError::IndexOutOfRange { row, column } => {
                 write!(f, "matrix cell ({row}, {column}) is out of range")
             }

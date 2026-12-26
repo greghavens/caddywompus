@@ -4,9 +4,10 @@
 //! the document is saved twice (copying unchanged members, and re-encoding everything) and
 //! compared with the original byte for byte.
 //!
-//! The corpus is 2707-only: the invariants require the 2707 format constant of every
-//! manifest, and no old-grammar (format constant 14) sample exists. The old grammar is
-//! covered by the in-memory tests (`document.rs`, `properties.rs`), not by the corpus.
+//! The invariants cover both grammars: the format constant of the document manifest (14 for
+//! the older builds, 20 for 2707) selects the header constants, the compression method,
+//! which previews are stored and their chunk layout. The samples bundled with the product
+//! (older builds) and documents saved by 2707 both pass.
 
 mod common;
 
@@ -17,16 +18,19 @@ use std::path::Path;
 use common::{samples, short};
 use cw_f3d::blob::{BlobKind, open_protein};
 use cw_f3d::manifest::{
-    BASE_ASSET_TYPE, CONTAINER_VERSION, DESIGN_SEGMENT, DOCUMENT_TYPE, EXTENSION,
+    BASE_ASSET_TYPE, CONTAINER_VERSION, DESIGN_SEGMENT, DOCUMENT_TYPE, EXTENSION, FORMAT_CONSTANT,
     FORMAT_CONSTANT_2707, SubAssetManifest,
 };
-use cw_f3d::meta::{BASE_ENTITY_TYPE, HEADER_CONSTANT_A_2707, NIL_GUID};
+use cw_f3d::meta::{
+    BASE_ENTITY_TYPE, BUILD_VERSION_2707, NIL_GUID, STREAM_REVISION_2707, STREAM_REVISION_OLD,
+};
+use cw_f3d::prefix::{Grammar, RecordPrefix};
 use cw_f3d::preview::{
     BIG_PREVIEW, BIG_PREVIEW_SIZE, IDAT_CHUNK_SIZE, ImageHeader, PREVIEW_EXIF, PREVIEW_OFFSETS,
-    PREVIEW_SIZE, PREVIEWS_FOLDER, PreviewPatterns, PreviewSize, SMALL_PREVIEW,
+    PREVIEW_SIZE, PREVIEWS_FOLDER, PreviewPatterns, PreviewSize, SMALL_PREVIEW, encode_rgba8,
 };
 use cw_f3d::schema::{TAG_BASE, base_section_type};
-use cw_f3d::{Design, F3dDocument, Png, SaveOptions, Segment};
+use cw_f3d::{Design, F3dDocument, Png, SaveOptions, SaveStamp, Segment};
 use cw_zip::{Method, ZipArchive};
 
 /// Root names and the type each root object has (the 17 pairs of the corpus; which roots a
@@ -115,6 +119,74 @@ struct Totals {
     proteins: usize,
     previews: usize,
     leading_body_bytes: BTreeMap<u8, usize>,
+    /// Record prefixes decoded and re-encoded byte for byte, with their subjects and map
+    /// entries.
+    prefixes: usize,
+    subjects: usize,
+    map_entries: usize,
+    /// Records of every segment decoded member by member and encoded back byte for byte.
+    typed_records: usize,
+    /// Segments whose stream ends with the bytes of a re-save into a longer buffer.
+    padded_segments: usize,
+}
+
+/// Decode every record of a segment member by member, encode each back, and rebuild the
+/// stream over itself: the result must be the stream as stored. Only the last record may be
+/// followed by bytes the members do not take.
+fn check_typed(
+    design: &Design<'_>,
+    manifest_revision: u32,
+    totals: &mut Totals,
+) -> Result<(), String> {
+    let n = design.len();
+    let mut records = Vec::with_capacity(n);
+    for (i, r) in design.records().enumerate() {
+        let typed = design
+            .decode_record(&r, manifest_revision)
+            .map_err(|e| format!("object {}: {e}", r.id()))?;
+        if !typed.padding.is_empty() {
+            if i + 1 != n {
+                return Err(format!(
+                    "object {}: {} bytes after its members, but it is not the last record",
+                    r.id(),
+                    typed.padding.len()
+                ));
+            }
+            totals.padded_segments += 1;
+        }
+        let data = design
+            .encode_record(&typed, manifest_revision)
+            .map_err(|e| format!("object {}: encode: {e}", r.id()))?;
+        let mut want = r.to_data().map_err(|e| e.to_string())?;
+        if let Some(sec) = want.section.as_mut() {
+            let cut = sec.data.len() - typed.padding.len();
+            sec.data = std::borrow::Cow::Owned(sec.data[..cut].to_vec());
+        } else {
+            let cut = want.body.len() - typed.padding.len();
+            want.body = std::borrow::Cow::Owned(want.body[..cut].to_vec());
+        }
+        if data != want {
+            return Err(format!(
+                "object {}: members do not encode identically",
+                r.id()
+            ));
+        }
+        records.push(data);
+        totals.typed_records += 1;
+    }
+    let meta = design.meta();
+    let rebuilt = Design::build_over(
+        meta.header.clone(),
+        meta.types.clone(),
+        &records,
+        meta.next_object_id,
+        design.bulk(),
+    )
+    .map_err(|e| format!("rebuild: {e}"))?;
+    if rebuilt.bulk() != design.bulk() {
+        return Err("the stream rebuilt from its typed records differs".to_owned());
+    }
+    Ok(())
 }
 
 /// Check everything about one design segment; returns an error description.
@@ -129,32 +201,61 @@ fn check_design(
         return Err(format!("design issues: {issues:?}"));
     }
     let meta = design.meta();
-    // The header: the 2707 grammar (constant 8, no second constant, module `Fusion`, segment
-    // number 1, the constant format words and an empty UUID list), and the design segment of
-    // the sub-asset manifest describes this stream (its type is `FusionDesignSegmentType`, or
-    // `AnimationDesignSegmentType` for the animation sub-asset). The animation sub-asset's
-    // design header carries the module `Animation` instead of `Fusion`.
     let h = &meta.header;
+    // Every record body starts with its subjects and name/value map, which decode completely
+    // and encode back to the same bytes.
+    let grammar = Grammar {
+        stream_revision: h.revision,
+        manifest_revision: sm.format_constant,
+    };
+    for r in design.records() {
+        let prefix = RecordPrefix::parse_in(r.body, grammar, &|id| meta.listed(id))
+            .map_err(|e| format!("object {}: prefix: {e}", r.id()))?;
+        let again = prefix.to_vec(grammar).map_err(|e| e.to_string())?;
+        if again[..] != r.body[..prefix.len] {
+            return Err(format!(
+                "object {}: prefix does not re-encode identically",
+                r.id()
+            ));
+        }
+        totals.prefixes += 1;
+        totals.subjects += prefix.subjects.as_ref().map_or(0, Vec::len);
+        totals.map_entries += prefix.map.as_ref().map_or(0, Vec::len);
+    }
     let seg = sm
         .segments
         .iter()
         .find(|s| s.name == DESIGN_SEGMENT)
         .ok_or("the sub-asset manifest has no design segment")?;
-    let want_module = if seg.segment_type == "AnimationDesignSegmentType" {
-        "Animation"
+    let header_ok = if sm.format_constant == FORMAT_CONSTANT_2707 {
+        // The 2707 grammar: constant 8, no second constant, module `Fusion`, segment number
+        // 1, the constant format words and an empty UUID list, and the design segment of the
+        // sub-asset manifest describes this stream (its type is `FusionDesignSegmentType`, or
+        // `AnimationDesignSegmentType` for the animation sub-asset, whose design header
+        // carries the module `Animation` instead of `Fusion`).
+        let want_module = if seg.segment_type == "AnimationDesignSegmentType" {
+            "Animation"
+        } else {
+            "Fusion"
+        };
+        h.segment_type == seg.segment_type
+            && h.revision == STREAM_REVISION_2707
+            && h.add_in == want_module
+            && h.build_version == Some(BUILD_VERSION_2707)
     } else {
-        "Fusion"
+        // The older revision: the segment type is the segment name, no add-in and no build
+        // version.
+        h.segment_type == DESIGN_SEGMENT
+            && h.revision == STREAM_REVISION_OLD
+            && h.add_in.is_empty()
+            && h.build_version.is_none()
     };
-    if h.segment_name != DESIGN_SEGMENT
-        || h.segment_type != seg.segment_type
+    if !header_ok
+        || h.segment_name != DESIGN_SEGMENT
         || h.segment_guid != NIL_GUID
-        || h.constant_a != HEADER_CONSTANT_A_2707
-        || h.constant_b != 0
-        || (h.reserved_a, h.reserved_b, h.reserved_c) != (0, 0, 0)
-        || h.module != Some(want_module.into())
-        || h.segment_number != Some(1)
-        || h.format_words != Some([38, 0x2A4C_0040])
-        || h.uuids.as_ref().is_none_or(|u| !u.is_empty())
+        || h.segment_id != 0
+        || h.neutron_type != 1
+        || !h.version_ids.is_empty()
     {
         return Err(format!("unexpected stream header {h:?}"));
     }
@@ -250,9 +351,10 @@ fn check_design(
         meta.next_object_id,
     )
     .map_err(|e| format!("rebuild: {e}"))?;
-    // `build` takes no trailer and writes none; the 2707 grammar stores one, so restore it
-    // the way the builder's docs direct.
-    rebuilt.meta_mut().trailer = meta.trailer.clone();
+    // `build` takes no cross references or migrators; the 2707 grammar stores them, so
+    // restore them the way the builder's docs direct.
+    rebuilt.meta_mut().cross_references = meta.cross_references.clone();
+    rebuilt.meta_mut().migrators = meta.migrators.clone();
     if rebuilt.meta() != meta {
         return Err("rebuilt MetaStream.dat differs".into());
     }
@@ -282,12 +384,14 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
     if m.container_version != CONTAINER_VERSION
         || m.document_type != DOCUMENT_TYPE
         || m.extension != EXTENSION
-        || m.format_constant != FORMAT_CONSTANT_2707
+        || ![FORMAT_CONSTANT, FORMAT_CONSTANT_2707].contains(&m.format_constant)
         || m.flag != 0
         || m.reserved != 0
     {
         return Err(format!("unexpected manifest constants {m:?}"));
     }
+    // The format constant selects the grammar every other part of the document follows.
+    let is_2707 = m.format_constant == FORMAT_CONSTANT_2707;
     let mut seen = std::collections::HashSet::new();
     if !m.version_history.iter().all(|v| seen.insert(v)) {
         return Err("version history has duplicates".into());
@@ -313,12 +417,14 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
         return Err(format!("unexpected properties {:?}", props.as_str()));
     }
     let method = doc.member_method("Properties.dat");
-    // Fusion 2707 stores members of at most 4 bytes and compresses everything above with
-    // zstd; no member of any sample is Deflated.
+    // Members of at most 4 bytes are Stored; larger ones are compressed, with zstd by 2707
+    // and with deflate by the older builds.
     let expected = if raw.len() <= 4 {
         Method::Stored
-    } else {
+    } else if is_2707 {
         Method::Zstd
+    } else {
+        Method::Deflated
     };
     if method != Some(expected) {
         return Err(format!(
@@ -342,7 +448,7 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
         if sm.to_vec().map_err(s)? != doc.member_data(&path).map_err(s)? {
             return Err(format!("{path} does not re-encode identically"));
         }
-        if sm.format_constant != FORMAT_CONSTANT_2707
+        if sm.format_constant != m.format_constant
             || sm.base_asset_type != BASE_ASSET_TYPE
             || sm.flag != 0
             || sm.version_id == m.version_id
@@ -378,15 +484,19 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
         let folders = sub.segment_folders();
         if folders.len() != sm.segments.len()
             || sm
-                .segments
+                .segment_folders()
                 .iter()
-                .map(|s| s.folder())
                 .any(|f| !folders.contains(&f.as_str()))
         {
             return Err(format!(
                 "segment folders {folders:?} do not match {:?}",
                 sm.segments
             ));
+        }
+        for folder in &folders {
+            let segment = sub.design_in(folder).map_err(s)?;
+            check_typed(segment, sm.format_constant, totals)
+                .map_err(|e| format!("{}/{folder}: {e}", sub.folder()))?;
         }
         let design = sub.design().map_err(s)?;
         let meta_bytes = doc
@@ -499,6 +609,9 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
                         return Err(format!("{} is not the empty object", b.path));
                     }
                 }
+                BlobKind::ParaMesh => {
+                    sub.para_mesh(b).map_err(s)?;
+                }
                 BlobKind::Image | BlobKind::Other => {
                     return Err(format!("unexpected blob part {}", b.path));
                 }
@@ -507,10 +620,11 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
         if proteins != 1 {
             return Err(format!("{}: {proteins} material packages", sub.folder()));
         }
-        // Previews: a sub-asset either stores none or the full pair, the small (256 x 256)
-        // and the big (1024 x 1024) preview, both in the 2707 layout (see `check_preview`).
-        // The active sub-asset always carries the pair; the corpus has one sub-asset without
-        // any (the Animation of `GenericModel_saved.f3d`).
+        // Previews: a sub-asset either stores none or the full set. In 2707 that is the pair,
+        // the small (256 x 256) and the big (1024 x 1024) preview, both in the 2707 layout
+        // (see `check_preview`); older builds store the small preview alone, without the
+        // eXIf/oFFs pair. The active sub-asset always carries the set; the 2707 corpus has
+        // one sub-asset without any (the Animation of `GenericModel_saved.f3d`).
         let prefix = format!("{}/{PREVIEWS_FOLDER}/", sub.folder());
         let mut previews = Vec::new();
         for name in doc.member_names() {
@@ -530,32 +644,33 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
             }
             continue;
         }
-        for want in [SMALL_PREVIEW, BIG_PREVIEW] {
-            if !previews.iter().any(|(f, _)| *f == want) {
+        let wanted: &[&str] = if is_2707 {
+            &[SMALL_PREVIEW, BIG_PREVIEW]
+        } else {
+            &[SMALL_PREVIEW]
+        };
+        for want in wanted {
+            if !previews.iter().any(|(f, _)| f == want) {
                 return Err(format!("{}: no {want} preview", sub.folder()));
             }
         }
         for (file, png) in &previews {
             let size = match *file {
                 SMALL_PREVIEW => PREVIEW_SIZE,
-                BIG_PREVIEW => BIG_PREVIEW_SIZE,
+                BIG_PREVIEW if is_2707 => BIG_PREVIEW_SIZE,
                 other => return Err(format!("unexpected preview member {other}")),
             };
-            check_preview(png, size).map_err(|e| format!("{}: {e}", sub.folder()))?;
+            check_preview(png, size, is_2707).map_err(|e| format!("{}: {e}", sub.folder()))?;
             totals.previews += 1;
         }
     }
-    // Preview selection: both rules pick the active sub-asset's previews. Every sample's
-    // active sub-asset carries both previews, and where a document has further sub-assets
-    // their previews come later in archive order, so the small rule picks the active
-    // small.png and the big rule the active big.png.
+    // Preview selection: both rules pick the active sub-asset's previews. Every 2707
+    // sample's active sub-asset carries both previews, and where a document has further
+    // sub-assets their previews come later in archive order, so the small rule picks the
+    // active small.png and the big rule the active big.png; older samples have no big.png.
     let want = active.preview_member();
-    let want_big = Some(format!(
-        "{}/{}/{}",
-        active.folder(),
-        PREVIEWS_FOLDER,
-        BIG_PREVIEW
-    ));
+    let want_big =
+        is_2707.then(|| format!("{}/{}/{}", active.folder(), PREVIEWS_FOLDER, BIG_PREVIEW));
     for set in [PreviewPatterns::Shell, PreviewPatterns::InApp] {
         if doc.preview_member(set, PreviewSize::Small) != want {
             return Err(format!(
@@ -570,16 +685,21 @@ fn check_document(doc: &F3dDocument<'_>, totals: &mut Totals) -> Result<(), Stri
             ));
         }
     }
+    // The archive is already in the order a save of an edited document produces.
+    let names: Vec<&str> = doc.member_names().collect();
+    if cw_f3d::document::save_order(&names, true) != (0..names.len()).collect::<Vec<_>>() {
+        return Err("members are not in breadth-first save order".into());
+    }
     totals.documents += 1;
     Ok(())
 }
 
-/// The layout every preview of the 2707 corpus follows: `IHDR` of an 8-bit RGBA
-/// non-interlaced `size` x `size` image, the constant `eXIf` and `oFFs` chunks, `IDAT`
-/// chunks of [`IDAT_CHUNK_SIZE`] bytes (the last one shorter), `IEND`. Unlike
+/// The layout every preview of the corpus follows: `IHDR` of an 8-bit RGBA non-interlaced
+/// `size` x `size` image, then (2707 only, `with_pair`) the constant `eXIf` and `oFFs`
+/// chunks, `IDAT` chunks of [`IDAT_CHUNK_SIZE`] bytes (the last one shorter), `IEND`. Unlike
 /// [`Png::preview_layout_issues`], which accepts previews without the pair, the corpus
-/// requires it: every preview of every sample carries it.
-fn check_preview(png: &[u8], size: u32) -> Result<(), String> {
+/// requires it of every 2707 preview: every one of them carries it.
+fn check_preview(png: &[u8], size: u32, with_pair: bool) -> Result<(), String> {
     let parsed = Png::parse(png).map_err(|e| e.to_string())?;
     let header = parsed.header();
     if header != ImageHeader::rgba8(size, size) {
@@ -589,23 +709,28 @@ fn check_preview(png: &[u8], size: u32) -> Result<(), String> {
     }
     let chunks = parsed.chunks();
     let kinds: Vec<[u8; 4]> = chunks.iter().map(|c| c.kind).collect();
-    // Between the IHDR and the IEND: the pair, then IDAT chunks and nothing else.
+    // Between the IHDR and the IEND: the pair (2707 only), then IDAT chunks and nothing else.
     let body = &kinds[1..kinds.len() - 1];
-    if body.len() < 2 || body[0] != *b"eXIf" || body[1] != *b"oFFs" {
+    let idats = if with_pair {
+        if body.len() < 2 || body[0] != *b"eXIf" || body[1] != *b"oFFs" {
+            return Err(format!(
+                "chunk sequence {kinds:?} does not follow IHDR, eXIf, oFFs, IDAT x n, IEND"
+            ));
+        }
+        if chunks[1].data != PREVIEW_EXIF {
+            return Err("eXIf payload is not the constant one".into());
+        }
+        if chunks[2].data != PREVIEW_OFFSETS {
+            return Err("oFFs payload is not the constant one".into());
+        }
+        &body[2..]
+    } else {
+        body
+    };
+    if idats.iter().any(|k| *k != *b"IDAT") {
         return Err(format!(
-            "chunk sequence {kinds:?} does not follow IHDR, eXIf, oFFs, IDAT x n, IEND"
+            "chunk sequence {kinds:?} carries a chunk other than the expected ones and IDAT"
         ));
-    }
-    if body[2..].iter().any(|k| *k != *b"IDAT") {
-        return Err(format!(
-            "chunk sequence {kinds:?} carries a chunk other than IDAT after oFFs"
-        ));
-    }
-    if chunks[1].data != PREVIEW_EXIF {
-        return Err("eXIf payload is not the constant one".into());
-    }
-    if chunks[2].data != PREVIEW_OFFSETS {
-        return Err("oFFs payload is not the constant one".into());
     }
     let sizes = parsed.idat_sizes();
     let (last, rest) = sizes.split_last().ok_or("no IDAT chunk")?;
@@ -621,21 +746,55 @@ fn check_preview(png: &[u8], size: u32) -> Result<(), String> {
     if pixels.len() != size as usize * size as usize * 4 {
         return Err(format!("{} x {size} pixel count", size));
     }
+    // The encoder reproduces the whole preview file 2707 stores from the pixels: the same
+    // chunks, row filters (smallest sum of absolute signed bytes, ties to the earlier filter),
+    // compression and IDAT split. Older builds encoded their previews differently, so only the
+    // 2707 layout is compared.
+    if with_pair && encode_rgba8(size, size, &pixels).map_err(|e| e.to_string())? != png {
+        return Err("preview re-encoded from its pixels differs".into());
+    }
     Ok(())
 }
 
+/// Save `bytes` again with the kept stamp. A 2707 sample, and any sample saved without
+/// re-encoding, comes back byte for byte. Re-encoding an older sample recompresses its
+/// Deflated members with zstd, as Fusion 2707 does, so for those the same members must come
+/// back in the same order with the same contents, each compressed by the 2707 rule.
 fn round_trip(bytes: &[u8], reencode: bool) -> Result<(), String> {
     let doc = F3dDocument::open(bytes).map_err(|e| e.to_string())?;
     let saved = doc
         .save(&SaveOptions {
+            stamp: SaveStamp::Kept,
             reencode,
-            ..SaveOptions::default()
         })
         .map_err(|e| e.to_string())?;
-    match first_difference(bytes, &saved) {
-        None => Ok(()),
-        Some(diff) => Err(diff),
+    let is_2707 =
+        doc.manifest().map_err(|e| e.to_string())?.format_constant == FORMAT_CONSTANT_2707;
+    if !reencode || is_2707 {
+        return first_difference(bytes, &saved).map_or(Ok(()), Err);
     }
+    let (a, b) = (
+        ZipArchive::new(bytes).map_err(|e| e.to_string())?,
+        ZipArchive::new(&saved).map_err(|e| e.to_string())?,
+    );
+    if a.len() != b.len() {
+        return Err(format!("{} members became {}", a.len(), b.len()));
+    }
+    for (x, y) in a.entries().iter().zip(b.entries()) {
+        let name = x.decoded_name();
+        if name != y.decoded_name() {
+            return Err(format!("member {name} became {}", y.decoded_name()));
+        }
+        if !x.is_dir() {
+            if y.method() != Some(F3dDocument::method_2707(y.size())) {
+                return Err(format!("{name}: method {:?}", y.method()));
+            }
+            if a.read(x).map_err(|e| e.to_string())? != b.read(y).map_err(|e| e.to_string())? {
+                return Err(format!("{name}: contents differ"));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn for_each_sample(mut f: impl FnMut(&Path, &str, &[u8]) -> Result<(), String>) -> usize {
@@ -691,7 +850,7 @@ fn every_sample_reencodes_byte_identically() {
         identical += 1;
         Ok(())
     });
-    eprintln!("saved byte-identically (every part re-encoded and recompressed): {identical} / {n}");
+    eprintln!("re-encoded and recompressed (2707 samples byte-identically): {identical} / {n}");
 }
 
 #[test]

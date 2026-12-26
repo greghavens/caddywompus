@@ -1,6 +1,6 @@
 //! Syntax tree of a parsed expression, stored as a flat node arena.
 
-use cw_units::UnitFactor;
+use cw_units::{ComplexUnit, UnitFactor};
 
 use crate::functions::{Constant, Function};
 
@@ -20,7 +20,7 @@ pub enum BinOp {
     Div,
     /// `%` (modulo).
     Mod,
-    /// `^` (left-associative, as in Fusion; recorded at registry r2 item 1).
+    /// `^` (right-associative from format version 6, left-associative in the legacy parser).
     Pow,
     /// `>`.
     Gt,
@@ -72,14 +72,7 @@ impl BinOp {
     }
 }
 
-/// Display hints of a number literal, kept so that re-formatting keeps the typed style.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct NumericDetails {
-    /// Digits typed after the decimal point.
-    pub precision: u8,
-    /// Whether the literal used an exponent (`1.5e3`).
-    pub scientific: bool,
-}
+pub use cw_units::lex::{NumberForm, NumericDetails};
 
 /// The kind of a node.
 #[derive(Debug, Clone, PartialEq)]
@@ -91,10 +84,17 @@ pub enum NodeKind {
         value: f64,
         /// Whether a unary minus applies to the literal.
         negative: bool,
-        /// The unit written after the number (`10 mm`, `5"`), with its power (`mm^2`).
-        unit: Option<UnitFactor>,
+        /// The unit written after the number (`10 mm`, `5"`, `10 m / s`, `mm^2`), or carried
+        /// by a special form (`1' 2"` is in feet).
+        unit: Option<ComplexUnit>,
+        /// The unit's factors as written, in order (a negative power is in the denominator);
+        /// rebuilt text writes these. Empty for a special form's unit.
+        unit_factors: Box<[UnitFactor]>,
         /// Display hints.
         details: NumericDetails,
+        /// Byte span of a parameter name written right after the number that lends its unit to
+        /// it (expression versions 0 to 2 only: `5 d1` with `d1` in inches is five inches).
+        lent_unit: Option<(u32, u32)>,
     },
     /// A named constant.
     Constant(Constant),
@@ -102,15 +102,20 @@ pub enum NodeKind {
     Bool(bool),
     /// Quoted text.
     Text(Box<str>),
-    /// A name standing alone: a parameter reference or a unit (`s` in `10 m / s`), decided when
-    /// the expression is compiled.
+    /// A name standing alone: a parameter reference, decided when the expression is compiled.
     Name,
+    /// A unit standing alone, worth one of the unit (`mm`, `m / s`).
+    Unit {
+        /// The unit.
+        unit: ComplexUnit,
+        /// Its factors as written, in order.
+        factors: Box<[UnitFactor]>,
+    },
     /// Unary minus.
     Neg(NodeId),
     /// Parentheses (kept so that they survive re-formatting).
     Paren(NodeId),
-    /// A binary operator. `juxtaposed` marks a sum written as quantities side by side
-    /// (`1 ft 2 in`).
+    /// A binary operator.
     Binary {
         /// The operator.
         op: BinOp,
@@ -118,8 +123,6 @@ pub enum NodeKind {
         lhs: NodeId,
         /// Right operand.
         rhs: NodeId,
-        /// Written without an operator.
-        juxtaposed: bool,
     },
     /// A function call; its arguments are `args[first..first + count]` of the [`Ast`].
     Call {
@@ -196,18 +199,25 @@ impl Ast {
         &self.source[n.start as usize..n.end as usize]
     }
 
-    /// The names that stand alone in the expression, in source order, without duplicates.
-    /// Each is a parameter reference unless it names a unit; this needs no parameter table, so
-    /// it serves dependency extraction before the parameters exist.
+    /// The names that stand alone in the expression (and the names lending their unit to a
+    /// number), in source order, without duplicates. Units are not names; this needs no
+    /// parameter table, so it serves dependency extraction before the parameters exist.
     #[must_use]
     pub fn names(&self) -> Vec<&str> {
         let mut seen = std::collections::HashSet::new();
         let mut out: Vec<(u32, &str)> = Vec::new();
-        for (i, n) in self.nodes.iter().enumerate() {
-            if n.kind == NodeKind::Name {
-                let t = self.text(i as NodeId);
+        for n in &self.nodes {
+            let span = match n.kind {
+                NodeKind::Name => Some((n.start, n.end)),
+                NodeKind::Number {
+                    lent_unit: Some(s), ..
+                } => Some(s),
+                _ => None,
+            };
+            if let Some((a, b)) = span {
+                let t = &self.source[a as usize..b as usize];
                 if seen.insert(t) {
-                    out.push((n.start, t));
+                    out.push((a, t));
                 }
             }
         }
@@ -215,13 +225,9 @@ impl Ast {
         out.into_iter().map(|(_, s)| s).collect()
     }
 
-    /// The names that are not units: the parameter references, in source order, without
-    /// duplicates.
+    /// The parameter references: the same as [`Ast::names`] (units are separate nodes).
     #[must_use]
     pub fn parameter_names(&self) -> Vec<&str> {
         self.names()
-            .into_iter()
-            .filter(|n| cw_units::resolve_name(n).is_none())
-            .collect()
     }
 }

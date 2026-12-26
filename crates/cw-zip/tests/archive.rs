@@ -3,17 +3,17 @@
 use std::io::{Cursor, Read};
 
 use cw_zip::format::{
-    DEFAULT_DIRECTORY_MODE, DEFAULT_FILE_MODE, FLAG_UTF8, VERSION_MADE_BY,
-    VERSION_NEEDED_DIRECTORY, VERSION_NEEDED_FILE,
+    DEFAULT_DIRECTORY_MODE, DEFAULT_FILE_MODE, VERSION_MADE_BY, VERSION_NEEDED_DIRECTORY,
+    VERSION_NEEDED_FILE,
 };
 use cw_zip::{
-    ArchiveBuilder, DosDateTime, Method, SeekArchive, WriterOptions, ZipArchive, ZipError,
+    ArchiveBuilder, Clock, DosDateTime, Method, SeekArchive, WriterOptions, ZipArchive, ZipError,
     ZipWriter, method_for_size,
 };
 
 fn options() -> WriterOptions {
     WriterOptions {
-        modified: DosDateTime::new(2020, 7, 9, 14, 7, 41).unwrap(),
+        clock: Clock::Fixed(DosDateTime::new(2020, 7, 9, 14, 7, 41).unwrap()),
         ..WriterOptions::default()
     }
 }
@@ -47,7 +47,9 @@ fn empty_archive_is_a_bare_end_record() {
 fn header_fields_match_fusion() {
     let bytes = sample_archive();
     let archive = ZipArchive::new(&bytes).unwrap();
-    let modified = options().modified;
+    let Clock::Fixed(modified) = options().clock else {
+        unreachable!()
+    };
     assert_eq!(archive.len(), 5);
     for e in archive.entries() {
         assert_eq!(e.version_made_by(), VERSION_MADE_BY);
@@ -86,9 +88,8 @@ fn header_fields_match_fusion() {
 }
 
 #[test]
-fn flags_and_modes_come_from_options() {
+fn modes_come_from_options_and_flags_are_always_0() {
     let opts = WriterOptions {
-        flags: FLAG_UTF8,
         directory_mode: 0o040_755,
         file_mode: 0o100_644,
         ..options()
@@ -101,11 +102,10 @@ fn flags_and_modes_come_from_options() {
     let [dir, file] = archive.entries() else {
         panic!("two entries expected")
     };
-    assert!(dir.is_utf8() && file.is_utf8());
+    assert_eq!((dir.flags(), file.flags()), (0, 0));
     assert_eq!(dir.unix_mode(), Some(0o040_755));
     assert_eq!(file.unix_mode(), Some(0o100_644));
-    // The local header repeats the flags.
-    assert_eq!(&bytes[6..8], &FLAG_UTF8.to_le_bytes());
+    assert_eq!(&bytes[6..8], &[0, 0]);
 }
 
 #[test]
@@ -221,22 +221,39 @@ fn malformed_archives_are_rejected() {
     let bytes = sample_archive();
     // Cut off the end record.
     assert!(ZipArchive::new(&bytes[..bytes.len() - 1]).is_err());
-    // Central directory offset pointing past the end record.
+    // Central directory offset pointing past the end record. 0xFFFFFFFF makes the reader look
+    // for a ZIP64 locator; without one the 32-bit value stands and does not fit.
     let mut bad = bytes.clone();
     let n = bad.len();
     bad[n - 6..n - 2].copy_from_slice(&u32::MAX.to_le_bytes());
-    assert!(matches!(
-        ZipArchive::new(&bad),
-        Err(ZipError::Unsupported(_))
-    ));
+    assert!(matches!(ZipArchive::new(&bad), Err(ZipError::Truncated(_))));
+    // An offset lower than the directory's position: the difference is taken for bytes
+    // prepended to the archive, so the directory is still found, but every local header is
+    // looked for that far from where it is.
     let mut bad = bytes.clone();
     bad[n - 6..n - 2].copy_from_slice(&1u32.to_le_bytes());
-    assert!(ZipArchive::new(&bad).is_err());
-    // Wrong entry count.
+    let archive = ZipArchive::new(&bad).unwrap();
+    assert_eq!(archive.len(), 5);
+    assert!(
+        archive
+            .entries()
+            .iter()
+            .all(|e| archive.raw_data(e).is_err())
+    );
+    // A smaller entry count than the directory holds: only that many records are read, and the
+    // rest of the directory is ignored.
     let mut bad = bytes.clone();
     bad[n - 12..n - 10].copy_from_slice(&4u16.to_le_bytes());
     bad[n - 14..n - 12].copy_from_slice(&4u16.to_le_bytes());
-    assert!(matches!(ZipArchive::new(&bad), Err(ZipError::Corrupt(_))));
+    assert_eq!(ZipArchive::new(&bad).unwrap().len(), 4);
+    assert_eq!(SeekArchive::new(Cursor::new(&bad)).unwrap().len(), 4);
+    // A larger one runs the records into the end record and past the end of the data.
+    let mut bad = bytes.clone();
+    bad[n - 12..n - 10].copy_from_slice(&6u16.to_le_bytes());
+    assert!(matches!(
+        ZipArchive::new(&bad),
+        Err(ZipError::BadSignature { .. } | ZipError::Truncated(_))
+    ));
     assert!(SeekArchive::new(Cursor::new(&bad)).is_err());
 }
 
@@ -244,6 +261,7 @@ fn malformed_archives_are_rejected() {
 fn archive_comment_and_foreign_entries_are_read() {
     // A comment after the end record, an unknown method, an encrypted entry and a data
     // descriptor flag: the archive opens, and each entry fails or succeeds on its own.
+    // The data descriptor is never read.
     let mut w = ZipWriter::new(Vec::new(), options());
     w.add_file("plain", b"hello world").unwrap();
     w.add_file("odd", b"hello world").unwrap();
@@ -279,10 +297,12 @@ fn archive_comment_and_foreign_entries_are_read() {
             })
             .collect()
     };
-    bytes[cd[1] + 10] = 12; // method 12 (bzip2) in the central directory
-    bytes[offsets[1] + 8] = 12;
-    bytes[cd[2] + 8] |= 1; // encrypted
-    bytes[cd[3] + 8] |= 8; // data descriptor
+    bytes[cd[1] + 10] = 14; // method 14 (LZMA) in the central directory
+    bytes[offsets[1] + 8] = 14;
+    bytes[cd[2] + 8] |= 1; // encrypted, in both headers
+    bytes[offsets[2] + 6] |= 1;
+    bytes[cd[3] + 8] |= 8; // data descriptor announced in both headers, but not written
+    bytes[offsets[3] + 6] |= 8;
 
     let archive = ZipArchive::new(&bytes).unwrap();
     assert_eq!(archive.comment(), b"note!");
@@ -291,13 +311,13 @@ fn archive_comment_and_foreign_entries_are_read() {
     };
     assert_eq!(&*archive.read(plain).unwrap(), b"hello world");
     assert_eq!(odd.method(), None);
-    assert_eq!(odd.method_code(), 12);
-    assert!(matches!(archive.read(odd), Err(ZipError::Unsupported(_))));
-    assert!(secret.is_encrypted());
+    assert_eq!(odd.method_code(), 14);
     assert!(matches!(
-        archive.read(secret),
-        Err(ZipError::Unsupported(_))
+        archive.read(odd),
+        Err(ZipError::UnsupportedMethod(14))
     ));
+    assert!(secret.is_encrypted());
+    assert!(matches!(archive.read(secret), Err(ZipError::Encrypted)));
     assert!(described.has_data_descriptor());
     assert_eq!(&*archive.read(described).unwrap(), b"hello world");
     assert_eq!(
@@ -309,7 +329,7 @@ fn archive_comment_and_foreign_entries_are_read() {
 #[test]
 fn writer_checks_names() {
     let mut w = ZipWriter::new(Vec::new(), options());
-    for bad in ["", "/abs", "a\\b", "a//b", "./a", "a/../b", "dir/"] {
+    for bad in ["", "/abs", "a//b", "./a", "a/../b", "dir/", "a\\\\b"] {
         assert!(
             matches!(w.add_file(bad, b"x"), Err(ZipError::InvalidName(_))),
             "{bad:?}"
@@ -324,8 +344,17 @@ fn writer_checks_names() {
     assert!(w.is_empty());
     w.add_directory("dir/").unwrap();
     w.add_file("dir/file.dat", b"").unwrap();
-    assert_eq!(w.len(), 2);
+    // A backslash is written as a slash.
+    w.add_file("dir\\other.dat", b"").unwrap();
+    assert_eq!(w.len(), 3);
     assert!(w.bytes_written() > 0);
+    let bytes = w.finish().unwrap();
+    assert!(
+        ZipArchive::new(&bytes)
+            .unwrap()
+            .by_name("dir/other.dat")
+            .is_some()
+    );
 }
 
 #[test]
@@ -359,7 +388,8 @@ fn builder_orders_members_and_adds_parent_folders() {
     b.add_file("A[Active]/Manifest.dat", b"m").unwrap();
     b.add_file("Manifest.dat", b"top").unwrap();
     b.add_folder("B/").unwrap(); // already present: no duplicate
-    assert!(b.add_file("Manifest.dat", b"again").is_err());
+    // Created again: the data is replaced and the member keeps its place.
+    b.add_file("Manifest.dat", b"again").unwrap();
     assert_eq!(
         b.ordered_names(),
         [
@@ -368,9 +398,9 @@ fn builder_orders_members_and_adds_parent_folders() {
             "B/Design1/",
             "A[Active]/Previews/",
             "A[Active]/Images.BlobParts/",
-            "Manifest.dat",
-            "Properties.dat",
             "ComponentReferenceData.json",
+            "Properties.dat",
+            "Manifest.dat",
             "B/Manifest.dat",
             "A[Active]/Manifest.dat",
             "B/Design1/MetaStream.dat",
@@ -389,6 +419,6 @@ fn builder_orders_members_and_adds_parent_folders() {
         &*archive
             .read(archive.by_name("Manifest.dat").unwrap())
             .unwrap(),
-        b"top"
+        b"again"
     );
 }

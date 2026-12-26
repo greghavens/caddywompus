@@ -1,12 +1,11 @@
 //! Solver front ends and the local packing engines.
 //!
-//! The 3D solver packs axis-aligned part boxes into the usable region of one box envelope;
-//! it works in millimetres (centimetre values × 10) and keeps every part's orientation,
-//! using only the translation the engine returns. The 2D solvers nest part footprints onto
-//! sheets. The derivation of the engine parameters, the usable region, the sheet estimate
-//! and the rectangularity test are fixed rules; the placements are whatever the engine
-//! returns. The local engines are deterministic greedy packers (`UNCERTAIN.md` U-ARR-13,
-//! U-ARR-16).
+//! The 3D solver packs axis-aligned part boxes into the usable region of one box envelope
+//! with the voxel engine ([`super::voxel`]); it works in millimetres (centimetre values ×
+//! 10) and keeps every part's orientation, using only the translation the engine returns.
+//! The 2D solvers nest part footprints onto sheets. The derivation of the engine
+//! parameters, the usable region, the sheet estimate and the rectangularity test are fixed
+//! rules; the placements are whatever the engine returns.
 
 use cw_math::{Tolerance, Vector3};
 
@@ -38,6 +37,18 @@ pub mod keys {
     pub const NOT_ENOUGH_ROOM_3D: &str = "ARRANGE_3D_NOT_ENOUGH_ROOM";
     /// Not enough room for one named 3D item.
     pub const ITEM_DOES_NOT_FIT_3D: &str = "ARRANGE_3D_ITEM_DOES_NOT_FIT";
+    /// A length, width or height that is not above 0.
+    pub const INVALID_PARAMETER_NOT_POSITIVE: &str = "INVALID_PARAMETER_NEGATIVE_NUMBER_AND_ZERO";
+    /// A spacing, frame width or ceiling clearance below 0.
+    pub const INVALID_PARAMETER_NEGATIVE: &str = "INVALID_PARAMETER_NEGATIVE_NUMBER";
+    /// A quantity that is neither a whole number above 0 nor −1.
+    pub const INVALID_PARAMETER_COUNT: &str = "INVALID_PARAMETER_NEGATIVE_NUMBER_ZERO_AND_NEGATIVE";
+    /// No component to arrange, or every component excluded.
+    pub const NO_SHAPES: &str = "ARRANGE_2D_NO_SHAPES";
+    /// A 2D component face that is not planar.
+    pub const MISSING_FACE: &str = "ARRANGE_ERROR_MISSING_FACE";
+    /// A component whose quantity is 0 received no placement (information only).
+    pub const ITEM_QUANTITY_ZERO: &str = "ARRANGE_ITEM_QTY_0";
 }
 
 /// The two numbers the 3D engine receives, derived from `objectSpacing`.
@@ -142,55 +153,6 @@ pub trait BoxPackingEngine {
     }
     /// Packs the parts; returns `(item, translation mm)` for each placed part.
     fn pack(&mut self, job: &BoxPackingJob) -> Vec<(usize, [f64; 3])>;
-}
-
-/// The local 3D engine: greedy placement on extreme points, lowest top first, then lowest
-/// Y, then lowest X. Part extents are rounded up to whole voxels of the resolution and
-/// parts keep the spacing between each other (not to the region border).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct GreedyBoxPacker;
-
-impl BoxPackingEngine for GreedyBoxPacker {
-    fn pack(&mut self, job: &BoxPackingJob) -> Vec<(usize, [f64; 3])> {
-        let s = f64::from(job.params.spacing).max(0.0);
-        let r = f64::from(job.params.resolution);
-        let tol = 1e-9;
-        let mut placed: Vec<([f64; 3], [f64; 3])> = Vec::new();
-        let mut points = vec![job.region_min];
-        let mut out = Vec::new();
-        for part in &job.parts {
-            let size = part.size().map(|v| (v / r).ceil() * r);
-            let mut best: Option<[f64; 3]> = None;
-            for p in &points {
-                let fits = (0..3).all(|a| p[a] + size[a] <= job.region_max[a] + tol);
-                if !fits {
-                    continue;
-                }
-                let clear = placed.iter().all(|(qmin, qmax)| {
-                    (0..3).any(|a| p[a] >= qmax[a] + s - tol || qmin[a] >= p[a] + size[a] + s - tol)
-                });
-                if !clear {
-                    continue;
-                }
-                let key = |q: &[f64; 3]| (q[2] + size[2], q[1], q[0]);
-                if best.is_none_or(|b| key(p) < key(&b)) {
-                    best = Some(*p);
-                }
-            }
-            let Some(p) = best else { continue };
-            let max = [p[0] + size[0], p[1] + size[1], p[2] + size[2]];
-            placed.push((p, max));
-            points.retain(|q| q != &p);
-            points.push([max[0] + s, p[1], p[2]]);
-            points.push([p[0], max[1] + s, p[2]]);
-            points.push([p[0], p[1], max[2] + s]);
-            out.push((
-                part.item,
-                [p[0] - part.min[0], p[1] - part.min[1], p[2] - part.min[2]],
-            ));
-        }
-        out
-    }
 }
 
 /// An axis-aligned rectangle (cm).
@@ -461,62 +423,6 @@ mod tests {
         assert!(!region_is_usable(min, max));
         let (min, max) = usable_region(f64::NAN, 20.0, 30.0, 0.0, 0.0, 0.0);
         assert!(!region_is_usable(min, max));
-    }
-
-    #[test]
-    fn greedy_box_packer_fills_lowest_first_and_keeps_spacing() {
-        let job = BoxPackingJob {
-            parts: vec![
-                BoxPart {
-                    item: 0,
-                    min: [5.0, 5.0, 5.0],
-                    max: [45.0, 45.0, 25.0],
-                },
-                BoxPart {
-                    item: 1,
-                    min: [0.0, 0.0, 0.0],
-                    max: [40.0, 40.0, 20.0],
-                },
-                BoxPart {
-                    item: 2,
-                    min: [0.0, 0.0, 0.0],
-                    max: [40.0, 40.0, 20.0],
-                },
-            ],
-            region_min: [0.0, 0.0, 0.0],
-            region_max: [100.0, 50.0, 100.0],
-            params: engine_parameters(1.0),
-        };
-        let out = GreedyBoxPacker.pack(&job);
-        assert_eq!(out.len(), 3);
-        // First part moves its minimum corner to the region minimum.
-        assert_eq!(out[0], (0, [-5.0, -5.0, -5.0]));
-        // Second sits beside it on the floor, 10 mm apart.
-        assert_eq!(out[1], (1, [50.0, 0.0, 0.0]));
-        // Third does not fit on the floor (X would end at 140), so it stacks on top.
-        assert_eq!(out[2].0, 2);
-        assert_eq!(out[2].1[2], 30.0);
-    }
-
-    #[test]
-    fn greedy_box_packer_skips_parts_that_cannot_fit() {
-        let job = BoxPackingJob {
-            parts: vec![BoxPart {
-                item: 0,
-                min: [0.0; 3],
-                max: [200.0, 10.0, 10.0],
-            }],
-            region_min: [0.0; 3],
-            region_max: [100.0, 100.0, 100.0],
-            params: engine_parameters(0.0),
-        };
-        assert!(GreedyBoxPacker.pack(&job).is_empty());
-        let bad = BoxPart {
-            item: 0,
-            min: [0.0; 3],
-            max: [f64::NAN, 1.0, 1.0],
-        };
-        assert!(!GreedyBoxPacker.accepts(&bad));
     }
 
     #[test]

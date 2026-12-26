@@ -1,23 +1,26 @@
-//! `cw-solver`: the variational constraint solver layer, modelled on the sketch and
-//! assembly solve behaviour.
+//! `cw-solver`: the variational constraint solver behind sketches and assemblies.
 //!
-//! The crate models the system, body, body-state, constraint-handle and math-tolerance
-//! types, the 2D constraint creators and the bridge protocol (solve status triples, abort
-//! behaviour, null-system guards) with a Newton-iteration solver over the sketch DOF
-//! system. Solver details not yet confirmed (convergence details and status/preference
-//! enums) are registered in `UNCERTAIN.md` with ignored pin tests.
+//! The crate holds the system, body, body-state, constraint-handle and tolerance types,
+//! the 2D constraints, the per-body freedom analysis, the least-motion and assembly
+//! solves, and the sketch-side and assembly-side wrappers (solve status triples,
+//! failure classes, null-system guards), over a Newton solver of the 2D body poses.
 
+pub mod angle;
 pub mod bridge;
 pub mod constraints;
+pub mod equations;
+pub mod geom;
+pub mod interface;
+pub mod real;
 pub mod rigid;
 pub mod system;
 pub mod tol;
 
-pub use bridge::{AssemblySolveBridge, SketchSolveBridge, SolveErrorCode, SolvePhase};
+pub use bridge::{AssemblySolveBridge, FailureClass, SketchSolveBridge, SolvePhase};
 pub use constraints::Constraint2D;
 pub use rigid::{BodyDof, RigidBody};
 pub use system::{
-    ConstraintHandle, ConstraintStatus, ConstraintSystem, JournalArg, JournalRecord, SolveReport,
-    SolverError,
+    AssemblyState, BodyStatus, ConstraintHandle, ConstraintStatus, ConstraintSystem, FreedomReport,
+    JournalArg, JournalRecord, LeastMotionOutcome, RecordKind, SolveReport, SolverError,
 };
 pub use tol::Tolerances;

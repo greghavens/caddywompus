@@ -8,7 +8,7 @@
 //! no lock: commits are append-only and hash-verified, so torn reads are detectable.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -41,7 +41,9 @@ fn validate_section_id(id: &str) -> Result<()> {
 
 /// Private helpers over the locked handle.
 trait LockedFile {
-    /// Take the advisory exclusive lock; contention becomes [`Error::Locked`].
+    /// Take the advisory exclusive lock without blocking. Contention (another handle holds
+    /// the lock) becomes [`Error::Locked`]; any other failure, such as a filesystem without
+    /// lock support, stays an [`Error::Io`].
     fn try_lock_exclusive_or_locked(&self) -> Result<()>;
 
     /// Rewind to the start of the file and read it whole.
@@ -50,7 +52,10 @@ trait LockedFile {
 
 impl LockedFile for File {
     fn try_lock_exclusive_or_locked(&self) -> Result<()> {
-        self.try_lock().map_err(|_| Error::Locked)
+        self.try_lock().map_err(|e| match e {
+            TryLockError::WouldBlock => Error::Locked,
+            TryLockError::Error(io) => Error::Io(io),
+        })
     }
 
     fn rewind_and_read_to_end(&mut self, out: &mut Vec<u8>) -> Result<()> {
@@ -257,7 +262,7 @@ impl Container {
                     e.into()
                 }
             })?;
-        let mut bytes = vec![0u8; HEADER_SIZE];
+        let mut bytes = [0u8; HEADER_SIZE];
         layout::encode_header(
             &Header {
                 format_version: FORMAT_VERSION,
@@ -509,7 +514,7 @@ impl Container {
         addition.extend_from_slice(&record);
         // The header hint moves last, and only after the append is synced: a crash before
         // it lands leaves the previous head valid and the partial tail ignored.
-        let mut header_bytes = vec![0u8; HEADER_SIZE];
+        let mut header_bytes = [0u8; HEADER_SIZE];
         layout::encode_header(
             &Header {
                 format_version: FORMAT_VERSION,
@@ -789,7 +794,7 @@ impl Container {
         commit.hash = digest;
         commit.end = commit.offset + record.len() as u64;
         let addition = record;
-        let mut header_bytes = vec![0u8; HEADER_SIZE];
+        let mut header_bytes = [0u8; HEADER_SIZE];
         layout::encode_header(
             &Header {
                 format_version: FORMAT_VERSION,
@@ -908,7 +913,10 @@ impl Container {
             commit_count: 1,
             flags: 0,
         };
-        layout::encode_header(&header, &mut bytes[..HEADER_SIZE]);
+        let block = bytes
+            .first_chunk_mut::<HEADER_SIZE>()
+            .ok_or(Error::Truncated("header"))?;
+        layout::encode_header(&header, block);
         // Validate the replacement before renaming it over the original.
         let _validated = layout::parse_header_core(&bytes)?;
         let (_, commits) = layout::open_chain(&bytes, commit.offset)?;

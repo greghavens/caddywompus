@@ -276,7 +276,7 @@ mod tests {
     #[test]
     fn endpoints_are_reproduced() {
         let a = Matrix4::from_translation(Vector3::new(1.0, 2.0, 3.0));
-        let b = Matrix4::rotation(FRAC_PI_2, Vector3::Z, Point3::new(4.0, 0.0, 0.0)).unwrap();
+        let b = Matrix4::rotation(FRAC_PI_2, Vector3::Z, Point3::new(4.0, 0.0, 0.0));
         assert!(close(&interpolate(&a, &b, 0.0), &a, 1e-12));
         assert!(close(&interpolate(&a, &b, 1.0), &b, 1e-12));
     }

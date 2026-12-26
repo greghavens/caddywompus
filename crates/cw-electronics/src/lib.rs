@@ -17,26 +17,53 @@
 //! - [`module`]: modules, ports and module instances;
 //! - [`variant`]: assembly variants;
 //! - [`board`]: elements, board wires and the outline;
+//! - [`frame`]: drawing frames and the frame cell grid (column and row);
+//! - [`primitives`]: wires, circles, rectangles, holes, texts, shapes, splines and
+//!   dimensions of boards, sheets, packages and symbols;
 //! - [`layers`]: layers, grid, net classes and DRC/ERC findings;
-//! - [`stackup`]: design-rule parameters, the layer stack and outline chaining.
-//!
-//! Every creator and setter validates before it changes anything, so a failed call
-//! leaves the document as it was.
+//! - [`stackup`]: design-rule parameters, the layer stack and outline chaining;
+//! - [`library`]: symbols, packages with pads and SMDs, device sets, devices and
+//!   technologies;
+//! - [`libindex`]: the library index database, guarded read-only queries over
+//!   its published views, library search and lookups by reference;
+//! - [`attributes`]: meta attributes of libraries, documents and parts, and placed
+//!   attributes.
 
 #![warn(missing_docs)]
 
+pub mod attributes;
 pub mod board;
+pub mod builtin;
 pub mod bus;
+pub mod clipper;
 pub mod command;
+pub mod copper;
 pub mod document;
+pub mod drcpoly;
+pub mod eagle;
 pub mod enums;
 pub mod error;
+pub mod frame;
 pub mod ids;
 pub mod layers;
+pub mod legacy;
+pub mod libindex;
+pub mod library;
+pub mod mask;
 pub mod module;
 pub mod names;
 pub mod net;
+pub mod outline;
+pub mod primitives;
+pub mod ring;
+pub mod rtree;
+pub mod rule;
+pub mod rules;
 pub mod schematic;
+pub mod scope;
+pub mod spice;
 pub mod stackup;
+pub mod stdsort;
 pub mod units;
 pub mod variant;
+pub mod width;

@@ -53,7 +53,15 @@ pub struct Sheet {
     pub(crate) paper_mm: (f64, f64),
     pub(crate) zones: (i32, i32),
     pub(crate) title_block: String,
+    /// Whether the sheet draws its border frame and zones. Only the bare layout that replaces
+    /// a deleted last sheet has none.
+    #[serde(default = "bordered_default")]
+    pub(crate) bordered: bool,
     pub(crate) content: crate::content::SheetContent,
+}
+
+fn bordered_default() -> bool {
+    true
 }
 
 impl Sheet {
@@ -103,6 +111,12 @@ impl Sheet {
     #[must_use]
     pub fn title_block_name(&self) -> &str {
         &self.title_block
+    }
+
+    /// Whether the sheet draws a border frame.
+    #[must_use]
+    pub fn is_bordered(&self) -> bool {
+        self.bordered
     }
 
     /// The sheet's annotations and views.
@@ -374,6 +388,7 @@ impl Drawing {
             paper_mm: paper,
             zones,
             title_block: crate::title_block::default_title_block_name(standard).to_string(),
+            bordered: true,
             content: crate::content::SheetContent::default(),
         });
         d.active = id;
@@ -588,20 +603,23 @@ impl Drawing {
     }
 
     /// `Sheet<n>` with the smallest unused `n >= 1`.
+    /// `Sheet<N>` with the smallest positive N no sheet takes. A name takes N when it starts
+    /// with `Sheet` in any letter case and the rest reads as the integer N (so `sheet02`
+    /// takes 2).
     fn default_sheet_name(&self) -> String {
-        let mut n = 1;
-        loop {
-            let name = format!("Sheet{n}");
-            if self.find_sheet_by_name(&name).is_none() {
-                return name;
-            }
-            n += 1;
-        }
+        let taken: std::collections::BTreeSet<u64> = self
+            .sheets
+            .iter()
+            .filter_map(|s| sheet_number(&s.name))
+            .collect();
+        let n = (1..).find(|n| !taken.contains(n)).unwrap_or(1);
+        format!("Sheet{n}")
     }
 
     /// Adds a sheet right after the active sheet, with the active sheet's size, orientation
     /// and title block. The new sheet becomes active.
     pub fn add_sheet(&mut self, input: &SheetInput) -> DrawingResult<SheetId> {
+        self.check_sheet_room()?;
         if !input.name.is_empty() && self.find_sheet_by_name(&input.name).is_some() {
             return Err(DrawingError::bad_call(
                 "a sheet with this name already exists",
@@ -624,6 +642,7 @@ impl Drawing {
             paper_mm: template.paper_mm,
             zones: template.zones,
             title_block: template.title_block.clone(),
+            bordered: template.bordered,
             content: crate::content::SheetContent::default(),
         };
         let id = SheetId(self.next());
@@ -651,63 +670,63 @@ impl Drawing {
         Ok(true)
     }
 
-    /// The default name of a copy of `source`: `<source> Copy`, or `<source> Copy (<n>)`
-    /// once that is taken, `n` being one more than the highest number already used (at least
-    /// 2). Names compare without letter case.
-    fn copy_name(&self, source: &str) -> String {
-        let base = format!("{source} Copy");
-        let prefix = format!("{base} (").to_lowercase();
-        let highest = self
-            .sheets
-            .iter()
-            .filter_map(|s| {
-                let lower = s.name.to_lowercase();
-                lower
-                    .strip_prefix(&prefix)?
-                    .strip_suffix(')')?
-                    .parse::<u64>()
-                    .ok()
-            })
-            .max();
-        if highest.is_none() && self.find_sheet_by_name(&base).is_none() {
-            return base;
+    /// Fails when the drawing already holds [`MAX_SHEETS`] sheets.
+    fn check_sheet_room(&self) -> DrawingResult<()> {
+        if self.sheets.len() >= MAX_SHEETS {
+            return Err(DrawingError::bad_call(
+                "the drawing cannot hold more sheets",
+            ));
         }
-        let n = highest.map_or(2, |h| (h + 1).max(2));
-        format!("{base} ({n})")
+        Ok(())
     }
 
-    /// Duplicates a sheet with its content, inserted before or after it. Empty `name` gives
-    /// the default copy name ([`copy_name`](Self::copy_name)). The copy becomes the active
+    /// Duplicates a sheet with its content. The copy is always made under the name
+    /// [`COPY_SHEET_NAME`] right after the source, so a copy is refused while a sheet of that
+    /// name (in any letter case) exists. A non-empty `name` other than the copy's own renames
+    /// the copy; when that name is taken (in any letter case) the call fails and the copy
+    /// stays under its first name, right after the source. Otherwise `before` moves the copy
+    /// before the source, whether or not it was renamed. Copying never changes the active
     /// sheet.
     pub fn copy_sheet(&mut self, id: SheetId, name: &str, before: bool) -> DrawingResult<SheetId> {
         let index = self.sheet_index(id)?;
-        if !name.is_empty() && self.find_sheet_by_name(name).is_some() {
+        self.check_sheet_room()?;
+        if name.encode_utf16().count() >= MAX_SHEET_NAME_UNITS {
+            return Err(DrawingError::bad_call("the sheet name is too long"));
+        }
+        if self.find_sheet_by_name(COPY_SHEET_NAME).is_some() {
             return Err(DrawingError::bad_call(
-                "a sheet with this name already exists",
+                "a sheet with the name a copy is made under already exists",
             ));
         }
         let source = self.sheets[index].clone();
-        let copy_name = if name.is_empty() {
-            self.copy_name(&source.name)
-        } else {
-            name.to_string()
-        };
         let new_id = SheetId(self.next());
         let mut copy = Sheet {
             id: new_id,
-            name: copy_name,
+            name: COPY_SHEET_NAME.to_string(),
             ..source
         };
         self.renumber_content(&mut copy);
-        let at = if before { index } else { index + 1 };
-        self.sheets.insert(at, copy);
-        self.active = new_id;
+        self.sheets.insert(index + 1, copy);
+        // The rename is skipped when the name is exactly the one the copy already has.
+        if !name.is_empty() && name != COPY_SHEET_NAME {
+            if self.find_sheet_by_name(name).is_some() {
+                return Err(DrawingError::bad_call(
+                    "a sheet with this name already exists",
+                ));
+            }
+            self.sheets[index + 1].name = name.to_string();
+        }
+        if before {
+            let copy = self.sheets.remove(index + 1);
+            self.sheets.insert(index, copy);
+        }
         Ok(new_id)
     }
 
-    /// Removes a sheet (not undoable) and returns true. Removing the last sheet leaves a
-    /// fresh blank default sheet `Sheet1` in its place, so a drawing always has a sheet.
-    /// When the active sheet is removed the first remaining sheet becomes active.
+    /// Removes a sheet (not undoable) and returns true. When the active sheet is removed the
+    /// next sheet in order becomes active, or the previous one when it was the last.
+    /// Removing the only sheet leaves one bare, empty sheet named [`BARE_SHEET_NAME`] with no
+    /// border and no title block, which becomes active.
     pub fn delete_sheet(&mut self, id: SheetId) -> DrawingResult<bool> {
         let index = self.sheet_index(id)?;
         self.sheets.remove(index);
@@ -718,17 +737,18 @@ impl Drawing {
             let fresh = SheetId(self.next());
             self.sheets.push(Sheet {
                 id: fresh,
-                name: "Sheet1".to_string(),
+                name: BARE_SHEET_NAME.to_string(),
                 size,
                 orientation,
                 paper_mm: standard_paper_mm(size, orientation),
                 zones: standard_zones(size, orientation),
-                title_block: crate::title_block::default_title_block_name(standard).to_string(),
+                title_block: String::new(),
+                bordered: false,
                 content: crate::content::SheetContent::default(),
             });
-        }
-        if self.active == id {
-            self.active = self.sheets[0].id;
+            self.active = fresh;
+        } else if self.active == id {
+            self.active = self.sheets[index.min(self.sheets.len() - 1)].id;
         }
         Ok(true)
     }
@@ -894,9 +914,118 @@ pub fn require_enum<T>(value: Option<T>) -> DrawingResult<T> {
     value.ok_or_else(rejected_value)
 }
 
+/// Characters automatic sheet names replace with `_`.
+pub const SHEET_NAME_REPLACED: &[char] = &[
+    '<', '>', '/', '\\', '"', ':', ';', '?', '*', '|', ',', '=', '\'',
+];
+
+/// The name a generated sheet starts from, made of a design or occurrence name: everything
+/// before the first colon, each of [`SHEET_NAME_REPLACED`] turned into `_`, surrounding
+/// whitespace trimmed; nothing left gives `____`.
+#[must_use]
+pub fn automatic_sheet_name(raw: &str) -> String {
+    let head = raw.split(':').next().unwrap_or_default();
+    let replaced: String = head
+        .chars()
+        .map(|c| {
+            if SHEET_NAME_REPLACED.contains(&c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = replaced.trim();
+    if trimmed.is_empty() {
+        "____".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+impl Drawing {
+    /// [`automatic_sheet_name`] made unique among the other sheets (`except` is the sheet
+    /// being named): a taken name (any letter case) gets `_2`, `_3`, ... appended.
+    #[must_use]
+    pub fn unique_automatic_sheet_name(&self, raw: &str, except: Option<SheetId>) -> String {
+        let base = automatic_sheet_name(raw);
+        let taken = |n: &str| {
+            self.sheets
+                .iter()
+                .any(|s| Some(s.id) != except && names_equal_ignoring_case(&s.name, n))
+        };
+        if !taken(&base) {
+            return base;
+        }
+        (2u64..)
+            .map(|k| format!("{base}_{k}"))
+            .find(|n| !taken(n))
+            .unwrap_or(base)
+    }
+}
+
+/// The number a sheet name takes among default names: `Sheet` (any letter case) followed by
+/// an integer.
+fn sheet_number(name: &str) -> Option<u64> {
+    let head = name.get(..5)?;
+    if !head.eq_ignore_ascii_case("sheet") {
+        return None;
+    }
+    let rest = &name[5..];
+    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    rest.parse().ok()
+}
+
+/// The most sheets a drawing holds.
+pub const MAX_SHEETS: usize = 255;
+
+/// Sheet names must be shorter than this many UTF-16 units.
+pub const MAX_SHEET_NAME_UNITS: usize = 256;
+
+/// The name every sheet copy is first made under.
+pub const COPY_SHEET_NAME: &str = "Duplicated_Sheet";
+
+/// The name of the bare sheet left when the only sheet is deleted.
+pub const BARE_SHEET_NAME: &str = "Layout1";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_sheet_names_are_cleaned_and_made_unique() {
+        assert_eq!(automatic_sheet_name("A/B:1"), "A_B");
+        assert_eq!(automatic_sheet_name("Bracket:12"), "Bracket");
+        assert_eq!(
+            automatic_sheet_name("a<b>c\\d\"e;f?g*h|i,j=k'l"),
+            "a_b_c_d_e_f_g_h_i_j_k_l"
+        );
+        assert_eq!(automatic_sheet_name("  Plate  "), "Plate");
+        assert_eq!(automatic_sheet_name(":1"), "____");
+        assert_eq!(automatic_sheet_name("   "), "____");
+        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        let first = d.active_sheet();
+        // The sheet being named does not count as taken.
+        assert_eq!(
+            d.unique_automatic_sheet_name("Sheet1", Some(first)),
+            "Sheet1"
+        );
+        d.set_sheet_name(first, "Root").unwrap();
+        assert_eq!(d.unique_automatic_sheet_name("Root", None), "Root_2");
+        assert_eq!(d.unique_automatic_sheet_name("ROOT:2", None), "ROOT_2");
+        let second = d
+            .add_sheet(&SheetInput {
+                name: "root_2".into(),
+            })
+            .unwrap();
+        assert_eq!(d.unique_automatic_sheet_name("Root", None), "Root_3");
+        assert_eq!(
+            d.unique_automatic_sheet_name("Root", Some(second)),
+            "Root_2"
+        );
+    }
 
     #[test]
     fn new_drawings_follow_the_standard() {
@@ -978,32 +1107,81 @@ mod tests {
         let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
         let a = d.active_sheet();
         let c = d.copy_sheet(a, "", true).unwrap();
-        assert_eq!(d.sheet(c).unwrap().name(), "Sheet1 Copy");
+        // An unnamed copy keeps its first name and still moves before the source when asked.
+        assert_eq!(d.sheet(c).unwrap().name(), COPY_SHEET_NAME);
         assert_eq!(d.sheet_ids(), vec![c, a]);
-        // The copy becomes active.
-        assert_eq!(d.active_sheet(), c);
-        assert!(d.copy_sheet(a, "sheet1 copy", false).is_err());
-        let c2 = d.copy_sheet(a, "", false).unwrap();
-        assert_eq!(d.sheet(c2).unwrap().name(), "Sheet1 Copy (2)");
-        d.set_sheet_name(c2, "SHEET1 COPY (7)").unwrap();
-        let c3 = d.copy_sheet(a, "", false).unwrap();
-        assert_eq!(d.sheet(c3).unwrap().name(), "Sheet1 Copy (8)");
-        // Deleting the active sheet activates the first remaining one.
-        d.activate_sheet(c3).unwrap();
-        assert!(d.delete_sheet(c3).unwrap());
-        assert_eq!(d.active_sheet(), c);
+        // Copying does not change the active sheet.
+        assert_eq!(d.active_sheet(), a);
+        // A second unnamed copy is refused while the first keeps its name.
+        let e = d.copy_sheet(a, "", false).unwrap_err();
+        assert_eq!(e.code(), cw_geom::ErrorCode::BadApiCallError);
+        assert_eq!(d.sheet_count(), 2);
+        d.set_sheet_name(c, "X").unwrap();
+        // A named copy moves before the source when asked.
+        let n = d.copy_sheet(a, "Front", true).unwrap();
+        assert_eq!(d.sheet_ids(), vec![c, n, a]);
+        assert_eq!(d.sheet(n).unwrap().name(), "Front");
+        // Asking for the copy's own name exactly skips the rename but still reorders.
+        let same = d.copy_sheet(n, COPY_SHEET_NAME, true).unwrap();
+        assert_eq!(d.sheet_ids(), vec![c, same, n, a]);
+        assert_eq!(d.sheet(same).unwrap().name(), COPY_SHEET_NAME);
+        d.delete_sheet(same).unwrap();
+        // A taken name fails, and the stray copy stays after the source.
+        assert!(d.copy_sheet(a, "x", false).is_err());
+        assert_eq!(d.sheet_count(), 4);
+        let stray = d.sheet_ids()[3];
+        assert_eq!(d.sheet(stray).unwrap().name(), COPY_SHEET_NAME);
+        assert_eq!(d.sheet_ids(), vec![c, n, a, stray]);
+        assert_eq!(d.active_sheet(), a);
+        // Deleting the active sheet activates the next one, or the previous at the end.
+        assert!(d.delete_sheet(a).unwrap());
+        assert_eq!(d.active_sheet(), stray);
+        d.activate_sheet(c).unwrap();
+        assert!(d.delete_sheet(c).unwrap());
+        assert_eq!(d.active_sheet(), n);
+        // Deleting an inactive sheet keeps the active one.
+        assert!(d.delete_sheet(stray).unwrap());
+        assert_eq!(d.active_sheet(), n);
         for id in d.sheet_ids() {
             assert!(d.delete_sheet(id).unwrap());
         }
-        // Deleting the last sheet leaves a fresh blank Sheet1.
+        // Deleting the last sheet leaves a bare, empty, active Layout1.
         assert_eq!(d.sheet_count(), 1);
         let fresh = d.active_sheet();
-        assert_eq!(d.sheet(fresh).unwrap().name(), "Sheet1");
-        assert!(d.sheet(fresh).unwrap().content().views().is_empty());
+        let s = d.sheet(fresh).unwrap();
+        assert_eq!(s.name(), BARE_SHEET_NAME);
+        assert!(s.content().views().is_empty());
+        assert!(!s.is_bordered() && s.title_block_name().is_empty());
         assert_eq!(
             d.sheet(a).unwrap_err().code(),
             cw_geom::ErrorCode::UnderlyingObjectDeletedError
         );
+    }
+
+    #[test]
+    fn sheet_limits() {
+        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        let a = d.active_sheet();
+        assert!(d.copy_sheet(a, &"n".repeat(256), false).is_err());
+        assert_eq!(d.sheet_count(), 1);
+        while d.sheet_count() < MAX_SHEETS {
+            d.add_sheet(&SheetInput::default()).unwrap();
+        }
+        assert!(d.add_sheet(&SheetInput::default()).is_err());
+        assert!(d.copy_sheet(a, "", false).is_err());
+    }
+
+    #[test]
+    fn default_names_read_numbers_after_sheet() {
+        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        let a = d.active_sheet();
+        d.set_sheet_name(a, "sheet02").unwrap();
+        let b = d.add_sheet(&SheetInput::default()).unwrap();
+        assert_eq!(d.sheet(b).unwrap().name(), "Sheet1");
+        let c = d.add_sheet(&SheetInput::default()).unwrap();
+        assert_eq!(d.sheet(c).unwrap().name(), "Sheet3");
+        assert_eq!(sheet_number("Sheet 4"), None);
+        assert_eq!(sheet_number("SHEET7"), Some(7));
     }
 
     #[test]

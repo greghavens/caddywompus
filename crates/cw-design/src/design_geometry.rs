@@ -1,0 +1,900 @@
+//! The design members that place sketches, draw their curves, add extrudes, holes and
+//! circular patterns with their geometry, and read the solid bodies the timeline builds.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
+use cw_brep::BRepBody;
+use cw_features::FeatureClass;
+
+use crate::design::Design;
+use crate::error::{DesignError, DesignResult, api};
+use crate::geometry::{
+    BlendEdge, BodyOperation, FeatureGeometry, LiveFeature, PrimitiveShape, SketchPlane,
+    SketchProfile, SketchShapes, build_bodies, curve_shape, exceeds, profiles_of,
+};
+use crate::journal::Op;
+use crate::sketch_geometry::SketchOp;
+use crate::state::EntryData;
+use crate::types::EntryKey;
+
+/// Built bodies of one design state: the design uid, the state revision, the bodies and
+/// the component index each body belongs to.
+type CachedBodies = (u64, u64, std::rc::Rc<Vec<BRepBody>>, std::rc::Rc<Vec<u64>>);
+
+thread_local! {
+    /// The bodies last built.
+    static BODIES: RefCell<Vec<CachedBodies>> = const { RefCell::new(Vec::new()) };
+}
+
+impl Design {
+    /// Adds a sketch at the marker placed on a plane given by its frame (a planar face's
+    /// plane): sketch X along the plane's X axis, sketch Y along its Y axis.
+    ///
+    /// # Errors
+    /// Code 3 in a direct design or for an empty explicit name.
+    pub fn add_sketch_on_frame(
+        &mut self,
+        name: Option<&str>,
+        plane: SketchPlane,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            if name.is_some_and(str::is_empty) {
+                return Err(DesignError::bad_call("a sketch name must not be empty"));
+            }
+            let sketch = self.state.next_index;
+            self.commit(
+                "create sketch",
+                true,
+                vec![
+                    Op::AddSketch(name.map(str::to_owned)),
+                    Op::Sketch(SketchOp::Place {
+                        sketch,
+                        plane_entry: None,
+                        frame: plane.into(),
+                        target: None,
+                    }),
+                ],
+            )?;
+            Ok(self.state.entry_key(sketch))
+        })
+    }
+
+    /// `SketchLines.addTwoPointRectangle` with two opposite sketch-space corners: the four
+    /// lines, bottom, right, top and left from the first corner, as one undo step (the
+    /// product draws a rectangle as one sketch request). The creation index of the first
+    /// line.
+    ///
+    /// # Errors
+    /// Code 3 for a stale handle, a sketch without a plane or corners that make no area.
+    pub fn add_sketch_two_point_rectangle(
+        &mut self,
+        sketch: EntryKey,
+        a: [f64; 2],
+        b: [f64; 2],
+    ) -> DesignResult<usize> {
+        api(|| {
+            if !exceeds((b[0] - a[0]).abs(), 1e-9) || !exceeds((b[1] - a[1]).abs(), 1e-9) {
+                return Err(DesignError::bad_call("the rectangle has no area"));
+            }
+            let c = [[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]];
+            self.closed_lines(sketch, &c, "create rectangle")
+        })
+    }
+
+    /// Sketch lines and circles in sketch space, as one undo step: the creation index of
+    /// the first.
+    ///
+    /// # Errors
+    /// Code 3 for a stale handle, a sketch without a plane, no curves, a polyline, or
+    /// curves the sketch refuses.
+    pub fn add_sketch_curves(
+        &mut self,
+        sketch: EntryKey,
+        curves: &[crate::geometry::SketchCurve],
+    ) -> DesignResult<usize> {
+        use crate::geometry::SketchCurve;
+        api(|| {
+            let index = self.entry_index(sketch)?;
+            let first = self
+                .state
+                .sketches
+                .sketches
+                .get(&index)
+                .ok_or_else(|| DesignError::bad_call("the sketch has no plane"))?
+                .curves
+                .len();
+            if curves.is_empty() {
+                return Err(DesignError::bad_call("no curves to add"));
+            }
+            let mut ops = Vec::with_capacity(curves.len());
+            for c in curves {
+                ops.push(Op::Sketch(match c {
+                    SketchCurve::Line { start, end } => SketchOp::Line {
+                        sketch: index,
+                        start: [start[0], start[1], 0.0],
+                        end: [end[0], end[1], 0.0],
+                    },
+                    SketchCurve::Circle { center, radius } => SketchOp::Circle {
+                        sketch: index,
+                        center: [center[0], center[1], 0.0],
+                        radius: *radius,
+                    },
+                    SketchCurve::Polyline(_) => {
+                        return Err(DesignError::bad_call("a polyline is not a sketch curve"));
+                    }
+                }));
+            }
+            self.commit("create curves", true, ops)?;
+            Ok(first)
+        })
+    }
+
+    /// A closed chain of sketch lines through sketch-space corners in order (a rectangle
+    /// or polygon), as one undo step: the creation index of the first line.
+    ///
+    /// # Errors
+    /// Code 3 for a stale handle, a sketch without a plane, fewer than three corners or
+    /// two that coincide.
+    pub fn add_sketch_closed_polyline(
+        &mut self,
+        sketch: EntryKey,
+        corners: &[[f64; 2]],
+    ) -> DesignResult<usize> {
+        api(|| self.closed_lines(sketch, corners, "create polygon"))
+    }
+
+    fn closed_lines(
+        &mut self,
+        sketch: EntryKey,
+        corners: &[[f64; 2]],
+        label: &str,
+    ) -> DesignResult<usize> {
+        let index = self.entry_index(sketch)?;
+        let first = self
+            .state
+            .sketches
+            .sketches
+            .get(&index)
+            .ok_or_else(|| DesignError::bad_call("the sketch has no plane"))?
+            .curves
+            .len();
+        let n = corners.len();
+        if n < 3 {
+            return Err(DesignError::bad_call("a closed chain needs three corners"));
+        }
+        for i in 0..n {
+            let (s, e) = (corners[i], corners[(i + 1) % n]);
+            if !exceeds((e[0] - s[0]).hypot(e[1] - s[1]), 1e-9) {
+                return Err(DesignError::bad_call("two corners coincide"));
+            }
+        }
+        let ops = (0..n)
+            .map(|i| {
+                let (s, e) = (corners[i], corners[(i + 1) % n]);
+                Op::Sketch(SketchOp::Line {
+                    sketch: index,
+                    start: [s[0], s[1], 0.0],
+                    end: [e[0], e[1], 0.0],
+                })
+            })
+            .collect();
+        self.commit(label, true, ops)?;
+        Ok(first)
+    }
+
+    /// The plane, curve shapes and profile shapes of a placed sketch, in sketch space.
+    ///
+    /// # Errors
+    /// Code 3 for a stale handle or a sketch without a plane.
+    pub fn sketch_shapes(&self, sketch: EntryKey) -> DesignResult<SketchShapes> {
+        api(|| {
+            let index = self.entry_index(sketch)?;
+            let g = self
+                .state
+                .sketches
+                .sketches
+                .get(&index)
+                .ok_or_else(|| DesignError::bad_call("the sketch has no plane"))?;
+            let curves = g
+                .curves
+                .iter()
+                // A removed curve keeps its place as an empty polyline, so indexes stay
+                // creation indexes.
+                .map(|id| match g.sketch.entity_by_id(*id) {
+                    Some(cw_sketch::SketchEntity::Curve(c)) => curve_shape(c.geometry()),
+                    _ => crate::geometry::SketchCurve::Polyline(Vec::new()),
+                })
+                .collect();
+            Ok(SketchShapes {
+                plane: g.frame.into(),
+                curves,
+                profiles: profiles_of(&g.sketch),
+            })
+        })
+    }
+
+    /// Adds a simple hole at a point, drilled along a direction: one undo step.
+    ///
+    /// # Errors
+    /// Code 3 for a zero direction or expressions that do not evaluate to lengths.
+    pub fn add_hole(
+        &mut self,
+        point: [f64; 3],
+        direction: [f64; 3],
+        diameter: &str,
+        depth: &str,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            if !exceeds(direction.iter().map(|c| c * c).sum::<f64>(), 1e-24) {
+                return Err(DesignError::bad_call("the hole direction has no length"));
+            }
+            self.add_feature_with_geometry(
+                FeatureClass::Hole,
+                &["HoleDepth", "HoleDiameter", "TipAngle"],
+                &[depth, diameter, "118 deg"],
+                FeatureGeometry::Hole { point, direction },
+            )
+        })
+    }
+
+    /// Adds a box, cylinder, sphere or torus on a plane: `values` give its parameters in
+    /// the order of [`PrimitiveShape::roles`]; one undo step.
+    ///
+    /// # Errors
+    /// Code 3 in a direct design, for a count of values that does not match the roles,
+    /// or for an expression that does not evaluate.
+    pub fn add_primitive(
+        &mut self,
+        shape: PrimitiveShape,
+        plane: SketchPlane,
+        values: &[&str],
+        operation: i32,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            let roles = shape.roles();
+            if values.len() != roles.len() {
+                return Err(DesignError::bad_call(
+                    "one expression is needed for each parameter",
+                ));
+            }
+            let class = match shape {
+                PrimitiveShape::Box => FeatureClass::Box,
+                PrimitiveShape::Cylinder => FeatureClass::Cylinder,
+                PrimitiveShape::Sphere => FeatureClass::Sphere,
+                PrimitiveShape::Torus => FeatureClass::Torus,
+            };
+            self.add_feature_with_geometry(
+                class,
+                roles,
+                values,
+                FeatureGeometry::Primitive {
+                    shape,
+                    plane,
+                    operation: BodyOperation::from_api(operation),
+                },
+            )
+        })
+    }
+
+    /// Adds a constant-radius fillet (`chamfer` false, `size` the radius) or an
+    /// equal-distance chamfer (`size` the distance) of straight edges between planar
+    /// faces, as one edge set: one undo step. `tokens` name the edges for the blend's
+    /// definition.
+    ///
+    /// # Errors
+    /// Code 3 in a direct design, for no edges, or for a size that does not evaluate.
+    pub fn add_edge_blend(
+        &mut self,
+        chamfer: bool,
+        edges: Vec<BlendEdge>,
+        tokens: Vec<String>,
+        size: &str,
+    ) -> DesignResult<EntryKey> {
+        use crate::blends::{
+            BlendDef, BlendOp, ChamferDef, ChamferEdgeSetDef, FilletBody, FilletDef,
+            FilletEdgeSetDef, FilletEdgeSetKind,
+        };
+        api(|| {
+            self.timeline_check()?;
+            if edges.is_empty() {
+                return Err(DesignError::bad_call("a blend needs edges"));
+            }
+            let (class, roles, expressions, def) = if chamfer {
+                (
+                    FeatureClass::Chamfer,
+                    vec!["Distance"],
+                    vec![size.to_owned()],
+                    BlendDef::Chamfer(ChamferDef {
+                        edge_sets: vec![ChamferEdgeSetDef {
+                            edges: tokens,
+                            is_tangent_chain: true,
+                        }],
+                    }),
+                )
+            } else {
+                (
+                    FeatureClass::Fillet,
+                    vec!["TangencyWeight", "Radius"],
+                    vec!["1".to_owned(), size.to_owned()],
+                    BlendDef::Fillet(FilletDef {
+                        is_rolling_ball_corner: true,
+                        body: FilletBody::EdgeSets(vec![FilletEdgeSetDef {
+                            kind: FilletEdgeSetKind::ConstantRadius,
+                            edges: tokens,
+                            is_tangent_chain: true,
+                            continuity: 1,
+                            is_flipped: false,
+                            mid_count: 0,
+                        }]),
+                    }),
+                )
+            };
+            let feature = self.state.next_index;
+            self.commit(
+                &format!("create {}", class.default_name()),
+                true,
+                vec![
+                    Op::AddFeature {
+                        class: class.index(),
+                        roles: roles.iter().map(|r| (*r).to_owned()).collect(),
+                        expressions,
+                    },
+                    Op::Blend(BlendOp::Define { feature, def }),
+                    Op::AttachGeometry(FeatureGeometry::EdgeBlend { chamfer, edges }),
+                ],
+            )?;
+            Ok(self.state.entry_key(feature))
+        })
+    }
+
+    /// Adds a circular pattern of feature entries around an axis: one undo step.
+    ///
+    /// # Errors
+    /// Code 3 for no features, a stale or non-feature entry, a zero axis, or expressions
+    /// that do not evaluate.
+    pub fn add_circular_pattern(
+        &mut self,
+        features: &[EntryKey],
+        origin: [f64; 3],
+        axis: [f64; 3],
+        quantity: &str,
+        angle: &str,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            if features.is_empty() {
+                return Err(DesignError::bad_call("a pattern needs features"));
+            }
+            if !exceeds(axis.iter().map(|c| c * c).sum::<f64>(), 1e-24) {
+                return Err(DesignError::bad_call("the pattern axis has no length"));
+            }
+            let mut indexes = Vec::with_capacity(features.len());
+            for key in features {
+                let index = self.entry_index(*key)?;
+                if !matches!(
+                    self.state.entry(index).map(|e| &e.data),
+                    Some(EntryData::Feature { .. })
+                ) {
+                    return Err(DesignError::bad_call("the entry is not a feature"));
+                }
+                indexes.push(index);
+            }
+            self.add_feature_with_geometry(
+                FeatureClass::CircularPattern,
+                &["countU", "TotalAngle"],
+                &[quantity, angle],
+                FeatureGeometry::CircularPattern {
+                    features: indexes,
+                    origin,
+                    axis,
+                },
+            )
+        })
+    }
+
+    /// Adds a split of a body (by its index in [`Self::solid_bodies`]) by a plane: one
+    /// undo step.
+    ///
+    /// # Errors
+    /// Code 3 in a direct design, for a body that does not exist or a zero normal.
+    pub fn add_split_body(
+        &mut self,
+        body: usize,
+        origin: [f64; 3],
+        normal: [f64; 3],
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            if !exceeds(normal.iter().map(|c| c * c).sum::<f64>(), 1e-24) {
+                return Err(DesignError::bad_call("the splitting plane has no normal"));
+            }
+            let (_, owners) = self.built_bodies();
+            let component = *owners
+                .get(body)
+                .ok_or_else(|| DesignError::bad_call("the body does not exist"))?;
+            let local = owners[..body].iter().filter(|c| **c == component).count();
+            self.add_feature_with_geometry(
+                FeatureClass::SplitBody,
+                &[],
+                &[],
+                FeatureGeometry::SplitBody {
+                    body: local,
+                    origin,
+                    normal,
+                },
+            )
+        })
+    }
+
+    /// Adds a revolve of a sketch profile about an axis by an angle: one undo step.
+    ///
+    /// # Errors
+    /// Code 3 for a stale sketch, an unknown profile, a zero axis or an angle that does
+    /// not evaluate.
+    pub fn add_revolve(
+        &mut self,
+        sketch: EntryKey,
+        profile: usize,
+        origin: [f64; 3],
+        axis: [f64; 3],
+        angle: &str,
+        operation: BodyOperation,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            if !exceeds(axis.iter().map(|c| c * c).sum::<f64>(), 1e-24) {
+                return Err(DesignError::bad_call("the axis has no direction"));
+            }
+            let index = self.entry_index(sketch)?;
+            let count = self
+                .state
+                .sketches
+                .sketches
+                .get(&index)
+                .map(|g| profiles_of(&g.sketch).len())
+                .ok_or_else(|| DesignError::bad_call("the sketch has no plane"))?;
+            if profile >= count {
+                return Err(DesignError::bad_call("the profile does not exist"));
+            }
+            self.add_feature_with_geometry(
+                FeatureClass::Revolve,
+                &["AlongAngle"],
+                &[angle],
+                FeatureGeometry::Revolve {
+                    sketch: index,
+                    profile,
+                    origin,
+                    axis,
+                    operation,
+                },
+            )
+        })
+    }
+
+    /// The body's index among its component's bodies, after checking it exists.
+    fn local_body(&self, body: usize) -> DesignResult<usize> {
+        let (_, owners) = self.built_bodies();
+        let component = *owners
+            .get(body)
+            .ok_or_else(|| DesignError::bad_call("the body does not exist"))?;
+        Ok(owners[..body].iter().filter(|c| **c == component).count())
+    }
+
+    /// The local indexes of bodies of one component.
+    fn local_bodies(&self, bodies: &[usize]) -> DesignResult<Vec<usize>> {
+        if bodies.is_empty() {
+            return Err(DesignError::bad_call("no bodies"));
+        }
+        let (_, owners) = self.built_bodies();
+        let first = *owners
+            .get(bodies[0])
+            .ok_or_else(|| DesignError::bad_call("the body does not exist"))?;
+        bodies
+            .iter()
+            .map(|b| {
+                if owners.get(*b) != Some(&first) {
+                    return Err(DesignError::bad_call(
+                        "the bodies must belong to one component",
+                    ));
+                }
+                self.local_body(*b)
+            })
+            .collect()
+    }
+
+    /// Adds a shell of a body: the faces at the open points removed and the walls
+    /// `thickness` thick inward; one undo step.
+    ///
+    /// # Errors
+    /// Code 3 for an unknown body or a thickness that does not evaluate.
+    pub fn add_shell(
+        &mut self,
+        body: usize,
+        open: &[[f64; 3]],
+        thickness: &str,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            let local = self.local_body(body)?;
+            self.add_feature_with_geometry(
+                FeatureClass::Shell,
+                &["InsideThickness"],
+                &[thickness],
+                FeatureGeometry::Shell {
+                    body: local,
+                    open: open.to_vec(),
+                },
+            )
+        })
+    }
+
+    /// Moves bodies, or copies of them, by a row-major 4×4 transform: one undo step.
+    ///
+    /// # Errors
+    /// Code 3 for no bodies, an unknown body or bodies of two components.
+    pub fn add_move_bodies(
+        &mut self,
+        bodies: &[usize],
+        matrix: [f64; 16],
+        copy: bool,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            let local = self.local_bodies(bodies)?;
+            self.add_feature_with_geometry(
+                FeatureClass::Move,
+                &[],
+                &[],
+                FeatureGeometry::MoveBodies {
+                    bodies: local,
+                    matrix,
+                    copy,
+                },
+            )
+        })
+    }
+
+    /// Scales bodies about a point: one undo step.
+    ///
+    /// # Errors
+    /// Code 3 for no bodies, an unknown body, bodies of two components or a factor that
+    /// does not evaluate.
+    pub fn add_scale_bodies(
+        &mut self,
+        bodies: &[usize],
+        origin: [f64; 3],
+        factor: &str,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            let local = self.local_bodies(bodies)?;
+            self.add_feature_with_geometry(
+                FeatureClass::Scale,
+                &["ScaleFactor"],
+                &[factor],
+                FeatureGeometry::ScaleBodies {
+                    bodies: local,
+                    origin,
+                },
+            )
+        })
+    }
+
+    /// Takes bodies out of the design (the timeline keeps a Remove): one undo step.
+    ///
+    /// # Errors
+    /// Code 3 for no bodies, an unknown body or bodies of two components.
+    pub fn add_remove_bodies(&mut self, bodies: &[usize]) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            let local = self.local_bodies(bodies)?;
+            self.add_feature_with_geometry(
+                FeatureClass::Remove,
+                &[],
+                &[],
+                FeatureGeometry::RemoveBodies { bodies: local },
+            )
+        })
+    }
+
+    /// Adds a mirror of feature entries across a plane: one undo step.
+    ///
+    /// # Errors
+    /// Code 3 for no features, a stale or non-feature entry, or a zero normal.
+    pub fn add_mirror(
+        &mut self,
+        features: &[EntryKey],
+        origin: [f64; 3],
+        normal: [f64; 3],
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            if features.is_empty() {
+                return Err(DesignError::bad_call("a mirror needs features"));
+            }
+            if !exceeds(normal.iter().map(|c| c * c).sum::<f64>(), 1e-24) {
+                return Err(DesignError::bad_call("the mirror plane has no normal"));
+            }
+            let mut indexes = Vec::with_capacity(features.len());
+            for key in features {
+                let index = self.entry_index(*key)?;
+                if !matches!(
+                    self.state.entry(index).map(|e| &e.data),
+                    Some(EntryData::Feature { .. })
+                ) {
+                    return Err(DesignError::bad_call("the entry is not a feature"));
+                }
+                indexes.push(index);
+            }
+            self.add_feature_with_geometry(
+                FeatureClass::Mirror,
+                &[],
+                &[],
+                FeatureGeometry::Mirror {
+                    features: indexes,
+                    origin,
+                    normal,
+                },
+            )
+        })
+    }
+
+    /// Adds a combine of bodies by their indexes in [`Self::solid_bodies`] (all of one
+    /// component): `operation` the API value (join 0, cut 1, intersect 2); one undo
+    /// step.
+    ///
+    /// # Errors
+    /// Code 3 in a direct design, for no tools, a body that does not exist, bodies of
+    /// different components, or a tool that is the target.
+    pub fn add_combine(
+        &mut self,
+        target: usize,
+        tools: &[usize],
+        operation: i32,
+        keep_tools: bool,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            if tools.is_empty() {
+                return Err(DesignError::bad_call("a combine needs tool bodies"));
+            }
+            let (_, owners) = self.built_bodies();
+            let owner = |i: usize| {
+                owners
+                    .get(i)
+                    .copied()
+                    .ok_or_else(|| DesignError::bad_call("the body does not exist"))
+            };
+            let component = owner(target)?;
+            // Indexes within the component's own bodies.
+            let local = |i: usize| owners[..i].iter().filter(|c| **c == component).count();
+            let mut locals = Vec::with_capacity(tools.len());
+            for t in tools {
+                if *t == target {
+                    return Err(DesignError::bad_call("a tool body is the target"));
+                }
+                if owner(*t)? != component {
+                    return Err(DesignError::bad_call(
+                        "the bodies belong to different components",
+                    ));
+                }
+                locals.push(local(*t));
+            }
+            let operation = match operation {
+                1 => BodyOperation::Cut,
+                2 => BodyOperation::Intersect,
+                _ => BodyOperation::Join,
+            };
+            self.add_feature_with_geometry(
+                FeatureClass::Combine,
+                &[],
+                &[],
+                FeatureGeometry::Combine {
+                    target: local(target),
+                    tools: locals,
+                    operation,
+                    keep_tools,
+                },
+            )
+        })
+    }
+
+    /// Adds a rectangular pattern of feature entries along one or two directions (a zero
+    /// second direction: one row): one undo step.
+    ///
+    /// # Errors
+    /// Code 3 for no features, a stale or non-feature entry, a zero first direction, or
+    /// expressions that do not evaluate.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_rectangular_pattern(
+        &mut self,
+        features: &[EntryKey],
+        directions: [[f64; 3]; 2],
+        quantity_one: &str,
+        distance_one: &str,
+        quantity_two: &str,
+        distance_two: &str,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            if features.is_empty() {
+                return Err(DesignError::bad_call("a pattern needs features"));
+            }
+            if !exceeds(directions[0].iter().map(|c| c * c).sum::<f64>(), 1e-24) {
+                return Err(DesignError::bad_call("the pattern direction has no length"));
+            }
+            let mut indexes = Vec::with_capacity(features.len());
+            for key in features {
+                let index = self.entry_index(*key)?;
+                if !matches!(
+                    self.state.entry(index).map(|e| &e.data),
+                    Some(EntryData::Feature { .. })
+                ) {
+                    return Err(DesignError::bad_call("the entry is not a feature"));
+                }
+                indexes.push(index);
+            }
+            self.add_feature_with_geometry(
+                FeatureClass::RectangularPattern,
+                &["countU", "countV", "distanceU", "distanceV"],
+                &[quantity_one, quantity_two, distance_one, distance_two],
+                FeatureGeometry::RectangularPattern {
+                    features: indexes,
+                    directions,
+                },
+            )
+        })
+    }
+
+    /// The solid bodies the live timeline builds, in build order. Each component's
+    /// features build its own bodies (the features of one component never combine with
+    /// another's), the components in the order their first feature appears.
+    #[must_use]
+    pub fn solid_bodies(&self) -> std::rc::Rc<Vec<BRepBody>> {
+        self.built_bodies().0
+    }
+
+    /// The component each of [`Self::solid_bodies`] belongs to, in the same order.
+    #[must_use]
+    pub fn solid_body_components(&self) -> Vec<crate::types::ComponentKey> {
+        self.built_bodies()
+            .1
+            .iter()
+            .map(|c| self.component_key(*c))
+            .collect()
+    }
+
+    fn built_bodies(&self) -> (std::rc::Rc<Vec<BRepBody>>, std::rc::Rc<Vec<u64>>) {
+        let key = (self.state.uid, self.state.revision);
+        if let Some(found) = BODIES.with(|cache| {
+            cache
+                .borrow()
+                .iter()
+                .find(|(u, r, _, _)| (*u, *r) == key)
+                .map(|(_, _, b, o)| (b.clone(), o.clone()))
+        }) {
+            return found;
+        }
+        // A profile extrude's geometry comes from its profile input.
+        let extrudes: BTreeMap<u64, FeatureGeometry> = self
+            .state
+            .sketches
+            .profile_inputs
+            .iter()
+            .map(|(feature, p)| {
+                (
+                    *feature,
+                    FeatureGeometry::Extrude {
+                        sketch: p.sketch,
+                        profile: p.profile,
+                        operation: BodyOperation::from_api(p.operation),
+                    },
+                )
+            })
+            .collect();
+        let live: Vec<(u64, LiveFeature<'_>)> = self
+            .state
+            .entries
+            .iter()
+            .take(self.state.marker)
+            .filter(|e| !e.suppressed)
+            .filter_map(|e| {
+                let geometry = self
+                    .state
+                    .feature_geometry
+                    .get(&e.index)
+                    .or_else(|| extrudes.get(&e.index))?;
+                Some((
+                    e.component,
+                    LiveFeature {
+                        index: e.index,
+                        geometry,
+                        parameters: self.state.entry_parameters(e.index),
+                    },
+                ))
+            })
+            .collect();
+        let state = &self.state;
+        let lookup = |index: u64| -> Option<(SketchPlane, Vec<SketchProfile>)> {
+            let g = state.sketches.sketches.get(&index)?;
+            Some((g.frame.into(), profiles_of(&g.sketch)))
+        };
+        let mut components: Vec<u64> = Vec::new();
+        for (c, _) in &live {
+            if !components.contains(c) {
+                components.push(*c);
+            }
+        }
+        let mut all = Vec::new();
+        let mut owners = Vec::new();
+        for c in components {
+            let features: Vec<LiveFeature<'_>> = live
+                .iter()
+                .filter(|(owner, _)| *owner == c)
+                .map(|(_, f)| f.clone())
+                .collect();
+            for b in build_bodies(&features, &lookup) {
+                all.push(b);
+                owners.push(c);
+            }
+        }
+        let bodies = std::rc::Rc::new(all);
+        let owners = std::rc::Rc::new(owners);
+        BODIES.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            cache.retain(|(u, _, _, _)| *u != key.0);
+            cache.push((key.0, key.1, bodies.clone(), owners.clone()));
+            // Only the designs drawn recently stay cached.
+            if cache.len() > 8 {
+                cache.remove(0);
+            }
+        });
+        (bodies, owners)
+    }
+
+    /// The geometric inputs of a feature entry, when it has them.
+    ///
+    /// # Errors
+    /// Code 3 for a stale entry.
+    pub fn feature_geometry(&self, entry: EntryKey) -> DesignResult<Option<FeatureGeometry>> {
+        api(|| {
+            let index = self.entry_index(entry)?;
+            Ok(self.state.feature_geometry.get(&index).cloned())
+        })
+    }
+
+    /// Adds a feature with its parameter roles and expressions and attaches its geometry,
+    /// as one undo step; the new entry.
+    fn add_feature_with_geometry(
+        &mut self,
+        class: FeatureClass,
+        roles: &[&str],
+        expressions: &[&str],
+        geometry: FeatureGeometry,
+    ) -> DesignResult<EntryKey> {
+        self.commit(
+            &format!("create {}", class.default_name()),
+            true,
+            vec![
+                Op::AddFeature {
+                    class: class.index(),
+                    roles: roles.iter().map(|r| (*r).to_owned()).collect(),
+                    expressions: expressions.iter().map(|e| (*e).to_owned()).collect(),
+                },
+                Op::AttachGeometry(geometry),
+            ],
+        )?;
+        let index = self
+            .state
+            .marker
+            .checked_sub(1)
+            .and_then(|at| self.state.entries.get(at))
+            .map(|e| e.index)
+            .ok_or_else(|| DesignError::internal("the feature was not added"))?;
+        Ok(self.state.entry_key(index))
+    }
+}

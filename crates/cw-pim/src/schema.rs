@@ -200,12 +200,16 @@ pub struct ValidationError {
     pub message: String,
 }
 
-/// A JSON Schema document validated with draft-07 semantics: `$ref` (pointers into the same
-/// document), `type`, `enum`, `const`, `properties`, `required`, `additionalProperties`,
-/// `items`, `additionalItems`,
-/// `minItems`/`maxItems`, `minLength`/`maxLength`, `minimum`/`maximum` (and the exclusive
-/// forms), `anyOf`, `allOf`, `oneOf`, `not` and boolean schemas. `patternProperties`,
-/// `pattern` and `format` are not checked.
+/// A JSON Schema document validated with draft-07 semantics: every draft-07 assertion
+/// keyword (`$ref` into the same document, `type`, `enum`, `const`, `properties`,
+/// `patternProperties`, `additionalProperties`, `required`, `propertyNames`,
+/// `dependencies`, `minProperties`/`maxProperties`, `items`, `additionalItems`,
+/// `contains`, `uniqueItems`, `minItems`/`maxItems`, `pattern`, `minLength`/`maxLength`,
+/// `format`, `multipleOf`, `minimum`/`maximum` and their exclusive forms, `anyOf`, `allOf`,
+/// `oneOf`, `not`, `if`/`then`/`else`) and boolean schemas. Formats are asserted for the
+/// draft-07 names (`date-time`, `date`, `time`, `email`, `hostname`, `ipv4`, `ipv6`, `uri`,
+/// `uri-reference`, `json-pointer`, `regex`); other format names are not asserted. A
+/// pattern the regular-expression engine cannot compile is reported as a failure.
 #[derive(Clone, Debug)]
 pub struct JsonSchema {
     root: Value,
@@ -316,22 +320,80 @@ impl JsonSchema {
                         }
                     }
                 }
+                let count = object.len() as u64;
+                if let Some(n) = schema.get("minProperties").and_then(Value::as_u64)
+                    && count < n
+                {
+                    errors.push(ValidationError {
+                        path: path.to_string(),
+                        message: format!("fewer than {n} keys"),
+                    });
+                }
+                if let Some(n) = schema.get("maxProperties").and_then(Value::as_u64)
+                    && count > n
+                {
+                    errors.push(ValidationError {
+                        path: path.to_string(),
+                        message: format!("more than {n} keys"),
+                    });
+                }
                 let properties = schema.get("properties").and_then(Value::as_object);
+                let patterns: Vec<(Option<regex::Regex>, &String, &Value)> = schema
+                    .get("patternProperties")
+                    .and_then(Value::as_object)
+                    .map(|m| m.iter().map(|(p, s)| (compile(p), p, s)).collect())
+                    .unwrap_or_default();
                 for (key, item) in object {
                     let item_path = format!("{path}/{}", escape_pointer(key));
-                    match properties.and_then(|p| p.get(key)) {
-                        Some(property_schema) => sub(property_schema, item, &item_path, errors),
-                        None => {
-                            if let Some(extra) = schema.get("additionalProperties") {
-                                if extra == &Value::Bool(false) {
-                                    errors.push(ValidationError {
-                                        path: item_path,
-                                        message: format!("key {key} is not allowed"),
-                                    });
-                                } else {
-                                    sub(extra, item, &item_path, errors);
+                    let mut matched = false;
+                    if let Some(property_schema) = properties.and_then(|p| p.get(key)) {
+                        matched = true;
+                        sub(property_schema, item, &item_path, errors);
+                    }
+                    for (re, source, pattern_schema) in &patterns {
+                        match re {
+                            Some(re) if re.is_match(key) => {
+                                matched = true;
+                                sub(pattern_schema, item, &item_path, errors);
+                            }
+                            Some(_) => {}
+                            None => errors.push(ValidationError {
+                                path: item_path.clone(),
+                                message: format!("unsupported pattern {source}"),
+                            }),
+                        }
+                    }
+                    if !matched && let Some(extra) = schema.get("additionalProperties") {
+                        if extra == &Value::Bool(false) {
+                            errors.push(ValidationError {
+                                path: item_path.clone(),
+                                message: format!("key {key} is not allowed"),
+                            });
+                        } else {
+                            sub(extra, item, &item_path, errors);
+                        }
+                    }
+                    if let Some(names) = schema.get("propertyNames") {
+                        sub(names, &Value::String(key.clone()), &item_path, errors);
+                    }
+                }
+                if let Some(Value::Object(dependencies)) = schema.get("dependencies") {
+                    for (key, dependency) in dependencies {
+                        if !object.contains_key(key) {
+                            continue;
+                        }
+                        match dependency {
+                            Value::Array(needed) => {
+                                for other in needed.iter().filter_map(Value::as_str) {
+                                    if !object.contains_key(other) {
+                                        errors.push(ValidationError {
+                                            path: path.to_string(),
+                                            message: format!("key {key} requires key {other}"),
+                                        });
+                                    }
                                 }
                             }
+                            dependent_schema => sub(dependent_schema, value, path, errors),
                         }
                     }
                 }
@@ -351,6 +413,29 @@ impl JsonSchema {
                     errors.push(ValidationError {
                         path: path.to_string(),
                         message: format!("more than {n} items"),
+                    });
+                }
+                if schema.get("uniqueItems") == Some(&Value::Bool(true))
+                    && items
+                        .iter()
+                        .enumerate()
+                        .any(|(i, a)| items[i + 1..].iter().any(|b| json_equal(a, b)))
+                {
+                    errors.push(ValidationError {
+                        path: path.to_string(),
+                        message: "items are not unique".into(),
+                    });
+                }
+                if let Some(contains) = schema.get("contains")
+                    && !items.iter().any(|item| {
+                        let mut scratch = Vec::new();
+                        self.check(contains, item, path, &mut scratch, depth + 1);
+                        scratch.is_empty()
+                    })
+                {
+                    errors.push(ValidationError {
+                        path: path.to_string(),
+                        message: "no item matches the required schema".into(),
                     });
                 }
                 match schema.get("items") {
@@ -393,6 +478,27 @@ impl JsonSchema {
                         message: format!("longer than {n} characters"),
                     });
                 }
+                if let Some(Value::String(source)) = schema.get("pattern") {
+                    match compile(source) {
+                        Some(re) if re.is_match(text) => {}
+                        Some(_) => errors.push(ValidationError {
+                            path: path.to_string(),
+                            message: format!("does not match pattern {source}"),
+                        }),
+                        None => errors.push(ValidationError {
+                            path: path.to_string(),
+                            message: format!("unsupported pattern {source}"),
+                        }),
+                    }
+                }
+                if let Some(Value::String(name)) = schema.get("format")
+                    && format_matches(name, text) == Some(false)
+                {
+                    errors.push(ValidationError {
+                        path: path.to_string(),
+                        message: format!("not a valid {name}"),
+                    });
+                }
             }
             Value::Number(number) => {
                 let x = number.as_f64().unwrap_or(f64::NAN);
@@ -401,6 +507,17 @@ impl JsonSchema {
                     || bound("exclusiveMinimum").is_some_and(|m| x <= m);
                 let above = bound("maximum").is_some_and(|m| x > m)
                     || bound("exclusiveMaximum").is_some_and(|m| x >= m);
+                if let Some(step) = schema.get("multipleOf").and_then(Value::as_f64)
+                    && step > 0.0
+                {
+                    let q = x / step;
+                    if (q - q.round()).abs() > 1e-9 * q.abs().max(1.0) {
+                        errors.push(ValidationError {
+                            path: path.to_string(),
+                            message: format!("not a multiple of {step}"),
+                        });
+                    }
+                }
                 if below || above {
                     errors.push(ValidationError {
                         path: path.to_string(),
@@ -445,7 +562,84 @@ impl JsonSchema {
                 message: "value matches a forbidden schema".into(),
             });
         }
+        if let Some(condition) = schema.get("if") {
+            let branch = if passes(condition) {
+                schema.get("then")
+            } else {
+                schema.get("else")
+            };
+            if let Some(branch) = branch {
+                self.check(branch, value, path, errors, depth + 1);
+            }
+        }
     }
+}
+
+/// Compiles a schema regular expression; patterns are unanchored, as in JSON Schema.
+fn compile(source: &str) -> Option<regex::Regex> {
+    regex::Regex::new(source).ok()
+}
+
+fn is_hostname(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 253
+        && text.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+/// Checks a string against a draft-07 `format`; `None` for a format name draft-07 does not
+/// define here (such formats are not asserted).
+fn format_matches(name: &str, text: &str) -> Option<bool> {
+    let ok = match name {
+        "date-time" => chrono::DateTime::parse_from_rfc3339(text).is_ok(),
+        "date" => text.len() == 10 && chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok(),
+        "time" => chrono::DateTime::parse_from_rfc3339(&format!("2000-01-01T{text}")).is_ok(),
+        "email" => match text.split_once('@') {
+            Some((local, domain)) => {
+                !local.is_empty()
+                    && !domain.contains('@')
+                    && !local.chars().any(|c| c.is_whitespace() || c.is_control())
+                    && is_hostname(domain)
+            }
+            None => false,
+        },
+        "hostname" => is_hostname(text),
+        "ipv4" => text.parse::<std::net::Ipv4Addr>().is_ok(),
+        "ipv6" => text.parse::<std::net::Ipv6Addr>().is_ok(),
+        "uri" => match text.split_once(':') {
+            Some((scheme, _)) => {
+                scheme
+                    .bytes()
+                    .next()
+                    .is_some_and(|b| b.is_ascii_alphabetic())
+                    && scheme
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b))
+                    && !text.chars().any(|c| c.is_whitespace() || c.is_control())
+            }
+            None => false,
+        },
+        "uri-reference" | "iri-reference" => {
+            !text.chars().any(|c| c.is_whitespace() || c.is_control())
+        }
+        "json-pointer" => {
+            (text.is_empty() || text.starts_with('/'))
+                && text
+                    .split('~')
+                    .skip(1)
+                    .all(|rest| rest.starts_with('0') || rest.starts_with('1'))
+        }
+        "regex" => compile(text).is_some(),
+        _ => return None,
+    };
+    Some(ok)
 }
 
 fn type_matches(name: &str, value: &Value) -> bool {
@@ -651,5 +845,94 @@ mod tests {
         assert!(s.is_valid(&json!({"a": 1})));
         assert!(!s.is_valid(&json!({})));
         assert!(JsonSchema::parse("{").is_err());
+    }
+
+    #[test]
+    fn patterns_and_pattern_properties() {
+        let s = JsonSchema::new(json!({
+            "type": "object",
+            "properties": {"id": {"type": "string", "pattern": "^[A-Z]{2}-[0-9]+$"}},
+            "patternProperties": {"^x-": {"type": "integer"}, "^n_": {"type": "string"}},
+            "additionalProperties": false
+        }));
+        assert!(s.is_valid(&json!({"id": "PN-12", "x-a": 1, "n_b": "t"})));
+        assert!(!s.is_valid(&json!({"id": "pn-12"})));
+        assert!(!s.is_valid(&json!({"x-a": "1"})));
+        let errors = s.validate(&json!({"other": 1})).unwrap_err();
+        assert_eq!(errors[0].path, "/other");
+        // Patterns are unanchored.
+        let loose = JsonSchema::new(json!({"pattern": "b+"}));
+        assert!(loose.is_valid(&json!("abbc")));
+        assert!(!loose.is_valid(&json!("ac")));
+        assert!(loose.is_valid(&json!(5)), "pattern applies to strings only");
+        let broken = JsonSchema::new(json!({"pattern": "(?=x)"}));
+        assert!(
+            broken.validate(&json!("x")).unwrap_err()[0]
+                .message
+                .starts_with("unsupported")
+        );
+    }
+
+    #[test]
+    fn formats() {
+        let ok = |f: &str, v: &str| JsonSchema::new(json!({"format": f})).is_valid(&json!(v));
+        assert!(ok("date-time", "2026-12-22T10:11:12.5+01:00"));
+        assert!(!ok("date-time", "2026-12-22 10:11:12"));
+        assert!(ok("date", "2026-02-28"));
+        assert!(!ok("date", "2026-02-30"));
+        assert!(ok("time", "23:59:59Z"));
+        assert!(!ok("time", "24:00:00Z"));
+        assert!(ok("email", "a.b@example.com"));
+        assert!(!ok("email", "a b@example.com"));
+        assert!(!ok("email", "nobody"));
+        assert!(ok("hostname", "host-1.example"));
+        assert!(!ok("hostname", "-bad.example"));
+        assert!(ok("ipv4", "192.168.0.1"));
+        assert!(!ok("ipv4", "256.1.1.1"));
+        assert!(ok("ipv6", "::1"));
+        assert!(ok("uri", "https://example.com/a?b"));
+        assert!(!ok("uri", "relative/path"));
+        assert!(ok("uri-reference", "relative/path"));
+        assert!(ok("json-pointer", "/a/~1b"));
+        assert!(!ok("json-pointer", "/a~2"));
+        assert!(ok("regex", "^a+$"));
+        assert!(!ok("regex", "("));
+        assert!(
+            ok("color-name", "anything"),
+            "unknown formats are not asserted"
+        );
+    }
+
+    #[test]
+    fn remaining_object_array_and_number_keywords() {
+        let s = JsonSchema::new(json!({
+            "type": "object",
+            "propertyNames": {"maxLength": 3},
+            "minProperties": 1,
+            "maxProperties": 3,
+            "dependencies": {"a": ["b"], "c": {"required": ["d"]}}
+        }));
+        assert!(s.is_valid(&json!({"a": 1, "b": 2})));
+        assert!(!s.is_valid(&json!({})));
+        assert!(!s.is_valid(&json!({"a": 1})));
+        assert!(!s.is_valid(&json!({"c": 1})));
+        assert!(!s.is_valid(&json!({"long": 1})));
+        assert!(!s.is_valid(&json!({"a": 1, "b": 2, "e": 3, "f": 4})));
+        let arr = JsonSchema::new(json!({"uniqueItems": true, "contains": {"const": 2}}));
+        assert!(arr.is_valid(&json!([1, 2])));
+        assert!(!arr.is_valid(&json!([1, 1.0, 2])));
+        assert!(!arr.is_valid(&json!([1, 3])));
+        let num = JsonSchema::new(json!({"multipleOf": 0.1}));
+        assert!(num.is_valid(&json!(0.3)));
+        assert!(!num.is_valid(&json!(0.35)));
+        let cond = JsonSchema::new(json!({
+            "if": {"properties": {"kind": {"const": "hole"}}},
+            "then": {"required": ["diameter"]},
+            "else": {"required": ["name"]}
+        }));
+        assert!(cond.is_valid(&json!({"kind": "hole", "diameter": 1})));
+        assert!(!cond.is_valid(&json!({"kind": "hole"})));
+        assert!(cond.is_valid(&json!({"kind": "note", "name": "n"})));
+        assert!(!cond.is_valid(&json!({"kind": "note"})));
     }
 }

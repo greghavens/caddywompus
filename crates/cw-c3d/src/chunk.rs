@@ -8,7 +8,8 @@
 //! caller can force that choice per chunk (see [`crate::Container::set_section_chunks`]).
 //!
 //! Splitting is by size only: the container sees opaque bytes and cannot detect record
-//! boundaries, so record-aligned chunking is the mapping layer's job (see `UNCERTAIN.md`).
+//! boundaries. A mapping layer that needs record-aligned groups passes its own pieces through
+//! [`crate::Container::set_section_chunks`], which stores them exactly as given and in order.
 
 use crate::error::{Error, Result};
 use crate::{

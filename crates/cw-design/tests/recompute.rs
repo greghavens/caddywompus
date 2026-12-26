@@ -261,3 +261,26 @@ fn a_direct_design_skips_compute_all() {
     let mut d = Design::new_direct();
     assert!(d.compute_all().unwrap());
 }
+
+#[test]
+fn compute_times_feed_the_estimate_and_the_last_computed_list() {
+    let mut d = Design::new_parametric();
+    let a = feature(&mut d, FeatureClass::Extrude, &["10"]);
+    let b = feature(&mut d, FeatureClass::Extrude, &["20"]);
+    assert!(d.compute_all().unwrap());
+    assert_eq!(d.last_computed_entries(), vec![a, b]);
+    let ta = d.entry_compute_time(a).unwrap().unwrap();
+    let tb = d.entry_compute_time(b).unwrap().unwrap();
+    // One cluster: the root component's entries, at least 0.0001 s.
+    let (serial, parallel) = d.compute_time_in_theory(8).unwrap();
+    assert!((serial - (ta + tb).max(0.0001)).abs() < 1e-12);
+    assert_eq!(serial, parallel);
+    assert_eq!(d.compute_time_in_theory(1), Some((serial, serial)));
+    // A committed edit recomputes at once, so nothing stays flagged.
+    assert!(d.edited_nodes().is_empty());
+    assert!(d.sort_is_current());
+    d.compute_minimum().unwrap();
+    assert!(d.last_computed_entries().is_empty());
+    d.set_compute_earliest_for_project_face(true);
+    assert!(d.compute_earliest_for_project_face());
+}

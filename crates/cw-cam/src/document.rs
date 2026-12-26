@@ -148,6 +148,12 @@ pub struct CamObject {
     pub pattern_instances: u32,
     /// Operations of an NC program (operations or containers).
     pub nc_operations: Vec<ObjectId>,
+    /// Stock material id chosen through the Sandvik integration (setups).
+    pub sandvik_material_id: Option<String>,
+    /// Stock material display text chosen through the Sandvik integration (setups).
+    pub sandvik_material_text: Option<String>,
+    /// The print setting of an additive setup (a copy owned by the setup).
+    pub print_setting: Option<crate::additive::print_setting_doc::PrintSetting>,
 }
 
 /// Input of a new setup (`SetupInput`).
@@ -247,6 +253,25 @@ impl OperationInput {
     pub fn clear_tool(&mut self) {
         self.tool = None;
         self.tool_preset_id = None;
+    }
+
+    /// The tool (`OperationInput.tool`), `None` when none is set.
+    #[must_use]
+    pub fn tool(&self) -> Option<&Tool> {
+        self.tool.as_ref()
+    }
+
+    /// The selected preset id of the tool (`OperationInput.toolPreset`).
+    #[must_use]
+    pub fn tool_preset_id(&self) -> Option<&str> {
+        self.tool_preset_id.as_deref()
+    }
+
+    /// The reference tool (`OperationInput.referenceTool`); always `None` for a strategy
+    /// without reference-tool support.
+    #[must_use]
+    pub fn reference_tool(&self) -> Option<&Tool> {
+        self.reference_tool.as_ref()
     }
 }
 
@@ -486,6 +511,9 @@ impl CamDocument {
                 machine: None,
                 pattern_instances: 1,
                 nc_operations: Vec::new(),
+                sandvik_material_id: None,
+                sandvik_material_text: None,
+                print_setting: None,
             },
         );
         id
@@ -501,7 +529,7 @@ impl CamDocument {
             .ok_or_else(|| bad(format!("there is no CAM object with id {id}")))
     }
 
-    fn object_mut(&mut self, id: ObjectId) -> CamResult<&mut CamObject> {
+    pub(crate) fn object_mut(&mut self, id: ObjectId) -> CamResult<&mut CamObject> {
         self.objects
             .get_mut(&id)
             .ok_or_else(|| bad(format!("there is no CAM object with id {id}")))
@@ -588,6 +616,74 @@ impl CamDocument {
             }
         }
         out
+    }
+
+    fn by_name(&self, ids: &[ObjectId], name: &str) -> CamResult<ObjectId> {
+        if name.is_empty() {
+            return Err(bad("the name is empty"));
+        }
+        ids.iter()
+            .copied()
+            .find(|i| self.objects[i].name == name)
+            .ok_or_else(|| CamError::internal(format!("no object is named {name}")))
+    }
+
+    /// `Setups.itemByName`: the first setup with that name.
+    ///
+    /// # Errors
+    /// Code 3 for an empty name; code 2 when no setup has the name.
+    pub fn setup_by_name(&self, name: &str) -> CamResult<ObjectId> {
+        self.by_name(&self.setups(), name)
+    }
+
+    /// `SetupGroups.itemByName`: the first setup group with that name.
+    ///
+    /// # Errors
+    /// Code 3 for an empty name; code 2 when no group has the name.
+    pub fn setup_group_by_name(&self, name: &str) -> CamResult<ObjectId> {
+        self.by_name(&self.setup_groups(), name)
+    }
+
+    fn by_operation_id(ids: &[ObjectId], id: ObjectId) -> CamResult<ObjectId> {
+        if id < 0 {
+            return Err(bad("the operation id is negative"));
+        }
+        ids.iter()
+            .copied()
+            .find(|&i| i == id)
+            .ok_or_else(|| CamError::internal(format!("no object has the operation id {id}")))
+    }
+
+    /// `Setups.itemByOperationId`.
+    ///
+    /// # Errors
+    /// Code 3 for a negative id; code 2 when no setup has the id.
+    pub fn setup_by_operation_id(&self, id: ObjectId) -> CamResult<ObjectId> {
+        Self::by_operation_id(&self.setups(), id)
+    }
+
+    /// `SetupGroups.itemByOperationId`.
+    ///
+    /// # Errors
+    /// Code 3 for a negative id; code 2 when no setup group has the id.
+    pub fn setup_group_by_operation_id(&self, id: ObjectId) -> CamResult<ObjectId> {
+        Self::by_operation_id(&self.setup_groups(), id)
+    }
+
+    /// `Operations.itemByName`: the first operation directly under `container` with that name.
+    ///
+    /// # Errors
+    /// Code 3 for an unknown container or an empty name; code 2 when no operation there has
+    /// the name.
+    pub fn operation_by_name(&self, container: ObjectId, name: &str) -> CamResult<ObjectId> {
+        let ops: Vec<ObjectId> = self
+            .object(container)?
+            .children
+            .iter()
+            .copied()
+            .filter(|c| self.objects[c].kind == ObjectKind::Operation)
+            .collect();
+        self.by_name(&ops, name)
     }
 
     /// Top-level setup groups.
@@ -1172,12 +1268,11 @@ impl CamDocument {
     /// Code 3 when `id` is not an operation.
     pub fn set_tool(&mut self, id: ObjectId, tool: Tool) -> CamResult<()> {
         self.require_operation(id)?;
-        self.remember_tool(&tool);
-        let protected = self.is_effectively_protected(id);
-        let o = self.object_mut(id)?;
-        if protected {
+        if self.is_effectively_protected(id) {
             return Err(bad("the operation is protected"));
         }
+        self.remember_tool(&tool);
+        let o = self.object_mut(id)?;
         apply_tool_parameters(&mut o.parameters, &tool, None);
         o.tool_preset_id = tool.default_preset().map(|p| p.id.clone());
         o.tool = Some(tool);
@@ -1254,6 +1349,32 @@ impl CamDocument {
         name: &str,
         expression: &str,
     ) -> CamResult<()> {
+        self.edit_parameter(id, name, |p, ctx| p.set_expression(name, expression, ctx))
+    }
+
+    /// Sets a typed parameter value of an object (`ParameterValue.value`): written back as an
+    /// expression in the value type's base unit, with the checks and invalidation of
+    /// [`CamDocument::set_parameter_expression`].
+    ///
+    /// # Errors
+    /// The parameter setter's code 3 checks, and code 3 for a value of the wrong kind.
+    pub fn set_parameter_value(
+        &mut self,
+        id: ObjectId,
+        name: &str,
+        value: crate::params::ParameterValue,
+    ) -> CamResult<()> {
+        self.edit_parameter(id, name, |p, ctx| p.set_value(name, value, ctx))
+    }
+
+    /// Runs one parameter edit with the owner's protection and parent tables; the toolpath is
+    /// invalidated when the edit succeeded or stored a new expression.
+    fn edit_parameter(
+        &mut self,
+        id: ObjectId,
+        name: &str,
+        edit: impl FnOnce(&mut CamParameters, EditContext<'_>) -> CamResult<()>,
+    ) -> CamResult<()> {
         let protected = self.is_effectively_protected(id);
         let parents = self.parent_tables(id);
         let parent_refs: Vec<&crate::expr::table::Table> = parents.iter().collect();
@@ -1261,19 +1382,22 @@ impl CamDocument {
             .objects
             .get_mut(&id)
             .ok_or_else(|| bad("unknown object"))?;
-        let r = o.parameters.set_expression(
-            name,
-            expression,
+        let before = o
+            .parameters
+            .item_by_name(name)
+            .map(|p| p.expression().to_string());
+        let r = edit(
+            &mut o.parameters,
             EditContext {
                 owner_protected: protected,
                 parents: &parent_refs,
             },
         );
-        if r.is_ok()
-            || o.parameters
-                .item_by_name(name)
-                .is_some_and(|p| p.expression() == expression)
-        {
+        let after = o
+            .parameters
+            .item_by_name(name)
+            .map(|p| p.expression().to_string());
+        if r.is_ok() || before != after {
             o.valid = false;
         }
         r
@@ -2040,6 +2164,30 @@ impl CamDocument {
         }))
     }
 
+    /// `CAM.clearAllToolpaths`: clears the toolpaths of every setup's operations.
+    ///
+    /// # Errors
+    /// Code 3 when the document has no setup.
+    pub fn clear_all_toolpaths(&mut self) -> CamResult<bool> {
+        let setups = self.setups();
+        if setups.is_empty() {
+            return Err(bad("the document has no CAM objects"));
+        }
+        self.clear_toolpath(&setups)
+    }
+
+    /// `CAM.checkAllToolpaths`: true when every operation of every setup is valid.
+    ///
+    /// # Errors
+    /// Code 3 when the document has no setup.
+    pub fn check_all_toolpaths(&mut self, model: &dyn DesignModel) -> CamResult<bool> {
+        let setups = self.setups();
+        if setups.is_empty() {
+            return Err(bad("the document has no CAM objects"));
+        }
+        self.check_toolpath(&setups, model)
+    }
+
     /// `CAM.getMachiningTime`. The feed scale, rapid feed and tool change time arguments do
     /// not take effect: the options are the user's preferences, overridden by the positive
     /// values of the first operation's setup machine.
@@ -2496,6 +2644,76 @@ mod tests {
             doc.machining_time(&[], 1.0, 1.0, 1.0).unwrap_err().code,
             ErrorCode::BadApiCall
         );
+    }
+
+    #[test]
+    fn typed_values_through_the_document() {
+        use crate::params::ParameterValue;
+        let (mut doc, model, s) = doc_with_box();
+        let f = op(&mut doc, s, "face", &model);
+        doc.generate_toolpath(&[f], &model).unwrap();
+        doc.set_parameter_value(
+            f,
+            "stepover",
+            ParameterValue::Float {
+                value: 0.35,
+                value_type: Fv::LengthValueType,
+            },
+        )
+        .unwrap();
+        let p = &doc.object(f).unwrap().parameters;
+        assert_eq!(p.item_by_name("stepover").unwrap().expression(), "3.5 mm");
+        assert!((p.float("stepover", &[]).unwrap() - 0.35).abs() < 1e-12);
+        assert!(!doc.is_toolpath_valid(f));
+        assert_eq!(
+            doc.set_parameter_value(f, "stepover", ParameterValue::Boolean(true))
+                .unwrap_err()
+                .code,
+            ErrorCode::BadApiCall
+        );
+        doc.set_protected(f, true).unwrap();
+        let e = doc
+            .set_parameter_value(f, "stepover", ParameterValue::Integer(1))
+            .unwrap_err();
+        assert_eq!(e.code, ErrorCode::BadApiCall);
+        assert_eq!(
+            doc.object(f)
+                .unwrap()
+                .parameters
+                .item_by_name("stepover")
+                .unwrap()
+                .expression(),
+            "3.5 mm"
+        );
+    }
+
+    #[test]
+    fn refused_tool_assignment_leaves_the_library_alone() {
+        let (mut doc, model, s) = doc_with_box();
+        let f = op(&mut doc, s, "face", &model);
+        doc.set_protected(f, true).unwrap();
+        let t = Tool::new("t1", ToolType::FlatEndMill);
+        assert_eq!(
+            doc.set_tool(f, t.clone()).unwrap_err().code,
+            ErrorCode::BadApiCall
+        );
+        assert_eq!(doc.tool_library.count(), 0);
+        assert!(doc.object(f).unwrap().tool.is_none());
+
+        let mut input = doc.create_operation_input("adaptive2d").unwrap();
+        assert!(input.tool().is_none() && input.reference_tool().is_none());
+        input.set_tool(t.clone());
+        input.set_reference_tool(t).unwrap();
+        assert_eq!(input.tool().unwrap().guid, "t1");
+        assert_eq!(
+            input.tool_preset_id(),
+            input
+                .tool()
+                .unwrap()
+                .default_preset()
+                .map(|p| p.id.as_str())
+        );
+        assert_eq!(input.reference_tool().unwrap().guid, "t1");
     }
 
     #[test]

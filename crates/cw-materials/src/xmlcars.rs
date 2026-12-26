@@ -2,14 +2,14 @@
 //! (`VisualMaterials.xml`, `PhysicalMaterials.xml`, `SimFatigueMaterials.xml`), the local
 //! material records (`LocalMaterialRecords.xml`), the library-version history
 //! (`MaterialLibraryHistory.xml`, read by the migrator in section 9) and the material-dump
-//! fixture format (`v1.fusionmaterial.xml`, section 8.5).
+//! document (section 8.5).
 //!
 //! Encoding variants in the wild (§8.1–§8.6): UTF-16LE with BOM and an XML declaration
 //! (visual), UTF-16LE with BOM and no declaration (physical), ASCII with CRLF (history,
 //! simulation fatigue), UTF-8 with BOM (local records), UTF-8 (material dump). [`decode_input`]
 //! normalises all of them to UTF-8 before [`crate::xmlmini::parse_document`].
 //!
-//! Name lookup in the native code is case- and space-exact; the Rust maps here are
+//! Name lookup in the original is case- and space-exact; the Rust maps here are
 //! exact-match and keep document order, which is the observable part of that ordering for
 //! these files.
 
@@ -243,7 +243,7 @@ impl MaterialLibraryHistory {
 /// §8.5 material dump: one `<PhysicalMaterial>` node with the ten settled attributes.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DumpPhysicalMaterial {
-    /// `Density` (Fusion internal units, kg/cm³).
+    /// `Density` (internal units, kg/cm³).
     pub density: String,
     /// `LinearExpansion`.
     pub linear_expansion: String,
@@ -311,7 +311,7 @@ pub struct DumpComponent {
     pub bodies: Vec<DumpBrepBody>,
 }
 
-/// §8.5 material dump: the whole `v1.fusionmaterial.xml` document.
+/// §8.5 material dump: the whole document.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MaterialDump {
     /// The components in document order.

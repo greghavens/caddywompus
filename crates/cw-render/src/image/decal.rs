@@ -1,24 +1,47 @@
 //! Decals: an image applied to faces of a body.
 
+use std::f64::consts::SQRT_2;
 use std::path::PathBuf;
 
 use cw_math::{Matrix4, Point3, Vector3};
 
 use super::file::{EmbeddedImage, ImageCodec};
-use super::{DEFAULT_CM_PER_PIXEL, ImageGeometryHost, default_feature_name};
+use super::{FaceFrame, ImageGeometryHost, image_base_name};
 use crate::error::{ApiError, ApiResult};
 use crate::host::{EntityRef, OccurrencePath};
 
-/// Tolerance of the axis rules of decal placements: `1 − cos` of the angle between the Z
-/// axis and the face normal, and `|cos|` between axes that must be perpendicular
-/// (`UNCERTAIN.md` U-IMG-4).
-pub const DECAL_AXIS_TOLERANCE: f64 = 1e-6;
+/// The vector tolerance of the axis rules: `|cos|` of the angle between axes that must be
+/// perpendicular, and the length at or below which a vector counts as zero.
+pub const PERPENDICULAR_TOLERANCE: f64 = 1e-12;
 
-fn clamp_opacity(v: f64) -> ApiResult<f64> {
-    if v.is_nan() {
-        return Err(ApiError::bad_call("the opacity is not a number"));
+/// The length above which a vector is normalised; shorter ones are left as they are.
+const NORMALISE_THRESHOLD: f64 = 1e-12;
+
+/// Clamps an opacity to 0..1 the way the setters compare: the value when `0 <= v`, else 0;
+/// then that when `v <= 1`, else 1. NaN fails both comparisons and becomes 1.
+fn clamp_opacity(v: f64) -> f64 {
+    let low = if 0.0 <= v { v } else { 0.0 };
+    if v <= 1.0 { low } else { 1.0 }
+}
+
+/// Divides a vector by its length when that is above [`NORMALISE_THRESHOLD`].
+fn normalise(v: Vector3) -> Vector3 {
+    let len = (v.y * v.y + v.x * v.x + v.z * v.z).sqrt();
+    if NORMALISE_THRESHOLD < len {
+        let k = 1.0 / len;
+        Vector3::new(v.x * k, v.y * k, v.z * k)
+    } else {
+        v
     }
-    Ok(v.clamp(0.0, 1.0))
+}
+
+/// Whether two vectors are perpendicular: each normalised, then `|a · b|` at most
+/// [`PERPENDICULAR_TOLERANCE`]. A zero vector is perpendicular to everything; a non-finite
+/// one to nothing.
+#[must_use]
+pub fn is_perpendicular(a: Vector3, b: Vector3) -> bool {
+    let (a, b) = (normalise(a), normalise(b));
+    (b.y * a.y + b.x * a.x + b.z * a.z).abs() <= PERPENDICULAR_TOLERANCE
 }
 
 fn check_faces(
@@ -38,44 +61,75 @@ fn axes(m: &Matrix4) -> (Point3, Vector3, Vector3, Vector3) {
     m.get_as_coordinate_system()
 }
 
-/// Checks the axis rules of a decal placement: finite, non-zero X, Y and Z, each pair
-/// perpendicular.
+/// Checks the axis rules of a decal placement, in order: X and Y, X and Z, then Y and Z
+/// must be perpendicular ([`is_perpendicular`]).
 ///
 /// # Errors
-/// Code 3 otherwise.
+/// Code 3 for the first pair that is not.
 pub fn validate_decal_axes(m: &Matrix4) -> ApiResult<()> {
-    if m.m.iter().flatten().any(|v| !v.is_finite()) {
-        return Err(ApiError::bad_call("invalid transform"));
-    }
     let (_, x, y, z) = axes(m);
-    let (Some(xn), Some(yn), Some(zn)) =
-        (x.try_normalized(), y.try_normalized(), z.try_normalized())
-    else {
-        return Err(ApiError::bad_call("the decal axes must not be zero"));
-    };
-    if xn.dot(yn).abs() > DECAL_AXIS_TOLERANCE
-        || xn.dot(zn).abs() > DECAL_AXIS_TOLERANCE
-        || yn.dot(zn).abs() > DECAL_AXIS_TOLERANCE
-    {
-        return Err(ApiError::bad_call("the decal axes must be perpendicular"));
+    if !is_perpendicular(x, y) {
+        return Err(ApiError::bad_call("the X and Y axes must be perpendicular"));
+    }
+    if !is_perpendicular(x, z) {
+        return Err(ApiError::bad_call("the X and Z axes must be perpendicular"));
+    }
+    if !is_perpendicular(y, z) {
+        return Err(ApiError::bad_call("the Y and Z axes must be perpendicular"));
     }
     Ok(())
 }
 
-/// The placement a decal gets from a point and the face normal there: origin at the point,
-/// Z along the normal, X the model X axis projected into the face's tangent plane (the
-/// model Y axis when X is along the normal), Y = Z × X; X and Y scaled to
-/// [`DEFAULT_CM_PER_PIXEL`] (`UNCERTAIN.md` U-IMG-3).
+/// The arbitrary-axis rule: a vector perpendicular to `n`. `(−y, x, 0)` when `|x|` or `|y|`
+/// is at least 1/64; otherwise `(z, 0, −x)`, falling back to `(−y, x, 0)` when that has
+/// squared length at most 1e-24.
+fn ortho_vector(n: Vector3) -> Vector3 {
+    let a = Vector3::new(-n.y, n.x, 0.0);
+    if 0.015625 <= n.x.abs() || 0.015625 <= n.y.abs() {
+        return a;
+    }
+    let b = Vector3::new(n.z, 0.0, -n.x);
+    let (bx, bz) = (n.z - 0.0, -n.x - 0.0);
+    if bx * bx + 0.0 + bz * bz <= 1e-24 {
+        a
+    } else {
+        b
+    }
+}
+
+/// The placement a decal gets from a point on a face, in order:
+/// 1. Z is the face normal at the point, X the surface's first-parameter direction there
+///    and Y = Z × X. When X has zero length, X and Y are the axes of the plane through the
+///    point with that normal: X the normalised [`ortho_vector`] of the normal, Y the
+///    normalised normal × X.
+/// 2. When the face box is known, X and Y are scaled by a quarter of its diagonal.
+/// 3. X and Y are scaled by the image aspect: with `r` = height / width (as displayed), the
+///    longer side gets √2 and the shorter √2 times the ratio of the sides.
 #[must_use]
-pub fn default_decal_transform(point: Point3, normal: Vector3) -> Matrix4 {
-    let z = normal.try_normalized().unwrap_or(Vector3::Z);
-    let project = |v: Vector3| (v - z * v.dot(z)).try_normalized();
-    let x = project(Vector3::X)
-        .filter(|_| Vector3::X.dot(z).abs() < 1.0 - DECAL_AXIS_TOLERANCE)
-        .or_else(|| project(Vector3::Y))
-        .unwrap_or(Vector3::X);
-    let y = z.cross(x);
-    Matrix4::from_coordinate_system(point, x * DEFAULT_CM_PER_PIXEL, y * DEFAULT_CM_PER_PIXEL, z)
+pub fn default_decal_transform(
+    point: Point3,
+    frame: FaceFrame,
+    face_box_diagonal: Option<f64>,
+    (width, height): (u32, u32),
+) -> Matrix4 {
+    let z = frame.normal;
+    let mut x = frame.u_direction;
+    let mut y = z.cross(x);
+    if (x.y * x.y + x.x * x.x + x.z * x.z).sqrt() <= PERPENDICULAR_TOLERANCE {
+        x = normalise(normalise(ortho_vector(z)));
+        y = normalise(z.cross(x));
+    }
+    if let Some(d) = face_box_diagonal {
+        let s = d * 0.25;
+        x = Vector3::new(s * x.x, s * x.y, s * x.z);
+        y = Vector3::new(s * y.x, s * y.y, s * y.z);
+    }
+    let r = f64::from(height) / f64::from(width);
+    let ax = if 1.0 < r { 1.0 / r } else { 1.0 } * SQRT_2;
+    let ay = if 1.0 <= r { 1.0 } else { r } * SQRT_2;
+    x = Vector3::new(ax * x.x, ax * x.y, ax * x.z);
+    y = Vector3::new(ay * y.x, ay * y.y, ay * y.z);
+    Matrix4::from_coordinate_system(point, x, y, z)
 }
 
 /// `DecalInput`.
@@ -93,29 +147,48 @@ pub struct DecalInput {
 }
 
 impl DecalInput {
-    /// `Decals.createInput(imageFilename, faces, point)`: the point must lie on the first
-    /// face and becomes the decal centre.
+    /// `Decals.createInput(imageFilename, faces, point)`, checking in order: a missing file
+    /// name, a missing or empty face list, the image, a first entry that is not a face, a
+    /// point off the first face, then the whole face list. The point becomes the decal
+    /// centre and the placement is [`default_decal_transform`].
     ///
     /// # Errors
-    /// Code 3 for an unusable image, missing or non-face entries, or a point off the first
-    /// face.
+    /// Code 3 for each refusal; code 2 when the surface cannot be evaluated at the point.
     pub fn new(
         host: &dyn ImageGeometryHost,
         image_filename: Option<&str>,
         faces: Option<&[EntityRef]>,
         point: Point3,
     ) -> ApiResult<Self> {
-        let image = EmbeddedImage::load(image_filename)?;
-        let faces = check_faces(host, faces)?;
-        let normal = host
-            .face_normal_at(&faces[0], point)
-            .ok_or_else(|| ApiError::bad_call("the point is not on the first face"))?;
+        let image_filename =
+            image_filename.ok_or_else(|| ApiError::bad_call("the image file name is missing"))?;
+        let given = faces
+            .filter(|f| !f.is_empty())
+            .ok_or_else(|| ApiError::bad_call("no faces were given"))?;
+        let image = EmbeddedImage::load(Some(image_filename))?;
+        let first = &given[0];
+        if !host.is_face(first) {
+            return Err(ApiError::bad_call("the first entry is not a face"));
+        }
+        if !host.is_point_on_face(first, point) {
+            return Err(ApiError::bad_call("the point is not on the first face"));
+        }
+        let faces = check_faces(host, Some(given))?;
+        let frame = host
+            .face_frame_at(first, point)
+            .ok_or_else(|| ApiError::internal("the face cannot be evaluated at the point"))?;
+        let transform = default_decal_transform(
+            point,
+            frame,
+            host.face_box_diagonal(first),
+            image.display_size(),
+        );
         Ok(Self {
             faces,
             opacity: 1.0,
             is_chain_faces: true,
             image,
-            transform: default_decal_transform(point, normal),
+            transform,
             target_base_feature: None,
             creation_occurrence: None,
         })
@@ -146,13 +219,10 @@ impl DecalInput {
         self.opacity
     }
 
-    /// `opacity` (set): clamped to 0..1 (`UNCERTAIN.md` U-RND-IMG-NAN for NaN).
-    ///
-    /// # Errors
-    /// Code 3 for NaN.
-    pub fn set_opacity(&mut self, v: f64) -> ApiResult<bool> {
-        self.opacity = clamp_opacity(v)?;
-        Ok(true)
+    /// `opacity` (set): clamped to 0..1, NaN reading as 1.
+    pub fn set_opacity(&mut self, v: f64) -> bool {
+        self.opacity = clamp_opacity(v);
+        true
     }
 
     /// `imageFilename`.
@@ -176,14 +246,10 @@ impl DecalInput {
         self.transform
     }
 
-    /// `transform` (set).
-    ///
-    /// # Errors
-    /// Code 3 for zero or non-perpendicular axes.
-    pub fn set_transform(&mut self, m: Matrix4) -> ApiResult<bool> {
-        validate_decal_axes(&m)?;
+    /// `transform` (set): any matrix is kept; the axis rules are checked by `add`.
+    pub fn set_transform(&mut self, m: Matrix4) -> bool {
         self.transform = m;
-        Ok(true)
+        true
     }
 
     /// `creationOccurrence` (set).
@@ -222,7 +288,8 @@ pub struct Decal {
     /// `name`.
     pub name: String,
     faces: Vec<EntityRef>,
-    opacity: f64,
+    /// Stored as an f32.
+    opacity: f32,
     chain: bool,
     image: EmbeddedImage,
     transform: Matrix4,
@@ -234,30 +301,6 @@ pub struct Decal {
     pub base_feature: Option<u64>,
     /// The occurrence it was made in.
     pub creation_occurrence: Option<OccurrencePath>,
-}
-
-fn check_placement(
-    host: &dyn ImageGeometryHost,
-    faces: &[EntityRef],
-    chain: bool,
-    m: &Matrix4,
-) -> ApiResult<()> {
-    validate_decal_axes(m)?;
-    let (origin, _, _, z) = axes(m);
-    let normal = host
-        .face_normal_at(&faces[0], origin)
-        .and_then(|n| n.try_normalized())
-        .ok_or_else(|| ApiError::bad_call("the origin is not on the first face"))?;
-    let zn = z.try_normalized().unwrap_or(Vector3::ZERO);
-    if 1.0 - zn.dot(normal) > DECAL_AXIS_TOLERANCE {
-        return Err(ApiError::bad_call("the Z axis must follow the face normal"));
-    }
-    if !chain && !host.faces_connected(faces) {
-        return Err(ApiError::bad_call(
-            "the faces must be connected to the first face",
-        ));
-    }
-    Ok(())
 }
 
 impl Decal {
@@ -285,17 +328,14 @@ impl Decal {
 
     /// `opacity`.
     #[must_use]
-    pub const fn opacity(&self) -> f64 {
-        self.opacity
+    pub fn opacity(&self) -> f64 {
+        f64::from(self.opacity)
     }
 
-    /// `opacity` (set): clamped to 0..1.
-    ///
-    /// # Errors
-    /// Code 3 for NaN.
-    pub fn set_opacity(&mut self, v: f64) -> ApiResult<bool> {
-        self.opacity = clamp_opacity(v)?;
-        Ok(true)
+    /// `opacity` (set): clamped to 0..1, NaN reading as 1.
+    pub fn set_opacity(&mut self, v: f64) -> bool {
+        self.opacity = clamp_opacity(v) as f32;
+        true
     }
 
     /// `transform`.
@@ -316,7 +356,7 @@ impl Decal {
         &self.image.filename
     }
 
-    /// `imageFilename` (set): on failure the old image stays (`UNCERTAIN.md` U-IMG-7).
+    /// `imageFilename` (set): on failure the old image stays.
     ///
     /// # Errors
     /// Code 3 for an unusable image.
@@ -333,13 +373,13 @@ impl Decal {
         self.image.save(filename, codec)
     }
 
-    /// `redefine(position, faces, isChainFaces)`: the timeline must be rolled to just
-    /// before the decal; the origin must lie on the first face, Z must follow the face
-    /// normal, the axes must be perpendicular, and without chaining the faces must be
-    /// connected.
+    /// `redefine(position, faces, isChainFaces)`, checking in order: a missing or empty
+    /// face list; with history, that the timeline is rolled to just before the decal; the
+    /// axis rules ([`validate_decal_axes`]); a first entry that is a face; and the origin on
+    /// that face.
     ///
     /// # Errors
-    /// Code 3 when not rolled back or when a rule fails; nothing changes then.
+    /// Code 3 when a rule fails; nothing changes then.
     pub fn redefine(
         &mut self,
         host: &dyn ImageGeometryHost,
@@ -348,14 +388,23 @@ impl Decal {
         faces: Option<&[EntityRef]>,
         is_chain_faces: bool,
     ) -> ApiResult<bool> {
-        if !rolled_back_to_decal {
+        let given = faces
+            .filter(|f| !f.is_empty())
+            .ok_or_else(|| ApiError::bad_call("no faces were given"))?;
+        if host.is_parametric() && !rolled_back_to_decal {
             return Err(ApiError::bad_call(
                 "roll the timeline back to just before the decal",
             ));
         }
-        let faces = check_faces(host, faces)?;
-        check_placement(host, &faces, is_chain_faces, &position)?;
-        self.faces = faces;
+        validate_decal_axes(&position)?;
+        if !host.is_face(&given[0]) {
+            return Err(ApiError::bad_call("the first entry is not a face"));
+        }
+        let (origin, _, _, _) = axes(&position);
+        if !host.is_point_on_face(&given[0], origin) {
+            return Err(ApiError::bad_call("the origin is not on the first face"));
+        }
+        self.faces = check_faces(host, Some(given))?;
         self.chain = is_chain_faces;
         self.transform = position;
         Ok(true)
@@ -403,20 +452,20 @@ impl Decals {
             .ok_or_else(|| ApiError::deleted("the decal no longer exists"))
     }
 
-    /// `add(input)`: checks the placement against the faces and makes the decal; the caller
-    /// inserts its timeline item at the marker.
+    /// `add(input)`: checks the axis rules ([`validate_decal_axes`]) and makes the decal; the
+    /// caller inserts its timeline item at the marker.
     ///
     /// # Errors
-    /// Code 3 when the placement or the face set is not usable.
-    pub fn add(&mut self, host: &dyn ImageGeometryHost, input: &DecalInput) -> ApiResult<DecalId> {
-        check_placement(host, &input.faces, input.is_chain_faces, &input.transform)?;
+    /// Code 3 when an axis rule fails.
+    pub fn add(&mut self, input: &DecalInput) -> ApiResult<DecalId> {
+        validate_decal_axes(&input.transform)?;
         self.next += 1;
         let id = DecalId(self.next);
         self.items.push(Decal {
             id,
-            name: default_feature_name(&input.image),
+            name: image_base_name(&input.image),
             faces: input.faces.clone(),
-            opacity: input.opacity,
+            opacity: input.opacity as f32,
             chain: input.is_chain_faces,
             image: input.image.clone(),
             transform: input.transform,
@@ -454,110 +503,172 @@ mod tests {
     const GEO: Geo = Geo { parametric: true };
 
     #[test]
-    fn input_rules() {
+    fn input_rules_in_order() {
         let (dir, img) = image_file("decal-input");
         let on = Point3::new(1.0, 2.0, 5.0);
+        let face1 = [EntityRef::Face(1)];
+        assert!(DecalInput::new(&GEO, None, Some(&face1), on).is_err());
         assert!(DecalInput::new(&GEO, Some(&img), Some(&[]), on).is_err());
+        assert!(DecalInput::new(&GEO, Some(&img), None, on).is_err());
         assert!(DecalInput::new(&GEO, Some(&img), Some(&[EntityRef::Edge(1)]), on).is_err());
-        assert!(
-            DecalInput::new(
-                &GEO,
-                Some(&img),
-                Some(&[EntityRef::Face(1)]),
-                Point3::ORIGIN
-            )
-            .is_err()
-        );
-        let mut i = DecalInput::new(&GEO, Some(&img), Some(&[EntityRef::Face(1)]), on).unwrap();
+        assert!(DecalInput::new(&GEO, Some(&img), Some(&face1), Point3::ORIGIN).is_err());
+        let near = Point3::new(1.0, 2.0, 5.0 + 5e-7);
+        assert!(DecalInput::new(&GEO, Some(&img), Some(&face1), near).is_ok());
+        let mixed = [EntityRef::Face(1), EntityRef::Edge(4)];
+        assert!(DecalInput::new(&GEO, Some(&img), Some(&mixed), on).is_err());
+        let mut i = DecalInput::new(&GEO, Some(&img), Some(&face1), on).unwrap();
         assert_eq!(i.opacity(), 1.0);
         assert!(i.is_chain_faces);
-        i.set_opacity(3.0).unwrap();
+        assert!(i.set_opacity(3.0));
         assert_eq!(i.opacity(), 1.0);
-        i.set_opacity(-3.0).unwrap();
+        assert!(i.set_opacity(-3.0));
         assert_eq!(i.opacity(), 0.0);
-        let (o, x, y, z) = i.transform().get_as_coordinate_system();
-        assert_eq!(o, on);
-        assert_eq!(z, Vector3::Z);
-        assert!((x - Vector3::X * DEFAULT_CM_PER_PIXEL).length() < 1e-15);
-        assert!((y - Vector3::Y * DEFAULT_CM_PER_PIXEL).length() < 1e-15);
+        assert!(i.set_opacity(f64::NAN));
+        assert_eq!(i.opacity(), 1.0);
         let skew = Matrix4::from_coordinate_system(
             on,
             Vector3::X,
             Vector3::new(1.0, 1.0, 0.0),
             Vector3::Z,
         );
-        assert!(i.set_transform(skew).is_err());
+        assert!(i.set_transform(skew));
+        assert_eq!(i.transform(), skew);
         assert!(i.set_faces(&GEO, None).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn default_placement_follows_the_surface_box_and_aspect() {
+        // A 200 × 100 image: r = 0.5, so X gets √2 and Y √2 / 2.
+        let (dir, img) = image_file("decal-default");
+        let on = Point3::new(1.0, 2.0, 5.0);
+        let i = DecalInput::new(&GEO, Some(&img), Some(&[EntityRef::Face(1)]), on).unwrap();
+        let (o, x, y, z) = i.transform().get_as_coordinate_system();
+        assert_eq!(o, on);
+        assert_eq!(z, Vector3::Z);
+        // Face 1: box diagonal 8, so a quarter is 2.
+        assert_eq!(x, Vector3::new(2.0 * SQRT_2, 0.0, 0.0));
+        assert_eq!(y, Vector3::new(0.0, 2.0 * (0.5 * SQRT_2), 0.0));
+        // Face 2: no surface direction, so the plane axes of the normal −X; no box.
+        let p = Point3::new(0.0, 3.0, 1.0);
+        let i = DecalInput::new(&GEO, Some(&img), Some(&[EntityRef::Face(2)]), p).unwrap();
+        let (_, x, y, z) = i.transform().get_as_coordinate_system();
+        assert_eq!(z, -Vector3::X);
+        assert_eq!(x, Vector3::new(0.0, -SQRT_2, 0.0));
+        assert_eq!(y, Vector3::new(0.0, 0.0, 0.5 * SQRT_2));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn aspect_and_plane_axes() {
+        let frame = FaceFrame {
+            normal: Vector3::Z,
+            u_direction: Vector3::X,
+        };
+        let tall = default_decal_transform(Point3::ORIGIN, frame, None, (100, 400));
+        let (_, x, y, _) = tall.get_as_coordinate_system();
+        assert_eq!(x, Vector3::new((1.0 / 4.0) * SQRT_2, 0.0, 0.0));
+        assert_eq!(y, Vector3::new(0.0, SQRT_2, 0.0));
+        assert_eq!(
+            ortho_vector(Vector3::new(0.01, 0.01, 1.0)),
+            Vector3::new(1.0, 0.0, -0.01)
+        );
+        assert_eq!(
+            ortho_vector(Vector3::new(0.0, 0.02, 1.0)),
+            Vector3::new(-0.02, 0.0, 0.0)
+        );
+        assert_eq!(ortho_vector(Vector3::ZERO), Vector3::new(-0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn axis_rules() {
+        let on = Point3::new(1.0, 2.0, 5.0);
+        let ok = Matrix4::from_coordinate_system(on, Vector3::X, Vector3::Y, Vector3::Z);
+        assert!(validate_decal_axes(&ok).is_ok());
+        let zero = Matrix4::from_coordinate_system(on, Vector3::ZERO, Vector3::Y, Vector3::Z);
+        assert!(validate_decal_axes(&zero).is_ok());
+        let tilted = Matrix4::from_coordinate_system(on, Vector3::X, Vector3::Z, -Vector3::Y);
+        assert!(validate_decal_axes(&tilted).is_ok());
+        let skew = Matrix4::from_coordinate_system(
+            on,
+            Vector3::X,
+            Vector3::new(1.0, 1e-11, 0.0),
+            Vector3::Z,
+        );
+        assert!(validate_decal_axes(&skew).is_err());
+        let nan = Matrix4::from_coordinate_system(
+            on,
+            Vector3::new(f64::NAN, 0.0, 0.0),
+            Vector3::Y,
+            Vector3::Z,
+        );
+        assert!(validate_decal_axes(&nan).is_err());
+        assert!(is_perpendicular(Vector3::X, Vector3::new(1e-13, 1.0, 0.0)));
+        assert!(!is_perpendicular(Vector3::X, Vector3::new(1e-11, 1.0, 0.0)));
     }
 
     #[test]
     fn add_and_redefine() {
         let (dir, img) = image_file("decal-add");
         let on = Point3::new(1.0, 2.0, 5.0);
-        let mut input = DecalInput::new(
-            &GEO,
-            Some(&img),
-            Some(&[EntityRef::Face(1), EntityRef::Face(99)]),
-            on,
-        )
-        .unwrap();
+        let faces = [EntityRef::Face(1), EntityRef::Face(99)];
+        let mut input = DecalInput::new(&GEO, Some(&img), Some(&faces), on).unwrap();
         let mut ds = Decals::default();
-        input.is_chain_faces = false;
-        assert!(ds.add(&GEO, &input).is_err());
-        input.is_chain_faces = true;
-        let id = ds.add(&GEO, &input).unwrap();
-        let d = ds.get_mut(id).unwrap();
-        assert_eq!(d.faces(), &[EntityRef::Face(1)]);
-        assert_eq!(d.name, "logo");
+        input.set_transform(Matrix4::from_coordinate_system(
+            on,
+            Vector3::X,
+            Vector3::new(1.0, 1.0, 0.0),
+            Vector3::Z,
+        ));
+        assert!(ds.add(&input).is_err());
+        // Neither the face normal nor connectivity is checked.
         let tilted = Matrix4::from_coordinate_system(on, Vector3::X, Vector3::Z, -Vector3::Y);
-        assert!(
-            d.redefine(&GEO, true, tilted, Some(&[EntityRef::Face(1)]), true)
-                .is_err()
-        );
+        input.set_transform(tilted);
+        input.is_chain_faces = false;
+        input.set_opacity(0.3);
+        let id = ds.add(&input).unwrap();
+        let d = ds.get_mut(id).unwrap();
+        assert_eq!(d.faces(), &faces);
+        assert_eq!(d.name, "logo");
+        assert_eq!(d.opacity(), f64::from(0.3_f32));
         let moved = Matrix4::from_coordinate_system(
             Point3::new(3.0, 3.0, 5.0),
             Vector3::Y,
             -Vector3::X,
             Vector3::Z,
         );
+        let face1 = [EntityRef::Face(1)];
+        assert!(d.redefine(&GEO, true, moved, None, true).is_err());
+        assert!(d.redefine(&GEO, false, moved, Some(&face1), true).is_err());
+        let skew = Matrix4::from_coordinate_system(
+            on,
+            Vector3::X,
+            Vector3::new(1.0, 1.0, 0.0),
+            Vector3::Z,
+        );
+        assert!(d.redefine(&GEO, true, skew, Some(&face1), true).is_err());
         assert!(
-            d.redefine(&GEO, false, moved, Some(&[EntityRef::Face(1)]), true)
+            d.redefine(&GEO, true, moved, Some(&[EntityRef::Edge(1)]), true)
                 .is_err()
         );
         let off =
             Matrix4::from_coordinate_system(Point3::ORIGIN, Vector3::Y, -Vector3::X, Vector3::Z);
-        assert!(
-            d.redefine(&GEO, true, off, Some(&[EntityRef::Face(1)]), true)
-                .is_err()
-        );
-        d.redefine(
-            &GEO,
-            true,
-            moved,
-            Some(&[EntityRef::Face(1), EntityRef::Face(2)]),
-            false,
-        )
-        .unwrap();
+        assert!(d.redefine(&GEO, true, off, Some(&face1), true).is_err());
+        let two = [EntityRef::Face(1), EntityRef::Face(2)];
+        assert!(d.redefine(&GEO, true, tilted, Some(&two), false).unwrap());
         assert_eq!(d.faces().len(), 2);
         assert!(!d.is_chain_faces());
-        assert_eq!(d.transform(), moved);
-        assert!(d.set_opacity(f64::NAN).is_err());
+        assert_eq!(d.transform(), tilted);
+        let direct = Geo { parametric: false };
+        assert!(
+            d.redefine(&direct, false, moved, Some(&face1), true)
+                .unwrap()
+        );
+        assert_eq!(d.faces(), &face1);
+        assert!(d.set_opacity(f64::NAN));
+        assert_eq!(d.opacity(), 1.0);
         ds.delete(id).unwrap();
         assert_eq!(ds.count(), 0);
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    #[ignore = "needs differential confirmation"]
-    fn default_axes_and_tolerances() {
-        // U-IMG-3, U-IMG-4, U-RND-IMG-NAN: default axis length, the axis tolerance, NaN refused.
-        let m = default_decal_transform(Point3::ORIGIN, Vector3::X);
-        let (_, x, y, z) = m.get_as_coordinate_system();
-        assert_eq!(z, Vector3::X);
-        assert!((x.length() - DEFAULT_CM_PER_PIXEL).abs() < 1e-15);
-        assert!((y.length() - DEFAULT_CM_PER_PIXEL).abs() < 1e-15);
-        assert_eq!(DECAL_AXIS_TOLERANCE, 1e-6);
-        assert!(clamp_opacity(f64::NAN).is_err());
     }
 }

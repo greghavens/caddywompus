@@ -43,6 +43,15 @@ pub enum F3dError {
     MissingMember(String),
     /// A JSON member could not be parsed.
     Json(String),
+    /// A file or folder could not be read or written (`.f3z` extraction).
+    Io(std::io::Error),
+    /// The document was written with a newer data-model schema than Fusion 2707 reads: a
+    /// manifest or stream revision, or a registered type's version, above the build's. Fusion
+    /// refuses to open such a document.
+    NewerSchema(String),
+    /// The document holds data at an older schema version whose migration is prohibited, so
+    /// Fusion refuses to open it.
+    NotMigratable(String),
 }
 
 impl F3dError {
@@ -82,6 +91,9 @@ impl fmt::Display for F3dError {
             } => write!(f, "{what}: {detail}"),
             Self::MissingMember(name) => write!(f, "missing archive member {name:?}"),
             Self::Json(e) => write!(f, "JSON: {e}"),
+            Self::Io(e) => write!(f, "file system: {e}"),
+            Self::NewerSchema(d) => write!(f, "written with a newer schema: {d}"),
+            Self::NotMigratable(d) => write!(f, "older data that cannot be migrated: {d}"),
         }
     }
 }
@@ -92,6 +104,7 @@ impl std::error::Error for F3dError {
             Self::Zip(e) => Some(e),
             Self::Sab(e) => Some(e),
             Self::Container(e) => Some(e),
+            Self::Io(e) => Some(e),
             _ => None,
         }
     }
@@ -117,3 +130,9 @@ impl From<ContainerError> for F3dError {
 
 /// Result alias used throughout the crate.
 pub type Result<T, E = F3dError> = std::result::Result<T, E>;
+
+impl From<std::io::Error> for F3dError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}

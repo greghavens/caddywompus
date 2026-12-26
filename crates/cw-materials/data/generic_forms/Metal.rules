@@ -1,0 +1,323 @@
+root root
+const metal_diffuse_image_fade float 1.
+const metal_reflectivity_at_90deg float 1.
+const metal_transparency float 0.0
+const metal_transparency_image_fade float 1.
+const metal_refraction_index float 1.4
+const metal_refraction_translucency_weight float .5
+const metal_backface_cull boolean false
+const metal_self_illum_luminance float 0.0
+const metal_self_illum_color_temperature float 0.0
+const metal_refraction_glossy_samples integer 1
+op diffuse_color MetalDiffuseColor
+  in interface metal_type type
+  in interface metal_finish finish
+  in interface metal_color diffuse_color
+op reflectivity_at_0deg MetalReflectivityAt0Deg
+  in interface metal_type type
+  in interface metal_finish finish
+op refl_gloss MetalReflGloss
+  in interface metal_type type
+  in interface metal_finish finish
+op is_metal MetalIsMetal
+  in interface metal_type type
+  in interface metal_finish finish
+op round_corner_radius_BOF RoundCornerRadiusSpider
+  in interface metal_roundcorners_on round_corners_on
+  in interface metal_roundcorners_radius round_corners_radius
+bind root shader
+  map interface metal_color_by_object color_by_object
+  map operator diffuse_color generic_diffuse
+  map bindings diffuse_asset generic_diffuse
+  map constant metal_diffuse_image_fade generic_diffuse_image_fade
+  map operator reflectivity_at_0deg generic_reflectivity_at_0deg
+  map bindings reflectivity_at_0deg_asset generic_reflectivity_at_0deg
+  map constant metal_reflectivity_at_90deg generic_reflectivity_at_90deg
+  map operator refl_gloss generic_glossiness
+  map operator is_metal generic_is_metal
+  map constant metal_transparency generic_transparency
+  map constant metal_transparency_image_fade generic_transparency_image_fade
+  map constant metal_refraction_index generic_refraction_index
+  map constant metal_refraction_translucency_weight generic_refraction_translucency_weight
+  map bindings cutout_opacity_asset generic_cutout_opacity
+  map constant metal_backface_cull generic_backface_cull
+  map constant metal_self_illum_luminance generic_self_illum_luminance
+  map constant metal_self_illum_color_temperature generic_self_illum_color_temperature
+  map interface metal_pattern_height generic_bump_amount
+  map bindings bump_map_asset generic_bump_map
+  map interface reflection_glossy_samples generic_reflection_glossy_samples
+  map constant metal_refraction_glossy_samples generic_refraction_glossy_samples
+  map interface metal_ao_on generic_ao_on
+  map interface metal_ao_samples generic_ao_samples
+  map interface metal_ao_distance generic_ao_distance
+  map interface metal_ao_details generic_ao_details
+  map bindings round_corner_radius_map generic_roundcorners_radius
+  map operator round_corner_radius_BOF generic_roundcorners_radius
+  map interface metal_roundcorners_allow_different_materials generic_roundcorners_allow_different_materials
+  map interface metal_refl_depth generic_refl_depth
+  map interface common_Tint_toggle common_Tint_toggle
+  map interface common_Tint_color common_Tint_color
+op diffuse_asset_name MetalDiffuseAssetName
+  in interface metal_type type
+  in interface metal_finish finish
+op diffuse_asset_bindings MetalDiffuseAssetBindingsName
+  in interface metal_type type
+  in interface metal_finish finish
+bind diffuse_asset diffuse_asset_instance
+  map operator diffuse_asset_name asset_name
+  map operator diffuse_asset_bindings bindings_name
+op diffuse_noise_Size MetalDiffuseNoiseSize
+  in interface metal_type type
+  in interface metal_finish finish
+op diffuse_noise_Color1 MetalDiffuseNoiseColor1
+  in interface metal_type type
+  in interface metal_finish finish
+  in interface metal_patina patina
+op diffuse_noise_Color2 MetalDiffuseNoiseColor2
+  in interface metal_type type
+  in interface metal_finish finish
+op diffuse_noise_ThresholdLow MetalDiffuseNoiseThresholdLow
+  in interface metal_type type
+  in interface metal_patina patina
+op diffuse_noise_ThresholdHigh MetalDiffuseNoiseThresholdHigh
+  in interface metal_type type
+  in interface metal_patina patina
+op diffuse_noise_Type MetalDiffuseNoiseType
+  in interface metal_type type
+  in interface metal_finish finish
+bind diffuse_asset_bindings diffuse_asset_instance_bindings
+  map operator diffuse_noise_Size noise_Size
+  map operator diffuse_noise_Color1 noise_Color1
+  map bindings diffuse_noise_Color1_asset noise_Color1
+  map operator diffuse_noise_Color2 noise_Color2
+  map operator diffuse_noise_ThresholdLow noise_ThresholdLow
+  map operator diffuse_noise_ThresholdHigh noise_ThresholdHigh
+  map operator diffuse_noise_Type noise_Type
+op diffuse_noise_Color1_asset_name MetalDiffuseNoiseColor1AssetName
+  in interface metal_type type
+  in interface metal_finish finish
+op diffuse_noise_Color1_asset_bindings MetalDiffuseNoiseColor1AssetBindingsName
+  in interface metal_type type
+  in interface metal_finish finish
+bind diffuse_noise_Color1_asset diffuse_noise_Color1_asset_instance
+  map operator diffuse_noise_Color1_asset_name asset_name
+  map operator diffuse_noise_Color1_asset_bindings asset
+op diffuse_noise_color1_noise_Size MetalDiffuseNoiseColor1NoiseSize
+  in interface metal_type type
+  in interface metal_finish finish
+op diffuse_noise_Color1_noise_Color1 MetalDiffuseNoiseColor1NoiseColor1
+  in interface metal_type type
+  in interface metal_finish finish
+op diffuse_noise_Color1_noise_Color2 MetalDiffuseNoiseColor1NoiseColor2
+  in interface metal_type type
+  in interface metal_finish finish
+op diffuse_noise_Color1_noise_ThresholdLow MetalDiffuseNoiseColor1NoiseThresholdLow
+  in interface metal_type type
+op diffuse_noise_Color1_noise_ThresholdHigh MetalDiffuseNoiseColor1NoiseThresholdHigh
+  in interface metal_type type
+op diffuse_noise_Color1_noise_Type MetalDiffuseNoiseColor1NoiseType
+  in interface metal_type type
+  in interface metal_finish finish
+bind diffuse_noise_Color1_asset_bindings diffuse_noise_Color1_asset_instance_bindings
+  map operator diffuse_noise_color1_noise_Size noise_Size
+  map operator diffuse_noise_Color1_noise_Color1 noise_Color1
+  map operator diffuse_noise_Color1_noise_Color2 noise_Color2
+  map operator diffuse_noise_Color1_noise_ThresholdLow noise_ThresholdLow
+  map operator diffuse_noise_Color1_noise_ThresholdHigh noise_ThresholdHigh
+  map operator diffuse_noise_Color1_noise_Type noise_Type
+op reflectivity_at_0deg_asset_name MetalReflectivityAt0DegAssetName
+  in interface metal_type type
+  in interface metal_finish finish
+op reflectivity_at_0deg_bindings_name MetalReflectivityAt0DegBindingsName
+  in interface metal_type type
+  in interface metal_finish finish
+bind reflectivity_at_0deg_asset reflectivity_at_0deg_asset_instance
+  map operator reflectivity_at_0deg_asset_name asset_name
+  map operator reflectivity_at_0deg_bindings_name bindings_name
+op reflectivity_at_0deg_noise_Size MetalReflectivityAt0DegNoiseSize
+  in interface metal_type type
+  in interface metal_finish finish
+op reflectivity_at_0deg_noise_Color1 MetalReflectivityAt0DegNoiseColor1
+  in interface metal_type type
+  in interface metal_finish finish
+op reflectivity_at_0deg_noise_Color2 MetalReflectivityAt0DegNoiseColor2
+  in interface metal_type type
+  in interface metal_finish finish
+op reflectivity_at_0deg_noise_ThresholdLow MetalReflectivityAt0DegNoiseThresholdLow
+  in interface metal_type type
+  in interface metal_finish finish
+  in interface metal_patina patina
+op reflectivity_at_0deg_noise_ThresholdHigh MetalReflectivityAt0DegNoiseThresholdHigh
+  in interface metal_type type
+  in interface metal_finish finish
+  in interface metal_patina patina
+op reflectivity_at_0deg_noise_Type MetalReflectivityAt0DegNoiseType
+  in interface metal_type type
+  in interface metal_finish finish
+bind reflectivity_at_0deg_noise_asset reflectivity_at_0deg_noise_instance
+  map operator reflectivity_at_0deg_noise_Size noise_Size
+  map operator reflectivity_at_0deg_noise_Color1 noise_Color1
+  map operator reflectivity_at_0deg_noise_Color2 noise_Color2
+  map operator reflectivity_at_0deg_noise_ThresholdLow noise_ThresholdLow
+  map operator reflectivity_at_0deg_noise_ThresholdHigh noise_ThresholdHigh
+  map operator reflectivity_at_0deg_noise_Type noise_type
+op reflectivity_at_0deg_unifiedbitmap_Bitmap MetalReflectivityAt0DegUnifiedbitmapBitmap
+  in interface metal_type type
+  in interface metal_finish finish
+op reflectivity_at_0deg_unifiedbitmap_Invert MetalReflectivityAt0DegUnifiedbitmapInvert
+  in interface metal_type type
+  in interface metal_finish finish
+op reflectivity_at_0deg_unifiedbitmap_UScale MetalReflectivityAt0DegUnifiedbitmapUScale
+  in interface metal_type type
+  in interface metal_finish finish
+op reflectivity_at_0deg_unifiedbitmap_Brightness MetalReflectivityAt0DegUnifiedbitmapBrightness
+  in interface metal_type type
+  in interface metal_finish finish
+bind reflectivity_at_0deg_UnifiedBitmap_asset reflectivity_at_0deg_unifiedbitmap_instance
+  map operator reflectivity_at_0deg_unifiedbitmap_Bitmap unifiedbitmap_Bitmap
+  map operator reflectivity_at_0deg_unifiedbitmap_Invert unifiedbitmap_Invert
+  map operator reflectivity_at_0deg_unifiedbitmap_UScale unifiedbitmap_UScale
+  map operator reflectivity_at_0deg_unifiedbitmap_Brightness unifiedbitmap_RGBAmount
+op reflectivity_at_0deg_noise_color1_asset_name MetalReflectivityAt0DegNoiseColor1AssetName
+  in interface metal_type type
+  in interface metal_finish finish
+op reflectivity_at_0deg_noise_color1_bindings_name MetalReflectivityAt0DegNoiseColor1BindingsName
+  in interface metal_type type
+  in interface metal_finish finish
+bind reflectivity_at_0deg_noise_color1_asset reflectivity_at_0deg_noise_color1_asset_instance
+  map operator reflectivity_at_0deg_noise_color1_asset_name asset_name
+  map operator reflectivity_at_0deg_noise_color1_bindings_name bindings_name
+op reflectivity_at_0deg_noise_color1_unifiedbitmap_Bitmap MetalReflectivityAt0DegNoiseColor1UnifiedbitmapBitmap
+  in interface metal_type type
+  in interface metal_finish finish
+op reflectivity_at_0deg_noise_color1_unifiedbitmap_Invert MetalReflectivityAt0DegNoiseColor1UnifiedbitmapInvert
+  in interface metal_type type
+  in interface metal_finish finish
+op reflectivity_at_0deg_noise_color1_unifiedbitmap_UScale MetalReflectivityAt0DegNoiseColor1UnifiedbitmapUScale
+  in interface metal_type type
+  in interface metal_finish finish
+op reflectivity_at_0deg_noise_color1_unifiedbitmap_Brightness MetalReflectivityAt0DegNoiseColor1UnifiedbitmapBrightness
+  in interface metal_type type
+  in interface metal_finish finish
+bind reflectivity_at_0deg_noise_color1_unifiedbitmap reflectivity_at_0deg_noise_color1_asset_instance
+  map operator reflectivity_at_0deg_noise_color1_unifiedbitmap_Bitmap unifiedbitmap_Bitmap
+  map operator reflectivity_at_0deg_noise_color1_unifiedbitmap_Invert unifiedbitmap_Invert
+  map operator reflectivity_at_0deg_noise_color1_unifiedbitmap_UScale unifiedbitmap_UScale
+  map operator reflectivity_at_0deg_noise_color1_unifiedbitmap_Brightness unifiedbitmap_RGBAmount
+op reflectivity_at_0deg_noise_color2_asset_name MetalReflectivityAt0DegNoiseColor2AssetName
+  in interface metal_type type
+  in interface metal_finish finish
+op reflectivity_at_0deg_noise_color2_bindings_name MetalReflectivityAt0DegNoiseColor2BindingsName
+  in interface metal_type type
+  in interface metal_finish finish
+bind reflectivity_at_0deg_noise_color2_asset reflectivity_at_0deg_noise_color2_asset_instance
+  map operator reflectivity_at_0deg_noise_color2_asset_name asset_name
+  map operator reflectivity_at_0deg_noise_color2_bindings_name bindings_name
+op reflectivity_at_0deg_noise_color2_unifiedbitmap_Bitmap MetalReflectivityAt0DegNoiseColor2UnifiedbitmapBitmap
+  in interface metal_type type
+  in interface metal_finish finish
+op reflectivity_at_0deg_noise_color2_unifiedbitmap_Invert MetalReflectivityAt0DegNoiseColor2UnifiedbitmapInvert
+  in interface metal_type type
+  in interface metal_finish finish
+op reflectivity_at_0deg_noise_color2_unifiedbitmap_UScale MetalReflectivityAt0DegNoiseColor2UnifiedbitmapUScale
+  in interface metal_type type
+  in interface metal_finish finish
+op reflectivity_at_0deg_noise_color2_unifiedbitmap_Brightness MetalReflectivityAt0DegNoiseColor2UnifiedbitmapBrightness
+  in interface metal_type type
+  in interface metal_finish finish
+bind reflectivity_at_0deg_noise_color2_unifiedbitmap reflectivity_at_0deg_noise_color2_asset_instance
+  map operator reflectivity_at_0deg_noise_color2_unifiedbitmap_Bitmap unifiedbitmap_Bitmap
+  map operator reflectivity_at_0deg_noise_color2_unifiedbitmap_Invert unifiedbitmap_Invert
+  map operator reflectivity_at_0deg_noise_color2_unifiedbitmap_UScale unifiedbitmap_UScale
+  map operator reflectivity_at_0deg_noise_color2_unifiedbitmap_Brightness unifiedbitmap_RGBAmount
+op cutout_opacity_asset_name MetalCutoutOpacityAssetName
+  in interface metal_perforations perforations
+op cutout_opacity_asset_bindings MetalCutoutOpacityAssetBindingsName
+  in interface metal_perforations perforations
+op cutout_opacity_asset_property_name MetalCutoutOpacityAssetPropertyName
+  in interface metal_perforations perforations
+bind cutout_opacity_asset cutout_opacity_asset_instance
+  map operator cutout_opacity_asset_name asset_name
+  map operator cutout_opacity_asset_bindings bindings_name
+  map operator cutout_opacity_asset_property_name property_name
+op cutout_opacity_unifiedbitmap_Bitmap MetalCutoutOpacityUnifiedBitmap
+  in interface metal_perforations perforations
+  in interface metal_perforations_size perforations_size
+op cutout_opacity_unifiedbitmap_RealWorldScaleX MetalCutoutOpacityUnifiedBitmapRealWorldScaleX
+  in interface metal_perforations perforations
+  in interface metal_perforations_size perforations_size
+op cutout_opacity_unifiedbitmap_RealWorldScaleY MetalCutoutOpacityUnifiedBitmapRealWorldScaleY
+  in interface metal_perforations perforations
+  in interface metal_perforations_size perforations_size
+op cutout_opacity_unifiedbitmap_RealWorldOffsetX MetalCutoutOpacityUnifiedBitmapRealWorldOffsetX
+  in interface metal_perforations perforations
+  in interface metal_perforations_size perforations_size
+  in interface metal_perforations_center perforations_center
+op cutout_opacity_unifiedbitmap_RealWorldOffsetY MetalCutoutOpacityUnifiedBitmapRealWorldOffsetY
+  in interface metal_perforations perforations
+  in interface metal_perforations_size perforations_size
+  in interface metal_perforations_center perforations_center
+bind cutout_opacity_unifiedbitmap cutout_opacity_asset_instance_unifiedbitmap
+  map operator cutout_opacity_unifiedbitmap_Bitmap unifiedbitmap_Bitmap
+  map operator cutout_opacity_unifiedbitmap_RealWorldScaleX unifiedbitmap_RealWorldScaleX
+  map operator cutout_opacity_unifiedbitmap_RealWorldScaleY unifiedbitmap_RealWorldScaleY
+  map operator cutout_opacity_unifiedbitmap_RealWorldOffsetX unifiedbitmap_RealWorldOffsetX
+  map operator cutout_opacity_unifiedbitmap_RealWorldOffsetY unifiedbitmap_RealWorldOffsetY
+op bump_map_asset_name MetalBumpMapAssetName
+  in interface metal_type type
+  in interface metal_pattern pattern
+op bump_map_asset_bindings MetalBumpMapAssetBindingsName
+  in interface metal_type type
+  in interface metal_pattern pattern
+op bump_map_asset_property_name MetalBumpMapAssetPropertyName
+  in interface metal_type type
+  in interface metal_pattern pattern
+bind bump_map_asset bump_map_asset_instance
+  map operator bump_map_asset_name asset_name
+  map operator bump_map_asset_bindings bindings_name
+  map operator bump_map_asset_property_name property_name
+op bump_map_unifiedbitmap_Bitmap MetalBumpMapUnifiedBitmap
+  in interface metal_type type
+  in interface metal_pattern pattern
+op bump_map_unifiedbitmap_RealWorldScaleX MetalBumpMapUnifiedBitmapRealWorldScaleX
+  in interface metal_type type
+  in interface metal_pattern pattern
+  in interface metal_pattern_scale pattern_scale
+op bump_map_unifiedbitmap_RealWorldScaleY MetalBumpMapUnifiedBitmapRealWorldScaleY
+  in interface metal_type type
+  in interface metal_pattern pattern
+  in interface metal_pattern_scale pattern_scale
+op bump_map_unifiedbitmap_Brightness MetalBumpMapUnifiedBitmapBrightness
+  in interface metal_type type
+  in interface metal_pattern pattern
+  in interface metal_pattern_scale pattern_scale
+bind bump_map_unifiedbitmap bump_map_asset_instance_unifiedbitmap
+  map operator bump_map_unifiedbitmap_Bitmap unifiedbitmap_Bitmap
+  map operator bump_map_unifiedbitmap_RealWorldScaleX unifiedbitmap_RealWorldScaleX
+  map operator bump_map_unifiedbitmap_RealWorldScaleY unifiedbitmap_RealWorldScaleY
+  map operator bump_map_unifiedbitmap_Brightness unifiedbitmap_RGBAmount
+op bump_map_gradient_type MetalBumpMapGradientType
+  in interface metal_pattern pattern
+op bump_map_gradient_UVScale MetalBumpMapGradientUVScale
+  in interface metal_pattern pattern
+  in interface metal_pattern_scale pattern_scale
+op bump_map_gradient_RealWorldScaleX MetalBumpMapGradientRealWorldScaleX
+  in interface metal_pattern pattern
+  in interface metal_pattern_scale pattern_scale
+op bump_map_gradient_RealWorldScaleY MetalBumpMapGradientRealWorldScaleY
+  in interface metal_pattern pattern
+  in interface metal_pattern_scale pattern_scale
+op bump_map_gradient_Position MetalBumpMapGradientPosition
+  in interface metal_pattern pattern
+  in interface metal_pattern_scale pattern_scale
+bind bump_map_gradient bump_map_asset_instance_gradient
+  map operator bump_map_gradient_type gradient_type
+  map operator bump_map_gradient_UVScale gradient_UVScale
+  map operator bump_map_gradient_RealWorldScaleX gradient_RealWorldScaleX
+  map operator bump_map_gradient_RealWorldScaleY gradient_RealWorldScaleY
+  map operator bump_map_gradient_Position gradient_Position
+op round_corner_radius_map_property_name RoundCornersRadiusMapSpider
+  in interface metal_roundcorners_on round_corners_on
+  in interface metal_roundcorners_radius round_corners_radius
+bind round_corner_radius_map round_corner_radius_map
+  map operator round_corner_radius_map_property_name property_name

@@ -4,7 +4,7 @@ mod common;
 
 use common::mm;
 use cw_expr::{
-    CompileOptions, Expected, Expression, NoVariables, ParameterTable, curly_braces_to_expression,
+    CompileOptions, Expected, Expression, NoVariables, ParameterTable, compile_curly_braces,
     expression_to_curly_braces, expression_to_literal_text, literal_text_to_expression, parse,
 };
 use proptest::prelude::*;
@@ -34,7 +34,7 @@ fn expr() -> impl Strategy<Value = String> {
             inner.clone().prop_map(|a| format!("round({a})")),
             inner.clone().prop_map(|a| format!("sign({a})")),
             (inner.clone(), inner.clone()).prop_map(|(a, b)| format!("max({a}; {b})")),
-            (inner.clone(), inner.clone()).prop_map(|(a, b)| format!("min({a}; {b}; 1)")),
+            (inner.clone(), inner.clone()).prop_map(|(a, b)| format!("min({a}; {b})")),
             (inner.clone(), inner.clone(), inner.clone())
                 .prop_map(|(c, a, b)| format!("if({c} > {a}; {a}; {b})")),
             (inner.clone(), inner)
@@ -90,16 +90,26 @@ proptest! {
         }
     }
 
-    /// Canonical text parses again to the same value and the same unit, and is a fixed point.
+    /// Rebuilt text parses again to the same value and a unit of the same dimensions, and is a
+    /// fixed point.
     #[test]
     fn standardized_text_round_trips(src in expr()) {
         let mmu = Expected::Unit(common::u("mm"));
-        if let Some(e) = compile(&src, mmu) {
+        if let Some(e) = compile(&src, mmu.clone()) {
             let text = e.standardized();
             let again = compile(&text, mmu).expect("canonical text compiles");
-            prop_assert_eq!(e.unit(), again.unit());
+            // Units keep their factors as written (`( a / b ) * 1 mm` is mm mm / cm when a and
+            // b are lengths), so compare dimensions; the values are compared below.
+            match (e.unit(), again.unit()) {
+                (Some(a), Some(b)) => prop_assert!(a.is_dimensionally_equivalent(&b), "{src} -> {text}: {a:?} vs {b:?}"),
+                (a, b) => prop_assert_eq!(a, b),
+            }
+            // Giving a unitless branch a unit can change the unit `floor`, `ceil` and `round`
+            // act in, and so the value; the reference does the same (pinned in round_if.rs).
+            let unit_sensitive = ["floor(", "ceil(", "round("].iter().any(|f| src.contains(f))
+                && text.contains(" * 1 ");
             match (e.evaluate(&NoVariables), again.evaluate(&NoVariables)) {
-                (Ok(a), Ok(b)) => prop_assert!(same(a, b), "{src} -> {text}: {a} vs {b}"),
+                (Ok(a), Ok(b)) => prop_assert!(unit_sensitive || same(a, b), "{src} -> {text}: {a} vs {b}"),
                 (Err(a), Err(b)) => prop_assert_eq!(a.kind, b.kind),
                 (a, b) => prop_assert!(false, "{src} -> {text}: {a:?} vs {b:?}"),
             }
@@ -134,19 +144,15 @@ proptest! {
         prop_assert_eq!(expression_to_literal_text(&e), Some(s));
     }
 
-    /// Literal curly-brace text survives conversion to an expression and back.
+    /// Curly-brace text survives compilation and conversion back: literal parts are
+    /// verbatim (a `}` or a backslash is a plain character).
     #[test]
-    fn curly_braces_round_trip(lit in "[a-zA-Z {}\\\\:]{1,20}", name in "v[a-z]{0,3}") {
-        let mut escaped = String::new();
-        for c in lit.chars() {
-            if matches!(c, '{' | '}' | '\\') {
-                escaped.push('\\');
-            }
-            escaped.push(c);
-        }
-        let template = format!("{escaped}{{{name}}}{escaped}");
-        let expr = curly_braces_to_expression(&template).unwrap();
-        prop_assert_eq!(expression_to_curly_braces(&expr).unwrap(), template);
+    fn curly_braces_round_trip(lit in "[a-zA-Z }\\\\:]{1,20}", name in "q_[a-z]{0,3}") {
+        let template = format!("{lit}{{{name}}}{lit}");
+        let mut t = ParameterTable::new(mm());
+        t.add(&name, "1", "", "").unwrap();
+        let e = compile_curly_braces(&template, &mm(), &t).unwrap();
+        prop_assert_eq!(expression_to_curly_braces(&e), template);
     }
 
     /// A random dependency graph: incremental values equal a full recompute, and every

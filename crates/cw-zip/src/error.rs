@@ -19,8 +19,8 @@ pub enum ZipError {
         /// Byte offset of the record in the archive.
         offset: u64,
     },
-    /// The archive uses a feature this crate does not handle: ZIP64, multiple disks,
-    /// encryption, or a compression method other than Stored and Deflate.
+    /// The archive uses a feature this crate does not handle: multiple volumes, or writing a
+    /// method it only reads.
     Unsupported(&'static str),
     /// Compressed data is malformed.
     Corrupt(&'static str),
@@ -38,14 +38,24 @@ pub enum ZipError {
         /// Size actually produced (a lower bound when the data was longer than recorded).
         actual: u64,
     },
-    /// A local header disagrees with the entry's central directory record (name or method).
+    /// The entry's compression method (the one of its encrypted data, for an AES entry) is not
+    /// one the reader decodes: Stored, Deflate, bzip2 or Zstandard.
+    UnsupportedMethod(u16),
+    /// The entry is encrypted; no password is ever supplied.
+    Encrypted,
+    /// A local header disagrees with the entry's central directory record.
     Inconsistent(&'static str),
     /// A member name given to the writer is not acceptable.
     InvalidName(String),
-    /// A size, offset or entry count does not fit the classic (non-ZIP64) format.
+    /// A size or offset does not fit the classic (non-ZIP64) header field that holds it.
     TooLarge(&'static str),
     /// A date or time cannot be represented as an MS-DOS timestamp.
     InvalidDateTime,
+    /// A package holds a name Fusion's package reader stops the process on.
+    PackageRefused(&'static str),
+    /// A package could not be opened. Fusion's package open reports every archive or member
+    /// failure this way, whatever the cause; the cause is the first failure in its check order.
+    PackageOpen(Box<ZipError>),
 }
 
 impl fmt::Display for ZipError {
@@ -68,10 +78,14 @@ impl fmt::Display for ZipError {
             Self::SizeMismatch { expected, actual } => {
                 write!(f, "size mismatch: recorded {expected}, extracted {actual}")
             }
+            Self::UnsupportedMethod(code) => write!(f, "unsupported compression method {code}"),
+            Self::Encrypted => f.write_str("encrypted entry: no password"),
             Self::Inconsistent(what) => write!(f, "inconsistent archive: {what}"),
             Self::InvalidName(why) => write!(f, "invalid member name: {why}"),
             Self::TooLarge(what) => write!(f, "too large for a non-ZIP64 archive: {what}"),
             Self::InvalidDateTime => f.write_str("date or time not representable in MS-DOS format"),
+            Self::PackageRefused(why) => write!(f, "package refused: {why}"),
+            Self::PackageOpen(cause) => write!(f, "failed to open the zip package: {cause}"),
         }
     }
 }
@@ -80,6 +94,7 @@ impl std::error::Error for ZipError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(e) => Some(e),
+            Self::PackageOpen(cause) => Some(cause.as_ref()),
             _ => None,
         }
     }

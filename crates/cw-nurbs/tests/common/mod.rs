@@ -148,19 +148,12 @@ pub fn arb_surface() -> impl Strategy<Value = NurbsSurface> {
                         .map(|(x, y, z)| Point3::new(x, y, z))
                         .collect();
                     let w: &[f64] = if rational { &ws } else { &[] };
-                    NurbsSurface::create(
-                        pu,
-                        pv,
-                        nu,
-                        nv,
-                        &pts,
-                        &ku,
-                        &kv,
-                        w,
-                        NurbsSurfaceProperties::OPEN,
-                        NurbsSurfaceProperties::OPEN,
-                    )
-                    .unwrap()
+                    let props = if rational {
+                        NurbsSurfaceProperties::RATIONAL
+                    } else {
+                        NurbsSurfaceProperties::OPEN
+                    };
+                    NurbsSurface::create(pu, pv, nu, nv, &pts, &ku, &kv, w, props, props).unwrap()
                 })
         },
     )

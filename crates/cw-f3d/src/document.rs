@@ -9,18 +9,17 @@ use std::io::{Read, Write};
 
 use cw_sab::SabFile;
 use cw_zip::{
-    DosDateTime, Entry, Method, WriterOptions, ZipArchive, ZipWriter, member_order, method_for_size,
+    Clock, DosDateTime, Entry, Method, WriterOptions, ZipArchive, ZipWriter, member_order,
 };
 
 use crate::blob::{
-    BODY_PREFIX, BlobKind, BlobName, PERSIST_MEMBERS_PHYSMAT, PROTEIN_PREFIX, parse_body,
+    BODY_PREFIX, BlobKind, BlobName, PERSIST_MEMBERS_PHYSMAT, PROTEIN_PREFIX, image_name_matches,
+    parse_body,
 };
 use crate::codec::{ModuleVersions, NarrowString};
 use crate::design::{Design, Issue};
 use crate::error::{F3dError, Result};
-use crate::manifest::{
-    ACTIVE_SUFFIX, FORMAT_CONSTANT_2707, Manifest, SubAssetManifest, asset_folder, segment_folder,
-};
+use crate::manifest::{ACTIVE_SUFFIX, Manifest, SubAssetManifest, asset_folder, segment_folder};
 use crate::preview::{
     PREVIEWS_FOLDER, Png, PreviewPatterns, PreviewSize, SMALL_PREVIEW, select_preview,
 };
@@ -85,6 +84,9 @@ struct Member<'a> {
     /// The bytes [`F3dDocument::save`] would write for a member with a pending typed edit,
     /// once asked for; cleared by every edit.
     encoded: OnceCell<Vec<u8>>,
+    /// The compression method to write the member with instead of Fusion's rule, when set
+    /// with [`F3dDocument::set_member_method`].
+    method: Option<Method>,
 }
 
 impl<'a> Member<'a> {
@@ -97,6 +99,7 @@ impl<'a> Member<'a> {
             dirty: entry.is_none(),
             removed: false,
             encoded: OnceCell::new(),
+            method: None,
         }
     }
 
@@ -110,12 +113,25 @@ impl<'a> Member<'a> {
     }
 }
 
+/// The time and Unix modes [`F3dDocument::save`] writes on every entry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SaveStamp {
+    /// What Fusion writes: the current UTC time, read as each entry is written (to two
+    /// seconds), and the modes `0100664` for files and `040775` for folders.
+    #[default]
+    Now,
+    /// Fusion's modes with this save time on every entry.
+    At(DosDateTime),
+    /// The opened archive's time and modes, so that saving an unedited document reproduces it
+    /// byte for byte (Fusion's modes and the 1980 epoch for a new document).
+    Kept,
+}
+
 /// How [`F3dDocument::save`] writes the archive.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SaveOptions {
-    /// The save time written on every entry; `None` keeps the opened archive's time (the
-    /// 1980 epoch for a new document).
-    pub modified: Option<DosDateTime>,
+    /// The time and modes written on every entry.
+    pub stamp: SaveStamp,
     /// Re-encode every typed part from its parsed form and recompress every member, instead of
     /// copying unchanged members' compressed bytes.
     pub reencode: bool,
@@ -208,13 +224,8 @@ impl Default for F3dDocument<'_> {
     }
 }
 
-/// The general-purpose ZIP flags a save keeps from the opened archive: only the UTF-8 name flag
-/// (bit 11). The others (encryption, data descriptor, deflate options, ...) describe how the
-/// input was written, not what the writer produces.
-const KEPT_FLAGS: u16 = 0x0800;
-
 /// The settings shared by the entries of `archive`, taken from its first directory and file
-/// entries, with the flags reduced to [`KEPT_FLAGS`].
+/// entries; the first entry's timestamp becomes a fixed clock.
 fn archive_options(archive: &ZipArchive<'_>) -> WriterOptions {
     let entries = archive.entries();
     let defaults = WriterOptions::default();
@@ -226,10 +237,9 @@ fn archive_options(archive: &ZipArchive<'_>) -> WriterOptions {
             .unwrap_or(default)
     };
     WriterOptions {
-        modified: entries.first().map_or(defaults.modified, Entry::modified),
-        flags: entries
+        clock: entries
             .first()
-            .map_or(defaults.flags, |e| e.flags() & KEPT_FLAGS),
+            .map_or(defaults.clock, |e| Clock::Fixed(e.modified())),
         directory_mode: mode(true, defaults.directory_mode),
         file_mode: mode(false, defaults.file_mode),
     }
@@ -336,14 +346,6 @@ impl<'a> F3dDocument<'a> {
         Ok(m.data.get_or_init(|| d))
     }
 
-    /// The compression method of member `name` in the opened archive (`None` for members
-    /// that were added or replaced, and for unknown methods).
-    #[must_use]
-    pub fn member_method(&self, name: &str) -> Option<Method> {
-        let i = self.index_of(name)?;
-        self.entry(&self.members[i])?.method()
-    }
-
     /// The uncompressed data of member `name` (read on first access, then kept): the bytes
     /// [`Self::save`] writes for it. For a typed part with pending edits these are its current
     /// encoding, made on first access after the edit.
@@ -419,7 +421,15 @@ impl<'a> F3dDocument<'a> {
                 // stream's bytes move into the design.
                 let meta = self.read_member(i)?;
                 let bulk = self.read_member(b)?;
-                Part::Design(Box::new(Design::parse(&meta, bulk)?))
+                // The asset type of the sub-asset the segment belongs to decides which saving
+                // builds are refused; a sub-asset without a readable manifest refuses none.
+                let asset_type = name
+                    .split_once('/')
+                    .and_then(|(folder, _)| self.index_of(&format!("{folder}/{MANIFEST_MEMBER}")))
+                    .and_then(|m| self.sub_asset_manifest_at(m).ok())
+                    .map(|m| m.asset_type.as_bytes().to_vec())
+                    .unwrap_or_default();
+                Part::Design(Box::new(Design::parse_in(&meta, bulk, &asset_type)?))
             }
             PartKind::Bulk => {
                 return Err(F3dError::invalid(
@@ -571,23 +581,52 @@ impl<'a> F3dDocument<'a> {
         sub_assets.into_iter().find(SubAsset::is_active)
     }
 
-    /// The thumbnail member cw-f3d selects for the requested pattern set and size (Fusion's
-    /// selection is unconfirmed; see the private registry, H1).
+    /// The thumbnail member a pattern set selects for `size` (see [`select_preview`]). A
+    /// desktop shell uses [`PreviewPatterns::Shell`] with the size its requested width gives
+    /// ([`PreviewSize::for_width`]); when that size is absent there is no thumbnail, the other
+    /// size is never used instead.
     #[must_use]
     pub fn preview_member(&self, patterns: PreviewPatterns, size: PreviewSize) -> Option<&str> {
         let names: Vec<&str> = self.member_names().collect();
         select_preview(names.iter().copied(), patterns, size).map(|i| names[i])
     }
 
-    /// The bytes of the document thumbnail picked by [`DEFAULT_PREVIEW`], if there is one.
+    /// The sub-asset whose thumbnail is the document's: the active one when the document has
+    /// a single sub-asset; otherwise the first, in the manifest's asset order (archive order
+    /// when the manifest cannot be read), whose sub-asset manifest names the design asset
+    /// type ([`crate::manifest::DESIGN_ASSET_TYPE`], compared ignoring ASCII case).
+    #[must_use]
+    pub fn design_sub_asset(&self) -> Option<SubAsset<'_, 'a>> {
+        let sub_assets = self.sub_assets();
+        if sub_assets.len() == 1 {
+            return self.active_sub_asset();
+        }
+        let ordered: Vec<SubAsset<'_, 'a>> = match self.manifest() {
+            Ok(m) => m
+                .asset_folders()
+                .iter()
+                .filter_map(|f| sub_assets.iter().find(|s| s.folder == f.as_str()).copied())
+                .collect(),
+            Err(_) => sub_assets,
+        };
+        ordered.into_iter().find(|s| {
+            s.manifest().is_ok_and(|m| {
+                m.asset_type
+                    .as_bytes()
+                    .eq_ignore_ascii_case(crate::manifest::DESIGN_ASSET_TYPE.as_bytes())
+            })
+        })
+    }
+
+    /// The bytes of the document thumbnail: the small preview (`Previews/small.png`, looked up
+    /// by exact name) of [`Self::design_sub_asset`], if there is one.
     ///
     /// # Errors
     ///
     /// [`F3dError::Zip`] when the member cannot be extracted.
     pub fn preview(&self) -> Result<Option<&[u8]>> {
-        let (patterns, size) = DEFAULT_PREVIEW;
-        match self.preview_member(patterns, size) {
-            Some(name) => self.member_data(name).map(Some),
+        match self.design_sub_asset() {
+            Some(s) => s.preview(),
             None => Ok(None),
         }
     }
@@ -754,7 +793,37 @@ impl<'a> F3dDocument<'a> {
         m.data = OnceCell::from(Cow::Owned(data));
         m.part = OnceCell::new();
         m.dirty = false;
+        m.method = None;
         Ok(())
+    }
+
+    /// The compression method member `name` is written with: the one set with
+    /// [`Self::set_member_method`], else the opened archive's for a member read from it.
+    /// `None` for a folder, a missing member, an unknown stored method, or a member
+    /// [`Self::save`] compresses by Fusion's rule ([`Self::method_2707`]).
+    #[must_use]
+    pub fn member_method(&self, name: &str) -> Option<Method> {
+        let m = &self.members[self.index_of(name)?];
+        if m.is_dir() {
+            return None;
+        }
+        m.method.or_else(|| self.entry(m).and_then(Entry::method))
+    }
+
+    /// Write member `name` with `method` instead of Fusion's rule (`None` restores the rule).
+    /// Used to reproduce an archive whose members were compressed otherwise, such as the
+    /// Deflated members of documents older builds saved. Returns whether the member exists
+    /// (folders are never compressed and are left alone). Replacing the member's content with
+    /// [`Self::set_member`] clears the setting.
+    pub fn set_member_method(&mut self, name: &str, method: Option<Method>) -> bool {
+        let Some(i) = self.index_of(name) else {
+            return false;
+        };
+        let m = &mut self.members[i];
+        if !m.is_dir() {
+            m.method = method;
+        }
+        !m.is_dir()
     }
 
     /// Add a folder entry (`name` must end with `/`), with its missing parents.
@@ -924,11 +993,10 @@ impl<'a> F3dDocument<'a> {
         }
     }
 
-    /// The compression method the 2707 grammar writes a member of `size` uncompressed bytes
-    /// with: Stored for members of at most [`cw_zip::STORED_MAX_SIZE`] bytes, zstd for
-    /// everything above. No member of any 2707 sample is Deflated. The corpus has no member
-    /// between 5 and 59 bytes uncompressed, so the cut-off above the stored size is not
-    /// established (see item 14 of `UNCERTAIN.md`).
+    /// The compression method Fusion 2707 writes a member of `size` uncompressed bytes with,
+    /// in any `.f3d` it saves: Stored for members of at most [`cw_zip::STORED_MAX_SIZE`] bytes, zstd for
+    /// everything above (size is the only test: a member that grows when compressed stays
+    /// compressed). No member of any 2707 sample is Deflated.
     pub const fn method_2707(size: u64) -> Method {
         if size <= cw_zip::STORED_MAX_SIZE {
             Method::Stored
@@ -938,12 +1006,24 @@ impl<'a> F3dDocument<'a> {
     }
 
     fn write_members<W: Write>(&self, out: W, options: &SaveOptions) -> Result<W> {
-        let mut opts = self.options;
-        if let Some(t) = options.modified {
-            opts.modified = t;
-        }
+        let opts = match options.stamp {
+            SaveStamp::Kept => self.options,
+            SaveStamp::At(t) => WriterOptions {
+                clock: Clock::Fixed(t),
+                ..WriterOptions::default()
+            },
+            SaveStamp::Now => WriterOptions::default(),
+        };
+        // Image parts no record refers to are not written (see `SubAsset::unreferenced_images`).
+        let dropped: HashSet<&str> = self
+            .sub_assets()
+            .iter()
+            .flat_map(SubAsset::unreferenced_images)
+            .collect();
         let live: Vec<usize> = (0..self.members.len())
-            .filter(|&i| !self.members[i].removed)
+            .filter(|&i| {
+                !self.members[i].removed && !dropped.contains(self.members[i].name.as_str())
+            })
             .collect();
         let names: Vec<&str> = live
             .iter()
@@ -953,13 +1033,10 @@ impl<'a> F3dDocument<'a> {
             .into_iter()
             .map(|k| live[k])
             .collect();
-        // The compression method of the members this save compresses follows the document's
-        // grammar: 2707 writes zstd above the stored size, the older grammar deflates. A
-        // document whose manifest cannot be read keeps the older rule.
-        let method_of: fn(u64) -> Method = match self.manifest() {
-            Ok(m) if m.format_constant == FORMAT_CONSTANT_2707 => Self::method_2707,
-            _ => method_for_size,
-        };
+        // Fusion picks the method from the file extension alone, so every member this save
+        // compresses is zstd above the stored size, whatever grammar the document is in (an
+        // older document Fusion re-saves is never deflated).
+        let method_of: fn(u64) -> Method = Self::method_2707;
         let mut writer = ZipWriter::new(out, opts);
         for i in order {
             let m = &self.members[i];
@@ -968,11 +1045,14 @@ impl<'a> F3dDocument<'a> {
                 continue;
             }
             if let Some(bytes) = self.encoded_part(i, options.reencode)? {
-                writer.add_file_with_method(&m.name, &bytes, method_of(bytes.len() as u64))?;
+                let method = m.method.unwrap_or_else(|| method_of(bytes.len() as u64));
+                writer.add_file_with_method(&m.name, &bytes, method)?;
                 continue;
             }
             match (self.entry(m), self.archive.as_ref()) {
-                (Some(e), Some(archive)) if !options.reencode => {
+                (Some(e), Some(archive))
+                    if !options.reencode && m.method.is_none_or(|k| e.method() == Some(k)) =>
+                {
                     let method = e
                         .method()
                         .ok_or(F3dError::Zip(cw_zip::ZipError::Unsupported(
@@ -988,7 +1068,8 @@ impl<'a> F3dDocument<'a> {
                         Some(d) => Cow::Borrowed(&**d),
                         None => self.read_member(i)?,
                     };
-                    writer.add_file_with_method(&m.name, &data, method_of(data.len() as u64))?;
+                    let method = m.method.unwrap_or_else(|| method_of(data.len() as u64));
+                    writer.add_file_with_method(&m.name, &data, method)?;
                 }
             }
         }
@@ -1019,8 +1100,8 @@ impl<'a> F3dDocument<'a> {
     }
 
     /// Parse every typed part (the JSON of the properties and component references
-    /// included), every segment the sub-asset manifests list, every body part and every
-    /// preview, reporting the first error. Useful to load a document completely up front.
+    /// included), every segment the sub-asset manifests list and every body part, and read
+    /// every preview (kept as bytes, never decoded), reporting the first error. Useful to load a document completely up front.
     ///
     /// # Errors
     ///
@@ -1033,8 +1114,8 @@ impl<'a> F3dDocument<'a> {
         }
         for s in self.sub_assets() {
             // Every segment the manifest lists, and every stored one.
-            for seg in &s.manifest()?.segments {
-                s.design_in(&seg.folder())?;
+            for folder in s.manifest()?.segment_folders() {
+                s.design_in(&folder)?;
             }
             for seg in s.segment_folders() {
                 s.design_in(seg)?;
@@ -1044,9 +1125,9 @@ impl<'a> F3dDocument<'a> {
                     s.body(&b)?;
                 }
             }
-            if let Some(png) = s.preview()? {
-                Png::parse(png)?;
-            }
+            // Previews are opaque: the product hands their bytes to the system image library
+            // and never rejects a document for them, so only reading the member can fail.
+            s.preview()?;
         }
         Ok(())
     }
@@ -1056,29 +1137,41 @@ impl<'a> F3dDocument<'a> {
 /// header does not fit).
 const BODY_HEADER_PREFIX: usize = 4096;
 
-/// The rule [`F3dDocument::preview`] uses: cw-f3d's in-application pattern set, small size.
-///
-/// cw-f3d also carries the shell-style set ([`PreviewPatterns::Shell`]); which pattern set
-/// and size Fusion's document reports is unconfirmed (see the private registry, H1); saved
-/// documents hold both a small and a big preview (see item 4 of
-/// `UNCERTAIN.md`).
-pub const DEFAULT_PREVIEW: (PreviewPatterns, PreviewSize) =
-    (PreviewPatterns::InApp, PreviewSize::Small);
-
 /// The order in which [`F3dDocument::save`] writes the members called `names` (given in the
 /// document's order): a permutation of `0..names.len()`.
 ///
-/// An opened document keeps its archive's order, because the order Fusion uses inside one
-/// sub-asset follows no visible rule. Once members were added or removed
-/// (`layout_changed`), Fusion's grouping is applied ([`member_order`]), which keeps the given
-/// order inside each group. Not confirmed against Fusion's own saves of edited documents.
+/// An opened document keeps its archive's order. Once members were added or removed
+/// (`layout_changed`), Fusion's breadth-first order is applied ([`member_order`]) with the
+/// members taken in the document's order, except that the top-level files are taken in the
+/// order Fusion's save creates them: `Manifest.dat`, `Properties.dat`, any other, and
+/// `ComponentReferenceData.json` last.
 #[must_use]
 pub fn save_order<S: AsRef<str>>(names: &[S], layout_changed: bool) -> Vec<usize> {
-    if layout_changed {
-        member_order(names)
-    } else {
-        (0..names.len()).collect()
+    if !layout_changed {
+        return (0..names.len()).collect();
     }
+    let rank = |name: &str| match name {
+        MANIFEST_MEMBER => 0,
+        PROPERTIES_MEMBER => 1,
+        REFERENCES_MEMBER => 3,
+        _ => 2,
+    };
+    // Reorder the top-level files among their own positions; every other member keeps its
+    // place in the creation order.
+    let top: Vec<usize> = (0..names.len())
+        .filter(|&i| !names[i].as_ref().contains('/'))
+        .collect();
+    let mut sorted = top.clone();
+    sorted.sort_by_key(|&i| rank(names[i].as_ref()));
+    let mut created: Vec<usize> = (0..names.len()).collect();
+    for (&at, &i) in top.iter().zip(&sorted) {
+        created[at] = i;
+    }
+    let created_names: Vec<&str> = created.iter().map(|&i| names[i].as_ref()).collect();
+    member_order(&created_names)
+        .into_iter()
+        .map(|k| created[k])
+        .collect()
 }
 
 /// A module a version table lists more than once, if any.
@@ -1097,6 +1190,7 @@ fn blob_name_issue(b: &BlobPart<'_>, data: &[u8]) -> Option<String> {
     let (prefix, lower_case) = match b.kind {
         BlobKind::Body | BlobKind::BodyHistory => (BODY_PREFIX, true),
         BlobKind::Protein => (PROTEIN_PREFIX, false),
+        BlobKind::ParaMesh => ("ParaMeshGeometry", false),
         BlobKind::Physmat | BlobKind::Image | BlobKind::DesignConfiguration | BlobKind::Other => {
             return None;
         }
@@ -1234,13 +1328,27 @@ impl<'d, 'a> SubAsset<'d, 'a> {
         self.doc.design_at(i)
     }
 
-    /// The design segment (`Design1`, the folder of segment 0 named `Design`).
+    /// The design segment: the folder of segment 0 of the sub-asset manifest. It is named
+    /// `Design` in most documents (folder `Design1`), but some name it after its type
+    /// (folder `FusionDesignSegmentType1`). A sub-asset whose manifest cannot be read or
+    /// lists no segment 0 uses `Design1`.
     ///
     /// # Errors
     ///
     /// As [`Self::design_in`].
     pub fn design(&self) -> Result<&'d Design<'a>> {
-        self.design_in(&segment_folder(crate::manifest::DESIGN_SEGMENT))
+        let folder = self
+            .manifest()
+            .ok()
+            .and_then(|m| {
+                let folders = m.segment_folders();
+                m.segments
+                    .iter()
+                    .position(|s| s.index == 0)
+                    .and_then(|i| folders.into_iter().nth(i))
+            })
+            .unwrap_or_else(|| segment_folder(crate::manifest::DESIGN_SEGMENT, 1));
+        self.design_in(&folder)
     }
 
     /// The blob parts, in archive order.
@@ -1266,10 +1374,46 @@ impl<'d, 'a> SubAsset<'d, 'a> {
         })
     }
 
-    /// The blob part whose file name is `file_name`.
+    /// The blob part whose file name is `file_name`. Image parts are also found by a name
+    /// that differs only in ASCII case ([`image_name_matches`]), as records refer to them.
     #[must_use]
     pub fn blob(&self, file_name: &str) -> Option<BlobPart<'d>> {
-        self.blob_parts().find(|b| b.file_name == file_name)
+        self.blob_parts()
+            .find(|b| b.file_name == file_name)
+            .or_else(|| {
+                self.blob_parts().find(|b| {
+                    b.kind == BlobKind::Image && image_name_matches(b.file_name, file_name)
+                })
+            })
+    }
+
+    /// The paths of the image parts that no record of the sub-asset refers to (matching names
+    /// ignoring ASCII case); saving drops them. Records are searched for blob names of the
+    /// `<prefix>.<guid>.<extension>` form ([`BlobName::parse`]), so only image parts named that
+    /// way are candidates: a part with another name is kept, since a reference to it could not
+    /// be seen. Empty when a design segment cannot be read, so nothing is dropped on
+    /// incomplete knowledge.
+    #[must_use]
+    pub fn unreferenced_images(&self) -> Vec<&'d str> {
+        let images: Vec<BlobPart<'d>> = self
+            .blob_parts()
+            .filter(|b| b.kind == BlobKind::Image && BlobName::parse(b.file_name).is_some())
+            .collect();
+        if images.is_empty() {
+            return Vec::new();
+        }
+        let mut names = Vec::new();
+        for seg in self.segment_folders() {
+            match self.design_in(seg) {
+                Ok(design) => names.extend(design.blob_references().into_iter().map(|r| r.name)),
+                Err(_) => return Vec::new(),
+            }
+        }
+        images
+            .into_iter()
+            .filter(|b| !names.iter().any(|n| image_name_matches(b.file_name, n)))
+            .map(|b| b.path)
+            .collect()
     }
 
     /// The bytes of a blob part.
@@ -1287,7 +1431,15 @@ impl<'d, 'a> SubAsset<'d, 'a> {
     ///
     /// Extraction or body format errors.
     pub fn body(&self, part: &BlobPart<'_>) -> Result<SabFile<'d>> {
-        parse_body(self.blob_data(part)?)
+        parse_body(self.blob_data(part)?, part.kind)
+    }
+
+    /// Decode the vertices and triangle indices of a ParaMesh blob.
+    ///
+    /// # Errors
+    /// Extraction or mesh format errors.
+    pub fn para_mesh(&self, part: &BlobPart<'_>) -> Result<crate::paramesh::ParaMesh> {
+        crate::paramesh::ParaMesh::parse(self.blob_data(part)?)
     }
 
     /// Name of the stored small preview member, if present.
@@ -1338,8 +1490,7 @@ impl<'d, 'a> SubAsset<'d, 'a> {
                     format!("module {module} is listed twice"),
                 );
             }
-            for seg in &sm.segments {
-                let seg_folder = seg.folder();
+            for seg_folder in sm.segment_folders() {
                 for file in [META_STREAM, BULK_STREAM] {
                     let path = format!("{folder}/{seg_folder}/{file}");
                     if self.doc.index_of(&path).is_none() {
@@ -1381,11 +1532,21 @@ impl<'d, 'a> SubAsset<'d, 'a> {
         let blobs = self.blobs();
         let names: HashSet<&str> = blobs.iter().map(|b| b.file_name).collect();
         for b in &blobs {
-            let n = references.get(b.file_name).copied().unwrap_or(0);
+            let n = if b.kind == BlobKind::Image {
+                references
+                    .iter()
+                    .filter(|(name, _)| image_name_matches(b.file_name, name))
+                    .map(|(_, n)| n)
+                    .sum()
+            } else {
+                references.get(b.file_name).copied().unwrap_or(0)
+            };
             // The physical-material member `PersistMembers.physmat` is referenced by no
             // known document, so the reference rule does not apply to it; any other
-            // `.physmat` part is subject to the rule.
-            let exempt = b.kind == BlobKind::Physmat && b.file_name == PERSIST_MEMBERS_PHYSMAT;
+            // `.physmat` part is subject to the rule. An image part no record refers to is
+            // dropped by the next save, so only a repeated reference breaks the rule.
+            let exempt = (b.kind == BlobKind::Physmat && b.file_name == PERSIST_MEMBERS_PHYSMAT)
+                || (b.kind == BlobKind::Image && n == 0);
             if !exempt && n != 1 {
                 report(
                     DocumentRule::BlobReferences,
@@ -1417,7 +1578,10 @@ impl<'d, 'a> SubAsset<'d, 'a> {
             }
         }
         for name in references.keys() {
-            if !names.contains(name.as_str()) {
+            let image = blobs
+                .iter()
+                .any(|b| b.kind == BlobKind::Image && image_name_matches(b.file_name, name));
+            if !image && !names.contains(name.as_str()) {
                 report(
                     DocumentRule::BlobReferences,
                     folder,

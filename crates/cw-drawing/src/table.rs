@@ -1,10 +1,14 @@
 //! Sheet tables (drawing spec §15): bend, custom, configuration, hole and revision tables.
 //!
-//! A table hangs from its anchor, the table's top-right corner on the sheet. With no
-//! placement point given, bend, custom, hole and revision tables are anchored 10 mm in from
-//! the sheet's top-right paper corner; configuration tables at the paper origin. The
-//! direction orders the rows: `Down` puts the title and header on top with rows below them,
-//! `Up` puts them at the bottom with the rows stacked above.
+//! A table is placed by its insertion point, the same way for every kind: right of the middle
+//! of the paper the table's right side is on the point (it reaches left), otherwise its left
+//! side. Below the middle the table grows upward from the point with direction `Up`; on or
+//! above it the table hangs down from the point, and asking for `Up` then moves the point
+//! down to the table's bottom corner, keeping the table where it is. With no placement point
+//! given, bend, custom, hole and revision tables are placed 10 mm in from the sheet's
+//! top-right paper corner, configuration tables at the paper origin. The direction orders
+//! the rows: `Down` puts the title and header on top with rows below them, `Up` puts them at
+//! the bottom with the rows stacked above.
 //!
 //! Bend, configuration and hole tables are computed from the design each time they are read
 //! or drawn, so they follow design changes. Custom and revision tables hold their own text.
@@ -110,6 +114,13 @@ impl RevisionTableRow {
     }
 }
 
+/// Gives each revision row its position as its index.
+fn renumber(rows: &mut [RevisionTableRow]) {
+    for (i, r) in rows.iter_mut().enumerate() {
+        r.index = i32::try_from(i).unwrap_or(i32::MAX);
+    }
+}
+
 /// What a table shows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) enum TableKind {
@@ -132,14 +143,12 @@ pub(crate) enum TableKind {
     },
     Revision {
         rows: Vec<RevisionTableRow>,
-        next_index: i32,
         auto_populate_sheet: bool,
         auto_update_zone: bool,
     },
     PartsList {
         all_levels: bool,
         visible_only: bool,
-        omissions: crate::preferences::GlobalPreferences,
     },
 }
 
@@ -205,11 +214,11 @@ impl TableKind {
 pub struct Table {
     pub(crate) id: EntityId,
     pub(crate) kind: TableKind,
-    /// The top-right corner (paper mm).
+    /// The insertion point (paper mm): the table corner named by `corner`.
     #[serde(with = "crate::serde_util::p2")]
     pub(crate) anchor: Point2,
     pub(crate) direction: TableDirectionTypes,
-    /// Which table corner the anchor is (top-right unless placed by automatic creation).
+    /// Which table corner the insertion point is.
     #[serde(default = "top_right")]
     pub(crate) corner: TableLocationTypes,
 }
@@ -231,10 +240,16 @@ impl Table {
         self.kind.table_type()
     }
 
-    /// The top-right corner (paper mm).
+    /// The insertion point (paper mm), the table corner [`corner`](Self::corner) names.
     #[must_use]
     pub fn anchor_mm(&self) -> Point2 {
         self.anchor
+    }
+
+    /// Which table corner the insertion point is.
+    #[must_use]
+    pub fn corner(&self) -> TableLocationTypes {
+        self.corner
     }
 
     pub(crate) fn remap_view(&mut self, map: &dyn Fn(ViewId) -> ViewId) {
@@ -599,6 +614,43 @@ impl Drawing {
         Ok(id)
     }
 
+    /// Adds a table at an insertion point (see the module notes): the corner it takes and
+    /// the direction it gets follow from where the point lies on the paper.
+    fn place_new_table(
+        &mut self,
+        sheet: SheetId,
+        kind: TableKind,
+        at: Point2,
+        requested: TableDirectionTypes,
+    ) -> DrawingResult<EntityId> {
+        let (w, h) = self.sheet(sheet)?.paper_mm;
+        let right = at.x > w / 2.0;
+        let (top, bottom) = if right {
+            (
+                TableLocationTypes::TopRight,
+                TableLocationTypes::BottomRight,
+            )
+        } else {
+            (TableLocationTypes::TopLeft, TableLocationTypes::BottomLeft)
+        };
+        let lower = at.y < h / 2.0;
+        let direction = if lower {
+            TableDirectionTypes::Up
+        } else {
+            TableDirectionTypes::Down
+        };
+        let id = self.push_table(sheet, kind, at, direction)?;
+        self.table_mut(id)?.corner = if lower { bottom } else { top };
+        if !lower && requested == TableDirectionTypes::Up {
+            let height = self.table_box_mm(id)?.map_or(0.0, |(lo, hi)| hi.y - lo.y);
+            let t = self.table_mut(id)?;
+            t.anchor = Point2::new(at.x, at.y - height);
+            t.corner = bottom;
+            t.direction = TableDirectionTypes::Up;
+        }
+        Ok(id)
+    }
+
     /// Number of tables of a kind on a sheet.
     pub fn table_count(&self, sheet: SheetId, t: TableType) -> DrawingResult<usize> {
         Ok(self.tables_of(sheet, t)?.len())
@@ -647,27 +699,30 @@ impl Drawing {
             Some(p) => self.to_paper(p.coordinate()),
             None => self.default_table_anchor(sheet)?,
         };
-        let has_bends = self
-            .reference
-            .as_ref()
-            .and_then(|r| r.model.flat_pattern())
-            .is_some_and(|f| !f.bends.is_empty());
+        let has_bends = self.bend_source(view).is_some_and(|f| !f.bends.is_empty());
         if !has_bends {
             check_status(EngineStatus::NoBendData, "bend table creation")?;
         }
-        self.push_table(sheet, TableKind::Bend { view }, anchor, input.direction)
+        self.place_new_table(sheet, TableKind::Bend { view }, anchor, input.direction)
+    }
+
+    /// The flat pattern a bend table lists: that of its flat-pattern view (which may show a
+    /// sheet-metal component), otherwise the design's.
+    fn bend_source(&self, view: Option<ViewId>) -> Option<crate::model::ModelFlatPattern> {
+        match view.and_then(|v| self.view(v).ok()) {
+            Some(v) => self.view_flat_pattern(v),
+            None => self.reference.as_ref().and_then(|r| r.model.flat_pattern()),
+        }
     }
 
     /// The bends listed by a bend table, read from the design now.
     pub fn bend_table_rows(&self, table: EntityId) -> DrawingResult<Vec<BendTableRow>> {
         let t = self.table(table)?;
-        if !matches!(t.kind, TableKind::Bend { .. }) {
+        let TableKind::Bend { view } = t.kind else {
             return Err(DrawingError::bad_call("the table is not a bend table"));
-        }
+        };
         let flat = self
-            .reference
-            .as_ref()
-            .and_then(|r| r.model.flat_pattern())
+            .bend_source(view)
             .ok_or_else(|| DrawingError::bad_call("the bend table rows could not be read"))?;
         Ok(flat
             .bends
@@ -689,8 +744,8 @@ impl Drawing {
         CustomTableInput::default()
     }
 
-    /// Adds a custom table (§15.3). Zero rows or columns are refused; negative counts reach
-    /// the table builder and fail there.
+    /// Adds a custom table (§15.3). A row or column count below one is refused and no table
+    /// is added.
     pub fn add_custom_table(
         &mut self,
         sheet: SheetId,
@@ -714,7 +769,7 @@ impl Drawing {
         if input.row_count < 0 || input.column_count < 0 {
             check_status(EngineStatus::InvalidInput, "custom table creation")?;
         }
-        self.push_table(
+        self.place_new_table(
             sheet,
             TableKind::Custom {
                 rows: input.row_count,
@@ -726,7 +781,8 @@ impl Drawing {
         )
     }
 
-    /// Writes one cell of a custom table. A cell outside the table fails.
+    /// Writes one cell of a custom table. A negative index fails; a cell past the end is
+    /// accepted and nothing is written.
     pub fn set_custom_table_cell(
         &mut self,
         table: EntityId,
@@ -743,8 +799,12 @@ impl Drawing {
         else {
             return Err(DrawingError::bad_call("the table is not a custom table"));
         };
-        if row < 0 || column < 0 || row >= *rows || column >= *columns {
+        if row < 0 || column < 0 {
             return Err(DrawingError::bad_call("the cell data could not be written"));
+        }
+        // A cell past the end is accepted and nothing is written.
+        if row >= *rows || column >= *columns {
+            return Ok(true);
         }
         if data.is_empty() {
             cells.remove(&(row, column));
@@ -838,7 +898,7 @@ impl Drawing {
         } else {
             input.title.clone()
         };
-        self.push_table(
+        self.place_new_table(
             sheet,
             TableKind::Configuration { title },
             anchor,
@@ -914,7 +974,7 @@ impl Drawing {
         if self.view_sheet(view)? != sheet {
             check_status(EngineStatus::InvalidInput, "hole table creation")?;
         }
-        self.push_table(
+        self.place_new_table(
             sheet,
             TableKind::Hole {
                 view,
@@ -1001,19 +1061,15 @@ impl Drawing {
             ));
         }
         let mut rows = input.rows.clone();
-        for (i, r) in rows.iter_mut().enumerate() {
-            r.index = i32::try_from(i).unwrap_or(i32::MAX);
-        }
-        let next_index = i32::try_from(rows.len()).unwrap_or(i32::MAX);
+        renumber(&mut rows);
         let anchor = match input.placement_point {
             Some(p) => self.to_paper(p.coordinate()),
             None => self.default_table_anchor(sheet)?,
         };
-        self.push_table(
+        self.place_new_table(
             sheet,
             TableKind::Revision {
                 rows,
-                next_index,
                 auto_populate_sheet: input.do_auto_populate_sheet,
                 auto_update_zone: input.do_auto_update_zone,
             },
@@ -1030,19 +1086,19 @@ impl Drawing {
     fn revision_parts(
         &mut self,
         table: EntityId,
-    ) -> DrawingResult<(&mut Vec<RevisionTableRow>, &mut i32, &mut bool, &mut bool)> {
+    ) -> DrawingResult<(&mut Vec<RevisionTableRow>, &mut bool, &mut bool)> {
         match &mut self.table_mut(table)?.kind {
             TableKind::Revision {
                 rows,
-                next_index,
                 auto_populate_sheet,
                 auto_update_zone,
-            } => Ok((rows, next_index, auto_populate_sheet, auto_update_zone)),
+            } => Ok((rows, auto_populate_sheet, auto_update_zone)),
             _ => Err(DrawingError::bad_call("the table is not a revision table")),
         }
     }
 
-    /// Copies of the revision table's rows, with their source indices.
+    /// Copies of the revision table's rows. A row's index is its position among the table's
+    /// rows, so deleting a row moves the later ones down by one.
     pub fn revision_table_rows(&self, table: EntityId) -> DrawingResult<Vec<RevisionTableRow>> {
         match &self.table(table)?.kind {
             TableKind::Revision { rows, .. } => Ok(rows.clone()),
@@ -1059,11 +1115,9 @@ impl Drawing {
         row: Option<&RevisionTableRow>,
     ) -> DrawingResult<bool> {
         let row = row.ok_or_else(|| DrawingError::bad_call("the revision row is missing"))?;
-        let (rows, next, _, _) = self.revision_parts(table)?;
-        let mut r = row.clone();
-        r.index = *next;
-        *next += 1;
-        rows.push(r);
+        let (rows, _, _) = self.revision_parts(table)?;
+        rows.push(row.clone());
+        renumber(rows);
         Ok(true)
     }
 
@@ -1071,11 +1125,12 @@ impl Drawing {
     pub fn delete_revision_row(&mut self, table: EntityId, row_index: i32) -> DrawingResult<bool> {
         let i = usize::try_from(row_index)
             .map_err(|_| DrawingError::bad_call("the revision row index is not valid"))?;
-        let (rows, _, _, _) = self.revision_parts(table)?;
+        let (rows, _, _) = self.revision_parts(table)?;
         if i >= rows.len() {
             check_status(EngineStatus::InvalidRowIndex, "deleteRow")?;
         }
         rows.remove(i);
+        renumber(rows);
         Ok(true)
     }
 
@@ -1091,7 +1146,7 @@ impl Drawing {
                 "the revision row index is not valid",
             ));
         }
-        let (rows, _, _, _) = self.revision_parts(table)?;
+        let (rows, _, _) = self.revision_parts(table)?;
         let r = rows
             .iter_mut()
             .find(|r| r.index == revision_index)
@@ -1111,7 +1166,7 @@ impl Drawing {
         let i = usize::try_from(row_index)
             .map_err(|_| DrawingError::bad_call("the revision row index is not valid"))?;
         let row = row.ok_or_else(|| DrawingError::bad_call("the revision row is missing"))?;
-        let (rows, _, _, _) = self.revision_parts(table)?;
+        let (rows, _, _) = self.revision_parts(table)?;
         if row.rev.is_empty() {
             return Err(DrawingError::bad_call(
                 "an updated revision row needs a revision label",
@@ -1139,7 +1194,7 @@ impl Drawing {
 
     /// Whether an empty sheet column shows the sheet number.
     pub fn revision_auto_populate_sheet(&mut self, table: EntityId) -> DrawingResult<bool> {
-        Ok(*self.revision_parts(table)?.2)
+        Ok(*self.revision_parts(table)?.1)
     }
 
     /// Sets the sheet-column option.
@@ -1148,13 +1203,13 @@ impl Drawing {
         table: EntityId,
         value: bool,
     ) -> DrawingResult<()> {
-        *self.revision_parts(table)?.2 = value;
+        *self.revision_parts(table)?.1 = value;
         Ok(())
     }
 
     /// Whether the zone column is kept up to date.
     pub fn revision_auto_update_zone(&mut self, table: EntityId) -> DrawingResult<bool> {
-        Ok(*self.revision_parts(table)?.3)
+        Ok(*self.revision_parts(table)?.2)
     }
 
     /// Sets the zone-column option.
@@ -1163,20 +1218,19 @@ impl Drawing {
         table: EntityId,
         value: bool,
     ) -> DrawingResult<()> {
-        *self.revision_parts(table)?.3 = value;
+        *self.revision_parts(table)?.2 = value;
         Ok(())
     }
 
     /// Adds a parts list (automatic creation) anchored at a sheet corner, 10 mm in from the
-    /// paper edge. Components are listed per the omission rules: keywords and, when asked,
-    /// fasteners are left out; `visible_only` drops hidden components.
+    /// paper edge. Every component is listed (the omit-by-keyword setting only decides which
+    /// component sheets automatic creation makes); `visible_only` drops hidden components.
     pub(crate) fn add_parts_list(
         &mut self,
         sheet: SheetId,
         corner: TableLocationTypes,
         all_levels: bool,
         visible_only: bool,
-        omissions: crate::preferences::GlobalPreferences,
     ) -> DrawingResult<EntityId> {
         let (w, h) = self.sheet(sheet)?.paper_mm;
         let anchor = match corner {
@@ -1195,7 +1249,6 @@ impl Drawing {
             TableKind::PartsList {
                 all_levels,
                 visible_only,
-                omissions,
             },
             anchor,
             direction,
@@ -1222,7 +1275,6 @@ impl Drawing {
         let TableKind::PartsList {
             all_levels,
             visible_only,
-            omissions,
         } = &self.table(table)?.kind
         else {
             return Err(DrawingError::bad_call("the table is not a parts list"));
@@ -1236,8 +1288,6 @@ impl Drawing {
             .into_iter()
             .filter(|c| *all_levels || c.level <= 1)
             .filter(|c| !*visible_only || c.visible)
-            .filter(|c| !omissions.omits(&c.name))
-            .filter(|c| !(omissions.is_detect_and_omit_fasteners && c.is_fastener))
             .enumerate()
             .map(|(i, c)| {
                 vec![
@@ -1350,6 +1400,32 @@ impl Drawing {
         })
     }
 
+    /// The paper box a table is drawn in (lower-left and upper-right corners), `None` for a
+    /// table without columns.
+    pub(crate) fn table_box_mm(&self, table: EntityId) -> DrawingResult<Option<(Point2, Point2)>> {
+        let t = self.table(table)?;
+        let p = Painter::new(self);
+        let th = p.text_height();
+        let (title, rows) = self.table_cells(table)?;
+        let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+        if columns == 0 {
+            return Ok(None);
+        }
+        let total_w: f64 = column_widths(&rows, columns, &p.font(), th).iter().sum();
+        let n = rows.len() + usize::from(title.is_some());
+        let total_h = ROW_PITCH * th * n as f64;
+        let (left, top) = match t.corner {
+            TableLocationTypes::TopRight => (t.anchor.x - total_w, t.anchor.y),
+            TableLocationTypes::TopLeft => (t.anchor.x, t.anchor.y),
+            TableLocationTypes::BottomRight => (t.anchor.x - total_w, t.anchor.y + total_h),
+            TableLocationTypes::BottomLeft => (t.anchor.x, t.anchor.y + total_h),
+        };
+        Ok(Some((
+            Point2::new(left, top - total_h),
+            Point2::new(left + total_w, top),
+        )))
+    }
+
     pub(crate) fn render_tables(
         &self,
         sheet: SheetId,
@@ -1372,20 +1448,20 @@ impl Drawing {
             };
             let stroke = p.stroke(appearance);
             let color = appearance.color;
+            let table_layer = match t.table_type() {
+                TableType::Bend => layers::BEND_TABLES,
+                TableType::Custom => layers::CUSTOM_TABLES,
+                TableType::Configuration => layers::CONFIGURATION_TABLES,
+                TableType::Hole => layers::HOLE_TABLES,
+                TableType::Revision => layers::REVISION_TABLES,
+                TableType::PartsList => layers::PARTS_LISTS,
+            };
             let (title, mut rows) = self.table_cells(t.id)?;
             let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
             if columns == 0 {
                 continue;
             }
-            let widths: Vec<f64> = (0..columns)
-                .map(|c| {
-                    rows.iter()
-                        .filter_map(|r| r.get(c))
-                        .map(|s| crate::render::text_width_mm(&font, false, false, s, th))
-                        .fold(4.0 * th, f64::max)
-                        + 2.0 * CELL_PAD_MM
-                })
-                .collect();
+            let widths = column_widths(&rows, columns, &font, th);
             let total_w: f64 = widths.iter().sum();
             // Lines in reading order from the anchor: title, header, rows (or reversed).
             let mut lines: Vec<Vec<String>> = Vec::new();
@@ -1458,7 +1534,8 @@ impl Drawing {
                     ));
                 }
             }
-            // The hole table origin: a small cross.
+            pic.layer(table_layer).extend(std::mem::take(&mut out));
+            // The hole table origin: a small cross on its own layer.
             if let TableKind::Hole { origin, .. } = &t.kind {
                 let o = self.to_paper(origin.coordinate());
                 let origin_stroke = p.stroke(&g.hole_table_origin);
@@ -1466,13 +1543,26 @@ impl Drawing {
                 let up = Vector2::new(0.0, th);
                 out.push(line(o - half, o + half, &origin_stroke));
                 out.push(line(o - up, o + up, &origin_stroke));
+                pic.layer(layers::ORIGIN_MARKER)
+                    .extend(std::mem::take(&mut out));
             }
-        }
-        if !out.is_empty() {
-            pic.layer(layers::TABLES).extend(out);
         }
         Ok(())
     }
+}
+
+/// The width of each column (paper mm): its widest text, at least four text heights, plus
+/// the cell padding on both sides.
+fn column_widths(rows: &[Vec<String>], columns: usize, font: &str, th: f64) -> Vec<f64> {
+    (0..columns)
+        .map(|c| {
+            rows.iter()
+                .filter_map(|r| r.get(c))
+                .map(|s| crate::render::text_width_mm(font, false, false, s, th))
+                .fold(4.0 * th, f64::max)
+                + 2.0 * CELL_PAD_MM
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1485,6 +1575,104 @@ mod tests {
         let d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
         let s = d.active_sheet();
         (d, s)
+    }
+
+    #[test]
+    fn a_table_box_hangs_from_its_anchor_corner() {
+        let (mut d, s) = plain();
+        let mut input = d.create_custom_table_input();
+        input.row_count = 2;
+        input.column_count = 3;
+        let t = d.add_custom_table(s, Some(&input)).unwrap();
+        let th = Painter::new(&d).text_height();
+        let (lo, hi) = d.table_box_mm(t).unwrap().unwrap();
+        // Top-right corner on the anchor; three empty columns of four text heights plus
+        // padding; two rows two text heights tall.
+        assert_eq!(hi, d.table(t).unwrap().anchor_mm());
+        assert!(((hi.x - lo.x) - 3.0 * (4.0 * th + 2.0 * CELL_PAD_MM)).abs() < 1e-9);
+        assert!(((hi.y - lo.y) - 2.0 * ROW_PITCH * th).abs() < 1e-9);
+        d.place_table_corner(t, TableLocationTypes::BottomLeft, Point2::new(30.0, 20.0))
+            .unwrap();
+        let (lo2, hi2) = d.table_box_mm(t).unwrap().unwrap();
+        assert_eq!(lo2, Point2::new(30.0, 20.0));
+        assert!(((hi2.x - lo2.x) - (hi.x - lo.x)).abs() < 1e-9);
+    }
+
+    /// Adds a one-cell custom table at `at` (paper mm) and returns its box and record.
+    fn custom_at(
+        d: &mut Drawing,
+        s: SheetId,
+        at: Option<Point2>,
+        direction: TableDirectionTypes,
+    ) -> (
+        (Point2, Point2),
+        TableLocationTypes,
+        TableDirectionTypes,
+        Point2,
+    ) {
+        let mut input = d.create_custom_table_input();
+        input.row_count = 1;
+        input.column_count = 1;
+        input.direction = direction;
+        if let Some(p) = at {
+            input.placement_point = Some(DrawingPoint::create(d.from_paper(p)));
+        }
+        let t = d.add_custom_table(s, Some(&input)).unwrap();
+        let table = d.table(t).unwrap();
+        (
+            d.table_box_mm(t).unwrap().unwrap(),
+            table.corner(),
+            table.direction,
+            table.anchor_mm(),
+        )
+    }
+
+    #[test]
+    fn a_table_takes_the_corner_its_insertion_point_calls_for() {
+        let (mut d, s) = plain();
+        assert_eq!(d.sheet(s).unwrap().paper_mm, (420.0, 297.0));
+        let near = |a: Point2, b: Point2| (a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() < 1e-6;
+        let down = TableDirectionTypes::Down;
+        let up = TableDirectionTypes::Up;
+
+        let ((lo, hi), corner, dir, _) = custom_at(&mut d, s, Some(Point2::new(50.0, 250.0)), down);
+        assert_eq!((corner, dir), (TableLocationTypes::TopLeft, down));
+        assert!(near(Point2::new(lo.x, hi.y), Point2::new(50.0, 250.0)));
+
+        let ((lo, hi), corner, dir, _) = custom_at(&mut d, s, Some(Point2::new(400.0, 50.0)), down);
+        assert_eq!((corner, dir), (TableLocationTypes::BottomRight, up));
+        assert!(near(Point2::new(hi.x, lo.y), Point2::new(400.0, 50.0)));
+
+        let ((lo, _), corner, dir, _) = custom_at(&mut d, s, Some(Point2::new(50.0, 50.0)), down);
+        assert_eq!((corner, dir), (TableLocationTypes::BottomLeft, up));
+        assert!(near(lo, Point2::new(50.0, 50.0)));
+
+        let ((lo, hi), corner, dir, _) =
+            custom_at(&mut d, s, Some(Point2::new(210.0, 148.5)), down);
+        assert_eq!((corner, dir), (TableLocationTypes::TopLeft, down));
+        assert!(near(Point2::new(lo.x, hi.y), Point2::new(210.0, 148.5)));
+
+        // Up asked for in the upper half: the table stays where Down would put it, the
+        // insertion point moves to its bottom corner.
+        let ((_, hi_down), ..) = custom_at(&mut d, s, None, down);
+        assert!(near(hi_down, Point2::new(410.0, 287.0)));
+        let ((lo, hi), corner, dir, anchor) = custom_at(&mut d, s, None, up);
+        assert_eq!((corner, dir), (TableLocationTypes::BottomRight, up));
+        assert!(near(hi, Point2::new(410.0, 287.0)));
+        assert!(near(anchor, Point2::new(410.0, lo.y)));
+    }
+
+    #[test]
+    fn a_custom_table_needs_at_least_one_row_and_column() {
+        let (mut d, s) = plain();
+        for (rows, columns) in [(0, 1), (1, 0), (-1, 1), (1, -2)] {
+            let mut input = d.create_custom_table_input();
+            input.row_count = rows;
+            input.column_count = columns;
+            let e = d.add_custom_table(s, Some(&input)).unwrap_err();
+            assert_eq!(e.code(), crate::error::ErrorCode::BadApiCallError);
+        }
+        assert_eq!(d.table_count(s, TableType::Custom).unwrap(), 0);
     }
 
     fn with_view(model: StaticModel) -> (Drawing, SheetId, ViewId) {
@@ -1512,7 +1700,15 @@ mod tests {
         // Default anchor: 10 mm in from the top-right corner of the A3 sheet.
         assert_eq!(d.table(t).unwrap().anchor_mm(), Point2::new(410.0, 287.0));
         assert!(d.set_custom_table_cell(t, 1, 2, "x").unwrap());
-        assert!(d.set_custom_table_cell(t, 2, 0, "y").is_err());
+        // Past the end: accepted, nothing written; a negative index fails.
+        assert!(d.set_custom_table_cell(t, 2, 0, "y").unwrap());
+        assert!(d.set_custom_table_cell(t, 0, 3, "y").unwrap());
+        assert_eq!(
+            d.set_custom_table_cell(t, -1, 0, "y").unwrap_err().code(),
+            cw_geom::ErrorCode::BadApiCallError
+        );
+        assert_eq!(d.custom_table_cell(t, 2, 0), "");
+        assert_eq!(d.custom_table_cell(t, 0, 0), "");
         assert_eq!(d.custom_table_cell(t, 1, 2), "x");
         assert_eq!(d.custom_table_cell(t, -1, 2), "");
         assert_eq!(d.table_row_count(t).unwrap(), 2);
@@ -1520,7 +1716,7 @@ mod tests {
         assert_eq!(d.table_item(s, TableType::Custom, 5).unwrap(), None);
         assert!(d.table_item(s, TableType::Hole, 0).is_err());
         let pic = d.render_sheet(s).unwrap();
-        assert!(pic.layers.iter().any(|l| l.name == layers::TABLES));
+        assert!(pic.layers.iter().any(|l| l.name == layers::CUSTOM_TABLES));
     }
 
     #[test]
@@ -1592,7 +1788,6 @@ mod tests {
                     cw_math::Point3::new(0.0, 0.0, 1.0),
                     1.0,
                 )
-                .unwrap()
                 .unwrap();
             with_view(StaticModel::new("P").with_body(ModelBody::new("b", "c", cyl)))
         };
@@ -1681,30 +1876,51 @@ mod tests {
     }
 
     #[test]
-    fn parts_lists_follow_the_omission_rules() {
+    fn a_revision_row_index_is_its_position() {
+        let (mut d, s) = plain();
+        let t = d
+            .add_revision_table(s, Some(&d.create_revision_table_input()))
+            .unwrap();
+        for rev in ["A", "B", "C"] {
+            let mut row = RevisionTableRow::create();
+            row.rev = rev.into();
+            d.add_revision(t, Some(&row)).unwrap();
+        }
+        d.delete_revision_row(t, 1).unwrap();
+        let rows = d.revision_table_rows(t).unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.rev.as_str(), r.index()))
+                .collect::<Vec<_>>(),
+            [("A", 0), ("C", 1)]
+        );
+        assert!(d.delete_revision_row(t, 2).is_err());
+    }
+
+    #[test]
+    fn parts_lists_ignore_the_omission_settings() {
         use crate::model::ModelComponent;
-        let comp = |name: &str, level: u32, fastener: bool, visible: bool| ModelComponent {
+        let comp = |name: &str, level: u32, visible: bool| ModelComponent {
             name: name.into(),
             quantity: 2,
             level,
-            is_fastener: fastener,
             visible,
             ..ModelComponent::default()
         };
         let (mut d, s) = plain();
         d.set_model_reference(
             StaticModel::new("Asm")
-                .with_component(comp("Plate", 1, false, true))
-                .with_component(comp("Hex Bolt M6", 1, false, true))
-                .with_component(comp("Pin", 1, true, true))
-                .with_component(comp("Cover", 1, false, false))
-                .with_component(comp("Inner", 2, false, true))
+                .with_component(comp("Plate", 1, true))
+                .with_component(comp("Hex Bolt M6", 1, true))
+                .with_component(comp("Pin", 1, true))
+                .with_component(comp("Cover", 1, false))
+                .with_component(comp("Inner", 2, true))
                 .into_ref(),
             None,
         );
-        let mut g = crate::preferences::GlobalPreferences::default();
+        // Bolts match the default omit keywords and still get their row.
         let t = d
-            .add_parts_list(s, TableLocationTypes::TopLeft, false, false, g.clone())
+            .add_parts_list(s, TableLocationTypes::TopLeft, false, false)
             .unwrap();
         let names: Vec<String> = d
             .parts_list_rows(t)
@@ -1712,10 +1928,10 @@ mod tests {
             .into_iter()
             .map(|r| r[2].clone())
             .collect();
-        assert_eq!(names, ["Plate", "Pin", "Cover"]);
-        g.is_detect_and_omit_fasteners = true;
+        assert_eq!(names, ["Plate", "Hex Bolt M6", "Pin", "Cover"]);
+        assert_eq!(d.parts_list_rows(t).unwrap()[1][1], "2");
         let t = d
-            .add_parts_list(s, TableLocationTypes::BottomRight, true, true, g)
+            .add_parts_list(s, TableLocationTypes::BottomRight, true, true)
             .unwrap();
         let names: Vec<String> = d
             .parts_list_rows(t)
@@ -1723,14 +1939,14 @@ mod tests {
             .into_iter()
             .map(|r| r[2].clone())
             .collect();
-        assert_eq!(names, ["Plate", "Inner"]);
+        assert_eq!(names, ["Plate", "Hex Bolt M6", "Pin", "Inner"]);
         assert_eq!(d.table(t).unwrap().anchor_mm(), Point2::new(410.0, 10.0));
         let pic = d.render_sheet(s).unwrap();
         // Every table line stays on the paper.
         for p in pic
             .layers
             .iter()
-            .filter(|l| l.name == layers::TABLES)
+            .filter(|l| l.name == layers::PARTS_LISTS)
             .flat_map(|l| &l.primitives)
         {
             if let crate::render::Primitive::Shape { geometry, .. } = p {

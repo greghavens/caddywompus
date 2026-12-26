@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use cw_zip::{
-    ArchiveBuilder, DosDateTime, Inflater, SeekArchive, WriterOptions, ZipArchive, ZipWriter,
+    ArchiveBuilder, Clock, DosDateTime, Inflater, SeekArchive, WriterOptions, ZipArchive, ZipWriter,
 };
 
 /// Members of a synthetic design archive: (name, data); folders have no data.
@@ -75,7 +75,7 @@ fn synthetic_members() -> Vec<(String, Option<Vec<u8>>)> {
 
 fn options() -> WriterOptions {
     WriterOptions {
-        modified: DosDateTime::new(2026, 12, 20, 12, 0, 0).unwrap(),
+        clock: Clock::Fixed(DosDateTime::new(2026, 12, 20, 12, 0, 0).unwrap()),
         ..WriterOptions::default()
     }
 }

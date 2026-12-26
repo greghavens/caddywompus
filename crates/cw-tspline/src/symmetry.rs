@@ -9,8 +9,7 @@
 //! geometrically — a partner of `v` under `S` is the vertex at `S(v)` — so the
 //! relation survives topology edits that keep the cage symmetric.
 //!
-//! Propagation rules (model choices; reference behaviour is pinned in
-//! UNCERTAIN-14):
+//! Propagation rules:
 //! * a partner that was itself moved explicitly keeps its explicit move;
 //! * any other partner `p = S(v)` moves to `S(v')`;
 //! * a vertex that is its own partner (it lies on a mirror plane or the
@@ -109,15 +108,15 @@ impl Symmetry {
     /// element is conjugated, `M·S·M⁻¹`. A singular matrix drops the relation.
     #[must_use]
     pub fn conjugated(&self, matrix: &Matrix4) -> Self {
-        match matrix.inverse() {
-            Ok(inverse) => Self {
+        match crate::body::finite_inverse(matrix) {
+            Some(inverse) => Self {
                 elements: self
                     .elements
                     .iter()
                     .map(|s| *matrix * *s * inverse)
                     .collect(),
             },
-            Err(_) => Self::none(),
+            None => Self::none(),
         }
     }
 

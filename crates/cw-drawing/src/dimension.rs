@@ -31,6 +31,12 @@ pub enum AttachRole {
     Center,
     /// The point at a normalised parameter of the curve.
     Parameter(f64),
+    /// The centre of the paper extent of the curve's view: where its vertical and horizontal
+    /// centre lines cross. Symmetric automatic dimensions measure to it.
+    ViewCenter,
+    /// An end of the lines of the center mark on the curve: 0 leftmost, 1 rightmost, 2
+    /// lowest, 3 highest. Automatic dimensions to a marked centre start there.
+    CenterMarkEnd(u8),
 }
 
 /// One end of a dimension: a curve and a point role on it.
@@ -123,6 +129,10 @@ pub struct Dimension {
     pub(crate) user_placed: bool,
     /// The last value measured (kept when the curves are gone).
     pub(crate) last_value: f64,
+    /// The text shown in place of the measurement, `<>` standing for it (auto-dimension
+    /// sets `\u{2205}<>` on diameters seen edge-on).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) text_override: Option<String>,
 }
 
 impl Dimension {
@@ -212,22 +222,38 @@ impl Dimension {
     }
 }
 
-/// Dimension appearance of a drawing standard, in paper millimetres.
+/// Dimension appearance of a drawing standard. Lengths are in paper millimetres: the ISO
+/// style is defined in millimetres, the ASME style in inches (converted here).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DimensionStyle {
-    /// Arrowhead length.
+    /// Arrowhead length (ISO 3.5 mm, ASME 0.12 in).
     pub arrow: f64,
-    /// Text height.
+    /// Text height (ISO 3.5 mm, ASME 0.12 in).
     pub text_height: f64,
-    /// How far extension lines run past the dimension line.
+    /// How far extension lines run past the dimension line (ISO 2 mm, ASME 0.1 in).
     pub extension_beyond: f64,
-    /// Gap around the text.
+    /// Gap between the measured geometry and the start of an extension line (ISO 2 mm,
+    /// ASME 0.05 in).
+    pub extension_offset: f64,
+    /// Gap around the text (ISO 1.5 mm, ASME 0.06 in).
     pub text_gap: f64,
-    /// Spacing between rows of parallel dimensions.
-    pub row_spacing: f64,
+    /// Distance between the measured geometry and the first dimension line, and between
+    /// baseline rows (ISO 10 mm, ASME 0.5 in), before the dimension scale is applied.
+    pub baseline_spacing: f64,
+    /// Dimension scale (1 for both standards); 0 means "use the viewport scale".
+    pub scale: f64,
     /// Text sits above the dimension line, aligned with it (ISO); otherwise it is centred
     /// in a break of the line and always horizontal (ASME).
     pub text_above: bool,
+    /// Decimal places of linear values (ISO 2, ASME 4).
+    pub decimals: u32,
+    /// Decimal places of angular values (2 for both).
+    pub angular_decimals: u32,
+    /// Height of tolerance text relative to the value text (ISO 0.714, ASME 1).
+    pub tolerance_text_scale: f64,
+    /// Factor from the primary to the alternate unit (ISO 0.0393701 to inches, ASME 25.4 to
+    /// millimetres).
+    pub alternate_unit_factor: f64,
 }
 
 impl DimensionStyle {
@@ -239,19 +265,51 @@ impl DimensionStyle {
                 arrow: 3.5,
                 text_height: 3.5,
                 extension_beyond: 2.0,
+                extension_offset: 2.0,
                 text_gap: 1.5,
-                row_spacing: 10.0,
+                baseline_spacing: 10.0,
+                scale: 1.0,
                 text_above: true,
+                decimals: 2,
+                angular_decimals: 2,
+                tolerance_text_scale: 0.714,
+                alternate_unit_factor: 0.039_370_1,
             },
             DrawingStandardTypes::Asme => Self {
                 arrow: 0.12 * 25.4,
                 text_height: 0.12 * 25.4,
                 extension_beyond: 0.1 * 25.4,
+                extension_offset: 0.05 * 25.4,
                 text_gap: 0.06 * 25.4,
-                row_spacing: 0.5 * 25.4,
+                baseline_spacing: 0.5 * 25.4,
+                scale: 1.0,
                 text_above: false,
+                decimals: 4,
+                angular_decimals: 2,
+                tolerance_text_scale: 1.0,
+                alternate_unit_factor: 25.4,
             },
         }
+    }
+
+    /// The dimension scale in effect: the style's own, or when that is 0 the viewport
+    /// scale, or 1 when neither is set.
+    #[must_use]
+    pub fn effective_scale(&self, viewport_scale: f64) -> f64 {
+        if self.scale > 0.0 {
+            self.scale
+        } else if viewport_scale > 0.0 {
+            viewport_scale
+        } else {
+            1.0
+        }
+    }
+
+    /// The spacing (paper mm) between the measured geometry and the first dimension line:
+    /// the baseline spacing times the effective dimension scale.
+    #[must_use]
+    pub fn spacing(&self, viewport_scale: f64) -> f64 {
+        self.baseline_spacing * self.effective_scale(viewport_scale)
     }
 }
 
@@ -285,6 +343,8 @@ fn role_point(g: &ViewGeometry, role: AttachRole) -> Option<Point2> {
         AttachRole::Mid => g.mid_point(),
         AttachRole::Center => g.center(),
         AttachRole::Parameter(t) => g.point_at(t),
+        // Depend on the whole view or on a center mark, not on the curve alone.
+        AttachRole::ViewCenter | AttachRole::CenterMarkEnd(_) => None,
     }
 }
 
@@ -461,11 +521,21 @@ pub(crate) struct Measured {
 
 impl Drawing {
     fn geometry_of(&self, c: CurveRef) -> Option<&ViewGeometry> {
-        self.view(c.view).ok()?.curve(c.handle).map(|r| &r.geometry)
+        self.view(c.view).ok()?.attached(c.handle).map(|(g, _)| g)
     }
 
     pub(crate) fn attachment_point(&self, a: &Attachment) -> Option<Point2> {
-        role_point(self.geometry_of(a.curve)?, a.role)
+        let g = self.geometry_of(a.curve)?;
+        if a.role == AttachRole::ViewCenter {
+            let (lo, hi) = self.view(a.curve.view).ok()?.extent_mm()?;
+            return Some(lo.midpoint(hi));
+        }
+        if let AttachRole::CenterMarkEnd(i) = a.role {
+            return self
+                .center_mark_ends(a.curve)
+                .and_then(|(_, ends)| ends.get(usize::from(i)).copied());
+        }
+        role_point(g, a.role)
     }
 
     /// Paper measurement of a dimension on the current curves.
@@ -634,6 +704,27 @@ impl Drawing {
         Ok(())
     }
 
+    /// Deletes a dimension. An automatic dimension deleted this way is remembered on its
+    /// sheet: later auto-dimension runs exclude it. Returns true.
+    pub fn delete_dimension(&mut self, id: EntityId) -> DrawingResult<bool> {
+        let sheet = self
+            .sheets
+            .iter_mut()
+            .find(|s| s.content.dimensions.iter().any(|d| d.id == id))
+            .ok_or_else(DrawingError::deleted)?;
+        let at = sheet
+            .content
+            .dimensions
+            .iter()
+            .position(|d| d.id == id)
+            .ok_or_else(DrawingError::deleted)?;
+        let d = sheet.content.dimensions.remove(at);
+        if d.automatic {
+            sheet.content.deleted_automatic.push(d);
+        }
+        Ok(true)
+    }
+
     /// The curve behind a curve argument; a reference to a missing curve counts as no curve.
     fn curve_arg(&self, c: Option<CurveRef>, message: &str) -> DrawingResult<CurveRef> {
         match c {
@@ -671,6 +762,7 @@ impl Drawing {
             automatic,
             user_placed: false,
             last_value: 0.0,
+            text_override: None,
         };
         d.last_value = self.dimension_value_of(&d);
         self.sheet_mut(sheet)?.content.dimensions.push(d);
@@ -764,6 +856,7 @@ impl Drawing {
             automatic: false,
             user_placed: false,
             last_value: 0.0,
+            text_override: None,
         };
         if self.measure(&probe).is_none() {
             // Parallel lines have no angle.
@@ -925,18 +1018,59 @@ impl Drawing {
         self.push_dimension(sheet, a.view, kind, q, false)
     }
 
+    /// Whether two dimension ends lie on the two silhouette edges of one cylindrical face
+    /// (the dimension then measures a diameter seen from the side).
+    pub(crate) fn ends_on_one_cylinder(&self, start: Attachment, end: Attachment) -> bool {
+        use crate::projection::CurveOrigin;
+        if start.curve.view != end.curve.view || start.curve.handle == end.curve.handle {
+            return false;
+        }
+        let Ok(view) = self.view(start.curve.view) else {
+            return false;
+        };
+        let origin = |a: Attachment| view.attached(a.curve.handle).map(|(_, o)| o);
+        let (
+            Some(CurveOrigin::Silhouette { body, face }),
+            Some(CurveOrigin::Silhouette {
+                body: body2,
+                face: face2,
+            }),
+        ) = (origin(start), origin(end))
+        else {
+            return false;
+        };
+        if body != body2 || face != face2 {
+            return false;
+        }
+        self.view_bodies(view).get(body).is_some_and(|(b, _)| {
+            b.topology()
+                .face(face)
+                .is_some_and(|f| matches!(f.surface, cw_geom::Surface::Cylinder(_)))
+        })
+    }
+
     /// The text a dimension shows.
     pub fn dimension_text(&self, id: EntityId) -> DrawingResult<String> {
         let d = self.dimension(id)?;
         let value = self.dimension_value_of(d);
         if matches!(d.kind, DimensionKind::Angular { .. }) {
-            return Ok(self.settings.format_angle(value));
+            let shown = self.settings.format_angle(value);
+            return Ok(match &d.text_override {
+                Some(t) => t.replace("<>", &shown),
+                None => shown,
+            });
         }
         // Model size in mm, then the document unit.
         let mm = value * crate::units::drawing_length_unit_mm(self.standard());
         let shown = self.settings.format_paper_length(mm);
+        if let Some(t) = &d.text_override {
+            return Ok(t.replace("<>", &shown));
+        }
         Ok(match d.kind {
             DimensionKind::Diameter { .. } => format!("\u{2300}{shown}"),
+            DimensionKind::Linear { start, end, .. } if self.ends_on_one_cylinder(start, end) => {
+                format!("\u{2300}{shown}")
+            }
             DimensionKind::Radius { .. } | DimensionKind::JoggedRadius { .. } => {
                 format!("R{shown}")
             }
@@ -1267,6 +1401,44 @@ mod tests {
             .into_iter()
             .filter(|c| d.curve_type(*c).unwrap() == ViewCurveTypes::Line)
             .collect()
+    }
+
+    #[test]
+    fn dimension_styles_of_the_standards() {
+        let iso = DimensionStyle::of(DrawingStandardTypes::Iso);
+        assert_eq!(
+            (
+                iso.baseline_spacing,
+                iso.extension_offset,
+                iso.extension_beyond,
+                iso.text_height,
+                iso.arrow,
+                iso.text_gap,
+                iso.scale
+            ),
+            (10.0, 2.0, 2.0, 3.5, 3.5, 1.5, 1.0)
+        );
+        assert!(iso.text_above);
+        assert_eq!((iso.decimals, iso.angular_decimals), (2, 2));
+        assert_eq!(iso.tolerance_text_scale, 0.714);
+        assert_eq!(iso.alternate_unit_factor, 0.039_370_1);
+        let asme = DimensionStyle::of(DrawingStandardTypes::Asme);
+        let inch = |mm: f64| mm / 25.4;
+        for (mm, inches) in [
+            (asme.baseline_spacing, 0.5),
+            (asme.extension_offset, 0.05),
+            (asme.extension_beyond, 0.1),
+            (asme.text_height, 0.12),
+            (asme.arrow, 0.12),
+            (asme.text_gap, 0.06),
+        ] {
+            assert!((inch(mm) - inches).abs() < 1e-12);
+        }
+        assert!(!asme.text_above);
+        assert_eq!((asme.decimals, asme.angular_decimals), (4, 2));
+        assert_eq!(asme.tolerance_text_scale, 1.0);
+        assert_eq!(asme.alternate_unit_factor, 25.4);
+        assert_eq!(asme.scale, 1.0);
     }
 
     #[test]

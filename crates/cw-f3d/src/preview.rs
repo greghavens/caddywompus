@@ -50,22 +50,35 @@ pub enum PreviewSize {
     Big,
 }
 
-/// The two pattern sets cw-f3d uses to find a document's thumbnail. Each set holds two patterns
-/// (exact strings in [`preview_patterns`]): one naming the `Fusion` sub-asset folder, one naming
-/// the `Active` one, in cw-f3d's selection precedence (Fusion's precedence is unconfirmed;
-/// see the private registry, H1).
+impl PreviewSize {
+    /// The size a thumbnail request of `width` pixels asks for: [`Self::Small`] up to
+    /// [`PREVIEW_SIZE`] pixels, [`Self::Big`] above.
+    #[must_use]
+    pub const fn for_width(width: u32) -> Self {
+        if width <= PREVIEW_SIZE {
+            Self::Small
+        } else {
+            Self::Big
+        }
+    }
+}
+
+/// The two pattern sets that find a document's thumbnail by member name. Each set holds two
+/// patterns (exact strings in [`preview_patterns`]): one naming the `Fusion` sub-asset folder,
+/// one naming the `Active` one, tried in that order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PreviewPatterns {
-    /// cw-f3d's shell-style set: a `*`-wildcard pattern around each folder word (`Fusion` /
+    /// The desktop shell's set: a `*`-wildcard pattern around each folder word (`Fusion` /
     /// `Active`), with the file name appended.
     Shell,
-    /// cw-f3d's in-application set: the same wildcard patterns, but each folder word is
-    /// wrapped in a bracketed character class, so the pattern matches one character of the
-    /// set, not the word.
+    /// The in-application set: the same wildcard patterns, but each folder word is wrapped in
+    /// a bracketed character class, so the pattern matches one character of the set, not the
+    /// word. The application itself reads the design sub-asset's preview by exact name
+    /// ([`crate::F3dDocument::preview`]); this set is kept for callers that match by pattern.
     InApp,
 }
 
-/// The two patterns, in cw-f3d's selection precedence, for `set` and `size`.
+/// The two patterns, in selection precedence, for `set` and `size`.
 #[must_use]
 pub const fn preview_patterns(set: PreviewPatterns, size: PreviewSize) -> [&'static str; 2] {
     match (set, size) {
@@ -87,8 +100,8 @@ pub const fn preview_patterns(set: PreviewPatterns, size: PreviewSize) -> [&'sta
 
 /// Whether member-name matching ignores letter case.
 ///
-/// cw-f3d matches ignoring letter case; every corpus preview name matches under either rule,
-/// and Fusion's rule is unconfirmed; see the private registry (H1).
+/// Both pattern sets match ignoring letter case: the member name and the pattern, including
+/// the characters of bracketed classes, are compared case-insensitively.
 #[must_use]
 pub const fn preview_match_ignores_case() -> bool {
     true
@@ -552,7 +565,12 @@ impl<'p> Png<'p> {
         out
     }
 
-    /// The pixels as 8-bit RGBA rows, for 8-bit RGB or RGBA non-interlaced images.
+    /// The pixels as 8-bit RGBA rows, for 8-bit RGB or RGBA non-interlaced images (the format
+    /// of every stored preview, which [`encode_rgba8`] writes).
+    ///
+    /// This is a helper for re-encoding and comparing stored previews, not part of reading a
+    /// document: previews are kept as opaque bytes, and no load, check of readability or save
+    /// decodes them.
     ///
     /// # Errors
     ///
@@ -713,9 +731,9 @@ pub fn write_png(header: ImageHeader, zlib_data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The filter applied to every row by [`encode_rgba8`]: the one with the smallest sum of
-/// absolute (signed-byte) values, as common encoders choose for truecolour images. Pixels are
-/// not a byte-parity target, so this only affects size.
+/// The filter applied to a row by [`encode_rgba8`], given the row under each filter (None, Sub,
+/// Up, Average, Paeth): the one with the smallest sum of absolute signed-byte values, the
+/// earlier filter on a tie, as the application's preview encoder chooses.
 #[must_use]
 pub fn choose_filter(rows: [&[u8]; 5]) -> u8 {
     let cost = |r: &[u8]| -> u64 { r.iter().map(|&b| u64::from((b as i8).unsigned_abs())).sum() };

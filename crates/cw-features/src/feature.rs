@@ -38,7 +38,7 @@ impl FeatureId {
 }
 
 /// Every feature class the foundation models (§3, §23.3, m-z §8/§13/§15). `class_type` is
-/// the settled `adsk::fusion::<Class>` string (§1.10, U-GEN6 resolved: always exactly this,
+/// the settled `cw::fusion::<Class>` string (§1.10, U-GEN6 resolved: always exactly this,
 /// no exceptions or aliases).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FeatureClass {
@@ -94,6 +94,12 @@ pub enum FeatureClass {
     // are read-only.
     Sphere,
     Torus,
+    // M-Z §9: the sketch-driven families beyond Revolve (§9.2 Rib, §9.3 Scale,
+    // §9.4 Shell, §9.5 RuledSurface).
+    RuledSurface,
+    Scale,
+    Rib,
+    Shell,
 }
 
 impl FeatureClass {
@@ -153,66 +159,74 @@ impl FeatureClass {
             Self::Remove => 46,
             Self::Sphere => 47,
             Self::Torus => 48,
+            Self::RuledSurface => 49,
+            Self::Scale => 50,
+            Self::Rib => 51,
+            Self::Shell => 52,
         }
     }
 
     /// The number of classes (the size of the per-class counter array).
-    pub const COUNT: usize = 49;
+    pub const COUNT: usize = 53;
 
-    /// The `classType()` string: exactly `adsk::fusion::` followed by the class name
+    /// The `classType()` string: exactly `cw::fusion::` followed by the class name
     /// (§1.10, U-GEN6 resolved).
     #[must_use]
     pub const fn class_type(self) -> &'static str {
         match self {
-            Self::Extrude => "adsk::fusion::ExtrudeFeature",
-            Self::Hole => "adsk::fusion::HoleFeature",
-            Self::Fillet => "adsk::fusion::FilletFeature",
-            Self::Chamfer => "adsk::fusion::ChamferFeature",
-            Self::CircularPattern => "adsk::fusion::CircularPatternFeature",
-            Self::Combine => "adsk::fusion::CombineFeature",
-            Self::Draft => "adsk::fusion::DraftFeature",
-            Self::Emboss => "adsk::fusion::EmbossFeature",
-            Self::Extend => "adsk::fusion::ExtendFeature",
-            Self::Loft => "adsk::fusion::LoftFeature",
-            Self::BoundaryFill => "adsk::fusion::BoundaryFillFeature",
-            Self::BaseFeature => "adsk::fusion::BaseFeature",
-            Self::Form => "adsk::fusion::FormFeature",
-            Self::CopyPasteBodies => "adsk::fusion::CopyPasteBody",
-            Self::CutPasteBodies => "adsk::fusion::CutPasteBody",
-            Self::DeleteFace => "adsk::fusion::DeleteFaceFeature",
-            Self::Box => "adsk::fusion::BoxFeature",
-            Self::Cylinder => "adsk::fusion::CylinderFeature",
-            Self::Coil => "adsk::fusion::CoilFeature",
-            Self::Thread => "adsk::fusion::ThreadFeature",
-            Self::Revolve => "adsk::fusion::RevolveFeature",
-            Self::Custom => "adsk::fusion::CustomFeature",
-            Self::Derive => "adsk::fusion::DeriveFeature",
-            Self::Sweep => "adsk::fusion::SweepFeature",
-            Self::Pipe => "adsk::fusion::PipeFeature",
-            Self::SplitBody => "adsk::fusion::SplitBodyFeature",
-            Self::SplitFace => "adsk::fusion::SplitFaceFeature",
-            Self::Mirror => "adsk::fusion::MirrorFeature",
-            Self::PathPattern => "adsk::fusion::PathPatternFeature",
-            Self::RectangularPattern => "adsk::fusion::RectangularPatternFeature",
-            Self::Move => "adsk::fusion::MoveFeature",
-            Self::Offset => "adsk::fusion::OffsetFeature",
-            Self::Patch => "adsk::fusion::PatchFeature",
-            Self::Stitch => "adsk::fusion::StitchFeature",
-            Self::SurfaceDeleteFace => "adsk::fusion::SurfaceDeleteFaceFeature",
-            Self::Thicken => "adsk::fusion::ThickenFeature",
-            Self::Trim => "adsk::fusion::TrimFeature",
-            Self::Unstitch => "adsk::fusion::UnstitchFeature",
-            Self::Untrim => "adsk::fusion::UntrimFeature",
-            Self::Web => "adsk::fusion::WebFeature",
-            Self::VolumetricModel => "adsk::fusion::VolumetricModelFeature",
-            Self::VolumetricCustom => "adsk::fusion::VolumetricCustomFeature",
-            Self::VolumetricModelToMesh => "adsk::fusion::VolumetricModelToMeshFeature",
-            Self::OffsetFaces => "adsk::fusion::OffsetFacesFeature",
-            Self::ReplaceFace => "adsk::fusion::ReplaceFaceFeature",
-            Self::ReverseNormal => "adsk::fusion::ReverseNormalFeature",
-            Self::Remove => "adsk::fusion::RemoveFeature",
-            Self::Sphere => "adsk::fusion::SphereFeature",
-            Self::Torus => "adsk::fusion::TorusFeature",
+            Self::Extrude => "cw::fusion::ExtrudeFeature",
+            Self::Hole => "cw::fusion::HoleFeature",
+            Self::Fillet => "cw::fusion::FilletFeature",
+            Self::Chamfer => "cw::fusion::ChamferFeature",
+            Self::CircularPattern => "cw::fusion::CircularPatternFeature",
+            Self::Combine => "cw::fusion::CombineFeature",
+            Self::Draft => "cw::fusion::DraftFeature",
+            Self::Emboss => "cw::fusion::EmbossFeature",
+            Self::Extend => "cw::fusion::ExtendFeature",
+            Self::Loft => "cw::fusion::LoftFeature",
+            Self::BoundaryFill => "cw::fusion::BoundaryFillFeature",
+            Self::BaseFeature => "cw::fusion::BaseFeature",
+            Self::Form => "cw::fusion::FormFeature",
+            Self::CopyPasteBodies => "cw::fusion::CopyPasteBody",
+            Self::CutPasteBodies => "cw::fusion::CutPasteBody",
+            Self::DeleteFace => "cw::fusion::DeleteFaceFeature",
+            Self::Box => "cw::fusion::BoxFeature",
+            Self::Cylinder => "cw::fusion::CylinderFeature",
+            Self::Coil => "cw::fusion::CoilFeature",
+            Self::Thread => "cw::fusion::ThreadFeature",
+            Self::Revolve => "cw::fusion::RevolveFeature",
+            Self::Custom => "cw::fusion::CustomFeature",
+            Self::Derive => "cw::fusion::DeriveFeature",
+            Self::Sweep => "cw::fusion::SweepFeature",
+            Self::Pipe => "cw::fusion::PipeFeature",
+            Self::SplitBody => "cw::fusion::SplitBodyFeature",
+            Self::SplitFace => "cw::fusion::SplitFaceFeature",
+            Self::Mirror => "cw::fusion::MirrorFeature",
+            Self::PathPattern => "cw::fusion::PathPatternFeature",
+            Self::RectangularPattern => "cw::fusion::RectangularPatternFeature",
+            Self::Move => "cw::fusion::MoveFeature",
+            Self::Offset => "cw::fusion::OffsetFeature",
+            Self::Patch => "cw::fusion::PatchFeature",
+            Self::Stitch => "cw::fusion::StitchFeature",
+            Self::SurfaceDeleteFace => "cw::fusion::SurfaceDeleteFaceFeature",
+            Self::Thicken => "cw::fusion::ThickenFeature",
+            Self::Trim => "cw::fusion::TrimFeature",
+            Self::Unstitch => "cw::fusion::UnstitchFeature",
+            Self::Untrim => "cw::fusion::UntrimFeature",
+            Self::Web => "cw::fusion::WebFeature",
+            Self::VolumetricModel => "cw::fusion::VolumetricModelFeature",
+            Self::VolumetricCustom => "cw::fusion::VolumetricCustomFeature",
+            Self::VolumetricModelToMesh => "cw::fusion::VolumetricModelToMeshFeature",
+            Self::OffsetFaces => "cw::fusion::OffsetFacesFeature",
+            Self::ReplaceFace => "cw::fusion::ReplaceFaceFeature",
+            Self::ReverseNormal => "cw::fusion::ReverseNormalFeature",
+            Self::Remove => "cw::fusion::RemoveFeature",
+            Self::Sphere => "cw::fusion::SphereFeature",
+            Self::Torus => "cw::fusion::TorusFeature",
+            Self::RuledSurface => "cw::fusion::RuledSurfaceFeature",
+            Self::Scale => "cw::fusion::ScaleFeature",
+            Self::Rib => "cw::fusion::RibFeature",
+            Self::Shell => "cw::fusion::ShellFeature",
         }
     }
 
@@ -269,88 +283,50 @@ impl FeatureClass {
             Self::Derive => "ExternalDeriveFeatureName_Short",
             // Revolve's key is not in the §23.3 table (capture item, `UNCERTAIN.md`).
             Self::Revolve => "FeatureRevolve",
-            // Sweep's and Pipe's keys are not in the §23.3 table either; the keys
-            // below follow the Revolve precedent (provisional, `UNCERTAIN.md`).
             Self::Sweep => "FeatureSweep",
             Self::Pipe => "FeaturePipe",
-            // SplitBody's and SplitFace's keys are not in the §23.3 table either;
-            // the keys below follow the Revolve precedent (provisional,
-            // `UNCERTAIN.md`).
-            Self::SplitBody => "FeatureSplitBody",
+            // A split body and a split face each have their own key and running
+            // number.
+            Self::SplitBody => "FeatureSplit",
             Self::SplitFace => "FeatureSplitFace",
-            // Mirror's key is not in the §23.3 table (capture item, `UNCERTAIN.md`);
-            // the key below follows the Revolve precedent (provisional).
-            Self::Mirror => "FeatureMirror",
-            // PathPattern's key is not in the §23.3 table either (capture item,
-            // `UNCERTAIN.md`); the key below follows the Revolve precedent
-            // (provisional).
+            Self::Mirror => "FeatureMirrorPattern",
             Self::PathPattern => "FeaturePathPattern",
-            // RectangularPattern's key is not in the §23.3 table either (capture
-            // item, `UNCERTAIN.md`); the key below follows the Revolve precedent
-            // (provisional).
             Self::RectangularPattern => "FeatureRectangularPattern",
-            // Move's key is not in the §23.3 table either (capture item,
-            // `UNCERTAIN.md`); the key below follows the Revolve precedent
-            // (provisional).
             Self::Move => "FeatureMove",
-            // Offset's key is not in the §23.3 table either (capture item,
-            // `UNCERTAIN.md`); the key below follows the Revolve precedent
-            // (provisional).
-            Self::Offset => "FeatureOffset",
-            // Patch's key is not in the §23.3 table either (capture item,
-            // `UNCERTAIN.md`); the key below follows the Revolve precedent
-            // (provisional).
-            Self::Patch => "FeaturePatch",
-            // Stitch's key is not in the §23.3 table either (capture item,
-            // `UNCERTAIN.md`); the key below follows the Revolve precedent
-            // (provisional).
-            Self::Stitch => "FeatureStitch",
-            // SurfaceDeleteFace's key is not in the §23.3 table either (capture
-            // item, `UNCERTAIN.md`); the key below follows the Revolve
-            // precedent (provisional).
+            // The surface offset, patch and stitch keys carry the Surface
+            // prefix, as the surface extend key does.
+            Self::Offset => "FeatureSurfaceOffset",
+            Self::Patch => "FeatureSurfacePatch",
+            Self::Stitch => "FeatureSurfaceStitch",
             Self::SurfaceDeleteFace => "FeatureSurfaceDeleteFace",
-            // Thicken's key is not in the §23.3 table either (capture item,
-            // `UNCERTAIN.md`); the key below follows the Revolve precedent
-            // (provisional).
             Self::Thicken => "FeatureThicken",
-            // Trim's key is not in the §23.3 table either (capture item,
-            // `UNCERTAIN.md`); the key below follows the Revolve precedent
-            // (provisional).
-            Self::Trim => "FeatureTrim",
-            // Unstitch's and Untrim's keys are not in the §23.3 table either
-            // (capture item, `UNCERTAIN.md`); the keys below follow the Revolve
-            // precedent (provisional).
-            Self::Unstitch => "FeatureUnstitch",
-            Self::Untrim => "FeatureUntrim",
-            // Web's key is not in the §23.3 table either (capture item,
-            // `UNCERTAIN.md`); the key below follows the Revolve precedent
-            // (provisional).
+            Self::Trim => "FeatureSurfaceTrim",
+            Self::Unstitch => "FeatureUnStitch",
+            Self::Untrim => "FeatureSurfaceUntrim",
             Self::Web => "FeatureWeb",
-            // The three volumetric keys are not in the §23.3 table either
-            // (capture item, `UNCERTAIN.md`); the keys below follow the
-            // Revolve precedent (provisional).
             Self::VolumetricModel => "FeatureVolumetricModel",
-            Self::VolumetricCustom => "FeatureVolumetricCustom",
+            Self::VolumetricCustom => "FeatureVolumetricModelCustom",
             Self::VolumetricModelToMesh => "FeatureVolumetricModelToMesh",
-            // The four direct-edit keys are not in the §23.3 table either
-            // (capture item, `UNCERTAIN.md`); the keys below follow the
-            // Revolve precedent (provisional).
             Self::OffsetFaces => "FeatureOffsetFaces",
             Self::ReplaceFace => "FeatureReplaceFace",
-            Self::ReverseNormal => "FeatureReverseNormal",
-            Self::Remove => "FeatureRemove",
-            // Sphere's and Torus's keys are not in the §23.3 table (capture item,
-            // `UNCERTAIN.md`): the API cannot create these primitives, and the keys
-            // below follow the Revolve precedent (provisional).
-            Self::Sphere => "FeatureSphere",
-            Self::Torus => "FeatureTorus",
+            Self::ReverseNormal => "FusionSurfaceReverseNormal",
+            // A remove of a body; a remove of an occurrence is named with
+            // `FeatureDeleteInstance` instead.
+            Self::Remove => "FeatureDeleteBody",
+            Self::Sphere => "FeatureSpherePrimitive",
+            Self::Torus => "FeatureTorusPrimitive",
+            // The four sketch-driven keys: the ruled surface's base name is
+            // "SurfaceRuled" (so the first one reads `SurfaceRuled1`); the other
+            // three are named after their class.
+            Self::RuledSurface => "FeatureSurfaceRuled",
+            Self::Scale => "FeatureScale",
+            Self::Rib => "FeatureRib",
+            Self::Shell => "FeatureShell",
         }
     }
 
-    /// The provisional display string this crate yields for this key. The
-    /// original appends a running number (`Extrude1`, ...); the only confirmed value is
-    /// `Extrude1` (U-NM2). The rest are provisional — the harness compares against the
-    /// original's localized value per key at run time (`UNCERTAIN.md`).
+    /// The display base name of this class. The timeline name appends a running number
+    /// directly, counted separately per base name (`Extrude1`, `Extrude2`, `Hole1`).
     #[must_use]
     pub const fn default_name(self) -> &'static str {
         match self {
@@ -358,83 +334,57 @@ impl FeatureClass {
             Self::Hole => "Hole",
             Self::Fillet => "Fillet",
             Self::Chamfer => "Chamfer",
-            Self::CircularPattern => "Circular Pattern",
+            Self::CircularPattern => "C-Pattern",
             Self::Combine => "Combine",
             Self::Draft => "Draft",
             Self::Emboss => "Emboss",
-            Self::Extend => "Extend",
+            Self::Extend => "SurfaceExtend",
             Self::Loft => "Loft",
-            Self::BoundaryFill => "Sculpt",
+            Self::BoundaryFill => "BoundaryFill",
             Self::BaseFeature => "Base Feature",
             Self::Form => "Form",
-            Self::CopyPasteBodies => "Paste Bodies",
-            Self::CutPasteBodies => "Cut Bodies",
-            Self::DeleteFace => "Delete Face",
-            Self::Box => "Box",
-            Self::Cylinder => "Cylinder",
-            Self::Coil => "Coil",
+            Self::CopyPasteBodies => "CopyPasteBodies",
+            Self::CutPasteBodies => "CutPasteBodies",
+            Self::DeleteFace => "DeleteFace",
+            Self::Box => "BoxPrimitive",
+            Self::Cylinder => "CylinderPrimitive",
+            Self::Coil => "CoilPrimitive",
             Self::Thread => "Thread",
             Self::Revolve => "Revolve",
             Self::Custom => "Custom Feature",
             Self::Derive => "Derive",
             Self::Sweep => "Sweep",
             Self::Pipe => "Pipe",
-            // Provisional display strings for the Split classes (same reason as the
-            // keys above; `UNCERTAIN.md`).
-            Self::SplitBody => "Split Body",
-            Self::SplitFace => "Split Face",
-            // Provisional display string for Mirror (same reason as the key above;
-            // `UNCERTAIN.md`).
+            Self::SplitBody => "Split",
+            Self::SplitFace => "SplitFace",
             Self::Mirror => "Mirror",
-            // Provisional display string for PathPattern (same reason as the key
-            // above; `UNCERTAIN.md`).
-            Self::PathPattern => "Path Pattern",
-            // Provisional display string for RectangularPattern (same reason as
-            // the key above; `UNCERTAIN.md`).
-            Self::RectangularPattern => "Rectangular Pattern",
-            // Provisional display string for Move (same reason as the key
-            // above; `UNCERTAIN.md`).
+            Self::PathPattern => "PathPattern",
+            Self::RectangularPattern => "R-Pattern",
             Self::Move => "Move",
-            // Provisional display string for Offset (same reason as the key
-            // above; `UNCERTAIN.md`).
-            Self::Offset => "Offset",
-            // Provisional display string for Patch (same reason as the key
-            // above; `UNCERTAIN.md`).
-            Self::Patch => "Patch",
-            // Provisional display string for Stitch (same reason as the key
-            // above; `UNCERTAIN.md`).
-            Self::Stitch => "Stitch",
-            // Provisional display string for SurfaceDeleteFace (same reason as
-            // the key above; `UNCERTAIN.md`).
-            Self::SurfaceDeleteFace => "Surface Delete Face",
-            // Provisional display string for Thicken (same reason as the key
-            // above; `UNCERTAIN.md`).
+            Self::Offset => "SurfaceOffset",
+            Self::Patch => "SurfacePatch",
+            Self::Stitch => "SurfaceStitch",
+            Self::SurfaceDeleteFace => "SurfaceDeleteFace",
             Self::Thicken => "Thicken",
-            // Provisional display string for Trim (same reason as the key
-            // above; `UNCERTAIN.md`).
-            Self::Trim => "Trim",
-            // Provisional display strings for Unstitch and Untrim (same reason
-            // as the keys above; `UNCERTAIN.md`).
-            Self::Unstitch => "Unstitch",
-            Self::Untrim => "Untrim",
-            // Provisional display string for Web (same reason as the key above;
-            // `UNCERTAIN.md`).
+            Self::Trim => "SurfaceTrim",
+            Self::Unstitch => "UnStitch",
+            Self::Untrim => "SurfaceUntrim",
             Self::Web => "Web",
-            // Provisional display strings for the three volumetric classes
-            // (same reason as the keys above; `UNCERTAIN.md`).
             Self::VolumetricModel => "Volumetric Model",
-            Self::VolumetricCustom => "Volumetric Custom",
+            Self::VolumetricCustom => "Custom Volumetric Model Feature",
             Self::VolumetricModelToMesh => "Volumetric Model To Mesh",
-            // Provisional display strings for the four direct-edit classes
-            // (same reason as the keys above; `UNCERTAIN.md`).
-            Self::OffsetFaces => "Offset Faces",
-            Self::ReplaceFace => "Replace Face",
+            Self::OffsetFaces => "OffsetFaces",
+            Self::ReplaceFace => "ReplaceFace",
             Self::ReverseNormal => "Reverse Normal",
-            Self::Remove => "Remove",
-            // Provisional display strings for Sphere and Torus (same reason as the
-            // keys above; `UNCERTAIN.md`).
-            Self::Sphere => "Sphere",
-            Self::Torus => "Torus",
+            Self::Remove => "RemoveBody",
+            Self::Sphere => "SpherePrimitive",
+            Self::Torus => "TorusPrimitive",
+            // The four sketch-driven display strings (the first features read
+            // `SurfaceRuled1`, `Scale1`, `Rib1`, `Shell1`).
+            Self::RuledSurface => "SurfaceRuled",
+            Self::Scale => "Scale",
+            Self::Rib => "Rib",
+            Self::Shell => "Shell",
         }
     }
 
@@ -447,12 +397,8 @@ impl FeatureClass {
     #[must_use]
     pub const fn initial_parameter_roles(self) -> &'static [&'static str] {
         match self {
-            // U-GEN4 box fixture: d1 AlongDistance, d2 TaperAngle (U-EX2 confirms).
             Self::Extrude => &["AlongDistance", "TaperAngle"],
-            // U-GEN4: HoleDepth, HoleDiameter, TipAngle.
             Self::Hole => &["HoleDepth", "HoleDiameter", "TipAngle"],
-            // §21.1 box primitive roles: DistanceX, DistanceY, DistanceZ, OffsetDistanceX,
-            // OffsetDistanceY in that order.
             Self::Box => &[
                 "DistanceX",
                 "DistanceY",
@@ -460,10 +406,12 @@ impl FeatureClass {
                 "OffsetDistanceX",
                 "OffsetDistanceY",
             ],
-            // §21.1 cylinder primitive roles: Height, Diameter.
             Self::Cylinder => &["Height", "Diameter"],
-            // U-HO9 (the tapped hole's hidden thread): roles ThreadOffset then
-            // ThreadDepth; §14.3: the partial-thread parameters always exist.
+            // A sphere exposes its diameter; a torus its minor then major
+            // diameter.
+            Self::Sphere => &["Diameter"],
+            Self::Torus => &["MinorDiameter", "MajorDiameter"],
+            // A tapped hole's hidden thread: offset then depth, always present.
             Self::Thread => &["ThreadOffset", "ThreadDepth"],
             _ => &[],
         }
@@ -570,8 +518,12 @@ pub struct Feature {
     pub(crate) extent_bindings: ExtentBindings,
     /// Parameters this feature owns, in allocation order.
     pub(crate) param_ids: Vec<ParamId>,
-    /// The features created in several components by one UI operation (`linkedFeatures`).
+    /// On a link group's representative: the features created with it by one operation
+    /// (possibly in several components). Empty on every other feature.
     pub(crate) linked: Vec<FeatureId>,
+    /// The representative of the link group this feature belongs to, when it is a member
+    /// of another feature's group. `None` means the feature is its own representative.
+    pub(crate) link_representative: Option<FeatureId>,
     pub(crate) base_feature: Option<FeatureId>,
     /// The proxy's occurrence (`assemblyContext`), `None` for a native object.
     pub(crate) occurrence: Option<crate::assembly::OccurrenceId>,
@@ -600,7 +552,7 @@ impl Feature {
         &self.extent_bindings
     }
 
-    /// The feature class; `class_type` gives the settled `adsk::fusion::<Class>` string.
+    /// The feature class; `class_type` gives the settled `cw::fusion::<Class>` string.
     #[must_use]
     pub const fn class(&self) -> FeatureClass {
         self.class
@@ -672,10 +624,19 @@ impl Feature {
         self.base_feature
     }
 
-    /// The features created with this one in several components (`linkedFeatures`).
+    /// The features recorded as created with this one by one operation, when this feature
+    /// represents its link group (empty otherwise). `linkedFeatures` is computed from the
+    /// group by [`crate::Component::linked_features`].
     #[must_use]
-    pub fn linked_features(&self) -> &[FeatureId] {
+    pub fn link_group_members(&self) -> &[FeatureId] {
         &self.linked
+    }
+
+    /// The representative of the link group this feature belongs to (`None` when the
+    /// feature is its own representative).
+    #[must_use]
+    pub const fn link_representative(&self) -> Option<FeatureId> {
+        self.link_representative
     }
 
     /// The proxy's occurrence (`assemblyContext`): `None` for a native object.
@@ -769,13 +730,6 @@ impl<'a> FeatureList<'a> {
 }
 
 impl Feature {
-    /// `linkedFeatures` (§3.1): the read-only [`FeatureList`] of features created with
-    /// this one in several components.
-    #[must_use]
-    pub fn linked_feature_list(&self) -> FeatureList<'_> {
-        FeatureList::new(&self.linked)
-    }
-
     /// `timelineObject` (§3.1): the feature's timeline node, used for `rollTo`. `None`
     /// for a direct-design feature (G returned null for the direct box extrusion and
     /// `isParametric` was false). The settled model addresses the node by its timeline
@@ -786,13 +740,12 @@ impl Feature {
     }
 }
 
-/// The unique-name helper the rename path reaches (§3.1, U-NM2): try the
-/// name followed by a space and a parenthesised counter starting at 1, for counters 1 to
-/// 8,192; a name of 1,020 UTF-16 code units or more only raises an internal bug alert and
-/// is not rejected; when formatting fails or all 8,192 counters are taken it falls back to
-/// a name built from a random UUID. The counter path is what the wine fixture confirmed
-/// (the first duplicate gets the suffix ` (1)`); the UUID fallback is modelled with an
-/// opaque suffix (capture item, `UNCERTAIN.md`).
+/// The unique-name helper the rename path reaches (§3.1): a free name is returned
+/// unchanged; otherwise the name followed by a space and a parenthesised counter, for
+/// counters 1 to 8,192, and the first free one wins (the first duplicate gets ` (1)`).
+/// When every counter is taken, or a candidate would not fit the 1,023-unit name buffer,
+/// the name is followed by a space and a parenthesised random version-4 UUID (36
+/// lowercase hex characters, hyphenated 8-4-4-4-12).
 #[must_use]
 pub fn unique_name(base: &str, taken: &std::collections::HashSet<String>) -> String {
     if !taken.contains(base) {
@@ -800,23 +753,54 @@ pub fn unique_name(base: &str, taken: &std::collections::HashSet<String>) -> Str
     }
     for counter in 1..=8_192u32 {
         let candidate = format!("{base} ({counter})");
+        if candidate.encode_utf16().count() > NAME_BUFFER_UNITS {
+            break;
+        }
         if !taken.contains(&candidate) {
             return candidate;
         }
     }
-    // The 8,192-counter fallback: the original builds a name from a random UUID (the
-    // shape stays in CF-11). The candidate is checked against `taken` (finding 15):
-    // if it is already occupied, the number advances and the candidate regenerates —
-    // the fallback can never return an occupied name. Terminates because `taken` is
-    // finite: every occupied candidate carries a distinct number.
-    let mut number = taken.len();
+    // A fresh UUID collides with a taken name only by chance; drawing again keeps the
+    // result free.
     loop {
-        let candidate = format!("{base} ({number}uuid)");
+        let candidate = format!("{base} ({})", random_uuid_v4());
         if !taken.contains(&candidate) {
             return candidate;
         }
-        number += 1;
     }
+}
+
+/// The name buffer size the counter candidates must fit, in UTF-16 units.
+const NAME_BUFFER_UNITS: usize = 1_023;
+
+/// A random version-4 UUID in its lowercase hyphenated text form.
+fn random_uuid_v4() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    // Each `RandomState` is seeded from the system's random source; two draws give the
+    // 128 bits.
+    let draw = || {
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
+        );
+        hasher.finish()
+    };
+    let mut bytes = [0u8; 16];
+    bytes[..8].copy_from_slice(&draw().to_le_bytes());
+    bytes[8..].copy_from_slice(&draw().to_le_bytes());
+    bytes[6] = (bytes[6] & 0x0f) | 0x40; // version 4
+    bytes[8] = (bytes[8] & 0x3f) | 0x80; // RFC 4122 variant
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
 }
 
 #[cfg(test)]
@@ -825,21 +809,28 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn class_type_strings_are_always_adsk_fusion_class() {
+    fn class_type_strings_are_always_cw_features_class() {
         assert_eq!(
             FeatureClass::Extrude.class_type(),
-            "adsk::fusion::ExtrudeFeature"
+            "cw::fusion::ExtrudeFeature"
         );
-        assert_eq!(FeatureClass::Hole.class_type(), "adsk::fusion::HoleFeature");
-        assert_eq!(FeatureClass::Box.class_type(), "adsk::fusion::BoxFeature");
+        assert_eq!(FeatureClass::Hole.class_type(), "cw::fusion::HoleFeature");
+        assert_eq!(FeatureClass::Box.class_type(), "cw::fusion::BoxFeature");
         assert_eq!(
             FeatureClass::CopyPasteBodies.class_type(),
-            "adsk::fusion::CopyPasteBody"
+            "cw::fusion::CopyPasteBody"
         );
         assert_eq!(
             FeatureClass::BaseFeature.class_type(),
-            "adsk::fusion::BaseFeature"
+            "cw::fusion::BaseFeature"
         );
+        assert_eq!(
+            FeatureClass::RuledSurface.class_type(),
+            "cw::fusion::RuledSurfaceFeature"
+        );
+        assert_eq!(FeatureClass::Scale.class_type(), "cw::fusion::ScaleFeature");
+        assert_eq!(FeatureClass::Rib.class_type(), "cw::fusion::RibFeature");
+        assert_eq!(FeatureClass::Shell.class_type(), "cw::fusion::ShellFeature");
     }
 
     #[test]
@@ -886,14 +877,23 @@ mod tests {
         assert!(FeatureClass::Revolve.is_proxyable());
         assert!(FeatureClass::Sweep.is_proxyable());
         assert!(FeatureClass::Pipe.is_proxyable());
+        // The four sketch-driven classes declare nativeObject and
+        // createForAssemblyContext (M-Z §9.2-§9.5 feature tables).
+        assert!(FeatureClass::RuledSurface.is_proxyable());
+        assert!(FeatureClass::Scale.is_proxyable());
+        assert!(FeatureClass::Rib.is_proxyable());
+        assert!(FeatureClass::Shell.is_proxyable());
         // The table covers every modelled class: the eight exceptions are the
-        // only non-proxyable classes among the 49 modelled variants (dense
-        // indices 0..=48).
+        // only non-proxyable classes among the 53 modelled variants (dense
+        // indices 0..=52).
         assert_eq!(FeatureClass::Derive.index(), 22);
         assert_eq!(FeatureClass::Sweep.index(), 23);
         assert_eq!(FeatureClass::Pipe.index(), 24);
         assert_eq!(FeatureClass::SplitBody.index(), 25);
         assert_eq!(FeatureClass::SplitFace.index(), 26);
+        assert_eq!(FeatureClass::RuledSurface.index(), 49);
+        assert_eq!(FeatureClass::Shell.index(), 52);
+        assert_eq!(FeatureClass::COUNT, 53);
     }
 
     #[test]
@@ -928,6 +928,17 @@ mod tests {
             FeatureClass::BoundaryFill.default_name_key(),
             "SculptFeatureName"
         );
+        // The sketch-driven families: the ruled surface's base name is
+        // "SurfaceRuled", the others are named after their class.
+        assert_eq!(
+            FeatureClass::RuledSurface.default_name_key(),
+            "FeatureSurfaceRuled"
+        );
+        assert_eq!(FeatureClass::RuledSurface.default_name(), "SurfaceRuled");
+        assert_eq!(FeatureClass::Scale.default_name(), "Scale");
+        assert_eq!(FeatureClass::Rib.default_name(), "Rib");
+        assert_eq!(FeatureClass::Shell.default_name(), "Shell");
+        assert_eq!(FeatureClass::Revolve.default_name(), "Revolve");
     }
 
     #[test]
@@ -935,33 +946,28 @@ mod tests {
         let mut taken = HashSet::new();
         assert_eq!(unique_name("Extrude1", &taken), "Extrude1");
         taken.insert("Extrude1".to_owned());
-        // The first duplicate gets the suffix " (1)" (U-NM2 wine fixture).
+        // The first duplicate gets the suffix " (1)".
         assert_eq!(unique_name("Extrude1", &taken), "Extrude1 (1)");
         taken.insert("Extrude1 (1)".to_owned());
         assert_eq!(unique_name("Extrude1", &taken), "Extrude1 (2)");
     }
 
     #[test]
-    fn the_exhausted_name_fallback_never_returns_an_occupied_name() {
-        // Finding 15: base + all 8,192 numbered candidates, plus the fallback-shaped
-        // string "{base} (8194uuid)" as the 8,194th entry — the fallback candidate
-        // computed from taken.len() is exactly that occupied string. The fallback must
-        // advance past it instead of returning it.
+    fn the_exhausted_name_fallback_is_a_fresh_uuid() {
         let mut taken = HashSet::new();
         taken.insert("Extrude1".to_owned());
         for i in 1..=8_192u32 {
             taken.insert(format!("Extrude1 ({i})"));
         }
-        taken.insert("Extrude1 (8194uuid)".to_owned());
-        assert_eq!(taken.len(), 8_194);
         let name = unique_name("Extrude1", &taken);
-        assert!(
-            !taken.contains(&name),
-            "the fallback returned an occupied name"
-        );
-        // The format stays in CF-11; uniqueness is asserted independently here.
-        assert!(name.starts_with("Extrude1 ("));
-        assert!(name.ends_with("uuid)"));
+        assert!(!taken.contains(&name));
+        assert!(name.starts_with("Extrude1 (") && name.ends_with(')'));
+        // A counter candidate that would overflow the name buffer falls back too.
+        let long = "x".repeat(1_020);
+        let mut long_taken = HashSet::new();
+        long_taken.insert(long.clone());
+        let fallback = unique_name(&long, &long_taken);
+        assert_eq!(fallback.len(), long.len() + 39);
     }
 
     #[test]

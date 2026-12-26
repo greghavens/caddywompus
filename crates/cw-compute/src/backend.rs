@@ -75,11 +75,28 @@ pub struct DeviceInfo {
     /// devices of the same backend, never to reject a device.
     pub rate: f64,
 }
-
-/// Maximum device indices tried per backend when probing (indices past the end of what the
-/// machine has are misses, so this only bounds wasted attempts).
-#[cfg(any(feature = "cuda", feature = "wgpu"))]
-const MAX_PROBE_INDEX: usize = 8;
+/// Every Vulkan GPU, in this crate's wgpu device order: discrete GPUs by index, then
+/// integrated GPUs by index, each kind until its first missing index (the runtime reports an
+/// index past the end of what the machine has as a miss, so there is no fixed device limit).
+/// Software rasterizers (`llvmpipe` and friends, the CPU kind) are not GPU compute devices and
+/// are left out.
+#[cfg(feature = "wgpu")]
+fn vulkan_devices() -> Vec<(String, cubecl::Device)> {
+    use cubecl::device::WgpuDeviceKind as K;
+    let mut out = Vec::new();
+    for (label, kind) in [
+        ("vulkan-discrete", K::DiscreteGpu as fn(usize) -> K),
+        ("vulkan-integrated", K::IntegratedGpu as fn(usize) -> K),
+    ] {
+        for i in 0.. {
+            let Ok(device) = cubecl::Device::vulkan(kind(i)) else {
+                break;
+            };
+            out.push((format!("{label}{i}"), device));
+        }
+    }
+    out
+}
 
 /// Probe every device this build can reach: always the CPU reference, plus each CUDA device
 /// (with the `cuda` feature) and each Vulkan device (with the `wgpu` feature).
@@ -137,7 +154,8 @@ fn probe_cuda() -> Vec<DeviceInfo> {
     // takes effect.
     crate::gpu::preload_cuda_libs();
     let mut out = Vec::new();
-    for i in 0..MAX_PROBE_INDEX {
+    // Every index until the runtime reports the first missing one: no fixed device limit.
+    for i in 0.. {
         let Ok(device) = cubecl::Device::cuda(i) else {
             break;
         };
@@ -148,19 +166,10 @@ fn probe_cuda() -> Vec<DeviceInfo> {
 
 #[cfg(feature = "wgpu")]
 fn probe_wgpu() -> Vec<DeviceInfo> {
-    use cubecl::device::WgpuDeviceKind as K;
-    let mut out = Vec::new();
-    // Discrete and integrated GPUs only: the `Cpu` kind is a software rasterizer
-    // (llvmpipe and friends) and is excluded from probing.
-    for i in 0..MAX_PROBE_INDEX {
-        for kind in [K::DiscreteGpu(i), K::IntegratedGpu(i)] {
-            let Ok(device) = cubecl::Device::vulkan(kind) else {
-                continue;
-            };
-            out.push(query_device(Backend::Wgpu, format!("vulkan{i}"), device));
-        }
-    }
-    out
+    vulkan_devices()
+        .into_iter()
+        .map(|(name, device)| query_device(Backend::Wgpu, name, device))
+        .collect()
 }
 
 /// A chosen device plus what probing knows about it.
@@ -302,19 +311,19 @@ fn open_device(backend: Backend, index: usize) -> Result<cubecl::Device, Compute
             cubecl::Device::cuda(index).map_err(|_| ComputeError::NoDevice(Backend::Cuda))
         }
         Backend::Wgpu => {
-            use cubecl::device::WgpuDeviceKind as K;
-            let mut seen = 0;
-            for i in 0..MAX_PROBE_INDEX {
-                for kind in [K::DiscreteGpu(i), K::IntegratedGpu(i)] {
-                    if let Ok(device) = cubecl::Device::vulkan(kind) {
-                        if seen == index {
-                            return Ok(device);
-                        }
-                        seen += 1;
-                    }
-                }
+            #[cfg(feature = "wgpu")]
+            {
+                vulkan_devices()
+                    .into_iter()
+                    .nth(index)
+                    .map(|(_, device)| device)
+                    .ok_or(ComputeError::NoDevice(Backend::Wgpu))
             }
-            Err(ComputeError::NoDevice(Backend::Wgpu))
+            #[cfg(not(feature = "wgpu"))]
+            {
+                let _ = index;
+                Err(ComputeError::BackendNotCompiled(Backend::Wgpu))
+            }
         }
         Backend::Cpu => Err(ComputeError::NoDevice(Backend::Cpu)),
     }

@@ -11,10 +11,9 @@ use cw_units::{UnitContext, UnitSystem};
 
 use crate::component::Component;
 use crate::error::{FeatureError, record_feature_error};
-use crate::extent::{ExtentKindData, GeometryIdentity};
+use crate::extent::{ExtentDefinition, ExtentDirection, ExtentKindData, GeometryIdentity};
 use crate::extrude::{
     ExtrudeFeatureInput, ExtrudeState, FeatureOperations, ProfileShape, ThinExtrudeState,
-    value_text,
 };
 use crate::feature::{ExtentRole, FeatureClass, FeatureId};
 use crate::parameter::ParamId;
@@ -52,19 +51,10 @@ fn create_extrude(
             "extrude profile reference is not live",
         ))?;
 
-    // Check 1: the target base feature (§1.4): code 3 when it is not a base feature or
-    // not in edit state. The edit state itself is not modelled in this layer (the
-    // base-feature workstream tracks startEdit/finishEdit): a live base-feature target
-    // is accepted.
+    // Check 1: the target base feature (§1.4): it must be a live base feature between
+    // startEdit and finishEdit.
     if let Some(target) = input.target_base_feature {
-        let ok = comp
-            .feature(target)
-            .is_some_and(|f| f.class() == FeatureClass::BaseFeature);
-        if !ok {
-            return Err(FeatureError::InvalidArgument(
-                "targetBaseFeature is not a base feature in edit state",
-            ));
-        }
+        comp.check_target_base_feature(target)?;
     }
 
     // Check 2: surface extrudes accept only NewBody or NewComponent.
@@ -103,26 +93,31 @@ fn create_extrude(
         ));
     }
 
-    // Check 5: the through-all sides run the farthest-body search (5.6, "All"). This
-    // layer has no body arena, so no through-all side can find a body: when no other
-    // side carries a non-through-all extent, `add` fails with code 3 (the message says
-    // no body was found to extrude through). UNCERTAIN.md: the search internals and the
-    // exact message wording.
-    let mut sides = input.extent_one.iter().chain(input.extent_two.iter());
-    let any_through_all = sides
-        .clone()
-        .any(|def| matches!(def.kind(), ExtentKindData::ThroughAll { .. }));
-    let any_other_side = sides.any(|def| !matches!(def.kind(), ExtentKindData::ThroughAll { .. }));
-    if any_through_all && !any_other_side {
+    // Check 5: the through-all sides run the farthest-body search (§5.6). A side passes
+    // when it is not through-all, or when the search along its direction finds a body;
+    // a side that is not stored fails. `add` fails with code 3 only when both sides fail.
+    // Side one searches along the extrude direction (reversed when its stored direction
+    // is Negative); side two searches the opposite way.
+    let normal = profile.normal.normalized();
+    let dir_one = match input.direction_one {
+        ExtentDirection::Negative => -normal,
+        _ => normal,
+    };
+    let passes = |def: Option<&ExtentDefinition>, dir| match def {
+        None => false,
+        Some(def) if matches!(def.kind(), ExtentKindData::ThroughAll { .. }) => {
+            crate::compute::through_all_reach(comp, profile, dir).is_some()
+        }
+        Some(_) => true,
+    };
+    if !passes(input.extent_one.as_ref(), dir_one) && !passes(input.extent_two.as_ref(), -dir_one) {
         return Err(FeatureError::RequestFailed(
-            "no body found to extrude through",
+            "no body was found to extrude through; check the inputs and the direction",
         ));
     }
 
-    // The thin-extrude health (U-EX5): the side-one thickness settles against the
-    // profile before the feature is created. Zero and negative thicknesses report
-    // ASM_API_FAILED; a thickness that leaves no inner offset reports
-    // ASM_LOP_OFF_BAD_OFFSET.
+    // The thin-extrude wall check: the side-one thickness and wall location settle
+    // against the profile before the feature is created (`thin_thickness_health`).
     let context = UnitContext::for_system(UnitSystem::CentimeterGram);
     if input.thin.is_thin {
         let Some(thickness_value) = &input.thin.thickness_one else {
@@ -131,8 +126,10 @@ fn create_extrude(
             ));
         };
         let thickness = crate::compute::eval_value_input(&Some(thickness_value.clone()), &context)?;
-        if let Some(health) = crate::compute::thin_thickness_health(profile, thickness) {
-            return Err(FeatureError::RequestFailed(health));
+        if let Some(health) =
+            crate::compute::thin_thickness_health(profile, input.thin.location_one, thickness)
+        {
+            return Err(crate::compute::kernel_failure(health));
         }
     }
 
@@ -195,12 +192,13 @@ fn create_extrude(
         comp.bind_extent(eid, id, role)?;
     }
 
-    // The settled expressions overwrite the "0" placeholders (§24.6): U-EX2 keeps the
-    // negative sign (−2 cm → "-2"); a zero taper is "0".
+    // The input values become the parameter expressions: an expression is kept as typed,
+    // a real is written in the document units (−2 cm reads `-2.00 cm`); a zero taper is
+    // `0.0 deg`.
     let mut next = 0usize;
     if thin {
         if let Some(thickness) = &input.thin.thickness_one {
-            write_expr(comp, param_ids[next], &value_text(thickness));
+            comp.write_value(param_ids[next], thickness);
         }
         next += 1;
     }
@@ -208,18 +206,18 @@ fn create_extrude(
     if let Some(eid) = extent_one {
         let distance = comp.extent(eid).and_then(|def| match def.kind() {
             ExtentKindData::Distance { distance, .. }
-            | ExtentKindData::Symmetric { distance, .. } => distance.as_ref(),
+            | ExtentKindData::Symmetric { distance, .. } => distance.clone(),
             _ => None,
         });
         if let Some(distance) = distance {
-            write_expr(comp, param_ids[next], &value_text(distance));
+            comp.write_value(param_ids[next], &distance);
         }
     }
     next += 1;
     // TaperAngle: the side-one taper — the per-side setter's taper, else the retired
     // taperAngle property. UNCERTAIN.md: the mapping beyond the fixtures.
     let taper = input.taper_one.as_ref().unwrap_or(&input.taper_angle);
-    write_expr(comp, param_ids[next], &value_text(taper));
+    comp.write_value(param_ids[next], taper);
 
     // The extrude state is stored on parametric designs only: a direct feature has no
     // timeline object, so its setters return false without raising an error (§5.4
@@ -255,11 +253,4 @@ fn create_extrude(
     }
 
     Ok(id)
-}
-
-/// Overwrites one parameter's expression with the settled text.
-fn write_expr(comp: &mut Component, pid: ParamId, text: &str) {
-    if let Some(param) = comp.param_mut(pid) {
-        param.set_expression(text);
-    }
 }

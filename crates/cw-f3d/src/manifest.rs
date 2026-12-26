@@ -3,7 +3,7 @@
 
 use crate::codec::{
     ModuleVersions, NarrowString, Reader, WideString, capacity_for, put_count, put_narrow, put_u32,
-    put_wide,
+    put_u64, put_wide,
 };
 use crate::error::{F3dError, Result};
 
@@ -17,12 +17,12 @@ pub const EXTENSION: &str = ".f3d";
 pub const DOCUMENT_TYPE_NAME: &str = "Fusion Document";
 /// Document type description written by an English-language Fusion.
 pub const DOCUMENT_TYPE_DESCRIPTION: &str = "A Fusion Document";
-/// The constant stored after the build stamp of the document manifest and after the asset
-/// type of every sub-asset manifest (its meaning is not known).
+/// The manifest revision of the older documents, stored after the build stamp of the document
+/// manifest and after the asset type of every sub-asset manifest.
 pub const FORMAT_CONSTANT: u32 = 14;
-/// The format constant of the documents written by Fusion build 2707 and later. The constant
-/// selects the manifest grammar: two words follow it in the document manifest and a second
-/// word follows the sub-asset manifest's counter (see [`Manifest::format_words`] and
+/// The manifest revision of the documents written by Fusion build 2707, the highest it reads (a
+/// higher one is [`F3dError::NewerSchema`]). The revision selects the manifest grammar: two words follow it in the document manifest and a second
+/// word follows the sub-asset manifest's counter (see [`Manifest::build_version`] and
 /// [`SubAssetManifest::counter2`]).
 pub const FORMAT_CONSTANT_2707: u32 = 20;
 /// Asset type id of a design sub-asset.
@@ -46,16 +46,19 @@ const SUB: &str = "sub-asset Manifest.dat";
 /// The document manifest: document type, identity, versions and the list of sub-assets.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Manifest {
-    /// Container format version ([`CONTAINER_VERSION`] in every known document; any value is
-    /// accepted).
+    /// Container format version as read (any value is accepted). The writer always stores
+    /// [`CONTAINER_VERSION`], the version of the geometry library it writes with.
     pub container_version: NarrowString,
-    /// Document type id ([`DOCUMENT_TYPE`]).
+    /// Document type id as read. The writer always stores [`DOCUMENT_TYPE`].
     pub document_type: NarrowString,
-    /// File extension ([`EXTENSION`]).
+    /// File extension as read. The writer always stores [`EXTENSION`].
     pub extension: WideString,
-    /// Display name of the document type, as the saving application spelled it.
+    /// Display name of the document type as read (the saving application writes it in its
+    /// interface language; nothing reads it back). The writer always stores
+    /// [`DOCUMENT_TYPE_NAME`].
     pub type_name: WideString,
-    /// Description of the document type, as the saving application spelled it.
+    /// Description of the document type as read (in the saving application's interface
+    /// language; nothing reads it back). The writer always stores [`DOCUMENT_TYPE_DESCRIPTION`].
     pub type_description: WideString,
     /// Document identity GUID (shared by documents derived from one another).
     pub document_id: WideString,
@@ -67,11 +70,11 @@ pub struct Manifest {
     /// [`FORMAT_CONSTANT`] or [`FORMAT_CONSTANT_2707`]; it selects the grammar of the rest of
     /// the manifest.
     pub format_constant: u32,
-    /// The two words that follow the format constant in the 2707 grammar (`38` and
-    /// `0x2A4C0040` in every known 2707 document; meaning not known). The 2707 grammar always
-    /// stores them (`None` is written as two zeroes); the old grammar never does, and the
-    /// reader produces `None` for it.
-    pub format_words: Option<[u32; 2]>,
+    /// The saving application's packed 64-bit version, stored after the revision in the 2707
+    /// grammar ([`crate::meta::BUILD_VERSION_2707`] in every known 2707 document; see
+    /// [`crate::meta::unpack_build_version`]). The 2707 grammar always stores it (`None` is
+    /// written as 0); the old grammar never does, and the reader produces `None` for it.
+    pub build_version: Option<u64>,
     /// Data version per module.
     pub modules: ModuleVersions,
     /// Version GUIDs of the document's history, oldest first.
@@ -114,7 +117,7 @@ impl Manifest {
             version_id,
             build_stamp,
             format_constant: FORMAT_CONSTANT,
-            format_words: None,
+            build_version: None,
             modules,
             version_history: Vec::new(),
             flag: 0,
@@ -131,17 +134,10 @@ impl Manifest {
     /// # Errors
     ///
     /// [`F3dError::Truncated`], [`F3dError::TrailingData`] or [`F3dError::Invalid`] (an
-    /// unsupported format constant or a file-name flag other than 0 or 1).
+    /// unsupported format constant).
     pub fn parse(data: &[u8]) -> Result<Self> {
         let mut r = Reader::new(data, TOP);
         let container_version = r.narrow()?;
-        if !container_version_supported(&container_version) {
-            return Err(F3dError::invalid(
-                TOP,
-                Some(0),
-                format!("unsupported container version {container_version}"),
-            ));
-        }
         let document_type = r.narrow()?;
         let extension = r.wide()?;
         let type_name = r.wide()?;
@@ -151,9 +147,14 @@ impl Manifest {
         let build_stamp = r.u32()?;
         let const_at = r.pos();
         let format_constant = r.u32()?;
-        let format_words = match format_constant {
+        let build_version = match format_constant {
             FORMAT_CONSTANT => None,
-            FORMAT_CONSTANT_2707 => Some([r.u32()?, r.u32()?]),
+            FORMAT_CONSTANT_2707 => Some(r.u64()?),
+            other if other > FORMAT_CONSTANT_2707 => {
+                return Err(F3dError::NewerSchema(format!(
+                    "{TOP} revision {other} is above {FORMAT_CONSTANT_2707}"
+                )));
+            }
             other => {
                 return Err(F3dError::invalid(
                     TOP,
@@ -178,19 +179,13 @@ impl Manifest {
             asset_names.push(r.wide()?);
         }
         let reserved = r.u32()?;
-        let at = r.pos();
+        // The file-name flag is a boolean: zero means a file name follows, any other value
+        // means none does (the writer stores 1).
         let original_file_name = match r.u8()? {
-            1 => None,
             0 => Some(r.wide()?),
-            other => {
-                return Err(F3dError::invalid(
-                    TOP,
-                    Some(at),
-                    format!("file-name flag {other} (expected 0 or 1)"),
-                ));
-            }
+            _ => None,
         };
-        let trailing_name = if format_words.is_some() {
+        let trailing_name = if build_version.is_some() {
             Some(r.wide()?)
         } else {
             None
@@ -206,7 +201,7 @@ impl Manifest {
             version_id,
             build_stamp,
             format_constant,
-            format_words,
+            build_version,
             modules,
             version_history,
             flag,
@@ -224,21 +219,20 @@ impl Manifest {
     ///
     /// [`F3dError::Invalid`] when a count does not fit in 32 bits.
     pub fn write(&self, out: &mut Vec<u8>) -> Result<()> {
-        put_narrow(out, &self.container_version, TOP)?;
-        put_narrow(out, &self.document_type, TOP)?;
-        put_wide(out, &self.extension, TOP)?;
-        put_wide(out, &self.type_name, TOP)?;
-        put_wide(out, &self.type_description, TOP)?;
+        // The first five fields always carry the writer's own values, whatever was read.
+        put_narrow(out, &NarrowString::from(CONTAINER_VERSION), TOP)?;
+        put_narrow(out, &NarrowString::from(DOCUMENT_TYPE), TOP)?;
+        put_wide(out, &WideString::from(EXTENSION), TOP)?;
+        put_wide(out, &WideString::from(DOCUMENT_TYPE_NAME), TOP)?;
+        put_wide(out, &WideString::from(DOCUMENT_TYPE_DESCRIPTION), TOP)?;
         put_wide(out, &self.document_id, TOP)?;
         put_wide(out, &self.version_id, TOP)?;
         put_u32(out, self.build_stamp);
         put_u32(out, self.format_constant);
         if self.format_constant == FORMAT_CONSTANT_2707 {
-            // The 2707 grammar always stores the two words; a missing value is stored as
-            // two zeroes (no real document is known without them).
-            let [w0, w1] = self.format_words.unwrap_or([0, 0]);
-            put_u32(out, w0);
-            put_u32(out, w1);
+            // The 2707 grammar always stores the version; a missing one is stored as 0 (no real
+            // document is known without it).
+            put_u64(out, self.build_version.unwrap_or(0));
         }
         self.modules.write(out, TOP)?;
         put_count(out, self.version_history.len(), TOP)?;
@@ -300,16 +294,6 @@ impl Manifest {
     }
 }
 
-/// Whether the reader accepts a document with container version `version`.
-///
-/// Every known document has [`CONTAINER_VERSION`]; how Fusion treats another value is not
-/// known, so any value is accepted (and written back unchanged).
-#[must_use]
-pub fn container_version_supported(version: &NarrowString) -> bool {
-    let _ = version;
-    true
-}
-
 /// Folder name of a sub-asset called `name`: the name itself, with [`ACTIVE_SUFFIX`] appended
 /// for the active sub-asset.
 #[must_use]
@@ -342,7 +326,7 @@ pub struct Segment {
     /// Segment index (0 for the design segment).
     pub index: u32,
     /// Segment name ([`DESIGN_SEGMENT`] for the design segment; the folder name is this
-    /// string with a constant `1` suffix, see [`segment_folder`]).
+    /// string with an occurrence suffix, see [`segment_folders`]).
     pub name: NarrowString,
     /// Segment type (equal to [`Self::name`] except for the design segment of a 2707
     /// document, whose type is [`DESIGN_SEGMENT_TYPE`]).
@@ -371,24 +355,33 @@ impl Segment {
             segment_type: DESIGN_SEGMENT_TYPE.into(),
         }
     }
-
-    /// Name of the folder that holds this segment's streams (see [`segment_folder`]).
-    #[must_use]
-    pub fn folder(&self) -> String {
-        segment_folder(&self.name.to_string())
-    }
 }
 
-/// Name of the folder that holds the streams of the segment called `name`: the name followed
-/// by the constant suffix `1` (`Design1` for the design segment).
-///
-/// Every segment of every known 2707 sample is stored in a folder with the suffix `1`,
-/// whatever its index (the ACT segment's index ranges from 3 to 26 over the corpus); whether
-/// the suffix is a constant or a separate per-sub-asset counter is not confirmed (see
-/// `UNCERTAIN.md` item 2).
+/// Name of the folder that holds the streams of a segment called `name` that is the
+/// `occurrence`-th segment of its sub-asset with that name (counting from 1): the name
+/// followed by the occurrence in decimal (`Design1` for the design segment).
 #[must_use]
-pub fn segment_folder(name: &str) -> String {
-    format!("{name}1")
+pub fn segment_folder(name: &str, occurrence: usize) -> String {
+    format!("{name}{occurrence}")
+}
+
+/// The folder of every segment of `segments`, in list order. A segment's folder is its name
+/// followed by the number of segments, from the first up to and including this one, whose
+/// names are byte-for-byte equal to it ([`segment_folder`]); the segment index plays no part,
+/// so a second segment with an existing name gets the suffix `2`.
+#[must_use]
+pub fn segment_folders(segments: &[Segment]) -> Vec<String> {
+    segments
+        .iter()
+        .enumerate()
+        .map(|(i, seg)| {
+            let occurrence = segments[..=i]
+                .iter()
+                .filter(|s| s.name.as_bytes() == seg.name.as_bytes())
+                .count();
+            segment_folder(&seg.name.to_string(), occurrence)
+        })
+        .collect()
 }
 
 /// The extended block some 2707 sub-asset manifests store between the counter and the second
@@ -434,6 +427,8 @@ pub struct SubAssetManifest {
     pub flag: u8,
     /// Asset sub-type (empty, or for example `FlatPatternAssetSubType`).
     pub sub_type: NarrowString,
+    /// The physical change identifier stored by 2707 after converting legacy meshes.
+    pub physical_change_guid: Option<WideString>,
     /// Assets this one depends on.
     pub dependencies: Vec<Dependency>,
     /// A counter (meaning not known): the first of the two words that follow the dependency
@@ -453,7 +448,15 @@ pub struct SubAssetManifest {
     pub segments: Vec<Segment>,
 }
 
+const PHYSICAL_CHANGE_GUID: &str = "physicalChangeGuid";
+
 impl SubAssetManifest {
+    /// The folder of every segment, in [`Self::segments`] order (see [`segment_folders`]).
+    #[must_use]
+    pub fn segment_folders(&self) -> Vec<String> {
+        segment_folders(&self.segments)
+    }
+
     /// Parse a whole sub-asset `Manifest.dat`.
     ///
     /// # Errors
@@ -468,6 +471,11 @@ impl SubAssetManifest {
         let asset_type = r.narrow()?;
         let sub_at = r.pos();
         let format_constant = r.u32()?;
+        if format_constant > FORMAT_CONSTANT_2707 {
+            return Err(F3dError::NewerSchema(format!(
+                "{SUB} revision {format_constant} is above {FORMAT_CONSTANT_2707}"
+            )));
+        }
         if format_constant != FORMAT_CONSTANT && format_constant != FORMAT_CONSTANT_2707 {
             return Err(F3dError::invalid(
                 SUB,
@@ -482,6 +490,18 @@ impl SubAssetManifest {
         let flag = r.u8()?;
         let sub_type = r.narrow()?;
         let n = r.count(20)?;
+        // In converted mesh documents the single entry here is a named property,
+        // with a narrow key and a wide GUID, instead of an asset dependency.
+        let physical_change_guid = if format_constant == FORMAT_CONSTANT_2707
+            && n == 1
+            && r.clone().narrow_bytes().ok() == Some(PHYSICAL_CHANGE_GUID.as_bytes())
+        {
+            r.narrow_bytes()?;
+            Some(r.wide()?)
+        } else {
+            None
+        };
+        let n = if physical_change_guid.is_some() { 0 } else { n };
         let mut dependencies = Vec::with_capacity(capacity_for::<Dependency>(n));
         for _ in 0..n {
             dependencies.push(Dependency {
@@ -538,6 +558,7 @@ impl SubAssetManifest {
             base_asset_type,
             flag,
             sub_type,
+            physical_change_guid,
             dependencies,
             counter,
             extended,
@@ -563,7 +584,20 @@ impl SubAssetManifest {
         put_narrow(out, &self.base_asset_type, SUB)?;
         out.push(self.flag);
         put_narrow(out, &self.sub_type, SUB)?;
-        put_count(out, self.dependencies.len(), SUB)?;
+        if let Some(guid) = &self.physical_change_guid {
+            if self.format_constant != FORMAT_CONSTANT_2707 || !self.dependencies.is_empty() {
+                return Err(F3dError::invalid(
+                    SUB,
+                    None,
+                    "physical change GUID requires a 2707 manifest without dependencies",
+                ));
+            }
+            put_u32(out, 1);
+            put_narrow(out, &PHYSICAL_CHANGE_GUID.into(), SUB)?;
+            put_wide(out, guid, SUB)?;
+        } else {
+            put_count(out, self.dependencies.len(), SUB)?;
+        }
         for d in &self.dependencies {
             put_u32(out, d.kind);
             put_wide(out, &d.asset_id, SUB)?;
@@ -666,15 +700,48 @@ mod tests {
     }
 
     #[test]
-    fn bad_file_name_flag_is_rejected() {
-        let mut bytes = sample_manifest().to_vec().unwrap();
+    fn any_nonzero_file_name_flag_means_no_name() {
+        let m = sample_manifest();
+        let mut bytes = m.to_vec().unwrap();
         *bytes.last_mut().unwrap() = 2;
-        assert!(matches!(
-            Manifest::parse(&bytes),
-            Err(F3dError::Invalid { .. })
-        ));
+        let parsed = Manifest::parse(&bytes).unwrap();
+        assert_eq!(parsed.original_file_name, None);
+        // The writer stores the flag as 1.
+        assert_eq!(parsed.to_vec().unwrap(), m.to_vec().unwrap());
         bytes.push(0);
         assert!(Manifest::parse(&bytes).is_err());
+    }
+
+    #[test]
+    fn writer_stores_its_own_type_fields() {
+        let m = sample_manifest();
+        let mut other = m.clone();
+        other.container_version = "9-9-9-9".into();
+        other.document_type = "OtherDocType".into();
+        other.extension = ".xyz".into();
+        other.type_name = "Fusion-Dokument".into();
+        other.type_description = "Ein Fusion-Dokument".into();
+        // A stored manifest carrying other values: those five fields, then the rest as the
+        // writer stores it.
+        let written = m.to_vec().unwrap();
+        let mut head = Vec::new();
+        put_narrow(&mut head, &NarrowString::from(CONTAINER_VERSION), TOP).unwrap();
+        put_narrow(&mut head, &NarrowString::from(DOCUMENT_TYPE), TOP).unwrap();
+        for s in [EXTENSION, DOCUMENT_TYPE_NAME, DOCUMENT_TYPE_DESCRIPTION] {
+            put_wide(&mut head, &WideString::from(s), TOP).unwrap();
+        }
+        let mut stored = Vec::new();
+        put_narrow(&mut stored, &other.container_version, TOP).unwrap();
+        put_narrow(&mut stored, &other.document_type, TOP).unwrap();
+        for s in [&other.extension, &other.type_name, &other.type_description] {
+            put_wide(&mut stored, s, TOP).unwrap();
+        }
+        stored.extend_from_slice(&written[head.len()..]);
+        // Any stored value is read as it is ...
+        let parsed = Manifest::parse(&stored).unwrap();
+        assert_eq!(parsed, other);
+        // ... and the writer's own values are written in its place.
+        assert_eq!(parsed.to_vec().unwrap(), written);
     }
 
     #[test]
@@ -692,6 +759,7 @@ mod tests {
             base_asset_type: BASE_ASSET_TYPE.into(),
             flag: 0,
             sub_type: NarrowString::default(),
+            physical_change_guid: None,
             dependencies: vec![Dependency {
                 kind: 0,
                 asset_id: "c".into(),
@@ -706,15 +774,47 @@ mod tests {
         };
         let bytes = m.to_vec().unwrap();
         assert_eq!(SubAssetManifest::parse(&bytes).unwrap(), m);
-        assert_eq!(m.segments[0].folder(), "Design1");
+        assert_eq!(m.segment_folders(), ["Design1"]);
         assert!(SubAssetManifest::parse(&bytes[..bytes.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn segment_folders_count_occurrences_of_each_name() {
+        let seg = |index, name: &str| Segment {
+            index,
+            name: name.into(),
+            segment_type: name.into(),
+        };
+        // A repeated name gets the next occurrence number, whatever the segment index.
+        assert_eq!(
+            segment_folders(&[seg(0, "Design"), seg(7, "Design")]),
+            ["Design1", "Design2"]
+        );
+        assert_eq!(
+            segment_folders(&[
+                seg(0, "Design"),
+                seg(3, ACT_SEGMENT),
+                seg(9, BROWSER_SEGMENT)
+            ]),
+            [
+                "Design1",
+                "FusionACTSegmentType1",
+                "FusionBrowserSegmentType1"
+            ]
+        );
+        // Names are compared byte for byte, so case matters.
+        assert_eq!(
+            segment_folders(&[seg(0, "design"), seg(1, "Design")]),
+            ["design1", "Design1"]
+        );
+        assert_eq!(segment_folder("Design", 2), "Design2");
     }
 
     #[test]
     fn manifest_2707_round_trips() {
         let mut m = sample_manifest();
         m.format_constant = FORMAT_CONSTANT_2707;
-        m.format_words = Some([1, 2]);
+        m.build_version = Some(0x0000_0002_0000_0001);
         m.trailing_name = Some("NA_EXPORT".into());
         let bytes = m.to_vec().unwrap();
         // The two words follow the format constant at 0x10C.
@@ -747,6 +847,7 @@ mod tests {
             base_asset_type: BASE_ASSET_TYPE.into(),
             flag: 0,
             sub_type: NarrowString::default(),
+            physical_change_guid: None,
             dependencies: Vec::new(),
             counter: 0,
             extended: None,
@@ -767,7 +868,13 @@ mod tests {
         };
         let bytes = m.to_vec().unwrap();
         assert_eq!(SubAssetManifest::parse(&bytes).unwrap(), m);
-        let folders: Vec<String> = m.segments.iter().map(|s| s.folder()).collect();
+        let mut converted = m.clone();
+        converted.physical_change_guid = Some("f74a5c21-8cc1-44fd-907f-66b44ea34630".into());
+        let encoded = converted.to_vec().unwrap();
+        assert_eq!(SubAssetManifest::parse(&encoded).unwrap(), converted);
+        converted.dependencies.push(Dependency::default());
+        assert!(converted.to_vec().is_err());
+        let folders = m.segment_folders();
         assert_eq!(
             folders,
             [
@@ -798,6 +905,7 @@ mod tests {
             base_asset_type: BASE_ASSET_TYPE.into(),
             flag: 0,
             sub_type: NarrowString::default(),
+            physical_change_guid: None,
             dependencies: Vec::new(),
             counter: 1,
             extended: Some(SubAssetExtended {
@@ -877,6 +985,7 @@ mod tests {
             base_asset_type: BASE_ASSET_TYPE.into(),
             flag: 0,
             sub_type: NarrowString::default(),
+            physical_change_guid: None,
             dependencies: Vec::new(),
             counter: 1,
             extended: Some(SubAssetExtended {
@@ -920,6 +1029,7 @@ mod tests {
             base_asset_type: BASE_ASSET_TYPE.into(),
             flag: 0,
             sub_type: NarrowString::default(),
+            physical_change_guid: None,
             dependencies: Vec::new(),
             counter: 1,
             extended: None,

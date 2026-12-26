@@ -1,0 +1,60 @@
+//! `cw-app`: the caddywompus application.
+//!
+//! The crate holds the application layer above the product crates: the application object
+//! model (documents, local open and save, recent files, preferences, events), the command
+//! system (definitions, controls, toolbars, workspaces, shortcuts, marking menus), the
+//! browser and timeline views of a design, the viewport and selection model, and the Linux
+//! desktop shell that renders all of it.
+
+pub mod animation;
+pub mod app;
+pub mod bodies;
+mod body_cmds;
+pub mod browser;
+pub mod camera;
+pub mod canvas;
+pub mod chrome;
+pub mod commands;
+mod construction_cmds;
+pub mod data_panel;
+mod design_cmds;
+pub mod documents;
+pub mod error;
+pub mod events;
+pub mod grid_dialogs;
+pub mod ground_dialog;
+pub mod icons;
+pub mod ids;
+pub mod inputs;
+mod inspect;
+pub mod labels;
+pub mod material_dialogs;
+pub mod materials;
+pub mod mcp_prefs;
+pub mod menu_commands;
+pub mod modeling;
+mod params_dialog;
+pub mod pref_pages;
+pub mod preferences;
+pub mod prefs_dialog;
+pub mod recent;
+pub mod recovery;
+pub mod recovery_ui;
+pub mod save_prompt;
+mod select_tools;
+pub mod selection;
+pub mod services;
+pub mod shell;
+pub mod shortcuts;
+pub mod sketch_tools;
+pub mod snap;
+pub mod text_palette;
+pub mod theme;
+pub mod timeline;
+pub mod toolbars;
+pub mod uitree;
+pub mod units_dialog;
+pub mod values;
+pub mod viewport;
+
+pub use error::{AppError, AppResult, ErrorCode, last_error};

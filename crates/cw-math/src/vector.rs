@@ -1,15 +1,12 @@
 //! 2D and 3D vectors.
 //!
-//! Predicates share the global geometric tolerance ([`Tolerance::GLOBAL`]) — the shared
-//! dependency is cw-math's own. The implementation rules below are cw-math's: the recorded
-//! reference outcomes (`UNCERTAIN.md` item 1) confirm the equality boundary and the tolerance
-//! values at the outcome level — the **Equality** bullet states that recorded outcome — and
-//! the remaining bullets are cw-math's local edge-case policies:
+//! Predicates share the global geometric tolerance ([`Tolerance::GLOBAL`]):
 //!
-//! - **Equality** compares components: the length of the difference vector is at most the
-//!   equal-vector tolerance (`1e-12`), inclusive. Vectors with the same direction and different
-//!   lengths are not equal.
-//! - **Zero length**: the length is at most the equal-vector tolerance.
+//! - **Equality** compares components: the squared length of the difference vector,
+//!   `(dx² + dy²) + dz²`, is at most the squared equal-vector tolerance (`1e-12²`), inclusive.
+//!   No square root is taken. Vectors with the same direction and different lengths are not
+//!   equal.
+//! - **Zero length**: the squared length is at most the squared equal-vector tolerance.
 //! - **Normalise**: the vector is scaled by `1 / length` only when its length is strictly
 //!   greater than the equal-vector tolerance; otherwise it is left unchanged. It never fails.
 //! - **Parallel**: both vectors are normalised (each only when longer than the tolerance), the
@@ -20,7 +17,7 @@
 //! - **Angle**: `acos(a·b / (|a||b|))`; a quotient above 1 gives 0, below −1 gives π, and a
 //!   zero vector (quotient NaN) gives 0.
 //!
-//! Fusion's in-place `add`/`subtract` are the `+=`/`-=` operators here.
+//! The in-place `add`/`subtract` operations are the `+=`/`-=` operators.
 
 use std::fmt::Debug;
 use std::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
@@ -49,8 +46,17 @@ pub trait EuclideanVector:
     /// The zero vector.
     const ZERO: Self;
 
+    /// Number of components (2 or 3).
+    const DIMENSION: usize;
+
     /// Dot product.
     fn dot(self, other: Self) -> f64;
+
+    /// Curvature vector of a curve with first derivative `d1` and second derivative `d2`:
+    /// the vector toward the centre of curvature whose length is the curvature
+    /// `|d1 × d2| / |d1|³` (see [`Vector2::curvature_vector`] and
+    /// [`Vector3::curvature_vector`]).
+    fn curvature_vector(d1: Self, d2: Self) -> Self;
 
     /// Squared length.
     #[inline]
@@ -160,26 +166,28 @@ macro_rules! vector_common {
                 *self *= scale;
             }
 
-            /// True when the length is at most the global equal-vector tolerance.
+            /// True when the squared length is at most the squared global equal-vector
+            /// tolerance (`1e-24`).
             #[inline]
             #[must_use]
             pub fn is_zero_length(self) -> bool {
                 self.is_zero_length_with(Tolerance::GLOBAL)
             }
 
-            /// True when the length is at most `tol.equal_vector`.
+            /// True when the squared length is at most `tol.equal_vector²`.
             #[inline]
             #[must_use]
             pub fn is_zero_length_with(self, tol: Tolerance) -> bool {
-                self.length() <= tol.equal_vector
+                self.length_squared() <= tol.equal_vector * tol.equal_vector
             }
 
             /// Normalises in place under the global tolerance.
             ///
-            /// The guarded normalisation is cw-math's (UNCERTAIN.md item 4): the vector is
-            /// scaled by `1 / length` only when its length is strictly greater than the
-            /// equal-vector tolerance (`1e-12`); a zero or near-zero vector is left unchanged.
-            /// This never fails.
+            /// The vector is multiplied by `1 / length` only when its length is strictly
+            /// greater than the equal-vector tolerance (`1e-12`); a zero or near-zero vector,
+            /// and a vector whose length is NaN, is left unchanged. An infinite length gives a
+            /// factor of 0, so infinite components become NaN and finite ones 0. This never
+            /// fails.
             #[inline]
             pub fn normalize(&mut self) {
                 *self = self.normalized_with(Tolerance::GLOBAL);
@@ -236,35 +244,39 @@ macro_rules! vector_common {
                 }
             }
 
-            /// Component equality under the global tolerance: `|self − other| <= 1e-12`.
+            /// Component equality under the global tolerance: `|self − other|² <= 1e-12²`.
             #[inline]
             #[must_use]
             pub fn is_equal_to(self, other: $V) -> bool {
                 self.is_equal_to_with(other, Tolerance::GLOBAL)
             }
 
-            /// Component equality: `|self − other| <= tol.equal_vector`, inclusive.
+            /// Component equality: `|self − other|² <= tol.equal_vector²`, inclusive, with no
+            /// square root.
             #[inline]
             #[must_use]
             pub fn is_equal_to_with(self, other: $V, tol: Tolerance) -> bool {
-                (self - other).length() <= tol.equal_vector
+                (self - other).length_squared() <= tol.equal_vector * tol.equal_vector
             }
 
             /// Parallel or anti-parallel test as the API reports it.
             ///
             /// # Errors
             /// [`MathError::ZeroLengthParallelTest`] when either vector is zero-length under
-            /// the global tolerance.
+            /// the global tolerance (squared length at most 1e-24). A vector with a NaN or
+            /// infinite component is never zero-length; the comparison then sees NaN and the
+            /// result is `false`.
             #[inline]
             pub fn is_parallel_to(self, other: $V) -> Result<bool, MathError> {
                 // Same result as the zero-length checks followed by `is_parallel_to_with`, with
                 // each length computed once: both lengths exceed the tolerance here, so the
                 // normalisation always scales.
                 let tol = Tolerance::GLOBAL.equal_vector;
-                let (la, lb) = (self.length(), other.length());
-                if lb <= tol || la <= tol {
+                let (sa, sb) = (self.length_squared(), other.length_squared());
+                if sb <= tol * tol || sa <= tol * tol {
                     return Err(MathError::ZeroLengthParallelTest);
                 }
+                let (la, lb) = (sa.sqrt(), sb.sqrt());
                 let a = self * (1.0 / la);
                 let mut b = other * (1.0 / lb);
                 if a.dot(b) < 0.0 {
@@ -291,16 +303,19 @@ macro_rules! vector_common {
             ///
             /// # Errors
             /// [`MathError::ZeroLengthPerpendicularTest`] when either vector is zero-length
-            /// under the global tolerance.
+            /// under the global tolerance (squared length at most 1e-24). A vector with a NaN
+            /// or infinite component is never zero-length; the comparison then sees NaN and
+            /// the result is `false`.
             #[inline]
             pub fn is_perpendicular_to(self, other: $V) -> Result<bool, MathError> {
                 // Same result as the zero-length checks followed by
                 // `is_perpendicular_to_with`, with each length computed once.
                 let tol = Tolerance::GLOBAL.equal_vector;
-                let (la, lb) = (self.length(), other.length());
-                if lb <= tol || la <= tol {
+                let (sa, sb) = (self.length_squared(), other.length_squared());
+                if sb <= tol * tol || sa <= tol * tol {
                     return Err(MathError::ZeroLengthPerpendicularTest);
                 }
+                let (la, lb) = (sa.sqrt(), sb.sqrt());
                 let a = self * (1.0 / la);
                 let b = other * (1.0 / lb);
                 Ok(a.dot(b).abs() <= tol)
@@ -343,9 +358,14 @@ macro_rules! vector_common {
 
         impl EuclideanVector for $V {
             const ZERO: $V = $V::ZERO;
+            const DIMENSION: usize = $N;
             #[inline]
             fn dot(self, other: $V) -> f64 {
                 $V::dot(self, other)
+            }
+            #[inline]
+            fn curvature_vector(d1: $V, d2: $V) -> $V {
+                $V::curvature_vector(d1, d2)
             }
         }
     };
@@ -405,6 +425,22 @@ impl Vector2 {
     #[must_use]
     pub fn cross(self, o: Vector2) -> f64 {
         self.x * o.y - self.y * o.x
+    }
+
+    /// Curvature vector of a plane curve from its first two derivatives: with
+    /// `c = d1.x·d2.y − d1.y·d2.x` and `q = |d1|⁴`, the vector `(−d1.y·c / q, c·d1.x / q)`.
+    /// It is the left normal scaled by the curvature, so it points toward the centre of
+    /// curvature; a zero `d1` gives NaN components.
+    #[inline]
+    #[must_use]
+    pub fn curvature_vector(d1: Vector2, d2: Vector2) -> Vector2 {
+        let c = d1.x * d2.y - d1.y * d2.x;
+        let s = d1.y * d1.y + d1.x * d1.x;
+        let q = s * s;
+        Vector2 {
+            x: (-d1.y * c) / q,
+            y: (c * d1.x) / q,
+        }
     }
 
     /// The vector rotated by +90° (counter-clockwise): `(−y, x)`.
@@ -500,6 +536,23 @@ impl Vector3 {
         }
     }
 
+    /// Curvature vector of a space curve from its first two derivatives:
+    /// `((d1 × d2) × d1) / |d1|⁴`, divided component by component. Its length is the curvature
+    /// `|d1 × d2| / |d1|³` and it points toward the centre of curvature; a zero `d1` gives NaN
+    /// components.
+    #[inline]
+    #[must_use]
+    pub fn curvature_vector(d1: Vector3, d2: Vector3) -> Vector3 {
+        let w = d1.cross(d2).cross(d1);
+        let s = (d1.y * d1.y + d1.x * d1.x) + d1.z * d1.z;
+        let q = s * s;
+        Vector3 {
+            x: w.x / q,
+            y: w.y / q,
+            z: w.z / q,
+        }
+    }
+
     /// `[x, y, z]`.
     #[inline]
     #[must_use]
@@ -534,11 +587,9 @@ impl Vector3 {
     /// from a normal, the parameter origin of a circle built from a normal, and the fallback
     /// axis of an anti-parallel rotate-to).
     ///
-    /// cw-math computes this from the components as given (not normalised, and the result is
-    /// not normalised) — the raw-component choice is cw-math's (UNCERTAIN.md item 13). The
-    /// Fusion comparison covers only the returned antiparallel rotation: for antiparallel
-    /// vectors the reference rotation is a π rotation about an arbitrary perpendicular of
-    /// `from`.
+    /// Computed from the components as given (the input is not normalised, and neither is the
+    /// result): `(−y, x, 0)` when `|x|` or `|y|` is at least `1/64`; otherwise `(z, 0, −x)`,
+    /// unless that has a squared length of at most `1e-24`, in which case `(−y, x, 0)`.
     #[inline]
     #[must_use]
     pub fn arbitrary_perpendicular(self) -> Vector3 {
@@ -619,6 +670,11 @@ mod tests {
         u.normalize();
         assert_eq!(u, Vector2::new(1.0, 0.0));
         assert_eq!(Vector3::ZERO.try_normalized(), None);
+        // An infinite length gives a factor of 0: the infinite component becomes NaN and the
+        // finite ones 0.
+        let inf = Vector3::new(f64::INFINITY, 1.0, 0.0).normalized();
+        assert!(inf.x.is_nan());
+        assert_eq!((inf.y, inf.z), (0.0, 0.0));
     }
 
     #[test]
@@ -659,6 +715,15 @@ mod tests {
         assert!(!Vector2::X.is_equal_to(Vector2::X * 2.0));
         assert!(Vector2::ZERO.is_equal_to(Vector2::new(1e-12, 0.0)));
         assert!(!Vector2::ZERO.is_equal_to(Vector2::new(1.0000001e-12, 0.0)));
+        // Squared comparison: these differences have a squared length above 1e-24 even though
+        // the square root of it rounds to at most 1e-12.
+        let a = Vector3::new(9.911579685293405e-13, 1.3268715620131028e-13, 0.0);
+        assert!(a.length() <= 1e-12);
+        assert!(!a.is_equal_to(Vector3::ZERO));
+        assert!(!a.is_zero_length());
+        let b = Vector3::new(7.842847828486446e-13, 6.204009827458806e-13, 0.0);
+        assert!(!b.is_equal_to(Vector3::ZERO));
+        assert!(Vector3::new(1e-12, 0.0, 0.0).is_zero_length());
     }
 
     #[test]

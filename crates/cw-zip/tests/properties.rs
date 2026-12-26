@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::io::Cursor;
 
 use cw_zip::{
-    ArchiveBuilder, Deflater, DosDateTime, Inflater, SeekArchive, WriterOptions, ZipArchive,
+    ArchiveBuilder, Clock, Deflater, DosDateTime, Inflater, SeekArchive, WriterOptions, ZipArchive,
     ZipWriter, member_order, method_for_size,
 };
 use proptest::prelude::*;
@@ -53,11 +53,9 @@ fn options() -> impl Strategy<Value = WriterOptions> {
         0u8..24,
         0u8..60,
         0u8..60,
-        prop_oneof![Just(0u16), Just(0x0800u16)],
     )
-        .prop_map(|(y, mo, d, h, mi, s, flags)| WriterOptions {
-            modified: DosDateTime::new(y, mo, d, h, mi, s).unwrap(),
-            flags,
+        .prop_map(|(y, mo, d, h, mi, s)| WriterOptions {
+            clock: Clock::Fixed(DosDateTime::new(y, mo, d, h, mi, s).unwrap()),
             ..WriterOptions::default()
         })
 }
@@ -83,8 +81,8 @@ proptest! {
         let mut out = Vec::new();
         for e in archive.entries() {
             let name = e.name().unwrap();
-            prop_assert_eq!(e.modified(), options.modified);
-            prop_assert_eq!(e.flags(), options.flags);
+            prop_assert_eq!(Clock::Fixed(e.modified()), options.clock);
+            prop_assert_eq!(e.flags(), 0);
             if e.is_dir() {
                 prop_assert!(e.size() == 0 && e.compressed_size() == 0);
             } else {
@@ -147,8 +145,21 @@ proptest! {
         let mut sorted = order.clone();
         sorted.sort_unstable();
         prop_assert_eq!(sorted, (0..names.len()).collect::<Vec<_>>());
-        let reordered: Vec<&String> = order.iter().map(|&i| &names[i]).collect();
-        prop_assert_eq!(member_order(&reordered), (0..names.len()).collect::<Vec<_>>());
+        // Once every folder has its own entry where it is first needed (as Fusion writes it),
+        // applying the order twice changes nothing.
+        let mut complete: Vec<String> = Vec::new();
+        for name in &names {
+            let body = name.strip_suffix('/').unwrap_or(name);
+            for (i, _) in body.match_indices('/') {
+                if !complete.iter().any(|n| *n == name[..=i]) {
+                    complete.push(name[..=i].to_owned());
+                }
+            }
+            complete.push(name.clone());
+        }
+        let order = member_order(&complete);
+        let reordered: Vec<&String> = order.iter().map(|&i| &complete[i]).collect();
+        prop_assert_eq!(member_order(&reordered), (0..complete.len()).collect::<Vec<_>>());
     }
 
     #[test]

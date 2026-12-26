@@ -266,12 +266,12 @@ fn reorder_windows_at_group_boundaries() {
     d.add_dependency(a, c).unwrap();
     d.add_dependency(b, e).unwrap();
     let g = d.add_timeline_group(1, 2).unwrap();
-    assert_eq!(item_names(&d), ["Box1", "Group1", "Box4"]);
+    assert_eq!(item_names(&d), ["BoxPrimitive1", "Group1", "BoxPrimitive4"]);
     for (index, legal) in [(0, true), (1, true), (2, true), (3, false), (-1, false)] {
         assert_eq!(d.can_reorder(g, index).unwrap(), legal, "before {index}");
     }
     assert!(d.reorder(g, 0).unwrap());
-    assert_eq!(item_names(&d), ["Group1", "Box1", "Box4"]);
+    assert_eq!(item_names(&d), ["Group1", "BoxPrimitive1", "BoxPrimitive4"]);
 }
 
 #[test]
@@ -378,15 +378,15 @@ fn snapshots_and_groups_are_not_deletable_without_an_error() {
 // ------------------------------------------------------------------ parameters
 
 #[test]
-fn a_string_user_parameter_with_empty_units_keeps_a_length() {
+fn a_string_user_parameter_with_empty_units_is_kept_as_typed() {
     let mut d = Design::new_parametric();
     let a = d
         .add_user_parameter("a", &ValueInput::Expression("3".into()), "", "")
         .unwrap();
     assert_eq!(last_error().0, 0);
     assert_eq!(d.parameter_unit(a).unwrap(), "");
-    assert_eq!(d.parameter_expression(a).unwrap(), "3 mm");
-    assert!((d.parameter_value(a).unwrap() - 0.3).abs() < 1e-12);
+    assert_eq!(d.parameter_expression(a).unwrap(), "3");
+    assert_eq!(d.parameter_value(a).unwrap(), 3.0);
     let b = d
         .add_user_parameter("b", &ValueInput::Expression("true".into()), "", "")
         .unwrap();
@@ -428,13 +428,14 @@ fn the_parameter_counter_survives_a_type_switch() {
 }
 
 #[test]
-fn a_non_finite_expression_is_refused_and_dependents_keep_their_last_value() {
+fn a_failing_evaluation_keeps_the_last_good_value_everywhere() {
     let mut d = Design::new_parametric();
     let count = d.user_parameters().len();
+    // Creation with a unit evaluates the text: a division by zero is an expression error.
     let err = d
         .add_user_parameter("p", &ValueInput::Expression("1 mm / 0".into()), "mm", "")
         .unwrap_err();
-    assert_eq!(err.code().value(), 3);
+    assert_eq!(err.code().value(), 6);
     assert_eq!(d.user_parameters().len(), count);
     let p = d
         .add_user_parameter("p", &ValueInput::Real(2.0), "", "")
@@ -444,24 +445,27 @@ fn a_non_finite_expression_is_refused_and_dependents_keep_their_last_value() {
         .add_user_parameter("q", &ValueInput::Expression("10 mm / p".into()), "mm", "")
         .unwrap();
     assert!((d.parameter_value(q).unwrap() - 0.5).abs() < 1e-12);
-    // A direct non-finite edit is refused with code 3 and changes nothing.
-    assert_eq!(
-        d.set_parameter_expression(p, "1 / 0")
-            .unwrap_err()
-            .code()
-            .value(),
-        3
-    );
+    // The expression setter only parses: a division by zero is accepted, the text reads
+    // back, and the value stays the last good one.
+    assert!(d.set_parameter_expression(p, "1 / 0").unwrap());
+    assert_eq!(d.parameter_expression(p).unwrap(), "1 / 0");
+    assert_eq!(d.parameter_value(p).unwrap(), 2.0);
+    assert!((d.parameter_value(q).unwrap() - 0.5).abs() < 1e-12);
+    assert!(d.undo().unwrap());
     assert_eq!(d.parameter_expression(p).unwrap(), expression);
     let e = feature(&mut d, FeatureClass::Extrude, &["q"]);
     // An edit that leaves a dependent without a finite value succeeds; the dependent
     // keeps its last value and the feature stays healthy.
     assert!(d.set_parameter_expression(p, "0").unwrap());
     assert!((d.parameter_value(q).unwrap() - 0.5).abs() < 1e-12);
+    assert_eq!(d.parameter_expression(q).unwrap(), "10 mm / p");
     assert_eq!(
         d.health_state(e).unwrap(),
         HealthState::HealthyFeatureHealthState
     );
+    // The dependent recovers once it evaluates again.
+    assert!(d.set_parameter_expression(p, "4").unwrap());
+    assert!((d.parameter_value(q).unwrap() - 0.25).abs() < 1e-12);
 }
 
 #[test]
@@ -640,7 +644,8 @@ fn change_events_come_before_compute_events_and_failures_emit_nothing() {
         .add_user_parameter("p", &ValueInput::Expression("1 mm".into()), "mm", "")
         .unwrap();
     log.borrow_mut().clear();
-    assert!(d.set_parameter_expression(p, "1 mm / 0").is_err());
+    // A unit failure is refused before anything changes.
+    assert!(d.set_parameter_expression(p, "1 kg").is_err());
     assert!(log.borrow().is_empty());
 }
 
@@ -793,12 +798,15 @@ fn f3d_export_uses_only_private_records_in_the_current_grammar() {
     let manifest = doc.manifest().unwrap();
     assert_eq!(manifest.format_constant, 20);
     assert_eq!(manifest.build_stamp, 1234);
-    assert_eq!(manifest.format_words, Some([38, 0x2A4C_0040]));
+    assert_eq!(
+        manifest.build_version,
+        Some(cw_f3d::meta::BUILD_VERSION_2707)
+    );
     let active = doc.active_sub_asset().unwrap();
     let sub = active.manifest().unwrap();
     assert_eq!(sub.format_constant, 20);
     assert_eq!(sub.segments.len(), 1);
-    assert_eq!(sub.segments[0].folder(), "FusionDesignSegmentType1");
+    assert_eq!(sub.segment_folders(), ["FusionDesignSegmentType1"]);
     let design = active.design_in("FusionDesignSegmentType1").unwrap();
     for t in design.types() {
         assert_ne!(t.id.to_string(), cw_f3d::meta::BASE_ENTITY_TYPE);

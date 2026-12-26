@@ -241,6 +241,8 @@ pub enum Primitive {
         u: Vector2,
         /// Image y-axis on the sheet (full height, mm).
         v: Vector2,
+        /// The file name (no folder) the image was inserted from.
+        name: String,
     },
 }
 
@@ -269,11 +271,18 @@ impl Primitive {
                 }
                 t
             }
-            Primitive::Image { data, origin, u, v } => Primitive::Image {
+            Primitive::Image {
+                data,
+                origin,
+                u,
+                v,
+                name,
+            } => Primitive::Image {
                 data: data.clone(),
                 origin: f(*origin),
                 u: *u,
                 v: *v,
+                name: name.clone(),
             },
         }
     }
@@ -321,34 +330,62 @@ impl SheetPicture {
     }
 }
 
-/// Layer names used by the drawing.
+/// Layer names used by the drawing, as the product names them.
 pub mod layers {
-    /// Sheet border, zones.
-    pub const BORDER: &str = "Border";
-    /// Title block.
-    pub const TITLE_BLOCK: &str = "Titleblock";
-    /// Visible view geometry.
+    use crate::enums::DrawingStandardTypes;
+
+    /// Visible outer edges.
     pub const VISIBLE: &str = "Visible";
-    /// Hidden view geometry.
+    /// Visible tangent edges.
+    pub const VISIBLE_NARROW: &str = "Visible Narrow";
+    /// Hidden edges.
     pub const HIDDEN: &str = "Hidden";
-    /// Tangent edges.
-    pub const TANGENT: &str = "Tangent";
+    /// Hidden tangent edges.
+    pub const HIDDEN_NARROW: &str = "Hidden Narrow";
     /// Center marks and center lines.
-    pub const CENTER: &str = "Center";
+    pub const SMART_CENTERS: &str = "Smart Centers";
     /// View labels.
-    pub const LABELS: &str = "Labels";
+    pub const VIEW_LABELS: &str = "View Labels";
     /// Dimensions.
-    pub const DIMENSIONS: &str = "Dimensions";
-    /// Text blocks.
-    pub const TEXT: &str = "Text";
-    /// Drawing sketches and sketch symbols.
-    pub const SKETCH: &str = "Sketch";
-    /// Drawing symbols.
-    pub const SYMBOLS: &str = "Symbols";
-    /// Tables.
-    pub const TABLES: &str = "Tables";
-    /// Images.
-    pub const IMAGES: &str = "Images";
+    pub const DIMENSIONS: &str = "FD_Dimensions";
+    /// Plain texts.
+    pub const NOTES: &str = "Notes";
+    /// Drawing symbols with their leaders.
+    pub const SYMBOLS: &str = "GD&T Symbols";
+    /// Custom tables.
+    pub const CUSTOM_TABLES: &str = "Custom Tables";
+    /// Parts lists.
+    pub const PARTS_LISTS: &str = "Parts Lists";
+    /// Hole tables.
+    pub const HOLE_TABLES: &str = "Hole Tables";
+    /// The hole-table origin marker.
+    pub const ORIGIN_MARKER: &str = "Origin Marker";
+    /// Revision tables.
+    pub const REVISION_TABLES: &str = "Revision Tables";
+    /// Bend tables.
+    pub const BEND_TABLES: &str = "Bend Tables";
+    /// Configuration tables.
+    pub const CONFIGURATION_TABLES: &str = "Configuration Tables";
+    /// The current layer of a fresh drawing: images and placed sketch symbols.
+    pub const ZERO: &str = "0";
+
+    /// The border layer, spelled as the standard's template spells it.
+    #[must_use]
+    pub fn border(standard: DrawingStandardTypes) -> &'static str {
+        match standard {
+            DrawingStandardTypes::Iso => "BORDER",
+            DrawingStandardTypes::Asme => "Border",
+        }
+    }
+
+    /// The title-block layer, spelled as the standard's template spells it.
+    #[must_use]
+    pub fn title_block(standard: DrawingStandardTypes) -> &'static str {
+        match standard {
+            DrawingStandardTypes::Iso => "TITLEBLOCK",
+            DrawingStandardTypes::Asme => "Titleblock",
+        }
+    }
 }
 
 /// Builds strokes and text from the document settings.
@@ -488,6 +525,28 @@ impl Drawing {
         Ok(pic)
     }
 
+    /// The display list of a sheet without its views and images: the border, the title
+    /// block, sketches, texts, dimensions, tables and symbols. Nesting reads what these
+    /// occupy.
+    pub(crate) fn render_sheet_items(&self, sheet: SheetId) -> DrawingResult<SheetPicture> {
+        let s = self.sheet(sheet)?;
+        let mut pic = SheetPicture {
+            name: s.name.clone(),
+            width: s.paper_mm.0,
+            height: s.paper_mm.1,
+            layers: Vec::new(),
+        };
+        let painter = Painter::new(self);
+        self.render_border(sheet, &painter, &mut pic)?;
+        self.render_title_block(sheet, &painter, &mut pic)?;
+        self.render_sketches(sheet, &painter, &mut pic)?;
+        self.render_texts(sheet, &painter, &mut pic)?;
+        self.render_dimensions(sheet, &painter, &mut pic)?;
+        self.render_tables(sheet, &painter, &mut pic)?;
+        self.render_symbols(sheet, &painter, &mut pic)?;
+        Ok(pic)
+    }
+
     fn render_sketches(
         &self,
         sheet: SheetId,
@@ -501,16 +560,17 @@ impl Drawing {
                 .sketch_settings
                 .drawing_sketch,
         );
-        let shapes: Vec<Primitive> = self
-            .sheet_sketch_geometry(sheet)?
-            .into_iter()
-            .map(|geometry| Primitive::Shape {
-                geometry,
-                stroke: stroke.clone(),
-            })
-            .collect();
-        if !shapes.is_empty() {
-            pic.layer(layers::SKETCH).extend(shapes);
+        // Each sheet sketch on its own layer, named like the sketch; placed sketch
+        // symbols on their symbol's layer.
+        for (layer, geometry) in self.sheet_sketch_geometry(sheet)? {
+            if geometry.is_empty() {
+                continue;
+            }
+            pic.layer(&layer)
+                .extend(geometry.into_iter().map(|geometry| Primitive::Shape {
+                    geometry,
+                    stroke: stroke.clone(),
+                }));
         }
         Ok(())
     }
@@ -575,7 +635,7 @@ impl Drawing {
             }
         }
         if !out.is_empty() {
-            pic.layer(layers::TEXT).extend(out);
+            pic.layer(layers::NOTES).extend(out);
         }
         Ok(())
     }
@@ -587,6 +647,9 @@ impl Drawing {
         pic: &mut SheetPicture,
     ) -> DrawingResult<()> {
         let s = self.sheet(sheet)?;
+        if !s.bordered {
+            return Ok(());
+        }
         let b = &self.settings.border;
         let border = Stroke {
             width: b.line_width(),
@@ -595,7 +658,7 @@ impl Drawing {
             dash_scale: self.settings.line_width_settings.line_type_scale(),
         };
         let f = self.sheet_frame(sheet)?;
-        let out = pic.layer(layers::BORDER);
+        let out = pic.layer(layers::border(self.standard()));
         out.push(rect(f.frame_lo, f.frame_hi, &border));
         let thin = p.plain(LineWidthTypes::Thin, b.color);
         let (zh, zv) = s.zones;
@@ -813,7 +876,7 @@ impl Drawing {
                 })
             })
             .collect();
-        let out = pic.layer(layers::TITLE_BLOCK);
+        let out = pic.layer(layers::title_block(self.standard()));
         out.extend(out_lines);
         out.extend(texts);
         Ok(())
@@ -829,6 +892,7 @@ impl Drawing {
         let vs = &self.settings.view_settings;
         let visible = p.stroke(&vs.visible_outer_line);
         let hidden = p.stroke(&vs.hidden_line);
+        let hidden_narrow = p.stroke(&vs.hidden_line_narrow);
         let tangent = p.stroke(&vs.tangent_edge);
         let center = p.stroke(&vs.center_line_and_mark);
         let th = p.text_height();
@@ -839,12 +903,11 @@ impl Drawing {
                 if !c.visible && !shows_hidden {
                     continue;
                 }
-                let (layer, stroke) = if !c.visible {
-                    (layers::HIDDEN, &hidden)
-                } else if c.tangent {
-                    (layers::TANGENT, &tangent)
-                } else {
-                    (layers::VISIBLE, &visible)
+                let (layer, stroke) = match (c.visible, c.tangent) {
+                    (false, false) => (layers::HIDDEN, &hidden),
+                    (false, true) => (layers::HIDDEN_NARROW, &hidden_narrow),
+                    (true, true) => (layers::VISIBLE_NARROW, &tangent),
+                    (true, false) => (layers::VISIBLE, &visible),
                 };
                 let pieces = crate::render::apply_breaks(&c.geometry, breaks, v);
                 let out = pic.layer(layer);
@@ -855,7 +918,7 @@ impl Drawing {
                     });
                 }
             }
-            let out = pic.layer(layers::CENTER);
+            let out = pic.layer(layers::SMART_CENTERS);
             for (a, b) in &v.axis_lines {
                 out.push(line(v.break_map(*a), v.break_map(*b), &center));
             }
@@ -870,7 +933,7 @@ impl Drawing {
                     .view_label_color;
                 let pos = Point2::new(v.center.x, lo.y - 2.0 * th);
                 let scale = crate::title_block::format_scale(v.effective_scale);
-                let out = pic.layer(layers::LABELS);
+                let out = pic.layer(layers::VIEW_LABELS);
                 out.push(p.text(pos, th, 0.0, v.label.clone(), color, TextAnchor::Center));
                 out.push(p.text(
                     Point2::new(pos.x, pos.y - 1.6 * th),
@@ -900,21 +963,13 @@ impl Drawing {
                     .iter()
                     .find(|v| v.id == m.curve.view)
                     .map_or(m.center, |v| v.break_map(m.center));
-                let half = CENTER_MARK_CROSS_MM / 2.0;
-                let mut v = Vec::new();
-                for dir in [Vector2::X, Vector2::Y] {
-                    v.push(line(c - dir * half, c + dir * half, &solid));
-                    if m.radius >= half + CENTER_MARK_GAP_MM {
-                        let from = half + CENTER_MARK_GAP_MM;
-                        let to = m.radius + extension;
-                        v.push(line(c + dir * from, c + dir * to, &solid));
-                        v.push(line(c - dir * from, c - dir * to, &solid));
-                    }
-                }
-                v
+                crate::center_mark::mark_lines(c, m.radius, extension)
+                    .into_iter()
+                    .map(|(a, b)| line(a, b, &solid))
+                    .collect::<Vec<_>>()
             })
             .collect();
-        pic.layer(layers::CENTER).extend(out_marks);
+        pic.layer(layers::SMART_CENTERS).extend(out_marks);
         Ok(())
     }
 }
@@ -1031,7 +1086,7 @@ mod tests {
         let border = &pic
             .layers
             .iter()
-            .find(|l| l.name == layers::BORDER)
+            .find(|l| l.name == layers::border(DrawingStandardTypes::Iso))
             .unwrap()
             .primitives;
         // Frame, 7 + 7 vertical ticks, 5 + 5 horizontal ticks, 16 + 12 labels.
@@ -1061,7 +1116,7 @@ mod tests {
         let tb = &pic
             .layers
             .iter()
-            .find(|l| l.name == layers::TITLE_BLOCK)
+            .find(|l| l.name == layers::title_block(DrawingStandardTypes::Iso))
             .unwrap()
             .primitives;
         assert!(
@@ -1102,17 +1157,13 @@ mod tests {
         )
         .unwrap();
         let pic = d.render_sheet(s).unwrap();
-        let text = &pic.layers.iter().find(|l| l.name == layers::TEXT).unwrap();
+        let text = &pic.layers.iter().find(|l| l.name == layers::NOTES).unwrap();
         assert!(
             text.primitives
                 .iter()
                 .any(|p| matches!(p, Primitive::Text { text, .. } if text == "NOTE"))
         );
-        let sketch = &pic
-            .layers
-            .iter()
-            .find(|l| l.name == layers::SKETCH)
-            .unwrap();
+        let sketch = &pic.layers.iter().find(|l| l.name == "Sketch1").unwrap();
         assert!(matches!(
             sketch.primitives[0],
             Primitive::Shape {

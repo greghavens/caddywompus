@@ -3,24 +3,41 @@
 /// Implements the constructor, accessors and the curve evaluator of a line segment type with
 /// fields `start` and `end`, parameterised as `start + t·(end − start)` over `[0, 1]`.
 macro_rules! segment_common {
-    ($T:ident, $P:ident, $V:ident, $M:ident, $affine:path, $curve_type:expr, $CT:ty) => {
+    ($T:ident, $P:ident, $V:ident, $M:ident, $curve_type:expr, $CT:ty) => {
         impl $T {
             /// Creates the segment from `start_point` (parameter 0) to `end_point`
-            /// (parameter 1).
+            /// (parameter 1). Any points are accepted: equal points give a segment of zero
+            /// length whose every parameter is the start point, and non-finite coordinates are
+            /// stored as given.
             ///
             /// # Errors
-            /// `argument endPoint is invalid` when the points coincide under the global point
-            /// tolerance or a coordinate is not finite (see
-            /// [`line_points_are_valid`](crate::conventions::line_points_are_valid)).
+            /// None; the `Result` keeps the factory shape.
             #[inline]
             pub fn create(start_point: $P, end_point: $P) -> Result<Self, GeomError> {
-                if !line_points_are_valid(start_point, end_point) {
-                    return invalid("argument endPoint is invalid");
-                }
                 Ok(Self {
                     start: start_point,
                     end: end_point,
                 })
+            }
+
+            /// Creates the segment only when it has a direction: finite end points that do
+            /// not coincide under the global point tolerance. For callers that build edges
+            /// and need a segment of positive length; [`create`](Self::create) accepts any
+            /// points.
+            ///
+            /// # Errors
+            /// `argument endPoint is invalid` when a coordinate is not finite or the points
+            /// coincide under the global point tolerance.
+            #[inline]
+            pub fn create_proper(start_point: $P, end_point: $P) -> Result<Self, GeomError> {
+                use crate::conventions::PointLike;
+                if !start_point.finite()
+                    || !end_point.finite()
+                    || start_point.equal_under_global(end_point)
+                {
+                    return crate::error::invalid("argument endPoint is invalid");
+                }
+                Self::create(start_point, end_point)
             }
 
             /// The curve type.
@@ -44,28 +61,20 @@ macro_rules! segment_common {
                 self.end
             }
 
-            /// Replaces the start point.
+            /// Replaces the start point (any point is accepted).
             ///
             /// # Errors
-            /// `argument value is invalid` when the new start coincides with the end point or is
-            /// not finite; the segment is unchanged.
+            /// None; the `Result` keeps the setter shape.
             pub fn set_start_point(&mut self, value: $P) -> Result<(), GeomError> {
-                if !line_points_are_valid(value, self.end) {
-                    return invalid("argument value is invalid");
-                }
                 self.start = value;
                 Ok(())
             }
 
-            /// Replaces the end point.
+            /// Replaces the end point (any point is accepted).
             ///
             /// # Errors
-            /// `argument value is invalid` when the new end coincides with the start point or is
-            /// not finite; the segment is unchanged.
+            /// None; the `Result` keeps the setter shape.
             pub fn set_end_point(&mut self, value: $P) -> Result<(), GeomError> {
-                if !line_points_are_valid(self.start, value) {
-                    return invalid("argument value is invalid");
-                }
                 self.end = value;
                 Ok(())
             }
@@ -80,7 +89,7 @@ macro_rules! segment_common {
             /// Replaces the whole definition (same rules as [`create`](Self::create)).
             ///
             /// # Errors
-            /// As [`create`](Self::create); the segment is unchanged on error.
+            /// None; the `Result` keeps the setter shape.
             pub fn set(&mut self, start_point: $P, end_point: $P) -> Result<(), GeomError> {
                 *self = Self::create(start_point, end_point)?;
                 Ok(())
@@ -110,20 +119,14 @@ macro_rules! segment_common {
                 self.direction().length()
             }
 
-            /// Applies an affine transform to both end points.
+            /// Maps both end points through the full matrix (with the perspective divide);
+            /// any matrix is accepted.
             ///
             /// # Errors
-            /// `argument matrix is invalid` when the matrix is not affine or not finite, or maps
-            /// the end points onto each other; the segment is unchanged.
+            /// None; the `Result` keeps the transform shape.
             pub fn transform_by(&mut self, matrix: &$M) -> Result<(), GeomError> {
-                $affine(matrix)?;
-                let s = matrix.transform_point(self.start);
-                let e = matrix.transform_point(self.end);
-                if !line_points_are_valid(s, e) {
-                    return invalid(crate::util::MATRIX_MESSAGE);
-                }
-                self.start = s;
-                self.end = e;
+                self.start = matrix.transform_point(self.start);
+                self.end = matrix.transform_point(self.end);
                 Ok(())
             }
         }
@@ -137,16 +140,17 @@ macro_rules! segment_common {
                 Interval::new(0.0, 1.0)
             }
 
+            /// Point and derivatives at `t` as given: `start + t·(end − start)`, extrapolated
+            /// outside `[0, 1]`. The end point is returned exactly at `t = 1`
+            /// (`start + 1·(end − start)` can round away from it when the coordinates differ
+            /// greatly in magnitude).
             #[inline]
             fn evaluate(
                 &self,
                 t: f64,
                 order: usize,
             ) -> Result<CurveDerivatives<$P, $V>, EvalError> {
-                check_parameter(Interval::new(0.0, 1.0), None, t)?;
                 let d = self.end - self.start;
-                // The end point is returned exactly (`start + 1·(end − start)` can round away
-                // from it when the coordinates differ greatly in magnitude).
                 let p = if t == 1.0 {
                     self.end
                 } else {
@@ -160,54 +164,60 @@ macro_rules! segment_common {
             }
 
             /// Parameter of the closest point of the segment (the projection, clamped to
-            /// `[0, 1]`).
+            /// `[0, 1]`; 0 for a segment of zero length, whose every point is the start).
             #[inline]
             fn parameter_at_point(&self, point: $P) -> Result<f64, EvalError> {
                 let d = self.end - self.start;
-                let t = (point - self.start).dot(d) / d.length_squared();
+                let l2 = d.length_squared();
+                if l2 == 0.0 {
+                    let q = point - self.start;
+                    return if q.dot(q).is_nan() {
+                        Err(EvalError::NonFinite)
+                    } else {
+                        Ok(0.0)
+                    };
+                }
+                let t = (point - self.start).dot(d) / l2;
                 if t.is_nan() {
                     return Err(EvalError::NonFinite);
                 }
                 Ok(t.clamp(0.0, 1.0))
             }
 
+            /// The segment rule ([`segment_parameter_valid`]): a parameter outside `[0, 1]`
+            /// is accepted while its point lies within the equal-point tolerance of either
+            /// end point.
             #[inline]
-            fn length_between(&self, from: f64, to: f64) -> Result<f64, EvalError> {
-                let r = Interval::new(0.0, 1.0);
-                check_parameter(r, None, from)?;
-                check_parameter(r, None, to)?;
-                Ok((to - from).abs() * self.length())
+            fn validate_parameter(&self, t: f64) -> Result<(), EvalError> {
+                let at_t = self.start + (self.end - self.start) * t;
+                if segment_parameter_valid(t, at_t, self.start, self.end) {
+                    Ok(())
+                } else {
+                    Err(EvalError::ParameterOutOfRange { parameter: t })
+                }
             }
 
-            fn parameter_at_length(&self, from: f64, length: f64) -> Result<f64, EvalError> {
-                if !length.is_finite() {
-                    return Err(EvalError::NonFinite);
-                }
-                let r = Interval::new(0.0, 1.0);
-                check_parameter(r, None, from)?;
-                let t = from + length / self.length();
-                check_parameter(r, None, t)?;
-                Ok(t.clamp(0.0, 1.0))
+            /// The chord distance between the two parameters' points, never negative
+            /// ([`numeric::line_length`]).
+            #[inline]
+            fn raw_length_between(&self, from: f64, to: f64) -> Result<f64, EvalError> {
+                Ok(numeric::line_length(
+                    self.start,
+                    self.end - self.start,
+                    from,
+                    to,
+                ))
             }
 
-            fn strokes(
-                &self,
-                from: f64,
-                to: f64,
-                tolerance: f64,
-                out: &mut Vec<$P>,
-            ) -> Result<(), EvalError> {
-                if tolerance.is_nan() || tolerance <= 0.0 {
-                    return Err(EvalError::InvalidTolerance);
-                }
-                let a = self.point_at(from)?;
-                let b = self.point_at(to)?;
-                out.clear();
-                out.push(a);
-                if from != to {
-                    out.push(b);
-                }
-                Ok(())
+            /// `from + length / |end − start|`, extrapolated past either end
+            /// ([`numeric::line_parameter_at_length`]).
+            #[inline]
+            fn raw_parameter_at_length(&self, from: f64, length: f64) -> Result<f64, EvalError> {
+                Ok(numeric::line_parameter_at_length(
+                    from,
+                    length,
+                    self.length(),
+                ))
             }
         }
     };

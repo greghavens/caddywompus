@@ -5,27 +5,28 @@
 //! 1. The **global geometric tolerance** ([`Tolerance::GLOBAL`]): an equal-point tolerance of
 //!    `1e-10` cm and an equal-vector tolerance of `1e-12`. Every transient-geometry predicate
 //!    (point and vector `is_equal_to`, `is_parallel_to`, `is_perpendicular_to`, zero-length
-//!    tests, vector normalisation, matrix comparison) uses this pair; the shared dependency
-//!    is cw-math's own. Parity with Fusion is confirmed at the outcome level (UNCERTAIN.md
-//!    item 1): the values are `1e-10`/`1e-12` and never change at run time.
-//! 2. The **modelling-kernel tolerances** ([`kernel`], cw-math's own settings): `resabs`
-//!    (absolute positional tolerance, `1e-6` cm by default, per thread), `resnor`
-//!    (normal/angular tolerance and relative zero, `1e-10`, process-wide), `resfit` (fitting
-//!    tolerance, `1e-3`) and `resmch` (machine-level zero, `1e-11`). These are used by B-Rep
+//!    tests, vector normalisation, matrix comparison) uses this pair. The values are
+//!    `1e-10`/`1e-12` and never change at run time.
+//! 2. The **modelling-kernel tolerances** ([`kernel`]): `resabs` (absolute positional
+//!    tolerance, `1e-6` cm, per thread, overridden only for the duration of a modelling
+//!    operation through [`kernel::ResabsGuard`]), `resnor` (normal/angular tolerance and
+//!    relative zero, `1e-10`, fixed), `resfit` (fitting tolerance, `1e-3`) and `resmch`
+//!    (machine-level zero, `1e-11`). These are used by B-Rep
 //!    modelling operations, not by the transient value types.
 //!
-//! Fusion's documented application "point tolerance" is `1e-6` cm
-//! ([`APPLICATION_POINT_TOLERANCE`]); the accessors and storage lifetimes behind
-//! [`application_point_tolerance`] are cw-math's own. It is *not* what the transient
-//! predicates use.
+//! The application point tolerance is `1e-6` cm and the application vector-angle tolerance
+//! `1e-10` ([`application_point_tolerance`], [`application_vector_angle_tolerance`]). They
+//! report the kernel's default resolutions and never change: a temporary kernel override is
+//! not visible through them. They are *not* what the transient predicates use.
 
 /// A pair of tolerances used by geometric predicates.
 ///
 /// - `equal_point` is a distance (cm): two points are equal when the squared distance between
 ///   them is at most `equal_point²`.
 /// - `equal_vector` is dimensionless for unit vectors and a length for general vectors: two
-///   vectors are equal when the length of their difference is at most `equal_vector`; a vector
-///   is zero-length when its length is at most `equal_vector`.
+///   vectors are equal when the squared length of their difference is at most
+///   `equal_vector²`; a vector is zero-length when its squared length is at most
+///   `equal_vector²`. No square root is taken in either test.
 ///
 /// All comparisons are inclusive (`<=`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,12 +43,8 @@ impl Tolerance {
     /// Default equal-vector tolerance of the global geometric tolerance: `1e-12`.
     pub const DEFAULT_EQUAL_VECTOR: f64 = 1e-12;
 
-    /// The global geometric tolerance used by every transient-geometry predicate.
-    ///
-    /// Confirmed against the reference evidence (UNCERTAIN.md item 1): the reference equal-point
-    /// tolerance is 1e-10 and the equal-vector tolerance is 1e-12, and neither changes at run
-    /// time. This constant
-    /// is the single place to change if that ever diverges.
+    /// The global geometric tolerance used by every transient-geometry predicate: equal point
+    /// `1e-10`, equal vector `1e-12`. Neither value changes at run time.
     pub const GLOBAL: Tolerance = Tolerance {
         equal_point: Self::DEFAULT_EQUAL_POINT,
         equal_vector: Self::DEFAULT_EQUAL_VECTOR,
@@ -83,42 +80,36 @@ impl Default for Tolerance {
     }
 }
 
-/// Fusion's documented application point tolerance: `1e-6` cm. The live value is
-/// [`application_point_tolerance`], served by cw-math's thread-local `resabs` storage
-/// (default [`kernel::RESABS_DEFAULT`]).
+/// The application point tolerance: `1e-6` cm, the kernel's default `resabs`
+/// ([`kernel::RESABS_DEFAULT`]).
 pub const APPLICATION_POINT_TOLERANCE: f64 = 1e-6;
 
-/// Fusion's application-point tolerance (cm), implemented by cw-math's thread-local kernel
-/// `resabs` accessor.
-///
-/// `1e-6` unless the thread changed it with [`kernel::set_resabs`].
+/// The application point tolerance (cm): always `1e-6`, also while a
+/// [`kernel::ResabsGuard`] is active.
 #[inline]
 #[must_use]
 pub fn application_point_tolerance() -> f64 {
-    kernel::resabs()
+    APPLICATION_POINT_TOLERANCE
 }
 
-/// Fusion's vector-angle tolerance (radians), implemented by cw-math's process-wide kernel
-/// `resnor` accessor.
-///
-/// `1e-10` unless changed with [`kernel::set_resnor`].
+/// The application vector-angle tolerance (radians): always `1e-10`, the kernel `resnor`.
 #[inline]
 #[must_use]
 pub fn application_vector_angle_tolerance() -> f64 {
-    kernel::resnor()
+    kernel::RESNOR_DEFAULT
 }
 
 /// Modelling-kernel tolerances.
 ///
-/// - `resabs` is per thread and settable; it defaults to `1e-6` cm (10 nm).
-/// - `resnor` is process-wide and settable; it defaults to `1e-10`.
+/// - `resabs` is per thread; it is `1e-6` cm (10 nm) except while a [`ResabsGuard`] created on
+///   that thread is alive.
+/// - `resnor` is fixed at `1e-10`.
 /// - `resfit` (`1e-3`) and `resmch` (`1e-11`) are constants.
 ///
 /// The squares are computed from the current value (`value * value`).
 pub mod kernel {
     use std::cell::Cell;
     use std::marker::PhantomData;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     /// Default absolute positional tolerance (cm).
     pub const RESABS_DEFAULT: f64 = 1e-6;
@@ -132,8 +123,6 @@ pub mod kernel {
     thread_local! {
         static RESABS: Cell<f64> = const { Cell::new(RESABS_DEFAULT) };
     }
-
-    static RESNOR_BITS: AtomicU64 = AtomicU64::new(RESNOR_DEFAULT.to_bits());
 
     /// Current absolute positional tolerance of the calling thread.
     #[inline]
@@ -151,31 +140,26 @@ pub mod kernel {
     }
 
     /// Sets the absolute positional tolerance of the calling thread and returns the previous
-    /// value. Other threads are not affected.
+    /// value. Other threads are not affected. Only [`ResabsGuard`] calls it, so every change is
+    /// undone when its scope ends.
     #[inline]
-    pub fn set_resabs(value: f64) -> f64 {
+    fn set_resabs(value: f64) -> f64 {
         RESABS.with(|c| c.replace(value))
     }
 
-    /// Current process-wide normal/angular tolerance.
+    /// The normal/angular tolerance: always [`RESNOR_DEFAULT`].
     #[inline]
     #[must_use]
-    pub fn resnor() -> f64 {
-        f64::from_bits(RESNOR_BITS.load(Ordering::Relaxed))
+    pub const fn resnor() -> f64 {
+        RESNOR_DEFAULT
     }
 
     /// Square of [`resnor`].
     #[inline]
     #[must_use]
-    pub fn resnor_squared() -> f64 {
+    pub const fn resnor_squared() -> f64 {
         let r = resnor();
         r * r
-    }
-
-    /// Sets the process-wide normal/angular tolerance and returns the previous value.
-    #[inline]
-    pub fn set_resnor(value: f64) -> f64 {
-        f64::from_bits(RESNOR_BITS.swap(value.to_bits(), Ordering::Relaxed))
     }
 
     /// Fitting tolerance.
@@ -234,6 +218,14 @@ mod tests {
     fn global_tolerance_values() {
         assert_eq!(Tolerance::GLOBAL.equal_point, 1e-10);
         assert_eq!(Tolerance::GLOBAL.equal_vector, 1e-12);
+        assert_eq!(
+            Tolerance::GLOBAL.equal_point.to_bits(),
+            0x3DDB_7CDF_D9D7_BDBB
+        );
+        assert_eq!(
+            Tolerance::GLOBAL.equal_vector.to_bits(),
+            0x3D71_9799_812D_EA11
+        );
         assert_eq!(Tolerance::default(), Tolerance::GLOBAL);
         assert_eq!(Tolerance::with_equal_point(0.5), Tolerance::new(0.5, 1e-12));
     }
@@ -250,9 +242,17 @@ mod tests {
     }
 
     #[test]
-    fn application_point_tolerance_follows_thread_resabs() {
+    fn application_tolerances_ignore_a_kernel_override() {
         let _g = ResabsGuard::new(1e-4);
-        assert_eq!(application_point_tolerance(), 1e-4);
+        assert_eq!(resabs(), 1e-4);
+        assert_eq!(
+            application_point_tolerance().to_bits(),
+            0x3EB0_C6F7_A0B5_ED8D
+        );
+        assert_eq!(
+            application_vector_angle_tolerance().to_bits(),
+            0x3DDB_7CDF_D9D7_BDBB
+        );
     }
 
     #[test]
@@ -267,12 +267,9 @@ mod tests {
     }
 
     #[test]
-    fn resnor_set_and_restore() {
-        let old = set_resnor(1e-9);
-        assert_eq!(resnor(), 1e-9);
-        assert_eq!(resnor_squared(), 1e-9 * 1e-9);
-        assert_eq!(application_vector_angle_tolerance(), 1e-9);
-        set_resnor(old);
-        assert_eq!(resnor(), old);
+    fn resnor_is_fixed() {
+        assert_eq!(resnor(), 1e-10);
+        assert_eq!(resnor_squared(), 1e-10 * 1e-10);
+        assert_eq!(application_vector_angle_tolerance(), 1e-10);
     }
 }

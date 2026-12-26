@@ -78,6 +78,8 @@ pub enum BulbTarget {
     Body(u64, u32),
     /// A browser group, by group index.
     Group(u64),
+    /// A construction entity, by index.
+    Construction(u64),
 }
 
 /// Something a browser group holds, by design-local indices.
@@ -170,6 +172,7 @@ pub struct ComponentTree {
 }
 
 /// One operation of a transaction.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Op {
     /// Switch the design type (parametric to direct deletes the history).
@@ -208,6 +211,9 @@ pub enum Op {
     },
     /// Add a sketch, with an optional explicit name.
     AddSketch(Option<String>),
+    /// Attach geometric inputs to the feature entry just added (the entry before the
+    /// marker).
+    AttachGeometry(crate::geometry::FeatureGeometry),
     /// Add a dimension parameter to a sketch entry.
     AddSketchDimension {
         /// The sketch entry index.
@@ -236,6 +242,10 @@ pub enum Op {
         /// The new component's colour.
         #[serde(default)]
         color: Option<Color>,
+        /// Whether the new occurrence is grounded to its parent (the
+        /// first-component preference, decided when the request was made).
+        #[serde(default)]
+        ground_to_parent: bool,
     },
     /// Rename a component (a name used by another component is made unique).
     SetComponentName(u64, String),
@@ -389,6 +399,32 @@ pub enum Op {
     SetParameterFavorite(u64, bool),
     /// Delete a parameter.
     DeleteParameter(u64),
+    /// A construction operation.
+    Construction(crate::construction::record::ConstructionOp),
+    /// An analysis operation.
+    Analysis(crate::analyses::AnalysisOp),
+    /// A material, appearance or rule assignment.
+    Asset(crate::assets::AssetOp),
+    /// A configuration-table operation.
+    Config(crate::configurations::apply::ConfigOp),
+    /// A contact-set operation.
+    Contact(crate::assemblies::contact::ContactOp),
+    /// An attribute operation.
+    Attribute(crate::attributes::AttributeOp),
+    /// A joint-origin, joint, rigid-group, motion-link or tangent-relationship operation.
+    Assembly(crate::assemblies::record::AssemblyOp),
+    /// Bodies without history added to a component of a direct design, each with its
+    /// solid (the interference bodies `createBodies` makes).
+    AddSolidBodies(u64, Vec<crate::properties::solid::BodySolid>),
+    /// Bodies without history added to a component of a direct design, each with its
+    /// convex pieces or its exact B-Rep body, in order.
+    AddDirectBodies(u64, Vec<crate::properties::brep::DirectSolid>),
+    /// A sketch-geometry operation.
+    Sketch(crate::sketch_geometry::SketchOp),
+    /// A fillet or chamfer definition operation.
+    Blend(crate::blends::BlendOp),
+    /// A selection-set operation.
+    SelectionSet(crate::selection_sets::SelectionSetOp),
 }
 
 /// Serializes an `f32` as its bit pattern.

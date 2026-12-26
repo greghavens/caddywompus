@@ -237,6 +237,11 @@ pub trait AssemblyView {
     /// The bounding block of the occurrence's geometry in world space, or `None` when it has
     /// no geometry.
     fn bounding_block(&self, path: &OccurrencePath) -> Option<BoundingBlock>;
+    /// The design's active camera (its default camera parameters), or `None` when the design
+    /// has no active camera.
+    fn active_camera(&self) -> Option<crate::animation::CameraPose>;
+    /// The design visibility of an annotation.
+    fn original_annotation_visibility(&self, annotation: u64) -> bool;
 }
 
 /// One occurrence of a [`StaticAssembly`].
@@ -257,6 +262,10 @@ pub struct StaticOccurrence {
 pub struct StaticAssembly {
     occurrences: BTreeMap<OccurrencePath, StaticOccurrence>,
     order: BTreeMap<OccurrencePath, Vec<OccurrencePath>>,
+    /// The active camera, `None` for a design without one.
+    pub camera: Option<crate::animation::CameraPose>,
+    /// Annotations that are hidden in the design (every other annotation is shown).
+    pub hidden_annotations: Vec<u64>,
 }
 
 impl StaticAssembly {
@@ -306,6 +315,14 @@ impl StaticAssembly {
 }
 
 impl AssemblyView for StaticAssembly {
+    fn active_camera(&self) -> Option<crate::animation::CameraPose> {
+        self.camera
+    }
+
+    fn original_annotation_visibility(&self, annotation: u64) -> bool {
+        !self.hidden_annotations.contains(&annotation)
+    }
+
     fn resolves(&self, path: &OccurrencePath) -> bool {
         self.occurrences.contains_key(path)
     }

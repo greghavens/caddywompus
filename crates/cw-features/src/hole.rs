@@ -67,22 +67,20 @@ pub struct HoleState {
     /// fit — the info carries the hole as its owner), `None` unless the tap type
     /// is [`HoleTapType::Clearance`].
     pub clearance: Option<ClearanceHoleInfo>,
-    /// The stored tapped record (§6.2 `setToTappedHole`: the fastener key and
-    /// thread designation), `None` unless the tap type is [`HoleTapType::Tapped`]
-    /// or [`HoleTapType::TaperTapped`]. The full thread model (the hidden
-    /// `ThreadFeature`) lands with §14.
+    /// The stored tapped record (§6.2 `setToTappedHole`: the resolved thread
+    /// information), `None` unless the tap type is [`HoleTapType::Tapped`] or
+    /// [`HoleTapType::TaperTapped`]. The hidden thread copies it at creation.
     pub tapped: Option<TappedRecord>,
     /// The hole type (§6.3): Simple, Counterbore or Countersink.
     pub hole_type: HoleTypes,
-    /// The counterbore head parameters (§6.3: the on-demand `CBDepth`/
-    /// `CBDiameter` roles, U-GEN4/B): the stored parameter ids, `None` until
-    /// the conversion path lands them — the compute layer skips the
-    /// counterbore frustum while they are absent (`UNCERTAIN.md` CF-39).
+    /// The counterbore head parameters (§6.3: the `CBDepth`/`CBDiameter`
+    /// roles the counterbore factory's values create at `add`); `None` on a
+    /// hole of another shape.
     pub cb_depth: Option<ParamId>,
     pub cb_diameter: Option<ParamId>,
-    /// The countersink head parameters (§6.3: the on-demand `CSDiameter`/
-    /// `CSAngle` roles): the stored parameter ids, `None` until the
-    /// conversion path lands them (CF-39).
+    /// The countersink head parameters (§6.3: the `CSDiameter`/`CSAngle`
+    /// roles the countersink factory's values create at `add`); `None` on a
+    /// hole of another shape.
     pub cs_diameter: Option<ParamId>,
     pub cs_angle: Option<ParamId>,
     /// The stored position definition (§6.3, §6.4): null when the hole has none.
@@ -185,11 +183,9 @@ pub fn redefine_hole_clearance_info(
     state.tap_type = HoleTapType::Clearance;
     state.clearance = Some(info);
 
-    // The edit re-executes with its own undo label (§1.6: after the gate, the
-    // setter rebuilds an input from the feature, applies the change to it and
-    // re-executes it as an edit request with its own undo label). The exact label
-    // text is a capture item (UNCERTAIN.md, CF-23).
-    component.record_undo_label("redefine hole clearance info");
+    // The edit re-executes as one request whose undo label means "make this a
+    // clearance hole" (distinct from the label of the `setToClearanceHole` setter).
+    component.record_undo_label("Make clearance hole");
     Ok(true)
 }
 
@@ -447,7 +443,7 @@ pub struct HoleFeatureInput {
     hole_type: HoleTypes,
     /// The fastener key set by `setToClearanceHole`, `None` until set.
     clearance: Option<ClearanceHoleInfo>,
-    /// The fastener key + tap record set by `setToTappedHole`, `None` until set.
+    /// The thread information set by `setToTappedHole`, `None` until set.
     tapped: Option<TappedRecord>,
     /// The position definition, `None` until a position setter runs.
     position: Option<HolePositionDefinition>,
@@ -460,6 +456,13 @@ pub struct HoleFeatureInput {
     extent: Option<ExtentDefinition>,
     /// The tip angle (radians), real by default (§6.2: 118°).
     tip_angle: ValueInput,
+    /// The stored depth: the distance extent's value, or the 1.0 cm seed a
+    /// through-all or face-target extent leaves when none is stored.
+    depth: Option<ValueInput>,
+    /// The counterbore diameter and depth `createCounterboreInput` stores.
+    counterbore: Option<(ValueInput, ValueInput)>,
+    /// The countersink diameter and angle `createCountersinkInput` stores.
+    countersink: Option<(ValueInput, ValueInput)>,
     /// `isDefaultDirection`: true from the constructor (U-HO6).
     is_default_direction: bool,
     /// `isModeled`: false from the constructor (§6.2).
@@ -477,15 +480,13 @@ pub struct HoleFeatureInput {
     pub creation_occurrence: Option<u32>,
 }
 
-/// The tapped record (§6.2 `setToTappedHole`): the fastener key plus the thread
-/// type and designation. The size is carried as the fastener key's size; the
-/// designation resolution happens at creation (§14).
+/// The tapped record (§6.2 `setToTappedHole`): the thread information the
+/// call was given, already resolved against the thread tables (family, size,
+/// designation and class). The hole's hidden thread copies it at creation.
 #[derive(Clone, Debug)]
 pub struct TappedRecord {
-    /// The fastener standard + fastener type + size key.
-    pub key: String,
-    /// The thread designation string (e.g. "M6x1.0").
-    pub designation: String,
+    /// The resolved thread information.
+    pub info: crate::thread::ThreadInfo,
 }
 
 impl HoleFeatureInput {
@@ -502,6 +503,9 @@ impl HoleFeatureInput {
             diameter: None,
             extent: None,
             tip_angle: ValueInput::Real(HOLE_DEFAULT_TIP_ANGLE),
+            depth: None,
+            counterbore: None,
+            countersink: None,
             is_default_direction: true,
             is_modeled: false,
             is_full_length: false,
@@ -526,30 +530,43 @@ impl HoleFeatureInput {
         Ok(input)
     }
 
-    /// `createCounterboreInput(holeDiameter, ...)`: a counterbored-hole input
-    /// (§6.1). The counterbore parameters (`CBDepth`/`CBDiameter`) are on-demand
-    /// roles allocated when the type converts (§6.3, U-GEN4/B); the input only
-    /// carries the hole diameter here.
+    /// `createCounterboreInput(holeDiameter, counterboreDiameter, counterboreDepth)`
+    /// (§6.1): the arguments are checked for null in that order (code 3) and all three
+    /// are stored; `add` creates the counterbore parameters from them.
     pub fn create_counterbore_input(
-        diameter: ValueInput,
+        diameter: Option<ValueInput>,
+        counterbore_diameter: Option<ValueInput>,
+        counterbore_depth: Option<ValueInput>,
         design_parametric: bool,
     ) -> Result<Self, FeatureError> {
+        let diameter = diameter.ok_or(FeatureError::NullArgument("holeDiameter"))?;
+        let cb_diameter =
+            counterbore_diameter.ok_or(FeatureError::NullArgument("counterboreDiameter"))?;
+        let cb_depth = counterbore_depth.ok_or(FeatureError::NullArgument("counterboreDepth"))?;
         let mut input = Self::new(design_parametric);
         input.hole_type = HoleTypes::CounterboreHoleType;
         input.set_diameter(diameter)?;
+        input.counterbore = Some((cb_diameter, cb_depth));
         Ok(input)
     }
 
-    /// `createCountersinkInput(holeDiameter, ...)`: a countersunk-hole input
-    /// (§6.1). The countersink parameters (`CSDiameter`/`CSAngle`) are on-demand
-    /// roles; the angle real is in **radians** (§6.1, U-HO7).
+    /// `createCountersinkInput(holeDiameter, countersinkDiameter, countersinkAngle)`
+    /// (§6.1): the arguments are checked for null in that order (code 3) and all three
+    /// are stored; `add` creates the countersink parameters from them.
     pub fn create_countersink_input(
-        diameter: ValueInput,
+        diameter: Option<ValueInput>,
+        countersink_diameter: Option<ValueInput>,
+        countersink_angle: Option<ValueInput>,
         design_parametric: bool,
     ) -> Result<Self, FeatureError> {
+        let diameter = diameter.ok_or(FeatureError::NullArgument("holeDiameter"))?;
+        let cs_diameter =
+            countersink_diameter.ok_or(FeatureError::NullArgument("countersinkDiameter"))?;
+        let cs_angle = countersink_angle.ok_or(FeatureError::NullArgument("countersinkAngle"))?;
         let mut input = Self::new(design_parametric);
         input.hole_type = HoleTypes::CountersinkHoleType;
         input.set_diameter(diameter)?;
+        input.countersink = Some((cs_diameter, cs_angle));
         Ok(input)
     }
 
@@ -589,13 +606,12 @@ impl HoleFeatureInput {
         Ok(())
     }
 
-    /// `fastenerStandard`/`fastenerType`/`fastenerSize`: the tap-specific key of
-    /// the clearance or tapped record. Getters return `None` when the corresponding
-    /// tap record is absent.
+    /// `fastenerStandard`: the standard of the stored clearance info; `None`
+    /// when the input carries no clearance info (a tapped hole records thread
+    /// information, not a fastener key).
     #[must_use]
     pub fn fastener_standard(&self) -> Option<&str> {
-        self.tap_record()
-            .map(|r| r.key.split(':').next().unwrap_or(""))
+        self.clearance.as_ref().map(ClearanceHoleInfo::standard)
     }
 
     /// `setToClearanceHole(info)` (§6.2): stores the info, drops the tapped
@@ -608,22 +624,31 @@ impl HoleFeatureInput {
         Ok(())
     }
 
-    /// `setToTappedHole(key, designation)` (§6.2): stores the tapped record,
-    /// drops the clearance info.
+    /// `setToTappedHole(threadInfo)` (§6.2): a missing info fails with code 3.
+    /// Otherwise the call drops the clearance info and stores the thread
+    /// information; the tap type becomes [`HoleTapType::TaperTapped`] for a
+    /// tapered info and [`HoleTapType::Tapped`] otherwise. A tapered info also
+    /// forces full length on and modelling off, and drops any stored thread
+    /// length and offset.
     pub fn set_to_tapped_hole(
         &mut self,
-        key: impl Into<String>,
-        designation: impl Into<String>,
+        info: Option<&crate::thread::ThreadInfo>,
     ) -> Result<(), FeatureError> {
+        let info = info.ok_or(FeatureError::NullArgument("threadInfo"))?;
         self.clearance = None;
-        self.tap_type = HoleTapType::Tapped;
-        self.tapped = Some(TappedRecord {
-            key: key.into(),
-            designation: designation.into(),
-        });
-        // §6.2: tapered tapped holes force the full-length flag (U-HO9); the
-        // plain tapped hole keeps it. The tapered distinction rides on the
-        // designation resolution at creation; until then the flag is untouched.
+        let tapered = info.is_tapered();
+        self.tap_type = if tapered {
+            HoleTapType::TaperTapped
+        } else {
+            HoleTapType::Tapped
+        };
+        if tapered {
+            self.is_full_length = true;
+            self.is_modeled = false;
+            self.thread_length = None;
+            self.thread_offset = None;
+        }
+        self.tapped = Some(TappedRecord { info: info.clone() });
         Ok(())
     }
 
@@ -633,10 +658,6 @@ impl HoleFeatureInput {
         self.tapped = None;
         self.tap_type = HoleTapType::Simple;
         Ok(())
-    }
-
-    fn tap_record(&self) -> Option<&TappedRecord> {
-        self.tapped.as_ref()
     }
 
     /// `setPositionOnEdge` and friends: the position setters store the given
@@ -716,43 +737,70 @@ impl HoleFeatureInput {
     }
 
     /// `setDistanceExtent(distance)` (§6.2): the depth. A real is in cm. Builds
-    /// a `DistanceExtentDefinition` (§6.3).
+    /// a `DistanceExtentDefinition` (§6.3) and stores the depth.
     pub fn set_distance_extent(&mut self, distance: ValueInput) -> Result<(), FeatureError> {
         self.extent = Some(
-            ExtentDefinition::create_distance(Some(distance))
+            ExtentDefinition::create_distance(Some(distance.clone()))
                 .map_err(|_| FeatureError::InvalidArgument("distance extent"))?,
         );
+        self.depth = Some(distance);
         Ok(())
     }
 
     /// `setAllExtent(direction)` (§6.2): only Positive (0) and Negative (1) are
-    /// accepted; Symmetric (2) and every other value fail with code 3. Builds the
-    /// hole through-all `AllExtentDefinition` (§4.2). The `HoleDepth` parameter
-    /// carries a 1.0 cm placeholder for a through hole (§6.2), written at creation.
+    /// accepted; Symmetric (2) and every other value fail with code 3. The
+    /// direction is kept as `isDefaultDirection` (Positive true, Negative false);
+    /// the through-all extent clears any face target and seeds a 1.0 cm depth when
+    /// none is stored.
     pub fn set_all_extent(&mut self, direction: ExtentDirection) -> Result<(), FeatureError> {
         match direction {
             ExtentDirection::Positive | ExtentDirection::Negative => {}
-            _ => return Err(FeatureError::NullArgument("setAllExtent")),
+            _ => return Err(FeatureError::InvalidArgument("direction")),
         }
         self.extent = Some(ExtentDefinition::create_all(direction));
+        self.is_default_direction = direction == ExtentDirection::Positive;
+        self.depth.get_or_insert(ValueInput::Real(1.0));
         Ok(())
     }
 
-    /// `setOneSideToExtent(toEntity, matchShape)` (§6.2): the face-target path.
-    /// Builds an `OneSideToExtentDefinition` (§6.3: the kind a successful
-    /// face-target edit reads back). The typed entity identity and the optional
-    /// `directionHint` are the compute seam of the hole cut (UNCERTAIN.md,
-    /// CF-25); the definition carries the entity class and the match-shape flag.
+    /// `setOneSideToExtent(toEntity, matchShape, directionHint)` (§6.2): the
+    /// face-target path. A null entity is code 3. The definition keeps the entity
+    /// itself, the optional direction hint and `matchShape`; the call clears the
+    /// through-all extent, resets `isDefaultDirection` to true and seeds a 1.0 cm
+    /// depth when none is stored.
     pub fn set_one_side_to_extent(
         &mut self,
-        entity: GeometryIdentity,
+        entity: Option<GeometryIdentity>,
         match_shape: bool,
+        direction_hint: Option<crate::extent::Vector3D>,
     ) -> Result<(), FeatureError> {
-        self.extent = Some(ExtentDefinition::create_one_side_to(
-            Some(entity.class()),
+        let entity = entity.ok_or(FeatureError::NullArgument("toEntity"))?;
+        self.extent = Some(ExtentDefinition::create_one_side_to_identity(
+            entity,
             match_shape,
+            direction_hint,
         ));
+        self.is_default_direction = true;
+        self.depth.get_or_insert(ValueInput::Real(1.0));
         Ok(())
+    }
+
+    /// The stored depth (the distance, or the 1.0 cm seed).
+    #[must_use]
+    pub const fn depth(&self) -> Option<&ValueInput> {
+        self.depth.as_ref()
+    }
+
+    /// The counterbore diameter and depth the factory stored.
+    #[must_use]
+    pub const fn counterbore(&self) -> Option<&(ValueInput, ValueInput)> {
+        self.counterbore.as_ref()
+    }
+
+    /// The countersink diameter and angle the factory stored.
+    #[must_use]
+    pub const fn countersink(&self) -> Option<&(ValueInput, ValueInput)> {
+        self.countersink.as_ref()
     }
 
     /// The stored extent definition.
@@ -1098,22 +1146,37 @@ impl<'a> HoleFeatures<'a> {
         HoleFeatureInput::create_simple_input(diameter, design_parametric)
     }
 
-    /// Creates a counterbore-hole input (§6.1 `createCounterboreInput`). The
-    /// counterbore parameters are on-demand roles (§6.3, U-GEN4/B).
+    /// Creates a counterbore-hole input (§6.1 `createCounterboreInput`): the hole
+    /// diameter, the counterbore diameter and the counterbore depth.
     pub fn create_counterbore_input(
-        diameter: ValueInput,
+        diameter: Option<ValueInput>,
+        counterbore_diameter: Option<ValueInput>,
+        counterbore_depth: Option<ValueInput>,
         design_parametric: bool,
     ) -> Result<HoleFeatureInput, FeatureError> {
-        HoleFeatureInput::create_counterbore_input(diameter, design_parametric)
+        HoleFeatureInput::create_counterbore_input(
+            diameter,
+            counterbore_diameter,
+            counterbore_depth,
+            design_parametric,
+        )
     }
 
-    /// Creates a countersink-hole input (§6.1 `createCountersinkInput`). The
-    /// countersink angle real is in radians (§6.1, U-HO7).
+    /// Creates a countersink-hole input (§6.1 `createCountersinkInput`): the hole
+    /// diameter, the countersink diameter and the countersink angle (a real angle is
+    /// in radians, U-HO7).
     pub fn create_countersink_input(
-        diameter: ValueInput,
+        diameter: Option<ValueInput>,
+        countersink_diameter: Option<ValueInput>,
+        countersink_angle: Option<ValueInput>,
         design_parametric: bool,
     ) -> Result<HoleFeatureInput, FeatureError> {
-        HoleFeatureInput::create_countersink_input(diameter, design_parametric)
+        HoleFeatureInput::create_countersink_input(
+            diameter,
+            countersink_diameter,
+            countersink_angle,
+            design_parametric,
+        )
     }
 
     /// `add(input)`: creates the hole (§6.1). The creation routine lives in
@@ -1360,6 +1423,33 @@ mod tests {
     // -----------------------------------------------------------------------
 
     /// A simple-hole input with a single sketch point at `x` (z = 2) and no extent.
+    /// A component holding a 4 × 4 × 2 box under the sketch plane z = 2 (sketch 0,
+    /// normal +Z): a through-all hole drilled into it finds the box.
+    fn box_component() -> Component {
+        let mut comp = Component::new();
+        let obb = cw_brep::OrientedBoundingBox3D::create(
+            Point3::new(0.0, 0.0, 1.0),
+            cw_math::Vector3::new(1.0, 0.0, 0.0),
+            cw_math::Vector3::new(0.0, 1.0, 0.0),
+            4.0,
+            4.0,
+            2.0,
+        )
+        .unwrap();
+        let body = cw_brep::TemporaryBRepManager::get()
+            .create_box(&obb)
+            .unwrap();
+        comp.register_body_geometry(cw_topology::BodyId::new(1), body);
+        comp.register_sketch_normal(SketchRef::new(0), cw_math::Vector3::new(0.0, 0.0, 1.0));
+        comp
+    }
+
+    /// ISO M6x1 internal 6H thread information.
+    fn iso_m6() -> crate::thread::ThreadInfo {
+        crate::thread::ThreadInfo::create(false, true, "ISO Metric profile", "M6x1", "6H", true)
+            .unwrap()
+    }
+
     fn sketch_point_input(x: f64) -> HoleFeatureInput {
         let mut input = HoleFeatureInput::create_simple_input(ValueInput::Real(1.0), true).unwrap();
         input
@@ -1401,9 +1491,9 @@ mod tests {
 
     #[test]
     fn a_multi_point_hole_with_a_negative_all_extent_fails_with_code_2() {
-        // U-HO2 C: three points from one sketch with a negative all-extent fail
-        // with code 2 at creation — the through-all search cannot terminate.
-        let mut comp = Component::new();
+        // U-HO2 C: three points on the box top with a negative all-extent drill
+        // out of the material: the search finds no body, code 2 at creation.
+        let mut comp = box_component();
         let mut input = sketch_point_input(-1.0);
         input
             .set_position(HolePositionDefinition::SketchPoints {
@@ -1427,7 +1517,7 @@ mod tests {
         // U-HO2 D: a single point with a positive through extent reads back a
         // healthy AllExtentDefinition (§6.3), and the HoleDepth parameter carries
         // the 1.0 cm placeholder (§6.2).
-        let mut comp = Component::new();
+        let mut comp = box_component();
         let mut input = sketch_point_input(-1.0);
         input.set_all_extent(ExtentDirection::Positive).unwrap();
         let id = HoleFeatures::add(&mut comp, &input).unwrap();
@@ -1443,14 +1533,9 @@ mod tests {
             "a point-positioned through hole carries an AllExtentDefinition"
         );
         let params = param_texts(&comp, id);
-        assert_eq!(params.len(), 3, "HoleDepth, HoleDiameter, TipAngle");
-        assert_eq!(params[0], "1", "the through-hole depth placeholder");
-        assert_eq!(params[1], "1", "HoleDiameter");
-        assert_eq!(
-            params[2],
-            HOLE_DEFAULT_TIP_ANGLE.to_string(),
-            "the 118° tip-angle default (§6.2)"
-        );
+        assert_eq!(params.len(), 2, "a through-all hole has no HoleDepth");
+        assert_eq!(params[0], "1.00 cm", "HoleDiameter");
+        assert_eq!(params[1], "118.0 deg", "the 118° tip-angle default (§6.2)");
     }
 
     #[test]
@@ -1476,7 +1561,7 @@ mod tests {
     fn the_feature_position_setter_mixed_sketch_is_code_3() {
         // U-HO3: on a rolled-back feature the mixed-sketch check fails with code
         // 3 ("one sketch required").
-        let mut comp = Component::new();
+        let mut comp = box_component();
         let mut input = sketch_point_input(0.0);
         input.set_all_extent(ExtentDirection::Positive).unwrap();
         let id = HoleFeatures::add(&mut comp, &input).unwrap();
@@ -1496,7 +1581,7 @@ mod tests {
     fn the_clearance_key_does_not_resize_the_hole() {
         // U-HO4: `createSimpleInput(1 cm)` + any valid clearance key stays 1 cm —
         // the API path records the key and the tap type only, never a table lookup.
-        let mut comp = Component::new();
+        let mut comp = box_component();
         let mut input = sketch_point_input(0.0);
         input.set_all_extent(ExtentDirection::Positive).unwrap();
         let info = ClearanceHoleInfo::create(
@@ -1509,7 +1594,10 @@ mod tests {
         input.set_to_clearance_hole(&info).unwrap();
         let id = HoleFeatures::add(&mut comp, &input).unwrap();
         let params = param_texts(&comp, id);
-        assert_eq!(params[1], "1", "the diameter stays the create*Input value");
+        assert_eq!(
+            params[0], "1.00 cm",
+            "the diameter stays the create*Input value"
+        );
         // The tap type and the key are recorded (§6.7).
         let state = comp.hole_state(id).expect("hole state");
         assert_eq!(state.tap_type, HoleTapType::Clearance);
@@ -1545,7 +1633,7 @@ mod tests {
             .set_length_and_offset(ValueInput::Real(2.0), ValueInput::Real(0.0))
             .unwrap_err();
         assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
-        input.set_to_tapped_hole(KEY_STD, "M6x1").unwrap();
+        input.set_to_tapped_hole(Some(&iso_m6())).unwrap();
         input
             .set_length_and_offset(ValueInput::Real(2.0), ValueInput::Real(0.0))
             .unwrap();
@@ -1554,7 +1642,7 @@ mod tests {
         assert_eq!(input.thread_offset(), Some(&ValueInput::Real(0.0)));
 
         // The same gate on the feature side: a simple hole refuses it.
-        let mut comp = Component::new();
+        let mut comp = box_component();
         let mut input = sketch_point_input(0.0);
         input.set_all_extent(ExtentDirection::Positive).unwrap();
         let id = HoleFeatures::add(&mut comp, &input).unwrap();
@@ -1574,11 +1662,11 @@ mod tests {
         // §6.2: the tapped hole creates its hidden thread automatically; the
         // thread has no timeline node (§14.3) and the compute seam reads its
         // minor diameter through it. "M6x1" internal 6H: minor 5.035 mm →
-        // 0.5035 cm (the empty class resolves via the gender-bit fallback).
-        let mut comp = Component::new();
+        // 0.5035 cm.
+        let mut comp = box_component();
         let mut input = sketch_point_input(0.0);
         input.set_all_extent(ExtentDirection::Positive).unwrap();
-        input.set_to_tapped_hole(KEY_STD, "M6x1").unwrap();
+        input.set_to_tapped_hole(Some(&iso_m6())).unwrap();
         let id = HoleFeatures::add(&mut comp, &input).unwrap();
 
         let thread = crate::thread::tapped_thread(&comp, id).expect("the hidden thread");
@@ -1606,7 +1694,7 @@ mod tests {
         let mut comp = Component::new();
         let mut input = sketch_point_input(0.0);
         input.set_distance_extent(ValueInput::Real(1.5)).unwrap();
-        input.set_to_tapped_hole(KEY_STD, "M6x1").unwrap();
+        input.set_to_tapped_hole(Some(&iso_m6())).unwrap();
         let id = HoleFeatures::add(&mut comp, &input).unwrap();
 
         let computed = comp.compute_hole(id).unwrap();
@@ -1635,7 +1723,7 @@ mod tests {
         let mut input = HoleFeatureInput::create_simple_input(ValueInput::Real(1.0), true).unwrap();
         let err = input.set_is_full_length(false).unwrap_err();
         assert_eq!(err.code(), crate::error::FeatureErrorCode::BadApiCallError);
-        input.set_to_tapped_hole(KEY_STD, "M6x1").unwrap();
+        input.set_to_tapped_hole(Some(&iso_m6())).unwrap();
         input
             .set_length_and_offset(ValueInput::Real(2.0), ValueInput::Real(1.0))
             .unwrap();
@@ -1649,7 +1737,7 @@ mod tests {
     fn the_multi_point_position_reports_the_first_world_point() {
         // U-HO1: points x=−1, 0, 1 → the feature position is the first world
         // point (−1, 0, 2).
-        let mut comp = Component::new();
+        let mut comp = box_component();
         let mut input = HoleFeatureInput::create_simple_input(ValueInput::Real(1.0), true).unwrap();
         input
             .set_position(HolePositionDefinition::SketchPoints {

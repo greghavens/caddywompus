@@ -66,6 +66,9 @@ coded_enum! {
         RectangularPattern = 0x400,
         /// Circular pattern.
         CircularPattern = 0x800,
+        /// Complex pattern: stamped on its tags and tagged faces by the complex-pattern
+        /// manager. The original's name table has no name for it and reports it as unknown.
+        ComplexPattern = 0x801,
         /// Mirror.
         Mirror = 0x1000,
         /// Loft.
@@ -300,6 +303,8 @@ coded_enum! {
         Rectangular = 0x400,
         /// Circular pattern.
         Circular = 0x800,
+        /// Complex pattern.
+        Complex = 0x801,
         /// Mirror.
         Mirror = 0x1000,
         /// Pattern along a path.
@@ -319,7 +324,12 @@ mod tests {
         for value in FeatureFaceTagType::ALL {
             assert_eq!(FeatureFaceTagType::from_code(value.code()), Some(*value));
         }
-        assert_eq!(FeatureType::ALL.len(), 59);
+        assert_eq!(FeatureType::ALL.len(), 60);
+        assert_eq!(
+            FeatureType::from_code(0x801),
+            Some(FeatureType::ComplexPattern)
+        );
+        assert_eq!(PatternType::from_code(0x801), Some(PatternType::Complex));
         assert_eq!(FeatureFaceTagType::ALL.len(), 41);
     }
 

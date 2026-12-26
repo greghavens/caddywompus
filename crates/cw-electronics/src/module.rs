@@ -20,7 +20,8 @@ use crate::bus::{BusMember, BusSpec};
 use crate::enums::{PortBorderSides, PortDirections};
 use crate::error::EcadError;
 use crate::ids::{
-    BusId, ModuleId, ModuleInstanceId, NetId, PartId, PortId, PortInstanceId, SheetId, VariantDefId,
+    BusId, ModuleId, ModuleInstanceId, NetId, PartId, PinId, PortId, PortInstanceId, SheetId,
+    VariantDefId,
 };
 use crate::names::{module_name_ok, store_upper, strip_module_suffix};
 use crate::net::SegmentOwner;
@@ -151,7 +152,8 @@ impl Port {
     /// buses, `A,B` and `D[0..1]` are).
     #[must_use]
     pub fn is_bus(&self) -> bool {
-        BusSpec::parse(&self.name).is_ok_and(|s| s.is_multi_net())
+        port_name_is_bus_spec(&self.name)
+            && BusSpec::parse(&self.name).is_ok_and(|s| s.is_multi_net())
     }
 }
 
@@ -348,9 +350,19 @@ pub fn port_tip(side: PortBorderSides, coord: i32, dx: i32, dy: i32) -> (i32, i3
     }
 }
 
-/// The net names a port name stands for.
+/// True when a port name is read as a bus specification: it holds `[`, `]` or `,`.
+fn port_name_is_bus_spec(name: &str) -> bool {
+    name.contains(['[', ']', ','])
+}
+
+/// The net names a port name stands for: the members of a bus specification, or
+/// the name itself.
 fn port_nets(name: &str) -> Vec<String> {
-    BusSpec::parse(name).map(|s| s.nets()).unwrap_or_default()
+    if port_name_is_bus_spec(name) {
+        BusSpec::parse(name).map(|s| s.nets()).unwrap_or_default()
+    } else {
+        vec![name.to_owned()]
+    }
 }
 
 /// The §10.3 name conflict between a new port name and another port's name: the
@@ -365,17 +377,28 @@ fn port_names_conflict(new: &str, other: &str) -> bool {
         .any(|n| b.iter().any(|m| n.eq_ignore_ascii_case(m)))
 }
 
-/// Validates a port name: not empty, no space, `;` or `:`, a valid bus specification.
-fn validate_port_name(name: &str) -> Result<BusSpec, EcadError> {
+/// Validates a port name (§10.3): empty fails with `name.empty`; a space, `;` and
+/// `:` (looked for in that order) and then control characters fail with
+/// `name.forbidden_char`; a name holding `[`, `]` or `,` must parse as a bus
+/// specification (`port_bus_invalid`) and returns it, any other name is a plain net
+/// name (`None`).
+fn validate_port_name(name: &str) -> Result<Option<BusSpec>, EcadError> {
     if name.is_empty() {
-        return Err(EcadError::caller("the port name must not be empty"));
+        return Err(EcadError::caller_kind(
+            "name.empty",
+            "the port name must not be empty",
+        ));
     }
-    if name.contains([' ', ';', ':']) {
-        return Err(EcadError::caller(format!(
-            "the port name {name:?} must not contain a space, ';' or ':'"
-        )));
+    crate::net::check_name_chars(name, "port")?;
+    if !port_name_is_bus_spec(name) {
+        return Ok(None);
     }
-    BusSpec::parse(name)
+    BusSpec::parse(name).map(Some).map_err(|e| {
+        EcadError::caller_kind(
+            "port_bus_invalid",
+            format!("the port name {name:?} is not a valid bus: {}", e.text()),
+        )
+    })
 }
 
 impl Schematic {
@@ -455,7 +478,6 @@ impl Schematic {
                 "the module size {dx} x {dy} is outside 0..{RADIUS_LIMIT_U}"
             )));
         }
-        self.check_sheet_room()?;
         let module = Module {
             id: ModuleId::fresh(),
             name: store_upper(name),
@@ -997,25 +1019,26 @@ impl Schematic {
         skip: Option<PortId>,
     ) -> Result<(), EcadError> {
         let spec = validate_port_name(name)?;
-        if let Some(cur) = skip.and_then(|p| self.port(p))
-            && cur.is_bus()
-            && !spec.is_multi_net()
-        {
-            return Err(EcadError::caller(
-                "a bus port cannot be renamed to a plain net name",
-            ));
-        }
         for p in self
             .ports
             .iter()
             .filter(|p| p.module == module && Some(p.id) != skip)
         {
             if port_names_conflict(name, &p.name) {
-                return Err(EcadError::caller(format!(
-                    "the port name {name:?} conflicts with port {}",
-                    p.name
-                )));
+                return Err(EcadError::caller_kind(
+                    "port_name_overlap",
+                    format!("the port name {name:?} overlaps port {}", p.name),
+                ));
             }
+        }
+        if let Some(cur) = skip.and_then(|p| self.port(p))
+            && cur.is_bus()
+            && !spec.is_some_and(|s| s.is_multi_net())
+        {
+            return Err(EcadError::caller_kind(
+                "port_bus_to_net",
+                "a bus port cannot be renamed to a plain net name",
+            ));
         }
         Ok(())
     }
@@ -1397,6 +1420,17 @@ pub struct BoardPart {
     pub populate: bool,
 }
 
+/// One signal of a linked board ([`Schematic::board_signals`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BoardSignal {
+    /// The signal name.
+    pub name: String,
+    /// The net class of the top-most net.
+    pub class: usize,
+    /// Every pin of the joined nets, with the module instances placing it.
+    pub pins: Vec<(PinId, Vec<ModuleInstanceId>)>,
+}
+
 /// A part name with a positive offset applied: the trailing digits (at most the
 /// last nine) as a number plus the offset (`R1` → `R101`, `R01` → `R101`); a name
 /// without trailing digits gets the offset appended (`LED` → `LED100`).
@@ -1435,6 +1469,112 @@ impl Schematic {
         let mut out = Vec::new();
         self.collect_board_parts(None, &mut Vec::new(), &mut out);
         out
+    }
+
+    /// The scope (owning module, `None` for the schematic) of a net: the owner of the
+    /// sheet its first segment lies on.
+    fn net_scope(&self, net: NetId) -> Option<Option<ModuleId>> {
+        let seg = self.net_segments(net).into_iter().next()?;
+        Some(self.sheet(seg.sheet).and_then(Sheet::owner))
+    }
+
+    /// Every signal a linked board needs, the schematic flattened through its module
+    /// instances. Each net of the schematic is one node, and each net of a module is
+    /// one node per placement of the module. A module net named like one of the
+    /// module's ports joins the parent net the port's instance connects to. Every
+    /// group of joined nodes becomes one signal named after its top-most node: the
+    /// net name in the schematic, or for a module net the name built from the
+    /// placing instances the way part names are (`AMP1:IN`, or the offset form).
+    #[must_use]
+    pub fn board_signals(&self) -> Vec<BoardSignal> {
+        let mut nodes: Vec<(Vec<ModuleInstanceId>, NetId)> = Vec::new();
+        self.collect_net_nodes(None, &mut Vec::new(), &mut nodes);
+        let mut parent: Vec<usize> = (0..nodes.len()).collect();
+        fn root(p: &mut [usize], mut i: usize) -> usize {
+            while p[i] != i {
+                p[i] = p[p[i]];
+                i = p[i];
+            }
+            i
+        }
+        for i in 0..nodes.len() {
+            let (path, net) = nodes[i].clone();
+            for seg in self.net_segments(net) {
+                for pi in &seg.ports {
+                    let Some(pi) = self.port_instance(*pi) else {
+                        continue;
+                    };
+                    let (Some(port), Some(mi)) =
+                        (self.port(pi.port), self.module_instance(pi.module_instance))
+                    else {
+                        continue;
+                    };
+                    let mut inner_path = path.clone();
+                    inner_path.push(mi.id);
+                    for (j, (p, n)) in nodes.iter().enumerate() {
+                        if *p == inner_path
+                            && self.net(*n).is_some_and(|x| x.name() == port.name)
+                            && self.net_scope(*n) == Some(Some(mi.module))
+                        {
+                            let (a, b) = (root(&mut parent, i), root(&mut parent, j));
+                            if a != b {
+                                parent[a.max(b)] = a.min(b);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut out: Vec<BoardSignal> = Vec::new();
+        let mut slot: Vec<Option<usize>> = vec![None; nodes.len()];
+        for (i, (path, net)) in nodes.iter().enumerate() {
+            let r = root(&mut parent, i);
+            let pins: Vec<(PinId, Vec<ModuleInstanceId>)> = self
+                .net_pins(*net)
+                .into_iter()
+                .map(|p| (p, path.clone()))
+                .collect();
+            if let Some(k) = slot[r] {
+                out[k].pins.extend(pins);
+                continue;
+            }
+            let Some(n) = self.net(*net) else { continue };
+            let mut name = n.name().to_owned();
+            for mi in path.iter().rev().filter_map(|m| self.module_instance(*m)) {
+                name = hierarchical_part_name(mi, &name);
+            }
+            slot[r] = Some(out.len());
+            out.push(BoardSignal {
+                name,
+                class: n.net_class(),
+                pins,
+            });
+        }
+        out
+    }
+
+    fn collect_net_nodes(
+        &self,
+        scope: Option<ModuleId>,
+        path: &mut Vec<ModuleInstanceId>,
+        out: &mut Vec<(Vec<ModuleInstanceId>, NetId)>,
+    ) {
+        for n in self.nets() {
+            if self.net_scope(n.id()) == Some(scope) {
+                out.push((path.clone(), n.id()));
+            }
+        }
+        let placed: Vec<(ModuleInstanceId, ModuleId)> = self
+            .module_instances
+            .iter()
+            .filter(|m| self.sheet(m.sheet).and_then(Sheet::owner) == scope)
+            .map(|m| (m.id, m.module))
+            .collect();
+        for (mi, module) in placed {
+            path.push(mi);
+            self.collect_net_nodes(Some(module), path, out);
+            path.pop();
+        }
     }
 
     fn collect_board_parts(
@@ -1630,6 +1770,70 @@ mod tests {
         sch.set_port_name(port, "Q[0..1]").unwrap();
     }
 
+    fn port_kind(sch: &mut Schematic, m: ModuleId, name: &str) -> Option<&'static str> {
+        sch.add_port(m, name, TOP, 0, IO).unwrap_err().kind()
+    }
+
+    #[test]
+    fn port_name_checks_run_in_their_fixed_order() {
+        let (mut sch, _, m) = setup();
+        assert_eq!(port_kind(&mut sch, m, ""), Some("name.empty"));
+        // A space is looked for before ':' even when ':' comes first in the text.
+        let e = sch.add_port(m, "A:B C", TOP, 0, IO).unwrap_err();
+        assert_eq!(e.kind(), Some("name.forbidden_char"));
+        assert!(e.text().contains("' '"), "{}", e.text());
+        let e = sch.add_port(m, "A:B;C", TOP, 0, IO).unwrap_err();
+        assert!(e.text().contains("';'"), "{}", e.text());
+        assert_eq!(
+            port_kind(&mut sch, m, "A\u{1}"),
+            Some("name.forbidden_char")
+        );
+        assert_eq!(
+            port_kind(&mut sch, m, "A\u{7f}"),
+            Some("name.forbidden_char")
+        );
+        // Forbidden characters win over a broken bus specification.
+        assert_eq!(
+            port_kind(&mut sch, m, "D[0..1 "),
+            Some("name.forbidden_char")
+        );
+        assert_eq!(port_kind(&mut sch, m, "D[0..1"), Some("port_bus_invalid"));
+        assert_eq!(port_kind(&mut sch, m, "D[3..1]"), Some("port_bus_invalid"));
+        assert_eq!(port_kind(&mut sch, m, ",]"), Some("port_bus_invalid"));
+    }
+
+    #[test]
+    fn port_names_are_bus_parsed_only_with_brackets_or_commas() {
+        let (mut sch, _, m) = setup();
+        let plain = sch.add_port(m, "d7", TOP, 0, IO).unwrap();
+        assert_eq!(sch.port(plain).unwrap().name(), "D7", "stored upper case");
+        assert!(!sch.port(plain).unwrap().is_bus());
+        let list = sch.add_port(m, "a,b", TOP, 812_800, IO).unwrap();
+        assert!(sch.port(list).unwrap().is_bus());
+        // A plain name inside another port's bus overlaps, as does a shared member.
+        assert_eq!(port_kind(&mut sch, m, "A"), Some("port_name_overlap"));
+        assert_eq!(port_kind(&mut sch, m, "b,c"), Some("port_name_overlap"));
+        assert_eq!(port_kind(&mut sch, m, "D7"), Some("port_name_overlap"));
+    }
+
+    #[test]
+    fn port_overlap_is_checked_before_bus_to_net() {
+        let (mut sch, _, m) = setup();
+        let bus = sch.add_port(m, "D[0..3]", TOP, 0, IO).unwrap();
+        sch.add_port(m, "CLK", TOP, 812_800, IO).unwrap();
+        // Renaming the bus port to a used plain name: the overlap wins.
+        let e = sch.set_port_name(bus, "CLK").unwrap_err();
+        assert_eq!(e.kind(), Some("port_name_overlap"));
+        let e = sch.set_port_name(bus, "RST").unwrap_err();
+        assert_eq!(e.kind(), Some("port_bus_to_net"));
+        assert_eq!(e.code(), 3);
+        // A single-member bus specification is still a plain net.
+        let e = sch.set_port_name(bus, "E[3]").unwrap_err();
+        assert_eq!(e.kind(), Some("port_bus_to_net"));
+        sch.set_port_name(bus, "e[4..5]").unwrap();
+        assert_eq!(sch.port(bus).unwrap().name(), "E[4..5]");
+    }
+
     #[test]
     fn side_change_scales_coord_and_dx_respects_ports() {
         let (mut sch, _, m) = setup();
@@ -1795,6 +1999,55 @@ mod tests {
             .find(|b| b.module_path.len() == 2)
             .unwrap();
         assert_eq!(deep.module_path[0], t);
+    }
+
+    #[test]
+    fn board_signals_flatten_module_nets_through_their_ports() {
+        use crate::schematic::fixtures::place;
+        let (mut sch, s, m) = setup();
+        let ms = sch.module_sheets(m)[0].id();
+        sch.add_port(m, "IN", RIGHT, 0, IO).unwrap();
+        // Inside the module: a resistor pin on net IN and its other pin on net LOCAL.
+        let r = place(&mut sch, ms, "R", 0, 0);
+        let pins: Vec<EcadPoint2D> = sch
+            .instance_pins(r)
+            .iter()
+            .map(|p| sch.pin_position(p.id()).unwrap())
+            .collect();
+        for (pin, name) in [(pins[0], "IN"), (pins[1], "LOCAL")] {
+            sch.add_by_path(
+                ms,
+                &[pin, p(pin.x(), pin.y() + 3 * IN)],
+                name,
+                None,
+                NetMergePolicies::FailOnConflictNetMergePolicy,
+                BendStyles::HorizontalThenVerticalBendStyle,
+            )
+            .unwrap();
+        }
+        let a = sch.add_module_instance(s, m, p(0, 0), "", 0.0, "").unwrap();
+        let tip = sch
+            .port_instance_position(sch.module_instance_ports(a)[0].id())
+            .unwrap();
+        sch.add_by_path(
+            s,
+            &[tip, p(tip.x() + 5 * IN, tip.y())],
+            "SIG",
+            None,
+            NetMergePolicies::FailOnConflictNetMergePolicy,
+            BendStyles::HorizontalThenVerticalBendStyle,
+        )
+        .unwrap();
+        let sigs = sch.board_signals();
+        let names: Vec<&str> = sigs.iter().map(|x| x.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["SIG", "AMP1:LOCAL"],
+            "IN joins SIG through the port"
+        );
+        assert_eq!(sigs[0].pins.len(), 1);
+        assert_eq!(sigs[0].pins[0].1, [a]);
+        assert_eq!(sigs[1].pins.len(), 1);
     }
 
     #[test]

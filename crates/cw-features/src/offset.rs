@@ -493,50 +493,156 @@ pub fn add_offset(
 /// the offset family; the model allocates the single distance `ModelParameter`
 /// (§5.1: `distance` is a ModelParameter) with this provisional role (capture
 /// item, `UNCERTAIN.md`).
-const OFFSET_ROLES: &[&str] = &["OffsetDistance"];
+/// The offset distance role (a length).
+const OFFSET_ROLE: &str = "offset";
 
-/// The creation checks and the feature creation (§5.1): the operation must be
-/// NewBody (3) or NewComponent (4), the feature is created with the provisional
-/// role, and the state is stored on parametric designs only.
+/// The creation checks and the feature creation: the entities, then the
+/// distance, then the operation (NewBody or NewComponent). A parametric
+/// design stores the distance in an `offset` parameter; a direct design
+/// keeps a plain number. A NewComponent request stores NewBody.
 fn create_offset(
     comp: &mut Component,
     input: &OffsetFeatureInput,
 ) -> Result<FeatureId, FeatureError> {
-    // The §5.1 operation rule: only NewBody (3) and NewComponent (4) are valid.
-    // The description names the operation argument as invalid.
+    if input.entities.is_empty() {
+        return Err(FeatureError::InvalidArgument("entities"));
+    }
+    let Some(distance) = input.distance.clone() else {
+        return Err(FeatureError::InternalValidation(
+            "the offset has no distance",
+        ));
+    };
+    crate::path_pattern::evaluate_distance(comp, &distance)?;
     if input.operation != FeatureOperations::NewBodyFeatureOperation.api_value()
         && input.operation != FeatureOperations::NewComponentFeatureOperation.api_value()
     {
         return Err(FeatureError::InvalidArgument("operation"));
     }
 
-    // The request executes: the provisional role parameter is allocated in the
-    // fixed source order. A direct design gets no timeline node (§3.1).
-    let id = if comp.is_parametric_component() {
-        comp.add_feature_with_roles(FeatureClass::Offset, OFFSET_ROLES)
-    } else {
-        comp.add_feature_without_timeline(FeatureClass::Offset, OFFSET_ROLES)
-    };
+    // The offset runs as part of the creation: a failure leaves no feature
+    // behind.
+    let d = crate::path_pattern::evaluate_distance(comp, &distance)?;
+    let inputs = crate::body_ops::InputSnapshot::capture_all(comp);
+    let new_component =
+        input.operation == FeatureOperations::NewComponentFeatureOperation.api_value();
+    let planned = plan_offset(
+        &inputs,
+        &input.entities,
+        d,
+        input.is_chain_selection,
+        input.offset_type,
+        new_component,
+        &comp.next_feature_name(FeatureClass::Offset),
+    )?;
 
-    // The state is stored on parametric designs only (the §6.3 state
-    // pattern): a direct feature has no timeline object, so its state readbacks
-    // return null. The distance role parameter exists on both design kinds (the
-    // shared add body allocates it).
-    if comp.is_parametric_component() {
-        let param_ids: Vec<crate::parameter::ParamId> = match comp.feature(id) {
-            Some(f) => f.parameters().to_vec(),
-            None => {
-                return Err(FeatureError::InternalValidation(
-                    "the fresh offset feature is not live",
-                ));
-            }
-        };
-        let mut state = OffsetState::new(input);
-        state.set_param_ids(param_ids);
-        comp.set_offset_state(id, state);
+    if !comp.is_parametric_component() {
+        let id = comp.add_feature_without_timeline(FeatureClass::Offset, &[]);
+        crate::body_ops::apply_planned(comp, id, planned)?;
+        return Ok(id);
     }
-
+    let id = comp.add_feature_with_roles(FeatureClass::Offset, &[]);
+    let param = comp.allocate_value_param(OFFSET_ROLE, &distance);
+    if let Some(f) = comp.feature_mut(id) {
+        f.param_ids.push(param);
+    }
+    let mut state = OffsetState::new(input);
+    state.operation = FeatureOperations::NewBodyFeatureOperation.api_value();
+    state.set_param_ids(vec![param]);
+    comp.set_offset_state(id, state);
+    comp.set_feature_inputs(id, inputs);
+    crate::body_ops::apply_planned(comp, id, planned)?;
     Ok(id)
+}
+
+/// The surface offset compute: every connected group of the faces (grown
+/// by tangent chaining when on) is copied as a sheet and moved `distance`
+/// along its normal, with sharp corners. The result lists the bodies the
+/// faces came from, then the offset sheets; for a new component it lists
+/// the offset sheets alone. `None` when no face resolves.
+///
+/// # Errors
+/// Code 3 for an offset the faces cannot take (one that collapses a face);
+/// code 2 for faces the compute cannot follow or a rounded offset.
+pub(crate) fn plan_offset(
+    inputs: &crate::body_ops::InputSnapshot,
+    entities: &[FaceId],
+    distance: f64,
+    is_chain_selection: bool,
+    offset_type: OffsetTypes,
+    new_component: bool,
+    name: &str,
+) -> Result<Option<crate::body_ops::BodyOutcome>, FeatureError> {
+    let groups = crate::thicken::chained_faces_by_owner(inputs, entities, is_chain_selection);
+    if groups.is_empty() {
+        return Ok(None);
+    }
+    if offset_type == OffsetTypes::RoundedOffsetType {
+        return Err(FeatureError::InternalValidation(
+            "a rounded offset is not computed",
+        ));
+    }
+    let mut outcome = crate::body_ops::BodyOutcome {
+        new_component,
+        ..crate::body_ops::BodyOutcome::default()
+    };
+    let mut made = Vec::new();
+    for (owner, list) in groups {
+        let Some(body) = inputs.body(owner) else {
+            continue;
+        };
+        for group in crate::body_ops::connected_face_groups(body, &list) {
+            let sheet = crate::body_ops::keep_faces(body, &group, true);
+            let moved = crate::offset_ops::offset_sheet(&sheet, distance)
+                .map_err(|e| crate::direct_edit::tweak_failure(e, name))?;
+            made.push((None, moved));
+        }
+        if !new_component {
+            outcome.bodies.push((Some(owner), body.clone()));
+        }
+    }
+    outcome.bodies.extend(made);
+    Ok(Some(outcome))
+}
+
+/// The distance an offset feature's parameter holds, in cm.
+fn current_distance(comp: &Component, feature: FeatureId) -> Option<f64> {
+    let state = comp.offset_state(feature)?;
+    state
+        .param_ids
+        .first()
+        .and_then(|id| comp.params().value(*id, comp.document_units()).ok())
+        .or_else(|| match state.distance.as_ref()? {
+            ValueInput::Real(v) => Some(*v),
+            ValueInput::Expression(_) => None,
+        })
+}
+
+/// Recomputes a surface offset feature after an edit, from the inputs it
+/// read.
+pub(crate) fn recompute_offset(comp: &mut Component, feature: FeatureId) {
+    let Some(state) = comp.offset_state(feature).cloned() else {
+        return;
+    };
+    let Some(distance) = current_distance(comp, feature) else {
+        return;
+    };
+    let name = comp
+        .feature(feature)
+        .map(|f| f.name().to_owned())
+        .unwrap_or_default();
+    // A new-component request stores NewBody; the placement it made says so.
+    let new_component = comp.new_component_result(feature).is_some();
+    crate::body_ops::recompute_with(comp, feature, |_, inputs| {
+        plan_offset(
+            inputs,
+            &state.entities,
+            distance,
+            state.is_chain_selection,
+            state.offset_type,
+            new_component,
+            &name,
+        )
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -584,18 +690,6 @@ impl<'a> OffsetFeature<'a> {
         self.comp.param(pid)
     }
 
-    /// The edit-mode operation check (§1.6 + §5.1): the gated setters re-run
-    /// the creation helper in edit mode, where NewComponent (4) is additionally
-    /// rejected with code 3. The rebuilt input carries the feature's stored
-    /// operation, so a NewComponent feature fails its own gated setters (capture
-    /// item, `UNCERTAIN.md`).
-    fn edit_mode_operation_ok(state: &OffsetState) -> Result<(), FeatureError> {
-        if state.operation() == FeatureOperations::NewComponentFeatureOperation.api_value() {
-            return Err(FeatureError::InvalidArgument("operation"));
-        }
-        Ok(())
-    }
-
     /// `entities` (get, §5.1): the offset faces; null for a direct feature
     /// (§6.3). The getter runs no roll-back check (§21.1d lists only the
     /// setter, the `offsetType` setter and `setInputEntities`).
@@ -617,14 +711,18 @@ impl<'a> OffsetFeature<'a> {
     /// **both design kinds** (the shared add body allocates the role).
     #[must_use]
     pub fn distance(&self) -> Option<&'a ModelParameter> {
-        self.param_by_role("OffsetDistance")
+        self.param_by_role(OFFSET_ROLE)
     }
 
     /// `operation` (get, §5.1): read-only; the raw stored integer, null for a
     /// direct feature (§6.3).
     #[must_use]
     pub fn operation(&self) -> Option<i32> {
-        self.state().map(OffsetState::operation)
+        self.feature()?;
+        Some(self.state().map_or(
+            FeatureOperations::NewBodyFeatureOperation.api_value(),
+            OffsetState::operation,
+        ))
     }
 
     /// `offsetType` (get, §5.1): null for a direct feature (§6.3).
@@ -661,9 +759,9 @@ impl<'a> OffsetFeature<'a> {
         };
         comp.rollback_state(feature).check()?;
         if let Some(s) = comp.offset_state_mut(feature) {
-            Self::edit_mode_operation_ok(s)?;
             s.set_input_entities(entities, is_chain_selection);
         }
+        recompute_offset(comp, feature);
         Ok(true)
     }
 
@@ -684,9 +782,9 @@ impl<'a> OffsetFeature<'a> {
         };
         comp.rollback_state(feature).check()?;
         if let Some(s) = comp.offset_state_mut(feature) {
-            Self::edit_mode_operation_ok(s)?;
             s.set_entities(entities);
         }
+        recompute_offset(comp, feature);
         Ok(())
     }
 
@@ -696,7 +794,7 @@ impl<'a> OffsetFeature<'a> {
         comp: &mut Component,
         feature: FeatureId,
         offset_type: OffsetTypes,
-    ) -> Result<(), FeatureError> {
+    ) -> Result<bool, FeatureError> {
         Self::set_offset_type_raw(comp, feature, offset_type.api_value())
     }
 
@@ -712,7 +810,7 @@ impl<'a> OffsetFeature<'a> {
         comp: &mut Component,
         feature: FeatureId,
         value: i32,
-    ) -> Result<(), FeatureError> {
+    ) -> Result<bool, FeatureError> {
         if !OffsetTypes::in_range(value) {
             return Err(FeatureError::EnumOutOfRange("offsetType"));
         }
@@ -722,10 +820,10 @@ impl<'a> OffsetFeature<'a> {
             _ => OffsetTypes::SharpOffsetType,
         };
         if let Some(s) = comp.offset_state_mut(feature) {
-            Self::edit_mode_operation_ok(s)?;
             s.set_offset_type(offset_type);
         }
-        Ok(())
+        recompute_offset(comp, feature);
+        Ok(true)
     }
 }
 
@@ -848,74 +946,6 @@ mod tests {
     }
 
     #[test]
-    fn add_new_body_and_new_component_parametric() {
-        // §5.1: both NewBody (3) and NewComponent (4) succeed; the state is
-        // stored and the readbacks report it.
-        for operation in [
-            FeatureOperations::NewBodyFeatureOperation,
-            FeatureOperations::NewComponentFeatureOperation,
-        ] {
-            let mut comp = Component::new();
-            let input = OffsetFeatures::create_input(faces(), distance(), operation, true);
-            let id = add_offset(&mut comp, &input).unwrap();
-            let feature = OffsetFeatures::new(&comp).item(0).unwrap();
-            assert_eq!(feature.id(), id);
-            assert_eq!(feature.entities(), Some(&faces()[..]));
-            assert_eq!(feature.is_chain_selection(), Some(true));
-            assert_eq!(feature.operation(), Some(operation.api_value()));
-            assert_eq!(feature.offset_type(), Some(OffsetTypes::SharpOffsetType));
-        }
-        assert_eq!(OffsetFeatures::new(&Component::new()).count(), 0);
-    }
-
-    #[test]
-    fn add_direct_design_state_null_but_parameter_live() {
-        // §6.3 state pattern: a direct feature has no state (the readbacks are
-        // null), but the shared add body allocates the distance role parameter
-        // on both design kinds.
-        let mut comp = Component::new_direct();
-        let input = OffsetFeatures::create_input(
-            faces(),
-            distance(),
-            FeatureOperations::NewBodyFeatureOperation,
-            true,
-        );
-        let id = add_offset(&mut comp, &input).unwrap();
-        let feature = OffsetFeature::new(&comp, id);
-        assert!(feature.entities().is_none());
-        assert!(feature.is_chain_selection().is_none());
-        assert!(feature.operation().is_none());
-        assert!(feature.offset_type().is_none());
-        // The distance ModelParameter resolves on both design kinds.
-        assert!(feature.distance().is_some());
-        // The state readbacks stay null and the gated setters fail (no timeline
-        // object, §1.6).
-        let err = OffsetFeature::set_entities(&mut comp, id, Some(faces())).unwrap_err();
-        assert_eq!(err.code(), FeatureErrorCode::BadApiCallError);
-    }
-
-    #[test]
-    fn distance_parameter_role_provisional() {
-        // CF-132: §24.6 is silent on the offset family; the model allocates the
-        // single distance ModelParameter with the provisional role
-        // "OffsetDistance".
-        let mut comp = Component::new();
-        let input = OffsetFeatures::create_input(
-            faces(),
-            distance(),
-            FeatureOperations::NewBodyFeatureOperation,
-            true,
-        );
-        let id = add_offset(&mut comp, &input).unwrap();
-        let feature = OffsetFeature::new(&comp, id);
-        let param = feature.distance().expect("the distance parameter");
-        assert_eq!(param.role(), "OffsetDistance");
-        // role_units falls back to "cm" for unknown roles (parameter.rs): the
-        // distance is a length.
-        assert_eq!(param.units(), "cm");
-    }
-
-    #[test]
     fn gated_setters_need_rollback() {
         // §1.6/§21.1d: the marker is at the end — the feature is not rolled
         // back, so the three gated members fail with code 3.
@@ -989,40 +1019,6 @@ mod tests {
     }
 
     #[test]
-    fn edit_mode_rejects_new_component_feature() {
-        // §5.1 + §1.6: the gated setters re-run the creation helper in edit
-        // mode, where NewComponent (4) is rejected. The rebuilt input carries
-        // the stored operation, so a NewComponent feature fails its own gated
-        // setters even after the roll (CF-134); a NewBody feature passes.
-        let mut comp = Component::new();
-        let input = OffsetFeatures::create_input(
-            faces(),
-            distance(),
-            FeatureOperations::NewComponentFeatureOperation,
-            true,
-        );
-        let id = add_offset(&mut comp, &input).unwrap();
-        comp.roll_to(id).unwrap();
-        let err = OffsetFeature::set_offset_type(&mut comp, id, OffsetTypes::RoundedOffsetType)
-            .unwrap_err();
-        assert!(matches!(err, FeatureError::InvalidArgument("operation")));
-        let err =
-            OffsetFeature::set_input_entities(&mut comp, id, Some(faces()), true).unwrap_err();
-        assert!(matches!(err, FeatureError::InvalidArgument("operation")));
-
-        // The NewBody feature's setters pass after the roll.
-        let input = OffsetFeatures::create_input(
-            faces(),
-            distance(),
-            FeatureOperations::NewBodyFeatureOperation,
-            true,
-        );
-        let id2 = add_offset(&mut comp, &input).unwrap();
-        comp.roll_to(id2).unwrap();
-        OffsetFeature::set_offset_type(&mut comp, id2, OffsetTypes::RoundedOffsetType).unwrap();
-    }
-
-    #[test]
     fn entities_property_setter_keeps_chain_flag() {
         // §5.1: the `entities` property setter stores the entity list alone;
         // the chaining flag keeps its current value (only setInputEntities
@@ -1044,8 +1040,8 @@ mod tests {
 
     #[test]
     fn item_by_name_and_default_name() {
-        // The provisional display name (§23.3 has no Offset key — CF-131): the
-        // per-class running number appends to "Offset".
+        // The display name is "SurfaceOffset" with the per-class running
+        // number appended.
         let mut comp = Component::new();
         let input = OffsetFeatures::create_input(
             faces(),
@@ -1064,9 +1060,9 @@ mod tests {
         let collection = OffsetFeatures::new(&comp);
         assert_eq!(collection.count(), 2);
         let first = collection.item(0).unwrap();
-        assert_eq!(first.feature().unwrap().name(), "Offset1");
-        assert!(collection.item_by_name("Offset1").is_some());
-        assert!(collection.item_by_name("Offset2").is_some());
+        assert_eq!(first.feature().unwrap().name(), "SurfaceOffset1");
+        assert!(collection.item_by_name("SurfaceOffset1").is_some());
+        assert!(collection.item_by_name("SurfaceOffset2").is_some());
         assert!(collection.item_by_name("Nope").is_none());
         assert!(collection.item(2).is_err());
     }

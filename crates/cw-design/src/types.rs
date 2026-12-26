@@ -465,6 +465,13 @@ pub enum EntryKind {
     Group,
     /// The grounding or ungrounding of an occurrence.
     Ground,
+    /// A construction plane, axis or point feature.
+    Construction(crate::construction::ConstructionKind),
+    /// A user coordinate system feature.
+    UserCoordinateSystem,
+    /// A joint origin, joint, as-built joint, rigid group, motion link, tangent
+    /// relationship or assembly constraint set.
+    Assembly(crate::assemblies::store::AssemblyKind),
 }
 
 /// An entity passed to the bulk members (`setLightBulbOn`, `setSuppressed`).
@@ -583,6 +590,10 @@ pub(crate) const FEATURE_CLASSES: [FeatureClass; FeatureClass::COUNT] = [
     FeatureClass::Remove,
     FeatureClass::Sphere,
     FeatureClass::Torus,
+    FeatureClass::RuledSurface,
+    FeatureClass::Scale,
+    FeatureClass::Rib,
+    FeatureClass::Shell,
 ];
 
 /// The class persisted under `index`, when the index names one.

@@ -13,19 +13,20 @@
 //! occurrence (§2 proxies). A cage id resolves only on the body whose cage
 //! issued it; an id of a cage the manager does not hold is "outside the
 //! parent" (code 3) and an id whose slot no longer holds a live entity is a
-//! missing cage element (code 2). Every mutator validates its whole input
+//! deleted entity (code 4). Every mutator validates its whole input
 //! before it changes anything and runs as one undoable transaction: a failure
 //! part-way restores every body it touched.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use cw_math::tolerance::kernel;
 use cw_math::{Matrix4, Point3, Tolerance, Vector3};
 
 use crate::body::{is_finite_affine, is_valid_unscaled_transform, next_transaction};
 use crate::cage::{CageEdgeId, CageFaceId, CageGripId, CageVertexId};
-use crate::design::OccurrenceId;
-use crate::enums::{FormEdgeInsertionSide, FormInsertionMode, RelationshipType};
+use crate::creation::TsplineBodies;
+use crate::design::{BodiesOwner, OccurrenceId};
+use crate::enums::{DisplayMode, FormEdgeInsertionSide, FormInsertionMode, RelationshipType};
 use crate::error::TsplineError;
 use crate::ops::{self, PointLocation, SnapTarget, SubdividePlan};
 use crate::relations::{self, Kind};
@@ -156,14 +157,14 @@ enum Located {
     Body(usize),
     /// The id's cage belongs to no body of the manager (code 3).
     Outside,
-    /// The id's cage is held, but the slot holds no live entity (code 2).
+    /// The id's cage is held, but the slot holds no live entity (code 4).
     Stale,
     /// The null entity.
     Null,
 }
 
-fn missing_element() -> TsplineError {
-    TsplineError::internal("a missing cage element")
+fn deleted_element() -> TsplineError {
+    TsplineError::deleted("the cage element no longer exists")
 }
 
 fn outside() -> TsplineError {
@@ -181,6 +182,52 @@ fn refused() -> TsplineError {
     )
 }
 
+/// The bodies of a manager's parent: borrowed one by one, or the whole
+/// creation collection, through which a mutator can also add and remove
+/// bodies (`addFace`).
+#[derive(Debug)]
+enum ParentBodies<'a> {
+    Borrowed(Vec<&'a mut TsplineBody>),
+    Collection(&'a mut TsplineBodies),
+}
+
+impl ParentBodies<'_> {
+    fn iter(&self) -> Box<dyn Iterator<Item = &TsplineBody> + '_> {
+        match self {
+            Self::Borrowed(bodies) => Box::new(bodies.iter().map(|b| &**b)),
+            Self::Collection(collection) => Box::new(collection.bodies().iter()),
+        }
+    }
+
+    /// The collection, when the manager was taken from one.
+    fn collection(&mut self) -> Option<&mut TsplineBodies> {
+        match self {
+            Self::Borrowed(_) => None,
+            Self::Collection(collection) => Some(collection),
+        }
+    }
+}
+
+impl std::ops::Index<usize> for ParentBodies<'_> {
+    type Output = TsplineBody;
+
+    fn index(&self, index: usize) -> &TsplineBody {
+        match self {
+            Self::Borrowed(bodies) => bodies[index],
+            Self::Collection(collection) => &collection.bodies()[index],
+        }
+    }
+}
+
+impl std::ops::IndexMut<usize> for ParentBodies<'_> {
+    fn index_mut(&mut self, index: usize) -> &mut TsplineBody {
+        match self {
+            Self::Borrowed(bodies) => bodies[index],
+            Self::Collection(collection) => &mut collection.bodies_mut()[index],
+        }
+    }
+}
+
 /// The T-Spline manager of a body's owner (§6.1).
 #[derive(Debug)]
 pub struct Manager<'a> {
@@ -188,7 +235,7 @@ pub struct Manager<'a> {
     /// Whether the design is direct-modeling (the Component gate §6).
     direct_modeling: bool,
     /// The bodies of the manager's parent.
-    bodies: Vec<&'a mut TsplineBody>,
+    bodies: ParentBodies<'a>,
     /// The geometry the object-snap options snap to (§6.3), in search order
     /// by kind.
     snap_targets: Vec<&'a dyn SnapTarget>,
@@ -204,7 +251,22 @@ impl<'a> Manager<'a> {
         Self {
             owner,
             direct_modeling,
-            bodies,
+            bodies: ParentBodies::Borrowed(bodies),
+            snap_targets: Vec::new(),
+        }
+    }
+
+    /// The manager over a whole creation collection: a mutator can then also
+    /// add bodies to it and remove bodies from it.
+    pub(crate) fn over_collection(
+        owner: ManagerOwner,
+        direct_modeling: bool,
+        collection: &'a mut TsplineBodies,
+    ) -> Self {
+        Self {
+            owner,
+            direct_modeling,
+            bodies: ParentBodies::Collection(collection),
             snap_targets: Vec::new(),
         }
     }
@@ -225,7 +287,7 @@ impl<'a> Manager<'a> {
 
     /// The bodies of the manager's parent.
     pub fn bodies(&self) -> impl Iterator<Item = &TsplineBody> + '_ {
-        self.bodies.iter().map(|b| &**b)
+        self.bodies.iter()
     }
 
     fn mutators_allowed(&self) -> bool {
@@ -284,7 +346,7 @@ impl<'a> Manager<'a> {
             let index = match self.locate(entity) {
                 Located::Body(index) => index,
                 Located::Outside => return Err(outside()),
-                Located::Stale => return Err(missing_element()),
+                Located::Stale => return Err(deleted_element()),
                 Located::Null => {
                     return Err(TsplineError::validation_message("a null entity"));
                 }
@@ -327,13 +389,16 @@ impl<'a> Manager<'a> {
         if self.snap_targets.is_empty() {
             return Ok(());
         }
+        let edited_feature = match self.bodies[index].context().owner() {
+            BodiesOwner::FormFeature(handle) => Some(handle),
+            BodiesOwner::Component => None,
+        };
         let to_world = self.context_matrix(index, occurrence)?;
-        let to_body = to_world
-            .inverse()
-            .map_err(|_| TsplineError::internal("the occurrence transform is singular"))?;
+        let to_body = crate::body::finite_inverse(&to_world)
+            .ok_or_else(|| TsplineError::internal("the occurrence transform is singular"))?;
         for position in positions.values_mut() {
             let world = to_world.transform_point(*position);
-            let snapped = ops::snap(&self.snap_targets, world, offset);
+            let snapped = ops::snap(&self.snap_targets, edited_feature, world, offset);
             *position = to_body.transform_point(snapped);
         }
         Ok(())
@@ -361,9 +426,11 @@ impl<'a> Manager<'a> {
     /// set. Every input must be a face, an edge or a vertex (a body, a grip or
     /// a null entry is code 3), all of one type and of one body of the
     /// manager's parent; an empty array, mixed types, two bodies and an
-    /// unusable `transform` are code 3. `transform` gives the X and Y axes of
-    /// the directional types (null: world axes); a directional step that
-    /// cannot be made returns the inputs unchanged. The output has the
+    /// unusable `transform` are code 3. The directional types map each cage
+    /// displacement through `transform` (translation ignored; null: none)
+    /// and step towards its +X, +Y, -X or -Y axis; when a group of inputs
+    /// does not step back onto itself every input comes back unchanged. The
+    /// output is in ascending id order and has the
     /// input's type and occurrence context.
     pub fn get_related_entities(
         &self,
@@ -391,19 +458,18 @@ impl<'a> Manager<'a> {
             }
         }
         let (index, occurrence) = self.one_body(entities)?;
-        let (x_axis, y_axis) = match transform {
-            None => (Vector3::X, Vector3::Y),
-            Some(m) => usable_axes(m).ok_or_else(|| TsplineError::validation("transform"))?,
-        };
-        // The axes are given in the context's space; the walk runs in body
-        // space.
-        let to_body = self
-            .context_matrix(index, occurrence)?
-            .inverse()
-            .map_err(|_| TsplineError::internal("the occurrence transform is singular"))?;
-        let tol = Tolerance::GLOBAL;
-        let x_axis = to_body.transform_vector(x_axis).normalized_with(tol);
-        let y_axis = to_body.transform_vector(y_axis).normalized_with(tol);
+        // A cage displacement (body space) is taken into the context's space
+        // and then through the caller's transform, its translation ignored;
+        // the directional types compare it with that frame's X and Y axes.
+        if let Some(m) = transform
+            && usable_axes(m).is_none()
+        {
+            return Err(TsplineError::validation("transform"));
+        }
+        let mut map = self.context_matrix(index, occurrence)?;
+        if let Some(m) = transform {
+            map.transform_by(m);
+        }
         let mut raw = Vec::new();
         for entity in entities {
             let r = match entity.target {
@@ -417,7 +483,7 @@ impl<'a> Manager<'a> {
             }
         }
         let cage = self.bodies[index].cage();
-        let related = relations::related(cage, kind, &raw, relationship, x_axis, y_axis)?;
+        let related = relations::related(cage, kind, &raw, relationship, &map);
         Ok(related
             .into_iter()
             .map(|r| {
@@ -435,7 +501,7 @@ impl<'a> Manager<'a> {
     /// quad and the set has a consistent UV mapping, propagated across the
     /// shared edges. An empty array, a non-face entry, a face outside the
     /// manager's parent or faces from two bodies are errors (code 3); a
-    /// missing cage face is code 2.
+    /// deleted cage face is code 4.
     pub fn has_consistent_orientation(&self, faces: &[Entity]) -> Result<bool, TsplineError> {
         if faces.is_empty() {
             return Err(TsplineError::validation_message("an empty array of faces"));
@@ -702,6 +768,11 @@ impl<'a> Manager<'a> {
                 "an entry that is not an edge",
             ));
         }
+        if !(-1.0..=1.0).contains(&input.distance) {
+            return Err(TsplineError::validation_message(
+                "the insertion distance must lie in [-1, 1]",
+            ));
+        }
         let (index, occurrence) = self.one_body(&input.edges)?;
         let chain = dedup_indices(&input.edges);
         let exact = input.insertion_mode == FormInsertionMode::Exact;
@@ -715,19 +786,20 @@ impl<'a> Manager<'a> {
                 "an immobilized edge in simple insertion mode",
             ));
         }
-        let ids: Vec<CageEdgeId> = chain
-            .iter()
-            .map(|&e| cage.edge_id(e).expect("live"))
-            .collect();
-        if !cage.edges_form_single_chain(&ids) {
+        if ops::oriented_selection(cage, &chain).is_none() {
             return Err(TsplineError::validation_message(
-                "the edges do not lie on a single edge loop",
+                "the edges do not lie on the edge loop of the first edge",
             ));
         }
-        if exact && !(input.distance > -1.0 && input.distance < 1.0) {
-            return Err(TsplineError::validation_message(
-                "the exact insertion distance must lie in (-1, 1)",
-            ));
+        let single = input.insertion_side == FormEdgeInsertionSide::Single;
+        if exact && input.distance.abs() == 1.0 {
+            return Err(TsplineError::status("the new edges could not be created"));
+        }
+        if exact && !single && input.distance == 0.0 {
+            return Err(TsplineError::status("the new edges could not be created"));
+        }
+        if single && input.distance == 0.0 {
+            return Ok(Vec::new());
         }
         let transaction = next_transaction();
         let (side, distance) = (input.insertion_side, input.distance);
@@ -781,16 +853,22 @@ impl<'a> Manager<'a> {
     // ------------------------------------------------------------------
 
     /// `addFace` (§6.7): adds a face whose corners are, in order, existing
-    /// vertices or new points (body space; component space for a proxy
-    /// vertex's occurrence is not modeled). Every corner is resolved first:
-    /// vertices must be live vertices of one body of the parent (outside → 3,
-    /// missing → 2, two bodies → 3); with only points the parent must hold
-    /// exactly one body (3). A repeated vertex, coinciding points or a
-    /// non-finite point is code 3. Consecutive existing vertices reuse their
-    /// edge when it borders one face so far and runs the opposite way there;
-    /// when every reused edge runs the same way the corners are taken in
-    /// reverse order, and a mix is code 3. An edge that already borders two
-    /// faces is code 3. Nothing changes on failure.
+    /// vertices or new points (body space). Every corner is resolved first:
+    /// fewer than three corners, a vertex outside the parent or a
+    /// non-finite point is code 3, a deleted vertex code 4. The face is
+    /// built on its own from the corners in the given order, never
+    /// reversed, and merged ([`ops::add_merged_face`]):
+    ///
+    /// * corners on one body: into that body;
+    /// * corners on several bodies: every corner body, in creation order, is
+    ///   merged into one cage (the newest keeps its numbering, the rest are
+    ///   appended newest first, then the new face), which the first corner's
+    ///   body takes; the others leave the collection;
+    /// * points only: built alone in a new blank body of the collection, one
+    ///   vertex per corner (coincident points stay separate vertices).
+    ///
+    /// A face that cannot be built (two corners on one vertex) is code 3.
+    /// Nothing changes on failure.
     pub fn add_face(&mut self, input: &FormAddFaceInput) -> (Option<Entity>, Option<TsplineError>) {
         match self.add_face_inner(input) {
             Ok(face) => (Some(face), None),
@@ -805,94 +883,95 @@ impl<'a> Manager<'a> {
         if input.corners.len() < 3 {
             return Err(TsplineError::validation_message("fewer than three corners"));
         }
-        let vertex_entities: Vec<Entity> = input
-            .corners
-            .iter()
-            .filter_map(|c| match c {
-                FaceCorner::Vertex(id) => Some(Entity::vertex(*id)),
-                FaceCorner::Point(_) => None,
-            })
-            .collect();
-        let index = if vertex_entities.is_empty() {
-            if self.bodies.len() != 1 {
-                return Err(TsplineError::validation_message(
-                    "the corners do not identify a body of the parent",
-                ));
-            }
-            0
-        } else {
-            self.one_body(&vertex_entities)?.0
-        };
-        let mut seen_vertices = HashSet::new();
-        let mut points: Vec<Point3> = Vec::new();
+        // Every corner is resolved first: a vertex of the parent (deleted →
+        // 4, outside → 3) or a finite point.
+        let mut positions: Vec<Point3> = Vec::with_capacity(input.corners.len());
+        let mut corner_bodies: Vec<usize> = Vec::new();
         for corner in &input.corners {
             match corner {
-                FaceCorner::Vertex(id) => {
-                    if !seen_vertices.insert(id.index()) {
-                        return Err(TsplineError::validation_message("a repeated corner vertex"));
+                FaceCorner::Vertex(id) => match self.locate(&Entity::vertex(*id)) {
+                    Located::Body(index) => {
+                        positions.push(self.bodies[index].cage().position_of(id.index()));
+                        if !corner_bodies.contains(&index) {
+                            corner_bodies.push(index);
+                        }
                     }
-                }
+                    Located::Stale => return Err(deleted_element()),
+                    Located::Outside | Located::Null => return Err(outside()),
+                },
                 FaceCorner::Point(p) => {
                     if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
                         return Err(TsplineError::validation_message(
                             "a corner point must be finite",
                         ));
                     }
-                    if points.iter().any(|q| q.distance_to(*p) <= kernel::resabs()) {
-                        return Err(TsplineError::validation_message(
-                            "two corner points coincide",
-                        ));
-                    }
-                    points.push(*p);
+                    positions.push(*p);
                 }
             }
-        }
-        // Orientation against the reused edges.
-        let cage = self.bodies[index].cage();
-        let n = input.corners.len();
-        let (mut agree, mut clash) = (0usize, 0usize);
-        for i in 0..n {
-            if let (FaceCorner::Vertex(a), FaceCorner::Vertex(b)) =
-                (&input.corners[i], &input.corners[(i + 1) % n])
-                && let Some(edge) = cage.find_edge(a.index(), b.index())
-            {
-                let e = cage.raw_edge(edge).expect("live");
-                let faces = e.faces();
-                if faces.len() >= 2 {
-                    return Err(TsplineError::validation_message(
-                        "a side would join an edge that already borders two faces",
-                    ));
-                }
-                if let Some(face) = faces.first() {
-                    if cage.face_walks(face.index(), a.index(), b.index()) {
-                        clash += 1;
-                    } else {
-                        agree += 1;
-                    }
-                }
-            }
-        }
-        if clash > 0 && agree > 0 {
-            return Err(TsplineError::validation_message(
-                "the corners run against the orientation of the faces they join",
-            ));
-        }
-        let mut corners = input.corners.clone();
-        if clash > 0 {
-            corners.reverse();
         }
         let transaction = next_transaction();
-        let face = self.bodies[index].edit_cage(transaction, |cage| {
-            let mut raw = Vec::with_capacity(corners.len());
-            for corner in &corners {
-                raw.push(match corner {
-                    FaceCorner::Vertex(id) => id.index(),
-                    FaceCorner::Point(p) => cage.push_vertex(*p),
-                });
-            }
-            cage.check_face_loop(&raw)?;
-            Ok(cage.push_face_loop(&raw))
+        let Some((&first, others)) = corner_bodies.split_first() else {
+            // Points only: the face is built alone in a new blank body.
+            let Some(collection) = self.bodies.collection() else {
+                return Err(TsplineError::internal(
+                    "the manager has no collection to create the body in",
+                ));
+            };
+            let index = collection.add_blank_body();
+            return match self.bodies[index]
+                .edit_cage(transaction, |cage| ops::add_points_face(cage, &positions))
+            {
+                Ok(face) => {
+                    let cage = self.bodies[index].cage();
+                    Ok(Entity::face(cage.face_id(face).expect("new face")))
+                }
+                Err(error) => {
+                    if let Some(collection) = self.bodies.collection() {
+                        collection.remove_body(index);
+                    }
+                    Err(error)
+                }
+            };
+        };
+        if others.is_empty() {
+            let face = self.bodies[first]
+                .edit_cage(transaction, |cage| ops::add_merged_face(cage, &positions))?;
+            let cage = self.bodies[first].cage();
+            return Ok(Entity::face(cage.face_id(face).expect("new face")));
+        }
+        // Several bodies: the merge list is every corner body in creation
+        // order. The newest receives and keeps its numbering; the rest are
+        // appended newest first, then the new face. The first corner's body
+        // takes the merged cage and the others leave the collection.
+        if self.bodies.collection().is_none() {
+            return Err(TsplineError::internal(
+                "the manager has no collection to remove merged bodies from",
+            ));
+        }
+        let mut list = corner_bodies.clone();
+        list.sort_by_key(|&i| self.bodies[i].serial());
+        let receiver = *list.last().expect("several bodies");
+        let mut merged = self.bodies[receiver].cage().clone();
+        for &index in list.iter().rev().skip(1) {
+            merged.append(self.bodies[index].cage());
+        }
+        let face = ops::add_merged_face(&mut merged, &positions)?;
+        self.bodies[first].edit_cage(transaction, |cage| {
+            *cage = merged;
+            Ok(())
         })?;
+        let survivor = self.bodies[first].serial();
+        let mut absorbed: Vec<usize> = others.to_vec();
+        absorbed.sort_unstable_by(|a, b| b.cmp(a));
+        let collection = self.bodies.collection().expect("checked above");
+        for index in absorbed {
+            collection.remove_body(index);
+        }
+        let index = self
+            .bodies
+            .iter()
+            .position(|b| b.serial() == survivor)
+            .expect("the first corner's body stays");
         let cage = self.bodies[index].cage();
         Ok(Entity::face(cage.face_id(face).expect("new face")))
     }
@@ -903,8 +982,8 @@ impl<'a> Manager<'a> {
 
     /// `insertPoint` (§6.5): inserts the recorded points. Simple mode
     /// returns every new vertex; exact mode the vertex on the recorded edge.
-    /// An empty input is code 3; a recorded entity that no longer resolves is
-    /// code 2; in exact mode a `parallelEdge` that is not on the ring of the
+    /// An empty input is code 3; a recorded entity that no longer exists is
+    /// code 4; in exact mode a `parallelEdge` that is not on the ring of the
     /// recorded edge is code 3. With `isObjectSnap` (simple mode only) the
     /// new vertices snap. One undoable transaction.
     pub fn insert_point(
@@ -935,7 +1014,7 @@ impl<'a> Manager<'a> {
                 let entity = Entity::edge(edge);
                 match self.locate(&entity) {
                     Located::Body(i) if i == index => Some(edge.index()),
-                    Located::Stale => return Err(missing_element()),
+                    Located::Stale => return Err(deleted_element()),
                     _ => {
                         return Err(TsplineError::validation_message(
                             "parallelEdge is not an edge of the recorded body",
@@ -1033,7 +1112,7 @@ impl<'a> Manager<'a> {
             };
             let index = match self.locate(entity) {
                 Located::Body(index) => index,
-                Located::Stale => return Err(missing_element()),
+                Located::Stale => return Err(deleted_element()),
                 _ => {
                     return Err(TsplineError::validation_message(
                         "a face outside the parent",
@@ -1355,7 +1434,7 @@ impl FormInsertPointInput {
     fn check_owner(&self, manager: &Manager<'_>, entity: &Entity) -> Result<usize, TsplineError> {
         let index = match manager.locate(entity) {
             Located::Body(index) => index,
-            Located::Stale => return Err(missing_element()),
+            Located::Stale => return Err(deleted_element()),
             _ => return Err(outside()),
         };
         if let Some(first) = self.locations.first() {
@@ -1376,7 +1455,7 @@ impl FormInsertPointInput {
     /// in simple mode an immobilized edge; an edge of another body than the
     /// first location; an edge already recorded, unless the very first
     /// location is that edge (closing a loop); in exact mode a second edge
-    /// location. A stale edge is code 2. Every check runs before anything is
+    /// location. A deleted edge is code 4. Every check runs before anything is
     /// appended.
     pub fn add_edge_point_at_fraction(
         &mut self,
@@ -1440,10 +1519,13 @@ impl FormInsertPointInput {
     }
 
     /// `addEdgePoint` (§6.5): records a point on an edge given as a point in
-    /// the space of the edge's context; it is projected onto the cage edge
-    /// and normalised to a fraction, then the rules of
+    /// the space of the edge's context. The point is mapped into body space
+    /// and projected to the closest parameter of the edge's smooth curve (in
+    /// the box display state, [`DisplayMode::ControlFrameOnly`], onto the
+    /// straight cage segment); the fraction along the edge is clamped to
+    /// [0, 1], so a point beyond an end fails the open-interval rule of
     /// [`add_edge_point_at_fraction`](Self::add_edge_point_at_fraction)
-    /// apply.
+    /// (code 3).
     pub fn add_edge_point(
         &mut self,
         manager: &Manager<'_>,
@@ -1455,13 +1537,13 @@ impl FormInsertPointInput {
         };
         let index = match manager.locate(edge) {
             Located::Body(index) => index,
-            Located::Stale => return (false, Some(missing_element())),
+            Located::Stale => return (false, Some(deleted_element())),
             _ => return (false, Some(outside())),
         };
         let body_point = match manager.context_matrix(index, edge.occurrence) {
-            Ok(m) => match m.inverse() {
-                Ok(inverse) => inverse.transform_point(point),
-                Err(_) => {
+            Ok(m) => match crate::body::finite_inverse(&m) {
+                Some(inverse) => inverse.transform_point(point),
+                None => {
                     return (
                         false,
                         Some(TsplineError::internal(
@@ -1472,16 +1554,41 @@ impl FormInsertPointInput {
             },
             Err(error) => return (false, Some(error)),
         };
-        let cage = manager.bodies[index].cage();
-        let e = cage.edge(id).expect("resolved");
-        let a = cage.position_of(e.start().index());
-        let b = cage.position_of(e.end().index());
-        let direction = b - a;
-        let length_squared = direction.dot(direction);
-        let fraction = if length_squared > 0.0 {
-            (body_point - a).dot(direction) / length_squared
+        let body = &manager.bodies[index];
+        let fraction = if body.display_mode() == DisplayMode::ControlFrameOnly {
+            // The box display state: the straight cage segment.
+            let cage = body.cage();
+            let e = cage.edge(id).expect("resolved");
+            let a = cage.position_of(e.start().index());
+            let b = cage.position_of(e.end().index());
+            let direction = b - a;
+            let length_squared = direction.dot(direction);
+            if length_squared > 0.0 {
+                (body_point - a).dot(direction) / length_squared
+            } else {
+                f64::NAN
+            }
         } else {
-            f64::NAN
+            match body.edge_smooth_geometry(id) {
+                Some(curve) => {
+                    let range = curve.parameter_range();
+                    let t = curve.closest_parameter(body_point);
+                    let span = range.end - range.start;
+                    if span > 0.0 {
+                        (t - range.start) / span
+                    } else {
+                        f64::NAN
+                    }
+                }
+                None => f64::NAN,
+            }
+        };
+        // The projection is clamped onto the edge; a clamped end then fails
+        // the open-interval check of the fraction.
+        let fraction = if fraction.is_nan() {
+            fraction
+        } else {
+            fraction.clamp(0.0, 1.0)
         };
         self.add_edge_point_at_fraction(manager, edge, fraction)
     }
@@ -1803,10 +1910,13 @@ mod tests {
                     .collect()
             })
             .collect();
+        let mut oriented = std::collections::HashSet::new();
         for j in 0..ny {
             for i in 0..nx {
-                cage.add_face(&[ids[j][i], ids[j][i + 1], ids[j + 1][i + 1], ids[j + 1][i]])
-                    .unwrap();
+                let corners = [ids[j][i], ids[j][i + 1], ids[j + 1][i + 1], ids[j + 1][i]];
+                cage.add_face(&corners).unwrap();
+                let raw: Vec<u32> = corners.iter().map(|v| v.index()).collect();
+                crate::ops::orient_built_face(&mut cage, &raw, &mut oriented);
             }
         }
         (
@@ -1918,10 +2028,10 @@ mod tests {
                 .get_related_entities(&[face], r, Some(&flat))
                 .is_err()
         );
-        // Grow returns the input plus the faces across its edges (a corner
-        // face of the 2 × 2 grid has two), not just the input.
+        // Grow returns the input plus the faces sharing a vertex with it (a
+        // corner face of the 2 × 2 grid has three), not just the input.
         let grown = manager.get_related_entities(&[face], r, None).unwrap();
-        assert_eq!(grown.len(), 3);
+        assert_eq!(grown.len(), 4);
         assert_eq!(grown[0], face);
         // Invert returns the complement.
         let inverted = manager
@@ -1944,7 +2054,9 @@ mod tests {
         let next = manager
             .get_related_entities(&[centre], RelationshipType::NextX, Some(&rotated))
             .unwrap();
-        assert_eq!(next, vec![Entity::vertex(v[2][1])]);
+        // The displacements are mapped by the transform: a quarter turn
+        // takes the -Y neighbour onto +X.
+        assert_eq!(next, vec![Entity::vertex(v[0][1])]);
         let corner = Entity::vertex(v[0][0]);
         let stuck = manager
             .get_related_entities(&[corner], RelationshipType::PreviousX, None)
@@ -2098,11 +2210,12 @@ mod tests {
             let mut input =
                 EditFormInput::new(vec![Entity::vertex(v[0][0])], translation(0.0, 0.0, 1.0))
                     .unwrap();
-            assert!(input.set_soft_modification_distance(2.5));
+            assert!(input.set_soft_modification_distance(2.0));
             assert!(manager.edit_form(&input).0);
         }
         assert_eq!(body.vertex(v[0][0]).unwrap().position().z, 1.0);
-        assert!((body.vertex(v[0][1]).unwrap().position().z - 0.6).abs() < 1e-12);
+        // One edge away at distance 2: the curve at t = 0.5 is 0.25.
+        assert!((body.vertex(v[0][1]).unwrap().position().z - 0.25).abs() < 1e-12);
         assert_eq!(body.vertex(v[0][3]).unwrap().position().z, 0.0);
     }
 
@@ -2179,7 +2292,8 @@ mod tests {
             input.insertion_side = FormEdgeInsertionSide::Both;
             let (edges, error) = manager.insert_edge(&input);
             assert!(error.is_none(), "{error:?}");
-            assert_eq!(edges.len(), 6);
+            // Eight split-off rail pieces and six inserted edges.
+            assert_eq!(edges.len(), 14);
             for e in &edges {
                 assert!(!chain.contains(e));
             }
@@ -2252,7 +2366,8 @@ mod tests {
         let (other, ov) = grid_body(1, 1);
         let before = body.cage().snapshot();
         let mut manager = Manager::new(ManagerOwner::FormFeature, true, vec![&mut body]);
-        // Mixed corners on the open top side: the face reuses the top edge.
+        // Mixed corners on the open top side, walking the top edge the way
+        // its face does: the new face keeps its own edge beside it.
         let input = FormAddFaceInput::new(vec![
             FaceCorner::Vertex(v[1][1]),
             FaceCorner::Vertex(v[1][0]),
@@ -2263,7 +2378,7 @@ mod tests {
         let (face, error) = manager.add_face(&input);
         assert!(error.is_none(), "{error:?}");
         assert!(face.is_some());
-        // The reversed corner order is oriented to match.
+        // Nothing is reversed or refused for the winding.
         let body_ref = manager.bodies().next().unwrap();
         assert_eq!(body_ref.cage().face_count(), 2);
         assert!(body_ref.cage().edges().all(|e| e.faces().len() <= 2));
@@ -2289,13 +2404,6 @@ mod tests {
                 FaceCorner::Vertex(v[0][0]),
                 FaceCorner::Point(Point3::new(5.0, 5.0, 0.0)),
                 FaceCorner::Point(Point3::new(5.0, 5.0, 0.0)),
-            ],
-            // The bottom edge v00-v01 already borders one face walked
-            // v00→v01 and the top edge now borders two faces.
-            vec![
-                FaceCorner::Vertex(v[1][0]),
-                FaceCorner::Vertex(v[1][1]),
-                FaceCorner::Point(Point3::new(0.5, 3.0, 0.0)),
             ],
         ] {
             let input = FormAddFaceInput::new(corners).unwrap();
@@ -2357,6 +2465,44 @@ mod tests {
         assert_eq!(code(error), ErrorCode::BadApiCallError);
         assert_eq!(*manager.bodies().next().unwrap().cage(), snapshot);
         drop(other);
+    }
+
+    #[test]
+    fn add_edge_point_projects_onto_the_smooth_curve_or_the_box_segment() {
+        let (mut body, v) = grid_body(3, 1);
+        let bottom = edge_between(&body, v[0][1], v[0][2]);
+        let EntityTarget::Edge(id) = bottom.target else {
+            unreachable!()
+        };
+        let curve = body.edge_smooth_geometry(id).expect("an edge curve");
+        let range = curve.parameter_range();
+        let mid = curve.eval_at(range.start + 0.3 * (range.end - range.start), 0)[0];
+        let on_curve = Point3::new(mid[0], mid[1], mid[2]);
+        for mode in [
+            DisplayMode::ControlFrameAndSmooth,
+            DisplayMode::ControlFrameOnly,
+        ] {
+            body.set_display_mode(mode);
+            let manager = Manager::new(ManagerOwner::FormFeature, true, vec![&mut body]);
+            // A point beyond an end clamps to the end and is refused.
+            let mut input = FormInsertPointInput::new();
+            let (ok, error) = input.add_edge_point(&manager, &bottom, Point3::new(9.0, 0.0, 0.0));
+            assert!(!ok);
+            assert_eq!(code(error), ErrorCode::BadApiCallError);
+            // A point on the smooth curve: its curve parameter in the smooth
+            // display states, the chord projection in the box state.
+            let mut input = FormInsertPointInput::new();
+            assert!(input.add_edge_point(&manager, &bottom, on_curve).0);
+            let InsertPointLocation::Fraction { fraction, .. } = input.locations()[0] else {
+                unreachable!()
+            };
+            let expected = if mode == DisplayMode::ControlFrameOnly {
+                on_curve.x - 1.0
+            } else {
+                0.3
+            };
+            assert!((fraction - expected).abs() < 1e-6, "{mode:?}: {fraction}");
+        }
     }
 
     #[test]
@@ -2455,11 +2601,11 @@ mod tests {
             code(manager.subdivide(&input(vec![foreign])).1),
             ErrorCode::BadApiCallError
         );
-        // Subdivide once; the original face handle is then stale: code 2.
+        // Subdivide once; the original face handle is then deleted: code 4.
         assert!(manager.subdivide(&input(vec![face])).0);
         assert_eq!(
             code(manager.subdivide(&input(vec![face])).1),
-            ErrorCode::InternalValidationError
+            ErrorCode::UnderlyingObjectDeletedError
         );
         // Object snap with exact insertion is refused.
         let fresh = Entity::face(

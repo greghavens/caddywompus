@@ -8,11 +8,12 @@ use std::hint::black_box;
 use std::path::{Path, PathBuf};
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use cw_sab::{Header, Item, SabFile, Token, Tokenizer, Writer};
+use cw_sab::{Header, Item, Restore, SabFile, Token, Tokenizer, Writer};
 
 /// A synthetic stream of about 1.5 MB.
 fn synthetic() -> Vec<u8> {
-    let header = Header::fusion("ASM 227.3.1.65535 NT", "Sun Dec 20 18:30:00 2026", 2, false);
+    let header =
+        Header::fusion("ASM 227.3.1.65535 NT", "Sun Dec 20 18:30:00 2026", 2, false).unwrap();
     let mut w = Writer::for_header(&header).unwrap();
     w.record(
         [&b"asmheader"[..]],
@@ -74,7 +75,7 @@ fn synthetic() -> Vec<u8> {
             .unwrap();
         }
     }
-    w.end_marker(header.magic).unwrap();
+    w.end_marker(header.marker_word()).unwrap();
     w.into_inner()
 }
 
@@ -126,7 +127,7 @@ fn largest_sample() -> Option<Vec<u8>> {
 }
 
 fn bench_stream(c: &mut Criterion, name: &str, data: &[u8]) {
-    let file = SabFile::parse(data).unwrap();
+    let file = SabFile::parse(data, Restore::FUSION_HISTORY).unwrap();
     let mut g = c.benchmark_group(name);
     g.throughput(Throughput::Bytes(data.len() as u64));
 
@@ -151,7 +152,7 @@ fn bench_stream(c: &mut Criterion, name: &str, data: &[u8]) {
         });
     });
     g.bench_function("parse", |b| {
-        b.iter(|| SabFile::parse(black_box(data)).unwrap())
+        b.iter(|| SabFile::parse(black_box(data), Restore::FUSION_HISTORY).unwrap())
     });
     g.bench_function("records", |b| {
         b.iter(|| {
@@ -181,17 +182,19 @@ fn bench_stream(c: &mut Criterion, name: &str, data: &[u8]) {
         });
     });
     g.bench_function("write_records", |b| {
-        let magic = file.header().magic;
+        let word = file.header().marker_word();
         b.iter(|| {
             let mut w = Writer::with_buffer(std::mem::take(&mut buf), file.format());
             w.header(file.header()).unwrap();
             for item in file.items() {
                 match item.unwrap() {
-                    Item::Record(r) => w
+                    Item::Record(r) | Item::Discarded(r) => w
                         .record(r.type_name().parts(), r.fields().map(Result::unwrap))
                         .unwrap(),
-                    Item::Marker(m, _) => w.marker(m, magic).unwrap(),
-                    Item::End(_) => w.end_marker(magic).unwrap(),
+                    Item::Marker(m, _) => w.marker(m, word).unwrap(),
+                    Item::End(_) => w.end_marker(word).unwrap(),
+                    Item::Skipped(name, _) => w.raw(name.bytes()),
+                    Item::Stop(_) => {}
                 }
             }
             buf = w.into_inner();
@@ -200,12 +203,12 @@ fn bench_stream(c: &mut Criterion, name: &str, data: &[u8]) {
         });
     });
     g.bench_function("copy_items", |b| {
-        let magic = file.header().magic;
+        let word = file.header().marker_word();
         b.iter(|| {
             let mut w = Writer::with_buffer(std::mem::take(&mut buf), file.format());
             w.header(file.header()).unwrap();
             for item in file.items() {
-                w.item(&item.unwrap(), magic).unwrap();
+                w.item(&item.unwrap(), word).unwrap();
             }
             buf = w.into_inner();
             assert_eq!(buf.len(), data.len());

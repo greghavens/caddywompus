@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use common::{samples, short};
 use cw_c3d::Container;
-use cw_zip::{Inflater, Method, WriterOptions, ZipArchive, ZipWriter, ZstdDeflater};
+use cw_zip::{Clock, Inflater, Method, WriterOptions, ZipArchive, ZipWriter, ZstdDeflater};
 
 /// The options shared by every entry of `archive`, or a description of the first entry that
 /// disagrees.
@@ -27,8 +27,7 @@ fn archive_options(archive: &ZipArchive<'_>) -> Result<WriterOptions, String> {
             .unwrap_or(0)
     };
     let options = WriterOptions {
-        modified: first.modified(),
-        flags: first.flags(),
+        clock: Clock::Fixed(first.modified()),
         directory_mode: mode_of(true),
         file_mode: mode_of(false),
     };
@@ -38,8 +37,8 @@ fn archive_options(archive: &ZipArchive<'_>) -> Result<WriterOptions, String> {
         } else {
             options.file_mode
         };
-        if e.modified() != options.modified
-            || e.flags() != options.flags
+        if Clock::Fixed(e.modified()) != options.clock
+            || e.flags() != 0
             || e.unix_mode() != Some(mode)
         {
             return Err(format!("{:?} differs from the first entry", e.name()));

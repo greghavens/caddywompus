@@ -2,10 +2,10 @@
 //! call-scope lock that clears the record.
 //!
 //! A failed call returns false/null/empty string AND records a last error carrying a numeric
-//! `adsk::core::GenericErrors` code, an English message and the failure site's source location
+//! generic error code, an English message and the failure site's source location
 //! (§1.2, §24.7). Codes: **2** (`InternalValidationError`) for failed internal sanity checks
 //! and **3** (`BadApiCallError`) for caller mistakes; the rest of the generic-error set is
-//! modelled for completeness. The sink is thread-local (the original's per-thread record):
+//! modelled for completeness. The sink is thread-local (one record per thread):
 //! an outermost call clears it before the member runs, nested calls do not, and reading it
 //! does not clear it.
 //!
@@ -13,12 +13,13 @@
 //! record has code 3 and the new code is not 3, the code-3 record is kept — so an inner
 //! setter's code-3 failure survives an outer member's own internal code-2 error.
 //!
-//! The message wording below is the product diagnostic; the exact English literals of the
-//! original are a harness capture item (registered in `UNCERTAIN.md`).
+//! The stored description is the failure's message verbatim (no code prefix, no source
+//! location). Code-2 sites use the `InternalValidationError : <condition>` shape; code-3
+//! sites carry a short sentence naming the bad argument or state. The wording is our own.
 
 use std::cell::{Cell, RefCell};
 
-/// Fusion's generic error codes (`adsk::core::GenericErrors`), as the feature layer reports
+/// The generic error codes the feature layer reports
 /// them through `getLastError`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(i32)]
@@ -192,6 +193,22 @@ impl Drop for CallScope {
     }
 }
 
+/// Runs program code a host hands control to (a script's entry point, an event handler)
+/// with no member call open on this thread: the program's own API calls are then outermost
+/// calls that clear the last error, even when the host itself was reached through a member
+/// call (a script started by another script). The open calls are restored afterwards.
+pub fn outside_member_calls<R>(body: impl FnOnce() -> R) -> R {
+    struct Restore(u32);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CALL_DEPTH.with(|depth| depth.set(self.0));
+        }
+    }
+    let saved = CALL_DEPTH.with(|depth| depth.replace(0));
+    let _restore = Restore(saved);
+    body()
+}
+
 /// The API boundary of a public member call (finding 12): owns the call-scope entry and
 /// the error recording. The member runs inside a [`CallScope`] — an outermost call clears
 /// the last-error record before the member runs, nested calls do not — and a failed member
@@ -297,8 +314,8 @@ impl FeatureError {
         }
     }
 
-    /// The English diagnostic. The exact literals of the original are a capture item
-    /// (`UNCERTAIN.md`); the codes and failing conditions are settled.
+    /// The English diagnostic, in our own wording. Code-2 failures carry the
+    /// `InternalValidationError : <condition>` shape.
     #[must_use]
     pub fn message(&self) -> String {
         match self {

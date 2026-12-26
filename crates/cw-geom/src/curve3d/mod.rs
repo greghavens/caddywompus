@@ -4,11 +4,13 @@ pub(crate) mod circular;
 mod elliptical;
 mod line;
 mod polyline;
+mod projected;
 
 pub use circular::{ARC3D_OVERLOAD_MESSAGE, Arc3D, Circle3D};
 pub use elliptical::{Ellipse3D, EllipticalArc3D};
 pub use line::{InfiniteLine3D, Line3D};
 pub use polyline::Polyline3D;
+pub use projected::ProjectedCurve3D;
 
 use cw_math::{Matrix4, Point3, Vector3};
 use cw_nurbs::NurbsCurve3;
@@ -17,7 +19,6 @@ use crate::curve2d::from_variant;
 use crate::dispatch::dispatch_curve_evaluator;
 use crate::error::{GeomError, invalid};
 use crate::types::Curve3DType;
-use crate::util::MATRIX_MESSAGE;
 
 /// Any 3D curve (Fusion's abstract `Curve3D`).
 ///
@@ -43,6 +44,9 @@ pub enum Curve3D {
     Polyline(Polyline3D),
     /// A NURBS curve.
     Nurbs(NurbsCurve3),
+    /// A curve projected onto a sphere, evaluated exactly and read as a NURBS curve through
+    /// its approximation (the API's type is `NurbsCurve3D`).
+    Projected(Box<ProjectedCurve3D>),
 }
 
 impl Curve3D {
@@ -57,16 +61,16 @@ impl Curve3D {
             Curve3D::Ellipse(c) => c.curve_type(),
             Curve3D::EllipticalArc(c) => c.curve_type(),
             Curve3D::Polyline(c) => c.curve_type(),
-            Curve3D::Nurbs(_) => Curve3DType::NurbsCurve3D,
+            Curve3D::Nurbs(_) | Curve3D::Projected(_) => Curve3DType::NurbsCurve3D,
         }
     }
 
-    /// Transforms the curve in place (see each type's `transform_by`; a NURBS curve accepts
-    /// any matrix that keeps it valid).
+    /// Transforms the curve in place (see each type's `transform_by`). Every matrix is
+    /// accepted; a NURBS curve maps its control points, and keeps its definition when the
+    /// mapped curve would not be a valid NURBS curve (non-finite or invalid weights).
     ///
     /// # Errors
-    /// As the variant's `transform_by` (`argument matrix is invalid` for a NURBS curve);
-    /// unchanged on error.
+    /// None; the `Result` keeps the transform shape.
     pub fn transform_by(&mut self, matrix: &Matrix4) -> Result<(), GeomError> {
         match self {
             Curve3D::Line(c) => c.transform_by(matrix),
@@ -76,7 +80,14 @@ impl Curve3D {
             Curve3D::Ellipse(c) => c.transform_by(matrix),
             Curve3D::EllipticalArc(c) => c.transform_by(matrix),
             Curve3D::Polyline(c) => c.transform_by(matrix),
-            Curve3D::Nurbs(c) => c.transform_by(matrix).or_else(|_| invalid(MATRIX_MESSAGE)),
+            Curve3D::Nurbs(c) => {
+                c.transform_by(matrix);
+                Ok(())
+            }
+            Curve3D::Projected(c) => {
+                c.transform_by(matrix);
+                Ok(())
+            }
         }
     }
 
@@ -96,6 +107,7 @@ impl Curve3D {
             Curve3D::EllipticalArc(c) => c.as_nurbs_curve(),
             Curve3D::Polyline(c) => c.as_nurbs_curve(),
             Curve3D::Nurbs(c) => Ok(c.clone()),
+            Curve3D::Projected(c) => Ok(c.approximation().clone()),
         }
     }
 }
@@ -112,7 +124,8 @@ dispatch_curve_evaluator!(
         Ellipse,
         EllipticalArc,
         Polyline,
-        Nurbs
+        Nurbs,
+        Projected
     ]
 );
 
@@ -127,3 +140,10 @@ from_variant!(
     Polyline(Polyline3D),
     Nurbs(NurbsCurve3)
 );
+
+impl From<ProjectedCurve3D> for Curve3D {
+    #[inline]
+    fn from(c: ProjectedCurve3D) -> Self {
+        Curve3D::Projected(Box::new(c))
+    }
+}
