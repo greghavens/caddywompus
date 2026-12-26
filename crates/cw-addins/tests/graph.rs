@@ -160,3 +160,62 @@ fn while_limits_without_a_history_consumer() {
         assert_eq!(rows.last().unwrap()["index"], json!(expected - 1));
     }
 }
+
+#[test]
+fn file_stop_suspend_and_resume() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut registry = Registry::default();
+    let graph: Graph = serde_json::from_value(
+        json!({"nodes":[{"id":"other","type":"task","specialization":{"product":"external"}}]}),
+    )
+    .unwrap();
+    fs::write(root.join("parameters.json"), r#"{"stateId":"123"}"#).unwrap();
+    fs::create_dir(root.join("commands")).unwrap();
+    fs::write(root.join("commands/a.json"), b"{").unwrap();
+    let stop = root.join("commands/b.json");
+    fs::write(&stop, r#"{"type":"stop"}"#).unwrap();
+    let result = root.join("finalResult.json");
+    let run =
+        |registry: &mut Registry, resume| session::execute(root, &graph, registry, resume).unwrap();
+    assert!(run(&mut registry, false).stopped);
+    assert!(!result.exists());
+    fs::remove_file(stop).unwrap();
+    let request = run(&mut registry, false).request.unwrap();
+    assert_eq!(request["stateId"], "123");
+    assert_eq!(request["nodeId"], "other");
+    assert!(!result.exists());
+    let final_data = || serde_json::from_slice::<Value>(&fs::read(&result).unwrap()).unwrap();
+    fs::write(root.join("resume.json"), r#"{"nodeId":"bad"}"#).unwrap();
+    run(&mut registry, true);
+    assert!(final_data()["error"].is_string());
+    fs::write(
+        root.join("resume.json"),
+        r#"{"nodeId":"other","results":{"answer":5}}"#,
+    )
+    .unwrap();
+    run(&mut registry, true);
+    assert_eq!(final_data(), json!({"outputs":{"answer":5}}));
+}
+#[test]
+fn diagnostics_are_batched_and_limited() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(
+        root.join("parameters.json"),
+        r#"{"reportHandleValues":true}"#,
+    )
+    .unwrap();
+    let nodes:Vec<_>=(0..1000).map(|i|json!({"id":i.to_string(),"type":"graphOutputs","properties":{"text":"a".repeat(257)}})).collect();
+    let graph: Graph = serde_json::from_value(json!({"nodes":nodes})).unwrap();
+    let report = session::execute(root, &graph, &mut Registry::default(), false).unwrap();
+    assert!(report.diagnostics.iter().all(|batch| batch.len() <= 300));
+    let rows: Vec<_> = report.diagnostics.iter().flatten().collect();
+    assert_eq!(
+        rows.iter().filter(|row| row["status"] == "warning").count(),
+        1
+    );
+    assert_eq!(rows[1]["value"], "a".repeat(256));
+    assert_eq!(rows[1]["truncated"], true);
+}

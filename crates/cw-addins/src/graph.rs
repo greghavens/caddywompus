@@ -110,6 +110,8 @@ fn assign(keys: &[String], value: Option<Value>) -> Values {
 /// Completed nodes and a suspended subgraph, if any.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct State {
+    #[serde(default, rename = "nodeId")]
+    suspended: String,
     outputs: BTreeMap<String, Values>,
     path: Vec<Frame>,
 }
@@ -444,7 +446,7 @@ impl Graph {
         saved: Option<State>,
     ) -> Result<Outcome> {
         let fresh = saved.is_none();
-        let State { outputs, path } = saved.unwrap_or_default();
+        let State { outputs, path, .. } = saved.unwrap_or_default();
         let mut run = Run {
             graph: self,
             registry,
@@ -485,6 +487,7 @@ impl Graph {
             let result = run.ensure(id);
             if let Some(mut request) = run.suspend.take() {
                 request.state = State {
+                    suspended: request.node_id.clone(),
                     outputs: run.cache,
                     path: run.path,
                 };

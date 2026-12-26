@@ -229,7 +229,7 @@ pub fn execute(
                 values(&data["results"])
             };
             let request = Suspension {
-                node_id: node_id.into(),
+                node_id: state.suspended.clone(),
                 state,
                 inputs: Values::new(),
             };
