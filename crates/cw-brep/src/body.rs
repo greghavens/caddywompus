@@ -373,6 +373,33 @@ impl BRepBody {
     /// removed faces stop resolving, and edge and vertex ids are unchanged. Handles that
     /// do not resolve are ignored. Returns the new topology.
     pub fn remove_faces(&mut self, handles: &[FaceId]) -> Topology {
+        self.remove_boundaries(handles, &[])
+    }
+
+    /// Fill selected inner loops whose edges belong only to the sheet.
+    /// Face handles survive. Loop, edge and vertex indices may change.
+    #[must_use]
+    pub fn fill_free_loops(mut self, loops: &[LoopId]) -> Self {
+        let holes: Vec<_> = loops
+            .iter()
+            .copied()
+            .filter(|l| {
+                cw_topology::loops::loop_type(&self.topo, *l) == cw_topology::loops::LoopType::Hole
+                    && self
+                        .topo
+                        .loop_edges(*l)
+                        .iter()
+                        .all(|e| self.topo.edge_coedges(*e).len() == 1)
+            })
+            .collect();
+        if holes.is_empty() {
+            return self;
+        }
+        self.remove_boundaries(&[], &holes);
+        crate::heal::compact(self)
+    }
+
+    fn remove_boundaries(&mut self, handles: &[FaceId], holes: &[LoopId]) -> Topology {
         use cw_topology::TopologyParts;
         let faces: Vec<FaceId> = handles.iter().filter_map(|h| self.face_slot(*h)).collect();
         let issued: Vec<Option<FaceId>> = match &self.face_slots {
@@ -400,6 +427,9 @@ impl BRepBody {
         // Loops and co-edges of kept faces.
         let mut loop_map = vec![u32::MAX; old.loops.len()];
         for (index, loop_) in old.loops.iter().enumerate() {
+            if holes.contains(&LoopId::new(index as u32)) {
+                continue;
+            }
             let new_face = face_map
                 .get(loop_.face.index() as usize)
                 .copied()
@@ -436,6 +466,9 @@ impl BRepBody {
             (m != u32::MAX).then(|| CoEdgeId::new(m))
         };
         for face in &mut parts.faces {
+            if face.loops.iter().any(|id| holes.contains(id)) {
+                face.stored_loop_order.clear();
+            }
             face.loops = face
                 .loops
                 .iter()

@@ -270,7 +270,7 @@ pub(crate) fn plan_extend(
 /// The natural extension: the faces of the edges keep their surfaces, each
 /// extended edge is rebuilt on its side surface moved out by `distance`,
 /// every other free edge of those faces on its own side surface.
-fn natural(
+pub(crate) fn natural(
     body: &BRepBody,
     edges: &[EdgeId],
     distance: f64,

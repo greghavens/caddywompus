@@ -379,6 +379,7 @@ impl<'a> UntrimFeature<'a> {
                 loop_type,
             };
         }
+        recompute(comp, feature);
         Ok(true)
     }
 
@@ -398,6 +399,7 @@ impl<'a> UntrimFeature<'a> {
                 loops: loops.to_vec(),
             };
         }
+        recompute(comp, feature);
         Ok(true)
     }
 }
@@ -592,6 +594,12 @@ fn create_untrim(
             "the untrim created no feature",
         ));
     }
+    let distance = match input.extension_distance.as_ref() {
+        Some(value) => crate::path_pattern::evaluate_distance(comp, value)?,
+        None => 0.,
+    };
+    let inputs = crate::body_ops::InputSnapshot::capture_all(comp);
+    let planned = plan(&inputs, &input.definition, distance)?;
     let parametric = comp.is_parametric_component();
     let id = comp.add_feature(FeatureClass::Untrim);
     if parametric {
@@ -611,8 +619,82 @@ fn create_untrim(
                 extension_distance: param,
             },
         );
+        comp.set_feature_inputs(id, inputs);
     }
+    crate::body_ops::apply_planned(comp, id, planned)?;
     Ok(id)
+}
+
+fn plan(
+    inputs: &crate::body_ops::InputSnapshot,
+    definition: &UntrimDefinition,
+    distance: f64,
+) -> Result<Option<crate::body_ops::BodyOutcome>, FeatureError> {
+    use cw_topology::loops::{LoopType, loop_type};
+    let mut outcome = crate::body_ops::BodyOutcome::default();
+    for (id, body) in inputs.bodies() {
+        let topology = body.topology();
+        let selected: Vec<_> = match definition {
+            UntrimDefinition::Faces {
+                faces,
+                loop_type: kind,
+            } => faces
+                .iter()
+                .filter(|f| crate::surface_ops::owner_of(inputs, **f) == Some(*id))
+                .filter_map(|f| body.face(*f))
+                .flat_map(|face| face.loops.iter().copied())
+                .filter(|l| match kind {
+                    UntrimLoopTypes::AllLoops => true,
+                    UntrimLoopTypes::InternalLoops => loop_type(topology, *l) == LoopType::Hole,
+                    UntrimLoopTypes::ExternalLoops => loop_type(topology, *l).is_outer(),
+                    UntrimLoopTypes::ManualLoops => false,
+                })
+                .collect(),
+            UntrimDefinition::Loops { loops } => loops
+                .iter()
+                .copied()
+                .filter(|l| body.loop_(*l).is_some())
+                .collect(),
+        };
+        if selected.is_empty() {
+            continue;
+        }
+        let mut holes = Vec::new();
+        let mut edges = Vec::new();
+        for l in selected {
+            if loop_type(topology, l) == LoopType::Hole {
+                holes.push(l);
+            } else if distance != 0. {
+                for edge in topology.loop_edges(l) {
+                    if crate::topology_query::is_free_edge(topology, edge) && !edges.contains(&edge)
+                    {
+                        edges.push(edge);
+                    }
+                }
+            }
+        }
+        let sheet = if edges.is_empty() {
+            body.clone()
+        } else {
+            crate::extend_compute::natural(body, &edges, distance, "Untrim")?
+        };
+        outcome
+            .bodies
+            .push((Some(*id), sheet.fill_free_loops(&holes)));
+    }
+    Ok((!outcome.bodies.is_empty()).then_some(outcome))
+}
+
+pub(crate) fn recompute(comp: &mut Component, id: FeatureId) {
+    crate::body_ops::recompute_with(comp, id, |comp, inputs| {
+        let Some(state) = comp.untrim_state(id) else {
+            return Ok(None);
+        };
+        let distance = comp
+            .params()
+            .value(state.extension_distance, comp.document_units())?;
+        plan(inputs, &state.definition, distance)
+    });
 }
 
 // ---------------------------------------------------------------------------
