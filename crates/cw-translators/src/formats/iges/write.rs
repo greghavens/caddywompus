@@ -13,10 +13,10 @@ use cw_nurbs::{NurbsCurve3, NurbsSurface};
 
 use super::file::{Colour, Entity, Global, IgesFile, Param};
 use crate::atf::extension::ExtensionData;
-use crate::atf::model::{AtfData, NodeId, RenderStyle, Universe};
+use crate::atf::model::{AtfData, AtfNode, NodeId, RenderStyle, Universe};
 use crate::atf::processor::EventManager;
-use crate::error::Result;
-use crate::ext::dwg_iges::{EntityFlags, Group};
+use crate::error::{Result, TranslatorError};
+use crate::ext::dwg_iges::{CopiousPair, Dimension, EntityFlags, Group, Leader, Planar};
 use crate::formats::construct;
 use crate::formats::exchange::{
     XBody, XCoedge, XEdge, XFace, edge_span, from_body, surface_as_nurbs, trim_curve,
@@ -1160,6 +1160,90 @@ fn group_form(node: &crate::atf::model::AtfNode) -> Result<i64> {
         .map_or(Ok(7), |e| Ok(Group::from_content(e)?.0))
 }
 
+fn placed(w: &mut W<'_>, kind: i64, p: &Planar, params: Vec<Param>) -> Entity {
+    let mut e = Entity::new(kind, p.form, params);
+    e.status.use_flag = 1;
+    if p.plane != Matrix4::IDENTITY {
+        e.transform = Some(w.matrix(&p.plane));
+    }
+    e
+}
+
+fn arrow(w: &mut W<'_>, l: &Leader) -> Result<Entity> {
+    let path = &l.path;
+    if path.points.is_empty() {
+        return Err(TranslatorError::invalid("empty leader path"));
+    }
+    let mut params = vec![Param::Int(path.points.len() as i64)];
+    params.extend([l.height, l.width, path.z, l.tip[0], l.tip[1]].map(|v| Param::Real(v * w.s)));
+    params.extend(path.points.iter().flatten().map(|&v| Param::Real(v * w.s)));
+    Ok(placed(w, 214, &path.planar, params))
+}
+
+fn dimension(w: &mut W<'_>, node: &AtfNode, note: usize, d: Dimension) -> Result<usize> {
+    let mut leaders = Vec::new();
+    let mut witness = Vec::new();
+    for ext in &node.extensions {
+        if ext.is(Leader::TYPE_ID) {
+            let e = arrow(w, &Leader::from_content(ext)?)?;
+            leaders.push(Param::Ptr(w.dependent(e)));
+        } else if ext.is(CopiousPair::TYPE_ID) {
+            let path = CopiousPair::from_content(ext)?;
+            if path.points.is_empty() {
+                witness.push(Param::Int(0));
+                continue;
+            }
+            let mut p = vec![
+                Param::Int(1),
+                Param::Int(path.points.len() as i64),
+                Param::Real(path.z * w.s),
+            ];
+            p.extend(path.points.iter().flatten().map(|&v| Param::Real(v * w.s)));
+            let e = placed(w, 106, &path.planar, p);
+            witness.push(Param::Ptr(w.dependent(e)));
+        }
+    }
+    if witness.len() > 2 {
+        return Err(TranslatorError::invalid("excess dimension witness lines"));
+    }
+    witness.resize(2, Param::Int(0));
+    w.f.entities[note].status.subordinate = PHYSICALLY_DEPENDENT;
+    let mut p = vec![Param::Ptr(note)];
+    let point = d.point.map(|x| Param::Real(x * w.s));
+    match d.kind {
+        202 if leaders.len() == 2 => {
+            p.extend(witness);
+            p.extend(point);
+            p.push(Param::Real(d.radius * w.s));
+            p.extend(leaders);
+        }
+        206 if leaders.len() == 2 => {
+            p.extend(leaders);
+            p.extend(point);
+        }
+        210 if !leaders.is_empty() => {
+            p.push(Param::Int(leaders.len() as i64));
+            p.extend(leaders);
+        }
+        216 if leaders.len() == 2 => {
+            p.extend(leaders);
+            p.extend(witness);
+        }
+        222 if leaders.len() == 1 + usize::from(d.planar.form == 1) => {
+            p.push(leaders.remove(0));
+            p.extend(point);
+            p.extend(leaders);
+        }
+        _ => {
+            return Err(TranslatorError::invalid(
+                "invalid dimension or leader count",
+            ));
+        }
+    }
+    let e = placed(w, d.kind, &d.planar, p);
+    Ok(w.add(e))
+}
+
 /// Writes the content of a container; returns the entities made at its top.
 fn content(w: &mut W<'_>, c: &mut Ctx<'_>, id: NodeId) -> Result<(Written, i64)> {
     let node = c.u.node(id);
@@ -1265,11 +1349,22 @@ fn content(w: &mut W<'_>, c: &mut Ctx<'_>, id: NodeId) -> Result<(Written, i64)>
                     made.push(i);
                 }
             }
+            AtfData::AnnotationCallout { text, .. } if text.is_empty() => {
+                if drawing.is_none() || !c.writes(ch) {
+                    continue;
+                }
+                for ext in child.extensions.iter().filter(|e| e.is(Leader::TYPE_ID)) {
+                    let e = arrow(w, &Leader::from_content(ext)?)?;
+                    let i = w.add(e);
+                    w.named(i, &child.name);
+                    made.push(i);
+                }
+            }
             AtfData::AnnotationCallout { text, position } => {
                 let Some(opts) = w.options.want_dwg_drawing.as_ref() else {
                     continue;
                 };
-                if !c.writes(ch) || text.is_empty() {
+                if !c.writes(ch) {
                     continue;
                 }
                 // Neutral callouts carry an anchor and plain text only.
@@ -1300,7 +1395,17 @@ fn content(w: &mut W<'_>, c: &mut Ctx<'_>, id: NodeId) -> Result<(Written, i64)>
                 params[0] = Param::Int(count);
                 let mut e = Entity::new(212, 0, params);
                 e.status.use_flag = 1;
-                let i = w.add(e);
+                let note = w.add(e);
+                let i = if let Some(ext) = child.extension(Dimension::TYPE_ID) {
+                    let d = Dimension::from_content(ext)?;
+                    if d.kind == 222 && !opts.radius_dimension_mapping {
+                        note
+                    } else {
+                        dimension(w, child, note, d)?
+                    }
+                } else {
+                    note
+                };
                 w.named(i, &child.name);
                 made.push(i);
             }
