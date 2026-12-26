@@ -1162,13 +1162,13 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 }
 
 impl Mesh {
-    fn tri(&self, f: usize) -> [Point3; 3] {
+    pub(super) fn tri(&self, f: usize) -> [Point3; 3] {
         let t = self.faces[f];
         [self.nodes[t[0]], self.nodes[t[1]], self.nodes[t[2]]]
     }
 
     /// Area-weighted normal (length = twice the area).
-    fn raw_normal(&self, f: usize) -> [f64; 3] {
+    pub(super) fn raw_normal(&self, f: usize) -> [f64; 3] {
         let [a, b, c] = self.tri(f);
         cross(sub(b, a), sub(c, a))
     }
@@ -1190,7 +1190,7 @@ impl Mesh {
     }
 
     /// Highest surface point below `(x, y, z)` (ray straight down), if any.
-    fn hit_below(&self, x: f64, y: f64, z: f64, skip: usize) -> Option<f64> {
+    pub(super) fn hit_below(&self, x: f64, y: f64, z: f64, skip: usize) -> Option<f64> {
         let mut best: Option<f64> = None;
         for f in 0..self.faces.len() {
             if f == skip {

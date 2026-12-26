@@ -4,6 +4,7 @@
 
 pub mod fea;
 pub mod fea_input;
+pub mod orientation;
 pub mod print_setting;
 pub mod print_setting_doc;
 pub mod print_setting_library;
