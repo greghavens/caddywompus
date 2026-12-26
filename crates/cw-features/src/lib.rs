@@ -98,6 +98,7 @@ pub(crate) mod polyhedral;
 pub mod primitives;
 pub(crate) mod ray;
 pub mod rectangular_pattern;
+pub mod rest;
 pub mod revolve;
 pub mod rib;
 pub mod rollback;

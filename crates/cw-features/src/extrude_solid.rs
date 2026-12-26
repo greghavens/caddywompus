@@ -172,7 +172,7 @@ fn longer_first<T>(one: &SideTool, two: &SideTool, a: T, b: T) -> (T, T) {
 
 /// The outward corner vectors of a ring counter-clockwise about `dir`: moving
 /// corner `i` by `m_i·δ` offsets every edge outward by `δ`.
-fn miters(points: &[Point3], dir: Vector3) -> Result<Vec<Vector3>, FeatureError> {
+pub(crate) fn miters(points: &[Point3], dir: Vector3) -> Result<Vec<Vector3>, FeatureError> {
     let m = points.len();
     let normals: Vec<Vector3> = (0..m)
         .map(|i| {
@@ -239,7 +239,7 @@ fn ring(
 
 /// Whether `ring` keeps the orientation of `base` (no edge reverses and the
 /// area keeps its sign about `dir`).
-fn ring_keeps_shape(base: &[Point3], ring: &[Point3], dir: Vector3) -> bool {
+pub(crate) fn ring_keeps_shape(base: &[Point3], ring: &[Point3], dir: Vector3) -> bool {
     let m = base.len();
     let area = newell(ring).dot(dir);
     area > 1e-12
