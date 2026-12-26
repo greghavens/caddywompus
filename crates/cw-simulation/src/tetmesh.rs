@@ -792,7 +792,7 @@ fn snap_to_surface(mesh: &mut TetMesh, boundary: &[[usize; 3]], surface: &Surfac
         let mut p = old;
         for _ in 0..4 {
             for &(_, f) in &near {
-                p = project(p, f);
+                p = surface.nearest_on_face(p, f);
             }
         }
         mesh.nodes[n] = p;
