@@ -1594,6 +1594,26 @@ fn build_swept(
     Ok(Some(b.finish()?))
 }
 
+/// Turn a quadratic meridian into an exact rational surface of revolution.
+pub(crate) fn quadratic_revolution(
+    origin: Point3,
+    direction: Vector3,
+    points: [Point3; 3],
+) -> Result<Surface, FeatureError> {
+    let curve = ProfileCurve {
+        degree: 2,
+        points: points.to_vec(),
+        weights: vec![1.; 3],
+        knots: vec![0., 0., 0., 1., 1., 1.],
+    };
+    revolution_surface(
+        &curve,
+        &AxisLine { origin, direction },
+        0.,
+        std::f64::consts::TAU,
+    )
+}
+
 /// A perpendicular sweep along a circular arc is a revolution of the section.
 pub(crate) fn arc_sweep(
     comp: &Component,

@@ -151,7 +151,33 @@ pub(super) fn plan(
         [Section::Ring(a), Section::Ring(b)] if a.len() == b.len() => {
             let mut rings = [a.clone(), b.clone()];
             align(&mut rings)?;
-            sections::polygon(&rings, true, solid)?
+            if (0..a.len()).any(|i| {
+                let j = (i + 1) % a.len();
+                let [x, y] = &rings;
+                (x[j] - x[i]).cross(y[i] - x[i]).dot(y[j] - x[i]).abs() > 1e-9
+            }) {
+                patches(&rings, solid)?
+            } else {
+                sections::polygon(&rings, true, solid)?
+            }
+        }
+        [Section::Ring(a), Section::Ring(m), Section::Ring(b)]
+            if a.len() == b.len() && a.len() == m.len() =>
+        {
+            let mut rings = [a.clone(), m.clone(), b.clone()];
+            align(&mut rings)?;
+            patches(&rings, solid)?
+        }
+        [
+            Section::Circle(a, n, r),
+            Section::Circle(m, k, t),
+            Section::Circle(b, l, s),
+        ] if axial(*a, *b, *n)
+            && axial(*a, *m, *k)
+            && axial(*a, *b, *l)
+            && (*m - *a).cross(*b - *a).length() < 1e-7 =>
+        {
+            circular_patch([*a, *m, *b], [*r, *t, *s], solid)?
         }
         _ => return Ok(None),
     };
@@ -174,4 +200,126 @@ pub(super) fn faces(comp: &mut Component, id: FeatureId, state: &LoftState) {
         cap(state.sections.first()),
         cap(state.sections.last()),
     );
+}
+
+// A quadratic Bezier passes through its middle section at t=1/2.
+fn control(a: Point3, m: Point3, b: Point3) -> Point3 {
+    m + ((m - a) + (m - b)) * 0.5
+}
+
+const LINE: [f64; 4] = [0., 0., 1., 1.];
+const QUADRATIC: [f64; 6] = [0., 0., 0., 1., 1., 1.];
+
+fn rail(builder: &mut BodyBuilder, points: &[Point3]) -> Result<cw_topology::EdgeId, FeatureError> {
+    use cw_geom::Curve3D;
+    match points {
+        [a, b] => builder.line(*a, *b),
+        [a, _, b] => {
+            let curve = cw_nurbs::NurbsCurve3::create_non_rational(points, 2, &QUADRATIC, false)
+                .map_err(|_| INVALID)?;
+            let start = builder.vertex(*a);
+            let end = builder.vertex(*b);
+            builder.edge(Curve3D::Nurbs(curve), start, end)
+        }
+        _ => Err(INVALID),
+    }
+}
+
+/// One tensor product patch per side, with the same rail edge on both
+/// adjoining faces. Two rings give ruled surfaces even for skew edges.
+fn patches(rings: &[Vec<Point3>], solid: bool) -> Result<BRepBody, FeatureError> {
+    use cw_nurbs::{NurbsSurface, NurbsSurfaceProperties as Props};
+    let a = &rings[0];
+    let b = rings.last().ok_or(INVALID)?;
+    let n = a.len();
+    let mut builder = BodyBuilder::new()?;
+    let shell = builder.shell(solid, false)?;
+    let knots = if rings.len() == 3 {
+        &QUADRATIC[..]
+    } else {
+        &LINE[..]
+    };
+    let mut rails = Vec::new();
+    let mut controls = Vec::new();
+    for i in 0..n {
+        let mut points = vec![a[i]];
+        if rings.len() == 3 {
+            points.push(control(a[i], rings[1][i], b[i]));
+        }
+        points.push(b[i]);
+        rails.push(rail(&mut builder, &points)?);
+        controls.push(points);
+    }
+    let mut first = Vec::new();
+    let mut last = Vec::new();
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let points: Vec<_> = controls[i].iter().chain(&controls[j]).copied().collect();
+        let patch = NurbsSurface::create(
+            1,
+            rings.len() - 1,
+            2,
+            rings.len(),
+            &points,
+            &LINE,
+            knots,
+            &[],
+            Props::OPEN,
+            Props::OPEN,
+        )
+        .map_err(|_| INVALID)?;
+        let lo = builder.line(a[i], a[j])?;
+        let hi = builder.line(b[i], b[j])?;
+        builder.face(
+            shell,
+            Surface::Nurbs(patch),
+            &[vec![
+                (lo, true),
+                (rails[j], true),
+                (hi, false),
+                (rails[i], false),
+            ]],
+        )?;
+        first.push((lo, false));
+        last.push((hi, true));
+    }
+    if solid {
+        first.reverse();
+        for (ring, normal, edges) in [(a, -newell(a), first), (b, newell(b), last)] {
+            let plane =
+                cw_geom::Plane::create(ring[0], normal.normalized()).map_err(|_| INVALID)?;
+            builder.face(shell, Surface::Plane(plane), &[edges])?;
+        }
+    }
+    Ok(BRepBody::from_built_topology(builder.finish()?))
+}
+
+fn circular_patch(
+    centers: [Point3; 3],
+    radii: [f64; 3],
+    solid: bool,
+) -> Result<BRepBody, FeatureError> {
+    let [a, _, b] = centers;
+    let axis = (b - a).try_normalized().ok_or(INVALID)?;
+    let out = axis.arbitrary_perpendicular().normalized();
+    let [p, m, q] = std::array::from_fn(|i| centers[i] + out * radii[i]);
+    let points = [p, control(p, m, q), q];
+    let surface = crate::revolve::quadratic_revolution(a, axis, points)?;
+    let mut builder = BodyBuilder::new()?;
+    let shell = builder.shell(solid, false)?;
+    let seam = rail(&mut builder, &points)?;
+    let lo = builder.circle_through(a, axis, p)?;
+    let hi = builder.circle_through(b, axis, q)?;
+    builder.face(
+        shell,
+        surface,
+        &[vec![(lo, true), (seam, true), (hi, false), (seam, false)]],
+    )?;
+    if solid {
+        for (point, normal, edge, forward) in [(a, -axis, lo, false), (b, axis, hi, true)] {
+            let plane = cw_geom::Plane::create(point, normal).map_err(|_| INVALID)?;
+            builder.face(shell, Surface::Plane(plane), &[vec![(edge, forward)]])?;
+        }
+    }
+    Ok(BRepBody::from_built_topology(builder.finish()?))
 }
