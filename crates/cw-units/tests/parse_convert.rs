@@ -151,8 +151,9 @@ fn malformed_unit_strings() {
 fn empty_unit_string_is_unitless() {
     assert!(parse_unit("").unwrap().is_unitless());
     assert!(parse_unit("   ").is_err());
-    assert_eq!(convert(3.0, "", "", None).unwrap(), 3.0);
-    assert_eq!(convert(3.0, "", "m", None), Err(UnitError::UnitMismatch));
+    for (a, b) in [("", ""), ("", "m"), ("m", "")] {
+        assert_eq!(convert(3., a, b, None), Err(UnitError::InvalidArgument));
+    }
 }
 
 #[test]
@@ -221,8 +222,10 @@ fn default_distance_needs_context() {
     );
     let ctx = UnitContext::for_system(UnitSystem::MillimeterGram);
     assert_eq!(
-        convert(1.0, "DefaultDistance", "internalUnits", Some(&ctx)).unwrap(),
-        0.1
+        convert(1.0, "DefaultDistance", "internalUnits", Some(&ctx))
+            .unwrap_err()
+            .api_code(),
+        6
     );
     assert_eq!(resolve_units("internalUnits", None), Ok(UnitSpec::Internal));
 }

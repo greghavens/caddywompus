@@ -184,10 +184,28 @@ fn default_length_units_follow_display_preferences() {
 fn internal_units_and_compound_display() {
     let ctx = UnitContext::default();
     let s = DisplaySettings::default();
-    assert_eq!(
-        fv(2.0, "internalUnits", FormatOptions::default(), &s, &ctx),
-        "2.00"
-    );
+    assert_eq!(fv(2., "", FormatOptions::default(), &s, &ctx), "2.00");
+    for (name, code) in [
+        ("internalUnits", 6),
+        ("INTERNALUNITS", 6),
+        ("defaultdistance", 6),
+        ("Text", 2),
+    ] {
+        let mut out = String::new();
+        assert_eq!(
+            format_value(2., name, &FormatOptions::default(), &s, &ctx, &mut out)
+                .unwrap_err()
+                .api_code(),
+            code
+        );
+        assert_eq!(
+            format_internal_value(2., name, true, &s, &ctx, &mut out)
+                .unwrap_err()
+                .api_code(),
+            code
+        );
+        assert!(out.is_empty());
+    }
     assert_eq!(
         fv(100.0, "m/s", FormatOptions::default(), &s, &ctx),
         "1.00 m / s"

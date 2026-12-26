@@ -119,7 +119,9 @@ impl Conversion {
     }
 }
 
-/// Converts `value` between two unit strings (see [`resolve_units`]).
+/// Converts `value` between two nonempty unit strings. `DefaultLength` uses the
+/// document length unit, while `Text` and `internalUnits` use internal values.
+/// `DefaultDistance` is specific to value formatting and expression calls.
 ///
 /// Examples: 18 `in` to `ft` gives 1.5; 2 `in` to `internalUnits` gives 5.08.
 ///
@@ -133,9 +135,14 @@ pub fn convert(
     to: &str,
     ctx: Option<&UnitContext>,
 ) -> Result<f64, UnitError> {
+    if from.is_empty() || to.is_empty() {
+        return Err(UnitError::InvalidArgument);
+    }
     let resolve = |s: &str| {
         if s.eq_ignore_ascii_case(INTERNAL_UNITS) || s.eq_ignore_ascii_case("Text") {
             Ok(UnitSpec::Internal)
+        } else if s == DEFAULT_DISTANCE {
+            Err(UnitError::BadUnitString { position: 0 })
         } else {
             resolve_units(s, ctx)
         }

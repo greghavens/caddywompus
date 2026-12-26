@@ -313,18 +313,8 @@ pub fn format_value(
     if units.eq_ignore_ascii_case("Text") {
         return Err(UnitError::Internal);
     }
-    let spec = resolve_units(units, Some(ctx))?;
-    let unit = match spec {
-        UnitSpec::Units(u) => u,
-        UnitSpec::Internal => {
-            write_number(
-                out,
-                value,
-                resolve_precision(opts, settings, false),
-                settings,
-            );
-            return Ok(());
-        }
+    let UnitSpec::Units(unit) = resolve_units(units, Some(ctx))? else {
+        return Err(UnitError::BadUnitString { position: 0 });
     };
     format_value_in(value, &unit, opts, settings, out);
     Ok(())
