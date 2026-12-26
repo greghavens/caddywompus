@@ -1,7 +1,7 @@
 //! Swept sections on piecewise linear paths and arcs.
 use super::{
     Component, FeatureError, Point3, SweepFeatureInput, SweepOrientationTypes, SweepProfile,
-    SweepProfileMember, ValueInput, Vector3, profile_plane,
+    SweepProfileMember, ValueInput, profile_plane,
 };
 use crate::body_ops::{BodyOutcome, InputSnapshot};
 use crate::extrude::ProfileShape;

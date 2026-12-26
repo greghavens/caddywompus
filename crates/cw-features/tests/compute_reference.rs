@@ -2918,3 +2918,78 @@ mod pipe_compute {
         );
     }
 }
+
+mod sweep_compute {
+    use super::*;
+    use cw_features::extrude::{FeatureOperations, ProfileGeometry, ProfileShape};
+    use cw_features::{Path, PathEntity, SweepFeatures, SweepProfile, add_sweep};
+    use cw_geom::{Arc3D, Curve3D, Line3D};
+
+    fn sweep(curves: Vec<Curve3D>) -> Component {
+        let mut c = Component::new();
+        let path = Path::from_entities(
+            curves
+                .into_iter()
+                .map(|curve| PathEntity::SketchCurve(c.add_sketch_curve(curve)))
+                .collect(),
+        );
+        let profile = c.add_profile(ProfileGeometry {
+            normal: Vector3::Z,
+            origin: Point3::ORIGIN,
+            shape: ProfileShape::Polygon {
+                points: [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)]
+                    .map(|(x, y)| Point3::new(x, y, 0.))
+                    .to_vec(),
+                closed: true,
+            },
+        });
+        let mut input = SweepFeatures::create_input(
+            SweepProfile::Profile(profile),
+            path,
+            FeatureOperations::NewBodyFeatureOperation,
+        );
+        add_sweep(&mut c, &mut input).unwrap();
+        c
+    }
+    #[test]
+    fn square_along_line_and_corner() {
+        let turn = Point3::new(0., 0., 3.);
+        let up = Curve3D::Line(Line3D::create(Point3::ORIGIN, turn).unwrap());
+        let mut c = sweep(vec![up.clone()]);
+        check(&bodies(&c)[0].1, true, 3., 14., [6, 12, 8]);
+        let id = SweepFeatures::new(&c).item(0).unwrap().id();
+        let param = c.sweep_state(id).unwrap().along_distance();
+        let units = c.document_units().clone();
+        c.set_parameter_expression(param, "0.5", &units).unwrap();
+        let results = bodies(&c);
+        assert_eq!(results.len(), 1);
+        check(&results[0].1, true, 1.5, 8., [6, 12, 8]);
+        let right = Curve3D::Line(Line3D::create(turn, Point3::new(3., 0., 3.)).unwrap());
+        check(
+            &bodies(&sweep(vec![up, right]))[0].1,
+            true,
+            6.,
+            26.,
+            [8, 18, 12],
+        );
+    }
+    #[test]
+    fn square_along_arc() {
+        let arc = Arc3D::create_by_center(
+            Point3::new(5., 0., 0.),
+            -Vector3::Y,
+            -Vector3::X,
+            5.,
+            0.,
+            std::f64::consts::FRAC_PI_2,
+        )
+        .unwrap();
+        check(
+            &bodies(&sweep(vec![Curve3D::Arc(arc)]))[0].1,
+            true,
+            7.853981633974,
+            33.415926535898,
+            [6, 12, 8],
+        );
+    }
+}
