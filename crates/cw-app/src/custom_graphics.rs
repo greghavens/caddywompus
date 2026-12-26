@@ -454,7 +454,7 @@ mod tests {
             .unwrap();
         let ctx = egui::Context::default();
         let draw = |doc: &OpenDocument| {
-            ctx.run_ui(Default::default(), |ui| {
+            let mut frame = ctx.run_ui(Default::default(), |ui| {
                 doc.paint_graphics(
                     ui.painter(),
                     &Camera::create(),
@@ -462,14 +462,16 @@ mod tests {
                     Pos2::ZERO,
                     Color32::WHITE,
                 );
-            })
-            .shapes
-            .into_iter()
-            .filter_map(|s| match s.shape {
-                egui::Shape::Mesh(m) => Some(m),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
+            });
+            frame.textures_delta.clear();
+            frame
+                .shapes
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    egui::Shape::Mesh(m) => Some(m),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
         };
         let meshes = draw(doc);
         assert_eq!(meshes.len(), 1);
