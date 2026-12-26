@@ -421,6 +421,99 @@ impl WorkingModel {
     }
 }
 
+/// Working models of a local document. Only one model is prepared at a time.
+#[derive(Debug, Default)]
+pub struct WorkingModels {
+    models: std::collections::BTreeMap<String, WorkingModel>,
+    active: Option<String>,
+}
+
+impl WorkingModels {
+    /// Register a model using its persistent root ID and enter preparation.
+    ///
+    /// # Errors
+    /// Rejects duplicate IDs or a switch during an open transaction.
+    pub fn insert(&mut self, model: WorkingModel) -> DesignResult<String> {
+        committed(&model)?;
+        let id = model.root_id();
+        if self.models.contains_key(&id) {
+            return Err(DesignError::bad_call("duplicate model"));
+        }
+        self.finish()?;
+        self.models.insert(id.clone(), model);
+        self.active = Some(id.clone());
+        Ok(id)
+    }
+
+    /// Read a model by persistent ID.
+    #[must_use]
+    pub fn get(&self, id: &str) -> Option<&WorkingModel> {
+        self.models.get(id)
+    }
+
+    /// The model currently in preparation.
+    #[must_use]
+    pub fn active(&self) -> Option<&WorkingModel> {
+        self.get(self.active.as_deref()?)
+    }
+
+    /// Enter or resume preparation.
+    ///
+    /// # Errors
+    /// Rejects unknown IDs and switching during an open transaction.
+    pub fn prepare(&mut self, id: &str) -> DesignResult<&mut WorkingModel> {
+        if self.active.as_deref() != Some(id)
+            && let Some(active) = self.active()
+        {
+            committed(active)?;
+        }
+        let model = self
+            .models
+            .get_mut(id)
+            .ok_or_else(|| DesignError::bad_call("unknown working model"))?;
+        self.active = Some(id.to_owned());
+        Ok(model)
+    }
+
+    /// Leave preparation, retaining the model and its source links.
+    ///
+    /// # Errors
+    /// Rejects open transactions.
+    pub fn finish(&mut self) -> DesignResult<()> {
+        if let Some(model) = self.active() {
+            committed(model)?;
+        }
+        self.active = None;
+        Ok(())
+    }
+
+    /// Delete one or several models as a single operation.
+    ///
+    /// # Errors
+    /// Rejects open transactions and unknown, empty or duplicate IDs.
+    pub fn delete(&mut self, ids: &[&str]) -> DesignResult<()> {
+        if ids.is_empty() {
+            return Err(DesignError::bad_call("no models selected"));
+        }
+        for (i, &id) in ids.iter().enumerate() {
+            if ids[..i].contains(&id) {
+                return Err(DesignError::bad_call("duplicate model"));
+            }
+            committed(
+                self.get(id)
+                    .ok_or_else(|| DesignError::bad_call("unknown working model"))?,
+            )?;
+        }
+        for &id in ids {
+            self.models.remove(id);
+            if self.active.as_deref() == Some(id) {
+                self.active = None;
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -514,6 +607,26 @@ mod tests {
         assert_eq!(model.occurrence_transform2(instances[0])?, placement);
         assert_eq!(model.occurrence_component(instances[1])?, local);
         assert_eq!(d.component_occurrences(root)?.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn finish_and_batch_delete_are_atomic() -> DesignResult<()> {
+        let d = Design::new_parametric();
+        let mut models = WorkingModels::default();
+        let a = models.insert(d.create_working_model(d.root_component_key())?)?;
+        let copy = models.prepare(&a)?.duplicate()?;
+        let b = models.insert(copy)?;
+        models.prepare(&b)?.begin_transaction("prepare");
+        assert!(models.finish().is_err());
+        assert!(models.delete(&[&a, &b]).is_err());
+        models.prepare(&b)?.abort_transaction()?;
+        models.finish()?;
+        assert!(models.active().is_none());
+        assert!(models.delete(&[&a, "missing"]).is_err());
+        models.prepare(&a)?;
+        models.delete(&[&a, &b])?;
+        assert!(models.get(&a).is_none() && models.get(&b).is_none() && models.active().is_none());
         Ok(())
     }
 }
