@@ -2217,6 +2217,69 @@ pub(crate) fn exceeds(value: f64, limit: f64) -> bool {
     value > limit
 }
 
+/// Replay the imported portion of an assembly before evaluating each component's
+/// native edits. A shared tool keeps its original component and source index.
+pub(crate) fn imported_bodies<'a>(
+    features: impl Iterator<Item = (u64, &'a FeatureGeometry)>,
+) -> std::collections::BTreeMap<u64, BRepBody> {
+    let mut bodies = std::collections::BTreeMap::new();
+    for (index, geometry) in features {
+        match geometry {
+            FeatureGeometry::ImportedBody(bytes) => {
+                if let Ok(mut imported) = cw_brep::bodies_from_bytes(bytes)
+                    && let Some(body) = imported.pop()
+                {
+                    bodies.insert(index, body);
+                }
+            }
+            FeatureGeometry::ImportedCombine {
+                target,
+                tools,
+                operation,
+                keep_tools,
+            } => {
+                if let Some(body) = combine_imports(&bodies, *target, tools, *operation) {
+                    bodies.insert(*target, body);
+                    if !keep_tools {
+                        for tool in tools {
+                            bodies.remove(tool);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    bodies
+}
+
+pub(crate) fn combine_imports(
+    bodies: &std::collections::BTreeMap<u64, BRepBody>,
+    target: u64,
+    tools: &[u64],
+    operation: BodyOperation,
+) -> Option<BRepBody> {
+    let mut result = bodies.get(&target)?.clone();
+    let kind = match operation {
+        BodyOperation::Cut => BooleanType::Difference,
+        BodyOperation::Intersect => BooleanType::Intersection,
+        _ => BooleanType::Union,
+    };
+    for key in tools {
+        let tool = bodies.get(key)?;
+        if *key == target {
+            return None;
+        }
+        if kind == BooleanType::Difference && !boxes_meet(&result, tool) {
+            continue;
+        }
+        TemporaryBRepManager::get()
+            .boolean_operation(Some(&mut result), Some(tool), kind.to_raw())
+            .ok()?;
+    }
+    Some(result)
+}
+
 #[cfg(test)]
 mod curved_profile_tests {
     use super::*;
@@ -2362,67 +2425,4 @@ mod curved_profile_tests {
             }
         }
     }
-}
-
-/// Replay the imported portion of an assembly before evaluating each component's
-/// native edits. A shared tool keeps its original component and source index.
-pub(crate) fn imported_bodies<'a>(
-    features: impl Iterator<Item = (u64, &'a FeatureGeometry)>,
-) -> std::collections::BTreeMap<u64, BRepBody> {
-    let mut bodies = std::collections::BTreeMap::new();
-    for (index, geometry) in features {
-        match geometry {
-            FeatureGeometry::ImportedBody(bytes) => {
-                if let Ok(mut imported) = cw_brep::bodies_from_bytes(bytes)
-                    && let Some(body) = imported.pop()
-                {
-                    bodies.insert(index, body);
-                }
-            }
-            FeatureGeometry::ImportedCombine {
-                target,
-                tools,
-                operation,
-                keep_tools,
-            } => {
-                if let Some(body) = combine_imports(&bodies, *target, tools, *operation) {
-                    bodies.insert(*target, body);
-                    if !keep_tools {
-                        for tool in tools {
-                            bodies.remove(tool);
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    bodies
-}
-
-pub(crate) fn combine_imports(
-    bodies: &std::collections::BTreeMap<u64, BRepBody>,
-    target: u64,
-    tools: &[u64],
-    operation: BodyOperation,
-) -> Option<BRepBody> {
-    let mut result = bodies.get(&target)?.clone();
-    let kind = match operation {
-        BodyOperation::Cut => BooleanType::Difference,
-        BodyOperation::Intersect => BooleanType::Intersection,
-        _ => BooleanType::Union,
-    };
-    for key in tools {
-        let tool = bodies.get(key)?;
-        if *key == target {
-            return None;
-        }
-        if kind == BooleanType::Difference && !boxes_meet(&result, tool) {
-            continue;
-        }
-        TemporaryBRepManager::get()
-            .boolean_operation(Some(&mut result), Some(tool), kind.to_raw())
-            .ok()?;
-    }
-    Some(result)
 }
