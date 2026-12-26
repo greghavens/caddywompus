@@ -207,16 +207,36 @@ pub(super) fn plan(
         Some(ProfileShape::Circle { center, radius })
             if path.segments.len() == 1 && dot.abs() > 1. - 1e-9 =>
         {
-            if twist != 0. && (center - a).cross(u).length() > 1e-8 {
-                return Ok(None);
-            }
             let start = center + shift;
+            let r = radius + offset(from);
+            let end_radius = radius + offset(to);
+            if r <= 0. || end_radius <= 0. {
+                return Err(INVALID);
+            }
+            if twist != 0. && (center - a).cross(u).length() > 1e-8 {
+                let start_angle = if station - from > 1e-9 { -twist } else { 0. };
+                let (rails, knots) = twist_rails(
+                    &[start],
+                    &[start + u * (to - from)],
+                    a + u * from,
+                    u,
+                    (start_angle, twist),
+                )?;
+                let centers = &rails[0];
+                // A circle is invariant under rotation around its own center.
+                // Keep the seam direction fixed while its center winds about the path.
+                let radial = u.arbitrary_perpendicular().normalized();
+                let points: Vec<_> = centers
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| {
+                        let t = i as f64 / (centers.len() - 1) as f64;
+                        *c + radial * (r + (end_radius - r) * t)
+                    })
+                    .collect();
+                return finish(sections::round_skin(centers, u, &points, &knots, solid)?);
+            }
             if taper != 0. {
-                let r = radius + offset(from);
-                let end_radius = radius + offset(to);
-                if r <= 0. || end_radius <= 0. {
-                    return Err(INVALID);
-                }
                 return finish(sections::round(
                     start,
                     r,
@@ -249,7 +269,20 @@ fn twisted(
     angles: (f64, f64),
     solid: bool,
 ) -> Result<cw_brep::BRepBody, FeatureError> {
-    const DEG: usize = 13;
+    let (controls, knots) = twist_rails(first, last, origin, axis, angles)?;
+    sections::skin(&controls, TWIST_DEGREE, &knots, solid)
+}
+
+const TWIST_DEGREE: usize = 13;
+
+fn twist_rails(
+    first: &[Point3],
+    last: &[Point3],
+    origin: Point3,
+    axis: cw_math::Vector3,
+    angles: (f64, f64),
+) -> Result<(Vec<Vec<Point3>>, Vec<f64>), FeatureError> {
+    const DEG: usize = TWIST_DEGREE;
     let (start, turn) = angles;
     let count = (turn.abs() / std::f64::consts::FRAC_PI_2).ceil() as usize;
     if count == 0 || count > 4096 {
@@ -283,7 +316,7 @@ fn twisted(
             crate::brep_build::rotate_about(b, origin, axis, start + turn);
         controls.push(rail);
     }
-    sections::skin(&controls, DEG, &knots, solid)
+    Ok((controls, knots))
 }
 
 /// For a straight coplanar rail the distance to the path varies linearly.

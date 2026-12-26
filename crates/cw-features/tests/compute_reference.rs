@@ -3178,6 +3178,47 @@ mod sweep_compute {
         check(&bodies(&c)[0].1, true, 2., 10., [6, 12, 8]);
     }
     #[test]
+    fn twist_carries_an_offset_circle_along_a_helix() {
+        use cw_math::eval::CurveEvaluator;
+        use std::f64::consts::PI;
+        let mut c = Component::new();
+        let line = Curve3D::Line(Line3D::create(Point3::ORIGIN, Point3::new(0., 0., 3.)).unwrap());
+        let path = Path::from_entities(vec![PathEntity::SketchCurve(c.add_sketch_curve(line))]);
+        let center = Point3::new(1., 0., 0.);
+        let profile = c.add_profile(ProfileGeometry {
+            normal: Vector3::Z,
+            origin: center,
+            shape: ProfileShape::Circle {
+                center,
+                radius: 0.5,
+            },
+        });
+        let mut input = SweepFeatures::create_input(
+            SweepProfile::Profile(profile),
+            path,
+            FeatureOperations::NewBodyFeatureOperation,
+        );
+        input.set_twist_angle(cw_features::ValueInput::Real(PI));
+        add_sweep(&mut c, &mut input).unwrap();
+        let body = c.resolved_body_geometries()[0].1;
+        let seam = body
+            .topology()
+            .parts()
+            .edges
+            .iter()
+            .find_map(|e| e.curve.as_ref().filter(|v| matches!(v, Curve3D::Nurbs(_))))
+            .unwrap();
+        let start = seam.evaluate(0., 0).unwrap().point;
+        for t in [0.25, 0.5, 1.] {
+            let p = seam.evaluate(t, 0).unwrap().point;
+            let expected = Point3::new((PI * t).cos(), (PI * t).sin(), 3. * t) + (start - center);
+            assert!((p - expected).length() < 1e-8);
+        }
+        let m = bodies(&c)[0].1;
+        assert!(m.is_solid && (m.volume - 0.75 * PI).abs() < 1e-6, "{m:?}");
+    }
+
+    #[test]
     fn twisted_square() {
         let line = Curve3D::Line(Line3D::create(Point3::ORIGIN, Point3::new(0., 0., 3.)).unwrap());
         let mut c = sweep(vec![line]);

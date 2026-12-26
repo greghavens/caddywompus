@@ -1733,7 +1733,7 @@ fn build_swept(
     Ok(Some(b.finish()?))
 }
 
-/// Circular cross-sections along a linear or quadratic centre curve.
+/// Circular cross-sections along a spline centre curve.
 pub(crate) fn round_loft_surface(
     centers: &[Point3],
     direction: Vector3,
@@ -1741,8 +1741,13 @@ pub(crate) fn round_loft_surface(
     knots: &[f64],
     span: f64,
 ) -> Result<Surface, FeatureError> {
+    if centers.len() != points.len() || points.len() < 2 || knots.len() <= points.len() + 1 {
+        return Err(FeatureError::InternalValidation(
+            "invalid circular section controls",
+        ));
+    }
     let curve = ProfileCurve {
-        degree: points.len() - 1,
+        degree: knots.len() - points.len() - 1,
         points: points.to_vec(),
         weights: vec![1.; points.len()],
         knots: knots.to_vec(),

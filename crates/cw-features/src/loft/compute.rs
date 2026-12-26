@@ -414,59 +414,7 @@ fn circular_patch(
     };
     centers.push(b);
     points.push(q);
-    let mut builder = BodyBuilder::new()?;
-    let shell = builder.shell(solid, false)?;
-    if s == 0. {
-        // Each half has one contractible boundary, including the apex.
-        let rim = [p, a - out * r];
-        let sides = [builder.line(rim[0], b)?, builder.line(rim[1], b)?];
-        let mut base = Vec::new();
-        for i in 0..2 {
-            let j = 1 - i;
-            let arc = builder.arc(a, axis, rim[i], rim[j])?;
-            base.push((arc, false));
-            let surface = crate::revolve::round_loft_surface(
-                &centers,
-                axis,
-                &[rim[i], b],
-                knots,
-                std::f64::consts::PI,
-            )?;
-            builder.face(
-                shell,
-                surface,
-                &[vec![(arc, true), (sides[j], true), (sides[i], false)]],
-            )?;
-        }
-        if solid {
-            let plane = cw_geom::Plane::create(a, -axis).map_err(|_| INVALID)?;
-            base.reverse();
-            builder.face(shell, Surface::Plane(plane), &[base])?;
-        }
-    } else {
-        let surface = crate::revolve::round_loft_surface(
-            &centers,
-            axis,
-            &points,
-            knots,
-            std::f64::consts::TAU,
-        )?;
-        let lo = builder.circle_through(a, axis, p)?;
-        let seam = sections::rail(&mut builder, &points, points.len() - 1, knots)?;
-        let hi = builder.circle_through(b, axis, q)?;
-        builder.face(
-            shell,
-            surface,
-            &[vec![(lo, true), (seam, true), (hi, false), (seam, false)]],
-        )?;
-        if solid {
-            for (point, normal, edge, forward) in [(a, -axis, lo, false), (b, axis, hi, true)] {
-                let plane = cw_geom::Plane::create(point, normal).map_err(|_| INVALID)?;
-                builder.face(shell, Surface::Plane(plane), &[vec![(edge, forward)]])?;
-            }
-        }
-    }
-    Ok(BRepBody::from_built_topology(builder.finish()?))
+    sections::round_skin(&centers, axis, &points, knots, solid)
 }
 
 /// Match equal fractions of the circle's arc length and each polygon edge.
