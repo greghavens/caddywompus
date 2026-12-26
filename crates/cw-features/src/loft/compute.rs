@@ -417,17 +417,22 @@ fn circular_patch(
     let surface = crate::revolve::round_loft_surface(&centers, axis, &points, knots)?;
     let mut builder = BodyBuilder::new()?;
     let shell = builder.shell(solid, false)?;
-    let seam = sections::rail(&mut builder, &points, points.len() - 1, knots)?;
     let lo = builder.circle_through(a, axis, p)?;
-    let mut boundary = vec![(lo, true), (seam, true)];
     let mut caps = vec![(a, -axis, lo, false)];
-    if s != 0. {
+    if s == 0. {
+        let tip = builder.vertex(b);
+        let apex = builder.degenerate_edge(tip)?;
+        builder.face(shell, surface, &[vec![(lo, true)], vec![(apex, false)]])?;
+    } else {
+        let seam = sections::rail(&mut builder, &points, points.len() - 1, knots)?;
         let hi = builder.circle_through(b, axis, q)?;
-        boundary.push((hi, false));
+        builder.face(
+            shell,
+            surface,
+            &[vec![(lo, true), (seam, true), (hi, false), (seam, false)]],
+        )?;
         caps.push((b, axis, hi, true));
     }
-    boundary.push((seam, false));
-    builder.face(shell, surface, &[boundary])?;
     if solid {
         for (point, normal, edge, forward) in caps {
             let plane = cw_geom::Plane::create(point, normal).map_err(|_| INVALID)?;
