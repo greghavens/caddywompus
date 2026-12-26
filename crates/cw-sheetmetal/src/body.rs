@@ -2187,7 +2187,13 @@ fn generate(body: &SheetBody) -> Result<Built, BuildError> {
             .iter()
             .map(|&k| side_face_surface(&g, &segs[k]))
             .collect::<Result<_, _>>()?;
-        let same = |a: usize, b: usize| -> bool { same_side_surface(&surfaces[a], &surfaces[b]) };
+        let same = |a: usize, b: usize| -> bool {
+            // The weld leaves separate cut faces on the folded bend,
+            // including at its straight end. Flattening removes the splits.
+            let piece = |i: usize| &body.pieces[segs[outline[i]].piece];
+            let weld = |p: &Piece| matches!(p,Piece::Zone(z) if z.is_bent()&&z.extensions!=[0.;2]);
+            !(weld(piece(a)) || weld(piece(b))) && same_side_surface(&surfaces[a], &surfaces[b])
+        };
         let n = outline.len();
         // Run starts: positions whose surface differs from the previous one.
         let starts: Vec<usize> = (0..n).filter(|&i| !same((i + n - 1) % n, i)).collect();
