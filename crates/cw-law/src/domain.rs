@@ -109,10 +109,7 @@ pub fn term_domain(p: &mut dyn Problems, law: &Law, term: i32, out: &mut Interva
                         Ok(false)
                     }
                 }
-                C::DistanceI | C::IntersectI => Err(LawError::Unported(
-                    "the range of a distance or intersection law",
-                )),
-                // SPLINE_LAW.
+                // CURD, CURI and SPLINE_LAW inherit the unbounded domain.
                 _ => {
                     *out = Interval::INFINITE;
                     Ok(true)
@@ -134,7 +131,18 @@ pub fn term_domain(p: &mut dyn Problems, law: &Law, term: i32, out: &mut Interva
                 }
                 C::Rotate | C::Transform => term_domain(p, held(0)?, term, out),
                 C::Surfperp => term_domain(p, held(1)?, term, out),
-                C::LengthParam => Err(LawError::Unported("the range of a LENGTH_PARAM")),
+                C::LengthParam => {
+                    let distance = held(2)?;
+                    let start = held(1)?;
+                    if !distance.isa(0x3a)? || distance.take_dim()? >= 2 || !start.is_constant()? {
+                        return Ok(false);
+                    }
+                    let item = data.first().ok_or(NO_DATA)?;
+                    let a = eval1(p, start, 1.)?;
+                    let length = crate::geometry::curve_length(item, a, item.range().1)?;
+                    *out = Interval::new(0., length);
+                    Ok(true)
+                }
                 // CURVEPERP, DSURF, DWIRE, MAP.
                 _ => {
                     *out = Interval::INFINITE;
@@ -376,5 +384,49 @@ mod tests {
             assert_eq!(r, Interval::new(0., f64::from(term + 1)));
         }
         assert!(!term_domain(&mut session, &law, 2, &mut r).unwrap());
+    }
+
+    #[test]
+    fn curve_law_domains_use_distance_only_for_a_free_length_input() {
+        use cw_geom::kernel::{curve::KernelCurve, interval::Interval as Range};
+        use cw_math::{Point3, Vector3};
+        let edge = LawData::with_curve(
+            crate::DataKind::Curve,
+            KernelCurve::Straight {
+                root: Point3::new(0., 0., 0.),
+                direction: Vector3::X,
+                scale: 2.,
+                subset: Range::new(0., 5.),
+            },
+            0.,
+            5.,
+        );
+        let check = |text: &str| {
+            let mut p = Session::STOP;
+            let law = str_to_law(text.as_bytes(), &[Some(edge.clone())], &mut p)
+                .unwrap()
+                .unwrap();
+            let mut range = Interval::EMPTY;
+            term_domain(&mut p, &law, 0, &mut range)
+                .unwrap()
+                .then_some(range)
+        };
+        assert_eq!(
+            check("LENGTH_PARAM(EDGE1,1,X)"),
+            Some(Interval::new(0., 8.))
+        );
+        assert_eq!(check("LENGTH_PARAM(EDGE1,X,1)"), None);
+        assert_eq!(check("LENGTH_PARAM(EDGE1,1,Y)"), None);
+        assert_eq!(check("CURD(EDGE1)"), Some(Interval::INFINITE));
+        assert_eq!(check("CURI(EDGE1)"), Some(Interval::INFINITE));
+        let law = str_to_law(b"LENGTH_PARAM(EDGE1,1,X)", &[Some(edge)], &mut {
+            Session::STOP
+        })
+        .unwrap()
+        .unwrap();
+        assert!(matches!(
+            law.derivative(&mut { Session::STOP }, 1),
+            Err(LawError::Hard(0x17701))
+        ));
     }
 }

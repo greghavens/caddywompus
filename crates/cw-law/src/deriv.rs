@@ -491,9 +491,7 @@ pub(crate) fn deriv(p: &mut dyn Problems, law: &Law, which: i32) -> Result<Optio
             }
             C::LengthParam => {
                 if which != 0 {
-                    return Err(LawError::Unported(
-                        "the derivative of LENGTH_PARAM by a later input",
-                    ));
+                    return Ok(None);
                 }
                 let item = data.first().ok_or(NO_DATA)?.clone();
                 let curve = Law::new(Kind::UnaryData {

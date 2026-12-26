@@ -91,6 +91,11 @@ pub(crate) fn curve_eval(item: &LawData, t: f64, which: i32, side: i32) -> Resul
 const CURVE_UNPORTED: LawError =
     LawError::Unported("the foot of a perpendicular or a length on this kind of curve");
 
+/// Signed distance between two parameters of a curve item.
+pub(crate) fn curve_length(item: &LawData, a: f64, b: f64) -> Result<f64> {
+    curve_of(item)?.length(a, b).ok_or(CURVE_UNPORTED)
+}
+
 /// The parameter `len` along a curve item's curve from `start`.
 pub(crate) fn curve_length_param(item: &LawData, start: f64, len: f64) -> Result<f64> {
     let (t, _) = curve_of(item)?
