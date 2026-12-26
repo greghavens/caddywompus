@@ -1,10 +1,18 @@
 //! Raised landing platforms on plastic parts.
 
-use crate::body_ops::{boolean, is_solid_body, measure};
+use crate::body_ops::{is_solid_body, measure};
+use crate::csg::{CsgOp, body_polygons, csg, polygons_to_solid};
 use crate::error::FeatureError::{self, RequestFailed as Fail};
 use crate::extrude_solid::{Section, SideTool, build_single, miters, ring_keeps_shape};
 use crate::polyhedral::newell;
-use cw_brep::{BRepBody, BooleanType};
+use cw_brep::BRepBody;
+
+fn combine(a: &BRepBody, b: &BRepBody, op: CsgOp) -> Result<BRepBody, FeatureError> {
+    let left = body_polygons(a.topology(), a.body_id())?;
+    let right = body_polygons(b.topology(), b.body_id())?;
+    let solid = polygons_to_solid(&csg(left, right, op))?;
+    Ok(BRepBody::from_built_topology(solid.topology))
+}
 use cw_math::{Point3, Vector3, tolerance::kernel};
 
 /// A platform raised from a planar footprint. Positive draft narrows the top.
@@ -103,7 +111,7 @@ impl Rest {
             inside,
             self.clearance_draft,
         )?;
-        boolean(&outer, &cut, BooleanType::Difference)?.ok_or(Fail("rest has no material"))
+        combine(&outer, &cut, CsgOp::Subtract)
     }
 
     /// Join the platform and its supporting walls to the target.
@@ -114,8 +122,7 @@ impl Rest {
         normal: Vector3,
     ) -> Result<BRepBody, FeatureError> {
         let tool = self.tool(profile, normal)?;
-        let part =
-            boolean(target, &tool, BooleanType::Union)?.ok_or(Fail("missing rest target"))?;
+        let part = combine(target, &tool, CsgOp::Union)?;
         if !is_solid_body(&part)
             || part.topology().parts().lumps.len() != target.topology().parts().lumps.len()
             || measure(&part)?.volume <= measure(target)?.volume
