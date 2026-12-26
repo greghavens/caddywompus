@@ -7,8 +7,8 @@ use crate::brep_build::BodyBuilder;
 use crate::extrude::ProfileShape;
 use crate::polyhedral::{face_loops, newell};
 use crate::sections;
-use cw_brep::{BRepBody, TemporaryBRepManager};
-use cw_geom::{Cone, Surface};
+use cw_brep::BRepBody;
+use cw_geom::Surface;
 use cw_math::{Point3, Vector3};
 
 const INVALID: FeatureError =
@@ -50,35 +50,6 @@ fn resolve(c: &Component, e: &Entity) -> Option<Section> {
         Entity::ConstructionPoint(id) => c.construction_point_position(*id).map(Section::Point),
         _ => None,
     }
-}
-
-fn round(a: Point3, r: f64, b: Point3, s: f64, solid: bool) -> Result<BRepBody, FeatureError> {
-    if solid {
-        return TemporaryBRepManager::get()
-            .create_cylinder_or_cone(a, r, b, s)
-            .map_err(|_| INVALID);
-    }
-    let axis = (b - a).try_normalized().ok_or(INVALID)?;
-    if (r - s).abs() < 1e-10 {
-        return sections::circular((a, axis), (b, axis), None, vec![r], false, false);
-    }
-    let mut builder = BodyBuilder::new()?;
-    let shell = builder.shell(false, false)?;
-    let start = builder.circle(a, axis, r)?.0;
-    let end = if s == 0. {
-        let apex = builder.vertex(b);
-        builder.degenerate_edge(apex)?
-    } else {
-        builder.circle(b, axis, s)?.0
-    };
-    let cone =
-        Cone::create(a, axis, r, ((s - r) / (b - a).length()).atan()).map_err(|_| INVALID)?;
-    builder.face(
-        shell,
-        Surface::Cone(cone),
-        &[vec![(start, true)], vec![(end, false)]],
-    )?;
-    Ok(BRepBody::from_built_topology(builder.finish()?))
 }
 
 /// Preserve cyclic order and choose the least displacement of corresponding corners.
@@ -140,13 +111,13 @@ pub(super) fn plan(
         [Section::Circle(a, n, r), Section::Circle(b, m, s)]
             if axial(*a, *b, *n) && axial(*a, *b, *m) =>
         {
-            round(*a, *r, *b, *s, solid)?
+            sections::round(*a, *r, *b, *s, solid)?
         }
         [Section::Circle(a, n, r), Section::Point(b)]
         | [Section::Point(b), Section::Circle(a, n, r)]
             if axial(*a, *b, *n) =>
         {
-            round(*a, *r, *b, 0., solid)?
+            sections::round(*a, *r, *b, 0., solid)?
         }
         [Section::Circle(center, n, r), Section::Ring(ring)]
         | [Section::Ring(ring), Section::Circle(center, n, r)]

@@ -223,3 +223,40 @@ pub(crate) fn circular(
     }
     Ok(BRepBody::from_built_topology(builder.finish()?))
 }
+
+pub(crate) fn round(
+    a: Point3,
+    r: f64,
+    b: Point3,
+    s: f64,
+    solid: bool,
+) -> Result<BRepBody, FeatureError> {
+    use crate::brep_build::BodyBuilder;
+    use cw_geom::{Cone, Surface};
+    if solid {
+        return cw_brep::TemporaryBRepManager::get()
+            .create_cylinder_or_cone(a, r, b, s)
+            .map_err(|_| INVALID);
+    }
+    let axis = (b - a).try_normalized().ok_or(INVALID)?;
+    if (r - s).abs() < 1e-10 {
+        return circular((a, axis), (b, axis), None, vec![r], false, false);
+    }
+    let mut builder = BodyBuilder::new()?;
+    let shell = builder.shell(false, false)?;
+    let start = builder.circle(a, axis, r)?.0;
+    let end = if s == 0. {
+        let apex = builder.vertex(b);
+        builder.degenerate_edge(apex)?
+    } else {
+        builder.circle(b, axis, s)?.0
+    };
+    let cone =
+        Cone::create(a, axis, r, ((s - r) / (b - a).length()).atan()).map_err(|_| INVALID)?;
+    builder.face(
+        shell,
+        Surface::Cone(cone),
+        &[vec![(start, true)], vec![(end, false)]],
+    )?;
+    Ok(BRepBody::from_built_topology(builder.finish()?))
+}

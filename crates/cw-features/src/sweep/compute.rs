@@ -71,7 +71,14 @@ pub(super) fn plan(
         ValueInput::Real(n) => Ok(*n),
         ValueInput::Expression(text) => c.params().evaluate(text, unit, c.document_units()),
     };
-    if value(&input.twist_angle, "rad")? != 0. || value(&input.taper_angle, "rad")? != 0. {
+    let taper = value(&input.taper_angle, "rad")?;
+    if !taper.is_finite() || taper.abs() >= std::f64::consts::FRAC_PI_2 {
+        return Err(INVALID);
+    }
+    if value(&input.twist_angle, "rad")? != 0.
+        || (taper != 0.
+            && !matches!(path.segments.as_slice(),[s] if matches!(s.curve,Curve3D::Line(_))))
+    {
         return Ok(None);
     }
     let one = value(&input.distance_one, "")?;
@@ -132,11 +139,33 @@ pub(super) fn plan(
     if to - from <= 1e-9 {
         return Err(INVALID);
     }
+    if taper != 0. && (dot.abs() < 1. - 1e-9 || (station - from > 1e-9 && to - station > 1e-9)) {
+        return Ok(None);
+    }
+    let offset = |s: f64| (s - station).abs() * taper.tan();
     let shift = u * (from - station);
     match shape(c, items[0]) {
         Some(ProfileShape::Polygon { mut points, closed }) => {
             if closed && crate::polyhedral::newell(&points).dot(u) < 0. {
                 points.reverse();
+            }
+            if taper != 0. {
+                if !closed {
+                    return Ok(None);
+                }
+                let miters = crate::extrude_solid::miters(&points, u)?;
+                let ring = |s: f64| -> Result<Vec<_>, FeatureError> {
+                    let result: Vec<_> = points
+                        .iter()
+                        .zip(&miters)
+                        .map(|(p, m)| *p + u * (s - station) + *m * offset(s))
+                        .collect();
+                    if !crate::extrude_solid::ring_keeps_shape(&points, &result, u) {
+                        return Err(INVALID);
+                    }
+                    Ok(result)
+                };
+                return finish(sections::polygon(&[ring(from)?, ring(to)?], true, solid)?);
             }
             let first: Vec<Point3> = points.iter().map(|p| *p + shift).collect();
             let rings = if path.segments.len() == 1 {
@@ -151,6 +180,20 @@ pub(super) fn plan(
             if path.segments.len() == 1 && dot.abs() > 1. - 1e-9 =>
         {
             let start = center + shift;
+            if taper != 0. {
+                let r = radius + offset(from);
+                let end_radius = radius + offset(to);
+                if r <= 0. || end_radius <= 0. {
+                    return Err(INVALID);
+                }
+                return finish(sections::round(
+                    start,
+                    r,
+                    start + u * (to - from),
+                    end_radius,
+                    solid,
+                )?);
+            }
             finish(sections::circular(
                 (start, u),
                 (start + u * (to - from), u),
