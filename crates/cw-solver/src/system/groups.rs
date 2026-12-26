@@ -204,17 +204,18 @@ impl ConstraintSystem {
             ));
         }
         let mut seen = std::collections::BTreeSet::new();
-        let mut free = g
+        let free = g
             .members
             .iter()
             .map(|&(b, _)| b)
-            .filter(|&b| b != cb && !self.fixed_body(b) && seen.insert(b));
+            .filter(|&b| b != cb && !self.fixed_body(b) && seen.insert(b))
+            .collect::<Vec<_>>();
         let local_axis = |b: usize| {
             let (cos, sin) = self.bodies[b].rotation_cos_sin();
             Local::dir(cos, -sin)
         };
-        if let Some(first) = free.next() {
-            for other in free {
+        if let Some((&first, others)) = free.split_first() {
+            for &other in others {
                 self.next_seq += 1;
                 children.push((
                     self.next_seq,
