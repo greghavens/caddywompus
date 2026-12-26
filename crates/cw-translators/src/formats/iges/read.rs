@@ -485,6 +485,7 @@ struct Reader<'a> {
     parts: HashMap<usize, NodeId>,
     counter: usize,
     unread: BTreeMap<i64, usize>,
+    reading_groups: Vec<usize>,
 }
 
 impl Reader<'_> {
@@ -999,6 +1000,7 @@ pub fn read(
         parts: HashMap::new(),
         counter: 0,
         unread: BTreeMap::new(),
+        reading_groups: Vec::new(),
     };
     // Loose geometry goes into the root part, or a part instanced at the identity in an
     // assembly.
@@ -1264,7 +1266,15 @@ fn read_entity(
             let n = body_node(r, u, i, x, false, &colours)?;
             Ok(add(r, u, i, parent, n))
         }
-        402 if matches!(e.form, 1 | 7 | 14 | 15) => read_group(r, u, i, parent, events),
+        402 if matches!(e.form, 1 | 7 | 14 | 15) => {
+            if r.reading_groups.len() >= 32 || r.reading_groups.contains(&i) {
+                return Err(bad("recursive or excessively nested group"));
+            }
+            r.reading_groups.push(i);
+            let result = read_group(r, u, i, parent, events);
+            r.reading_groups.pop();
+            result
+        }
         408 => {
             let def =
                 r.g.ptr(e, 0)
@@ -1363,6 +1373,9 @@ fn read_group(
     let f = r.g.f;
     let e = &f.entities[i];
     let count = usize::try_from(e.int(0).unwrap_or(0)).unwrap_or(0);
+    if count > e.params.len().saturating_sub(1) {
+        return Err(bad("invalid group member count"));
+    }
     let members: Vec<usize> = (0..count).filter_map(|k| r.g.ptr(e, 1 + k)).collect();
     let wire = members.iter().all(|&m| {
         matches!(
@@ -1393,7 +1406,9 @@ fn read_group(
         let sub = if f.entities[m].kind == 402 && !r.options.keep_nested_group {
             let inner = &f.entities[m];
             let c = usize::try_from(inner.int(0).unwrap_or(0)).unwrap_or(0);
-            (0..c).filter_map(|k| r.g.ptr(inner, 1 + k)).collect()
+            (0..c.min(inner.params.len()))
+                .filter_map(|k| r.g.ptr(inner, 1 + k))
+                .collect()
         } else {
             vec![m]
         };
@@ -1445,6 +1460,9 @@ fn subfigure(
         _ => r.name_of(def),
     };
     let count = usize::try_from(e.int(2).unwrap_or(0)).unwrap_or(0);
+    if count > e.params.len().saturating_sub(1) {
+        return Err(bad("invalid group member count"));
+    }
     let members: Vec<usize> = (0..count).filter_map(|k| r.g.ptr(e, 3 + k)).collect();
     let nested = members.iter().any(|&m| f.entities[m].kind == 408);
     let node = if nested {

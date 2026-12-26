@@ -1145,6 +1145,16 @@ impl Ctx<'_> {
     }
 }
 
+fn apply_flags(node: &crate::atf::model::AtfNode, entity: &mut Entity) -> Result<()> {
+    entity.status.blank = u8::from(!node.visible);
+    if let Some(flags) = node.extension(EntityFlags::TYPE_ID) {
+        let flags = EntityFlags::from_content(flags)?;
+        entity.status.hierarchy = flags.hierarchy;
+        entity.status.use_flag = flags.usage;
+    }
+    Ok(())
+}
+
 fn group_form(node: &crate::atf::model::AtfNode) -> Result<i64> {
     node.extension(Group::TYPE_ID)
         .map_or(Ok(7), |e| Ok(Group::from_content(e)?.0))
@@ -1334,6 +1344,7 @@ fn content(w: &mut W<'_>, c: &mut Ctx<'_>, id: NodeId) -> Result<(Written, i64)>
                     if !c.writes(m) {
                         continue;
                     }
+                    let first = members.len();
                     match &c.u.node(m).data {
                         AtfData::Curve(cv) => {
                             if let Some(e) = w.free_curve(cv) {
@@ -1351,10 +1362,24 @@ fn content(w: &mut W<'_>, c: &mut Ctx<'_>, id: NodeId) -> Result<(Written, i64)>
                         }
                         _ => {}
                     }
+                    if drawing.is_some() {
+                        for &index in &members[first..] {
+                            apply_flags(c.u.node(m), &mut w.f.entities[index])?;
+                        }
+                    }
                 }
                 if !members.is_empty() {
                     for &m in &members {
                         w.f.entities[m].status.subordinate = LOGICALLY_DEPENDENT;
+                    }
+                    if drawing.is_some_and(|o| o.group_mapping == 0)
+                        && child.extension(Group::TYPE_ID).is_some()
+                    {
+                        for &i in &members {
+                            w.f.entities[i].status.subordinate = 0;
+                        }
+                        top.extend(members);
+                        continue;
                     }
                     let mut gp = vec![Param::Int(members.len() as i64)];
                     gp.extend(members.iter().map(|m| Param::Ptr(*m)));
@@ -1381,13 +1406,8 @@ fn content(w: &mut W<'_>, c: &mut Ctx<'_>, id: NodeId) -> Result<(Written, i64)>
             }
         }
         if drawing.is_some() {
-            if let Some(flags) = child.extension(EntityFlags::TYPE_ID) {
-                let flags = EntityFlags::from_content(flags)?;
-                for &i in &made {
-                    let status = &mut w.f.entities[i].status;
-                    status.hierarchy = flags.hierarchy;
-                    status.use_flag = flags.usage;
-                }
+            for &i in &made {
+                apply_flags(child, &mut w.f.entities[i])?;
             }
             emitted.insert(ch, made.clone());
         }
@@ -1410,7 +1430,7 @@ fn content(w: &mut W<'_>, c: &mut Ctx<'_>, id: NodeId) -> Result<(Written, i64)>
             params.push(Param::Ptr(m));
         }
         let mut group = Entity::new(402, group_form(node)?, params);
-        group.status.blank = u8::from(!node.visible);
+        apply_flags(node, &mut group)?;
         let i = w.add(group);
         w.named(i, &node.name);
         top.push(i);

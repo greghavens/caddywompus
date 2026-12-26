@@ -510,6 +510,86 @@ mod tests {
     }
 
     #[test]
+    fn drawing_notes_and_groups_preserve_order_and_flags() {
+        use crate::atf::extension::ExtensionData;
+        use crate::ext::dwg_iges::{EntityFlags, Group};
+        let mut u = Universe::new("Drawing", Some(AtfUnit::Centimeter), false);
+        let mut g = AtfNode::new("Dimensions", AtfData::Group { members: vec![] });
+        g.extensions.push(Group(15).to_content());
+        let group = u.add_child(u.root(), g);
+        let mut p = AtfNode::new("Center", AtfData::Point(Point3::ORIGIN));
+        p.extensions.push(
+            EntityFlags {
+                usage: 4,
+                hierarchy: 2,
+                subordinate: 0,
+            }
+            .to_content(),
+        );
+        let center = u.add_child(u.root(), p);
+        let label = u.add_child(
+            u.root(),
+            AtfNode::new(
+                "Note",
+                AtfData::AnnotationCallout {
+                    text: "Drill".into(),
+                    position: Point3::new(1., 2., 0.),
+                },
+            ),
+        );
+        u.node_mut(group).data = AtfData::Group {
+            members: vec![label, center],
+        };
+        let mut out = IgesConsumerOptions {
+            want_dwg_drawing: Some(Default::default()),
+            ..Default::default()
+        };
+        let opts = IgesProducerOptions {
+            want_iges_drawing: Some(Default::default()),
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            let data = write_with(&u, &out);
+            let f = parse(data.as_bytes()).unwrap().0;
+            let g = f.entities.iter().find(|e| e.kind == 402).unwrap();
+            assert_eq!((g.form, g.int(0)), (15, Some(2)));
+            let p = f.entities.iter().find(|e| e.kind == 116).unwrap();
+            assert_eq!(
+                (p.status.use_flag, p.status.hierarchy, p.status.subordinate),
+                (4, 2, 2)
+            );
+            u = read(
+                data.as_bytes(),
+                "Drawing",
+                &opts,
+                &mut EventManager::default(),
+            )
+            .unwrap();
+            let ids = u
+                .nodes()
+                .iter()
+                .find_map(|n| match &n.data {
+                    AtfData::Group { members } => Some(members),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(u.node(ids[0]).name, "Note");
+            assert_eq!(u.node(ids[1]).name, "Center");
+        }
+        out.want_dwg_drawing.as_mut().unwrap().group_mapping = 0;
+        let data = write_with(&u, &out);
+        let f = parse(data.as_bytes()).unwrap().0;
+        assert!(f.entities.iter().all(|e| e.kind != 402));
+        assert_eq!(
+            f.entities
+                .iter()
+                .filter(|e| matches!(e.kind, 116 | 212) && e.status.subordinate == 0)
+                .count(),
+            2
+        );
+    }
+
+    #[test]
     fn drawing_notes_keep_lines_and_scaled_anchor_only_in_drawing_mode() {
         use crate::options::DwgIgesDrawingOptions;
         let mut u = Universe::new("Notes", Some(AtfUnit::Millimeter), false);
