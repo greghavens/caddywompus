@@ -10,6 +10,7 @@
 //!
 //! Lengths are in centimetres.
 
+use crate::{additive::support::Mesh, machine::solver::Rigid};
 use std::collections::BTreeMap;
 
 use cw_math::{BoundingBox3, Point3, Vector3};
@@ -84,6 +85,15 @@ impl PlanarLoop {
 
 /// The geometric questions CAM asks the design layer.
 pub trait DesignModel {
+    /// World-space print mesh and current occurrence placement.
+    fn print_mesh(&self, _entity: &EntityRef) -> Option<(Mesh, Rigid)> {
+        None
+    }
+    /// Set an absolute occurrence placement. Read-only hosts refuse changes.
+    fn place_print_mesh(&mut self, _entity: &EntityRef, _placement: Rigid) -> bool {
+        false
+    }
+
     /// True when the referenced entity exists in the current design.
     fn contains(&self, entity: &EntityRef) -> bool;
     /// Model-space bounding box of a body, occurrence, face, edge or sketch.
@@ -120,6 +130,7 @@ pub struct ModelEntity {
 pub struct InMemoryModel {
     entities: BTreeMap<EntityRef, ModelEntity>,
     revision: u64,
+    meshes: BTreeMap<EntityRef, (Mesh, Rigid)>,
 }
 
 impl InMemoryModel {
@@ -131,12 +142,14 @@ impl InMemoryModel {
 
     /// Adds or replaces an entity and bumps the revision.
     pub fn insert(&mut self, entity: EntityRef, data: ModelEntity) {
+        self.meshes.remove(&entity);
         self.entities.insert(entity, data);
         self.revision += 1;
     }
 
     /// Removes an entity and bumps the revision; true when it existed.
     pub fn remove(&mut self, entity: &EntityRef) -> bool {
+        self.meshes.remove(entity);
         let existed = self.entities.remove(entity).is_some();
         self.revision += 1;
         existed
@@ -176,6 +189,31 @@ impl InMemoryModel {
                 ..ModelEntity::default()
             },
         );
+        let nodes = (0..8)
+            .map(|i| {
+                Point3::new(
+                    if i & 1 == 0 { min.x } else { max.x },
+                    if i & 2 == 0 { min.y } else { max.y },
+                    if i & 4 == 0 { min.z } else { max.z },
+                )
+            })
+            .collect();
+        let faces = vec![
+            [0, 2, 1],
+            [1, 2, 3],
+            [4, 5, 6],
+            [5, 7, 6],
+            [0, 1, 4],
+            [1, 5, 4],
+            [2, 6, 3],
+            [3, 6, 7],
+            [0, 4, 2],
+            [2, 4, 6],
+            [1, 3, 5],
+            [3, 7, 5],
+        ];
+        self.meshes
+            .insert(body.clone(), (Mesh { nodes, faces }, Rigid::IDENTITY));
         body
     }
 
@@ -189,11 +227,69 @@ impl InMemoryModel {
                 ..ModelEntity::default()
             },
         );
+        use cw_brep::facet::face::{FaceSettings, facet_body};
+        let settings = FaceSettings {
+            surface_tol: 0.005,
+            normal_tol: 10.,
+            max_edge_length: 0.,
+            grid_aspect_ratio: 0.,
+        };
+        if let Ok(parts) = facet_body(body, &settings) {
+            let mut mesh = Mesh::default();
+            for part in parts {
+                let offset = mesh.nodes.len();
+                mesh.nodes.extend(part.positions);
+                mesh.faces.extend(
+                    part.triangles
+                        .into_iter()
+                        .map(|t| t.map(|i| offset + i as usize)),
+                );
+            }
+            self.meshes.insert(r.clone(), (mesh, Rigid::IDENTITY));
+        }
         r
     }
 }
 
 impl DesignModel for InMemoryModel {
+    fn print_mesh(&self, entity: &EntityRef) -> Option<(Mesh, Rigid)> {
+        let (mut mesh, placement) = self.meshes.get(entity)?.clone();
+        for p in &mut mesh.nodes {
+            let [x, y, z] = placement.apply(p.as_array());
+            *p = Point3::new(x, y, z);
+        }
+        Some((mesh, placement))
+    }
+    fn place_print_mesh(&mut self, entity: &EntityRef, placement: Rigid) -> bool {
+        let Some((mesh, current)) = self.meshes.get_mut(entity) else {
+            return false;
+        };
+        if mesh.nodes.is_empty() {
+            return false;
+        }
+        let mut bounds: Option<BoundingBox3> = None;
+        for p in &mesh.nodes {
+            let [x, y, z] = placement.apply(p.as_array());
+            if ![x, y, z].into_iter().all(f64::is_finite) {
+                return false;
+            }
+            let q = Point3::new(x, y, z);
+            let b = BoundingBox3::new(q, q);
+            if let Some(bb) = &mut bounds {
+                bb.combine(&b);
+            } else {
+                bounds = Some(b);
+            }
+        }
+        *current = placement;
+        self.entities
+            .get_mut(entity)
+            .expect("registered mesh")
+            .bounding_box = bounds;
+        self.revision += 1;
+        true
+    }
+
     fn contains(&self, entity: &EntityRef) -> bool {
         self.entities.contains_key(entity)
     }
