@@ -54,7 +54,7 @@ pub fn evaluate_sided(
 
 /// [`evaluate`] for a spline of the kernel's form 2 (`periodic`) as well: its parameter is
 /// taken into the range by whole periods first, as [`Bs3::evaluate_sided`] does it.
-fn eval_form(
+pub fn eval_form(
     c: &NurbsCurve<Point3>,
     t: f64,
     order: usize,

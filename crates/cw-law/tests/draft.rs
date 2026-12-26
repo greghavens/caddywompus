@@ -59,3 +59,20 @@ fn a_draft_is_exact_at_the_ends_of_its_fit() {
         );
     }
 }
+
+#[test]
+fn a_closed_draft_repeats_outside_the_fit_interval() {
+    let period = std::f64::consts::TAU;
+    let text = draft("0.3");
+    let l = law(&text.replace("),0,1)", &format!("),0,{period})")));
+    for t in [0.0, 0.5, 2.125] {
+        let base = evaluate(&l, &[t], None).unwrap();
+        for n in [-2.0, -1.0, 1.0, 3.0] {
+            let v = evaluate(&l, &[t + n * period], None).unwrap();
+            assert!(
+                v.iter().zip(&base).all(|(a, b)| (a - b).abs() < 1e-10),
+                "{t} {n}: {v:?}, {base:?}"
+            );
+        }
+    }
+}

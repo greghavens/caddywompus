@@ -165,10 +165,9 @@ pub(crate) fn evaluate(
         .first()
         .ok_or(LawError::Crash("a law is evaluated with no input"))?;
     if let Some(fit) = &draft.fit {
-        if fit.periodic {
-            return Err(LawError::Unported("evaluating a periodic spline"));
-        }
-        return Ok(at(&fit.curve, t, 0)?[0].to_vec());
+        let values = spline_curve::eval_form(&fit.curve, t, 0, fit.periodic)
+            .ok_or(LawError::Crash("a draft fit requires a clamped spline"))?;
+        return Ok(values[0].to_vec());
     }
     let first = need(
         subs.first()
