@@ -560,6 +560,103 @@ pub(crate) fn mapped_block(
     Some(Ok(tagged_mesh(mesh, boundary, surface)))
 }
 
+/// Locate two parallel end faces with only straight, axial walls between
+/// them. An extra parallel face (e.g. the floor of a blind hole) rules
+/// out a constant section along this direction.
+fn extrusion(body: &cw_brep::BRepBody) -> Option<(u32, [f64; 3])> {
+    use cw_geom::Surface::{Cylinder, Plane};
+    let faces = body.faces();
+    'axis: for (i, &id) in faces.iter().enumerate() {
+        let Plane(base) = &body.face(id)?.surface else {
+            continue;
+        };
+        let n = base.normal();
+        let mut depth = None;
+        for &other in &faces {
+            if other == id {
+                continue;
+            }
+            match &body.face(other)?.surface {
+                Plane(p) if p.normal().dot(n).abs() < 1e-10 => (),
+                Plane(p) if p.normal().cross(n).length() < 1e-10 && depth.is_none() => {
+                    depth = Some((p.origin() - base.origin()).dot(n));
+                }
+                Cylinder(c) if c.axis().normalized().cross(n).length() < 1e-10 => (),
+                _ => continue 'axis,
+            }
+        }
+        let Some(h) = depth else { continue };
+        if !h.is_finite() || h.abs() < 1e-6 {
+            continue;
+        }
+        for v in body.vertices() {
+            let t = (body.vertex(v)?.point - base.origin()).dot(n);
+            if t.abs().min((t - h).abs()) > 1e-7 {
+                continue 'axis;
+            }
+        }
+        return Some((i as u32, (n * h).as_array()));
+    }
+    None
+}
+
+/// Sweep the triangulated end face, including any inner loops. Sorting
+/// the base node ids fixes a common diagonal on each shared side wall.
+pub(crate) fn swept_mesh(
+    body: &cw_brep::BRepBody,
+    surface: &Surface,
+    size: f64,
+) -> Option<Result<BodyMesh, MeshError>> {
+    let (tag, delta) = extrusion(body)?;
+    let layers = ((dot(delta, delta).sqrt() / size).round() as usize).max(1);
+    let mut mesh = TetMesh::default();
+    let mut section = Vec::new();
+    let mut ids = BTreeMap::new();
+    for (&tri, &face) in surface.triangles.iter().zip(&surface.face_of) {
+        if face != tag {
+            continue;
+        }
+        let mut local = tri.map(|v| {
+            let p = surface.vertices[v];
+            *ids.entry(p.map(|x| if x == 0. { 0 } else { x.to_bits() }))
+                .or_insert_with(|| {
+                    mesh.nodes.push(p);
+                    mesh.nodes.len() - 1
+                })
+        });
+        local.sort_unstable();
+        section.push(local);
+    }
+    if section.is_empty() {
+        return None;
+    }
+    let width = mesh.nodes.len();
+    if width.saturating_mul(layers.saturating_add(1)) > MAX_LATTICE_NODES {
+        return Some(Err(MeshError::TooManyNodes));
+    }
+    for layer in 0..layers {
+        let offset = scale(delta, (layer + 1) as f64 / layers as f64);
+        for i in 0..width {
+            mesh.nodes.push(add(mesh.nodes[i], offset));
+        }
+        for tri in &section {
+            let [a, b, c] = tri.map(|i| i + layer * width);
+            mesh.tets.extend([
+                [a, b, c, c + width],
+                [a, b, b + width, c + width],
+                [a, a + width, b + width, c + width],
+            ]);
+        }
+    }
+    mesh.material.resize(mesh.tets.len(), 0);
+    orient(&mut mesh);
+    if !(0..mesh.tets.len()).all(|e| mesh.volume(e) > 0.) {
+        return None;
+    }
+    let boundary = boundary_faces(&mesh);
+    Some(Ok(tagged_mesh(mesh, boundary, surface)))
+}
+
 fn split_cell(tets: &mut Vec<[usize; 4]>, ids: [usize; 8]) {
     for t in [
         [0, 1, 2, 6],

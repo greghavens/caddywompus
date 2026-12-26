@@ -853,12 +853,16 @@ fn build_model(study: &Study, registry: &EntityRegistry) -> Result<Model, String
         let mut body_mesh = registry
             .geometry(body)
             .and_then(|geometry| {
+                if registry.tessellation(body).is_some() {
+                    return None;
+                }
                 tetmesh::mapped_block(
                     &geometry.brep,
                     &tess.surface,
                     body_size,
                     mesh_settings.max_aspect_ratio(),
                 )
+                .or_else(|| tetmesh::swept_mesh(&geometry.brep, &tess.surface, body_size))
             })
             .unwrap_or_else(|| tetmesh::mesh_body(&tess.surface, body_size))
             .map_err(|e| format!("body {body} could not be meshed: {e}"))?;
@@ -2650,6 +2654,56 @@ mod tests {
                 let tag = part.tess.tag_of(face.entity).unwrap();
                 assert!(!part.mesh.nodes_of_face(tag).is_empty());
             }
+        }
+    }
+
+    #[test]
+    fn registered_cad_through_hole_keeps_its_wall_and_open_ends() {
+        use cw_brep::{BooleanType, OrientedBoundingBox3D, TemporaryBRepManager};
+        use cw_math::{Point3, Vector3};
+        let mut sims = Simulations::new();
+        let mgr = TemporaryBRepManager::get();
+        let bounds =
+            OrientedBoundingBox3D::create(Point3::ORIGIN, Vector3::X, Vector3::Y, 10., 2., 1.)
+                .unwrap();
+        let mut block = mgr.create_box(&bounds).unwrap();
+        let tool = mgr
+            .create_cylinder_or_cone(Point3::new(0., 0., -1.), 0.5, Point3::new(0., 0., 1.), 0.5)
+            .unwrap();
+        assert!(
+            mgr.boolean_operation(
+                Some(&mut block),
+                Some(&tool),
+                BooleanType::Difference.to_raw()
+            )
+            .unwrap()
+        );
+        let entities = sims.registry_mut().add_brep_body(0, block);
+        assert!(
+            sims.registry_mut()
+                .set_design_material(entities.body, steel())
+        );
+        let pos = static_study(&mut sims);
+        let model = build_model(sims.study_at(pos), sims.registry()).unwrap();
+        let part = &model.parts[0];
+        let mesh = &part.mesh.mesh;
+        let mut volume = 0.;
+        for (i, tet) in mesh.tets.iter().enumerate() {
+            assert!(mesh.volume(i) > 0.);
+            volume += mesh.volume(i);
+            for &v in tet {
+                let [x, y, z] = mesh.nodes[v];
+                assert!((z.abs() - 0.5).abs() < 1e-7);
+                assert!(x.hypot(y) >= 0.5 - 1e-7);
+            }
+        }
+        assert!(
+            (volume - (20. - std::f64::consts::FRAC_PI_4)).abs() < 0.1,
+            "{volume}"
+        );
+        for face in &entities.faces {
+            let tag = part.tess.tag_of(face.entity).unwrap();
+            assert!(!part.mesh.nodes_of_face(tag).is_empty());
         }
     }
 
