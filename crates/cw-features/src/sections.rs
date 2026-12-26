@@ -283,7 +283,7 @@ pub(crate) fn round_skin(
     let shell = builder.shell(solid, false)?;
     if (q - b).length() == 0. {
         // Each half has one contractible boundary, including the apex.
-        let rim = [p, a - out * r];
+        let rim = [p, a - (p - a)];
         let sides = [builder.line(rim[0], b)?, builder.line(rim[1], b)?];
         let mut base = Vec::new();
         for i in 0..2 {
