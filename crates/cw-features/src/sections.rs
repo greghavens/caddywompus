@@ -18,15 +18,64 @@ pub(crate) fn polygon(
     closed: bool,
     solid: bool,
 ) -> Result<BRepBody, FeatureError> {
+    polygon_with_holes(rings, &[], closed, solid)
+}
+
+/// At each bend the two adjacent straight sections meet on the plane
+/// bisecting their tangents. Projecting along the incoming tangent keeps
+/// their widths unchanged on both sides.
+pub(crate) fn stations(
+    path: &crate::path_eval::PathEval,
+    from: f64,
+    to: f64,
+    first: Vec<Point3>,
+) -> Result<Vec<Vec<Point3>>, FeatureError> {
+    let mut rings = vec![first];
+    let mut s = 0.;
+    for segment in &path.segments {
+        s += segment.length;
+        if s <= from {
+            continue;
+        }
+        let (corner, incoming) = path.at(s.min(to)).ok_or(INVALID)?;
+        let normal = if s >= to {
+            incoming
+        } else {
+            let (_, outgoing) = path.at(s + 1e-8).ok_or(INVALID)?;
+            incoming + outgoing
+        };
+        let d = incoming.dot(normal);
+        if d <= 1e-10 {
+            return Err(INVALID);
+        }
+        let ring = rings
+            .last()
+            .ok_or(INVALID)?
+            .iter()
+            .map(|p| *p + incoming * ((corner - *p).dot(normal) / d))
+            .collect();
+        rings.push(ring);
+        if s >= to {
+            break;
+        }
+    }
+    Ok(rings)
+}
+
+fn strips(
+    rings: &[Vec<Point3>],
+    closed: bool,
+    faces: &mut Vec<PlanarFace>,
+) -> Result<(), FeatureError> {
     let first = rings.first().ok_or(INVALID)?;
-    let last = rings.last().ok_or(INVALID)?;
+
     if rings.len() < 2
         || first.len() < if closed { 3 } else { 2 }
         || rings.iter().any(|s| s.len() != first.len())
     {
         return Err(INVALID);
     }
-    let mut faces = Vec::new();
+
     for i in 0..first.len() - usize::from(!closed) {
         let j = (i + 1) % first.len();
         let mut start = 0;
@@ -56,15 +105,34 @@ pub(crate) fn polygon(
             previous = n;
         }
     }
+    Ok(())
+}
+
+pub(crate) fn polygon_with_holes(
+    rings: &[Vec<Point3>],
+    holes: &[Vec<Vec<Point3>>],
+    closed: bool,
+    solid: bool,
+) -> Result<BRepBody, FeatureError> {
+    let mut faces = Vec::new();
+    strips(rings, closed, &mut faces)?;
+    for hole in holes {
+        strips(hole, true, &mut faces)?;
+    }
     if solid && closed {
-        for ring in [
-            first.iter().rev().copied().collect::<Vec<_>>(),
-            last.clone(),
-        ] {
-            faces.push(PlanarFace::polygon(
-                newell(&ring).try_normalized().ok_or(INVALID)?,
-                vec![ring],
-            ));
+        for start in [true, false] {
+            let cap = |strip: &[Vec<Point3>]| {
+                if start {
+                    strip[0].iter().rev().copied().collect()
+                } else {
+                    strip[strip.len() - 1].clone()
+                }
+            };
+            let ring = cap(rings);
+            let normal = newell(&ring).try_normalized().ok_or(INVALID)?;
+            let mut loops = vec![ring];
+            loops.extend(holes.iter().map(|hole| cap(hole)));
+            faces.push(PlanarFace::polygon(normal, loops));
         }
     }
     let topo = build_topology(&[ShellSpec {

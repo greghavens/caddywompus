@@ -681,44 +681,68 @@ fn resolve_region(comp: &Component, item: RevolveProfileItem) -> Option<Region> 
         RevolveProfileItem::Face { body, face } => {
             let topo = comp.body_geometry(body)?.topology();
             let loops = crate::polyhedral::face_loops(topo, face)?;
-            let outer = loops.first()?;
-            let normal = newell(outer).try_normalized()?;
-            // Area and first moment: the outer loop minus the holes.
-            let mut area = 0.0;
-            let mut moment = Vector3::new(0.0, 0.0, 0.0);
-            for (i, l) in loops.iter().enumerate() {
-                let a = newell(l).length() * 0.5;
-                let c = polygon_centroid(l)?;
-                let sign = if i == 0 { 1.0 } else { -1.0 };
-                area += sign * a;
-                moment += c.as_vector() * (sign * a);
-            }
-            if area <= POINT_TOL {
-                return None;
-            }
-            let mean = moment * (1.0 / area);
-            let centroid = Point3::new(mean.x, mean.y, mean.z);
-            let mut segments = Vec::new();
-            let mut points = Vec::new();
-            for l in &loops {
-                for i in 0..l.len() {
-                    segments.push((l[i], l[(i + 1) % l.len()]));
-                    points.push(l[i]);
-                }
-            }
-            Some(Region {
-                normal,
-                origin: outer[0],
-                area,
-                centroid,
-                points,
-                radius: None,
-                segments,
-                loops: loops.clone(),
-                closed: true,
-            })
+            polygon_region(loops)
         }
     }
+}
+
+pub(crate) fn revolve_section(
+    loops: Vec<Vec<Point3>>,
+    origin: Point3,
+    direction: Vector3,
+    angle: f64,
+) -> Result<Option<cw_brep::BRepBody>, FeatureError> {
+    let Some(region) = polygon_region(loops) else {
+        return Ok(None);
+    };
+    Ok(build_swept(
+        &[region],
+        &AxisLine { origin, direction },
+        0.,
+        angle,
+        (angle - std::f64::consts::TAU).abs() < 1e-8,
+        true,
+    )?
+    .map(cw_brep::BRepBody::from_built_topology))
+}
+
+fn polygon_region(loops: Vec<Vec<Point3>>) -> Option<Region> {
+    let outer = loops.first()?;
+    let normal = newell(outer).try_normalized()?;
+    // Area and first moment: the outer loop minus the holes.
+    let mut area = 0.0;
+    let mut moment = Vector3::new(0.0, 0.0, 0.0);
+    for (i, l) in loops.iter().enumerate() {
+        let a = newell(l).length() * 0.5;
+        let c = polygon_centroid(l)?;
+        let sign = if i == 0 { 1.0 } else { -1.0 };
+        area += sign * a;
+        moment += c.as_vector() * (sign * a);
+    }
+    if area <= POINT_TOL {
+        return None;
+    }
+    let mean = moment * (1.0 / area);
+    let centroid = Point3::new(mean.x, mean.y, mean.z);
+    let mut segments = Vec::new();
+    let mut points = Vec::new();
+    for l in &loops {
+        for i in 0..l.len() {
+            segments.push((l[i], l[(i + 1) % l.len()]));
+            points.push(l[i]);
+        }
+    }
+    Some(Region {
+        normal,
+        origin: outer[0],
+        area,
+        centroid,
+        points,
+        radius: None,
+        segments,
+        loops,
+        closed: true,
+    })
 }
 
 /// The linear functional whose integral over the profile, times the angle,

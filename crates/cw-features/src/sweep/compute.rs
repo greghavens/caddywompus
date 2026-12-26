@@ -46,47 +46,6 @@ fn shape(c: &Component, item: RevolveProfileItem) -> Option<ProfileShape> {
     }
 }
 
-/// At each bend the two adjacent straight sections meet on the plane
-/// bisecting their tangents. Projecting along the incoming tangent keeps
-/// their widths unchanged on both sides.
-fn stations(
-    path: &PathEval,
-    from: f64,
-    to: f64,
-    first: Vec<Point3>,
-) -> Result<Vec<Vec<Point3>>, FeatureError> {
-    let mut rings = vec![first];
-    let mut s = 0.;
-    for segment in &path.segments {
-        s += segment.length;
-        if s <= from {
-            continue;
-        }
-        let (corner, incoming) = path.at(s.min(to)).ok_or(INVALID)?;
-        let normal = if s >= to {
-            incoming
-        } else {
-            let (_, outgoing) = path.at(s + 1e-8).ok_or(INVALID)?;
-            incoming + outgoing
-        };
-        let d = incoming.dot(normal);
-        if d <= 1e-10 {
-            return Err(INVALID);
-        }
-        let ring = rings
-            .last()
-            .ok_or(INVALID)?
-            .iter()
-            .map(|p| *p + incoming * ((corner - *p).dot(normal) / d))
-            .collect();
-        rings.push(ring);
-        if s >= to {
-            break;
-        }
-    }
-    Ok(rings)
-}
-
 pub(super) fn plan(
     c: &Component,
     inputs: &InputSnapshot,
@@ -184,7 +143,7 @@ pub(super) fn plan(
                 let last = first.iter().map(|p| *p + u * (to - from)).collect();
                 vec![first, last]
             } else {
-                stations(&path, from, to, first)?
+                sections::stations(&path, from, to, first)?
             };
             finish(sections::polygon(&rings, closed, solid)?)
         }
