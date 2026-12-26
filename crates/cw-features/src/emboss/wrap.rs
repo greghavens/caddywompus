@@ -3,8 +3,8 @@ use super::{Component, EMBOSS_NOT_PLACED, EmbossState, FeatureError};
 use crate::brep_build::{arc_curve, line_curve};
 use crate::extrude::ProfileShape;
 use cw_brep::BRepBody;
-use cw_geom::{Cylinder, Plane, Surface};
-use cw_math::{BoundingBox3, Matrix4, Vector3};
+use cw_geom::{Curve3D, Cylinder, Plane, Surface};
+use cw_math::{BoundingBox3, Matrix4, Point3, Vector3};
 use cw_topology::{EdgeId, FaceId, Topology};
 
 const BAD: FeatureError = FeatureError::RequestFailed(EMBOSS_NOT_PLACED);
@@ -19,6 +19,81 @@ fn boundary(
         topo.add_coedge(e, l, along).map_err(|_| BAD)?;
     }
     Ok(())
+}
+
+/// Rulings join matching angular parameters on the two cylinders.
+/// Subdivide long edges so each polynomial spans at most a quarter turn.
+fn helical_wall(
+    origin: Point3,
+    axis: Vector3,
+    radial: impl Fn(f64) -> Vector3,
+    [t, z, dt, dz]: [f64; 4],
+    radii: [f64; 2],
+) -> Result<(Curve3D, Curve3D, Surface), FeatureError> {
+    const DEG: usize = 12;
+    let count = (dt.abs() / std::f64::consts::FRAC_PI_2).ceil() as usize;
+    let mut knots = vec![0.; DEG + 1];
+    let mut rails = [Vec::new(), Vec::new()];
+    for span in 0..count {
+        if span > 0 {
+            knots.extend([span as f64 / count as f64; DEG]);
+        }
+        let angle = dt / count as f64;
+        let start = t + span as f64 * angle;
+        let mut directions =
+            crate::sections::angular_controls(radial(start + angle * 0.5), axis, angle);
+        directions[0] = radial(start);
+        directions[DEG] = radial(start + angle);
+        for (i, d) in directions
+            .into_iter()
+            .enumerate()
+            .skip(usize::from(span > 0))
+        {
+            let f = (span * DEG + i) as f64 / (count * DEG) as f64;
+            let p = origin + axis * (z + dz * f);
+            for (rail, r) in rails.iter_mut().zip(radii) {
+                rail.push(p + d * r);
+            }
+        }
+    }
+    knots.extend([1.; DEG + 1]);
+    ruled_wall(&rails, DEG, &knots)
+}
+
+fn ruled_wall(
+    rails: &[Vec<Point3>; 2],
+    degree: usize,
+    knots: &[f64],
+) -> Result<(Curve3D, Curve3D, Surface), FeatureError> {
+    use cw_nurbs::{NurbsCurve3, NurbsSurface, NurbsSurfaceProperties as Props};
+    let curve = |p: &[Point3]| {
+        NurbsCurve3::create_non_rational(p, degree, knots, false)
+            .map(Curve3D::Nurbs)
+            .map_err(|_| BAD)
+    };
+    let controls: Vec<_> = rails[0]
+        .iter()
+        .zip(&rails[1])
+        .flat_map(|(a, b)| [*a, *b])
+        .collect();
+    let surface = NurbsSurface::create(
+        degree,
+        1,
+        rails[0].len(),
+        2,
+        &controls,
+        knots,
+        &[0., 0., 1., 1.],
+        &[],
+        Props::OPEN,
+        Props::OPEN,
+    )
+    .map_err(|_| BAD)?;
+    Ok((
+        curve(&rails[0])?,
+        curve(&rails[1])?,
+        Surface::Nurbs(surface),
+    ))
 }
 
 pub(super) fn wrap(
@@ -138,9 +213,6 @@ pub(super) fn wrap(
             let (t, z) = coords[i];
             let dt = coords[j].0 - t;
             let dz = coords[j].1 - z;
-            if dt.abs() > 1e-9 && dz.abs() > 1e-9 {
-                return Ok(None);
-            }
             if dt.abs() >= std::f64::consts::TAU {
                 return Err(BAD);
             }
@@ -156,24 +228,27 @@ pub(super) fn wrap(
                     )
                 }
             };
+            let (low, high, side) = if dt.abs() >= 1e-9 && dz.abs() >= 1e-9 {
+                helical_wall(origin, axis, radial, [t, z, dt, dz], [radius, raised])?
+            } else {
+                let outward = if dt.abs() < 1e-9 {
+                    axis.cross(radial(t)) * dz.signum()
+                } else {
+                    -axis * dt.signum()
+                };
+                let side =
+                    Plane::create(point(i, radius), outward * depth.signum()).map_err(|_| BAD)?;
+                (curve(radius)?, curve(raised)?, Surface::Plane(side))
+            };
             let lo = topo
-                .add_edge(curve(radius)?, vertices[i][0], vertices[j][0])
+                .add_edge(low, vertices[i][0], vertices[j][0])
                 .map_err(fail)?;
             let hi = topo
-                .add_edge(curve(raised)?, vertices[i][1], vertices[j][1])
+                .add_edge(high, vertices[i][1], vertices[j][1])
                 .map_err(fail)?;
             base.push((lo, false));
             top.push((hi, true));
-            let outward = if dt.abs() < 1e-9 {
-                axis.cross(radial(t)) * dz.signum()
-            } else {
-                -axis * dt.signum()
-            };
-            let side =
-                Plane::create(point(i, radius), outward * depth.signum()).map_err(|_| BAD)?;
-            let f = topo
-                .add_face(Surface::Plane(side), wall.shell)
-                .map_err(fail)?;
+            let f = topo.add_face(side, wall.shell).map_err(fail)?;
             boundary(
                 &mut topo,
                 f,

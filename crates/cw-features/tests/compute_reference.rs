@@ -3679,6 +3679,7 @@ fn cylindrical_emboss_preserves_developed_length() {
         (0.2, 0.5, 0., 0.),
         (0.2, 0., 0.5, 0.),
         (0.2, 0., 0., FRAC_PI_2),
+        (0.2, 0., 0., FRAC_PI_2 * 0.5),
     ] {
         let mut c = Component::new();
         let body = cylinder(0., 0., 2., 0., 3.);
@@ -3718,6 +3719,17 @@ fn cylindrical_emboss_preserves_developed_length() {
         let id = add_emboss(&mut c, &input).unwrap();
         let f = c.feature(id).unwrap();
         assert!(c.computed(id).is_some(), "{}", f.error_or_warning_message());
+        if rot == FRAC_PI_2 * 0.5 {
+            let m = bodies(&c)[0].1;
+            assert!(m.is_solid);
+            assert_eq!([m.faces, m.edges, m.vertices], [8, 14, 10]);
+            assert!((m.volume - 37.90911184307913).abs() < 1e-5, "{m:?}");
+            assert!(
+                (m.area - 63.7521742746186).abs() < 1e-4 * 63.7521742746186,
+                "{m:?}"
+            );
+            continue;
+        }
         check(
             &bodies(&c)[0].1,
             true,
