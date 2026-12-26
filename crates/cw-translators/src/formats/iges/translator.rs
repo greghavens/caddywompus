@@ -510,6 +510,143 @@ mod tests {
     }
 
     #[test]
+    fn drawing_dimensions_keep_their_paths_and_planes() {
+        use crate::atf::extension::ExtensionData;
+        use crate::ext::dwg_iges::{CopiousPair, Dimension, Leader, Planar};
+        let mut out = IgesConsumerOptions {
+            want_dwg_drawing: Some(Default::default()),
+            ..Default::default()
+        };
+        let input = IgesProducerOptions {
+            want_iges_drawing: Some(Default::default()),
+            ..Default::default()
+        };
+        let mut frame = cw_math::Matrix4::IDENTITY;
+        frame.m[0][3] = 4.;
+        let arrow = Leader {
+            path: CopiousPair {
+                planar: Planar {
+                    form: 1,
+                    plane: frame,
+                    ..Default::default()
+                },
+                z: 2.,
+                points: vec![[1., 2.], [3., 2.]],
+            },
+            tip: [0., 1.],
+            height: 0.2,
+            width: 0.1,
+        };
+        for (kind, form, count) in [
+            (202, 0, 2),
+            (206, 0, 2),
+            (210, 0, 3),
+            (216, 0, 2),
+            (222, 0, 1),
+            (222, 1, 2),
+            (214, 1, 1),
+        ] {
+            let mut u = Universe::new("Drawing", Some(AtfUnit::Millimeter), false);
+            let mut n = AtfNode::new(
+                "Measure",
+                AtfData::AnnotationCallout {
+                    text: if kind == 214 {
+                        String::new()
+                    } else {
+                        "10".into()
+                    },
+                    position: Point3::new(1., 2., 3.),
+                },
+            );
+            if kind != 214 {
+                let d = Dimension {
+                    kind,
+                    point: [2., 3.],
+                    radius: 4.,
+                    planar: Planar {
+                        form,
+                        plane: frame,
+                        ..Default::default()
+                    },
+                };
+                n.extensions.push(d.to_content());
+            }
+            for j in 0..count {
+                let mut l = arrow.clone();
+                l.tip[0] = f64::from(j);
+                n.extensions.push(l.to_content());
+            }
+            if matches!(kind, 202 | 216) {
+                n.extensions.push(CopiousPair::default().to_content());
+                let mut line = arrow.path.clone();
+                line.planar.form = 40;
+                n.extensions.push(line.to_content());
+            }
+            u.add_child(u.root(), n);
+            for _ in 0..2 {
+                let data = write_with(&u, &out);
+                let mut file = parse(data.as_bytes()).unwrap().0;
+                let e = file.entities.iter().find(|e| e.kind == kind).unwrap();
+                assert_eq!(e.form, form);
+                if kind == 216 {
+                    assert_eq!(e.int(3), Some(0));
+                    assert!(e.int(4).unwrap() > 0);
+                }
+                if kind == 202 {
+                    assert_eq!(e.real(5), Some(40.));
+                }
+                u = read(
+                    data.as_bytes(),
+                    "Drawing",
+                    &input,
+                    &mut EventManager::default(),
+                )
+                .unwrap();
+                let node = u.nodes().iter().find(|n| n.name == "Measure").unwrap();
+                let leaders: Vec<_> = node
+                    .extensions
+                    .iter()
+                    .filter(|e| e.is(Leader::TYPE_ID))
+                    .map(|e| Leader::from_content(e).unwrap())
+                    .collect();
+                assert_eq!(leaders.len(), count as usize);
+                assert_eq!(leaders[0].path.points, arrow.path.points);
+                assert_eq!(leaders[0].path.planar.plane, frame);
+                assert_eq!(leaders.last().unwrap().tip, [f64::from(count - 1), 1.]);
+                if kind == 214 {
+                    file.entities
+                        .iter_mut()
+                        .find(|e| e.kind == 214)
+                        .unwrap()
+                        .params[0] = super::super::file::Param::Int(i64::MAX);
+                    assert!(
+                        read(
+                            file.write().as_bytes(),
+                            "Drawing",
+                            &input,
+                            &mut EventManager::default()
+                        )
+                        .is_err()
+                    );
+                }
+            }
+            if kind == 222 {
+                out.want_dwg_drawing
+                    .as_mut()
+                    .unwrap()
+                    .radius_dimension_mapping = false;
+                let file = parse(write_with(&u, &out).as_bytes()).unwrap().0;
+                assert!(!file.entities.iter().any(|e| matches!(e.kind, 214 | 222)));
+                assert!(file.entities.iter().any(|e| e.kind == 212));
+                out.want_dwg_drawing
+                    .as_mut()
+                    .unwrap()
+                    .radius_dimension_mapping = true;
+            }
+        }
+    }
+
+    #[test]
     fn drawing_notes_and_groups_preserve_order_and_flags() {
         use crate::atf::extension::ExtensionData;
         use crate::ext::dwg_iges::{EntityFlags, Group};
