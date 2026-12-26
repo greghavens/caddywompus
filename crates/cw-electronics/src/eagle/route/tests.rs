@@ -79,3 +79,48 @@ fn via_links_opposite_sides() {
     }
     assert_eq!(f.quick_route("N", A, B, opt).unwrap(), 0);
 }
+
+#[test]
+fn group_and_fanout() {
+    let mut f = board("", "R0");
+    let guide = Guide {
+        x: 5.,
+        y: 6.,
+        layer: 1,
+    };
+    let link = Connection {
+        signal: "N",
+        from: A,
+        to: B,
+        guides: &[guide],
+    };
+    let bad = Connection {
+        signal: "missing",
+        ..link
+    };
+    let before = f.clone();
+    assert!(f.route_group(&[link, bad], options()).is_err());
+    assert_eq!(f, before);
+    f.route_group(&[link], options()).unwrap();
+    assert!(
+        signal(&f)
+            .children_named("wire")
+            .any(|e| connect::ends(e).contains(&(units(5.), units(6.))))
+    );
+    for pattern in [Fanout::Rectangle, Fanout::Butterfly] {
+        let mut f = board("", "R0");
+        let opt = Options {
+            via: Some(Via {
+                drill: 0.3,
+                diameter: 0.6,
+            }),
+            ..options()
+        };
+        assert!(f.fanout("A", pattern, 0.5, opt).is_err());
+        assert_eq!(f.fanout("A", pattern, 2., opt).unwrap(), 1);
+        assert_eq!(f.fanout("A", pattern, 2., opt).unwrap(), 0);
+        let (x, y) = xy(signal(&f).child("via").unwrap());
+        assert!(x > 1.5);
+        assert_eq!(y == 4., pattern == Fanout::Rectangle)
+    }
+}

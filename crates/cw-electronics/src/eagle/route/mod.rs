@@ -1,6 +1,8 @@
 //! Local board routing in integer drawing units. Only complete routes are
 //! appended to the signal. Existing copper is preserved.
 mod connect;
+mod operations;
+pub use operations::{Connection, Fanout, Guide};
 mod search;
 mod space;
 use super::{
@@ -170,6 +172,18 @@ impl EagleFile {
         to: Contact<'_>,
         opt: Options,
     ) -> Result<usize> {
+        self.route_by_path(name, from, to, &[], opt)
+    }
+
+    /// Connect two contacts through ordered, layer-specific guide points.
+    pub fn route_by_path(
+        &mut self,
+        name: &str,
+        from: Contact<'_>,
+        to: Contact<'_>,
+        guides: &[Guide],
+        opt: Options,
+    ) -> Result<usize> {
         let board = self.board().ok_or_else(|| err("expected a board"))?;
         opt.check(board)?;
         let signal = named(board, "signals", Some(name)).ok_or_else(|| err("unknown signal"))?;
@@ -178,7 +192,21 @@ impl EagleFile {
             return Ok(0);
         }
         let space = Space::new(board, signal, opt.clearance);
-        let path = search::search(start, end, &space, &opt)?;
+        let mut previous = start;
+        let mut path = vec![];
+        for pin in guides
+            .iter()
+            .map(Guide::pin)
+            .chain(std::iter::once(Ok(end)))
+        {
+            let target = pin?;
+            let mut leg = search::search(previous, target, &space, &opt)?;
+            if !path.is_empty() {
+                leg.remove(0);
+            }
+            path.extend(leg);
+            previous = target;
+        }
         let target = self
             .drawing_mut()
             .unwrap()
