@@ -3066,6 +3066,45 @@ mod sweep_compute {
         c
     }
     #[test]
+    fn tapered_sections() {
+        use std::f64::consts::PI;
+        let line = Curve3D::Line(Line3D::create(Point3::ORIGIN, Point3::new(0., 0., 3.)).unwrap());
+        let mut c = sweep(vec![line.clone()]);
+        let id = SweepFeatures::new(&c).item(0).unwrap().id();
+        let taper = c.sweep_state(id).unwrap().taper_angle();
+        let units = c.document_units().clone();
+        c.set_parameter_expression(taper, &format!("{} rad", (1f64 / 6.).atan()), &units)
+            .unwrap();
+        let slant = 3f64.hypot(0.5);
+        check(&bodies(&c)[0].1, true, 7., 5. + 6. * slant, [6, 12, 8]);
+
+        let mut c = Component::new();
+        let path = Path::from_entities(vec![PathEntity::SketchCurve(c.add_sketch_curve(line))]);
+        let profile = c.add_profile(ProfileGeometry {
+            normal: Vector3::Z,
+            origin: Point3::ORIGIN,
+            shape: ProfileShape::Circle {
+                center: Point3::ORIGIN,
+                radius: 1.,
+            },
+        });
+        let mut input = SweepFeatures::create_input(
+            SweepProfile::Profile(profile),
+            path,
+            FeatureOperations::NewBodyFeatureOperation,
+        );
+        input.set_taper_angle(cw_features::ValueInput::Real(-(1f64 / 6.).atan()));
+        add_sweep(&mut c, &mut input).unwrap();
+        check(
+            &bodies(&c)[0].1,
+            true,
+            1.75 * PI,
+            (1.25 + 1.5 * slant) * PI,
+            [3, 2, 2],
+        );
+    }
+
+    #[test]
     fn square_along_line_and_corner() {
         let turn = Point3::new(0., 0., 3.);
         let up = Curve3D::Line(Line3D::create(Point3::ORIGIN, turn).unwrap());
