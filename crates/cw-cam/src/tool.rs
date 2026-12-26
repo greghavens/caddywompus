@@ -6,6 +6,7 @@
 //! are carried along untouched. Libraries are written as version 36; a tool's unit must be
 //! exactly `millimeters` or `inches`.
 
+pub mod project_import;
 use serde_json::{Map, Value as Json, json};
 
 use crate::error::{CamError, CamResult};
