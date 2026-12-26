@@ -2051,7 +2051,24 @@ mod tests {
             features.add(input).unwrap();
             let body = crate::testing::body(&timeline);
 
-            check_bend_trims(&body, 0.1627535946, [0.4718272131, 0.827460927].repeat(2));
+            // The reported spline lengths (0.471827 and 0.827461) fall short
+            // of the mapped circle. Integrate its axial and circumferential
+            // speeds independently of the fitted curve.
+            let length = |rho: f64| {
+                let neutral = 0.36;
+                let radius = 0.4;
+                let half = (std::f64::consts::FRAC_PI_4 * neutral / radius).asin();
+                let h = half / 1024.;
+                (0..1024)
+                    .map(|i| {
+                        let (s, c) = ((f64::from(i) + 0.5) * h).sin_cos();
+                        radius * s.hypot(c * rho / neutral)
+                    })
+                    .sum::<f64>()
+                    * 2.
+                    * h
+            };
+            check_bend_trims(&body, 0.1627535946, [length(0.25), length(0.5)].repeat(2));
             let flat = geometry::flat_layout(&body, crate::testing::top_face(&timeline))
                 .unwrap()
                 .body;
