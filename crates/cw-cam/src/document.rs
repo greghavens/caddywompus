@@ -11,6 +11,10 @@ use std::collections::BTreeMap;
 
 use cw_math::{BoundingBox3, Point3};
 
+use crate::additive::{
+    Platform,
+    orientation::{self, OptimizedOrientationResults, OrientationSettings},
+};
 use crate::enums::{
     AutomaticGenerationModes, CAMAdditiveContainerTypes, NoteIconColors, OperationStates,
     OperationTypes, SetupStockModes,
@@ -125,6 +129,8 @@ pub struct CamObject {
     /// Reference (rest machining) tool.
     pub reference_tool: Option<Tool>,
     toolpath: Option<Toolpath>,
+    orientation: Option<(EntityRef, OptimizedOrientationResults)>,
+    orientation_settings: OrientationSettings,
     valid: bool,
     generated_revision: Option<u64>,
     /// Generation counter value stamped when generation last started.
@@ -501,6 +507,8 @@ impl CamDocument {
                 tool_preset_id: None,
                 reference_tool: None,
                 toolpath: None,
+                orientation: None,
+                orientation_settings: OrientationSettings::default(),
                 valid: false,
                 generated_revision: None,
                 generation_stamp: 0,
@@ -2071,7 +2079,13 @@ impl CamDocument {
         if skip_valid && self.is_toolpath_valid(id) {
             return true;
         }
-        let result = if strategy.family == Family::Additive {
+        let mut orientation = None;
+        let result = if strategy.name == "automatic_orientation" {
+            self.calculate_orientation(id, model).map(|result| {
+                orientation = Some(result);
+                Toolpath::default()
+            })
+        } else if strategy.family == Family::Additive {
             Ok(Toolpath::default())
         } else {
             self.generation_input(id, strategy, model)
@@ -2079,6 +2093,7 @@ impl CamDocument {
         };
         let revision = model.revision();
         let o = self.objects.get_mut(&id).expect("found");
+        o.orientation = orientation;
         match result {
             Ok(tp) => {
                 o.toolpath = Some(tp);
@@ -2094,6 +2109,89 @@ impl CamDocument {
                 false
             }
         }
+    }
+
+    /// Select an occurrence or body for automatic orientation in a multi-part setup.
+    pub fn set_orientation_target(
+        &mut self,
+        id: ObjectId,
+        target: EntityRef,
+        settings: OrientationSettings,
+    ) -> CamResult<()> {
+        let o = self.object_mut(id)?;
+        if o.strategy != "automatic_orientation" {
+            return Err(bad("expected automatic orientation"));
+        }
+        o.models = vec![target];
+        o.orientation_settings = settings;
+        o.valid = false;
+        Ok(())
+    }
+
+    fn calculate_orientation(
+        &self,
+        id: ObjectId,
+        model: &dyn DesignModel,
+    ) -> Result<(EntityRef, OptimizedOrientationResults), String> {
+        let setup = self
+            .parent_setup(id)
+            .ok()
+            .flatten()
+            .ok_or("orientation has no setup")?;
+        let o = &self.objects[&id];
+        let targets = if o.models.is_empty() {
+            &self.objects[&setup].models
+        } else {
+            &o.models
+        };
+        let [target] = targets.as_slice() else {
+            return Err("select one model to orient".into());
+        };
+        let (mesh, initial) = model.print_mesh(target).ok_or("missing print geometry")?;
+        let mut platform = Platform::generic_fff();
+        if let Some((origin, size)) = self.machine(setup).and_then(|m| m.platform) {
+            platform.origin = origin.map(|x| x * 0.1);
+            platform.size = size.map(|x| x * 0.1);
+        }
+        let results = orientation::optimize(&mesh, initial, &platform, o.orientation_settings)
+            .ok_or("no printable orientation fits the platform")?;
+        Ok((target.clone(), results))
+    }
+
+    /// Generated orientations, available until the operation becomes invalid.
+    pub fn orientation_results(&self, id: ObjectId) -> Option<&OptimizedOrientationResults> {
+        let o = self.objects.get(&id)?;
+        if !o.valid {
+            return None;
+        }
+        Some(&o.orientation.as_ref()?.1)
+    }
+
+    /// Set the active solution and invalidate operations affected by the design edit.
+    pub fn select_orientation(
+        &mut self,
+        id: ObjectId,
+        index: usize,
+        model: &mut dyn DesignModel,
+    ) -> CamResult<()> {
+        self.check_validity(model);
+        if !self.is_toolpath_valid(id)
+            || self.is_effectively_protected(id)
+            || self.is_effectively_suppressed(id)
+        {
+            return Err(bad("orientation is not editable"));
+        }
+        let o = self.object_mut(id)?;
+        let (target, results) = o
+            .orientation
+            .as_mut()
+            .ok_or_else(|| bad("missing orientation results"))?;
+        if !results.select(index, |pose| model.place_print_mesh(target, pose)) {
+            return Err(bad("could not apply orientation"));
+        }
+        o.generated_revision = Some(model.revision());
+        self.check_validity(model);
+        Ok(())
     }
 
     fn generation_input(
