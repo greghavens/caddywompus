@@ -153,3 +153,69 @@ fn spatial_coincidence_projects_a_free_point_onto_the_line() {
     assert_eq!(l.start(), p(0., 0., 0.));
     assert_eq!(l.end(), p(1., 2., 2.));
 }
+
+#[test]
+fn collinear_lines_carry_the_moving_lines_axial_offset() {
+    let mut s = sketch();
+    let first = s
+        .add_line_by_two_points(raw(p(0., 0., 0.)), raw(p(1., 2., 2.)))
+        .unwrap();
+    let second = s
+        .add_line_by_two_points(raw(p(3., 0., 0.)), raw(p(4., 1., 3.)))
+        .unwrap();
+    s.add_collinear(Some(first), Some(second)).unwrap();
+    let Some(SketchEntity::Curve(c)) = s.entity_by_id(second) else {
+        panic!()
+    };
+    let cw_sketch::CurveGeometry::Line(l) = c.geometry() else {
+        panic!()
+    };
+    let scale = 1. / 11_f64.sqrt();
+    assert!(l.start().distance_to(p(scale, 2. * scale, 2. * scale)) < 1e-10);
+    assert!((l.direction().length() - 11_f64.sqrt()).abs() < 1e-10);
+}
+
+#[test]
+fn parallel_spatial_lines_have_a_stable_perpendicular() {
+    let mut s = sketch();
+    let first = s
+        .add_line_by_two_points(raw(p(0., 0., 0.)), raw(p(1., 2., 2.)))
+        .unwrap();
+    let second = s
+        .add_line_by_two_points(raw(p(3., 0., 0.)), raw(p(4., 2., 2.)))
+        .unwrap();
+    s.add_perpendicular(Some(first), Some(second)).unwrap();
+    let Some(SketchEntity::Curve(c)) = s.entity_by_id(second) else {
+        panic!()
+    };
+    let cw_sketch::CurveGeometry::Line(l) = c.geometry() else {
+        panic!()
+    };
+    assert!(
+        l.end()
+            .distance_to(p(3.9472135955, 1.894427191, -0.11803398875))
+            < 1e-9
+    );
+}
+
+#[test]
+fn free_points_project_between_planes() {
+    let mut s = sketch();
+    let line = s
+        .add_line_by_two_points(raw(p(0., 0., 0.)), raw(p(3., 1., 0.)))
+        .unwrap();
+    let circle = s
+        .add_circle_by_center_radius(raw(p(0., 0., 1.)), 2.)
+        .unwrap();
+    for (curve, before, after) in [
+        (line, p(1., 1., 2.), p(1.2, 0.4, 0.)),
+        (circle, p(3., 0., 0.), p(2., 0., 1.)),
+    ] {
+        let point = s.add_point(Some(before)).unwrap();
+        s.add_coincident(Some(point), Some(curve)).unwrap();
+        let Some(SketchEntity::Point(q)) = s.entity_by_id(point) else {
+            panic!()
+        };
+        assert!(q.geometry().distance_to(after) < 1e-9);
+    }
+}

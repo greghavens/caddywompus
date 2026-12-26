@@ -4,8 +4,8 @@
 //! parallel and perpendicular rotate the second line about its midpoint keeping its
 //! length, equal keeps the second line's start and sets its length, horizontal and vertical
 //! keep the line's midpoint and length, coincident translates the second point's curves (or
-//! the second curve) rigidly onto the first point. A free point constrained to a spatial
-//! line moves to its projection instead. A move is planned in full, the curves sharing a
+//! the second curve) rigidly onto the first point. For spatial coincidence on a line or circle,
+//! a free point moves to its projection instead. A move is planned in full, the curves sharing a
 //! moved point follow it (`edit_plan`), and every existing constraint and driving dimension
 //! on the moved entities is checked against the planned geometry; a conflict rejects the
 //! whole operation with code 3 and leaves the sketch — including earlier accepted edits —
@@ -379,7 +379,7 @@ impl Sketch {
                             if projected.length() > SOLVE_TOL {
                                 projected.normalized()
                             } else if axis.cross(Vector3::Z).length() > SOLVE_TOL {
-                                perp(axis)
+                                (axis * axis.z - Vector3::Z).normalized()
                             } else {
                                 Vector3::X
                             }
@@ -445,6 +445,16 @@ impl Sketch {
                 let a = self.planned_line(plan, *first).ok_or(conflict())?;
                 let b = self.planned_line(plan, *second).ok_or(conflict())?;
                 let d = aligned(a.direction().normalized(), &b);
+                if !crate::entity::line_is_in_sketch_plane(a.start(), a.end())
+                    || !crate::entity::line_is_in_sketch_plane(b.start(), b.end())
+                {
+                    // Preserve the original distance along the moving line
+                    // from the projection of the other line's start.
+                    let old = b.direction().normalized();
+                    let start = a.start() + d * (b.start() - a.start()).dot(old);
+                    let line = SketchLine::new(start, start + d * b.direction().length());
+                    return self.plan_reshape(plan, *second, CurveGeometry::Line(line));
+                }
                 let turned = line_along(&b, d);
                 let mid = turned.start() + turned.direction() * 0.5;
                 let ad = a.direction().normalized();
@@ -492,10 +502,13 @@ impl Sketch {
                     }
                     Some(SketchEntity::Curve(c)) => {
                         let on = nearest_on_carrier(&c.curve, p).ok_or(conflict())?;
-                        if matches!(c.curve,CurveGeometry::Line(_)) && !c.is2d()
-                            && matches!(plan.current(self,*first),Some(SketchEntity::Point(q)) if !q.is_fixed)
-                            && !self.iter().any(|e|matches!(e,SketchEntity::Curve(user) if user.point_refs.contains(first))){
-                            return self.plan_point(plan,*first,on);
+                        let free = matches!(plan.current(self,*first),Some(SketchEntity::Point(q))
+                            if !q.is_fixed && (!q.is2d() || !c.is2d()));
+                        if free && matches!(c.curve, CurveGeometry::Line(_) | CurveGeometry::Circle(_))
+                            && !self.iter().any(|e| {
+                                matches!(e, SketchEntity::Curve(user) if user.point_refs.contains(first))
+                            }) {
+                            return self.plan_point(plan, *first, on);
                         }
                         // Otherwise translate the curve onto the point.
                         self.plan_curve_transform(plan, *second, &Matrix4::from_translation(p - on))
