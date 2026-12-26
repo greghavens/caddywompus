@@ -416,7 +416,18 @@ mod tests {
             Some(Interval::new(0., 8.))
         );
         assert_eq!(check("LENGTH_PARAM(EDGE1,X,1)"), None);
-        assert_eq!(check("LENGTH_PARAM(EDGE1,1,Y)"), None);
+        let mut carry = Session::CARRY_ON;
+        let y = str_to_law(
+            b"LENGTH_PARAM(EDGE1,1,Y)",
+            &[Some(edge.clone())],
+            &mut carry,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(carry.problem_found());
+        let mut range = Interval::EMPTY;
+        assert!(!term_domain(&mut carry, &y, 0, &mut range).unwrap());
+        assert_eq!(check("LENGTH_PARAM(EDGE1,1,2*X)"), None);
         assert_eq!(check("CURD(EDGE1)"), Some(Interval::INFINITE));
         assert_eq!(check("CURI(EDGE1)"), Some(Interval::INFINITE));
         let law = str_to_law(b"LENGTH_PARAM(EDGE1,1,X)", &[Some(edge)], &mut {
