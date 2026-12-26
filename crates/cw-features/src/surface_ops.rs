@@ -389,6 +389,14 @@ pub(crate) fn sew(sheets: &[&BRepBody], tolerance: f64) -> Result<BRepBody, Feat
                 };
                 let edge = &mut edges[k];
                 edge.gap = edge.gap.max(edge.mid.distance_to(u.mid));
+                // The surface frame may have rounded its origin independently
+                // of the trimming curves. Include the actual normal distance.
+                if edge.uses > 1 {
+                    let distance = face.surface.distance_to(edge.mid);
+                    if distance <= tol + cw_math::tolerance::kernel::RESMCH {
+                        edge.gap = edge.gap.max(distance);
+                    }
+                }
                 ul.push((k, sense));
             }
             fl.push(ul);
@@ -620,7 +628,8 @@ mod seam_tests {
         let parts = topo.parts();
         let edges: Vec<_> = parts.edges.iter().filter_map(|e| e.tolerance).collect();
         let vertices: Vec<_> = parts.vertices.iter().filter_map(|v| v.tolerance).collect();
-        assert_eq!(edges, [gap]);
+        assert_eq!(edges.len(), 1);
+        assert!((edges[0] - gap).abs() < 1e-12);
         assert_eq!(vertices, [gap, gap]);
         assert!(
             !cw_topology::validity::check(topo)
