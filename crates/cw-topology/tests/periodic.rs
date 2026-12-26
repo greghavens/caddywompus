@@ -852,3 +852,38 @@ fn separating_loops_on_a_spline_are_rejected() {
         "{problems:?}"
     );
 }
+
+#[test]
+fn stored_edge_and_vertex_radii_apply_independently() {
+    let mut topo = Topology::new();
+    let body = topo.add_body();
+    let lump = topo.add_lump(body).unwrap();
+    let shell = topo.add_shell(lump, false).unwrap();
+    let radius = 1. + 2e-6;
+    let v = topo.add_vertex(p3(radius, 0., 0.));
+    let rim = topo.add_edge(circle_at(0., radius), v, v).unwrap();
+    let face = topo.add_face(unit_cylinder(), shell).unwrap();
+    let bottom = topo.add_loop(face).unwrap();
+    topo.add_coedge(rim, bottom, true).unwrap();
+    for (vertex, edge, vertex_error, edge_error) in [
+        (None, None, true, true),
+        (Some(3e-6), None, false, true),
+        (None, Some(3e-6), true, false),
+        (Some(3e-6), Some(3e-6), false, false),
+        (Some(f64::INFINITY), Some(f64::NAN), true, true),
+    ] {
+        topo.parts_mut().vertices[v.index() as usize].tolerance = vertex;
+        topo.parts_mut().edges[rim.index() as usize].tolerance = edge;
+        let errors = validity::check(&topo);
+        assert_eq!(
+            errors.contains(&TopologyError::VertexToleranceTooSmall { vertex: v.index() }),
+            vertex_error
+        );
+        assert_eq!(
+            errors
+                .iter()
+                .any(|e| matches!(e, TopologyError::CoEdgeOffFace { .. })),
+            edge_error
+        );
+    }
+}

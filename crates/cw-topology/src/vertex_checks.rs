@@ -74,7 +74,10 @@ pub(crate) fn check_vertex_tolerances(topo: &Topology, order: &[VertexId]) -> Ve
             gaps.get(v.index() as usize)
                 .copied()
                 .flatten()
-                .is_some_and(|g| g.is_nan() || g - TOLERANCE_SLACK > RESOLUTION)
+                .is_some_and(|g| {
+                    let tolerance = topo.vertex(**v).and_then(|vertex| vertex.tolerance);
+                    g - TOLERANCE_SLACK > crate::validity::working_tolerance(tolerance)
+                })
         })
         .map(|v| TopologyError::VertexToleranceTooSmall { vertex: v.index() })
         .collect()

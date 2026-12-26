@@ -1,7 +1,8 @@
 //! The structural validity checks.
 //!
 //! [`check`] runs every check and collects all problems. The geometric
-//! checks work at the modelling resolution [`RESOLUTION`] (1e-6 cm). The
+//! checks use [`RESOLUTION`] (1e-6 cm) unless an edge or vertex has
+//! a larger finite tolerance for agreement with its geometry. The
 //! rules:
 //!
 //! - **References**: every co-edge, loop, wire and face reference must
@@ -61,6 +62,13 @@ use crate::{face_checks, planar, vertex_checks};
 /// The modelling resolution (cm): the distance under which points, curves
 /// and surfaces count as touching in the geometric checks.
 pub const RESOLUTION: f64 = 1e-6;
+
+/// Invalid stored radii must never disable the geometric checks.
+pub(crate) fn working_tolerance(stored: Option<f64>) -> f64 {
+    stored
+        .filter(|r| r.is_finite() && *r > RESOLUTION)
+        .unwrap_or(RESOLUTION)
+}
 
 /// Samples per co-edge for the on-surface check (both ends included).
 const ON_FACE_SAMPLES: usize = 21;
@@ -269,7 +277,7 @@ fn check_coedge(topo: &Topology, id: CoEdgeId, problems: &mut Problems) {
             worst.max(d)
         };
     }
-    if worst > RESOLUTION {
+    if worst > working_tolerance(edge.tolerance) {
         problems.push(TopologyError::CoEdgeOffFace {
             coedge: id.index(),
             face: part.face.index(),
