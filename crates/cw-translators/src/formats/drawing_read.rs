@@ -14,6 +14,7 @@ use cw_math::{Point2, Point3, Vector3};
 use std::collections::BTreeMap;
 
 /// Imported sheet content and the underlying objects, including custom classes.
+#[derive(Debug)]
 pub struct ImportedDrawing {
     /// Editable curves and text in paper space.
     pub drawing: Drawing,

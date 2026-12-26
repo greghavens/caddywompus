@@ -5544,6 +5544,45 @@ mod tests {
     }
 
     #[test]
+    fn dwg_sheet_archives_keep_tab_order_dimensions_and_editable_content() {
+        use crate::formats::drawing_read::read_drawing_archive;
+        use cw_drawing::{drawing::Drawing, persistence::FileKind};
+        let mut db = layouts_sample();
+        db.measurement = 1;
+        let file = write_dwg(&db, CadVersion::R2018).unwrap();
+        for (member, kind) in [
+            ("Document1.dwg", FileKind::Drawing),
+            ("Document1.dwt", FileKind::Template),
+        ] {
+            let mut zip = cw_zip::ArchiveBuilder::new();
+            zip.add_file(member, &file).unwrap();
+            let bytes = zip.to_vec(cw_zip::WriterOptions::default()).unwrap();
+            let imported = read_drawing_archive(&bytes).unwrap();
+            assert_eq!(imported.kind, kind);
+            let saved = imported.drawing.to_bytes(kind).unwrap();
+            let (d, k) = Drawing::from_bytes(&saved).unwrap();
+            assert_eq!(k, kind);
+            assert_eq!(d.sheet_count(), 3);
+            assert_eq!(d.active_sheet(), d.sheet_item(1).unwrap());
+            for (i, l) in db.layouts.iter().enumerate() {
+                let id = d.sheet_item(i).unwrap();
+                let s = d.sheet(id).unwrap();
+                assert_eq!(s.name(), l.name);
+                assert!(!s.is_bordered());
+                assert_eq!(
+                    [d.sheet_width(id).unwrap(), d.sheet_height(id).unwrap()],
+                    l.paper
+                );
+            }
+            let first = d.sheet_item(0).unwrap();
+            assert_eq!(d.sketch_count(first).unwrap(), 1);
+            assert_eq!(d.sketches(first).unwrap()[0].entities().len(), 2);
+            assert_eq!(d.text_count(d.active_sheet()).unwrap(), 3);
+            assert_eq!(imported.database.image_handles().count(), 2);
+        }
+    }
+
+    #[test]
     fn dwg_layouts_read_back_for_every_release() {
         let db = layouts_sample();
         for v in ALL {

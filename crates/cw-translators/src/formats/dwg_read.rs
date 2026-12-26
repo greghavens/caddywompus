@@ -397,6 +397,8 @@ mod tests {
             let file = std::fs::read(path).unwrap();
             let doc = read_dwg(&file).unwrap();
             assert!(!doc.class_names.is_empty());
+            assert!(!doc.layouts().is_empty());
+            assert!(doc.to_drawing().unwrap().sheet_count() > 0);
             assert!(
                 doc.objects
                     .values()
