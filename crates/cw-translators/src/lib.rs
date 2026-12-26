@@ -17,6 +17,7 @@
 
 pub mod atf;
 pub mod clock;
+pub mod companion;
 pub mod design_export;
 pub mod error;
 pub mod ext;
