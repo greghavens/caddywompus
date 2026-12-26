@@ -80,39 +80,12 @@ pub(super) fn run(entry: &Path, worker: Option<&str>) -> Result<Output, String> 
         .file_name()
         .ok_or("missing entry file")?
         .to_string_lossy();
-    super::initialize_platform();
-    let mut isolate = v8::Isolate::new(v8::CreateParams::default());
-    isolate.set_slot(Root(root));
-    v8::scope!(let scope,&mut isolate);
-    let context = v8::Context::new(scope, v8::ContextOptions::default());
-    let scope = &mut v8::ContextScope::new(scope, context);
-    let catch = std::pin::pin!(v8::TryCatch::new(scope));
-    let scope = &mut catch.init();
-    let mut driver = None;
-    for text in [COMPILER, include_str!("compiler.js")] {
-        let code = v8::String::new(scope, text).ok_or("compiler input too large")?;
-        driver = v8::Script::compile(scope, code, None).and_then(|script| script.run(scope));
-        if driver.is_none() {
-            return Err(super::describe_exception(scope, None));
-        }
-    }
-    let function = v8::Local::<v8::Function>::try_from(driver.unwrap())
-        .map_err(|_| "invalid compiler driver")?;
-    let main = v8::String::new(scope, &format!("/work/{name}")).ok_or("invalid entry name")?;
-    let reader = v8::Function::new(scope, read).ok_or("compiler file reader unavailable")?;
-    let receiver = v8::undefined(scope);
-    let input: v8::Local<v8::Value> = match worker {
-        Some(text) => v8::String::new(scope, text)
-            .ok_or("worker source too large")?
-            .into(),
-        None => receiver.into(),
-    };
-    let Some(result) = function.call(scope, receiver.into(), &[main.into(), reader.into(), input])
-    else {
-        return Err(super::describe_exception(scope, None));
-    };
-    let data: Value =
-        serde_json::from_str(&result.to_rust_string_lossy(scope)).map_err(|e| e.to_string())?;
+    let data = driver(
+        Some(root),
+        include_str!("compiler.js"),
+        &format!("/work/{name}"),
+        worker,
+    )?;
     let mut output = Output {
         errors: serde_json::from_value(data["errors"].clone()).map_err(|e| e.to_string())?,
         ..Default::default()
@@ -193,4 +166,57 @@ impl Output {
             .collect::<Vec<String>>()
             .join("\n")
     }
+}
+
+fn driver(
+    root: Option<PathBuf>,
+    script: &str,
+    name: &str,
+    extra: Option<&str>,
+) -> Result<Value, String> {
+    super::initialize_platform();
+    let mut isolate = v8::Isolate::new(v8::CreateParams::default());
+    if let Some(root) = root {
+        isolate.set_slot(Root(root));
+    }
+    v8::scope!(let scope,&mut isolate);
+    let context = v8::Context::new(scope, v8::ContextOptions::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let catch = std::pin::pin!(v8::TryCatch::new(scope));
+    let scope = &mut catch.init();
+    let mut driver = None;
+    for text in [COMPILER, script] {
+        let code = v8::String::new(scope, text).ok_or("compiler input too large")?;
+        driver = v8::Script::compile(scope, code, None).and_then(|script| script.run(scope));
+        if driver.is_none() {
+            return Err(super::describe_exception(scope, None));
+        }
+    }
+    let function = v8::Local::<v8::Function>::try_from(driver.unwrap())
+        .map_err(|_| "invalid compiler driver")?;
+    let main = v8::String::new(scope, name).ok_or("invalid entry name")?;
+    let reader = v8::Function::new(scope, read).ok_or("compiler file reader unavailable")?;
+    let receiver = v8::undefined(scope);
+    let input: v8::Local<v8::Value> = match extra {
+        Some(text) => v8::String::new(scope, text)
+            .ok_or("source too large")?
+            .into(),
+        None => receiver.into(),
+    };
+    let Some(result) = function.call(scope, receiver.into(), &[main.into(), reader.into(), input])
+    else {
+        return Err(super::describe_exception(scope, None));
+    };
+    let data: Value =
+        serde_json::from_str(&result.to_rust_string_lossy(scope)).map_err(|e| e.to_string())?;
+    Ok(data)
+}
+
+pub(super) fn prompt(history: String, chunk: String) -> Result<Value, String> {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || driver(None, include_str!("repl.js"), &history, Some(&chunk)))
+        .map_err(|e| e.to_string())?
+        .join()
+        .map_err(|_| "prompt compiler failed".to_owned())?
 }

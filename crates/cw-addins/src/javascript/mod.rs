@@ -29,6 +29,7 @@ mod auth;
 use auth::auth;
 mod compiler;
 mod crypto;
+pub mod repl;
 use crypto::crypto;
 mod fetch;
 mod files;
@@ -153,6 +154,7 @@ fn isolate() -> &'static mut v8::OwnedIsolate {
 /// What the natives of one program reach.
 #[derive(Default)]
 struct ProgramState {
+    prompt_log: RefCell<Option<Vec<String>>>,
     workers: worker::Workers,
     sockets: socket::Sockets,
     fetches: fetch::Fetches,
@@ -673,7 +675,13 @@ fn native_log(
     _rv: v8::ReturnValue<v8::Value>,
 ) {
     let text = args.get(0).to_rust_string_lossy(scope);
-    report(&text);
+    if let Some(state) = active()
+        && let Some(lines) = state.prompt_log.borrow_mut().as_mut()
+    {
+        lines.push(text);
+    } else {
+        report(&text);
+    }
 }
 
 fn native_btoa(
@@ -1157,6 +1165,7 @@ impl ModuleLoader for JavaScriptLoader {
         let entry = normalize(program.entry.path());
         Some(Box::new(JavaScriptProgram {
             state: Rc::new(ProgramState {
+                prompt_log: RefCell::default(),
                 workers: worker::Workers::default(),
                 sockets: socket::Sockets::default(),
                 fetches: fetch::Fetches::default(),
