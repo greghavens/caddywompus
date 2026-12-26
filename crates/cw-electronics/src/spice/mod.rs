@@ -8,5 +8,6 @@ pub mod netlist;
 pub mod number;
 pub mod pattern;
 pub mod results;
+pub mod run;
 pub mod settings;
 pub mod verify;
