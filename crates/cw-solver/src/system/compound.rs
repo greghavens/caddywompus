@@ -103,6 +103,8 @@ pub(super) enum Shape {
     /// The bound supplies the one-sided row; the two coincidences on
     /// its distance helper are inactive until an equality is requested.
     Bound { value: f64, at_most: bool },
+    /// One circle with a fixed radius carries the contact on its rim.
+    CircleContact { fixed: usize, radius: f64 },
     /// Point-point stick: `[A ~ stick, stick end ~ B]`.
     Stick { value: f64 },
     /// Signed point-point stick: `[A ~ stick, stick end ~ B, lower limit, upper limit]`.
@@ -409,7 +411,21 @@ impl ConstraintSystem {
         let rebuild = match self.prepared.get(&id) {
             None => (UNBUILT - value).abs() >= lin,
             Some(p) => {
-                matches!((p.shape,&c),(Shape::Bound{value,at_most},Constraint2D::PointPointLimit{value:v,at_most:m,..}) if value!=*v||at_most!=*m)
+                let changed = match (p.shape, &c) {
+                    (
+                        Shape::Bound { value, at_most },
+                        Constraint2D::PointPointLimit {
+                            value: v,
+                            at_most: m,
+                            ..
+                        },
+                    ) => value != *v || at_most != *m,
+                    (Shape::CircleContact { fixed, radius }, _) => self
+                        .single_variable_circle(&c)
+                        .is_none_or(|(f, _, r)| fixed != f || (radius - r).abs() >= lin),
+                    _ => self.single_variable_circle(&c).is_some(),
+                };
+                changed
                     || (p.value - value).abs() >= lin
                     || p.sense != sense
                     || p.kind != kind
@@ -1525,6 +1541,23 @@ impl ConstraintSystem {
         Some(ellipse.closest_param_to_line(V2::new(p.x, p.y), V2::new(tip.x - p.x, tip.y - p.y)))
     }
 
+    /// Fixed body, variable body, and the radius defining their contact.
+    fn single_variable_circle(&self, c: &Constraint2D) -> Option<(usize, usize, f64)> {
+        let Constraint2D::TangentCircles { geom, .. } = c else {
+            return None;
+        };
+        let (a, b) = (geom.body_a?, geom.body_b?);
+        if self.radii_fixed(c) {
+            return None;
+        }
+        let (fixed, variable) = match (self.is_radius_variable(a), self.is_radius_variable(b)) {
+            (true, false) => (b, a),
+            (false, true) => (a, b),
+            _ => return None,
+        };
+        Some((fixed, variable, self.radius(fixed)?))
+    }
+
     /// Whether every radius `c` reads counts as fixed: no radius is variable, or the
     /// [`RADII_AS_FIXED`](crate::system::solve_mode::RADII_AS_FIXED) mode is set. A
     /// change of this state rebuilds the compound.
@@ -1593,7 +1626,7 @@ impl ConstraintSystem {
     /// [`RADII_AS_FIXED`](crate::system::solve_mode::RADII_AS_FIXED)) is a distance
     /// between the centres, `r1 + r2` for an external tangency and `|r1 − r2|` for an
     /// internal one, taken again from the current radii at every preparation; with a
-    /// variable radius it is solved as itself.
+    /// variable radius it is built from the contact geometry.
     fn effective(&self, c: &Constraint2D) -> Constraint2D {
         if let Constraint2D::TangentCircles {
             geom,
@@ -2217,6 +2250,59 @@ impl ConstraintSystem {
                     (self.next_seq(), coincidence(s, lp(p2), b, origin)),
                 ];
                 (Shape::Single, pieces)
+            }
+            // The helper pivots about the fixed-radius centre and carries
+            // the contact normal and tangent. The other centre lies on the
+            // normal, one variable radius from the tangent.
+            Constraint2D::TangentCircles { internal, gap, .. }
+                if self.single_variable_circle(c).is_some() =>
+            {
+                let (fixed, variable, radius) = self.single_variable_circle(c).unwrap();
+                let origin = Local::pt(0., 0.);
+                let base = self.world_point(fixed, origin);
+                let delta = self.world_point(variable, origin).minus(base);
+                let radial = if delta.len() <= lin {
+                    V2::new(1., 0.)
+                } else {
+                    delta.unit()
+                };
+                let encloses = *internal && self.radius(variable).unwrap_or_default() > radius;
+                let contact = base.plus(radial.scale(if encloses {
+                    -radius - *gap
+                } else {
+                    radius - *gap
+                }));
+                let tangent = radial
+                    .perp()
+                    .scale(if *internal && !encloses { 1. } else { -1. });
+                let key = self.new_helper(id, false);
+                self.set_stands_for(key, &[fixed, variable]);
+                let s = helper(key);
+                let pin = self.next_seq();
+                let on = self.next_seq();
+                self.flag_piece(on);
+                let pieces = vec![
+                    (pin, coincidence(fixed, origin, s, lp(base))),
+                    (
+                        on,
+                        Constraint2D::PointOnLine {
+                            geom: pair(variable, s),
+                            point: origin,
+                            line1: lp(base),
+                            line2: lp(base.plus(radial)),
+                        },
+                    ),
+                    (
+                        self.next_seq(),
+                        Constraint2D::SignedPointLineRadius {
+                            geom: pair(variable, s),
+                            point: origin,
+                            line1: lp(contact),
+                            line2: lp(contact.plus(tangent)),
+                        },
+                    ),
+                ];
+                (Shape::CircleContact { fixed, radius }, pieces)
             }
             // A circle tangency with both radii variable: one helper per circle, each
             // carrying the line from its centre through its tangent point; each centre on
@@ -4321,6 +4407,41 @@ mod tests {
     }
 
     #[test]
+    fn one_variable_circle_follows_the_contact_and_fixed_radius_edits() {
+        for (internal, initial, fixed, distance, expected) in [
+            (false, 1., 2., 5., 3.),
+            (true, 1., 5., 3., 2.),
+            (true, 4., 2., 3., 5.),
+        ] {
+            for variable in [0, 1] {
+                let mut s = ConstraintSystem::new();
+                for i in [0, 1] {
+                    let mut b =
+                        crate::rigid::RigidBody::new(i, if i == 0 { 0. } else { distance }, 0., 0.);
+                    b.set_grounded(true);
+                    s.add_body(b);
+                    s.set_radius(i, if i == variable { initial } else { fixed })
+                        .unwrap();
+                }
+                s.set_radius_variable(variable, true).unwrap();
+                s.add_constraint(Constraint2D::TangentCircles {
+                    geom: pair(0, 1),
+                    internal,
+                    gap: 0.,
+                })
+                .unwrap();
+                s.solve().unwrap();
+                assert!((s.radius(variable).unwrap() - expected).abs() < 1e-8);
+                s.set_radius(1 - variable, fixed + 0.25).unwrap();
+                s.solve().unwrap();
+                let revised = expected + if internal { 0.25 } else { -0.25 };
+                assert!((s.radius(variable).unwrap() - revised).abs() < 1e-8);
+                assert!(s.all_constraints_met());
+            }
+        }
+    }
+
+    #[test]
     fn a_fixed_radius_circle_tangency_is_a_centre_distance() {
         let mut s = system();
         s.set_radius(1, 1.0).unwrap();
@@ -4340,12 +4461,18 @@ mod tests {
         assert_eq!(kinds(&s, ext.id), ["CoincidentPoints", "CoincidentPoints"]);
         assert!(matches!(s.prepared[&ext.id].shape, Shape::Stick { value } if value == 3.0));
         assert!(matches!(s.prepared[&int.id].shape, Shape::Stick { value } if value == 1.0));
-        // Equal radii make the internal tangency a centre coincidence; a variable radius
-        // solves the tangency as itself.
+        // Switching to a variable radius replaces the distance helper.
         s.set_radius(2, 1.0).unwrap();
         s.set_radius_variable(1, true).unwrap();
         s.prepare();
-        assert!(s.prepared[&ext.id].pieces.is_empty());
+        assert_eq!(
+            kinds(&s, ext.id),
+            ["CoincidentPoints", "PointOnLine", "SignedPointLineRadius"]
+        );
+        assert!(matches!(
+            s.prepared[&ext.id].shape,
+            Shape::CircleContact { fixed: 2, .. }
+        ));
         s.set_radius_variable(1, false).unwrap();
         s.prepare();
         assert_eq!(kinds(&s, int.id), ["CoincidentPoints"]);
