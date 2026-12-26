@@ -281,6 +281,13 @@ impl ConstraintSystem {
         self.building_flagged.push(seq);
     }
 
+    /// A point-on-line piece that takes precedence over ordinary projections.
+    fn flagged_projection(&mut self) -> u64 {
+        let seq = self.next_seq();
+        self.flag_piece(seq);
+        seq
+    }
+
     /// Records the bodies helper `key` stands for (stored references), each kept once in
     /// the order given.
     pub(super) fn set_stands_for(&mut self, key: usize, bodies: &[usize]) {
@@ -1714,7 +1721,7 @@ impl ConstraintSystem {
                 let local = V2::new(line2.x - line1.x, line2.y - line1.y).unit();
                 let pieces = vec![
                     (
-                        self.next_seq(),
+                        self.flagged_projection(),
                         Constraint2D::PointOnLine {
                             geom: pair(cb, lb),
                             point: lp(c0),
@@ -1772,7 +1779,7 @@ impl ConstraintSystem {
                 }
                 for k in 0..2 {
                     pieces.push((
-                        self.next_seq(),
+                        self.flagged_projection(),
                         Constraint2D::PointOnLine {
                             geom: pair(helper(keys[k]), lb),
                             point: world[k],
@@ -2111,7 +2118,7 @@ impl ConstraintSystem {
                         line1: *b1,
                         line2: *b2,
                     };
-                    let pieces = vec![(self.next_seq(), parallel), (self.next_seq(), on)];
+                    let pieces = vec![(self.next_seq(), parallel), (self.flagged_projection(), on)];
                     return (Shape::Single, pieces);
                 }
                 // The parallel piece, then the distance from `a1` to line b as a stick.
@@ -2159,7 +2166,7 @@ impl ConstraintSystem {
                         line1: *b1,
                         line2: *b2,
                     };
-                    let pieces = vec![(self.next_seq(), parallel), (self.next_seq(), on)];
+                    let pieces = vec![(self.next_seq(), parallel), (self.flagged_projection(), on)];
                     return (Shape::Single, pieces);
                 }
                 // The reference points: with no sense set, the centroid of each line's
@@ -2327,7 +2334,7 @@ impl ConstraintSystem {
                 let n2 = u2.unit();
                 let pieces = vec![
                     (
-                        self.next_seq(),
+                        self.flagged_projection(),
                         Constraint2D::PointOnLine {
                             geom: pair(a, s1),
                             point: origin,
@@ -2336,7 +2343,7 @@ impl ConstraintSystem {
                         },
                     ),
                     (
-                        self.next_seq(),
+                        self.flagged_projection(),
                         Constraint2D::PointOnLine {
                             geom: pair(b, s2),
                             point: origin,
@@ -2349,7 +2356,7 @@ impl ConstraintSystem {
                         Constraint2D::angle(pair(s1, s2), lp(u1), lp(u2), 2, 0.0, 0),
                     ),
                     (
-                        self.next_seq(),
+                        self.flagged_projection(),
                         Constraint2D::PointOnLine {
                             geom: pair(s1, s2),
                             point: lp(c1),
@@ -4463,6 +4470,34 @@ mod tests {
                 let revised = expected + if internal { 0.25 } else { -0.25 };
                 assert!((s.radius(variable).unwrap() - revised).abs() < 1e-8);
                 assert!(s.all_constraints_met());
+            }
+        }
+    }
+
+    #[test]
+    fn both_variable_circles_prioritize_the_three_normal_projections() {
+        let mut s = system();
+        for b in [1, 2] {
+            s.set_radius(b, 1.).unwrap();
+            s.set_radius_variable(b, true).unwrap();
+        }
+        let h = s
+            .add_constraint(Constraint2D::TangentCircles {
+                geom: pair(1, 2),
+                internal: false,
+                gap: 0.,
+            })
+            .unwrap();
+        s.prepare();
+        let p = &s.prepared[&h.id];
+        assert_eq!(p.flagged.len(), 3);
+        for (seq, c) in &p.pieces {
+            assert_eq!(
+                p.flagged.contains(seq),
+                matches!(c, Constraint2D::PointOnLine { .. })
+            );
+            if p.flagged.contains(seq) {
+                assert_eq!(s.piece_precs[seq], 5);
             }
         }
     }
