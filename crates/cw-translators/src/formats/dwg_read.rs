@@ -1,6 +1,7 @@
 //! Import of paged DWG databases and drawing templates.
 
 mod entity;
+mod r2007;
 use super::dwg::{magic_sequence, page_checksum};
 pub use entity::{DwgEntity, DwgLayout, Space};
 use std::collections::BTreeMap;
@@ -281,7 +282,7 @@ fn modular(input: &mut &[u8], signed: bool) -> Option<i64> {
     None
 }
 
-fn object(src: &[u8], handle: u64, budget: &mut usize) -> Option<DwgObject> {
+fn object(legacy: bool, src: &[u8], handle: u64, budget: &mut usize) -> Option<DwgObject> {
     let mut input = src;
     let mut size = 0usize;
     for shift in [0, 15, 30] {
@@ -294,7 +295,11 @@ fn object(src: &[u8], handle: u64, budget: &mut usize) -> Option<DwgObject> {
             return None;
         }
     }
-    let handle_bits = usize::try_from(modular(&mut input, false)?).ok()?;
+    let handle_bits = if legacy {
+        0
+    } else {
+        usize::try_from(modular(&mut input, false)?).ok()?
+    };
     let body = take(&mut input, size)?;
     *budget = budget.checked_sub(size)?;
     let crc = crc16(0xc0c1, &src[..src.len() - input.len()]);
@@ -303,7 +308,14 @@ fn object(src: &[u8], handle: u64, budget: &mut usize) -> Option<DwgObject> {
     }
     let handle_start = size.checked_mul(8)?.checked_sub(handle_bits)?;
     let mut bits = Bits { data: body, pos: 0 };
-    let type_code = bits.object_type()?;
+    let (type_code, handle_start) = if legacy {
+        (bits.short()?, bits.little(4)? as usize)
+    } else {
+        (bits.object_type()?, handle_start)
+    };
+    if handle_start > size * 8 {
+        return None;
+    }
     if bits.handle()? != (0, handle) || bits.pos > handle_start {
         return None;
     }
@@ -314,7 +326,7 @@ fn object(src: &[u8], handle: u64, budget: &mut usize) -> Option<DwgObject> {
     })
 }
 
-fn records(mut map: &[u8], data: &[u8]) -> Option<BTreeMap<u64, DwgObject>> {
+fn records(legacy: bool, mut map: &[u8], data: &[u8]) -> Option<BTreeMap<u64, DwgObject>> {
     let mut objects = BTreeMap::new();
     let mut budget = data.len();
     loop {
@@ -332,6 +344,7 @@ fn records(mut map: &[u8], data: &[u8]) -> Option<BTreeMap<u64, DwgObject>> {
             handle = handle.checked_add(modular(&mut entries, false)? as u64)?;
             offset = offset.checked_add(modular(&mut entries, true)?)?;
             let obj = object(
+                legacy,
                 data.get(usize::try_from(offset).ok()?..)?,
                 handle,
                 &mut budget,
@@ -343,13 +356,14 @@ fn records(mut map: &[u8], data: &[u8]) -> Option<BTreeMap<u64, DwgObject>> {
     }
 }
 
-/// Read a 2010, 2013 or 2018 DWG drawing or template.
+/// Read an uncompressed 2007 or a 2010, 2013 or 2018 DWG drawing or template.
 ///
 /// # Errors
 /// Unsupported release, missing sections, invalid page or object data.
 pub fn read_dwg(file: &[u8]) -> Result<DwgDocument> {
     let invalid = || TranslatorError::file(FileErrorCode::InvalidFile, "invalid DWG database");
     let version = match file.get(..6).ok_or_else(invalid)? {
+        b"AC1021" => CadVersion::R2007,
         b"AC1024" => CadVersion::R2010,
         b"AC1027" => CadVersion::R2013,
         b"AC1032" => CadVersion::R2018,
@@ -360,8 +374,15 @@ pub fn read_dwg(file: &[u8]) -> Result<DwgDocument> {
             ));
         }
     };
-    let mut s = sections(file).ok_or_else(invalid)?;
+    let legacy = version == CadVersion::R2007;
+    let mut s = if legacy {
+        r2007::sections(file)
+    } else {
+        sections(file)
+    }
+    .ok_or_else(invalid)?;
     let objects = records(
+        legacy,
         s.get("AcDb:Handles").ok_or_else(invalid)?,
         s.get("AcDb:AcDbObjects").ok_or_else(invalid)?,
     )

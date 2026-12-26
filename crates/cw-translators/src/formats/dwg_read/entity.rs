@@ -31,7 +31,7 @@ pub struct DwgEntity {
 }
 
 impl Bits<'_> {
-    fn short(&mut self) -> Option<u16> {
+    pub(super) fn short(&mut self) -> Option<u16> {
         Some(match self.bits(2)? {
             0 => self.little(2)? as u16,
             1 => self.bits(8)? as u16,
@@ -183,7 +183,7 @@ impl Bits<'_> {
         if self.long()? != 1 {
             return None;
         }
-        if version != CadVersion::R2010 {
+        if matches!(version, CadVersion::R2013 | CadVersion::R2018) {
             self.long()?;
             self.long()?;
         }
@@ -370,7 +370,7 @@ impl DwgObject {
 impl DwgDocument {
     fn streams(&self, handle: u64) -> Option<(Bits<'_>, Bits<'_>, Space, u64, CadColor, bool)> {
         let obj = self.objects.get(&handle)?;
-        let mut d = obj.data()?;
+        let mut d = obj.data(self.version)?;
         if d.bits(1)? != 0 {
             let n = d.bits(3)? as usize;
             let bytes = usize::try_from(d.little(n)?).ok()?;
@@ -379,7 +379,7 @@ impl DwgDocument {
         let mode = d.bits(2)?;
         let reactors = d.long()?;
         let dictionary = d.bits(1)? == 0;
-        if self.version != CadVersion::R2010 {
+        if matches!(self.version, CadVersion::R2013 | CadVersion::R2018) {
             d.bits(1)?;
         }
         let enc = d.short()?;
@@ -402,7 +402,9 @@ impl DwgDocument {
             style_refs += usize::from(d.bits(2)? == 3);
         }
         d.bits(8)?;
-        style_refs += d.bits(3)?.count_ones() as usize;
+        if self.version != CadVersion::R2007 {
+            style_refs += d.bits(3)?.count_ones() as usize;
+        }
         let invisible = d.short()? & 1 != 0;
         d.bits(8)?;
 
@@ -443,10 +445,10 @@ impl DwgDocument {
         if obj.type_code != 0x31 {
             return None;
         }
-        let mut d = obj.data()?;
+        let mut d = obj.data(self.version)?;
         d.long()?;
         d.bits(1)?;
-        if self.version != CadVersion::R2010 {
+        if matches!(self.version, CadVersion::R2013 | CadVersion::R2018) {
             d.bits(1)?;
         }
         d.short()?;
@@ -597,12 +599,17 @@ impl DwgDocument {
 }
 
 impl DwgObject {
-    fn data(&self) -> Option<Bits<'_>> {
+    fn data(&self, version: CadVersion) -> Option<Bits<'_>> {
         let mut d = Bits {
             data: &self.body,
             pos: 0,
         };
-        d.object_type()?;
+        if version == CadVersion::R2007 {
+            d.short()?;
+            d.bits(32)?;
+        } else {
+            d.object_type()?;
+        }
         d.handle()?;
         loop {
             let n = d.short()?;
@@ -643,10 +650,10 @@ impl DwgDocument {
                 if o.type_code != 0x52 && self.class_names.get(&o.type_code)?.as_str() != "LAYOUT" {
                     return None;
                 }
-                let mut d = o.data()?;
+                let mut d = o.data(self.version)?;
                 let reactors = d.long()?;
                 let dictionary = d.bits(1)? == 0;
-                if self.version != CadVersion::R2010 {
+                if matches!(self.version, CadVersion::R2013 | CadVersion::R2018) {
                     d.bits(1)?;
                 }
                 let (mut names, end) = strings(&o.body, o.handle_start)?;

@@ -461,7 +461,7 @@ fn group_order(len: usize) -> &'static [usize] {
 }
 
 /// The release 2007 data page checksum.
-fn r21_checksum(seed: u64, data: &[u8]) -> u32 {
+pub(super) fn r21_checksum(seed: u64, data: &[u8]) -> u32 {
     let seed = seed
         .wrapping_add(data.len() as u64)
         .wrapping_mul(0x343fd)
@@ -525,7 +525,7 @@ static CRC64_NORMAL: [u64; 256] = crc64_normal_table();
 static CRC64_MIRRORED: [u64; 256] = crc64_mirrored_table();
 
 /// The release 2007 "normal" 64-bit CRC from an initial value (inverted at the end).
-fn crc64_normal(init: u64, data: &[u8]) -> u64 {
+pub(super) fn crc64_normal(init: u64, data: &[u8]) -> u64 {
     let mut crc = init;
     for group in data.chunks(8) {
         for &i in group_order(group.len()) {
@@ -536,7 +536,7 @@ fn crc64_normal(init: u64, data: &[u8]) -> u64 {
 }
 
 /// The release 2007 "mirrored" 64-bit CRC from an initial value.
-fn crc64_mirrored(init: u64, data: &[u8]) -> u64 {
+pub(super) fn crc64_mirrored(init: u64, data: &[u8]) -> u64 {
     let mut crc = init;
     for group in data.chunks(8) {
         for &i in group_order(group.len()) {
@@ -547,7 +547,7 @@ fn crc64_mirrored(init: u64, data: &[u8]) -> u64 {
 }
 
 /// The first CRC seed update of release 2007.
-fn update_seed1(seed: u64, len: usize) -> u64 {
+pub(super) fn update_seed1(seed: u64, len: usize) -> u64 {
     let mut s = seed
         .wrapping_add(len as u64)
         .wrapping_mul(0x343fd)
@@ -557,7 +557,7 @@ fn update_seed1(seed: u64, len: usize) -> u64 {
 }
 
 /// The second CRC seed update of release 2007.
-fn update_seed2(seed: u64, len: usize) -> u64 {
+pub(super) fn update_seed2(seed: u64, len: usize) -> u64 {
     let mut s = seed
         .wrapping_add(len as u64)
         .wrapping_mul(0x343fd)
@@ -4709,6 +4709,39 @@ struct Rs {
     gen_poly: Vec<i16>,
 }
 
+/// Recover the data bytes only when every codeword has valid parity.
+pub(super) fn checked_codewords(
+    coded: &[u8],
+    blocks: usize,
+    system: bool,
+    interleave: bool,
+) -> Option<Vec<u8>> {
+    let coded = coded.get(..blocks.checked_mul(255)?)?;
+    let rs = if system { Rs::system() } else { Rs::data() };
+    let mut out = Vec::with_capacity(blocks * rs.k);
+    for b in 0..blocks {
+        let read = |j: usize| {
+            if interleave {
+                coded[j * blocks + b]
+            } else if j < rs.k {
+                coded[b * rs.k + j]
+            } else {
+                coded[blocks * rs.k + b * rs.parity_len() + j - rs.k]
+            }
+        };
+        let start = out.len();
+        out.extend((0..rs.k).map(read));
+        if !rs
+            .parity(&out[start..])
+            .into_iter()
+            .eq((rs.k..255).map(read))
+        {
+            return None;
+        }
+    }
+    Some(out)
+}
+
 impl Rs {
     /// The code of data pages: (255, 251) over x⁸ + x⁴ + x³ + x² + 1.
     fn data() -> Self {
@@ -5446,7 +5479,7 @@ mod tests {
     fn paged_dwg_entity_roundtrip() {
         use crate::formats::dwg_read::{Space, read_dwg};
         for db in [sample(), drawing_sample()] {
-            for v in [CadVersion::R2010, CadVersion::R2013, CadVersion::R2018] {
+            for v in ALL {
                 let file = write_dwg(&db, v).unwrap();
                 let doc = read_dwg(&file).unwrap();
                 if !db.blocks.is_empty() {
@@ -5596,7 +5629,7 @@ mod tests {
         let db = layouts_sample();
         for v in ALL {
             let (file, index) = write_indexed(&db, v, stamp()).unwrap();
-            if v != CadVersion::R2007 {
+            {
                 let read = crate::formats::dwg_read::read_dwg(&file).unwrap();
                 let layouts = read.layouts();
                 assert_eq!(layouts.len(), db.layouts.len());
@@ -6188,7 +6221,7 @@ mod tests {
         v: CadVersion,
         index: &[(u64, u16)],
     ) -> std::collections::BTreeMap<u64, Found> {
-        if v != CadVersion::R2007 {
+        {
             let doc = crate::formats::dwg_read::read_dwg(file).unwrap();
             assert_eq!(doc.version, v);
             let read: Vec<_> = doc.objects.iter().map(|(&h, o)| (h, o.type_code)).collect();
