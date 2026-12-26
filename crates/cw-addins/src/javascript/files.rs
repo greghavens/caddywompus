@@ -113,6 +113,30 @@ impl Files {
         Ok(file)
     }
 
+    pub(super) fn worker(&self, source: &str) -> io::Result<(PathBuf, String)> {
+        let name = match url::Url::parse(source) {
+            Ok(url) if url.scheme() == "file" => url
+                .to_file_path()
+                .map_err(|_| denied())?
+                .into_os_string()
+                .into_string()
+                .map_err(|_| denied())?,
+            Ok(_) => return Err(denied()),
+            Err(_) => source.to_owned(),
+        };
+        let path = self.checked(&name, Access::Read, "Worker")?;
+        if !matches!(
+            path.extension().and_then(|ext| ext.to_str()),
+            Some("ts" | "js" | "tsx" | "jsx")
+        ) {
+            return Err(denied());
+        }
+        let mut data = String::new();
+        self.file(&path, OFlags::RDONLY)?
+            .read_to_string(&mut data)?;
+        Ok((self.root.join(path), data))
+    }
+
     fn execute(&self, method: &str, name: &str, target: &str, bytes: &[u8]) -> io::Result<Reply> {
         let access = match method {
             "readFile" | "readdir" | "copyFile" => Access::Read,

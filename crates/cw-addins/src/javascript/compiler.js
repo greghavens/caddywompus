@@ -1,12 +1,13 @@
 // This isolate receives only a source reader. No application bindings or
 // program code are evaluated here.
-(function compile(entry, read) {
+(function compile(entry, read, workerSource) {
+    const worker = workerSource !== undefined;
     const options = {
         module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020,
         moduleResolution: ts.ModuleResolutionKind.Bundler,
         strict: false, allowJs: true, checkJs: true, skipLibCheck: true,
         noEmitOnError: false, sourceMap: true, outDir: '/output',
-        lib: ['lib.es2020.d.ts', 'lib.dom.d.ts'],
+        lib: ['lib.es2020.d.ts', worker ? 'lib.webworker.d.ts' : 'lib.dom.d.ts'],
     };
     const declarations = '/host.d.ts';
     const cache = new Map([[declarations, [
@@ -15,12 +16,18 @@
         'declare module "fs";',
         'declare module "fs/promises";',
     ].join('\n')]]);
+    if (worker) {
+        cache.set(declarations, '');
+        cache.set(entry, workerSource);
+        options.jsx = ts.JsxEmit.Preserve;
+        options.types = [];
+    }
     function source(path) {
         path = ts.normalizePath(path);
-        if (!cache.has(path)) cache.set(path, read(path));
+        if (!cache.has(path) && (!worker || path.startsWith('/lib/'))) cache.set(path, read(path));
         return cache.get(path);
     }
-    const config = read('/work/tsconfig.json');
+    const config = worker ? undefined : read('/work/tsconfig.json');
     if (config !== undefined) {
         const parsed = ts.parseConfigFileTextToJson('tsconfig.json', config);
         const local = parsed.config?.compilerOptions;
@@ -79,5 +86,16 @@
             }
             return where + 'TS' + d.code + ': ' + ts.flattenDiagnosticMessageText(d.messageText, '\n');
         });
+    if (worker) {
+        const file = program.getSourceFile(entry);
+        function unsupported(node) {
+            return ts.isImportDeclaration(node) || ts.isImportEqualsDeclaration(node) ||
+                node.kind === ts.SyntaxKind.ImportKeyword ||
+                (ts.isIdentifier(node) && (node.text === 'importScripts' || node.text === 'Worker')) ||
+                ts.forEachChild(node, unsupported);
+        }
+        if (file && (ts.isExternalModule(file) || unsupported(file)))
+            errors.push('Worker scripts must be standalone files without imports or nested workers');
+    }
     return JSON.stringify({files, links, errors});
 })

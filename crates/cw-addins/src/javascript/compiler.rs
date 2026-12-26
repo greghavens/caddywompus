@@ -55,7 +55,7 @@ pub(super) fn compile(entry: &Path) -> Output {
     let entry = entry.to_owned();
     let result = std::thread::Builder::new()
         .stack_size(8 * 1024 * 1024)
-        .spawn(move || run(&entry))
+        .spawn(move || run(&entry, None))
         .map_err(|e| e.to_string())
         .and_then(|thread| {
             thread
@@ -68,7 +68,7 @@ pub(super) fn compile(entry: &Path) -> Output {
     })
 }
 
-fn run(entry: &Path) -> Result<Output, String> {
+pub(super) fn run(entry: &Path, worker: Option<&str>) -> Result<Output, String> {
     let parent = entry.parent().ok_or("missing script directory")?;
     let root = std::fs::canonicalize(if parent.as_os_str().is_empty() {
         Path::new(".")
@@ -101,7 +101,14 @@ fn run(entry: &Path) -> Result<Output, String> {
     let main = v8::String::new(scope, &format!("/work/{name}")).ok_or("invalid entry name")?;
     let reader = v8::Function::new(scope, read).ok_or("compiler file reader unavailable")?;
     let receiver = v8::undefined(scope);
-    let Some(result) = function.call(scope, receiver.into(), &[main.into(), reader.into()]) else {
+    let input: v8::Local<v8::Value> = match worker {
+        Some(text) => v8::String::new(scope, text)
+            .ok_or("worker source too large")?
+            .into(),
+        None => receiver.into(),
+    };
+    let Some(result) = function.call(scope, receiver.into(), &[main.into(), reader.into(), input])
+    else {
         return Err(super::describe_exception(scope, None));
     };
     let data: Value =
