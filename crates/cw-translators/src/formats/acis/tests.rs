@@ -583,3 +583,37 @@ fn a_history_header_does_not_rescale_the_body() {
     assert!(smin.distance_to(Point3::new(min.x * 2.0, min.y * 2.0, min.z * 2.0)) < 1e-12);
     assert!(smax.distance_to(Point3::new(max.x * 2.0, max.y * 2.0, max.z * 2.0)) < 1e-12);
 }
+
+/// A body read back gets the exact extent of its geometry: a whole torus reaches only its
+/// tube's radius along its axis, and a sphere only its radius.
+#[test]
+fn read_bodies_get_their_exact_extent() {
+    let m = TemporaryBRepManager::get();
+    let c = Point3::new(1.0, -2.0, 0.5);
+    let torus = m
+        .create_torus(c, Vector3::new(0.0, 0.0, 1.0), 1.1, 0.4)
+        .unwrap();
+    let sphere = m.create_sphere(c, 0.75).unwrap();
+    for (name, body, reach) in [
+        ("torus", torus, Vector3::new(1.5, 1.5, 0.4)),
+        ("sphere", sphere, Vector3::new(0.75, 0.75, 0.75)),
+    ] {
+        for version in [7, 232] {
+            let o = opts(version);
+            let text = sat_text(std::slice::from_ref(&body), &o).unwrap();
+            let bin = sab_bytes(std::slice::from_ref(&body), &o).unwrap();
+            for (form, data) in [("text", text.into_bytes()), ("binary", bin)] {
+                let back = read_bodies(&data).unwrap();
+                let b = back[0].bounding_box();
+                assert!(
+                    b.min.distance_to(c - reach) < 1e-9,
+                    "{name} {version} {form}: {b:?}"
+                );
+                assert!(
+                    b.max.distance_to(c + reach) < 1e-9,
+                    "{name} {version} {form}: {b:?}"
+                );
+            }
+        }
+    }
+}

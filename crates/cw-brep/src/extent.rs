@@ -35,9 +35,13 @@ const NURBS_GRID: usize = 24;
 /// Samples per coedge when mapping a loop into the surface's parameter plane.
 const LOOP_SAMPLES: usize = 48;
 
-/// The exact extent of a body, its reversed faces taken into account.
+/// The exact extent of a body, its reversed faces taken into account: those the body
+/// marks reversed and those its topology marks reversed.
 pub(crate) fn body_extent(body: &BRepBody) -> BoundingBox3 {
-    topology_extent(body.topology(), &|f| body.slot_is_param_reversed(f))
+    let topo = body.topology();
+    topology_extent(topo, &|f| {
+        body.slot_is_param_reversed(f) || topo.face(f).is_some_and(|face| face.reversed)
+    })
 }
 
 /// The exact extent of every vertex, edge and face of `topo`; the empty box for a

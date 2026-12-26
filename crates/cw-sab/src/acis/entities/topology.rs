@@ -7,7 +7,7 @@ use cw_math::{Point3, Vector3};
 use cw_topology::{BodyId, EdgeId, FaceId, Topology, VertexId};
 
 use super::form::{XBody, XCoedge, XEdge, XFace, XShell};
-use super::geometry::{closed_surface_extent, reversed_surface};
+use super::geometry::reversed_surface;
 use super::senses::loop_senses;
 use super::{failed, invalid};
 use crate::acis::Result;
@@ -127,9 +127,8 @@ pub struct Built {
     pub topology: Topology,
     /// The body.
     pub body: BodyId,
-    /// Points the body reaches: its vertices, samples of its edges and the extent of
-    /// its edgeless closed faces (a box around them bounds every edge and vertex, and
-    /// the whole spheres and tori).
+    /// Points the body reaches: its vertices and samples of its edges (a box around them
+    /// bounds every edge and vertex; curved faces can bulge past it).
     pub points: Vec<Point3>,
 }
 
@@ -188,7 +187,6 @@ pub fn to_topology(x: &XBody) -> Result<Built> {
                     (face.surface.clone(), true)
                 };
                 points.extend(fp);
-                points.extend(closed_surface_extent(&face.surface));
                 let loops = if super::senses::period_u(&face.surface).is_none()
                     && super::senses::period_v(&face.surface).is_none()
                 {

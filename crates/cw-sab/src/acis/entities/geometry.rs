@@ -13,17 +13,6 @@ use cw_nurbs::{NurbsSurface, NurbsSurfaceProperties};
 use super::{failed, invalid, unsupported};
 use crate::acis::Result;
 
-/// The corners of the box around a closed surface with no edges (a whole sphere or
-/// torus); nothing for other surfaces.
-pub fn closed_surface_extent(s: &Surface) -> Vec<Point3> {
-    let (o, r) = match s {
-        Surface::Sphere(sp) => (sp.origin(), sp.radius()),
-        Surface::Torus(tr) => (tr.origin(), tr.major_radius() + tr.minor_radius()),
-        _ => return Vec::new(),
-    };
-    vec![o - Vector3::new(r, r, r), o + Vector3::new(r, r, r)]
-}
-
 /// The curve of an edge from `p0` to `p1` running along `curve` (an unbounded or full
 /// curve trimmed to its vertices; the kernel wants the curve's parameter range to start
 /// at the start vertex and end at the end vertex). `closed` marks an edge that starts and
