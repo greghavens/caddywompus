@@ -2872,6 +2872,92 @@ mod pipe_compute {
         add_pipe(&mut c, &mut input).unwrap();
         c
     }
+    // Analytical checks for unit side lengths and 0.1 cm walls.
+    fn polygon_pipe(
+        curve: Curve3D,
+        kind: cw_features::PipeSectionTypes,
+        hollow: bool,
+    ) -> BodyMeasure {
+        let mut c = Component::new();
+        let path = Path::from_entities(vec![PathEntity::SketchCurve(c.add_sketch_curve(curve))]);
+        let mut input =
+            PipeFeatures::create_input(path, FeatureOperations::NewBodyFeatureOperation);
+        input.set_section_type(kind);
+        input.set_is_hollow(hollow);
+        add_pipe(&mut c, &mut input).unwrap();
+        bodies(&c)[0].1.clone()
+    }
+    #[test]
+    fn polygon_walls() {
+        use cw_features::PipeSectionTypes::{Square, Triangular};
+        let line = Curve3D::Line(Line3D::create(Point3::ORIGIN, Point3::new(5., 0., 0.)).unwrap());
+        check(
+            &polygon_pipe(line.clone(), Square, false),
+            true,
+            5.,
+            22.,
+            [6, 12, 8],
+        );
+        check(
+            &polygon_pipe(line.clone(), Square, true),
+            true,
+            1.8,
+            36.72,
+            [10, 24, 16],
+        );
+        let h = 3f64.sqrt();
+        check(
+            &polygon_pipe(line.clone(), Triangular, false),
+            true,
+            5. * h / 4.,
+            15. + h / 2.,
+            [5, 9, 6],
+        );
+        let side = 1. - 0.2 * h;
+        let area = h * (1. - side * side) / 4.;
+        check(
+            &polygon_pipe(line, Triangular, true),
+            true,
+            5. * area,
+            15. * (1. + side) + 2. * area,
+            [8, 18, 12],
+        );
+    }
+
+    #[test]
+    fn polygon_bends() {
+        use cw_features::PipeSectionTypes::{Square, Triangular};
+        let arc = Curve3D::Arc(
+            Arc3D::create_by_center(Point3::ORIGIN, Vector3::Z, Vector3::X, 5., 0., FRAC_PI_2)
+                .unwrap(),
+        );
+        let length = 5. * FRAC_PI_2;
+        check(
+            &polygon_pipe(arc.clone(), Square, true),
+            true,
+            length * 0.36,
+            7.2 * length + 0.72,
+            [10, 24, 16],
+        );
+        let area = 3f64.sqrt() / 4.;
+        check(
+            &polygon_pipe(arc, Triangular, false),
+            true,
+            length * area,
+            3. * length + 2. * area,
+            [5, 9, 6],
+        );
+        let circle =
+            Curve3D::Circle(Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, 5.).unwrap());
+        check(
+            &polygon_pipe(circle, Square, false),
+            true,
+            10. * PI,
+            40. * PI,
+            [4, 4, 4],
+        );
+    }
+
     #[test]
     fn line_and_hollow() {
         let line = Curve3D::Line(Line3D::create(Point3::ORIGIN, Point3::new(5., 0., 0.)).unwrap());
