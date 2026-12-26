@@ -87,3 +87,71 @@ pub(crate) fn outcome(
     outcome.new_component = operation == FeatureOperations::NewComponentFeatureOperation;
     Ok(outcome)
 }
+
+/// Circular section, with an optional inner radius, on a line or circular bend.
+pub(crate) fn circular(
+    (a, u): (Point3, Vector3),
+    (b, v): (Point3, Vector3),
+    bend: Option<(Point3, f64)>,
+    radii: Vec<f64>,
+    full: bool,
+    solid: bool,
+) -> Result<BRepBody, FeatureError> {
+    use crate::brep_build::BodyBuilder;
+    use cw_geom::{Cylinder, Plane, Surface, Torus};
+    use cw_math::eval::SurfaceEvaluator;
+    let mut builder = BodyBuilder::new()?;
+    let shell = builder.shell(full || solid, false)?;
+    let mut first = Vec::new();
+    let mut last = Vec::new();
+    for (i, r) in radii.into_iter().enumerate() {
+        let inner = i != 0;
+        let shell = if inner && full {
+            builder.shell(true, true)?
+        } else {
+            shell
+        };
+        let (surface, out, end_out) = if let Some((center, major)) = bend {
+            if major <= r {
+                return Err(INVALID);
+            }
+            let out = (a - center).normalized();
+            let torus = Torus::create(center, out.cross(u), major, r).map_err(|_| INVALID)?;
+            (Surface::Torus(torus), out, (b - center).normalized())
+        } else {
+            let out = u.arbitrary_perpendicular().normalized();
+            (
+                Surface::Cylinder(Cylinder::create(a, u, r).map_err(|_| INVALID)?),
+                out,
+                out,
+            )
+        };
+        let point = a + out * r;
+        let normal = surface
+            .parameter_at_point(point)
+            .and_then(|uv| surface.normal_at_parameter(uv))
+            .map_err(|_| INVALID)?;
+        let face = if full {
+            builder.closed_face(shell, surface)?
+        } else {
+            let e0 = builder.circle_through(a, u, point)?;
+            let e1 = builder.circle_through(b, v, b + end_out * r)?;
+            first.push(vec![(e0, inner)]);
+            last.push(vec![(e1, !inner)]);
+            builder.face(shell, surface, &[vec![(e0, !inner)], vec![(e1, inner)]])?
+        };
+        if (normal.dot(out) < 0.) != inner {
+            builder.reverse_face(face)?;
+        }
+    }
+    if !full && solid {
+        for (p, n, loops) in [(a, -u, first), (b, v, last)] {
+            builder.face(
+                shell,
+                Surface::Plane(Plane::create(p, n).map_err(|_| INVALID)?),
+                &loops,
+            )?;
+        }
+    }
+    Ok(BRepBody::from_built_topology(builder.finish()?))
+}

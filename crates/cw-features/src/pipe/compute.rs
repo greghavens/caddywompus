@@ -3,12 +3,10 @@ use super::{
     Component, FRACTION_SUM_TOL, FeatureError, PipeFeatureInput, PipeSectionTypes, ValueInput,
 };
 use crate::body_ops::{BodyOutcome, InputSnapshot};
-use crate::brep_build::BodyBuilder;
 
 use crate::path_eval::PathEval;
-use cw_brep::BRepBody;
-use cw_geom::{Curve3D, Cylinder, Plane, Surface, Torus};
-use cw_math::eval::SurfaceEvaluator;
+
+use cw_geom::Curve3D;
 
 const INVALID: FeatureError =
     FeatureError::InternalValidation("the pipe section or extent is invalid");
@@ -69,59 +67,6 @@ pub(super) fn plan(
     let (b, v) = path.at(one * path.total).ok_or(INVALID)?;
     let full =
         (a - b).length() < 1e-8 && bend.is_some() && (one + two - 1.).abs() <= FRACTION_SUM_TOL;
-    let mut builder = BodyBuilder::new()?;
-    let shell = builder.shell(true, false)?;
-    let mut first = Vec::new();
-    let mut last = Vec::new();
-    for (i, r) in radii.into_iter().enumerate() {
-        let inner = i != 0;
-        let shell = if inner && full {
-            builder.shell(true, true)?
-        } else {
-            shell
-        };
-        let (surface, out, end_out) = if let Some((center, major)) = bend {
-            if major <= outer {
-                return Err(INVALID);
-            }
-            let out = (a - center).normalized();
-            let torus = Torus::create(center, out.cross(u), major, r).map_err(|_| INVALID)?;
-            (Surface::Torus(torus), out, (b - center).normalized())
-        } else {
-            let out = u.arbitrary_perpendicular().normalized();
-            (
-                Surface::Cylinder(Cylinder::create(a, u, r).map_err(|_| INVALID)?),
-                out,
-                out,
-            )
-        };
-        let point = a + out * r;
-        let normal = surface
-            .parameter_at_point(point)
-            .and_then(|uv| surface.normal_at_parameter(uv))
-            .map_err(|_| INVALID)?;
-        let face = if full {
-            builder.closed_face(shell, surface)?
-        } else {
-            let e0 = builder.circle_through(a, u, point)?;
-            let e1 = builder.circle_through(b, v, b + end_out * r)?;
-            first.push(vec![(e0, inner)]);
-            last.push(vec![(e1, !inner)]);
-            builder.face(shell, surface, &[vec![(e0, !inner)], vec![(e1, inner)]])?
-        };
-        if (normal.dot(out) < 0.) != inner {
-            builder.reverse_face(face)?;
-        }
-    }
-    if !full {
-        for (p, n, loops) in [(a, -u, first), (b, v, last)] {
-            builder.face(
-                shell,
-                Surface::Plane(Plane::create(p, n).map_err(|_| INVALID)?),
-                &loops,
-            )?;
-        }
-    }
-    let body = BRepBody::from_built_topology(builder.finish()?);
+    let body = crate::sections::circular((a, u), (b, v), bend, radii, full, true)?;
     crate::sections::outcome(inputs, &body, input.operation, &input.participant_bodies).map(Some)
 }
