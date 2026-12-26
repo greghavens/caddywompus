@@ -672,8 +672,15 @@ impl<'a> BoundaryFillFeature<'a> {
     ) -> Result<(), FeatureError> {
         comp.rollback_state(feature).check()?;
         comp.check_body_inputs(&tool_bodies(&tools))?;
+        // Restore removed tools before regenerating their arrangement.
+        if let Some(inputs) = comp.feature_inputs(feature).cloned() {
+            inputs.restore(comp, feature);
+            comp.clear_body_result(feature);
+        }
+        let cells = compute_cells(comp, &tools).unwrap_or_default();
         if let Some(state) = comp.boundary_fill_state_mut(feature) {
             state.set_tools(tools);
+            state.cells = cells;
         }
         mark_recompute(comp, feature);
         Ok(())
@@ -1634,8 +1641,9 @@ mod tests {
             .unwrap();
         let state = comp.boundary_fill_state(id).unwrap();
         assert_eq!(state.tools().len(), 1);
+        assert_eq!(state.cells().len(), 1);
+        assert_eq!(state.cells()[0].source_tools(), state.tools());
         assert!(!state.cells()[0].is_selected());
-        assert!(!state.cells()[1].is_selected());
         assert!(!state.has_edit_session());
         assert!(BoundaryFillFeature::apply_cell_changes(&mut comp, id).is_err());
     }
