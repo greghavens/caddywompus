@@ -48,6 +48,7 @@ pub(crate) struct DraftRun {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Parting {
+    pub chained: bool,
     pub curves: Vec<DraftPartingCurve>,
     pub moving: Option<Direction>,
     pub fixed: Vec<EdgeId>,
@@ -228,14 +229,47 @@ fn parting_changes(
         edges.push(*e);
     }
     let seam = plane.ok_or(bad.clone())?;
-    let mut changes = Vec::new();
-    for &face in faces {
+    let bounds_of = |face: FaceId| -> Result<Vec<_>, FeatureError> {
         let wall = body.face(face).ok_or(bad.clone())?;
-        let bounds: Vec<_> = wall
+        Ok(wall
             .loops
             .iter()
             .flat_map(|l| body.topology().loop_edges(*l))
-            .collect();
+            .collect())
+    };
+    let boundaries = faces
+        .iter()
+        .copied()
+        .map(bounds_of)
+        .collect::<Result<Vec<_>, _>>()?;
+    let eligible = |edge: &EdgeId| boundaries.iter().any(|ring| ring.contains(edge));
+    if !edges.iter().all(eligible) || !line.fixed.iter().all(eligible) {
+        return Err(bad);
+    }
+    if line.chained {
+        // Follow only the connected boundary within the parting plane.
+        let mut next = 0;
+        while next < edges.len() {
+            let edge = body.edge(edges[next]).ok_or(bad.clone())?;
+            next += 1;
+            for v in [edge.start, edge.end] {
+                for &candidate in &body.vertex(v).ok_or(bad.clone())?.edges {
+                    if edges.contains(&candidate) || !eligible(&candidate) {
+                        continue;
+                    }
+                    let other = body.edge(candidate).ok_or(bad.clone())?;
+                    if [other.start, other.end].iter().all(|&id| {
+                        body.vertex(id)
+                            .is_some_and(|p| seam.height(p.point).abs() < 1e-8)
+                    }) {
+                        edges.push(candidate);
+                    }
+                }
+            }
+        }
+    }
+    let mut changes = Vec::new();
+    for (&face, bounds) in faces.iter().zip(boundaries) {
         if !bounds.iter().any(|e| edges.contains(e)) {
             return Err(bad);
         }

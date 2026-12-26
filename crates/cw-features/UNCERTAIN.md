@@ -2127,6 +2127,8 @@ Remove direct-design failure is code 3 (`RequestFailed`).
 
 ### CF-215 — Draft, Emboss and Extend
 Registered faces and edges support draft, planar and cylindrical emboss and surface extension.
+Draft supports coplanar parting edges on selected walls. Chain selection follows
+connected in-plane edges. Sketch parting tools and nonplanar seams remain open.
 Cylindrical emboss supports interior polygons and circles on full cylinder walls.
 Diagonal trims and circular reliefs use spline approximations.
 See `tests/compute_reference.rs` for geometry and

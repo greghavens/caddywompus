@@ -798,6 +798,7 @@ fn create_draft(
         mode: input.fixed_plane_angle_mode,
         parting: (input.draft_type == DraftFeatureTypes::PartingLineDraftFeatureType).then(|| {
             crate::draft_compute::Parting {
+                chained: input.parting_line_is_chained,
                 curves: input.parting_line_curves.clone(),
                 moving: (input.parting_line_type == PartingLineTypes::MovingPartingLineType)
                     .then_some(input.moving_parting_line_direction),
@@ -931,6 +932,7 @@ pub(crate) fn recompute_draft(comp: &mut Component, feature: FeatureId) {
         mode: state.fixed_plane_angle_mode,
         parting: (state.draft_type == DraftFeatureTypes::PartingLineDraftFeatureType).then(|| {
             crate::draft_compute::Parting {
+                chained: state.parting_line_is_chained,
                 curves: state.parting_line_curves.clone(),
                 moving: (state.parting_line_type == PartingLineTypes::MovingPartingLineType)
                     .then_some(state.moving_parting_line_direction),

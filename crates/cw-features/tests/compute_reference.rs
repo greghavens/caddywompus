@@ -2285,18 +2285,23 @@ mod draft {
             .collect();
         let angle = Some(ValueInput::Expression("5 deg".into()));
         let template = DraftFeatures::create_input(sides, DraftPlane::BRepFace(bottom), false);
-        for direction in [
-            Direction::BothAnglesMovingPartingLineDirection,
-            Direction::AngleAboveMovingPartingLineDirection,
-            Direction::AngleBelowMovingPartingLineDirection,
+        for (direction, chained) in [
+            (Direction::BothAnglesMovingPartingLineDirection, false),
+            (Direction::AngleAboveMovingPartingLineDirection, false),
+            (Direction::AngleBelowMovingPartingLineDirection, false),
+            (Direction::BothAnglesMovingPartingLineDirection, true),
         ] {
             let mut c = Component::new();
             c.register_body_geometry(BodyId::new(0), body.clone());
             let mut input = template.clone();
             input
                 .set_moving_parting_line_draft_feature_type(
-                    edges.clone(),
-                    false,
+                    if chained {
+                        vec![edges[0]]
+                    } else {
+                        edges.clone()
+                    },
+                    chained,
                     direction,
                     angle.clone(),
                     vec![],
