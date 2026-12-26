@@ -109,6 +109,17 @@ pub(crate) enum Seg {
 }
 
 impl Seg {
+    pub(crate) fn round(c: P2, r: f64, a: P2, b: P2) -> Self {
+        let d = a.sub(c);
+        let e = b.sub(c);
+        Self::Arc {
+            c,
+            r,
+            start: d.y.atan2(d.x),
+            sweep: d.cross(e).atan2(d.dot(e)),
+        }
+    }
+
     pub(crate) fn start(&self) -> P2 {
         match *self {
             Self::Line { a, .. } => a,
@@ -351,6 +362,8 @@ pub(crate) struct Zone {
     pub(crate) extensions: [f64; 2],
     /// Distance across each flattened end where a tear meets its neighbour.
     pub(crate) tear: [f64; 2],
+    /// Developed center and radius of the circular cut at each end.
+    pub(crate) round: [Option<(P2, f64)>; 2],
     /// Angular position where a curved weld crosses the old panel end.
     pub(crate) weld_split: [f64; 2],
     /// The width across: the bend allowance.
@@ -388,6 +401,11 @@ impl Zone {
     fn integrated_length(&self, flat: bool) -> f64 {
         let mut length = self.length;
         for i in 0..2 {
+            if let Some((_, r)) = self.round[i] {
+                let theta = 2. * (self.width / (2. * r)).asin();
+                length -= 0.5 * r * r * (theta - theta.sin()) / self.width;
+                continue;
+            }
             let d = self.tear[i];
             let theta = self.angle.abs();
             let factor = if self.weld_split[i] > 0. {
@@ -402,6 +420,10 @@ impl Zone {
         length
     }
     pub(crate) fn extension_at(&self, end: usize, fraction: f64) -> f64 {
+        if let Some((_, r)) = self.round[end] {
+            let chord = |f: f64| (r * r - (f * self.width).powi(2)).sqrt();
+            return chord(0.5) - chord(fraction - 0.5);
+        }
         let d = self.tear[end];
         self.extensions[end]
             * if self.weld_split[end] > 0. {
@@ -448,7 +470,14 @@ impl Zone {
                     .add(self.across.scale(self.tear[0])),
             );
         }
-        let lp = polygon(&outline);
+        let mut lp = polygon(&outline);
+        for (end, cut) in self.round.iter().enumerate() {
+            if let Some(&(center, r)) = cut.as_ref() {
+                let index = if end == 0 { lp.len() - 1 } else { 1 };
+                lp[index] = Seg::round(center, r, lp[index].start(), lp[index].end());
+            }
+        }
+
         if loop_area(&lp) < 0.0 {
             reverse_loop(&lp)
         } else {
@@ -1521,6 +1550,13 @@ fn arrangement(pieces: &[Piece]) -> Vec<ArrSeg> {
 /// parts of the same bent bend, straight in the flat and running on along one line. A bend
 /// of more than a quarter turn is made of parts, and the fold of one part carried past its
 /// own width traces the next part exactly, so the two become one edge.
+fn extend_segment(first: &mut Seg, next: Seg) {
+    match (first, next) {
+        (Seg::Line { b, .. }, Seg::Line { b: end, .. }) => *b = end,
+        (Seg::Arc { sweep, .. }, Seg::Arc { sweep: more, .. }) => *sweep += more,
+        _ => unreachable!(),
+    }
+}
 fn continues_bend(i: &ArrSeg, j: &ArrSeg, pieces: &[Piece]) -> bool {
     if i.partner.is_some() || j.partner.is_some() || i.piece == j.piece {
         return false;
@@ -1533,6 +1569,24 @@ fn continues_bend(i: &ArrSeg, j: &ArrSeg, pieces: &[Piece]) -> bool {
         }
         (Piece::Panel(_), Piece::Zone(z)) | (Piece::Zone(z), Piece::Panel(_)) if z.flattened => {}
         _ => return false,
+    }
+    if let (
+        Seg::Arc { c, r, sweep, .. },
+        Seg::Arc {
+            c: q,
+            r: t,
+            sweep: w,
+            ..
+        },
+    ) = (i.seg, j.seg)
+    {
+        return c.near(q)
+            && (r - t).abs() < EPS
+            && sweep * w > 0.
+            && i.seg.end().near(j.seg.start())
+            && [i, j]
+                .iter()
+                .all(|s| !matches!(&pieces[s.piece],Piece::Zone(z) if z.is_bent()));
     }
     let (Seg::Line { a, b }, Seg::Line { a: c, b: d }) = (i.seg, j.seg) else {
         return false;
@@ -1558,14 +1612,12 @@ fn join_bend_parts(lp: &[usize], segs: &[ArrSeg], pieces: &[Piece]) -> Vec<(usiz
         while k + 1 < n && joins(last) {
             k += 1;
             last = (first + k) % n;
-            if let (Seg::Line { a, .. }, Seg::Line { b, .. }) = (joined.seg, segs[lp[last]].seg) {
-                // A flat edge spans several pieces. Its newest constituent
-                // determines where the flat-pattern face walk starts.
-                if !matches!(&pieces[joined.piece], Piece::Zone(z) if z.is_bent()) {
-                    joined.piece = joined.piece.max(segs[lp[last]].piece);
-                }
-                joined.seg = Seg::Line { a, b };
+            // A flat edge spans several pieces. Its newest constituent
+            // determines where the flat-pattern face walk starts.
+            if !matches!(&pieces[joined.piece], Piece::Zone(z) if z.is_bent()) {
+                joined.piece = joined.piece.max(segs[lp[last]].piece);
             }
+            extend_segment(&mut joined.seg, segs[lp[last]].seg);
         }
         out.push((lp[i], joined));
         k += 1;
@@ -1579,9 +1631,7 @@ fn join_open_bend_parts(run: &[usize], segs: &[ArrSeg], pieces: &[Piece]) -> Vec
     for (n, &k) in run.iter().enumerate() {
         match out.last_mut() {
             Some(last) if continues_bend(&segs[run[n - 1]], &segs[k], pieces) => {
-                if let (Seg::Line { a, .. }, Seg::Line { b, .. }) = (last.seg, segs[k].seg) {
-                    last.seg = Seg::Line { a, b };
-                }
+                extend_segment(&mut last.seg, segs[k].seg);
             }
             _ => out.push(segs[k].clone()),
         }
@@ -1675,7 +1725,11 @@ impl Generator<'_> {
         let (u0, v0) = z.local(a.seg.start());
         let (u1, v1) = z.local(a.seg.end());
         let sweep = z.angle.abs() * (u1 - u0) / z.width;
-        let spans = (sweep.abs() / 0.2).ceil().max(1.) as usize;
+        let spans = if matches!(a.seg, Seg::Arc { .. }) {
+            24
+        } else {
+            (sweep.abs() / 0.2).ceil().max(1.) as usize
+        };
         let step = sweep / spans as f64;
         let mut knots = vec![0.; 6];
         let mut points = Vec::new();
@@ -1689,10 +1743,20 @@ impl Generator<'_> {
             if i > 0 && i < spans {
                 knots.extend([f; 5]);
             }
-            let phi = z.angle.abs() * u0 / z.width + sweep * f;
+            let phi = z.angle.abs() * z.local(a.seg.at(f)).0 / z.width;
+            let mut ddphi = 0.;
+            let mut step = step;
             let (sin, cos) = phi.sin_cos();
             let mut p = p3(self.world(a.piece, a.seg.at(f), w));
-            let (ds, dds) = if let Some(end) = curved {
+            let (ds, dds) = if let Seg::Arc { c, sweep, .. } = a.seg {
+                let d = a.seg.at(f).sub(c);
+                let h = sweep / spans as f64;
+                let v = d.left().scale(h);
+                let acc = d.scale(-h * h);
+                step = v.dot(z.across) * z.angle.abs() / z.width;
+                ddphi = acc.dot(z.across) * z.angle.abs() / z.width;
+                (v.dot(z.along), acc.dot(z.along))
+            } else if let Some(end) = curved {
                 let sign = if end == 0 { -1. } else { 1. };
                 let amplitude = sign * z.extensions[end];
                 let at = if end == 0 { 0. } else { z.length };
@@ -1704,7 +1768,9 @@ impl Generator<'_> {
             let (velocity, acceleration) = if z.is_bent() {
                 (
                     (across * cos + up * sin) * (radius * step) + along * ds,
-                    (up * cos - across * sin) * (radius * step * step) + along * dds,
+                    (up * cos - across * sin) * (radius * step * step)
+                        + (across * cos + up * sin) * (radius * ddphi)
+                        + along * dds,
                 )
             } else {
                 (
@@ -1737,7 +1803,13 @@ impl Generator<'_> {
         let t = self.body.thickness;
         let curve = match (&self.body.pieces[a.piece], a.seg) {
             (Piece::Panel(_), Seg::Line { .. }) => line(start, end)?,
-            (Piece::Panel(_), Seg::Arc { c, r, sweep, .. }) => {
+            (
+                Piece::Panel(_)
+                | Piece::Zone(Zone {
+                    flattened: true, ..
+                }),
+                Seg::Arc { c, r, sweep, .. },
+            ) => {
                 let center = frame.apply([c.x, c.y, w]);
                 let normal = frame.apply_vector([0.0, 0.0, sweep.signum()]);
                 arc(center, normal, r, start, end, sweep.abs())?
@@ -1777,8 +1849,12 @@ impl Generator<'_> {
                     )
                 }
             }
-            (Piece::Zone(_), Seg::Arc { .. }) => {
-                return Err(BuildError("a bend side is curved"));
+            (Piece::Zone(z), Seg::Arc { .. }) => {
+                let (points, knots) = self.bend_trim(a, z, w);
+                Curve3D::Nurbs(
+                    cw_geom::NurbsCurve3::create_non_rational(&points, 5, &knots, false)
+                        .map_err(|_| BuildError("invalid bend trim"))?,
+                )
             }
         };
         Ok((curve, start, end))
@@ -2273,22 +2349,37 @@ fn generate(body: &SheetBody) -> Result<Built, BuildError> {
     let cut_area = |&k: &usize| {
         let edge = &segs[k];
         if let Piece::Zone(z) = &body.pieces[edge.piece]
-            && let Some(end) = z.curved_end(edge.seg)
+            && (z.curved_end(edge.seg).is_some()
+                || (z.is_bent() && matches!(edge.seg, Seg::Arc { .. })))
         {
-            let angle = |p| z.angle.abs() * z.local(p).0 / z.width;
-            let a = angle(edge.seg.start());
-            let b = angle(edge.seg.end());
-            // Integrate over radius first, then over the angular span.
-            let density = |phi: f64| {
-                let d = (z.extensions[end] * phi.cos()).abs();
+            let (a, b) = (0., 1.);
+            // Integrate over thickness analytically, then along the trim.
+            let density = |f: f64| {
+                let (ds, dphi) = match edge.seg {
+                    Seg::Arc { c, sweep, .. } => {
+                        let v = edge.seg.at(f).sub(c).left().scale(sweep);
+                        (v.dot(z.along), v.dot(z.across) * z.angle.abs() / z.width)
+                    }
+                    Seg::Line { .. } => {
+                        let end = z.curved_end(edge.seg).unwrap();
+                        let angle = |p| z.angle.abs() * z.local(p).0 / z.width;
+                        let dphi = angle(edge.seg.end()) - angle(edge.seg.start());
+                        (z.extensions[end] * angle(edge.seg.at(f)).cos() * dphi, dphi)
+                    }
+                };
+                let k = dphi.abs();
                 if z.flattened {
-                    return t * d.hypot(z.width / z.angle.abs());
+                    return t * ds.hypot(k * z.width / z.angle.abs());
                 }
+                if k < EPS {
+                    return t * ds.abs();
+                }
+                let d = ds.abs() / k;
                 if d < EPS {
-                    return t * (z.radius + 0.5 * t);
+                    return k * t * (z.radius + 0.5 * t);
                 }
                 let primitive = |r: f64| 0.5 * (r * r.hypot(d) + d * d * (r / d).asinh());
-                primitive(z.radius + t) - primitive(z.radius)
+                k * (primitive(z.radius + t) - primitive(z.radius))
             };
             let h = (b - a) / 32.;
             return (0..=32)
@@ -2347,7 +2438,7 @@ fn generate(body: &SheetBody) -> Result<Built, BuildError> {
             {
                 return true;
             }
-            let weld = |p: &Piece| matches!(p,Piece::Zone(z) if z.is_bent()&&z.extensions!=[0.;2]);
+            let weld = |p: &Piece| matches!(p,Piece::Zone(z) if z.is_bent()&&(z.extensions!=[0.;2]||z.round!=[None;2]));
             !(weld(piece(a)) || weld(piece(b))) && same_side_surface(&surfaces[a], &surfaces[b])
         };
         let n = outline.len();
@@ -2462,7 +2553,14 @@ fn side_face_surface(
 ) -> Result<(Surface, bool, Option<[f64; 3]>), BuildError> {
     let t = g.body.thickness;
     let frame = g.frames[a.piece];
-    if let (Piece::Panel(_), Seg::Arc { c, r, sweep, .. }) = (&g.body.pieces[a.piece], a.seg) {
+    if let (
+        Piece::Panel(_)
+        | Piece::Zone(Zone {
+            flattened: true, ..
+        }),
+        Seg::Arc { c, r, sweep, .. },
+    ) = (&g.body.pieces[a.piece], a.seg)
+    {
         let o = frame.apply([c.x, c.y, 0.0]);
         let axis = frame.apply_vector([0.0, 0.0, 1.0]);
         let cyl = Cylinder::create(p3(o), v3(axis), r)
@@ -2475,7 +2573,9 @@ fn side_face_surface(
     {
         let (u, v) = z.local(a.seg.start());
         let (x, y) = z.local(a.seg.end());
-        if (u - x).abs() > EPS * 10. && (v - y).abs() > EPS * 10. {
+        if matches!(a.seg, Seg::Arc { .. })
+            || (u - x).abs() > EPS * 10. && (v - y).abs() > EPS * 10.
+        {
             use cw_geom::{NurbsSurface, NurbsSurfaceProperties as Props};
             let mut whole = a.clone();
             if let Some(end) = z.curved_end(a.seg) {
@@ -2568,14 +2668,41 @@ fn thickness_coedge(
     face: FaceId,
 ) -> Result<(), BuildError> {
     let t = g.body.thickness;
-    let bottom = g.world(a.piece, p, 0.0);
-    let top = g.world(a.piece, p, t);
-    let mid = g.world(a.piece, p, t / 2.0);
-    let curve = line(bottom, top)?;
-    let (edge, idx) = g.edge(EdgeKind::Thickness, curve, bottom, top, None, mid, face)?;
-    let along = point_key(g.edges[idx].start) == point_key(bottom);
-    let opposed = if down { along } else { !along };
-    loop_def.b_rep_co_edge_definitions().add(edge, opposed);
+    // Circular trims meet the adjacent panel at the neutral layer.
+    let split = g.body.pieces.iter().find_map(|piece| {
+        let Piece::Zone(z) = piece else { return None };
+        if !z.is_bent() || z.round == [None; 2] {
+            return None;
+        }
+        let c = z.corners();
+        (0..2)
+            .find(|&i| z.round[i].is_some() && (p.near(c[i]) || p.near(c[3 - i])))
+            .map(|_| {
+                t * if z.angle < 0. {
+                    z.k_factor
+                } else {
+                    1. - z.k_factor
+                }
+            })
+    });
+    let cut = split.unwrap_or(t);
+    let mut spans = [(0., cut), (cut, t)];
+    if down {
+        spans.reverse();
+    }
+    for (lo, hi) in spans {
+        if hi <= lo {
+            continue;
+        }
+        let bottom = g.world(a.piece, p, lo);
+        let top = g.world(a.piece, p, hi);
+        let mid = g.world(a.piece, p, (lo + hi) / 2.0);
+        let curve = line(bottom, top)?;
+        let (edge, idx) = g.edge(EdgeKind::Thickness, curve, bottom, top, None, mid, face)?;
+        let along = point_key(g.edges[idx].start) == point_key(bottom);
+        let opposed = if down { along } else { !along };
+        loop_def.b_rep_co_edge_definitions().add(edge, opposed);
+    }
     Ok(())
 }
 
@@ -2716,6 +2843,7 @@ mod tests {
             length: 10.0,
             extensions: [0.; 2],
             tear: [0.; 2],
+            round: [None; 2],
             weld_split: [0.; 2],
             width,
             angle: -PI / 2.0,

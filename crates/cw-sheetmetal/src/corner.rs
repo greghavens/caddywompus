@@ -716,15 +716,17 @@ impl ComputeStep for CornerStep {
         if failures.is_empty()
             && data.closure_type == CornerClosureTypes::TwoBend
             && data.alignment == CornerClosureAlignmentTypes::SymmetricGap
-            && matches!(
-                data.two_bend_shape,
-                TwoBendReliefShapes::TrimToBend
-                    | TwoBendReliefShapes::Square
-                    | TwoBendReliefShapes::ArcWeld
-                    | TwoBendReliefShapes::LaserWeld
-                    | TwoBendReliefShapes::LinearWeld
-                    | TwoBendReliefShapes::Tear
-            )
+            && ((data.two_bend_shape == TwoBendReliefShapes::Round
+                && data.two_bend_placement == TwoBendCornerOverridePlacements::Intersection)
+                || matches!(
+                    data.two_bend_shape,
+                    TwoBendReliefShapes::TrimToBend
+                        | TwoBendReliefShapes::Square
+                        | TwoBendReliefShapes::ArcWeld
+                        | TwoBendReliefShapes::LaserWeld
+                        | TwoBendReliefShapes::LinearWeld
+                        | TwoBendReliefShapes::Tear
+                ))
             && let (Some(a), Some(b)) = (data.dominant_edge, data.submissive_edge)
         {
             return geometry::close_corner(
@@ -732,7 +734,7 @@ impl ComputeStep for CornerStep {
                 a,
                 b,
                 data.gap,
-                (data.two_bend_shape == TwoBendReliefShapes::Square).then_some(data.two_bend_size),
+                data.two_bend_size,
                 data.two_bend_shape,
             );
         }
@@ -2026,6 +2028,47 @@ mod tests {
                 failure::CORNER_SQUARE_RELIEF_TANGENT,
             ]))
         );
+    }
+
+    #[test]
+    fn round_relief_cuts_both_bends_and_the_adjoining_panels() {
+        for reverse in [false, true] {
+            let (timeline, mut features) = flanged_corner();
+            let (a, b) = corner_edges(&timeline);
+            let (a, b) = if reverse { (b, a) } else { (a, b) };
+            let mut input = features
+                .create_corner_closure_feature_input(Some(a), Some(b))
+                .unwrap();
+            input
+                .two_bend_corner_override_mut()
+                .unwrap()
+                .set_override(
+                    TwoBendReliefShapes::Round,
+                    Some(real(0.8)),
+                    TwoBendCornerOverridePlacements::Intersection,
+                )
+                .unwrap();
+            features.add(input).unwrap();
+            let body = crate::testing::body(&timeline);
+
+            let flat = geometry::flat_layout(&body, crate::testing::top_face(&timeline))
+                .unwrap()
+                .body;
+            for (part, counts, volume) in [
+                (&body, [25, 57, 34], 23.3861493569),
+                (&flat, [9, 21, 14], 23.292854075),
+            ] {
+                assert_eq!(
+                    [
+                        part.faces().len(),
+                        part.edges().len(),
+                        part.vertices().len()
+                    ],
+                    counts
+                );
+                assert!((part.volume() - volume).abs() < 1e-8, "{}", part.volume());
+            }
+        }
     }
 
     #[test]

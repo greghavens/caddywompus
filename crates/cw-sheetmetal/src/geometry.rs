@@ -563,6 +563,7 @@ pub(crate) fn add_bend(
             start: at,
             extensions: [0.; 2],
             tear: [0.; 2],
+            round: [None; 2],
             weld_split: [0.; 2],
             along,
             across,
@@ -1476,6 +1477,7 @@ impl FlatMap {
                     .collect(),
             }),
             Piece::Zone(z) => Piece::Zone(Zone {
+                round: z.round.map(|o| o.map(|(c, r)| (self.point(c), r))),
                 start: self.point(z.start),
                 along: self.vector(z.along),
                 across: self.vector(z.across),
@@ -3233,6 +3235,100 @@ fn corner_zone(body: &SheetBody, side: PanelEdge) -> Option<(usize, &Zone, bool)
     })
 }
 
+/// Round relief centered at the intersection of the bend centerlines.
+/// The same developed circle cuts the base, both bends and both flanges.
+fn round_corner(
+    body: &mut SheetBody,
+    sides: [(PanelEdge, f64); 2],
+    radius: f64,
+) -> Result<(), SheetMetalError> {
+    let bad = || SheetMetalError::Compute(failure::CORNER_NOT_ANALYSED);
+    let no_room = || SheetMetalError::Compute(NO_ROOM_MSG);
+    let mut base = None;
+    let mut tips = [P2::new(0., 0.); 2];
+    for (i, (side, extension)) in sides.into_iter().enumerate() {
+        let (index, z, at_start) = corner_zone(body, side).ok_or_else(bad)?;
+        let half = z.width / 2.;
+        let corner = if at_start {
+            z.start
+        } else {
+            z.start.add(z.along.scale(z.length))
+        };
+        let centre = corner.add(z.across.add(side.outward).scale(half));
+        let (old, c) = *base.get_or_insert((corner, centre));
+        if !old.near(corner) || !c.near(centre) {
+            return Err(bad());
+        }
+        let setback = (radius * radius - half * half).sqrt() - half;
+        let reach = (radius * radius - (extension - half).powi(2)).sqrt() - half;
+        if !(setback > EPS
+            && setback < z.length - EPS
+            && reach > EPS
+            && reach < side.seg_length - EPS)
+        {
+            return Err(no_room());
+        }
+        let tip = corner.sub(side.outward.scale(setback));
+        let tangent = tip.add(z.across.scale(z.width));
+        let root = corner
+            .add(z.across.scale(z.width))
+            .add(side.outward.scale(extension));
+        let other = root.add(z.across.scale(reach));
+        tips[i] = tip;
+        let Piece::Zone(z) = &mut body.pieces[index] else {
+            unreachable!()
+        };
+        if at_start {
+            z.start = tip;
+        }
+        z.length -= setback;
+        z.round[usize::from(!at_start)] = Some((centre, radius));
+        let Piece::Panel(p) = &mut body.pieces[side.piece] else {
+            return Err(bad());
+        };
+        clip_round_corner(p, root, [tangent, other], centre, radius)?;
+    }
+    let (corner, c) = base.ok_or_else(bad)?;
+    for piece in &mut body.pieces {
+        if let Piece::Panel(p) = piece
+            && p.loops[0].iter().any(|s| s.end().near(corner))
+        {
+            return clip_round_corner(p, corner, tips, c, radius);
+        }
+    }
+    Err(bad())
+}
+
+fn clip_round_corner(
+    p: &mut Panel,
+    corner: P2,
+    mut tips: [P2; 2],
+    c: P2,
+    r: f64,
+) -> Result<(), SheetMetalError> {
+    let fail = || SheetMetalError::Compute(failure::CORNER_NOT_ANALYSED);
+    let outline = &mut p.loops[0];
+    let i = outline
+        .iter()
+        .position(|s| s.end().near(corner))
+        .ok_or_else(fail)?;
+    let j = (i + 1) % outline.len();
+    let (Seg::Line { a, .. }, Seg::Line { b, .. }) = (outline[i], outline[j]) else {
+        return Err(fail());
+    };
+    if !outline[i].nearest(tips[0]).near(tips[0]) {
+        tips.swap(0, 1);
+    }
+    let [u, v] = tips;
+    if !outline[i].nearest(u).near(u) || !outline[j].nearest(v).near(v) {
+        return Err(fail());
+    }
+    outline[i] = Seg::Line { a, b: u };
+    outline[j] = Seg::Line { a: v, b };
+    outline.insert(i + 1, Seg::round(c, r, u, v));
+    Ok(())
+}
+
 // A square centered on the intersection of two bend centerlines cuts
 // past each end of the bend allowance by half the remaining width.
 fn square_corner(
@@ -3418,7 +3514,7 @@ pub(crate) fn close_corner(
     first: EdgeRef,
     second: EdgeRef,
     gap: f64,
-    square: Option<f64>,
+    size: f64,
     relief: crate::enums::TwoBendReliefShapes,
 ) -> Result<(), SheetMetalError> {
     let mut body = bodies
@@ -3474,7 +3570,9 @@ pub(crate) fn close_corner(
             }
         }
     }
-    if let Some(size) = square {
+    if relief == crate::enums::TwoBendReliefShapes::Round {
+        round_corner(&mut body, [(a, da), (b, db)], size / 2.)?;
+    } else if relief == crate::enums::TwoBendReliefShapes::Square {
         square_corner(&mut body, [(a, da), (b, db)], size)?;
     }
     bodies.replace(body)
