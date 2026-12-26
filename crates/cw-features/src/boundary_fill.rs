@@ -905,15 +905,19 @@ fn create_boundary_fill(
     comp.check_body_inputs(&tool_bodies(&input.tools))?;
     comp.check_occurrence_inputs(&input.creation_occurrence)?;
     check_selected_cells(input.cells.as_deref().unwrap_or_default())?;
+    let state = BoundaryFillState::new(input);
+    let inputs = crate::body_ops::InputSnapshot::capture_all(comp);
+    let planned = plan(&inputs, &state)?;
     // The modeling class (the sculpt feature) takes its default
     // name from the string key `SculptFeatureName` (U-BF4); the class carries
     // no §24.6 role parameters.
     let id = comp.add_feature(FeatureClass::BoundaryFill);
     // The state is stored on parametric designs only (the §6.3 state pattern).
     if comp.is_parametric_component() {
-        let state = BoundaryFillState::new(input);
         comp.set_boundary_fill_state(id, state);
+        comp.set_feature_inputs(id, inputs);
     }
+    crate::body_ops::apply_planned(comp, id, planned)?;
     Ok(id)
 }
 
@@ -944,6 +948,9 @@ pub(crate) fn compute_cells(
     comp: &Component,
     tools: &[BoundaryFillTool],
 ) -> Result<Vec<BRepCell>, FeatureError> {
+    if let Some(cells) = curved_cells(comp, tools)? {
+        return Ok(cells);
+    }
     let mut solids: Vec<(BoundaryFillTool, Vec<Polygon>)> = Vec::new();
     let mut planes: Vec<(BoundaryFillTool, cw_geom::Plane)> = Vec::new();
     let mut unresolved: Vec<BoundaryFillTool> = Vec::new();
@@ -972,9 +979,10 @@ pub(crate) fn compute_cells(
     let mut covered: Option<Vec<Polygon>> = None;
     for (_, solid) in &solids {
         let mut next = Vec::with_capacity(regions.len() * 2 + 1);
+        let mut overlaps = Vec::new();
         for region in regions {
             push_non_empty(
-                &mut next,
+                &mut overlaps,
                 csg(region.clone(), solid.clone(), CsgOp::Intersect),
             );
             push_non_empty(&mut next, csg(region, solid.clone(), CsgOp::Subtract));
@@ -984,6 +992,7 @@ pub(crate) fn compute_cells(
             None => solid.clone(),
         };
         push_non_empty(&mut next, fresh);
+        next.extend(overlaps);
         covered = Some(match covered {
             Some(covered) => csg(covered, solid.clone(), CsgOp::Union),
             None => solid.clone(),
@@ -1031,8 +1040,7 @@ pub(crate) fn compute_cells(
                     false
                 })
                 .collect();
-            let mut body = cw_brep::BRepBody::new_empty();
-            *body.topology_mut() = build_topology(&shells)?;
+            let mut body = cw_brep::BRepBody::from_built_topology(build_topology(&shells)?);
             body.set_is_transient(true);
             cells.push(BRepCell::with_body(source_tools, body));
         }
@@ -1139,10 +1147,114 @@ fn check_selected_cells(cells: &[BRepCell]) -> Result<(), FeatureError> {
     }
 }
 
+/// Keep curved boundaries analytic when the kernel supports the pair.
+/// The two exclusive regions precede the common one in selection order.
+fn curved_cells(
+    comp: &Component,
+    tools: &[BoundaryFillTool],
+) -> Result<Option<Vec<BRepCell>>, FeatureError> {
+    use crate::body_ops::{boolean, is_solid_body, lumps};
+    use cw_brep::BooleanType::{Difference, Intersection};
+    let mut bodies = Vec::new();
+    for tool in tools {
+        let BoundaryFillTool::BRepBody(id) = tool else {
+            return Ok(None);
+        };
+        let Some(body) = comp.body_geometry(*id) else {
+            return Ok(None);
+        };
+        if !is_solid_body(body) {
+            return Ok(None);
+        }
+        bodies.push(body);
+    }
+    if !bodies.iter().any(|b| {
+        b.topology()
+            .parts()
+            .faces
+            .iter()
+            .any(|f| !matches!(f.surface, cw_geom::Surface::Plane(_)))
+    }) {
+        return Ok(None);
+    }
+    let mut cells = Vec::new();
+    let mut append = |body: &cw_brep::BRepBody, sources: Vec<BoundaryFillTool>| {
+        for mut piece in lumps(body) {
+            piece.set_is_transient(true);
+            cells.push(BRepCell::with_body(sources.clone(), piece));
+        }
+    };
+    match bodies.as_slice() {
+        [body] => append(body, tools.to_vec()),
+        [a, b] => {
+            let Some(common) = boolean(a, b, Intersection)? else {
+                append(a, vec![tools[0]]);
+                append(b, vec![tools[1]]);
+                return Ok(Some(cells));
+            };
+            for (left, right) in [(a, b), (b, a)] {
+                if let Some(body) = boolean(left, right, Difference)? {
+                    append(&body, tools.to_vec());
+                }
+            }
+            append(&common, tools.to_vec());
+        }
+        _ => return Ok(None),
+    }
+    Ok(Some(cells))
+}
+
+fn plan(
+    inputs: &crate::body_ops::InputSnapshot,
+    state: &BoundaryFillState,
+) -> Result<Option<crate::body_ops::BodyOutcome>, FeatureError> {
+    use crate::body_ops::{boolean, lumps};
+    use cw_brep::BooleanType;
+    let mut selected = state.cells.iter().filter(|cell| cell.selected);
+    let Some(mut shape) = selected.next().and_then(BRepCell::cell_body).cloned() else {
+        return Ok(None);
+    };
+    for cell in selected {
+        let Some(other) = cell.cell_body() else {
+            return Ok(None);
+        };
+        shape = boolean(&shape, other, BooleanType::Union)?.ok_or(
+            FeatureError::InternalValidation("the selected cells cannot be joined"),
+        )?;
+    }
+    let mut outcome = if matches!(
+        state.operation,
+        FeatureOperations::NewBodyFeatureOperation
+            | FeatureOperations::NewComponentFeatureOperation
+    ) {
+        crate::body_ops::BodyOutcome {
+            bodies: lumps(&shape).into_iter().map(|b| (None, b)).collect(),
+            new_component: state.operation == FeatureOperations::NewComponentFeatureOperation,
+            ..Default::default()
+        }
+    } else {
+        crate::sections::outcome(inputs, &shape, state.operation, &[])?
+    };
+    if state.is_remove_tools {
+        let remove = tool_bodies(&state.tools);
+        outcome
+            .bodies
+            .retain(|(id, _)| id.is_none_or(|id| !remove.contains(&id)));
+        outcome.removed.extend(remove);
+    }
+    Ok(Some(outcome))
+}
+
 fn mark_recompute(comp: &mut Component, id: FeatureId) {
     if let Some(f) = comp.feature_mut(id) {
         f.recompute_pending = true;
     }
+    crate::body_ops::recompute_with(comp, id, |comp, inputs| {
+        let Some(state) = comp.boundary_fill_state(id) else {
+            return Ok(None);
+        };
+        plan(inputs, state)
+    });
 }
 
 // ---------------------------------------------------------------------------
