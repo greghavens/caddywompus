@@ -963,7 +963,7 @@ impl Strategy {
                 "cldToolpath",
                 "cldToolpath",
                 None,
-                "Imported Toolpath",
+                "CLD Toolpath",
                 Family::MultiAxis,
                 f::MILLING | f::SUPPRESSIBLE | f::TOOLPATH,
             ));

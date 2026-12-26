@@ -411,8 +411,11 @@ impl CamDocument {
             .find(|r| matches!(r,Record::Pairs{word,..} if word=="OPERATION"))
         {
             for (key, v) in pairs {
-                if key == "NAME" {
-                    *v = quoted(&o.name)?
+                match key.as_str() {
+                    "NAME" => *v = quoted(&o.name)?,
+                    "TYPE" if o.imported_cld.is_some() => *v = quoted("CLD Toolpath")?,
+                    "ID" => *v = Value::Integer(id.into()),
+                    _ => {}
                 }
             }
         }
@@ -492,7 +495,20 @@ mod tests {
         assert_eq!(d.toolpath(id).unwrap(), &first);
         let bytes = fs::read_to_string(&file).unwrap();
         assert_eq!(d.export_cld(id, &file).unwrap(), file);
-        assert_eq!(fs::read_to_string(&file).unwrap(), bytes);
+        let reexport = CldFile::parse(&fs::read_to_string(&file).unwrap()).unwrap();
+        let op = &reexport.operations[0];
+        assert_eq!(
+            op.value("OPERATION", "TYPE").unwrap().as_text(),
+            "CLD Toolpath"
+        );
+        assert_eq!(
+            op.value("OPERATION", "ID"),
+            Some(&Value::Integer(id.into()))
+        );
+        assert_eq!(
+            op.records[1..],
+            CldFile::parse(&bytes).unwrap().operations[0].records[1..]
+        );
         fs::write(
             &file,
             bytes + "OPERATION BEGIN\nLINE TO(NaN,0,0)\nOPERATION END\n",
