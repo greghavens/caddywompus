@@ -241,16 +241,15 @@ impl DexelStock {
             .first()
             .map_or([0.0, 0.0, 1.0], |m| m.tool_axis);
         for (index, m) in toolpath.moves.iter().enumerate() {
-            let before = self.volume();
-            self.cut_move(tool, index, from, axis, m, options, &mut report.contacts);
-            report.removed.push(before - self.volume());
+            let removed = self.cut_move(tool, index, from, axis, m, options, &mut report.contacts);
+            report.removed.push(removed);
             from = m.target;
             axis = m.tool_axis;
         }
         report
     }
 
-    /// Cuts one move from `from` (tool axis `axis` there) to the move's target.
+    /// Returns the volume removed by one move from `from` (tool axis `axis` there) to the move's target.
     #[allow(clippy::too_many_arguments)]
     pub fn cut_move(
         &mut self,
@@ -261,7 +260,8 @@ impl DexelStock {
         m: &Move,
         options: &CutOptions,
         contacts: &mut Vec<Contact>,
-    ) {
+    ) -> f64 {
+        let mut removed = 0.;
         let positions = sample_move(from, axis, m, self.cell * 0.5, options.tolerance);
         let rapid = m.kind == MoveKind::Rapid;
         let cutting = !rapid || options.cut_during_rapid;
@@ -286,7 +286,7 @@ impl DexelStock {
                 }
             }
             if cutting {
-                self.remove(tool, &[ToolPart::Cutter], tip, ax);
+                removed += self.remove(tool, &[ToolPart::Cutter], tip, ax);
             } else if !seen.contains(&ContactKind::RapidCutter) {
                 let d = self.overlap(tool, &[ToolPart::Cutter], tip, ax, options.min_overlap);
                 if d > 0.0 {
@@ -299,6 +299,7 @@ impl DexelStock {
                 }
             }
         }
+        removed
     }
 
     /// The cells under a placed tool part set, and per cell the tool's intervals along z.
@@ -360,15 +361,23 @@ impl DexelStock {
     }
 
     /// Removes a placed tool part set.
-    fn remove(&mut self, tool: &ToolProfile, parts: &[ToolPart], tip: [f64; 3], axis: [f64; 3]) {
+    fn remove(
+        &mut self,
+        tool: &ToolProfile,
+        parts: &[ToolPart],
+        tip: [f64; 3],
+        axis: [f64; 3],
+    ) -> f64 {
+        let mut length = 0.;
         for (k, ivs) in self.tool_rays(tool, parts, tip, axis) {
             if self.rays[k].is_empty() {
                 continue;
             }
             for iv in ivs {
-                subtract(&mut self.rays[k], iv);
+                length += subtract(&mut self.rays[k], iv);
             }
         }
+        length * self.cell * self.cell
     }
 
     /// The stock volume a placed tool part set overlaps.
@@ -485,21 +494,25 @@ fn vertical_hit(t: &[[f64; 3]; 3], x: f64, y: f64) -> Option<f64> {
 }
 
 /// Removes an interval from a sorted, disjoint interval list.
-fn subtract(ivs: &mut Vec<(f64, f64)>, (c, d): (f64, f64)) {
-    let mut out = Vec::with_capacity(ivs.len() + 1);
-    for &(a, b) in ivs.iter() {
-        if d <= a || c >= b {
-            out.push((a, b));
-            continue;
-        }
-        if c > a {
-            out.push((a, c));
-        }
-        if d < b {
-            out.push((d, b));
-        }
+fn subtract(ivs: &mut Vec<(f64, f64)>, (c, d): (f64, f64)) -> f64 {
+    if d <= c {
+        return 0.;
     }
-    *ivs = out;
+    let first = ivs.partition_point(|&(_, b)| b <= c);
+    let end = ivs.partition_point(|&(a, _)| a < d);
+    if first >= end {
+        return 0.;
+    }
+    let removed = ivs[first..end]
+        .iter()
+        .map(|&(a, b)| b.min(d) - a.max(c))
+        .sum();
+    let lo = ivs[first].0;
+    let hi = ivs[end - 1].1;
+    let left = (lo < c).then_some((lo, c));
+    let right = (hi > d).then_some((d, hi));
+    ivs.splice(first..end, left.into_iter().chain(right));
+    removed
 }
 
 /// The union of intervals, sorted and disjoint.
@@ -580,9 +593,9 @@ fn sample_move(
                 }
             }
             let r = r0.max(r1).max(1e-12);
-            let by_step = (r * sweep.abs() / step).ceil();
+            let by_step = ((r * sweep.abs()).hypot(r1 - r0).hypot(to[2] - from[2]) / step).ceil();
             let by_tol = if tolerance > 0.0 && tolerance < r {
-                (sweep.abs() / (2.0 * (1.0 - tolerance / r).acos())).ceil()
+                (sweep.abs() / (4.0 * (0.5 * tolerance / r).sqrt().asin())).ceil()
             } else {
                 1.0
             };
@@ -815,5 +828,26 @@ mod tests {
             })
             .sum();
         assert!((v - 1.0).abs() < 1e-9, "{v}");
+    }
+
+    #[test]
+    fn interval_volume_counts_only_material_and_helix_respects_vertical_step() {
+        let mut ray = vec![(0., 1.), (2., 3.), (4., 5.)];
+        assert_eq!(subtract(&mut ray, (0.5, 4.25)), 1.75);
+        assert_eq!(ray, vec![(0., 0.5), (4.25, 5.)]);
+        assert_eq!(subtract(&mut ray, (0.5, 4.25)), 0.);
+        assert_eq!(subtract(&mut ray, (0.125, 0.375)), 0.25);
+        assert_eq!(ray, vec![(0., 0.125), (0.375, 0.5), (4.25, 5.)]);
+        let mut m = lin([0.01, 0., -5.]);
+        m.kind = MoveKind::Arc {
+            center: [0., 0., 0.],
+            clockwise: false,
+        };
+        let samples = sample_move([0.01, 0., 0.], m.tool_axis, &m, 0.1, 0.001);
+        assert!(
+            samples
+                .windows(2)
+                .all(|p| (p[0].0[2] - p[1].0[2]).abs() <= 0.1)
+        );
     }
 }
