@@ -502,6 +502,7 @@ impl CamParameters {
 
     fn rebuild_table(&mut self) {
         let mut t = Table::new();
+        t.flags = std::mem::take(&mut self.table.flags);
         for p in &self.items {
             if !p.def.kind.is_geometry() {
                 t.set(p.name(), &p.expression, &default_unit_name(&p.def.kind));
@@ -525,6 +526,11 @@ impl CamParameters {
     #[must_use]
     pub fn scope(&self) -> &str {
         &self.scope
+    }
+
+    /// Apply the current local feature settings to all expressions in this owner.
+    pub fn set_feature_flags(&mut self, flags: &cw_platform::flags::Flags) {
+        self.table.set_feature_flags(flags.snapshot());
     }
 
     /// The expression table (for evaluation chains).
@@ -848,6 +854,27 @@ fn typed(kind: &ParameterKind, v: &Value) -> Option<ParameterValue> {
 mod tests {
     use super::*;
     use crate::error::ErrorCode;
+
+    #[test]
+    fn strategy_features_survive_table_rebuild() {
+        let mut flags = cw_platform::flags::Flags::parse(
+            br#"{"featureFlags":[{"name":"custom","type":"OPTIONAL_FEATURE"}]}"#,
+            "linux",
+        )
+        .unwrap();
+        let def = ParameterDef::new(
+            "visible",
+            "Visible",
+            ParameterKind::Boolean,
+            "Util.featureFlagEnabled('custom') && Util.featureFlagEnabled('reusable-selections')",
+        );
+        let mut params = CamParameters::new("setup", vec![def], None);
+        assert_eq!(params.boolean("visible", &[]), Some(false));
+        flags.options.insert("custom".into(), true);
+        params.set_feature_flags(&flags);
+        params.reset_to_system_defaults();
+        assert_eq!(params.boolean("visible", &[]), Some(true));
+    }
 
     fn sample() -> CamParameters {
         CamParameters::new(

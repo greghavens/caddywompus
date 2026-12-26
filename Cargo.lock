@@ -2130,6 +2130,7 @@ dependencies = [
  "cw-clipper",
  "cw-features",
  "cw-math",
+ "cw-platform",
  "cw-render",
  "cw-translators",
  "cw-zip",

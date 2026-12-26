@@ -31,6 +31,7 @@ pub struct Entry {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Table {
     entries: BTreeMap<String, Entry>,
+    pub(crate) flags: BTreeMap<String, bool>,
     next_revision: u64,
 }
 
@@ -39,6 +40,14 @@ impl Table {
     #[must_use]
     pub fn new() -> Self {
         Table::default()
+    }
+
+    /// Install a local settings snapshot for strategy expressions.
+    pub fn set_feature_flags(&mut self, flags: BTreeMap<String, bool>) {
+        if self.flags != flags {
+            self.flags = flags;
+            self.next_revision += 1;
+        }
     }
 
     /// Sets `name` to `expression`, parsed with `unit_name` (a unit spelling, or empty for
@@ -222,6 +231,12 @@ impl Resolver for ChainResolver<'_> {
         self.value_at(level, name)
     }
 
+    fn feature_flag(&self, name: &str) -> bool {
+        self.chain
+            .iter()
+            .find_map(|table| table.flags.get(name).copied())
+            .unwrap_or_else(|| eval::default_feature_flag(name))
+    }
     fn defines(&self, name: &str) -> bool {
         self.chain[self.level..]
             .iter()

@@ -9,10 +9,46 @@ use super::parse::{BinOp, Node, Number};
 use super::units::{self, Unit};
 use super::value::{ExprCode, Value};
 
+/// Local strategy capabilities and defaults for tables without a flag binding.
+pub fn default_feature_flag(name: &str) -> bool {
+    matches!(
+        name,
+        "additive-subnest"
+            | "machine-rotary-angles-settings"
+            | "patterns-rotation-preference"
+            | "reusable-selections"
+            | "stock-materials"
+            | "tool-gtc-import"
+            | "tool-library-v4-tool-orientation"
+            | "tool-p21-import"
+            | "trim-colliding-drilling-holes"
+            | "ASM-hole-builder"
+            | "machineworks-segment-specific-tool-faceting"
+            | "inspection-in-pim"
+            | "simulation-disable-visualization-collisions-on"
+            | "spun-profile-dmk"
+            | "tool-library-v4-dynamic-tool-preview-release"
+            | "Additive-Tech-DED"
+            | "Additive-Tech-SLM"
+            | "extension-3-axis"
+            | "extension-3-plus-2"
+            | "extension-multi-axis"
+            | "pmi"
+            | "probe-geometry-strategy"
+            | "strategy-inspect-surface"
+            | "tool-library-associativeTools-extensions"
+            | "toolpath-modifications"
+    )
+}
+
 /// Resolves bare names during evaluation (built-in constants are handled before this is asked).
 pub trait Resolver {
     /// The value of `name`, or [`Value::missing`] when the name is unknown.
     fn resolve(&mut self, name: &str) -> Value;
+
+    fn feature_flag(&self, name: &str) -> bool {
+        default_feature_flag(name)
+    }
 
     /// True when a table defines `name` itself (a defined `Math` or `Util` replaces the
     /// library object).
@@ -279,7 +315,7 @@ fn call(name: &str, args: &[Node], scope: &mut dyn Resolver) -> Value {
     }
     match object {
         "Math" => math(method, &vals).unwrap_or_else(|| Value::missing_method(name)),
-        "Util" => util(method, &vals).unwrap_or_else(|| Value::missing_method(name)),
+        "Util" => util(method, &vals, scope).unwrap_or_else(|| Value::missing_method(name)),
         _ => Value::missing_method(name),
     }
 }
@@ -349,15 +385,14 @@ fn math(method: &str, a: &[Value]) -> Option<Value> {
 }
 
 /// `Util.*` library; `None` for an unknown method.
-fn util(method: &str, a: &[Value]) -> Option<Value> {
+fn util(method: &str, a: &[Value], scope: &dyn Resolver) -> Option<Value> {
     Some(match method {
         "toString" => match a {
             [Value::Str(s)] => Value::Str(s.clone()),
             _ => wrong_types(),
         },
-        // No feature-flag callback is installed: every flag is off.
         "featureFlagEnabled" => match a {
-            [Value::Str(_)] => Value::Bool(false),
+            [Value::Str(key)] => Value::Bool(scope.feature_flag(key)),
             _ => wrong_types(),
         },
         _ => return None,
