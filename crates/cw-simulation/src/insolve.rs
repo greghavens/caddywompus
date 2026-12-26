@@ -2747,6 +2747,41 @@ mod tests {
         assert!(finer.tets.len() > 2 * mesh.tets.len());
     }
 
+    #[test]
+    fn registered_cad_sphere_has_a_closed_curved_boundary() {
+        use cw_math::Point3;
+        let mut sims = Simulations::new();
+        let center = Point3::new(1., -3., 5.);
+        let sphere = cw_brep::TemporaryBRepManager::get()
+            .create_sphere(center, 2.)
+            .unwrap();
+        let entities = sims.registry_mut().add_brep_body(0, sphere);
+        assert!(
+            sims.registry_mut()
+                .set_design_material(entities.body, steel())
+        );
+        let pos = static_study(&mut sims);
+        let model = build_model(sims.study_at(pos), sims.registry()).unwrap();
+        let part = &model.parts[0];
+        let mesh = &part.mesh.mesh;
+        let volume: f64 = (0..mesh.tets.len())
+            .map(|i| {
+                assert!(mesh.volume(i) > 0.);
+                mesh.volume(i)
+            })
+            .sum();
+        let reference = std::f64::consts::PI * 32. / 3.;
+        assert!((volume / reference - 1.).abs() < 0.05, "{volume}");
+        for v in part.mesh.boundary_nodes() {
+            let [x, y, z] = mesh.nodes[v];
+            assert!(
+                ((Point3::new(x, y, z) - center).length() - 2.).abs() < 1e-7,
+                "{:?}",
+                mesh.nodes[v]
+            );
+        }
+    }
+
     fn set_absolute_size(sims: &mut Simulations, pos: usize, size: f64) {
         let mut s = sims.study_at(pos).settings();
         s.mesh
