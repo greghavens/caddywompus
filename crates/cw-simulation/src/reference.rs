@@ -119,7 +119,7 @@ pub enum EdgeCurve {
 /// The closed triangulation of one body: the surface the local mesher fills.
 /// Each triangle's tag in [`Surface::face_of`] indexes [`BodyTessellation::faces`],
 /// the face entity the triangle belongs to.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct BodyTessellation {
     /// The triangulated surface; its face tags index `faces`.
     pub surface: Surface,
