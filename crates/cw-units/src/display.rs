@@ -631,7 +631,7 @@ pub fn split_fraction(a: f64) -> (u64, u64, u64) {
         return (whole as u64 + 1, 0, 1);
     }
     for _ in 0..6 {
-        if num == 0 || num % 2 != 0 {
+        if num == 0 || !num.is_multiple_of(2) {
             break;
         }
         num /= 2;

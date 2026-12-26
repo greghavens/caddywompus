@@ -553,6 +553,8 @@ impl ParameterTable {
             let _ = u.write_canonical(&mut canonical);
             let fixed = DisplaySettings {
                 general_precision: policy::VALUE_TEXT_PRECISION,
+                minimum_precision: 0,
+                scientific_notation: false,
                 hide_trailing_zeros: true,
                 decimal_point_is_full_stop: true,
                 ..self.settings

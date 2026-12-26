@@ -498,6 +498,8 @@ fn value_setter_expression_text() {
     assert_eq!(t.get(n).unwrap().expression(), "2.54");
     t.set_value(b, 1.0 / 30.0).unwrap();
     assert_eq!(t.get(b).unwrap().expression(), "0.3333333 mm");
+    t.set_value(b, 0.000001234).unwrap();
+    assert_eq!(t.get(b).unwrap().expression(), "0.0000123 mm");
     let s = t.add("label", "'x'", "Text", "").unwrap();
     assert_eq!(t.set_value(s, 1.0).unwrap_err().api_code(), 3);
 }
