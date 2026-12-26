@@ -3097,4 +3097,56 @@ mod loft_compute {
             [2, 2, 2],
         );
     }
+
+    #[test]
+    fn three_round_sections() {
+        let c = loft(
+            vec![circle(0., 1.), circle(1., 2.), circle(2., 1.)],
+            true,
+            false,
+        );
+        check(
+            &bodies(&c)[0].1,
+            true,
+            18.011797880582,
+            35.833614330708,
+            [3, 3, 2],
+        );
+    }
+
+    #[test]
+    fn three_square_sections() {
+        let c = loft(
+            vec![square(0., 0., 1.), square(1., 0., 2.), square(2., 0., 1.)],
+            true,
+            false,
+        );
+        check(
+            &bodies(&c)[0].1,
+            true,
+            22.933333333333,
+            45.624773783694,
+            [6, 12, 8],
+        );
+    }
+
+    #[test]
+    fn rotated_square() {
+        let mut top = square(2., 0., 1.);
+        let r = 2f64.sqrt();
+        top.shape = ProfileShape::Polygon {
+            points: [(r, 0.), (0., r), (-r, 0.), (0., -r)]
+                .map(|(x, y)| Point3::new(x, y, 2.))
+                .to_vec(),
+            closed: true,
+        };
+        let c = loft(vec![square(0., 0., 1.), top], true, false);
+        check(
+            &bodies(&c)[0].1,
+            true,
+            7.218951416497,
+            23.593997865498,
+            [6, 12, 8],
+        );
+    }
 }
