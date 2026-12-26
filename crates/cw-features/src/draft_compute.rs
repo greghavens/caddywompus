@@ -253,7 +253,7 @@ fn parting_changes(
             let edge = body.edge(edges[next]).ok_or(bad.clone())?;
             next += 1;
             for v in [edge.start, edge.end] {
-                for &candidate in &body.vertex(v).ok_or(bad.clone())?.edges {
+                for candidate in body.topology().vertex_edges(v) {
                     if edges.contains(&candidate) || !eligible(&candidate) {
                         continue;
                     }
