@@ -272,6 +272,16 @@ fn wire_joins_and_reversed_edge_derivatives() {
     };
     assert!(LawData::with_wire(vec![]).is_none());
     assert!(LawData::with_wire(vec![arc.clone(), line.clone()]).is_none());
+    for start in [1.5, 2.5, f64::NAN] {
+        let mut bad = arc.clone();
+        bad.start = start;
+        assert!(LawData::with_wire(vec![line.clone(), bad]).is_none());
+    }
+    for scale in [0., f64::INFINITY, f64::NAN, 1.] {
+        let mut bad = arc.clone();
+        bad.scale = scale;
+        assert!(LawData::with_wire(vec![bad]).is_none());
+    }
     let item = LawData::with_wire(vec![line, arc]).unwrap();
     assert_eq!(item.range(), (1., 3.));
     let wire = law_over("WIRE(WIRE1)", item.clone());

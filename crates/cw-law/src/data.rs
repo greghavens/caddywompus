@@ -186,7 +186,7 @@ impl LawData {
     }
 
     /// Makes a wire from ordered edge mappings. Empty, non-finite, stationary or
-    /// backward mappings do not define a wire interval.
+    /// backward mappings are invalid. Neighboring intervals must meet at a join.
     pub fn with_wire(edges: Vec<WireEdge>) -> Option<Self> {
         let start = edges.first()?.start;
         let mut end = start;
@@ -195,6 +195,7 @@ impl LawData {
                 || !edge.scale.is_finite()
                 || edge.scale == 0.0
                 || (i > 0 && edge.start <= edges[i - 1].start)
+                || (edge.start - end).abs() > crate::interval::RESABS
             {
                 return None;
             }
