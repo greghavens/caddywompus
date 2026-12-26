@@ -477,3 +477,54 @@ pub(super) fn treat_corners(
     body.invalidate();
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_arc_corners_use_chord_setbacks_and_tangent_fillets() {
+        let q = P2::new(6., 0.);
+        let corner = Corner {
+            piece: 0,
+            lp: 0,
+            k: 0,
+            q,
+            room: [6., 4.],
+            bend_beyond: [false; 2],
+        };
+        for (sign, center_x, end_x, end_y) in [
+            (1., 5.8228756555, 6.1535945694, 0.125),
+            (-1., 4.9019237886, 5.3349364905, 0.75),
+        ] {
+            let c = P2::new(6. - 1.5 * sign, 2.);
+            let v = q.sub(c);
+            let segs = [
+                Seg::Line {
+                    a: P2::new(0., 0.),
+                    b: q,
+                },
+                Seg::Arc {
+                    c,
+                    r: 2.5,
+                    start: v.y.atan2(v.x),
+                    sweep: sign * 2. * (2_f64 / 1.5).atan(),
+                },
+            ];
+            let chamfer = chamfer_cut(&segs, corner, 0.5).unwrap();
+            assert!(chamfer.from.near(P2::new(5.5, 0.)));
+            assert!((chamfer.to.sub(q).len() - 0.5).abs() < 1e-10);
+            assert!(
+                chamfer
+                    .to
+                    .near(P2::new(6. + sign * 0.3679949748, 0.3384962311))
+            );
+            let fillet = fillet_cut(&segs, corner, 0.5).unwrap();
+            let Seg::Arc { c, .. } = fillet.seg else {
+                panic!()
+            };
+            assert!(c.near(P2::new(center_x, 0.5)));
+            assert!(fillet.to.near(P2::new(end_x, end_y)));
+        }
+    }
+}
