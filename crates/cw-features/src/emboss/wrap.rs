@@ -123,12 +123,12 @@ pub(super) fn wrap(
                 ]
             })
             .collect();
-        for i in 0..n {
+        for (i, pair) in vertices.iter().enumerate() {
             risers.push(
                 topo.add_edge(
                     line_curve(point(i, radius), point(i, raised))?,
-                    vertices[i][0],
-                    vertices[i][1],
+                    pair[0],
+                    pair[1],
                 )
                 .map_err(fail)?,
             );
@@ -186,7 +186,7 @@ pub(super) fn wrap(
             )?;
         }
         boundary(&mut topo, face, base.into_iter().rev())?;
-        let mut cap = cylinder.clone();
+        let mut cap = *cylinder;
         cap.set_radius(raised).map_err(|_| BAD)?;
         let f = topo
             .add_face(Surface::Cylinder(cap), wall.shell)
