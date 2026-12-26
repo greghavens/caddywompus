@@ -1,5 +1,5 @@
 //! Mechanical mounts with optional plated pads and stitching vias.
-use super::super::footprint::Hole;
+use super::super::footprint::{Hole, Smd};
 use super::*;
 pub(super) struct Hardware(pub Base);
 impl Hardware {
