@@ -96,6 +96,48 @@ fn ruled_wall(
     ))
 }
 
+/// Quintic Hermite spans match position and both derivatives at every
+/// join. Use one closed edge on each cylinder and a single radial seam.
+fn circular_wall(
+    origin: Point3,
+    axis: Vector3,
+    radial: impl Fn(f64) -> Vector3,
+    [t, z, size]: [f64; 3],
+    radii: [f64; 2],
+) -> Result<(Curve3D, Curve3D, Surface), FeatureError> {
+    const COUNT: usize = 48;
+    let step = std::f64::consts::TAU / COUNT as f64;
+    let ratio = size / radii[0];
+    let mut knots = vec![0.; 6];
+    let mut rails = [Vec::new(), Vec::new()];
+    for i in 0..=COUNT {
+        if i != 0 && i != COUNT {
+            knots.extend([i as f64 / COUNT as f64; 5]);
+        }
+        let (s, c) = ((i % COUNT) as f64 * step).sin_cos();
+        let d = radial(t + ratio * c);
+        let tangent = axis.cross(d);
+        for (rail, r) in rails.iter_mut().zip(radii) {
+            let point = origin + axis * (z + size * s) + d * r;
+            let velocity = (axis * (size * c) - tangent * (r * ratio * s)) * step;
+            let acceleration =
+                (-axis * (size * s) - tangent * (r * ratio * c) - d * (r * ratio * ratio * s * s))
+                    * (step * step);
+            if i > 0 {
+                rail.push(point - velocity * 0.4 + acceleration * 0.05);
+                rail.push(point - velocity * 0.2);
+            }
+            rail.push(point);
+            if i < COUNT {
+                rail.push(point + velocity * 0.2);
+                rail.push(point + velocity * 0.4 + acceleration * 0.05);
+            }
+        }
+    }
+    knots.extend([1.; 6]);
+    ruled_wall(&rails, 5, &knots)
+}
+
 pub(super) fn wrap(
     comp: &Component,
     body: &BRepBody,
@@ -133,6 +175,59 @@ pub(super) fn wrap(
         let Some(g) = comp.profile(*pid) else {
             return Ok(None);
         };
+        let normal = g.normal.normalized();
+        if normal.dot(axis).abs() > 1e-8 {
+            return Ok(None);
+        }
+        let tangent = axis.cross(normal);
+        let x = if normal.x.abs() < 0.99 {
+            Vector3::X
+        } else {
+            Vector3::Y
+        };
+        let y = normal.cross(x).normalized();
+        let shift = y.cross(normal) * h + y * v;
+        let radial = |t: f64| normal * t.cos() + tangent * t.sin();
+        if let ProfileShape::Circle {
+            center,
+            radius: size,
+        } = g.shape
+        {
+            let offset = center - origin + shift;
+            let z = offset.dot(axis);
+            let t = offset.dot(tangent) / radius;
+            if size <= 0.
+                || size >= radius * std::f64::consts::PI
+                || z - size <= limits[0]
+                || z + size >= limits[1]
+            {
+                return Err(BAD);
+            }
+            let (lo, hi, side) =
+                circular_wall(origin, axis, radial, [t, z, size], [radius, raised])?;
+            let point = |r: f64| origin + axis * z + radial(t + size / radius) * r;
+            let a = topo.add_vertex(point(radius));
+            let b = topo.add_vertex(point(raised));
+            let low = topo.add_edge(lo, a, a).map_err(fail)?;
+            let high = topo.add_edge(hi, b, b).map_err(fail)?;
+            let seam = topo
+                .add_edge(line_curve(point(radius), point(raised))?, a, b)
+                .map_err(fail)?;
+            let f = topo.add_face(side, wall.shell).map_err(fail)?;
+            boundary(
+                &mut topo,
+                f,
+                [(low, true), (seam, true), (high, false), (seam, false)],
+            )?;
+            boundary(&mut topo, face, [(low, false)])?;
+            let mut cap = *cylinder;
+            cap.set_radius(raised).map_err(|_| BAD)?;
+            let f = topo
+                .add_face(Surface::Cylinder(cap), wall.shell)
+                .map_err(fail)?;
+            boundary(&mut topo, f, [(high, true)])?;
+            continue;
+        }
         let ProfileShape::Polygon {
             points,
             closed: true,
@@ -143,23 +238,11 @@ pub(super) fn wrap(
         if points.len() < 3 {
             return Err(BAD);
         }
-        let normal = g.normal.normalized();
-        if normal.dot(axis).abs() > 1e-8 {
-            return Ok(None);
-        }
-        let tangent = axis.cross(normal);
         let mut bounds = BoundingBox3::EMPTY;
         for p in points {
             bounds.expand(*p);
         }
         let rotate = Matrix4::rotation(rotation, normal, bounds.center());
-        let x = if normal.x.abs() < 0.99 {
-            Vector3::X
-        } else {
-            Vector3::Y
-        };
-        let y = normal.cross(x).normalized();
-        let shift = y.cross(normal) * h + y * v;
         let mut coords: Vec<_> = points
             .iter()
             .map(|p| {
@@ -185,7 +268,6 @@ pub(super) fn wrap(
         {
             coords.reverse();
         }
-        let radial = |t: f64| normal * t.cos() + tangent * t.sin();
         let point = |i: usize, r: f64| origin + axis * coords[i].1 + radial(coords[i].0) * r;
         let mut base = Vec::new();
         let mut top = Vec::new();

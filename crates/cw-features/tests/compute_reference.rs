@@ -3669,6 +3669,49 @@ mod emboss_compute {
 }
 
 #[test]
+fn cylindrical_emboss_circle() {
+    use cw_features::extrude::{ProfileGeometry, ProfileShape};
+    use cw_features::{EmbossFeatures, ValueInput, add_emboss};
+    let mut c = Component::new();
+    let body = cylinder(0., 0., 2., 0., 3.);
+    let side = body
+        .faces()
+        .into_iter()
+        .find(|f| {
+            matches!(
+                body.face(*f).unwrap().surface,
+                cw_geom::Surface::Cylinder(_)
+            )
+        })
+        .unwrap();
+    c.register_body_geometry(BodyId::new(0), body);
+    let p = c.add_profile(ProfileGeometry {
+        origin: Point3::ORIGIN,
+        normal: Vector3::Y,
+        shape: ProfileShape::Circle {
+            center: Point3::new(0., 0., 1.5),
+            radius: 0.4,
+        },
+    });
+    let input =
+        EmbossFeatures::create_input(&c, vec![p], vec![side], ValueInput::Real(0.2)).unwrap();
+    let id = add_emboss(&mut c, &input).unwrap();
+    assert!(
+        c.computed(id).is_some(),
+        "{}",
+        c.feature(id).unwrap().error_or_warning_message()
+    );
+    let m = bodies(&c)[0].1;
+    assert!(m.is_solid);
+    assert_eq!([m.faces, m.edges, m.vertices], [5, 5, 4]);
+    assert!((m.volume - 37.80466935623976).abs() < 1e-5, "{m:?}");
+    assert!(
+        (m.area - 63.397440701701555).abs() < 1e-4 * 63.397440701701555,
+        "{m:?}"
+    );
+}
+
+#[test]
 fn cylindrical_emboss_preserves_developed_length() {
     use cw_features::extrude::{ProfileGeometry, ProfileShape};
     use cw_features::{EmbossFeatures, ValueInput, add_emboss};
