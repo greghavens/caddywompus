@@ -155,7 +155,7 @@ impl Calculator for Sot {
         let (px, py, a, b) = first.unwrap();
         build_silkscreen_pin_one_marker(&mut out, px, py, a, b, 2. * x, false);
         let limit = bounds[0].max(bounds[1]);
-        if limit >= top {
+        if limit + s / 2. >= top {
             top = limit + s / 2.
         }
         for sign in [1., -1.] {

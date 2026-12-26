@@ -90,7 +90,15 @@ impl Calculator for Dip {
         build_silkscreen_pin_one_marker(&mut out, -x, y, d, d, w, true);
         let top = (l / 2.).max(y + clearance);
         for v in [top, -top] {
-            out.push(Wire::new(-w / 2., v, w / 2., v, stroke).into())
+            let edge = (y + clearance - stroke / 2.).copysign(v);
+            let leg = top > y + clearance && (w / 2. - x).abs() < clearance;
+            if leg {
+                out.push(Wire::new(-w / 2., edge, -w / 2., v, stroke).into())
+            }
+            out.push(Wire::new(-w / 2., v, w / 2., v, stroke).into());
+            if leg {
+                out.push(Wire::new(w / 2., v, w / 2., edge, stroke).into())
+            }
         }
         if (w / 2. - x).abs() >= clearance {
             for u in [-w / 2., w / 2.] {

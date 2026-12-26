@@ -129,7 +129,11 @@ impl Calculator for Dfn {
             top = top.max(py.abs() + w / 2. + ipc::SILK_CLEARANCE + s / 2.);
             out.push(pad.into())
         }
-        let left = -x - if diode { ipc::SILK_CLEARANCE } else { 0. };
+        let left = if diode {
+            -x.max((main.2 + main.0) / 2.) - ipc::SILK_CLEARANCE
+        } else {
+            -x
+        };
         out.push(Wire::new(left, top, x, top, s).into());
         if diode {
             out.push(Wire::new(left, top, left, -top, s).into())

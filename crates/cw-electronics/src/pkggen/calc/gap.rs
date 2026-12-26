@@ -15,7 +15,7 @@ impl Gap {
             return Ok((
                 w,
                 h,
-                if u.has("customPadPitch") {
+                if u.has("customPadPitch") && !u.s("optionalCustomDimension")?.starts_with('g') {
                     u.f("customPadPitch")?
                 } else {
                     w + u.f("customPadToPadGap")?

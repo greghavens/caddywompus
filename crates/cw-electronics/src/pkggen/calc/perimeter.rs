@@ -173,6 +173,7 @@ impl Calculator for Perimeter {
             let (x, y) = (u.f("thermalPadLength")?, u.f("thermalPadWidth")?);
             let mut pad = Smd::new(0., 0., x, y);
             pad.name = (out.len() + 1).to_string();
+            pad.thermals = Some("no".into());
             let paste = u.b("thermalPadSolderPasteOverride")?;
             if paste {
                 pad.cream = Some("no".into())
@@ -265,7 +266,10 @@ impl Calculator for Perimeter {
             u.f("bodyLengthMax")?,
             stroke,
         );
-        build_footprint_text_default(&mut out, (self.kind() != "oscillator_l").then_some(0.))?;
+        build_footprint_text_default(
+            &mut out,
+            (!self.kind().starts_with("oscillator_")).then_some(0.),
+        )?;
         Ok(out)
     }
     fn model_data(&mut self) -> GenResult<Record> {
@@ -358,8 +362,13 @@ impl Calculator for Perimeter {
         }
         if self.thermal() {
             model.set("thermal", 1i64);
-            model.set("D2", u.f("thermalPadWidth")?);
-            model.set("E2", u.f("thermalPadLength")?)
+            if self.kind() == "qfn" {
+                model.set("D1", u.f("thermalPadLength")?);
+                model.set("E1", u.f("thermalPadWidth")?);
+            } else {
+                model.set("E2", u.f("thermalPadLength")?);
+                model.set("D2", u.f("thermalPadWidth")?);
+            }
         }
         Ok(model)
     }
@@ -376,10 +385,7 @@ impl Calculator for Perimeter {
         if self.kind() != "plcc" {
             md.set("pitch", r4(Num::Float(u.f("verticalPinPitch")? * 10.)));
         }
-        md.set(
-            "pins",
-            ((n + m) * 2 + i64::from(self.thermal())).to_string(),
-        );
+        md.set("pins", ((n + m) * 2).to_string());
         if !self.flat() {
             md.set(
                 "leadSpan",
@@ -430,6 +436,17 @@ impl Calculator for Perimeter {
             size(u.f("bodyHeightMax")?),
             (n + m) * 2 + i64::from(self.thermal())
         ));
+        if self.thermal() {
+            let mut a = size(u.f("thermalPadLength")?);
+            let mut b = size(u.f("thermalPadWidth")?);
+            if self.kind() == "qfn" {
+                std::mem::swap(&mut a, &mut b)
+            }
+            name.push_str(&format!("T{a}"));
+            if a != b {
+                name.push_str(&format!("X{b}"))
+            }
+        }
         if !u.b("hasCustomFootprint")? {
             name.push_str(density_level_for_smd(u.i("densityLevel")?))
         }
