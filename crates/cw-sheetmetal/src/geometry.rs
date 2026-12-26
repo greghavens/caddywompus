@@ -561,6 +561,7 @@ pub(crate) fn add_bend(
     for _ in 0..parts {
         zones.push(body.add_piece(Piece::Zone(Zone {
             start: at,
+            extensions: [0.; 2],
             along,
             across,
             length,

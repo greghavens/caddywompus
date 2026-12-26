@@ -347,6 +347,8 @@ pub(crate) struct Zone {
     pub(crate) across: P2,
     /// The length along the bend line.
     pub(crate) length: f64,
+    /// Extensions at the two ends of the far bend line, in along-axis units.
+    pub(crate) extensions: [f64; 2],
     /// The width across: the bend allowance.
     pub(crate) width: f64,
     /// The signed bend angle (radians); positive folds toward `+w`.
@@ -366,7 +368,15 @@ impl Zone {
         let s = self.start;
         let l = self.along.scale(self.length);
         let w = self.across.scale(self.width);
-        [s, s.add(l), s.add(l).add(w), s.add(w)]
+        [
+            s,
+            s.add(l),
+            s.add(l).add(w).add(self.along.scale(self.extensions[1])),
+            s.add(w).sub(self.along.scale(self.extensions[0])),
+        ]
+    }
+    fn mean_length(&self) -> f64 {
+        self.length + 0.5 * (self.extensions[0] + self.extensions[1])
     }
     /// The zone's boundary, counter-clockwise: start line, side, end line, side.
     pub(crate) fn boundary(&self) -> Vec<Seg> {
@@ -872,9 +882,9 @@ impl SheetBody {
             .map(|piece| match piece {
                 Piece::Panel(p) => p.area() * t,
                 Piece::Zone(z) if z.is_bent() => {
-                    z.angle.abs() * t * (z.radius + t / 2.0) * z.length
+                    z.angle.abs() * t * (z.radius + t / 2.0) * z.mean_length()
                 }
-                Piece::Zone(z) => z.width * z.length * t,
+                Piece::Zone(z) => z.width * z.mean_length() * t,
             })
             .sum()
     }
@@ -889,7 +899,7 @@ impl SheetBody {
             .iter()
             .map(|piece| match piece {
                 Piece::Panel(p) => p.area(),
-                Piece::Zone(z) => z.width * z.length,
+                Piece::Zone(z) => z.width * z.mean_length(),
             })
             .sum()
     }
@@ -1202,7 +1212,7 @@ impl SheetBody {
                 .iter()
                 .map(|&i| match &self.pieces[i] {
                     Piece::Panel(p) => p.area(),
-                    Piece::Zone(z) => z.length * z.width,
+                    Piece::Zone(z) => z.mean_length() * z.width,
                 })
                 .sum()
         };
@@ -1585,6 +1595,44 @@ impl Generator<'_> {
         def
     }
 
+    /// A sloping cut in the developed sheet follows a helix after folding.
+    /// Match position, tangent and acceleration at each span boundary.
+    fn bend_trim(&self, a: &ArrSeg, z: &Zone, w: f64) -> (Vec<Point3>, Vec<f64>) {
+        let t = self.body.thickness;
+        let frame = self.frames[a.piece];
+        let (u0, v0) = z.local(a.seg.start());
+        let (u1, v1) = z.local(a.seg.end());
+        let sweep = z.angle.abs() * (u1 - u0) / z.width;
+        let spans = (sweep.abs() / 0.2).ceil().max(1.) as usize;
+        let step = sweep / spans as f64;
+        let mut knots = vec![0.; 6];
+        let mut points = Vec::new();
+        let along = v3(frame.apply_vector([z.along.x, z.along.y, 0.]));
+        let across = v3(frame.apply_vector([z.across.x, z.across.y, 0.]));
+        let up = v3(frame.apply_vector([0., 0., z.angle.signum()]));
+        let radius = z.rho(w, t);
+        for i in 0..=spans {
+            let f = i as f64 / spans as f64;
+            if i > 0 && i < spans {
+                knots.extend([f; 5]);
+            }
+            let p = p3(self.world(a.piece, a.seg.at(f), w));
+            let (sin, cos) = (z.angle.abs() * u0 / z.width + sweep * f).sin_cos();
+            let velocity =
+                (across * cos + up * sin) * (radius * step) + along * ((v1 - v0) / spans as f64);
+            let acceleration = (up * cos - across * sin) * (radius * step * step);
+            if i > 0 {
+                points.extend([p - velocity * 0.4 + acceleration * 0.05, p - velocity * 0.2]);
+            }
+            points.push(p);
+            if i < spans {
+                points.extend([p + velocity * 0.2, p + velocity * 0.4 + acceleration * 0.05]);
+            }
+        }
+        knots.extend([1.; 6]);
+        (points, knots)
+    }
+
     /// The model-space curve of arrangement segment `seg` at depth `w`, from its start
     /// to its end.
     fn segment_curve(
@@ -1631,7 +1679,11 @@ impl Generator<'_> {
                     let n = unit3(cross3(rs, rm));
                     arc(axis_pt, n, rho, start, end, sweep)?
                 } else {
-                    return Err(BuildError("a bend side crosses the bend at a slant"));
+                    let (points, knots) = self.bend_trim(a, z, w);
+                    Curve3D::Nurbs(
+                        cw_geom::NurbsCurve3::create_non_rational(&points, 5, &knots, false)
+                            .map_err(|_| BuildError("invalid bend trim"))?,
+                    )
                 }
             }
             (Piece::Zone(_), Seg::Arc { .. }) => {
@@ -2065,8 +2117,8 @@ fn generate(body: &SheetBody) -> Result<Built, BuildError> {
                 .iter()
                 .map(|&m| match &body.pieces[m] {
                     Piece::Panel(p) => p.area(),
-                    Piece::Zone(z) if z.is_bent() => z.angle.abs() * z.rho(w, t) * z.length,
-                    Piece::Zone(z) => z.width * z.length,
+                    Piece::Zone(z) if z.is_bent() => z.angle.abs() * z.rho(w, t) * z.mean_length(),
+                    Piece::Zone(z) => z.width * z.mean_length(),
                 })
                 .sum();
             g.faces.push(FaceInfo {
@@ -2255,6 +2307,32 @@ fn side_face_surface(
             .map_err(|_| BuildError("a curved side is not valid"))?;
         // A counter-clockwise arc of the outline bulges outward (convex).
         return Ok((Surface::Cylinder(cyl), sweep < 0.0, None));
+    }
+    if let Piece::Zone(z) = &g.body.pieces[a.piece]
+        && z.is_bent()
+    {
+        let (u, v) = z.local(a.seg.start());
+        let (x, y) = z.local(a.seg.end());
+        if (u - x).abs() > EPS * 10. && (v - y).abs() > EPS * 10. {
+            use cw_geom::{NurbsSurface, NurbsSurfaceProperties as Props};
+            let (lo, knots) = g.bend_trim(a, z, 0.);
+            let (hi, _) = g.bend_trim(a, z, t);
+            let points: Vec<_> = lo.into_iter().zip(hi).flat_map(|(p, q)| [p, q]).collect();
+            let surface = NurbsSurface::create(
+                5,
+                1,
+                points.len() / 2,
+                2,
+                &points,
+                &knots,
+                &[0., 0., 1., 1.],
+                &[],
+                Props::OPEN,
+                Props::OPEN,
+            )
+            .map_err(|_| BuildError("invalid sloping bend side"))?;
+            return Ok((Surface::Nurbs(surface), false, None));
+        }
     }
     // A planar side: through the segment start at both depths and the segment end.
     let p0 = g.world(a.piece, a.seg.start(), 0.0);
@@ -2463,6 +2541,7 @@ mod tests {
             along: P2::new(1.0, 0.0),
             across: P2::new(0.0, 1.0),
             length: 10.0,
+            extensions: [0.; 2],
             width,
             angle: -PI / 2.0,
             radius: r,
