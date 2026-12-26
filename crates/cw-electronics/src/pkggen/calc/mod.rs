@@ -561,6 +561,7 @@ pub fn two_digits(v: i64) -> String {
     }
 }
 
+mod array;
 mod bga;
 mod dfn;
 mod dip;
@@ -592,6 +593,9 @@ pub fn calculator(pkg_type: &str) -> GenResult<Box<dyn Calculator>> {
         | "surface_mount_pin_header_straight"
         | "surface_mount_pin_header_right_angle" => Box::new(header::Header(b)),
         "snap_lock" | "female_standoff" | "male_female_standoff" => Box::new(hardware::Hardware(b)),
+        "chiparray2sideconvex" | "chiparray2sideflat" | "chiparray4sideflat" => {
+            Box::new(array::Array(b))
+        }
         "dip" | "dip_socket" => Box::new(dip::Dip(b)),
         constant::PKG_TYPE_SOD => Box::new(sod::Sod(b)),
         _ => return Err(GenError::UnknownType(pkg_type.into())),
