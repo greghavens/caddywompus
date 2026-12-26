@@ -1452,7 +1452,7 @@ fn plan_rectangular(
         comp,
         &state.inputs,
         &copy_inputs(&state.input_entities),
-        &placements,
+        placements.into_iter().map(Ok),
         name,
     )
 }

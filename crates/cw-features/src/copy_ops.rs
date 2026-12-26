@@ -627,7 +627,7 @@ pub(crate) fn plan_copies(
     comp: &Component,
     inputs: &InputSnapshot,
     entities: &[CopyInput],
-    placements: &[Placement],
+    placements: impl IntoIterator<Item = Result<Placement, FeatureError>>,
     name: &str,
 ) -> Result<Option<BodyOutcome>, FeatureError> {
     let mut sources: Vec<(BodyId, BRepBody)> = Vec::new();
@@ -675,6 +675,7 @@ pub(crate) fn plan_copies(
     }
     let mut work = Work::new(inputs);
     for placement in placements {
+        let placement = placement?;
         for (_, body) in &sources {
             work.add(placement.apply(body)?);
         }

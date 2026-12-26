@@ -4395,6 +4395,9 @@ impl Component {
             .find(|f| f.parameters().contains(&id))
             .map(|f| (f.id(), f.class()));
         match owner {
+            Some((owner, FeatureClass::PathPattern)) => {
+                crate::path_pattern::refresh_parameters(self, owner);
+            }
             Some((owner, FeatureClass::RectangularPattern)) => {
                 crate::rectangular_pattern::refresh_rectangular_quantities(self, owner);
             }

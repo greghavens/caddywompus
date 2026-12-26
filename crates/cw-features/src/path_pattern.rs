@@ -952,6 +952,76 @@ fn check_removed_entities(
     }))
 }
 
+fn plan_path(
+    comp: &Component,
+    inputs: &crate::body_ops::InputSnapshot,
+    state: &PathPatternState,
+    name: &str,
+) -> Result<Option<crate::body_ops::BodyOutcome>, FeatureError> {
+    use crate::copy_ops::{CopyInput, Placement, plan_copies};
+    if state.quantity < 2 || state.distance < 0.0 {
+        return Err(FeatureError::InvalidArgument("path pattern parameters"));
+    }
+    let Some(path) = PathPlacement::new(comp, state) else {
+        return Ok(None);
+    };
+    let entities: Vec<_> = state
+        .input_entities
+        .iter()
+        .filter_map(|e| match e {
+            PathPatternEntity::BRepBody(id) => Some(CopyInput::Body(*id)),
+            PathPatternEntity::BRepFace(id) => Some(CopyInput::Face(*id)),
+            PathPatternEntity::Feature(id) => Some(CopyInput::Feature(*id)),
+            _ => None,
+        })
+        .collect();
+    // Resolve the sources before walking a possibly very large element span.
+    let placements = (1..state.quantity as u64)
+        .filter(|id| !state.suppressed_element_ids.contains(id))
+        .map(|id| {
+            path.placement(id)
+                .map(Placement::Rigid)
+                .ok_or(FeatureError::InternalValidation(
+                    "path pattern placement failed",
+                ))
+        });
+    plan_copies(comp, inputs, &entities, placements, name)
+}
+
+fn recompute(comp: &mut Component, id: FeatureId) {
+    crate::body_ops::recompute_with(comp, id, |comp, inputs| {
+        let Some(state) = comp.path_pattern_state(id) else {
+            return Ok(None);
+        };
+        plan_path(
+            comp,
+            inputs,
+            state,
+            comp.feature(id).map_or("", Feature::name),
+        )
+    });
+}
+
+pub(crate) fn refresh_parameters(comp: &mut Component, id: FeatureId) {
+    let Some(state) = comp.path_pattern_state(id) else {
+        return;
+    };
+    let read = |index| {
+        state
+            .param_ids
+            .get(index)
+            .and_then(|p| comp.params().value(*p, comp.document_units()).ok())
+    };
+    let (Some(count), Some(distance)) = (read(0), read(1)) else {
+        return;
+    };
+    if let Some(state) = comp.path_pattern_state_mut(id) {
+        state.quantity = i64::from(count.round() as i32);
+        state.distance = distance;
+    }
+    recompute(comp, id);
+}
+
 fn create_path_pattern(
     comp: &mut Component,
     input: &PathPatternFeatureInput,
@@ -1006,6 +1076,11 @@ fn create_path_pattern(
         ));
     }
 
+    let mut state = PathPatternState::new(input, quantity, distance);
+    let inputs = crate::body_ops::InputSnapshot::capture_all(comp);
+    let name = comp.next_feature_name(FeatureClass::PathPattern);
+    let planned = plan_path(comp, &inputs, &state, &name)?;
+
     // A direct design gets no timeline node (§3.1).
     let id = if comp.is_parametric_component() {
         comp.add_feature_with_roles(FeatureClass::PathPattern, PATH_PATTERN_ROLES)
@@ -1042,11 +1117,13 @@ fn create_path_pattern(
         if let Some(delta_id) = param_ids.get(1).copied() {
             comp.write_value(delta_id, &ValueInput::Real(distance));
         }
-        let mut state = PathPatternState::new(input, quantity, distance);
+
         state.set_param_ids(param_ids);
         comp.set_path_pattern_state(id, state);
+        comp.set_feature_inputs(id, inputs);
     }
 
+    crate::body_ops::apply_planned(comp, id, planned)?;
     Ok(id)
 }
 
@@ -1219,6 +1296,7 @@ impl<'a> PathPatternFeature<'a> {
         if let Some(s) = comp.path_pattern_state_mut(feature) {
             s.set_input_entities(entities);
         }
+        recompute(comp, feature);
         Ok(())
     }
 
@@ -1232,6 +1310,7 @@ impl<'a> PathPatternFeature<'a> {
         if let Some(s) = comp.path_pattern_state_mut(feature) {
             s.set_path(path);
         }
+        recompute(comp, feature);
         Ok(())
     }
 
@@ -1252,6 +1331,7 @@ impl<'a> PathPatternFeature<'a> {
         if let Some(s) = comp.path_pattern_state_mut(feature) {
             s.set_start_point(value);
         }
+        recompute(comp, feature);
         Ok(())
     }
 
@@ -1265,6 +1345,7 @@ impl<'a> PathPatternFeature<'a> {
         if let Some(s) = comp.path_pattern_state_mut(feature) {
             s.set_is_flip_direction(flip);
         }
+        recompute(comp, feature);
         Ok(())
     }
 
@@ -1296,6 +1377,7 @@ impl<'a> PathPatternFeature<'a> {
         if let Some(s) = comp.path_pattern_state_mut(feature) {
             s.set_pattern_distance_type(distance_type);
         }
+        recompute(comp, feature);
         Ok(())
     }
 
@@ -1309,6 +1391,7 @@ impl<'a> PathPatternFeature<'a> {
         if let Some(s) = comp.path_pattern_state_mut(feature) {
             s.set_is_symmetric(symmetric);
         }
+        recompute(comp, feature);
         Ok(())
     }
 
@@ -1323,6 +1406,7 @@ impl<'a> PathPatternFeature<'a> {
         if let Some(s) = comp.path_pattern_state_mut(feature) {
             s.set_is_orientation_along_path(along_path);
         }
+        recompute(comp, feature);
         Ok(())
     }
 
@@ -1337,6 +1421,7 @@ impl<'a> PathPatternFeature<'a> {
         if let Some(s) = comp.path_pattern_state_mut(feature) {
             s.set_suppressed_element_ids(ids);
         }
+        recompute(comp, feature);
         Ok(())
     }
 
@@ -1361,6 +1446,7 @@ impl<'a> PathPatternFeature<'a> {
                 s.suppressed_element_ids.retain(|id| *id != element_id);
             }
         }
+        recompute(comp, feature);
         Ok(())
     }
 
@@ -1394,6 +1480,7 @@ impl<'a> PathPatternFeature<'a> {
         if let Some(s) = comp.path_pattern_state_mut(feature) {
             s.set_pattern_compute_option(option);
         }
+        recompute(comp, feature);
         Ok(())
     }
 }
