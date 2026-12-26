@@ -10,6 +10,9 @@ pub(crate) fn tessellate(
     geometry: &BodyGeometry,
     p: &EdgeMeshParams,
 ) -> Result<BodyTessellation, MeshError> {
+    if !p.size.is_finite() || p.size <= 0. {
+        return Err(MeshError::BadInput);
+    }
     let body = &geometry.brep;
     let mut out = BodyTessellation::default();
     for (&entity, &vertex) in &geometry.vertices {
@@ -21,6 +24,9 @@ pub(crate) fn tessellate(
         let Some(curve) = &edge.curve else { continue };
         let range = edge.parameter_range().ok_or(MeshError::BadInput)?;
         let length = edge_length(curve, range.start, range.end).map_err(|_| MeshError::BadInput)?;
+        if !length.is_finite() || range.start == range.end {
+            return Err(MeshError::BadInput);
+        }
         if length / p.size > MAX_LATTICE_NODES as f64 {
             return Err(MeshError::TooManyNodes);
         }
@@ -71,6 +77,9 @@ pub(crate) fn tessellate(
                 .push(triangle.map(|i| start + i as usize));
             out.surface.face_of.push(tag);
         }
+    }
+    if out.surface.triangles.is_empty() {
+        return Err(MeshError::BadInput);
     }
     Ok(out)
 }

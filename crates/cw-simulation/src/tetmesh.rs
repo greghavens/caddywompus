@@ -358,7 +358,7 @@ impl Surface {
 /// [`MeshError`] for unusable input, a body too thin for the size or a
 /// lattice above the node limit.
 pub fn mesh_body(surface: &Surface, size: f64) -> Result<BodyMesh, MeshError> {
-    if surface.triangles.is_empty() || size.is_nan() || size <= 0.0 {
+    if surface.triangles.is_empty() || !size.is_finite() || size <= 0.0 {
         return Err(MeshError::BadInput);
     }
     let mut lo = [f64::INFINITY; 3];
@@ -373,7 +373,7 @@ pub fn mesh_body(surface: &Surface, size: f64) -> Result<BodyMesh, MeshError> {
     // axis-aligned faces of the body.
     let origin = lo.map(|v| v - 0.75 * size);
     let n: Vec<usize> = (0..3)
-        .map(|k| ((hi[k] - origin[k]) / size).ceil() as usize + 2)
+        .map(|k| (((hi[k] - origin[k]) / size).ceil() as usize).saturating_add(2))
         .collect();
     let (nx, ny, nz) = (n[0], n[1], n[2]);
     if nx.saturating_mul(ny).saturating_mul(nz) > MAX_LATTICE_NODES {

@@ -734,6 +734,11 @@ fn build_model(study: &Study, registry: &EntityRegistry) -> Result<Model, String
     if bodies.is_empty() {
         return Err("the study has no bodies to mesh".to_string());
     }
+    for &body in &bodies {
+        if registry.tessellation(body).is_none() && registry.geometry(body).is_none() {
+            return Err(format!("body {body} has no tessellation to mesh"));
+        }
+    }
     let settings = study.settings();
     let mesh_settings = &settings.mesh;
     let fraction = mesh_settings.model_based_element_size();
@@ -782,7 +787,7 @@ fn build_model(study: &Study, registry: &EntityRegistry) -> Result<Model, String
                 include(bb.min.as_array());
                 include(bb.max.as_array());
             } else {
-                return Err(format!("body {body} has no geometry to mesh"));
+                return Err(format!("body {body} has no tessellation to mesh"));
             }
         }
         fraction * sub(hi, lo).into_iter().fold(0., f64::max)
@@ -832,7 +837,7 @@ fn build_model(study: &Study, registry: &EntityRegistry) -> Result<Model, String
         } else {
             let geometry = registry
                 .geometry(body)
-                .ok_or_else(|| format!("body {body} has no geometry to mesh"))?;
+                .ok_or_else(|| format!("body {body} has no tessellation to mesh"))?;
             crate::cadmesh::tessellate(
                 geometry,
                 &crate::edgemesh::EdgeMeshParams {
