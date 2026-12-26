@@ -119,6 +119,10 @@ pub enum Value {
     Asset(String),
     /// `bool`.
     Bool(bool),
+    /// Signed scalar integer.
+    Int(i32),
+    /// Texture scale or bias.
+    Float4([f32; 4]),
     /// `float`.
     Float(f32),
     /// `double`.
@@ -149,6 +153,8 @@ impl Value {
             Self::Token(_) => "token",
             Self::Asset(_) => "asset",
             Self::Bool(_) => "bool",
+            Self::Int(_) => "int",
+            Self::Float4(_) => "float4",
             Self::Float(_) => "float",
             Self::Double(_) => "double",
             Self::Color3f(_) => "color3f",
@@ -406,9 +412,8 @@ fn material_prim(
     original: &RenderStyle,
     surface: Option<&Surface>,
 ) -> Prim {
-    let converted = surface.map(Surface::style);
-    let style = converted.as_ref().unwrap_or(original);
-
+    let fallback = Surface::from(original);
+    let surface = surface.unwrap_or(&fallback);
     let mut m = Prim::def("Material", name);
     m.attributes.push(Attribute::connected(
         "outputs:surface",
@@ -424,67 +429,94 @@ fn material_prim(
         "inputs:clearcoatRoughness",
         Value::Float(0.1),
     ));
-    let [r, g, b, a] = style.color.to_unit();
-    if style.texture.is_some() {
-        sh.attributes.push(Attribute::connected(
-            "inputs:diffuseColor",
-            "color3f",
-            format!("{path}/DiffuseTexture.outputs:rgb"),
-        ));
-    } else {
-        sh.attributes.push(Attribute::new(
-            "inputs:diffuseColor",
-            Value::Color3f(f3([r, g, b])),
-        ));
-    }
     sh.attributes
         .push(Attribute::new("inputs:ior", Value::Float(1.5)));
-    if style.color.a < 255 {
+    if let Some(gloss) = surface.glossiness {
         sh.attributes
-            .push(Attribute::new("inputs:opacity", Value::Float(a as f32)));
+            .push(Attribute::new("inputs:roughness", Value::Float(1. - gloss)));
     }
-    if let Some(surface) = surface {
-        if let Some(gloss) = surface.glossiness {
-            sh.attributes
-                .push(Attribute::new("inputs:roughness", Value::Float(1. - gloss)));
-        }
-        if surface.emission != [0.; 3] {
-            sh.attributes.push(Attribute::new(
-                "inputs:emissiveColor",
-                Value::Color3f(surface.emission),
-            ));
-        }
-        if surface.specular != 0. {
-            sh.attributes.push(Attribute::new(
-                "inputs:specularColor",
-                Value::Color3f(surface.specular_color.map(|c| c * surface.specular)),
-            ));
-        }
+    let specular = surface.specular != 0. || surface.textures.contains_key(&Channel::Specular);
+    if specular {
+        sh.attributes
+            .push(Attribute::new("inputs:useSpecularWorkflow", Value::Int(1)));
     }
-    sh.attributes
-        .push(Attribute::declared("outputs:surface", "token"));
-    m.children.push(sh);
-    if let Some(tex) = &style.texture {
-        let mut t = Prim::def("Shader", "DiffuseTexture");
+    let opacity = surface.opacity.iter().sum::<f32>() / 3. * (1. - surface.transmission);
+    let mut textures = Vec::new();
+    for (channel, node, input, constant) in [
+        (
+            Channel::Diffuse,
+            "DiffuseTexture",
+            "inputs:diffuseColor",
+            Some(Value::Color3f(surface.diffuse)),
+        ),
+        (
+            Channel::Emission,
+            "EmissionTexture",
+            "inputs:emissiveColor",
+            (surface.emission != [0.; 3]).then_some(Value::Color3f(surface.emission)),
+        ),
+        (
+            Channel::Specular,
+            "SpecularTexture",
+            "inputs:specularColor",
+            specular.then_some(Value::Color3f(
+                surface.specular_color.map(|c| c * surface.specular),
+            )),
+        ),
+        (
+            Channel::Opacity,
+            "OpacityTexture",
+            "inputs:opacity",
+            (opacity < 1.).then_some(Value::Float(opacity)),
+        ),
+        (Channel::Normal, "NormalTexture", "inputs:normal", None),
+    ] {
+        let Some(tex) = surface.textures.get(&channel) else {
+            if let Some(v) = constant {
+                sh.attributes.push(Attribute::new(input, v));
+            }
+            continue;
+        };
+        let (ty, output, output_ty) = match channel {
+            Channel::Normal => ("normal3f", "rgb", "float3"),
+            Channel::Opacity => ("float", "r", "float"),
+            _ => ("color3f", "rgb", "float3"),
+        };
+        sh.attributes.push(Attribute::connected(
+            input,
+            ty,
+            format!("{path}/{node}.outputs:{output}"),
+        ));
+        let mut t = Prim::def("Shader", node);
         t.attributes.push(Attribute::uniform(
             "info:id",
             Value::Token("UsdUVTexture".into()),
         ));
         t.attributes.push(Attribute::new(
             "inputs:file",
-            Value::Asset(texture_member(tex)),
+            Value::Asset(texture_member(&tex.file)),
         ));
         t.attributes.push(Attribute::connected(
             "inputs:st",
             "float2",
             format!("{path}/PrimvarReader.outputs:result"),
         ));
-        let tex = surface.and_then(|s| s.textures.get(&Channel::Diffuse));
-        for (name, mode) in [
-            ("inputs:wrapS", tex.map(|t| t.u)),
-            ("inputs:wrapT", tex.map(|t| t.v)),
-        ] {
-            let token = match mode.unwrap_or_default() {
+        if channel == Channel::Normal {
+            t.attributes.push(Attribute::new(
+                "inputs:sourceColorSpace",
+                Value::Token("raw".into()),
+            ));
+            t.attributes.push(Attribute::new(
+                "inputs:scale",
+                Value::Float4([2., 2., 2., 1.]),
+            ));
+            t.attributes.push(Attribute::new(
+                "inputs:bias",
+                Value::Float4([-1., -1., -1., 0.]),
+            ));
+        }
+        for (name, mode) in [("inputs:wrapS", tex.u), ("inputs:wrapT", tex.v)] {
+            let token = match mode {
                 Address::Periodic => "repeat",
                 Address::Mirror => "mirror",
                 Address::Clamp => "clamp",
@@ -492,9 +524,21 @@ fn material_prim(
             t.attributes
                 .push(Attribute::new(name, Value::Token(token.into())));
         }
-        t.attributes
-            .push(Attribute::declared("outputs:rgb", "float3"));
-        m.children.push(t);
+        t.attributes.push(Attribute::declared(
+            if channel == Channel::Opacity {
+                "outputs:r"
+            } else {
+                "outputs:rgb"
+            },
+            output_ty,
+        ));
+        textures.push(t);
+    }
+    sh.attributes
+        .push(Attribute::declared("outputs:surface", "token"));
+    m.children.push(sh);
+    if !textures.is_empty() {
+        m.children.extend(textures);
         let mut rd = Prim::def("Shader", "PrimvarReader");
         rd.attributes.push(Attribute::uniform(
             "info:id",
@@ -670,6 +714,8 @@ fn usda_value(v: &Value) -> String {
         Value::Token(t) => usda_string(t),
         Value::Asset(a) => format!("@{a}@"),
         Value::Bool(b) => b.to_string(),
+        Value::Int(i) => i.to_string(),
+        Value::Float4(v) => tuple(v),
         Value::Float(f) => f.to_string(),
         Value::Double(d) => d.to_string(),
         Value::Color3f(c) => tuple(c),
@@ -894,14 +940,36 @@ impl Consumer for UsdConsumer {
                     let Some((_, style)) = item_style(u, it) else {
                         continue;
                     };
-                    let Some(tex) = &style.texture else { continue };
-                    if seen.contains(tex) {
-                        continue;
-                    }
-                    seen.push(tex.clone());
-                    match std::fs::read(tex) {
-                        Ok(data) => members.push((texture_member(tex), data)),
-                        Err(e) => events.warning(format!("texture {tex} could not be read: {e}")),
+                    let content = it
+                        .style
+                        .and_then(|id| u.node(id).extension(materialx::TYPE_ID));
+                    let mapped = content.and_then(|e| Surface::read(&e.data).ok());
+                    // XML alone cannot authorize reading files into an archive.
+                    let paths = if let (Some(ext), Some(surface)) = (content, mapped.as_ref()) {
+                        surface
+                            .textures
+                            .iter()
+                            .filter(|(channel, _)| **channel != Channel::Bump)
+                            .map(|(_, t)| &t.file)
+                            .filter(|f| {
+                                ext.file_references.contains(f)
+                                    || style.texture.as_ref() == Some(*f)
+                            })
+                            .collect::<Vec<_>>()
+                    } else {
+                        style.texture.iter().collect()
+                    };
+                    for tex in paths {
+                        if seen.contains(tex) {
+                            continue;
+                        }
+                        seen.push(tex.clone());
+                        match std::fs::read(tex) {
+                            Ok(data) => members.push((texture_member(tex), data)),
+                            Err(e) => {
+                                events.warning(format!("texture {tex} could not be read: {e}"))
+                            }
+                        }
                     }
                 }
                 let refs: Vec<(&str, &[u8])> = members

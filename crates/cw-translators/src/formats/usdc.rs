@@ -23,6 +23,7 @@ const T_ASSET: u64 = 12;
 const T_MATRIX4D: u64 = 15;
 const T_VEC2F: u64 = 20;
 const T_VEC3F: u64 = 24;
+const T_VEC4F: u64 = 28;
 const T_TOKEN_LIST_OP: u64 = 32;
 const T_PATH_LIST_OP: u64 = 34;
 const T_REFERENCE_LIST_OP: u64 = 35;
@@ -225,6 +226,11 @@ impl Tables {
                 rep(T_ASSET, true, u64::from(i))
             }
             Value::Bool(b) => rep(T_BOOL, true, u64::from(*b)),
+            Value::Int(v) => rep(T_INT, true, u64::from(*v as u32)),
+            Value::Float4(v) => {
+                let off = self.put(&f32s(v));
+                rep(T_VEC4F, false, off)
+            }
             Value::Float(f) => rep(T_FLOAT, true, u64::from(f.to_bits())),
             Value::Double(d) => {
                 let off = self.put(&d.to_le_bytes());
