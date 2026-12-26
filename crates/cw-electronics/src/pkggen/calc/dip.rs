@@ -103,7 +103,7 @@ impl Calculator for Dip {
             u.f("bodyLengthMax")?,
             stroke,
         );
-        build_footprint_text_default(&mut out, None)?;
+        build_footprint_text_default(&mut out, Some(0.0))?;
         Ok(out)
     }
     fn package_name(&mut self) -> GenResult<String> {
