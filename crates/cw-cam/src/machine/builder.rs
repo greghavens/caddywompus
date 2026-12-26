@@ -249,3 +249,109 @@ impl MachineAsset {
         Ok(path)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        document::CamDocument,
+        enums::OperationTypes,
+        machine::mch::tests::SAMPLE,
+        model::InMemoryModel,
+        tool::{Tool, ToolType},
+    };
+    use cw_math::Point3;
+    fn snap(origin: [f64; 3]) -> AttachFrameInputs {
+        AttachFrameInputs {
+            origin,
+            z: [0., 0., 1.],
+            x_selected: Some([0., 1., 0.]),
+            x_hint: [1., 0., 0.],
+            y_selected: None,
+            flip_x: false,
+            flip_y: false,
+            flip_z: false,
+        }
+    }
+    #[test]
+    fn placed_head_and_spindle_survive_library_save() {
+        let mut asset =
+            MachineAsset::new(MachineDefinition::from_json_text(SAMPLE).unwrap()).unwrap();
+        asset.orient(0, &snap([1., 2., 3.])).unwrap();
+        asset.attach("head", 0, &snap([1., 4., 3.])).unwrap();
+        asset.attach("head", 3, &snap([0.; 3])).unwrap();
+        let folder = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&folder).unwrap();
+        assert_eq!(asset.save_disk(&folder, "../bad"), Err(BuilderError::Write));
+        let file = asset.save_disk(&folder, "mill.machine").unwrap();
+        assert_eq!(file, folder.join("mill.mch"));
+        let saved = MachineDefinition::read(&file).unwrap();
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(folder).unwrap();
+        assert_eq!(saved.parts, asset.definition().parts);
+        let head = saved
+            .all_parts()
+            .into_iter()
+            .find(|p| p.id == "head")
+            .unwrap();
+        assert_eq!(
+            head.attach_frame.unwrap(),
+            Frame {
+                origin: [2., 0., 0.],
+                ..Frame::IDENTITY
+            }
+        );
+        assert_eq!(head.spindle.as_ref().unwrap().max_speed, 12000.);
+        let mut model = InMemoryModel::new();
+        let body = model.add_box_body("holder", Point3::new(0., 0., 0.), Point3::new(1., 1., 1.));
+        asset
+            .select("head", vec![body.clone(), body.clone()], &model)
+            .unwrap();
+        assert_eq!(asset.selection("head"), &[body]);
+        let profile = asset
+            .spindle_profile("head", 0.01, |_| {
+                let a = [1., 4., 3.];
+                let b = [1., 6., 3.];
+                let c = [1., 6., 9.];
+                let d = [1., 4., 9.];
+                Some(vec![[a, b, c], [a, c, d]])
+            })
+            .unwrap();
+        assert!(!profile.profiles.is_empty());
+    }
+    #[test]
+    fn failed_replacement_preserves_bindings_and_toolpaths() {
+        let mut doc = CamDocument::new();
+        let mut model = InMemoryModel::new();
+        let body = model.add_box_body("part", Point3::new(0., 0., 0.), Point3::new(10., 6., 2.));
+        let mut setup = doc.create_setup_input(OperationTypes::MillingOperation);
+        setup.machine = Some(MachineDefinition::from_json_text(SAMPLE).unwrap());
+        setup.models = vec![body];
+        let s = doc.add_setup(setup).unwrap();
+        let id = doc.object(s).unwrap().machine.unwrap();
+        let mut op = doc.create_operation_input("face").unwrap();
+        op.set_tool(Tool::new("tool", ToolType::FlatEndMill));
+        let op = doc.add_operation(s, op, &model).unwrap();
+        doc.generate_toolpath(&[s], &model).unwrap();
+        let before = doc.machine_asset(id).unwrap();
+        let mut edited = before.clone();
+        let holder = model.add_box_body("head", Point3::new(0., 0., 0.), Point3::new(1., 1., 1.));
+        edited.select("head", vec![holder.clone()], &model).unwrap();
+        edited.attach("head", 0, &snap([1., 4., 3.])).unwrap();
+        let mut missing = model.clone();
+        missing.remove(&holder);
+        assert_eq!(
+            doc.save_machine_asset(Some(id), edited.clone(), &missing),
+            Err(BuilderError::Component)
+        );
+        assert_eq!(before, doc.machine_asset(id).unwrap());
+        assert!(doc.is_toolpath_valid(op));
+        doc.save_machine_asset(Some(id), edited.clone(), &model)
+            .unwrap();
+        assert_eq!(doc.machine_asset(id).unwrap(), edited);
+        assert!(!doc.is_toolpath_valid(op));
+        doc.save_machine_asset(Some(id), before.clone(), &model)
+            .unwrap();
+        assert_eq!(doc.machine_asset(id).unwrap(), before);
+    }
+}
