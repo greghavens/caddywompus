@@ -153,9 +153,11 @@ def stop(context):
     assert!(script.run(true).unwrap());
     assert!(out.exists(), "{:?}", manager.borrow().console().lines());
     let rec = read_json(&out);
+    let mut values = rec["design"].as_array().unwrap().clone();
+    assert!((values.remove(4).as_f64().unwrap() - 1.2).abs() < 1e-12);
     assert_eq!(
-        rec["design"],
-        serde_json::json!(["cw::fusion::Design", 1, 0, 0, 1.2, "part"])
+        serde_json::Value::Array(values),
+        serde_json::json!(["cw::fusion::Design", 1, 0, 0, "part"])
     );
     {
         let guard = document.lock().unwrap();
