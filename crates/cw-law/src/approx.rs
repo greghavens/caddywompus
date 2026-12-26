@@ -724,13 +724,15 @@ pub(crate) fn find_pieces<'a, C: ApproxCurve + ?Sized>(
                 }
                 continue;
             }
-            if version < LATEST_RULES {
-                return Err(LawError::Unported(
-                    "the cache pruning of algorithm versions before 21.1",
-                ));
-            }
             let end = t + h;
-            s.prune(t, end);
+            // Older versions discard previous knots as well as interior samples.
+            // Building the spline then evaluates those endpoints again from each side.
+            let start = if version < LATEST_RULES {
+                range.0 - 1.0
+            } else {
+                t
+            };
+            s.prune(start, end);
             hint = None;
             t = end;
             h = s.knots[i] - t;
@@ -970,6 +972,18 @@ mod tests {
         let r = find_pieces(&c, s, c.range(), 1.0, SETTINGS).unwrap();
         assert!(r.ok);
         assert!(r.segm.knots.contains(&std::f64::consts::PI));
+    }
+
+    #[test]
+    fn old_cache_discards_completed_spans_but_rebuilds_the_fit() {
+        let c = curve("VEC(X,X^4,0)", 2., 3.);
+        let s = &mut Session::STOP.at_version(LATEST_RULES - 1);
+        let mut r = find_pieces(&c, s, c.range(), 1e-4, SETTINGS).unwrap();
+        assert!(r.ok && r.segm.knots.len() > 2);
+        assert_eq!(r.segm.nodes[r.segm.head.unwrap()].t, 3.);
+        let (bs, _) = r.segm.build().unwrap().unwrap();
+        assert_eq!(bs.points[0], [2., 16., 0.]);
+        assert_eq!(bs.points.last(), Some(&[3., 81., 0.]));
     }
 
     #[test]
