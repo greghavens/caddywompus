@@ -2175,7 +2175,7 @@ mod tests {
             let flat = geometry::flat_layout(&body, crate::testing::top_face(&timeline))
                 .unwrap()
                 .body;
-            check(&flat, 0.1571214524, [0.3337845485, 0.2947012036].repeat(4));
+            check_bend_trims(&flat, 0.1571214524, [0.3337845485, 0.2947012036].repeat(4));
             assert_eq!(
                 [
                     flat.faces().len(),
