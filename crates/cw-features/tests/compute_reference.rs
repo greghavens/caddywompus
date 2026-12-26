@@ -3961,7 +3961,7 @@ mod emboss_compute {
         use cw_features::extent::PlaneId;
         use cw_features::split::{SplitFaceFeatures, SplitTool, SplitToolSource};
         use cw_geom::Plane;
-        for chain in [false, true] {
+        for (chain, both, depth) in [(false, true, 0.2), (true, false, -0.2), (false, false, 0.2)] {
             let mut c = Component::new();
             let body = std_box();
             let tops = |b: &BRepBody| {
@@ -3986,7 +3986,7 @@ mod emboss_compute {
             cw_features::add_split_face(&mut c, &mut split).unwrap();
             let mut faces = tops(c.body_geometry(BodyId::new(0)).unwrap());
             assert_eq!(faces.len(), 2);
-            if chain {
+            if !both {
                 faces.truncate(1);
             }
             let profile = c.add_profile(ProfileGeometry {
@@ -3995,13 +3995,16 @@ mod emboss_compute {
                 shape: polygon(&[(-1., -0.5), (1., -0.5), (1., 0.5), (-1., 0.5)]),
             });
             let mut input =
-                EmbossFeatures::create_input(&c, vec![profile], faces, ValueInput::Real(0.2))
+                EmbossFeatures::create_input(&c, vec![profile], faces, ValueInput::Real(depth))
                     .unwrap();
             input.set_is_tangent_chain(chain);
             add_emboss(&mut c, &input).unwrap();
             let m = bodies(&c)[0].1;
+            let width = if chain || both { 2. } else { 1. };
+            let volume = 32. + width * depth;
+            let area = 64. + 2. * (width + 1.) * depth.abs();
             assert!(
-                (m.volume - 32.4).abs() < TOL && (m.area - 65.2).abs() < TOL,
+                (m.volume - volume).abs() < TOL && (m.area - area).abs() < TOL,
                 "chain={chain} {m:?}"
             );
         }
