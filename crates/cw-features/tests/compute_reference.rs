@@ -2925,6 +2925,34 @@ mod pipe_compute {
     }
 
     #[test]
+    fn hollow_square_miter() {
+        let mut c = Component::new();
+        let elbow = Point3::new(0., 0., 3.);
+        let path = Path::from_entities(
+            [(Point3::ORIGIN, elbow), (elbow, Point3::new(3., 0., 3.))]
+                .into_iter()
+                .map(|(a, b)| {
+                    PathEntity::SketchCurve(
+                        c.add_sketch_curve(Curve3D::Line(Line3D::create(a, b).unwrap())),
+                    )
+                })
+                .collect(),
+        );
+        let mut input =
+            PipeFeatures::create_input(path, FeatureOperations::NewBodyFeatureOperation);
+        input.set_section_type(cw_features::PipeSectionTypes::Square);
+        input.set_is_hollow(true);
+        add_pipe(&mut c, &mut input).unwrap();
+        check(
+            &bodies(&c)[0].1,
+            true,
+            6. * 0.36,
+            7.2 * 6. + 0.72,
+            [14, 36, 24],
+        );
+    }
+
+    #[test]
     fn polygon_bends() {
         use cw_features::PipeSectionTypes::{Square, Triangular};
         let arc = Curve3D::Arc(

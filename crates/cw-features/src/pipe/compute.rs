@@ -86,7 +86,7 @@ pub(super) fn plan(
         let x = if let Some((center, radius)) = bend {
             (a - center) * (1. / radius)
         } else if u.z.abs() > 1. - 1e-10 {
-            Vector3::X
+            (Vector3::X - u * u.x).try_normalized().ok_or(INVALID)?
         } else {
             Vector3::Z.cross(u).try_normalized().ok_or(INVALID)?
         };

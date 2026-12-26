@@ -786,8 +786,10 @@ See `tests/compute_reference.rs` and `coincident_loft_sections_have_no_volume_re
 
 ### CF-77 — Sweep and pipe paths
 Sweeps resolve straight and mitered polygon sections and circular turns.
-Circular pipes support hollow walls, partial lengths, bends and full circles.
-Guided, twisted and tapered sweeps and noncircular pipe sections remain open.
+Circular, square and triangular pipes support hollow walls, partial lengths,
+bends and full circles. Polygon sections also follow open mitered polylines.
+Section orientation and wall offsets need reference checks for polygon pipes.
+Guided, twisted and tapered sweeps remain open.
 
 See `tests/compute_reference.rs` and `unresolved_paths_leave_sweep_and_pipe_without_geometry`.
 
