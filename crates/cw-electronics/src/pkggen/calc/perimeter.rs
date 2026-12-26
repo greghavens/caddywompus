@@ -149,7 +149,8 @@ impl Calculator for Perimeter {
             let (len, width, span) = if rotated { second } else { first };
             let sign = if side < 2 { 1. } else { -1. };
             for i in 0..count {
-                let v = sign * (0.5 * (count - 1) as f64 - i as f64) * pitch + 0.;
+                let v = sign * (0.5 * (count - 1) as f64 - i as f64) * pitch;
+                let v = if self.kind() == "plcc" { v } else { v + 0. };
                 let (x, y) = if rotated {
                     (-v, -sign * span / 2.)
                 } else {
@@ -372,7 +373,9 @@ impl Calculator for Perimeter {
             return Ok(md);
         }
         md.set("ipcFamily", self.kind().to_uppercase());
-        md.set("pitch", r4(Num::Float(u.f("verticalPinPitch")? * 10.)));
+        if self.kind() != "plcc" {
+            md.set("pitch", r4(Num::Float(u.f("verticalPinPitch")? * 10.)));
+        }
         md.set(
             "pins",
             ((n + m) * 2 + i64::from(self.thermal())).to_string(),
