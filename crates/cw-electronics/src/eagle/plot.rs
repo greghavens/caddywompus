@@ -252,9 +252,24 @@ pub(super) fn named<'a>(e: &'a E, list: &str, key: Option<&str>) -> Option<&'a E
     e.child(list)?.elements().find(|x| x.attr("name") == key)
 }
 pub(super) fn flatten(root: &E, scope: &E, sheet: &E) -> Plot {
+    excluding(root, scope, sheet, None)
+}
+/// For isolation, omit routes and individual package contacts on the pour net.
+pub(super) fn excluding(root: &E, scope: &E, sheet: &E, own: Option<&E>) -> Plot {
     let mut out = Plot::new();
     for x in sheet.elements() {
-        Placement::default().draw(x, &mut out)
+        if x.name == "signals"
+            && let Some(signal) = own
+        {
+            for other in x
+                .elements()
+                .filter(|v| v.attr("name") != signal.attr("name"))
+            {
+                Placement::default().draw(other, &mut out)
+            }
+        } else {
+            Placement::default().draw(x, &mut out)
+        }
     }
     for item in sheet
         .child("elements")
@@ -290,7 +305,21 @@ pub(super) fn flatten(root: &E, scope: &E, sheet: &E) -> Plot {
             net: "",
         };
         if let Some(shape) = shape {
-            placement.draw(shape, &mut out)
+            if let Some(signal) = own {
+                for v in shape.elements() {
+                    if matches!(v.name.as_str(), "pad" | "smd")
+                        && signal.children_named("contactref").any(|c| {
+                            c.attr("element") == item.attr("name")
+                                && c.attr("pad") == v.attr("name")
+                        })
+                    {
+                        continue;
+                    }
+                    placement.draw(v, &mut out);
+                }
+            } else {
+                placement.draw(shape, &mut out)
+            }
         }
         placement.item = None;
         for attr in item.children_named("attribute") {
