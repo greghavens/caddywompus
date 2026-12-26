@@ -2477,6 +2477,7 @@ dependencies = [
  "flate2",
  "rusqlite",
  "serde_json",
+ "tempfile",
  "uuid",
  "xml-rs",
 ]

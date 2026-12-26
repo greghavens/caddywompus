@@ -921,13 +921,15 @@ fn bake_normal(bytes: &[u8]) -> Result<Vec<u8>> {
         channels: 1,
         data: raster
             .rgba
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|p| f32::from(p[0]) / 255.)
             .collect(),
     };
     let normal = normal_from_height(&height, 0., [1.; 2], [1.; 2]);
     let mut rgba = Vec::with_capacity(raster.rgba.len());
-    for rgb in normal.data.chunks_exact(3) {
+    for rgb in normal.data.as_chunks::<3>().0 {
         rgba.extend(rgb.iter().map(|v| (v.clamp(0., 1.) * 255.).round() as u8));
         rgba.push(255);
     }
@@ -1168,8 +1170,8 @@ mod tests {
     fn materialx_texture_graph_and_package() {
         use crate::atf::materialx::Texture;
         use crate::formats::raster::{Raster, encode_png};
-        let dir = std::env::temp_dir().join(format!("cw-usd-graph-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
         let mut u = Universe::new("model", Some(AtfUnit::Centimeter), false);
         let id = style(&mut u, "Paint", 255);
         let mut surface = Surface::from(&RenderStyle {
@@ -1255,8 +1257,8 @@ mod tests {
         let mut body = AtfNode::new("body", AtfData::PolygonMesh(tri()));
         body.style = Some(id);
         u.add_child(u.root(), body);
-        let dir = std::env::temp_dir().join(format!("cw-usd-mtlx-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
         let path = dir.join("part.usda");
         run(u.clone(), &path);
         let text = std::fs::read_to_string(&path).unwrap();
