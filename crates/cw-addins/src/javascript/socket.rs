@@ -32,6 +32,7 @@ pub(super) struct Sockets(RefCell<HashMap<u32, Socket>>);
 
 fn connect(
     url: Url,
+    rules: Vec<String>,
     protocols: Vec<String>,
     commands: mpsc::Receiver<Message>,
     events: mpsc::SyncSender<Event>,
@@ -48,6 +49,7 @@ fn connect(
         .socket_addrs(|| None)
         .map_err(|_| FAILED)?
         .into_iter()
+        .filter(|addr| !super::fetch::denied(addr.ip(), &rules))
         .find_map(|addr| TcpStream::connect_timeout(&addr, timeout).ok())
         .ok_or(FAILED)?;
     stream.set_read_timeout(Some(timeout)).map_err(|_| FAILED)?;
@@ -122,7 +124,8 @@ impl Sockets {
         if !matches!(url.scheme(), "ws" | "wss") || url.fragment().is_some() {
             return Err(INVALID);
         }
-        super::fetch::check_destination(&url, policy, &super::fetch::rules())?;
+        let rules = super::fetch::rules();
+        super::fetch::check_destination(&url, policy, &rules)?;
         let protocols: Vec<String> = serde_json::from_str(protocols).map_err(|_| INVALID)?;
         let mut sockets = self.0.borrow_mut();
         if sockets.len() >= 32 || sockets.contains_key(&id) {
@@ -133,7 +136,7 @@ impl Sockets {
         let canonical = url.to_string();
         std::thread::Builder::new()
             .spawn(move || {
-                let _ = connect(url, protocols, rx, tx);
+                let _ = connect(url, rules, protocols, rx, tx);
             })
             .map_err(|_| FAILED)?;
         sockets.insert(id, Socket { commands, events });

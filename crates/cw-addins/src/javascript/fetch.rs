@@ -31,6 +31,51 @@ fn blocked(ip: IpAddr, rule: &str) -> bool {
     }
 }
 
+pub(super) fn denied(ip: IpAddr, rules: &[String]) -> bool {
+    let embedded = match ip {
+        IpAddr::V6(v6)
+            if matches!(
+                u128::from(v6) >> 32,
+                0xffff | 0x0064_ff9b_0000_0000_0000_0000
+            ) || (u128::from(v6) >> 32 == 0 && !v6.is_unspecified()) =>
+        {
+            Some(IpAddr::V4((u128::from(v6) as u32).into()))
+        }
+        _ => None,
+    };
+    rules
+        .iter()
+        .any(|rule| blocked(ip, rule) || embedded.is_some_and(|v4| blocked(v4, rule)))
+}
+
+use ureq::unversioned::{
+    resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver},
+    transport::{DefaultConnector, NextTimeout},
+};
+
+#[derive(Debug)]
+struct Filter(Vec<String>);
+impl Resolver for Filter {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let addresses = DefaultResolver::default().resolve(uri, config, timeout)?;
+        let mut allowed = self.empty();
+        for address in addresses.iter() {
+            if !denied(address.ip(), &self.0) {
+                allowed.push(*address);
+            }
+        }
+        if allowed.is_empty() {
+            return Err(ureq::Error::HostNotFound);
+        }
+        Ok(allowed)
+    }
+}
+
 pub(super) fn rules() -> Vec<String> {
     let Some(file) = std::env::current_exe()
         .ok()
@@ -38,7 +83,9 @@ pub(super) fn rules() -> Vec<String> {
     else {
         return Vec::new();
     };
-    let Some(value) = std::fs::read(file)
+    let installed =
+        file.with_file_name("Neutron/Server/Base/Options/Application/TypeScriptFetchPolicy.json");
+    let Some(value) = std::fs::read(if installed.exists() { installed } else { file })
         .ok()
         .and_then(|data| serde_json::from_slice::<Value>(&data).ok())
     else {
@@ -47,7 +94,13 @@ pub(super) fn rules() -> Vec<String> {
     if value["version"] != 1 {
         return Vec::new();
     }
-    serde_json::from_value(value["blockedCidrs"].clone()).unwrap_or_default()
+    value["blockedCidrs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
 }
 
 fn check(url: &Url, policy: &PermissionPolicy, rules: &[String]) -> Answer<()> {
@@ -73,10 +126,7 @@ pub(super) fn check_destination(
         Host::Ipv4(ip) => IpAddr::V4(ip),
         Host::Ipv6(ip) => IpAddr::V6(ip),
     };
-    if rules
-        .iter()
-        .any(|rule| blocked(ip, rule) || blocked(ip.to_canonical(), rule))
-    {
+    if denied(ip, rules) {
         return Err(DENIED);
     }
     Ok(())
@@ -137,14 +187,18 @@ impl Fetch {
         })
     }
     fn run(mut self, policy: &PermissionPolicy, blocked: &[String]) -> Answer<Reply> {
-        let agent = ureq::Agent::config_builder()
+        let config = ureq::Agent::config_builder()
             .proxy(None)
             .max_redirects(0)
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(30)))
-            .build()
-            .new_agent();
-        for hop in 0..=20 {
+            .build();
+        let agent = ureq::Agent::with_parts(
+            config,
+            DefaultConnector::default(),
+            Filter(blocked.to_vec()),
+        );
+        for hop in 0..=5 {
             check(&self.url, policy, blocked)?;
             let mut request = Request::builder()
                 .method(self.method.clone())
@@ -283,7 +337,34 @@ pub(super) fn fetch(
 mod tests {
     use super::*;
     #[test]
+    fn resolved_addresses_are_checked_before_connecting() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let uri = format!(
+            "http://localhost:{}/",
+            listener.local_addr().unwrap().port()
+        );
+        let config = ureq::Agent::config_builder().proxy(None).build();
+        let agent = ureq::Agent::with_parts(
+            config,
+            DefaultConnector::default(),
+            Filter(vec!["127.0.0.0/8".into(), "::1/128".into()]),
+        );
+        assert!(matches!(
+            agent.get(uri).call(),
+            Err(ureq::Error::HostNotFound)
+        ));
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+    #[test]
     fn literal_network_blocks() {
+        let local = vec!["127.0.0.0/8".to_string()];
+        for ip in ["::127.0.0.1", "::ffff:127.0.0.1", "64:ff9b::7f00:1"] {
+            assert!(denied(ip.parse().unwrap(), &local));
+        }
         let mut policy = PermissionPolicy::default();
         policy.http_domains.allowed =
             vec!["127.0.0.1".into(), "::1".into(), "::ffff:7f00:1".into()];
