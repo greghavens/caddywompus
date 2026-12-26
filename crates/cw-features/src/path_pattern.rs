@@ -493,7 +493,8 @@ pub struct PathPatternState {
 pub(crate) struct PathPlacement {
     path: crate::path_eval::PathEval,
     start: f64,
-    seed: (cw_math::Point3, cw_math::Vector3),
+    seed: cw_math::Point3,
+    origin: (cw_math::Point3, cw_math::Vector3),
     pivot: Option<cw_math::Point3>,
     step: f64,
     symmetric: bool,
@@ -502,7 +503,8 @@ impl PathPlacement {
     fn new(comp: &Component, state: &PathPatternState) -> Option<Self> {
         let path = crate::path_eval::PathEval::new(comp, &state.path)?;
         let start = state.start_point * path.total;
-        let seed = path.at(start)?;
+        let seed = path.at(start)?.0;
+        let origin = path.at(0.0)?;
         // Distance is a station measured from the selected end of the path.
         let mut step = if state.is_flip_direction {
             path.total - state.distance
@@ -527,12 +529,13 @@ impl PathPlacement {
                     }
                     _ => None,
                 })
-                .unwrap_or(seed.0)
+                .unwrap_or(seed)
         });
         Some(Self {
             path,
             start,
             seed,
+            origin,
             pivot,
             step,
             symmetric: state.is_symmetric,
@@ -549,11 +552,27 @@ impl PathPlacement {
             -(id.div_ceil(2) as f64)
         };
         let (point, tangent) = self.path.at(self.start + index * self.step)?;
-        let delta = point - self.seed.0;
+        let delta = point - self.seed;
         let Some(pivot) = self.pivot else {
             return Some(Matrix4::from_translation(delta));
         };
-        let mut m = Matrix4::rotate_to(self.seed.1, tangent, None).ok()?;
+        // The seed keeps the frame at the beginning of the path even
+        // when the start station moves. Arcs follow the radius vector,
+        // including stations on the tangent extensions.
+        let mut m = if let [segment] = self.path.segments.as_slice()
+            && let cw_geom::Curve3D::Arc(arc) = &segment.curve
+        {
+            let a = self.origin.0 - arc.center();
+            let b = point - arc.center();
+            let n = arc.normal();
+            Matrix4::rotation(
+                a.cross(b).dot(n).atan2(a.dot(b)),
+                n,
+                cw_math::Point3::ORIGIN,
+            )
+        } else {
+            Matrix4::rotate_to(self.origin.1, tangent, None).ok()?
+        };
         m.set_translation(delta + (pivot - m.transform_point(pivot)));
         Some(m)
     }
