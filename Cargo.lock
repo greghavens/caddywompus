@@ -2032,6 +2032,7 @@ dependencies = [
  "libloading 0.9.1",
  "pyo3",
  "pyo3-build-config",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "tempfile",
