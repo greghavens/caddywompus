@@ -2078,6 +2078,7 @@ dependencies = [
  "cw-geom",
  "cw-materials",
  "cw-math",
+ "cw-platform",
  "cw-render",
  "cw-textcmd",
  "cw-topology",
@@ -2333,6 +2334,15 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "cw-platform"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
+ "url",
 ]
 
 [[package]]
