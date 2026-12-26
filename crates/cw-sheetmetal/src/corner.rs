@@ -716,10 +716,19 @@ impl ComputeStep for CornerStep {
         if failures.is_empty()
             && data.closure_type == CornerClosureTypes::TwoBend
             && data.alignment == CornerClosureAlignmentTypes::SymmetricGap
-            && data.two_bend_shape == TwoBendReliefShapes::TrimToBend
+            && matches!(
+                data.two_bend_shape,
+                TwoBendReliefShapes::TrimToBend | TwoBendReliefShapes::Square
+            )
             && let (Some(a), Some(b)) = (data.dominant_edge, data.submissive_edge)
         {
-            return geometry::close_corner(bodies, a, b, data.gap);
+            return geometry::close_corner(
+                bodies,
+                a,
+                b,
+                data.gap,
+                (data.two_bend_shape == TwoBendReliefShapes::Square).then_some(data.two_bend_size),
+            );
         }
         match failures.as_slice() {
             [] => Ok(()),
@@ -2011,6 +2020,36 @@ mod tests {
                 failure::CORNER_SQUARE_RELIEF_TANGENT,
             ]))
         );
+    }
+
+    #[test]
+    fn square_relief_cuts_both_bends_and_the_adjoining_panels() {
+        for reverse in [false, true] {
+            let (timeline, mut features) = flanged_corner();
+            let (a, b) = corner_edges(&timeline);
+            let (a, b) = if reverse { (b, a) } else { (a, b) };
+            let mut input = features
+                .create_corner_closure_feature_input(Some(a), Some(b))
+                .unwrap();
+            input
+                .two_bend_corner_override_mut()
+                .unwrap()
+                .set_override(
+                    TwoBendReliefShapes::Square,
+                    Some(real(0.8)),
+                    TwoBendCornerOverridePlacements::Intersection,
+                )
+                .unwrap();
+            features.add(input).unwrap();
+            let body = crate::testing::body(&timeline);
+            assert!(
+                (body.volume() - 23.3619722278).abs() < 1e-8,
+                "{}",
+                body.volume()
+            );
+            assert!((body.flat_area() * body.thickness() - 23.2691058457).abs() < 1e-8);
+            assert_eq!(body.vertices().len(), 36);
+        }
     }
 
     #[test]
