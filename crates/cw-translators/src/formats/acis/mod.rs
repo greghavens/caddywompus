@@ -165,3 +165,70 @@ pub fn read_bodies(data: &[u8]) -> Result<Vec<BRepBody>> {
 
 #[cfg(test)]
 mod tests;
+
+/// Export a simulation snapshot with occurrence and geometry identifiers on the
+/// temporary records only. Each body has its own record graph, even when the same
+/// component is placed more than once.
+pub(crate) fn simulation_smt(bodies: &[BRepBody], paths: &[String]) -> Result<String> {
+    use model::{Field, Record};
+    let (header, mut records, target) = prepare(bodies, &SaveOptions::now(232))?;
+    let roots: Vec<_> = records
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| (r.name == "body").then_some(i))
+        .collect();
+    if roots.len() != paths.len() {
+        return Err(TranslatorError::invalid("missing occurrence path"));
+    }
+    let mut visited = vec![false; records.len()];
+    for (body, path) in roots.into_iter().zip(paths) {
+        let mut stack = vec![body];
+        while let Some(index) = stack.pop() {
+            if std::mem::replace(&mut visited[index], true) {
+                continue;
+            }
+            for field in &records[index].fields {
+                if let Field::Ptr(id) = field
+                    && *id >= 0
+                {
+                    stack.push(*id as usize);
+                }
+            }
+            if !matches!(
+                records[index].name.as_str(),
+                "body" | "face" | "edge" | "vertex"
+            ) {
+                continue;
+            }
+            let first = records.len() as i64;
+            records[index].fields[0] = Field::Ptr(first);
+            for (key, value, next, prev) in [
+                (
+                    "FUSION_GEOMETRY_ID",
+                    format!("{body}.{index}"),
+                    first + 1,
+                    -1,
+                ),
+                ("FUSION_OCCURRENCE_PATH", path.clone(), -1, first),
+            ] {
+                records.push(Record {
+                    name: "string_attrib-name_attrib-gen-attrib".into(),
+                    fields: vec![
+                        Field::Ptr(-1),
+                        Field::Int(-1),
+                        Field::Ptr(next),
+                        Field::Ptr(prev),
+                        Field::Ptr(index as i64),
+                        Field::Word("copy"),
+                        Field::Word("keep_all"),
+                        Field::Word("ignore"),
+                        Field::Word("copy"),
+                        Field::Str(key.into()),
+                        Field::Str(value),
+                    ],
+                });
+            }
+        }
+    }
+    Ok(text::encode(&header, &records, &target.end_marker(), true))
+}

@@ -729,3 +729,14 @@ fn a_cylinder_keeps_its_reference_direction() {
         }
     }
 }
+
+#[test]
+fn simulation_tags_remain_local_to_each_body() {
+    let data = simulation_smt(&[unit_box(), unit_box()], &["left".into(), "right".into()]).unwrap();
+    assert_eq!(data.matches("FUSION_GEOMETRY_ID").count(), 54);
+    assert_eq!(data.matches("FUSION_OCCURRENCE_PATH @4 left").count(), 27);
+    assert_eq!(data.matches("FUSION_OCCURRENCE_PATH @5 right").count(), 27);
+    let bodies = read_bodies(data.as_bytes()).unwrap();
+    assert_eq!(bodies.len(), 2);
+    assert!((volume(&bodies[0]) - 1.).abs() < 1e-8);
+}
