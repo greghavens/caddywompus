@@ -720,6 +720,8 @@ impl ComputeStep for CornerStep {
                 data.two_bend_shape,
                 TwoBendReliefShapes::TrimToBend
                     | TwoBendReliefShapes::Square
+                    | TwoBendReliefShapes::ArcWeld
+                    | TwoBendReliefShapes::LaserWeld
                     | TwoBendReliefShapes::LinearWeld
                     | TwoBendReliefShapes::Tear
             )
@@ -2053,6 +2055,60 @@ mod tests {
             );
             assert!((body.flat_area() * body.thickness() - 23.2691058457).abs() < 1e-8);
             assert_eq!(body.vertices().len(), 36);
+        }
+    }
+
+    #[test]
+    fn curved_weld_ends() {
+        for (shape, formed, developed) in [
+            (TwoBendReliefShapes::ArcWeld, 23.4018721122, 23.3079415229),
+            (TwoBendReliefShapes::LaserWeld, 23.395736189, 23.3018055998),
+        ] {
+            let (timeline, mut features) = flanged_corner();
+            let (a, b) = corner_edges(&timeline);
+            let mut input = features
+                .create_corner_closure_feature_input(Some(a), Some(b))
+                .unwrap();
+            input
+                .two_bend_corner_override_mut()
+                .unwrap()
+                .set_override(
+                    shape,
+                    Some(real(0.8)),
+                    TwoBendCornerOverridePlacements::Intersection,
+                )
+                .unwrap();
+            features.add(input).unwrap();
+            let body = crate::testing::body(&timeline);
+            assert_eq!(
+                [
+                    body.faces().len(),
+                    body.edges().len(),
+                    body.vertices().len()
+                ],
+                [23, 51, 30]
+            );
+            assert!(
+                (body.volume() - formed).abs() < 0.00015,
+                "{}",
+                body.volume()
+            );
+            let flat = geometry::flat_layout(&body, crate::testing::top_face(&timeline))
+                .unwrap()
+                .body;
+            assert_eq!(
+                [
+                    flat.faces().len(),
+                    flat.edges().len(),
+                    flat.vertices().len()
+                ],
+                [11, 31, 22]
+            );
+            assert!(
+                (flat.volume() - developed).abs() < 0.00004,
+                "{}",
+                flat.volume()
+            );
         }
     }
 

@@ -3331,6 +3331,85 @@ fn square_corner(
     Ok(())
 }
 
+/// The weld runs along the projection of the inner bend. At the common
+/// panel it terminates on a chord, or a semicircular laser relief.
+fn curved_weld(
+    body: &mut SheetBody,
+    sides: [(PanelEdge, f64); 2],
+    laser: bool,
+) -> Result<(), SheetMetalError> {
+    let fail = || SheetMetalError::Compute(failure::CORNER_NOT_ANALYSED);
+    let mut apex: Option<P2> = None;
+    let mut tips = [P2::new(0., 0.); 2];
+    for (i, (side, extension)) in sides.into_iter().enumerate() {
+        let (index, z, at_start) = corner_zone(body, side).ok_or_else(fail)?;
+        let setback = z.radius - extension;
+        if (z.angle.abs() - TAU / 4.).abs() > 1e-7
+            || setback <= EPS
+            || setback >= z.radius
+            || setback >= z.length - EPS
+        {
+            return Err(fail());
+        }
+        let corner = if at_start {
+            z.start
+        } else {
+            z.start.add(z.along.scale(z.length))
+        };
+        if !apex.get_or_insert(corner).near(corner) {
+            return Err(fail());
+        }
+        let tip = corner.sub(side.outward.scale(setback));
+        tips[i] = tip;
+        let Piece::Zone(z) = &mut body.pieces[index] else {
+            unreachable!()
+        };
+        if at_start {
+            z.start = tip;
+        }
+        z.length -= setback;
+        let end = usize::from(!at_start);
+        z.extensions[end] = z.radius;
+        z.weld_split[end] = (setback / z.radius).asin();
+    }
+    let corner = apex.ok_or_else(fail)?;
+    for piece in &mut body.pieces {
+        let Piece::Panel(p) = piece else { continue };
+        let outline = &mut p.loops[0];
+        let Some(i) = outline.iter().position(|s| s.end().near(corner)) else {
+            continue;
+        };
+        let j = (i + 1) % outline.len();
+        let (Seg::Line { a, .. }, Seg::Line { b, .. }) = (outline[i], outline[j]) else {
+            continue;
+        };
+        if !outline[i].nearest(tips[0]).near(tips[0]) {
+            tips.swap(0, 1);
+        }
+        let [u, v] = tips;
+        if !outline[i].nearest(u).near(u) || !outline[j].nearest(v).near(v) {
+            continue;
+        }
+        outline[i] = Seg::Line { a, b: u };
+        outline[j] = Seg::Line { a: v, b };
+        let cut = if laser {
+            let c = u.add(v).scale(0.5);
+            let d = u.sub(c);
+            Seg::Arc {
+                c,
+                r: d.len(),
+                start: d.y.atan2(d.x),
+                sweep: -TAU / 2.,
+            }
+        } else {
+            Seg::Line { a: u, b: v }
+        };
+        outline.insert(i + 1, cut);
+        return Ok(());
+    }
+    Err(fail())
+}
+
 /// Close perpendicular flange sides at their inner faces. At a symmetric
 /// corner the clearance runs along the diagonal between the two inner
 /// edges. A square relief also trims the adjoining bends.
@@ -3371,7 +3450,10 @@ pub(crate) fn close_corner(
             cut_back(&mut body, edge, edge.s0, edge.s1, -extension)?;
         }
     }
-    use crate::enums::TwoBendReliefShapes::{LinearWeld, Tear};
+    use crate::enums::TwoBendReliefShapes::{ArcWeld, LaserWeld, LinearWeld, Tear};
+    if matches!(relief, ArcWeld | LaserWeld) {
+        curved_weld(&mut body, [(a, da), (b, db)], relief == LaserWeld)?;
+    }
     if matches!(relief, Tear | LinearWeld) {
         for (side, extension, across) in [(a, da, db), (b, db, da)] {
             let (index, z, at_start) = corner_zone(&body, side)
