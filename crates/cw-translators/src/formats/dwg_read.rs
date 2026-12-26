@@ -198,6 +198,178 @@ fn sections(file: &[u8]) -> Option<BTreeMap<String, Vec<u8>>> {
     Some(out)
 }
 
+use super::{cad::CadVersion, dwg::crc16};
+use crate::error::{FileErrorCode, Result, TranslatorError};
+
+/// A drawing database with each object indexed by its persistent handle.
+#[derive(Debug)]
+pub struct DwgDocument {
+    /// File release.
+    pub version: CadVersion,
+    /// Object records including custom classes, keyed by handle.
+    pub objects: BTreeMap<u64, DwgObject>,
+    /// File header variable section, including its framing.
+    pub header: Vec<u8>,
+    /// Class definitions, including their framing.
+    pub classes: Vec<u8>,
+}
+
+/// One database record. Unknown classes retain their data and references.
+#[derive(Debug)]
+pub struct DwgObject {
+    /// Fixed type code or custom class number.
+    pub type_code: u16,
+    /// Record bytes beginning at the object type.
+    pub body: Vec<u8>,
+    /// Bit offset to the stream of object references.
+    pub handle_start: usize,
+}
+
+struct Bits<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+impl Bits<'_> {
+    fn bits(&mut self, n: usize) -> Option<u64> {
+        let mut x = 0;
+        for _ in 0..n {
+            x = (x << 1) | u64::from((self.data.get(self.pos / 8)? >> (7 - self.pos % 8)) & 1);
+            self.pos += 1;
+        }
+        Some(x)
+    }
+    fn little(&mut self, n: usize) -> Option<u64> {
+        let mut x = 0;
+        for i in 0..n {
+            x |= self.bits(8)? << (8 * i);
+        }
+        Some(x)
+    }
+    fn handle(&mut self) -> Option<(u64, u64)> {
+        let code = self.bits(4)?;
+        let len = self.bits(4)? as usize;
+        if len > 8 {
+            return None;
+        }
+        Some((code, self.bits(len * 8)?))
+    }
+    fn object_type(&mut self) -> Option<u16> {
+        Some(match self.bits(2)? {
+            0 => self.bits(8)? as u16,
+            1 => self.bits(8)? as u16 + 0x1f0,
+            _ => self.little(2)? as u16,
+        })
+    }
+}
+
+fn modular(input: &mut &[u8], signed: bool) -> Option<i64> {
+    let mut value = 0i64;
+    for shift in (0..63).step_by(7) {
+        let b = byte(input)? as i64;
+        if b < 128 {
+            if signed && b & 64 != 0 {
+                return Some(-(value | ((b & 63) << shift)));
+            }
+            return Some(value | (b << shift));
+        }
+        value |= (b & 127) << shift;
+    }
+    None
+}
+
+fn object(src: &[u8], handle: u64, budget: &mut usize) -> Option<DwgObject> {
+    let mut input = src;
+    let mut size = 0usize;
+    for shift in [0, 15, 30] {
+        let part = u16::from_le_bytes(take(&mut input, 2)?.try_into().ok()?);
+        size |= usize::from(part & 0x7fff) << shift;
+        if part < 0x8000 {
+            break;
+        }
+        if shift == 30 {
+            return None;
+        }
+    }
+    let handle_bits = usize::try_from(modular(&mut input, false)?).ok()?;
+    let body = take(&mut input, size)?;
+    *budget = budget.checked_sub(size)?;
+    let crc = crc16(0xc0c1, &src[..src.len() - input.len()]);
+    if crc != u16::from_le_bytes(*input.first_chunk::<2>()?) {
+        return None;
+    }
+    let handle_start = size.checked_mul(8)?.checked_sub(handle_bits)?;
+    let mut bits = Bits { data: body, pos: 0 };
+    let type_code = bits.object_type()?;
+    if bits.handle()? != (0, handle) || bits.pos > handle_start {
+        return None;
+    }
+    Some(DwgObject {
+        type_code,
+        body: body.to_vec(),
+        handle_start,
+    })
+}
+
+fn records(mut map: &[u8], data: &[u8]) -> Option<BTreeMap<u64, DwgObject>> {
+    let mut objects = BTreeMap::new();
+    let mut budget = data.len();
+    loop {
+        let size = usize::from(u16::from_be_bytes(*map.first_chunk::<2>()?));
+        let run = take(&mut map, size)?;
+        if crc16(0xc0c1, run) != u16::from_be_bytes(take(&mut map, 2)?.try_into().ok()?) {
+            return None;
+        }
+        if size == 2 {
+            return Some(objects);
+        }
+        let mut entries = run.get(2..)?;
+        let (mut handle, mut offset) = (0u64, 0i64);
+        while !entries.is_empty() {
+            handle = handle.checked_add(modular(&mut entries, false)? as u64)?;
+            offset = offset.checked_add(modular(&mut entries, true)?)?;
+            let obj = object(
+                data.get(usize::try_from(offset).ok()?..)?,
+                handle,
+                &mut budget,
+            )?;
+            if objects.insert(handle, obj).is_some() {
+                return None;
+            }
+        }
+    }
+}
+
+/// Read a 2010, 2013 or 2018 DWG drawing or template.
+///
+/// # Errors
+/// Unsupported release, missing sections, invalid page or object data.
+pub fn read_dwg(file: &[u8]) -> Result<DwgDocument> {
+    let invalid = || TranslatorError::file(FileErrorCode::InvalidFile, "invalid DWG database");
+    let version = match file.get(..6).ok_or_else(invalid)? {
+        b"AC1024" => CadVersion::R2010,
+        b"AC1027" => CadVersion::R2013,
+        b"AC1032" => CadVersion::R2018,
+        _ => {
+            return Err(TranslatorError::file(
+                FileErrorCode::VersionNotSupported,
+                "unsupported DWG release",
+            ));
+        }
+    };
+    let mut s = sections(file).ok_or_else(invalid)?;
+    let objects = records(
+        s.get("AcDb:Handles").ok_or_else(invalid)?,
+        s.get("AcDb:AcDbObjects").ok_or_else(invalid)?,
+    )
+    .ok_or_else(invalid)?;
+    Ok(DwgDocument {
+        version,
+        objects,
+        header: s.remove("AcDb:Header").ok_or_else(invalid)?,
+        classes: s.remove("AcDb:Classes").ok_or_else(invalid)?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,14 +382,14 @@ mod tests {
     fn paged_databases() {
         for v in [CadVersion::R2010, CadVersion::R2013, CadVersion::R2018] {
             let file = write_dwg(&CadDatabase::new(), v).unwrap();
-            assert_eq!(sections(&file).unwrap().len(), 4);
+            assert!(!read_dwg(&file).unwrap().objects.is_empty());
             for i in (0..file.len()).step_by(137) {
                 assert!(sections(&file[..i]).is_none());
             }
         }
         if let Some(path) = std::env::var_os("CW_DWG_SAMPLE") {
             let file = std::fs::read(path).unwrap();
-            assert_eq!(sections(&file).unwrap().len(), 4);
+            assert!(!read_dwg(&file).unwrap().objects.is_empty());
         }
     }
 }
