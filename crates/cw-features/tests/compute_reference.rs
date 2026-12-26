@@ -2711,3 +2711,146 @@ mod extend {
         );
     }
 }
+
+mod path_pattern {
+    use super::*;
+    use cw_features::{
+        Path, PathEntity, PathPatternEntity, PathPatternFeature, PathPatternFeatureInput,
+        PathPatternFeatures, PatternDistanceType, ValueInput, add_path_pattern,
+    };
+    use cw_geom::{Arc3D, Curve3D, Line3D};
+
+    fn line(a: Point3, b: Point3) -> Curve3D {
+        Curve3D::Line(Line3D::create(a, b).unwrap())
+    }
+
+    fn fixture(curves: Vec<Curve3D>, count: f64) -> (Component, PathPatternFeatureInput) {
+        let mut c = Component::new();
+        c.register_body_geometry(BodyId::new(0), block([-0.5, -0.5, 0.], [0.5, 0.5, 1.]));
+        let path = Path::from_entities(
+            curves
+                .into_iter()
+                .map(|curve| PathEntity::SketchCurve(c.add_sketch_curve(curve)))
+                .collect(),
+        );
+        let input = PathPatternFeatures::create_input(
+            &c,
+            vec![PathPatternEntity::BRepBody(BodyId::new(0))],
+            path,
+            ValueInput::Real(count),
+            ValueInput::Real(2.),
+            PatternDistanceType::SpacingPatternDistanceType,
+        )
+        .unwrap();
+        (c, input)
+    }
+
+    #[track_caller]
+    fn centers(c: &Component, xy: &[[f64; 2]]) {
+        let geometry = c.resolved_body_geometries();
+        assert_eq!(geometry.len(), xy.len());
+        for ((_, b), [x, y]) in geometry.into_iter().zip(xy) {
+            let p = b.bounding_box().center();
+            assert!(
+                (p - Point3::new(*x, *y, 0.5)).length() < TOL,
+                "{p:?} expected {x} {y}"
+            );
+            check(&measure(b).unwrap(), true, 1., 6., [6, 12, 8]);
+        }
+    }
+
+    #[test]
+    fn symmetric_copies_rebuild_after_suppression_flip_and_parameter_edits() {
+        let (mut c, mut input) = fixture(vec![line(Point3::ORIGIN, Point3::new(10., 0., 0.))], 4.);
+        input.set_start_point(0.5).unwrap();
+        input.set_is_symmetric(true);
+        let id = add_path_pattern(&mut c, &input).unwrap();
+        centers(&c, &[[0., 0.], [3., 0.], [-3., 0.], [6., 0.]]);
+        c.roll_to(id).unwrap();
+        PathPatternFeature::set_element_suppressed(&mut c, id, 1, true).unwrap();
+        PathPatternFeature::set_is_flip_direction(&mut c, id, true).unwrap();
+        centers(&c, &[[0., 0.], [3., 0.], [-6., 0.]]);
+        let params = c.path_pattern_state(id).unwrap().param_ids().to_vec();
+        let units = c.document_units().clone();
+        c.set_parameter_expression(params[0], "3", &units).unwrap();
+        c.set_parameter_expression(params[1], "4 cm", &units)
+            .unwrap();
+        centers(&c, &[[0., 0.], [1., 0.]]);
+    }
+
+    #[test]
+    fn extent_traverses_a_reversed_second_segment() {
+        let corner = Point3::new(4., 0., 0.);
+        let (mut c, mut input) = fixture(
+            vec![
+                line(Point3::ORIGIN, corner),
+                line(Point3::new(4., 4., 0.), corner),
+            ],
+            3.,
+        );
+        input.set_distance(&c, ValueInput::Real(8.)).unwrap();
+        input
+            .set_pattern_distance_type(PatternDistanceType::ExtentPatternDistanceType)
+            .unwrap();
+        add_path_pattern(&mut c, &input).unwrap();
+        centers(&c, &[[0., 0.], [4., 0.], [4., 4.]]);
+    }
+
+    #[test]
+    fn arc_copies_use_the_original_frame_and_extend_along_the_tangent() {
+        let arc = Arc3D::create_by_center(
+            Point3::new(0., 5., 0.),
+            Vector3::Z,
+            -Vector3::Y,
+            5.,
+            0.,
+            std::f64::consts::FRAC_PI_2,
+        )
+        .unwrap();
+        let (mut c, mut input) = fixture(vec![Curve3D::Arc(arc)], 3.);
+        input.set_is_orientation_along_path(true);
+        input.set_start_point(0.5).unwrap();
+        let id = add_path_pattern(&mut c, &input).unwrap();
+        centers(
+            &c,
+            &[
+                [0., 0.],
+                [-1.588442194389, -1.069771064082],
+                [-3.462527317318, -1.463933069458],
+            ],
+        );
+        let elements = || {
+            PathPatternFeatures::new(&c)
+                .item(0)
+                .unwrap()
+                .pattern_elements()
+                .unwrap()
+        };
+        let first = elements().item(1).unwrap().transform().unwrap();
+        assert_eq!(Some(first), elements().by_id(1).unwrap().transform());
+        assert!(
+            (first.transform_vector(Vector3::Y)
+                - Vector3::new(-0.389418342309, 0.921060994003, 0.))
+            .length()
+                < TOL
+        );
+        c.roll_to(id).unwrap();
+        PathPatternFeature::set_start_point(&mut c, id, 0.).unwrap();
+        PathPatternFeature::set_is_symmetric(&mut c, id, true).unwrap();
+        centers(&c, &[[0., 0.], [-2., 0.], [1.947091711543, 0.394695029986]]);
+        let first = PathPatternFeatures::new(&c)
+            .item(0)
+            .unwrap()
+            .pattern_elements()
+            .unwrap()
+            .iter()
+            .nth(1)
+            .unwrap()
+            .transform()
+            .unwrap();
+        assert!(
+            (first.transform_vector(Vector3::Y) - Vector3::new(2., 5., 0.).normalized()).length()
+                < TOL
+        );
+    }
+}
