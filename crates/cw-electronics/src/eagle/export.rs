@@ -138,6 +138,9 @@ fn layers(e: &mut Element, legacy: bool) {
             layer.set_attr("number", "16")
         }
         if legacy && matches!(n, 2..=15 | 18 | 20 | 29 | 30 | 49 | 50) {
+            if n == 49 && layer.attr("name") == Some("ReferenceLC") {
+                layer.set_attr("name", "Reference")
+            }
             layer.set_attr("color", palette_index(n).to_string());
             layer.set_attr(
                 "fill",
@@ -329,6 +332,156 @@ fn drill_table(board: &Element) -> Element {
     }
     table
 }
+fn angle(e: &Element) -> f64 {
+    e.attr("rot")
+        .and_then(|r| r.split_once('R'))
+        .and_then(|(_, angle)| angle.parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+        .unwrap_or(0.)
+}
+fn coord(e: &Element, k: &str) -> f64 {
+    e.attr(k).and_then(mm_text_to_units).unwrap_or_default() as f64
+}
+fn place_labels(item: &mut Element, shape: &Element) {
+    use super::number::units_to_mm_text;
+    let rotation = angle(item);
+    let (s, c) = rotation.to_radians().sin_cos();
+    let mirror = item.attr("rot").is_some_and(|r| r.contains('M'));
+    let sign = if mirror { -1. } else { 1. };
+    item.set_attr("smashed", "yes");
+    for t in shape.children_named("text") {
+        let text = t.text();
+        let Some(name) = text.strip_prefix('>') else {
+            continue;
+        };
+        if !matches!(name, "NAME" | "VALUE")
+            || item
+                .children_named("attribute")
+                .any(|v| v.attr("name") == Some(name))
+        {
+            continue;
+        }
+        let (x, y) = (coord(t, "x"), coord(t, "y"));
+        let mut label = Element::new("attribute")
+            .with_attr("name", name)
+            .with_attr(
+                "x",
+                units_to_mm_text((coord(item, "x") + sign * (c * x - s * y)).round() as i32),
+            )
+            .with_attr(
+                "y",
+                units_to_mm_text((coord(item, "y") + s * x + c * y).round() as i32),
+            );
+        for (k, v) in &t.attrs {
+            if matches!(k.as_str(), "x" | "y" | "rot") {
+                continue;
+            }
+            if k == "layer"
+                && mirror
+                && let Ok(n @ 21..=42) = v.parse::<usize>()
+            {
+                label.set_attr(k, if n % 2 == 1 { n + 1 } else { n - 1 }.to_string());
+            } else {
+                label.set_attr(k, v)
+            }
+        }
+        let own = t.attr("rot").unwrap_or("");
+        let reflected = mirror ^ own.contains('M');
+        let degrees = (angle(t)
+            + if own.contains('M') {
+                -rotation
+            } else {
+                rotation
+            })
+        .rem_euclid(360.);
+        let spin = own.contains('S');
+        if degrees != 0. || reflected || spin {
+            label.set_attr(
+                "rot",
+                format!(
+                    "{}{}R{degrees}",
+                    if spin { "S" } else { "" },
+                    if reflected { "M" } else { "" }
+                ),
+            );
+        }
+        item.children.push(Node::Element(label));
+    }
+}
+fn legacy_labels(source: &Element, target: &mut Element) {
+    let Some(libs) = source.child("libraries") else {
+        return;
+    };
+    let mut packages = BTreeMap::new();
+    let mut gates = BTreeMap::new();
+    let mut parts = BTreeMap::new();
+    for lib in libs.children_named("library") {
+        let key = lib.attr("name");
+        if let Some(list) = lib.child("packages") {
+            for package in list.children_named("package") {
+                packages.insert((key, package.attr("name")), package);
+            }
+        }
+        if let (Some(symbols), Some(sets)) = (lib.child("symbols"), lib.child("devicesets")) {
+            let symbols: BTreeMap<_, _> = symbols
+                .children_named("symbol")
+                .map(|v| (v.attr("name"), v))
+                .collect();
+            for set in sets.children_named("deviceset") {
+                if let Some(list) = set.child("gates") {
+                    for gate in list.children_named("gate") {
+                        if let Some(&symbol) = symbols.get(&gate.attr("symbol")) {
+                            gates.insert((key, set.attr("name"), gate.attr("name")), symbol);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(list) = source.child("parts") {
+        for part in list.children_named("part") {
+            parts.insert(
+                part.attr("name"),
+                (part.attr("library"), part.attr("deviceset")),
+            );
+        }
+    }
+    if let Some(list) = target.child_mut("elements") {
+        for item in list.elements_mut() {
+            if item.attr("smashed") != Some("yes")
+                && let Some(&pkg) = packages.get(&(item.attr("library"), item.attr("package")))
+            {
+                place_labels(item, pkg)
+            }
+        }
+    }
+    if let Some(sheets) = target.child_mut("sheets") {
+        for sheet in sheets.elements_mut() {
+            if let Some(list) = sheet.child_mut("instances") {
+                for item in list.elements_mut() {
+                    if item.attr("smashed") != Some("yes")
+                        && let Some(&(lib, set)) = parts.get(&item.attr("part"))
+                        && let Some(&symbol) = gates.get(&(lib, set, item.attr("gate")))
+                    {
+                        place_labels(item, symbol)
+                    }
+                }
+            }
+        }
+    }
+    if let Some(signals) = target.child_mut("signals") {
+        for signal in signals.elements_mut() {
+            for p in signal.elements_mut().filter(|v| v.name == "polygon") {
+                if p.attr("spacing").is_none() {
+                    p.set_attr("spacing", "1.27")
+                }
+                if p.attr("thermals").is_none() {
+                    p.set_attr("thermals", "yes")
+                }
+            }
+        }
+    }
+}
 fn converted(src: &EagleFile, kind: DrawingKind) -> Result<XmlDocument, EcadError> {
     let mut doc = XmlDocument::new(src.doc.root.clone());
     doc.root.set_attr("version", "9.7.0");
@@ -342,6 +495,12 @@ fn converted(src: &EagleFile, kind: DrawingKind) -> Result<XmlDocument, EcadErro
         .next()
         .and_then(|v| v.parse::<u32>().ok())
         .is_some_and(|v| v < 8);
+    if legacy
+        && let Some(source) = src.board().or_else(|| src.schematic())
+        && let Some(target) = d.child_mut(&source.name)
+    {
+        legacy_labels(source, target)
+    }
     if let Some(l) = d.child_mut("layers") {
         layers(l, legacy)
     }
