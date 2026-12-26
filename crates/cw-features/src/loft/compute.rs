@@ -321,6 +321,14 @@ pub(super) fn plan(
             && n.cross(*l).length() < 1e-8
             && (*m - *a).dot(*n) * (*b - *m).dot(*n) > 1e-14 =>
         {
+            // The quadratic height must travel in one direction. A reversal
+            // folds the skin back over a cap. The radius must also stay
+            // positive, including between the supplied sections.
+            let mid = control(*a, *m, *b);
+            let radial_control = 2. * t - 0.5 * (r + s);
+            if (mid - *a).dot(*n) * (*b - mid).dot(*n) < 0. || radial_control <= -(r * s).sqrt() {
+                return Ok(None);
+            }
             circular_patch(*n, (*a, *r), Some((*m, *t)), (*b, *s), solid)?
         }
         _ => return Ok(None),

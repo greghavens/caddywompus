@@ -3472,6 +3472,19 @@ mod loft_compute {
     }
 
     #[test]
+    fn round_loft_follows_the_offset_middle_circle() {
+        let center = Point3::new(1., 0., 1.);
+        let middle = ProfileGeometry {
+            origin: center,
+            normal: Vector3::Z,
+            shape: ProfileShape::Circle { center, radius: 1. },
+        };
+        let c = loft(vec![circle(0., 1.), middle, circle(2., 1.)], true, false);
+        // x(t)=4t(1-t), z(t)=2t. Integrate hypot(2, x'(t) cos(theta)).
+        check_patch(&bodies(&c)[0].1, 2. * PI, 22.064524864724408, [3, 3, 2]);
+    }
+
+    #[test]
     fn three_round_sections() {
         let c = loft(
             vec![circle(0., 1.), circle(1., 2.), circle(2., 1.)],
