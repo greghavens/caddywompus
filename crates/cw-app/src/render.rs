@@ -154,6 +154,53 @@ mod tests {
     use cw_render::host::FixedView;
 
     #[test]
+    fn local_job_uses_each_occurrences_placement_and_visibility() {
+        use cw_design::types::{Entity, translation};
+        for hidden in [false, true] {
+            let mut design = Design::new_parametric();
+            let root = design.root_component_key();
+            let first = design
+                .add_new_component(root, translation(5., 0., 0.))
+                .unwrap();
+            design.activate_occurrence(first).unwrap();
+            design
+                .add_primitive(
+                    PrimitiveShape::Box,
+                    SketchPlane::XY,
+                    &["2 cm", "2 cm", "1 cm"],
+                    BodyOperation::NewBody.api_value(),
+                )
+                .unwrap();
+            design.activate_root_component().unwrap();
+            let component = design.occurrence_component(first).unwrap();
+            design
+                .add_existing_component(root, component, translation(0., 9., 0.))
+                .unwrap();
+            design.set_occurrence_light_bulb(first, false).unwrap();
+            let key = design.component_bodies(component).unwrap()[0];
+            if hidden {
+                design
+                    .set_light_bulb_on(&[Entity::Body(key)], false)
+                    .unwrap();
+            }
+            let original = design.solid_bodies()[0].bounding_box();
+            let mut docs = Documents::new();
+            docs.add(design);
+            let doc = docs.active().unwrap();
+            let snapshot = doc.render_bodies().unwrap();
+            if hidden {
+                assert!(snapshot.is_empty());
+            } else {
+                assert_eq!(snapshot.len(), 1);
+                let placed = snapshot[0].0.bounding_box();
+                assert_eq!(placed.min.x, original.min.x);
+                assert_eq!(placed.min.y, original.min.y + 9.);
+                assert_eq!(doc.design().solid_bodies()[0].bounding_box(), original);
+            }
+        }
+    }
+
+    #[test]
     fn local_job_owns_its_scene_after_the_document_closes() {
         let dir = tempfile::tempdir().unwrap();
         let mut docs = Documents::new();
