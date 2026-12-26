@@ -3073,6 +3073,21 @@ mod sweep_compute {
         let twist = c.sweep_state(id).unwrap().twist_angle();
         let units = c.document_units().clone();
         c.set_parameter_expression(twist, "90 deg", &units).unwrap();
+        use cw_math::eval::CurveEvaluator;
+        let body = c.resolved_body_geometries()[0].1;
+        let mut corners = 0;
+        for edge in &body.topology().parts().edges {
+            if let Some(curve @ Curve3D::Nurbs(_)) = &edge.curve {
+                let a = curve.evaluate(0., 0).unwrap().point;
+                let mid = curve.evaluate(0.5, 0).unwrap().point;
+                let end = curve.evaluate(1., 0).unwrap().point;
+                let k = std::f64::consts::FRAC_1_SQRT_2;
+                assert!((mid - Point3::new((a.x - a.y) * k, (a.x + a.y) * k, 1.5)).length() < 1e-9);
+                assert!((end - Point3::new(-a.y, a.x, 3.)).length() < 1e-9);
+                corners += 1;
+            }
+        }
+        assert_eq!(corners, 4);
         let m = bodies(&c)[0].1;
         assert_eq!([m.faces, m.edges, m.vertices], [6, 12, 8]);
         assert!(m.is_solid && (m.volume - 3.).abs() < 1e-6, "{m:?}");

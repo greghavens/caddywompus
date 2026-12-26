@@ -789,7 +789,9 @@ Sweeps resolve straight and mitered polygon sections and circular turns.
 Circular, square and triangular pipes support hollow walls, partial lengths,
 bends and full circles. Polygon sections also follow open mitered polylines.
 Section orientation and wall offsets need reference checks for polygon pipes.
-Guided, twisted and tapered sweeps remain open.
+Straight sweeps support one-sided taper and twist on perpendicular closed
+polygons and taper on circles. Twisted rails use polynomial spans of at
+most a quarter turn. Guided and curved-path variants remain open.
 
 See `tests/compute_reference.rs` and `unresolved_paths_leave_sweep_and_pipe_without_geometry`.
 
