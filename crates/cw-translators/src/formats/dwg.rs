@@ -422,7 +422,7 @@ const fn crc16_table() -> [u16; 256] {
 static CRC16: [u16; 256] = crc16_table();
 
 /// The 16-bit CRC of objects and sections (the spec's "8-bit CRC").
-fn crc16(mut crc: u16, data: &[u8]) -> u16 {
+pub(super) fn crc16(mut crc: u16, data: &[u8]) -> u16 {
     for &b in data {
         crc = (crc >> 8) ^ CRC16[usize::from(b ^ crc as u8)];
     }
@@ -430,7 +430,7 @@ fn crc16(mut crc: u16, data: &[u8]) -> u16 {
 }
 
 /// The checksum of release 2004 page headers and page data.
-fn page_checksum(seed: u32, data: &[u8]) -> u32 {
+pub(super) fn page_checksum(seed: u32, data: &[u8]) -> u32 {
     let mut sum1 = u64::from(seed & 0xffff);
     let mut sum2 = u64::from(seed >> 16);
     for chunk in data.chunks(0x15b0) {
@@ -4322,7 +4322,7 @@ fn header_section(p: &Plan) -> Vec<u8> {
 }
 
 /// The byte sequence release 2004 masks its file header with and fills gaps from.
-fn magic_sequence(n: usize) -> Vec<u8> {
+pub(super) fn magic_sequence(n: usize) -> Vec<u8> {
     let mut seed: u32 = 1;
     (0..n)
         .map(|_| {

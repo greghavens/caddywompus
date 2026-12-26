@@ -6,6 +6,7 @@ pub mod construct;
 pub mod drawing;
 pub mod drawing_cad;
 pub mod dwg;
+pub mod dwg_read;
 pub mod dxf;
 pub mod exchange;
 pub mod export2d;
