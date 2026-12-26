@@ -27,7 +27,9 @@
 
 mod compiler;
 mod files;
+mod web;
 use files::native_file;
+use web::{decode, encode, url};
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -45,7 +47,13 @@ use crate::typescript::{
     ScriptException, builtin_module, global_atob, global_btoa, namespace_atob, namespace_btoa,
 };
 
-const PRELUDE: &str = include_str!("prelude.js");
+const PRELUDE: &str = concat!(
+    "((...args)=>{(",
+    include_str!("web.js"),
+    ")(args[0]);return (",
+    include_str!("prelude.js"),
+    ")(...args);})"
+);
 const NAMESPACES: [&str; 7] = [
     "core", "fusion", "cam", "volume", "sim", "electron", "drawing",
 ];
@@ -113,6 +121,7 @@ fn isolate() -> &'static mut v8::OwnedIsolate {
 
 /// What the natives of one program reach.
 struct ProgramState {
+    decoders: RefCell<HashMap<u32, encoding_rs::Decoder>>,
     files: files::Files,
     output: Rc<compiler::Output>,
     entry: PathBuf,
@@ -1106,6 +1115,7 @@ impl ModuleLoader for JavaScriptLoader {
         let entry = normalize(program.entry.path());
         Some(Box::new(JavaScriptProgram {
             state: Rc::new(ProgramState {
+                decoders: RefCell::default(),
                 files: files::Files::new(entry.parent().unwrap_or(Path::new("."))),
                 output: Rc::new(compiler::compile(&entry)),
                 entry,
@@ -1144,6 +1154,7 @@ impl JavaScriptProgram {
 
         let native = v8::Object::new(scope);
         install_natives!(scope, native,
+            "encode"=>encode, "decode"=>decode, "url"=>url,
             "file" => native_file,
             "schema" => native_schema,
             "get" => native_get,
