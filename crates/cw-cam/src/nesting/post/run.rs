@@ -447,4 +447,16 @@ mod tests {
         });
         assert!(out.is_ok(), "{out:?}");
     }
+
+    #[test]
+    fn infeed_uses_board_dimensions_in_micrometres() {
+        let mut result = sheet();
+        result.upper = (254., 127., 2.);
+        result.thickness = 1.2346;
+        let data = result.saw_infeed("job").unwrap();
+        assert!(data.contains("BoardColumnsize=00254000\r\n"));
+        assert!(data.contains("BoardRowsize=00127000\r\n"));
+        assert!(data.contains("Boardthickness=00001235\r\n"));
+        assert!(result.saw_infeed("bad\nname").is_err());
+    }
 }
