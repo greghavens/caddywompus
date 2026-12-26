@@ -2081,6 +2081,15 @@ mod tests {
             ],
             [22, 44, 24]
         );
+        let sides: Vec<_> = body
+            .faces()
+            .into_iter()
+            .filter(|&f| matches!(body.face_surface(f), Some(cw_geom::Surface::Nurbs(_))))
+            .collect();
+        assert_eq!(sides.len(), 2);
+        for side in sides {
+            assert!((body.face_area(side).unwrap() - 0.1484396234).abs() < 1e-9);
+        }
         // The developed cut is a straight diagonal. The recorded spline fit
         // differs slightly in the integrated volume of the two bend ends.
         assert!(

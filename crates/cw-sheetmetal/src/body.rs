@@ -2182,6 +2182,29 @@ fn generate(body: &SheetBody) -> Result<Built, BuildError> {
         }
     }
 
+    // Integrate the length of a bend-end cut over the stock thickness.
+    // At radius r the cut advances by ds along the axis and r*dphi around it.
+    let cut_area = |&k: &usize| {
+        let edge = &segs[k];
+        if let Piece::Zone(z) = &body.pieces[edge.piece]
+            && z.is_bent()
+        {
+            let (u, v) = z.local(edge.seg.start());
+            let (x, y) = z.local(edge.seg.end());
+            let ds = (v - y).abs();
+            let angle = z.angle.abs() * (u - x).abs() / z.width;
+            if angle > 1e-10 {
+                if ds < EPS {
+                    return angle * (z.radius + t * 0.5) * t;
+                }
+                let primitive = |r: f64| {
+                    0.5 * (r * ds.hypot(angle * r) + ds * ds / angle * (angle * r / ds).asinh())
+                };
+                return primitive(z.radius + t) - primitive(z.radius);
+            }
+        }
+        edge.seg.length() * t
+    };
     // Side faces: the outline segments, in runs that share one surface.
     let free: Vec<usize> = (0..segs.len())
         .filter(|&k| segs[k].partner.is_none())
@@ -2210,7 +2233,7 @@ fn generate(body: &SheetBody) -> Result<Built, BuildError> {
             g.faces.push(FaceInfo {
                 kind: FaceKind::Side,
                 pieces: outline.iter().map(|&k| segs[k].piece).collect(),
-                area: outline.iter().map(|&k| segs[k].seg.length()).sum::<f64>() * t,
+                area: outline.iter().map(cut_area).sum::<f64>(),
                 normal,
                 surface,
             });
@@ -2236,7 +2259,7 @@ fn generate(body: &SheetBody) -> Result<Built, BuildError> {
             g.faces.push(FaceInfo {
                 kind: FaceKind::Side,
                 pieces: run.iter().map(|&k| segs[k].piece).collect(),
-                area: run.iter().map(|&k| segs[k].seg.length()).sum::<f64>() * t,
+                area: run.iter().map(cut_area).sum::<f64>(),
                 normal,
                 surface,
             });
