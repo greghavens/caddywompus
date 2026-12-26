@@ -36,6 +36,7 @@
 //! `ConstructionPointId`) are opaque handles defined here (the `PlaneId`
 //! precedent, extent.rs): cw-features does not depend on the sketch crates.
 
+mod compute;
 use crate::component::{Component, ComponentId};
 use crate::error::{FeatureError, record_feature_error};
 use crate::extent::ValueInput;
@@ -1875,24 +1876,29 @@ impl<'a> LoftFeature<'a> {
         Some(LoftCenterLineOrRails::new(self.comp, self.feature))
     }
 
-    /// `startFace` (§14.6): the cap face at the first section. Null when the
-    /// loft has no caps — pending the compute layer, so null here.
+    /// The first cap, absent on sheets and pointed starts.
     #[must_use]
-    pub const fn start_face(&self) -> Option<FaceId> {
-        None
+    pub fn start_face(&self) -> Option<FaceId> {
+        self.comp
+            .computed(self.feature)?
+            .start_faces
+            .first()
+            .copied()
     }
 
-    /// `endFace` (§14.6): the cap face at the last section. Null when the loft
-    /// has no caps — pending the compute layer, so null here.
+    /// The last cap, absent on sheets and pointed ends.
     #[must_use]
-    pub const fn end_face(&self) -> Option<FaceId> {
-        None
+    pub fn end_face(&self) -> Option<FaceId> {
+        self.comp.computed(self.feature)?.end_faces.first().copied()
     }
 
-    /// `sideFaces` (§14.6): pending the compute layer, so empty here.
+    /// Faces connecting the sections.
     #[must_use]
     pub fn side_faces(&self) -> Vec<FaceId> {
-        Vec::new()
+        self.comp
+            .computed(self.feature)
+            .map(|c| c.side_faces.clone())
+            .unwrap_or_default()
     }
 
     /// `operation` (§14.6).
@@ -2168,6 +2174,9 @@ fn create_loft(comp: &mut Component, input: &LoftFeatureInput) -> Result<Feature
         "End Weight",
         "End TakeOff Angle",
     ));
+    let mut state = LoftState::new(input);
+    let inputs = crate::body_ops::InputSnapshot::capture_all(comp);
+    let planned = compute::plan(comp, &inputs, &state)?;
     let id = comp.add_feature_with_roles(FeatureClass::Loft, &[]);
     let mut param_ids = Vec::with_capacity(wanted.len());
     for (role, value) in wanted {
@@ -2181,11 +2190,13 @@ fn create_loft(comp: &mut Component, input: &LoftFeatureInput) -> Result<Feature
         ));
     };
     feature.param_ids.extend(param_ids.iter().copied());
+    crate::body_ops::apply_planned(comp, id, planned)?;
+    compute::faces(comp, id, &state);
     // The state is stored on parametric designs only (the §6.3 state pattern).
     if comp.is_parametric_component() {
-        let mut state = LoftState::new(input);
         state.set_param_ids(param_ids);
         comp.set_loft_state(id, state);
+        comp.set_feature_inputs(id, inputs);
     }
     Ok(id)
 }
@@ -2198,6 +2209,11 @@ fn mark_recompute(comp: &mut Component, id: FeatureId) {
     if let Some(f) = comp.feature_mut(id) {
         f.recompute_pending = true;
     }
+    let Some(state) = comp.loft_state(id).cloned() else {
+        return;
+    };
+    crate::body_ops::recompute_with(comp, id, |comp, inputs| compute::plan(comp, inputs, &state));
+    compute::faces(comp, id, &state);
 }
 
 #[cfg(test)]
