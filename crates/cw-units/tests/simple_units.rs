@@ -1,12 +1,11 @@
 //! Golden values of the parameter unit system's simple units and prefixes.
 
-use cw_units::parse::SPELLINGS;
 use cw_units::{
     ComplexUnit, Prefix, Quantity, SIMPLE_UNITS, SimpleUnit, Spelling, convert, lookup_spelling,
     parse_unit, resolve_name,
 };
 
-/// `(symbol, conversion, offset)` for all 93 simple units, exact doubles.
+/// `(abbreviation, conversion, offset)` for all 93 simple units, exact doubles.
 const GOLDEN: [(&str, f64, f64); 93] = [
     ("acre", 40468564.224, 0.0),
     ("A", 1.0, 0.0),
@@ -20,7 +19,7 @@ const GOLDEN: [(&str, f64, f64); 93] = [
     ("calorie", 41840.0, 0.0),
     ("cd", 1.0, 0.0),
     ("C", 1.0, 273.15),
-    ("cmil", 5.067074791e-06, 0.0),
+    ("circular_mil", 5.067074791e-06, 0.0),
     ("coulomb", 1.0, 0.0),
     ("cup", 236.5882365, 0.0),
     ("deg", 0.017453292519943295, 0.0),
@@ -69,7 +68,7 @@ const GOLDEN: [(&str, f64, f64); 93] = [
     ("mph", 44.704, 0.0),
     ("min", 60.0, 0.0),
     ("mole", 1.0, 0.0),
-    ("nmi", 185200.0, 0.0),
+    ("nauticalMile", 185200.0, 0.0),
     ("N", 100.0, 0.0),
     ("oersted", 0.79577472, 0.0),
     ("ohm", 10000.0, 0.0),
@@ -113,10 +112,15 @@ fn there_are_93_simple_units() {
 fn conversion_values_are_bit_exact() {
     for (i, (sym, conv, off)) in GOLDEN.iter().enumerate() {
         let def = &SIMPLE_UNITS[i];
-        assert_eq!(def.symbol, *sym, "row {i}");
+        assert_eq!(def.abbreviation, *sym, "row {i}");
         assert_eq!(def.conversion.to_bits(), conv.to_bits(), "{sym}");
         assert_eq!(def.offset.to_bits(), off.to_bits(), "{sym}");
-        // convert(1, unit, internalUnits) equals conversion + offset bit for bit.
+        // convert(1, unit, internalUnits) equals conversion + offset bit for bit (`%` is the
+        // modulo operator in unit text, never a unit there).
+        if *sym == "%" {
+            assert!(convert(1.0, sym, "internalUnits", None).is_err());
+            continue;
+        }
         let v = convert(1.0, sym, "internalUnits", None).unwrap();
         assert_eq!(v.to_bits(), (conv + off).to_bits(), "{sym}");
     }
@@ -159,7 +163,6 @@ fn derived_units_are_consistent_with_base_units() {
         ("CCS", "cm^3/s"),
         ("psi", "lbforce/in^2"),
         ("lx", "lm/m^2"),
-        ("Hz", "1/s"),
         ("poise", "dyne*s/cm^2"),
     ];
     for (a, b) in pairs {
@@ -169,6 +172,12 @@ fn derived_units_are_consistent_with_base_units() {
         let r = ua.conversion_factor() / ub.conversion_factor();
         assert!((r - 1.0).abs() < 1e-9, "{a} vs {b}: {r}");
     }
+    // A unit string cannot start with `1/`: the hertz is compared with the inverted second.
+    let mut per_second = parse_unit("s").unwrap();
+    per_second.invert();
+    let hz = parse_unit("Hz").unwrap();
+    assert!(hz.is_dimensionally_equivalent(&per_second));
+    assert_eq!(hz.conversion_factor(), per_second.conversion_factor());
 }
 
 #[test]
@@ -251,25 +260,39 @@ fn micro_has_no_short_form() {
 }
 
 #[test]
-fn spellings_table_is_sorted_and_complete() {
-    assert!(
-        SPELLINGS.windows(2).all(|w| w[0].0 < w[1].0),
-        "sorted and unique"
-    );
+fn every_spelling_finds_its_unit() {
+    let mut seen = std::collections::HashSet::new();
     for u in SimpleUnit::ALL {
         let d = u.def();
         assert_eq!(
-            lookup_spelling(d.symbol).map(|x| x.0),
-            Some(u),
+            lookup_spelling(d.name),
+            Some((u, Spelling::Name)),
             "{}",
-            d.symbol
+            d.name
         );
-        assert_eq!(lookup_spelling(d.name).map(|x| x.0), Some(u), "{}", d.name);
+        // Units whose abbreviation equals their name are found by the name first.
+        let abbr = lookup_spelling(d.abbreviation).unwrap();
+        assert_eq!(abbr.0, u, "{}", d.abbreviation);
+        if let Some(s) = d.symbol {
+            assert_eq!(lookup_spelling(s).map(|x| x.0), Some(u), "{s}");
+            // No unit with a display symbol takes prefixes.
+            assert!(!d.supports_magnitude, "{s}");
+        }
         if let Some(a) = d.alternative {
-            assert_eq!(lookup_spelling(a), Some((u, Spelling::Alternative)));
+            assert_eq!(lookup_spelling(a).map(|x| x.0), Some(u), "{a}");
+        }
+        for s in [Some(d.name), Some(d.abbreviation), d.symbol, d.alternative]
+            .into_iter()
+            .flatten()
+        {
+            seen.insert((s, u));
         }
     }
-    assert_eq!(SPELLINGS.len(), 144);
+    // No spelling names two units.
+    let mut by_spelling = std::collections::HashMap::new();
+    for (s, u) in seen {
+        assert!(by_spelling.insert(s, u).is_none_or(|v| v == u), "{s}");
+    }
 }
 
 #[test]

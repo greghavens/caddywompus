@@ -366,6 +366,27 @@ fn producer_tessellation() -> TessellationSettings {
     TessellationSettings::mesh_export_defaults()
 }
 
+/// Export just the unfolded sheet solid, excluding the separate bend-line body.
+///
+/// # Errors
+/// Returns the STEP translator error when the solid cannot be written.
+pub fn export_flat_pattern_step(
+    pattern: &cw_sheetmetal::flatpattern::FlatPattern,
+    path: &Path,
+    save: &StepSaveOptions,
+    prefs: &Preferences,
+) -> Result<()> {
+    let mut design = LocalDesign::new(pattern.name());
+    design
+        .root_mut()
+        .bodies
+        .push(crate::neutron::DesignBody::new(
+            pattern.name(),
+            BodyGeometry::Brep(Box::new(pattern.flat_body().clone())),
+        ));
+    export_step(&design, path, Some(save), prefs)
+}
+
 /// Exports a design to STEP. With no save options the file is AP242 and hidden objects
 /// stay out; with them, the protocol and the hidden bodies and components follow the
 /// options.
@@ -1559,6 +1580,73 @@ mod tests {
         let model = String::from_utf8(zip.read(model).unwrap().into_owned()).unwrap();
         assert!(model.contains("unit=\"millimeter\""));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flat_step_contains_only_the_unfolded_solid() {
+        use cw_features::{
+            Component,
+            extrude::{ProfileGeometry, ProfileShape},
+        };
+        use cw_sheetmetal::{
+            body::FaceKind,
+            flanges::{FlangeFeatureInput, FlangeFeatures},
+            flatpattern::ComponentFlatPattern,
+            fold::FoldSketchLine,
+            jog::Jog,
+            rules::SheetMetalRule,
+            timeline::Timeline,
+        };
+        let mut component = Component::new();
+        let rect = component.add_profile(ProfileGeometry {
+            normal: Vector3::Z,
+            origin: Point3::ORIGIN,
+            shape: ProfileShape::Polygon {
+                points: vec![
+                    Point3::ORIGIN,
+                    Point3::new(10., 0., 0.),
+                    Point3::new(10., 6., 0.),
+                    Point3::new(0., 6., 0.),
+                ],
+                closed: true,
+            },
+        });
+        let timeline = Timeline::new();
+        let mut flanges = FlangeFeatures::with_timeline(&timeline);
+        let input = flanges
+            .create_base_flange_input(&component, vec![rect])
+            .unwrap();
+        flanges.add(FlangeFeatureInput::Base(input)).unwrap();
+        let stationary = || {
+            let sheet = &timeline.bodies()[0];
+            sheet
+                .faces()
+                .into_iter()
+                .find(|&face| sheet.face_kind(face) == Some(FaceKind::Opposite))
+                .unwrap()
+        };
+        Jog::new(
+            stationary(),
+            FoldSketchLine::new(Point3::new(0., 3., 0.25), Point3::new(10., 3., 0.25)),
+            SheetMetalRule::fail_safe(),
+        )
+        .add_to(&timeline)
+        .unwrap();
+        let mut patterns = ComponentFlatPattern::with_timeline(&timeline);
+        let pattern = patterns.create_flat_pattern(Some(stationary())).unwrap();
+        assert!(!pattern.bend_line_edges().is_empty());
+        let path = scratch("flat_step").join("plate.stp");
+        let prefs = Preferences::default();
+        export_flat_pattern_step(pattern, &path, &StepSaveOptions::default(), &prefs).unwrap();
+        let back = read_brep_file(&path, ImportMode::Open, &prefs).unwrap();
+        let occurrences = back.body_occurrences(true);
+        assert_eq!(occurrences.len(), 1);
+        let only = &occurrences[0];
+        let BodyGeometry::Brep(body) = &back.components[only.component].bodies[only.body].geometry
+        else {
+            panic!("missing flat solid")
+        };
+        assert!((body.volume(1e-6).unwrap() - 15.).abs() < 1e-6);
     }
 
     #[test]

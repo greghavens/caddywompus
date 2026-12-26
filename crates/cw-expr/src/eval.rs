@@ -47,7 +47,7 @@ impl<'a, V: VariableValues + ?Sized> Walker<'a, V> {
 
     pub fn eval(&self, id: NodeId) -> Result<Val<'a>, ExprError> {
         let v = self.eval_inner(id)?;
-        let v = match (self.ann[id as usize].adopt, v) {
+        let v = match (self.ann[id as usize].adopt.clone(), v) {
             (Some(u), v) => Val::Num(v.num() * u.conversion_factor() + u.offset()),
             (None, v) => v,
         };
@@ -174,7 +174,7 @@ impl<'a, V: VariableValues + ?Sized> Walker<'a, V> {
                     Function::Ceil => Rounding::Ceil,
                     _ => Rounding::Round,
                 };
-                let (f, o) = rounding_factors(self.ann[args[0] as usize].ty, self.version);
+                let (f, o) = rounding_factors(self.ann[args[0] as usize].ty.clone(), self.version);
                 Val::Num(vm::apply_rounding(r, x, f, o, self.version))
             }
             Function::Sign => Val::Num(vm::from_bool(x > 0.0)),

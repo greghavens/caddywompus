@@ -38,6 +38,9 @@ pub struct NurbsCurve<P: ControlPoint> {
     hw: Vec<Homogeneous>,
     rational: bool,
     periodic: bool,
+    /// Stored periodic by a kernel file: the curve is held clamped as stored, closed, and
+    /// a parameter outside its range is wrapped into it by whole periods.
+    kernel_periodic: bool,
     /// Knots of the evaluation layout: the stored knots (padded to at least `2d + 1`) for a
     /// non-periodic curve, the periodic knot sequence over `[t₋d, t_(L+d)]` otherwise.
     ev_knots: Vec<f64>,
@@ -358,6 +361,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
             hw,
             rational,
             periodic,
+            kernel_periodic: false,
             ev_knots,
             ev_hw,
             ev_divide,
@@ -550,11 +554,28 @@ impl<P: ControlPoint> NurbsCurve<P> {
         Interval::new(k[self.degree], k[k.len() - 1 - self.degree])
     }
 
-    /// Period of a periodic curve (`t_L − t₀`), `None` otherwise.
+    /// The curve marked as stored periodic by a kernel file (see
+    /// [`is_kernel_periodic`](Self::is_kernel_periodic)), or not.
+    #[must_use]
+    pub fn with_kernel_periodic(mut self, on: bool) -> Self {
+        self.kernel_periodic = on;
+        self
+    }
+
+    /// True for a curve a kernel file stores periodic: it is held clamped as stored, its
+    /// period is its range's length and parameters outside the range wrap into it.
+    #[inline]
+    #[must_use]
+    pub fn is_kernel_periodic(&self) -> bool {
+        self.kernel_periodic
+    }
+
+    /// Period of a periodic curve (`t_L − t₀`), or of one a kernel file stores periodic
+    /// (its range's length); `None` otherwise.
     #[inline]
     #[must_use]
     pub fn period(&self) -> Option<f64> {
-        self.periodic.then(|| {
+        (self.periodic || self.kernel_periodic).then(|| {
             let r = self.parameter_range();
             r.end - r.start
         })
@@ -590,7 +611,7 @@ impl<P: ControlPoint> NurbsCurve<P> {
     /// parameters unchanged.
     #[inline]
     pub(crate) fn wrap(&self, t: f64) -> f64 {
-        if self.periodic {
+        if self.periodic || self.kernel_periodic {
             let r = self.parameter_range();
             wrap_periodic(t, r.start, r.end)
         } else {
@@ -726,7 +747,8 @@ impl<P: ControlPoint> NurbsCurve<P> {
     pub fn reverse(&mut self) {
         if !self.periodic {
             let s = reversed_spline(&self.to_spline());
-            let next = Self::from_stored(self.degree, s.knots, s.cps, self.rational, false);
+            let mut next = Self::from_stored(self.degree, s.knots, s.cps, self.rational, false);
+            next.kernel_periodic = self.kernel_periodic;
             self.replace_keeping_mode(next);
             return;
         }

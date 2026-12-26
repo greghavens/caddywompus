@@ -34,40 +34,7 @@ pub const fn parameter_lends_unit(version: u32) -> bool {
 // Grammar
 // ---------------------------------------------------------------------------------------------
 
-/// Escape character inside single-quoted text (`\'`, `\\`, `\n`, `\t`).
-pub const ESCAPE_CHAR: char = '\\';
-
-/// Characters that count as name characters although they are punctuation.
-const NAME_PUNCTUATION: [char; 5] = ['_', '°', '$', 'µ', '"'];
-
-/// Whether a character is punctuation for the name rules: ASCII punctuation, and any other
-/// visible character that is neither a letter nor a digit, except `_`, `°`, `$`, `µ` and `"`.
-#[inline]
-#[must_use]
-pub fn is_punctuation(c: char) -> bool {
-    if NAME_PUNCTUATION.contains(&c) {
-        return false;
-    }
-    if c.is_ascii() {
-        c.is_ascii_punctuation()
-    } else {
-        !c.is_alphanumeric() && !c.is_whitespace() && !c.is_control()
-    }
-}
-
-/// Whether a character may start a name: not a blank, a digit or punctuation.
-#[inline]
-#[must_use]
-pub fn is_name_start(c: char) -> bool {
-    !c.is_whitespace() && !c.is_ascii_digit() && !is_punctuation(c)
-}
-
-/// Whether a character may continue a name: not a blank or punctuation.
-#[inline]
-#[must_use]
-pub fn is_name_continue(c: char) -> bool {
-    !c.is_whitespace() && !is_punctuation(c)
-}
+pub use cw_units::lex::{ESCAPE_CHAR, is_name_continue, is_name_start, is_punctuation};
 
 /// Maximum nesting depth of parentheses, calls, signs and powers; deeper input fails to parse.
 pub const MAX_NESTING: u32 = 256;
@@ -135,15 +102,16 @@ pub const fn rounding_converts_unitless(version: u32) -> bool {
 pub const RANDOM_MAX: u32 = 32767;
 
 /// The angle unit a unitless argument of a forward trigonometric function is read in: radians
-/// when the expected unit (when it is a simple angle unit) or else the document angle unit is
-/// radians, degrees otherwise.
+/// when the expected unit (when it is a simple angle unit) or else the document angle unit (in
+/// a context with a unit system) is radians, degrees otherwise.
 #[must_use]
 pub fn trig_argument_unit(expected: Option<&ComplexUnit>, ctx: &UnitContext) -> ComplexUnit {
     let radian = ComplexUnit::simple(cw_units::SimpleUnit::Radian);
     let degree = ComplexUnit::simple(cw_units::SimpleUnit::Degree);
     let decide = match expected {
-        Some(u) if u.is_simple_unit() && u.dimensions().is_angle() => *u,
-        _ => ctx.angle,
+        Some(u) if u.is_simple_unit() && u.dimensions().is_angle() => u.clone(),
+        _ if ctx.has_system => ctx.angle.clone(),
+        _ => degree.clone(),
     };
     match decide.as_simple() {
         Some(f) if f.unit == cw_units::SimpleUnit::Radian && f.prefix.is_none() => radian,
@@ -199,9 +167,9 @@ pub const STANDARD_QUOTE: char = '\'';
 pub fn model_bare_number_unit(parameter_unit: &ComplexUnit, ctx: &UnitContext) -> ComplexUnit {
     if parameter_unit.is_simple_unit() {
         ctx.default_for(&parameter_unit.dimensions())
-            .unwrap_or(*parameter_unit)
+            .unwrap_or(parameter_unit.clone())
     } else {
-        *parameter_unit
+        parameter_unit.clone()
     }
 }
 

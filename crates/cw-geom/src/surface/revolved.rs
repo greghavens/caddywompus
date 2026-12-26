@@ -16,7 +16,8 @@ use crate::util::similarity4;
 /// A sphere (Fusion's `Sphere`).
 ///
 /// `S(u, v) = origin + r·cos u·(cos v·X + sin v·Y) + r·sin u·Z` with `(X, Y, Z)` the world
-/// axes (see [`SPHERE_AXIS`](crate::conventions::SPHERE_AXIS)): `u` is the latitude in
+/// axes (see [`SPHERE_AXIS`](crate::conventions::SPHERE_AXIS)), or the sphere's own axes
+/// for one made with [`Sphere::with_axes`]: `u` is the latitude in
 /// `[−π/2, π/2]` with the poles as singular values, `v` the longitude in `[−π, π]`
 /// (periodic, seam opposite `X`). The normal points outward.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -35,6 +36,61 @@ impl Sphere {
             return Err(GeomError::InternalValidation("radius must not be negative"));
         }
         Ok(Self::build(origin, radius))
+    }
+
+    /// Creates the sphere on its own axes: `pole` is the direction of latitude π/2 and
+    /// `reference` the direction of zero longitude (made perpendicular to the pole). With
+    /// `reversed_longitude` the longitude runs the other way round the pole, from the
+    /// reference direction towards `reference × pole` instead of `pole × reference`.
+    ///
+    /// # Errors
+    /// An internal validation error for a negative or NaN radius, a pole of zero length,
+    /// or a reference direction parallel to the pole.
+    pub fn with_axes(
+        origin: Point3,
+        radius: f64,
+        pole: Vector3,
+        reference: Vector3,
+        reversed_longitude: bool,
+    ) -> Result<Self, GeomError> {
+        if radius < 0.0 || radius.is_nan() {
+            return Err(GeomError::InternalValidation("radius must not be negative"));
+        }
+        let z = pole
+            .try_normalized()
+            .ok_or(GeomError::InternalValidation("the pole must not be zero"))?;
+        let x = (reference - z * reference.dot(z)).try_normalized().ok_or(
+            GeomError::InternalValidation(
+                "the reference direction must not be parallel to the pole",
+            ),
+        )?;
+        let mut frame = Frame::from_axes(origin, z, x);
+        if reversed_longitude {
+            frame.y = -frame.y;
+        }
+        Ok(Self { frame, radius })
+    }
+
+    /// The direction of latitude π/2.
+    #[inline]
+    #[must_use]
+    pub fn pole(&self) -> Vector3 {
+        self.frame.z
+    }
+
+    /// The direction of zero latitude and zero longitude.
+    #[inline]
+    #[must_use]
+    pub fn reference_direction(&self) -> Vector3 {
+        self.frame.x
+    }
+
+    /// Whether the longitude runs from the reference direction towards
+    /// `reference × pole` (the other way round from [`Sphere::create`]'s spheres).
+    #[inline]
+    #[must_use]
+    pub fn longitude_reversed(&self) -> bool {
+        self.frame.z.cross(self.frame.x).dot(self.frame.y) < 0.0
     }
 
     fn build(origin: Point3, radius: f64) -> Self {
@@ -121,6 +177,12 @@ impl Sphere {
     #[must_use]
     pub fn distance_to(&self, point: Point3) -> f64 {
         (point.distance_to(self.frame.origin) - self.radius).abs()
+    }
+
+    /// The sphere's frame: `x` the direction of zero longitude, `z` the pole.
+    #[inline]
+    pub(crate) fn frame(&self) -> &Frame {
+        &self.frame
     }
 
     #[inline]
@@ -217,7 +279,8 @@ impl SurfaceEvaluator for Sphere {
 /// `S(u, v) = origin + (R + r·cos u)·(cos v·X + sin v·Y) + r·sin u·Z`: `u` is the angle around
 /// the tube (0 on the outer equator, `π/2` on the side the axis points to) and `v` the angle
 /// around the axis, both in `[−π, π]` and periodic. `X` is the reference direction of
-/// [`torus_reference_direction`]. The normal points out of the tube everywhere (the unit
+/// [`torus_reference_direction`], or the torus's own for one made with
+/// [`Torus::with_reference`]. The normal points out of the tube everywhere (the unit
 /// direction from the tube's centre circle).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Torus {
@@ -251,6 +314,46 @@ impl Torus {
             ));
         }
         Ok(Self::build(origin, axis, major_radius, minor_radius))
+    }
+
+    /// Creates the torus with its own reference direction (`v = 0`, made perpendicular to
+    /// the axis) in place of [`torus_reference_direction`]'s. With `reversed_longitude` `v`
+    /// runs the other way round the axis, from the reference direction towards
+    /// `reference × axis` instead of `axis × reference`.
+    ///
+    /// # Errors
+    /// [`Torus::create`]'s, and an internal validation error for an axis of zero length or
+    /// a reference direction parallel to the axis.
+    pub fn with_reference(
+        origin: Point3,
+        axis: Vector3,
+        major_radius: f64,
+        minor_radius: f64,
+        reference: Vector3,
+        reversed_longitude: bool,
+    ) -> Result<Self, GeomError> {
+        let mut t = Self::create(origin, axis, major_radius, minor_radius)?;
+        let z = axis
+            .try_normalized()
+            .ok_or(GeomError::InternalValidation("the axis must not be zero"))?;
+        let x = (reference - z * reference.dot(z)).try_normalized().ok_or(
+            GeomError::InternalValidation(
+                "the reference direction must not be parallel to the axis",
+            ),
+        )?;
+        t.frame = Frame::from_axes(origin, z, x);
+        if reversed_longitude {
+            t.frame.y = -t.frame.y;
+        }
+        Ok(t)
+    }
+
+    /// Whether `v` runs from the reference direction towards `reference × axis` (the other
+    /// way round from [`Torus::create`]'s tori).
+    #[inline]
+    #[must_use]
+    pub fn longitude_reversed(&self) -> bool {
+        self.frame.z.cross(self.frame.x).dot(self.frame.y) < 0.0
     }
 
     fn build(origin: Point3, axis: Vector3, major_radius: f64, minor_radius: f64) -> Self {

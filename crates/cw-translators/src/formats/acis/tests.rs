@@ -2,6 +2,7 @@ use std::f64::consts::PI;
 
 use cw_brep::{BRepBody, OrientedBoundingBox3D, TemporaryBRepManager};
 use cw_geom::{Circle3D, Curve3D, Cylinder, Line3D, Plane, Surface};
+use cw_math::eval::CurveEvaluator;
 use cw_math::{Point3, Vector3};
 
 use super::layout::{SUBTYPE_TAG, Target};
@@ -10,7 +11,7 @@ use crate::atf::settings::TessellationSettings;
 use crate::formats::exchange::face_walk;
 use crate::tess::{mesh_volume, tessellate_body};
 use cw_sab::acis::entities::form::{XCoedge, XEdge, XFace, XShell};
-use cw_sab::acis::entities::geometry::{surface_as_nurbs, trim_curve};
+use cw_sab::acis::entities::geometry::{reversed_surface, surface_as_nurbs, trim_curve};
 
 const DATE: &str = "Tue Dec 22 10:00:00 2026";
 
@@ -63,12 +64,16 @@ fn tube() -> BRepBody {
         start: v,
         end: v,
         degenerate: false,
+        params: None,
+        discontinuities: None,
     };
     let line = |a: usize, b: usize| XEdge {
         curve: Curve3D::Line(Line3D::create(vertices[a], vertices[b]).unwrap()),
         start: a,
         end: b,
         degenerate: false,
+        params: None,
+        discontinuities: None,
     };
     let edges = vec![
         closed(circle(0.0, 2.0), 0),
@@ -86,21 +91,25 @@ fn tube() -> BRepBody {
             surface: Surface::Plane(Plane::create(o, z * -1.0).unwrap()),
             same_sense: true,
             loops: vec![vec![c(0, false)], vec![c(2, true)]],
+            blend: None,
         },
         XFace {
             surface: Surface::Plane(Plane::create(Point3::new(0.0, 0.0, h), z).unwrap()),
             same_sense: true,
             loops: vec![vec![c(1, true)], vec![c(3, false)]],
+            blend: None,
         },
         XFace {
             surface: Surface::Cylinder(Cylinder::create(o, z, 2.0).unwrap()),
             same_sense: true,
             loops: vec![vec![c(0, true), c(4, true), c(1, false), c(4, false)]],
+            blend: None,
         },
         XFace {
             surface: Surface::Cylinder(Cylinder::create(o, z, 1.0).unwrap()),
             same_sense: false,
             loops: vec![vec![c(2, false), c(5, true), c(3, true), c(5, false)]],
+            blend: None,
         },
     ];
     let x = XBody {
@@ -399,4 +408,324 @@ fn reader_accepts_sequence_numbers_and_refuses_unknown_surfaces() {
     let e = read_bodies(odd.as_bytes()).unwrap_err();
     assert_eq!(e.kind, crate::error::ErrorKind::Unsupported, "{e}");
     assert!(e.detail.contains("mystery-surface"), "{e}");
+}
+
+/// A cylinder of radius 2 and height 3 whose rims start half a turn from their circles'
+/// reference direction, over parameters −π to π (as the kernel saves an extruded circle).
+fn half_turn_cylinder() -> BRepBody {
+    let h = 3.0;
+    let z = Vector3::new(0.0, 0.0, 1.0);
+    let x = Vector3::new(1.0, 0.0, 0.0);
+    let circle = |height: f64| {
+        Circle3D::create_with_reference(Point3::new(0.0, 0.0, height), z, x, 2.0)
+            .unwrap()
+            .with_range_start(-PI)
+    };
+    // The vertices sit where the circles evaluate at −π, a hair below the axis.
+    let vertices: Vec<Point3> = [0.0, h]
+        .iter()
+        .map(|&height| circle(height).evaluate(-PI, 0).unwrap().point)
+        .collect();
+    let rim = |v: usize, height: f64| {
+        let c = circle(height);
+        XEdge {
+            curve: trim_curve(&Curve3D::Circle(c), vertices[v], vertices[v], true).unwrap(),
+            start: v,
+            end: v,
+            degenerate: false,
+            params: None,
+            discontinuities: None,
+        }
+    };
+    let edges = vec![
+        rim(0, 0.0),
+        rim(1, h),
+        XEdge {
+            curve: Curve3D::Line(Line3D::create(vertices[0], vertices[1]).unwrap()),
+            start: 0,
+            end: 1,
+            degenerate: false,
+            params: None,
+            discontinuities: None,
+        },
+    ];
+    let c = |edge: usize, forward: bool| XCoedge { edge, forward };
+    let o = Point3::new(0.0, 0.0, 0.0);
+    let faces = vec![
+        XFace {
+            surface: Surface::Cylinder(Cylinder::create(o, z, 2.0).unwrap()),
+            same_sense: true,
+            loops: vec![vec![c(0, true), c(2, true), c(1, false), c(2, false)]],
+            blend: None,
+        },
+        XFace {
+            surface: Surface::Plane(Plane::create(Point3::new(0.0, 0.0, h), z).unwrap()),
+            same_sense: true,
+            loops: vec![vec![c(1, true)]],
+            blend: None,
+        },
+        XFace {
+            surface: Surface::Plane(Plane::create(o, z * -1.0).unwrap()),
+            same_sense: true,
+            loops: vec![vec![c(0, false)]],
+            blend: None,
+        },
+    ];
+    let x = XBody {
+        vertices,
+        edges,
+        lumps: vec![vec![XShell {
+            faces,
+            closed: true,
+        }]],
+    };
+    to_body(&x).unwrap()
+}
+
+/// A closed circular edge read back keeps its circle's reference direction and starts
+/// its parameters at the edge's stored start, so the faceter sees the parameters the
+/// kernel works in.
+#[test]
+fn closed_circles_keep_their_stored_parameters() {
+    let body = half_turn_cylinder();
+    for version in [7, 232] {
+        let o = opts(version);
+        let text = sat_text(std::slice::from_ref(&body), &o).unwrap();
+        let bin = sab_bytes(std::slice::from_ref(&body), &o).unwrap();
+        for (form, data) in [("text", text.into_bytes()), ("binary", bin)] {
+            let back = read_bodies(&data).unwrap();
+            let topo = back[0].topology();
+            let mut circles = 0;
+            for e in back[0].edges() {
+                let e = topo.edge(e).unwrap();
+                if let Some(Curve3D::Circle(c)) = &e.curve {
+                    circles += 1;
+                    let r = c.parameter_range();
+                    assert!((r.start + PI).abs() < 1e-12, "{version} {form}: {r:?}");
+                    let x = c.reference_vector();
+                    assert!((x.x - 1.0).abs() < 1e-12 && x.y.abs() < 1e-12, "{x:?}");
+                }
+            }
+            assert_eq!(circles, 2, "{version} {form}");
+        }
+    }
+}
+
+/// A reversed plane keeps its second direction and turns its first: the parameters the
+/// kernel works a reversed face in.
+#[test]
+fn a_reversed_plane_turns_its_first_direction() {
+    let p = Plane::create(Point3::new(0.0, 0.0, 0.0), Vector3::new(0.0, 0.0, 1.0)).unwrap();
+    let Surface::Plane(r) = reversed_surface(&Surface::Plane(p), &[]).unwrap() else {
+        panic!("a plane");
+    };
+    assert!((r.u_direction() + p.u_direction()).length() < 1e-15);
+    assert!((r.v_direction() - p.v_direction()).length() < 1e-15);
+    assert!((r.normal() + p.normal()).length() < 1e-15);
+}
+
+/// A sphere turned off the world axes keeps its own axes through a save and a read, in text
+/// and binary: the faceter lays its latitude and longitude lines on them.
+#[test]
+fn a_sphere_keeps_its_axes() {
+    let mut body = TemporaryBRepManager::get()
+        .create_sphere(Point3::new(1.0, 2.0, -1.0), 0.5)
+        .unwrap();
+    let turn = cw_math::Matrix4::rotation_about_axis(1.1, Vector3::new(1.0, -2.0, 0.5));
+    TemporaryBRepManager::get()
+        .transform(Some(&mut body), Some(turn))
+        .unwrap();
+    let axes = |b: &BRepBody| {
+        let topo = b.topology();
+        let spheres: Vec<(Vector3, Vector3, bool)> = b
+            .faces()
+            .into_iter()
+            .filter_map(|f| match &topo.face(f).unwrap().surface {
+                Surface::Sphere(s) => {
+                    Some((s.pole(), s.reference_direction(), s.longitude_reversed()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(spheres.len(), 1);
+        spheres[0]
+    };
+    let (pole, reference, reversed) = axes(&body);
+    assert!(
+        (pole - Vector3::new(0.0, 0.0, 1.0)).length() > 0.1,
+        "{pole:?}"
+    );
+    assert!(!reversed);
+    for version in [7, 232] {
+        let o = opts(version);
+        let text = sat_text(std::slice::from_ref(&body), &o).unwrap();
+        let bin = sab_bytes(std::slice::from_ref(&body), &o).unwrap();
+        for (form, data) in [("text", text.into_bytes()), ("binary", bin)] {
+            let back = read_bodies(&data).unwrap();
+            let (p, r, rev) = axes(&back[0]);
+            assert!((p - pole).length() < 1e-12, "{version} {form}: {p:?}");
+            assert!((r - reference).length() < 1e-12, "{version} {form}: {r:?}");
+            assert!(!rev, "{version} {form}");
+        }
+    }
+}
+
+/// A body saved with its modelling history carries the writing kernel's version where the
+/// units go (80 for kernel 232.8): it is read in centimetres like any other stored body. A
+/// history header with some other units value is still read in those units.
+#[test]
+fn a_history_header_does_not_rescale_the_body() {
+    let b = unit_box();
+    let t = sat_text(std::slice::from_ref(&b), &opts(232)).unwrap();
+    let units = "\n10 9.999999999999999547e-07";
+    assert!(t.starts_with("23200 0 2 2 ") && t.contains(units), "{t}");
+    let with = |flags: &str, value: &str| {
+        let s = t
+            .replacen("23200 0 2 2 ", &format!("23200 0 2 {flags} "), 1)
+            .replacen(units, &format!("\n{value} 9.999999999999999547e-07"), 1);
+        let back = read_bodies(s.as_bytes()).unwrap();
+        let bb = back[0].bounding_box();
+        (bb.min, bb.max)
+    };
+    let (min, max) = with("2", "10");
+    let (hmin, hmax) = with("3", "80");
+    assert!(hmin.distance_to(min) < 1e-12 && hmax.distance_to(max) < 1e-12);
+    let (smin, smax) = with("3", "20");
+    assert!(smin.distance_to(Point3::new(min.x * 2.0, min.y * 2.0, min.z * 2.0)) < 1e-12);
+    assert!(smax.distance_to(Point3::new(max.x * 2.0, max.y * 2.0, max.z * 2.0)) < 1e-12);
+}
+
+/// A body read back gets the exact extent of its geometry: a whole torus reaches only its
+/// tube's radius along its axis, and a sphere only its radius.
+#[test]
+fn read_bodies_get_their_exact_extent() {
+    let m = TemporaryBRepManager::get();
+    let c = Point3::new(1.0, -2.0, 0.5);
+    let torus = m
+        .create_torus(c, Vector3::new(0.0, 0.0, 1.0), 1.1, 0.4)
+        .unwrap();
+    let sphere = m.create_sphere(c, 0.75).unwrap();
+    for (name, body, reach) in [
+        ("torus", torus, Vector3::new(1.5, 1.5, 0.4)),
+        ("sphere", sphere, Vector3::new(0.75, 0.75, 0.75)),
+    ] {
+        for version in [7, 232] {
+            let o = opts(version);
+            let text = sat_text(std::slice::from_ref(&body), &o).unwrap();
+            let bin = sab_bytes(std::slice::from_ref(&body), &o).unwrap();
+            for (form, data) in [("text", text.into_bytes()), ("binary", bin)] {
+                let back = read_bodies(&data).unwrap();
+                let b = back[0].bounding_box();
+                assert!(
+                    b.min.distance_to(c - reach) < 1e-9,
+                    "{name} {version} {form}: {b:?}"
+                );
+                assert!(
+                    b.max.distance_to(c + reach) < 1e-9,
+                    "{name} {version} {form}: {b:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A torus turned off the world axes keeps its own reference direction (`v = 0`) through a
+/// save and a read, in text and binary: the faceter lays its lines round the axis from it.
+#[test]
+fn a_torus_keeps_its_reference_direction() {
+    let m = TemporaryBRepManager::get();
+    let mut body = m
+        .create_torus(
+            Point3::new(1.0, 2.0, -1.0),
+            Vector3::new(0.0, 0.0, 1.0),
+            1.1,
+            0.4,
+        )
+        .unwrap();
+    let turn = cw_math::Matrix4::rotation_about_axis(2.3, Vector3::new(1.0, -2.0, 0.5));
+    m.transform(Some(&mut body), Some(turn)).unwrap();
+    let frame = |b: &BRepBody| {
+        let topo = b.topology();
+        let tori: Vec<(Vector3, Vector3, bool)> = b
+            .faces()
+            .into_iter()
+            .filter_map(|f| match &topo.face(f).unwrap().surface {
+                Surface::Torus(t) => Some((
+                    t.get_data().1.normalized(),
+                    t.reference_direction(),
+                    t.longitude_reversed(),
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tori.len(), 1);
+        tori[0]
+    };
+    let (axis, reference, reversed) = frame(&body);
+    // The turned reference is not the one the axis alone would give.
+    let derived = cw_geom::conventions::torus_reference_direction(axis);
+    assert!(
+        (reference - derived).length() > 0.1,
+        "{reference:?} {derived:?}"
+    );
+    assert!(!reversed);
+    for version in [7, 232] {
+        let o = opts(version);
+        let text = sat_text(std::slice::from_ref(&body), &o).unwrap();
+        let bin = sab_bytes(std::slice::from_ref(&body), &o).unwrap();
+        for (form, data) in [("text", text.into_bytes()), ("binary", bin)] {
+            let back = read_bodies(&data).unwrap();
+            let (a, r, rev) = frame(&back[0]);
+            assert!((a - axis).length() < 1e-12, "{version} {form}: {a:?}");
+            assert!((r - reference).length() < 1e-12, "{version} {form}: {r:?}");
+            assert!(!rev, "{version} {form}");
+        }
+    }
+}
+
+/// A cylinder turned off the world axes keeps its stored major axis as the direction of
+/// `v = 0` through a save and a read: the faceter lays its lines round the axis from it.
+#[test]
+fn a_cylinder_keeps_its_reference_direction() {
+    let m = TemporaryBRepManager::get();
+    let mut body = m
+        .create_cylinder_or_cone(
+            Point3::new(0.0, 0.0, 0.0),
+            1.5,
+            Point3::new(0.0, 0.0, 3.0),
+            1.5,
+        )
+        .unwrap();
+    let turn = cw_math::Matrix4::rotation_about_axis(1.9, Vector3::new(1.0, -2.0, 0.5));
+    m.transform(Some(&mut body), Some(turn)).unwrap();
+    let frame = |b: &BRepBody| {
+        let topo = b.topology();
+        let found: Vec<(Vector3, Vector3)> = b
+            .faces()
+            .into_iter()
+            .filter_map(|f| match &topo.face(f).unwrap().surface {
+                Surface::Cylinder(c) => Some((c.axis(), c.reference_direction())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(found.len(), 1);
+        found[0]
+    };
+    let (axis, reference) = frame(&body);
+    let derived = cw_geom::conventions::circle_reference_direction(axis);
+    assert!(
+        (reference - derived).length() > 0.1,
+        "{reference:?} {derived:?}"
+    );
+    for version in [7, 232] {
+        let o = opts(version);
+        let text = sat_text(std::slice::from_ref(&body), &o).unwrap();
+        let bin = sab_bytes(std::slice::from_ref(&body), &o).unwrap();
+        for (form, data) in [("text", text.into_bytes()), ("binary", bin)] {
+            let back = read_bodies(&data).unwrap();
+            let (a, r) = frame(&back[0]);
+            assert!((a - axis).length() < 1e-12, "{version} {form}: {a:?}");
+            assert!((r - reference).length() < 1e-12, "{version} {form}: {r:?}");
+        }
+    }
 }

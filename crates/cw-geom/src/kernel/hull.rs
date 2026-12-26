@@ -127,16 +127,44 @@ impl Hull {
         }
     }
 
-    /// The kernel's `SPAN::hull_clash` with a chord: a span with no hull (a spline's) clashes
-    /// with everything; otherwise the chord is trimmed to the span's hull.
+    /// A span's hull (the kernel's `SPAN::hull`): the one it keeps, else the curve's hull of
+    /// the span, kept when there is one.
+    pub(crate) fn of_span_kept(tree: &mut SpanTree, s: usize) -> Option<Self> {
+        if let Some(h) = tree.spans[s].hull {
+            return Some(h);
+        }
+        let h = Self::of_span(tree, s);
+        tree.spans[s].hull = h;
+        h
+    }
+
+    /// The kernel's `SPAN::hull_clash` with a chord: a span with no hull clashes with
+    /// everything; otherwise the chord is trimmed to the span's hull.
     pub(crate) fn span_clash_chord(
         tree: &mut SpanTree,
         s: usize,
         chord: &mut Chord<'_>,
         tol: f64,
     ) -> bool {
-        match Self::of_span(tree, s) {
+        match Self::of_span_kept(tree, s) {
             Some(h) => h.clash_chord(chord, tol),
+            None => true,
+        }
+    }
+
+    /// The kernel's `SPAN::hull_clash` with a point: against the hull the span keeps; a span
+    /// without one that has been halved clashes when either half does; otherwise against
+    /// the hull made for it, clashing when it has none.
+    pub(crate) fn span_clash_point(tree: &mut SpanTree, s: usize, x: [f64; 3], tol: f64) -> bool {
+        if let Some(h) = tree.spans[s].hull {
+            return h.clash_point(x, tol);
+        }
+        if let Some((a, b)) = tree.spans[s].halves_made() {
+            return Self::span_clash_point(tree, a, x, tol)
+                || Self::span_clash_point(tree, b, x, tol);
+        }
+        match Self::of_span_kept(tree, s) {
+            Some(h) => h.clash_point(x, tol),
             None => true,
         }
     }
@@ -261,6 +289,14 @@ mod tests {
         let hw = Hull::of_span(&mut w, 0).unwrap();
         assert!(hw.clash_point([0.0, 0.0, 0.0], 1e-9));
         assert!(!hw.clash_point([1.5, 0.0, 0.0], 1e-9));
+        // A halved span with no hull of its own asks its halves, which keep theirs.
+        let mut s = SpanTree::new(&c, &Interval::new(0.0, 1.0));
+        let (a, b) = s.halves(0).unwrap();
+        assert!(Hull::span_clash_point(&mut s, 0, q, 1e-9));
+        assert!(s.spans[0].hull.is_none());
+        assert!(s.spans[a].hull.is_some() && s.spans[b].hull.is_none());
+        assert!(!Hull::span_clash_point(&mut s, 0, [0.0; 3], 1e-9));
+        assert!(s.spans[b].hull.is_some());
     }
 
     #[test]

@@ -53,6 +53,7 @@ impl Design {
                         sketch,
                         plane_entry: None,
                         frame: plane.into(),
+                        target: None,
                     }),
                 ],
             )?;

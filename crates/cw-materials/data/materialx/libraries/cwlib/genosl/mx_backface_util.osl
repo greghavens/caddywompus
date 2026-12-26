@@ -1,0 +1,8 @@
+// Back-face utility: the opacity is truncated to an integer first, so only an opacity of 1
+// or more (or -1 or less) counts; a back face shaded while culling is requested also gives 1.
+void mx_backface_util(int backface_cullingbool, float opacity, output color result)
+{
+    int whole = int(opacity);
+    int culledBack = backfacing() && backface_cullingbool;
+    result = color((whole != 0 || culledBack) ? 1.0 : 0.0);
+}

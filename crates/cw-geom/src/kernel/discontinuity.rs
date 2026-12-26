@@ -175,9 +175,31 @@ pub(crate) fn discontinuities_up_to(discs: &[(f64, u32)], order: u32) -> Vec<f64
     t
 }
 
+/// The order of the discontinuity the kernel's curve reports at `t`
+/// (`discontinuity_info::discontinuous_at` with the knot tolerance): the lowest order among
+/// the discontinuities strictly within `1e-10` of `t`, `0` where there is none.
+pub(crate) fn discontinuous_at(discs: &[(f64, u32)], t: f64) -> u32 {
+    let (lo, hi) = (t - KNOT_TOLERANCE, KNOT_TOLERANCE + t);
+    discs
+        .iter()
+        .filter(|&&(d, _)| d > lo && hi > d)
+        .map(|&(_, o)| o)
+        .min()
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn order_at_a_parameter() {
+        let discs = [(1.0, 2), (1.0 + 5e-11, 1), (2.0, 3)];
+        assert_eq!(discontinuous_at(&discs, 1.0), 1);
+        assert_eq!(discontinuous_at(&discs, 2.0 + 2e-10), 0);
+        assert_eq!(discontinuous_at(&discs, 2.0), 3);
+        assert_eq!(discontinuous_at(&discs, f64::NAN), 0);
+    }
 
     #[test]
     fn orders() {

@@ -1,0 +1,4 @@
+<?xml version="1.0"?>
+<materialx version="1.38">
+  <implementation name="IM_backface_util_genosl" nodedef="cw:ND_backface_util" file="mx_backface_util.osl" function="mx_backface_util" target="genosl" />
+</materialx>

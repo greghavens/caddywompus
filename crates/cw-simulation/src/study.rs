@@ -503,6 +503,10 @@ pub struct Study {
     /// §7.1: the study's result mesh database — one per study result.
     pub(crate) mesh_db: MeshDb,
     pub(crate) deleted: bool,
+    /// The transient thermal settings; `Some` exactly on a transient thermal
+    /// study ([`crate::transient`]), whose setup is otherwise a thermal
+    /// study's.
+    pub(crate) transient: Option<crate::transient::ThermalTransientGeneralSettings>,
 }
 
 impl Study {
@@ -558,6 +562,7 @@ impl Study {
             mesh_db: MeshDb::new(),
             load_cases,
             deleted: false,
+            transient: None,
         })
     }
 
@@ -627,6 +632,7 @@ impl Study {
             mesh_db: MeshDb::new(),
             load_cases,
             deleted: false,
+            transient: source.transient.clone(),
         })
     }
 
@@ -644,10 +650,49 @@ impl Study {
         self.model
     }
 
-    /// `type`: the study type (§5.1, §4.4 add rule 4).
+    /// `type`: the study type (§5.1, §4.4 add rule 4). A transient thermal
+    /// study has no API type and reports `UnknownStudyType`.
     #[must_use]
     pub const fn study_type(&self) -> StudyTypes {
+        if self.transient.is_some() {
+            StudyTypes::UnknownStudyType
+        } else {
+            self.study_type
+        }
+    }
+
+    /// The type whose setup rules the study follows: the API type, and the
+    /// thermal type for a transient thermal study.
+    #[must_use]
+    pub const fn setup_type(&self) -> StudyTypes {
         self.study_type
+    }
+
+    /// Whether this is a transient thermal study ([`crate::transient`]).
+    #[must_use]
+    pub const fn is_thermal_transient(&self) -> bool {
+        self.transient.is_some()
+    }
+
+    /// The transient thermal settings of a transient thermal study.
+    #[must_use]
+    pub const fn thermal_transient_settings(
+        &self,
+    ) -> Option<&crate::transient::ThermalTransientGeneralSettings> {
+        self.transient.as_ref()
+    }
+
+    /// The transient thermal settings of a transient thermal study, for
+    /// editing. Changing a setting outdates existing results.
+    pub fn thermal_transient_settings_mut(
+        &mut self,
+    ) -> Option<&mut crate::transient::ThermalTransientGeneralSettings> {
+        if self.transient.is_some()
+            && self.state.result_state == StudyResultStates::UpToDateResultState
+        {
+            self.state.result_state = StudyResultStates::OutOfDateResultState;
+        }
+        self.transient.as_mut()
     }
 
     /// `name` (§5.1): a never-renamed study computes it on every read from the
@@ -656,6 +701,8 @@ impl Study {
     pub fn name(&self) -> String {
         if self.renamed {
             self.name.clone()
+        } else if self.transient.is_some() {
+            crate::transient::DEFAULT_NAME_FORMAT.replace("%1%", &self.name_index.to_string())
         } else {
             default_name(self.study_type, self.name_index)
         }

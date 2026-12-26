@@ -18,7 +18,15 @@
 use crate::enums::MeshUnits;
 use crate::error::MeshError;
 use crate::mesh_data::{PolygonFace, PolygonMesh, TriangleMesh, TriangleMeshList};
+use crate::query;
 use crate::readers::{ImportFormat, add_mesh_file};
+
+/// The text of a refused mesh file name or extension (code 3).
+pub const UNSUPPORTED_FORMAT: &str = "Unsupport file format";
+
+/// The text of every failed mesh import (code 2).
+pub const IMPORT_FAILED: &str =
+    "InternalValidationError : insertProcessor.execute(pInsertRequest.get())";
 
 /// A mesh body (§3.1, §7.3).
 ///
@@ -27,9 +35,21 @@ use crate::readers::{ImportFormat, add_mesh_file};
 /// `meshes` (the display `TriangleMesh`es, §9.4) and the owning base or form
 /// feature slot (`baseOrFormFeature` returns null when the design has no
 /// history — the direct-modeling case is represented by [`None`]).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MeshBody {
     name: String,
+    /// The body's placement (`None` is the identity): the queries see the
+    /// mesh through it, and a mirroring placement turns the volume's sign.
+    transform: Option<cw_math::Matrix4>,
+    /// The body's own opacity override, stored in single precision.
+    opacity: f32,
+    /// The display overrides (§7.4): bit 1 suppresses the face-group colours,
+    /// bit 2 the triangle edges.
+    display_overrides: u32,
+    /// Whether the body can be picked in the graphics window.
+    is_selectable: bool,
+    /// The body's visibility toggle.
+    is_light_bulb_on: bool,
     /// The original imported data (§7.3 `mesh`), mixed tri/quad/ngon (§9.5).
     mesh: PolygonMesh,
     /// The display meshes (§7.3 `displayMesh`, §9.4).
@@ -42,6 +62,32 @@ pub struct MeshBody {
     base_or_form_feature: Option<String>,
 }
 
+impl Default for MeshBody {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            transform: None,
+            opacity: 1.0,
+            display_overrides: 0,
+            is_selectable: true,
+            is_light_bulb_on: true,
+            mesh: PolygonMesh::default(),
+            display_meshes: TriangleMeshList::default(),
+            brep_body: None,
+            base_or_form_feature: None,
+        }
+    }
+}
+
+/// The two display overrides of a mesh body (§7.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayOverride {
+    /// Face groups are drawn in the body's appearance.
+    SuppressFaceGroupColors = 1,
+    /// Only face-group boundary edges are drawn.
+    SuppressTriangleEdges = 2,
+}
+
 impl MeshBody {
     /// A body with the given name.
     #[must_use]
@@ -50,6 +96,264 @@ impl MeshBody {
             name: name.into(),
             ..Self::default()
         }
+    }
+
+    /// The body's placement; `None` is the identity.
+    #[must_use]
+    pub fn transform(&self) -> Option<&cw_math::Matrix4> {
+        self.transform.as_ref()
+    }
+
+    /// Sets the body's placement.
+    pub fn set_transform(&mut self, transform: Option<cw_math::Matrix4>) -> &Self {
+        self.transform = transform;
+        self
+    }
+
+    /// `area`: the sum of the triangle areas of the placed mesh, cm².
+    #[must_use]
+    pub fn area(&self) -> f64 {
+        let nodes = query::placed_nodes(&self.mesh, self.transform.as_ref());
+        query::area(&nodes, &query::triangles(&self.mesh))
+    }
+
+    /// `volume`, cm³: zero unless the mesh is closed and oriented; otherwise
+    /// the determinant of the placement times the signed volume of the mesh
+    /// as stored, so a mirroring placement turns the sign.
+    #[must_use]
+    pub fn volume(&self) -> f64 {
+        if !self.is_closed() || !self.is_oriented() {
+            return 0.0;
+        }
+        let tris = query::triangles(&self.mesh);
+        let det = self
+            .transform
+            .as_ref()
+            .map_or(1.0, cw_math::Matrix4::determinant);
+        det * query::signed_volume(self.mesh.node_coordinates_as_float(), &tris)
+    }
+
+    /// `isClosed`: no edge has exactly one triangle on it.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        query::is_closed(&query::triangles(&self.mesh))
+    }
+
+    /// `isOriented`: no edge carries three or more triangles, and the two
+    /// triangles of an inner edge run along it in opposite directions.
+    #[must_use]
+    pub fn is_oriented(&self) -> bool {
+        query::is_oriented(&query::triangles(&self.mesh))
+    }
+
+    /// `boundingBox`: the axis-aligned box of the placed mesh, cm, as
+    /// (minimum, maximum); `None` for a mesh without triangles.
+    #[must_use]
+    pub fn bounding_box(&self) -> Option<([f64; 3], [f64; 3])> {
+        let nodes = query::placed_nodes(&self.mesh, self.transform.as_ref());
+        query::bounding_box(&nodes, &query::triangles(&self.mesh))
+    }
+
+    /// `silhouette(plane)` (§7.3): the outline of the mesh, placed by the body transform,
+    /// projected onto `plane`, as closed polylines (first point repeated last), each running
+    /// anticlockwise about the plane normal around the area it bounds, listed and started
+    /// as [`crate::silhouette`] describes. The plane's origin and unit normal are narrowed
+    /// to single precision, and the points come back at single precision, as the reference
+    /// keeps the outline. A mesh seen edge-on has no outline (an empty list).
+    ///
+    /// # Errors
+    /// An internal error (code 3) for a mesh without triangles or an outline whose edges do
+    /// not close into loops; the reference fails both without a recorded code.
+    pub fn silhouette(
+        &self,
+        plane: &cw_geom::Plane,
+    ) -> Result<Vec<Vec<cw_math::Point3>>, MeshError> {
+        let nodes = query::placed_nodes(&self.mesh, self.transform.as_ref());
+        let tris = query::triangles(&self.mesh);
+        let o = plane.origin();
+        let n = plane.normal();
+        #[allow(clippy::cast_possible_truncation)]
+        let loops = crate::silhouette::outline(
+            &nodes,
+            &tris,
+            [o.x as f32, o.y as f32, o.z as f32],
+            [n.x as f32, n.y as f32, n.z as f32],
+        )
+        .ok_or_else(|| MeshError::internal("compute_outline"))?;
+        Ok(loops
+            .iter()
+            .map(|pl| {
+                pl.iter()
+                    .map(|p| {
+                        cw_math::Point3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2]))
+                    })
+                    .collect()
+            })
+            .collect())
+    }
+
+    /// `orientedMinimumBoundingBox` (§7.3): the approximate minimum-surface
+    /// box of every mesh node placed by the body transform. The box block
+    /// runs from minus to plus the half extents in the fitted frame; its edge
+    /// vectors and centre are mapped into place, the sizes are the lengths of
+    /// the mapped edges (in frame order, not sorted) and the directions are
+    /// the mapped first and second edges.
+    ///
+    /// # Errors
+    /// Code 2 for a mesh without nodes; code 3 when the length direction is
+    /// of zero length or the width direction is of zero length or not
+    /// perpendicular to it (a flat or degenerate fitted box).
+    pub fn oriented_minimum_bounding_box(
+        &self,
+    ) -> Result<cw_math::OrientedBoundingBox3, MeshError> {
+        let points: Vec<cw_math::Point3> = self
+            .mesh
+            .node_coordinates_as_float()
+            .iter()
+            .map(|n| {
+                let p = cw_math::Point3::new(f64::from(n[0]), f64::from(n[1]), f64::from(n[2]));
+                match &self.transform {
+                    Some(m) => m.transform_point(p),
+                    None => p,
+                }
+            })
+            .collect();
+        let frame = query::fit_box(&points).ok_or_else(|| {
+            MeshError::internal("pMeshBody->getOrientedBoundingBox(block, trans)")
+        })?;
+        let [u, v, w] = frame.axes;
+        let m = cw_math::Matrix4::from_coordinate_system(frame.center, u, v, w);
+        let edge = |k: usize| {
+            let h = frame.half[k];
+            let mut e = [0.0; 3];
+            e[k] = h - -h;
+            m.transform_vector(cw_math::Vector3::new(e[0], e[1], e[2]))
+        };
+        let (e0, e1, e2) = (edge(0), edge(1), edge(2));
+        let center = m.transform_point(cw_math::Point3::new(
+            -frame.half[0] + (frame.half[0] - -frame.half[0]) * 0.5,
+            -frame.half[1] + (frame.half[1] - -frame.half[1]) * 0.5,
+            -frame.half[2] + (frame.half[2] - -frame.half[2]) * 0.5,
+        ));
+        cw_math::OrientedBoundingBox3::new(center, e0, e1, e0.length(), e1.length(), e2.length())
+            .map_err(|e| MeshError::validation_message(e.to_string()))
+    }
+
+    /// `calculateCollisionsWithRay` (§7.3): every point where the ray from
+    /// `origin` along `direction` (whose length plays no role) meets the
+    /// mesh, ordered along the direction. Origin and direction are taken into
+    /// the mesh's own space by the inverse body transform and narrowed to
+    /// single precision; each hit is widened back and placed by the body
+    /// transform. A hit at the origin counts, the ray runs forward only, and
+    /// a ray through a shared edge or vertex reports it once per triangle. A
+    /// zero direction meets nothing.
+    #[must_use]
+    pub fn calculate_collisions_with_ray(
+        &self,
+        origin: cw_math::Point3,
+        direction: cw_math::Vector3,
+    ) -> Vec<cw_math::Point3> {
+        let (o, d) = match &self.transform {
+            Some(m) => {
+                let inv = m.inverse();
+                (inv.transform_point(origin), inv.transform_vector(direction))
+            }
+            None => (origin, direction),
+        };
+        let hits = query::ray_hits(
+            self.mesh.node_coordinates_as_float(),
+            &query::triangles(&self.mesh),
+            [o.x as f32, o.y as f32, o.z as f32],
+            [d.x as f32, d.y as f32, d.z as f32],
+        );
+        hits.iter()
+            .map(|h| {
+                let p = cw_math::Point3::new(f64::from(h[0]), f64::from(h[1]), f64::from(h[2]));
+                match &self.transform {
+                    Some(m) => m.transform_point(p),
+                    None => p,
+                }
+            })
+            .collect()
+    }
+
+    /// `opacity`: the body's own override, read back at single precision.
+    ///
+    /// # Errors
+    /// Code 2 when the stored value is exactly zero.
+    pub fn opacity(&self) -> Result<f64, MeshError> {
+        if self.opacity == 0.0 {
+            return Err(MeshError::internal("the opacity is zero"));
+        }
+        Ok(f64::from(self.opacity))
+    }
+
+    /// Sets the opacity override: the value is narrowed to single precision
+    /// and kept as it is, with no range check.
+    pub fn set_opacity(&mut self, value: f64) -> &Self {
+        self.opacity = value as f32;
+        self
+    }
+
+    /// `visibleOpacity` of a body that no occurrence or component overrides:
+    /// its own opacity.
+    ///
+    /// # Errors
+    /// As [`Self::opacity`].
+    pub fn visible_opacity(&self) -> Result<f64, MeshError> {
+        self.opacity()
+    }
+
+    /// A display override (§7.4 getters).
+    #[must_use]
+    pub fn display_override(&self, kind: DisplayOverride) -> bool {
+        self.display_overrides & kind as u32 != 0
+    }
+
+    /// Sets or clears a display override (§7.4 setters).
+    pub fn set_display_override(&mut self, kind: DisplayOverride, value: bool) -> &Self {
+        if value {
+            self.display_overrides |= kind as u32;
+        } else {
+            self.display_overrides &= !(kind as u32);
+        }
+        self
+    }
+
+    /// The display overrides as their stored bit mask.
+    #[must_use]
+    pub fn display_override_mask(&self) -> u32 {
+        self.display_overrides
+    }
+
+    /// Replaces the stored display-override bit mask.
+    pub fn set_display_override_mask(&mut self, mask: u32) -> &Self {
+        self.display_overrides = mask;
+        self
+    }
+
+    /// `isSelectable`.
+    #[must_use]
+    pub fn is_selectable(&self) -> bool {
+        self.is_selectable
+    }
+
+    /// Sets `isSelectable`.
+    pub fn set_is_selectable(&mut self, value: bool) -> &Self {
+        self.is_selectable = value;
+        self
+    }
+
+    /// `isLightBulbOn`.
+    #[must_use]
+    pub fn is_light_bulb_on(&self) -> bool {
+        self.is_light_bulb_on
+    }
+
+    /// Sets `isLightBulbOn`.
+    pub fn set_is_light_bulb_on(&mut self, value: bool) -> &Self {
+        self.is_light_bulb_on = value;
+        self
     }
 
     /// The browser name (§7.3 `name`).
@@ -229,6 +533,10 @@ impl MeshBodies {
     ///    **if the count did not grow, the call fails (code 2)**;
     /// 6. any import failure returns null (encoded here as code 2).
     ///
+    /// The failure texts are fixed: `Unsupport file format` for a refused
+    /// filename or extension, and [`IMPORT_FAILED`] for every import failure
+    /// (a missing or unreadable file, content the reader refuses, no body).
+    ///
     /// Parametric design: the call itself makes a fresh mesh-type base feature
     /// to hold the result (the caller does no startEdit/finishEdit bracketing);
     /// `base_or_form_feature` does not place the bodies in that feature — it is
@@ -244,23 +552,19 @@ impl MeshBodies {
         units: i32,
         base_or_form_feature: Option<&str>,
     ) -> Result<Vec<MeshBody>, MeshError> {
-        let filename = filename.ok_or_else(|| MeshError::validation("filename"))?;
-        let format = format_from_extension(filename).ok_or_else(|| {
-            MeshError::validation_message(format!(
-                "unsupported mesh file extension for `{filename}`"
-            ))
-        })?;
+        let filename = filename.ok_or_else(|| MeshError::validation_message(UNSUPPORTED_FORMAT))?;
+        let format = format_from_extension(filename)
+            .ok_or_else(|| MeshError::validation_message(UNSUPPORTED_FORMAT))?;
         self.last_units = Some(units);
         // Step 3: the mm-per-file-unit factor for this import.
         let mm_per_unit = MeshUnits::millimetres_per_unit_from_raw(units);
         let before = self.list.count();
-        let bodies = add_mesh_file(filename, format, mm_per_unit)?;
+        let bodies = add_mesh_file(filename, format, mm_per_unit)
+            .map_err(|_| MeshError::internal(IMPORT_FAILED))?;
         // Step 5: the result list is the bodies appended by this call; if the
         // count did not grow, the call fails (code 2).
         if bodies.is_empty() {
-            return Err(MeshError::internal(
-                "MeshBodies.add: the body count did not grow (import produced no body)",
-            ));
+            return Err(MeshError::internal(IMPORT_FAILED));
         }
         let mut produced = Vec::with_capacity(bodies.len());
         for mut body in bodies {
@@ -439,7 +743,7 @@ mod tests {
             .add(Some("does-not-exist.ply"), 0, None)
             .expect_err("bad extension");
         assert_eq!(err.code(), ErrorCode::BadApiCallError);
-        assert!(err.message().contains("extension"));
+        assert_eq!(err.message(), UNSUPPORTED_FORMAT);
     }
 
     /// §7.1 step 3: the raw units ordinal is recorded; the factor table lives in

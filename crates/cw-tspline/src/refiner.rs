@@ -18,12 +18,17 @@
 //! The queued changes are then applied in a fixed order; passes repeat
 //! while any function changed. A function that matches settles.
 
+#[path = "rebuild.rs"]
+mod rebuild;
+
 use std::collections::BTreeMap;
 
 use crate::cage::Cage;
 use crate::error::TsplineError;
 use crate::grip_walker::{Groups, sector_form};
+use crate::irregular::non_tensor_neighbours;
 use crate::knots::KnotMesh;
+use crate::patch::{NonTensorFill, NonTensorRecord, PatchMesh, build, non_tensor_record};
 use crate::refine::{DIRECTIONS, RecordVectors};
 use crate::tsm::{TsmSurface, VertexDirection, encode_cage};
 use crate::walker::{AT_VERTEX, Links, Walker};
@@ -32,12 +37,20 @@ use cw_math::Point3;
 /// The knot direction of each ring offset.
 const DIRECTION_OF_OFFSET: [usize; 4] = [0, 3, 2, 1];
 
+/// The direction the kernel gives a home spoke past the fourth: no
+/// parameter direction. Its tables are read past their end there, so
+/// nothing is written for it.
+const OFF_TABLE: usize = 6;
+
 /// One recorded blending function: its knot vectors and its weights over
 /// the old control points, ascending by grip.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Record {
     pub kv: RecordVectors,
     pub weights: Vec<(i32, f64)>,
+    /// The local patch of a non-tensor control point's function, when it
+    /// has one.
+    pub nt: Option<NonTensorRecord>,
 }
 
 impl Record {
@@ -137,14 +150,18 @@ impl View {
 pub(crate) struct Refiner {
     meta: TsmSurface,
     tol: f64,
+    tensor_grid: bool,
     active: BTreeMap<i32, Vec<Record>>,
     done: BTreeMap<i32, Vec<Record>>,
     flag_fixes: Vec<FlagFix>,
     span_fixes: Vec<SpanFix>,
     record_splits: Vec<RecordSplit>,
     edge_splits: Vec<(i32, f64)>,
+    face_splits: Vec<(i32, i32, f64)>,
     extensions: Vec<(i32, usize, i32)>,
     split_records: Vec<(i32, usize)>,
+    /// Functions whose non-tensor patch is to be rebuilt.
+    rebuilds: Vec<(i32, usize)>,
     view: View,
 }
 
@@ -162,7 +179,17 @@ impl Refiner {
     /// stands for its own blending function.
     pub(crate) fn seed(cage: &Cage, meta: &TsmSurface) -> Result<Self, TsplineError> {
         let view = View::new(cage, meta);
+        // A raw quad grid can have four ring positions at every vertex,
+        // including virtual positions at its open corners. It needs no
+        // extraordinary patch even when its boundary lacks grip groups.
+        let links = Links::new(&view.surface);
+        let tensor_grid = cage.faces().all(|f| f.side_count() == 4)
+            && cage
+                .vertices()
+                .all(|v| links.is_regular(v.record() as i32) && v.grips().len() == 1)
+            && !cage.edges().any(|e| e.is_creased());
         let mut refiner = Refiner {
+            tensor_grid,
             meta: meta.clone(),
             tol: meta.tol,
             active: BTreeMap::new(),
@@ -171,8 +198,10 @@ impl Refiner {
             span_fixes: Vec::new(),
             record_splits: Vec::new(),
             edge_splits: Vec::new(),
+            face_splits: Vec::new(),
             extensions: Vec::new(),
             split_records: Vec::new(),
+            rebuilds: Vec::new(),
             view,
         };
         let grips: Vec<i32> = refiner.view.grip_slots.keys().copied().collect();
@@ -189,15 +218,56 @@ impl Refiner {
             .map(|k| RecordVectors::from_knots(&k))
     }
 
-    /// A control point's own blending function on the current mesh.
+    /// A control point's own blending function on the current mesh: its
+    /// knot vectors (none at an extraordinary point) and, for a control
+    /// point the extraordinary points near it take out of the tensor
+    /// form, its local patch. A patch that could not be built leaves the
+    /// function without weights; a patch whose home node is not seated
+    /// keeps the knot vectors alone; a patch with no weight at its home
+    /// node clears the function.
     fn identity(&self, grip: i32) -> Result<Record, TsplineError> {
-        let kv = self
-            .knots(grip)
-            .ok_or_else(|| unsupported("a control point next to an extraordinary point"))?;
-        Ok(Record {
-            kv,
-            weights: vec![(grip, 1.0)],
-        })
+        let mesh = KnotMesh::new(&self.view.surface);
+        let knots = mesh.knot_vectors(grip);
+        let mut record = Record {
+            kv: knots
+                .as_ref()
+                .map_or_else(RecordVectors::empty, RecordVectors::from_knots),
+            weights: Vec::new(),
+            nt: None,
+        };
+        let groups = Groups::new(&self.view.surface);
+        if !self.tensor_grid
+            && let Some((irregular, other)) = non_tensor_neighbours(&groups, grip)
+        {
+            let Some(patch) = build(&groups, grip, &irregular, &other, knots.as_ref())
+                .filter(|p| !p.nodes.is_empty() || !p.faces.is_empty())
+            else {
+                return Ok(record);
+            };
+            let home = usize::try_from(patch.home)
+                .ok()
+                .and_then(|n| patch.nodes.get(n))
+                .map(|n| n.half_edge);
+            let fill = home.map_or(NonTensorFill::Unseated, |h| {
+                non_tensor_record(&patch, h, patch.slot)
+            });
+            match fill {
+                NonTensorFill::Unseated => {}
+                NonTensorFill::Cleared => record.kv = RecordVectors::empty(),
+                NonTensorFill::Filled(nt) => {
+                    let nt = *nt;
+                    record.kv.collapse();
+                    if let Some(kv) = &nt.kv {
+                        record.kv = RecordVectors::from_knots(kv);
+                    }
+                    if nt.patch.is_some() {
+                        record.nt = Some(nt);
+                    }
+                }
+            }
+        }
+        record.weights = vec![(grip, 1.0)];
+        Ok(record)
     }
 
     /// Re-reads the mesh after a cage edit.
@@ -259,7 +329,8 @@ impl Refiner {
         let tol = self.tol;
         let list = self.active.get_mut(&grip).expect("pending");
         for (i, r) in list.iter_mut().enumerate() {
-            if r.kv.same_as(&piece.kv, tol) {
+            // Equal spans alone do not identify a non-tensor function.
+            if r.nt.is_none() && piece.nt.is_none() && r.kv.same_as(&piece.kv, tol) {
                 r.add_weights(&piece.weights);
                 return Ok(i);
             }
@@ -411,7 +482,21 @@ impl Refiner {
             self.edge_splits.push((edge, offset));
             return Ok(());
         }
-        Err(unsupported("a split inside a face"))
+        let mut far = w;
+        far.advance(links);
+        if far.param != AT_VERTEX {
+            return Ok(());
+        }
+        if w.param == AT_VERTEX {
+            self.face_splits.push((
+                groups.position_grip(links.vertex(w.link)),
+                w.heading_position(links, 0),
+                r,
+            ));
+            Ok(())
+        } else {
+            Err(unsupported("a split inside a face"))
+        }
     }
 
     /// One detection pass; `true` when any function needed work.
@@ -430,6 +515,16 @@ impl Refiner {
             let mut acted = false;
             let count = self.active[&g].len();
             for ri in 0..count {
+                if let Some(patch) = self.active[&g][ri]
+                    .nt
+                    .as_ref()
+                    .and_then(|n| n.patch.clone())
+                {
+                    if self.detect_non_tensor(g, ri, &patch)? {
+                        acted = true;
+                    }
+                    continue;
+                }
                 let stored = self.active[&g][ri].kv.clone();
                 if stored.is_empty() {
                     return Err(unsupported("a function without knot vectors"));
@@ -546,6 +641,69 @@ impl Refiner {
         Ok(any)
     }
 
+    /// Detection for a function with a non-tensor patch; `true` when it
+    /// needed work. A patch the surface has moved away from is rebuilt;
+    /// otherwise each home span the surface disagrees with asks for a mesh
+    /// split where the surface span is longer, and for a span fix (the
+    /// surface walk ended) or a record split where it is shorter. A
+    /// difference on a real patch edge, or on a first span, needs the
+    /// patch rebuilt instead.
+    fn detect_non_tensor(
+        &mut self,
+        grip: i32,
+        record: usize,
+        patch: &PatchMesh,
+    ) -> Result<bool, TsplineError> {
+        let tol = self.tol;
+        let groups = Groups::new(&self.view.surface);
+        if !patch.matches_surface(&groups, tol) {
+            self.rebuilds.push((grip, record));
+            return Ok(true);
+        }
+        let mut differences = Vec::new();
+        if patch.span_differences(&groups, tol, &mut differences) {
+            return Ok(false);
+        }
+        let mut acted = false;
+        let mut rebuild = false;
+        for e in differences {
+            // A cut in the original support propagates to its whole patch.
+            // Once distributed, a virtual outer span can split independently.
+            if !e.ended
+                && (e.span == 0
+                    || patch.get_span(e.spoke, 0) >= 0
+                    || (e.patch > e.surface && self.active[&grip][record].weights == [(grip, 1.)]))
+            {
+                rebuild = true;
+                continue;
+            }
+            let dir = usize::try_from(e.spoke)
+                .ok()
+                .and_then(|j| DIRECTION_OF_OFFSET.get(j).copied())
+                .unwrap_or(OFF_TABLE);
+            if e.patch < e.surface {
+                let total = patch.span_value(e.spoke, 0) + e.patch;
+                self.request_mesh_split(grip, dir, total)?;
+            } else if e.ended {
+                self.span_fixes.push(SpanFix {
+                    grip,
+                    record,
+                    dir,
+                    k: e.span as usize,
+                    value: e.surface,
+                });
+            } else {
+                self.queue_record_split(grip, record, dir, e.span as usize, e.surface);
+            }
+            acted = true;
+        }
+        if rebuild {
+            self.rebuilds.push((grip, record));
+            acted = true;
+        }
+        Ok(acted)
+    }
+
     /// The grip of a vertex best placed to carry a function: the fewest
     /// mismatched knot structures, then the fewest missing zero spans, then
     /// the nearest to the vertex's position grip, preferring `start`.
@@ -634,6 +792,7 @@ impl Refiner {
         }
         self.record_splits
             .sort_by(|a, b| a.key().partial_cmp(&b.key()).expect("finite keys"));
+        self.rebuilds.sort_unstable();
     }
 
     fn record_mut(&mut self, grip: i32, record: usize) -> &mut Record {
@@ -658,10 +817,21 @@ impl Refiner {
 
     fn apply_span_fixes(&mut self) {
         for f in std::mem::take(&mut self.span_fixes) {
-            let kv = &mut self.record_mut(f.grip, f.record).kv;
-            kv.set_span(f.dir, f.k, f.value);
+            if f.dir >= DIRECTIONS {
+                continue;
+            }
+            let record = self.record_mut(f.grip, f.record);
+            record.kv.set_span(f.dir, f.k, f.value);
             if f.k == 0 {
-                kv.set_span(f.dir, 1, -1.0);
+                record.kv.set_span(f.dir, 1, -1.0);
+            }
+            if let Some(patch) = record.nt.as_mut().and_then(|n| n.patch.as_mut()) {
+                // The spoke of the direction: the table is its own inverse.
+                let j = DIRECTION_OF_OFFSET[f.dir] as i32;
+                patch.set_span_value(j, f.k as i32, f.value, -1);
+                if f.k == 0 {
+                    patch.set_span_value(j, 1, -1.0, -1);
+                }
             }
         }
     }
@@ -669,15 +839,34 @@ impl Refiner {
     fn apply_record_splits(&mut self) -> Result<(), TsplineError> {
         let tol = self.tol;
         for s in std::mem::take(&mut self.record_splits) {
+            if s.dir >= DIRECTIONS {
+                // A spoke past the fourth: the kernel reads past its tables.
+                continue;
+            }
             self.split_records.push((s.grip, s.record));
             let record = self.record_mut(s.grip, s.record);
             let (kept, moved, mut kv) = record.kv.insert_knot(s.dir, s.k, s.distance, tol);
             let mut piece = Record {
                 kv: RecordVectors::empty(),
                 weights: record.weights.clone(),
+                nt: None,
             };
             piece.scale(moved);
             record.scale(kept);
+            // The patch takes the record's new spans where it has no real
+            // edge.
+            let kv_now = record.kv.clone();
+            if let Some(patch) = record.nt.as_mut().and_then(|n| n.patch.as_mut()) {
+                for (j, &dir) in DIRECTION_OF_OFFSET.iter().enumerate() {
+                    for i in 0..2 {
+                        let value = kv_now.span(dir, i);
+                        if 0.0 <= value && patch.get_span(j as i32, i as i32) < 0 {
+                            let mark = i32::from(kv_now.is_marked(dir, i));
+                            patch.set_span_value(j as i32, i as i32, value, mark);
+                        }
+                    }
+                }
+            }
             kv.rotate(i64::from(s.turns));
             piece.kv = kv;
             if s.target != -1 {
@@ -811,7 +1000,12 @@ impl Refiner {
                 if offset > interval + tol {
                     return Err(unsupported("a split past the end of an edge"));
                 }
-                self.split_edge(cage, slot, offset);
+                if let Some((v, _)) = self.split_edge(cage, slot, offset) {
+                    for f in cage.raw_vertex_faces(v) {
+                        cage.mark_t_junction(f, v);
+                    }
+                    self.refresh(cage);
+                }
                 if self.meta.end_conditions == 1 {
                     return Err(unsupported("a split on a clamped border"));
                 }
@@ -820,7 +1014,7 @@ impl Refiner {
         Ok(())
     }
 
-    /// Merges equal functions a split left on one grip.
+    /// Merge functions a split left on the same grip.
     fn merge_duplicates(&mut self) {
         let tol = self.tol;
         let mut list = std::mem::take(&mut self.split_records);
@@ -833,7 +1027,11 @@ impl Refiner {
                 continue;
             }
             for j in 0..records.len() {
-                if j == i || !records[i].kv.same_as(&records[j].kv, tol) {
+                if j == i
+                    || records[i].nt.is_some()
+                    || records[j].nt.is_some()
+                    || !records[i].kv.same_as(&records[j].kv, tol)
+                {
                     continue;
                 }
                 let (lo, hi) = (i.min(j), i.max(j));
@@ -849,6 +1047,27 @@ impl Refiner {
     /// new control points.
     pub(crate) fn run(&mut self, cage: &mut Cage) -> Result<(), TsplineError> {
         let mut last: Option<usize> = None;
+        let irregular = self.active.values().flatten().any(|r| r.nt.is_some());
+        if irregular {
+            // Place the opposite ends of extensions before rebuilding.
+            let groups = Groups::new(&self.view.surface);
+            let links = groups.links();
+            for (&g, records) in &self.done {
+                if !records.is_empty() {
+                    continue;
+                }
+                for d in 0..4 {
+                    let mut w = Walker::at_vertex(links, groups.owner(g), 0, d);
+                    if w.turn != 0 {
+                        w.advance(links);
+                        if let Some(x) = Self::edge_point(links, &w) {
+                            self.edge_splits.push(x);
+                        }
+                    }
+                }
+            }
+            self.apply_edge_splits(cage)?;
+        }
         loop {
             self.refresh(cage);
             let n = self.view.grip_slots.len();
@@ -860,12 +1079,24 @@ impl Refiner {
             let quiet = self.flag_fixes.is_empty()
                 && self.span_fixes.is_empty()
                 && self.record_splits.is_empty()
-                && self.split_records.is_empty();
+                && self.split_records.is_empty()
+                && self.rebuilds.is_empty();
             self.apply_flag_fixes();
             self.apply_span_fixes();
             self.apply_record_splits()?;
             self.apply_edge_splits(cage)?;
+            for (g, d, len) in std::mem::take(&mut self.face_splits) {
+                self.map_step(cage, g, d, len)?;
+            }
             self.apply_extensions(cage)?;
+            let changed = !self.rebuilds.is_empty();
+            self.apply_rebuilds(cage)?;
+            if irregular && (changed || n != self.view.grip_slots.len()) {
+                self.join_extensions(cage);
+            }
+            if irregular && n != self.view.grip_slots.len() {
+                self.active.append(&mut self.done);
+            }
             self.merge_duplicates();
             last = if quiet { Some(n) } else { None };
             if !more {
@@ -903,6 +1134,7 @@ impl Refiner {
                     let mut merged = Record {
                         kv: RecordVectors::empty(),
                         weights: Vec::new(),
+                        nt: None,
                     };
                     for r in records {
                         merged.add_weights(&r.weights);
@@ -914,6 +1146,7 @@ impl Refiner {
                 continue;
             }
             let mut sum = [0.0f64; 4];
+
             for (h, w) in weights {
                 let x = position(h);
                 for (acc, xi) in sum.iter_mut().zip(x) {

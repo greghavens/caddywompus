@@ -108,6 +108,7 @@ fn synthetic() -> Vec<u8> {
             base_asset_type: "Neutron3DAssetType".into(),
             flag: 0,
             sub_type: "".into(),
+            physical_change_guid: None,
             dependencies: Vec::new(),
             counter: 1,
             extended: None,

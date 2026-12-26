@@ -19,11 +19,20 @@
 
 use std::collections::HashMap;
 
+use cw_brep::BRepBody;
 use cw_math::{Point3, Vector3};
 use cw_topology::{BodyId, Topology};
 
 use crate::error::FeatureError;
 use crate::polyhedral::{PlanarFace, ShellSpec, build_topology, newell, outward_faces};
+
+/// Combine two planar boundary representations.
+pub(crate) fn combine(a: &BRepBody, b: &BRepBody, op: CsgOp) -> Result<BRepBody, FeatureError> {
+    let left = body_polygons(a.topology(), a.body_id())?;
+    let right = body_polygons(b.topology(), b.body_id())?;
+    let solid = polygons_to_solid(&csg(left, right, op))?;
+    Ok(BRepBody::from_built_topology(solid.topology))
+}
 
 /// The distance under which a point lies on a partition plane (cm).
 const EPS: f64 = 1e-9;

@@ -686,6 +686,19 @@ impl View {
     pub(crate) fn curve(&self, handle: u64) -> Option<&ViewCurveRecord> {
         self.curves.iter().find(|c| c.handle == handle)
     }
+
+    /// A whole model edge of the view by its handle.
+    pub(crate) fn edge(&self, handle: u64) -> Option<&ProjectedEdge> {
+        self.edges.iter().find(|e| e.handle == handle)
+    }
+
+    /// What a dimension attached through `handle` sees: a drawn piece's geometry and source,
+    /// else a whole edge's.
+    pub(crate) fn attached(&self, handle: u64) -> Option<(&ViewGeometry, CurveOrigin)> {
+        self.curve(handle)
+            .map(|c| (&c.geometry, c.origin))
+            .or_else(|| self.edge(handle).map(|e| (&e.geometry, e.origin)))
+    }
 }
 
 /// Source key of a curve piece, for stable handles across regeneration.
@@ -1620,14 +1633,35 @@ impl Drawing {
                 round,
             });
         }
-        let edges: Vec<ProjectedEdge> = projected_edges
-            .into_iter()
-            .map(|e| ProjectedEdge {
+        // Edge handles stay with the same source edge across regeneration, like curves'.
+        let mut previous_edges: HashMap<PieceKey, u64> = HashMap::new();
+        {
+            let mut ordinal: HashMap<(u8, usize, u64), usize> = HashMap::new();
+            for e in &view.edges {
+                let k = origin_key(&e.origin);
+                let n = ordinal.entry(k).or_insert(0);
+                previous_edges.insert((k, *n), e.handle);
+                *n += 1;
+            }
+        }
+        let mut ordinal: HashMap<(u8, usize, u64), usize> = HashMap::new();
+        let mut edges: Vec<ProjectedEdge> = Vec::with_capacity(projected_edges.len());
+        for e in projected_edges {
+            let k = origin_key(&e.origin);
+            let n = ordinal.entry(k).or_insert(0);
+            let key = (k, *n);
+            *n += 1;
+            let handle = match previous_edges.get(&key) {
+                Some(&h) if h != 0 => h,
+                _ => self.next(),
+            };
+            edges.push(ProjectedEdge {
                 geometry: e.geometry.placed(&placement),
                 curve: e.curve.placed(&placement),
+                handle,
                 ..e
-            })
-            .collect();
+            });
+        }
         let axis_lines = if view.center_lines.any() {
             axis_lines(
                 &bodies,

@@ -489,23 +489,21 @@ impl RecordPrefix {
         Self::parse_in(body, g, &|_| None)
     }
 
-    /// [`RecordPrefix::parse`] for a body whose segment's type table gives `versions`: the
-    /// version recorded for a type id, by which a value type in the map is read (a type the
-    /// table does not list is read at its registered version).
+    /// [`RecordPrefix::parse`] for a body whose segment's type table gives `types`: the
+    /// version and parent recorded for a type id, by which a value type in the map is read (a
+    /// type the table does not list is read at its registered version; see
+    /// [`crate::members::Context::types`]).
     ///
     /// # Errors
     ///
     /// As [`RecordPrefix::parse`], and [`F3dError::Invalid`] for a value type whose layout at
     /// its version is not known.
-    pub fn parse_in(
+    pub fn parse_in<'t>(
         body: &[u8],
         g: Grammar,
-        versions: &dyn Fn(&[u8]) -> Option<u32>,
+        types: &'t dyn Fn(&[u8]) -> Option<crate::members::Listed<'t>>,
     ) -> Result<Self> {
-        let cx = crate::members::Context {
-            grammar: g,
-            versions,
-        };
+        let cx = crate::members::Context { grammar: g, types };
         let mut r = Reader::new(body, BULK);
         let subjects = if r.u8()? == 1 {
             let n = r.count(1)?;

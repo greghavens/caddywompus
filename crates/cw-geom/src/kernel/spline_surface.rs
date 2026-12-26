@@ -50,6 +50,12 @@ pub(super) fn side_towards_middle(t: f64, lo: f64, hi: f64) -> i8 {
     if t < mid { 1 } else { -1 }
 }
 
+/// The side a surface evaluation given no side looks from: `+1` (from above) within `1e-10`
+/// of the range start, `−1` (from below) everywhere else.
+pub(super) fn side_from_start(t: f64, lo: f64) -> i8 {
+    if lo + 1e-10 > t { 1 } else { -1 }
+}
+
 /// The span index `i` (`T[i] ≤ t < T[i+1]`, `p ≤ i < n`) the kernel evaluates in.
 pub(super) fn kernel_span(knots: &[f64], p: usize, n: usize, t: f64, side: i8) -> usize {
     // The search: the last span starting at or below `t`, clamped to the valid spans; a
@@ -98,7 +104,7 @@ fn factorial(n: usize) -> i64 {
 
 /// Inserts `t1` at the right end of a window of `p + 1` points. Each insertion `r` walks
 /// back from the last window point; its knots walk back from `T[i+p−r]` and `T[i]`.
-fn insert_right<const D: usize>(w: &mut [[f64; D]], knots: &[f64], i: usize, p: usize) {
+pub(super) fn insert_right<const D: usize>(w: &mut [[f64; D]], knots: &[f64], i: usize, p: usize) {
     let t1 = knots[i + 1];
     let mut r = 0;
     while knots[i + p - r] != t1 {
@@ -118,7 +124,7 @@ fn insert_right<const D: usize>(w: &mut [[f64; D]], knots: &[f64], i: usize, p: 
 }
 
 /// Inserts `t0` at the left end of a window of `p + 1` points.
-fn insert_left<const D: usize>(w: &mut [[f64; D]], knots: &[f64], i: usize, p: usize) {
+pub(super) fn insert_left<const D: usize>(w: &mut [[f64; D]], knots: &[f64], i: usize, p: usize) {
     let t0 = knots[i];
     let t1 = knots[i + 1];
     let num = t1 - t0;
@@ -144,7 +150,7 @@ fn insert_left<const D: usize>(w: &mut [[f64; D]], knots: &[f64], i: usize, p: u
 }
 
 /// Backward differences in place, `r` passes.
-fn differences<const D: usize>(w: &mut [[f64; D]], p: usize) {
+pub(super) fn differences<const D: usize>(w: &mut [[f64; D]], p: usize) {
     for r in 0..p {
         for j in (r + 1..=p).rev() {
             for c in 0..D {
@@ -166,13 +172,225 @@ fn taylor<const D: usize>(w: &mut [[f64; D]], p: usize, s: f64, passes: usize) {
     }
 }
 
+/// One direction's net while the kernel clamps it: the full knot vector and, for each
+/// control-point index along the direction, the row of Cartesian points `[x, y, z, w]` across.
+struct ClampNet {
+    knots: Vec<f64>,
+    rows: Vec<Vec<[f64; 4]>>,
+}
+
+impl ClampNet {
+    /// Inserts `a` once (it must lie within the range), as the kernel's clamp does: each
+    /// affected point `P_i` (in slot `i`, the slots before it unchanged, those after shifted
+    /// on) becomes `α·P_i + (1 − α)·P_{i−1}` with `α = (a − k_i)/(k_{i+p} − k_i)`; a rational
+    /// direction blends its weights `w = (1 − α)·w_{i−1} + α·w_i` and its points with the ratio
+    /// `α·w_i / w` (otherwise [`clamp`](Self::clamp) puts every weight back in its slot).
+    fn insert(&mut self, p: usize, a: f64, rational: bool) {
+        let k = &self.knots;
+        let s = (0..k.len() - 1).rev().find(|&j| k[j] <= a).unwrap_or(0);
+        let m = k.iter().filter(|&&x| x == a).count();
+        let old = &self.rows;
+        let mut q = old.clone();
+        q.insert(s + 1 - m, old[s - m].clone());
+        for i in (s + 1 - p..=s - m).rev() {
+            let al = (a - k[i]) / (k[i + p] - k[i]);
+            let c0 = 1.0 - al;
+            for r in 0..old[i].len() {
+                let (y, x) = (old[i][r], old[i - 1][r]);
+                q[i][r] = if rational {
+                    let wy = al * y[3];
+                    let w = c0 * x[3] + wy;
+                    let ratio = wy / w;
+                    let rest = 1.0 - ratio;
+                    [
+                        ratio * y[0] + rest * x[0],
+                        ratio * y[1] + rest * x[1],
+                        ratio * y[2] + rest * x[2],
+                        w,
+                    ]
+                } else {
+                    [
+                        al * y[0] + c0 * x[0],
+                        al * y[1] + c0 * x[1],
+                        al * y[2] + c0 * x[2],
+                        0.0,
+                    ]
+                };
+            }
+        }
+        self.knots.insert(s + 1, a);
+        self.rows = q;
+    }
+
+    /// Clamps the direction (degree `p`) at both ends of its range: the range start inserted
+    /// as often as it falls short of `p` copies at or before the range start, and as many
+    /// points dropped before it, then likewise at the end; the outer knots are then set to the
+    /// range ends.
+    fn clamp(&mut self, p: usize, rational: bool) {
+        // A direction that is not rational is clamped in place: each slot keeps its weight.
+        let kept: Vec<Vec<f64>> = self
+            .rows
+            .iter()
+            .map(|r| r.iter().map(|c| c[3]).collect())
+            .collect();
+        // The insertions at an end are counted from the copies of its knot outside the range
+        // (at or before the start, at or after the end), not from any repeated inside it.
+        let a = self.knots[p];
+        let outside = self.knots[..=p].iter().filter(|&&x| x == a).count();
+        let drop = p.saturating_sub(outside);
+        for _ in 0..drop {
+            self.insert(p, a, rational);
+        }
+        self.knots.drain(..drop);
+        self.rows.drain(..drop);
+        let e = self.knots.len() - 1 - p;
+        let b = self.knots[e];
+        let outside = self.knots[e..].iter().filter(|&&x| x == b).count();
+        let drop = p.saturating_sub(outside);
+        for _ in 0..drop {
+            self.insert(p, b, rational);
+        }
+        let (nk, nr) = (self.knots.len(), self.rows.len());
+        self.knots.truncate(nk - drop);
+        self.rows.truncate(nr - drop);
+        for x in &mut self.knots[..=p] {
+            *x = a;
+        }
+        let l = self.knots.len();
+        for x in &mut self.knots[l - 1 - p..] {
+            *x = b;
+        }
+        if !rational {
+            for (row, ws) in self.rows.iter_mut().zip(&kept) {
+                for (c, &w) in row.iter_mut().zip(ws) {
+                    c[3] = w;
+                }
+            }
+        }
+    }
+}
+
+/// Whether the full knot vector `k` of degree `p` is clamped: its first and last `p + 1`
+/// knots equal the range ends.
+fn knots_clamped(k: &[f64], p: usize) -> bool {
+    let n = k.len();
+    k[..=p].iter().all(|&x| x == k[p]) && k[n - 1 - p..].iter().all(|&x| x == k[n - 1 - p])
+}
+
+/// The surface the kernel holds for `s`: the kernel builds every spline surface clamped, so a
+/// direction given unclamped knots is clamped by knot insertion at its range ends (U first,
+/// then V), changing the control points but not the shape. `None` when `s` is already
+/// clamped in both directions (the kernel holds it as given) or empty.
+pub(crate) fn kernel_clamped(s: &NurbsSurface) -> Option<NurbsSurface> {
+    if s.is_empty() {
+        return None;
+    }
+    let (pu, pv) = (s.degree_u(), s.degree_v());
+    let (ku, kv) = (s.evaluation_knots_u(), s.evaluation_knots_v());
+    let (cu, cv) = (knots_clamped(ku, pu), knots_clamped(kv, pv));
+    if cu && cv {
+        return None;
+    }
+    let rational = s.is_rational();
+    let (nu, nv) = (s.control_point_count_u(), s.control_point_count_v());
+    let w = s.weights();
+    let at = |i: usize, j: usize| {
+        let p = s.control_point(i, j);
+        [p.x, p.y, p.z, w.map_or(1.0, |w| w[i * nv + j])]
+    };
+    // Rows along U: rows[i][j].
+    let mut net = ClampNet {
+        knots: ku.to_vec(),
+        rows: (0..nu)
+            .map(|i| (0..nv).map(|j| at(i, j)).collect())
+            .collect(),
+    };
+    let [ru, rv] = s.rational_directions();
+    if !cu {
+        net.clamp(pu, rational && ru);
+    }
+    let ku = net.knots;
+    let nu = net.rows.len();
+    // Rows along V: rows[j][i].
+    let mut net = ClampNet {
+        knots: kv.to_vec(),
+        rows: (0..nv)
+            .map(|j| (0..nu).map(|i| net.rows[i][j]).collect())
+            .collect(),
+    };
+    if !cv {
+        net.clamp(pv, rational && rv);
+    }
+    let kv = net.knots;
+    let nv = net.rows.len();
+    let mut points = Vec::with_capacity(nu * nv);
+    let mut weights = Vec::new();
+    for i in 0..nu {
+        for row in &net.rows {
+            let c = row[i];
+            points.push(cw_math::Point3::new(c[0], c[1], c[2]));
+            if rational {
+                weights.push(c[3]);
+            }
+        }
+    }
+    let out = NurbsSurface::from_kernel_net(
+        [pu, pv],
+        [nu, nv],
+        points,
+        rational.then_some(weights),
+        [&ku, &kv],
+    );
+    Some(
+        out.with_kernel_forms(s.kernel_forms())
+            .with_singularity(s.singularity())
+            .with_rational_directions(s.rational_directions()),
+    )
+}
+
+/// The surface evaluator's own wrap of a periodic direction's parameter `t` (range `[a, b]`),
+/// looking from `side`: mapped by whole periods into the range moved `1e-10` up (from below,
+/// `side < 0`) or down (from above, `side > 0`), then taken back one period when at or past
+/// the moved range's end.
+pub(crate) fn periodic_surface_parameter(a: f64, b: f64, t: f64, side: i8) -> f64 {
+    let per = b - a;
+    let (mut lo, mut hi) = (a, b);
+    if side < 0 {
+        lo += 1e-10;
+        hi += 1e-10;
+    } else if side > 0 {
+        lo -= 1e-10;
+        hi -= 1e-10;
+    }
+    let mut t = t;
+    let _ = super::periodic::map_into_interval(lo, hi, &mut t, per);
+    if t >= hi {
+        t -= per;
+    }
+    t
+}
+
 /// Evaluates a non-rational surface at `(u, v)` in the kernel's arithmetic, with derivatives up
-/// to `order` (at most 2). `None` for an empty surface.
+/// to `order` (at most 2), from the side the product's surface evaluator takes at a knot (facing
+/// the middle of the range). `None` for an empty surface.
 pub(crate) fn evaluate(
     s: &NurbsSurface,
     u: f64,
     v: f64,
     order: usize,
+) -> Option<KernelSurfaceDerivs> {
+    evaluate_from(s, u, v, order, false)
+}
+
+/// [`evaluate`] as the spline routines' own evaluation given no side takes it: from above
+/// within `1e-10` of the range start, from below everywhere else (`from_start`), or facing the
+/// middle.
+pub(crate) fn evaluate_from(
+    s: &NurbsSurface,
+    u: f64,
+    v: f64,
+    order: usize,
+    from_start: bool,
 ) -> Option<KernelSurfaceDerivs> {
     if s.is_empty() {
         return None;
@@ -185,8 +403,28 @@ pub(crate) fn evaluate(
     let kv = s.evaluation_knots_v();
     let ur = s.u_range();
     let vr = s.v_range();
-    let iu = kernel_span(ku, pu, nu, u, side_towards_middle(u, ur.start, ur.end));
-    let iv = kernel_span(kv, pv, nv, v, side_towards_middle(v, vr.start, vr.end));
+    // A periodic direction takes its parameter into the range first.
+    let forms = s.kernel_forms();
+    let u = if forms[0] == 2 {
+        periodic_surface_parameter(ur.start, ur.end, u, 0)
+    } else {
+        u
+    };
+    let v = if forms[1] == 2 {
+        periodic_surface_parameter(vr.start, vr.end, v, 0)
+    } else {
+        v
+    };
+    let (su, sv) = if from_start {
+        (side_from_start(u, ur.start), side_from_start(v, vr.start))
+    } else {
+        (
+            side_towards_middle(u, ur.start, ur.end),
+            side_towards_middle(v, vr.start, vr.end),
+        )
+    };
+    let iu = kernel_span(ku, pu, nu, u, su);
+    let iv = kernel_span(kv, pv, nv, v, sv);
     // The window, indexed [a][b] with a along u, b along v.
     let mut q: Vec<Vec<[f64; 4]>> = (0..=pu)
         .map(|a| {
@@ -254,15 +492,20 @@ pub(crate) fn evaluate(
     }
     along_u(&mut q, &mut col, &|w| taylor(w, pu, su, order + 1));
     if rational {
+        // A rational derivative past the degree is not zero: the quotient runs to the order
+        // asked for, with the weighted coefficients past the degree taken as zero.
         let inv_w = 1.0 / q[0][0][3];
-        let (mu, mv) = (order.min(pu), order.min(pv));
-        let mut out = vec![vec![[0.0f64; 4]; mv + 1]; mu + 1];
+        let mut out = vec![vec![[0.0f64; 4]; order + 1]; order + 1];
         for d in 0..=order {
-            for a in d.saturating_sub(mv)..=d.min(mu) {
+            for a in 0..=d {
                 let b = d - a;
-                let mut acc = q[a][b];
-                for k in 0..=a {
-                    for l in 0..=b {
+                let mut acc = if a <= pu && b <= pv {
+                    q[a][b]
+                } else {
+                    [0.0; 4]
+                };
+                for k in 0..=a.min(pu) {
+                    for l in 0..=b.min(pv) {
                         if k == 0 && l == 0 {
                             continue;
                         }
@@ -279,14 +522,10 @@ pub(crate) fn evaluate(
                 out[a][b] = acc;
             }
         }
-        for a in 0..=mu {
-            for b in 0..=mv {
-                q[a][b] = out[a][b];
-            }
-        }
+        q = out;
     }
     let at = |a: usize, b: usize| -> [f64; 3] {
-        if a > pu || b > pv {
+        if !rational && (a > pu || b > pv) {
             return [0.0; 3];
         }
         let mut pv_pow = 1.0;

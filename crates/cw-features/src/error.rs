@@ -193,6 +193,22 @@ impl Drop for CallScope {
     }
 }
 
+/// Runs program code a host hands control to (a script's entry point, an event handler)
+/// with no member call open on this thread: the program's own API calls are then outermost
+/// calls that clear the last error, even when the host itself was reached through a member
+/// call (a script started by another script). The open calls are restored afterwards.
+pub fn outside_member_calls<R>(body: impl FnOnce() -> R) -> R {
+    struct Restore(u32);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CALL_DEPTH.with(|depth| depth.set(self.0));
+        }
+    }
+    let saved = CALL_DEPTH.with(|depth| depth.replace(0));
+    let _restore = Restore(saved);
+    body()
+}
+
 /// The API boundary of a public member call (finding 12): owns the call-scope entry and
 /// the error recording. The member runs inside a [`CallScope`] — an outermost call clears
 /// the last-error record before the member runs, nested calls do not — and a failed member

@@ -275,7 +275,9 @@ impl<'a> Record<'a> {
     }
 
     /// The field tokens, without the name and the token that ends the record, read with the
-    /// problem choice of the restore that read the record.
+    /// problem choice of the restore that read the record. A restore takes any byte where a
+    /// subtype opens or closes, so the fields of a record it kept can still fail to read as
+    /// tokens.
     pub fn fields(&self) -> Tokenizer<'a> {
         Tokenizer::new(self.field_bytes(), self.format).with_problems(self.problems)
     }

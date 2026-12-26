@@ -35,15 +35,15 @@ use crate::types::SurfaceType;
 use crate::util::similarity4;
 
 /// A ruled surface in the reference kernel's stored form (see `RuledCore::kernel_form`).
-struct KernelCone {
-    centre: Point3,
-    normal: Vector3,
-    major: Vector3,
-    ratio: f64,
-    sin: f64,
-    cos: f64,
-    scale: f64,
-    reflected: bool,
+pub(crate) struct KernelCone {
+    pub(crate) centre: Point3,
+    pub(crate) normal: Vector3,
+    pub(crate) major: Vector3,
+    pub(crate) ratio: f64,
+    pub(crate) sin: f64,
+    pub(crate) cos: f64,
+    pub(crate) scale: f64,
+    pub(crate) reflected: bool,
 }
 
 /// The shared shape of the four surfaces.
@@ -160,7 +160,7 @@ impl RuledCore {
     /// radius ratio, the sine and cosine of the half-angle, the length scale of `u` (the major
     /// radius) and a reflection flag. A mirror maps the ellipse, then negates `n` and the sine
     /// and sets the flag; a second mirror clears it. The flag also reverses the normal.
-    fn kernel_form(&self) -> KernelCone {
+    pub(crate) fn kernel_form(&self) -> KernelCone {
         let f = &self.frame;
         let reflected = f.handedness() < 0.0;
         KernelCone {
@@ -559,6 +559,23 @@ impl Cylinder {
         }
     }
 
+    /// Puts parameter `v = 0` on `reference` (made perpendicular to the axis); `v` runs
+    /// towards `axis × reference`. The points of the surface stay where they are.
+    ///
+    /// # Errors
+    /// An internal validation error for a reference direction parallel to the axis or of
+    /// zero length; the surface is unchanged on error.
+    pub fn set_reference_direction(&mut self, reference: Vector3) -> Result<(), GeomError> {
+        let f = &mut self.core.frame;
+        let x = (reference - f.z * reference.dot(f.z))
+            .try_normalized()
+            .ok_or(GeomError::InternalValidation(
+                "the reference direction must not be parallel to the axis",
+            ))?;
+        *f = Frame::from_axes(f.origin, f.z, x);
+        Ok(())
+    }
+
     /// The surface type.
     #[inline]
     #[must_use]
@@ -652,6 +669,23 @@ impl Cone {
         Self {
             core: RuledCore::new(axis_frame(origin, axis), radius, radius, c, s, false),
         }
+    }
+
+    /// Puts parameter `v = 0` on `reference` (made perpendicular to the axis); `v` runs
+    /// towards `axis × reference`. The points of the surface stay where they are.
+    ///
+    /// # Errors
+    /// An internal validation error for a reference direction parallel to the axis or of
+    /// zero length; the surface is unchanged on error.
+    pub fn set_reference_direction(&mut self, reference: Vector3) -> Result<(), GeomError> {
+        let f = &mut self.core.frame;
+        let x = (reference - f.z * reference.dot(f.z))
+            .try_normalized()
+            .ok_or(GeomError::InternalValidation(
+                "the reference direction must not be parallel to the axis",
+            ))?;
+        *f = Frame::from_axes(f.origin, f.z, x);
+        Ok(())
     }
 
     /// The surface type.

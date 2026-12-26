@@ -828,7 +828,6 @@ impl Drawing {
         &mut self,
         sheet: SheetId,
         dims: &AutoDimensionPreferences,
-        model_type: AutoDimensionModelType,
     ) -> DrawingResult<()> {
         let target = self.automation.view_layout_preferences.nest_target;
         let mut roots = Vec::new();
@@ -844,11 +843,7 @@ impl Drawing {
             && dims.is_auto_dimension_enabled
         {
             for v in roots {
-                let mut input = self.create_auto_dimension_input(sheet)?;
-                input.set_view(Some(v))?;
-                input.set_dimension_strategy(dims.dimension_strategy_type);
-                input.set_model_type(Some(model_type));
-                self.auto_dimension(sheet, Some(&input))?;
+                self.run_quick_auto_dimension(sheet, v)?;
             }
         }
         if dims.is_auto_nest_views_enabled {
@@ -889,11 +884,6 @@ impl Drawing {
     ) -> DrawingResult<()> {
         let all_levels = input.sheet_creation == SheetCreationTypes::AllLevels;
         let visible_only = input.content == DrawingContentTypes::VisibleOnly;
-        let kind = if assembly.is_assembly() {
-            AutoDimensionModelType::SubAssembly
-        } else {
-            AutoDimensionModelType::MainAssembly
-        };
         for (sheet_prefs, iso) in [
             (&prefs.iso_view_sheet_preferences, true),
             (&prefs.orthogonal_view_sheet_preferences, false),
@@ -932,7 +922,7 @@ impl Drawing {
                 )?;
             }
             if !iso {
-                self.finish_layout_sheet(sheet, &prefs.auto_dimension_preferences, kind)?;
+                self.finish_layout_sheet(sheet, &prefs.auto_dimension_preferences)?;
             }
         }
         Ok(())
@@ -942,7 +932,6 @@ impl Drawing {
     fn layout_part(
         &mut self,
         prefs: &ComponentPreferences,
-        kind: AutoDimensionModelType,
         part: &SheetComponent,
         used: &mut bool,
     ) -> DrawingResult<()> {
@@ -962,7 +951,7 @@ impl Drawing {
             v.is_orthogonal_view_added,
             v.is_isometric_view_added,
         )?;
-        self.finish_layout_sheet(sheet, &prefs.auto_dimension_preferences, kind)
+        self.finish_layout_sheet(sheet, &prefs.auto_dimension_preferences)
     }
 
     /// The flat-pattern sheet of a sheet-metal part: the flat pattern as base view with its
@@ -1015,11 +1004,7 @@ impl Drawing {
             };
             self.place_table_corner(t, corner, at)?;
         }
-        self.finish_layout_sheet(
-            sheet,
-            &prefs.auto_dimension_preferences,
-            AutoDimensionModelType::FlatPattern,
-        )
+        self.finish_layout_sheet(sheet, &prefs.auto_dimension_preferences)
     }
 
     /// The folded sheet then the flat-pattern sheet of a sheet-metal part, each when its
@@ -1028,7 +1013,7 @@ impl Drawing {
         let g = self.automation.global_preferences.clone();
         if g.is_folded_model_sheet_generated {
             let prefs = self.automation.folded_model_preferences.clone();
-            self.layout_part(&prefs, AutoDimensionModelType::FoldedModel, part, used)?;
+            self.layout_part(&prefs, part, used)?;
         }
         if g.is_flat_pattern_sheet_generated {
             self.layout_flat_pattern(part, used)?;
@@ -1067,7 +1052,7 @@ impl Drawing {
                 self.layout_sheet_metal(&root, &mut used)?;
             } else if g.is_component_sheet_generated {
                 let prefs = self.automation.component_preferences.clone();
-                self.layout_part(&prefs, AutoDimensionModelType::Component, &root, &mut used)?;
+                self.layout_part(&prefs, &root, &mut used)?;
             }
         } else {
             if g.is_main_assembly_sheet_generated {
@@ -1085,7 +1070,7 @@ impl Drawing {
                     self.layout_sheet_metal(&c, &mut used)?;
                 } else if g.is_component_sheet_generated {
                     let prefs = self.automation.component_preferences.clone();
-                    self.layout_part(&prefs, AutoDimensionModelType::Component, &c, &mut used)?;
+                    self.layout_part(&prefs, &c, &mut used)?;
                 }
             }
         }
@@ -1857,12 +1842,12 @@ mod tests {
 
     #[test]
     fn an_oversized_group_is_scaled_down_and_centred() {
-        // On A4 a 10 x 6 x 2 block at the automatic scale (1:2; front, right view two widths
-        // away, top view two heights away) has no place: the first nest leaves it, the scale
-        // steps down and the final nest centres it. Breaks are off so the views keep their
-        // size.
+        // On A4 a 16 x 24 x 10 block at the automatic scale (1:5; front, right view two widths
+        // away, top view two heights away, with their dimensions) has no place: the first nest
+        // leaves it, the scale steps down and the final nest centres it. Breaks are off so the
+        // views keep their size.
         let d = create(
-            model_of("Block", vec![bx(0.0, 0.0, 0.0, 10.0, 6.0, 2.0)]),
+            model_of("Block", vec![bx(0.0, 0.0, 0.0, 16.0, 24.0, 10.0)]),
             |i| {
                 i.set_sheet_size(SheetSizes::A4Iso).unwrap();
                 i.automation_preferences()
@@ -1872,7 +1857,7 @@ mod tests {
         );
         let s = d.sheet_ids()[0];
         let sh = d.sheet(s).unwrap();
-        let diag = Point3::ORIGIN.distance_to(Point3::new(10.0, 6.0, 2.0));
+        let diag = Point3::ORIGIN.distance_to(Point3::new(16.0, 24.0, 10.0));
         let first = crate::view::auto_scale(
             diag,
             crate::view::auto_scale_reach(sh.size, sh.orientation, sh.paper_mm),

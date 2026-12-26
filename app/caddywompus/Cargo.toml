@@ -4,6 +4,7 @@ description = "caddywompus: CAD/CAM/CAE/PCB suite for Linux"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+build = "build.rs"
 
 [dependencies]
 cw-app = { path = "../../crates/cw-app" }

@@ -54,9 +54,9 @@ pub const ORIGIN_ROLES: [&str; 4] = ["OffsetX", "OffsetY", "OffsetZ", "AngleZ"];
 pub const LINK_ROLES: [&str; 2] = ["Value1", "Value2"];
 
 /// The health identifier of a solve that broke down.
-pub const JOINT_FAILURE: &str = "VCS_JOINT_FAILURE";
+pub const JOINT_FAILURE: &str = "JOINT_SOLVE_FAILURE";
 /// The health identifier of a solve that cannot meet every relation.
-pub const JOINT_INCONSISTENT: &str = "VCS_JOINT_INCONSISTENT";
+pub const JOINT_INCONSISTENT: &str = "JOINT_SOLVE_INCONSISTENT";
 /// The health identifiers of a joint side whose geometry no longer resolves.
 pub const JOINT_LOST: [&str; 2] = ["JOINT_LOST_ORIGIN1", "JOINT_LOST_ORIGIN2"];
 

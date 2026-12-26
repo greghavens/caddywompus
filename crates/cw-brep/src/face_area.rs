@@ -1,7 +1,9 @@
 //! Face areas the way the kernel's area routine computes them: a boundary integral over
 //! the model-space curve of every co-edge of the face, with one integrand per surface
-//! family, evaluated in closed form where the kernel has one and otherwise by the
-//! kernel's iterated Simpson rule.
+//! family, evaluated in closed form where the kernel has one and otherwise numerically:
+//! a plane face's other co-edges by the kernel's adaptive Gauss–Kronrod rule (the
+//! current kernel's path; its iterated Simpson rule is the legacy one), the other
+//! surface families by the iterated Simpson rule.
 //!
 //! The API asks for an accuracy of 0.01. The tolerance handed to each co-edge integral
 //! is that accuracy times 0.9 times the sum of the face box's pairwise side products
@@ -236,7 +238,8 @@ fn conic_axes(curve: &Curve3D) -> Result<(Point3, Vector3, Vector3), EvalError> 
 
 /// The area of a plane face: −∮ y dx in the frame at the face box centre projected onto
 /// the plane, x along the plane's u direction and y along normal × u, the normal taken
-/// on the face's side.
+/// on the face's side. Lines and conics are integrated in closed form, every other
+/// co-edge by the adaptive Gauss–Kronrod rule.
 pub(crate) fn plane_area(
     topo: &Topology,
     face: FaceId,
@@ -273,10 +276,13 @@ pub(crate) fn plane_area(
                 let minor = if tr.forward { minor } else { -minor };
                 plane_conic_area(origin, u, v, centre, major, minor, tr.lo, tr.hi)
             }
-            _ => simpson(tr.lo, tr.hi, tol, &mut |s| {
-                let (p, d) = tr.at(s)?;
-                Ok(-(p - origin).dot(v) * d.dot(u))
-            })?,
+            _ => {
+                gauss_kronrod(tr.lo, tr.hi, tol, &mut |s| {
+                    let (p, d) = tr.at(s)?;
+                    Ok(-(p - origin).dot(v) * d.dot(u))
+                })?
+                .0
+            }
         };
     }
     Ok(area)

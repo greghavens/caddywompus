@@ -878,6 +878,12 @@ fn create_patch(
             "the boundary does not close, so the patch cannot be built",
         ));
     }
+    // The patch body is built as part of the creation.
+    let planned = if open {
+        None
+    } else {
+        plan_patch(comp, input.boundary_curve.as_ref(), input.operation)
+    };
     let id = if comp.is_parametric_component() {
         comp.add_feature_with_roles(FeatureClass::Patch, &[])
     } else {
@@ -906,8 +912,74 @@ fn create_patch(
                 "The boundary does not close, so no patch body was built.".to_owned(),
             );
         }
+        comp.set_feature_inputs(id, crate::body_ops::InputSnapshot::default());
     }
+    crate::body_ops::apply_planned(comp, id, planned)?;
     Ok(id)
+}
+
+/// The model-space curves of a boundary as loops (the first the outer one)
+/// with the side the patch faces when the boundary carries one (a profile's
+/// sketch normal). `None` when a curve has no geometry.
+fn boundary_loops(
+    comp: &Component,
+    boundary: &PatchBoundaryCurve,
+) -> Option<(Vec<Vec<cw_geom::Curve3D>>, Option<cw_math::Vector3>)> {
+    let entities = |list: &[PathEntity]| -> Option<Vec<cw_geom::Curve3D>> {
+        list.iter()
+            .map(|e| crate::path_eval::entity_curve(comp, e))
+            .collect()
+    };
+    Some(match boundary {
+        PatchBoundaryCurve::Profile(id) => {
+            let profile = comp.profile(*id)?;
+            let curves = match &profile.shape {
+                crate::extrude::ProfileShape::Circle { center, radius } => {
+                    vec![
+                        crate::brep_build::circle_curve(*center, profile.normal, *radius)
+                            .ok()?
+                            .0,
+                    ]
+                }
+                crate::extrude::ProfileShape::Polygon { points, .. } => {
+                    let mut out = Vec::with_capacity(points.len());
+                    for (i, a) in points.iter().enumerate() {
+                        let b = points[(i + 1) % points.len()];
+                        if (b - *a).length() > 1e-12 {
+                            out.push(crate::brep_build::line_curve(*a, b).ok()?);
+                        }
+                    }
+                    out
+                }
+                crate::extrude::ProfileShape::Unresolved => return None,
+            };
+            (vec![curves], Some(profile.normal))
+        }
+        PatchBoundaryCurve::Path(path) => (vec![entities(path.entities())?], None),
+        PatchBoundaryCurve::Collection(list) => (vec![entities(list)?], None),
+        PatchBoundaryCurve::SketchCurve(curve) => {
+            (vec![entities(&[PathEntity::SketchCurve(*curve)])?], None)
+        }
+        PatchBoundaryCurve::BRepEdge(edge) => {
+            (vec![entities(&[PathEntity::BRepEdge(*edge)])?], None)
+        }
+    })
+}
+
+/// The patch compute: a sheet body spanning the closed boundary, as a new
+/// body (or in a new component). `None` when the boundary has no geometry.
+fn plan_patch(
+    comp: &Component,
+    boundary: Option<&PatchBoundaryCurve>,
+    operation: i32,
+) -> Option<crate::body_ops::BodyOutcome> {
+    let (loops, hint) = boundary_loops(comp, boundary?)?;
+    let sheet = crate::surface_ops::planar_sheet(&loops, hint)?;
+    Some(crate::body_ops::BodyOutcome {
+        bodies: vec![(None, sheet)],
+        removed: Vec::new(),
+        new_component: operation == FeatureOperations::NewComponentFeatureOperation.api_value(),
+    })
 }
 
 /// The continuity stored per boundary BRep edge: the group values when the
@@ -1116,8 +1188,15 @@ impl<'a> PatchFeature<'a> {
             None => None,
         };
         if let Some(s) = comp.patch_state_mut(feature) {
-            s.set_boundary_curve(curve);
+            s.set_boundary_curve(curve.clone());
         }
+        let operation = comp.patch_state(feature).map_or(
+            FeatureOperations::NewBodyFeatureOperation.api_value(),
+            |s| s.operation,
+        );
+        crate::body_ops::recompute_with(comp, feature, |c, _| {
+            Ok(plan_patch(c, curve.as_ref(), operation))
+        });
         Ok(())
     }
 

@@ -230,6 +230,73 @@ pub enum CadKind {
         /// The unit normal.
         normal: Vector3,
     },
+    /// A single-line text in the XY plane.
+    Text {
+        /// The insertion point (the left end of the baseline).
+        position: Point3,
+        /// The cap height.
+        height: f64,
+        /// The rotation about Z (radians).
+        rotation: f64,
+        /// The characters.
+        text: String,
+        /// The horizontal alignment: 0 left, 1 centre, 2 right.
+        halign: i16,
+        /// The alignment point (used when the alignment is not left).
+        align: Point3,
+    },
+    /// A filled quadrilateral (a solid) in the XY plane; the corners are in the entity's
+    /// Z order (the third and fourth corners are swapped against the outline order), and a
+    /// triangle repeats its third corner.
+    Solid {
+        /// The four corners.
+        corners: [Point3; 4],
+    },
+    /// A raster image placed on a parallelogram.
+    Image {
+        /// The index of the definition in [`CadDatabase::images`].
+        definition: usize,
+        /// The lower-left corner of the image.
+        origin: Point3,
+        /// One pixel's step along the image's width.
+        u: Vector3,
+        /// One pixel's step along the image's height.
+        v: Vector3,
+    },
+}
+
+/// A linetype definition: its name, description and dash pattern (positive lengths
+/// are dashes, negative ones gaps, 0 a dot), in drawing units.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CadLinetype {
+    /// The name.
+    pub name: String,
+    /// The description.
+    pub description: String,
+    /// The pattern.
+    pub pattern: Vec<f64>,
+}
+
+/// The definition of a raster image an image entity shows: the file it references by
+/// name, and its size in pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CadImageDef {
+    /// The file name (or path) the drawing references.
+    pub file_name: String,
+    /// The width and height in pixels.
+    pub size: [f64; 2],
+}
+
+/// A paper-space layout: a sheet with its name, its paper size (in drawing units) and the
+/// entities drawn on it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CadLayout {
+    /// The name (the layout's tab).
+    pub name: String,
+    /// The paper's width and height.
+    pub paper: [f64; 2],
+    /// The entities on the sheet.
+    pub entities: Vec<CadEntity>,
 }
 
 /// An entity on a layer.
@@ -241,6 +308,12 @@ pub struct CadEntity {
     pub color: CadColor,
     /// Invisible.
     pub invisible: bool,
+    /// The linetype name, `None` for the layer's.
+    pub linetype: Option<String>,
+    /// The line weight in hundredths of a millimetre, `None` for the layer's.
+    pub line_weight: Option<i16>,
+    /// The entity's linetype scale (1 unless set).
+    pub linetype_scale: f64,
     /// The geometry.
     pub kind: CadKind,
 }
@@ -253,6 +326,9 @@ impl CadEntity {
             layer,
             color: CadColor::ByLayer,
             invisible: false,
+            linetype: None,
+            line_weight: None,
+            linetype_scale: 1.0,
             kind,
         }
     }
@@ -284,8 +360,23 @@ pub struct CadDatabase {
     pub layers: Vec<CadLayer>,
     /// The block definitions (model and paper space are implicit).
     pub blocks: Vec<CadBlock>,
+    /// The raster image definitions the image entities refer to.
+    pub images: Vec<CadImageDef>,
+    /// The definitions of linetypes beyond the three every drawing has; a linetype a
+    /// layer or entity names without a definition is written with an empty pattern.
+    pub linetypes: Vec<CadLinetype>,
+    /// `$LTSCALE`.
+    pub ltscale: f64,
+    /// The font file of the text styles (a shape font name or a TrueType file).
+    pub text_font: String,
     /// The model-space entities.
     pub entities: Vec<CadEntity>,
+    /// The paper-space layouts in tab order. None: the drawing has the one empty layout
+    /// `Layout1` and opens in model space; otherwise it opens on the active layout.
+    pub layouts: Vec<CadLayout>,
+    /// The index of the active layout in [`CadDatabase::layouts`] (the one held by the
+    /// paper-space block).
+    pub active_layout: usize,
 }
 
 impl Default for CadDatabase {
@@ -306,7 +397,13 @@ impl CadDatabase {
             measurement: 0,
             layers: vec![CadLayer::new("0")],
             blocks: Vec::new(),
+            images: Vec::new(),
+            linetypes: Vec::new(),
+            ltscale: 1.0,
+            text_font: "txt".into(),
             entities: Vec::new(),
+            layouts: Vec::new(),
+            active_layout: 0,
         }
     }
 
@@ -333,8 +430,13 @@ impl CadDatabase {
     #[must_use]
     pub fn extra_linetypes(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
-        for l in &self.layers {
-            let n = &l.linetype;
+        let names = self
+            .layers
+            .iter()
+            .map(|l| &l.linetype)
+            .chain(self.linetypes.iter().map(|l| &l.name))
+            .chain(self.all_entities().filter_map(|e| e.linetype.as_ref()));
+        for n in names {
             let builtin = ["ByBlock", "ByLayer", "Continuous"]
                 .iter()
                 .any(|b| b.eq_ignore_ascii_case(n));
@@ -343,6 +445,60 @@ impl CadDatabase {
             }
         }
         out
+    }
+
+    /// Every entity: model space, then each block, then each layout, in order.
+    pub fn all_entities(&self) -> impl Iterator<Item = &CadEntity> {
+        self.entities
+            .iter()
+            .chain(self.blocks.iter().flat_map(|b| &b.entities))
+            .chain(self.layouts.iter().flat_map(|l| &l.entities))
+    }
+
+    /// Whether any entity is a raster image.
+    #[must_use]
+    pub fn has_images(&self) -> bool {
+        self.all_entities()
+            .any(|e| matches!(e.kind, CadKind::Image { .. }))
+    }
+
+    /// The image entities, in [`CadDatabase::all_entities`] order.
+    pub fn image_entities(&self) -> impl Iterator<Item = &CadEntity> {
+        self.all_entities()
+            .filter(|e| matches!(e.kind, CadKind::Image { .. }))
+    }
+
+    /// The names of the image definitions in the image dictionary, in
+    /// [`CadDatabase::images`] order: each file's name without folder or extension, made
+    /// unique (without regard to case) by a numeric suffix.
+    #[must_use]
+    pub fn image_names(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::with_capacity(self.images.len());
+        for d in &self.images {
+            let file = d.file_name.rsplit(['/', '\\']).next().unwrap_or("");
+            let stem = match file.rfind('.') {
+                Some(i) if i > 0 => &file[..i],
+                _ => file,
+            };
+            let stem = if stem.is_empty() { "image" } else { stem };
+            let taken = |n: &str| out.iter().any(|o| o.eq_ignore_ascii_case(n));
+            let mut name = stem.to_string();
+            let mut k = 1;
+            while taken(&name) {
+                k += 1;
+                name = format!("{stem}{k}");
+            }
+            out.push(name);
+        }
+        out
+    }
+
+    /// The definition of a linetype by name (compared without regard to case).
+    #[must_use]
+    pub fn linetype_def(&self, name: &str) -> Option<&CadLinetype> {
+        self.linetypes
+            .iter()
+            .find(|l| l.name.eq_ignore_ascii_case(name))
     }
 }
 
@@ -457,6 +613,41 @@ pub const DRAWING_CLASSES: [CadClass; 11] = [
         (27, 50),
     ),
 ];
+
+const fn image_class(dxf: &'static str, cpp: &'static str, proxy_flags: i16) -> CadClass {
+    CadClass {
+        dxf,
+        cpp,
+        app: "ISM",
+        proxy_flags,
+        entity: false,
+        dwg_version: 0,
+        maint_version: 0,
+    }
+}
+
+/// The raster-image classes, declared after [`DRAWING_CLASSES`] by a drawing that has
+/// images (the DWG writer numbers them on from the last drawing class).
+pub const IMAGE_CLASSES: [CadClass; 4] = [
+    CadClass {
+        entity: true,
+        ..image_class("IMAGE", "AcDbRasterImage", 127)
+    },
+    image_class("IMAGEDEF", "AcDbRasterImageDef", 0),
+    image_class("IMAGEDEF_REACTOR", "AcDbRasterImageDefReactor", 1),
+    image_class("RASTERVARIABLES", "AcDbRasterVariables", 0),
+];
+
+/// The classes a database declares: [`DRAWING_CLASSES`], then [`IMAGE_CLASSES`] when it
+/// has images.
+#[must_use]
+pub fn classes_of(db: &CadDatabase) -> Vec<CadClass> {
+    let mut out = DRAWING_CLASSES.to_vec();
+    if db.has_images() {
+        out.extend_from_slice(&IMAGE_CLASSES);
+    }
+    out
+}
 
 // ---------------------------------------------------------------------------------------
 // The style objects of a new drawing, shared by the DXF and DWG writers.
@@ -867,6 +1058,112 @@ pub fn standard_table_style(metric: bool) -> TableStyleDef {
 }
 
 pub use super::visual_styles::{DEFAULT_VISUAL_STYLES, StyleColor, StyleValue, VisualStyleDef};
+
+/// A sheet-like database for the writers' tests: texts (left, centred and right, one
+/// rotated), solids, two images of one definition and one of another, a patterned
+/// linetype and entities with their own linetype, line weight and linetype scale.
+#[cfg(test)]
+#[must_use]
+pub(crate) fn drawing_sample() -> CadDatabase {
+    let mut db = CadDatabase::new();
+    db.ltscale = 2.0;
+    db.linetypes.push(CadLinetype {
+        name: "HIDDEN2".into(),
+        description: "Hidden (.5x) __ __ __".into(),
+        pattern: vec![3.175, -1.5875],
+    });
+    let mut hidden = CadLayer::new("Hidden");
+    hidden.linetype = "HIDDEN2".into();
+    hidden.line_weight = 25;
+    db.layers.push(hidden);
+    db.images = vec![
+        CadImageDef {
+            file_name: "logo.png".into(),
+            size: [4.0, 2.0],
+        },
+        CadImageDef {
+            file_name: "photos/logo.jpg".into(),
+            size: [640.0, 480.0],
+        },
+    ];
+    let p = Point3::new;
+    let mut line = CadEntity::new(
+        1,
+        CadKind::Line {
+            start: p(0.0, 0.0, 0.0),
+            end: p(100.0, 0.0, 0.0),
+        },
+    );
+    line.linetype = Some("HIDDEN2".into());
+    line.line_weight = Some(35);
+    line.linetype_scale = 0.5;
+    line.color = CadColor::Rgb([0, 0, 0]);
+    let mut continuous = CadEntity::new(
+        1,
+        CadKind::Line {
+            start: p(0.0, 10.0, 0.0),
+            end: p(100.0, 10.0, 0.0),
+        },
+    );
+    continuous.linetype = Some("Continuous".into());
+    let text = |s: &str, halign: i16, rotation: f64| {
+        CadEntity::new(
+            0,
+            CadKind::Text {
+                position: p(10.0, 20.0, 0.0),
+                height: 3.5,
+                rotation,
+                text: s.into(),
+                halign,
+                align: p(10.0, 20.0, 0.0),
+            },
+        )
+    };
+    let image = |definition: usize, x: f64| {
+        CadEntity::new(
+            0,
+            CadKind::Image {
+                definition,
+                origin: p(x, 50.0, 0.0),
+                u: Vector3::new(0.25, 0.0, 0.0),
+                v: Vector3::new(0.0, 0.25, 0.0),
+            },
+        )
+    };
+    db.entities = vec![
+        line,
+        continuous,
+        text("Left", 0, 0.0),
+        text("Centred Ø 10", 1, 0.0),
+        text("Right, turned", 2, std::f64::consts::FRAC_PI_2),
+        CadEntity::new(
+            0,
+            CadKind::Solid {
+                corners: [
+                    p(0.0, 0.0, 0.0),
+                    p(5.0, 0.0, 0.0),
+                    p(0.0, 5.0, 0.0),
+                    p(5.0, 5.0, 0.0),
+                ],
+            },
+        ),
+        CadEntity::new(
+            0,
+            CadKind::Solid {
+                corners: [
+                    p(0.0, 0.0, 0.0),
+                    p(5.0, 0.0, 0.0),
+                    p(0.0, 5.0, 0.0),
+                    p(0.0, 5.0, 0.0),
+                ],
+            },
+        ),
+        image(0, 0.0),
+        image(0, 10.0),
+        image(1, 20.0),
+    ];
+    db
+}
 
 #[cfg(test)]
 mod tests {

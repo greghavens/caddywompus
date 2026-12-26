@@ -395,44 +395,52 @@ impl Studies {
             model,
             &sims.registry,
         )?;
-        sims.studies.push(study);
-        let pos = sims.studies.len() - 1;
-        // §6.3: a study created on an assembly model starts with curved mesh
-        // elements off; every other model keeps the true default.
-        if sims.registry.is_assembly_model(model) {
-            sims.studies[pos]
-                .settings
-                .mesh
-                .is_creating_curved_mesh_elements = false;
-        }
-        // Rule 7 follow-up pair (deactivate-null, activate-new), issued only
-        // when the document's active model differs from the new study's model
-        // (condition (c); conditions (a) and (b) always hold in the port: the
-        // study has no model before the create request and has one after).
-        if sims.active_model != Some(model) {
-            // The deactivate request fails when the recorded active study no
-            // longer resolves to a live study; the created study is still
-            // returned, with the code-3 failure recorded as the last error.
-            if sims
-                .active_study
-                .is_some_and(|prev| sims.study_by_id(prev).is_none())
-            {
-                sims.last_error
-                    .record(bad_api("the active study of the document no longer exists"));
-                return Ok(&mut sims.studies[pos]);
+        finish_add(sims, study, model)
+    }
+
+    /// The Simulation workspace's New Study command for a transient thermal
+    /// study ([`crate::transient`]), which the API cannot create: the study
+    /// is made like [`Self::add`] makes a thermal study (its setup is a
+    /// thermal study's), with the default transient settings, and its
+    /// default name is `Study N - Transient Thermal` on the model's
+    /// simulation counter.
+    ///
+    /// # Errors
+    /// Code 3 on the document-wide view, for an explicit name that cannot be
+    /// made unique, or a failing create request.
+    pub fn add_thermal_transient<'a>(
+        &mut self,
+        name: &str,
+        sims: &'a mut Simulations,
+    ) -> Result<&'a mut Study, SimError> {
+        let model = match self.scope {
+            StudiesScope::DocumentWide => {
+                return Err(bad_api(
+                    "studies can only be added through a model-scoped Studies collection (a SimulationModel's studies or a generative model's studies)",
+                ));
             }
-            if let Some(prev) = sims.active_study.take()
-                && let Some(s) = sims.study_by_id_mut(prev)
-            {
-                s.set_active(false);
-            }
-            sims.active_model = Some(model);
-            sims.studies[pos].set_active(true);
-            sims.active_study = Some(id);
-        }
-        // Condition (c) false — the active model already is the new study's
-        // model: no follow-up request, the study is created but not active.
-        Ok(&mut sims.studies[pos])
+            StudiesScope::Model(model) => model,
+        };
+        let (final_name, name_index) = if name.is_empty() {
+            let format =
+                |n: u32| crate::transient::DEFAULT_NAME_FORMAT.replace("%1%", &n.to_string());
+            (None, next_default_number_with(&format, model, sims))
+        } else {
+            (Some(resolve_collision(name, model, sims)?), 0)
+        };
+        let id = sims.next_study_id;
+        sims.next_study_id += 1;
+        let mut study = Study::new(
+            id,
+            StudyTypes::ThermalStudyType,
+            final_name,
+            name_index,
+            sims.owner,
+            model,
+            &sims.registry,
+        )?;
+        study.transient = Some(crate::transient::ThermalTransientGeneralSettings::default());
+        finish_add(sims, study, model)
     }
 
     /// `activate()` (§5.1): makes the study at `index` the active study. The
@@ -667,14 +675,68 @@ impl Studies {
     }
 }
 
+/// The end of a study creation (§4.4 rule 7 and its follow-up): stores the
+/// created study, applies the assembly-model mesh default and, when the
+/// document's active model differs, activates it.
+fn finish_add(sims: &mut Simulations, study: Study, model: u32) -> Result<&mut Study, SimError> {
+    let id = study.id();
+    sims.studies.push(study);
+    let pos = sims.studies.len() - 1;
+    // §6.3: a study created on an assembly model starts with curved mesh
+    // elements off; every other model keeps the true default.
+    if sims.registry.is_assembly_model(model) {
+        sims.studies[pos]
+            .settings
+            .mesh
+            .is_creating_curved_mesh_elements = false;
+    }
+    // Rule 7 follow-up pair (deactivate-null, activate-new), issued only
+    // when the document's active model differs from the new study's model
+    // (condition (c); conditions (a) and (b) always hold in the port: the
+    // study has no model before the create request and has one after).
+    if sims.active_model != Some(model) {
+        // The deactivate request fails when the recorded active study no
+        // longer resolves to a live study; the created study is still
+        // returned, with the code-3 failure recorded as the last error.
+        if sims
+            .active_study
+            .is_some_and(|prev| sims.study_by_id(prev).is_none())
+        {
+            sims.last_error
+                .record(bad_api("the active study of the document no longer exists"));
+            return Ok(&mut sims.studies[pos]);
+        }
+        if let Some(prev) = sims.active_study.take()
+            && let Some(s) = sims.study_by_id_mut(prev)
+        {
+            s.set_active(false);
+        }
+        sims.active_model = Some(model);
+        sims.studies[pos].set_active(true);
+        sims.active_study = Some(id);
+    }
+    // Condition (c) false — the active model already is the new study's
+    // model: no follow-up request, the study is created but not active.
+    Ok(&mut sims.studies[pos])
+}
+
 /// The rule-5 default number for `study_type` on `model` (§4.4 rule 5): the
 /// counter starts at the stored value plus 1 (or 1 when nothing is stored);
 /// while the formatted default name is in the search set, one increment is
 /// committed and the number advances; the final number is stored, so the
 /// counter equals the number used.
 fn next_default_number(study_type: StudyTypes, model: u32, sims: &mut Simulations) -> u32 {
+    next_default_number_with(&|n| default_name(study_type, n), model, sims)
+}
+
+/// [`next_default_number`] for any default-name format.
+fn next_default_number_with(
+    format: &dyn Fn(u32) -> String,
+    model: u32,
+    sims: &mut Simulations,
+) -> u32 {
     let mut n = sims.sim_counters.get(&model).copied().unwrap_or(0) + 1;
-    while default_search_taken(&default_name(study_type, n), model, sims) {
+    while default_search_taken(&format(n), model, sims) {
         // Commit one increment — at a collision the stored value is `n - 1` —
         // and try n + 1.
         sims.sim_counters.insert(model, n);

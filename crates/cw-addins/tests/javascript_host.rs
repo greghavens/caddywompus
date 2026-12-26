@@ -1,0 +1,176 @@
+//! JavaScript programs run in the shared V8 isolate against the class table.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::Path;
+use std::rc::Rc;
+
+use cw_addins::api::Scripts;
+use cw_addins::core_api::{HostSession, core_schema, install_session};
+use cw_addins::dispatch::install_schema;
+use cw_addins::enums::HostType;
+use cw_addins::hosts::ModuleLoader;
+use cw_addins::javascript::{self, JavaScriptLoader};
+use cw_addins::manager::{ScriptManager, SharedManager};
+use cw_addins::manifest::ReaderSettings;
+use cw_addins::paths::HostPaths;
+
+fn write_program(
+    root: &Path,
+    name: &str,
+    kind: &str,
+    files: &[(&str, &str)],
+) -> std::path::PathBuf {
+    let folder = root.join(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    for (file, source) in files {
+        std::fs::write(folder.join(file), source).unwrap();
+    }
+    std::fs::write(
+        folder.join(format!("{name}.manifest")),
+        format!(r#"{{"product": "Fusion", "type": "{kind}", "supportedOS": "windows|mac"}}"#),
+    )
+    .unwrap();
+    folder
+}
+
+#[test]
+fn javascript_programs_run_against_the_class_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = HostPaths::under(dir.path());
+    let mut loaders: HashMap<HostType, Rc<dyn ModuleLoader>> = HashMap::new();
+    loaders.insert(HostType::TypeScript, Rc::new(JavaScriptLoader));
+    let manager: SharedManager = Rc::new(RefCell::new(ScriptManager::new(
+        paths,
+        ReaderSettings::default(),
+        loaders,
+    )));
+    install_schema(core_schema());
+    install_session(HostSession::new(Rc::clone(&manager), "1.0.0"));
+    let lines = Rc::new(RefCell::new(Vec::<String>::new()));
+    let sink = Rc::clone(&lines);
+    javascript::set_report(Some(Rc::new(move |text: &str| {
+        sink.borrow_mut().push(text.to_owned())
+    })));
+
+    let programs = dir.path().join("linked");
+    let probe = write_program(
+        &programs,
+        "Probe",
+        "script",
+        &[
+            (
+                "Probe.ts",
+                r#"
+import { core } from '@cw/fusion';
+import cwDefault from '@cw/fusion';
+import { twice } from './util.js';
+const record = {};
+function attempt(f) {
+    try { return ['ok', String(f())]; } catch (e) { return [e.constructor.name, e.message]; }
+}
+export function run(context) {
+    const app = core.Application.get();
+    record.objectType = app.objectType;
+    record.sameDefault = cwDefault === cw;
+    record.classType = core.ObjectCollection.classType();
+    record.ctor = attempt(() => new core.ObjectCollection());
+    const oc = core.ObjectCollection.create();
+    record.add = oc.add(app);
+    record.count = oc.count;
+    record.iterated = [...oc].length;
+    record.same = oc.item(0).equals(app);
+    record.cast = core.Scripts.cast(app) === null;
+    record.badArg = attempt(() => oc.add(1));
+    record.twice = twice(21);
+    record.enum = core.ProgrammingLanguages.TypeScriptProgrammingLanguage;
+    record.autoBefore = cw.autoTerminate;
+    record.autoBad = attempt(() => { cw.autoTerminate = 1; });
+    record.btoa = cw.btoa('f', true);
+    record.atob = cw.atob('Zm9v');
+    record.globalAtob = attempt(() => atob('Zg'));
+    record.process = [process.title, process.platform, process.versions.node];
+    record.startup = context.IsApplicationStartup;
+    const ev = app.registerCustomEvent('jsEvent');
+    class Handler extends core.CustomEventHandler {
+        notify(args) { cw.log('event ' + args.additionalInfo); }
+    }
+    globalThis.handler = new Handler();
+    record.addHandler = ev.add(globalThis.handler);
+    app.fireCustomEvent('jsEvent', 'payload');
+    cw.result = JSON.stringify(record);
+    cw.log(JSON.stringify(record));
+    cw.autoTerminate = false;
+}
+"#,
+            ),
+            ("util.js", "export function twice(n) { return n * 2; }\n"),
+        ],
+    );
+    let failing = write_program(
+        &programs,
+        "Failing",
+        "script",
+        &[(
+            "Failing.ts",
+            "export function run(context) {\n    null.x;\n}\n",
+        )],
+    );
+
+    let scripts = Scripts::new(Rc::clone(&manager));
+    let script = scripts
+        .add_existing(Some(&probe.to_string_lossy()))
+        .unwrap();
+    assert!(ScriptManager::run_shared(&manager, script.entry()));
+    // Events fired with `fireCustomEvent` are delivered at the next idle turn.
+    ScriptManager::process_idle_shared(&manager);
+    let record: serde_json::Value = serde_json::from_str(
+        lines
+            .borrow()
+            .iter()
+            .find(|line| line.starts_with('{'))
+            .expect("the record was logged"),
+    )
+    .unwrap();
+    assert_eq!(record["objectType"], "cw::core::Application");
+    assert_eq!(record["sameDefault"], true);
+    assert_eq!(record["classType"], "cw::core::ObjectCollection");
+    assert_eq!(record["ctor"][0], "TypeError");
+    assert_eq!(record["add"], true);
+    assert_eq!(record["count"], 1);
+    assert_eq!(record["iterated"], 1);
+    assert_eq!(record["same"], true);
+    assert_eq!(record["cast"], true);
+    assert_eq!(record["badArg"][0], "TypeError");
+    assert_eq!(record["twice"], 42);
+    assert_eq!(record["autoBefore"], true);
+    assert_eq!(record["autoBad"][0], "TypeError");
+    assert_eq!(record["btoa"], "Zg");
+    assert_eq!(record["atob"], "foo");
+    assert_eq!(record["globalAtob"][0], "Error");
+    assert_eq!(
+        record["process"],
+        serde_json::json!(["caddywompus TypeScript", "win32", "18.0.0"])
+    );
+    assert_eq!(record["startup"], false);
+    assert_eq!(record["addHandler"], true);
+    assert!(
+        lines.borrow().iter().any(|line| line == "event payload"),
+        "{:?}",
+        lines.borrow()
+    );
+    assert!(manager.borrow().is_running(script.entry()));
+
+    let failing = scripts
+        .add_existing(Some(&failing.to_string_lossy()))
+        .unwrap();
+    assert!(!ScriptManager::run_shared(&manager, failing.entry()));
+    let console = manager.borrow().console().lines().join("\n");
+    assert!(
+        console.contains("Uncaught exception: TypeError"),
+        "{console}"
+    );
+    assert!(console.contains("(Ln 2, Col"), "{console}");
+
+    assert!(ScriptManager::stop_shared(&manager, script.entry()));
+}

@@ -640,6 +640,7 @@ pub fn export_f3d_bytes(design: &Design) -> DesignResult<Vec<u8>> {
             base_asset_type: "Neutron3DAssetType".into(),
             flag: 0,
             sub_type: Default::default(),
+            physical_change_guid: None,
             dependencies: Vec::new(),
             counter: 0,
             extended: None,

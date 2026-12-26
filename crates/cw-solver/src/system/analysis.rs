@@ -26,7 +26,8 @@
 //! axis) in both directions, and the body is constrained when every probe is
 //! inconsistent. Constrained bodies count as known and the bookkeeping runs again, up to
 //! ten probes (fewer above 200 bodies: one less per 50 bodies). The analysis never changes
-//! a pose or a status.
+//! a pose or a status. On a system whose bodies never had their kinds given it gives them
+//! first (see [`super::body_kinds`]).
 
 use super::{BodyPair, ConstraintStatus, ConstraintSystem, JournalArg, Local, SolverError};
 use crate::constraints::Constraint2D;
@@ -65,6 +66,7 @@ impl ConstraintSystem {
             vec![JournalArg::Flag(quick)],
             format!("body_freedom_report(quick={quick})"),
         );
+        self.ensure_kinds();
         let result = self.freedom_analysis(!quick);
         self.end(
             "body_freedom_report",
@@ -88,6 +90,7 @@ impl ConstraintSystem {
             excluded.iter().map(|&h| JournalArg::Handle(h)).collect(),
             format!("body_freedom_report_excluding({excluded:?})"),
         );
+        self.ensure_kinds();
         for (h, _) in self.constraints.iter_mut() {
             if excluded.contains(&h.id) {
                 h.active = false;
@@ -219,9 +222,10 @@ impl ConstraintSystem {
                     }
                     let angular = matches!(
                         c,
-                        Constraint2D::DirectionAngle { .. }
-                            | Constraint2D::Perpendicular { .. }
-                            | Constraint2D::Parallel { .. }
+                        Constraint2D::Angle {
+                            mode: crate::angle::AngleMode::Equal,
+                            ..
+                        }
                     );
                     let ready = if angular {
                         others.iter().all(|&o| held[o] || rot[o] == 0)
@@ -278,15 +282,17 @@ impl ConstraintSystem {
                 for sign in [1.0, -1.0] {
                     drives.push((
                         anchor(0.0, 0.0, ba + sign * delta),
-                        Constraint2D::DirectionAngle {
-                            geom: BodyPair {
+                        Constraint2D::angle(
+                            BodyPair {
                                 body_a: None,
                                 body_b: Some(body),
                             },
-                            dir1: Local::dir(1.0, 0.0),
-                            dir2: Local::dir(1.0, 0.0),
-                            value: 0.0,
-                        },
+                            Local::dir(1.0, 0.0),
+                            Local::dir(1.0, 0.0),
+                            0,
+                            0.0,
+                            0,
+                        ),
                     ));
                 }
             }
@@ -357,16 +363,22 @@ fn with_helper(c: Constraint2D, helper: usize) -> Constraint2D {
         body_b: g.body_b.or(Some(helper)),
     };
     match c {
-        Constraint2D::DirectionAngle {
+        Constraint2D::Angle {
             geom,
             dir1,
             dir2,
+            ty,
             value,
-        } => Constraint2D::DirectionAngle {
+            mode,
+            partner,
+        } => Constraint2D::Angle {
             geom: fill(geom),
             dir1,
             dir2,
+            ty,
             value,
+            mode,
+            partner,
         },
         Constraint2D::PointOnLine {
             geom,
@@ -428,11 +440,11 @@ fn remove_freedoms(
         }
     };
     match c {
-        // A limit removes nothing.
-        Constraint2D::AngleLimit { .. } => {}
-        Constraint2D::DirectionAngle { .. }
-        | Constraint2D::Perpendicular { .. }
-        | Constraint2D::Parallel { .. } => {
+        // A limit removes nothing; equal point-line distances are only ever a piece of
+        // a symmetry, which the analysis reads in their place.
+        Constraint2D::Angle { mode, .. } if *mode != crate::angle::AngleMode::Equal => {}
+        Constraint2D::EqualPointLineDistances { .. } => {}
+        Constraint2D::Angle { .. } | Constraint2D::SymmetricDirections { .. } => {
             if *rot > 0 {
                 *rot = 0;
             }
@@ -495,6 +507,23 @@ fn remove_freedoms(
             }
         }
         Constraint2D::TangentCircles { .. }
+        | Constraint2D::PointOnEllipse { .. }
+        | Constraint2D::PointOnPolyline { .. }
+        | Constraint2D::PointOnBSpline { .. }
+        | Constraint2D::PatternSlot { .. }
+        | Constraint2D::PatternGridSlot { .. }
+        | Constraint2D::PointOnCurve { .. }
+        | Constraint2D::PerpendicularLineEllipse { .. }
+        | Constraint2D::TangentLineEllipse { .. }
+        | Constraint2D::TangentCircleEllipse { .. }
+        | Constraint2D::TangentEllipses { .. }
+        | Constraint2D::TangentCurves { .. }
+        | Constraint2D::TangentCircleCurve { .. }
+        | Constraint2D::TangentEllipseCurve { .. }
+        | Constraint2D::PerpendicularLineBSpline { .. }
+        | Constraint2D::TangentLineBSpline { .. }
+        | Constraint2D::PerpendicularLineCurve { .. }
+        | Constraint2D::TangentLineCurve { .. }
         | Constraint2D::PointOnCircle { .. }
         | Constraint2D::RadiusDistance { .. } => slide(rot, trans),
         // A one-sided bound takes no freedom; nor does a distance a free dimension
@@ -511,16 +540,23 @@ fn remove_freedoms(
                 *trans -= 1;
             }
         }
-        Constraint2D::MirroredPoints { geom, .. } => {
+        Constraint2D::MirroredPoints { geom, .. }
+        | Constraint2D::SymmetricCircles { geom, .. }
+        | Constraint2D::SymmetricEllipses { geom, .. }
+        | Constraint2D::SymmetricLines { geom, .. } => {
             if geom.body_a == Some(u) || geom.body_b == Some(u) {
                 *trans = 0;
             }
         }
         // The concentric pair pins the centres, which are the body origins.
-        Constraint2D::OffsetCircles { .. } => pin(rot, trans, (0.0, 0.0)),
+        Constraint2D::OffsetCircles { .. } | Constraint2D::OffsetCirclesVar { .. } => {
+            pin(rot, trans, (0.0, 0.0))
+        }
         // Radius relations take no body freedom.
         Constraint2D::EqualRadii { .. }
+        | Constraint2D::EqualEllipses { .. }
         | Constraint2D::CircleDistance { .. }
-        | Constraint2D::SignedCircleDistance { .. } => {}
+        | Constraint2D::SignedCircleDistance { .. }
+        | Constraint2D::CircleVarDistance { .. } => {}
     }
 }

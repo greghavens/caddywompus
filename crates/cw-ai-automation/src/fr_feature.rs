@@ -1,8 +1,8 @@
 //! A recognised feature (§11.3, §11.4): its type, its id, the faces it owns with the
 //! role of each, and its profile centre. Each feature kind adds its own parameters.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicI32, Ordering};
 
 use crate::recognition_geometry::V3;
 
@@ -34,17 +34,24 @@ pub mod types {
     pub const COIL: i32 = 0x0040_0000;
 }
 
-/// The last feature id handed out.
-static LAST_ID: AtomicI32 = AtomicI32::new(0);
+thread_local! {
+    /// The last feature id handed out. A recognition run stays on one thread and
+    /// starts the ids again, so each thread keeps its own count: runs on different
+    /// threads never take each other's ids.
+    static LAST_ID: Cell<i32> = const { Cell::new(0) };
+}
 
 /// The next feature id: ids count up from 1.
 pub fn next_feature_id() -> i32 {
-    LAST_ID.fetch_add(1, Ordering::Relaxed) + 1
+    LAST_ID.with(|n| {
+        n.set(n.get() + 1);
+        n.get()
+    })
 }
 
 /// Starts feature ids from 1 again.
 pub fn reset_feature_id() {
-    LAST_ID.store(0, Ordering::Relaxed);
+    LAST_ID.with(|n| n.set(0));
 }
 
 /// The base of every recognised feature.

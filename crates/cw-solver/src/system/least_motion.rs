@@ -15,8 +15,9 @@
 //! 3. Otherwise the main path: a constraint between bodies that cannot move and that is
 //!    unmet ends the call as inconsistent with nothing moved; with the check on a new
 //!    constraint already marked redundant returns redundant, and new constraints that are
-//!    already met are tested for redundancy (implied by the others: redundant; independent:
-//!    solved with nothing moved; met only at a singular configuration: the disturbance test
+//!    already met are tested for redundancy (a single new constraint first through the
+//!    quick checks of [`super::quick_checks`]; then by rank: implied by the others:
+//!    redundant; independent: solved with nothing moved; met only at a singular configuration: the disturbance test
 //!    perturbs the target by the disturbance tolerance both ways and reports redundant when
 //!    both perturbed solves are inconsistent). Then the movable region grows from the new
 //!    constraint's bodies — excluded bodies are skipped — trying, in order, the side not
@@ -28,12 +29,19 @@
 //!
 //! The restore flag only matters after a disturbance test: on, the poses from before the
 //! test come back; off, the perturbed solution stays. The constraints a successful solve
-//! processed (those touching the moved region) are marked solved; a redundancy finding
-//! marks the new (or perturbed) constraints [`ConstraintStatus::Redundant`]; nothing else
-//! changes a status.
+//! processed (those touching the moved region) are marked solved; a redundancy finding of
+//! the disturbance test or of a pair of new constraints marks them
+//! [`ConstraintStatus::Redundant`]; a verdict of the quick checks or of the rank (redundant
+//! or independent) changes no status; nothing else changes a status.
 
+use super::body_kinds::{self, BodyKind, code};
 use super::{ConstraintStatus, ConstraintSystem, JournalArg, SolverError, sorted_unique};
 use crate::constraints::Constraint2D;
+use crate::constraints::Ctx as _;
+
+/// The fewest bodies a side must have for the rank to decide whether a met constraint is
+/// redundant when one of its bodies is neither a point body nor a line body.
+pub(super) const RANK_VERDICT_MIN_SIDE: usize = 200;
 
 /// The outcome of a least-motion solve: the status and, when the caller asked for them,
 /// the constraints the disturbance test perturbed.
@@ -280,53 +288,63 @@ impl ConstraintSystem {
         new: usize,
         excluded: &[usize],
     ) -> Result<Option<ConstraintStatus>, SolverError> {
-        let Some(Constraint2D::DirectionAngle {
-            geom,
-            dir1,
-            dir2,
-            value,
-        }) = self.constraint(new).cloned()
+        let Some(
+            c @ Constraint2D::Angle {
+                geom, dir1, dir2, ..
+            },
+        ) = self.constraint(new).cloned()
         else {
             return Ok(None);
         };
-        let angular_tol = self.tol.angular_tolerance();
-        let current = {
-            let probe = Constraint2D::DirectionAngle {
-                geom,
-                dir1,
-                dir2,
-                value: 0.0,
-            };
-            // With a zero target the residual is the unsigned angle itself.
-            self.residual_rows_at_pose(&probe)[0]
+        let (Some(a), Some(b)) = (geom.body_a, geom.body_b) else {
+            return Ok(None);
         };
-        let pi = std::f64::consts::PI;
-        let mut target = (value + pi).rem_euclid(2.0 * pi) - pi;
-        if target == -pi {
-            target = pi;
-        }
-        let target = target.abs();
-        let change = target - current;
-        if change.abs() < MAX_ANGLE_STEP + angular_tol {
+        let Some(spec) = c.angle_spec() else {
+            return Ok(None);
+        };
+        let angular_tol = self.tol.angular_tolerance();
+        let lin = self.tol.linear_tolerance();
+        let (w1, w2) = {
+            let st = self.state();
+            let ctx = st.ctx();
+            (ctx.pose(a).dir(dir1), ctx.pose(b).dir(dir2))
+        };
+        // Stepping starts when the error is at least the step plus the tolerance.
+        let error = crate::angle::error(&spec, w1, w2, lin, angular_tol);
+        if angular_tol > error.abs() - MAX_ANGLE_STEP {
             return Ok(None);
         }
+        let value = spec.value;
+        let current = crate::angle::measure(spec.ty, w1, w2, lin);
+        // The walk heads for the value wrapped into (−π, π], or the value itself when that
+        // is nearer the current angle.
+        let wrapped = crate::angle::wrap_pi(value);
+        let target = if (wrapped - current).abs() > (value - current).abs() {
+            value
+        } else {
+            wrapped
+        };
+        let change = target - current;
+        let sign = if target < current { -1.0 } else { 1.0 };
         let steps = ((change.abs() / MAX_ANGLE_STEP).floor() as usize + 1).min(MAX_ANGLE_STEPS);
+        let mut status = ConstraintStatus::Solved;
         for i in 1..=steps {
-            let mut step_target = current + change * i as f64 / steps as f64;
-            if step_target.abs() < angular_tol {
+            let mut step_target = i as f64 * (change.abs() * sign / steps as f64) + current;
+            if i != steps && step_target.abs() < angular_tol {
                 step_target += ANGLE_NUDGE;
             }
-            self.write_value(new, if i == steps { value } else { step_target });
-            let status = match self.free_cluster_path(&[new], excluded)? {
+            self.write_value(new, step_target);
+            status = match self.free_cluster_path(&[new], excluded)? {
                 Some(s) => s,
                 None => self.main_path(&[new], excluded, false, 0.0, true)?.status,
             };
             if !status.is_success() {
-                self.write_value(new, value);
-                return Ok(Some(status));
+                break;
             }
         }
-        Ok(Some(ConstraintStatus::Solved))
+        // The value itself goes back at the end of the walk.
+        self.write_value(new, value);
+        Ok(Some(status))
     }
 
     /// Writes a constraint's target value without journaling it.
@@ -347,7 +365,7 @@ impl ConstraintSystem {
     }
 
     /// Whether a body may move in a least-motion solve.
-    fn movable_body(&self, b: usize) -> bool {
+    pub(super) fn movable_body(&self, b: usize) -> bool {
         let body = &self.bodies[b];
         !body.grounded && !body.externally_driven && body.state().dof > 0
     }
@@ -403,7 +421,7 @@ impl ConstraintSystem {
             self.radius_variable[b] = false;
         }
         let cons = self.active_solve_list();
-        let result = self.newton_solve_with(&cons, Some(&region), None);
+        let result = self.do_solve(&cons, Some(&region), None);
         for (b, v) in saved {
             self.radius_variable[b] = v;
         }
@@ -469,7 +487,7 @@ impl ConstraintSystem {
         let cons = self.active_solve_list();
         for region in regions {
             let movable: Option<&[usize]> = region.as_deref();
-            match self.newton_solve_with(&cons, movable, None) {
+            match self.do_solve(&cons, movable, None) {
                 Ok(_) if self.all_constraints_met() => {
                     let moved: Vec<usize> = match &region {
                         Some(r) => r.clone(),
@@ -545,10 +563,10 @@ impl ConstraintSystem {
         tol: f64,
         restore: bool,
     ) -> Result<Option<LeastMotionOutcome>, SolverError> {
-        let all: Vec<Constraint2D> = self.active_constraints();
-        let without = |sys: &Self, drop: &[usize]| -> Vec<Constraint2D> {
-            sys.active_iter(drop).map(|(_, c)| c.clone()).collect()
-        };
+        // The compounds' pieces and helper bodies exist before any check reads them.
+        self.prepare();
+        let all = self.active_solve_list();
+        let without = |sys: &Self, drop: &[usize]| sys.active_solve_list_without(drop);
         let full_rank = self.rank_of(&all)?;
         if news.len() == 2 {
             let r0 = self.rank_of(&without(self, &[news[0]]))?;
@@ -588,24 +606,45 @@ impl ConstraintSystem {
             return Ok(None);
         }
         let new = news[0];
-        let rest_rank = self.rank_of(&without(self, &[new]))?;
-        if rest_rank < full_rank {
-            // Independent: already met, nothing moves.
+        // The quick checks first: implied (redundant), then free (solved, no rank test).
+        // A verdict here leaves the statuses as they are.
+        if self.quick_implied(new) {
+            return Ok(Some(LeastMotionOutcome {
+                status: ConstraintStatus::Redundant,
+                disturbed: [None, None],
+            }));
+        }
+        if self.quick_free(new) {
+            return Ok(Some(LeastMotionOutcome {
+                status: ConstraintStatus::Solved,
+                disturbed: [None, None],
+            }));
+        }
+        match self.rank_verdict(new, full_rank)? {
+            Some(true) => {
+                return Ok(Some(LeastMotionOutcome {
+                    status: ConstraintStatus::Redundant,
+                    disturbed: [None, None],
+                }));
+            }
+            Some(false) => {
+                // Independent: already met, nothing moves.
+                return Ok(Some(LeastMotionOutcome {
+                    status: ConstraintStatus::Solved,
+                    disturbed: [None, None],
+                }));
+            }
+            None => {}
+        }
+        if self.value(new).is_none() {
+            // No rank verdict and no target to perturb: taken as met.
             self.mark_processed(&[new]);
             return Ok(Some(LeastMotionOutcome {
                 status: ConstraintStatus::Solved,
                 disturbed: [None, None],
             }));
         }
-        if self.value(new).is_none() {
-            // Implied by the other constraints.
-            self.mark_redundant(&[new]);
-            return Ok(Some(LeastMotionOutcome {
-                status: ConstraintStatus::Redundant,
-                disturbed: [None, None],
-            }));
-        }
-        // Met at a configuration where the rows are dependent: perturb the target.
+        // No rank verdict: perturb the target.
         if self.disturbance_test(new, tol, restore)? {
             self.mark_redundant(&[new]);
             return Ok(Some(LeastMotionOutcome {
@@ -619,9 +658,54 @@ impl ConstraintSystem {
         }))
     }
 
+    /// The rank verdict on a new constraint that is already met: `Some(true)` when it is
+    /// redundant (leaving it out keeps the rank of the active constraint equations),
+    /// `Some(false)` when it is independent, `None` when the rank does not decide and the
+    /// target is perturbed instead. There is no verdict when a dimension variable drives
+    /// the constraint; when its two bodies lie on different sides (each body's related
+    /// bodies without the constraint, see [`Self::related_bodies`], must hold the other
+    /// and be as many); when a constraint touching the side involves an ellipse, a
+    /// B-spline or a host curve; when the side has fewer than [`RANK_VERDICT_MIN_SIDE`]
+    /// bodies and one of them is neither a point body nor a line body (see
+    /// [`BodyKind`]); and when the rank of the active equations is zero.
+    fn rank_verdict(&self, new: usize, full_rank: usize) -> Result<Option<bool>, SolverError> {
+        if self.dimension_variable(new).is_some() {
+            return Ok(None);
+        }
+        let Some(c) = self.constraint(new) else {
+            return Ok(None);
+        };
+        let bodies = c.bodies();
+        let (Some(b1), Some(b2)) = (bodies.iter().copied().min(), bodies.iter().copied().max())
+        else {
+            return Ok(None);
+        };
+        let side1 = self.related_bodies(b1, new);
+        let side2 = self.related_bodies(b2, new);
+        if side1.len() != side2.len() || !side2.contains(&b1) || !side1.contains(&b2) {
+            return Ok(None);
+        }
+        for (_, k) in self.active_iter(&[new]) {
+            if k.bodies().iter().any(|b| side1.contains(b)) && on_curve(k) {
+                return Ok(None);
+            }
+        }
+        let simple = side1
+            .iter()
+            .all(|&b| matches!(self.body_kind(b), BodyKind::Point | BodyKind::Line));
+        if !simple && side1.len() < RANK_VERDICT_MIN_SIDE {
+            return Ok(None);
+        }
+        if full_rank == 0 {
+            return Ok(None);
+        }
+        let without = self.active_solve_list_without(&[new]);
+        Ok(Some(self.rank_of(&without)? == full_rank))
+    }
+
     /// The disturbance test of a value constraint: its target is tried at `+tol`, then at
-    /// `-tol`; true when both perturbed solves are inconsistent (the constraint is
-    /// implied). The target is put back; the poses come back when `restore` is on (off,
+    /// `-tol`, each through the minimum-movement solve of an unmet constraint; true when
+    /// both perturbed solves are inconsistent (the constraint is implied). The target is put back; the poses come back when `restore` is on (off,
     /// the last perturbed solution stays).
     fn disturbance_test(
         &mut self,
@@ -633,14 +717,12 @@ impl ConstraintSystem {
             return Ok(true);
         };
         let start = self.poses();
-        let cons_with = |sys: &Self| sys.active_solve_list();
         let mut inconsistent = 0;
         for delta in [tol, -tol] {
             self.write_value(id, value + delta);
-            let cons = cons_with(self);
-            match self.newton_solve_with(&cons, None, None) {
+            match self.min_movement_solve(id) {
+                Ok(ConstraintStatus::Inconsistent) => inconsistent += 1,
                 Ok(_) => {}
-                Err(SolverError::Inconsistent { .. }) => inconsistent += 1,
                 Err(e) => {
                     self.write_value(id, value);
                     self.restore_poses(&start);
@@ -674,16 +756,15 @@ impl ConstraintSystem {
     /// leaving it out does not lower the rank of the constraint equations at the current
     /// pose.
     pub fn is_implied(&self, id: usize) -> Result<bool, SolverError> {
-        let with: Vec<Constraint2D> = self
-            .active_iter(&[])
-            .map(|(_, c)| c.clone())
-            .chain(
-                self.handle(id)
-                    .filter(|h| !h.active)
-                    .and_then(|_| self.constraint(id).cloned()),
-            )
-            .collect();
-        let without: Vec<Constraint2D> = self.active_iter(&[id]).map(|(_, c)| c.clone()).collect();
+        let mut with = self.active_solve_list();
+        if let Some(c) = self
+            .handle(id)
+            .filter(|h| !h.active)
+            .and_then(|_| self.constraint(id))
+        {
+            with.extend(self.expand([(id, c)]));
+        }
+        let without = self.active_solve_list_without(&[id]);
         Ok(self.rank_of(&without)? == self.rank_of(&with)?)
     }
 
@@ -975,6 +1056,385 @@ impl ConstraintSystem {
         }
         picked
     }
+
+    /// The bodies related to `seed` for the minimum-movement solve: the solve-level body
+    /// graph (one vertex per body, helper bodies included; one edge per pair of bodies of
+    /// each piece of every active constraint and of every group child, see
+    /// [`Self::side_pieces`]) is split into its biconnected blocks; the walk starts at the blocks holding `seed` (when it is not
+    /// grounded) and passes from a block to the other blocks of an articulation body
+    /// unless that body is grounded, or is a line body (see [`BodyKind`]) held on the
+    /// block it comes from by a single piece of a zero point-line distance or of an angle,
+    /// or on the block it goes into by a single piece of a zero point-line distance. The
+    /// side is `seed` and every body of the blocks reached that is not grounded.
+    fn related_bodies(&self, seed: usize, new: usize) -> Vec<usize> {
+        let n = self.bodies.len() + self.helpers.len();
+        let pieces = self.side_pieces(new);
+        let mut edges: Vec<(usize, usize, usize)> = Vec::new();
+        for (k, (_, p)) in pieces.iter().enumerate() {
+            let bs = sorted_unique(p.bodies().into_iter().filter(|&b| b < n).collect());
+            for i in 0..bs.len() {
+                for j in i + 1..bs.len() {
+                    edges.push((bs[i], bs[j], k));
+                }
+            }
+        }
+        let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for (k, &(a, b, _)) in edges.iter().enumerate() {
+            adj[a].push(k);
+            adj[b].push(k);
+        }
+        // Tarjan's biconnected components over the edges.
+        let mut disc = vec![0usize; n];
+        let mut low = vec![0usize; n];
+        let mut time = 0usize;
+        let mut stack: Vec<usize> = Vec::new();
+        let mut blocks: Vec<Vec<usize>> = Vec::new();
+        for root in 0..n {
+            if disc[root] != 0 {
+                continue;
+            }
+            time += 1;
+            disc[root] = time;
+            low[root] = time;
+            // (vertex, edge it was entered by, next adjacency index)
+            let mut dfs: Vec<(usize, usize, usize)> = vec![(root, usize::MAX, 0)];
+            while let Some(&mut (v, via, ref mut next)) = dfs.last_mut() {
+                if *next < adj[v].len() {
+                    let k = adj[v][*next];
+                    *next += 1;
+                    if k == via {
+                        continue;
+                    }
+                    let (a, b, _) = edges[k];
+                    let w = if a == v { b } else { a };
+                    if disc[w] == 0 {
+                        stack.push(k);
+                        time += 1;
+                        disc[w] = time;
+                        low[w] = time;
+                        dfs.push((w, k, 0));
+                    } else if disc[w] < disc[v] {
+                        stack.push(k);
+                        low[v] = low[v].min(disc[w]);
+                    }
+                } else {
+                    dfs.pop();
+                    if let Some(&(u, _, _)) = dfs.last() {
+                        low[u] = low[u].min(low[v]);
+                        if low[v] >= disc[u] {
+                            let mut members: Vec<usize> = Vec::new();
+                            while let Some(k) = stack.pop() {
+                                members.push(edges[k].0);
+                                members.push(edges[k].1);
+                                if k == via {
+                                    break;
+                                }
+                            }
+                            blocks.push(sorted_unique(members));
+                        }
+                    }
+                }
+            }
+        }
+        // A body without edges is a block of its own.
+        for (b, a) in adj.iter().enumerate() {
+            if a.is_empty() {
+                blocks.push(vec![b]);
+            }
+        }
+        let users = self.bodies.len();
+        let grounded = |b: usize| {
+            if b < users {
+                !self.movable_body(b)
+            } else {
+                self.helpers[b - users].body.grounded
+            }
+        };
+        let lin = self.linear_tolerance();
+        // The constraint owning the one piece joining `v` to block `blk`, if there is
+        // exactly one such piece and it belongs to a constraint rather than a group.
+        let single_into = |v: usize, blk: &[usize]| -> Option<usize> {
+            let joins: Vec<Option<usize>> = pieces
+                .iter()
+                .filter(|(_, p)| {
+                    p.bodies().contains(&v)
+                        && Self::other_body(p, v).is_some_and(|o| blk.contains(&o))
+                })
+                .map(|&(owner, _)| owner)
+                .collect();
+            if joins.len() == 1 { joins[0] } else { None }
+        };
+        let plain = |id: usize, code: u16| {
+            self.constraint(id).is_some_and(|c| {
+                body_kinds::type_code(c) == Some(code)
+                    && self.constraint_mode(id, c) == 0
+                    && !self.driven_by_variable(id, c)
+            })
+        };
+        let zero_on_line =
+            |id: usize| plain(id, code::POINT_LINE) && self.value_or_zero(id).abs() < lin;
+        // Whether the walk passes through articulation body `v` from block `from` into
+        // block `to`: never through a grounded body; a line body stops it when a single
+        // zero point-line distance or a single angle joins it to `from`, or a single zero
+        // point-line distance joins it to `to`.
+        let passes = |v: usize, from: usize, to: usize| -> bool {
+            if grounded(v) {
+                return false;
+            }
+            if self.body_kind(v) != BodyKind::Line {
+                return true;
+            }
+            if let Some(id) = single_into(v, &blocks[from])
+                && (zero_on_line(id) || plain(id, code::ANGLE))
+            {
+                return false;
+            }
+            !single_into(v, &blocks[to]).is_some_and(zero_on_line)
+        };
+        let mut reached = vec![false; blocks.len()];
+        let mut queue: Vec<usize> = Vec::new();
+        if !grounded(seed) {
+            for (i, blk) in blocks.iter().enumerate() {
+                if blk.contains(&seed) {
+                    reached[i] = true;
+                    queue.push(i);
+                }
+            }
+        }
+        while let Some(i) = queue.pop() {
+            for &v in &blocks[i] {
+                for (j, blk) in blocks.iter().enumerate() {
+                    if !reached[j] && blk.contains(&v) && passes(v, i, j) {
+                        reached[j] = true;
+                        queue.push(j);
+                    }
+                }
+            }
+        }
+        let mut out: Vec<usize> = vec![seed];
+        for (i, blk) in blocks.iter().enumerate() {
+            if reached[i] {
+                out.extend(blk.iter().copied().filter(|&b| !grounded(b)));
+            }
+        }
+        sorted_unique(out)
+    }
+    /// The pieces the side walk of [`Self::related_bodies`] builds its graph from, each
+    /// with the constraint owning it (`None` for a group child): the solve list of every
+    /// active constraint (helper bodies at their global index), then the group children.
+    /// The new constraint `new` is left out unless it is a symmetry, or a tangency of a
+    /// line or an ellipse to a circle with a tangent point.
+    fn side_pieces(&self, new: usize) -> Vec<(Option<usize>, Constraint2D)> {
+        use Constraint2D as C;
+        let keep_new = self.constraint(new).is_some_and(|c| {
+            matches!(
+                c,
+                C::MirroredPoints { .. }
+                    | C::SymmetricDirections { .. }
+                    | C::SymmetricLines { .. }
+                    | C::SymmetricCircles { .. }
+                    | C::SymmetricEllipses { .. }
+                    | C::TangentLineCircle {
+                        tangent_point: Some(_),
+                        ..
+                    }
+                    | C::TangentCircleEllipse {
+                        tangent_point: Some(_),
+                        ..
+                    }
+            )
+        });
+        let mut out: Vec<(Option<usize>, Constraint2D)> = Vec::new();
+        for (h, c) in self.active_iter(&[]) {
+            if h.id == new && !keep_new {
+                continue;
+            }
+            for (_, p) in self.expand([(h.id, c)]) {
+                out.push((Some(h.id), p));
+            }
+        }
+        out.extend(self.group_children().into_iter().map(|(_, p)| (None, p)));
+        out
+    }
+
+    /// The number of constraints, active or not, that act on `body`.
+    fn constraint_count(&self, body: usize) -> usize {
+        self.constraints
+            .iter()
+            .filter(|(_, c)| c.bodies().contains(&body))
+            .count()
+    }
+
+    /// The number of distinct bodies joined to `body` by an active constraint.
+    fn neighbour_count(&self, body: usize) -> usize {
+        let mut seen: Vec<usize> = Vec::new();
+        for (_, c) in self.active_iter(&[]) {
+            let bs = c.bodies();
+            if !bs.contains(&body) {
+                continue;
+            }
+            for b in bs {
+                if b != body && !seen.contains(&b) {
+                    seen.push(b);
+                }
+            }
+        }
+        seen.len()
+    }
+
+    /// The minimum-movement solve of the new constraint `new`: every body starts held
+    /// except the start body, and each failed solve frees one more ring of the bodies
+    /// sharing an active constraint with a free one (at most 20 rings, 5 when the system
+    /// holds more than 249 bodies). The first trial starts from the constraint's second
+    /// body with its first body held; when that fails the second trial starts from the
+    /// first body with the second held; when both fail the whole system is solved once.
+    /// Grounded and externally driven bodies never move. On failure every body is back at
+    /// its pose from before the call.
+    ///
+    /// When the new constraint is a signed point-line or line-line distance, or a
+    /// point-point distance above the linear tolerance that no dimension variable drives,
+    /// every numeric solve of the call starts with the least-motion descent (see
+    /// [`least_motion_descent`](super::least_motion_descent)).
+    ///
+    /// # Errors
+    /// [`SolverError::InvalidHandle`] for an unknown handle; numerical failures of the
+    /// solve.
+    pub fn min_movement_solve(&mut self, new: usize) -> Result<ConstraintStatus, SolverError> {
+        let lin = self.tol.linear_tolerance();
+        let descent = match self.constraint(new) {
+            Some(Constraint2D::SignedPointLineDistance { .. })
+            | Some(Constraint2D::SignedLineLineDistance { .. }) => true,
+            Some(Constraint2D::PointPointDistance { value, .. }) => {
+                value.abs() > lin && self.dimension_variable(new).is_none()
+            }
+            _ => false,
+        };
+        let prior = std::mem::replace(&mut self.descent, descent);
+        let result = self.min_movement_trials(new);
+        self.descent = prior;
+        result
+    }
+
+    /// The trials of [`Self::min_movement_solve`].
+    fn min_movement_trials(&mut self, new: usize) -> Result<ConstraintStatus, SolverError> {
+        let bodies = self
+            .constraint(new)
+            .ok_or(SolverError::InvalidHandle)?
+            .bodies();
+        self.validate_poses(None)?;
+        let start = self.poses();
+        self.prepare();
+        let cons = self.active_solve_list();
+        let first = bodies.iter().copied().min();
+        let second = bodies.iter().copied().max();
+        let max_rings = if self.bodies.len() > 249 { 5 } else { 20 };
+        let mut trials: Vec<(usize, Option<usize>)> = Vec::new();
+        if let (Some(b1), Some(b2)) = (first, second)
+            && b1 != b2
+        {
+            // A body with a single neighbour moves and nothing is held; otherwise the
+            // body carrying fewer constraints moves and the other is held, the second
+            // body moving on a tie.
+            let (n1, n2) = (self.neighbour_count(b1), self.neighbour_count(b2));
+            if n1 == 1 && n2 >= 2 {
+                trials.push((b1, None));
+            } else if n1 >= 2 && n2 == 1 {
+                trials.push((b2, None));
+            } else if self.constraint_count(b1) < self.constraint_count(b2) {
+                trials.push((b1, Some(b2)));
+                trials.push((b2, Some(b1)));
+            } else {
+                trials.push((b2, Some(b1)));
+                trials.push((b1, Some(b2)));
+            }
+        } else if let Some(b) = second {
+            trials.push((b, None));
+        }
+        for (from, held) in trials {
+            if !self.movable_body(from) {
+                continue;
+            }
+            // Only the bodies related to the start body may be freed.
+            let freeable: Vec<usize> = self
+                .related_bodies(from, new)
+                .into_iter()
+                .filter(|&b| b < self.bodies.len() && Some(b) != held)
+                .collect();
+            let mut free: Vec<usize> = vec![from];
+            for _ in 0..=max_rings {
+                match self.do_solve(&cons, Some(&free), None) {
+                    Ok(_) if self.all_constraints_met() => {
+                        self.mark_region(&free);
+                        return Ok(ConstraintStatus::Solved);
+                    }
+                    Ok(_) | Err(SolverError::Inconsistent { .. }) => self.restore_poses(&start),
+                    Err(e) => {
+                        self.restore_poses(&start);
+                        return Err(e);
+                    }
+                }
+                let mut ring: Vec<usize> = Vec::new();
+                // Two bodies are neighbours when an active constraint joins them.
+                for (_, c) in self.active_iter(&[]) {
+                    let bs = c.bodies();
+                    if !bs.iter().any(|b| free.contains(b)) {
+                        continue;
+                    }
+                    for b in bs {
+                        if !free.contains(&b)
+                            && !ring.contains(&b)
+                            && Some(b) != held
+                            && freeable.contains(&b)
+                            && self.movable_body(b)
+                        {
+                            ring.push(b);
+                        }
+                    }
+                }
+                if ring.is_empty() {
+                    break;
+                }
+                ring.sort_unstable();
+                free.extend(ring);
+                free.sort_unstable();
+            }
+        }
+        match self.do_solve(&cons, None, None) {
+            Ok(_) if self.all_constraints_met() => {
+                let all: Vec<usize> = (0..self.bodies.len()).collect();
+                self.mark_region(&all);
+                Ok(ConstraintStatus::Solved)
+            }
+            Ok(_) | Err(SolverError::Inconsistent { .. }) => {
+                self.restore_poses(&start);
+                Ok(ConstraintStatus::Inconsistent)
+            }
+            Err(e) => {
+                self.restore_poses(&start);
+                Err(e)
+            }
+        }
+    }
+}
+
+/// Whether a constraint involves an ellipse, a B-spline or a host curve.
+fn on_curve(c: &Constraint2D) -> bool {
+    matches!(
+        c,
+        Constraint2D::SymmetricEllipses { .. }
+            | Constraint2D::PointOnEllipse { .. }
+            | Constraint2D::PerpendicularLineEllipse { .. }
+            | Constraint2D::TangentLineEllipse { .. }
+            | Constraint2D::TangentCircleEllipse { .. }
+            | Constraint2D::EqualEllipses { .. }
+            | Constraint2D::TangentEllipses { .. }
+            | Constraint2D::TangentEllipseCurve { .. }
+            | Constraint2D::PointOnBSpline { .. }
+            | Constraint2D::PerpendicularLineBSpline { .. }
+            | Constraint2D::TangentLineBSpline { .. }
+            | Constraint2D::PointOnCurve { .. }
+            | Constraint2D::TangentCircleCurve { .. }
+    )
 }
 
 /// The status of a solve result.

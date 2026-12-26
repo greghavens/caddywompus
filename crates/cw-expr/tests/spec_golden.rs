@@ -195,8 +195,10 @@ fn documented_api_examples() {
     assert_eq!(ev("1", "mm").unwrap(), 0.1);
     close(ev("1cm + 1in", "cm").unwrap(), 3.54);
     close(ev("1cm + 1in", "DefaultDistance").unwrap(), 3.54);
-    // With no expected unit, the bare 1 takes the document's length unit.
-    close(ev("1 cm + 1", "internalUnits").unwrap(), 1.1);
+    // With the default distance expected, the bare 1 takes the document's length unit.
+    close(ev("1 cm + 1", "DefaultDistance").unwrap(), 1.1);
+    // The internal-units sentinel is not a unit string here.
+    assert_eq!(kind("1 cm + 1", "internalUnits"), ErrorKind::BadUnitString);
     // A unit argument that is not a unit.
     assert_eq!(
         kind("1", "furlongs per fortnight"),

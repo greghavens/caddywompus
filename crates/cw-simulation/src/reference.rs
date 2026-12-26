@@ -17,6 +17,10 @@
 //! `(body, entity)` identity and liveness.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use cw_brep::BRepBody;
+use cw_topology::{EdgeId, FaceId, VertexId};
 
 use cw_math::Vector3;
 
@@ -139,6 +143,139 @@ impl BodyTessellation {
     }
 }
 
+/// The CAD geometry of a body: its B-Rep and the topology handle of each tracked
+/// face, edge and vertex entity. The local mesher meshes the faces and edges
+/// themselves (lengths in cm).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BodyGeometry {
+    /// The B-Rep body.
+    pub brep: Arc<BRepBody>,
+    /// The face handle of each face entity.
+    pub faces: BTreeMap<u64, FaceId>,
+    /// The edge handle of each edge entity.
+    pub edges: BTreeMap<u64, EdgeId>,
+    /// The vertex handle of each vertex entity.
+    pub vertices: BTreeMap<u64, VertexId>,
+}
+
+impl BodyGeometry {
+    /// The face entity of face handle `face`, if one is tracked.
+    #[must_use]
+    pub fn face_entity(&self, face: FaceId) -> Option<u64> {
+        self.faces
+            .iter()
+            .find(|(_, f)| **f == face)
+            .map(|(e, _)| *e)
+    }
+
+    /// The edge entity of edge handle `edge`, if one is tracked.
+    #[must_use]
+    pub fn edge_entity(&self, edge: EdgeId) -> Option<u64> {
+        self.edges
+            .iter()
+            .find(|(_, e)| **e == edge)
+            .map(|(e, _)| *e)
+    }
+
+    /// The vertex entity of vertex handle `vertex`, if one is tracked.
+    #[must_use]
+    pub fn vertex_entity(&self, vertex: VertexId) -> Option<u64> {
+        self.vertices
+            .iter()
+            .find(|(_, v)| **v == vertex)
+            .map(|(e, _)| *e)
+    }
+}
+
+/// The entities [`EntityRegistry::add_brep_body`] created: the body and one
+/// entity per face, edge and vertex, in the B-Rep's handle order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BrepEntities {
+    /// The body id.
+    pub body: u32,
+    /// The face entities, in [`BRepBody::faces`] order.
+    pub faces: Vec<EntityRef>,
+    /// The edge entities, in [`BRepBody::edges`] order.
+    pub edges: Vec<EntityRef>,
+    /// The vertex entities, in [`BRepBody::vertices`] order.
+    pub vertices: Vec<EntityRef>,
+}
+
+/// The curve kind of B-Rep edge `edge` (§8.3): a line is linear, a circle or
+/// circular arc circular, an ellipse or elliptical arc planar, and any other
+/// curve planar when its sampled points lie in one plane. `None` for a
+/// degenerate edge.
+fn edge_curve_kind(brep: &BRepBody, edge: EdgeId) -> Option<EdgeCurve> {
+    use cw_geom::Curve3D;
+    use cw_math::eval::CurveEvaluator;
+    let curve = brep.edge(edge)?.curve.as_ref()?;
+    Some(match curve {
+        Curve3D::Line(_) | Curve3D::InfiniteLine(_) => EdgeCurve::Linear,
+        Curve3D::Arc(_) | Curve3D::Circle(_) => EdgeCurve::Circular,
+        Curve3D::Ellipse(_) | Curve3D::EllipticalArc(_) => EdgeCurve::Planar,
+        Curve3D::Polyline(_) | Curve3D::Nurbs(_) => {
+            let range = brep
+                .edge(edge)?
+                .range
+                .unwrap_or_else(|| curve.parameter_range());
+            if !range.is_bounded() {
+                return Some(EdgeCurve::Other);
+            }
+            const SAMPLES: usize = 33;
+            let pts: Vec<[f64; 3]> = (0..SAMPLES)
+                .filter_map(|i| {
+                    let t =
+                        range.start + (range.end - range.start) * i as f64 / (SAMPLES - 1) as f64;
+                    curve
+                        .evaluate(t, 0)
+                        .ok()
+                        .map(|d| [d.point.x, d.point.y, d.point.z])
+                })
+                .collect();
+            if is_planar(&pts) {
+                EdgeCurve::Planar
+            } else {
+                EdgeCurve::Other
+            }
+        }
+        _ => EdgeCurve::Other,
+    })
+}
+
+/// Whether `pts` lie in one plane within the model point tolerance (fewer
+/// than four points, or collinear points, always do).
+fn is_planar(pts: &[[f64; 3]]) -> bool {
+    let tol = cw_math::Tolerance::GLOBAL.equal_point;
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let Some(&p0) = pts.first() else { return true };
+    // The normal of the widest triangle through the first point.
+    let mut best = [0.0; 3];
+    let mut best_len = 0.0;
+    for &a in pts {
+        for &b in pts {
+            let n = cross(sub(a, p0), sub(b, p0));
+            let len = dot(n, n).sqrt();
+            if len > best_len {
+                best_len = len;
+                best = n;
+            }
+        }
+    }
+    if best_len <= tol * tol {
+        return true;
+    }
+    let n = best.map(|c| c / best_len);
+    pts.iter().all(|&p| dot(sub(p, p0), n).abs() <= tol)
+}
+
 /// The document's geometry registry: which tracked bodies and entities exist (§24).
 ///
 /// Deleting a body removes the body and every entity of it, which is the geometry
@@ -191,6 +328,8 @@ pub struct EntityRegistry {
     /// The design material of each body: what a material assignment without a
     /// study override resolves to in the local solver.
     pub(crate) design_materials: BTreeMap<u32, Material>,
+    /// The CAD geometry of each body the local solver meshes.
+    pub(crate) geometry: BTreeMap<u32, BodyGeometry>,
 }
 
 impl EntityRegistry {
@@ -275,6 +414,7 @@ impl EntityRegistry {
         self.models.remove(&body);
         self.sheet_bodies.remove(&body);
         self.tessellations.remove(&body);
+        self.geometry.remove(&body);
         self.design_materials.remove(&body);
         self.entities.retain(|(b, _), _| *b != body);
         self.unsupported.retain(|(b, _)| *b != body);
@@ -376,6 +516,128 @@ impl EntityRegistry {
         };
         t.vertices.insert(vertex.entity, point);
         true
+    }
+
+    /// Records the CAD geometry of `body`: its B-Rep and the handle of each
+    /// tracked face, edge and vertex entity. Returns false (and records
+    /// nothing) when the body is not alive, an entity is not a live entity of
+    /// the body of the matching kind, or a handle does not resolve in the
+    /// B-Rep.
+    pub fn set_body_geometry(
+        &mut self,
+        body: u32,
+        brep: BRepBody,
+        faces: BTreeMap<u64, FaceId>,
+        edges: BTreeMap<u64, EdgeId>,
+        vertices: BTreeMap<u64, VertexId>,
+    ) -> bool {
+        if !self.bodies.contains(&body) {
+            return false;
+        }
+        let live = |e: &u64, kind: EntityKind| self.entities.get(&(body, *e)) == Some(&kind);
+        if !faces
+            .iter()
+            .all(|(e, f)| live(e, EntityKind::Face) && brep.face(*f).is_some())
+            || !edges
+                .iter()
+                .all(|(e, h)| live(e, EntityKind::Edge) && brep.edge(*h).is_some())
+            || !vertices
+                .iter()
+                .all(|(e, v)| live(e, EntityKind::Vertex) && brep.vertex(*v).is_some())
+        {
+            return false;
+        }
+        self.geometry.insert(
+            body,
+            BodyGeometry {
+                brep: Arc::new(brep),
+                faces,
+                edges,
+                vertices,
+            },
+        );
+        true
+    }
+
+    /// Adds `brep` as a new body of simulation model `model`, with one tracked
+    /// entity per face, edge and vertex, and records it as the body's CAD
+    /// geometry.
+    pub fn add_brep_body(&mut self, model: u32, brep: BRepBody) -> BrepEntities {
+        let body = self.add_body_in_model(model);
+        let mut add = |kind: EntityKind| {
+            self.add_entity(body, kind)
+                .expect("a body just added accepts entities")
+        };
+        let faces: Vec<(EntityRef, FaceId)> = brep
+            .faces()
+            .into_iter()
+            .map(|f| (add(EntityKind::Face), f))
+            .collect();
+        let edges: Vec<(EntityRef, EdgeId)> = brep
+            .edges()
+            .into_iter()
+            .map(|e| (add(EntityKind::Edge), e))
+            .collect();
+        let vertices: Vec<(EntityRef, VertexId)> = brep
+            .vertices()
+            .into_iter()
+            .map(|v| (add(EntityKind::Vertex), v))
+            .collect();
+        // The classification the setup rules read: each face's surface kind
+        // (and a cylinder's axis), each edge's curve kind and the faces at
+        // each edge.
+        for (r, f) in &faces {
+            let Some(face) = brep.face(*f) else { continue };
+            let kind = match &face.surface {
+                cw_geom::Surface::Plane(_) => FaceSurface::Planar,
+                cw_geom::Surface::Cylinder(c) => {
+                    let o = c.origin();
+                    let a = c.axis();
+                    self.axes.insert(
+                        (r.body, r.entity),
+                        (Vector3::new(o.x, o.y, o.z), Vector3::new(a.x, a.y, a.z)),
+                    );
+                    FaceSurface::Cylindrical
+                }
+                cw_geom::Surface::Cone(_) => FaceSurface::Conical,
+                cw_geom::Surface::Sphere(_) => FaceSurface::Spherical,
+                _ => FaceSurface::Other,
+            };
+            self.surfaces.insert((r.body, r.entity), kind);
+        }
+        for (r, e) in &edges {
+            if let Some(kind) = edge_curve_kind(&brep, *e) {
+                self.curves.insert((r.body, r.entity), kind);
+            }
+            let slots = brep.topology().edge_faces(*e);
+            let at: Vec<(u32, u64)> = faces
+                .iter()
+                .filter(|(_, f)| brep.face_slot(*f).is_some_and(|s| slots.contains(&s)))
+                .map(|(fr, _)| (fr.body, fr.entity))
+                .collect();
+            self.edge_faces.insert((r.body, r.entity), at);
+        }
+        let entities = BrepEntities {
+            body,
+            faces: faces.iter().map(|(r, _)| *r).collect(),
+            edges: edges.iter().map(|(r, _)| *r).collect(),
+            vertices: vertices.iter().map(|(r, _)| *r).collect(),
+        };
+        let recorded = self.set_body_geometry(
+            body,
+            brep,
+            faces.into_iter().map(|(r, f)| (r.entity, f)).collect(),
+            edges.into_iter().map(|(r, e)| (r.entity, e)).collect(),
+            vertices.into_iter().map(|(r, v)| (r.entity, v)).collect(),
+        );
+        debug_assert!(recorded);
+        entities
+    }
+
+    /// The CAD geometry of `body`, if one was recorded.
+    #[must_use]
+    pub fn geometry(&self, body: u32) -> Option<&BodyGeometry> {
+        self.geometry.get(&body)
     }
 
     /// The triangulation of `body`, if one was recorded.
@@ -954,5 +1216,88 @@ mod tests {
         assert!(reg.tessellation(body).is_none());
         assert!(reg.design_material(body).is_none());
         assert!(!reg.set_design_material(body, steel));
+    }
+
+    /// A B-Rep body added to the registry tracks every face, edge and vertex,
+    /// classifies them, and is removed with its body.
+    #[test]
+    fn brep_body_is_tracked_and_classified() {
+        use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
+        use cw_math::{Point3, Vector3 as V3};
+        let mgr = TemporaryBRepManager::get();
+        let obb =
+            OrientedBoundingBox3D::create(Point3::ORIGIN, V3::X, V3::Y, 4.0, 2.0, 1.0).unwrap();
+        let brep = mgr.create_box(&obb).unwrap();
+        let mut reg = EntityRegistry::new();
+        let e = reg.add_brep_body(0, brep);
+        assert_eq!((e.faces.len(), e.edges.len(), e.vertices.len()), (6, 12, 8));
+        let geometry = reg.geometry(e.body).unwrap();
+        assert_eq!(geometry.faces.len(), 6);
+        for f in &e.faces {
+            assert!(reg.contains(f));
+            assert_eq!(reg.surface_of(f), Some(FaceSurface::Planar));
+        }
+        for edge in &e.edges {
+            assert_eq!(
+                reg.curves.get(&(edge.body, edge.entity)),
+                Some(&EdgeCurve::Linear)
+            );
+            assert_eq!(reg.edge_faces[&(edge.body, edge.entity)].len(), 2);
+        }
+        reg.remove_body(e.body);
+        assert!(reg.geometry(e.body).is_none());
+
+        let cyl = mgr
+            .create_cylinder_or_cone(Point3::ORIGIN, 1.0, Point3::new(0.0, 0.0, 3.0), 1.0)
+            .unwrap();
+        let e = reg.add_brep_body(0, cyl);
+        let kinds: Vec<FaceSurface> = e.faces.iter().filter_map(|f| reg.surface_of(f)).collect();
+        assert_eq!(
+            kinds
+                .iter()
+                .filter(|k| **k == FaceSurface::Cylindrical)
+                .count(),
+            1
+        );
+        assert_eq!(
+            kinds.iter().filter(|k| **k == FaceSurface::Planar).count(),
+            2
+        );
+        assert!(
+            e.edges
+                .iter()
+                .any(|r| reg.curves.get(&(r.body, r.entity)) == Some(&EdgeCurve::Circular))
+        );
+    }
+
+    /// Geometry for entities that are not live faces, edges or vertices of the
+    /// body, or for a body that is not alive, is refused.
+    #[test]
+    fn body_geometry_needs_live_entities() {
+        use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
+        use cw_math::{Point3, Vector3 as V3};
+        let obb =
+            OrientedBoundingBox3D::create(Point3::ORIGIN, V3::X, V3::Y, 1.0, 1.0, 1.0).unwrap();
+        let brep = TemporaryBRepManager::get().create_box(&obb).unwrap();
+        let mut reg = EntityRegistry::new();
+        let body = reg.add_body();
+        let edge = reg.add_entity(body, EntityKind::Edge).unwrap();
+        let face_handle = brep.faces()[0];
+        let bad = BTreeMap::from([(edge.entity, face_handle)]);
+        assert!(!reg.set_body_geometry(body, brep.clone(), bad, BTreeMap::new(), BTreeMap::new()));
+        assert!(!reg.set_body_geometry(
+            99,
+            brep.clone(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::new()
+        ));
+        let face = reg.add_entity(body, EntityKind::Face).unwrap();
+        let good = BTreeMap::from([(face.entity, face_handle)]);
+        assert!(reg.set_body_geometry(body, brep, good, BTreeMap::new(), BTreeMap::new()));
+        assert_eq!(
+            reg.geometry(body).unwrap().face_entity(face_handle),
+            Some(face.entity)
+        );
     }
 }

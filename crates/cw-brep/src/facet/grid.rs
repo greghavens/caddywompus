@@ -10,6 +10,8 @@
 //! the grid limit (which a minimum edge length lowers).
 
 use cw_geom::Surface;
+
+use super::refinement::Refinement;
 use cw_math::Point2;
 use cw_math::eval::{EvalError, SurfaceEvaluator};
 
@@ -223,8 +225,48 @@ pub struct GridSettings {
     pub min_edge_length: f64,
 }
 
+impl GridSettings {
+    /// The settings a face's grid is made with, read from its refinement, and the grid
+    /// aspect ratio. A surface tolerance of exactly −1 means the dynamic surface tolerance.
+    /// A normal tolerance between 0 and 1 degree is raised to 1. With no grid limit the
+    /// limit is `face_lines` but at least 512 and at most 4096; a helix surface's limit is
+    /// 4096; a limit of exactly 512 is raised to `face_lines` when that is larger. The
+    /// working face starts with −1 face lines.
+    #[must_use]
+    pub fn for_face(r: &Refinement, face_lines: i32, helix: bool) -> (Self, f64) {
+        let mut surface_tol = r.surface_tol();
+        if surface_tol == -1.0 {
+            surface_tol = r.dynamic_surface_tol();
+        }
+        let mut normal_tol = r.normal_tol();
+        if 0.0 < normal_tol && normal_tol < 1.0 {
+            normal_tol = 1.0;
+        }
+        let mut max_grid_lines = r.max_grid_lines();
+        if max_grid_lines == 0 {
+            max_grid_lines = face_lines.clamp(512, 4096);
+        } else if helix {
+            max_grid_lines = 4096;
+        } else if max_grid_lines == 512 {
+            max_grid_lines = face_lines.max(512);
+        }
+        (
+            Self {
+                surface_tol,
+                max_edge_length: r.max_edge_length(),
+                normal_tol,
+                max_grid_lines,
+                min_u_lines: r.min_u_grid_lines(),
+                min_v_lines: r.min_v_grid_lines(),
+                min_edge_length: r.min_edge_length(),
+            },
+            r.grid_aspect_ratio(),
+        )
+    }
+}
+
 /// Truncates like the kernel's conversion of a double to an int.
-fn trunc(x: f64) -> i32 {
+pub(crate) fn trunc(x: f64) -> i32 {
     if x.is_finite() && x > f64::from(i32::MIN) - 1.0 && x < f64::from(i32::MAX) + 1.0 {
         x as i32
     } else {
@@ -467,4 +509,49 @@ pub fn face_grid(b: &UvBox, g: &GridScale, s: &GridSettings, aspect: f64) -> Fac
         }
     }
     FaceGrid { u, v, scale }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cw_geom::Plane;
+    use cw_math::{Point3, Vector3};
+
+    /// The render settings Fusion meshes a 4 × 3 × 2 cm box with (level 13: the surface
+    /// tolerance is the box diagonal over 2¹³, the edge limit 5% of it, the normal
+    /// tolerance 30°) give its flat faces the grids its captured render mesh has:
+    /// 15 × 12, 15 × 8 and 12 × 8 cells, two triangles each, 1,584 in all.
+    #[test]
+    fn box_faces_get_the_recorded_render_grids() {
+        let diag = (4.0f64 * 4.0 + 3.0 * 3.0 + 2.0 * 2.0).sqrt();
+        let s = GridSettings {
+            surface_tol: diag / 8192.0,
+            max_edge_length: diag * 0.05,
+            normal_tol: 30.0,
+            max_grid_lines: 512,
+            min_u_lines: 0,
+            min_v_lines: 0,
+            min_edge_length: 0.0,
+        };
+        let plane = Surface::Plane(Plane::create(Point3::ORIGIN, Vector3::Z).expect("plane"));
+        let mut triangles = 0;
+        for (w, h, want) in [
+            (4.0, 3.0, (15, 12)),
+            (4.0, 2.0, (15, 8)),
+            (3.0, 2.0, (12, 8)),
+        ] {
+            let b = UvBox {
+                empty: false,
+                u0: 0.0,
+                v0: 0.0,
+                u1: w,
+                v1: h,
+            };
+            let g = analytic_scale(&plane, &b).expect("eval").expect("analytic");
+            let grid = face_grid(&b, &g, &s, 0.0);
+            assert_eq!((grid.u.n, grid.v.n), want, "{w} × {h}");
+            triangles += 2 * 2 * grid.u.n * grid.v.n;
+        }
+        assert_eq!(triangles, 1584);
+    }
 }

@@ -494,6 +494,16 @@ impl CustomEvents {
         })
     }
 
+    /// The live event registered under an id, without the checks of a public member.
+    #[must_use]
+    pub fn live_event(&self, event_id: &str) -> Option<Event<CustomEventArgs>> {
+        let state = self.table.borrow().get(event_id).and_then(Weak::upgrade)?;
+        Some(Event {
+            state,
+            hub: self.hub.clone(),
+        })
+    }
+
     /// Whether an id is registered with a live event.
     #[must_use]
     pub fn is_registered(&self, event_id: &str) -> bool {

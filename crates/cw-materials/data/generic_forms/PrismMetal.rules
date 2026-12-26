@@ -1,0 +1,85 @@
+root root
+const prism_metal_color_by_object boolean false
+const prism_metal_reflectivity_at_90deg float 0.0
+const prism_metal_is_metal boolean true
+const prism_metal_transparency float 0.0
+const prism_metal_transparency_image_fade float 0.0
+const prism_metal_refraction_index float 1.4
+const prism_metal_refraction_translucency_weight float .5
+const prism_metal_backface_cull boolean false
+const prism_metal_self_illum_luminance float 0.0
+const prism_metal_self_illum_color_temperature float 0.0
+const prism_metal_common_Tint_toggle boolean false
+op diffuse_color PrismMetalDiffuseColor
+  in interface metal_f0 metal_f0
+  in interface surface_albedo surface_albedo
+op diffuse_image_fade PrismMetalDiffuseImageFade
+  in interface metal_f0 metal_f0
+  in interface surface_albedo surface_albedo
+op reflectivity_normal PrismMetalReflectivityNormal
+  in interface metal_f0 metal_f0
+op glossiness PrismCommonGlossiness
+  in interface surface_ndf_type ndf_type
+  in interface surface_roughness roughness
+op bump_amount PrismCommonBumpAmount
+  in interface bumpmap_Type type
+  in interface bumpmap_Depth depth
+  in interface bumpmap_NormalScale normal_scale
+bind root shader
+  map constant prism_metal_color_by_object color_by_object
+  map bindings diffuse_map generic_diffuse
+  map operator diffuse_color generic_diffuse
+  map operator diffuse_image_fade generic_diffuse_image_fade
+  map operator reflectivity_normal generic_reflectivity_at_0deg
+  map constant prism_metal_reflectivity_at_90deg generic_reflectivity_at_90deg
+  map operator glossiness generic_glossiness
+  map constant prism_metal_is_metal generic_is_metal
+  map constant prism_metal_transparency generic_transparency
+  map constant prism_metal_transparency_image_fade generic_transparency_image_fade
+  map constant prism_metal_refraction_index generic_refraction_index
+  map constant prism_metal_refraction_translucency_weight generic_refraction_translucency_weight
+  map bindings cutout_opacity_map generic_cutout_opacity
+  map constant prism_metal_backface_cull generic_backface_cull
+  map constant prism_metal_self_illum_luminance generic_self_illum_luminance
+  map constant prism_metal_self_illum_color_temperature generic_self_illum_color_temperature
+  map operator bump_amount generic_bump_amount
+  map bindings bump_map_asset generic_bump_map
+  map constant prism_metal_common_Tint_toggle common_Tint_toggle
+op cutout_map_property_name PrismCommonCutoutPropertyName
+bind cutout_opacity_map cutout_opacity_map
+  map operator cutout_map_property_name property_name
+op bump_map_asset_name PrismCommonBumpMapAssetName
+op bump_map_asset_bindings_name PrismCommonBumpMapBindingsName
+op bump_map_asset_bindings_source_name PrismCommonBumpMapBindingSrcName
+bind bump_map_asset bump_map_asset_instance
+  map operator bump_map_asset_name asset_name
+  map operator bump_map_asset_bindings_name bindings_name
+  map operator bump_map_asset_bindings_source_name bindings_source_name
+bind bump_map_unifiedbitmap bump_map_asset_instance
+  map interface bumpmap_Bitmap unifiedbitmap_Bitmap
+  map interface Hidden Hidden
+  map interface common_Tint_toggle common_Tint_toggle
+  map interface texture_LinkTextureTransforms texture_LinkTextureTransforms
+  map interface texture_OffsetLock texture_OffsetLock
+  map interface texture_ScaleLock texture_ScaleLock
+  map interface texture_URepeat texture_URepeat
+  map interface texture_VRepeat texture_VRepeat
+  map interface texture_MapChannel texture_MapChannel
+  map interface texture_MapChannel_ID_Advanced texture_MapChannel_ID_Advanced
+  map interface texture_MapChannel_UVWSource_Advanced texture_MapChannel_UVWSource_Advanced
+  map interface texture_RealWorldOffsetX texture_RealWorldOffsetX
+  map interface texture_RealWorldOffsetY texture_RealWorldOffsetY
+  map interface texture_RealWorldScaleX texture_RealWorldScaleX
+  map interface texture_RealWorldScaleY texture_RealWorldScaleY
+  map interface texture_UOffset texture_UOffset
+  map interface texture_VOffset texture_VOffset
+  map interface texture_UScale texture_UScale
+  map interface texture_VScale texture_VScale
+  map interface texture_UVScale texture_UVScale
+  map interface texture_WAngle texture_WAngle
+  map interface common_Tint_color common_Tint_color
+op diffuse_map_property_name PrismMetalDiffuseMap
+  in interface metal_f0 metal_f0
+  in interface surface_albedo surface_albedo
+bind diffuse_map diffuse_map
+  map operator diffuse_map_property_name property_name

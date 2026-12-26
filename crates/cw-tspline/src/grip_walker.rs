@@ -409,11 +409,66 @@ pub(crate) struct GripLine {
     row: i32,
     pub(crate) lo: i32,
     pub(crate) hi: i32,
+    /// The row the line keeps to: its own, or 0 at a vertex without a
+    /// grip group.
+    band: i32,
 }
 
 impl GripLine {
     pub(crate) fn new(groups: &Groups<'_>, vertex: i32, s: i32, backwards: bool) -> Self {
         let row = groups.line_count(vertex, s) - 1;
+        let mut line = Self::bounded(groups, vertex, s, row, backwards);
+        line.column = if backwards { line.hi } else { line.lo };
+        line
+    }
+
+    /// The line at ring position `s` through a given cell: row `row` out,
+    /// standing at column `column`.
+    pub(crate) fn at_cell(
+        groups: &Groups<'_>,
+        vertex: i32,
+        s: i32,
+        column: i32,
+        row: i32,
+        backwards: bool,
+    ) -> Self {
+        let mut line = Self::bounded(groups, vertex, s, row, backwards);
+        line.row = row;
+        line.column = column;
+        line
+    }
+
+    /// The current column.
+    pub(crate) fn column(&self) -> i32 {
+        self.column
+    }
+
+    /// The current row.
+    pub(crate) fn row(&self) -> i32 {
+        self.row
+    }
+
+    /// The grip the line stands on, `-1` for none.
+    pub(crate) fn current(&self, groups: &Groups<'_>) -> i32 {
+        self.grip(groups)
+    }
+
+    /// The offsets of the cell the line stands on, in sector form.
+    pub(crate) fn cell_offsets(&self, groups: &Groups<'_>) -> (i32, i32, i32) {
+        self.offsets(groups)
+    }
+
+    /// Moves along the line's own row, once past its end when it runs out.
+    pub(crate) fn step(&mut self, groups: &Groups<'_>) {
+        self.next(groups, self.band, self.band);
+    }
+
+    /// Whether the line has run out of its row.
+    pub(crate) fn is_past(&self) -> bool {
+        !self.in_range(self.band, self.band)
+    }
+
+    fn bounded(groups: &Groups<'_>, vertex: i32, s: i32, row: i32, backwards: bool) -> Self {
         let mut line = GripLine {
             vertex,
             s,
@@ -422,6 +477,7 @@ impl GripLine {
             row,
             lo: 0,
             hi: 0,
+            band: row,
         };
         if let Some(g) = groups.group(vertex).filter(|g| g.n() != 0) {
             let n = groups.links.positions(vertex);
@@ -438,6 +494,7 @@ impl GripLine {
             };
         } else {
             line.row = 0;
+            line.band = 0;
         }
         line.column = if backwards { line.hi } else { line.lo };
         line
@@ -610,7 +667,7 @@ impl GripWalker {
         self.inner.valid && self.inner.param == AT_VERTEX
     }
 
-    fn inner_vertex(&self, groups: &Groups<'_>) -> i32 {
+    pub(crate) fn inner_vertex(&self, groups: &Groups<'_>) -> i32 {
         if self.at_vertex() {
             groups.links.vertex(self.inner.link)
         } else {
@@ -802,7 +859,7 @@ impl GripWalker {
     }
 
     /// The grip at the walker's offsets, `-1` once it has left the group.
-    fn grip_here(&self, groups: &Groups<'_>) -> i32 {
+    pub(crate) fn grip_here(&self, groups: &Groups<'_>) -> i32 {
         if !self.grouped {
             return -1;
         }

@@ -5,9 +5,10 @@
 //! * `+`, `-`, `max`, `min` and the two branches of `if` need dimensionally equivalent
 //!   operands. When exactly one side is unitless, that side (a literal or a whole
 //!   sub-expression, read once as a whole) takes: its own default unit when that already has
-//!   the other side's dimension, else the expected unit when it has, else the document's unit
-//!   of that dimension. A unitless parameter never takes a unit. The result has the left
-//!   operand's unit.
+//!   the other side's dimension, else the expected unit when it has, else the unit system's
+//!   unit of that dimension (a default unit, or one built from the base defaults); with no
+//!   such unit (no unit system, as in the units manager's calls) the units do not evaluate. A
+//!   unitless parameter never takes a unit. The result has the left operand's unit.
 //! * The comparisons, `and` and `or` never check dimensions; a unitless side takes the other
 //!   side's unit by the same steps, except that the last step uses the other side's exact
 //!   unit. A comparison's unit is the left unit over the right one.
@@ -32,7 +33,7 @@ use crate::policy;
 use crate::vm::{self, Cmp, F1, Op, Rounding, VariableValues};
 
 /// The unit an expression is expected to have.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expected {
     /// A unit (present). A unitless result is read in it; any other result must be
     /// dimensionally equivalent to it. The unitless unit (present but empty) accepts only
@@ -45,21 +46,24 @@ pub enum Expected {
     Text,
     /// Any result, with no expected unit.
     Any,
+    /// A unit for a numeric result, as [`Expected::Unit`], while a text result is accepted as
+    /// it is (the units-manager standardization reads text with any units).
+    UnitOrText(ComplexUnit),
 }
 
 impl Expected {
     /// The expected unit, when one is present.
     #[must_use]
-    pub const fn unit(&self) -> Option<ComplexUnit> {
+    pub fn unit(&self) -> Option<ComplexUnit> {
         match self {
-            Expected::Unit(u) => Some(*u),
+            Expected::Unit(u) | Expected::UnitOrText(u) => Some(u.clone()),
             _ => None,
         }
     }
 }
 
 /// The kind of a variable.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VariableKind {
     /// A number with a unit (the unitless unit for a unitless parameter).
     Number(ComplexUnit),
@@ -68,7 +72,7 @@ pub enum VariableKind {
 }
 
 /// A variable (parameter) as seen by the compiler.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Variable {
     /// Id passed to [`VariableValues`] at evaluation time.
     pub id: u32,
@@ -104,7 +108,7 @@ impl VariableValues for NoVariables {
 }
 
 /// Options of a compilation.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CompileOptions<'a> {
     /// Units of the document: the angle unit for trigonometric arguments and the default unit
     /// of each dimension, among others.
@@ -178,7 +182,7 @@ impl<'a> CompileOptions<'a> {
 }
 
 /// The type of an expression's result.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResultType {
     /// A number in internal units of this unit's dimension (the unitless unit for a
     /// dimensionless result).
@@ -199,7 +203,7 @@ pub struct VariableRef {
 }
 
 /// The type of a node: a number or boolean with its unit, or text.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Ty {
     Num(ComplexUnit),
     Bool(ComplexUnit),
@@ -209,14 +213,14 @@ pub(crate) enum Ty {
 impl Ty {
     pub(crate) fn unit(&self) -> ComplexUnit {
         match self {
-            Ty::Num(u) | Ty::Bool(u) => *u,
+            Ty::Num(u) | Ty::Bool(u) => u.clone(),
             Ty::Text => ComplexUnit::UNITLESS,
         }
     }
 }
 
 /// Per-node results of compilation.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Ann {
     pub ty: Ty,
     /// Unit of a number literal: written after it, or lent by a parameter.
@@ -244,7 +248,7 @@ impl Ann {
     #[inline]
     pub(crate) fn literal_value(&self, v: f64) -> f64 {
         match self.literal_unit {
-            Some(u) => u.to_internal(v),
+            Some(ref u) => u.to_internal(v),
             None => v,
         }
     }
@@ -273,36 +277,87 @@ pub(crate) fn dimless(u: &ComplexUnit) -> bool {
 
 /// The unit raised to a real exponent: a whole exponent repeats the unit (inverting it when
 /// negative; 0 gives no unit), otherwise one over the exponent must be exactly a whole number
-/// `k` and every distinct unit's power a multiple of `k`. A unitless or dimensionless base is
-/// kept as it is. `None` when no unit results.
+/// `k` and each unit, prefix included, must come in a multiple of `|k|` copies on its side
+/// (the copies need not be next to each other); the root is inverted for a negative `k`. A
+/// unitless or dimensionless base is kept as it is. `None` when no unit results.
 pub(crate) fn unit_pow(u: &ComplexUnit, e: f64) -> Option<ComplexUnit> {
     if dimless(u) {
-        return Some(*u);
+        return Some(u.clone());
     }
     if e.fract() == 0.0 {
-        if e.abs() > 127.0 {
+        // The unit multiplied in |e| times, inverted for a negative power: `(m s)^2` is
+        // `m s m s`.
+        if e.abs() > f64::from(i32::MAX) {
             return None;
         }
-        let mut r = *u;
-        r.powi(e as i32).ok()?;
+        if u.factors().len() == 1 {
+            // One factor merges with itself each time: its power times |e|.
+            let mut r = u.clone();
+            r.powi(e as i32).ok()?;
+            return Some(r);
+        }
+        let mut r = ComplexUnit::UNITLESS;
+        for _ in 0..e.abs() as i32 {
+            r.multiply_by(u).ok()?;
+        }
+        if e < 0.0 {
+            r.invert();
+        }
         return Some(r);
     }
     let k = 1.0 / e;
-    if k.fract() != 0.0 || k.abs() > 127.0 || !k.is_finite() {
+    if k.fract() != 0.0 || k.abs() > f64::from(i32::MAX) || !k.is_finite() {
         return None;
     }
     let k = k as i32;
-    let mut out = ComplexUnit::UNITLESS;
-    for f in u.factors() {
-        let p = i32::from(f.power);
-        if p % k != 0 {
-            return None;
+    // Each side is a list of unit copies in order; every copy keeps itself and takes away the
+    // next |k| - 1 equal copies anywhere after it, so `sqrt(m s m s)` is `m s`. Too few copies
+    // left of any unit means no root.
+    let root_of = |side: &mut Vec<UnitFactor>| -> Option<()> {
+        let mut i = 0;
+        while i < side.len() {
+            let mut need = k.unsigned_abs() - 1;
+            let mut j = i + 1;
+            while need > 0 && j < side.len() {
+                if (side[j].unit, side[j].prefix) == (side[i].unit, side[i].prefix) {
+                    side.remove(j);
+                    need -= 1;
+                } else {
+                    j += 1;
+                }
+            }
+            if need > 0 {
+                return None;
+            }
+            i += 1;
         }
-        out.push(UnitFactor {
-            power: i8::try_from(p / k).ok()?,
-            ..*f
-        })
-        .ok()?;
+        Some(())
+    };
+    let copies = |num: bool| -> Vec<UnitFactor> {
+        u.factors()
+            .iter()
+            .filter(|f| (f.power > 0) == num)
+            .flat_map(|f| {
+                std::iter::repeat_n(
+                    UnitFactor {
+                        power: f.power.signum(),
+                        ..*f
+                    },
+                    f.power.unsigned_abs() as usize,
+                )
+            })
+            .collect()
+    };
+    let mut num = copies(true);
+    let mut den = copies(false);
+    root_of(&mut num)?;
+    root_of(&mut den)?;
+    let mut out = ComplexUnit::UNITLESS;
+    for f in num.into_iter().chain(den) {
+        out.push(f).ok()?;
+    }
+    if k < 0 {
+        out.invert();
     }
     Some(out)
 }
@@ -310,12 +365,15 @@ pub(crate) fn unit_pow(u: &ComplexUnit, e: f64) -> Option<ComplexUnit> {
 /// A unit of the given dimensions built from the context's default unit of each base quantity
 /// (`m / s^2` in a metre document). `None` when a base quantity has no default unit.
 pub(crate) fn unit_from_base_defaults(dims: &Dimensions, ctx: &UnitContext) -> Option<ComplexUnit> {
+    if !ctx.has_system {
+        return None;
+    }
     let bases = [
-        (Dimensions::LENGTH, ctx.length),
-        (Dimensions::MASS, ctx.mass),
-        (Dimensions::TIME, ctx.time),
-        (Dimensions::ANGLE, ctx.angle),
-        (Dimensions::TEMPERATURE, ctx.temperature),
+        (Dimensions::LENGTH, ctx.length.clone()),
+        (Dimensions::MASS, ctx.mass.clone()),
+        (Dimensions::TIME, ctx.time.clone()),
+        (Dimensions::ANGLE, ctx.angle.clone()),
+        (Dimensions::TEMPERATURE, ctx.temperature.clone()),
     ];
     let mut out = ComplexUnit::UNITLESS;
     for (i, &p) in dims.0.iter().enumerate() {
@@ -324,8 +382,7 @@ pub(crate) fn unit_from_base_defaults(dims: &Dimensions, ctx: &UnitContext) -> O
         }
         let (_, base) = bases.iter().find(|(b, _)| *b == i)?;
         let f = base.as_simple()?;
-        let power = i8::try_from(p).ok()?;
-        out.push(UnitFactor { power, ..*f }).ok()?;
+        out.push(UnitFactor { power: p, ..*f }).ok()?;
     }
     Some(out)
 }
@@ -363,11 +420,11 @@ impl<R: VariableResolver + ?Sized> Compiler<'_, R> {
     }
 
     fn ty(&self, id: NodeId) -> Ty {
-        self.ann[id as usize].ty
+        self.ann[id as usize].ty.clone()
     }
 
     fn set_ty(&mut self, id: NodeId, ty: Ty) -> Ty {
-        self.ann[id as usize].ty = ty;
+        self.ann[id as usize].ty = ty.clone();
         ty
     }
 
@@ -386,7 +443,7 @@ impl<R: VariableResolver + ?Sized> Compiler<'_, R> {
 
     /// Reads a unitless node once in `u`.
     fn adopt(&mut self, id: NodeId, u: ComplexUnit) {
-        self.ann[id as usize].adopt = Some(u);
+        self.ann[id as usize].adopt = Some(u.clone());
         let ty = match self.ty(id) {
             Ty::Bool(_) => Ty::Bool(u),
             _ => Ty::Num(u),
@@ -410,7 +467,7 @@ impl<R: VariableResolver + ?Sized> Compiler<'_, R> {
             }
             return Ok(ua);
         }
-        let (x, other) = if da { (a, ub) } else { (b, ua) };
+        let (x, other) = if da { (a, ub) } else { (b, ua.clone()) };
         if matches!(self.ty(x), Ty::Bool(_)) {
             return Ok(ua);
         }
@@ -433,7 +490,7 @@ impl<R: VariableResolver + ?Sized> Compiler<'_, R> {
                     .context
                     .default_for(&dims)
                     .or_else(|| unit_from_base_defaults(&dims, &self.opts.context))
-                    .unwrap_or(other),
+                    .ok_or_else(|| self.err(ErrorKind::UnitsDontEval))?,
                 Sibling::Compare => other,
             }
         };
@@ -570,7 +627,7 @@ impl<R: VariableResolver + ?Sized> Compiler<'_, R> {
                     (None, Some(span)) => Some(self.lent_unit(span)?),
                     (None, None) => None,
                 };
-                self.ann[id as usize].literal_unit = unit;
+                self.ann[id as usize].literal_unit = unit.clone();
                 Ok(Ty::Num(unit.unwrap_or(ComplexUnit::UNITLESS)))
             }
             NodeKind::Constant(c) => Ok(Ty::Num(c.unit())),
@@ -589,9 +646,9 @@ impl<R: VariableResolver + ?Sized> Compiler<'_, R> {
             }
             NodeKind::Binary { op, lhs, rhs } => {
                 let (dl, dr) = if op == BinOp::Pow {
-                    (def, Some(ComplexUnit::UNITLESS))
+                    (def.clone(), Some(ComplexUnit::UNITLESS))
                 } else {
-                    (def, def)
+                    (def.clone(), def.clone())
                 };
                 self.infer(lhs, dl)?;
                 self.infer(rhs, dr)?;
@@ -608,7 +665,7 @@ impl<R: VariableResolver + ?Sized> Compiler<'_, R> {
                     ComplexUnit::UNITLESS
                 };
                 for &a in &args {
-                    self.infer(a, Some(arg_def))?;
+                    self.infer(a, Some(arg_def.clone()))?;
                 }
                 self.call(id, func, &args)
             }
@@ -792,12 +849,13 @@ impl<R: VariableResolver + ?Sized> Compiler<'_, R> {
                 Ty::Text => Err(mismatch()),
                 _ => Ok(plain(ty)),
             },
-            Expected::Unit(want) => {
+            Expected::UnitOrText(_) if ty == Ty::Text => Ok(ResultType::Text),
+            Expected::Unit(ref want) | Expected::UnitOrText(ref want) => {
                 let unit = ty.unit();
                 if ty == Ty::Text {
                     return Err(mismatch());
                 }
-                if dimless(&want) {
+                if dimless(want) {
                     return if dimless(&unit) {
                         Ok(plain(ty))
                     } else {
@@ -808,10 +866,10 @@ impl<R: VariableResolver + ?Sized> Compiler<'_, R> {
                     if self.is_unitless_parameter(root) {
                         return Err(mismatch());
                     }
-                    self.adopt(root, want);
-                    return Ok(ResultType::Number(want));
+                    self.adopt(root, want.clone());
+                    return Ok(ResultType::Number(want.clone()));
                 }
-                if !unit.is_dimensionally_equivalent(&want) {
+                if !unit.is_dimensionally_equivalent(want) {
                     return Err(mismatch());
                 }
                 Ok(ResultType::Number(unit))
@@ -830,7 +888,7 @@ impl<R: VariableResolver + ?Sized> Compiler<'_, R> {
     }
 
     fn emit(&mut self, id: NodeId) {
-        let ann = self.ann[id as usize];
+        let ann = self.ann[id as usize].clone();
         let tolerant = policy::comparisons_use_tolerance(self.opts.version);
         match self.ast.node(id).kind.clone() {
             NodeKind::Number {
@@ -850,16 +908,16 @@ impl<R: VariableResolver + ?Sized> Compiler<'_, R> {
             NodeKind::Paren(a) => self.emit(a),
             NodeKind::Neg(a) => {
                 self.emit(a);
-                self.emit_fail_or(ann, Op::Neg, 0);
+                self.emit_fail_or(&ann, Op::Neg, 0);
             }
             NodeKind::Binary { op, lhs, rhs } => {
                 self.emit(lhs);
                 self.emit(rhs);
-                self.emit_fail_or(ann, binop_code(op, tolerant), -1);
+                self.emit_fail_or(&ann, binop_code(op, tolerant), -1);
             }
             NodeKind::Call { func, .. } => {
                 let args: Vec<NodeId> = self.ast.call_args(id).to_vec();
-                self.emit_call(func, &args, ann);
+                self.emit_call(func, &args, &ann);
             }
         }
         if let Some(u) = ann.adopt {
@@ -868,14 +926,14 @@ impl<R: VariableResolver + ?Sized> Compiler<'_, R> {
     }
 
     /// Emits `op`, or a failure when the node's evaluation fails.
-    fn emit_fail_or(&mut self, ann: Ann, op: Op, delta: isize) {
+    fn emit_fail_or(&mut self, ann: &Ann, op: Op, delta: isize) {
         match ann.fail {
             Some(k) => self.emit_op(Op::Fail(k), delta),
             None => self.emit_op(op, delta),
         }
     }
 
-    fn emit_call(&mut self, func: Function, args: &[NodeId], ann: Ann) {
+    fn emit_call(&mut self, func: Function, args: &[NodeId], ann: &Ann) {
         let pops = 1 - args.len() as isize;
         match func {
             Function::If => {
@@ -1060,10 +1118,7 @@ impl Expression {
             depth: 0,
             max_depth: 0,
         };
-        let root_default = match opts.expected {
-            Expected::Unit(u) => Some(u),
-            _ => None,
-        };
+        let root_default = opts.expected.unit();
         c.infer(ast.root, root_default)?;
         let result = c.root()?;
         let tree_walk = c.has_text;
@@ -1088,7 +1143,7 @@ impl Expression {
             tree_walk,
             variables,
             has_random,
-            context: opts.context,
+            context: opts.context.clone(),
             version: opts.version,
         })
     }
@@ -1108,14 +1163,14 @@ impl Expression {
     /// The type of the result (the reference's unit-evaluation entry).
     #[must_use]
     pub fn result_type(&self) -> ResultType {
-        self.result
+        self.result.clone()
     }
 
     /// The unit of a numeric result (`None` for text and booleans).
     #[must_use]
     pub fn unit(&self) -> Option<ComplexUnit> {
         match self.result {
-            ResultType::Number(u) => Some(u),
+            ResultType::Number(ref u) => Some(u.clone()),
             _ => None,
         }
     }

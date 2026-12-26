@@ -495,7 +495,7 @@ impl<'a> SimUnitsManager<'a> {
     pub fn is_valid_expression(&self, expression: &str, units: Option<&str>) -> bool {
         let units = units.unwrap_or_else(|| self.state.default_length_unit());
         let context = self.state.unit_context();
-        is_valid_expression(expression, units, &context, &NoVariables)
+        is_valid_expression(expression, units, &context, &NoVariables).unwrap_or(false)
     }
 
     /// `standardizeExpression(expression[, units])`: the canonical text of the

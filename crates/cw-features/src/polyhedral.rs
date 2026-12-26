@@ -59,6 +59,9 @@ pub(crate) struct PlanarFace {
     pub normal: Vector3,
     /// The loops: outer first, then holes.
     pub loops: Vec<Vec<(Point3, Segment)>>,
+    /// The plane's origin and first direction, when the face states them; otherwise
+    /// the plane starts at the outer loop's first point with the normal's own frame.
+    pub frame: Option<(Point3, Vector3)>,
 }
 
 impl PlanarFace {
@@ -70,7 +73,14 @@ impl PlanarFace {
                 .into_iter()
                 .map(|l| l.into_iter().map(|p| (p, Segment::Line)).collect())
                 .collect(),
+            frame: None,
         }
+    }
+
+    /// The same face on a plane with the given origin and first direction.
+    pub(crate) fn with_frame(mut self, origin: Point3, u: Vector3) -> Self {
+        self.frame = Some((origin, u));
+        self
     }
 
     /// The same face seen from the other side: the normal negated and every
@@ -95,6 +105,7 @@ impl PlanarFace {
         Self {
             normal: -self.normal,
             loops,
+            frame: None,
         }
     }
 }
@@ -726,11 +737,23 @@ fn arc_curve(
 /// Code 2 when a face is degenerate, a curve cannot be built, or the result
 /// fails structural validity.
 pub(crate) fn build_topology(shells: &[ShellSpec]) -> Result<Topology, FeatureError> {
+    build_topology_with_edges(shells, &[])
+}
+
+/// As [`build_topology`], with the straight edges `edges` made first, in that order and
+/// each running from its first point to its second (the faces then reuse them).
+pub(crate) fn build_topology_with_edges(
+    shells: &[ShellSpec],
+    edges: &[(Point3, Point3)],
+) -> Result<Topology, FeatureError> {
     let mut b = Builder {
         topo: Topology::new(),
         vertices: Vec::new(),
         edges: HashMap::new(),
     };
+    for &(p, q) in edges {
+        b.edge(p, q, Segment::Line, Vector3::Z)?;
+    }
     let body = b.topo.add_body();
     let lump = b
         .topo
@@ -751,8 +774,11 @@ pub(crate) fn build_topology(shells: &[ShellSpec]) -> Result<Topology, FeatureEr
                 .and_then(|l| l.first())
                 .map(|(p, _)| *p)
                 .ok_or(FeatureError::InternalValidation("a built face has no loop"))?;
-            let plane = Plane::create(origin, face.normal)
-                .map_err(|_| FeatureError::InternalValidation("a built face plane failed"))?;
+            let plane = match face.frame {
+                Some((o, u)) => Plane::create_using_directions(o, u, face.normal.cross(u)),
+                None => Plane::create(origin, face.normal),
+            }
+            .map_err(|_| FeatureError::InternalValidation("a built face plane failed"))?;
             let face_id = b
                 .topo
                 .add_face(Surface::Plane(plane), shell)
@@ -985,6 +1011,7 @@ mod tests {
                 (p(1.0, 0.0, 0.0), Segment::Arc(p(0.0, 0.0, 0.0))),
                 (p(0.0, 1.0, 0.0), Segment::Line),
             ]],
+            frame: None,
         };
         let r = face.reversed();
         assert_eq!(r.normal, -n);
@@ -1008,6 +1035,7 @@ mod tests {
                 (p(1.0, 0.0, 0.0), Segment::Arc(p(0.0, 0.0, 0.0))),
                 (p(0.0, 1.0, 0.0), Segment::Line),
             ]],
+            frame: None,
         };
         let topo = build_topology(&[ShellSpec {
             faces: vec![face],

@@ -1,5 +1,5 @@
 //! §4 Sheet-metal rules: the two collections, the rules, the value objects with the §4.3
-//! set-time checks, the built-in library (BuiltInRule1–6 with their fixed GUIDs) and the
+//! set-time checks, the built-in library (six materials with their fixed GUIDs) and the
 //! fail-safe rule.
 //!
 //! Ownership model: a collection owns its rules (`Rc<RefCell<RuleData>>`); a [`SheetMetalRule`]
@@ -7,20 +7,17 @@
 //! collection (design vs library, name uniqueness, the library default preference). A
 //! [`SheetMetalRuleValue`] is a handle to one value of a rule plus the value's kind.
 //!
-//! C++ commits every successful rule setter as "copy the rule, change the copy, commit through
-//! one rule-update request" and re-reads the result; the observable effect is the changed rule,
-//! so this model writes in place after all checks pass (and bumps an internal change counter
-//! in place of the `updateGuid` refresh, which has no API member).
+//! A rule setter writes the rule only after every check passed, so a failed set changes
+//! nothing; each write bumps a change counter (no API member reads it).
 //!
-//! `addByCopyFromALP` is not modelled: its checks run on a `core::ALPLibraryItem`, a type of
-//! the owning design layer (`cw-f3d`), which this crate does not depend on (§4.1 marks the
-//! member hidden).
+//! `addByCopyFromALP` is not modelled: its checks run on a library item of the owning design
+//! layer (`cw-f3d`), which this crate does not depend on (§4.1 marks the member hidden).
 
 use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 
 use cw_expr::{Variable, VariableKind, VariableResolver, VariableValues, evaluate_expression};
-use cw_features::log_error;
 use cw_units::{ComplexUnit, SimpleUnit, UnitContext, UnitSystem};
 
 use crate::enums::{
@@ -28,43 +25,83 @@ use crate::enums::{
     two_bend_placement_from_internal, two_bend_placement_to_internal,
 };
 use crate::error::{SheetMetalError, fmt6};
+use crate::timeline::Timeline;
+use crate::value::api;
 
-/// The internal value-kind bits of §4.3 (the switch of `FUN_18075c480`).
+/// The library has no rule at that index.
+const BAD_LIBRARY_INDEX_MSG: &str = "the library has no rule at that index";
+/// The design has no rule at that index.
+const BAD_DESIGN_INDEX_MSG: &str = "the design has no rule at that index";
+/// A rule of that name already exists.
+const NAME_TAKEN_MSG: &str = "a rule of that name already exists";
+/// A rule name cannot be empty.
+const EMPTY_NAME_MSG: &str = "the rule could not be updated: its name cannot be blank";
+/// The K factor must lie between 0 and 1.
+const K_FACTOR_RANGE_MSG: &str = "the K factor must lie between 0 and 1";
+/// Unknown bend relief shape.
+const RELIEF_SHAPE_MSG: &str = "unknown bend relief shape";
+/// Unknown two-bend corner relief shape.
+const TWO_BEND_SHAPE_MSG: &str = "unknown two-bend corner relief shape";
+/// Unknown two-bend corner relief placement.
+const TWO_BEND_PLACEMENT_MSG: &str = "unknown two-bend corner relief placement";
+/// A square two-bend corner relief sits only at the intersection or the vertex.
+const SQUARE_PLACEMENT_MSG: &str =
+    "a square two-bend corner relief sits only at the intersection or the vertex";
+/// Unknown three-bend corner relief shape.
+const THREE_BEND_SHAPE_MSG: &str = "unknown three-bend corner relief shape";
+/// Only a library rule can be the default.
+const DESIGN_DEFAULT_GET_MSG: &str = "only a library rule can be the default";
+/// Only a library rule can be made the default.
+const DESIGN_DEFAULT_SET_MSG: &str = "only a library rule can be made the default";
+/// Only a design rule can be in use.
+const LIBRARY_IS_USED_MSG: &str = "only a design rule can be in use";
+/// The library default rule cannot be deleted.
+const DELETE_DEFAULT_MSG: &str = "the library default rule cannot be deleted";
+/// A rule a component uses cannot be deleted.
+pub(crate) const DELETE_USED_MSG: &str = "a rule a component uses cannot be deleted";
+/// The thickness cannot be given in terms of itself.
+const THICKNESS_SELF_REFERENCE_MSG: &str = "the thickness cannot be given in terms of itself";
+/// The expression does not evaluate to a length.
+const INVALID_EXPRESSION_MSG: &str = "the expression does not evaluate to a length";
+/// A round bend relief must be at least half as deep as it is wide.
+const ROUND_RELIEF_MSG: &str = "a round bend relief must be at least half as deep as it is wide";
+
+/// The internal failure of a rule whose collection is gone.
+const NO_COLLECTION: &str = "the rule has no collection";
+
+/// The eight length values of a rule (§4.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RuleValueKind {
-    /// Thickness (0x2).
+    /// Thickness.
     Thickness,
-    /// Inside bend radius (0x4).
+    /// Inside bend radius.
     BendRadius,
-    /// Bend relief width (0x20).
+    /// Bend relief width.
     ReliefWidth,
-    /// Bend relief depth (0x40).
+    /// Bend relief depth.
     ReliefDepth,
-    /// Bend relief minimum remnant (0x80).
+    /// Bend relief minimum remnant.
     ReliefRemnant,
-    /// Two-bend corner relief size (0x200).
+    /// Two-bend corner relief size.
     TwoBendSize,
-    /// Three-bend corner relief radius (0x1000).
+    /// Three-bend corner relief radius.
     ThreeBendRadius,
-    /// Miter gap (0x2000).
+    /// Gap (miters, rips and seams).
     Gap,
 }
 
 impl RuleValueKind {
-    /// The internal kind bit (§4.3 table).
-    #[must_use]
-    pub const fn bits(self) -> u32 {
-        match self {
-            Self::Thickness => 0x2,
-            Self::BendRadius => 0x4,
-            Self::ReliefWidth => 0x20,
-            Self::ReliefDepth => 0x40,
-            Self::ReliefRemnant => 0x80,
-            Self::TwoBendSize => 0x200,
-            Self::ThreeBendRadius => 0x1000,
-            Self::Gap => 0x2000,
-        }
-    }
+    /// Every kind, thickness first.
+    const ALL: [Self; 8] = [
+        Self::Thickness,
+        Self::BendRadius,
+        Self::ReliefWidth,
+        Self::ReliefDepth,
+        Self::ReliefRemnant,
+        Self::TwoBendSize,
+        Self::ThreeBendRadius,
+        Self::Gap,
+    ];
 
     /// The index of this kind in [`RuleData::values`].
     const fn index(self) -> usize {
@@ -81,38 +118,26 @@ impl RuleValueKind {
     }
 }
 
-/// The bound-failure name of each kind (§4.3 message table; the message body is
-/// `"<name> set failed: <value> < <min> min"`, the thickness site repeating the name).
+/// The name a bound failure gives each kind, and the kind's lower bound in cm (§4.3).
 fn bound_of(kind: RuleValueKind) -> (&'static str, f64) {
     match kind {
-        RuleValueKind::Thickness => ("Thickness", 1e-6),
-        RuleValueKind::BendRadius => ("Bend Radius", 0.001),
-        RuleValueKind::ReliefWidth => ("Bend Relief Width", 1e-5),
-        RuleValueKind::ReliefDepth => ("Bend Relief Depth", 0.0),
-        RuleValueKind::ReliefRemnant => ("Bend Relief Min Remnant", 0.0),
-        RuleValueKind::TwoBendSize => ("Corner Relief 2-Bend Size", 1e-5),
-        RuleValueKind::ThreeBendRadius => ("Corner Relief 3-Bend Radius Size", 1e-5),
-        RuleValueKind::Gap => ("Miter Gap", 1e-5),
+        RuleValueKind::Thickness => ("thickness", 1e-6),
+        RuleValueKind::BendRadius => ("bend radius", 0.001),
+        RuleValueKind::ReliefWidth => ("bend relief width", 1e-5),
+        RuleValueKind::ReliefDepth => ("bend relief depth", 0.0),
+        RuleValueKind::ReliefRemnant => ("bend relief remnant", 0.0),
+        RuleValueKind::TwoBendSize => ("two-bend corner relief size", 1e-5),
+        RuleValueKind::ThreeBendRadius => ("three-bend corner relief radius", 1e-5),
+        RuleValueKind::Gap => ("gap", 1e-5),
     }
 }
 
-/// The per-kind bound check of §4.3 step 3, as the decompiled switch on the kind bit. Every
-/// test fails when the value is **at or below** the bound, except the bend radius, which also
-/// accepts values within 1e-6 of 0.001 (so 0.001 cm itself is accepted).
-fn check_bound(kind_bits: u32, value: f64) -> Result<(), SheetMetalError> {
-    let (name, min) = match kind_bits {
-        0x2 => bound_of(RuleValueKind::Thickness),
-        0x4 => bound_of(RuleValueKind::BendRadius),
-        0x20 => bound_of(RuleValueKind::ReliefWidth),
-        0x40 => bound_of(RuleValueKind::ReliefDepth),
-        0x80 => bound_of(RuleValueKind::ReliefRemnant),
-        0x200 => bound_of(RuleValueKind::TwoBendSize),
-        0x1000 => bound_of(RuleValueKind::ThreeBendRadius),
-        0x2000 => bound_of(RuleValueKind::Gap),
-        // "any other kind" (§4.3): InternalValidationError : 0, code 2.
-        _ => return Err(SheetMetalError::InternalValidation("0")),
-    };
-    let rejected = if kind_bits == 0x4 {
+/// The per-kind bound check of §4.3 step 3. Every value fails when it is **at or below**
+/// its bound, except the bend radius, which also accepts values within 1e-6 of 0.001 (so
+/// 0.001 cm itself is accepted).
+fn check_bound(kind: RuleValueKind, value: f64) -> Result<(), SheetMetalError> {
+    let (name, min) = bound_of(kind);
+    let rejected = if kind == RuleValueKind::BendRadius {
         value <= min && (value - min).abs() > 1e-6
     } else {
         value <= min
@@ -124,7 +149,7 @@ fn check_bound(kind_bits: u32, value: f64) -> Result<(), SheetMetalError> {
     }
 }
 
-/// The default K factor (`LinearUnfoldMethodData::kDefaultKFactor`, §4.2): the `kFactor`
+/// The default K factor of the linear unfold method (§4.2): the `kFactor`
 /// getter returns it when the rule has no unfold-method record.
 pub const DEFAULT_K_FACTOR: f64 = 0.44;
 /// The spline factor stored with a newly created linear unfold method (§4.2).
@@ -133,7 +158,8 @@ pub const DEFAULT_SPLINE_FACTOR: f64 = 0.5;
 pub const LINEAR_UNFOLD_METHOD: i32 = 1;
 
 /// The unfold-method record of a rule (§4.2). The JSON keys are `type`, `kFactor`,
-/// `splineFactor`; only the linear method is modelled (UNCERTAIN.md SM-2).
+/// `splineFactor`; only the linear method is reachable, so the spline factor is stored but
+/// never used.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UnfoldMethod {
     /// The method type; 1 is the linear K-factor method.
@@ -144,16 +170,8 @@ pub struct UnfoldMethod {
     pub spline_factor: f64,
 }
 
-/// Fallback report for the refresh's evaluation-failure branch. The settled body of
-/// `updateSMRuleParametersForThicknessChangeWithChecks` carries one dynamic report per
-/// dependent parameter — `"<name> %1% < %2% min"` at the first bound violation — and no
-/// literal for an evaluation failure; every stored expression is evaluatable by construction
-/// (set-time checks evaluate every write), so this branch is unreachable through the public
-/// API (UNCERTAIN.md SM-11, settled 2026-12-21).
-const THICKNESS_REFRESH_REPORT: &str = "dependent rule parameters failed to update";
-
-/// The dependent-parameter check order of `updateSMRuleParametersForThicknessChangeWithChecks`:
-/// miter gap, bend radius, relief depth, relief width, remnant, then the two corner-relief
+/// The dependent-parameter check order of the thickness refresh:
+/// gap, bend radius, relief depth, relief width, remnant, then the two corner-relief
 /// sizes. The first violation short-circuits and its message becomes the report.
 const REFRESH_CHECK_ORDER: [RuleValueKind; 7] = [
     RuleValueKind::Gap,
@@ -175,12 +193,9 @@ struct RuleData {
     guid: Option<String>,
     /// The eight value expressions in [`RuleValueKind::index`] order.
     values: [String; 8],
-    /// The eight evaluated values in **cm**, stored together with their expressions: the set
-    /// routine evaluates through `RuleParameterizer::checkAndEvaluateExpression` and stores the
-    /// resulting `ParameterValue<double>`, the thickness refresh writes the re-evaluated
-    /// dependents back, and the read path returns the stored value without evaluating
-    /// (§4.3, UNCERTAIN.md SM-16). Filled at construction by `store_evaluated_numbers`.
-    numbers: [f64; 8],
+    /// The value of each expression in cm, worked out when the expression was written;
+    /// the `value` getter reads it without evaluating anything.
+    cached: [f64; 8],
     relief_shape: BendReliefShapes,
     two_bend_shape: TwoBendReliefShapes,
     /// The two-bend placement as stored internally (Intersection 0, Tangent 1, Vertex 2);
@@ -189,10 +204,13 @@ struct RuleData {
     three_bend_shape: ThreeBendReliefShapes,
     /// The unfold-method record; `None` makes the `kFactor` getter return [`DEFAULT_K_FACTOR`].
     unfold_method: Option<UnfoldMethod>,
-    /// Design rules: true once some component uses the rule (§4.2 `isUsed`, `deleteMe`).
-    in_use: bool,
-    /// Bumped by every successful rule setter in place of the `updateGuid` change-GUID
-    /// refresh (§4.2); no API member exposes it.
+    /// The components using the rule (§4.2 `isUsed`, `deleteMe`): one entry per
+    /// rule binding that holds the rule; an entry whose binding is gone no longer counts.
+    users: Vec<Weak<()>>,
+    /// Set by `deleteMe`: the rule has left its collection.
+    deleted: bool,
+    /// Bumped by every successful rule setter in place of the change-identity refresh
+    /// (§4.2); no API member exposes it.
     change_version: u64,
 }
 
@@ -212,16 +230,25 @@ impl RuleData {
                 String::new(),
                 String::new(),
             ],
-            // Placeholder until the expressions are complete; the only constructor caller
-            // (`built_in_rule`) finishes the values and calls `store_evaluated_numbers`.
-            numbers: [0.0; 8],
+            cached: [0.0; 8],
             relief_shape: BendReliefShapes::Straight,
             two_bend_shape: TwoBendReliefShapes::TrimToBend,
             two_bend_placement: 0,
             three_bend_shape: ThreeBendReliefShapes::NoReplacement,
             unfold_method: None,
-            in_use: false,
+            users: Vec::new(),
+            deleted: false,
             change_version: 0,
+        }
+    }
+
+    /// Works out the value of every expression again after a write. An expression that
+    /// does not evaluate keeps the value it had.
+    fn refresh_cache(&mut self) {
+        for kind in RuleValueKind::ALL {
+            if let Ok(value) = evaluate(self, kind) {
+                self.cached[kind.index()] = value;
+            }
         }
     }
 }
@@ -263,93 +290,79 @@ fn unit_context() -> UnitContext {
     UnitContext::for_system(UnitSystem::CentimeterGram)
 }
 
-/// Stores the evaluated value (cm) of every kind, evaluating each expression against the
-/// stored thickness — the product's set routine does this at every write and the thickness
-/// refresh at every thickness change, so a freshly built rule carries evaluated parameters
-/// from the start (§4.3, UNCERTAIN.md SM-16). The built-in expressions are fixed constants
-/// that always evaluate; a failure here is a crate bug, not a runtime condition.
-fn store_evaluated_numbers(data: &mut RuleData) {
-    let thickness = evaluate_expression(
-        &data.values[RuleValueKind::Thickness.index()],
-        &data.units,
-        &unit_context(),
-        // The thickness expression never references `Thickness` (the set-time pre-rejection
-        // rejects every text containing it), so the scope value is irrelevant here.
-        &RuleScope { thickness: 0.0 },
-    )
-    .expect("the built-in thickness expression evaluates");
-    for (index, text) in data.values.iter().enumerate() {
-        data.numbers[index] = if index == RuleValueKind::Thickness.index() {
-            thickness
-        } else {
-            evaluate_expression(text, &data.units, &unit_context(), &RuleScope { thickness })
-                .expect("the built-in value expressions evaluate")
-        };
-    }
+/// Evaluates one value expression against an explicit thickness, in cm. The set-time checks
+/// and the thickness refresh keep every stored expression evaluatable, so a failure here is
+/// an internal inconsistency (code 2).
+fn eval_with(text: &str, units: &str, thickness: f64) -> Result<f64, SheetMetalError> {
+    let scope = RuleScope { thickness };
+    // `evaluate_expression` returns the value in internal units (cm); bare numbers read in
+    // `units` (the rule's `"mm"` / `"in"`), explicit units win.
+    evaluate_expression(text, units, &unit_context(), &scope)
+        .map_err(|_| SheetMetalError::InternalValidation("a stored rule value no longer evaluates"))
 }
 
-/// The shared value-set routine `FUN_18075c480` (§4.3), used by the `expression` setter and
-/// the `value` setter alike.
+/// Evaluates a rule value expression against the rule's current thickness, in cm.
+fn evaluate(rule: &RuleData, kind: RuleValueKind) -> Result<f64, SheetMetalError> {
+    if kind == RuleValueKind::Thickness {
+        // The thickness expression never references `Thickness` (§4.3 pre-rejection), so the
+        // scope value is irrelevant here.
+        return eval_with(&rule.values[0], &rule.units, 0.0);
+    }
+    let thickness = evaluate(rule, RuleValueKind::Thickness)?;
+    eval_with(&rule.values[kind.index()], &rule.units, thickness)
+}
+
+/// Evaluates one value against an explicit thickness — the whole-rule Round check with a new
+/// thickness already in the rule copy (§4.3 step 4).
+fn evaluate_with(
+    rule: &RuleData,
+    kind: RuleValueKind,
+    thickness: f64,
+) -> Result<f64, SheetMetalError> {
+    eval_with(&rule.values[kind.index()], &rule.units, thickness)
+}
+
+/// The shared value-set routine (§4.3), used by the `expression` setter and the `value`
+/// setter alike.
 fn set_rule_value(
     rule: &SheetMetalRule,
     kind: RuleValueKind,
     text: &str,
 ) -> Result<(), SheetMetalError> {
-    // 1. The rule and its parent collection must exist (code 2). The parentRules member is
-    //    the same owning collection in this model.
-    let Some(shared) = rule.collection.upgrade() else {
-        return Err(SheetMetalError::InternalValidation("rule_"));
-    };
-    let _parent_rules = &shared;
+    // 1. The rule's collection must exist (code 2).
+    if rule.collection.upgrade().is_none() {
+        return Err(SheetMetalError::InternalValidation(NO_COLLECTION));
+    }
 
     // Thickness self-reference pre-rejection: before evaluation, the text is longer than
     // eight characters and contains the word `Thickness` (§4.3 thickness row).
     if kind == RuleValueKind::Thickness && text.len() > 8 && text.contains("Thickness") {
-        return Err(SheetMetalError::BadApi(
-            "\"Thickness\" cannot be used in Thickness param",
-        ));
+        return Err(SheetMetalError::BadApi(THICKNESS_SELF_REFERENCE_MSG));
     }
 
     let mut data = rule.data.borrow_mut();
 
-    // 2. Evaluate with the rule's units and the rule's current thickness (the stored value —
-    //    the read path never evaluates, so no evaluation runs before this write).
-    let new_value = {
+    // 2. Evaluate with the rule's units and the rule's current thickness.
+    let thickness = {
         let scope = RuleScope {
-            thickness: data.numbers[RuleValueKind::Thickness.index()],
+            thickness: evaluate(&data, RuleValueKind::Thickness)?,
         };
         evaluate_expression(text, &data.units, &unit_context(), &scope)
-            .map_err(|_| SheetMetalError::BadApi("Invalid expression"))?
+            .map_err(|_| SheetMetalError::BadApi(INVALID_EXPRESSION_MSG))?
     };
 
     // 3. The per-kind lower bound on the evaluated value in cm.
-    check_bound(kind.bits(), new_value)?;
+    check_bound(kind, thickness)?;
 
-    // 4. The thickness refresh (§4.3 thickness row): `updateSMRuleParametersForThicknessChangeWithChecks`
-    //    re-evaluates every dependent expression against the new thickness and re-checks each
-    //    evaluated value against its bound, short-circuiting at the first violation. The report
-    //    is that parameter's `"<name> %1% < %2% min"` message; a non-empty report fails the set
-    //    with `"Thickness set failed: " + report`. The refresh bounds are strict (`value < min`
-    //    fails), unlike the at-or-below set-time check, and the bend radius additionally
+    // 4. The thickness refresh (§4.3 thickness row) re-evaluates every dependent expression
+    //    against the new thickness and re-checks each evaluated value against its bound,
+    //    short-circuiting at the first violation, which fails the set and names that
+    //    value. The refresh bounds are strict (`value < min` fails), unlike the at-or-below set-time check, and the bend radius additionally
     //    rejects values within 1e-6 of its 0.001 bound. On success the re-evaluated values are
-    //    collected and written back with the commit below; a failure fails the call and changes
-    //    nothing.
-    let mut refreshed: Vec<(RuleValueKind, f64)> = Vec::new();
+    //    written back with the new thickness. A failure fails the call and changes nothing.
     if kind == RuleValueKind::Thickness {
-        let scope = RuleScope {
-            thickness: new_value,
-        };
         for &dependent in &REFRESH_CHECK_ORDER {
-            let Ok(value) = evaluate_expression(
-                &data.values[dependent.index()],
-                &data.units,
-                &unit_context(),
-                &scope,
-            ) else {
-                return Err(SheetMetalError::ThicknessUpdateFailed(
-                    THICKNESS_REFRESH_REPORT.to_owned(),
-                ));
-            };
+            let value = evaluate_with(&data, dependent, thickness)?;
             let (name, min) = bound_of(dependent);
             let below = if dependent == RuleValueKind::BendRadius {
                 value < min || (value - min).abs() <= 1e-6
@@ -358,67 +371,46 @@ fn set_rule_value(
             };
             if below {
                 return Err(SheetMetalError::ThicknessUpdateFailed(format!(
-                    "{name} {} < {} min",
+                    "the {name} would drop to {} cm, below its {} cm bound",
                     fmt6(value),
                     fmt6(min)
                 )));
             }
-            refreshed.push((dependent, value));
         }
     }
 
-    // 5. The whole-rule Round relief check (§4.3 step 5, validateRoundBendReliefInputs): the
-    //    decompiled switch runs it for every kind after the kind-specific work — for a
+    // 5. The whole-rule Round relief check (§4.3 step 5) runs for every kind after the
+    //    kind-specific work — for a
     //    thickness set, after the refresh above. With the new value in the rule, a Round relief
-    //    needs depth >= 0.5 * width (equality allowed), whichever value is being set. The check
-    //    reads the stored parameters — the product reads the stored `ParameterValue<double>`s
-    //    here and runs no evaluation — so a thickness set uses the refreshed width/depth and
-    //    every other kind reads the values stored against the current thickness.
+    //    needs depth >= 0.5 * width (equality allowed), whichever value is being set. For a
+    //    thickness set, the dependent values are evaluated against the **new** thickness (the
+    //    copy carries it).
     if data.relief_shape == BendReliefShapes::Round {
-        let width = if kind == RuleValueKind::ReliefWidth {
-            new_value
-        } else if kind == RuleValueKind::Thickness {
-            refreshed
-                .iter()
-                .find(|&&(dep, _)| dep == RuleValueKind::ReliefWidth)
-                .map(|&(_, value)| value)
-                .expect("the refresh covers every dependent")
+        let scope_thickness = if kind == RuleValueKind::Thickness {
+            thickness
         } else {
-            data.numbers[RuleValueKind::ReliefWidth.index()]
+            evaluate(&data, RuleValueKind::Thickness)?
+        };
+        let width = if kind == RuleValueKind::ReliefWidth {
+            thickness
+        } else {
+            evaluate_with(&data, RuleValueKind::ReliefWidth, scope_thickness)?
         };
         let depth = if kind == RuleValueKind::ReliefDepth {
-            new_value
-        } else if kind == RuleValueKind::Thickness {
-            refreshed
-                .iter()
-                .find(|&&(dep, _)| dep == RuleValueKind::ReliefDepth)
-                .map(|&(_, value)| value)
-                .expect("the refresh covers every dependent")
+            thickness
         } else {
-            data.numbers[RuleValueKind::ReliefDepth.index()]
+            evaluate_with(&data, RuleValueKind::ReliefDepth, scope_thickness)?
         };
         if depth < 0.5 * width {
-            return Err(SheetMetalError::BadApi("Invalid bend relief inputs"));
+            return Err(SheetMetalError::BadApi(ROUND_RELIEF_MSG));
         }
     }
 
-    // Commit: one rule-update request (§4.3 step 5); in this model the checked in-place write.
-    // The commit stores the expression and its evaluated value together (§4.3: the set routine
-    // stores the `ParameterValue<double>`), and a successful refresh writes the re-evaluated
-    // dependents back with it.
+    // Commit: every check passed, so the value is written.
     data.values[kind.index()] = text.to_owned();
-    data.numbers[kind.index()] = new_value;
-    for (dependent, value) in refreshed {
-        data.numbers[dependent.index()] = value;
-    }
+    data.refresh_cache();
     data.change_version += 1;
     Ok(())
-}
-
-/// Logs a failure the way the XLayer catch handlers do (`Xl::Utils::logError`): the
-/// thread-local last-error record takes the message and code.
-fn log(err: &SheetMetalError) {
-    log_error(err.message(), err.code());
 }
 
 /// What the owning collection is: the design's rules or the user's local library (§4.1).
@@ -436,10 +428,129 @@ struct CollectionShared {
     /// The design's name for the `parentDesign` getter; `None` for the library (§4.2).
     design_name: Option<String>,
     rules: Vec<Rc<RefCell<RuleData>>>,
-    /// The library default: a single preference string holding the rule **name** (§4.2,
-    /// `SheetMetalPrefRulesMgr::getActiveRuleName`). Per user profile in Fusion; one slot
-    /// per library instance in this model.
+    /// The library default: a single preference string holding the rule **name** (§4.2).
     active_rule_name: Option<String>,
+    /// The profile file a library is kept in, and the text last written to it.
+    file: Option<(PathBuf, String)>,
+}
+
+impl CollectionShared {
+    /// Writes the library to its profile file when it changed since the last write.
+    fn persist(&mut self) -> Result<(), SheetMetalError> {
+        let text = library_text(self);
+        let Some((path, saved)) = &mut self.file else {
+            return Ok(());
+        };
+        if *saved == text {
+            return Ok(());
+        }
+        let partial = path.with_extension("partial");
+        std::fs::write(&partial, &text)
+            .and_then(|()| std::fs::rename(&partial, &*path))
+            .map_err(|error| SheetMetalError::Storage(error.to_string()))?;
+        *saved = text;
+        Ok(())
+    }
+}
+
+/// The first line of a rule-library profile file.
+const LIBRARY_FILE_HEADER: &str = "caddywompus sheet-metal rule library 1";
+
+/// The profile-file text of a library: the header, the default rule's name, then each rule
+/// as `key value` lines between `rule` and `end`.
+fn library_text(shared: &CollectionShared) -> String {
+    use std::fmt::Write as _;
+    let mut text = format!("{LIBRARY_FILE_HEADER}\n");
+    let _ = writeln!(
+        text,
+        "default {}",
+        shared.active_rule_name.as_deref().unwrap_or("")
+    );
+    for rule in &shared.rules {
+        let rule = rule.borrow();
+        let _ = writeln!(text, "rule\nname {}\nunits {}", rule.name, rule.units);
+        if let Some(guid) = &rule.guid {
+            let _ = writeln!(text, "guid {guid}");
+        }
+        for (index, value) in rule.values.iter().enumerate() {
+            let _ = writeln!(text, "value{index} {value}");
+        }
+        let _ = writeln!(
+            text,
+            "relief {}\ntwo_bend {}\nplacement {}\nthree_bend {}",
+            rule.relief_shape as i32,
+            rule.two_bend_shape as i32,
+            rule.two_bend_placement,
+            rule.three_bend_shape as i32
+        );
+        if let Some(method) = &rule.unfold_method {
+            let _ = writeln!(
+                text,
+                "unfold {} {:?} {:?}",
+                method.method_type, method.k_factor, method.spline_factor
+            );
+        }
+        text.push_str("end\n");
+    }
+    text
+}
+
+/// A library read from its profile file: the rules and the default name.
+type ParsedLibrary = (Vec<Rc<RefCell<RuleData>>>, Option<String>);
+
+/// Reads a library profile file's text: the rules and the default name.
+fn parse_library(text: &str) -> Option<ParsedLibrary> {
+    let mut lines = text.lines();
+    if lines.next()? != LIBRARY_FILE_HEADER {
+        return None;
+    }
+    let default = lines.next()?.strip_prefix("default ")?;
+    let default = (!default.is_empty()).then(|| default.to_owned());
+    let mut rules = Vec::new();
+    while let Some(line) = lines.next() {
+        if line != "rule" {
+            return None;
+        }
+        let mut data = RuleData::new("", "", "");
+        loop {
+            let line = lines.next()?;
+            if line == "end" {
+                break;
+            }
+            let (key, value) = line.split_once(' ').unwrap_or((line, ""));
+            match key {
+                "name" => data.name = value.to_owned(),
+                "units" => data.units = value.to_owned(),
+                "guid" => data.guid = Some(value.to_owned()),
+                "relief" => data.relief_shape = BendReliefShapes::from_i32(value.parse().ok()?)?,
+                "two_bend" => {
+                    data.two_bend_shape = TwoBendReliefShapes::from_i32(value.parse().ok()?)?;
+                }
+                "placement" => data.two_bend_placement = value.parse().ok()?,
+                "three_bend" => {
+                    data.three_bend_shape = ThreeBendReliefShapes::from_i32(value.parse().ok()?)?;
+                }
+                "unfold" => {
+                    let mut parts = value.split(' ');
+                    data.unfold_method = Some(UnfoldMethod {
+                        method_type: parts.next()?.parse().ok()?,
+                        k_factor: parts.next()?.parse().ok()?,
+                        spline_factor: parts.next()?.parse().ok()?,
+                    });
+                }
+                _ => {
+                    let index: usize = key.strip_prefix("value")?.parse().ok()?;
+                    *data.values.get_mut(index)? = value.to_owned();
+                }
+            }
+        }
+        if data.name.is_empty() || !matches!(data.units.as_str(), "mm" | "in") {
+            return None;
+        }
+        data.refresh_cache();
+        rules.push(Rc::new(RefCell::new(data)));
+    }
+    Some((rules, default))
 }
 
 /// A sheet-metal rule collection: `Design.designSheetMetalRules` or
@@ -447,6 +558,74 @@ struct CollectionShared {
 #[derive(Clone, Debug)]
 pub struct SheetMetalRules {
     shared: Rc<RefCell<CollectionShared>>,
+}
+
+/// The user's local rule library as stored (§4.1, §4.4): the rules and the active-rule
+/// preference. Every collection opened on the same store with
+/// [`SheetMetalRules::open_library`] reads and edits the same rules, so an edit made through
+/// one opened collection — a rename, a value, a new default, a copy, a deletion — is there
+/// when the library is opened again. A store opened on a profile file
+/// ([`RuleLibraryStore::open`]) writes every change to that file, so the library and its
+/// default survive the process. A new store holds the clean-profile state: the six built-in
+/// rules with the first as the default (§4.4).
+#[derive(Clone, Debug)]
+pub struct RuleLibraryStore {
+    shared: Rc<RefCell<CollectionShared>>,
+}
+
+impl Default for RuleLibraryStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RuleLibraryStore {
+    /// A store in the clean-profile state.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            shared: Rc::new(RefCell::new(CollectionShared {
+                mode: CollectionMode::Library,
+                design_name: None,
+                rules: built_in_rules(),
+                active_rule_name: Some(BUILT_IN_NAMES[0].to_owned()),
+                file: None,
+            })),
+        }
+    }
+
+    /// The library kept in the profile file at `path`: the rules and the default as the
+    /// file holds them, or the clean-profile state (written there) when there is no file
+    /// yet. Every later change made through a collection opened on the store is written
+    /// back to the file.
+    ///
+    /// # Errors
+    /// [`SheetMetalError::Storage`] when the file cannot be read or written, or does not
+    /// hold a rule library.
+    pub fn open(path: &Path) -> Result<Self, SheetMetalError> {
+        let store = Self::new();
+        match std::fs::read_to_string(path) {
+            Ok(text) => {
+                let (rules, default) = parse_library(&text).ok_or_else(|| {
+                    SheetMetalError::Storage(format!(
+                        "{} does not hold a sheet-metal rule library",
+                        path.display()
+                    ))
+                })?;
+                let mut shared = store.shared.borrow_mut();
+                shared.rules = rules;
+                shared.active_rule_name = default;
+                shared.file = Some((path.to_owned(), text));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let mut shared = store.shared.borrow_mut();
+                shared.file = Some((path.to_owned(), String::new()));
+                shared.persist()?;
+            }
+            Err(error) => return Err(SheetMetalError::Storage(error.to_string())),
+        }
+        Ok(store)
+    }
 }
 
 impl SheetMetalRules {
@@ -459,22 +638,25 @@ impl SheetMetalRules {
                 design_name: Some(design_name.to_owned()),
                 rules: Vec::new(),
                 active_rule_name: None,
+                file: None,
             })),
         }
     }
 
-    /// The local rule library with the six built-in rules (§4.4) in file order. The
-    /// clean-profile end state is modelled directly: the active-rule preference is filled
-    /// with the first rule read successfully, BuiltInRule1 (§4.4, U-19).
+    /// The local rule library with the six built-in rules (§4.4) in file order, opened on a
+    /// fresh store. The clean-profile end state is modelled directly: the active-rule
+    /// preference names the first built-in rule (§4.4).
     #[must_use]
     pub fn library() -> Self {
+        Self::open_library(&RuleLibraryStore::new())
+    }
+
+    /// The local rule library opened on `store`: the rules and the default as the store
+    /// holds them, including every edit made through an earlier opening.
+    #[must_use]
+    pub fn open_library(store: &RuleLibraryStore) -> Self {
         Self {
-            shared: Rc::new(RefCell::new(CollectionShared {
-                mode: CollectionMode::Library,
-                design_name: None,
-                rules: built_in_rules(),
-                active_rule_name: Some(BUILT_IN_NAMES[0].to_owned()),
-            })),
+            shared: Rc::clone(&store.shared),
         }
     }
 
@@ -490,31 +672,28 @@ impl SheetMetalRules {
         self.shared.borrow().rules.len()
     }
 
-    /// `item(index)` (§4.1): 0-based; null with last error 3 when out of range. The three
-    /// distinct messages of §1.10: the library collection rejects with `"Bad index
-    /// parameter"`, the design collection with `"Invalid index, greater than number of
-    /// design rules"` (a negative index wraps to a huge `size_t` and lands here too); the
-    /// third message (`"Invalid index"`, a null strong ref) is an internal state this model
-    /// cannot reach.
+    /// `item(index)` (§4.1): 0-based; null with last error 3 when out of range, with one
+    /// message for the library collection and another for a design collection (§1.10).
     #[must_use]
     pub fn item(&self, index: usize) -> Option<SheetMetalRule> {
-        let shared = self.shared.borrow();
-        if index >= shared.rules.len() {
-            let err = if shared.mode == CollectionMode::Library {
-                SheetMetalError::BadApi("Bad index parameter")
-            } else {
-                SheetMetalError::BadApi("Invalid index, greater than number of design rules")
-            };
-            log(&err);
-            return None;
-        }
-        Some(self.handle(shared.rules[index].clone()))
+        api(|| {
+            let shared = self.shared.borrow();
+            if index >= shared.rules.len() {
+                return Err(if shared.mode == CollectionMode::Library {
+                    SheetMetalError::BadApi(BAD_LIBRARY_INDEX_MSG)
+                } else {
+                    SheetMetalError::BadApi(BAD_DESIGN_INDEX_MSG)
+                });
+            }
+            Ok(self.handle(shared.rules[index].clone()))
+        })
+        .ok()
     }
 
     /// `itemByName(name)` (§4.1): exact match against the displayed name; null when nothing
     /// matches, with no error recorded (§22.1: a lower-case lookup of a mixed-case name
-    /// gives null and 0). A null name would throw `"Invalid sheetmetalrule name"` (code 3);
-    /// the Rust signature cannot carry null, and an empty string finds nothing (§1.10).
+    /// gives null and 0). The Rust signature cannot carry a null name, and an empty string
+    /// finds nothing (§1.10).
     #[must_use]
     pub fn item_by_name(&self, name: &str) -> Option<SheetMetalRule> {
         let shared = self.shared.borrow();
@@ -527,27 +706,32 @@ impl SheetMetalRules {
     }
 
     /// `addByCopy(existingSheetMetalRule, name)` (§4.1): copies an existing rule (library or
-    /// design) into **this** collection under `name`, independent of the source (U-67
-    /// expected: same values, expressions, shapes and units). Fails when the name is taken
-    /// (`"Invalid name, rule already exists"`, code 3); there is no empty-name check at this
-    /// layer (§1.10).
+    /// design) into **this** collection under `name`, independent of the source (the
+    /// same values, expressions, shapes and units). Fails when the name is taken
+    /// (`NAME_TAKEN_MSG`, code 3); there is no empty-name check at this
+    /// layer (§1.10). A source rule deleted from its collection fails with the
+    /// deleted-object error first.
     pub fn add_by_copy(
         &self,
         source: &SheetMetalRule,
         name: &str,
     ) -> Result<SheetMetalRule, SheetMetalError> {
-        let mut shared = self.shared.borrow_mut();
-        if shared.rules.iter().any(|rule| rule.borrow().name == name) {
-            let err = SheetMetalError::BadApi("Invalid name, rule already exists");
-            log(&err);
-            return Err(err);
-        }
-        let mut copy = source.data.borrow().clone();
-        copy.name = name.to_owned();
-        copy.change_version += 1;
-        let data = Rc::new(RefCell::new(copy));
-        shared.rules.push(Rc::clone(&data));
-        Ok(self.handle(data))
+        api(|| {
+            if source.data.borrow().deleted {
+                return Err(SheetMetalError::Deleted);
+            }
+            let mut shared = self.shared.borrow_mut();
+            if shared.rules.iter().any(|rule| rule.borrow().name == name) {
+                return Err(SheetMetalError::BadApi(NAME_TAKEN_MSG));
+            }
+            let mut copy = source.data.borrow().clone();
+            copy.name = name.to_owned();
+            copy.change_version += 1;
+            let data = Rc::new(RefCell::new(copy));
+            shared.rules.push(Rc::clone(&data));
+            shared.persist()?;
+            Ok(self.handle(data))
+        })
     }
 
     /// `getUniqueDesignRuleName` (§4.4): the base name unchanged when no rule of this
@@ -613,8 +797,28 @@ pub struct SheetMetalRule {
 }
 
 impl SheetMetalRule {
-    /// The fail-safe rule (§4.4 `getFailSafeExampleRule`): equals BuiltInRule1 — the same name
-    /// and GUID, Steel, thickness `2.50 mm`, Straight relief, and so on. Built when the
+    /// The API boundary of a rule member: a rule deleted from its collection fails with
+    /// the deleted-object error before the member runs, so a stale handle cannot edit the
+    /// detached rule; after a member that succeeds, a library kept in a profile file is
+    /// written back when it changed.
+    fn api<R>(
+        &self,
+        member: impl FnOnce() -> Result<R, SheetMetalError>,
+    ) -> Result<R, SheetMetalError> {
+        api(|| {
+            if self.data.borrow().deleted {
+                return Err(SheetMetalError::Deleted);
+            }
+            let result = member()?;
+            if let Some(shared) = self.collection.upgrade() {
+                shared.borrow_mut().persist()?;
+            }
+            Ok(result)
+        })
+    }
+
+    /// The fail-safe rule (§4.4): equals the first built-in rule — the same name
+    /// and GUID, mild steel, thickness `2.50 mm`, Straight relief, and so on. Built when the
     /// library cannot supply a rule; detached from any collection here.
     #[must_use]
     pub fn fail_safe() -> Self {
@@ -637,42 +841,38 @@ impl SheetMetalRule {
         self.data.borrow().name.clone()
     }
 
-    /// `name` setter (§4.2, §1.10): rejects a name already used by **any** rule of the
-    /// owning collection, itself included (`"Invalid name, rule already exists"`, code 3;
-    /// the duplicate check is a pure name lookup with no self-exclusion — UNCERTAIN.md
-    /// SM-14). The product also rejects a NULL name pointer (`"Invalid name"`, code 3),
-    /// but that is unreachable from this `&str` API; an empty rename is therefore accepted
-    /// and the rule takes the empty name (UNCERTAIN.md SM-12, settled 2026-12-22).
-    /// Renaming a rule never moves the library
-    /// default preference: it is stored by **name**, so after renaming the rule the
-    /// preference still names the old name and `defaultRule` reads None (UNCERTAIN.md
-    /// SM-13, settled 2026-12-21).
+    /// `name` setter (§4.2, §1.10). The checks run in this order: a name already used by
+    /// **any** rule of the owning collection, itself included, fails with
+    /// `NAME_TAKEN_MSG` (code 3; renaming a rule to its own name fails too); then the rule
+    /// update runs, and a name that is empty or made only of spaces cannot be stored, so
+    /// the update fails with `EMPTY_NAME_MSG` (code 3) and the name is kept. A name with
+    /// spaces around other text is stored as given. Renaming a rule never moves the
+    /// library default: the default is kept by **name**, so after renaming the default
+    /// rule `defaultRule` reads None.
+    ///
+    /// # Errors
+    /// Code 2 when the rule has no collection; code 3 for a duplicate or blank name.
     pub fn set_name(&self, name: &str) -> Result<(), SheetMetalError> {
-        let Some(shared) = self.collection.upgrade() else {
-            let err = SheetMetalError::InternalValidation("parentRuleCollection_");
-            log(&err);
-            return Err(err);
-        };
-        // The product rejects a NULL name pointer here ("Invalid name", code 3), but a
-        // &str is never NULL, so an empty name flows through the duplicate lookup below.
-        // The duplicate check is the collection's name lookup (`itemByName`): a pure name
-        // match with no self-exclusion, so renaming a rule to its own name fails
-        // (UNCERTAIN.md SM-14, settled 2026-12-21). The check runs before the write, as in
-        // the decompiled order.
-        let duplicate = shared
-            .borrow()
-            .rules
-            .iter()
-            .any(|rule| rule.borrow().name == name);
-        if duplicate {
-            let err = SheetMetalError::BadApi("Invalid name, rule already exists");
-            log(&err);
-            return Err(err);
-        }
-        let mut data = self.data.borrow_mut();
-        data.name = name.to_owned();
-        data.change_version += 1;
-        Ok(())
+        self.api(|| {
+            let Some(shared) = self.collection.upgrade() else {
+                return Err(SheetMetalError::InternalValidation(NO_COLLECTION));
+            };
+            let duplicate = shared
+                .borrow()
+                .rules
+                .iter()
+                .any(|rule| rule.borrow().name == name);
+            if duplicate {
+                return Err(SheetMetalError::BadApi(NAME_TAKEN_MSG));
+            }
+            if name.chars().all(|c| c == ' ') {
+                return Err(SheetMetalError::BadApi(EMPTY_NAME_MSG));
+            }
+            let mut data = self.data.borrow_mut();
+            data.name = name.to_owned();
+            data.change_version += 1;
+            Ok(())
+        })
     }
 
     /// `units` (§4.2): the stored unit string, `"mm"` or `"in"`; fixed at creation, get-only.
@@ -763,29 +963,29 @@ impl SheetMetalRule {
     /// NaN fails); setting K on a rule without a method record creates a linear method with
     /// that K and a spline factor of 0.5.
     pub fn set_k_factor(&self, value: f64) -> Result<(), SheetMetalError> {
-        if !(0.0..=1.0).contains(&value) {
-            let err = SheetMetalError::BadApi("Invalid value for kFactor, must be >= 0 and <= 1");
-            log(&err);
-            return Err(err);
-        }
-        let mut data = self.data.borrow_mut();
-        match &mut data.unfold_method {
-            Some(method) => method.k_factor = value,
-            None => {
-                data.unfold_method = Some(UnfoldMethod {
-                    method_type: LINEAR_UNFOLD_METHOD,
-                    k_factor: value,
-                    spline_factor: DEFAULT_SPLINE_FACTOR,
-                });
+        self.api(|| {
+            if !(0.0..=1.0).contains(&value) {
+                return Err(SheetMetalError::BadApi(K_FACTOR_RANGE_MSG));
             }
-        }
-        data.change_version += 1;
-        Ok(())
+            let mut data = self.data.borrow_mut();
+            match &mut data.unfold_method {
+                Some(method) => method.k_factor = value,
+                None => {
+                    data.unfold_method = Some(UnfoldMethod {
+                        method_type: LINEAR_UNFOLD_METHOD,
+                        k_factor: value,
+                        spline_factor: DEFAULT_SPLINE_FACTOR,
+                    });
+                }
+            }
+            data.change_version += 1;
+            Ok(())
+        })
     }
 
-    /// The internal K setter (`SheetMetalRule::kFactor` setter): **no** range
+    /// The internal K setter: **no** range
     /// check; used by the compute layer, which enforces the range itself (§12.6,
-    /// `FOLD_INVALID_K_FACTOR`). Unused until the fold layer (§12) lands.
+    /// `FOLD_K_FACTOR_OUT_OF_RANGE`). Unused until the fold layer (§12) lands.
     #[allow(dead_code)]
     pub(crate) fn set_k_factor_internal(&self, value: f64) {
         let mut data = self.data.borrow_mut();
@@ -817,22 +1017,20 @@ impl SheetMetalRule {
     /// `reliefShape` setter (§4.2): the typed value is always in range; no relief
     /// cross-check runs here (the whole-rule Round check runs on value sets, §4.3).
     pub fn set_relief_shape(&self, shape: BendReliefShapes) -> Result<(), SheetMetalError> {
-        self.data.borrow_mut().relief_shape = shape;
-        self.data.borrow_mut().change_version += 1;
-        Ok(())
+        self.api(|| {
+            self.data.borrow_mut().relief_shape = shape;
+            self.data.borrow_mut().change_version += 1;
+            Ok(())
+        })
     }
 
     /// The raw-layer `reliefShape` setter: an out-of-range enum value throws
-    /// `"Invalid Bend Relief Shape type"` (§1.10).
+    /// `RELIEF_SHAPE_MSG` (§1.10).
     pub fn set_relief_shape_i32(&self, value: i32) -> Result<(), SheetMetalError> {
-        match BendReliefShapes::from_i32(value) {
+        self.api(|| match BendReliefShapes::from_i32(value) {
             Some(shape) => self.set_relief_shape(shape),
-            None => {
-                let err = SheetMetalError::BadApi("Invalid Bend Relief Shape type");
-                log(&err);
-                Err(err)
-            }
-        }
+            None => Err(SheetMetalError::BadApi(RELIEF_SHAPE_MSG)),
+        })
     }
 
     /// `twoBendReliefShape` getter (§4.2).
@@ -849,23 +1047,21 @@ impl SheetMetalRule {
         &self,
         shape: TwoBendReliefShapes,
     ) -> Result<(), SheetMetalError> {
-        let mut data = self.data.borrow_mut();
-        data.two_bend_shape = shape;
-        data.change_version += 1;
-        Ok(())
+        self.api(|| {
+            let mut data = self.data.borrow_mut();
+            data.two_bend_shape = shape;
+            data.change_version += 1;
+            Ok(())
+        })
     }
 
     /// The raw-layer `twoBendReliefShape` setter: an out-of-range enum value throws
-    /// `"Invalid 2-Bend Relief Shape type"` (§1.10).
+    /// `TWO_BEND_SHAPE_MSG` (§1.10).
     pub fn set_two_bend_relief_shape_i32(&self, value: i32) -> Result<(), SheetMetalError> {
-        match TwoBendReliefShapes::from_i32(value) {
+        self.api(|| match TwoBendReliefShapes::from_i32(value) {
             Some(shape) => self.set_two_bend_relief_shape(shape),
-            None => {
-                let err = SheetMetalError::BadApi("Invalid 2-Bend Relief Shape type");
-                log(&err);
-                Err(err)
-            }
-        }
+            None => Err(SheetMetalError::BadApi(TWO_BEND_SHAPE_MSG)),
+        })
     }
 
     /// `twoBendReliefPlacement` getter (§4.2, §1.10): every shape other than
@@ -882,9 +1078,9 @@ impl SheetMetalRule {
         }
     }
 
-    /// `twoBendReliefPlacement` setter (§1.10, U-13 resolved): while the shape is Round,
+    /// `twoBendReliefPlacement` setter (§1.10): while the shape is Round,
     /// Intersection, Tangent and Vertex are accepted (stored internally 0, 1, 2) and `No`
-    /// throws `"Invalid 2-Bend Relief Placement type"`; while Square, only Intersection and
+    /// throws `TWO_BEND_PLACEMENT_MSG`; while Square, only Intersection and
     /// Vertex are accepted and Tangent or `No` throws the Square-specific message; any other
     /// integer (negative, or above 3) is rejected the same way for Round and for Square. For
     /// any other shape the call does nothing and returns true.
@@ -892,54 +1088,50 @@ impl SheetMetalRule {
         &self,
         placement: TwoBendReliefPlacements,
     ) -> Result<(), SheetMetalError> {
-        self.set_two_bend_relief_placement_i32(placement as i32)
+        self.api(|| self.set_two_bend_relief_placement_i32(placement as i32))
     }
 
     /// The raw-integer form of the `twoBendReliefPlacement` setter (§1.10).
     pub fn set_two_bend_relief_placement_i32(&self, value: i32) -> Result<(), SheetMetalError> {
-        let mut data = self.data.borrow_mut();
-        match data.two_bend_shape {
-            TwoBendReliefShapes::Round => match value {
-                1 => {
-                    data.two_bend_placement =
-                        two_bend_placement_to_internal(TwoBendReliefPlacements::Intersection)
-                }
-                2 => {
-                    data.two_bend_placement =
-                        two_bend_placement_to_internal(TwoBendReliefPlacements::Tangent)
-                }
-                3 => {
-                    data.two_bend_placement =
-                        two_bend_placement_to_internal(TwoBendReliefPlacements::Vertex)
-                }
-                _ => {
-                    let err = SheetMetalError::BadApi("Invalid 2-Bend Relief Placement type");
-                    log(&err);
-                    return Err(err);
-                }
-            },
-            TwoBendReliefShapes::Square => match value {
-                1 => {
-                    data.two_bend_placement =
-                        two_bend_placement_to_internal(TwoBendReliefPlacements::Intersection)
-                }
-                3 => {
-                    data.two_bend_placement =
-                        two_bend_placement_to_internal(TwoBendReliefPlacements::Vertex)
-                }
-                _ => {
-                    let err = SheetMetalError::BadApi(
-                        "Intersection and Vertex are the only valid 2-Bend Relief Placement types for Square 2-Bend Shape",
-                    );
-                    log(&err);
-                    return Err(err);
-                }
-            },
-            // Any other shape: the call is ignored and returns true (§1.10).
-            _ => {}
-        }
-        data.change_version += 1;
-        Ok(())
+        self.api(|| {
+            let mut data = self.data.borrow_mut();
+            match data.two_bend_shape {
+                TwoBendReliefShapes::Round => match value {
+                    1 => {
+                        data.two_bend_placement =
+                            two_bend_placement_to_internal(TwoBendReliefPlacements::Intersection)
+                    }
+                    2 => {
+                        data.two_bend_placement =
+                            two_bend_placement_to_internal(TwoBendReliefPlacements::Tangent)
+                    }
+                    3 => {
+                        data.two_bend_placement =
+                            two_bend_placement_to_internal(TwoBendReliefPlacements::Vertex)
+                    }
+                    _ => {
+                        return Err(SheetMetalError::BadApi(TWO_BEND_PLACEMENT_MSG));
+                    }
+                },
+                TwoBendReliefShapes::Square => match value {
+                    1 => {
+                        data.two_bend_placement =
+                            two_bend_placement_to_internal(TwoBendReliefPlacements::Intersection)
+                    }
+                    3 => {
+                        data.two_bend_placement =
+                            two_bend_placement_to_internal(TwoBendReliefPlacements::Vertex)
+                    }
+                    _ => {
+                        return Err(SheetMetalError::BadApi(SQUARE_PLACEMENT_MSG));
+                    }
+                },
+                // Any other shape: the call is ignored and returns true (§1.10).
+                _ => {}
+            }
+            data.change_version += 1;
+            Ok(())
+        })
     }
 
     /// `threeBendReliefShape` getter (§4.2).
@@ -953,125 +1145,113 @@ impl SheetMetalRule {
         &self,
         shape: ThreeBendReliefShapes,
     ) -> Result<(), SheetMetalError> {
-        self.data.borrow_mut().three_bend_shape = shape;
-        self.data.borrow_mut().change_version += 1;
-        Ok(())
+        self.api(|| {
+            self.data.borrow_mut().three_bend_shape = shape;
+            self.data.borrow_mut().change_version += 1;
+            Ok(())
+        })
     }
 
     /// The raw-layer `threeBendReliefShape` setter: an out-of-range enum value throws
-    /// `"Invalid 3-Bend Relief Shape type"` (§1.10).
+    /// `THREE_BEND_SHAPE_MSG` (§1.10).
     pub fn set_three_bend_relief_shape_i32(&self, value: i32) -> Result<(), SheetMetalError> {
-        match ThreeBendReliefShapes::from_i32(value) {
+        self.api(|| match ThreeBendReliefShapes::from_i32(value) {
             Some(shape) => self.set_three_bend_relief_shape(shape),
-            None => {
-                let err = SheetMetalError::BadApi("Invalid 3-Bend Relief Shape type");
-                log(&err);
-                Err(err)
-            }
-        }
+            None => Err(SheetMetalError::BadApi(THREE_BEND_SHAPE_MSG)),
+        })
     }
 
-    /// `isDefault` getter (§4.2, §1.10 U-14): library rules only — true when this rule's
+    /// `isDefault` getter (§4.2, §1.10): library rules only — true when this rule's
     /// name is the active-rule preference; on a design rule it throws
-    /// `"Cannot get default for a design sheet metal rule"` (code 3).
+    /// `DESIGN_DEFAULT_GET_MSG` (code 3).
     pub fn is_default(&self) -> Result<bool, SheetMetalError> {
-        let Some(shared) = self.collection.upgrade() else {
-            let err = SheetMetalError::InternalValidation("parentRuleCollection_");
-            log(&err);
-            return Err(err);
-        };
-        if shared.borrow().mode != CollectionMode::Library {
-            let err = SheetMetalError::BadApi("Cannot get default for a design sheet metal rule");
-            log(&err);
-            return Err(err);
-        }
-        let name = self.data.borrow().name.clone();
-        Ok(shared.borrow().active_rule_name.as_deref() == Some(name.as_str()))
+        self.api(|| {
+            let Some(shared) = self.collection.upgrade() else {
+                return Err(SheetMetalError::InternalValidation(NO_COLLECTION));
+            };
+            if shared.borrow().mode != CollectionMode::Library {
+                return Err(SheetMetalError::BadApi(DESIGN_DEFAULT_GET_MSG));
+            }
+            let name = self.data.borrow().name.clone();
+            Ok(shared.borrow().active_rule_name.as_deref() == Some(name.as_str()))
+        })
     }
 
-    /// `isDefault(value)` setter (§4.2, §1.10 U-14): library rules only; on a design rule it
-    /// throws `"Cannot set default for a design sheet metal rule"` (code 3). The boolean is
+    /// `isDefault(value)` setter (§4.2, §1.10): library rules only; on a design rule it
+    /// throws `DESIGN_DEFAULT_SET_MSG` (code 3). The boolean is
     /// **ignored**: the setter looks this rule up by exact name among all library rules and
     /// writes its name into the single preference slot (so setting a new default clears the
-    /// previous one, U-14). It returns false when no library rule carries the name (a rule
+    /// previous one). It returns false when no library rule carries the name (a rule
     /// deleted from the library).
     pub fn set_is_default(&self, _value: bool) -> Result<bool, SheetMetalError> {
-        let Some(shared) = self.collection.upgrade() else {
-            let err = SheetMetalError::InternalValidation("parentRuleCollection_");
-            log(&err);
-            return Err(err);
-        };
-        if shared.borrow().mode != CollectionMode::Library {
-            let err = SheetMetalError::BadApi("Cannot set default for a design sheet metal rule");
-            log(&err);
-            return Err(err);
-        }
-        let name = self.data.borrow().name.clone();
-        let mut shared = shared.borrow_mut();
-        let found = shared.rules.iter().any(|rule| rule.borrow().name == name);
-        if !found {
-            return Ok(false);
-        }
-        shared.active_rule_name = Some(name);
-        Ok(true)
+        self.api(|| {
+            let Some(shared) = self.collection.upgrade() else {
+                return Err(SheetMetalError::InternalValidation(NO_COLLECTION));
+            };
+            if shared.borrow().mode != CollectionMode::Library {
+                return Err(SheetMetalError::BadApi(DESIGN_DEFAULT_SET_MSG));
+            }
+            let name = self.data.borrow().name.clone();
+            let mut shared = shared.borrow_mut();
+            let found = shared.rules.iter().any(|rule| rule.borrow().name == name);
+            if !found {
+                return Ok(false);
+            }
+            shared.active_rule_name = Some(name);
+            Ok(true)
+        })
     }
 
-    /// `isUsed` getter (§4.2, §1.10): design rules only — true once some component uses the
-    /// rule (the feature layer of later steps sets it); on a library rule it throws
-    /// `"isUsed is only valid for rules in a design"` (code 3, §1.10 supersedes the
+    /// `isUsed` getter (§4.2, §1.10): design rules only — true while some component uses the
+    /// rule (a feature collection holds it as its active rule, its rule binding); on a library rule it throws
+    /// `LIBRARY_IS_USED_MSG` (code 3, §1.10 supersedes the
     /// "expected: false" of §4.2).
     pub fn is_used(&self) -> Result<bool, SheetMetalError> {
-        let Some(shared) = self.collection.upgrade() else {
-            let err = SheetMetalError::InternalValidation("parentRuleCollection_");
-            log(&err);
-            return Err(err);
-        };
-        if shared.borrow().mode == CollectionMode::Library {
-            let err = SheetMetalError::BadApi("isUsed is only valid for rules in a design");
-            log(&err);
-            return Err(err);
-        }
-        Ok(self.data.borrow().in_use)
+        self.api(|| {
+            let Some(shared) = self.collection.upgrade() else {
+                return Err(SheetMetalError::InternalValidation(NO_COLLECTION));
+            };
+            if shared.borrow().mode == CollectionMode::Library {
+                return Err(SheetMetalError::BadApi(LIBRARY_IS_USED_MSG));
+            }
+            Ok(self.in_use())
+        })
     }
 
-    /// Marks a design rule used by a component (the hook the feature layer uses for
-    /// `isUsed` and `deleteMe`). Unused until the feature layer (§6+) lands.
-    #[allow(dead_code)]
-    pub(crate) fn set_in_use(&self, used: bool) {
-        self.data.borrow_mut().in_use = used;
+    /// Whether some component's rule binding holds the rule.
+    fn in_use(&self) -> bool {
+        self.data
+            .borrow()
+            .users
+            .iter()
+            .any(|user| user.strong_count() > 0)
     }
 
     /// `deleteMe` (§4.2, §1.10): removes the rule from its collection. Fails for the library
-    /// default (`"Cannot delete default library sheet metal rule"`) and for a design rule a
-    /// component uses (`"Cannot delete sheet metal rule that is being used by a component"`),
+    /// default (`DELETE_DEFAULT_MSG`) and for a design rule a
+    /// component uses (`DELETE_USED_MSG`),
     /// both code 3.
     pub fn delete_me(&self) -> Result<(), SheetMetalError> {
-        let Some(shared) = self.collection.upgrade() else {
-            let err = SheetMetalError::InternalValidation("parentRuleCollection_");
-            log(&err);
-            return Err(err);
-        };
-        let name = self.data.borrow().name.clone();
-        {
-            let shared = shared.borrow();
-            if shared.mode == CollectionMode::Library {
-                if shared.active_rule_name.as_deref() == Some(name.as_str()) {
-                    let err =
-                        SheetMetalError::BadApi("Cannot delete default library sheet metal rule");
-                    log(&err);
-                    return Err(err);
+        self.api(|| {
+            let Some(shared) = self.collection.upgrade() else {
+                return Err(SheetMetalError::InternalValidation(NO_COLLECTION));
+            };
+            let name = self.data.borrow().name.clone();
+            {
+                let shared = shared.borrow();
+                if shared.mode == CollectionMode::Library {
+                    if shared.active_rule_name.as_deref() == Some(name.as_str()) {
+                        return Err(SheetMetalError::BadApi(DELETE_DEFAULT_MSG));
+                    }
+                } else if self.in_use() {
+                    return Err(SheetMetalError::BadApi(DELETE_USED_MSG));
                 }
-            } else if self.data.borrow().in_use {
-                let err = SheetMetalError::BadApi(
-                    "Cannot delete sheet metal rule that is being used by a component",
-                );
-                log(&err);
-                return Err(err);
             }
-        }
-        let mut shared = shared.borrow_mut();
-        shared.rules.retain(|rule| !Rc::ptr_eq(rule, &self.data));
-        Ok(())
+            let mut shared = shared.borrow_mut();
+            shared.rules.retain(|rule| !Rc::ptr_eq(rule, &self.data));
+            self.data.borrow_mut().deleted = true;
+            Ok(())
+        })
     }
 
     /// The stored identity GUID of a built-in rule (§4.4); `None` for design rules and
@@ -1111,53 +1291,124 @@ impl SheetMetalRuleValue {
     }
 
     /// `expression` setter (§4.3, §1.10): runs the shared set-time routine
-    /// `FUN_18075c480` (existence, evaluation, per-kind bound, thickness refresh, whole-rule
-    /// Round check, one rule-update request). A failure logs its message and code to the
-    /// thread's last-error record.
+    /// (existence, evaluation, per-kind bound, thickness refresh, whole-rule
+    /// Round check, then the write). A failure records its message and code as the
+    /// thread's last error.
     pub fn set_expression(&self, text: &str) -> Result<(), SheetMetalError> {
-        set_rule_value(&self.rule, self.kind, text).inspect_err(log)
+        self.rule
+            .api(|| set_rule_value(&self.rule, self.kind, text))
     }
 
-    /// `value` getter (§4.3): the value in **cm**. The product's set routine evaluates the
-    /// expression and stores the `ParameterValue<double>` (value plus expression), and this
-    /// getter returns the stored evaluated value — the product's read path never evaluates
-    /// (UNCERTAIN.md SM-16, settled 2026-12-22). The read path's own failure literals —
-    /// `"InternalValidationError : rule_"` (value object without a rule) and
-    /// `"InternalValidationError : 0"` (unknown kind) — are unrepresentable in this model, so
-    /// the `Err` arm is never constructed.
+    /// `value` getter (§4.3): the value in **cm** worked out when the expression was last
+    /// written. Reading it evaluates nothing, so an expression that no longer evaluates
+    /// still reads its last value without an error.
+    ///
+    /// # Errors
+    /// Code 2 when the rule has left its collection.
     pub fn value(&self) -> Result<f64, SheetMetalError> {
-        Ok(self.rule.data.borrow().numbers[self.kind.index()])
+        self.rule
+            .api(|| Ok(self.rule.data.borrow().cached[self.kind.index()]))
     }
 
     /// `value` setter (§4.3): replaces the expression with a constant **in cm** — the number
-    /// written through `boost::format` with the pattern `%1% ` (stream default float, six
-    /// significant digits) followed by `cm`. Measured (§22.1): `0.1234567891234` reads back
+    /// in the default float formatting (six significant digits, [`fmt6`]), a space, then
+    /// `cm`. Measured (§22.1): `0.1234567891234` reads back
     /// `0.123457 cm` and `0.123457`; `12.34567891` reads back `12.3457 cm`.
     pub fn set_value(&self, value: f64) -> Result<(), SheetMetalError> {
-        set_rule_value(&self.rule, self.kind, &format!("{} cm", fmt6(value))).inspect_err(log)
+        self.rule
+            .api(|| set_rule_value(&self.rule, self.kind, &format!("{} cm", fmt6(value))))
     }
 }
 
-/// The six built-in library rules (§4.4, the built-in rule file, schema version 2), in file
-/// order. The display names are our own: the rules are identified by their fixed GUIDs, and
-/// localized names, when present, come from resources read at run time (§4.4).
+/// A component's hold on its active rule (§4.2 `isUsed`): the feature collections keep
+/// their active rule in one of these. While a binding holds a rule, the rule's `isUsed`
+/// reads true and its `deleteMe` is refused; replacing the rule or dropping the binding
+/// releases it.
+#[derive(Debug, Default)]
+pub(crate) struct RuleBinding {
+    user: Rc<()>,
+    rule: Option<SheetMetalRule>,
+}
+
+impl RuleBinding {
+    /// The bound rule.
+    pub(crate) const fn rule(&self) -> Option<&SheetMetalRule> {
+        self.rule.as_ref()
+    }
+
+    /// The rule the features validate against: the bound rule, or the fail-safe rule.
+    pub(crate) fn effective(&self) -> SheetMetalRule {
+        self.rule.clone().unwrap_or_else(SheetMetalRule::fail_safe)
+    }
+
+    /// Brings the effective rule into the design of `timeline`: its hidden `Thickness`
+    /// parameter takes a number the first time, and `Thickness` in an expression reads the
+    /// rule's thickness. Returns that thickness in cm.
+    ///
+    /// # Errors
+    /// The rule's thickness does not evaluate (code 2).
+    pub(crate) fn enter_design(&self, timeline: &Timeline) -> Result<f64, SheetMetalError> {
+        let rule = self.effective();
+        let thickness = rule.thickness();
+        let value = thickness.value()?;
+        // The fail-safe rule stands for the design's default rule: one key for all of it.
+        let key = self
+            .rule
+            .as_ref()
+            .map_or(0, |rule| Rc::as_ptr(&rule.data) as usize);
+        timeline.use_rule(key, &thickness.expression(), value);
+        Ok(value)
+    }
+
+    /// Binds `rule` in place of the current one.
+    pub(crate) fn set(&mut self, rule: Option<SheetMetalRule>) {
+        if let Some(old) = self.rule.take() {
+            old.data
+                .borrow_mut()
+                .users
+                .retain(|user| !std::ptr::eq(user.as_ptr(), Rc::as_ptr(&self.user)));
+        }
+        if let Some(new) = &rule {
+            new.data.borrow_mut().users.push(Rc::downgrade(&self.user));
+        }
+        self.rule = rule;
+    }
+}
+
+impl Clone for RuleBinding {
+    /// Another holder of the same rule (a copied collection uses the rule too).
+    fn clone(&self) -> Self {
+        let mut binding = Self::default();
+        binding.set(self.rule.clone());
+        binding
+    }
+}
+
+impl Drop for RuleBinding {
+    fn drop(&mut self) {
+        self.set(None);
+    }
+}
+
+/// The names of the six built-in library rules (§4.4), in library order: the material,
+/// then the units. The fail-safe rule carries the first name.
 const BUILT_IN_NAMES: [&str; 6] = [
-    "BuiltInRule1",
-    "BuiltInRule2",
-    "BuiltInRule3",
-    "BuiltInRule4",
-    "BuiltInRule5",
-    "BuiltInRule6",
+    "Mild steel, mm",
+    "Stainless steel, mm",
+    "Aluminium, mm",
+    "Mild steel, inch",
+    "Stainless steel, inch",
+    "Aluminium, inch",
 ];
 
-/// The fixed GUIDs of the built-in rules (§4.4), in the same order as [`BUILT_IN_NAMES`].
+/// The fixed GUIDs of the built-in rules, in the same order as [`BUILT_IN_NAMES`].
 const BUILT_IN_GUIDS: [&str; 6] = [
-    "D7B2304B-A962-4456-BB4A-ACA9AF1E440F",
-    "E4239F3C-8FD1-4EA5-9C31-F23668DAA89A",
-    "3516723B-A934-4A07-8CE1-5FA5AB5E686F",
-    "EE48DE0B-BD9B-4529-A38A-B7EB1B39D506",
-    "D66F019A-B752-43ED-AC13-387E64149E46",
-    "81C2C694-DA43-4CCC-978C-F47E3B528B85",
+    "A0AC8638-FB78-48F9-B894-3DA3EC82E96F",
+    "D6B78F12-0C86-4EBD-94E5-F331AB9733CB",
+    "92D8C048-38A2-4768-9201-411F29FA781A",
+    "A1D2B1EC-F496-4123-BEC0-6A98DAAD4BA8",
+    "9D102826-A749-420A-978D-887254D41E70",
+    "3B0B16D3-3D62-4135-9DB0-7643530EE6A0",
 ];
 
 fn built_in_rule(index: usize) -> Rc<RefCell<RuleData>> {
@@ -1194,14 +1445,13 @@ fn built_in_rule(index: usize) -> Rc<RefCell<RuleData>> {
     // Three-bend corner: Round with Radius, radius Thickness.
     data.three_bend_shape = ThreeBendReliefShapes::RoundWithRadius;
     data.values[RuleValueKind::ThreeBendRadius.index()] = "Thickness".to_owned();
-    // The rule carries evaluated parameters from the start (§4.3, UNCERTAIN.md SM-16).
-    store_evaluated_numbers(&mut data);
     // K factor 0.44 (linear unfold method).
     data.unfold_method = Some(UnfoldMethod {
         method_type: LINEAR_UNFOLD_METHOD,
         k_factor: DEFAULT_K_FACTOR,
         spline_factor: DEFAULT_SPLINE_FACTOR,
     });
+    data.refresh_cache();
     Rc::new(RefCell::new(data))
 }
 
@@ -1212,23 +1462,54 @@ fn built_in_rules() -> Vec<Rc<RefCell<RuleData>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cw_features::{FeatureErrorCode, get_last_error};
+
+    #[test]
+    fn every_member_call_leaves_a_consistent_last_error() {
+        let library = SheetMetalRules::library();
+        let rule = library.item(0).expect("first built-in rule");
+        // A failure records its message.
+        rule.set_k_factor(2.0).expect_err("out of range");
+        assert_eq!(get_last_error().code(), FeatureErrorCode::BadApiCallError);
+        assert_eq!(get_last_error().message(), K_FACTOR_RANGE_MSG);
+        // A later successful member clears it.
+        rule.set_k_factor(0.5).expect("in range");
+        assert_eq!(get_last_error().code(), FeatureErrorCode::Ok);
+        assert_eq!(get_last_error().message(), "");
+        // A different failure replaces it, and so does a failing item lookup.
+        rule.set_relief_shape_i32(99).expect_err("bad shape");
+        assert_eq!(get_last_error().message(), RELIEF_SHAPE_MSG);
+        assert!(library.item(99).is_none());
+        assert_eq!(get_last_error().message(), BAD_LIBRARY_INDEX_MSG);
+        // A successful lookup clears it again.
+        assert!(library.item(1).is_some());
+        assert_eq!(get_last_error().code(), FeatureErrorCode::Ok);
+        // A value failure followed by a rule failure: the later failure is the record.
+        rule.thickness()
+            .set_expression("-1 mm")
+            .expect_err("below min");
+        let below_min = get_last_error().message().to_owned();
+        assert!(below_min.starts_with("the thickness must be above"));
+        rule.set_relief_shape_i32(-1).expect_err("bad shape");
+        assert_eq!(get_last_error().message(), RELIEF_SHAPE_MSG);
+    }
 
     #[test]
     fn built_in_library_shape() {
         let library = SheetMetalRules::library();
         assert_eq!(library.count(), 6);
-        let rule1 = library.item(0).expect("BuiltInRule1");
-        assert_eq!(rule1.name(), "BuiltInRule1");
+        let rule1 = library.item(0).expect("first built-in rule");
+        assert_eq!(rule1.name(), "Mild steel, mm");
         assert_eq!(rule1.units(), "mm");
         assert_eq!(
             rule1.guid().as_deref(),
-            Some("D7B2304B-A962-4456-BB4A-ACA9AF1E440F")
+            Some("A0AC8638-FB78-48F9-B894-3DA3EC82E96F")
         );
         assert_eq!(rule1.k_factor(), DEFAULT_K_FACTOR);
         // Thickness 2.50 mm = 0.25 cm.
         assert!((rule1.thickness().value().expect("evaluates") - 0.25).abs() < 1e-12);
         // Round rules read back their placement as Intersection; Straight/Tear shapes mask.
-        let rule4 = library.item(3).expect("BuiltInRule4");
+        let rule4 = library.item(3).expect("built-in rule 4");
         assert_eq!(rule4.units(), "in");
         assert_eq!(rule4.relief_shape(), BendReliefShapes::Round);
         assert_eq!(rule4.two_bend_relief_shape(), TwoBendReliefShapes::Round);
@@ -1236,23 +1517,26 @@ mod tests {
             rule4.two_bend_relief_placement(),
             TwoBendReliefPlacements::Intersection
         );
-        let rule3 = library.item(2).expect("BuiltInRule3");
+        let rule3 = library.item(2).expect("built-in rule 3");
         assert_eq!(
             rule3.two_bend_relief_placement(),
             TwoBendReliefPlacements::No
         );
-        // The clean-profile default is BuiltInRule1 (§4.4, U-19).
-        assert_eq!(library.active_rule_name().as_deref(), Some("BuiltInRule1"));
+        // The clean-profile default is the first built-in rule (§4.4).
+        assert_eq!(
+            library.active_rule_name().as_deref(),
+            Some("Mild steel, mm")
+        );
         assert_eq!(
             library.default_rule().expect("default").name(),
-            "BuiltInRule1"
+            "Mild steel, mm"
         );
     }
 
     #[test]
     fn value_set_roundtrip_and_formatting() {
         let library = SheetMetalRules::library();
-        let rule = library.item(0).expect("BuiltInRule1");
+        let rule = library.item(0).expect("first built-in rule");
         let thickness = rule.thickness();
         // §22.1: 0.1234567891234 reads back 0.123457 cm and 0.123457.
         thickness.set_value(0.1234567891234).expect("in range");
@@ -1266,15 +1550,12 @@ mod tests {
     #[test]
     fn thickness_self_reference_is_rejected() {
         let library = SheetMetalRules::library();
-        let rule = library.item(0).expect("BuiltInRule1");
+        let rule = library.item(0).expect("first built-in rule");
         let err = rule
             .thickness()
             .set_expression("Thickness / 2")
             .expect_err("self-reference rejected");
-        assert_eq!(
-            err.message(),
-            "\"Thickness\" cannot be used in Thickness param"
-        );
+        assert_eq!(err.message(), THICKNESS_SELF_REFERENCE_MSG);
         // The old value survives.
         assert_eq!(rule.thickness().expression(), "2.50 mm");
         // Lower-case `thickness` does not resolve; the expression fails instead.
@@ -1282,15 +1563,18 @@ mod tests {
             .thickness()
             .set_expression("thickness / 2")
             .expect_err("unresolved variable");
-        assert_eq!(err.message(), "Invalid expression");
+        assert_eq!(err.message(), INVALID_EXPRESSION_MSG);
     }
 
     #[test]
-    fn bound_failures_carry_the_verbatim_messages() {
+    fn bound_failures_carry_their_messages() {
         let library = SheetMetalRules::library();
-        let rule = library.item(0).expect("BuiltInRule1");
+        let rule = library.item(0).expect("first built-in rule");
         let err = rule.bend_radius().set_value(0.0).expect_err("below min");
-        assert_eq!(err.message(), "Bend Radius set failed: 0 < 0.001 min");
+        assert_eq!(
+            err.message(),
+            "the bend radius must be above 0.001 cm, not 0 cm"
+        );
         // 0.001 cm itself is accepted (within 1e-6 of the bound).
         rule.bend_radius()
             .set_value(0.001)
@@ -1301,16 +1585,16 @@ mod tests {
             .expect_err("at the bound");
         assert_eq!(
             err.message(),
-            "Bend Relief Width set failed: 1e-05 < 1e-05 min"
+            "the bend relief width must be above 1e-05 cm, not 1e-05 cm"
         );
         let err = rule.gap().set_value(0.0).expect_err("below min");
-        assert_eq!(err.message(), "Miter Gap set failed: 0 < 1e-05 min");
+        assert_eq!(err.message(), "the gap must be above 1e-05 cm, not 0 cm");
     }
 
     #[test]
     fn round_relief_whole_rule_check() {
         let library = SheetMetalRules::library();
-        let rule = library.item(3).expect("BuiltInRule4: Round relief");
+        let rule = library.item(3).expect("built-in rule 4: Round relief");
         // Width Thickness, depth Thickness * 0.5: equality passes (0.127 >= 0.5 * 0.254).
         // Raise the depth so a later width increase trips the check.
         rule.relief_depth().set_value(1.0).expect("depth raised");
@@ -1319,7 +1603,7 @@ mod tests {
             .relief_width()
             .set_value(3.0)
             .expect_err("depth below half width");
-        assert_eq!(err.message(), "Invalid bend relief inputs");
+        assert_eq!(err.message(), ROUND_RELIEF_MSG);
         // The rejected set changed nothing: the width expression survived.
         assert_eq!(rule.relief_width().expression(), "Thickness");
         // A width that keeps depth >= 0.5 * width passes.
@@ -1334,7 +1618,7 @@ mod tests {
     #[test]
     fn two_bend_placement_rules() {
         let library = SheetMetalRules::library();
-        let rule = library.item(3).expect("BuiltInRule4: Round two-bend");
+        let rule = library.item(3).expect("built-in rule 4: Round two-bend");
         // Round accepts Intersection/Tangent/Vertex; No throws.
         rule.set_two_bend_relief_placement(TwoBendReliefPlacements::Vertex)
             .expect("Vertex accepted");
@@ -1345,7 +1629,7 @@ mod tests {
         let err = rule
             .set_two_bend_relief_placement(TwoBendReliefPlacements::No)
             .expect_err("No throws");
-        assert_eq!(err.message(), "Invalid 2-Bend Relief Placement type");
+        assert_eq!(err.message(), TWO_BEND_PLACEMENT_MSG);
         // The stored placement survives shape changes (§22.1 geometry matrix): the getter
         // masks it to No for other shapes, but the value is kept.
         rule.set_two_bend_relief_shape(TwoBendReliefShapes::Tear)
@@ -1367,10 +1651,7 @@ mod tests {
         let err = rule
             .set_two_bend_relief_placement_i32(2)
             .expect_err("Tangent rejected");
-        assert_eq!(
-            err.message(),
-            "Intersection and Vertex are the only valid 2-Bend Relief Placement types for Square 2-Bend Shape"
-        );
+        assert_eq!(err.message(), SQUARE_PLACEMENT_MSG);
         // Other shapes: the call is ignored and returns true; the getter masks to No.
         rule.set_two_bend_relief_shape(TwoBendReliefShapes::Tear)
             .expect("shape set");
@@ -1384,17 +1665,14 @@ mod tests {
     #[test]
     fn k_factor_bounds() {
         let library = SheetMetalRules::library();
-        let rule = library.item(0).expect("BuiltInRule1");
+        let rule = library.item(0).expect("first built-in rule");
         rule.set_k_factor(0.0).expect("lower bound allowed");
         rule.set_k_factor(1.0).expect("upper bound allowed");
         let err = rule.set_k_factor(1.5).expect_err("above range");
-        assert_eq!(
-            err.message(),
-            "Invalid value for kFactor, must be >= 0 and <= 1"
-        );
+        assert_eq!(err.message(), K_FACTOR_RANGE_MSG);
         assert!(rule.set_k_factor(f64::NAN).is_err(), "NaN rejected");
         assert_eq!(rule.k_factor(), 1.0, "the failed sets changed nothing");
-        // The fail-safe rule carries a copy of the BuiltInRule1 record (K 0.44), not a
+        // The fail-safe rule carries a copy of the the first built-in rule record (K 0.44), not a
         // record-less rule; a record-less rule reads DEFAULT_K_FACTOR (§4.2 getter).
         let detached = SheetMetalRule::fail_safe();
         assert_eq!(detached.k_factor(), DEFAULT_K_FACTOR);
@@ -1409,17 +1687,14 @@ mod tests {
             record.code(),
             cw_features::FeatureErrorCode::BadApiCallError
         );
-        assert_eq!(record.message(), "Bad index parameter");
+        assert_eq!(record.message(), BAD_LIBRARY_INDEX_MSG);
 
         let design = SheetMetalRules::design("TestDesign");
         assert!(design.item(0).is_none());
         let record = cw_features::get_last_error();
-        assert_eq!(
-            record.message(),
-            "Invalid index, greater than number of design rules"
-        );
+        assert_eq!(record.message(), BAD_DESIGN_INDEX_MSG);
 
-        let rule1 = library.item(0).expect("BuiltInRule1");
+        let rule1 = library.item(0).expect("first built-in rule");
         let copy = design.add_by_copy(&rule1, "MyRule").expect("unique name");
         assert_eq!(copy.name(), "MyRule");
         assert_eq!(copy.units(), "mm");
@@ -1429,7 +1704,7 @@ mod tests {
         let err = design
             .add_by_copy(&rule1, "MyRule")
             .expect_err("taken name");
-        assert_eq!(err.message(), "Invalid name, rule already exists");
+        assert_eq!(err.message(), NAME_TAKEN_MSG);
         // itemByName: exact match; a lower-case lookup finds nothing (§22.1).
         assert!(design.item_by_name("myrule").is_none());
         assert_eq!(design.count(), 1);
@@ -1444,77 +1719,228 @@ mod tests {
     #[test]
     fn default_and_used_and_delete() {
         let library = SheetMetalRules::library();
-        let rule1 = library.item(0).expect("BuiltInRule1");
+        let rule1 = library.item(0).expect("first built-in rule");
         assert!(rule1.is_default().expect("library getter"));
-        // Setting a new default clears the previous one (single preference slot, U-14).
-        let rule2 = library.item(1).expect("BuiltInRule2");
+        // Setting a new default clears the previous one (a single preference).
+        let rule2 = library.item(1).expect("built-in rule 2");
         assert!(rule2.set_is_default(true).expect("library setter"));
         assert!(!rule1.is_default().expect("library getter"));
         assert!(rule2.is_default().expect("library getter"));
         // The default cannot be deleted; a non-default library rule can.
         assert_eq!(
             rule2.delete_me().expect_err("default").message(),
-            "Cannot delete default library sheet metal rule"
+            DELETE_DEFAULT_MSG
         );
-        rule1.delete_me().expect("non-default library rule");
+        let rule3 = library.item(2).expect("built-in rule 3");
+        rule3.delete_me().expect("non-default library rule");
         assert_eq!(library.count(), 5);
         // isUsed on a library rule throws (§1.10).
         let err = rule1.is_used().expect_err("library isUsed");
-        assert_eq!(err.message(), "isUsed is only valid for rules in a design");
+        assert_eq!(err.message(), LIBRARY_IS_USED_MSG);
 
         // Design rules: isDefault get and set throw; isUsed works; deleteMe fails in use.
         let design = SheetMetalRules::design("TestDesign");
         let rule = design.add_by_copy(&rule1, "R").expect("added");
         assert_eq!(
             rule.is_default().expect_err("design getter").message(),
-            "Cannot get default for a design sheet metal rule"
+            DESIGN_DEFAULT_GET_MSG
         );
         assert_eq!(
             rule.set_is_default(true)
                 .expect_err("design setter")
                 .message(),
-            "Cannot set default for a design sheet metal rule"
+            DESIGN_DEFAULT_SET_MSG
         );
         assert!(!rule.is_used().expect("design isUsed"));
-        rule.set_in_use(true);
+        let mut binding = RuleBinding::default();
+        binding.set(Some(rule.clone()));
         assert!(rule.is_used().expect("design isUsed"));
         assert_eq!(
             rule.delete_me().expect_err("in use").message(),
-            "Cannot delete sheet metal rule that is being used by a component"
+            DELETE_USED_MSG
         );
-        rule.set_in_use(false);
+        binding.set(None);
         rule.delete_me().expect("not in use");
         assert_eq!(design.count(), 0);
+    }
+
+    #[test]
+    fn a_component_binding_marks_the_rule_used_until_released() {
+        let library = SheetMetalRules::library();
+        let design = SheetMetalRules::design("TestDesign");
+        let source = library.item(0).expect("first built-in rule");
+        let rule = design.add_by_copy(&source, "R").expect("added");
+        let other = design.add_by_copy(&source, "S").expect("added");
+        let mut first = RuleBinding::default();
+        let mut second = RuleBinding::default();
+        first.set(Some(rule.clone()));
+        second.set(Some(rule.clone()));
+        assert!(rule.is_used().unwrap());
+        // Moving one component to another rule leaves the rule used by the other.
+        first.set(Some(other.clone()));
+        assert!(rule.is_used().unwrap());
+        assert!(other.is_used().unwrap());
+        // Dropping the last binding releases it.
+        drop(second);
+        assert!(!rule.is_used().unwrap());
+        rule.delete_me().expect("no longer used");
+        assert_eq!(
+            other.delete_me().expect_err("in use").message(),
+            DELETE_USED_MSG
+        );
+        assert_eq!(design.count(), 1);
+    }
+
+    #[test]
+    fn a_deleted_rule_handle_cannot_edit_the_detached_rule() {
+        let design = SheetMetalRules::design("TestDesign");
+        let library = SheetMetalRules::library();
+        let source = library.item(0).expect("first built-in rule");
+        let rule = design.add_by_copy(&source, "R").expect("added");
+        let stale = rule.clone();
+        rule.delete_me().expect("deleted");
+        let k = stale.k_factor();
+        for err in [
+            stale.set_name("Q").expect_err("rename"),
+            stale.set_k_factor(0.3).expect_err("k"),
+            stale
+                .set_relief_shape(BendReliefShapes::Round)
+                .expect_err("shape"),
+            stale.set_relief_shape_i32(99).expect_err("raw shape"),
+            stale.thickness().set_expression("3 mm").expect_err("value"),
+            stale.thickness().set_value(0.3).expect_err("value"),
+            stale.is_used().expect_err("isUsed"),
+            stale.delete_me().expect_err("second delete"),
+        ] {
+            assert_eq!(err, SheetMetalError::Deleted);
+            assert_eq!(err.code(), FeatureErrorCode::UnderlyingObjectDeletedError);
+        }
+        assert_eq!(stale.name(), "R");
+        assert_eq!(stale.k_factor(), k);
+        assert_eq!(stale.relief_shape(), BendReliefShapes::Straight);
+        // The deleted rule cannot be copied either.
+        assert_eq!(
+            design.add_by_copy(&stale, "Copy").expect_err("copy"),
+            SheetMetalError::Deleted
+        );
+        assert_eq!(design.count(), 0);
+    }
+
+    #[test]
+    fn library_edits_survive_reopening_the_library() {
+        let store = RuleLibraryStore::new();
+        {
+            let library = SheetMetalRules::open_library(&store);
+            let rule = library.item(1).expect("built-in rule 2");
+            rule.set_name("Mine").expect("renamed");
+            rule.thickness().set_expression("3 mm").expect("thickness");
+            assert!(rule.set_is_default(true).expect("default"));
+            library
+                .item(5)
+                .expect("built-in rule 6")
+                .delete_me()
+                .expect("deleted");
+        }
+        let reopened = SheetMetalRules::open_library(&store);
+        assert_eq!(reopened.count(), 5);
+        let rule = reopened.item_by_name("Mine").expect("renamed rule");
+        assert_eq!(rule.thickness().expression(), "3 mm");
+        assert!(rule.is_default().expect("default"));
+        assert_eq!(reopened.active_rule_name().as_deref(), Some("Mine"));
+        assert!(reopened.item_by_name("Aluminium, inch").is_none());
+        // A fresh store is the clean profile again.
+        assert_eq!(SheetMetalRules::library().count(), 6);
+    }
+
+    #[test]
+    fn a_library_kept_in_a_profile_file_survives_the_process() {
+        let dir = std::env::temp_dir().join(format!(
+            "cw-sheetmetal-rules-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).expect("scratch directory");
+        let path = dir.join("rules.txt");
+        let _ = std::fs::remove_file(&path);
+        {
+            // No file yet: the clean profile, written out at once.
+            let store = RuleLibraryStore::open(&path).expect("opened");
+            assert!(path.exists());
+            let library = SheetMetalRules::open_library(&store);
+            assert_eq!(library.count(), 6);
+            let rule = library.item(1).expect("second built-in");
+            rule.set_name("Mine").expect("renamed");
+            rule.bend_radius()
+                .set_expression("Thickness * 2")
+                .expect("radius");
+            rule.set_k_factor(0.3).expect("k");
+            rule.set_relief_shape(BendReliefShapes::Tear)
+                .expect("shape");
+            assert!(rule.set_is_default(true).expect("default"));
+            let copy = library.add_by_copy(&rule, "Mine copy").expect("copy");
+            copy.thickness().set_value(0.3).expect("thickness");
+            library
+                .item(5)
+                .expect("last built-in")
+                .delete_me()
+                .expect("deleted");
+        }
+        // A new process opens the same file.
+        let store = RuleLibraryStore::open(&path).expect("reopened");
+        let library = SheetMetalRules::open_library(&store);
+        assert_eq!(library.count(), 6);
+        assert_eq!(library.active_rule_name().as_deref(), Some("Mine"));
+        let rule = library.default_rule().expect("the default survives");
+        assert_eq!(rule.name(), "Mine");
+        assert_eq!(rule.bend_radius().expression(), "Thickness * 2");
+        assert_eq!(rule.k_factor(), 0.3);
+        assert_eq!(rule.relief_shape(), BendReliefShapes::Tear);
+        assert_eq!(rule.guid(), library.item(1).unwrap().guid());
+        let copy = library
+            .item_by_name("Mine copy")
+            .expect("the copy survives");
+        assert_eq!(copy.thickness().expression(), "0.3 cm");
+        assert!(copy.guid().is_some());
+        assert!(library.item_by_name(BUILT_IN_NAMES[5]).is_none());
+        // A file that does not hold a library is refused.
+        std::fs::write(&path, "something else").expect("overwritten");
+        let err = RuleLibraryStore::open(&path).expect_err("not a library");
+        assert_eq!(err.code(), FeatureErrorCode::OperationFailed);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn name_setter_rules() {
         let design = SheetMetalRules::design("TestDesign");
         let library = SheetMetalRules::library();
-        let rule1 = library.item(0).expect("BuiltInRule1");
+        let rule1 = library.item(0).expect("first built-in rule");
         let rule = design.add_by_copy(&rule1, "R").expect("added");
         let other = design.add_by_copy(&rule1, "R2").expect("added");
         // A name taken by another rule of the collection fails.
         let err = rule.set_name("R2").expect_err("taken by another");
-        assert_eq!(err.message(), "Invalid name, rule already exists");
+        assert_eq!(err.message(), NAME_TAKEN_MSG);
         assert_eq!(rule.name(), "R");
-        // Renaming to the same name: the uniqueness check is a pure name lookup with no
-        // self-exclusion, so it fails with the duplicate literal (UNCERTAIN.md SM-14).
+        // Renaming a rule to its own name fails like any other taken name.
         let err = rule.set_name("R").expect_err("rename-to-self fails");
-        assert_eq!(err.message(), "Invalid name, rule already exists");
+        assert_eq!(err.message(), NAME_TAKEN_MSG);
         assert_eq!(rule.name(), "R");
-        // An empty rename is accepted: the product's only name rejection is the NULL
-        // pointer gate ("Invalid name"), which a &str never hits; "" flows through the
-        // duplicate lookup (no empty-named rule exists) and the rule takes "".
-        rule.set_name("").expect("empty rename accepted");
-        assert_eq!(rule.name(), "");
+        // An empty or all-space name fails with code 3 and keeps the name.
+        for blank in ["", "   "] {
+            let err = rule.set_name(blank).expect_err("blank");
+            assert_eq!(err.code(), cw_features::FeatureErrorCode::BadApiCallError);
+            assert_eq!(err.message(), EMPTY_NAME_MSG);
+            assert_eq!(rule.name(), "R");
+        }
+        // Spaces around other text are kept.
+        rule.set_name(" R3 ").expect("padded name");
+        assert_eq!(rule.name(), " R3 ");
         drop(other);
     }
 
     #[test]
     fn thickness_refresh_runs_on_thickness_sets() {
         let library = SheetMetalRules::library();
-        let rule = library.item(0).expect("BuiltInRule1");
+        let rule = library.item(0).expect("first built-in rule");
         // A dependent expression survives a thickness change.
         rule.bend_radius()
             .set_expression("Thickness / 2")
@@ -1526,13 +1952,13 @@ mod tests {
     }
 
     #[test]
-    fn fail_safe_rule_equals_built_in_rule1() {
+    fn fail_safe_rule_is_the_first_built_in_rule() {
         let fail_safe = SheetMetalRule::fail_safe();
-        assert_eq!(fail_safe.name(), "BuiltInRule1");
+        assert_eq!(fail_safe.name(), "Mild steel, mm");
         assert_eq!(fail_safe.units(), "mm");
         assert_eq!(
             fail_safe.guid().as_deref(),
-            Some("D7B2304B-A962-4456-BB4A-ACA9AF1E440F")
+            Some("A0AC8638-FB78-48F9-B894-3DA3EC82E96F")
         );
         assert_eq!(fail_safe.thickness().expression(), "2.50 mm");
         assert_eq!(fail_safe.relief_shape(), BendReliefShapes::Straight);

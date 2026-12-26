@@ -56,6 +56,8 @@ pub enum KernelCurve {
         curve: NurbsCurve<Point3>,
         /// The part of the parameter line the curve is limited to.
         subset: Interval,
+        /// The spline's stored form, as recorded when it was made or read.
+        form: SplineForm,
     },
     /// A curve evaluated outside this crate, such as a curve defined by a law.
     Evaluated {
@@ -64,6 +66,18 @@ pub enum KernelCurve {
         /// The part of the parameter line the curve is limited to.
         subset: Interval,
     },
+}
+
+/// The kernel's stored form of a spline curve.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SplineForm {
+    /// Form 0: open.
+    Open,
+    /// Form 1: closed, its ends meeting.
+    Closed,
+    /// Form 2: periodic, its ends meeting with the same derivative. A clamped spline can
+    /// have this form: it changes how its parameter is treated, not how it is stored.
+    Periodic,
 }
 
 /// A curve the kernel's root finder works on but does not evaluate itself: the evaluation
@@ -86,6 +100,18 @@ pub trait CurveEvaluator: std::fmt::Debug + Send + Sync {
     /// The knots the marching search pulls its steps back to and whether it checks each
     /// step against a cubic, or `None` when it does neither.
     fn seek_knots(&self) -> Option<(Vec<f64>, bool)>;
+    /// The spline approximating the curve, which the kernel's spans of an interpolated curve
+    /// work from (their boxes, cones, turning angles and first parameter guesses), or `None`
+    /// for a curve without one; its spans then answer "not available".
+    fn approximation(&self) -> Option<super::spline_curve::Bs3> {
+        None
+    }
+    /// The curve's discontinuities, as parameter and order (`1` tangent, `2` curvature, `3`
+    /// rate of curvature) in parameter order, which the kernel's spans halve at; `None` where
+    /// the kernel reports an error.
+    fn discontinuities(&self) -> Option<Vec<(f64, u32)>> {
+        Some(Vec::new())
+    }
 }
 
 /// Takes an angle by whole turns into the turn centred on the middle of `subset` (on 0 when
@@ -131,6 +157,30 @@ fn v(a: Vector3) -> [f64; 3] {
 }
 
 impl KernelCurve {
+    /// The spline the kernel's spans of this curve work from: a spline curve's own, an
+    /// evaluated curve's approximation, and `None` for other curves.
+    pub(crate) fn span_spline(&self) -> Option<super::spline_curve::Bs3> {
+        match self {
+            Self::Spline { curve, form, .. } => {
+                let mut b = super::spline_curve::Bs3::from_nurbs(curve);
+                b.periodic = *form == SplineForm::Periodic;
+                Some(b)
+            }
+            Self::Evaluated { curve, .. } => curve.approximation(),
+            _ => None,
+        }
+    }
+
+    /// The discontinuities a span halves at, as [`CurveEvaluator::discontinuities`] gives
+    /// them; `None` where the kernel reports an error.
+    pub(crate) fn span_discontinuities(&self) -> Option<Vec<(f64, u32)>> {
+        match self {
+            Self::Spline { curve, .. } => super::discontinuity::spline_discontinuities(curve),
+            Self::Evaluated { curve, .. } => curve.discontinuities(),
+            _ => Some(Vec::new()),
+        }
+    }
+
     /// The part of the parameter line the curve is limited to.
     pub fn subset(&self) -> &Interval {
         match self {
@@ -153,7 +203,7 @@ impl KernelCurve {
                     Interval::new(-std::f64::consts::PI, std::f64::consts::PI)
                 }
             }
-            Self::Spline { curve, subset } => {
+            Self::Spline { curve, subset, .. } => {
                 if subset.bounds != Bounds::Neither {
                     *subset
                 } else {
@@ -286,6 +336,32 @@ impl KernelCurve {
                 ))
             }
             Self::Spline { .. } | Self::Evaluated { .. } => None,
+        }
+    }
+
+    /// The point at `t` by the kernel's position evaluator (the one a law over a curve reads):
+    /// a straight's and an ellipse's [`Self::eval`]; a spline's point within its knot range
+    /// from [`Self::evaluate`], and outside it the end point carried along the end's first
+    /// derivative, `P(e) + P′(e)·(t − e)`. `None` where the kernel reports an error.
+    pub fn eval_position(&self, t: f64) -> Option<[f64; 3]> {
+        match self {
+            Self::Straight { .. } | Self::Ellipse { .. } => self.eval(t).map(|(p, _)| p),
+            Self::Spline { curve, .. } => {
+                let r = curve.parameter_range();
+                if r.start <= t && t <= r.end {
+                    return self.evaluate(t, 0, 0).map(|d| d.point);
+                }
+                let end = if r.start <= t { r.end } else { r.start };
+                let d = self.evaluate(end, 1, 0)?;
+                let dt = t - end;
+                let d1 = d.derivs[0];
+                Some([
+                    d.point[0] + d1[0] * dt,
+                    d.point[1] + d1[1] * dt,
+                    d.point[2] + d1[2] * dt,
+                ])
+            }
+            Self::Evaluated { curve, .. } => curve.evaluate(t, 0, 0).map(|d| d.point),
         }
     }
 
@@ -574,6 +650,237 @@ impl KernelCurve {
             Self::Evaluated { curve, .. } => curve.evaluate(t, nd, side),
         }
     }
+
+    /// The curvature vector at `t`: the second derivative's part across the tangent, divided
+    /// by the squared speed.
+    ///
+    /// - **Straight:** zero.
+    /// - **Ellipse:** with `a = P′` and `b = P″` (`P″ = −c·M − s·m`),
+    ///   `((a × b) × a) / |a|⁴`, each component divided on its own.
+    /// - **Spline:** with `X = |P′|²` and the unit tangent `t̂`, `k = (t̂ × P″) × t̂`. `X = 0`,
+    ///   a component of `k` outside `±X/D`, or `|k/X|² > 1/D²` (`D = 1/√(3·10²⁰)`) gives
+    ///   `(10¹⁰, 10¹⁰, 10¹⁰)`; otherwise `k/X`. A spline that cannot give two derivatives
+    ///   gives zero. A curve evaluated outside the crate is taken as a spline.
+    pub fn eval_curvature(&self, t: f64) -> [f64; 3] {
+        match self {
+            Self::Straight { .. } => [0.0; 3],
+            Self::Ellipse {
+                normal,
+                major,
+                ratio,
+                ..
+            } => {
+                let Some((_, a)) = self.eval(t) else {
+                    return [0.0; 3];
+                };
+                let (n, m) = (normal, major);
+                let mi = [
+                    (m.z * n.y - m.y * n.z) * ratio,
+                    (m.x * n.z - n.x * m.z) * ratio,
+                    (n.x * m.y - m.x * n.y) * ratio,
+                ];
+                let (s, c) = (t.sin(), t.cos());
+                let b = [
+                    -c * m.x - mi[0] * s,
+                    -c * m.y - mi[1] * s,
+                    -c * m.z - mi[2] * s,
+                ];
+                let l = a[0] * a[0] + a[1] * a[1] + a[2] * a[2];
+                let x = b[2] * a[1] - b[1] * a[2];
+                let y = b[0] * a[2] - b[2] * a[0];
+                let z = b[1] * a[0] - b[0] * a[1];
+                let l2 = l * l;
+                let kx = y * a[2] - z * a[1];
+                let kz = x * a[1] - y * a[0];
+                let ky = z * a[0] - x * a[2];
+                [kx / l2, ky / l2, kz / l2]
+            }
+            Self::Spline { .. } | Self::Evaluated { .. } => {
+                const BIG: f64 = 1e10;
+                let Some(d) = self.evaluate(t, 2, 0) else {
+                    return [0.0; 3];
+                };
+                if d.derivs.len() < 2 {
+                    return [0.0; 3];
+                }
+                let (p1, p2) = (d.derivs[0], d.derivs[1]);
+                let x2 = p1[0] * p1[0] + p1[1] * p1[1] + p1[2] * p1[2];
+                if x2 == 0.0 {
+                    return [BIG; 3];
+                }
+                let l = x2.sqrt();
+                let u = [p1[0] / l, p1[1] / l, p1[2] / l];
+                let cx = u[1] * p2[2] - u[2] * p2[1];
+                let cy = u[2] * p2[0] - u[0] * p2[2];
+                let cz = u[0] * p2[1] - u[1] * p2[0];
+                let k = [
+                    cy * u[2] - cz * u[1],
+                    cz * u[0] - cx * u[2],
+                    cx * u[1] - cy * u[0],
+                ];
+                let d_lim = 1.0 / 3e20_f64.sqrt();
+                let lim = x2 / d_lim;
+                if k.iter().all(|&c| -lim <= c && c <= lim) {
+                    let q = [k[0] / x2, k[1] / x2, k[2] / x2];
+                    if len_sq(q) <= 1.0 / (d_lim * d_lim) {
+                        return q;
+                    }
+                }
+                [BIG; 3]
+            }
+        }
+    }
+
+    /// The unit direction of the curve at `pos`, a point on it, near the parameter `guess`;
+    /// zero where it is not defined. `None` when it cannot be evaluated, for a curve evaluated
+    /// outside the crate, and for a spline
+    /// without a guess.
+    ///
+    /// - **Straight:** its unit direction.
+    /// - **Ellipse:** with the unit major axis `l`, `m = N × l`, `a = (P − C)·l` and
+    ///   `b = (P − C)·m`: zero when `a² + b² < min(resabs², |M|²/100)`, else the unit
+    ///   `(r·a)·m − (b/r)·l`.
+    /// - **Spline:** the unit first derivative at the parameter of the foot of the
+    ///   perpendicular from `pos`, searched from `guess`. On a closed spline limited to part of
+    ///   its range, a parameter outside the part but within resabs of one end of the range
+    ///   moves to the other end when that lies in the part.
+    pub(crate) fn point_direction(&self, pos: [f64; 3], guess: Option<f64>) -> Option<[f64; 3]> {
+        match self {
+            Self::Straight { direction, .. } => Some(v(*direction)),
+            Self::Ellipse {
+                centre,
+                normal,
+                major,
+                ratio,
+                ..
+            } => Some(ellipse_point_direction(
+                [centre.x, centre.y, centre.z],
+                v(*normal),
+                v(*major),
+                *ratio,
+                pos,
+            )),
+            Self::Evaluated { .. } => None,
+            Self::Spline {
+                curve: c,
+                subset,
+                form,
+            } => {
+                let periodic = *form == SplineForm::Periodic;
+                let mut t = super::spline_curve::perp_param(c, pos, guess?, periodic)?;
+                if subset.bounds != Bounds::Neither && c.is_closed() && !c.is_periodic() {
+                    let k = c.knots();
+                    let p = c.degree();
+                    let (lo, hi) = (k[p], k[k.len() - p - 1]);
+                    if !subset.contains(t, RESABS) {
+                        if (t - lo).abs() < RESABS && subset.contains(hi, RESABS) {
+                            t = hi;
+                        } else if (t - hi).abs() < RESABS && subset.contains(lo, RESABS) {
+                            t = lo;
+                        }
+                    }
+                }
+                let e = evaluate_sided(c, t, 1, 0)?;
+                Some(if e.len() < 2 {
+                    [0.0; 3]
+                } else {
+                    normalise(e[1])
+                })
+            }
+        }
+    }
+}
+
+/// The smallest squared distance from an ellipse's axis at which the kernel gives its
+/// direction and curvature at a point: `min(resabs², |M|²/100)`.
+fn ellipse_point_tol(major: [f64; 3]) -> f64 {
+    let major_sq = len_sq(major) * 0.01;
+    if RESABS * RESABS <= major_sq {
+        RESABS * RESABS
+    } else {
+        major_sq
+    }
+}
+
+/// The unit direction of the ellipse (centre `centre`, unit normal `normal`, major vector
+/// `major`, radius ratio `ratio`) at `pos`, a point on it: with the unit major axis `l`,
+/// `m = N × l`, `a = (P − C)·l` and `b = (P − C)·m`, zero when `a² + b²` is under
+/// [`ellipse_point_tol`], else the unit `(r·a)·m − (b/r)·l`.
+pub(crate) fn ellipse_point_direction(
+    centre: [f64; 3],
+    normal: [f64; 3],
+    major: [f64; 3],
+    ratio: f64,
+    pos: [f64; 3],
+) -> [f64; 3] {
+    let d = [pos[0] - centre[0], pos[1] - centre[1], pos[2] - centre[2]];
+    let l = normalise(major);
+    let n = normal;
+    let m = [
+        n[1] * l[2] - n[2] * l[1],
+        n[2] * l[0] - n[0] * l[2],
+        n[0] * l[1] - n[1] * l[0],
+    ];
+    let a = d[1] * l[1] + d[0] * l[0] + d[2] * l[2];
+    let b = m[1] * d[1] + m[0] * d[0] + m[2] * d[2];
+    let tol = ellipse_point_tol(major);
+    let r2 = b * b + a * a;
+    if tol <= r2 {
+        let b = b / ratio;
+        let a = ratio * a;
+        normalise([
+            a * m[0] - b * l[0],
+            a * m[1] - b * l[1],
+            a * m[2] - b * l[2],
+        ])
+    } else {
+        [0.0; 3]
+    }
+}
+
+/// The curvature vector of the ellipse (as in [`ellipse_point_direction`]) at `pos`, a point
+/// on it. With `L = |M|`, `l = M/L`, `m = N × l`, `a = (P − C)·l`, `b = (P − C)·m`: zero when
+/// `a² + b²` is under [`ellipse_point_tol`]; otherwise, with `a′ = a/L`, `b′ = b/(L·r)`,
+/// `A = a′·L·r`, `B = b′·L`, the curvature `k = −L·(L·r)·(b′² + a′²) / (B² + A²)²` and the
+/// vector `(k·A)·l + (k·B)·m`.
+pub(crate) fn ellipse_point_curvature(
+    centre: [f64; 3],
+    normal: [f64; 3],
+    major: [f64; 3],
+    ratio: f64,
+    pos: [f64; 3],
+) -> [f64; 3] {
+    let d = [pos[0] - centre[0], pos[1] - centre[1], pos[2] - centre[2]];
+    let big = len_sq(major).sqrt();
+    let minor = big * ratio;
+    let l = [major[0] / big, major[1] / big, major[2] / big];
+    let n = normal;
+    let m = [
+        n[1] * l[2] - n[2] * l[1],
+        n[2] * l[0] - n[0] * l[2],
+        n[0] * l[1] - n[1] * l[0],
+    ];
+    let a = l[1] * d[1] + l[0] * d[0] + l[2] * d[2];
+    let b = m[1] * d[1] + m[0] * d[0] + m[2] * d[2];
+    let tol = ellipse_point_tol(major);
+    let r2 = b * b + a * a;
+    if tol > r2 {
+        return [0.0; 3];
+    }
+    let a = a / big;
+    let b = b / minor;
+    let q = b * b + a * a;
+    let bb = b * big;
+    let aa = a * minor;
+    let den = bb * bb + aa * aa;
+    let k = (-big * minor) * q / (den * den);
+    let ka = k * aa;
+    let kb = k * bb;
+    [
+        ka * l[0] + kb * m[0],
+        ka * l[1] + kb * m[1],
+        ka * l[2] + kb * m[2],
+    ]
 }
 
 #[cfg(test)]
@@ -683,9 +990,33 @@ mod tests {
         let d = KernelCurve::Spline {
             curve: c,
             subset: Interval::unbounded(),
+            form: SplineForm::Open,
         }
         .evaluate(0.3, 1, 0)
         .unwrap();
         assert!(close(d.point, g[0]) && close(d.derivs[0], g[1]));
+    }
+
+    #[test]
+    fn a_spline_direction_is_its_unit_tangent_at_the_foot() {
+        let pts = [
+            (0.0, 0.0, 0.0),
+            (1.0, 2.0, 0.5),
+            (2.5, -1.0, 1.0),
+            (3.0, 0.3, -0.7),
+        ]
+        .map(|(x, y, z)| Point3::new(x, y, z));
+        let k = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+        let c = NurbsCurve::create_non_rational(&pts, 3, &k, false).unwrap();
+        let s = KernelCurve::Spline {
+            curve: c,
+            subset: Interval::unbounded(),
+            form: SplineForm::Open,
+        };
+        let e = s.evaluate(0.6, 1, 0).unwrap();
+        let want = normalise(e.derivs[0]);
+        let got = s.point_direction(e.point, Some(0.55)).unwrap();
+        assert!(close(got, want));
+        assert_eq!(s.point_direction(e.point, None), None);
     }
 }

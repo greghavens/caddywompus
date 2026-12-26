@@ -4,6 +4,7 @@
 pub mod boost;
 pub mod fdx;
 pub mod geolocation;
+pub mod physical_material;
 pub mod pmi;
 pub mod processor;
 pub mod proto;

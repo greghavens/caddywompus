@@ -249,6 +249,8 @@ pub fn parts_from(
                 coedge: None,
                 convexity: cw_topology::convexity::EdgeConvexity::Unknown,
                 tolerance: None,
+                stored_parameters: None,
+                stored_discontinuities: None,
             })
             .collect(),
         coedges: coedges
@@ -268,12 +270,14 @@ pub fn parts_from(
                 surface: surf.clone(),
                 shell: ShellId::new(*s),
                 loops: ls.iter().map(|l| LoopId::new(*l)).collect(),
+                stored_loop_order: Vec::new(),
                 reversed: false,
                 sides: if shells.get(*s as usize).is_some_and(|sh| sh.2) {
                     cw_topology::FaceSides::Single
                 } else {
                     cw_topology::FaceSides::Sheet
                 },
+                stored_blend: None,
             })
             .collect(),
         shells: shells

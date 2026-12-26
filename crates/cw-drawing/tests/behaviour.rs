@@ -240,7 +240,7 @@ fn image_default_size_rule() {
 }
 
 #[test]
-fn dwg_export_is_not_implemented_here() {
+fn dwg_export_needs_a_dwg_writer() {
     let dir = scratch("dwg");
     let d = iso();
     let mut o = d
@@ -251,7 +251,8 @@ fn dwg_export_is_not_implemented_here() {
     let e = d
         .execute_export(Some(&DrawingExportOptions::Dwg(o)))
         .unwrap_err();
-    assert_eq!(e.code(), ErrorCode::OperationFailed);
+    assert_eq!(e.code(), ErrorCode::BadApiCallError);
+    assert!(!dir.join("a.dwg").exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
 

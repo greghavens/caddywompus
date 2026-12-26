@@ -126,3 +126,142 @@ fn corpus_bodies_build() {
     );
     assert!(built > 0);
 }
+
+/// Every closed body of the corpus facets to a closed, consistently oriented mesh: after
+/// welding, every edge of the mesh is used as often in one direction as in the other.
+/// (An edge stroked with a single midpoint leaves a sliver between chord and curve in
+/// both faces it bounds; the two slivers are the same three points with opposite
+/// windings, so that chord is used twice each way. The mesh still closes.)
+#[test]
+fn corpus_closed_bodies_facet_watertight() {
+    use cw_translators::atf::settings::TessellationSettings;
+    use cw_translators::tess::{tessellate_body, welded};
+    use std::collections::HashMap;
+
+    let settings = TessellationSettings::default();
+    let mut faceted = 0usize;
+    let mut open: Vec<String> = Vec::new();
+    for path in samples() {
+        let bytes = fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let archive =
+            cw_zip::ZipArchive::new(&bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        for entry in archive.entries() {
+            let Some(name) = entry.name() else { continue };
+            if !(name.ends_with(".smb") || name.ends_with(".smbh")) {
+                continue;
+            }
+            let label = format!(
+                "{}:{name}",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            );
+            let data = archive
+                .read(entry)
+                .unwrap_or_else(|e| panic!("{label}: {e}"));
+            let Ok(decoded) = acis::decode(&data) else {
+                continue;
+            };
+            for (k, x) in acis::exchange_bodies(&decoded).into_iter().enumerate() {
+                let Ok(x) = x else { continue };
+                if x.lumps.is_empty() || !x.is_solid() {
+                    continue;
+                }
+                let Ok(body) = acis::to_body(&x) else {
+                    continue;
+                };
+                let mesh = match tessellate_body(&body, &settings) {
+                    Ok(m) => welded(&m),
+                    Err(e) => {
+                        open.push(format!("{label}#{k}: facet: {e}"));
+                        continue;
+                    }
+                };
+                faceted += 1;
+                let mut uses: HashMap<(u32, u32), i32> = HashMap::new();
+                for t in &mesh.triangles {
+                    for i in 0..3 {
+                        let (a, b) = (t[i], t[(i + 1) % 3]);
+                        *uses.entry((a, b)).or_default() += 1;
+                    }
+                }
+                let bad = uses
+                    .iter()
+                    .filter(|((a, b), n)| uses.get(&(*b, *a)) != Some(*n))
+                    .count();
+                if bad > 0 || mesh.triangles.is_empty() {
+                    open.push(format!(
+                        "{label}#{k}: {bad} unmatched half-edges of {}",
+                        uses.len()
+                    ));
+                }
+            }
+        }
+    }
+    println!("closed bodies faceted: {faceted}");
+    println!("not watertight: {}", open.len());
+    for f in open.iter().take(400) {
+        println!("OPEN {f}");
+    }
+    assert!(faceted > 0);
+    assert!(open.is_empty(), "{} meshes are not watertight", open.len());
+}
+
+/// Every spline edge read from the corpus carries its stored discontinuity list, which the
+/// faceter splits the edge at. The list is the stored curve's own: for the fitted splines
+/// that stand for intersection curves it often differs from what the spline's knots
+/// show (a fit's interior knots are not breaks in the true curve), so at least one must
+/// differ, or the stored list would be adding nothing.
+#[test]
+fn corpus_spline_edges_carry_stored_discontinuities() {
+    use cw_brep::facet::discontinuity::discontinuities;
+    let (mut carried, mut missing, mut differ) = (0usize, Vec::new(), 0usize);
+    for path in samples() {
+        let bytes = fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let archive =
+            cw_zip::ZipArchive::new(&bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        for entry in archive.entries() {
+            let Some(name) = entry.name() else { continue };
+            if !(name.ends_with(".smb") || name.ends_with(".smbh")) {
+                continue;
+            }
+            let data = archive
+                .read(entry)
+                .unwrap_or_else(|e| panic!("{}:{name}: {e}", path.display()))
+                .into_owned();
+            let Ok(bodies) = acis::read_bodies(&data) else {
+                continue;
+            };
+            for body in &bodies {
+                let topo = body.topology();
+                for id in body.edges() {
+                    let edge = topo.edge(id).expect("edge");
+                    let Some(curve @ cw_geom::Curve3D::Nurbs(_)) = &edge.curve else {
+                        continue;
+                    };
+                    let Some(stored) = &edge.stored_discontinuities else {
+                        missing.push(format!(
+                            "{}:{name}",
+                            path.file_name().unwrap_or_default().to_string_lossy()
+                        ));
+                        continue;
+                    };
+                    carried += 1;
+                    let computed = discontinuities(curve);
+                    let same = stored.len() == computed.len()
+                        && stored.iter().zip(&computed).all(|(&(t, o), d)| {
+                            (t - d.parameter).abs() < 1e-9 && i32::from(o) == d.order
+                        });
+                    if !same {
+                        differ += 1;
+                    }
+                }
+            }
+        }
+    }
+    println!("spline edges {carried}, stored list differs from the knots on {differ}");
+    assert!(
+        missing.is_empty(),
+        "spline edges without a stored list: {missing:?}"
+    );
+    assert!(carried > 0, "the corpus holds no spline edges");
+    assert!(differ > 0, "no stored list differs from the spline's knots");
+}

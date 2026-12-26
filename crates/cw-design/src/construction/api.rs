@@ -157,6 +157,21 @@ impl Design {
         Ok(k.index())
     }
 
+    /// Whether a construction handle names a user plane placed along a path (its
+    /// `creationType` is 6 or 15); origin planes and every other plane are not.
+    ///
+    /// # Errors
+    /// As [`Design::construction_definition`].
+    pub(crate) fn plane_along_path(&self, k: &ConstructionKey) -> DesignResult<bool> {
+        Ok(match self.user_index(k)? {
+            None => false,
+            Some(i) => matches!(
+                self.record(i)?.definition,
+                Definition::Plane(PlaneDef::Path { .. })
+            ),
+        })
+    }
+
     pub(super) fn record(&self, index: u64) -> DesignResult<&ConstructionRecord> {
         self.state
             .construction

@@ -32,10 +32,14 @@ pub(crate) mod grip_rows;
 #[allow(dead_code)]
 pub(crate) mod grip_walker;
 #[allow(dead_code)]
+pub(crate) mod irregular;
+#[allow(dead_code)]
 pub(crate) mod knots;
 pub mod limit;
 pub mod manager;
 pub mod ops;
+#[allow(dead_code)]
+pub(crate) mod patch;
 #[allow(dead_code)]
 pub(crate) mod refine;
 pub(crate) mod refiner;

@@ -1018,10 +1018,16 @@ fn side_faces(frame: &Frame, group: &SideGroup) -> Result<Vec<PFace>, BRepError>
                 .fold((f64::INFINITY, f64::NEG_INFINITY), |acc, p| {
                     (acc.0.min(p.1), acc.1.max(p.1))
                 });
+            // Intervening slab boundaries can subdivide the two vertical
+            // edges of a complete band. Only the rims survive on the cylinder.
             smax - smin >= TAU - 1e-9
-                && pts
-                    .iter()
-                    .all(|p| (p.1 - hmin).abs() <= TOL || (p.1 - hmax).abs() <= TOL)
+                && region[0].iter().all(|edge| {
+                    let (a, b) = (edge.start(), edge.end());
+                    let on_boundary = |u: f64, v: f64, low: f64, high: f64| {
+                        (u - v).abs() <= TOL && ((u - low).abs() <= TOL || (u - high).abs() <= TOL)
+                    };
+                    on_boundary(a.0, b.0, smin, smax) || on_boundary(a.1, b.1, hmin, hmax)
+                })
         };
         if full_ring {
             // A whole band: its two rims as loops, no seam (the cylinder is periodic).
@@ -1547,6 +1553,27 @@ fn merge_two_edge_vertices(faces: &mut [PFace], frame: &Frame) {
             })
             .map(|(v, _)| *v)
             .collect();
+        // Collapse the same independent set on both faces of an edge.
+        // Otherwise one loop can close into a circle while its neighbour
+        // still needs two arcs at the seam of a partial cylindrical wall.
+        let mut removable = removable;
+        removable.sort_unstable();
+        let mut blocked = vec![false; points.len()];
+        removable.retain(|&v| {
+            if blocked[v] {
+                return false;
+            }
+            let other = |key: EdgeKey| if key.lo == v { key.hi } else { key.lo };
+            let edges = &at[&v];
+            let a = other(edges[0].0);
+            let b = other(edges[1].0);
+            if a == b && at[&a].len() > 2 {
+                return false;
+            }
+            blocked[a] = true;
+            blocked[b] = true;
+            true
+        });
         if removable.is_empty() {
             return;
         }

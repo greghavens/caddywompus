@@ -52,6 +52,25 @@ pub fn evaluate_sided(
     Some(Bs3::from_nurbs(c).evaluate_sided(t, order, side))
 }
 
+/// [`evaluate`] for a spline of the kernel's form 2 (`periodic`) as well: its parameter is
+/// taken into the range by whole periods first, as [`Bs3::evaluate_sided`] does it.
+fn eval_form(
+    c: &NurbsCurve<Point3>,
+    t: f64,
+    order: usize,
+    periodic: bool,
+) -> Option<Vec<[f64; 3]>> {
+    if !periodic {
+        return evaluate(c, t, order);
+    }
+    if c.is_periodic() {
+        return None;
+    }
+    let mut b = Bs3::from_nurbs(c);
+    b.periodic = true;
+    Some(b.evaluate_sided(t, order, 0))
+}
+
 /// The parameter at which the kernel evaluates a periodic spline over `[a, b]` asked for at
 /// `t` from `side`: first taken by whole periods into the range moved `1e-10` up (looking
 /// from below) or down (looking from above), only when outside it and open at its upper end;
@@ -88,6 +107,138 @@ fn periodic_parameter(a: f64, b: f64, t: f64, side: i8) -> f64 {
     x
 }
 
+/// How the Newton search for the foot of a perpendicular ended.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum PerpNewton {
+    /// The search met its tolerance, or a clamped step stayed where it was, at this parameter.
+    Done(f64),
+    /// Twenty steps did not settle; this is where the last one ended.
+    Exhausted(f64),
+}
+
+/// The kernel's Newton search for the parameter of the foot of the perpendicular from `pos`
+/// to the non-periodic curve `c`, starting at `guess`. `None` when the curve cannot be
+/// evaluated.
+///
+/// Each step evaluates `P₀`, `P′` and `P″`, and stops when the distance along the unit
+/// tangent, `g = t̂·(pos − P₀)`, is under `resabs/1000`. Otherwise, with `L = |P′|²` and
+/// `P″` less its part along `P′`, the step is `(pos − P₀)·P′ / (L − (pos − P₀)·P″)`, the
+/// divisor kept at least `L/10` in size with its sign. A step that turns back against the
+/// previous one by more than half of it is replaced by minus half the previous step; else
+/// if `|g|` grew, the previous step is undone and half of it taken, measured from the parameter before it.
+/// A parameter past the end of the range is clamped to it, and the search ends at the base
+/// of the step when that is already the end, unless the curve is periodic: stored that way,
+/// or `periodic` (the kernel's form 2 on a clamped spline).
+pub(crate) fn perp_newton(
+    c: &NurbsCurve<Point3>,
+    pos: [f64; 3],
+    guess: f64,
+    periodic: bool,
+) -> Option<PerpNewton> {
+    let k = c.knots();
+    let p = c.degree();
+    let (lo, hi) = (k[p], k[k.len() - p - 1]);
+    let tol = RESABS * 1e-3;
+    let mut g_prev: f64 = 1.0 / RESNOR;
+    let mut prev: f64 = 0.0;
+    let mut t = guess;
+    for i in 0..20 {
+        let e = eval_form(c, t, 2, periodic)?;
+        let (p0, d1, mut d2) = (e[0], e[1], e[2]);
+        let (dx, dy, dz) = (pos[0] - p0[0], pos[1] - p0[1], pos[2] - p0[2]);
+        let u = normalise(d1);
+        let g = u[1] * dy + u[0] * dx + u[2] * dz;
+        if tol > g.abs() {
+            return Some(PerpNewton::Done(t));
+        }
+        let l = d1[1] * d1[1] + d1[0] * d1[0] + d1[2] * d1[2];
+        let dd = d2[1] * d1[1] + d2[0] * d1[0] + d2[2] * d1[2];
+        d2 = [
+            d2[0] - (d1[0] * dd) / l,
+            d2[1] - (d1[1] * dd) / l,
+            d2[2] - (d1[2] * dd) / l,
+        ];
+        let s = dx * d2[0] + dy * d2[1] + dz * d2[2];
+        let mut den = l - s;
+        let m = l * 0.1;
+        if m > den.abs() {
+            den = if 0.0 > den { l * -0.1 } else { m };
+        }
+        let step = (dx * d1[0] + dy * d1[1] + dz * d1[2]) / den;
+        // The base the step is taken from: the previous parameter, or the one before it
+        // when the last step is undone.
+        let (base, mut next) =
+            if i != 0 && (0.0 > step) != (0.0 > prev) && step.abs() > prev.abs() * 0.5 {
+                (t, prev * -0.5 + t)
+            } else if g.abs() > g_prev.abs() {
+                let b = t - prev;
+                (b, prev * 0.5 + b)
+            } else {
+                (t, step + t)
+            };
+        if !(c.is_periodic() || periodic) {
+            if lo > next {
+                if base == lo {
+                    return Some(PerpNewton::Done(base));
+                }
+                next = lo;
+            } else if next > hi {
+                if base == hi {
+                    return Some(PerpNewton::Done(base));
+                }
+                next = hi;
+            }
+        }
+        prev = next - base;
+        t = next;
+        g_prev = g;
+    }
+    Some(PerpNewton::Exhausted(t))
+}
+
+/// The kernel's parameter of the foot of the perpendicular from `pos` to the non-periodic
+/// curve `c`, searched from `guess`. When the Newton search does not settle in twenty steps,
+/// the kernel's minimiser looks for the least `|C(x) − pos|²` over the range, from its middle
+/// with a step of a tenth of its length; its answer is taken when the distance along the
+/// tangent there is under `resabs/1000`, else the Newton search's last parameter. `None` when
+/// the curve cannot be evaluated. `periodic` as for [`perp_newton`].
+pub(crate) fn perp_param(
+    c: &NurbsCurve<Point3>,
+    pos: [f64; 3],
+    guess: f64,
+    periodic: bool,
+) -> Option<f64> {
+    let t = match perp_newton(c, pos, guess, periodic)? {
+        PerpNewton::Done(t) => return Some(t),
+        PerpNewton::Exhausted(t) => t,
+    };
+    let k = c.knots();
+    let p = c.degree();
+    let (lo, hi) = (k[p], k[k.len() - p - 1]);
+    let dist = |x: &[f64]| {
+        eval_form(c, x[0], 0, periodic).map_or(f64::NAN, |e| {
+            let d = [e[0][0] - pos[0], e[0][1] - pos[1], e[0][2] - pos[2]];
+            d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
+        })
+    };
+    let inside = |x: &[f64]| f64::from(u8::from(lo <= x[0] && hi >= x[0]));
+    let mid = Interval::new(lo, hi).mid_pt();
+    let len = hi - lo;
+    let found = super::nmin::nmin(
+        dist,
+        inside,
+        &[mid],
+        &[len / 10.0],
+        0.0,
+        super::nmin::NminLimits::default(),
+    );
+    let tf = found.x[0];
+    let e = eval_form(c, tf, 1, periodic)?;
+    let u = normalise(e[1]);
+    let g = (pos[1] - e[0][1]) * u[1] + (pos[0] - e[0][0]) * u[0] + (pos[2] - e[0][2]) * u[2];
+    Some(if RESABS * 1e-3 > g.abs() { tf } else { t })
+}
+
 /// The kernel's turning angle of a spline over `range`: the angles between successive legs of
 /// the control polygon of the curve cut to `range`, summed. As the kernel walks it, the
 /// first leg runs from the first control point to the second and each later leg from the
@@ -105,6 +256,13 @@ pub fn turning_angle(curve: &super::curve::KernelCurve, range: &super::interval:
         .iter()
         .map(|p| [p.x, p.y, p.z])
         .collect();
+    polygon_angle(&pts)
+}
+
+/// The kernel's `bs3_curve_angle` over a control polygon: the angles between successive
+/// legs, summed, the first leg from the first point to the second and each later leg from
+/// the point the previous leg started after to the next point.
+fn polygon_angle(pts: &[[f64; 3]]) -> f64 {
     if pts.len() < 2 {
         return 0.0;
     }
@@ -191,16 +349,26 @@ pub fn pull_back_to_knot(
 /// converted curve is not.
 pub fn control_box(c: &NurbsCurve<Point3>, tol: f64) -> Bbox {
     let rational = c.is_rational();
-    let hw = c.homogeneous_points();
+    let pts: Vec<[f64; 3]> = c
+        .homogeneous_points()
+        .iter()
+        .map(|q| {
+            if rational {
+                let inv = 1.0 / q[3];
+                [q[0] * inv, q[1] * inv, q[2] * inv]
+            } else {
+                [q[0], q[1], q[2]]
+            }
+        })
+        .collect();
+    points_box(&pts, tol)
+}
+
+/// The box of stored control points, folded as [`control_box`] describes, grown by `tol`.
+fn points_box(pts: &[[f64; 3]], tol: f64) -> Bbox {
     let mut lo = [0.0; 3];
     let mut hi = [0.0; 3];
-    for (k, q) in hw.iter().enumerate() {
-        let p = if rational {
-            let inv = 1.0 / q[3];
-            [q[0] * inv, q[1] * inv, q[2] * inv]
-        } else {
-            [q[0], q[1], q[2]]
-        };
+    for (k, &p) in pts.iter().enumerate() {
         if k == 0 {
             lo = p;
             hi = p;
@@ -217,6 +385,18 @@ pub fn control_box(c: &NurbsCurve<Point3>, tol: f64) -> Bbox {
     )
 }
 
+/// The kernel's tangent cone of a spline piece: its axis and half-angle, and whether every
+/// control point lies together (`degenerate`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PieceCone {
+    /// The axis.
+    pub axis: [f64; 3],
+    /// The half-angle.
+    pub angle: f64,
+    /// Whether all the control points coincide.
+    pub degenerate: bool,
+}
+
 /// A spline curve as the kernel holds it: unweighted control points with their weights
 /// beside them (none for a polynomial curve), its knots and its degree.
 #[derive(Clone, Debug, PartialEq)]
@@ -229,13 +409,203 @@ pub struct Bs3 {
     pub points: Vec<[f64; 3]>,
     /// The weights, for a rational curve.
     pub weights: Option<Vec<f64>>,
-    /// Whether the curve is periodic (the kernel's form 2): an unclamped spline over
-    /// `[knots[degree], knots[points.len()]]` whose last control points repeat its first.
-    /// Only evaluation handles a periodic curve so far.
+    /// Whether the curve has the kernel's form 2 (periodic) over
+    /// `[knots[degree], knots[points.len()]]`, whatever its knots: evaluation takes the
+    /// parameter into that range by whole periods, and lengths count whole periods.
     pub periodic: bool,
 }
 
 impl Bs3 {
+    /// The kernel's box of the spline (`bs3_curve_box`): its stored control points,
+    /// unweighted, grown by `tol` (see [`control_box`]).
+    pub fn control_box(&self, tol: f64) -> Bbox {
+        points_box(&self.points, tol)
+    }
+
+    /// The kernel's tangent cone of the spline (`bs3_curve_tangent_cone`), from its stored
+    /// control polygon. A periodic spline gets the X axis and half-angle π.
+    ///
+    /// Otherwise the start direction is the unit vector from the first control point to the
+    /// first one apart from it (`i` its index), and the end direction the unit vector to the
+    /// last point from the last one apart from it (`j`). With every point together the cone is
+    /// degenerate: the X axis, half-angle 0. The axis is the unit vector of the sum of the
+    /// two directions; where that vanishes, the X axis with half-angle π. The half-angle is π
+    /// when the chord from the first point to the last, or the start direction, does not point
+    /// strictly along the axis; else the arc cosine of the least cosine with the axis among
+    /// the start direction and, unless `lower` asks only for that or the start direction runs
+    /// to the last point, the legs from point `i` up to point `j` — any leg not strictly along
+    /// the axis giving π.
+    pub fn tangent_cone(&self, lower: bool) -> PieceCone {
+        const X: [f64; 3] = [1.0, 0.0, 0.0];
+        let pi = std::f64::consts::PI;
+        let degenerate = PieceCone {
+            axis: X,
+            angle: 0.0,
+            degenerate: true,
+        };
+        let wide = |axis| PieceCone {
+            axis,
+            angle: pi,
+            degenerate: false,
+        };
+        if self.periodic {
+            return wide(X);
+        }
+        let p = &self.points;
+        let n = p.len();
+        if n < 2 {
+            return degenerate;
+        }
+        let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        let mut i = 1;
+        let start = loop {
+            let u = normalise(sub(p[i], p[0]));
+            if u != [0.0; 3] {
+                break u;
+            }
+            if i == n - 1 {
+                return degenerate;
+            }
+            i += 1;
+        };
+        let last = p[n - 1];
+        let mut j = n - 2;
+        let end = loop {
+            let u = normalise(sub(last, p[j]));
+            if u != [0.0; 3] {
+                break u;
+            }
+            if j == 0 {
+                return degenerate;
+            }
+            j -= 1;
+        };
+        let a = normalise([end[0] + start[0], end[1] + start[1], end[2] + start[2]]);
+        if super::cvec::is_zero(a, 0.0) {
+            return wide(X);
+        }
+        let d = sub(last, p[0]);
+        let chord = (d[1] * a[1] + d[0] * a[0]) + d[2] * a[2];
+        if 0.0 >= chord {
+            return wide(a);
+        }
+        let first = (a[1] * start[1] + a[0] * start[0]) + a[2] * start[2];
+        if 0.0 >= first {
+            return wide(a);
+        }
+        let mut m = minsd(first, 1.0);
+        if !lower && i != n - 1 {
+            let mut prev = p[i];
+            for &q in p.iter().take(j + 1).skip(i + 1) {
+                let u = normalise(sub(q, prev));
+                let c = (u[0] * a[0] + u[1] * a[1]) + u[2] * a[2];
+                if 0.0 >= c {
+                    return wide(a);
+                }
+                m = minsd(c, m);
+                prev = q;
+            }
+        }
+        let angle = if m > 1.0 {
+            0.0
+        } else if -1.0 > m {
+            pi
+        } else {
+            m.acos()
+        };
+        PieceCone {
+            axis: a,
+            angle,
+            degenerate: false,
+        }
+    }
+
+    /// The kernel's first guess at the parameter of the spline point nearest `x`
+    /// (`bs3_curve_estimate_param`), from the control polygon.
+    ///
+    /// Each control point stands for its Greville parameter (the mean of the `p` knots
+    /// `U[j+1..=j+p]`), summed from the top down: the kernel starts at the control point's own
+    /// knot record, which carries `U[j+p]`, and walks back through the earlier records. A
+    /// control point within the absolute resolution of `x` (the kernel's test for a 3D spline;
+    /// 2D splines use a normal-resolution test instead) gives its parameter at once. Otherwise
+    /// the nearest of the control points and of
+    /// the legs whose foot of the perpendicular from `x` falls within them (legs shorter than
+    /// the machine resolution skipped) wins, a point winning ties against a leg; a leg's
+    /// parameter is interpolated between its ends' by where the foot falls.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)] // The kernel's NaN outcome.
+    pub fn estimate_param(&self, x: [f64; 3]) -> f64 {
+        let p = self.degree;
+        let u = &self.knots;
+        let g = |j: usize| {
+            let mut s = u[j + p];
+            for k in 1..p {
+                s += u[j + p - k];
+            }
+            s / p as f64
+        };
+        let pts = &self.points;
+        let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        let tol2 = RESABS * RESABS;
+        let mut best = super::cvec::len_sq(sub(x, pts[0]));
+        if tol2 > best {
+            return g(0);
+        }
+        let (mut node, mut on_node, mut along, mut leg) = (0, true, 0.0, 0.0);
+        for q in 1..pts.len() {
+            let v = sub(x, pts[q]);
+            let vp = sub(x, pts[q - 1]);
+            let dq = super::cvec::len_sq(v);
+            if tol2 > dq {
+                return g(q);
+            }
+            let e = sub(pts[q - 1], pts[q]);
+            let l2 = super::cvec::len_sq(e);
+            if RESMCH * RESMCH > l2 {
+                continue;
+            }
+            let c = [
+                v[2] * vp[1] - v[1] * vp[2],
+                v[0] * vp[2] - v[2] * vp[0],
+                v[1] * vp[0] - v[0] * vp[1],
+            ];
+            let cr = super::cvec::len_sq(c) / l2;
+            let a = (e[1] * v[1] + e[0] * v[0]) + e[2] * v[2];
+            if best > cr && l2 > 0.0 {
+                let b = (e[1] * vp[1] + e[0] * vp[0]) + e[2] * vp[2];
+                if !(0.0 < b) && !b.is_nan() && a >= 0.0 {
+                    best = cr;
+                    node = q;
+                    along = a;
+                    leg = l2;
+                    on_node = false;
+                }
+            }
+            if best > dq {
+                best = dq;
+                node = q;
+                on_node = true;
+            }
+        }
+        if on_node || !(leg > RESMCH) {
+            return g(node);
+        }
+        let f = along / leg;
+        if 0.0 >= f {
+            return g(node);
+        }
+        if f >= 1.0 {
+            return g(node - 1);
+        }
+        let near = g(node) * (1.0 - f);
+        g(node - 1) * f + near
+    }
+
+    /// The kernel's turning angle of the spline (`bs3_curve_angle`), from its control
+    /// polygon as stored (unweighted).
+    pub fn angle(&self) -> f64 {
+        polygon_angle(&self.points)
+    }
+
     /// The kernel's copy of a curve: each control point taken back from its weighted form as
     /// `Pw·(1/w)`.
     pub fn from_nurbs(c: &NurbsCurve<Point3>) -> Self {
@@ -277,6 +647,15 @@ impl Bs3 {
             t
         };
         let i = kernel_span(kn, p, n, t, side);
+        self.evaluate_in_span(i, t, order)
+    }
+
+    /// The point and derivatives up to `order` at `t` on the span `[knots[i], knots[i + 1]]`,
+    /// whichever span `t` lies in: steps 2 to 5 of the module's evaluation, with the span
+    /// given rather than chosen.
+    pub(crate) fn evaluate_in_span(&self, i: usize, t: f64, order: usize) -> Vec<[f64; 3]> {
+        let p = self.degree;
+        let kn = &self.knots[..];
         let rational = self.weights.is_some();
         let (t0, t1) = (kn[i], kn[i + 1]);
         let backwards = t1 - t < t - t0;
@@ -451,7 +830,12 @@ impl Bs3 {
             q.push(pt);
             qw.push(wv);
         }
+        // Point `i` of the curve becomes point `i + blend`; when nothing is blended at a knot
+        // of multiplicity `p`, the first of these is the last point already kept.
         for i in k - s..np {
+            if i + blend < q.len() {
+                continue;
+            }
             q.push(self.points[i]);
             qw.push(wt(i));
         }
@@ -845,6 +1229,23 @@ impl Bs3 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn estimate_param_follows_the_control_polygon() {
+        // A straight degree-1 spline through (0,0,0), (1,0,0), (3,0,0): Greville parameters
+        // are the knots 0, 1, 3, and the estimate interpolates along the nearest leg.
+        let c = super::Bs3 {
+            degree: 1,
+            knots: vec![0.0, 0.0, 1.0, 3.0, 3.0],
+            points: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [3.0, 0.0, 0.0]],
+            weights: None,
+            periodic: false,
+        };
+        assert_eq!(c.estimate_param([1.0, 0.0, 0.0]), 1.0);
+        assert_eq!(c.estimate_param([2.0, 0.5, 0.0]), 2.0);
+        assert_eq!(c.estimate_param([0.5, -0.25, 0.0]), 0.5);
+        assert_eq!(c.estimate_param([-1.0, 0.0, 0.0]), 0.0);
+    }
+
     use super::*;
 
     fn net() -> Vec<Point3> {
@@ -873,6 +1274,76 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The turning angle of a stored polygon: legs P1−P0, P2−P0, P3−P2, … with the angles
+    /// between successive legs summed.
+    #[test]
+    fn turning_angle_of_the_stored_polygon() {
+        let square = Bs3 {
+            degree: 3,
+            knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            points: vec![[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 2.0, 0.0]],
+            weights: None,
+            periodic: false,
+        };
+        let quarter = std::f64::consts::FRAC_PI_4;
+        assert!((square.angle() - 2.0 * quarter).abs() < 1e-15);
+        let line = Bs3 {
+            points: vec![[0.0; 3], [1.0, 0.0, 0.0]],
+            knots: vec![0.0, 0.0, 1.0, 1.0],
+            degree: 1,
+            ..square.clone()
+        };
+        assert_eq!(line.angle(), 0.0);
+        let b = square.control_box(0.5);
+        assert_eq!((b.lo, b.hi), ([-0.5, -0.5, -0.5], [1.5, 2.5, 0.5]));
+    }
+
+    /// The cone axis bisects the start and end directions; the half-angle takes in the inner
+    /// legs only for the upper use, and a leg not along the axis widens it to π.
+    #[test]
+    fn tangent_cone_of_the_stored_polygon() {
+        let mk = |points: Vec<[f64; 3]>| Bs3 {
+            degree: points.len() - 1,
+            knots: [vec![0.0; points.len()], vec![1.0; points.len()]].concat(),
+            points,
+            weights: None,
+            periodic: false,
+        };
+        let zig = mk(vec![
+            [0.0; 3],
+            [1.0, 0.0, 0.0],
+            [1.2, 0.9, 0.0],
+            [1.0, 2.0, 0.0],
+        ]);
+        let lower = zig.tangent_cone(true);
+        let end = normalise([-0.2, 1.1, 0.0]);
+        let a = normalise([end[0] + 1.0, end[1], end[2]]);
+        assert_eq!(lower.axis, a);
+        assert_eq!(lower.angle, a[0].acos());
+        let upper = zig.tangent_cone(false);
+        let leg = normalise([0.2, 0.9, 0.0]);
+        let c = (leg[0] * a[0] + leg[1] * a[1]) + leg[2] * a[2];
+        assert_eq!(upper.angle, c.min(a[0]).acos());
+        let back = mk(vec![
+            [0.0; 3],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ]);
+        assert_eq!(back.tangent_cone(false).angle, std::f64::consts::PI);
+        let diag = normalise([1.0, 1.0, 0.0]);
+        assert_eq!(back.tangent_cone(true).angle, diag[0].acos());
+        let dot = mk(vec![[2.0, 1.0, 0.0]; 3]);
+        assert!(dot.tangent_cone(false).degenerate);
+        let u = mk(vec![
+            [0.0; 3],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ]);
+        assert_eq!(u.tangent_cone(true).angle, std::f64::consts::PI);
     }
 
     /// The kernel builds a curve's knot records from its knot array sharing a record only
@@ -930,6 +1401,24 @@ mod tests {
         let k = [0.0, 0.0, 0.0, 0.0, 0.25, 0.6, 0.6, 1.7, 1.7, 1.7, 1.7];
         let c = NurbsCurve::create_non_rational(&pts, 3, &k, false).unwrap();
         assert_eq!(Bs3::from_nurbs(&c).spans().len(), 3);
+    }
+
+    #[test]
+    fn the_perpendicular_search_finds_a_point_on_the_curve() {
+        let k = [0.0, 0.0, 0.0, 0.0, 0.25, 0.6, 1.7, 1.7, 1.7, 1.7];
+        let c = NurbsCurve::create_non_rational(&net(), 3, &k, false).unwrap();
+        let p = evaluate(&c, 0.37, 0).unwrap()[0];
+        let PerpNewton::Done(t) = perp_newton(&c, p, 0.3, false).unwrap() else {
+            panic!("the search did not settle");
+        };
+        assert!((t - 0.37).abs() < 1e-8);
+        // A point past the start clamps to the start and stops there.
+        let before = [-1.0, -0.5, 0.0];
+        assert_eq!(
+            perp_newton(&c, before, 0.0, false),
+            Some(PerpNewton::Done(0.0))
+        );
+        assert_eq!(perp_param(&c, p, 0.3, false), Some(t));
     }
 
     #[test]
@@ -1124,5 +1613,744 @@ mod tests {
         assert!(!bent.start_point_removable([0.0, 0.0, 0.0]));
         assert!(b.clone().split(1e-11, 1e-10).0.is_none());
         assert!(b.split(1.7 - 1e-11, 1e-10).1.is_none());
+    }
+}
+
+#[cfg(test)]
+mod split_at_full_knot {
+    use super::Bs3;
+
+    /// Cutting at a knot that already has multiplicity equal to the degree keeps each
+    /// piece's control points in step with its knots.
+    #[test]
+    fn pieces_stay_consistent() {
+        let c = Bs3 {
+            degree: 2,
+            knots: vec![0.0, 0.0, 0.0, 0.2, 0.2, 0.7, 1.0, 1.0, 1.0],
+            points: vec![
+                [2.944, 1.99, -2.559],
+                [0.744, 0.252, 3.751],
+                [2.294, -2.121, 4.802],
+                [-3.819, -0.819, 2.571],
+                [-3.48, -0.11, -4.608],
+                [1.682, 2.646, 0.73],
+            ],
+            weights: None,
+            periodic: false,
+        };
+        let (lo, hi) = c.clone().split(0.2, 1e-10);
+        let (lo, hi) = (lo.unwrap(), hi.unwrap());
+        assert_eq!(lo.knots.len(), lo.points.len() + 3);
+        assert_eq!(hi.knots.len(), hi.points.len() + 3);
+        assert_eq!(lo.points, c.points[..3].to_vec());
+        assert_eq!(hi.points, c.points[2..].to_vec());
+    }
+}
+
+#[cfg(test)]
+mod perp_recorded {
+    use super::*;
+
+    /// The curves of the length tests: (degree, control points, knots).
+    #[allow(clippy::type_complexity)]
+    const CURVES: &[(usize, &[[f64; 3]], &[f64])] = &[
+        (
+            3,
+            &[
+                [-1.762, -3.492, 1.509],
+                [-4.276, 0.359, -1.343],
+                [-4.42, 0.074, -4.625],
+                [-0.664, -4.301, -4.093],
+            ],
+            &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        ),
+        (
+            2,
+            &[
+                [-0.755, 3.269, -3.762],
+                [-2.768, 1.274, 4.477],
+                [0.771, -1.033, 4.763],
+            ],
+            &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        ),
+        (
+            3,
+            &[
+                [-4.534, 3.585, -2.104],
+                [-3.557, -3.822, -1.915],
+                [3.161, -3.193, 0.816],
+                [1.389, -1.276, 0.477],
+                [-4.372, -4.404, -2.94],
+                [1.804, -0.724, -1.859],
+                [0.856, -0.468, -2.002],
+            ],
+            &[0.0, 0.0, 0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0, 1.0, 1.0],
+        ),
+        (
+            2,
+            &[
+                [2.944, 1.99, -2.559],
+                [0.744, 0.252, 3.751],
+                [2.294, -2.121, 4.802],
+                [-3.819, -0.819, 2.571],
+                [-3.48, -0.11, -4.608],
+                [1.682, 2.646, 0.73],
+            ],
+            &[0.0, 0.0, 0.0, 0.2, 0.2, 0.7, 1.0, 1.0, 1.0],
+        ),
+        (
+            5,
+            &[
+                [3.755, -1.863, 1.953],
+                [0.944, 0.799, -0.438],
+                [3.4, 4.447, -0.259],
+                [1.642, -4.393, 2.015],
+                [1.471, 4.931, 3.219],
+                [-2.154, -1.142, 1.687],
+                [-4.774, -0.383, -3.32],
+                [-3.829, -4.41, 2.682],
+            ],
+            &[
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.4, 0.6, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+            ],
+        ),
+        (
+            3,
+            &[
+                [-3.707, -2.524, -1.091],
+                [3.714, -4.194, -0.508],
+                [0.494, 3.834, 3.193],
+                [3.64, -2.216, -0.847],
+                [-1.412, 3.842, 4.577],
+                [-3.491, -3.238, -2.68],
+            ],
+            &[0.0, 0.0, 0.0, 0.0, 1.0, 2.5, 4.0, 4.0, 4.0, 4.0],
+        ),
+        (
+            4,
+            &[
+                [-2.667, -0.15, 0.891],
+                [-2.373, -4.959, -0.811],
+                [-1.307, 0.663, 4.531],
+                [1.905, 0.155, 1.176],
+                [1.762, -4.46, 3.995],
+                [2.8, 3.745, 2.979],
+                [-1.076, -1.01, -3.965],
+                [1.343, -4.378, -4.327],
+                [-2.912, -3.377, -1.599],
+            ],
+            &[
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.1, 0.3, 0.3, 0.8, 1.0, 1.0, 1.0, 1.0, 1.0,
+            ],
+        ),
+    ];
+
+    /// Recorded feet of perpendiculars searched without a guess: (point, parameter bits).
+    const UNGUESSED: &[&[([f64; 3], u64)]] = &[
+        &[
+            ([5.098, 5.383, 4.709], 0x3fb0f28f73afef5b),
+            ([1.104, -0.915, 0.361], 0x3fb2dd165629cac0),
+            ([-3.696, -0.665, -3.348], 0x3fe2b57beda427fa),
+            ([-5.703, -4.971, 2.52], 0x3f8d67a0ce44e123),
+            ([0.152, 2.811, -1.692], 0x3fda29738dfb1b05),
+            ([3.397, 1.069, 1.895], 0x3fa2f785497a0da4),
+        ],
+        &[
+            ([5.649, -1.646, 3.117], 0x3ff0000000000000),
+            ([0.865, 1.926, -2.227], 0x3fb6e23e5b26ef03),
+            ([-0.311, 2.615, 1.087], 0x3fd502e1ce1a5a30),
+            ([1.709, -3.816, -3.858], 0x3fb1f0449bf5aa12),
+            ([3.79, -3.653, -4.628], 0x0000000000000000),
+            ([-5.533, -2.693, 0.874], 0x3fde267cc1d6a302),
+        ],
+        &[
+            ([-2.03, -1.564, -2.538], 0x3fb75c0f46029f0d),
+            ([3.331, 0.588, -2.899], 0x3fef47241fd7a7a1),
+            ([3.406, 2.486, 3.943], 0x3fd9a03c866ca4fc),
+            ([0.546, 5.025, 1.112], 0x0000000000000000),
+            ([-3.993, 5.7, -5.329], 0x0000000000000000),
+            ([-5.72, 3.715, 2.246], 0x0000000000000000),
+        ],
+        &[
+            ([3.66, 5.386, 0.463], 0x3ff0000000000000),
+            ([2.988, -1.846, 5.693], 0x3fc7b6f3a9dddb22),
+            ([-3.68, -5.089, -0.409], 0x3fe25b7145481b3a),
+            ([5.203, 5.405, -3.409], 0x0000000000000000),
+            ([0.348, -3.964, 0.524], 0x3fd6c4367a1ed5ce),
+            ([-2.963, -0.939, 4.81], 0x3fd8ce7af4c89de4),
+        ],
+        &[
+            ([-1.887, 4.708, 3.765], 0x3fe502bd51bed1e2),
+            ([2.253, -1.049, 2.316], 0x3f9734954b25286b),
+            ([1.674, -3.139, -2.457], 0x3fa607682507cb38),
+            ([3.26, 0.685, 0.599], 0x3fb32db30399486e),
+            ([-4.699, 1.575, -2.01], 0x3febb52420299fe7),
+            ([4.024, -3.02, 5.418], 0x0000000000000000),
+        ],
+        &[
+            ([0.744, 0.502, -3.179], 0x3fd04b199bb30f4c),
+            ([-0.351, -0.605, 2.621], 0x400b24a2ba147c6a),
+            ([-1.474, 3.427, -4.298], 0x400e1e8f8028b3b6),
+            ([-3.557, 2.174, -3.922], 0x400ec9b53cd579eb),
+            ([-0.929, -5.018, 2.395], 0x3fc8b1e815d43a4d),
+            ([2.268, 0.47, 0.67], 0x4001a7cf7804396e),
+        ],
+        &[
+            ([-2.426, 4.785, -4.963], 0x3fe80b29722faf02),
+            ([4.362, -0.026, 3.323], 0x3fde94f8504b3e2e),
+            ([1.261, -2.5, -2.164], 0x3fea2aab85b36011),
+            ([-2.374, 5.516, -1.905], 0x0000000000000000),
+            ([-0.965, 3.798, -0.267], 0x3fe549878c6db6f1),
+            ([-2.934, -2.663, -4.931], 0x3fef5d8805522940),
+        ],
+    ];
+
+    /// Recorded feet of perpendiculars searched from a guess: (point, guess, parameter bits).
+    #[allow(clippy::type_complexity)]
+    const GUESSED: &[&[([f64; 3], f64, u64)]] = &[
+        &[
+            ([5.098, 5.383, 4.709], 0.0, 0x3fb0f28f73afc9fd),
+            ([5.098, 5.383, 4.709], 1.0, 0x3fb0f28f73afc9fd),
+            ([5.098, 5.383, 4.709], 0.5, 0x3fb0f28f73afc9fd),
+            (
+                [5.098, 5.383, 4.709],
+                0.08355067683068362,
+                0x3fb0f28f73afef59,
+            ),
+            ([1.104, -0.915, 0.361], 0.0, 0x3fb2dd165629cbf8),
+            ([1.104, -0.915, 0.361], 1.0, 0x3fec6bbd9085390f),
+            ([1.104, -0.915, 0.361], 0.5, 0x3fe6a6fa5c068231),
+            (
+                [1.104, -0.915, 0.361],
+                0.13030294124748054,
+                0x3fb2dd165629cbfe,
+            ),
+            ([-3.696, -0.665, -3.348], 0.0, 0x3fe2b57beda427f7),
+            ([-3.696, -0.665, -3.348], 1.0, 0x3fe2b57beda42ab5),
+            ([-3.696, -0.665, -3.348], 0.5, 0x3fe2b57beda4b51d),
+            (
+                [-3.696, -0.665, -3.348],
+                0.45503295884771644,
+                0x3fe2b57beda427f7,
+            ),
+            ([-5.703, -4.971, 2.52], 0.0, 0x3f8d67a0ce44b807),
+            ([-5.703, -4.971, 2.52], 1.0, 0x3f8d67a0ce44b807),
+            ([-5.703, -4.971, 2.52], 0.5, 0x3f8d67a0ce44b807),
+            (
+                [-5.703, -4.971, 2.52],
+                0.4212483616141941,
+                0x3f8d67a0ce44b807,
+            ),
+            ([0.152, 2.811, -1.692], 0.0, 0x3fda29738dfa245d),
+            ([0.152, 2.811, -1.692], 1.0, 0x3fda29738dfb00d8),
+            ([0.152, 2.811, -1.692], 0.5, 0x3fda29738dfb0201),
+            (
+                [0.152, 2.811, -1.692],
+                0.05755452964921848,
+                0x3fda29738dfaed9c,
+            ),
+            ([3.397, 1.069, 1.895], 0.0, 0x3fa2f7854979b8b8),
+            ([3.397, 1.069, 1.895], 1.0, 0x3feab12c392a1796),
+            ([3.397, 1.069, 1.895], 0.5, 0x3fea92d277fe7879),
+            ([3.397, 1.069, 1.895], 0.620991455138067, 0x3fe9f8aa6527774c),
+        ],
+        &[
+            ([5.649, -1.646, 3.117], 0.0, 0x0000000000000000),
+            ([5.649, -1.646, 3.117], 1.0, 0x3ff0000000000000),
+            ([5.649, -1.646, 3.117], 0.5, 0x3fe3052a714a0bc4),
+            (
+                [5.649, -1.646, 3.117],
+                0.3686838147682068,
+                0x0000000000000000,
+            ),
+            ([0.865, 1.926, -2.227], 0.0, 0x3fb6e23e5b26ef5a),
+            ([0.865, 1.926, -2.227], 1.0, 0x3ff0000000000000),
+            ([0.865, 1.926, -2.227], 0.5, 0x3fb6e23e5b26ef5a),
+            (
+                [0.865, 1.926, -2.227],
+                0.08573612432387134,
+                0x3fb6e23e5aeb28d8,
+            ),
+            ([-0.311, 2.615, 1.087], 0.0, 0x3fd502e1ce18ada9),
+            ([-0.311, 2.615, 1.087], 1.0, 0x3fd502e1ce1a52e6),
+            ([-0.311, 2.615, 1.087], 0.5, 0x3fd502e1ce1a52e6),
+            (
+                [-0.311, 2.615, 1.087],
+                0.44745155927333435,
+                0x3fd502e1ce1a5a2f,
+            ),
+            ([1.709, -3.816, -3.858], 0.0, 0x3fb1f0449bf5aa1b),
+            ([1.709, -3.816, -3.858], 1.0, 0x3fead654723c0719),
+            ([1.709, -3.816, -3.858], 0.5, 0x3fead654723c0719),
+            (
+                [1.709, -3.816, -3.858],
+                0.32341234887666004,
+                0x3fb1f0449bf5aa1b,
+            ),
+            ([3.79, -3.653, -4.628], 0.0, 0x0000000000000000),
+            ([3.79, -3.653, -4.628], 1.0, 0x3fe8f4b8fdfc9d6e),
+            ([3.79, -3.653, -4.628], 0.5, 0x3fe8f4b8fdfc9d7e),
+            (
+                [3.79, -3.653, -4.628],
+                0.0986041979949358,
+                0x0000000000000000,
+            ),
+            ([-5.533, -2.693, 0.874], 0.0, 0x3fde267cc1d67f27),
+            ([-5.533, -2.693, 0.874], 1.0, 0x3fde267cc1d6a2fa),
+            ([-5.533, -2.693, 0.874], 0.5, 0x3fde267cc1d6a2f8),
+            (
+                [-5.533, -2.693, 0.874],
+                0.8206631808725244,
+                0x3fde267cc1c838cf,
+            ),
+        ],
+        &[
+            ([-2.03, -1.564, -2.538], 0.0, 0x3fb75c0f46027d5b),
+            ([-2.03, -1.564, -2.538], 1.0, 0x3fe9753cfaa514d7),
+            ([-2.03, -1.564, -2.538], 0.5, 0x3fe9753cfaa5160f),
+            (
+                [-2.03, -1.564, -2.538],
+                0.30478743385180296,
+                0x3fd64412c73f3928,
+            ),
+            ([3.331, 0.588, -2.899], 0.0, 0x3fb86bab0335e870),
+            ([3.331, 0.588, -2.899], 1.0, 0x3fef47241fd7a800),
+            ([3.331, 0.588, -2.899], 0.5, 0x3fdc20e558873d69),
+            (
+                [3.331, 0.588, -2.899],
+                0.10712723150590253,
+                0x3fb65ab19a774158,
+            ),
+            ([3.406, 2.486, 3.943], 0.0, 0x3f9dcaee3b74c7ce),
+            ([3.406, 2.486, 3.943], 1.0, 0x3fef75705f8f5802),
+            ([3.406, 2.486, 3.943], 0.5, 0x3fd9a03c866ca4d2),
+            ([3.406, 2.486, 3.943], 0.238026397885845, 0x3fef75705f8f5802),
+            ([0.546, 5.025, 1.112], 0.0, 0x0000000000000000),
+            ([0.546, 5.025, 1.112], 1.0, 0x3ff0000000000000),
+            ([0.546, 5.025, 1.112], 0.5, 0x3fde2834760f77a3),
+            (
+                [0.546, 5.025, 1.112],
+                0.9454664467501246,
+                0x3ff0000000000000,
+            ),
+            ([-3.993, 5.7, -5.329], 0.0, 0x0000000000000000),
+            ([-3.993, 5.7, -5.329], 1.0, 0x3ff0000000000000),
+            ([-3.993, 5.7, -5.329], 0.5, 0x3fed649de647e6dc),
+            (
+                [-3.993, 5.7, -5.329],
+                0.41622332031564313,
+                0x3fed79c72154f839,
+            ),
+            ([-5.72, 3.715, 2.246], 0.0, 0x0000000000000000),
+            ([-5.72, 3.715, 2.246], 1.0, 0x3ff0000000000000),
+            ([-5.72, 3.715, 2.246], 0.5, 0x3fe36aee458bb2b1),
+            ([-5.72, 3.715, 2.246], 0.973735647068935, 0x3fedfd052de1dff0),
+        ],
+        &[
+            ([3.66, 5.386, 0.463], 0.0, 0x3f98839bb37722ce),
+            ([3.66, 5.386, 0.463], 1.0, 0x3ff0000000000000),
+            ([3.66, 5.386, 0.463], 0.5, 0x3fd2f3ddd29e5a67),
+            ([3.66, 5.386, 0.463], 0.9882175657531495, 0x3ff0000000000000),
+            ([2.988, -1.846, 5.693], 0.0, 0x3fc7b7bbb887c916),
+            ([2.988, -1.846, 5.693], 1.0, 0x3ff0000000000000),
+            ([2.988, -1.846, 5.693], 0.5, 0x3fca01224d9fe068),
+            (
+                [2.988, -1.846, 5.693],
+                0.37699915834216136,
+                0x3fc7b6668b5debb4,
+            ),
+            ([-3.68, -5.089, -0.409], 0.0, 0x3fbc73b7db6571a4),
+            ([-3.68, -5.089, -0.409], 1.0, 0x3fe25b7145481b3a),
+            ([-3.68, -5.089, -0.409], 0.5, 0x3fe25b7145481b3a),
+            (
+                [-3.68, -5.089, -0.409],
+                0.1966449078541198,
+                0x3fbc73b7db641b8b,
+            ),
+            ([5.203, 5.405, -3.409], 0.0, 0x0000000000000000),
+            ([5.203, 5.405, -3.409], 1.0, 0x3ff0000000000000),
+            ([5.203, 5.405, -3.409], 0.5, 0x3fd718ad7ec17756),
+            (
+                [5.203, 5.405, -3.409],
+                0.10350345489636059,
+                0x0000000000000000,
+            ),
+            ([0.348, -3.964, 0.524], 0.0, 0x3fbd45a247e13f9b),
+            ([0.348, -3.964, 0.524], 1.0, 0x3fed597ef86e4bd4),
+            ([0.348, -3.964, 0.524], 0.5, 0x3fd6c4367a1ed5cb),
+            (
+                [0.348, -3.964, 0.524],
+                0.8128427582877767,
+                0x3fe90d4f6130b154,
+            ),
+            ([-2.963, -0.939, 4.81], 0.0, 0x3fc2aadaf68e37e7),
+            ([-2.963, -0.939, 4.81], 1.0, 0x3feed317b8c6a918),
+            ([-2.963, -0.939, 4.81], 0.5, 0x3fd8ce7af4c5dd0b),
+            (
+                [-2.963, -0.939, 4.81],
+                0.4446925279641446,
+                0x3fd8ce7af4c89d56,
+            ),
+        ],
+        &[
+            ([-1.887, 4.708, 3.765], 0.0, 0x3fd0d8d383a6b770),
+            ([-1.887, 4.708, 3.765], 1.0, 0x3fe502bd51bebff0),
+            ([-1.887, 4.708, 3.765], 0.5, 0x3fe502bd51bebff0),
+            (
+                [-1.887, 4.708, 3.765],
+                0.8951816604808429,
+                0x3fe502bd51bebd26,
+            ),
+            ([2.253, -1.049, 2.316], 0.0, 0x3f9734954b24b2d3),
+            ([2.253, -1.049, 2.316], 1.0, 0x3fef2a18f7e278f7),
+            ([2.253, -1.049, 2.316], 0.5, 0x3fdbbe0693ebdb4f),
+            (
+                [2.253, -1.049, 2.316],
+                0.8298196188927971,
+                0x3fdbbe0693e8ea14,
+            ),
+            ([1.674, -3.139, -2.457], 0.0, 0x3fa607682507c7f8),
+            ([1.674, -3.139, -2.457], 1.0, 0x3fea2c78346dd0d7),
+            ([1.674, -3.139, -2.457], 0.5, 0x3fea2c78346dd0ec),
+            (
+                [1.674, -3.139, -2.457],
+                0.40961641295891305,
+                0x3fd692c3d2db2e86,
+            ),
+            ([3.26, 0.685, 0.599], 0.0, 0x3fb32db303995f28),
+            ([3.26, 0.685, 0.599], 1.0, 0x3fe95c58a44684ea),
+            ([3.26, 0.685, 0.599], 0.5, 0x3fd3460291d7df1a),
+            ([3.26, 0.685, 0.599], 0.8265409341816413, 0x3fb32db303994406),
+            ([-4.699, 1.575, -2.01], 0.0, 0x3fc0f5cd2dec4393),
+            ([-4.699, 1.575, -2.01], 1.0, 0x3febb5242029a6da),
+            ([-4.699, 1.575, -2.01], 0.5, 0x3fd6ccc6aae2921e),
+            (
+                [-4.699, 1.575, -2.01],
+                0.5593552122171377,
+                0x3fd6ccc6aae29224,
+            ),
+            ([4.024, -3.02, 5.418], 0.0, 0x0000000000000000),
+            ([4.024, -3.02, 5.418], 1.0, 0x3ff0000000000000),
+            ([4.024, -3.02, 5.418], 0.5, 0x3fdcc3602a26940a),
+            (
+                [4.024, -3.02, 5.418],
+                0.07857539756506449,
+                0x0000000000000000,
+            ),
+        ],
+        &[
+            ([0.744, 0.502, -3.179], 0.0, 0x3fd04b199ba8de69),
+            ([0.744, 0.502, -3.179], 4.0, 0x400e6955f45dee91),
+            ([0.744, 0.502, -3.179], 2.0, 0x4002252f08ecd437),
+            (
+                [0.744, 0.502, -3.179],
+                2.243392853665917,
+                0x4002252f08ecd3b3,
+            ),
+            ([-0.351, -0.605, 2.621], 0.0, 0x3fcc1abd21b9c794),
+            ([-0.351, -0.605, 2.621], 4.0, 0x400b24a2ba147c93),
+            ([-0.351, -0.605, 2.621], 2.0, 0x40000f64f1d6492f),
+            (
+                [-0.351, -0.605, 2.621],
+                0.015767942016412295,
+                0x3fd3cd45c5c6f6db,
+            ),
+            ([-1.474, 3.427, -4.298], 0.0, 0x3fa15865b46474a1),
+            ([-1.474, 3.427, -4.298], 4.0, 0x400e1e8f802b0354),
+            ([-1.474, 3.427, -4.298], 2.0, 0x3ffd5d77e34beccb),
+            (
+                [-1.474, 3.427, -4.298],
+                3.469563078932631,
+                0x400e1e8f8028d29b,
+            ),
+            ([-3.557, 2.174, -3.922], 0.0, 0x0000000000000000),
+            ([-3.557, 2.174, -3.922], 4.0, 0x400ec9b53cd5bcbf),
+            ([-3.557, 2.174, -3.922], 2.0, 0x3ffe92dcb74fa4e2),
+            (
+                [-3.557, 2.174, -3.922],
+                1.7972959800314339,
+                0x3ffe92dcb74c92a3,
+            ),
+            ([-0.929, -5.018, 2.395], 0.0, 0x3fc8b1e815c2aea7),
+            ([-0.929, -5.018, 2.395], 4.0, 0x400e9beea0270aa7),
+            ([-0.929, -5.018, 2.395], 2.0, 0x3ff81d1911841888),
+            (
+                [-0.929, -5.018, 2.395],
+                1.9206997334163853,
+                0x3fc8b1e815d43795,
+            ),
+            ([2.268, 0.47, 0.67], 0.0, 0x3fee57c8246bed9b),
+            ([2.268, 0.47, 0.67], 4.0, 0x4001a7cf7803e734),
+            ([2.268, 0.47, 0.67], 2.0, 0x4001a7cf7803e738),
+            ([2.268, 0.47, 0.67], 2.104506776703419, 0x4001a7cf7803e731),
+        ],
+        &[
+            ([-2.426, 4.785, -4.963], 0.0, 0x0000000000000000),
+            ([-2.426, 4.785, -4.963], 1.0, 0x3fefbb307b75adf5),
+            ([-2.426, 4.785, -4.963], 0.5, 0x0000000000000000),
+            (
+                [-2.426, 4.785, -4.963],
+                0.8766161133513528,
+                0x3fe80b29722fbbd1,
+            ),
+            ([4.362, -0.026, 3.323], 0.0, 0x0000000000000000),
+            ([4.362, -0.026, 3.323], 1.0, 0x3fec399e3f6bb9ab),
+            ([4.362, -0.026, 3.323], 0.5, 0x3fde94f8504b3ced),
+            (
+                [4.362, -0.026, 3.323],
+                0.6733666766944025,
+                0x3fde94f8504b3cdf,
+            ),
+            ([1.261, -2.5, -2.164], 0.0, 0x3fa11c12e4492474),
+            ([1.261, -2.5, -2.164], 1.0, 0x3fea2aab85b35fd4),
+            ([1.261, -2.5, -2.164], 0.5, 0x3fdb3c1fa301d9b5),
+            (
+                [1.261, -2.5, -2.164],
+                0.3493801713343241,
+                0x3fdb3c1fa301d99b,
+            ),
+            ([-2.374, 5.516, -1.905], 0.0, 0x0000000000000000),
+            ([-2.374, 5.516, -1.905], 1.0, 0x3ff0000000000000),
+            ([-2.374, 5.516, -1.905], 0.5, 0x3ff0000000000000),
+            (
+                [-2.374, 5.516, -1.905],
+                0.3875502202122807,
+                0x3fd6444528de3d7b,
+            ),
+            ([-0.965, 3.798, -0.267], 0.0, 0x0000000000000000),
+            ([-0.965, 3.798, -0.267], 1.0, 0x3ff0000000000000),
+            ([-0.965, 3.798, -0.267], 0.5, 0x3fe549878c6db6eb),
+            (
+                [-0.965, 3.798, -0.267],
+                0.5537523320570013,
+                0x3fe549878c6db6ec,
+            ),
+            ([-2.934, -2.663, -4.931], 0.0, 0x3f95a2d5c32dfda1),
+            ([-2.934, -2.663, -4.931], 1.0, 0x3fef5d8805523c05),
+            ([-2.934, -2.663, -4.931], 0.5, 0x3fdaced9dba963db),
+            (
+                [-2.934, -2.663, -4.931],
+                0.21725867609083382,
+                0x3fdaced9dba963dc,
+            ),
+        ],
+    ];
+
+    /// Rational curves: (degree, points, weights, knots). The second, a full circle, is the
+    /// one the kernel gives form 2 (periodic) when it makes the curve.
+    #[allow(clippy::type_complexity)]
+    const RATIONAL_CURVES: &[(usize, &[[f64; 3]], &[f64], &[f64])] = &[
+        (
+            2,
+            &[[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+            &[1.0, std::f64::consts::FRAC_1_SQRT_2, 1.0],
+            &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        ),
+        (
+            2,
+            &[
+                [2.0, 0.0, 1.0],
+                [2.0, 2.0, 1.0],
+                [0.0, 2.0, 1.0],
+                [-2.0, 2.0, 1.0],
+                [-2.0, 0.0, 1.0],
+                [-2.0, -2.0, 1.0],
+                [0.0, -2.0, 1.0],
+                [2.0, -2.0, 1.0],
+                [2.0, 0.0, 1.0],
+            ],
+            &[
+                1.0,
+                std::f64::consts::FRAC_1_SQRT_2,
+                1.0,
+                std::f64::consts::FRAC_1_SQRT_2,
+                1.0,
+                std::f64::consts::FRAC_1_SQRT_2,
+                1.0,
+                std::f64::consts::FRAC_1_SQRT_2,
+                1.0,
+            ],
+            &[
+                0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+            ],
+        ),
+        (
+            3,
+            &[
+                [0.0, 0.0, 0.0],
+                [1.0, 2.0, 0.5],
+                [2.5, 1.5, -0.5],
+                [3.5, -1.0, 1.0],
+                [5.0, 0.5, 0.0],
+                [6.0, 2.0, -1.0],
+            ],
+            &[1.0, 2.0, 0.5, 1.5, 0.8, 1.0],
+            &[0.0, 0.0, 0.0, 0.0, 0.3, 0.7, 1.0, 1.0, 1.0, 1.0],
+        ),
+        (
+            4,
+            &[
+                [-1.0, 0.0, 2.0],
+                [0.0, 3.0, 1.0],
+                [2.0, 3.0, 0.0],
+                [4.0, 1.0, -1.0],
+                [5.0, -2.0, 0.0],
+                [7.0, 0.0, 1.0],
+            ],
+            &[1.0, 0.6, 1.7, 0.9, 2.2, 1.0],
+            &[2.0, 2.0, 2.0, 2.0, 2.0, 3.5, 5.0, 5.0, 5.0, 5.0, 5.0],
+        ),
+    ];
+
+    /// Recorded feet on the rational curves: (point, guess, parameter bits).
+    #[allow(clippy::type_complexity)]
+    const RATIONAL_FEET: &[&[([f64; 3], Option<f64>, u64)]] = &[
+        &[
+            ([0.3, 0.4, 0.2], None, 0x3fe2bec33301885d),
+            ([0.3, 0.4, 0.2], Some(0.5), 0x3fe2bec333018867),
+            ([0.3, 0.4, 0.2], Some(0.0), 0x3fe2bec333018868),
+            ([3.0, -1.0, 0.5], None, 0x0000000000000000),
+            ([3.0, -1.0, 0.5], Some(0.5), 0x0000000000000000),
+            ([3.0, -1.0, 0.5], Some(0.0), 0x0000000000000000),
+            ([-0.5, 2.5, -1.0], None, 0x3ff0000000000000),
+            ([-0.5, 2.5, -1.0], Some(0.5), 0x3ff0000000000000),
+            ([-0.5, 2.5, -1.0], Some(0.0), 0x0000000000000000),
+            ([1.0, 1.0, 0.0], None, 0x3fe0000000000000),
+            ([1.0, 1.0, 0.0], Some(0.5), 0x3fe0000000000000),
+            ([1.0, 1.0, 0.0], Some(0.0), 0x3fdfffffffffffff),
+            ([6.0, 3.0, 2.0], None, 0x3fd376989ed2544a),
+            ([6.0, 3.0, 2.0], Some(0.5), 0x3fd376989ed2de53),
+            ([6.0, 3.0, 2.0], Some(0.0), 0x3fd376989ed25442),
+            ([2.2, 0.1, -0.3], None, 0x3fa04b640f94000c),
+            ([2.2, 0.1, -0.3], Some(0.5), 0x3fa04b640f94002e),
+            ([2.2, 0.1, -0.3], Some(0.0), 0x3fa04b640f94002e),
+        ],
+        &[
+            ([0.3, 0.4, 0.2], None, 0x3fc2bec333018858),
+            ([0.3, 0.4, 0.2], Some(0.5), 0x3fe4afb0ccc06219),
+            ([0.3, 0.4, 0.2], Some(0.0), 0x3fc2bec333018865),
+            ([3.0, -1.0, 0.5], None, 0x3fee4798b7f98a0d),
+            ([3.0, -1.0, 0.5], Some(0.5), 0x3fdc8f316ff3142d),
+            ([3.0, -1.0, 0.5], Some(0.0), 0xbfab867480675e92),
+            ([-0.5, 2.5, -1.0], None, 0x3fd226fbcb9c904d),
+            ([-0.5, 2.5, -1.0], Some(0.5), 0xbfcbb20868c6e02c),
+            ([-0.5, 2.5, -1.0], Some(0.0), 0xbfe6ec821a31b80b),
+            ([1.0, 1.0, 0.0], None, 0x3fc0000000000002),
+            ([1.0, 1.0, 0.0], Some(0.5), 0x3fe3ffffffffffff),
+            ([1.0, 1.0, 0.0], Some(0.0), 0x3fbffffffffffffd),
+            ([6.0, 3.0, 2.0], None, 0x3fb376989ed2544b),
+            ([6.0, 3.0, 2.0], Some(0.5), 0x3fe26ed313da4a88),
+            ([6.0, 3.0, 2.0], Some(0.0), 0x3fb376989ed25442),
+            ([2.2, 0.1, -0.3], None, 0x3f804b640f94000b),
+            ([2.2, 0.1, -0.3], Some(0.5), 0x3fe0412d903e5001),
+            ([2.2, 0.1, -0.3], Some(0.0), 0x3f804b640f94002a),
+        ],
+        &[
+            ([0.3, 0.4, 0.2], None, 0x3f8c0db5de1a06e9),
+            ([0.3, 0.4, 0.2], Some(0.5), 0x3f8c0db5dd8999a9),
+            ([0.3, 0.4, 0.2], Some(0.0), 0x3f8c0db5de19f3d3),
+            ([3.0, -1.0, 0.5], None, 0x3fe2401bd868c06e),
+            ([3.0, -1.0, 0.5], Some(0.5), 0x3fe2401bd868c060),
+            ([3.0, -1.0, 0.5], Some(0.0), 0x3f8f363ef398a087),
+            ([-0.5, 2.5, -1.0], None, 0x3fb33feed1c58d50),
+            ([-0.5, 2.5, -1.0], Some(0.5), 0x3fb33feed1c58a81),
+            ([-0.5, 2.5, -1.0], Some(0.0), 0x3fb33feed1c58a81),
+            ([1.0, 1.0, 0.0], None, 0x3faa174f7bcb159b),
+            ([1.0, 1.0, 0.0], Some(0.5), 0x3fc9df66043db05a),
+            ([1.0, 1.0, 0.0], Some(0.0), 0x3faa174f7bc79460),
+            ([6.0, 3.0, 2.0], None, 0x3feebb564ea4f793),
+            ([6.0, 3.0, 2.0], Some(0.5), 0x3fddb1192ab27a1f),
+            ([6.0, 3.0, 2.0], Some(0.0), 0x3fddb1192ab27a1c),
+            ([2.2, 0.1, -0.3], None, 0x3fd9c383175e6c77),
+            ([2.2, 0.1, -0.3], Some(0.5), 0x3fd9c383175e7c76),
+            ([2.2, 0.1, -0.3], Some(0.0), 0x3fa15eaafc6fb4f1),
+        ],
+        &[
+            ([0.3, 0.4, 0.2], None, 0x40023102a55383ac),
+            ([0.3, 0.4, 0.2], Some(3.5), 0x40023102a55383d6),
+            ([0.3, 0.4, 0.2], Some(2.0), 0x40023102a55383d6),
+            ([3.0, -1.0, 0.5], None, 0x4010194d605edd6a),
+            ([3.0, -1.0, 0.5], Some(3.5), 0x4010194d605ed9cd),
+            ([3.0, -1.0, 0.5], Some(2.0), 0x4000000000000000),
+            ([-0.5, 2.5, -1.0], None, 0x40041998260d8f82),
+            ([-0.5, 2.5, -1.0], Some(3.5), 0x40041998260d8f80),
+            ([-0.5, 2.5, -1.0], Some(2.0), 0x40041998260d27e4),
+            ([1.0, 1.0, 0.0], None, 0x4003ddd2b785592f),
+            ([1.0, 1.0, 0.0], Some(3.5), 0x4003ddd2b7855493),
+            ([1.0, 1.0, 0.0], Some(2.0), 0x4003ddd2b784f860),
+            ([6.0, 3.0, 2.0], None, 0x4014000000000000),
+            ([6.0, 3.0, 2.0], Some(3.5), 0x400cb2c5aefba941),
+            ([6.0, 3.0, 2.0], Some(2.0), 0x4000000000000000),
+            ([2.2, 0.1, -0.3], None, 0x400d5b93cc954852),
+            ([2.2, 0.1, -0.3], Some(3.5), 0x400d5b93cc95486e),
+            ([2.2, 0.1, -0.3], Some(2.0), 0x4000000000000000),
+        ],
+    ];
+
+    #[test]
+    fn guessed_feet_match_the_recorded_values_bit_for_bit() {
+        let mut wrong = Vec::new();
+        for ((degree, points, knots), queries) in CURVES.iter().zip(GUESSED) {
+            let pts: Vec<Point3> = points
+                .iter()
+                .map(|p| Point3::new(p[0], p[1], p[2]))
+                .collect();
+            let c = NurbsCurve::create_non_rational(&pts, *degree, knots, false).unwrap();
+            for &(pos, guess, bits) in *queries {
+                let got = perp_param(&c, pos, guess, false);
+                if got.map(f64::to_bits) != Some(bits) {
+                    wrong.push((degree, pos, guess, got, f64::from_bits(bits)));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+    }
+
+    #[test]
+    fn unguessed_feet_match_the_recorded_values_bit_for_bit() {
+        let mut wrong = Vec::new();
+        for ((degree, points, knots), queries) in CURVES.iter().zip(UNGUESSED) {
+            let pts: Vec<Point3> = points
+                .iter()
+                .map(|p| Point3::new(p[0], p[1], p[2]))
+                .collect();
+            let c = NurbsCurve::create_non_rational(&pts, *degree, knots, false).unwrap();
+            let bs = Bs3::from_nurbs(&c);
+            for &(pos, bits) in *queries {
+                let got = super::super::spline_foot::start_param(&bs, pos)
+                    .and_then(|t| perp_param(&c, pos, t, false));
+                if got.map(f64::to_bits) != Some(bits) {
+                    wrong.push((degree, pos, got, f64::from_bits(bits)));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+    }
+
+    #[test]
+    fn rational_feet_match_the_recorded_values_bit_for_bit() {
+        let mut wrong = Vec::new();
+        for (i, ((degree, points, weights, knots), queries)) in
+            RATIONAL_CURVES.iter().zip(RATIONAL_FEET).enumerate()
+        {
+            let periodic = i == 1;
+            let pts: Vec<Point3> = points
+                .iter()
+                .map(|p| Point3::new(p[0], p[1], p[2]))
+                .collect();
+            let c = NurbsCurve::create_rational(&pts, *degree, knots, weights, false).unwrap();
+            let bs = Bs3::from_nurbs(&c);
+            for &(pos, guess, bits) in *queries {
+                let got = match guess {
+                    Some(g) => perp_param(&c, pos, g, periodic),
+                    None => super::super::spline_foot::start_param(&bs, pos)
+                        .and_then(|t| perp_param(&c, pos, t, periodic)),
+                };
+                if got.map(f64::to_bits) != Some(bits) {
+                    wrong.push((degree, pos, guess, got, f64::from_bits(bits)));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
     }
 }

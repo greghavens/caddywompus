@@ -19,6 +19,7 @@
 
 #![warn(missing_docs)]
 
+pub mod blend;
 mod conic;
 mod conic_eval;
 pub mod conventions;
@@ -32,6 +33,7 @@ mod nurbs_form;
 mod polyline_common;
 mod proper;
 mod segment;
+pub mod stdsort;
 pub mod surface;
 pub mod types;
 mod util;
@@ -39,6 +41,7 @@ mod util;
 pub use curve2d::{Arc2D, Circle2D, Curve2D, Ellipse2D, EllipticalArc2D, Line2D, Polyline2D};
 pub use curve3d::{
     Arc3D, Circle3D, Curve3D, Ellipse3D, EllipticalArc3D, InfiniteLine3D, Line3D, Polyline3D,
+    ProjectedCurve3D,
 };
 pub use cw_nurbs::{NurbsCurve2, NurbsCurve3, NurbsError, NurbsSurface, NurbsSurfaceProperties};
 pub use error::{ErrorCode, GeomError};

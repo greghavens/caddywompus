@@ -86,6 +86,15 @@ pub struct Edge {
     /// `None` for an exact edge, whose working tolerance is the modelling
     /// resolution.
     pub tolerance: Option<f64>,
+    /// The parameters a stored body gives the edge's start and end vertex, when it was
+    /// read from one: the faceter numbers points along a straight edge by these (a line
+    /// may run over its length or over 0 to 1). `None` otherwise.
+    pub stored_parameters: Option<(f64, f64)>,
+    /// The discontinuities a stored body records for the edge's curve (parameter and
+    /// order, 1 to 3), when it was read from one: an intersection curve keeps its own,
+    /// which the fitted spline standing for it need not show, and the faceter splits the
+    /// edge at these. `None` otherwise, when they follow from the curve itself.
+    pub stored_discontinuities: Option<Vec<(f64, u8)>>,
 }
 
 impl Edge {
@@ -102,6 +111,8 @@ impl Edge {
             coedge: None,
             convexity: EdgeConvexity::Unknown,
             tolerance: None,
+            stored_parameters: None,
+            stored_discontinuities: None,
         }
     }
 
@@ -117,6 +128,8 @@ impl Edge {
             coedge: None,
             convexity: EdgeConvexity::Unknown,
             tolerance: None,
+            stored_parameters: None,
+            stored_discontinuities: None,
         }
     }
 
@@ -320,6 +333,15 @@ pub struct Face {
     /// A face on a closed periodic surface such as a full cylinder side has
     /// two loops, both outer; a full sphere or torus face has none.
     pub loops: Vec<LoopId>,
+    /// The order a stored body listed the loops in, as positions in `loops`,
+    /// when it differs from `loops`: the order the faceter walks them, as the
+    /// body's own kernel does. Empty when the loops are walked as they stand.
+    pub stored_loop_order: Vec<u32>,
+    /// The exact parameterization of a rolling-ball blend whose surface is its fitted
+    /// spline, when the face was read from a stored body that records one: the faceter
+    /// gives boundary points their true parameters from it, as the kernel that wrote
+    /// the body does. `None` otherwise.
+    pub stored_blend: Option<Box<cw_geom::blend::RollingBall>>,
     /// True when the face's normal is opposite to its surface's normal
     /// (`BRepFace.isParamReversed`).
     pub reversed: bool,
@@ -350,6 +372,20 @@ impl FaceSides {
 }
 
 impl Face {
+    /// The face's loops in the order the faceter walks them: the stored
+    /// body's order when one is recorded, else as they stand.
+    #[must_use]
+    pub fn facet_loops(&self) -> Vec<LoopId> {
+        if self.stored_loop_order.len() == self.loops.len() {
+            self.stored_loop_order
+                .iter()
+                .map(|&k| self.loops[k as usize])
+                .collect()
+        } else {
+            self.loops.clone()
+        }
+    }
+
     /// True when the face's normal runs against its surface's parameter
     /// normal (`BRepFace.isParamReversed`): the face's own sense, turned
     /// over again when the surface is a cylinder or cone stored with its

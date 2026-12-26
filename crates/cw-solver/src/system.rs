@@ -17,14 +17,24 @@
 //! its pose from before the attempt, and a solve whose attempts all fail is inconsistent.
 
 mod analysis;
+mod body1;
+pub mod body_kinds;
+mod body_state;
+pub mod body_tree;
 mod compound;
 mod dimensions;
+mod do_solve;
+pub mod edges;
+mod groups;
 mod least_motion;
 pub(crate) mod linsolve;
+mod plane_math;
+mod quick_checks;
+mod reduction;
 
 use std::collections::HashMap;
 
-use crate::constraints::{BodyPair, Constraint2D, Ctx, DistanceMode, Local, Pose};
+use crate::constraints::{BodyPair, Constraint2D, Ctx, DimVar, DistanceMode, Local, Pose};
 use crate::real::{Dual, Real};
 use crate::rigid::{Axis, DofMode, RigidBody};
 use crate::tol::Tolerances;
@@ -75,6 +85,9 @@ pub mod solve_mode {
     /// [`ConstraintStatus::Solved`]: super::ConstraintStatus::Solved
     /// [`ConstraintStatus::SolvedWithoutAnalysis`]: super::ConstraintStatus::SolvedWithoutAnalysis
     pub const WITH_ANALYSIS: u32 = 8192;
+    /// The pre-solve check leaves an unmet constraint between two grounded bodies to the
+    /// solve instead of failing at once.
+    pub const SKIP_FIXED_CHECK: u32 = 0x40_0000;
 }
 
 /// Solver errors. `NullSystem` models the null-system result of the assembly-side
@@ -439,11 +452,17 @@ pub struct ConstraintSystem {
     globalized: bool,
     solve_count: u64,
     solve_mode: u32,
+    /// A least-motion solve is running whose new constraint asks for the descent
+    /// ([`least_motion_descent`]) before every numeric solve.
+    descent: bool,
     /// Bodies placed by the current solve (cleared when a full solve starts).
     positioned: Vec<bool>,
     /// Bodies placed by a one-body solve (stays set).
     solved_externally: Vec<bool>,
     quick_solve_armed: bool,
+    /// Each body's placement state for the closed-form solvers (see `body_state`), by
+    /// global index; grown on demand.
+    body_states: Vec<body_state::BodyState>,
     changed_since_init: Vec<usize>,
     last_moved_bodies: Vec<usize>,
     /// The constraints that were unmet when the last solve failed.
@@ -464,24 +483,62 @@ pub struct ConstraintSystem {
     solve_order: Vec<usize>,
     /// Internal helper bodies of compound constraints, after the user bodies in the solve.
     helpers: Vec<compound::Helper>,
+    /// The group constraints (circular point patterns), by group id.
+    patterns: Vec<groups::CircularPattern>,
+    /// The rectangular point patterns, by group id.
+    rect_patterns: Vec<groups::RectPattern>,
+    /// Every group in creation order (the order they are built in).
+    group_order: Vec<groups::GroupRef>,
     /// What the preparation pass built for each constraint, by handle id.
     prepared: HashMap<usize, compound::Prepared>,
     /// The attach order of each user constraint, by handle id.
     seqs: HashMap<usize, u64>,
     next_seq: u64,
+    /// The key the next helper body gets (keys are never reused).
+    next_helper_key: usize,
+    /// The creation order of each user body (shared with the helpers' `born`).
+    body_births: Vec<u64>,
+    /// The creation stamp the next user or helper body gets.
+    next_birth: u64,
+    /// The id the next nested compound gets (above every handle id).
+    next_sub_id: usize,
     /// The line-line distances created with a value below the linear tolerance.
     zero_lines: std::collections::HashSet<usize>,
     /// The at-most and at-least distances: their mode and the value they bound, taken
     /// when the mode was set.
     modes: HashMap<usize, (DistanceMode, f64)>,
-    /// The equation system of the dimension variables.
+    /// The host's equation system of the dimension variables.
     equations: crate::equations::EquationSystem,
+    /// The system's own equation system: the variables it creates for offsets.
+    own_equations: crate::equations::EquationSystem,
     /// The dimension variable driving each distance, by handle id.
-    dim_vars: std::collections::BTreeMap<usize, crate::equations::VarId>,
-    /// The current solve carries the free dimension variables and the equations.
-    dims_in_solve: bool,
+    dim_vars: std::collections::BTreeMap<usize, crate::constraints::DimVar>,
+    /// The current solve carries the free variables (and the equations) of the host's
+    /// equation system, and of the system's own.
+    dims_in_solve: dimensions::PerSystem<bool>,
     /// The variables' values and constant flags from before the current solve.
-    dims_saved: Option<dimensions::Saved>,
+    dims_saved: Option<dimensions::PerSystem<dimensions::Saved>>,
+    /// The variable bounds of the current solve.
+    dim_limits: Vec<dimensions::Limit>,
+    /// The dimension variables in the order they first drove a constraint.
+    dim_order: Vec<DimVar>,
+    /// The reference distances of the current solve (see [`dimensions`]), by handle id.
+    dim_reference: std::collections::BTreeSet<usize>,
+    /// The geometry kind each body was given by [`Self::initialize`], by body index.
+    body_kinds: HashMap<usize, body_kinds::BodyKind>,
+    /// The precedence of each system constraint (and of each nested compound) as last
+    /// set, by handle id (nested id).
+    precedences: HashMap<usize, u8>,
+    /// The precedence of each piece as last set, by its attach order.
+    piece_precs: HashMap<u64, u8>,
+    /// Kinds were given to the bodies (by [`Self::initialize`] or lazily); a later lazy
+    /// pass does nothing.
+    kinds_given: bool,
+    /// The points on a line the build in progress marks (by attach order); the
+    /// preparation pass moves them to the build's record.
+    building_flagged: Vec<u64>,
+    /// The symmetries of two points last built *held apart* (see the compound build).
+    held_apart: std::collections::HashSet<usize>,
 }
 
 impl Default for ConstraintSystem {
@@ -510,9 +567,11 @@ impl ConstraintSystem {
             globalized: false,
             solve_count: 0,
             solve_mode: 0,
+            descent: false,
             positioned: Vec::new(),
             solved_externally: Vec::new(),
             quick_solve_armed: false,
+            body_states: Vec::new(),
             changed_since_init: Vec::new(),
             last_moved_bodies: Vec::new(),
             failed: Vec::new(),
@@ -531,17 +590,36 @@ impl ConstraintSystem {
             created_at: None,
             solve_order: Vec::new(),
             helpers: Vec::new(),
+            patterns: Vec::new(),
+            rect_patterns: Vec::new(),
+            group_order: Vec::new(),
             prepared: HashMap::new(),
             seqs: HashMap::new(),
             next_seq: 0,
+            next_helper_key: 0,
+            body_births: Vec::new(),
+            next_birth: 0,
+            next_sub_id: compound::SUB_BASE,
             zero_lines: std::collections::HashSet::new(),
             modes: HashMap::new(),
             equations: crate::equations::EquationSystem::new(
                 Tolerances::default().linear_tolerance(),
             ),
+            own_equations: crate::equations::EquationSystem::new(
+                Tolerances::default().linear_tolerance(),
+            ),
             dim_vars: std::collections::BTreeMap::new(),
-            dims_in_solve: false,
+            dims_in_solve: dimensions::PerSystem::default(),
+            dim_limits: Vec::new(),
+            dim_order: Vec::new(),
             dims_saved: None,
+            dim_reference: std::collections::BTreeSet::new(),
+            body_kinds: HashMap::new(),
+            precedences: HashMap::new(),
+            piece_precs: HashMap::new(),
+            kinds_given: false,
+            building_flagged: Vec::new(),
+            held_apart: std::collections::HashSet::new(),
         }
     }
 
@@ -556,6 +634,8 @@ impl ConstraintSystem {
         self.radius_link.push(None);
         self.positioned.push(false);
         self.solved_externally.push(false);
+        self.body_births.push(self.next_birth);
+        self.next_birth += 1;
         self.next_body += 1;
         idx
     }
@@ -748,15 +828,17 @@ impl ConstraintSystem {
         match reference {
             None => self.bodies[body].lock_rotation(),
             Some(r) if r < self.bodies.len() && r != body => {
-                let lock = Constraint2D::DirectionAngle {
-                    geom: BodyPair {
+                let lock = Constraint2D::angle(
+                    BodyPair {
                         body_a: Some(r),
                         body_b: Some(body),
                     },
-                    dir1: Local::dir(1.0, 0.0),
-                    dir2: Local::dir(1.0, 0.0),
-                    value: 0.0,
-                };
+                    Local::dir(1.0, 0.0),
+                    Local::dir(1.0, 0.0),
+                    0,
+                    0.0,
+                    0,
+                );
                 self.add_hidden_lock(lock);
             }
             Some(_) => {}
@@ -895,6 +977,7 @@ impl ConstraintSystem {
         self.radius_link.remove(body);
         self.positioned.remove(body);
         self.solved_externally.remove(body);
+        self.body_births.remove(body);
         for link in self.radius_link.iter_mut() {
             match *link {
                 Some(l) if l == body => *link = None,
@@ -1009,7 +1092,36 @@ impl ConstraintSystem {
     /// Operands are validated at insertion — a missing geometry-pair operand or an
     /// out-of-range body index would otherwise panic residual evaluation later. The error
     /// variant is `InvalidHandle`.
+    ///
+    /// An offset of two circles gets a new variable of the system's own equation system
+    /// holding its value (see [`Self::add_partnered_offset`] for one sharing a partner's).
     pub fn add_constraint(&mut self, c: Constraint2D) -> Result<ConstraintHandle, SolverError> {
+        self.insert_constraint(c, None)
+    }
+
+    /// Adds offset `c` (an [`Constraint2D::OffsetCircles`]) sharing the dimension
+    /// variable of constraint `partner`, so the offsets keep one distance.
+    ///
+    /// # Errors
+    /// [`SolverError::InvalidHandle`] for another constraint, invalid operands, or a
+    /// partner no dimension variable drives.
+    pub fn add_partnered_offset(
+        &mut self,
+        c: Constraint2D,
+        partner: usize,
+    ) -> Result<ConstraintHandle, SolverError> {
+        if !matches!(c, Constraint2D::OffsetCircles { .. }) || !self.dim_vars.contains_key(&partner)
+        {
+            return Err(SolverError::InvalidHandle);
+        }
+        self.insert_constraint(c, Some(partner))
+    }
+
+    fn insert_constraint(
+        &mut self,
+        c: Constraint2D,
+        partner: Option<usize>,
+    ) -> Result<ConstraintHandle, SolverError> {
         let n = self.bodies.len();
         // Every body the constraint evaluates against must exist.
         if !c.bodies().iter().all(|&i| i < n) {
@@ -1059,12 +1171,276 @@ impl ConstraintSystem {
                 self.aux.push(r.abs().sqrt());
             }
         }
+        if let Constraint2D::PointOnEllipse {
+            geom,
+            point,
+            ellipse,
+            param,
+            ..
+        } = &mut c
+            && let (Some(a), Some(b)) = (geom.body_a, geom.body_b)
+        {
+            // The parameter starts at the point closest to the point, searching from zero.
+            let st = self.state();
+            let q = st.ctx().pose(a).point(*point);
+            let local = st.ctx().pose(b).inverse_point(q);
+            *param = self.aux.len();
+            self.aux.push(ellipse.closest_param(local, 0.0));
+        }
+        if let Constraint2D::PointOnPolyline {
+            polyline,
+            param,
+            bias,
+            ..
+        } = &mut c
+        {
+            // The parameter starts at the point closest to the bias point, or at zero.
+            *param = self.aux.len();
+            let t = bias.map_or(0.0, |b| {
+                polyline.closest_param(crate::geom::V2::new(b.x, b.y))
+            });
+            self.aux.push(t);
+        }
+        if let Constraint2D::PointOnBSpline {
+            curve,
+            param,
+            bias,
+            fixed,
+            ..
+        } = &mut c
+        {
+            // A pinned parameter sits at its fraction of the range; a free one starts at
+            // the curve point closest to the bias point.
+            *param = self.aux.len();
+            let (lo, hi) = curve.range();
+            let t = match fixed {
+                Some(f) => (1.0 - *f) * lo + hi * *f,
+                None => curve.closest_param(
+                    crate::geom::V2::new(bias.x, bias.y),
+                    0.0,
+                    self.tol.linear_tolerance(),
+                ),
+            };
+            self.aux.push(t);
+        }
+        if let Constraint2D::PerpendicularLineBSpline {
+            curve,
+            param,
+            bias,
+            fixed,
+            ..
+        } = &mut c
+        {
+            // As for a point on a B-spline.
+            *param = self.aux.len();
+            let (lo, hi) = curve.range();
+            let t = match fixed {
+                Some(f) => (1.0 - *f) * lo + hi * *f,
+                None => curve.closest_param(
+                    crate::geom::V2::new(bias.x, bias.y),
+                    0.0,
+                    self.tol.linear_tolerance(),
+                ),
+            };
+            self.aux.push(t);
+        }
+        if let Constraint2D::TangentLineBSpline {
+            geom,
+            line1,
+            line2,
+            curve,
+            aux,
+            bias,
+            foot,
+            end_bias,
+        } = &mut c
+            && let Some(lb) = geom.body_a
+            && lb < self.bodies.len()
+        {
+            // The line's point is the foot of the bias point on the world line, kept on the
+            // line's body; the parameter starts at the curve point closest to the bias point.
+            let lin = self.tol.linear_tolerance();
+            let a = self.world_point(lb, *line1);
+            let b = self.world_point(lb, *line2);
+            let d = b.minus(a);
+            let len2 = d.dot(d);
+            let q = crate::geom::V2::new(bias.x, bias.y);
+            let f = if len2 > 0.0 {
+                a.plus(d.scale(q.minus(a).dot(d) / len2))
+            } else {
+                a
+            };
+            *foot = compound::to_local(self.pose_of(lb), f);
+            // At an end the parameter and the scale are never read.
+            let t = if end_bias.is_some() {
+                curve.range().0
+            } else {
+                curve.closest_param(q, 0.0, lin)
+            };
+            // The tangent scale: ±1/|C'| at the parameter, negative against the line.
+            let mut scale = 1.0;
+            if end_bias.is_none()
+                && let Some(cb) = geom.body_b
+                && cb < self.bodies.len()
+            {
+                let (lo, hi) = curve.range();
+                let d1 = curve.eval(t.clamp(lo, hi), lin)[1];
+                let o = self.world_point(cb, Local::pt(0.0, 0.0));
+                let w = self.world_point(cb, Local::pt(d1.x, d1.y)).minus(o);
+                let len = w.len();
+                if len > 1e-9 {
+                    scale = 1.0 / len;
+                }
+                if d.dot(w) < 0.0 {
+                    scale = -scale;
+                }
+            }
+            *aux = [self.aux.len(), self.aux.len() + 1, self.aux.len() + 2];
+            self.aux.push(t);
+            self.aux.push(scale);
+            self.aux.push(0.0);
+        }
+        if let Constraint2D::PointOnCurve {
+            curve,
+            param,
+            bias,
+            fixed,
+            ..
+        }
+        | Constraint2D::PerpendicularLineCurve {
+            curve,
+            param,
+            bias,
+            fixed,
+            ..
+        }
+        | Constraint2D::TangentLineCurve {
+            curve,
+            param,
+            bias,
+            fixed,
+            ..
+        } = &mut c
+        {
+            // A pinned parameter takes its value; a free one starts at the curve's closest
+            // point to the bias point.
+            *param = self.aux.len();
+            let t = fixed
+                .unwrap_or_else(|| curve.closest_param(crate::geom::V2::new(bias.x, bias.y), 0.0));
+            self.aux.push(t);
+        }
+        if let Constraint2D::PerpendicularLineEllipse { aux, .. }
+        | Constraint2D::TangentLineEllipse { aux, .. } = &mut c
+        {
+            // The parameter and the normal's factor; the re-snap before each solve sets
+            // both.
+            for slot in aux.iter_mut() {
+                *slot = self.aux.len();
+                self.aux.push(0.0);
+            }
+        }
+        if let Constraint2D::PerpendicularLineEllipse { aux, .. } = &c
+            && let Some(t) = self.perpendicular_ellipse_param(&c)
+        {
+            // At creation only the parameter is placed.
+            self.aux[aux[0]] = t;
+        }
+        if let Constraint2D::TangentLineEllipse { aux, .. } = &c
+            && let Some(t) = self.tangent_ellipse_start(&c)
+        {
+            self.aux[aux[0]] = t;
+        }
+        if let Constraint2D::TangentCircleEllipse {
+            ellipse,
+            bias,
+            anchor,
+            aux,
+            ..
+        } = &mut c
+        {
+            // The parameter starts at the ellipse point closest to the bias point; the
+            // tangent point's anchor is set at the first solve.
+            *anchor = None;
+            aux[0] = self.aux.len();
+            self.aux
+                .push(ellipse.closest_param(crate::geom::V2::new(bias.x, bias.y), 0.0));
+        }
+        if let Constraint2D::TangentEllipses {
+            ellipse1,
+            ellipse2,
+            bias1,
+            bias2,
+            aux,
+            ..
+        } = &mut c
+        {
+            // Each parameter starts at its ellipse's point closest to its bias point,
+            // then both go to the ellipses' nearest points; the factor starts at zero.
+            let t1 = ellipse1.closest_param(crate::geom::V2::new(bias1.x, bias1.y), 0.0);
+            let t2 = ellipse2.closest_param(crate::geom::V2::new(bias2.x, bias2.y), 0.0);
+            for (slot, v) in aux.iter_mut().zip([t1, t2, 0.0]) {
+                *slot = self.aux.len();
+                self.aux.push(v);
+            }
+        }
+        if let Constraint2D::TangentEllipses { .. } = &c {
+            self.tangent_ellipses_start(&c);
+        }
+        // Host-curve tangencies: each parameter starts at its curve's point closest to its
+        // bias point; a tangent factor starts at zero.
+        let v2 = |l: &Local| crate::geom::V2::new(l.x, l.y);
+        let starts: Option<Vec<f64>> = match &c {
+            Constraint2D::TangentCurves {
+                curve1,
+                curve2,
+                bias1,
+                bias2,
+                ..
+            } => Some(vec![
+                curve1.closest_param(v2(bias1), 0.0),
+                curve2.closest_param(v2(bias2), 0.0),
+                0.0,
+            ]),
+            Constraint2D::TangentCircleCurve { curve, bias, .. } => {
+                Some(vec![curve.closest_param(v2(bias), 0.0)])
+            }
+            Constraint2D::TangentEllipseCurve {
+                ellipse,
+                curve,
+                bias,
+                ..
+            } => Some(vec![
+                ellipse.closest_param(v2(bias), 0.0),
+                curve.closest_param(v2(bias), 0.0),
+                0.0,
+            ]),
+            _ => None,
+        };
+        if let Some(starts) = starts {
+            let ids: Vec<usize> = (0..starts.len()).map(|i| self.aux.len() + i).collect();
+            self.aux.extend(starts);
+            match &mut c {
+                Constraint2D::TangentCurves { aux, .. }
+                | Constraint2D::TangentEllipseCurve { aux, .. } => {
+                    aux.copy_from_slice(&ids);
+                }
+                Constraint2D::TangentCircleCurve { aux, .. } => aux.copy_from_slice(&ids),
+                _ => {}
+            }
+        }
         if let Constraint2D::LineLineDistance { value, .. } = &c
             && value.abs() < self.tol.linear_tolerance()
         {
             self.zero_lines.insert(id);
         }
-        self.constraints.push((h.clone(), c));
+        if let Constraint2D::OffsetCircles { value, .. } = &c {
+            self.attach_offset_variable(id, *value, partner)?;
+        }
+        self.build_at_creation(id, &c);
+        self.constraints.push((h.clone(), c.clone()));
+        if let Some(r) = self.resolved(&c) {
+            self.shared_point(edges::PrecKey::Id(id), &r);
+        }
         Ok(h)
     }
 
@@ -1192,6 +1568,7 @@ impl ConstraintSystem {
             *v = value;
         }
         h.value_changed = true;
+        self.after_value_change(id);
         self.journal_call(
             "set_value",
             vec![JournalArg::Handle(id), JournalArg::Number(value)],
@@ -1201,10 +1578,15 @@ impl ConstraintSystem {
         Ok(())
     }
 
-    /// The target value of a value-carrying constraint (distance or angle).
+    /// The target value of a value-carrying constraint (distance or angle): the value of
+    /// its dimension variable when one drives it.
     #[must_use]
     pub fn value(&self, id: usize) -> Option<f64> {
-        self.constraint(id)?.value()
+        let stored = self.constraint(id)?.value();
+        match self.dim_vars.get(&id) {
+            Some(&v) => Some(self.dim_value(v)),
+            None => stored,
+        }
     }
 
     /// Flips the sign convention of a value constraint.
@@ -1323,7 +1705,9 @@ impl ConstraintSystem {
         let before = self.poses();
         let cons = self.active_solve_list();
         self.positioned.iter_mut().for_each(|p| *p = false);
-        let result = self.newton_solve_with(&cons, None, None);
+        let result = self
+            .pre_solve_check()
+            .and_then(|()| self.do_solve(&cons, None, None));
         self.finish_dimensions(result.is_ok());
         if result.is_ok() {
             for i in 0..self.bodies.len() {
@@ -1617,7 +2001,10 @@ impl ConstraintSystem {
                 .bodies
                 .iter()
                 .chain(self.helpers.iter().map(|h| &h.body))
-                .map(|b| [b.norm * b.angle.cos(), -b.norm * b.angle.sin(), b.x, b.y])
+                .map(|b| {
+                    let (c, sn) = b.rotation_cos_sin();
+                    [b.norm * c, -b.norm * sn, b.x, b.y]
+                })
                 .collect(),
             radii: (0..n)
                 .map(|i| self.radii.get(i).copied().unwrap_or(0.0))
@@ -1635,9 +2022,14 @@ impl ConstraintSystem {
                 .map(|i| self.radius_variable.get(i).copied().unwrap_or(false))
                 .collect(),
             aux: self.aux.clone(),
-            dims: (0..self.equations.variable_count())
-                .map(|v| self.equations.value(v).unwrap_or(0.0))
-                .collect(),
+            dims: dimensions::PerSystem {
+                host: (0..self.equations.variable_count())
+                    .map(|v| self.equations.value(v).unwrap_or(0.0))
+                    .collect(),
+                own: (0..self.own_equations.variable_count())
+                    .map(|v| self.own_equations.value(v).unwrap_or(0.0))
+                    .collect(),
+            },
             least_motion: self.least_motion_active,
             lin: self.tol.linear_tolerance(),
             ang: self.tol.angular_tolerance(),
@@ -1691,7 +2083,7 @@ impl ConstraintSystem {
                     self.sync_linked_radii();
                 }
                 Unknown::Aux(id) => self.aux[id] = st.aux[id],
-                Unknown::Dim(v) => self.equations.set_value(v, st.dims[v]),
+                Unknown::Dim(v) => self.set_dim_value(v, st.dims.read(v)),
                 Unknown::P1(_) | Unknown::Angle(_) => {}
             }
         }
@@ -1765,6 +2157,10 @@ impl ConstraintSystem {
         let cons = &plain[..];
         self.rewire_equal_radii(cons);
         if cons.is_empty() {
+            // The final check still reads every active constraint.
+            if self.has_never_met() {
+                return Err(SolverError::Inconsistent { iterations: 0 });
+            }
             return Ok(SolveReport {
                 iterations: 0,
                 converged: true,
@@ -1943,6 +2339,88 @@ impl ConstraintSystem {
                     }
                 }
             }
+            // A point on a polyline brings its parameter (its column stays zero).
+            if let Constraint2D::PointOnPolyline { param, .. } = &cons[i]
+                && *param < self.aux.len()
+                && !unknowns.contains(&Unknown::Aux(*param))
+            {
+                unknowns.push(Unknown::Aux(*param));
+            }
+            // A point on a B-spline brings its curve parameter unless it is pinned.
+            if let Constraint2D::PointOnBSpline {
+                param, fixed: None, ..
+            }
+            | Constraint2D::PointOnCurve {
+                param, fixed: None, ..
+            } = &cons[i]
+                && *param < self.aux.len()
+                && !unknowns.contains(&Unknown::Aux(*param))
+            {
+                unknowns.push(Unknown::Aux(*param));
+            }
+            // A line tangent to a B-spline brings its curve parameter (the scale and the
+            // grounded flag have no column).
+            if let Constraint2D::TangentLineBSpline { aux, .. } = &cons[i]
+                && aux[0] < self.aux.len()
+                && !unknowns.contains(&Unknown::Aux(aux[0]))
+            {
+                unknowns.push(Unknown::Aux(aux[0]));
+            }
+            // A line perpendicular to an ellipse brings the parameter and the normal's
+            // factor.
+            if let Constraint2D::PerpendicularLineEllipse { aux, .. }
+            | Constraint2D::TangentLineEllipse { aux, .. } = &cons[i]
+            {
+                for &id in aux {
+                    if id < self.aux.len() && !unknowns.contains(&Unknown::Aux(id)) {
+                        unknowns.push(Unknown::Aux(id));
+                    }
+                }
+            }
+            // A circle tangent to an ellipse brings its parameter; two tangent ellipses
+            // their parameters and the tangents' factor.
+            if let Constraint2D::TangentCircleEllipse { aux: [id], .. }
+            | Constraint2D::TangentEllipses {
+                aux: [id, _, _], ..
+            } = &cons[i]
+                && *id < self.aux.len()
+                && !unknowns.contains(&Unknown::Aux(*id))
+            {
+                unknowns.push(Unknown::Aux(*id));
+            }
+            if let Constraint2D::TangentCurves { aux, .. }
+            | Constraint2D::TangentEllipseCurve { aux, .. } = &cons[i]
+            {
+                for &id in aux {
+                    if id < self.aux.len() && !unknowns.contains(&Unknown::Aux(id)) {
+                        unknowns.push(Unknown::Aux(id));
+                    }
+                }
+            }
+            if let Constraint2D::TangentCircleCurve { aux: [id], .. } = &cons[i]
+                && *id < self.aux.len()
+                && !unknowns.contains(&Unknown::Aux(*id))
+            {
+                unknowns.push(Unknown::Aux(*id));
+            }
+            if let Constraint2D::TangentEllipses { aux: [_, a, b], .. } = &cons[i] {
+                for &id in [a, b] {
+                    if id < self.aux.len() && !unknowns.contains(&Unknown::Aux(id)) {
+                        unknowns.push(Unknown::Aux(id));
+                    }
+                }
+            }
+            // A point on an ellipse with a free parameter brings it.
+            if let Constraint2D::PointOnEllipse {
+                param,
+                fixed: false,
+                ..
+            } = &cons[i]
+                && *param < self.aux.len()
+                && !unknowns.contains(&Unknown::Aux(*param))
+            {
+                unknowns.push(Unknown::Aux(*param));
+            }
             // A variable-radius circle of a signed circle distance brings its square-root
             // variable.
             if let Constraint2D::SignedCircleDistance { geom, sqrt, .. } = &cons[i] {
@@ -1955,11 +2433,24 @@ impl ConstraintSystem {
                 }
             }
         }
-        if self.dims_in_solve {
+        if self.dims_in_solve.host {
             for v in self.equations.free_variables() {
-                unknowns.push(Unknown::Dim(v));
+                unknowns.push(Unknown::Dim(DimVar::Host(v)));
             }
             rows.push(RowItem::Equations);
+        }
+        // The system's own equation system names no variable in an equation: its free
+        // variables join as unknowns only.
+        if self.dims_in_solve.own {
+            for v in self.own_equations.free_variables() {
+                unknowns.push(Unknown::Dim(DimVar::Own(v)));
+            }
+        }
+        // The bound of a free variable that is an unknown here is one row more.
+        for (k, l) in self.dim_limits.iter().enumerate() {
+            if !l.check_only && unknowns.contains(&Unknown::Dim(l.var)) {
+                rows.push(RowItem::Limit(k));
+            }
         }
         Layout { unknowns, rows }
     }
@@ -2016,7 +2507,12 @@ impl ConstraintSystem {
             problem.column_pivoting =
                 rows > 0 && linsolve::near_singular(&jac, rows, layout.unknowns.len());
         }
-        let outcome = solve_attempts(&mut problem, &x0, single, linear_tol)?;
+        let start_x = if problem.system.descent {
+            least_motion_descent(&mut problem, &x0, single)?
+        } else {
+            x0
+        };
+        let outcome = solve_attempts(&mut problem, &start_x, single, linear_tol)?;
         match outcome {
             AttemptsOutcome::Accepted {
                 x,
@@ -2057,9 +2553,9 @@ impl ConstraintSystem {
     }
 
     /// What a solve works on for the active constraints: each compound's pieces or the
-    /// constraint itself, with its attach order.
+    /// constraint itself, with its attach order, then the children of every group.
     fn active_solve_list(&self) -> Vec<(u64, Constraint2D)> {
-        self.expand(self.active_iter(&[]).map(|(h, c)| (h.id, c)))
+        self.active_solve_list_without(&[])
     }
 
     /// The solve list of the constraints behind `ids` (unknown ids are skipped).
@@ -2581,6 +3077,10 @@ impl ConstraintSystem {
     /// tolerance (angular rows against `angular_tolerance`, the rest against
     /// `linear_tolerance`). A residual of exactly the tolerance is unmet.
     fn constraint_met(&self, c: &Constraint2D) -> bool {
+        // An angle has its own met test; every other constraint reads its rows.
+        if let Some(met) = c.angle_met(&self.state().ctx()) {
+            return met;
+        }
         let rows = self.residual_rows_at_pose(c);
         self.rows_satisfied(c, &rows)
     }
@@ -2592,7 +3092,27 @@ impl ConstraintSystem {
             } else {
                 self.tol.linear_tolerance()
             };
-            rows[row].is_finite() && rows[row].abs() < tol
+            // A point on an ellipse is met at the tolerance itself.
+            let inclusive = matches!(
+                c,
+                Constraint2D::PointOnEllipse { .. }
+                    | Constraint2D::PointOnPolyline { .. }
+                    | Constraint2D::PointOnBSpline { .. }
+                    | Constraint2D::PatternSlot { .. }
+                    | Constraint2D::PatternGridSlot { .. }
+                    | Constraint2D::PointOnCurve { .. }
+                    | Constraint2D::PerpendicularLineEllipse { .. }
+                    | Constraint2D::TangentLineEllipse { .. }
+                    | Constraint2D::TangentCircleEllipse { .. }
+                    | Constraint2D::TangentEllipses { .. }
+                    | Constraint2D::EqualEllipses { .. }
+                    | Constraint2D::TangentCurves { .. }
+                    | Constraint2D::TangentCircleCurve { .. }
+                    | Constraint2D::TangentEllipseCurve { .. }
+                    | Constraint2D::PerpendicularLineBSpline { .. }
+                    | Constraint2D::TangentLineBSpline { .. }
+            );
+            rows[row].is_finite() && (rows[row].abs() < tol || inclusive && rows[row].abs() <= tol)
         })
     }
 
@@ -2724,17 +3244,39 @@ impl ConstraintSystem {
         self.solve_vars(None, &[])
     }
 
-    /// Rank of the equation Jacobian of `cons` over every movable body's DOF at the
-    /// current pose. A non-finite Jacobian propagates as [`SolverError::Numerical`].
-    fn rank_of(&self, cons: &[Constraint2D]) -> Result<usize, SolverError> {
-        let vars = self.free_body_vars();
+    /// Rank of the equation Jacobian of the solve list `list` at the current pose, over
+    /// the unknowns a solve of it would have (every moving body, helpers included, by its
+    /// translation and its angle; the variable radii and the auxiliary variables it
+    /// brings). A non-finite Jacobian propagates as [`SolverError::Numerical`].
+    fn rank_of(&self, list: &[(u64, Constraint2D)]) -> Result<usize, SolverError> {
+        let cons: Vec<Constraint2D> = list.iter().map(|(_, c)| c.clone()).collect();
+        let seqs: Vec<u64> = list.iter().map(|(s, _)| *s).collect();
         let rows: usize = cons.iter().map(Constraint2D::eq_rows).sum();
-        if vars.is_empty() || rows == 0 {
+        let layout = self.solve_layout(&cons, &seqs, None, &[]);
+        // The angle stands for the two rotation unknowns of a body.
+        let unknowns: Vec<Unknown> = layout
+            .unknowns
+            .iter()
+            .filter_map(|&u| match u {
+                Unknown::P0(b) => Some(Unknown::Angle(b)),
+                Unknown::P1(_) => None,
+                other => Some(other),
+            })
+            .collect();
+        if unknowns.is_empty() || rows == 0 {
             return Ok(0);
         }
-        let jac = self.build_jacobian(cons, &vars);
-        let (_, rank) = ls_solve(&jac, &vec![0.0; rows], rows, vars.len())?;
+        let jac = equation_jacobian(&cons, &self.state(), &unknowns);
+        let (_, rank) = ls_solve(&jac, &vec![0.0; rows], rows, unknowns.len())?;
         Ok(rank)
+    }
+
+    /// The solve list of the active constraints other than `excluded` (see
+    /// [`Self::active_solve_list`]).
+    fn active_solve_list_without(&self, excluded: &[usize]) -> Vec<(u64, Constraint2D)> {
+        let mut list = self.expand(self.active_iter(excluded).map(|(h, c)| (h.id, c)));
+        list.extend(self.group_children());
+        list
     }
 
     /// Dimension of the projection of the equation Jacobian's null space onto the
@@ -3049,19 +3591,18 @@ impl ConstraintSystem {
 
 fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
     match c {
+        Constraint2D::EqualPointLineDistances { geom, .. } => *geom = g,
         Constraint2D::PointPointDistance { geom, .. }
         | Constraint2D::PointLineDistance { geom, .. }
         | Constraint2D::LineLineDistance { geom, .. }
         | Constraint2D::SignedLineLineDistance { geom, .. }
         | Constraint2D::SignedPointLineDistance { geom, .. }
-        | Constraint2D::DirectionAngle { geom, .. }
+        | Constraint2D::Angle { geom, .. }
         | Constraint2D::EqualRadii { geom }
         | Constraint2D::CircleDistance { geom, .. }
         | Constraint2D::SignedCircleDistance { geom, .. }
         | Constraint2D::OffsetCircles { geom, .. }
         | Constraint2D::CoincidentPoints { geom, .. }
-        | Constraint2D::Perpendicular { geom, .. }
-        | Constraint2D::Parallel { geom, .. }
         | Constraint2D::TangentCircles { geom, .. }
         | Constraint2D::TangentLineCircle { geom, .. }
         | Constraint2D::PointOnCircle { geom, .. }
@@ -3071,11 +3612,34 @@ fn set_geom(c: &mut Constraint2D, g: crate::constraints::BodyPair) {
         | Constraint2D::PointPointLimit { geom, .. }
         | Constraint2D::PointLineLimit { geom, .. }
         | Constraint2D::PointOnLine { geom, .. }
-        | Constraint2D::AngleLimit { geom, .. }
         | Constraint2D::MirroredPoints { geom, .. }
+        | Constraint2D::SymmetricCircles { geom, .. }
+        | Constraint2D::SymmetricEllipses { geom, .. }
+        | Constraint2D::SymmetricDirections { geom, .. }
+        | Constraint2D::SymmetricLines { geom, .. }
+        | Constraint2D::PointOnEllipse { geom, .. }
+        | Constraint2D::PointOnPolyline { geom, .. }
+        | Constraint2D::PointOnBSpline { geom, .. }
+        | Constraint2D::PatternSlot { geom, .. }
+        | Constraint2D::PatternGridSlot { geom, .. }
+        | Constraint2D::PointOnCurve { geom, .. }
+        | Constraint2D::PerpendicularLineEllipse { geom, .. }
+        | Constraint2D::TangentLineEllipse { geom, .. }
+        | Constraint2D::TangentCircleEllipse { geom, .. }
+        | Constraint2D::TangentEllipses { geom, .. }
+        | Constraint2D::EqualEllipses { geom, .. }
+        | Constraint2D::TangentCurves { geom, .. }
+        | Constraint2D::TangentCircleCurve { geom, .. }
+        | Constraint2D::TangentEllipseCurve { geom, .. }
+        | Constraint2D::PerpendicularLineBSpline { geom, .. }
+        | Constraint2D::TangentLineBSpline { geom, .. }
+        | Constraint2D::PerpendicularLineCurve { geom, .. }
+        | Constraint2D::TangentLineCurve { geom, .. }
         | Constraint2D::PointPointVarDistance { geom, .. }
         | Constraint2D::PointLineVarDistance { geom, .. }
-        | Constraint2D::SignedPointLineVarDistance { geom, .. } => *geom = g,
+        | Constraint2D::SignedPointLineVarDistance { geom, .. }
+        | Constraint2D::CircleVarDistance { geom, .. }
+        | Constraint2D::OffsetCirclesVar { geom, .. } => *geom = g,
     }
 }
 
@@ -3122,6 +3686,17 @@ fn remap_body_indices(c: &mut Constraint2D, removed: usize, f: impl Fn(usize) ->
             *line1_body = f(*line1_body);
             *line2_body = f(*line2_body);
         }
+        Constraint2D::SymmetricCircles { line_body, .. }
+        | Constraint2D::SymmetricEllipses { line_body, .. }
+        | Constraint2D::SymmetricDirections { line_body, .. } => *line_body = f(*line_body),
+        Constraint2D::SymmetricLines { axis_body, .. } => *axis_body = f(*axis_body),
+        Constraint2D::TangentLineCircle {
+            tangent_point: Some((b, _)),
+            ..
+        }
+        | Constraint2D::PerpendicularLineEllipse {
+            mate: Some((b, _)), ..
+        } => *b = f(*b),
         _ => {}
     }
 }
@@ -3154,6 +3729,19 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
         }
     };
     match c {
+        Constraint2D::EqualPointLineDistances {
+            point1_body,
+            line1_body,
+            point2_body,
+            line2_body,
+            absolute,
+            ..
+        } => {
+            for b in [point1_body, line1_body, point2_body, line2_body] {
+                args.push(JournalArg::Body(*b));
+            }
+            args.push(JournalArg::Number(f64::from(u8::from(*absolute))));
+        }
         Constraint2D::PointPointDistance {
             geom,
             value,
@@ -3184,26 +3772,47 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
             push_geom(*geom);
             args.push(JournalArg::Number(*value));
         }
-        Constraint2D::DirectionAngle { geom, value, .. } => {
+        Constraint2D::Angle {
+            geom,
+            ty,
+            value,
+            mode,
+            ..
+        } => {
             push_geom(*geom);
+            args.push(JournalArg::Number(f64::from(ty.code())));
             args.push(JournalArg::Number(*value));
+            args.push(JournalArg::Number(f64::from(mode.code())));
         }
         Constraint2D::EqualRadii { geom } => push_geom(*geom),
         Constraint2D::PointPointVarDistance { geom, var, .. }
         | Constraint2D::PointLineVarDistance { geom, var, .. }
-        | Constraint2D::SignedPointLineVarDistance { geom, var, .. } => {
+        | Constraint2D::SignedPointLineVarDistance { geom, var, .. }
+        | Constraint2D::CircleVarDistance { geom, var, .. }
+        | Constraint2D::OffsetCirclesVar { geom, var, .. } => {
             push_geom(*geom);
-            args.push(JournalArg::Number(*var as f64));
+            let (own, v) = match *var {
+                DimVar::Host(v) => (0.0, v),
+                DimVar::Own(v) => (1.0, v),
+            };
+            args.push(JournalArg::Number(own));
+            args.push(JournalArg::Number(v as f64));
         }
         Constraint2D::CoincidentPoints { geom, .. } => push_geom(*geom),
-        Constraint2D::Perpendicular { geom, .. } => push_geom(*geom),
-        Constraint2D::Parallel { geom, .. } => push_geom(*geom),
-        Constraint2D::TangentCircles { geom, internal } => {
+        Constraint2D::TangentCircles {
+            geom,
+            internal,
+            gap,
+        } => {
             push_geom(*geom);
             args.push(JournalArg::Flag(*internal));
+            args.push(JournalArg::Number(*gap));
+        }
+        Constraint2D::TangentLineCircle { geom, gap, .. } => {
+            push_geom(*geom);
+            args.push(JournalArg::Number(*gap));
         }
         Constraint2D::PointOnLine { geom, .. }
-        | Constraint2D::TangentLineCircle { geom, .. }
         | Constraint2D::PointOnCircle { geom, .. }
         | Constraint2D::SignedPointLineRadius { geom, .. } => push_geom(*geom),
         Constraint2D::RadiusDistance {
@@ -3244,18 +3853,6 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
             args.push(JournalArg::Number(*value));
             args.push(JournalArg::Flag(*at_most));
         }
-        Constraint2D::AngleLimit {
-            geom,
-            upper,
-            lower_bound,
-            upper_bound,
-            ..
-        } => {
-            push_geom(*geom);
-            args.push(JournalArg::Flag(*upper));
-            args.push(JournalArg::Number(*lower_bound));
-            args.push(JournalArg::Number(*upper_bound));
-        }
         Constraint2D::MirroredPoints {
             geom,
             line1_body,
@@ -3265,6 +3862,293 @@ fn constraint_journal_args(c: &Constraint2D) -> Vec<JournalArg> {
             push_geom(*geom);
             args.push(JournalArg::Body(*line1_body));
             args.push(JournalArg::Body(*line2_body));
+        }
+        Constraint2D::SymmetricCircles {
+            geom, line_body, ..
+        }
+        | Constraint2D::SymmetricEllipses {
+            geom, line_body, ..
+        }
+        | Constraint2D::SymmetricDirections {
+            geom, line_body, ..
+        }
+        | Constraint2D::SymmetricLines {
+            geom,
+            axis_body: line_body,
+            ..
+        } => {
+            push_geom(*geom);
+            args.push(JournalArg::Body(*line_body));
+        }
+        Constraint2D::PointOnPolyline { geom, polyline, .. } => {
+            push_geom(*geom);
+            for v in &polyline.vertices {
+                args.push(JournalArg::Number(v.x));
+                args.push(JournalArg::Number(v.y));
+            }
+            args.push(JournalArg::Flag(polyline.closed));
+        }
+        Constraint2D::PatternGridSlot {
+            geom,
+            point,
+            origin,
+            dir1,
+            dir2,
+            cell,
+            spacing,
+            ..
+        } => {
+            push_geom(*geom);
+            for v in [
+                point.x, point.y, origin.x, origin.y, dir1.x, dir1.y, dir2.x, dir2.y, cell[0],
+                cell[1], spacing[0], spacing[1],
+            ] {
+                args.push(JournalArg::Number(v));
+            }
+        }
+        Constraint2D::PatternSlot {
+            geom,
+            point,
+            centre,
+            k,
+            radius,
+            ..
+        } => {
+            push_geom(*geom);
+            for v in [point.x, point.y, centre.x, centre.y, *k, *radius] {
+                args.push(JournalArg::Number(v));
+            }
+        }
+        Constraint2D::PointOnBSpline {
+            geom,
+            curve,
+            bias,
+            fixed,
+            ..
+        } => {
+            push_geom(*geom);
+            args.push(JournalArg::Number(curve.degree as f64));
+            for k in &curve.knots {
+                args.push(JournalArg::Number(*k));
+            }
+            for v in &curve.points {
+                args.push(JournalArg::Number(v.x));
+                args.push(JournalArg::Number(v.y));
+            }
+            for w in &curve.weights {
+                args.push(JournalArg::Number(*w));
+            }
+            args.push(JournalArg::Number(bias.x));
+            args.push(JournalArg::Number(bias.y));
+            args.push(JournalArg::Flag(fixed.is_some()));
+            args.push(JournalArg::Number(fixed.unwrap_or(0.0)));
+        }
+        Constraint2D::TangentLineEllipse {
+            geom,
+            ellipse,
+            use_bias,
+            bias,
+            angle,
+            ..
+        } => {
+            push_geom(*geom);
+            for v in [
+                ellipse.center.x,
+                ellipse.center.y,
+                ellipse.major.x,
+                ellipse.major.y,
+                ellipse.a,
+                ellipse.b,
+                *angle,
+                bias.x,
+                bias.y,
+            ] {
+                args.push(JournalArg::Number(v));
+            }
+            args.push(JournalArg::Flag(*use_bias));
+        }
+        Constraint2D::TangentCurves {
+            geom, bias1, bias2, ..
+        } => {
+            push_geom(*geom);
+            for v in [bias1.x, bias1.y, bias2.x, bias2.y] {
+                args.push(JournalArg::Number(v));
+            }
+        }
+        Constraint2D::TangentCircleCurve { geom, bias, .. } => {
+            push_geom(*geom);
+            args.push(JournalArg::Number(bias.x));
+            args.push(JournalArg::Number(bias.y));
+        }
+        Constraint2D::TangentEllipseCurve {
+            geom,
+            ellipse,
+            bias,
+            ..
+        } => {
+            push_geom(*geom);
+            for v in [
+                ellipse.center.x,
+                ellipse.center.y,
+                ellipse.major.x,
+                ellipse.major.y,
+                ellipse.a,
+                ellipse.b,
+                bias.x,
+                bias.y,
+            ] {
+                args.push(JournalArg::Number(v));
+            }
+        }
+        Constraint2D::EqualEllipses {
+            geom,
+            ellipse1,
+            ellipse2,
+        } => {
+            push_geom(*geom);
+            for e in [ellipse1, ellipse2] {
+                for v in [e.center.x, e.center.y, e.major.x, e.major.y, e.a, e.b] {
+                    args.push(JournalArg::Number(v));
+                }
+            }
+        }
+        Constraint2D::TangentEllipses {
+            geom,
+            ellipse1,
+            ellipse2,
+            bias1,
+            bias2,
+            angle,
+            ..
+        } => {
+            push_geom(*geom);
+            for e in [ellipse1, ellipse2] {
+                for v in [e.center.x, e.center.y, e.major.x, e.major.y, e.a, e.b] {
+                    args.push(JournalArg::Number(v));
+                }
+            }
+            for v in [*angle, bias1.x, bias1.y, bias2.x, bias2.y] {
+                args.push(JournalArg::Number(v));
+            }
+        }
+        Constraint2D::TangentCircleEllipse {
+            geom,
+            ellipse,
+            bias,
+            angle,
+            tangent_point,
+            ..
+        } => {
+            push_geom(*geom);
+            for v in [
+                ellipse.center.x,
+                ellipse.center.y,
+                ellipse.major.x,
+                ellipse.major.y,
+                ellipse.a,
+                ellipse.b,
+                *angle,
+                bias.x,
+                bias.y,
+            ] {
+                args.push(JournalArg::Number(v));
+            }
+            if let Some((b, _)) = tangent_point {
+                args.push(JournalArg::Body(*b));
+            }
+        }
+        Constraint2D::PerpendicularLineEllipse {
+            geom,
+            ellipse,
+            mate,
+            angle,
+            ..
+        } => {
+            push_geom(*geom);
+            for v in [
+                ellipse.center.x,
+                ellipse.center.y,
+                ellipse.major.x,
+                ellipse.major.y,
+                ellipse.a,
+                ellipse.b,
+                *angle,
+            ] {
+                args.push(JournalArg::Number(v));
+            }
+            if let Some((b, _)) = mate {
+                args.push(JournalArg::Body(*b));
+            }
+        }
+        Constraint2D::PerpendicularLineBSpline {
+            geom,
+            curve,
+            bias,
+            fixed,
+            ..
+        } => {
+            push_geom(*geom);
+            args.push(JournalArg::Number(curve.degree as f64));
+            for k in &curve.knots {
+                args.push(JournalArg::Number(*k));
+            }
+            for v in &curve.points {
+                args.push(JournalArg::Number(v.x));
+                args.push(JournalArg::Number(v.y));
+            }
+            args.push(JournalArg::Number(bias.x));
+            args.push(JournalArg::Number(bias.y));
+            args.push(JournalArg::Flag(fixed.is_some()));
+            args.push(JournalArg::Number(fixed.unwrap_or(0.0)));
+        }
+        Constraint2D::TangentLineBSpline {
+            geom, curve, bias, ..
+        } => {
+            push_geom(*geom);
+            args.push(JournalArg::Number(curve.degree as f64));
+            for k in &curve.knots {
+                args.push(JournalArg::Number(*k));
+            }
+            for v in &curve.points {
+                args.push(JournalArg::Number(v.x));
+                args.push(JournalArg::Number(v.y));
+            }
+            args.push(JournalArg::Number(bias.x));
+            args.push(JournalArg::Number(bias.y));
+        }
+        Constraint2D::PointOnCurve {
+            geom, bias, fixed, ..
+        }
+        | Constraint2D::PerpendicularLineCurve {
+            geom, bias, fixed, ..
+        }
+        | Constraint2D::TangentLineCurve {
+            geom, bias, fixed, ..
+        } => {
+            push_geom(*geom);
+            args.push(JournalArg::Number(bias.x));
+            args.push(JournalArg::Number(bias.y));
+            args.push(JournalArg::Flag(fixed.is_some()));
+            args.push(JournalArg::Number(fixed.unwrap_or(0.0)));
+        }
+        Constraint2D::PointOnEllipse {
+            geom,
+            ellipse,
+            fixed,
+            ..
+        } => {
+            push_geom(*geom);
+            for v in [
+                ellipse.center.x,
+                ellipse.center.y,
+                ellipse.major.x,
+                ellipse.major.y,
+                ellipse.a,
+                ellipse.b,
+            ] {
+                args.push(JournalArg::Number(v));
+            }
+            args.push(JournalArg::Flag(*fixed));
         }
         Constraint2D::CircleDistance { geom, value, swap }
         | Constraint2D::OffsetCircles { geom, value, swap } => {
@@ -3351,6 +4235,13 @@ trait AttemptProblem {
     /// The correction step at `x` (the minimum-norm solution of the independent rows of
     /// `J dx = -r`); `None` when the linear solve fails, which ends the attempt.
     fn step_at(&mut self, x: &[f64]) -> Result<Option<Vec<f64>>, SolverError>;
+    /// The steepest-descent direction of the squared equation norm at `x`, `−2 Jᵀ r`;
+    /// `None` when the problem offers none (the least-motion descent is then skipped).
+    fn descent_at(&mut self, _x: &[f64]) -> Option<Vec<f64>> {
+        None
+    }
+    /// Rescales every body's rotation unknowns in `x` to unit length.
+    fn normalize(&self, _x: &mut [f64]) {}
     /// Whether every constraint passes the strict met test at `x`.
     fn accepted_at(&mut self, x: &[f64]) -> bool;
     /// Resets the unknowns the row build overwrites before a step (the square-root
@@ -3374,8 +4265,8 @@ enum Unknown {
     Radius(usize),
     /// An auxiliary variable, by id.
     Aux(usize),
-    /// A free dimension variable of the equation system, by variable id.
-    Dim(usize),
+    /// A free dimension variable.
+    Dim(DimVar),
 }
 
 impl Unknown {
@@ -3406,6 +4297,8 @@ enum RowItem {
     Con(usize),
     /// One row per equation of the equation system.
     Equations,
+    /// The row of the variable bound at this index: `x − bound` while broken, else zero.
+    Limit(usize),
 }
 
 /// The unknowns and row order of one Newton solve.
@@ -3436,8 +4329,8 @@ struct State {
     /// Whether each body's radius is a solve variable.
     variable: Vec<bool>,
     aux: Vec<f64>,
-    /// The equation system's variable values.
-    dims: Vec<f64>,
+    /// The dimension variables' values.
+    dims: dimensions::PerSystem<Vec<f64>>,
     least_motion: bool,
     lin: f64,
     ang: f64,
@@ -3453,7 +4346,7 @@ impl State {
             Unknown::Angle(b) => (-self.poses[b][1]).atan2(self.poses[b][0]),
             Unknown::Radius(r) => self.radii[r],
             Unknown::Aux(id) => self.aux[id],
-            Unknown::Dim(v) => self.dims[v],
+            Unknown::Dim(v) => self.dims.read(v),
         }
     }
 
@@ -3476,7 +4369,7 @@ impl State {
                 }
             }
             Unknown::Aux(id) => self.aux[id] = v,
-            Unknown::Dim(id) => self.dims[id] = v,
+            Unknown::Dim(id) => self.dims.write(id, v),
         }
     }
 
@@ -3532,12 +4425,9 @@ impl<R: Real> Ctx<R> for EvalCtx<'_> {
         R::dual(self.st.aux[id], if seeded { 1.0 } else { 0.0 })
     }
 
-    fn dim(&self, id: usize, slope: f64) -> R {
+    fn dim(&self, id: DimVar, slope: f64) -> R {
         let seeded = self.seed == Some(Unknown::Dim(id));
-        R::dual(
-            self.st.dims.get(id).copied().unwrap_or(0.0),
-            if seeded { slope } else { 0.0 },
-        )
+        R::dual(self.st.dims.read(id), if seeded { slope } else { 0.0 })
     }
 
     fn radius_variable(&self, body: usize) -> bool {
@@ -3559,7 +4449,7 @@ fn depends_on(c: &Constraint2D, u: Unknown, st: &State) -> bool {
                     .any(|&b| st.roots.get(b).is_some_and(|&root| root == r))
         }
         Unknown::Aux(id) => c.aux_ids().contains(&id),
-        Unknown::Dim(id) => c.dim_var() == Some(id),
+        Unknown::Dim(id) => c.reads_dim(id),
         other => other.body().is_some_and(|b| c.bodies().contains(&b)),
     }
 }
@@ -3609,7 +4499,11 @@ impl SystemProblem<'_> {
     /// The equations' sketch rows at the dimension-variable values of `st`.
     fn equation_rows(&self, st: &State) -> Vec<(f64, Vec<f64>)> {
         let mut e = self.eqs.borrow_mut();
-        let x: Vec<f64> = e.free_variables().iter().map(|&v| st.dims[v]).collect();
+        let x: Vec<f64> = e
+            .free_variables()
+            .iter()
+            .map(|&v| st.dims.host[v])
+            .collect();
         e.load_free(&x);
         e.sketch_rows()
     }
@@ -3617,7 +4511,11 @@ impl SystemProblem<'_> {
     /// The equations' residual sum at the dimension-variable values of `st`.
     fn equation_residual(&self, st: &State) -> f64 {
         let mut e = self.eqs.borrow_mut();
-        let x: Vec<f64> = e.free_variables().iter().map(|&v| st.dims[v]).collect();
+        let x: Vec<f64> = e
+            .free_variables()
+            .iter()
+            .map(|&v| st.dims.host[v])
+            .collect();
         e.load_free(&x);
         e.residual_sum()
     }
@@ -3626,6 +4524,44 @@ impl SystemProblem<'_> {
         let mut st = self.base.clone();
         for (&u, &v) in self.layout.unknowns.iter().zip(x) {
             st.write(u, v);
+        }
+        // A free parameter on a closed host curve is wrapped into the range as it is
+        // written to the curve.
+        for c in self.cons {
+            if let Constraint2D::PointOnCurve {
+                curve,
+                param,
+                fixed: None,
+                ..
+            } = c
+                && self.layout.unknowns.contains(&Unknown::Aux(*param))
+            {
+                let (lo, hi) = curve.range();
+                st.aux[*param] =
+                    crate::geom::wrap_host_param(st.aux[*param], lo, hi, curve.is_closed(), st.lin);
+            }
+            let hosts: Vec<(&dyn crate::geom::HostCurve, usize)> = match c {
+                Constraint2D::TangentCurves {
+                    curve1,
+                    curve2,
+                    aux,
+                    ..
+                } => vec![(curve1.as_ref(), aux[0]), (curve2.as_ref(), aux[1])],
+                Constraint2D::TangentCircleCurve { curve, aux, .. } => {
+                    vec![(curve.as_ref(), aux[0])]
+                }
+                Constraint2D::TangentEllipseCurve { curve, aux, .. } => {
+                    vec![(curve.as_ref(), aux[1])]
+                }
+                _ => Vec::new(),
+            };
+            for (curve, k) in hosts {
+                if self.layout.unknowns.contains(&Unknown::Aux(k)) {
+                    let (lo, hi) = curve.range();
+                    st.aux[k] =
+                        crate::geom::wrap_host_param(st.aux[k], lo, hi, curve.is_closed(), st.lin);
+                }
+            }
         }
         st
     }
@@ -3648,6 +4584,7 @@ impl SystemProblem<'_> {
                     out.push(l2_norm(&rows[..c.rows()]));
                 }
                 RowItem::Equations => out.push(self.equation_residual(st)),
+                RowItem::Limit(k) => out.push(self.limit_value(k, st).abs()),
             }
         }
         out
@@ -3664,6 +4601,7 @@ impl SystemProblem<'_> {
                 RowItem::Norm(_) => 1,
                 RowItem::Con(i) => self.cons[i].eq_rows(),
                 RowItem::Equations => self.eqs.borrow().equation_count(),
+                RowItem::Limit(_) => 1,
             })
             .sum();
         let n = self.layout.unknowns.len();
@@ -3708,11 +4646,18 @@ impl SystemProblem<'_> {
                     }
                     RowItem::Equations => {
                         for (r, (_, g)) in eq_rows.iter().enumerate() {
-                            if let Unknown::Dim(v) = u {
+                            if let Unknown::Dim(DimVar::Host(v)) = u {
                                 jac[(off + r) * n + j] = g[v];
                             }
                         }
                         off += eq_rows.len();
+                    }
+                    RowItem::Limit(k) => {
+                        let l = &self.system.dim_limits[k];
+                        if u == Unknown::Dim(l.var) && self.limit_value(k, st) != 0.0 {
+                            jac[off * n + j] = 1.0;
+                        }
+                        off += 1;
                     }
                 }
             }
@@ -3737,9 +4682,16 @@ impl SystemProblem<'_> {
                 RowItem::Equations => {
                     out.extend(self.equation_rows(st).into_iter().map(|(v, _)| v));
                 }
+                RowItem::Limit(k) => out.push(self.limit_value(k, st)),
             }
         }
         out
+    }
+
+    /// The row of variable bound `k` at `st`.
+    fn limit_value(&self, k: usize, st: &State) -> f64 {
+        let l = &self.system.dim_limits[k];
+        l.error(st.dims.read(l.var))
     }
 }
 
@@ -3780,6 +4732,35 @@ impl AttemptProblem for SystemProblem<'_> {
         }
     }
 
+    fn descent_at(&mut self, x: &[f64]) -> Option<Vec<f64>> {
+        let st = self.state_at(x);
+        let r = self.equation_values(&st);
+        let (jac, rows) = self.jacobian(&st);
+        let n = self.layout.unknowns.len();
+        let mut g = vec![0.0; n];
+        for (row, &ri) in r.iter().enumerate().take(rows) {
+            for (j, gj) in g.iter_mut().enumerate() {
+                *gj -= 2.0 * jac[row * n + j] * ri;
+            }
+        }
+        Some(g)
+    }
+
+    fn normalize(&self, x: &mut [f64]) {
+        let unknowns = &self.layout.unknowns;
+        for (i, &u) in unknowns.iter().enumerate() {
+            let Unknown::P0(b) = u else { continue };
+            let Some(j) = unknowns.iter().position(|&v| v == Unknown::P1(b)) else {
+                continue;
+            };
+            let len = x[i].hypot(x[j]);
+            if len > 0.0 {
+                x[i] /= len;
+                x[j] /= len;
+            }
+        }
+    }
+
     fn refresh(&mut self, x: &mut [f64]) {
         let mut st = self.state_at(x);
         ConstraintSystem::refresh_square_roots(&mut st, self.cons);
@@ -3812,8 +4793,15 @@ impl AttemptProblem for SystemProblem<'_> {
             let r = self.equation_residual(&st);
             r < lin && -lin < r
         };
+        // The final check reads every active constraint: one built as never met fails it.
         equations_met
+            && !self.system.has_never_met()
+            && self.system.own_rows_met(ctx)
+            && self.system.limits_met(&st.dims)
             && self.cons.iter().all(|c| {
+                if let Some(met) = c.angle_met(&ctx) {
+                    return met;
+                }
                 c.residuals(0, ctx, &mut rows);
                 self.system.rows_satisfied(c, &rows)
             })
@@ -3830,6 +4818,92 @@ struct AttemptOutcome {
     /// The attempt reached its threshold (step or residual norm), or settled at a
     /// residual of at most [`SETTLED_NORM`].
     converged: bool,
+}
+
+/// Steps the least-motion descent may take; the step after the last one is computed and
+/// dropped.
+const DESCENT_STEPS: usize = 20;
+
+/// The weight of the pull back toward the starting point in the descent direction.
+const DESCENT_ANCHOR: f64 = 0.01;
+
+/// Step halvings per descent step.
+const DESCENT_HALVINGS: usize = 10;
+
+/// The least-motion descent that runs before the solve attempts when a least-motion solve
+/// changes a distance (see [`ConstraintSystem::min_movement_solve`]). From `x0` it follows
+/// `g + 0.01 (x − x0)`, `g = −2 Jᵀ r` the steepest descent of the squared equation rows, with
+/// a step of `norm · min(1, 1/|g|)` (`1/|g|` only above `1e-9`) halved up to ten times until
+/// the norm falls by `1e-9`. It stops when `|g|` or the norm reaches the threshold (`1e-12`,
+/// `1e-9` with `single_attempt`), when no step lowers the norm, when the norm exceeds
+/// [`DIVERGENCE_NORM`], or after [`DESCENT_STEPS`] steps, and returns the last point it
+/// accepted with every body's rotation rescaled to unit length; the solve attempts start
+/// there.
+fn least_motion_descent<P: AttemptProblem>(
+    p: &mut P,
+    x0: &[f64],
+    single_attempt: bool,
+) -> Result<Vec<f64>, SolverError> {
+    let threshold = if single_attempt {
+        ATTEMPT_THRESHOLDS[1]
+    } else {
+        ATTEMPT_THRESHOLDS[0]
+    };
+    let mut x = x0.to_vec();
+    let mut norm = p.norm_at(&x)?;
+    if !norm.is_finite() || norm <= threshold {
+        return Ok(x);
+    }
+    p.refresh(&mut x);
+    let Some(mut g) = p.descent_at(&x) else {
+        return Ok(x);
+    };
+    let mut steps = 0;
+    loop {
+        let dir: Vec<f64> = g
+            .iter()
+            .zip(x.iter().zip(x0))
+            .map(|(gi, (xi, oi))| gi + DESCENT_ANCHOR * (xi - oi))
+            .collect();
+        let g_norm = l2_norm(&g);
+        if g_norm <= threshold || norm <= threshold {
+            break;
+        }
+        let scale = if g_norm > 1e-9 { 1.0 / g_norm } else { 1.0 };
+        let mut t = if scale * norm <= norm {
+            scale * norm
+        } else {
+            norm
+        };
+        let mut accepted = None;
+        let mut last = norm;
+        for _ in 0..DESCENT_HALVINGS {
+            let trial: Vec<f64> = x.iter().zip(&dir).map(|(xi, di)| xi + t * di).collect();
+            last = p.norm_at(&trial)?;
+            if last <= norm - 1e-9 {
+                accepted = Some(trial);
+                break;
+            }
+            t *= 0.5;
+        }
+        if norm < last && norm <= SETTLED_NORM {
+            break;
+        }
+        let Some(next) = accepted else { break };
+        if last > DIVERGENCE_NORM || steps >= DESCENT_STEPS {
+            break;
+        }
+        steps += 1;
+        x = next;
+        norm = last;
+        p.refresh(&mut x);
+        let Some(next_g) = p.descent_at(&x) else {
+            break;
+        };
+        g = next_g;
+    }
+    p.normalize(&mut x);
+    Ok(x)
 }
 
 /// One solve attempt from `x0` against `threshold`. The first attempt (`first`) halves
@@ -4402,6 +5476,7 @@ mod tests {
                 body_b: Some(1),
             },
             internal: false,
+            gap: 0.0,
         })
         .unwrap();
         s.solve().unwrap();
@@ -4426,6 +5501,7 @@ mod tests {
                 body_b: Some(1),
             },
             internal: false,
+            gap: 0.0,
         })
         .unwrap();
         // Two grounded points 10 apart can never be 1 apart: the solve fails.
@@ -4442,15 +5518,17 @@ mod tests {
         g.set_grounded(true);
         s.add_body(g);
         s.add_body(RigidBody::new(1, 0.0, 0.0, 0.0));
-        s.add_constraint(Constraint2D::DirectionAngle {
-            geom: BodyPair {
+        s.add_constraint(Constraint2D::angle(
+            BodyPair {
                 body_a: Some(0),
                 body_b: Some(1),
             },
-            dir1: Local::dir(1.0, 0.0),
-            dir2: Local::dir(1.0, 0.0),
-            value: std::f64::consts::FRAC_PI_2,
-        })
+            Local::dir(1.0, 0.0),
+            Local::dir(1.0, 0.0),
+            0,
+            std::f64::consts::FRAC_PI_2,
+            0,
+        ))
         .unwrap();
         s.solve().unwrap();
         let b = s.body(1).unwrap();
@@ -4480,15 +5558,17 @@ mod tests {
                 line2_body: 1,
                 value: 0.5,
             },
-            Constraint2D::DirectionAngle {
-                geom: BodyPair {
+            Constraint2D::angle(
+                BodyPair {
                     body_a: Some(0),
                     body_b: Some(1),
                 },
-                dir1: Local::dir(1.0, 0.0),
-                dir2: Local::dir(0.0, 1.0),
-                value: 1.0,
-            },
+                Local::dir(1.0, 0.0),
+                Local::dir(0.0, 1.0),
+                0,
+                1.0,
+                0,
+            ),
         ];
         let st = s.state();
         let us = [
@@ -4938,15 +6018,17 @@ mod tests {
         })
         .unwrap();
         assert!(!s.is_fully_constrained().unwrap());
-        s.add_constraint(Constraint2D::DirectionAngle {
-            geom: BodyPair {
+        s.add_constraint(Constraint2D::angle(
+            BodyPair {
                 body_a: Some(0),
                 body_b: Some(1),
             },
-            dir1: Local::pt(1.0, 0.0),
-            dir2: Local::pt(1.0, 0.0),
-            value: 0.0,
-        })
+            Local::pt(1.0, 0.0),
+            Local::pt(1.0, 0.0),
+            0,
+            0.0,
+            0,
+        ))
         .unwrap();
         assert!(s.is_fully_constrained().unwrap());
     }
@@ -4963,15 +6045,17 @@ mod tests {
         let value = std::f64::consts::PI - 0.3;
         let free = RigidBody::new(1, 1.0, 0.0, value - 2.0 * std::f64::consts::PI);
         s.add_body(free);
-        s.add_constraint(Constraint2D::DirectionAngle {
-            geom: BodyPair {
+        s.add_constraint(Constraint2D::angle(
+            BodyPair {
                 body_a: Some(0),
                 body_b: Some(1),
             },
-            dir1: Local::pt(1.0, 0.0),
-            dir2: Local::pt(1.0, 0.0),
+            Local::pt(1.0, 0.0),
+            Local::pt(1.0, 0.0),
+            0,
             value,
-        })
+            0,
+        ))
         .unwrap();
         assert!(s.all_constraints_met());
         let before = s.body(1).unwrap().angle;
@@ -5141,15 +6225,17 @@ mod tests {
             .unwrap_err();
         assert!(matches!(out_of_range, SolverError::InvalidHandle));
         let missing_pair = s
-            .add_constraint(Constraint2D::DirectionAngle {
-                geom: BodyPair {
+            .add_constraint(Constraint2D::angle(
+                BodyPair {
                     body_a: None,
                     body_b: Some(1),
                 },
-                dir1: Local::pt(1.0, 0.0),
-                dir2: Local::pt(1.0, 0.0),
-                value: 0.0,
-            })
+                Local::pt(1.0, 0.0),
+                Local::pt(1.0, 0.0),
+                0,
+                0.0,
+                0,
+            ))
             .unwrap_err();
         assert!(matches!(missing_pair, SolverError::InvalidHandle));
         let out_of_range_field = s
@@ -5530,15 +6616,16 @@ mod tests {
         // row means rank 0, not rank 1.
         assert!(s.all_constraints_met());
         assert_eq!(
-            s.rank_of(&s.active_constraints()).unwrap(),
+            s.rank_of(&s.active_solve_list()).unwrap(),
             0,
             "disabled row leaked into rank"
         );
         assert!(!s.is_fully_constrained().unwrap());
-        // Re-enabling restores the solve and the rank.
+        // Re-enabling restores the solve and the rank: the distance's two coincidences
+        // with its stick helper give four independent rows.
         s.set_handle_active(h.id, true).unwrap();
         s.solve().unwrap();
-        assert_eq!(s.rank_of(&s.active_constraints()).unwrap(), 1);
+        assert_eq!(s.rank_of(&s.active_solve_list()).unwrap(), 4);
         let (b0, b1) = (s.body(0).unwrap(), s.body(1).unwrap());
         let d = (b1.x - b0.x).hypot(b1.y - b0.y);
         assert!((d - 10.0).abs() < 1e-6, "distance {d}");
@@ -5565,30 +6652,32 @@ mod tests {
             })
             .unwrap();
         let h_angle = s
-            .add_constraint(Constraint2D::DirectionAngle {
-                geom: BodyPair {
+            .add_constraint(Constraint2D::angle(
+                BodyPair {
                     body_a: Some(0),
                     body_b: Some(1),
                 },
-                dir1: Local::pt(1.0, 0.0),
-                dir2: Local::pt(1.0, 0.0),
-                value: 0.0,
-            })
+                Local::pt(1.0, 0.0),
+                Local::pt(1.0, 0.0),
+                0,
+                0.0,
+                0,
+            ))
             .unwrap();
-        assert_eq!(s.rank_of(&s.active_constraints()).unwrap(), 3);
+        assert_eq!(s.rank_of(&s.active_solve_list()).unwrap(), 3);
         assert!(s.is_fully_constrained().unwrap());
         // Disable the last independent row: rank drops to 2, the check flips.
         s.set_handle_active(h_angle.id, false).unwrap();
-        assert_eq!(s.rank_of(&s.active_constraints()).unwrap(), 2);
+        assert_eq!(s.rank_of(&s.active_solve_list()).unwrap(), 2);
         assert!(!s.is_fully_constrained().unwrap());
         // Disable the coincidence and re-enable the angle: the angle row alone has rank 1.
         s.set_handle_active(h_coincident.id, false).unwrap();
         s.set_handle_active(h_angle.id, true).unwrap();
-        assert_eq!(s.rank_of(&s.active_constraints()).unwrap(), 1);
+        assert_eq!(s.rank_of(&s.active_solve_list()).unwrap(), 1);
         assert!(!s.is_fully_constrained().unwrap());
         // No active rows at all: rank 0.
         s.set_handle_active(h_angle.id, false).unwrap();
-        assert_eq!(s.rank_of(&s.active_constraints()).unwrap(), 0);
+        assert_eq!(s.rank_of(&s.active_solve_list()).unwrap(), 0);
         assert!(!s.is_fully_constrained().unwrap());
     }
 

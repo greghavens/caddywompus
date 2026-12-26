@@ -727,6 +727,10 @@ fn create_move(comp: &mut Component, input: &MoveFeatureInput) -> Result<Feature
             "the face tweak has no FreeMove matrix",
         ));
     }
+    let inputs = crate::body_ops::InputSnapshot::capture_all(comp);
+    if direct_edits && let Some(tweak) = input.tweak_matrix {
+        tweak_moved_faces(comp, &inputs, &input.input_entities, tweak)?;
+    }
     let kept: Vec<MoveEntity> = input
         .input_entities
         .iter()
@@ -753,8 +757,54 @@ fn create_move(comp: &mut Component, input: &MoveFeatureInput) -> Result<Feature
             param_ids,
         },
     );
+    comp.set_feature_inputs(id, crate::body_ops::InputSnapshot::capture_all(comp));
     compute_move(comp, id)?;
     Ok(id)
+}
+
+/// The face tweak of a move where entities may be edited directly: every
+/// moved face takes its surface carried by the FreeMove matrix, and its
+/// neighbours follow.
+///
+/// # Errors
+/// As [`crate::direct_edit::tweak_failure`].
+fn tweak_moved_faces(
+    comp: &mut Component,
+    inputs: &crate::body_ops::InputSnapshot,
+    entities: &[MoveEntity],
+    tweak: MoveTransform,
+) -> Result<(), FeatureError> {
+    let faces: Vec<FaceId> = entities
+        .iter()
+        .filter_map(|e| match e {
+            MoveEntity::BRepFace(f) => Some(*f),
+            _ => None,
+        })
+        .collect();
+    let r = tweak.rows();
+    let matrix = Matrix4::from_rows([r[0], r[1], r[2], [0.0, 0.0, 0.0, 1.0]]);
+    let name = comp.next_feature_name(FeatureClass::Move);
+    for (owner, list) in crate::direct_edit::faces_by_body(inputs, &faces) {
+        let Some(body) = inputs.body(owner) else {
+            continue;
+        };
+        let mut changes = Vec::new();
+        for f in list {
+            let mut surface = body
+                .face(f)
+                .ok_or(FeatureError::InternalValidation("the face cannot be read"))?
+                .surface
+                .clone();
+            surface
+                .transform_by(&matrix)
+                .map_err(|_| FeatureError::InternalValidation("the face cannot be moved"))?;
+            changes.push((f, surface));
+        }
+        let tweaked = crate::tweak::tweak_faces(body, &changes)
+            .map_err(|e| crate::direct_edit::tweak_failure(e, &name))?;
+        comp.replace_body_geometry(owner, tweaked);
+    }
+    Ok(())
 }
 
 /// Creates the definition's parameters on the feature, in creation order.
@@ -1348,6 +1398,10 @@ fn moved_bodies(comp: &Component, entities: &[MoveEntity]) -> Vec<BodyId> {
 /// # Errors
 /// Code 6 for a value expression that does not evaluate.
 fn compute_move(comp: &mut Component, feature: FeatureId) -> Result<(), FeatureError> {
+    // The move reads the bodies as they were at its position.
+    if let Some(inputs) = comp.feature_inputs(feature).cloned() {
+        inputs.restore(comp, feature);
+    }
     let Some(state) = comp.move_state(feature) else {
         return Ok(());
     };

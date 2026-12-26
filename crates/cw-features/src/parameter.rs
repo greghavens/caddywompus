@@ -592,7 +592,7 @@ impl ParameterRegistry {
         let expected = expected_from_units(p.units(), context)
             .map_err(|e| FeatureError::Expression(e.to_string()))?;
         let opts = CompileOptions {
-            context: *context,
+            context: context.clone(),
             expected,
             self_name: Some(p.name()),
             ..CompileOptions::default()
@@ -637,7 +637,7 @@ impl ParameterRegistry {
         let expected = expected_from_units(units, context)
             .map_err(|e| FeatureError::Expression(e.to_string()))?;
         let opts = CompileOptions {
-            context: *context,
+            context: context.clone(),
             expected,
             ..CompileOptions::default()
         };
@@ -741,7 +741,7 @@ impl ParameterRegistry {
                     Err(_) => return Vec::new(),
                 };
                 let opts = CompileOptions {
-                    context: *context,
+                    context: context.clone(),
                     expected,
                     self_name: Some(p.name()),
                     ..CompileOptions::default()

@@ -753,6 +753,16 @@ impl MetaStream {
         self.type_index(id).map(|i| self.types[i].version)
     }
 
+    /// The version and parent the type table records for the type with id `id` (byte
+    /// comparison).
+    #[must_use]
+    pub fn listed(&self, id: &[u8]) -> Option<crate::members::Listed<'_>> {
+        self.type_index(id).map(|i| crate::members::Listed {
+            version: self.types[i].version,
+            parent: self.types[i].parent.as_bytes(),
+        })
+    }
+
     /// The type hierarchy view of the table.
     ///
     /// # Errors

@@ -119,12 +119,12 @@ impl Design<'_> {
             .filter(|&t| (t as usize) < self.types().len())
             .ok_or_else(|| F3dError::invalid(BULK, at, "tag outside the type table"))?;
         let g = self.grammar(manifest_revision);
-        let versions = |id: &[u8]| self.meta().type_version(id);
+        let types = |id: &[u8]| self.meta().listed(id);
         let cx = Context {
             grammar: g,
-            versions: &versions,
+            types: &types,
         };
-        let prefix = RecordPrefix::parse_in(record.body, g, &versions)?;
+        let prefix = RecordPrefix::parse_in(record.body, g, &types)?;
         let chain = self.chain(ti as usize);
         let body = &record.body[prefix.len..];
         let (parts, section, padding) = match &record.section {

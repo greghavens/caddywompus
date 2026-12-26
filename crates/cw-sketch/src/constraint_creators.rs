@@ -1,14 +1,22 @@
 //! The §11.2 `GeometricConstraints::add*` creators: each method constructs the constraint
-//! record its public API counterpart creates, with the validation order that matches the
-//! reference behaviour — every add* first rejects each null argument with code 3, in
-//! parameter order — and the explicit kind gates §11.2 records (`addConcentric` rejects an
-//! entity that is not a circle, arc, ellipse or elliptical arc; `addEqual` rejects mismatched
-//! kinds; `addPerpendicular2` rejects an unsupported curve kind).
+//! record its public API counterpart creates, with the reference validation order.
 //!
-//! Creating a constraint moves geometry to satisfy it before the constraint is stored
-//! (§22.5): the first entity stays and the second one moves (`solve` module rules). A
-//! constraint that conflicts with an existing constraint or driving dimension is rejected
-//! with code 3 and the sketch, earlier accepted edits included, is left as it was.
+//! Null arguments are checked first, in parameter order, each failing with code 3. The name
+//! a null failure reports is the parameter's own name for `addCoincident` (`point`,
+//! `sketchEntity`), `addCollinear` (`lineOne`, `lineTwo`), `addConcentric` (`entityOne`,
+//! `entityTwo`) and `addPerpendicular2` (`line`, `curve`); every other creator reports the
+//! name `value` for each of its parameters. An argument of the wrong entity family for a
+//! typed parameter (a curve given where a sketch line or point is expected) or an entity
+//! that no longer exists fails the argument conversion with code 2. The kind gates are
+//! code 3 and name the offending parameter: `addConcentric` takes arcs, circles, ellipses
+//! and elliptical arcs; `addEqual` takes line–line, arc–arc and circle–circle pairs only
+//! (reported as `value`); `addPerpendicular2`'s curve is a line, circle, arc, ellipse or
+//! elliptical arc.
+//!
+//! Creating a constraint solves the sketch at once (§22.5): the first entity stays and the
+//! second one moves (`solve` module rules). A constraint that cannot be satisfied together
+//! with the existing constraints and driving dimensions is rejected with code 3 and the
+//! sketch, earlier accepted edits included, is left as it was.
 
 use crate::constraints::GeometricConstraint;
 use crate::entity::{CurveKind, EntityId, SketchEntity};
@@ -21,11 +29,6 @@ fn is_circle_family(kind: CurveKind) -> bool {
         kind,
         CurveKind::Circle | CurveKind::Arc | CurveKind::Ellipse | CurveKind::EllipticalArc
     )
-}
-
-/// The curve kinds `addEqual` equates by radius: circles and circular arcs only.
-fn is_circular(kind: CurveKind) -> bool {
-    matches!(kind, CurveKind::Circle | CurveKind::Arc)
 }
 
 /// The curve kinds `addPerpendicular2` accepts as its `curve` argument (§11.2):
@@ -41,26 +44,29 @@ fn is_perpendicular2_curve(kind: CurveKind) -> bool {
     )
 }
 
+/// What a typed parameter expects of its entity.
+#[derive(Clone, Copy)]
+enum Expect {
+    Line,
+    Curve,
+    Point,
+    Entity,
+}
+
 impl Sketch {
-    /// `GeometricConstraints::addCoincident(point, entity)` — the point is a sketch point
-    /// and the entity a sketch point or curve of this sketch. Nulls are rejected first, in
-    /// parameter order (code 3); a point argument that is not a point, or an entity that
-    /// names nothing, fails the kind gate. Point-on-point coincidence keeps both points.
+    /// `GeometricConstraints::addCoincident(point, sketchEntity)` — `point` is a sketch
+    /// point; `sketchEntity` is another point (the two coincide) or a curve (the point lies
+    /// on it). The solve keeps the point and moves the entity: a second point travels with
+    /// the curves that use it, translated rigidly; a curve is translated rigidly until it
+    /// passes through the point.
     pub fn add_coincident(
         &mut self,
         point: Option<EntityId>,
-        entity: Option<EntityId>,
+        sketch_entity: Option<EntityId>,
     ) -> Result<GeometricConstraint, SketchError> {
-        let (a, b) = self.two_curve_args("point", "entity", point, entity)?;
-        if !matches!(self.entity_by_id(a), Some(SketchEntity::Point(_))) {
-            return Err(SketchError::InvalidGeometry("entity_not_a_point"));
-        }
-        if !matches!(
-            self.entity_by_id(b),
-            Some(SketchEntity::Point(_) | SketchEntity::Curve(_))
-        ) {
-            return Err(SketchError::InvalidGeometry("entity_not_a_curve"));
-        }
+        let (a, b) = self.nulls_first(("point", point), ("sketchEntity", sketch_entity))?;
+        self.convert(a, Expect::Point, "point")?;
+        self.convert(b, Expect::Entity, "sketchEntity")?;
         self.add_solved_constraint(GeometricConstraint::Coincident {
             first: a,
             second: b,
@@ -68,19 +74,18 @@ impl Sketch {
     }
 
     /// `GeometricConstraints::addCollinear(lineOne, lineTwo)` — both inputs are lines.
-    /// Nulls are rejected first, in parameter order (code 3); a non-line entity fails the
-    /// kind gate.
     pub fn add_collinear(
         &mut self,
         line_one: Option<EntityId>,
         line_two: Option<EntityId>,
     ) -> Result<GeometricConstraint, SketchError> {
-        let (a, b) = self.two_line_args("lineOne", "lineTwo", line_one, line_two)?;
-        let constraint = GeometricConstraint::Collinear {
+        let (a, b) = self.nulls_first(("lineOne", line_one), ("lineTwo", line_two))?;
+        self.convert(a, Expect::Line, "lineOne")?;
+        self.convert(b, Expect::Line, "lineTwo")?;
+        self.add_solved_constraint(GeometricConstraint::Collinear {
             first: a,
             second: b,
-        };
-        self.add_solved_constraint(constraint)
+        })
     }
 
     /// `GeometricConstraints::addParallel(lineOne, lineTwo)` — both inputs are lines.
@@ -89,12 +94,13 @@ impl Sketch {
         line_one: Option<EntityId>,
         line_two: Option<EntityId>,
     ) -> Result<GeometricConstraint, SketchError> {
-        let (a, b) = self.two_line_args("lineOne", "lineTwo", line_one, line_two)?;
-        let constraint = GeometricConstraint::Parallel {
+        let (a, b) = self.nulls_first(("value", line_one), ("value", line_two))?;
+        self.convert(a, Expect::Line, "lineOne")?;
+        self.convert(b, Expect::Line, "lineTwo")?;
+        self.add_solved_constraint(GeometricConstraint::Parallel {
             first: a,
             second: b,
-        };
-        self.add_solved_constraint(constraint)
+        })
     }
 
     /// `GeometricConstraints::addPerpendicular(lineOne, lineTwo)` — the retired two-line
@@ -104,73 +110,80 @@ impl Sketch {
         line_one: Option<EntityId>,
         line_two: Option<EntityId>,
     ) -> Result<GeometricConstraint, SketchError> {
-        let (a, b) = self.two_line_args("lineOne", "lineTwo", line_one, line_two)?;
-        let constraint = GeometricConstraint::Perpendicular {
+        let (a, b) = self.nulls_first(("value", line_one), ("value", line_two))?;
+        self.convert(a, Expect::Line, "lineOne")?;
+        self.convert(b, Expect::Line, "lineTwo")?;
+        self.add_solved_constraint(GeometricConstraint::Perpendicular {
             first: a,
             second: b,
-        };
-        self.add_solved_constraint(constraint)
+        })
     }
 
     /// `GeometricConstraints::addPerpendicular2(line, curve)` — the current form: `line`
     /// must be a line; `curve` accepts SketchLine, SketchCircle, SketchArc, SketchEllipse or
-    /// SketchEllipticalArc (§11.2); any other kind is rejected.
+    /// SketchEllipticalArc (§11.2); any other curve kind fails code 3 naming `curve`.
     pub fn add_perpendicular2(
         &mut self,
         line: Option<EntityId>,
         curve: Option<EntityId>,
     ) -> Result<GeometricConstraint, SketchError> {
-        let (a, b) = self.two_curve_args("line", "curve", line, curve)?;
-        if !matches!(self.curve_kind(a)?, CurveKind::Line) {
-            return Err(SketchError::InvalidGeometry("not_a_line"));
+        let (a, b) = self.nulls_first(("line", line), ("curve", curve))?;
+        self.convert(a, Expect::Line, "line")?;
+        let kind = self.convert(b, Expect::Curve, "curve")?;
+        if !kind.is_some_and(is_perpendicular2_curve) {
+            return Err(SketchError::InvalidArgument("curve"));
         }
-        if !is_perpendicular2_curve(self.curve_kind(b)?) {
-            return Err(SketchError::InvalidGeometry("unsupported_curve_kind"));
-        }
-        let constraint = GeometricConstraint::Perpendicular {
+        self.add_solved_constraint(GeometricConstraint::Perpendicular {
             first: a,
             second: b,
-        };
-        self.add_solved_constraint(constraint)
+        })
     }
 
-    /// `GeometricConstraints::addEqual(curveOne, curveTwo)` — line–line (length) or
-    /// arc/circle–arc/circle (radius); mismatched kinds are rejected (§11.2).
+    /// `GeometricConstraints::addEqual(curveOne, curveTwo)` — line–line (length), arc–arc
+    /// or circle–circle (radius) only; any other pair, an arc with a circle included,
+    /// fails code 3 (§11.2).
     pub fn add_equal(
         &mut self,
         curve_one: Option<EntityId>,
         curve_two: Option<EntityId>,
     ) -> Result<GeometricConstraint, SketchError> {
-        let (a, b) = self.two_curve_args("curveOne", "curveTwo", curve_one, curve_two)?;
-        let (ka, kb) = (self.curve_kind(a)?, self.curve_kind(b)?);
-        let matching = matches!(ka, CurveKind::Line) && matches!(kb, CurveKind::Line)
-            || (is_circular(ka) && is_circular(kb));
+        let (a, b) = self.nulls_first(("value", curve_one), ("value", curve_two))?;
+        let ka = self.convert(a, Expect::Curve, "curveOne")?;
+        let kb = self.convert(b, Expect::Curve, "curveTwo")?;
+        let matching = match ka {
+            Some(k @ (CurveKind::Line | CurveKind::Arc | CurveKind::Circle)) => kb == Some(k),
+            _ => false,
+        };
         if !matching {
-            return Err(SketchError::InvalidGeometry("kind_mismatch"));
+            return Err(SketchError::InvalidArgument("value"));
         }
-        let constraint = GeometricConstraint::Equal {
+        self.add_solved_constraint(GeometricConstraint::Equal {
             first: a,
             second: b,
-        };
-        self.add_solved_constraint(constraint)
+        })
     }
 
     /// `GeometricConstraints::addConcentric(entityOne, entityTwo)` — both entities must be
-    /// circles, arcs, ellipses or elliptical arcs (§11.2); any other kind is rejected.
+    /// circles, arcs, ellipses or elliptical arcs (§11.2); the first entity of another kind
+    /// fails code 3 naming its parameter.
     pub fn add_concentric(
         &mut self,
         entity_one: Option<EntityId>,
         entity_two: Option<EntityId>,
     ) -> Result<GeometricConstraint, SketchError> {
-        let (a, b) = self.two_curve_args("entityOne", "entityTwo", entity_one, entity_two)?;
-        if !is_circle_family(self.curve_kind(a)?) || !is_circle_family(self.curve_kind(b)?) {
-            return Err(SketchError::InvalidGeometry("unsupported_curve_kind"));
+        let (a, b) = self.nulls_first(("entityOne", entity_one), ("entityTwo", entity_two))?;
+        for (id, name) in [(a, "entityOne"), (b, "entityTwo")] {
+            if !self
+                .convert(id, Expect::Entity, name)?
+                .is_some_and(is_circle_family)
+            {
+                return Err(SketchError::InvalidArgument(name));
+            }
         }
-        let constraint = GeometricConstraint::Concentric {
+        self.add_solved_constraint(GeometricConstraint::Concentric {
             first: a,
             second: b,
-        };
-        self.add_solved_constraint(constraint)
+        })
     }
 
     /// `GeometricConstraints::addHorizontal(line)` — the line turns about its midpoint to
@@ -179,7 +192,8 @@ impl Sketch {
         &mut self,
         line: Option<EntityId>,
     ) -> Result<GeometricConstraint, SketchError> {
-        let line = self.one_line_arg(line)?;
+        let line = line.ok_or(SketchError::InvalidArgument("value"))?;
+        self.convert(line, Expect::Line, "line")?;
         self.add_solved_constraint(GeometricConstraint::Horizontal { line })
     }
 
@@ -189,59 +203,41 @@ impl Sketch {
         &mut self,
         line: Option<EntityId>,
     ) -> Result<GeometricConstraint, SketchError> {
-        let line = self.one_line_arg(line)?;
+        let line = line.ok_or(SketchError::InvalidArgument("value"))?;
+        self.convert(line, Expect::Line, "line")?;
         self.add_solved_constraint(GeometricConstraint::Vertical { line })
     }
 
-    /// The single-line argument: null first (code 3), then the line gate.
-    fn one_line_arg(&self, line: Option<EntityId>) -> Result<EntityId, SketchError> {
-        let id = line.ok_or(SketchError::InvalidParameter("line"))?;
-        if !matches!(self.curve_kind(id)?, CurveKind::Line) {
-            return Err(SketchError::InvalidGeometry("not_a_line"));
-        }
-        Ok(id)
-    }
-
-    /// The two-entity argument pair: nulls first, in parameter order (code 3, §11.2), then
-    /// the entity-existence gate.
-    fn two_curve_args(
+    /// The null checks of a two-argument creator, in parameter order (code 3, §11.2).
+    fn nulls_first(
         &self,
-        first_name: &'static str,
-        second_name: &'static str,
-        first: Option<EntityId>,
-        second: Option<EntityId>,
+        first: (&'static str, Option<EntityId>),
+        second: (&'static str, Option<EntityId>),
     ) -> Result<(EntityId, EntityId), SketchError> {
-        let a = first.ok_or(SketchError::InvalidParameter(first_name))?;
-        let b = second.ok_or(SketchError::InvalidParameter(second_name))?;
+        let a = first.1.ok_or(SketchError::InvalidArgument(first.0))?;
+        let b = second.1.ok_or(SketchError::InvalidArgument(second.0))?;
         Ok((a, b))
     }
 
-    /// The two-line argument pair for the line-only creators (`addCollinear`,
-    /// `addParallel`, retired `addPerpendicular`): nulls first, in parameter order, then
-    /// both entities must be lines.
-    fn two_line_args(
+    /// The conversion of a typed argument: an entity that no longer exists, or one of the
+    /// wrong family for the parameter, fails with code 2 naming the parameter. Returns the
+    /// curve kind when the entity is a curve.
+    fn convert(
         &self,
-        first_name: &'static str,
-        second_name: &'static str,
-        first: Option<EntityId>,
-        second: Option<EntityId>,
-    ) -> Result<(EntityId, EntityId), SketchError> {
-        let (a, b) = self.two_curve_args(first_name, second_name, first, second)?;
-        for id in [a, b] {
-            if !matches!(self.curve_kind(id)?, CurveKind::Line) {
-                return Err(SketchError::InvalidGeometry("not_a_line"));
+        id: EntityId,
+        expect: Expect,
+        name: &'static str,
+    ) -> Result<Option<CurveKind>, SketchError> {
+        let fail = SketchError::InternalValidation(name);
+        match (self.entity_by_id(id), expect) {
+            (None, _) => Err(fail),
+            (Some(SketchEntity::Curve(c)), Expect::Line) if c.kind() == CurveKind::Line => {
+                Ok(Some(c.kind()))
             }
-        }
-        Ok((a, b))
-    }
-
-    /// The kind of the curve entity `id` must resolve to. An id that names no curve (a
-    /// deleted entity, a point or a text entity) fails the existence gate — Fusion rejects
-    /// entities of the wrong type with code 3 (`UNCERTAIN.md` item 19).
-    fn curve_kind(&self, id: EntityId) -> Result<CurveKind, SketchError> {
-        match self.entity_by_id(id) {
-            Some(SketchEntity::Curve(c)) => Ok(c.kind()),
-            _ => Err(SketchError::InvalidGeometry("entity_not_a_curve")),
+            (Some(SketchEntity::Curve(c)), Expect::Curve | Expect::Entity) => Ok(Some(c.kind())),
+            (Some(SketchEntity::Point(_)), Expect::Point | Expect::Entity) => Ok(None),
+            (Some(SketchEntity::Text(_)), Expect::Entity) => Ok(None),
+            _ => Err(fail),
         }
     }
 }
@@ -516,10 +512,27 @@ mod tests {
             s.add_perpendicular2(Some(line), Some(line)),
             Err(SketchError::InvalidGeometry("constraint_conflict"))
         );
-        assert!(matches!(
-            s.add_perpendicular2(Some(circle), Some(line)),
-            Err(SketchError::InvalidGeometry("not_a_line"))
-        ));
+        // A circle in the line slot fails the argument conversion (code 2).
+        let err = s.add_perpendicular2(Some(circle), Some(line)).unwrap_err();
+        assert_eq!(err, SketchError::InternalValidation("line"));
+        assert_eq!(
+            err.code(),
+            crate::error::SketchErrorCode::InternalValidationError
+        );
+        // A curve of an unsupported kind fails the kind gate naming `curve` (code 3).
+        let spline = s.push_curve(
+            CurveKind::ControlPointSpline,
+            CurveGeometry::ControlPointSpline {
+                degree: 1,
+                control_points: vec![Point3::new(0.0, 2.0, 0.0), Point3::new(1.0, 3.0, 0.0)],
+                knots: vec![0.0, 0.0, 1.0, 1.0],
+            },
+            vec![],
+        );
+        assert_eq!(
+            s.add_perpendicular2(Some(line), Some(spline)),
+            Err(SketchError::InvalidArgument("curve"))
+        );
         assert_eq!(s.constraints().len(), 1);
     }
 
@@ -576,7 +589,17 @@ mod tests {
         assert!((length(&s, l2) - 1.0).abs() < 1e-9);
         s.add_equal(Some(c1), Some(c2))
             .expect("circle-circle equal");
-        s.add_equal(Some(c1), Some(arc)).expect("circle-arc equal");
+        let arc2 = cw_geom::Arc3D::create_proper(
+            Point3::new(-4.0, 0.0, 0.0),
+            Vector3::Z,
+            Vector3::X,
+            1.0,
+            0.0,
+            1.0,
+        )
+        .expect("arc");
+        let arc2 = s.push_curve(CurveKind::Arc, CurveGeometry::Arc(arc2), vec![]);
+        s.add_equal(Some(arc2), Some(arc)).expect("arc-arc equal");
         let radius = |s: &Sketch, id| match s.entity_by_id(id) {
             Some(SketchEntity::Curve(c)) => match c.geometry() {
                 CurveGeometry::Circle(c) => c.radius(),
@@ -591,13 +614,16 @@ mod tests {
         for (x, y) in [
             (l1, c1),
             (c1, l1),
+            (c1, arc),
+            (arc, c1),
             (ellipse, c1),
             (c1, ellipse),
             (earc, arc),
             (arc, earc),
+            (ellipse, ellipse),
         ] {
             let err = s.add_equal(Some(x), Some(y)).unwrap_err();
-            assert_eq!(err, SketchError::InvalidGeometry("kind_mismatch"));
+            assert_eq!(err, SketchError::InvalidArgument("value"));
             assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
         }
         assert_eq!(s.constraints().len(), stored);
@@ -615,14 +641,14 @@ mod tests {
         );
         s.add_concentric(Some(c1), Some(c2))
             .expect("circle-circle concentric");
-        assert!(matches!(
+        assert_eq!(
             s.add_concentric(Some(c1), Some(line)),
-            Err(SketchError::InvalidGeometry("unsupported_curve_kind"))
-        ));
-        assert!(matches!(
+            Err(SketchError::InvalidArgument("entityTwo"))
+        );
+        assert_eq!(
             s.add_concentric(Some(line), Some(c1)),
-            Err(SketchError::InvalidGeometry("unsupported_curve_kind"))
-        ));
+            Err(SketchError::InvalidArgument("entityOne"))
+        );
         assert_eq!(s.constraints().len(), 1);
     }
 
@@ -635,45 +661,24 @@ mod tests {
             Point3::new(1.0, 0.0, 0.0),
         );
         for (result, name) in [
-            (
-                s.add_collinear(None, Some(line)),
-                "required argument lineOne was not supplied",
-            ),
-            (
-                s.add_collinear(Some(line), None),
-                "required argument lineTwo was not supplied",
-            ),
-            (
-                s.add_parallel(None, None),
-                "required argument lineOne was not supplied",
-            ),
-            (
-                s.add_perpendicular2(None, Some(line)),
-                "required argument line was not supplied",
-            ),
-            (
-                s.add_perpendicular2(Some(line), None),
-                "required argument curve was not supplied",
-            ),
-            (
-                s.add_equal(None, Some(line)),
-                "required argument curveOne was not supplied",
-            ),
-            (
-                s.add_equal(Some(line), None),
-                "required argument curveTwo was not supplied",
-            ),
-            (
-                s.add_concentric(None, Some(line)),
-                "required argument entityOne was not supplied",
-            ),
-            (
-                s.add_concentric(Some(line), None),
-                "required argument entityTwo was not supplied",
-            ),
+            (s.add_coincident(None, Some(line)), "point"),
+            (s.add_coincident(Some(line), None), "sketchEntity"),
+            (s.add_collinear(None, Some(line)), "lineOne"),
+            (s.add_collinear(Some(line), None), "lineTwo"),
+            (s.add_parallel(None, None), "value"),
+            (s.add_parallel(Some(line), None), "value"),
+            (s.add_perpendicular(None, Some(line)), "value"),
+            (s.add_perpendicular2(None, Some(line)), "line"),
+            (s.add_perpendicular2(Some(line), None), "curve"),
+            (s.add_equal(None, Some(line)), "value"),
+            (s.add_equal(Some(line), None), "value"),
+            (s.add_concentric(None, Some(line)), "entityOne"),
+            (s.add_concentric(Some(line), None), "entityTwo"),
+            (s.add_horizontal(None), "value"),
+            (s.add_vertical(None), "value"),
         ] {
             let err = result.unwrap_err();
-            assert_eq!(err.message(), name);
+            assert_eq!(err, SketchError::InvalidArgument(name));
             assert_eq!(
                 err.code(),
                 crate::error::SketchErrorCode::BadApiCallError,
@@ -682,36 +687,13 @@ mod tests {
         }
         // Both null: the first parameter is reported first.
         assert_eq!(
-            s.add_collinear(None, None).unwrap_err().message(),
-            "required argument lineOne was not supplied"
+            s.add_collinear(None, None),
+            Err(SketchError::InvalidArgument("lineOne"))
         );
     }
 
     #[test]
-    fn unknown_and_non_curve_entities_are_rejected() {
-        let mut s = sketch();
-        let line = push_line(
-            &mut s,
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(1.0, 0.0, 0.0),
-        );
-        // A deleted/unknown id and a point id both fail the existence gate.
-        assert!(matches!(
-            s.add_collinear(Some(usize::MAX), Some(line)),
-            Err(SketchError::InvalidGeometry("entity_not_a_curve"))
-        ));
-        let point = s.add_raw_point(Point3::new(0.5, 0.0, 0.0));
-        assert!(matches!(
-            s.add_parallel(Some(point), Some(line)),
-            Err(SketchError::InvalidGeometry("entity_not_a_curve"))
-        ));
-        assert!(s.constraints().is_empty());
-    }
-
-    #[test]
-    fn constraint_kind_gates_report_code_3_and_record_nothing() {
-        // §11.2 records the kind gates as code-3 failures. Which member Fusion reports for
-        // each is open; the code, the crate's key and the unchanged store are asserted.
+    fn unknown_and_wrong_family_entities_fail_the_conversion_with_code_2() {
         let mut s = sketch();
         let line = push_line(
             &mut s,
@@ -719,12 +701,127 @@ mod tests {
             Point3::new(1.0, 0.0, 0.0),
         );
         let circle = push_circle(&mut s, 1.0);
-        let err = s.add_collinear(Some(line), Some(circle)).unwrap_err();
-        assert_eq!(err, SketchError::InvalidGeometry("not_a_line"));
-        assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
-        let err = s.add_parallel(Some(line), Some(circle)).unwrap_err();
-        assert_eq!(err.code(), crate::error::SketchErrorCode::BadApiCallError);
+        let point = s.add_raw_point(Point3::new(0.5, 0.0, 0.0));
+        for (result, name) in [
+            (s.add_collinear(Some(usize::MAX), Some(line)), "lineOne"),
+            (s.add_collinear(Some(line), Some(circle)), "lineTwo"),
+            (s.add_parallel(Some(point), Some(line)), "lineOne"),
+            (s.add_horizontal(Some(circle)), "line"),
+            (s.add_equal(Some(point), Some(line)), "curveOne"),
+            (s.add_coincident(Some(line), Some(point)), "point"),
+            (
+                s.add_coincident(Some(point), Some(usize::MAX)),
+                "sketchEntity",
+            ),
+            (
+                s.add_concentric(Some(usize::MAX), Some(circle)),
+                "entityOne",
+            ),
+        ] {
+            let err = result.unwrap_err();
+            assert_eq!(err, SketchError::InternalValidation(name));
+            assert_eq!(
+                err.code(),
+                crate::error::SketchErrorCode::InternalValidationError
+            );
+        }
         assert!(s.constraints().is_empty());
+    }
+
+    #[test]
+    fn parallel_turns_a_skew_second_line_horizontal_about_its_midpoint() {
+        let mut s = sketch();
+        let a = push_line(
+            &mut s,
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 0.0, 0.0),
+        );
+        let b = push_line(
+            &mut s,
+            Point3::new(0.0, 1.0, 0.0),
+            Point3::new(1.0, 2.0, 0.0),
+        );
+        s.add_parallel(Some(a), Some(b)).expect("parallel");
+        assert_eq!(
+            curve_line_endpoints(&s, a),
+            (Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0))
+        );
+        let h = std::f64::consts::SQRT_2 / 2.0;
+        let (p, q) = curve_line_endpoints(&s, b);
+        assert!(close(p, Point3::new(0.5 - h, 1.5, 0.0)));
+        assert!(close(q, Point3::new(0.5 + h, 1.5, 0.0)));
+    }
+
+    #[test]
+    fn coincident_translates_the_second_point_with_its_curve() {
+        // Point A of AB and point D of an independent BD: AB stays, BD is translated
+        // rigidly so that D lands on A; both points remain.
+        let mut s = sketch();
+        let a = s.add_raw_point(A);
+        let b = s.add_raw_point(B);
+        let ab = s.push_curve(
+            CurveKind::Line,
+            CurveGeometry::Line(crate::entity::SketchLine::new(A, B)),
+            vec![a, b],
+        );
+        let b2 = s.add_raw_point(Point3::new(6.0, 2.0, 0.0));
+        let d = s.add_raw_point(D);
+        let bd = s.push_curve(
+            CurveKind::Line,
+            CurveGeometry::Line(crate::entity::SketchLine::new(
+                Point3::new(6.0, 2.0, 0.0),
+                D,
+            )),
+            vec![b2, d],
+        );
+        let c = s.add_coincident(Some(a), Some(d)).expect("coincident");
+        assert_eq!(
+            c,
+            GeometricConstraint::Coincident {
+                first: a,
+                second: d
+            }
+        );
+        assert_eq!(curve_line_endpoints(&s, ab), (A, B));
+        let shift = A - D;
+        let (p, q) = curve_line_endpoints(&s, bd);
+        assert!(close(p, Point3::new(6.0, 2.0, 0.0) + shift));
+        assert!(close(q, A));
+        let Some(SketchEntity::Point(dp)) = s.entity_by_id(d) else {
+            panic!("point D")
+        };
+        assert!(close(dp.point, A));
+        assert!(s.entity_by_id(a).is_some() && s.entity_by_id(d).is_some());
+    }
+
+    #[test]
+    fn coincident_accepts_a_curve_as_the_entity() {
+        // A point on a curve is a coincident constraint on that curve: the curve moves
+        // rigidly until it passes through the point.
+        let mut s = sketch();
+        let line = push_line(
+            &mut s,
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(4.0, 0.0, 0.0),
+        );
+        let p = s.add_raw_point(Point3::new(2.0, 1.0, 0.0));
+        let c = s.add_coincident(Some(p), Some(line)).expect("coincident");
+        assert_eq!(c.entities(), vec![p, line]);
+        assert_eq!(
+            curve_line_endpoints(&s, line),
+            (Point3::new(0.0, 1.0, 0.0), Point3::new(4.0, 1.0, 0.0))
+        );
+        // On a circle: the circle is translated through the point.
+        let circle = push_circle(&mut s, 1.0);
+        let q = s.add_raw_point(Point3::new(0.0, -3.0, 0.0));
+        s.add_coincident(Some(q), Some(circle)).expect("on circle");
+        let Some(SketchEntity::Curve(cc)) = s.entity_by_id(circle) else {
+            panic!("circle")
+        };
+        let CurveGeometry::Circle(g) = cc.geometry() else {
+            panic!("circle geometry")
+        };
+        assert!((g.center().distance_to(Point3::new(0.0, -3.0, 0.0)) - 1.0).abs() < 1e-9);
     }
 
     fn curve_line_endpoints(s: &Sketch, id: EntityId) -> (Point3, Point3) {

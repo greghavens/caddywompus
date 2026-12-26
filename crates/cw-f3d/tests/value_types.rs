@@ -5,10 +5,20 @@ use cw_f3d::member_sets::{
     BASE_OCCURRENCE_PATH, PROGENITOR_AUX_DATA, REFERENCE_TEMPERATURES, SCENE_NODE_REFERENCE,
     SIM_MATERIAL_OVERRIDES, VECTOR_3D, VISUAL_MATERIAL,
 };
-use cw_f3d::members::Value;
+use cw_f3d::members::{Listed, Value, schema};
 use cw_f3d::prefix::{Grammar, MapValue, RecordPrefix};
 
 const G: Grammar = Grammar::FUSION_2707;
+
+/// The type table entry of type `id` at `version`, with the parent a current file records: the
+/// type's base.
+fn listed(id: &[u8], version: u32) -> Listed<'static> {
+    let parent = schema(id).and_then(|s| s.base).unwrap_or("");
+    Listed {
+        version,
+        parent: parent.as_bytes(),
+    }
+}
 
 fn narrow(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(&(s.len() as u32).to_le_bytes());
@@ -59,7 +69,7 @@ fn round_trip(b: &[u8], versions: &[(&str, u32)]) -> cw_f3d::members::Object {
         versions
             .iter()
             .find(|(t, _)| t.as_bytes() == id)
-            .map(|(_, v)| *v)
+            .map(|(_, v)| listed(id, *v))
     };
     let p = RecordPrefix::parse_in(b, G, &lookup).unwrap();
     assert_eq!(p.len, b.len(), "the map ends where the body ends");
@@ -111,7 +121,7 @@ fn visual_material_at_version_zero_uses_the_older_member_set() {
     assert_eq!(o.get("library_id"), None);
     assert_eq!(o.get("name"), Some(&Value::Wide("n".into())));
     // Read at version 1, the same bytes do not fit.
-    let at_one = |id: &[u8]| (id == VISUAL_MATERIAL.as_bytes()).then_some(1);
+    let at_one = |id: &[u8]| (id == VISUAL_MATERIAL.as_bytes()).then(|| listed(id, 1));
     if let Ok(p) = RecordPrefix::parse_in(&b, G, &at_one) {
         assert_ne!(p.len, b.len());
     }
@@ -221,6 +231,6 @@ fn an_unknown_type_or_version_is_refused() {
     let b = body("x", "00000000-0000-0000-0000-00000000000A", &[1, 2, 3, 4]);
     assert!(RecordPrefix::parse(&b, G).is_err());
     let b = body("v", VECTOR_3D, &[0; 24]);
-    let at_nine = |id: &[u8]| (id == VECTOR_3D.as_bytes()).then_some(9);
+    let at_nine = |id: &[u8]| (id == VECTOR_3D.as_bytes()).then(|| listed(id, 9));
     assert!(RecordPrefix::parse_in(&b, G, &at_nine).is_err());
 }
