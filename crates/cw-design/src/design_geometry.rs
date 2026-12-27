@@ -18,6 +18,15 @@ use crate::sketch_geometry::SketchOp;
 use crate::state::EntryData;
 use crate::types::EntryKey;
 
+/// A fixed world-space axis or the live line defining a revolve.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RevolveAxisInput {
+    /// A point in cm and a nonzero direction.
+    Fixed([f64; 3], [f64; 3]),
+    /// Owner sketch and curve creation index.
+    Line(EntryKey, usize),
+}
+
 /// Built bodies of one design state: the design uid, the state revision, the bodies and
 /// the component index each body belongs to.
 type CachedBodies = (u64, u64, std::rc::Rc<Vec<BRepBody>>, std::rc::Rc<Vec<u64>>);
@@ -706,34 +715,87 @@ impl Design {
         angle: &str,
         operation: BodyOperation,
     ) -> DesignResult<EntryKey> {
+        self.add_revolve_about(
+            sketch,
+            profile,
+            RevolveAxisInput::Fixed(origin, axis),
+            angle,
+            None,
+            operation,
+        )
+    }
+
+    /// Revolve a profile through a forward angle and optionally an opposing angle.
+    ///
+    /// # Errors
+    /// Rejects a stale profile, an invalid axis or an extent that cannot form a solid.
+    pub fn add_revolve_about(
+        &mut self,
+        sketch: EntryKey,
+        profile: usize,
+        reference: RevolveAxisInput,
+        angle: &str,
+        against: Option<&str>,
+        operation: BodyOperation,
+    ) -> DesignResult<EntryKey> {
         api(|| {
             self.timeline_check()?;
-            if !exceeds(axis.iter().map(|c| c * c).sum::<f64>(), 1e-24) {
-                return Err(DesignError::bad_call("the axis has no direction"));
+            let index = self.section_sketch(sketch)?;
+            let (origin, axis, line) = match reference {
+                RevolveAxisInput::Fixed(origin, axis) => (origin, axis, None),
+                RevolveAxisInput::Line(key, i) => {
+                    let id = (self.section_sketch(key)?, i);
+                    let (start, direction) = self
+                        .state
+                        .path_segments(&[id])
+                        .and_then(|list| list.first()?.line_axis())
+                        .ok_or_else(|| {
+                            DesignError::bad_call("the revolve axis needs a live straight line")
+                        })?;
+                    (start, direction, Some(id))
+                }
+            };
+            if !origin.iter().chain(&axis).all(|v| v.is_finite())
+                || !exceeds(axis.iter().map(|v| v * v).sum(), 1e-24)
+            {
+                return Err(DesignError::bad_call("invalid revolve axis"));
             }
-            let index = self.entry_index(sketch)?;
-            let count = self
-                .state
-                .sketches
-                .sketches
-                .get(&index)
-                .map(|g| profiles_of(&g.sketch).len())
-                .ok_or_else(|| DesignError::bad_call("the sketch has no plane"))?;
-            if profile >= count {
-                return Err(DesignError::bad_call("the profile does not exist"));
+            let g = &self.state.sketches.sketches[&index];
+            let section = profiles_of(&g.sketch)
+                .into_iter()
+                .nth(profile)
+                .ok_or_else(|| DesignError::bad_call("the profile does not exist"))?;
+            let one = self.evaluate_expression(angle, "rad")?;
+            let two = against
+                .map(|expr| self.evaluate_expression(expr, "rad"))
+                .transpose()?;
+            crate::feature_bridge::revolve_body(&g.frame.into(), &section, origin, axis, one, two)
+                .ok_or_else(|| {
+                    DesignError::bad_call("the profile cannot revolve about this axis")
+                })?;
+            let geometry = FeatureGeometry::Revolve {
+                sketch: index,
+                profile,
+                origin,
+                axis,
+                line,
+                operation,
+            };
+            if let Some(second) = against {
+                self.add_feature_with_geometry(
+                    FeatureClass::Revolve,
+                    &["AlongAngle", "AgainstAngle"],
+                    &[angle, second],
+                    geometry,
+                )
+            } else {
+                self.add_feature_with_geometry(
+                    FeatureClass::Revolve,
+                    &["AlongAngle"],
+                    &[angle],
+                    geometry,
+                )
             }
-            self.add_feature_with_geometry(
-                FeatureClass::Revolve,
-                &["AlongAngle"],
-                &[angle],
-                FeatureGeometry::Revolve {
-                    sketch: index,
-                    profile,
-                    origin,
-                    axis,
-                    operation,
-                },
-            )
         })
     }
 

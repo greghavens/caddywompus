@@ -781,6 +781,10 @@ pub enum FeatureGeometry {
         origin: [f64; 3],
         /// The axis direction.
         axis: [f64; 3],
+        /// Live axis line as sketch entry and curve creation index. Coordinate
+        /// axes and files predating line references use the stored vector.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line: Option<(u64, usize)>,
         /// The body operation.
         operation: BodyOperation,
     },
@@ -843,6 +847,9 @@ pub enum FeatureGeometry {
 impl FeatureGeometry {
     pub(crate) fn section_sketches(&self) -> std::collections::BTreeSet<u64> {
         match self {
+            Self::Revolve { sketch, line, .. } => {
+                std::iter::once(*sketch).chain(line.map(|q| q.0)).collect()
+            }
             Self::Loft { sections, .. } => sections.iter().map(|p| p.0).collect(),
             Self::AlongPath { section, path, .. } => {
                 let mut keys: std::collections::BTreeSet<_> = path.iter().map(|p| p.0).collect();
@@ -1087,6 +1094,15 @@ pub(crate) struct PathSegment {
 }
 
 impl PathSegment {
+    pub(crate) fn line_axis(&self) -> Option<([f64; 3], [f64; 3])> {
+        let ProfileSpan::Line { start } = self.span else {
+            return None;
+        };
+        let origin = self.plane.to_world(start);
+        let end = self.plane.to_world(self.end);
+        let direction = std::array::from_fn(|i| end[i] - origin[i]);
+        exceeds(direction.iter().map(|v| v * v).sum(), 1e-24).then_some((origin, direction))
+    }
     pub(crate) fn endpoints(&self) -> (Point3, Point3) {
         let at = |p| {
             let [x, y, z] = self.plane.to_world(p);
@@ -1390,6 +1406,7 @@ pub(crate) fn build_bodies<'a>(
                 profile,
                 origin,
                 axis,
+                line,
                 operation,
             } => {
                 let Some(angle) = role(&f.parameters, "AlongAngle") else {
@@ -1401,9 +1418,20 @@ pub(crate) fn build_bodies<'a>(
                 let Some(profile) = profiles.into_iter().nth(*profile) else {
                     continue;
                 };
-                let Some(body) =
-                    crate::feature_bridge::revolve_body(&plane, &profile, *origin, *axis, angle)
-                else {
+                let (origin, axis) = if let Some(reference) = line {
+                    let Some(z) = path_inputs(f.index, std::slice::from_ref(reference))
+                        .and_then(|list| list.first()?.line_axis())
+                    else {
+                        continue;
+                    };
+                    z
+                } else {
+                    (*origin, *axis)
+                };
+                let against = role(&f.parameters, "AgainstAngle");
+                let Some(body) = crate::feature_bridge::revolve_body(
+                    &plane, &profile, origin, axis, angle, against,
+                ) else {
                     continue;
                 };
                 let tool = Tool {

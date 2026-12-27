@@ -237,15 +237,21 @@ impl Design {
                 }
             };
             match &geometry {
-                FeatureGeometry::Extrude { sketch, .. }
-                | FeatureGeometry::Revolve { sketch, .. } => capture_sketch(*sketch),
-                FeatureGeometry::Loft { .. } | FeatureGeometry::AlongPath { .. } => {
+                FeatureGeometry::Extrude { sketch, .. } => capture_sketch(*sketch),
+                FeatureGeometry::Loft { .. }
+                | FeatureGeometry::AlongPath { .. }
+                | FeatureGeometry::Revolve { .. } => {
                     for key in geometry.section_sketches() {
                         capture_sketch(key);
                     }
-                    if let FeatureGeometry::AlongPath { path, .. } = &geometry
-                        && let Some(segments) = state.path_segments(path)
-                    {
+                    let path = match &geometry {
+                        FeatureGeometry::AlongPath { path, .. } => Some(path.as_slice()),
+                        FeatureGeometry::Revolve {
+                            line: Some(line), ..
+                        } => Some(std::slice::from_ref(line)),
+                        _ => None,
+                    };
+                    if let Some(segments) = path.and_then(|refs| state.path_segments(refs)) {
                         layer.paths.insert(index, segments);
                     }
                 }

@@ -256,6 +256,7 @@ pub(crate) fn revolve_body(
     origin: [f64; 3],
     axis: [f64; 3],
     angle: f64,
+    against: Option<f64>,
 ) -> Option<BRepBody> {
     let mut comp = Component::new();
     let pid = comp.add_profile(profile_geometry(plane, &profile.outer));
@@ -273,9 +274,15 @@ pub(crate) fn revolve_body(
     let mut input =
         RevolveFeatures::create_input(Some(vec![RevolveProfileItem::Profile(pid)]), Some(line), 3)
             .ok()?;
-    input
-        .set_angle_extent(false, Some(ValueInput::Real(angle)))
-        .ok()?;
+    if let Some(other) = against {
+        input
+            .set_two_side_angle_extent(Some(ValueInput::Real(angle)), Some(ValueInput::Real(other)))
+            .ok()?;
+    } else {
+        input
+            .set_angle_extent(false, Some(ValueInput::Real(angle)))
+            .ok()?;
+    }
     let curves = std::iter::once(&profile.outer)
         .chain(&profile.voids)
         .enumerate()
@@ -393,8 +400,15 @@ mod tests {
                 voids: vec![],
             };
             for angle in [PI, -PI, 2. * PI] {
-                let body =
-                    revolve_body(&SketchPlane::XY, &profile, [0.; 3], [0., 1., 0.], angle).unwrap();
+                let body = revolve_body(
+                    &SketchPlane::XY,
+                    &profile,
+                    [0.; 3],
+                    [0., 1., 0.],
+                    angle,
+                    None,
+                )
+                .unwrap();
                 assert_eq!(body.faces().len(), if angle == 2. * PI { 2 } else { 4 });
                 assert!(body.validate().is_empty(), "{:?}", body.validate());
                 let volume = body.volume(1e-6).unwrap();
@@ -410,8 +424,15 @@ mod tests {
                 voids: vec![profile.outer],
             };
             for angle in [PI, 2. * PI] {
-                let body =
-                    revolve_body(&SketchPlane::XY, &hollow, [0.; 3], [0., 1., 0.], angle).unwrap();
+                let body = revolve_body(
+                    &SketchPlane::XY,
+                    &hollow,
+                    [0.; 3],
+                    [0., 1., 0.],
+                    angle,
+                    None,
+                )
+                .unwrap();
                 assert!(body.validate().is_empty(), "{:?}", body.validate());
                 let volume = body.volume(1e-6).unwrap();
                 let expected = PI * (4. - 0.5 * minor) * 3. * angle;
