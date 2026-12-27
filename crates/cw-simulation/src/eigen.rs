@@ -130,7 +130,9 @@ fn extend_basis(basis: &mut Vec<Direction>, mut x: Vec<f64>, apply_a: &dyn Fn(&[
     }
     let mut ax = apply_a(&x);
     let norm2 = dot(&x, &ax);
-    if norm2 > initial * 1e-20 {
+    // Solves enforce ties to finite precision. Normalising a dependent
+    // remainder would amplify multiplier roundoff into a spurious mode.
+    if norm2 > initial * 64.0 * f64::EPSILON {
         let scale = norm2.sqrt().recip();
         for xi in x.iter_mut().chain(&mut ax) {
             *xi *= scale;
@@ -150,6 +152,9 @@ fn lanczos(
     apply_b: &dyn Fn(&[f64]) -> Vec<f64>,
 ) -> Result<(Vec<f64>, Vec<Vec<f64>>), FemError> {
     let width = start.len();
+    if width == 0 {
+        return Ok((Vec::new(), Vec::new()));
+    }
     let limit = (4 * width).max(16).min(start[0].len());
     let mut basis = Vec::with_capacity(limit);
     for v in start {
