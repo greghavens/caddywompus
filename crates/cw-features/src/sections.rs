@@ -293,11 +293,14 @@ fn round_spans(
                 // A rim on that seam has two valid angular parameter values.
                 let end_out = (b - center).normalized();
                 let axis = out.cross(u);
-                let reference = if axis.dot(out.cross(end_out)) >= 0. {
-                    (out + end_out).try_normalized().map_or(-u, |v| -v)
+                // The longitude seam is opposite the reference vector.
+                // The bisector of a half turn is the incoming tangent.
+                let mid = if axis.dot(out.cross(end_out)) >= 0. {
+                    out + end_out
                 } else {
-                    (out + end_out).try_normalized().unwrap_or(-u)
+                    -(out + end_out)
                 };
+                let reference = mid.try_normalized().unwrap_or(u);
                 let torus = Torus::with_reference(center, axis, major, r, reference, false)
                     .map_err(|_| INVALID)?;
                 (Surface::Torus(torus), out, end_out)
