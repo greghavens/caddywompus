@@ -161,7 +161,7 @@ pub(crate) fn circular(
     (a, u): (Point3, Vector3),
     (b, v): (Point3, Vector3),
     bend: Option<(Point3, f64)>,
-    radii: Vec<f64>,
+    radii: &[f64],
     full: bool,
     solid: bool,
 ) -> Result<BRepBody, FeatureError> {
@@ -171,7 +171,7 @@ pub(crate) fn circular(
             end: (b, v),
             bend,
         }],
-        &radii,
+        radii,
         full,
         solid,
     )
@@ -219,6 +219,26 @@ pub(crate) fn circular_chain(
             && ((start.0 - prev.end.0).length() > 1e-6 || (start.1 - prev.end.1).length() > 1e-7)
         {
             return Err(INVALID);
+        }
+        // Consecutive trims of the same carrier form one face. This
+        // also turns an arc chain covering a full turn into a closed torus.
+        if let Some(last) = spans.last_mut() {
+            let same = match (last.bend, bend) {
+                (None, None) => true,
+                (Some((a, r)), Some((b, s))) => {
+                    (a - b).length() < 1e-8
+                        && (r - s).abs() < 1e-8
+                        && ((last.start.0 - a).normalized().cross(last.start.1)
+                            - (start.0 - b).normalized().cross(start.1))
+                        .length()
+                            < 1e-7
+                }
+                _ => false,
+            };
+            if same {
+                last.end = end;
+                continue;
+            }
         }
         spans.push(RoundSpan { start, end, bend });
     }
@@ -339,7 +359,7 @@ pub(crate) fn round(
     }
     let axis = (b - a).try_normalized().ok_or(INVALID)?;
     if (r - s).abs() < 1e-10 {
-        return circular((a, axis), (b, axis), None, vec![r], false, false);
+        return circular((a, axis), (b, axis), None, &[r], false, false);
     }
     let mut builder = BodyBuilder::new()?;
     let shell = builder.shell(false, false)?;

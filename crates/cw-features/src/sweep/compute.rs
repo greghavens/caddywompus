@@ -96,7 +96,6 @@ pub(super) fn plan(
     };
     if path.segments.len() > 1
         && input.orientation == SweepOrientationTypes::Perpendicular
-        && two == 0.
         && items.len() == 1
         && let Some(ProfileShape::Circle { center, radius }) = shape(c, items[0])
         && (center - a).length() < 1e-7
@@ -265,7 +264,7 @@ pub(super) fn plan(
                 (start, u),
                 (start + u * (to - from), u),
                 None,
-                vec![radius],
+                &[radius],
                 false,
                 solid,
             )?)

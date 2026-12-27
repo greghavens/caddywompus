@@ -94,7 +94,7 @@ pub(super) fn plan(
     let full =
         (a - b).length() < 1e-8 && bend.is_some() && (one + two - 1.).abs() <= FRACTION_SUM_TOL;
     let body = if input.section_type == PipeSectionTypes::Circular {
-        crate::sections::circular((a, u), (b, v), bend, radii, full, true)?
+        crate::sections::circular((a, u), (b, v), bend, &radii, full, true)?
     } else {
         // Use the bend radius for the first section axis. On straight
         // paths keep a side parallel to the horizontal plane.

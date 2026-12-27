@@ -3012,7 +3012,7 @@ mod pipe_compute {
     }
 
     #[test]
-    fn circular_chain_reuses_the_closing_rim_and_wraps_trim_distances() {
+    fn circular_chain_merges_matching_surfaces_and_wraps_trim_distances() {
         let mut c = Component::new();
         let path = Path::from_entities_closed(
             (0..4)
@@ -3040,7 +3040,7 @@ mod pipe_compute {
             true,
             2. * PI * PI,
             8. * PI * PI,
-            [4, 4, 4],
+            [1, 0, 0],
         );
         let mut half = PipeFeatures::create_input(path, FeatureOperations::NewBodyFeatureOperation);
         half.set_distance_one(ValueInput::Real(0.25)).unwrap();
@@ -3051,7 +3051,7 @@ mod pipe_compute {
             true,
             PI * PI,
             4. * PI * PI + 0.5 * PI,
-            [4, 3, 3],
+            [3, 2, 2],
         );
     }
 
