@@ -266,9 +266,8 @@ impl SketchGeometry {
     }
 
     fn point_id(&self, point: SketchPointRef) -> DesignResult<EntityId> {
-        let (index, slot) = match point {
-            SketchPointRef::Start(i) | SketchPointRef::Center(i) => (i, 0),
-            SketchPointRef::End(i) => (i, 1),
+        let index = match point {
+            SketchPointRef::Start(i) | SketchPointRef::Center(i) | SketchPointRef::End(i) => i,
             SketchPointRef::Origin => {
                 // The projected origin is the sketch's first entity.
                 return self
@@ -281,11 +280,25 @@ impl SketchGeometry {
         };
         let id = self.curve_id(index)?;
         match self.sketch.entity_by_id(id) {
-            Some(SketchEntity::Curve(c)) => c
-                .point_refs()
-                .get(slot)
-                .copied()
-                .ok_or_else(|| DesignError::bad_call("the sketch curve has no such point")),
+            Some(SketchEntity::Curve(c)) => {
+                let slot = match (point, c.kind()) {
+                    (
+                        SketchPointRef::Center(_),
+                        cw_sketch::CurveKind::Circle
+                        | cw_sketch::CurveKind::Arc
+                        | cw_sketch::CurveKind::Ellipse,
+                    ) => 0,
+                    (SketchPointRef::Start(_), cw_sketch::CurveKind::Line) => 0,
+                    (SketchPointRef::End(_), cw_sketch::CurveKind::Line)
+                    | (SketchPointRef::Start(_), cw_sketch::CurveKind::Arc) => 1,
+                    (SketchPointRef::End(_), cw_sketch::CurveKind::Arc) => 2,
+                    _ => return Err(DesignError::bad_call("the sketch curve has no such point")),
+                };
+                c.point_refs()
+                    .get(slot)
+                    .copied()
+                    .ok_or_else(|| DesignError::bad_call("the sketch curve has no such point"))
+            }
             _ => Err(DesignError::bad_call("the sketch curve does not exist")),
         }
     }
@@ -934,6 +947,43 @@ impl Design {
                 id: u32::try_from(id).unwrap_or(u32::MAX),
                 curve: geometry,
             }))
+        })
+    }
+
+    /// Resolve the current defining point of a live curve or the sketch origin.
+    pub fn sketch_point_id(
+        &self,
+        sketch: EntryKey,
+        point: SketchPointRef,
+    ) -> DesignResult<EntityId> {
+        api(|| self.placed_sketch(sketch)?.1.point_id(point))
+    }
+
+    /// The current point in sketch space, including any constraint solve.
+    pub fn sketch_point(
+        &self,
+        sketch: EntryKey,
+        id: EntityId,
+    ) -> DesignResult<&cw_sketch::SketchPoint> {
+        api(
+            || match self.placed_sketch(sketch)?.1.sketch.entity_by_id(id) {
+                Some(SketchEntity::Point(point)) => Ok(point),
+                _ => Err(DesignError::bad_call("the sketch point does not exist")),
+            },
+        )
+    }
+
+    /// Live points in sketch collection order.
+    pub fn sketch_point_ids(&self, sketch: EntryKey) -> DesignResult<Vec<EntityId>> {
+        api(|| {
+            Ok(self
+                .placed_sketch(sketch)?
+                .1
+                .sketch
+                .points()
+                .iter()
+                .map(cw_sketch::SketchPoint::id)
+                .collect())
         })
     }
 

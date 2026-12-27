@@ -16,6 +16,33 @@ use crate::journal::Op;
 use crate::sketch_geometry::{SketchGeometry, SketchOp};
 use crate::types::EntryKey;
 
+/// A transient position or an existing point in the receiving sketch.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum SketchPointInput {
+    /// Coordinates in sketch space.
+    Position([f64; 3]),
+    /// Entity id shared with another sketch entity.
+    Existing(cw_sketch::EntityId),
+}
+
+impl SketchPointInput {
+    fn resolve(self, s: &cw_sketch::Sketch) -> DesignResult<PointArg> {
+        match self {
+            Self::Position(p) => Ok(PointArg::Raw(p3(p))),
+            Self::Existing(id) => {
+                let Some(SketchEntity::Point(point)) = s.entity_by_id(id) else {
+                    return Err(DesignError::bad_call("missing sketch point"));
+                };
+                Ok(PointArg::Handle(cw_sketch::SketchPointHandle::new(
+                    s.id(),
+                    id,
+                    point.geometry(),
+                )))
+            }
+        }
+    }
+}
+
 /// A sketch curve from one of the sketch layer's creators, in sketch space (cm).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum SketchCurveInput {
@@ -99,6 +126,18 @@ pub enum SketchCurveInput {
     ThreePointArc {
         /// Start, intermediate and end points in traversal order.
         points: [[f64; 3]; 3],
+    },
+    /// Line with one or both endpoints shared.
+    SharedLine {
+        /// Start and end inputs.
+        points: [SketchPointInput; 2],
+    },
+    /// Circle centred on a sketch point.
+    SharedCircle {
+        /// The existing centre.
+        center: cw_sketch::EntityId,
+        /// Radius in cm.
+        radius: f64,
     },
 }
 
@@ -209,6 +248,15 @@ impl SketchGeometry {
                 .add_line_by_two_points(
                     Some(PointArg::Raw(p3(*start))),
                     Some(PointArg::Raw(p3(*end))),
+                )
+                .map(drop),
+            SketchCurveInput::SharedLine { points } => s
+                .add_line_by_two_points(Some(points[0].resolve(s)?), Some(points[1].resolve(s)?))
+                .map(drop),
+            SketchCurveInput::SharedCircle { center, radius } => s
+                .add_circle_by_center_radius(
+                    Some(SketchPointInput::Existing(*center).resolve(s)?),
+                    *radius,
                 )
                 .map(drop),
             SketchCurveInput::TwoPointCircle { points } => s
