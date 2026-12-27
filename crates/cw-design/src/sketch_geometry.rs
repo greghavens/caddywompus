@@ -40,6 +40,8 @@ pub enum SketchPointRef {
     Center(usize),
     /// The sketch origin point (the projected model origin).
     Origin,
+    /// A live point by entity id in this sketch.
+    Entity(EntityId),
 }
 
 /// A geometric constraint between sketch curves and points.
@@ -63,6 +65,8 @@ pub enum SketchConstraint {
     Collinear(usize, usize),
     /// `addEqual(curveOne, curveTwo)`.
     Equal(usize, usize),
+    /// A line perpendicular to another curve at the intersection.
+    PerpendicularToCurve(usize, usize),
 }
 
 /// A driving dimension, with its text position in sketch space.
@@ -275,6 +279,12 @@ impl SketchGeometry {
     fn point_id(&self, point: SketchPointRef) -> DesignResult<EntityId> {
         let index = match point {
             SketchPointRef::Start(i) | SketchPointRef::Center(i) | SketchPointRef::End(i) => i,
+            SketchPointRef::Entity(id) => {
+                if matches!(self.sketch.entity_by_id(id), Some(SketchEntity::Point(_))) {
+                    return Ok(id);
+                }
+                return Err(DesignError::bad_call("the sketch point does not exist"));
+            }
             SketchPointRef::Origin => {
                 // The projected origin is the sketch's first entity.
                 return self
@@ -439,6 +449,10 @@ impl State {
                     SketchConstraint::Perpendicular(a, b) => {
                         let (a, b) = (g.curve_id(a)?, g.curve_id(b)?);
                         g.sketch.add_perpendicular(Some(a), Some(b))
+                    }
+                    SketchConstraint::PerpendicularToCurve(a, b) => {
+                        let (a, b) = (g.curve_id(a)?, g.curve_id(b)?);
+                        g.sketch.add_perpendicular2(Some(a), Some(b))
                     }
                     SketchConstraint::Concentric(a, b) => {
                         let (a, b) = (g.curve_id(a)?, g.curve_id(b)?);
@@ -1009,6 +1023,14 @@ impl Design {
                 _ => Err(DesignError::bad_call("the sketch point does not exist")),
             },
         )
+    }
+
+    /// Geometric relations in the current sketch, including relations created by edits.
+    pub fn sketch_constraints(
+        &self,
+        sketch: EntryKey,
+    ) -> DesignResult<&[cw_sketch::GeometricConstraint]> {
+        api(|| Ok(self.placed_sketch(sketch)?.1.sketch.constraints()))
     }
 
     /// Live points in sketch collection order.
