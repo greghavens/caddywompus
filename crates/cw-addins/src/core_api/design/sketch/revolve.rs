@@ -1,6 +1,6 @@
 //! Solid revolves, with sketch line or origin axes and angles stored as expressions.
 use super::*;
-use cw_design::design_geometry::RevolveAxisInput;
+use cw_design::RevolveAxisInput;
 use cw_design::geometry::{BodyOperation, FeatureGeometry};
 use std::cell::Cell;
 const VALUE: &str = "cw::core::ValueInput";
