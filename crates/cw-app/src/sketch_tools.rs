@@ -314,10 +314,55 @@ pub fn tool_curves(tool: SketchTool, p: &[P], tangent: Option<P>) -> Option<Vec<
 #[must_use]
 pub fn preview_points(curves: &[SketchCurveInput]) -> Vec<Vec<P>> {
     let steps = 32;
+    let xy = |p: [f64; 3]| [p[0], p[1]];
+    let circular = |center: P, r: f64, a: f64, sweep: f64| {
+        (0..=steps)
+            .map(|i| at(center, r, a + sweep * f64::from(i) / f64::from(steps)))
+            .collect::<Vec<_>>()
+    };
     curves
         .iter()
         .map(|c| match c {
-            SketchCurveInput::Line { start, end } => vec![[start[0], start[1]], [end[0], end[1]]],
+            SketchCurveInput::Line { start, end } => vec![xy(*start), xy(*end)],
+            SketchCurveInput::TwoPointCircle { points } => {
+                let [a, b] = points.map(xy);
+                let center = scale(add(a, b), 0.5);
+                circular(
+                    center,
+                    len(sub(a, center)),
+                    angle(a, center),
+                    std::f64::consts::TAU,
+                )
+            }
+            SketchCurveInput::ThreePointCircle { points } => {
+                let [a, b, c] = points.map(xy);
+                circumcenter(a, b, c).map_or_else(Vec::new, |center| {
+                    circular(
+                        center,
+                        len(sub(a, center)),
+                        angle(a, center),
+                        std::f64::consts::TAU,
+                    )
+                })
+            }
+            SketchCurveInput::ThreePointArc { points } => {
+                let [start, middle, end] = points.map(xy);
+                arc_through(start, end, middle).map_or_else(Vec::new, |(center, r, a, sweep)| {
+                    circular(center, r, a, sweep)
+                })
+            }
+            // Shared inputs come from the live sketch. The rubber band has
+            // only transient coordinates, so omit unresolved entity handles.
+            SketchCurveInput::SharedLine {
+                points:
+                    [
+                        cw_design::sketch_edits::SketchPointInput::Position(a),
+                        cw_design::sketch_edits::SketchPointInput::Position(b),
+                    ],
+            } => vec![xy(*a), xy(*b)],
+            SketchCurveInput::SharedLine { .. } | SketchCurveInput::SharedCircle { .. } => {
+                Vec::new()
+            }
             SketchCurveInput::ArcCenterStartSweep {
                 center,
                 start,
@@ -326,18 +371,14 @@ pub fn preview_points(curves: &[SketchCurveInput]) -> Vec<Vec<P>> {
                 let c = [center[0], center[1]];
                 let s = [start[0], start[1]];
                 let (r, a0) = (len(sub(s, c)), angle(s, c));
-                (0..=steps)
-                    .map(|i| at(c, r, a0 + sweep * f64::from(i) / f64::from(steps)))
-                    .collect()
+                circular(c, r, a0, *sweep)
             }
             SketchCurveInput::ArcCenterStartEnd { center, start, end } => {
                 let c = [center[0], center[1]];
                 let (s, e) = ([start[0], start[1]], [end[0], end[1]]);
                 let (r, a0) = (len(sub(s, c)), angle(s, c));
                 let sweep = ccw(a0, angle(e, c));
-                (0..=steps)
-                    .map(|i| at(c, r, a0 + sweep * f64::from(i) / f64::from(steps)))
-                    .collect()
+                circular(c, r, a0, sweep)
             }
             SketchCurveInput::Ellipse {
                 center,
