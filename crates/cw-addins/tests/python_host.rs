@@ -120,6 +120,12 @@ lines = sketch.sketchCurves.sketchLines
 lines.addTwoPointRectangle(cw.core.Point3D.create(),cw.core.Point3D.create(2,3,0))
 extrude = root.features.extrudeFeatures.addSimple(sketch.profiles.item(0),cw.core.ValueInput.createByReal(4),cw.fusion.FeatureOperations.NewBodyFeatureOperation)
 REC['solid'] = [lines.count,sketch.profiles.count,extrude.bodies.count,extrude.bodies.item(0).volume]
+planes = root.constructionPlanes
+pi = planes.createInput()
+assert pi.setByOffset(root.xYConstructionPlane, cw.core.ValueInput.createByString('30 mm'))
+offset = planes.add(pi)
+assert planes.count == 1 and planes.item(0).name == offset.name
+assert planes.item(1) is None
 parent.activate()
 inside = parent.component
 drawing = inside.sketches.add(inside.xYConstructionPlane)

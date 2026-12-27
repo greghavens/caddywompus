@@ -1,5 +1,6 @@
 //! Placed sketches, live curve and profile collections and simple extrusions.
 use super::*;
+mod planes;
 use crate::core_api::geometry::{Geometry, arg, wrap};
 use crate::dispatch::VectorValue;
 use cw_design::{construction::OriginItem, sketch_edits::SketchCurveInput, types::EntryKind};
@@ -9,6 +10,7 @@ use cw_sketch::CurveKind;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Item {
     Plane(ComponentKey, OriginItem),
+    Planes(ComponentKey),
     Sketches(ComponentKey),
     Sketch(EntryKey),
     Curves(EntryKey, Option<CurveKind>),
@@ -34,6 +36,7 @@ impl Item {
     pub(super) fn class(self) -> &'static str {
         match self {
             Plane(..) => PLANE,
+            Planes(_) => "cw::fusion::ConstructionPlanes",
             Sketches(_) => "cw::fusion::Sketches",
             Sketch(_) => SKETCH,
             Curves(_, Some(CurveKind::Line)) => LINES,
@@ -52,7 +55,9 @@ impl Item {
     }
     pub(super) fn live(self, d: &Design) -> bool {
         match self {
-            Plane(k, _) | Sketches(k) | Features(k) | Extrudes(k) => d.component_name(k).is_ok(),
+            Plane(k, _) | Planes(k) | Sketches(k) | Features(k) | Extrudes(k) => {
+                d.component_name(k).is_ok()
+            }
             Curve(k, id, _) => curve(d, k, id).is_ok(),
             Profile(k, i) => d.sketch_profile_count(k).is_ok_and(|n| i < n),
             Sketch(k) | Curves(k, _) | Profiles(k) | Extrude(k) | Results(k) => {
@@ -317,6 +322,12 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
         .find(|c| c.class_type == "cw::fusion::Component")
         .unwrap();
     c.members.extend([
+        prop("constructionPlanes", "cw.fusion.ConstructionPlanes", |o| {
+            with(o, |d, t| {
+                let T::Component(c) = t else { unreachable!() };
+                Ok(item(d, Planes(c)))
+            })
+        }),
         prop("xYConstructionPlane", "cw.fusion.ConstructionPlane", |o| {
             origin(o, OriginItem::XyPlane)
         }),
@@ -345,13 +356,10 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
         vec![Param::new("planarEntity", object(PLANE))],
         "cw.fusion.Sketch",
         |o, a| {
-            let Plane(source, which) = input(&a[0])? else {
-                return Err(invalid());
-            };
+            let plane = planes::key(&a[0])?;
             on(o, |d, s| {
                 let Sketches(c) = s else { unreachable!() };
                 active(d, c)?;
-                let plane = d.origin_construction(source, which)?;
                 let k = d.add_sketch_on_plane(None, &plane)?;
                 Ok(item(d, Sketch(k)))
             })
@@ -386,17 +394,15 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
             })
         },
     ));
+    classes.extend(planes::classes());
     classes.extend(curves());
     classes.extend([
         class(
             PLANE,
             Some(BASE),
             vec![prop("name", "str", |o| {
-                on(o, |d, s| {
-                    let Plane(c, which) = s else { unreachable!() };
-                    d.construction_name(&d.origin_construction(c, which)?)
-                        .map(ApiValue::Str)
-                })
+                let plane = planes::key(&ApiValue::Object(o.clone()))?;
+                access(None, |d| d.construction_name(&plane).map(ApiValue::Str))
             })],
         ),
         class("cw::fusion::Sketches", Some(BASE), sketches),
