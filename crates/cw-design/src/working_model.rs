@@ -239,9 +239,14 @@ impl Design {
             match &geometry {
                 FeatureGeometry::Extrude { sketch, .. }
                 | FeatureGeometry::Revolve { sketch, .. } => capture_sketch(*sketch),
-                FeatureGeometry::Loft { sections, .. } => {
-                    for &(sketch, _) in sections {
-                        capture_sketch(sketch);
+                FeatureGeometry::Loft { .. } | FeatureGeometry::AlongPath { .. } => {
+                    for key in geometry.section_sketches() {
+                        capture_sketch(key);
+                    }
+                    if let FeatureGeometry::AlongPath { path, .. } = &geometry
+                        && let Some(segments) = state.path_segments(path)
+                    {
+                        layer.paths.insert(index, segments);
                     }
                 }
                 _ => {}

@@ -27,6 +27,22 @@ thread_local! {
     static BODIES: RefCell<Vec<CachedBodies>> = const { RefCell::new(Vec::new()) };
 }
 
+impl crate::state::State {
+    pub(crate) fn path_segments(
+        &self,
+        refs: &[(u64, usize)],
+    ) -> Option<Vec<crate::geometry::PathSegment>> {
+        refs.iter()
+            .map(|&(k, i)| {
+                if self.is_rolled_back(k) || self.entry(k)?.suppressed {
+                    return None;
+                }
+                crate::geometry::path_segment(self.sketches.sketches.get(&k)?, i)
+            })
+            .collect()
+    }
+}
+
 impl Design {
     /// Adds a sketch at the marker placed on a plane given by its frame (a planar face's
     /// plane): sketch X along the plane's X axis, sketch Y along its Y axis.
@@ -430,6 +446,123 @@ impl Design {
         })
     }
 
+    fn section_sketch(&self, key: EntryKey) -> DesignResult<u64> {
+        let index = self.entry_index(key)?;
+        if self.state.is_rolled_back(index)
+            || self
+                .state
+                .entry(index)
+                .is_none_or(|e| e.suppressed || e.component != self.state.active_component())
+            || !self.state.sketches.sketches.contains_key(&index)
+        {
+            return Err(DesignError::bad_call("the sketch is unavailable"));
+        }
+        Ok(index)
+    }
+
+    fn add_path_solid(
+        &mut self,
+        path: &[(EntryKey, usize)],
+        section: crate::geometry::PathSection,
+        operation: BodyOperation,
+        params: &[(&str, &str, &str)],
+    ) -> DesignResult<EntryKey> {
+        use crate::geometry::PathSection;
+        let refs = path
+            .iter()
+            .map(|&(k, i)| Ok((self.section_sketch(k)?, i)))
+            .collect::<DesignResult<Vec<_>>>()?;
+        let segments = self
+            .state
+            .path_segments(&refs)
+            .ok_or_else(|| DesignError::bad_call("invalid path curve"))?;
+        let (class, region) = match section {
+            PathSection::Profile(k, i) => {
+                let g = self
+                    .state
+                    .sketches
+                    .sketches
+                    .get(&k)
+                    .ok_or_else(|| DesignError::bad_call("missing profile sketch"))?;
+                let profile = profiles_of(&g.sketch)
+                    .into_iter()
+                    .nth(i)
+                    .ok_or_else(|| DesignError::bad_call("missing sweep profile"))?;
+                (FeatureClass::Sweep, Some((g.frame.into(), profile)))
+            }
+            PathSection::Pipe(..) => (FeatureClass::Pipe, None),
+        };
+        let values = params
+            .iter()
+            .map(|&(name, text, unit)| Ok((name.to_owned(), self.evaluate_expression(text, unit)?)))
+            .collect::<DesignResult<Vec<_>>>()?;
+        crate::feature_bridge::path_body(&segments, &section, region.as_ref(), &values)
+            .ok_or_else(|| DesignError::bad_call("the section cannot follow this path"))?;
+        self.add_feature_with_geometry(
+            class,
+            &params.iter().map(|p| p.0).collect::<Vec<_>>(),
+            &params.iter().map(|p| p.1).collect::<Vec<_>>(),
+            FeatureGeometry::AlongPath {
+                path: refs,
+                section,
+                operation,
+            },
+        )
+    }
+
+    /// Sweep a sketch region along an ordered chain of sketch curve creation
+    /// indexes. Taper and twist are angle expressions.
+    ///
+    /// # Errors
+    /// Rejects unavailable inputs, invalid angles and paths that cannot carry the section.
+    pub fn add_sweep(
+        &mut self,
+        profile: (EntryKey, usize),
+        path: &[(EntryKey, usize)],
+        taper: &str,
+        twist: &str,
+        operation: BodyOperation,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            let key = self.section_sketch(profile.0)?;
+            self.add_path_solid(
+                path,
+                crate::geometry::PathSection::Profile(key, profile.1),
+                operation,
+                &[("TwistAngle", twist, "rad"), ("TaperAngle", taper, "rad")],
+            )
+        })
+    }
+
+    /// Make a pipe along a chain of sketch curve creation indexes. Size and
+    /// optional wall thickness are length expressions.
+    ///
+    /// # Errors
+    /// Rejects unavailable curves, invalid dimensions and unbuildable pipes.
+    pub fn add_pipe(
+        &mut self,
+        path: &[(EntryKey, usize)],
+        section: crate::geometry::PipeSection,
+        size: &str,
+        wall: Option<&str>,
+        operation: BodyOperation,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            let mut params = vec![("SectionSize", size, "cm")];
+            if let Some(t) = wall {
+                params.push(("SectionThickness", t, "cm"));
+            }
+            self.add_path_solid(
+                path,
+                crate::geometry::PathSection::Pipe(section, wall.is_some()),
+                operation,
+                &params,
+            )
+        })
+    }
+
     /// Loft through the selected sketch profiles in order, as a single undo step.
     ///
     /// # Errors
@@ -444,14 +577,7 @@ impl Design {
             let mut refs = Vec::with_capacity(sections.len());
             let mut profiles = Vec::with_capacity(sections.len());
             for &(key, profile) in sections {
-                let index = self.entry_index(key)?;
-                if !self.state.entries.iter().take(self.state.marker).any(|e| {
-                    e.index == index
-                        && !e.suppressed
-                        && e.component == self.state.active_component()
-                }) {
-                    return Err(DesignError::bad_call("the loft sketch is unavailable"));
-                }
+                let index = self.section_sketch(key)?;
                 let sketch = self
                     .state
                     .sketches
@@ -979,7 +1105,9 @@ impl Design {
                 .get(&c)
                 .map(|s| s.build())
                 .unwrap_or_default();
-            for b in build_bodies(base, &features, &imported, &lookup) {
+            for b in build_bodies(base, &features, &imported, &lookup, &|_, refs| {
+                state.path_segments(refs)
+            }) {
                 all.push(b);
                 owners.push(c);
             }

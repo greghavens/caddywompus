@@ -665,6 +665,27 @@ pub enum BodyOperation {
     NewBody,
 }
 
+/// Cross-section of a pipe. Size denotes diameter for a circle, side length otherwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PipeSection {
+    /// Circular tube or rod.
+    Circular,
+    /// Four equal sides.
+    Square,
+    /// Three equal sides.
+    Triangular,
+}
+
+/// Section and path of a pipe or solid sweep. Each curve is a sketch
+/// timeline index and a creation index, independent of deleted neighbours.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum PathSection {
+    /// The profile sketch and region.
+    Profile(u64, usize),
+    /// Standard pipe with optional wall thickness.
+    Pipe(PipeSection, bool),
+}
+
 /// The geometric inputs of a feature entry, besides its parameters.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FeatureGeometry {
@@ -808,6 +829,31 @@ pub enum FeatureGeometry {
         /// How the resulting solid acts on the component's bodies.
         operation: BodyOperation,
     },
+    /// A pipe or sweep rebuilt along a live sketch chain.
+    AlongPath {
+        /// Ordered pairs of sketch id and curve creation index.
+        path: Vec<(u64, usize)>,
+        /// The cross-section.
+        section: PathSection,
+        /// How the resulting solid acts on the component.
+        operation: BodyOperation,
+    },
+}
+
+impl FeatureGeometry {
+    pub(crate) fn section_sketches(&self) -> std::collections::BTreeSet<u64> {
+        match self {
+            Self::Loft { sections, .. } => sections.iter().map(|p| p.0).collect(),
+            Self::AlongPath { section, path, .. } => {
+                let mut keys: std::collections::BTreeSet<_> = path.iter().map(|p| p.0).collect();
+                if let PathSection::Profile(k, _) = section {
+                    keys.insert(*k);
+                }
+                keys
+            }
+            _ => std::collections::BTreeSet::new(),
+        }
+    }
 }
 
 /// The shape of a primitive and the parameter roles it reads.
@@ -1031,6 +1077,64 @@ pub(crate) struct LiveFeature<'a> {
     pub parameters: Vec<(String, f64)>,
 }
 
+/// A sketch segment frozen in a derived model. Open lines carry an
+/// explicit endpoint since there may be no next span.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct PathSegment {
+    plane: SketchPlane,
+    span: ProfileSpan,
+    end: [f64; 2],
+}
+
+impl PathSegment {
+    pub(crate) fn curve(&self) -> Option<Curve3D> {
+        span_curve(
+            &self.plane,
+            &[self.span.clone(), ProfileSpan::Line { start: self.end }],
+            0,
+            0.,
+        )
+    }
+}
+
+pub(crate) fn path_segment(
+    g: &crate::sketch_geometry::SketchGeometry,
+    i: usize,
+) -> Option<PathSegment> {
+    let cw_sketch::SketchEntity::Curve(c) = g.sketch.entity_by_id(*g.curves.get(i)?)? else {
+        return None;
+    };
+    let bounded = |curve: &dyn CurveEvaluator<Point = Point3>| {
+        let r = curve.parameter_range();
+        let (span, (_, end)) = profile_span(c.geometry(), r.start, r.end, 1)?;
+        Some((span, end))
+    };
+    let (span, end) = match c.geometry() {
+        CurveGeometry::Line(line) => bounded(line)?,
+        CurveGeometry::Arc(arc) => bounded(arc)?,
+        CurveGeometry::Circle(circle) => {
+            let p = circle.center();
+            let v = circle.reference_vector();
+            let span = ProfileSpan::Arc {
+                center: [p.x, p.y],
+                normal_up: circle.normal().z > 0.,
+                reference: [v.x, v.y],
+                radius: circle.radius(),
+                from: 0.,
+                to: std::f64::consts::TAU,
+            };
+            let end = span.start();
+            (span, end)
+        }
+        _ => return None,
+    };
+    Some(PathSegment {
+        plane: g.frame.into(),
+        span,
+        end,
+    })
+}
+
 /// Independent source geometry in a derived component. Each layer uses its own
 /// feature and sketch indices, including when deriving from another working model.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1043,6 +1147,8 @@ pub(crate) struct SolidLayer {
     pub features: Vec<DerivedFeature>,
     pub sketches: std::collections::BTreeMap<u64, (SketchPlane, Vec<SketchProfile>)>,
     pub selected: Option<Vec<usize>>,
+    #[serde(default)]
+    pub paths: std::collections::BTreeMap<u64, Vec<PathSegment>>,
 }
 
 type DerivedFeature = (u64, FeatureGeometry, Vec<(String, f64)>);
@@ -1061,9 +1167,13 @@ impl DerivedSolids {
                 })
                 .collect();
             let imported = imported_bodies(features.iter().map(|f| (f.index, f.geometry)));
-            bodies = build_bodies(bodies, &features, &imported, &|i| {
-                layer.sketches.get(&i).cloned()
-            });
+            bodies = build_bodies(
+                bodies,
+                &features,
+                &imported,
+                &|i| layer.sketches.get(&i).cloned(),
+                &|index, _| layer.paths.get(&index).cloned(),
+            );
             if let Some(indices) = &layer.selected {
                 bodies = bodies
                     .into_iter()
@@ -1083,6 +1193,7 @@ pub(crate) fn build_bodies<'a>(
     features: &[LiveFeature<'a>],
     imported: &std::collections::BTreeMap<u64, BRepBody>,
     sketch: &dyn Fn(u64) -> Option<(SketchPlane, Vec<SketchProfile>)>,
+    path_inputs: &dyn Fn(u64, &[(u64, usize)]) -> Option<Vec<PathSegment>>,
 ) -> Vec<BRepBody> {
     let mut tools: Vec<(u64, Tool)> = Vec::new();
     for f in features {
@@ -1203,6 +1314,39 @@ pub(crate) fn build_bodies<'a>(
                     apply_tool(&mut bodies, &tool);
                     tools.push((f.index, tool));
                 }
+            }
+            FeatureGeometry::AlongPath {
+                path,
+                section,
+                operation,
+            } => {
+                let Some(curves) = path_inputs(f.index, path) else {
+                    continue;
+                };
+                let region = match section {
+                    PathSection::Profile(key, index) => {
+                        sketch(*key).and_then(|(plane, profiles)| {
+                            Some((plane, profiles.into_iter().nth(*index)?))
+                        })
+                    }
+                    PathSection::Pipe(..) => None,
+                };
+                let Some(body) = crate::feature_bridge::path_body(
+                    &curves,
+                    section,
+                    region.as_ref(),
+                    &f.parameters,
+                ) else {
+                    continue;
+                };
+                let tool = Tool {
+                    body,
+                    padded: None,
+                    operation: *operation,
+                    source: None,
+                };
+                apply_tool(&mut bodies, &tool);
+                tools.push((f.index, tool));
             }
             FeatureGeometry::Loft {
                 sections,

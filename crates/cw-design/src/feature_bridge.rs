@@ -106,6 +106,67 @@ fn profile_geometry(plane: &SketchPlane, profile: &ProfileLoop) -> ProfileGeomet
     }
 }
 
+/// Build the selected path using the same section and path evaluators as a
+/// standalone feature. Look up parameter roles at each timeline rebuild.
+pub(crate) fn path_body(
+    curves: &[crate::geometry::PathSegment],
+    section: &crate::geometry::PathSection,
+    profile: Option<&(SketchPlane, SketchProfile)>,
+    values: &[(String, f64)],
+) -> Option<BRepBody> {
+    use crate::geometry::{PathSection, PipeSection};
+    use cw_features::{
+        Path, PathEntity, PipeFeatures, PipeSectionTypes, SweepFeatures, SweepProfile, add_pipe,
+        add_sweep, extrude::FeatureOperations,
+    };
+    let mut comp = Component::new();
+    let path = Path::from_entities(
+        curves
+            .iter()
+            .map(|c| Some(PathEntity::SketchCurve(comp.add_sketch_curve(c.curve()?))))
+            .collect::<Option<_>>()?,
+    );
+    let value = |role: &str| {
+        values
+            .iter()
+            .find(|p| p.0 == role)
+            .map(|p| ValueInput::Real(p.1))
+    };
+    let op = FeatureOperations::NewBodyFeatureOperation;
+    let id = match *section {
+        PathSection::Profile(..) => {
+            let (plane, region) = profile?;
+            if !region.voids.is_empty() {
+                return None;
+            }
+            let id = comp.add_profile(profile_geometry(plane, &region.outer));
+            let mut input = SweepFeatures::create_input(SweepProfile::Profile(id), path, op);
+            input.set_taper_angle(value("TaperAngle")?);
+            input.set_twist_angle(value("TwistAngle")?);
+            add_sweep(&mut comp, &mut input).ok()?
+        }
+        PathSection::Pipe(kind, hollow) => {
+            let mut input = PipeFeatures::create_input(path, op);
+            input.set_section_type(match kind {
+                PipeSection::Circular => PipeSectionTypes::Circular,
+                PipeSection::Square => PipeSectionTypes::Square,
+                PipeSection::Triangular => PipeSectionTypes::Triangular,
+            });
+            input.set_section_size(value("SectionSize")?).ok()?;
+            if hollow {
+                input
+                    .set_section_thickness(Some(value("SectionThickness")?))
+                    .ok()?;
+            }
+            add_pipe(&mut comp, &mut input).ok()?
+        }
+    };
+    let [body] = comp.result_bodies(id) else {
+        return None;
+    };
+    comp.body_geometry(*body).cloned()
+}
+
 /// Build one layer through the ordered sketch sections. Matching void loops
 /// form their own loft tools so a hollow profile retains its inner walls.
 pub(crate) fn loft_body(sections: &[(SketchPlane, SketchProfile)]) -> Option<BRepBody> {
