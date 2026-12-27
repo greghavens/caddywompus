@@ -2,11 +2,9 @@
 //! frequencies and linear buckling.
 //!
 //! Both are the generalised symmetric problem `B·x = μ·A·x` with `A`
-//! positive definite, solved for the largest `μ` by subspace iteration:
-//! each pass applies `A⁻¹·B` to a block of vectors (one constrained solve
-//! per vector, through [`crate::fem::ConstrainedSystem`]) and then takes the
-//! Rayleigh–Ritz solution of the block's projected problem, until the wanted
-//! values settle.
+//! positive definite, solved by restarted block Lanczos in the A inner
+//! product. Each step applies `A⁻¹·B` through a constrained solve. The
+//! largest algebraic Ritz values give the desired reciprocal multipliers.
 //!
 //! * **Modes.** `K·φ = ω²·M·φ` with the lumped mass `M` (a quarter of each
 //!   element's mass at each node). The stiffness is shifted, `A = K + s·M`
@@ -25,11 +23,11 @@ use std::collections::BTreeMap;
 
 use crate::fem::{self, ConstrainedSystem, Elastic, FemError, StaticCase, TetMesh};
 
-/// The most subspace passes.
-const MAX_PASSES: usize = 300;
+/// Maximum number of Krylov restarts.
+const MAX_PASSES: usize = 100;
 
-/// The relative change of every wanted eigenvalue accepted as settled.
-const TOLERANCE: f64 = 1.0e-9;
+/// Relative energy norm of the inverse iteration residual.
+const TOLERANCE: f64 = 1.0e-7;
 
 /// The eigenvalues and eigenvectors of a symmetric matrix by cyclic Jacobi
 /// rotations, sorted by decreasing eigenvalue; `vectors[k]` belongs to
@@ -91,121 +89,128 @@ pub fn symmetric_eigen(a: &[Vec<f64>]) -> (Vec<f64>, Vec<Vec<f64>>) {
     (values, vectors)
 }
 
-/// The lower Cholesky factor of a symmetric positive definite matrix.
-fn cholesky(a: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
-    let n = a.len();
-    let mut l = vec![vec![0.0; n]; n];
-    for i in 0..n {
-        for j in 0..=i {
-            let s: f64 = (0..j).map(|k| l[i][k] * l[j][k]).sum();
-            if i == j {
-                let d = a[i][i] - s;
-                if d.is_nan() || d <= 0.0 {
-                    return None;
-                }
-                l[i][i] = d.sqrt();
-            } else {
-                l[i][j] = (a[i][j] - s) / l[j][j];
-            }
-        }
-    }
-    Some(l)
-}
-
-/// The generalised eigenpairs of `B·y = μ·A·y` (`A` positive definite) of a
-/// small dense problem, by decreasing `μ`, with `A`-orthonormal vectors.
-fn dense_generalized(a: &[Vec<f64>], b: &[Vec<f64>]) -> Option<(Vec<f64>, Vec<Vec<f64>>)> {
-    let n = a.len();
-    let l = cholesky(a)?;
-    // L⁻¹ applied to the columns of a matrix, by forward substitution.
-    let forward = |m: &[Vec<f64>]| -> Vec<Vec<f64>> {
-        let mut out = vec![vec![0.0; n]; n];
-        for col in 0..n {
-            for i in 0..n {
-                let s: f64 = (0..i).map(|k| l[i][k] * out[k][col]).sum();
-                out[i][col] = (m[i][col] - s) / l[i][i];
-            }
-        }
-        out
-    };
-    // C = L⁻¹ B L⁻ᵀ.
-    let lb = forward(b);
-    let lbt: Vec<Vec<f64>> = (0..n).map(|i| (0..n).map(|j| lb[j][i]).collect()).collect();
-    let c0 = forward(&lbt);
-    let c: Vec<Vec<f64>> = (0..n)
-        .map(|i| (0..n).map(|j| 0.5 * (c0[i][j] + c0[j][i])).collect())
-        .collect();
-    let (values, z) = symmetric_eigen(&c);
-    // y = L⁻ᵀ z, by back substitution.
-    let vectors = z
-        .iter()
-        .map(|zk| {
-            let mut y = vec![0.0; n];
-            for i in (0..n).rev() {
-                let s: f64 = (i + 1..n).map(|k| l[k][i] * y[k]).sum();
-                y[i] = (zk[i] - s) / l[i][i];
-            }
-            y
-        })
-        .collect();
-    Some((values, vectors))
-}
-
 /// A constrained linear solve, `x = A⁻¹·b`.
 type Solver<'a> = &'a dyn Fn(&[f64]) -> Result<Vec<f64>, FemError>;
 
-/// The largest `count` eigenvalues `μ` of `B·x = μ·A·x` and their vectors,
-/// by subspace iteration. `solve` applies `A⁻¹`, `apply_a` and `apply_b`
-/// apply the matrices, `start` gives the starting block.
-fn subspace(
+/// A primal basis vector and its stiffness image. Keeping both allows
+/// reorthogonalisation in the energy inner product without another solve.
+struct Direction {
+    x: Vec<f64>,
+    ax: Vec<f64>,
+}
+
+fn dot(x: &[f64], y: &[f64]) -> f64 {
+    x.iter().zip(y).map(|(a, b)| a * b).sum()
+}
+
+fn combine(basis: &[Direction], weights: &[f64]) -> Vec<f64> {
+    let mut out = vec![0.0; basis[0].x.len()];
+    for (v, w) in basis.iter().zip(weights) {
+        for (dst, src) in out.iter_mut().zip(&v.x) {
+            *dst += w * src;
+        }
+    }
+    out
+}
+
+/// Keep only independent directions. Ties, a stress-free element and a
+/// converged mode can all reduce the rank of the next block.
+fn extend_basis(basis: &mut Vec<Direction>, mut x: Vec<f64>, apply_a: &dyn Fn(&[f64]) -> Vec<f64>) {
+    let initial = dot(&x, &apply_a(&x));
+    if initial <= 0.0 {
+        return;
+    }
+    for _ in 0..2 {
+        for v in basis.iter() {
+            let scale = dot(&v.ax, &x);
+            for (xi, vi) in x.iter_mut().zip(&v.x) {
+                *xi -= scale * vi;
+            }
+        }
+    }
+    let mut ax = apply_a(&x);
+    let norm2 = dot(&x, &ax);
+    if norm2 > initial * 1e-20 {
+        let scale = norm2.sqrt().recip();
+        for xi in x.iter_mut().chain(&mut ax) {
+            *xi *= scale;
+        }
+        basis.push(Direction { x, ax });
+    }
+}
+
+/// Restarted block Lanczos for the largest algebraic eigenvalues of A⁻¹B.
+/// The first solve maps the trial block onto the constrained space. Retain
+/// several Ritz vectors on restart so repeated modes can converge together.
+fn lanczos(
     count: usize,
     start: Vec<Vec<f64>>,
     solve: Solver<'_>,
     apply_a: &dyn Fn(&[f64]) -> Vec<f64>,
     apply_b: &dyn Fn(&[f64]) -> Vec<f64>,
 ) -> Result<(Vec<f64>, Vec<Vec<f64>>), FemError> {
-    let q = start.len();
-    let mut x = start;
-    let mut previous: Option<Vec<f64>> = None;
-    let dotv = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+    let width = start.len();
+    let limit = (4 * width).max(16).min(start[0].len());
+    let mut basis = Vec::with_capacity(limit);
+    for v in start {
+        extend_basis(&mut basis, solve(&apply_b(&v))?, apply_a);
+    }
     for _ in 0..MAX_PASSES {
-        // y = A⁻¹ B x.
-        let mut y = Vec::with_capacity(q);
-        for v in &x {
-            y.push(solve(&apply_b(v))?);
+        let mut next = 0;
+        while next < basis.len() && basis.len() < limit {
+            let x = solve(&apply_b(&basis[next].x))?;
+            extend_basis(&mut basis, x, apply_a);
+            next += 1;
         }
-        let ay: Vec<Vec<f64>> = y.iter().map(|v| apply_a(v)).collect();
-        let by: Vec<Vec<f64>> = y.iter().map(|v| apply_b(v)).collect();
-        let ar: Vec<Vec<f64>> = (0..q)
-            .map(|i| (0..q).map(|j| dotv(&y[i], &ay[j])).collect())
-            .collect();
-        let br: Vec<Vec<f64>> = (0..q)
-            .map(|i| (0..q).map(|j| dotv(&y[i], &by[j])).collect())
-            .collect();
-        let (mu, z) = dense_generalized(&ar, &br).ok_or(FemError::Unrestrained)?;
-        x = z
-            .iter()
-            .map(|zk| {
-                let mut v = vec![0.0; y[0].len()];
-                for (c, yc) in zk.iter().zip(&y) {
-                    for (vi, yi) in v.iter_mut().zip(yc) {
-                        *vi += c * yi;
-                    }
-                }
-                v
-            })
-            .collect();
-        let wanted: Vec<f64> = mu[..count.min(q)].to_vec();
-        if let Some(prev) = &previous {
-            let settled = wanted
-                .iter()
-                .zip(prev)
-                .all(|(a, b)| (a - b).abs() <= TOLERANCE * a.abs().max(f64::MIN_POSITIVE));
-            if settled {
-                return Ok((wanted, x[..count.min(q)].to_vec()));
+        // A closed Krylov space contains all modes reached from the block.
+        let closed = next == basis.len();
+        let n = basis.len();
+        let mut projected = vec![vec![0.0; n]; n];
+        for i in 0..n {
+            let bx = apply_b(&basis[i].x);
+            for j in 0..=i {
+                let value = dot(&basis[j].x, &bx);
+                projected[i][j] = value;
+                projected[j][i] = value;
             }
         }
-        previous = Some(wanted);
+        let (mut values, coefficients) = symmetric_eigen(&projected);
+        // A zero Ritz value has no finite reciprocal load or frequency.
+        let scale = values.iter().map(|m| m.abs()).fold(0.0, f64::max);
+        let wanted = count.min(
+            values
+                .iter()
+                .take_while(|m| **m > 64.0 * f64::EPSILON * scale)
+                .count(),
+        );
+        let mut vectors: Vec<_> = coefficients
+            .iter()
+            .take(width.min(n))
+            .map(|z| combine(&basis, z))
+            .collect();
+        let mut settled = closed || n == basis[0].x.len();
+        if !settled {
+            settled = true;
+            for (&mu, x) in values.iter().zip(&vectors).take(count) {
+                let mut residual = solve(&apply_b(x))?;
+                for (ri, xi) in residual.iter_mut().zip(x) {
+                    *ri -= mu * xi;
+                }
+                if dot(&residual, &apply_a(&residual)).abs() > (TOLERANCE * mu.abs()).powi(2) {
+                    settled = false;
+                    break;
+                }
+            }
+        }
+        if settled {
+            values.truncate(wanted);
+            vectors.truncate(wanted);
+            return Ok((values, vectors));
+        }
+        basis.clear();
+        for x in vectors {
+            extend_basis(&mut basis, x, apply_a);
+        }
     }
     Err(FemError::NoConvergence)
 }
@@ -330,7 +335,7 @@ pub fn solve_modes(
     let solve = |b: &[f64]| system.solve(b, true).map(|r| r.0);
     let apply_a = |x: &[f64]| mul_rows(&shifted, x);
     let apply_b = |x: &[f64]| x.iter().zip(&mass_free).map(|(a, m)| a * m).collect();
-    let (mu, vectors) = subspace(
+    let (mu, vectors) = lanczos(
         count,
         start_block(ndof, q, &free),
         &solve,
@@ -443,33 +448,22 @@ pub fn solve_buckling(
             shapes: Vec::new(),
         });
     }
-    // Ask for extra values: negative multipliers (load reversal) can rank
-    // above the positive ones.
-    let wanted = (2 * count).min(active);
-    let q = block_size(wanted, active);
+    let q = block_size(count, active);
     let solve = |b: &[f64]| system.solve(b, true).map(|r| r.0);
     let apply_a = |x: &[f64]| mul_rows(&k_rows, x);
     let apply_b = |x: &[f64]| mul_rows(&g_rows, x).iter().map(|v| -v).collect();
     let free = |i: usize| !system.is_prescribed(i);
-    let (mu, vectors) = subspace(
-        wanted,
+    let (mu, vectors) = lanczos(
+        count,
         start_block(ndof, q, &free),
         &solve,
         &apply_a,
         &apply_b,
     )?;
-    let mut pairs: Vec<(f64, Vec<f64>)> = mu
-        .into_iter()
-        .zip(vectors)
-        .filter(|(m, _)| *m > 0.0)
-        .map(|(m, v)| (1.0 / m, v))
-        .collect();
-    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
-    pairs.truncate(count);
-    let load_factors = pairs.iter().map(|p| p.0).collect();
-    let normalised: Vec<Vec<f64>> = pairs
+    let load_factors = mu.into_iter().map(f64::recip).collect();
+    let normalised: Vec<Vec<f64>> = vectors
         .iter()
-        .map(|(_, v)| {
+        .map(|v| {
             let m = v.iter().fold(0.0_f64, |a, x| a.max(x.abs()));
             v.iter().map(|x| if m > 0.0 { x / m } else { *x }).collect()
         })
@@ -512,14 +506,42 @@ mod tests {
     }
 
     #[test]
-    fn dense_generalized_matches_a_diagonal_pair() {
-        let a = vec![vec![2.0, 0.0], vec![0.0, 4.0]];
-        let b = vec![vec![6.0, 0.0], vec![0.0, 4.0]];
-        let (mu, y) = dense_generalized(&a, &b).unwrap();
-        assert!((mu[0] - 3.0).abs() < 1e-12 && (mu[1] - 1.0).abs() < 1e-12);
-        // A-orthonormal.
-        assert!((2.0 * y[0][0] * y[0][0] + 4.0 * y[0][1] * y[0][1] - 1.0).abs() < 1e-12);
-        assert!(dense_generalized(&[vec![-1.0]], &[vec![1.0]]).is_none());
+    fn buckling_retains_small_positive_modes_under_dominant_tension() {
+        let diagonal = [-60.0, -50.0, -40.0, -30.0, -20.0, -10.0, 2.0, 2.0, 0.5, 0.0];
+        let apply_b = |x: &[f64]| x.iter().zip(diagonal).map(|(xi, d)| d * xi).collect();
+        let (mu, shapes) = lanczos(
+            2,
+            start_block(diagonal.len(), 3, &|_| true),
+            &|b| Ok(b.to_vec()),
+            &|x| x.to_vec(),
+            &apply_b,
+        )
+        .unwrap();
+        assert_eq!(mu.len(), 2);
+        for (m, v) in mu.iter().zip(&shapes) {
+            assert!((m - 2.0).abs() < 1e-10);
+            assert!((dot(v, v) - 1.0).abs() < 1e-10);
+            assert!((v[6].powi(2) + v[7].powi(2) - 1.0).abs() < 1e-10);
+        }
+        assert!(dot(&shapes[0], &shapes[1]).abs() < 1e-10);
+    }
+
+    #[test]
+    fn tied_freedoms_reduce_the_available_modes() {
+        let mesh = box_mesh([1.0; 3], [1; 3]);
+        let mut case = StaticCase::default();
+        for n in 0..mesh.nodes.len() {
+            for axis in 0..3 {
+                if n > 1 || axis != 0 {
+                    case.fixed.insert((n, axis), 0.0);
+                }
+            }
+        }
+        case.constraints.push(vec![(0, 1.0), (3, -1.0)]);
+        let modes = solve_modes(&mesh, &[STEEL], &case, 2).unwrap();
+        assert_eq!(modes.shapes.len(), 1);
+        let shape = &modes.shapes[0];
+        assert!((shape[0][0] - shape[1][0]).abs() < 1e-10);
     }
 
     #[test]
