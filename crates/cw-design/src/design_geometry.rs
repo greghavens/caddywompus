@@ -1350,6 +1350,41 @@ mod loft_tests {
     use super::*;
 
     #[test]
+    fn revolve_tracks_a_separate_sketch_axis_and_both_angles() -> DesignResult<()> {
+        use std::f64::consts::PI;
+        let mut d = Design::new_parametric();
+        let profile = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        d.add_sketch_two_point_rectangle(profile, [1., 0.], [2., 3.])?;
+        let axis = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        let line = d.add_sketch_line(axis, [-1., -3., 0.], [-1., 5., 0.])?;
+        let reference = RevolveAxisInput::Line(axis, line);
+        let feature = d.add_revolve_about(
+            profile,
+            0,
+            reference,
+            "30 deg",
+            Some("60 deg"),
+            BodyOperation::NewBody,
+        )?;
+        let check = |d: &Design, expected: f64| {
+            let bodies = d.solid_bodies();
+            assert_eq!(bodies.len(), 1);
+            let volume = bodies[0].volume(1e-7).unwrap();
+            assert!((volume - expected).abs() < 1e-6, "{volume} vs {expected}");
+        };
+        check(&d, 3.75 * PI);
+        d.set_parameter_expression(d.entry_parameters(feature)[1], "150 deg")?;
+        check(&d, 7.5 * PI);
+        d.delete_sketch_curves(axis, &[line])?;
+        assert!(d.solid_bodies().is_empty());
+        assert!(d.undo()?);
+        check(&d, 7.5 * PI);
+        let reopened = Design::from_history(d.seed().clone(), d.history().to_vec())?;
+        check(&reopened, 7.5 * PI);
+        Ok(())
+    }
+
+    #[test]
     fn path_features_follow_original_geometry_parameters_and_undo() -> DesignResult<()> {
         use crate::geometry::PipeSection;
         let mut d = Design::new_parametric();

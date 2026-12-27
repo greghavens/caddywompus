@@ -465,9 +465,15 @@ mod tests {
                     voids: vec![shape(inner_circle, 1.)],
                 };
                 for angle in [PI, 2. * PI] {
-                    let body =
-                        revolve_body(&SketchPlane::XY, &profile, [0.; 3], [0., 1., 0.], angle)
-                            .unwrap();
+                    let body = revolve_body(
+                        &SketchPlane::XY,
+                        &profile,
+                        [0.; 3],
+                        [0., 1., 0.],
+                        angle,
+                        None,
+                    )
+                    .unwrap();
                     let area = if outer_circle { 4. * PI } else { 16. }
                         - if inner_circle { PI } else { 4. };
                     let volume = body.volume(1e-6).unwrap();
