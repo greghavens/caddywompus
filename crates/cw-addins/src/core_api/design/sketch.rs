@@ -1,5 +1,6 @@
 //! Placed sketches, live curve and profile collections and simple extrusions.
 use super::*;
+mod loft;
 mod planes;
 use crate::core_api::geometry::{Geometry, arg, wrap};
 use crate::dispatch::VectorValue;
@@ -18,6 +19,8 @@ pub(super) enum Item {
     Profiles(EntryKey),
     Profile(EntryKey, usize),
     Features(ComponentKey),
+    Lofts(ComponentKey),
+    Loft(EntryKey),
     Extrudes(ComponentKey),
     Extrude(EntryKey),
     Results(EntryKey),
@@ -48,6 +51,8 @@ impl Item {
             Profiles(_) => "cw::fusion::Profiles",
             Profile(..) => PROFILE,
             Features(_) => "cw::fusion::Features",
+            Lofts(_) => "cw::fusion::LoftFeatures",
+            Loft(_) => loft::FEATURE,
             Extrudes(_) => "cw::fusion::ExtrudeFeatures",
             Extrude(_) => EXTRUDE,
             Results(_) => "cw::fusion::BRepBodies",
@@ -55,12 +60,12 @@ impl Item {
     }
     pub(super) fn live(self, d: &Design) -> bool {
         match self {
-            Plane(k, _) | Planes(k) | Sketches(k) | Features(k) | Extrudes(k) => {
+            Plane(k, _) | Planes(k) | Sketches(k) | Features(k) | Lofts(k) | Extrudes(k) => {
                 d.component_name(k).is_ok()
             }
             Curve(k, id, _) => curve(d, k, id).is_ok(),
             Profile(k, i) => d.sketch_profile_count(k).is_ok_and(|n| i < n),
-            Sketch(k) | Curves(k, _) | Profiles(k) | Extrude(k) | Results(k) => {
+            Sketch(k) | Curves(k, _) | Profiles(k) | Extrude(k) | Loft(k) | Results(k) => {
                 d.entry_kind(k).is_some()
             }
         }
@@ -102,17 +107,17 @@ fn objects(d: &Design, s: Item) -> DesignResult<Vec<Item>> {
             .filter(|&k| matches!(d.entry_kind(k), Some(EntryKind::Sketch)))
             .map(Sketch)
             .collect(),
-        Extrudes(c) => d
-            .component_entries(c)?
-            .into_iter()
-            .filter(|&k| {
-                matches!(
-                    d.entry_kind(k),
-                    Some(EntryKind::Feature(cw_features::FeatureClass::Extrude))
-                )
-            })
-            .map(Extrude)
-            .collect(),
+        Extrudes(c) | Lofts(c) => {
+            let (class, wrap): (cw_features::FeatureClass, fn(EntryKey) -> Item) = match s {
+                Lofts(_) => (cw_features::FeatureClass::Loft, Loft),
+                _ => (cw_features::FeatureClass::Extrude, Extrude),
+            };
+            d.component_entries(c)?
+                .into_iter()
+                .filter(|&k| d.entry_kind(k) == Some(EntryKind::Feature(class)))
+                .map(wrap)
+                .collect()
+        }
         Curves(k, filter) => d
             .sketch_curves(k)?
             .into_iter()
@@ -293,7 +298,7 @@ fn entry_name() -> MemberDef {
         "str",
         |o| {
             on(o, |d, s| {
-                let (Sketch(k) | Extrude(k)) = s else {
+                let (Sketch(k) | Extrude(k) | Loft(k)) = s else {
                     unreachable!()
                 };
                 d.entry_name(k).map(ApiValue::Str)
@@ -302,7 +307,7 @@ fn entry_name() -> MemberDef {
         ParamType::Str,
         |o, v| {
             on(o, |d, s| {
-                let (Sketch(k) | Extrude(k)) = s else {
+                let (Sketch(k) | Extrude(k) | Loft(k)) = s else {
                     unreachable!()
                 };
                 d.set_entry_name(k, v.as_str()).map(drop)
@@ -394,6 +399,7 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
             })
         },
     ));
+    classes.extend(loft::classes());
     classes.extend(planes::classes());
     classes.extend(curves());
     classes.extend([
@@ -455,12 +461,20 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
         class(
             "cw::fusion::Features",
             Some(BASE),
-            vec![prop("extrudeFeatures", "cw.fusion.ExtrudeFeatures", |o| {
-                on(o, |d, s| {
-                    let Features(c) = s else { unreachable!() };
-                    Ok(item(d, Extrudes(c)))
-                })
-            })],
+            vec![
+                prop("loftFeatures", "cw.fusion.LoftFeatures", |o| {
+                    on(o, |d, s| {
+                        let Features(c) = s else { unreachable!() };
+                        Ok(item(d, Lofts(c)))
+                    })
+                }),
+                prop("extrudeFeatures", "cw.fusion.ExtrudeFeatures", |o| {
+                    on(o, |d, s| {
+                        let Features(c) = s else { unreachable!() };
+                        Ok(item(d, Extrudes(c)))
+                    })
+                }),
+            ],
         ),
         class("cw::fusion::ExtrudeFeatures", Some(BASE), extrudes),
         class(

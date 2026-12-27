@@ -126,6 +126,19 @@ assert pi.setByOffset(root.xYConstructionPlane, cw.core.ValueInput.createByStrin
 offset = planes.add(pi)
 assert planes.count == 1 and planes.item(0).name == offset.name
 assert planes.item(1) is None
+upper = root.sketches.add(offset)
+upper.sketchCurves.sketchLines.addTwoPointRectangle(cw.core.Point3D.create(),cw.core.Point3D.create(2,3,0))
+lofts = root.features.loftFeatures
+spec = lofts.createInput(cw.fusion.FeatureOperations.NewBodyFeatureOperation)
+sections = spec.loftSections
+sections.add(sketch.profiles.item(0))
+assert sections.count == 1 and sections.item(1) is None
+sections.add(upper.profiles.item(0))
+assert spec.loftSections.count == 2
+assert sections.item(1).entity.parentSketch.name == upper.name
+loft = lofts.add(spec)
+loft.name = 'Through sections'
+REC['loft'] = [lofts.count, lofts.item(0).name,loft.bodies.count,loft.bodies.item(0).volume]
 parent.activate()
 inside = parent.component
 drawing = inside.sketches.add(inside.xYConstructionPlane)
@@ -202,7 +215,11 @@ def stop(context):
         rec["attrs"],
         serde_json::json!([1, "new", "sample", true, 0])
     );
-    assert_eq!(rec["inside"], serde_json::json!([true, 1, 1, 0, 1]));
+    assert_eq!(rec["inside"], serde_json::json!([true, 1, 2, 0, 1]));
+    assert_eq!(rec["loft"][0], 1);
+    assert_eq!(rec["loft"][1], "Through sections");
+    assert_eq!(rec["loft"][2], 1);
+    assert!((rec["loft"][3].as_f64().unwrap() - 18.).abs() < 1e-6);
     let solid: [f64; 4] = serde_json::from_value(rec["solid"].clone()).unwrap();
     assert_eq!(&solid[..3], &[4., 1., 1.]);
     assert!((solid[3] - 24.).abs() < 1e-6);
@@ -224,7 +241,8 @@ def stop(context):
         let bytes = cw_design::document::export_f3d_bytes(d).unwrap();
         let loaded = cw_design::document::import_f3d_bytes(&bytes).unwrap();
         let bodies = loaded.solid_bodies();
-        assert_eq!(bodies.len(), 1);
+        assert_eq!(bodies.len(), 2);
+        assert!((bodies[1].volume(1e-6).unwrap() - 18.).abs() < 1e-6);
         assert!((bodies[0].volume(1e-6).unwrap() - 24.).abs() < 1e-6);
         let param = d.user_parameter_by_name(Some("width")).unwrap().unwrap();
         assert!((d.parameter_value(param).unwrap() - 1.2).abs() < 1.0e-9);
