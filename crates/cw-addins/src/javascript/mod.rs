@@ -864,7 +864,9 @@ fn describe_exception<'s, 'o: 's, 'i: 'o>(
     let text = exception.to_rust_string_lossy(scope);
     let location = scope.message().map(|message| {
         let line = message.get_line_number(scope).unwrap_or(0);
-        let column = message.get_start_column() + 1;
+        // Native binding exceptions can lack a source column. The runtime
+        // reports this as the unsigned representation of -1.
+        let column = message.get_start_column().checked_add(1).unwrap_or(0);
         let resource = message
             .get_script_resource_name(scope)
             .map(|name| name.to_rust_string_lossy(scope))
