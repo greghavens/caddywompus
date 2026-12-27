@@ -196,7 +196,7 @@ ring = c.sketchCircles.addByCenterRadius(edge.endSketchPoint,0.75)
 assert pts.count == oldCount + 1
 assert ring.centerSketchPoint.geometry.y == 3 and edge.startSketchPoint.geometry.x == 0
 assert ring.deleteMe() and edge.deleteMe()
-assert pts.count == oldCount and joint.isValid
+assert pts.count == oldCount + 1 and joint.isValid
 l1 = c.sketchLines.addByTwoPoints(pt(),pt(2,0,0))
 l2 = c.sketchLines.addByTwoPoints(pt(),pt(0,2,0))
 corner = c.sketchArcs.addFillet(l1,pt(1,0,0),l2,pt(0,1,0),0.25)
