@@ -318,14 +318,15 @@ pub fn solve_modes(
     let mass_free: Vec<f64> = (0..ndof)
         .map(|i| if free(i) { mass[i] } else { 0.0 })
         .collect();
-    let count = count.min(ndof);
+    let active = (0..ndof).filter(|&i| free(i)).count();
+    let count = count.min(active);
     if count == 0 {
         return Ok(ModalResult {
             frequencies: Vec::new(),
             shapes: Vec::new(),
         });
     }
-    let q = block_size(count, ndof);
+    let q = block_size(count, active);
     let solve = |b: &[f64]| system.solve(b, true).map(|r| r.0);
     let apply_a = |x: &[f64]| mul_rows(&shifted, x);
     let apply_b = |x: &[f64]| x.iter().zip(&mass_free).map(|(a, m)| a * m).collect();
@@ -434,7 +435,8 @@ pub fn solve_buckling(
     let system = ConstrainedSystem::new(k_rows.clone(), case, mesh.nodes.len());
     let prescribed = |i: usize| system.is_prescribed(i);
     let g_rows = geometric_rows(mesh, stress, &prescribed)?;
-    let count = count.min(ndof);
+    let active = (0..ndof).filter(|&i| !prescribed(i)).count();
+    let count = count.min(active);
     if count == 0 {
         return Ok(BucklingResult {
             load_factors: Vec::new(),
@@ -443,8 +445,8 @@ pub fn solve_buckling(
     }
     // Ask for extra values: negative multipliers (load reversal) can rank
     // above the positive ones.
-    let wanted = (2 * count).min(ndof);
-    let q = block_size(wanted, ndof);
+    let wanted = (2 * count).min(active);
+    let q = block_size(wanted, active);
     let solve = |b: &[f64]| system.solve(b, true).map(|r| r.0);
     let apply_a = |x: &[f64]| mul_rows(&k_rows, x);
     let apply_b = |x: &[f64]| mul_rows(&g_rows, x).iter().map(|v| -v).collect();
@@ -518,6 +520,32 @@ mod tests {
         // A-orthonormal.
         assert!((2.0 * y[0][0] * y[0][0] + 4.0 * y[0][1] * y[0][1] - 1.0).abs() < 1e-12);
         assert!(dense_generalized(&[vec![-1.0]], &[vec![1.0]]).is_none());
+    }
+
+    #[test]
+    fn mode_requests_are_limited_to_the_supported_mass() {
+        let mesh = box_mesh([1.0; 3], [1; 3]);
+        let mut case = StaticCase::default();
+        for n in 0..mesh.nodes.len() {
+            for axis in 0..3 {
+                case.fixed.insert((n, axis), 0.0);
+            }
+        }
+        let modes = solve_modes(&mesh, &[STEEL], &case, 6).unwrap();
+        assert!(modes.frequencies.is_empty());
+        case.fixed.remove(&(0, 0));
+        let modes = solve_modes(&mesh, &[STEEL], &case, 6).unwrap();
+        let k = fem::assemble(&mesh, &[STEEL], &[]).unwrap().rows[0][&0];
+        let mass = lumped_mass(&mesh, &[STEEL]).unwrap()[0];
+        assert_eq!(modes.frequencies.len(), 1);
+        assert!(
+            (modes.frequencies[0] * std::f64::consts::TAU / (k / mass).sqrt() - 1.0).abs() < 1e-10
+        );
+        assert!((modes.shapes[0][0][0].abs() * mass.sqrt() - 1.0).abs() < 1e-10);
+        let stress = vec![vec![[-1.0, 0.0, 0.0, 0.0, 0.0, 0.0]]; mesh.tets.len()];
+        let buckling = solve_buckling(&mesh, &[STEEL], &case, &stress, 6).unwrap();
+        assert_eq!(buckling.load_factors.len(), 1);
+        assert!(buckling.load_factors[0] > 0.0);
     }
 
     /// The first axial mode of a fixed–free bar is √(M/ρ)/(4L). The lateral
