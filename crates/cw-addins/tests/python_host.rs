@@ -161,6 +161,24 @@ si.taperAngle = cw.core.ValueInput.createByReal(0)
 si.twistAngle = cw.core.ValueInput.createByString("0 deg")
 sweep = sweeps.add(si)
 REC['paths'] = [pipes.count, sweeps.count, pipe.bodies.item(0).volume, sweep.bodies.item(0).volume]
+import math
+bends = root.sketches.add(root.xYConstructionPlane)
+c = bends.sketchCurves
+pt = cw.core.Point3D.create
+arc = c.sketchArcs.addByCenterStartSweep(pt(), pt(3,0,0), math.pi)
+assert arc.objectType == cw.fusion.SketchArc.classType()
+assert c.sketchArcs.count == 1 and c.sketchLines.count == 0
+bendInput = pipes.createInput(root.features.createPath(arc),newBody)
+bendInput.sectionSize = cw.core.ValueInput.createByReal(1)
+bend = pipes.add(bendInput)
+REC['bendVolume'] = bend.bodies.item(0).volume
+other = c.sketchArcs.addByCenterStartEnd(pt(),pt(1,0,0),pt(0,1,0))
+assert c.sketchArcs.count == 2 and other.deleteMe()
+assert c.sketchArcs.count == 1
+ellipse = c.sketchEllipses.add(pt(),pt(2,0,0),pt(0,1,0))
+assert c.sketchEllipses.count == 1 and ellipse.deleteMe()
+conic = c.sketchConicCurves.add(pt(),pt(2,0,0),pt(1,1,0),0.5)
+assert c.sketchConicCurves.count == 1 and conic.deleteMe()
 parent.activate()
 inside = parent.component
 drawing = inside.sketches.add(inside.xYConstructionPlane)
@@ -242,6 +260,9 @@ def stop(context):
     assert_eq!(rec["loft"][1], "Through sections");
     assert_eq!(rec["loft"][2], 1);
     assert!((rec["loft"][3].as_f64().unwrap() - 18.).abs() < 1e-6);
+    assert!(
+        (rec["bendVolume"].as_f64().unwrap() - 0.75 * std::f64::consts::PI.powi(2)).abs() < 1e-6
+    );
     let values: [f64; 4] = serde_json::from_value(rec["paths"].clone()).unwrap();
     assert_eq!(&values[..2], &[1., 1.]);
     assert!((values[2] - 3.5).abs() < 1e-6);

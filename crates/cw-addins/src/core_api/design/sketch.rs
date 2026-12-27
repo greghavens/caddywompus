@@ -36,6 +36,12 @@ const SKETCH: &str = "cw::fusion::Sketch";
 const PLANE: &str = "cw::fusion::ConstructionPlane";
 const PROFILE: &str = "cw::fusion::Profile";
 const LINE: &str = "cw::fusion::SketchLine";
+const ARC: &str = "cw::fusion::SketchArc";
+const ARCS: &str = "cw::fusion::SketchArcs";
+const ELLIPSE: &str = "cw::fusion::SketchEllipse";
+const ELLIPSES: &str = "cw::fusion::SketchEllipses";
+const CONIC: &str = "cw::fusion::SketchConicCurve";
+const CONICS: &str = "cw::fusion::SketchConicCurves";
 const CIRCLE: &str = "cw::fusion::SketchCircle";
 const CURVE: &str = "cw::fusion::SketchCurve";
 const LINES: &str = "cw::fusion::SketchLines";
@@ -50,9 +56,15 @@ impl Item {
             Sketch(_) => SKETCH,
             Curves(_, Some(CurveKind::Line)) => LINES,
             Curves(_, Some(CurveKind::Circle)) => CIRCLES,
+            Curves(_, Some(CurveKind::Arc)) => ARCS,
+            Curves(_, Some(CurveKind::Ellipse)) => ELLIPSES,
+            Curves(_, Some(CurveKind::Conic)) => CONICS,
             Curves(..) => "cw::fusion::SketchCurves",
             Curve(_, _, CurveKind::Line) => LINE,
             Curve(_, _, CurveKind::Circle) => CIRCLE,
+            Curve(_, _, CurveKind::Arc) => ARC,
+            Curve(_, _, CurveKind::Ellipse) => ELLIPSE,
+            Curve(_, _, CurveKind::Conic) => CONIC,
             Curve(..) => CURVE,
             Profiles(_) => "cw::fusion::Profiles",
             Profile(..) => PROFILE,
@@ -220,22 +232,123 @@ fn rectangle(o: &ObjRef, a: &[ApiValue], center: bool) -> BindingResult<ApiValue
         }))
     })
 }
+fn add_curve(o: &ObjRef, input: SketchCurveInput) -> BindingResult<ApiValue> {
+    on(o, |d, s| {
+        let Curves(k, _) = s else { unreachable!() };
+        let index = d.add_sketch_curve_inputs(k, &[input], "create sketch curve")?;
+        create_curve(d, k, index)
+    })
+}
+
+fn subset(name: &'static str, ty: &'static str, kind: CurveKind) -> MemberDef {
+    prop(name, ty, move |o| {
+        on(o, |d, s| {
+            let Curves(k, _) = s else { unreachable!() };
+            Ok(item(d, Curves(k, Some(kind))))
+        })
+    })
+}
+
 fn curves() -> Vec<ClassDef> {
     let mut all = collection_members("cw.fusion.SketchCurve");
     all.extend([
-        prop("sketchLines", "cw.fusion.SketchLines", |o| {
-            on(o, |d, s| {
-                let Curves(k, _) = s else { unreachable!() };
-                Ok(item(d, Curves(k, Some(CurveKind::Line))))
-            })
-        }),
-        prop("sketchCircles", "cw.fusion.SketchCircles", |o| {
-            on(o, |d, s| {
-                let Curves(k, _) = s else { unreachable!() };
-                Ok(item(d, Curves(k, Some(CurveKind::Circle))))
-            })
-        }),
+        subset("sketchLines", "cw.fusion.SketchLines", CurveKind::Line),
+        subset(
+            "sketchCircles",
+            "cw.fusion.SketchCircles",
+            CurveKind::Circle,
+        ),
+        subset("sketchArcs", "cw.fusion.SketchArcs", CurveKind::Arc),
+        subset(
+            "sketchEllipses",
+            "cw.fusion.SketchEllipses",
+            CurveKind::Ellipse,
+        ),
+        subset(
+            "sketchConicCurves",
+            "cw.fusion.SketchConicCurves",
+            CurveKind::Conic,
+        ),
     ]);
+    let mut arcs = collection_members("cw.fusion.SketchArc");
+    arcs.extend([
+        method(
+            "addByCenterStartSweep",
+            vec![
+                point("centerPoint"),
+                point("startPoint"),
+                Param::new("sweepAngle", ParamType::Float),
+            ],
+            "cw.fusion.SketchArc",
+            |o, a| {
+                add_curve(
+                    o,
+                    SketchCurveInput::ArcCenterStartSweep {
+                        center: point_arg(&a[0])?,
+                        start: point_arg(&a[1])?,
+                        sweep: a[2].as_float(),
+                    },
+                )
+            },
+        ),
+        method(
+            "addByCenterStartEnd",
+            vec![point("centerPoint"), point("startPoint"), point("endPoint")],
+            "cw.fusion.SketchArc",
+            |o, a| {
+                add_curve(
+                    o,
+                    SketchCurveInput::ArcCenterStartEnd {
+                        center: point_arg(&a[0])?,
+                        start: point_arg(&a[1])?,
+                        end: point_arg(&a[2])?,
+                    },
+                )
+            },
+        ),
+    ]);
+    let mut ellipses = collection_members("cw.fusion.SketchEllipse");
+    ellipses.push(method(
+        "add",
+        vec![
+            point("centerPoint"),
+            point("majorAxisPoint"),
+            point("point"),
+        ],
+        "cw.fusion.SketchEllipse",
+        |o, a| {
+            add_curve(
+                o,
+                SketchCurveInput::Ellipse {
+                    center: point_arg(&a[0])?,
+                    major: point_arg(&a[1])?,
+                    point: point_arg(&a[2])?,
+                },
+            )
+        },
+    ));
+    let mut conics = collection_members("cw.fusion.SketchConicCurve");
+    conics.push(method(
+        "add",
+        vec![
+            point("startPoint"),
+            point("endPoint"),
+            point("apexPoint"),
+            Param::new("rhoValue", ParamType::Float),
+        ],
+        "cw.fusion.SketchConicCurve",
+        |o, a| {
+            add_curve(
+                o,
+                SketchCurveInput::Conic {
+                    start: point_arg(&a[0])?,
+                    end: point_arg(&a[1])?,
+                    apex: point_arg(&a[2])?,
+                    rho: a[3].as_float(),
+                },
+            )
+        },
+    ));
     let mut lines = collection_members("cw.fusion.SketchLine");
     lines.extend([
         method(
@@ -280,6 +393,12 @@ fn curves() -> Vec<ClassDef> {
     ));
     vec![
         class("cw::fusion::SketchCurves", Some(BASE), all),
+        class(ARCS, Some(BASE), arcs),
+        class(ELLIPSES, Some(BASE), ellipses),
+        class(CONICS, Some(BASE), conics),
+        class(ARC, Some(CURVE), vec![]),
+        class(ELLIPSE, Some(CURVE), vec![]),
+        class(CONIC, Some(CURVE), vec![]),
         class(LINES, Some(BASE), lines),
         class(CIRCLES, Some(BASE), circles),
         class(
