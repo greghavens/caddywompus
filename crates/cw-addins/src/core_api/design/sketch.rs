@@ -1,5 +1,6 @@
 //! Placed sketches, live curve and profile collections and simple extrusions.
 use super::*;
+mod constraints;
 mod loft;
 mod paths;
 mod planes;
@@ -17,6 +18,8 @@ pub(super) enum Item {
     Planes(ComponentKey),
     Sketches(ComponentKey),
     Sketch(EntryKey),
+    Constraints(EntryKey),
+    Relation(EntryKey, constraints::Relation),
     Points(EntryKey),
     Point(EntryKey, usize),
     Curves(EntryKey, Option<CurveKind>),
@@ -59,6 +62,8 @@ impl Item {
             Planes(_) => "cw::fusion::ConstructionPlanes",
             Sketches(_) => "cw::fusion::Sketches",
             Sketch(_) => SKETCH,
+            Constraints(_) => constraints::COLLECTION,
+            Relation(_, r) => r.class,
             Points(_) => POINTS,
             Point(..) => POINT,
             Curves(_, Some(CurveKind::Line)) => LINES,
@@ -99,8 +104,10 @@ impl Item {
             | Extrudes(k) => d.component_name(k).is_ok(),
             Curve(k, id, _) => curve(d, k, id).is_ok(),
             Profile(k, i) => d.sketch_profile_count(k).is_ok_and(|n| i < n),
+            Relation(k, r) => r.live(d, k),
             Point(k, id) => d.sketch_point(k, id).is_ok(),
             Sketch(k)
+            | Constraints(k)
             | Points(k)
             | Curves(k, _)
             | Profiles(k)
@@ -169,6 +176,11 @@ fn objects(d: &Design, s: Item) -> DesignResult<Vec<Item>> {
                 .map(wrap)
                 .collect()
         }
+        Constraints(k) => d
+            .sketch_constraints(k)?
+            .iter()
+            .map(|c| Relation(k, constraints::Relation::from(c)))
+            .collect(),
         Points(k) => d
             .sketch_point_ids(k)?
             .into_iter()
@@ -762,6 +774,7 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
     classes.extend(planes::classes());
     classes.extend(point_classes());
     classes.extend(curves());
+    classes.extend(constraints::classes());
     classes.extend([
         class(
             PLANE,
@@ -777,6 +790,16 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
             Some(BASE),
             vec![
                 entry_name(),
+                prop(
+                    "geometricConstraints",
+                    "cw.fusion.GeometricConstraints",
+                    |o| {
+                        on(o, |d, s| {
+                            let Sketch(k) = s else { unreachable!() };
+                            Ok(item(d, Constraints(k)))
+                        })
+                    },
+                ),
                 prop("originPoint", "cw.fusion.SketchPoint", |o| {
                     on(o, |d, s| {
                         let Sketch(k) = s else { unreachable!() };

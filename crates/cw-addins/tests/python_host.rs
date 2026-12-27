@@ -202,6 +202,17 @@ l2 = c.sketchLines.addByTwoPoints(pt(),pt(0,2,0))
 corner = c.sketchArcs.addFillet(l1,pt(1,0,0),l2,pt(0,1,0),0.25)
 assert corner.objectType == arc.objectType and c.sketchArcs.count == 2
 assert root.features.createPath(l1).count == 3
+solver = bends.geometricConstraints
+assert solver.count == 2
+h = c.sketchLines.addByTwoPoints(pt(5,1,0),pt(7,2,0))
+horizontal = solver.addHorizontal(h)
+assert horizontal.line.objectType == h.objectType and solver.count == 3
+assert abs(h.endSketchPoint.geometry.y - h.startSketchPoint.geometry.y) < 1e-8
+independent = pts.add(pt(5,3,0))
+coincidence = solver.addCoincident(independent, h.startSketchPoint)
+assert independent.geometry.distanceTo(h.startSketchPoint.geometry) < 1e-7
+assert solver.count == 4 and solver.item(3).objectType == coincidence.objectType
+assert h.deleteMe() and not horizontal.isValid
 parent.activate()
 inside = parent.component
 drawing = inside.sketches.add(inside.xYConstructionPlane)
