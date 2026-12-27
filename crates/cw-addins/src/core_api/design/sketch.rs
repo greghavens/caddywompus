@@ -5,6 +5,7 @@ mod dimensions;
 mod loft;
 mod paths;
 mod planes;
+mod revolve;
 use crate::core_api::geometry::{Geometry, arg, wrap};
 use crate::dispatch::VectorValue;
 use cw_design::geometry::BodyOperation;
@@ -15,6 +16,7 @@ use cw_sketch::CurveKind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Item {
+    Axis(ComponentKey, OriginItem),
     Plane(ComponentKey, OriginItem),
     Planes(ComponentKey),
     Sketches(ComponentKey),
@@ -36,6 +38,8 @@ pub(super) enum Item {
     Sweep(EntryKey),
     Lofts(ComponentKey),
     Loft(EntryKey),
+    Revolves(ComponentKey),
+    Revolve(EntryKey),
     Extrudes(ComponentKey),
     Extrude(EntryKey),
     Results(EntryKey),
@@ -61,6 +65,7 @@ const EXTRUDE: &str = "cw::fusion::ExtrudeFeature";
 impl Item {
     pub(super) fn class(self) -> &'static str {
         match self {
+            Axis(..) => revolve::AXIS,
             Plane(..) => PLANE,
             Planes(_) => "cw::fusion::ConstructionPlanes",
             Sketches(_) => "cw::fusion::Sketches",
@@ -92,6 +97,8 @@ impl Item {
             Sweep(_) => paths::SWEEP,
             Lofts(_) => "cw::fusion::LoftFeatures",
             Loft(_) => loft::FEATURE,
+            Revolves(_) => revolve::COLLECTION,
+            Revolve(_) => revolve::FEATURE,
             Extrudes(_) => "cw::fusion::ExtrudeFeatures",
             Extrude(_) => EXTRUDE,
             Results(_) => "cw::fusion::BRepBodies",
@@ -99,13 +106,15 @@ impl Item {
     }
     pub(super) fn live(self, d: &Design) -> bool {
         match self {
-            Plane(k, _)
+            Axis(k,_)
+            | Plane(k, _)
             | Planes(k)
             | Sketches(k)
             | Features(k)
             | Pipes(k)
             | Sweeps(k)
             | Lofts(k)
+            | Revolves(k)
             | Extrudes(k) => d.component_name(k).is_ok(),
             Curve(k, id, _) => curve(d, k, id).is_ok(),
             Profile(k, i) => d.sketch_profile_count(k).is_ok_and(|n| i < n),
@@ -120,6 +129,7 @@ impl Item {
             | Points(k)
             | Curves(k, _)
             | Profiles(k)
+            | Revolve(k)
             | Extrude(k)
             | Pipe(k)
             | Sweep(k)
@@ -172,8 +182,9 @@ fn objects(d: &Design, s: Item) -> DesignResult<Vec<Item>> {
             .filter(|&k| matches!(d.entry_kind(k), Some(EntryKind::Sketch)))
             .map(Sketch)
             .collect(),
-        Extrudes(c) | Lofts(c) | Pipes(c) | Sweeps(c) => {
+        Revolves(c) | Extrudes(c) | Lofts(c) | Pipes(c) | Sweeps(c) => {
             let (class, wrap): (cw_features::FeatureClass, fn(EntryKey) -> Item) = match s {
+                Revolves(_) => (cw_features::FeatureClass::Revolve,Revolve),
                 Pipes(_) => (cw_features::FeatureClass::Pipe, Pipe),
                 Sweeps(_) => (cw_features::FeatureClass::Sweep, Sweep),
                 Lofts(_) => (cw_features::FeatureClass::Loft, Loft),
@@ -689,7 +700,7 @@ fn entry_name() -> MemberDef {
         "str",
         |o| {
             on(o, |d, s| {
-                let (Sketch(k) | Extrude(k) | Pipe(k) | Sweep(k) | Loft(k)) = s else {
+                let (Sketch(k) | Revolve(k) | Extrude(k) | Pipe(k) | Sweep(k) | Loft(k)) = s else {
                     unreachable!()
                 };
                 d.entry_name(k).map(ApiValue::Str)
@@ -698,7 +709,7 @@ fn entry_name() -> MemberDef {
         ParamType::Str,
         |o, v| {
             on(o, |d, s| {
-                let (Sketch(k) | Extrude(k) | Pipe(k) | Sweep(k) | Loft(k)) = s else {
+                let (Sketch(k) | Revolve(k) | Extrude(k) | Pipe(k) | Sweep(k) | Loft(k)) = s else {
                     unreachable!()
                 };
                 d.set_entry_name(k, v.as_str()).map(drop)
@@ -718,6 +729,9 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
         .find(|c| c.class_type == "cw::fusion::Component")
         .unwrap();
     c.members.extend([
+        prop("xConstructionAxis","cw.fusion.ConstructionAxis",|o|revolve::axis(o,OriginItem::"Axis)),
+        prop("yConstructionAxis","cw.fusion.ConstructionAxis",|o|revolve::axis(o,OriginItem::YAxis)),
+        prop("zConstructionAxis","cw.fusion.ConstructionAxis",|o|revolve::axis(o,OriginItem::ZAxis)),
         prop("constructionPlanes", "cw.fusion.ConstructionPlanes", |o| {
             with(o, |d, t| {
                 let T::Component(c) = t else { unreachable!() };
@@ -783,6 +797,7 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
             })
         },
     ));
+    classes.extend(revolve::classes());
     classes.extend(paths::classes());
     classes.extend(loft::classes());
     classes.extend(planes::classes());
@@ -900,6 +915,9 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
                         Ok(item(d, Lofts(c)))
                     })
                 }),
+                prop("revolveFeatures","cw.fusion.RevolveFeatures",|o|on(o,|d,s|{
+                    let Features(c)=s else{unreachable!()};Ok(item(d,Revolves(c)))
+                })),
                 prop("extrudeFeatures", "cw.fusion.ExtrudeFeatures", |o| {
                     on(o, |d, s| {
                         let Features(c) = s else { unreachable!() };

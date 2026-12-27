@@ -225,6 +225,23 @@ diameter = dims.addDiameterDimension(disk,pt(22,3,0))
 assert abs(diameter.parameter.value - 3) < 1e-10 and diameter.textPosition.y == 3
 diameter.parameter.expression = '4 cm'
 assert dims.count == 2 and abs(diameter.parameter.value - 4) < 1e-9
+spin = root.sketches.add(root.xYConstructionPlane)
+sc = spin.sketchCurves.sketchLines
+sc.addTwoPointRectangle(pt(1,0,0),pt(2,3,0))
+turns = root.features.revolveFeatures
+section = spin.profiles.item(0)
+rev = turns.createInput(section, root.yConstructionAxis, newBody)
+assert rev.axis == root.yConstructionAxis and rev.profile.parentSketch == spin
+assert rev.setAngleExtent(False,cw.core.ValueInput.createByReal(2 * math.pi))
+cylinder = turns.add(rev)
+assert cylinder.operation == newBody and turns.count == 1
+assert abs(cylinder.bodies.item(0).volume - 9 * math.pi) < 1e-6
+axisLine = sc.addByTwoPoints(pt(-1,-3,0),pt(-1,4,0))
+rev = turns.createInput(section,axisLine,newBody)
+assert rev.setTwoSideAngleExtent(cw.core.ValueInput.createByString("30 deg"),cw.core.ValueInput.createByString("60 deg"))
+quarter = turns.add(rev)
+quarter.name="Turn"
+assert turns.item(1).name=="Turn" and abs(quarter.bodies.item(0).volume - 3.75 * math.pi) < 1e-6
 parent.activate()
 inside = parent.component
 drawing = inside.sketches.add(inside.xYConstructionPlane)
@@ -301,7 +318,7 @@ def stop(context):
         rec["attrs"],
         serde_json::json!([1, "new", "sample", true, 0])
     );
-    assert_eq!(rec["inside"], serde_json::json!([true, 1, 4, 0, 1]));
+    assert_eq!(rec["inside"], serde_json::json!([true, 1, 5, 0, 1]));
     assert_eq!(rec["loft"][0], 1);
     assert_eq!(rec["loft"][1], "Through sections");
     assert_eq!(rec["loft"][2], 1);
@@ -334,7 +351,9 @@ def stop(context):
         let bytes = cw_design::document::export_f3d_bytes(d).unwrap();
         let loaded = cw_design::document::import_f3d_bytes(&bytes).unwrap();
         let bodies = loaded.solid_bodies();
-        assert_eq!(bodies.len(), 5);
+        assert_eq!(bodies.len(), 7);
+        assert!((bodies[5].volume(1e-6).unwrap()-9.*std::f64::consts::PI).abs()<1e-6);
+        assert!((bodies[6].volume(1e-6).unwrap()-3.75*std::f64::consts::PI).abs()<1e-6);
         assert!(
             (bodies[4].volume(1e-6).unwrap() - 0.75 * std::f64::consts::PI.powi(2)).abs() < 1e-6
         );
