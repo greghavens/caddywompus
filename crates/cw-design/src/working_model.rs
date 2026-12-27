@@ -226,7 +226,10 @@ impl Design {
                 continue;
             };
             let mut capture_sketch = |sketch: u64| {
-                if let Some(g) = state.sketches.sketches.get(&sketch) {
+                if state.entry(sketch).is_some_and(|e| !e.suppressed)
+                    && !state.is_rolled_back(sketch)
+                    && let Some(g) = state.sketches.sketches.get(&sketch)
+                {
                     layer
                         .sketches
                         .entry(sketch)

@@ -984,6 +984,18 @@ impl State {
                 if matches!(geometry, crate::geometry::FeatureGeometry::ImportedBody(_)) {
                     self.held_bodies.insert(index, 1);
                 }
+                if let crate::geometry::FeatureGeometry::Loft { sections, .. } = geometry {
+                    let mut seen = BTreeSet::new();
+                    for &(sketch, _) in sections {
+                        if seen.insert(sketch) {
+                            self.apply(&Op::AddDependency {
+                                supplier: sketch,
+                                consumer: index,
+                                bits: crate::recompute::DEP_INPUT,
+                            })?;
+                        }
+                    }
+                }
                 self.feature_geometry.insert(index, geometry.clone());
             }
             Op::AddSketchDimension {

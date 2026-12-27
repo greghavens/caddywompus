@@ -445,13 +445,11 @@ impl Design {
             let mut profiles = Vec::with_capacity(sections.len());
             for &(key, profile) in sections {
                 let index = self.entry_index(key)?;
-                if !self
-                    .state
-                    .entries
-                    .iter()
-                    .take(self.state.marker)
-                    .any(|e| e.index == index && !e.suppressed)
-                {
+                if !self.state.entries.iter().take(self.state.marker).any(|e| {
+                    e.index == index
+                        && !e.suppressed
+                        && e.component == self.state.active_component()
+                }) {
                     return Err(DesignError::bad_call("the loft sketch is unavailable"));
                 }
                 let sketch = self
@@ -949,6 +947,9 @@ impl Design {
             .collect();
         let state = &self.state;
         let lookup = |index: u64| -> Option<(SketchPlane, Vec<SketchProfile>)> {
+            if state.is_rolled_back(index) || state.entry(index)?.suppressed {
+                return None;
+            }
             let g = state.sketches.sketches.get(&index)?;
             Some((g.frame.into(), profiles_of(&g.sketch)))
         };
@@ -1070,6 +1071,44 @@ mod imported_body_tests {
 #[cfg(test)]
 mod loft_tests {
     use super::*;
+
+    #[test]
+    fn annular_loft_keeps_the_bore_and_tracks_both_sketches() -> DesignResult<()> {
+        let mut d = Design::new_parametric();
+        let mut sections = Vec::new();
+        for z in [0., 3.] {
+            let key = d.add_sketch_on_frame(
+                None,
+                SketchPlane {
+                    origin: [0., 0., z],
+                    ..SketchPlane::XY
+                },
+            )?;
+            d.add_sketch_circle(key, [0.; 3], 2.)?;
+            d.add_sketch_circle(key, [0.; 3], 1.)?;
+            let ring = (0..d.sketch_profile_count(key)?)
+                .find(|&i| d.sketch_profile_area(key, i).unwrap() > 5.)
+                .unwrap();
+            sections.push((key, ring));
+        }
+        let feature = d.add_loft(&sections, BodyOperation::NewBody)?;
+        let expected = 9. * std::f64::consts::PI;
+        let solids = d.solid_bodies();
+        assert!((solids[0].volume(1e-6).unwrap() - expected).abs() < 1e-5);
+        for (key, _) in sections {
+            assert!(
+                d.state
+                    .deps
+                    .iter()
+                    .any(|e| e.supplier == key.index && e.consumer == feature.index)
+            );
+            d.set_entry_suppressed(key, true)?;
+            assert!(d.solid_bodies().is_empty());
+            d.set_entry_suppressed(key, false)?;
+            assert_eq!(d.solid_bodies().len(), 1);
+        }
+        Ok(())
+    }
 
     #[test]
     fn loft_replays_ordered_sketch_sections_and_survives_archive() -> DesignResult<()> {
