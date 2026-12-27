@@ -16,7 +16,7 @@ const COLLINEAR: &str = "cw::fusion::CollinearConstraint";
 
 /// A collection index shifts on deletion. Identify the relation by its participants.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Relation {
+pub(in crate::core_api::design) struct Relation {
     pub(super) class: &'static str,
     first: usize,
     second: Option<usize>,
@@ -122,7 +122,7 @@ fn participant(o: &ObjRef, second: bool) -> BindingResult<ApiValue> {
         } else {
             r.first
         };
-        if d.sketch_point(k, id).is_ok() {
+        if d.sketch_point_ids(k)?.contains(&id) {
             return Ok(item(d, Point(k, id)));
         }
         let (_, _, kind, _) = d
