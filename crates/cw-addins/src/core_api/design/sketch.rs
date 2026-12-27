@@ -1,6 +1,7 @@
 //! Placed sketches, live curve and profile collections and simple extrusions.
 use super::*;
 mod loft;
+mod paths;
 mod planes;
 use crate::core_api::geometry::{Geometry, arg, wrap};
 use crate::dispatch::VectorValue;
@@ -19,6 +20,10 @@ pub(super) enum Item {
     Profiles(EntryKey),
     Profile(EntryKey, usize),
     Features(ComponentKey),
+    Pipes(ComponentKey),
+    Pipe(EntryKey),
+    Sweeps(ComponentKey),
+    Sweep(EntryKey),
     Lofts(ComponentKey),
     Loft(EntryKey),
     Extrudes(ComponentKey),
@@ -51,6 +56,10 @@ impl Item {
             Profiles(_) => "cw::fusion::Profiles",
             Profile(..) => PROFILE,
             Features(_) => "cw::fusion::Features",
+            Pipes(_) => "cw::fusion::PipeFeatures",
+            Sweeps(_) => "cw::fusion::SweepFeatures",
+            Pipe(_) => paths::PIPE,
+            Sweep(_) => paths::SWEEP,
             Lofts(_) => "cw::fusion::LoftFeatures",
             Loft(_) => loft::FEATURE,
             Extrudes(_) => "cw::fusion::ExtrudeFeatures",
@@ -60,14 +69,24 @@ impl Item {
     }
     pub(super) fn live(self, d: &Design) -> bool {
         match self {
-            Plane(k, _) | Planes(k) | Sketches(k) | Features(k) | Lofts(k) | Extrudes(k) => {
-                d.component_name(k).is_ok()
-            }
+            Plane(k, _)
+            | Planes(k)
+            | Sketches(k)
+            | Features(k)
+            | Pipes(k)
+            | Sweeps(k)
+            | Lofts(k)
+            | Extrudes(k) => d.component_name(k).is_ok(),
             Curve(k, id, _) => curve(d, k, id).is_ok(),
             Profile(k, i) => d.sketch_profile_count(k).is_ok_and(|n| i < n),
-            Sketch(k) | Curves(k, _) | Profiles(k) | Extrude(k) | Loft(k) | Results(k) => {
-                d.entry_kind(k).is_some()
-            }
+            Sketch(k)
+            | Curves(k, _)
+            | Profiles(k)
+            | Extrude(k)
+            | Pipe(k)
+            | Sweep(k)
+            | Loft(k)
+            | Results(k) => d.entry_kind(k).is_some(),
         }
     }
 }
@@ -93,6 +112,14 @@ fn input(a: &ApiValue) -> BindingResult<Item> {
     };
     access(Some(handle.0), |_| Ok(s))
 }
+fn body_operation(value: &ApiValue) -> BindingResult<BodyOperation> {
+    let code = to_i32(value);
+    if !(0..=3).contains(&code) {
+        return Err(BindingError::Runtime("unsupported body operation".into()));
+    }
+    Ok(BodyOperation::from_api(code))
+}
+
 fn origin(o: &ObjRef, which: OriginItem) -> BindingResult<ApiValue> {
     with(o, |d, t| {
         let T::Component(c) = t else { unreachable!() };
@@ -107,8 +134,10 @@ fn objects(d: &Design, s: Item) -> DesignResult<Vec<Item>> {
             .filter(|&k| matches!(d.entry_kind(k), Some(EntryKind::Sketch)))
             .map(Sketch)
             .collect(),
-        Extrudes(c) | Lofts(c) => {
+        Extrudes(c) | Lofts(c) | Pipes(c) | Sweeps(c) => {
             let (class, wrap): (cw_features::FeatureClass, fn(EntryKey) -> Item) = match s {
+                Pipes(_) => (cw_features::FeatureClass::Pipe, Pipe),
+                Sweeps(_) => (cw_features::FeatureClass::Sweep, Sweep),
                 Lofts(_) => (cw_features::FeatureClass::Loft, Loft),
                 _ => (cw_features::FeatureClass::Extrude, Extrude),
             };
@@ -298,7 +327,7 @@ fn entry_name() -> MemberDef {
         "str",
         |o| {
             on(o, |d, s| {
-                let (Sketch(k) | Extrude(k) | Loft(k)) = s else {
+                let (Sketch(k) | Extrude(k) | Pipe(k) | Sweep(k) | Loft(k)) = s else {
                     unreachable!()
                 };
                 d.entry_name(k).map(ApiValue::Str)
@@ -307,7 +336,7 @@ fn entry_name() -> MemberDef {
         ParamType::Str,
         |o, v| {
             on(o, |d, s| {
-                let (Sketch(k) | Extrude(k) | Loft(k)) = s else {
+                let (Sketch(k) | Extrude(k) | Pipe(k) | Sweep(k) | Loft(k)) = s else {
                     unreachable!()
                 };
                 d.set_entry_name(k, v.as_str()).map(drop)
@@ -383,14 +412,7 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
             let Profile(k, index) = input(&a[0])? else {
                 return Err(invalid());
             };
-            let distance =
-                match &downcast::<Input>(a[1].as_object().ok_or_else(invalid)?, "ValueInput")?.0 {
-                    ValueInput::Expression(expr) => expr.clone(),
-                    ValueInput::Real(cm) => format!("{cm} cm"),
-                    ValueInput::Boolean(_) => {
-                        return Err(BindingError::Type("expected a distance".into()));
-                    }
-                };
+            let distance = paths::expression(&a[1], "cm")?;
             on(o, |d, s| {
                 let Extrudes(c) = s else { unreachable!() };
                 active(d, c)?;
@@ -399,6 +421,7 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
             })
         },
     ));
+    classes.extend(paths::classes());
     classes.extend(loft::classes());
     classes.extend(planes::classes());
     classes.extend(curves());
@@ -462,6 +485,19 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
             "cw::fusion::Features",
             Some(BASE),
             vec![
+                paths::create_path(),
+                prop("sweepFeatures", "cw.fusion.SweepFeatures", |o| {
+                    on(o, |d, s| {
+                        let Features(c) = s else { unreachable!() };
+                        Ok(item(d, Sweeps(c)))
+                    })
+                }),
+                prop("pipeFeatures", "cw.fusion.PipeFeatures", |o| {
+                    on(o, |d, s| {
+                        let Features(c) = s else { unreachable!() };
+                        Ok(item(d, Pipes(c)))
+                    })
+                }),
                 prop("loftFeatures", "cw.fusion.LoftFeatures", |o| {
                     on(o, |d, s| {
                         let Features(c) = s else { unreachable!() };

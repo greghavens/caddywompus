@@ -50,14 +50,6 @@ impl Request {
         ApiValue::Object(ObjRef::new(LoftObject(self.clone(), class, index)))
     }
 }
-fn body_operation(value: &ApiValue) -> BindingResult<BodyOperation> {
-    let code = to_i32(value);
-    if !(0..=3).contains(&code) {
-        return Err(BindingError::Runtime("unsupported loft operation".into()));
-    }
-    Ok(BodyOperation::from_api(code))
-}
-
 pub(super) fn classes() -> Vec<ClassDef> {
     let mut features = collection_members("cw.fusion.LoftFeature");
     features.extend([
