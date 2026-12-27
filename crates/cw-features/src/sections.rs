@@ -165,51 +165,145 @@ pub(crate) fn circular(
     full: bool,
     solid: bool,
 ) -> Result<BRepBody, FeatureError> {
+    round_spans(
+        &[RoundSpan {
+            start: (a, u),
+            end: (b, v),
+            bend,
+        }],
+        &radii,
+        full,
+        solid,
+    )
+}
+
+struct RoundSpan {
+    start: (Point3, Vector3),
+    end: (Point3, Vector3),
+    bend: Option<(Point3, f64)>,
+}
+
+/// Clip each segment in its own arc length. A smooth junction has a
+/// single circular rim shared by the two adjacent analytic surfaces.
+pub(crate) fn circular_chain(
+    path: &crate::path_eval::PathEval,
+    from: f64,
+    to: f64,
+    radii: &[f64],
+    solid: bool,
+) -> Result<BRepBody, FeatureError> {
+    use cw_geom::Curve3D;
+    let mut spans: Vec<RoundSpan> = Vec::new();
+    let mut offset = 0.;
+    for segment in &path.segments {
+        let low = (from - offset).max(0.);
+        let high = (to - offset).min(segment.length);
+        offset += segment.length;
+        if high - low <= 1e-10 {
+            continue;
+        }
+        let bend = match &segment.curve {
+            Curve3D::Line(_) => None,
+            Curve3D::Arc(c) => Some((c.center(), c.radius())),
+            Curve3D::Circle(c) => Some((c.center(), c.radius())),
+            _ => return Err(INVALID),
+        };
+        let start = segment.at(low).ok_or(INVALID)?;
+        let end = segment.at(high).ok_or(INVALID)?;
+        if let Some(prev) = spans.last()
+            && ((start.0 - prev.end.0).length() > 1e-6 || (start.1 - prev.end.1).length() > 1e-7)
+        {
+            return Err(INVALID);
+        }
+        spans.push(RoundSpan { start, end, bend });
+    }
+    let first = spans.first().ok_or(INVALID)?.start;
+    let last = spans.last().ok_or(INVALID)?.end;
+    let closed = (last.0 - first.0).length() < 1e-8;
+    if closed && (last.1 - first.1).length() > 1e-7 {
+        return Err(INVALID);
+    }
+    round_spans(&spans, radii, closed, solid)
+}
+
+fn round_spans(
+    spans: &[RoundSpan],
+    radii: &[f64],
+    full: bool,
+    solid: bool,
+) -> Result<BRepBody, FeatureError> {
     use crate::brep_build::BodyBuilder;
     use cw_geom::{Cylinder, Plane, Surface, Torus};
     use cw_math::eval::SurfaceEvaluator;
+    let (a, u) = spans.first().ok_or(INVALID)?.start;
+    let (b, v) = spans.last().ok_or(INVALID)?.end;
     let mut builder = BodyBuilder::new()?;
     let shell = builder.shell(full || solid, false)?;
     let mut first = Vec::new();
     let mut last = Vec::new();
-    for (i, r) in radii.into_iter().enumerate() {
+    for (i, r) in radii.iter().copied().enumerate() {
         let inner = i != 0;
         let shell = if inner && full {
             builder.shell(true, true)?
         } else {
             shell
         };
-        let (surface, out, end_out) = if let Some((center, major)) = bend {
-            if major <= r {
-                return Err(INVALID);
+        let mut first_edge = None;
+        let mut previous = None;
+        for (
+            j,
+            &RoundSpan {
+                start: (a, u),
+                end: (b, v),
+                bend,
+            },
+        ) in spans.iter().enumerate()
+        {
+            let (surface, out, end_out) = if let Some((center, major)) = bend {
+                if major <= r {
+                    return Err(INVALID);
+                }
+                let out = (a - center).normalized();
+                let torus = Torus::create(center, out.cross(u), major, r).map_err(|_| INVALID)?;
+                (Surface::Torus(torus), out, (b - center).normalized())
+            } else {
+                let out = u.arbitrary_perpendicular().normalized();
+                (
+                    Surface::Cylinder(Cylinder::create(a, u, r).map_err(|_| INVALID)?),
+                    out,
+                    out,
+                )
+            };
+            let point = a + out * r;
+            let normal = surface
+                .parameter_at_point(point)
+                .and_then(|uv| surface.normal_at_parameter(uv))
+                .map_err(|_| INVALID)?;
+            let face = if full && spans.len() == 1 {
+                builder.closed_face(shell, surface)?
+            } else {
+                let e0 = if let Some(edge) = previous {
+                    edge
+                } else {
+                    let edge = builder.circle_through(a, u, point)?;
+                    first_edge = Some(edge);
+                    first.push(vec![(edge, inner)]);
+                    edge
+                };
+                let e1 = if full && j + 1 == spans.len() {
+                    first_edge.ok_or(INVALID)?
+                } else {
+                    builder.circle_through(b, v, b + end_out * r)?
+                };
+                if j + 1 == spans.len() {
+                    last.push(vec![(e1, !inner)]);
+                }
+                previous = Some(e1);
+                builder.face(shell, surface, &[vec![(e0, !inner)], vec![(e1, inner)]])?
+            };
+            if (normal.dot(out) < 0.) != inner {
+                builder.reverse_face(face)?;
             }
-            let out = (a - center).normalized();
-            let torus = Torus::create(center, out.cross(u), major, r).map_err(|_| INVALID)?;
-            (Surface::Torus(torus), out, (b - center).normalized())
-        } else {
-            let out = u.arbitrary_perpendicular().normalized();
-            (
-                Surface::Cylinder(Cylinder::create(a, u, r).map_err(|_| INVALID)?),
-                out,
-                out,
-            )
-        };
-        let point = a + out * r;
-        let normal = surface
-            .parameter_at_point(point)
-            .and_then(|uv| surface.normal_at_parameter(uv))
-            .map_err(|_| INVALID)?;
-        let face = if full {
-            builder.closed_face(shell, surface)?
-        } else {
-            let e0 = builder.circle_through(a, u, point)?;
-            let e1 = builder.circle_through(b, v, b + end_out * r)?;
-            first.push(vec![(e0, inner)]);
-            last.push(vec![(e1, !inner)]);
-            builder.face(shell, surface, &[vec![(e0, !inner)], vec![(e1, inner)]])?
-        };
-        if (normal.dot(out) < 0.) != inner {
-            builder.reverse_face(face)?;
         }
     }
     if !full && solid {

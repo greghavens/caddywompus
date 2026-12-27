@@ -27,6 +27,29 @@ pub(crate) struct Segment {
     pub length: f64,
 }
 
+impl Segment {
+    /// Evaluate with this segment's own tangent at either endpoint.
+    pub(crate) fn at(&self, s: f64) -> Option<(Point3, Vector3)> {
+        let local = s.clamp(0.0, self.length);
+        let length = if self.reversed {
+            self.length - local
+        } else {
+            local
+        };
+        let t = if length <= 0.0 {
+            self.t0
+        } else if length >= self.length {
+            self.t1
+        } else {
+            self.curve.parameter_at_length(self.t0, length).ok()?
+        };
+        let d = self.curve.evaluate(t, 1).ok()?;
+        let tangent = d.d1.try_normalized()?;
+        let tangent = if self.reversed { -tangent } else { tangent };
+        Some((d.point + tangent * (s - local), tangent))
+    }
+}
+
 /// A path as an arc-length parameterised chain.
 #[derive(Clone, Debug)]
 pub(crate) struct PathEval {
@@ -80,6 +103,9 @@ impl PathEval {
             if let Some(e) = end {
                 let meets_start = (a - e).length() <= 1e-6;
                 let meets_end = (b - e).length() <= 1e-6;
+                if !meets_start && !meets_end {
+                    return None;
+                }
                 if meets_end && !meets_start {
                     reversed = true;
                 } else if meets_start && !meets_end {
@@ -128,23 +154,7 @@ impl PathEval {
         let last = self.segments.len() - 1;
         for (i, seg) in self.segments.iter().enumerate() {
             if s <= seg.length || i == last {
-                let local = s.clamp(0.0, seg.length);
-                let length = if seg.reversed {
-                    seg.length - local
-                } else {
-                    local
-                };
-                let t = if length <= 0.0 {
-                    seg.t0
-                } else if length >= seg.length {
-                    seg.t1
-                } else {
-                    seg.curve.parameter_at_length(seg.t0, length).ok()?
-                };
-                let d = seg.curve.evaluate(t, 1).ok()?;
-                let tangent = d.d1.try_normalized()?;
-                let tangent = if seg.reversed { -tangent } else { tangent };
-                return Some((d.point + tangent * (s - local), tangent));
+                return seg.at(s);
             }
             s -= seg.length;
         }

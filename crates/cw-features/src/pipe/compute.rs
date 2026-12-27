@@ -57,6 +57,15 @@ pub(super) fn plan(
         }
         radii.push(inner);
     }
+    let start = if two > 0. { 1. - two } else { 0. };
+    if path.segments.len() > 1 && input.section_type == PipeSectionTypes::Circular {
+        if two > 0. {
+            return Ok(None);
+        }
+        let body = crate::sections::circular_chain(&path, 0., one * path.total, &radii, true)?;
+        return crate::sections::outcome(inputs, &body, input.operation, &input.participant_bodies)
+            .map(Some);
+    }
     let bend = match path.segments.as_slice() {
         [segment] => match &segment.curve {
             Curve3D::Line(_) => None,
@@ -73,7 +82,6 @@ pub(super) fn plan(
         }
         _ => return Ok(None),
     };
-    let start = if two > 0. { 1. - two } else { 0. };
     let (a, u) = path.at(start * path.total).ok_or(INVALID)?;
     let (b, v) = path.at(one * path.total).ok_or(INVALID)?;
     let full =

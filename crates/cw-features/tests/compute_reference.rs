@@ -3012,6 +3012,72 @@ mod pipe_compute {
     }
 
     #[test]
+    fn tangent_elbow_shares_rims_and_trims_inside_the_turn() {
+        let mut comp = Component::new();
+        let origin = Point3::new(0., -3., 0.);
+        let start = Curve3D::Line(Line3D::create(Point3::ORIGIN, origin).unwrap());
+        let bend = Curve3D::Arc(
+            Arc3D::create_by_center(
+                Point3::new(4., -3., 0.),
+                Vector3::Z,
+                -Vector3::X,
+                4.,
+                0.,
+                FRAC_PI_2,
+            )
+            .unwrap(),
+        );
+        let tail = Curve3D::Line(
+            Line3D::create(Point3::new(7., -7., 0.), Point3::new(4., -7., 0.)).unwrap(),
+        );
+        let curves = [start, bend, tail];
+        let path = Path::from_entities(
+            curves
+                .iter()
+                .cloned()
+                .map(|c| PathEntity::SketchCurve(comp.add_sketch_curve(c)))
+                .collect(),
+        );
+        let mut input =
+            PipeFeatures::create_input(path, FeatureOperations::NewBodyFeatureOperation);
+        let id = add_pipe(&mut comp, &mut input).unwrap();
+        let length = 6. + 2. * PI;
+        check(
+            &bodies(&comp)[0].1,
+            true,
+            0.25 * PI * length,
+            PI * (length + 0.5),
+            [5, 4, 4],
+        );
+        comp.roll_to(id).unwrap();
+        PipeFeature::set_is_hollow(&mut comp, id, true).unwrap();
+        check(
+            &bodies(&comp)[0].1,
+            true,
+            0.09 * PI * length,
+            PI * (1.8 * length + 0.18),
+            [8, 8, 8],
+        );
+        let mut part = Component::new();
+        let path = Path::from_entities(
+            curves
+                .into_iter()
+                .map(|curve| PathEntity::SketchCurve(part.add_sketch_curve(curve)))
+                .collect(),
+        );
+        let mut half = PipeFeatures::create_input(path, FeatureOperations::NewBodyFeatureOperation);
+        half.set_distance_one(ValueInput::Real(0.5)).unwrap();
+        add_pipe(&mut part, &mut half).unwrap();
+        check(
+            &bodies(&part)[0].1,
+            true,
+            0.125 * PI * length,
+            PI * (length * 0.5 + 0.5),
+            [4, 3, 3],
+        );
+    }
+
+    #[test]
     fn hollow_square_miter() {
         let mut c = Component::new();
         let elbow = Point3::new(0., 0., 3.);

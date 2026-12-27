@@ -94,6 +94,22 @@ pub(super) fn plan(
     let finish = |body| {
         sections::outcome(inputs, &body, input.operation, &input.participant_bodies).map(Some)
     };
+    if path.segments.len() > 1
+        && input.orientation == SweepOrientationTypes::Perpendicular
+        && two == 0.
+        && items.len() == 1
+        && let Some(ProfileShape::Circle { center, radius }) = shape(c, items[0])
+        && (center - a).length() < 1e-7
+        && normal.dot(u).abs() > 1. - 1e-8
+    {
+        return finish(sections::circular_chain(
+            &path,
+            0.,
+            one * path.total,
+            &[radius],
+            solid,
+        )?);
+    }
     if let [seg] = path.segments.as_slice() {
         let arc = match &seg.curve {
             Curve3D::Circle(c) => Some((c.center(), c.radius())),
