@@ -5,6 +5,7 @@ mod paths;
 mod planes;
 use crate::core_api::geometry::{Geometry, arg, wrap};
 use crate::dispatch::VectorValue;
+use cw_design::geometry::BodyOperation;
 use cw_design::{construction::OriginItem, sketch_edits::SketchCurveInput, types::EntryKind};
 use cw_math::Point3;
 use cw_sketch::CurveKind;

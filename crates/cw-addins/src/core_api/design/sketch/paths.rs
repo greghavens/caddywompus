@@ -157,27 +157,36 @@ pub(super) fn expression(v: &ApiValue, unit: &str) -> BindingResult<String> {
     Ok(text_value(&scalar(v)?, unit))
 }
 
-fn field(name: &'static str, slot: Slot) -> MemberDef {
-    prop_rw(
-        name,
-        "cw.core.ValueInput",
-        move |o| {
-            let n = request(o)?.values.borrow()[slot as usize].clone();
-            Ok(ApiValue::Object(ObjRef::new(Input(n))))
-        },
-        object(VALUE),
-        move |o, v| {
-            let req = request(o)?;
-            let input = scalar(&v)?;
-            req.values.borrow_mut()[slot as usize] = input;
-            if matches!(slot, Slot::Wall) {
-                req.hollow.set(true);
-            }
-            Ok(())
-        },
-    )
+fn field(
+    name: &'static str,
+    read: crate::dispatch::Getter,
+    write: crate::dispatch::Setter,
+) -> MemberDef {
+    prop_rw(name, "cw.core.ValueInput", read, object(VALUE), write)
 }
-
+impl PathRequest {
+    fn read(&self, slot: Slot) -> ApiValue {
+        ApiValue::Object(ObjRef::new(Input(
+            self.values.borrow()[slot as usize].clone(),
+        )))
+    }
+    fn set(&self, slot: Slot, v: &ApiValue) -> BindingResult<()> {
+        self.values.borrow_mut()[slot as usize] = scalar(v)?;
+        if matches!(slot, Slot::Wall) {
+            self.hollow.set(true);
+        }
+        Ok(())
+    }
+}
+macro_rules! dimension {
+    ($name:literal,$slot:ident) => {
+        field(
+            $name,
+            |o| Ok(request(o)?.read(Slot::$slot)),
+            |o, v| request(o)?.set(Slot::$slot, &v),
+        )
+    };
+}
 fn create(o: &ObjRef, a: &[ApiValue]) -> BindingResult<ApiValue> {
     let (op, args) = a.split_last().ok_or_else(invalid)?;
     let operation = body_operation(op)?;
@@ -305,10 +314,10 @@ fn feature_classes(pipe: bool) -> [ClassDef; 3] {
     ];
     if pipe {
         members.extend([
-            field("sectionSize", Slot::Size),
-            field("sectionThickness", Slot::Wall),
-            field("distanceOne", Slot::Along),
-            field("distanceTwo", Slot::Against),
+            dimension!("sectionSize", Size),
+            dimension!("sectionThickness", Wall),
+            dimension!("distanceOne", Along),
+            dimension!("distanceTwo", Against),
             prop_rw(
                 "isHollow",
                 "bool",
@@ -346,8 +355,8 @@ fn feature_classes(pipe: bool) -> [ClassDef; 3] {
         ]);
     } else {
         members.extend([
-            field("taperAngle", Slot::Taper),
-            field("twistAngle", Slot::Twist),
+            dimension!("taperAngle", Taper),
+            dimension!("twistAngle", Twist),
         ]);
     }
     [

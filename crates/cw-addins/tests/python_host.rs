@@ -139,6 +139,28 @@ assert sections.item(1).entity.parentSketch.name == upper.name
 loft = lofts.add(spec)
 loft.name = 'Through sections'
 REC['loft'] = [lofts.count, lofts.item(0).name,loft.bodies.count,loft.bodies.item(0).volume]
+rail = root.sketches.add(root.xZConstructionPlane)
+railLines = rail.sketchCurves.sketchLines
+seed = railLines.addByTwoPoints(cw.core.Point3D.create(0,0,0),cw.core.Point3D.create(0,-2,0))
+railLines.addByTwoPoints(cw.core.Point3D.create(0,-4,0),cw.core.Point3D.create(0,-2,0))
+path = root.features.createPath(seed)
+assert path.count == 2 and path.item(0).entity.parentSketch.name == rail.name
+assert root.features.createPath(seed, False).count == 1
+newBody = cw.fusion.FeatureOperations.NewBodyFeatureOperation
+pipes = root.features.pipeFeatures
+pi = pipes.createInput(path, newBody)
+pi.sectionType = cw.fusion.PipeSectionTypes.SquarePipeSectionType
+pi.sectionSize = cw.core.ValueInput.createByString('20 mm')
+pi.sectionThickness = cw.core.ValueInput.createByReal(0.25)
+pi.distanceOne = cw.core.ValueInput.createByReal(0.5)
+assert pi.isHollow and pi.distanceOne is not None
+pipe = pipes.add(pi)
+sweeps = root.features.sweepFeatures
+si = sweeps.createInput(sketch.profiles.item(0), path, newBody)
+si.taperAngle = cw.core.ValueInput.createByReal(0)
+si.twistAngle = cw.core.ValueInput.createByString("0 deg")
+sweep = sweeps.add(si)
+REC['paths'] = [pipes.count, sweeps.count, pipe.bodies.item(0).volume, sweep.bodies.item(0).volume]
 parent.activate()
 inside = parent.component
 drawing = inside.sketches.add(inside.xYConstructionPlane)
@@ -215,11 +237,15 @@ def stop(context):
         rec["attrs"],
         serde_json::json!([1, "new", "sample", true, 0])
     );
-    assert_eq!(rec["inside"], serde_json::json!([true, 1, 2, 0, 1]));
+    assert_eq!(rec["inside"], serde_json::json!([true, 1, 3, 0, 1]));
     assert_eq!(rec["loft"][0], 1);
     assert_eq!(rec["loft"][1], "Through sections");
     assert_eq!(rec["loft"][2], 1);
     assert!((rec["loft"][3].as_f64().unwrap() - 18.).abs() < 1e-6);
+    let values: [f64; 4] = serde_json::from_value(rec["paths"].clone()).unwrap();
+    assert_eq!(&values[..2], &[1., 1.]);
+    assert!((values[2] - 3.5).abs() < 1e-6);
+    assert!((values[3] - 24.).abs() < 1e-6);
     let solid: [f64; 4] = serde_json::from_value(rec["solid"].clone()).unwrap();
     assert_eq!(&solid[..3], &[4., 1., 1.]);
     assert!((solid[3] - 24.).abs() < 1e-6);
@@ -241,7 +267,9 @@ def stop(context):
         let bytes = cw_design::document::export_f3d_bytes(d).unwrap();
         let loaded = cw_design::document::import_f3d_bytes(&bytes).unwrap();
         let bodies = loaded.solid_bodies();
-        assert_eq!(bodies.len(), 2);
+        assert_eq!(bodies.len(), 4);
+        assert!((bodies[2].volume(1e-6).unwrap() - 3.5).abs() < 1e-6);
+        assert!((bodies[3].volume(1e-6).unwrap() - 24.).abs() < 1e-6);
         assert!((bodies[1].volume(1e-6).unwrap() - 18.).abs() < 1e-6);
         assert!((bodies[0].volume(1e-6).unwrap() - 24.).abs() < 1e-6);
         let param = d.user_parameter_by_name(Some("width")).unwrap().unwrap();
