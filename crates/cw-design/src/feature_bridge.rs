@@ -120,11 +120,30 @@ pub(crate) fn path_body(
         add_sweep, extrude::FeatureOperations,
     };
     let mut comp = Component::new();
-    let path = Path::from_entities(
+    // Detect closed paths independently of the direction of the first curve.
+    let mut ends = curves.first()?.endpoints();
+    for curve in curves.iter().skip(1) {
+        let (a, b) = curve.endpoints();
+        let near = |p: Point3, q: Point3| (p - q).length() < 1e-6;
+        ends = if near(ends.1, a) {
+            (ends.0, b)
+        } else if near(ends.1, b) {
+            (ends.0, a)
+        } else if near(ends.0, a) {
+            (ends.1, b)
+        } else if near(ends.0, b) {
+            (ends.1, a)
+        } else {
+            return None;
+        };
+    }
+    let closed = (ends.0 - ends.1).length() < 1e-8;
+    let path = Path::from_entities_closed(
         curves
             .iter()
             .map(|c| Some(PathEntity::SketchCurve(comp.add_sketch_curve(c.curve()?))))
             .collect::<Option<_>>()?,
+        closed,
     );
     let value = |role: &str| {
         values
@@ -137,7 +156,19 @@ pub(crate) fn path_body(
         PathSection::Profile(..) => {
             let (plane, region) = profile?;
             if !region.voids.is_empty() {
-                return None;
+                let sweep = |ring: &ProfileLoop| {
+                    let p = SketchProfile {
+                        outer: ring.clone(),
+                        voids: Vec::new(),
+                    };
+                    path_body(curves, section, Some(&(*plane, p)), values)
+                };
+                let mut body = sweep(&region.outer)?;
+                for ring in &region.voids {
+                    let tool = sweep(ring)?;
+                    cut_void(&mut body, &tool)?;
+                }
+                return Some(body);
             }
             let id = comp.add_profile(profile_geometry(plane, &region.outer));
             let mut input = SweepFeatures::create_input(SweepProfile::Profile(id), path, op);
@@ -153,6 +184,8 @@ pub(crate) fn path_body(
                 PipeSection::Triangular => PipeSectionTypes::Triangular,
             });
             input.set_section_size(value("SectionSize")?).ok()?;
+            input.set_distance_one(value("DistanceOne")?).ok()?;
+            input.set_distance_two(value("DistanceTwo")?).ok()?;
             if hollow {
                 input
                     .set_section_thickness(Some(value("SectionThickness")?))
@@ -170,7 +203,6 @@ pub(crate) fn path_body(
 /// Build one layer through the ordered sketch sections. Matching void loops
 /// form their own loft tools so a hollow profile retains its inner walls.
 pub(crate) fn loft_body(sections: &[(SketchPlane, SketchProfile)]) -> Option<BRepBody> {
-    use cw_brep::BooleanType;
     use cw_features::extrude::FeatureOperations;
     use cw_features::loft::{LoftFeatures, LoftSectionEntity};
     let (_, first) = sections.first()?;
@@ -204,15 +236,17 @@ pub(crate) fn loft_body(sections: &[(SketchPlane, SketchProfile)]) -> Option<BRe
     let mut result = build(None)?;
     for i in 0..first.voids.len() {
         let tool = build(Some(i))?;
-        TemporaryBRepManager::get()
-            .boolean_operation(
-                Some(&mut result),
-                Some(&tool),
-                BooleanType::Difference.to_raw(),
-            )
-            .ok()?;
+        cut_void(&mut result, &tool)?;
     }
     Some(result)
+}
+
+fn cut_void(result: &mut BRepBody, tool: &BRepBody) -> Option<()> {
+    use cw_brep::BooleanType;
+    let done = TemporaryBRepManager::get()
+        .boolean_operation(Some(result), Some(tool), BooleanType::Difference.to_raw())
+        .ok()?;
+    (done && !result.faces().is_empty()).then_some(())
 }
 
 /// The body a profile swept `angle` (rad) about an axis makes.

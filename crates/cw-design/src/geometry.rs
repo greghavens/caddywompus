@@ -1087,6 +1087,13 @@ pub(crate) struct PathSegment {
 }
 
 impl PathSegment {
+    pub(crate) fn endpoints(&self) -> (Point3, Point3) {
+        let at = |p| {
+            let [x, y, z] = self.plane.to_world(p);
+            Point3::new(x, y, z)
+        };
+        (at(self.span.start()), at(self.end))
+    }
     pub(crate) fn curve(&self) -> Option<Curve3D> {
         span_curve(
             &self.plane,

@@ -555,9 +555,30 @@ impl Design {
         wall: Option<&str>,
         operation: BodyOperation,
     ) -> DesignResult<EntryKey> {
+        self.add_pipe_with_extents(path, section, size, wall, ["1", "0"], operation)
+    }
+
+    /// Make a pipe trimmed by dimensionless fractions of the chain length.
+    /// The reverse extent starts at a closed chain's seam.
+    ///
+    /// # Errors
+    /// Rejects bad paths, extents and section dimensions before the timeline edit.
+    pub fn add_pipe_with_extents(
+        &mut self,
+        path: &[(EntryKey, usize)],
+        section: crate::geometry::PipeSection,
+        size: &str,
+        wall: Option<&str>,
+        distances: [&str; 2],
+        operation: BodyOperation,
+    ) -> DesignResult<EntryKey> {
         api(|| {
             self.timeline_check()?;
-            let mut params = vec![("SectionSize", size, "cm")];
+            let mut params = vec![
+                ("SectionSize", size, "cm"),
+                ("DistanceOne", distances[0], ""),
+                ("DistanceTwo", distances[1], ""),
+            ];
             if let Some(t) = wall {
                 params.push(("SectionThickness", t, "cm"));
             }
@@ -1280,6 +1301,30 @@ mod loft_tests {
         let derived = d.create_working_model(d.root_component_key())?;
         volume(&derived, 0, 2.28);
         volume(&derived, 1, 3.);
+        Ok(())
+    }
+
+    #[test]
+    fn pipe_distance_parameters_trim_from_either_side_of_a_closed_path() -> DesignResult<()> {
+        use crate::geometry::PipeSection;
+        let mut d = Design::new_parametric();
+        let path = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        d.add_sketch_circle(path, [0.; 3], 4.)?;
+        let id = d.add_pipe_with_extents(
+            &[(path, 0)],
+            PipeSection::Circular,
+            "10 mm",
+            None,
+            ["0.25", "0.25"],
+            BodyOperation::NewBody,
+        )?;
+        let expected = std::f64::consts::PI.powi(2);
+        let m = d.solid_bodies();
+        assert_eq!(m.len(), 1);
+        assert!((m[0].volume(1e-6).unwrap() - expected).abs() < 1e-5);
+        d.set_parameter_expression(d.entry_parameters(id)[2], "0")?;
+        let m = d.solid_bodies();
+        assert!((m[0].volume(1e-6).unwrap() - 0.5 * expected).abs() < 1e-5);
         Ok(())
     }
 
