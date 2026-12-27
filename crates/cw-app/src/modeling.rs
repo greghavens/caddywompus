@@ -994,6 +994,26 @@ impl Shell {
         }
     }
 
+    /// Selected path segments in pick order. Arc and circle strokes share
+    /// a single curve handle, independent of display tessellation.
+    pub(crate) fn selected_sketch_path(&self) -> Vec<(EntryKey, usize)> {
+        let Some(doc) = self.app.documents.active() else {
+            return Vec::new();
+        };
+        let mut by_id = std::collections::HashMap::new();
+        for key in live_sketches(doc.design()) {
+            if let Ok(curves) = doc.design().sketch_curves(key) {
+                for (_, index, _, _) in curves {
+                    by_id.insert(curve_id(key, index), (key, index));
+                }
+            }
+        }
+        doc.selection
+            .iter()
+            .filter_map(|s| by_id.get(s.entity.id()).copied())
+            .collect()
+    }
+
     /// The selected sketch profiles: (sketch, profile index).
     pub(crate) fn selected_profiles(&self) -> Vec<(EntryKey, usize)> {
         let Some(doc) = self.app.documents.active() else {

@@ -1,14 +1,16 @@
 //! Revolve, Shell, Move/Copy, Scale and Remove: the commands that make or change bodies
 //! through the feature layer's revolve and shell and the kernel's transform.
 
-use cw_design::geometry::BodyOperation;
+use cw_design::geometry::{BodyOperation, PipeSection};
 use eframe::egui;
 
 use crate::shell::Shell;
 use crate::viewport::{Shape, Source};
 
 /// The commands this module runs.
-pub const IDS: [&str; 6] = [
+pub const IDS: [&str; 8] = [
+    "Sweep",
+    "PrimitivePipe",
     "SolidLoft",
     "Revolve",
     "FusionShellBodyCommand",
@@ -29,6 +31,28 @@ pub enum MoveType {
 /// An open body command.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BodyDialog {
+    /// Sweep one closed section along the selected path.
+    Sweep {
+        /// The taper angle.
+        taper: String,
+        /// The twist angle.
+        twist: String,
+        /// The body operation.
+        operation: BodyOperation,
+    },
+    /// A pipe along the selected sketch curves.
+    Pipe {
+        /// Standard section shape.
+        section: PipeSection,
+        /// The outer size.
+        size: String,
+        /// Whether to cut a bore.
+        hollow: bool,
+        /// The wall thickness.
+        wall: String,
+        /// The body operation.
+        operation: BodyOperation,
+    },
     /// Loft through the active profile selection in pick order.
     Loft {
         /// The body operation.
@@ -122,7 +146,7 @@ impl Shell {
             return false;
         }
         match id {
-            "Revolve" | "SolidLoft" => {
+            "Sweep" | "PrimitivePipe" | "Revolve" | "SolidLoft" => {
                 let has_bodies = self
                     .app
                     .documents
@@ -133,13 +157,24 @@ impl Shell {
                 } else {
                     BodyOperation::NewBody
                 };
-                self.body_dialog = Some(if id == "SolidLoft" {
-                    BodyDialog::Loft { operation }
-                } else {
-                    BodyDialog::Revolve {
-                        angle: "360 deg".to_owned(),
+                self.body_dialog = Some(match id {
+                    "Sweep" => BodyDialog::Sweep {
                         operation,
-                    }
+                        taper: "0 deg".into(),
+                        twist: "0 deg".into(),
+                    },
+                    "PrimitivePipe" => BodyDialog::Pipe {
+                        operation,
+                        section: PipeSection::Circular,
+                        size: "10 mm".into(),
+                        hollow: false,
+                        wall: "1 mm".into(),
+                    },
+                    "SolidLoft" => BodyDialog::Loft { operation },
+                    _ => BodyDialog::Revolve {
+                        angle: "360 deg".into(),
+                        operation,
+                    },
                 });
             }
             "FusionShellBodyCommand" => {
@@ -236,6 +271,8 @@ impl Shell {
             return;
         };
         let id = match dialog {
+            BodyDialog::Pipe { .. } => "PrimitivePipe",
+            BodyDialog::Sweep { .. } => "Sweep",
             BodyDialog::Loft { .. } => "SolidLoft",
             BodyDialog::Revolve { .. } => "Revolve",
             BodyDialog::Shell { .. } => "FusionShellBodyCommand",
@@ -244,6 +281,11 @@ impl Shell {
         };
         let title = crate::labels::label(id);
         let unit = crate::grid_dialogs::active_unit(self).unit().to_string();
+        let paths = if matches!(dialog, BodyDialog::Pipe { .. } | BodyDialog::Sweep { .. }) {
+            self.selected_sketch_path().len()
+        } else {
+            0
+        };
         let profiles = self.selected_profiles().len();
         let bodies = self.selected_bodies().len();
         let faces = self.picked_face_points().len();
@@ -267,6 +309,65 @@ impl Shell {
                     .num_columns(2)
                     .spacing([12.0, 6.0])
                     .show(ui, |ui| match &mut dialog {
+                        BodyDialog::Sweep {
+                            operation,
+                            taper,
+                            twist,
+                        } => {
+                            ui.label("Profile");
+                            ui.label(picked(profiles));
+                            ui.end_row();
+                            ui.label("Path");
+                            ui.label(picked(paths));
+                            ui.end_row();
+                            ui.label("Taper Angle");
+                            ui.text_edit_singleline(taper);
+                            ui.end_row();
+                            ui.label("Twist Angle");
+                            ui.text_edit_singleline(twist);
+                            ui.end_row();
+                            operation_row(ui, id, operation);
+                        }
+                        BodyDialog::Pipe {
+                            operation,
+                            section,
+                            size,
+                            hollow,
+                            wall,
+                        } => {
+                            ui.label("Path");
+                            ui.label(picked(paths));
+                            ui.end_row();
+                            ui.label("Section");
+                            egui::ComboBox::from_id_salt("pipe-section")
+                                .selected_text(match section {
+                                    PipeSection::Circular => "Circular",
+                                    PipeSection::Square => "Square",
+                                    PipeSection::Triangular => "Triangular",
+                                })
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(section, PipeSection::Circular, "Circular");
+                                    ui.selectable_value(section, PipeSection::Square, "Square");
+                                    ui.selectable_value(
+                                        section,
+                                        PipeSection::Triangular,
+                                        "Triangular",
+                                    );
+                                });
+                            ui.end_row();
+                            ui.label("Section Size");
+                            ui.text_edit_singleline(size);
+                            ui.end_row();
+                            ui.label("Hollow");
+                            ui.checkbox(hollow, "");
+                            ui.end_row();
+                            if *hollow {
+                                ui.label("Section Thickness");
+                                ui.text_edit_singleline(wall);
+                                ui.end_row();
+                            }
+                            operation_row(ui, id, operation);
+                        }
                         BodyDialog::Revolve { angle, operation } => {
                             ui.label("Profile");
                             ui.label(picked(profiles));
@@ -400,6 +501,7 @@ impl Shell {
                 t.to_owned()
             }
         };
+        let path = self.selected_sketch_path();
         let profiles = self.selected_profiles();
         let bodies = self.selected_bodies();
         let faces = self.picked_face_points();
@@ -413,6 +515,44 @@ impl Shell {
         let design = doc.design_mut();
         let message = |e: cw_design::DesignError| e.message().to_owned();
         match dialog {
+            BodyDialog::Sweep {
+                operation,
+                taper,
+                twist,
+            } => {
+                let [section] = profiles.as_slice() else {
+                    return Err("Select one profile".to_owned());
+                };
+                design
+                    .add_sweep(
+                        *section,
+                        &path,
+                        &with_deg(taper),
+                        &with_deg(twist),
+                        *operation,
+                    )
+                    .map(drop)
+                    .map_err(message)
+            }
+            BodyDialog::Pipe {
+                operation,
+                section,
+                size,
+                hollow,
+                wall,
+            } => {
+                let thickness = hollow.then(|| with_unit(wall));
+                design
+                    .add_pipe(
+                        &path,
+                        *section,
+                        &with_unit(size),
+                        thickness.as_deref(),
+                        *operation,
+                    )
+                    .map(drop)
+                    .map_err(message)
+            }
             BodyDialog::Loft { operation } => design
                 .add_loft(&profiles, *operation)
                 .map(|_| ())
@@ -496,6 +636,37 @@ mod tests {
     use super::*;
     use crate::{app::Application, selection::Selection};
     use cw_design::geometry::SketchPlane;
+    #[test]
+    fn sweep_and_pipe_use_selected_path_curves() {
+        for id in ["Sweep", "PrimitivePipe"] {
+            let mut shell = Shell::new(Application::start(None));
+            let doc = shell.app.documents.active_mut().unwrap();
+            let d = doc.design_mut();
+            let base = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+            d.add_sketch_two_point_rectangle(base, [-0.5, -0.5], [0.5, 0.5])
+                .unwrap();
+            let path = d.add_sketch_on_frame(None, SketchPlane::XZ).unwrap();
+            d.add_sketch_line(path, [0.; 3], [0., -2., 0.]).unwrap();
+            for prim in crate::modeling::sketch_scene(doc.design()) {
+                if matches!(prim.source,Source::Sketch(k) if k==path)
+                    || (id == "Sweep" && matches!(prim.source,Source::Profile(k,0) if k==base))
+                {
+                    doc.selection
+                        .add(Selection::new(prim.entity.unwrap(), None));
+                }
+            }
+            assert!(shell.is_available(id));
+            assert!(shell.run_body_command(id));
+            let mut input = shell.body_dialog.take().unwrap();
+            if let BodyDialog::Pipe { section, .. } = &mut input {
+                *section = PipeSection::Square;
+            }
+            shell.apply_body_dialog(&input).unwrap();
+            let design = shell.app.documents.active().unwrap().design();
+            let body = &design.solid_bodies()[0];
+            assert!((body.volume(1e-6).unwrap() - 2.).abs() < 1e-6);
+        }
+    }
     #[test]
     fn loft_consumes_selected_profiles_in_one_undo_step() {
         let mut shell = Shell::new(Application::start(None));
