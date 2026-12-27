@@ -3012,6 +3012,50 @@ mod pipe_compute {
     }
 
     #[test]
+    fn circular_chain_reuses_the_closing_rim_and_wraps_trim_distances() {
+        let mut c = Component::new();
+        let path = Path::from_entities_closed(
+            (0..4)
+                .map(|i| {
+                    let start = f64::from(i) * FRAC_PI_2;
+                    let arc = Arc3D::create_by_center(
+                        Point3::ORIGIN,
+                        Vector3::Z,
+                        Vector3::X,
+                        4.,
+                        start,
+                        start + FRAC_PI_2,
+                    )
+                    .unwrap();
+                    PathEntity::SketchCurve(c.add_sketch_curve(Curve3D::Arc(arc)))
+                })
+                .collect(),
+            true,
+        );
+        let mut input =
+            PipeFeatures::create_input(path.clone(), FeatureOperations::NewBodyFeatureOperation);
+        add_pipe(&mut c, &mut input).unwrap();
+        check(
+            &bodies(&c)[0].1,
+            true,
+            2. * PI * PI,
+            8. * PI * PI,
+            [4, 4, 4],
+        );
+        let mut half = PipeFeatures::create_input(path, FeatureOperations::NewBodyFeatureOperation);
+        half.set_distance_one(ValueInput::Real(0.25)).unwrap();
+        half.set_distance_two(ValueInput::Real(0.25)).unwrap();
+        add_pipe(&mut c, &mut half).unwrap();
+        check(
+            &bodies(&c)[1].1,
+            true,
+            PI * PI,
+            4. * PI * PI + 0.5 * PI,
+            [4, 3, 3],
+        );
+    }
+
+    #[test]
     fn tangent_elbow_shares_rims_and_trims_inside_the_turn() {
         let mut comp = Component::new();
         let origin = Point3::new(0., -3., 0.);
@@ -3218,6 +3262,60 @@ mod sweep_compute {
         add_sweep(&mut c, &mut input).unwrap();
         c
     }
+    #[test]
+    fn circular_sweep_follows_a_tangent_path_and_refuses_a_disconnected_chain() {
+        let mut c = Component::new();
+        let path = Path::from_entities(
+            [
+                Curve3D::Line(Line3D::create(Point3::ORIGIN, Point3::new(0., 0., 2.)).unwrap()),
+                Curve3D::Arc(
+                    Arc3D::create_by_center(
+                        Point3::new(4., 0., 2.),
+                        Vector3::Y,
+                        -Vector3::X,
+                        4.,
+                        0.,
+                        std::f64::consts::FRAC_PI_2,
+                    )
+                    .unwrap(),
+                ),
+            ]
+            .into_iter()
+            .map(|g| PathEntity::SketchCurve(c.add_sketch_curve(g)))
+            .collect(),
+        );
+        let id = c.add_profile(ProfileGeometry {
+            normal: Vector3::Z,
+            origin: Point3::ORIGIN,
+            shape: ProfileShape::Circle {
+                center: Point3::ORIGIN,
+                radius: 0.5,
+            },
+        });
+        let mut input = SweepFeatures::create_input(
+            SweepProfile::Profile(id),
+            path,
+            FeatureOperations::NewBodyFeatureOperation,
+        );
+        add_sweep(&mut c, &mut input).unwrap();
+        let length = 2. + std::f64::consts::TAU;
+        let pi = std::f64::consts::PI;
+        check(
+            &bodies(&c)[0].1,
+            true,
+            0.25 * pi * length,
+            pi * (length + 0.5),
+            [4, 3, 3],
+        );
+        let disconnected = sweep(vec![
+            Curve3D::Line(Line3D::create(Point3::ORIGIN, Point3::new(0., 0., 2.)).unwrap()),
+            Curve3D::Line(
+                Line3D::create(Point3::new(0., 0., 3.), Point3::new(0., 0., 5.)).unwrap(),
+            ),
+        ]);
+        assert!(bodies(&disconnected).is_empty());
+    }
+
     #[test]
     fn guide_rail_edits() {
         use cw_features::{SweepExtentTypes, SweepFeature, SweepProfileScalingOptions as Scaling};

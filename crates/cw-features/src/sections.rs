@@ -195,7 +195,12 @@ pub(crate) fn circular_chain(
     use cw_geom::Curve3D;
     let mut spans: Vec<RoundSpan> = Vec::new();
     let mut offset = 0.;
-    for segment in &path.segments {
+    // For a closed two-sided extent the first half runs from the
+    // negative distance to the seam and the second beyond it.
+    for segment in path.segments.iter().chain(&path.segments) {
+        if offset >= to {
+            break;
+        }
         let low = (from - offset).max(0.);
         let high = (to - offset).min(segment.length);
         offset += segment.length;

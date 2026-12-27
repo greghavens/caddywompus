@@ -59,10 +59,17 @@ pub(super) fn plan(
     }
     let start = if two > 0. { 1. - two } else { 0. };
     if path.segments.len() > 1 && input.section_type == PipeSectionTypes::Circular {
-        if two > 0. {
-            return Ok(None);
-        }
-        let body = crate::sections::circular_chain(&path, 0., one * path.total, &radii, true)?;
+        let from = if two > 0. {
+            (1. - two) * path.total
+        } else {
+            0.
+        };
+        let to = if two > 0. {
+            path.total + one * path.total
+        } else {
+            one * path.total
+        };
+        let body = crate::sections::circular_chain(&path, from, to, &radii, true)?;
         return crate::sections::outcome(inputs, &body, input.operation, &input.participant_bodies)
             .map(Some);
     }
