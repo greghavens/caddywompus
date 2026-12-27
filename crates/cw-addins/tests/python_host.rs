@@ -213,6 +213,18 @@ coincidence = solver.addCoincident(independent, h.startSketchPoint)
 assert independent.geometry.distanceTo(h.startSketchPoint.geometry) < 1e-7
 assert solver.count == 4 and solver.item(3).objectType == coincidence.objectType
 assert h.deleteMe() and not horizontal.isValid
+dims = bends.sketchDimensions
+t1 = c.sketchLines.addByTwoPoints(pt(5,0,0),pt(8,4,0))
+linear = dims.addDistanceDimension(t1.startSketchPoint,t1.endSketchPoint,cw.fusion.DimensionOrientations.AlignedDimensionOrientation,pt(8,5,0))
+assert abs(linear.parameter.value - 5) < 1e-9 and linear.isDriving
+linear.parameter.expression = '60 mm'
+assert abs(t1.startSketchPoint.geometry.distanceTo(t1.endSketchPoint.geometry) - 6) < 1e-7
+assert dims.item(0).parameter.name == linear.parameter.name
+disk = c.sketchCircles.addByCenterRadius(pt(20,2,0),1.5)
+diameter = dims.addDiameterDimension(disk,pt(22,3,0))
+assert abs(diameter.parameter.value - 3) < 1e-10 and diameter.textPosition.y == 3
+diameter.parameter.expression = '4 cm'
+assert dims.count == 2 and abs(diameter.parameter.value - 4) < 1e-9
 parent.activate()
 inside = parent.component
 drawing = inside.sketches.add(inside.xYConstructionPlane)

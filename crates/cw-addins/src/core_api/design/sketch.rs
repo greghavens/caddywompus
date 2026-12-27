@@ -1,6 +1,7 @@
 //! Placed sketches, live curve and profile collections and simple extrusions.
 use super::*;
 mod constraints;
+mod dimensions;
 mod loft;
 mod paths;
 mod planes;
@@ -18,6 +19,8 @@ pub(super) enum Item {
     Planes(ComponentKey),
     Sketches(ComponentKey),
     Sketch(EntryKey),
+    Dimensions(EntryKey),
+    Dimension(EntryKey, ParamKey, &'static str),
     Constraints(EntryKey),
     Relation(EntryKey, constraints::Relation),
     Points(EntryKey),
@@ -62,6 +65,8 @@ impl Item {
             Planes(_) => "cw::fusion::ConstructionPlanes",
             Sketches(_) => "cw::fusion::Sketches",
             Sketch(_) => SKETCH,
+            Dimensions(_) => dimensions::COLLECTION,
+            Dimension(_, _, ty) => ty,
             Constraints(_) => constraints::COLLECTION,
             Relation(_, r) => r.class,
             Points(_) => POINTS,
@@ -104,9 +109,13 @@ impl Item {
             | Extrudes(k) => d.component_name(k).is_ok(),
             Curve(k, id, _) => curve(d, k, id).is_ok(),
             Profile(k, i) => d.sketch_profile_count(k).is_ok_and(|n| i < n),
+            Dimension(k, key, _) => d
+                .sketch_dimensions(k)
+                .is_ok_and(|list| list.iter().any(|q| q.0 == key)),
             Relation(k, r) => r.live(d, k),
             Point(k, id) => d.sketch_point(k, id).is_ok(),
             Sketch(k)
+            | Dimensions(k)
             | Constraints(k)
             | Points(k)
             | Curves(k, _)
@@ -176,6 +185,11 @@ fn objects(d: &Design, s: Item) -> DesignResult<Vec<Item>> {
                 .map(wrap)
                 .collect()
         }
+        Dimensions(k) => d
+            .sketch_dimensions(k)?
+            .into_iter()
+            .map(|(id, dim)| Dimension(k, id, dimensions::kind(dim)))
+            .collect(),
         Constraints(k) => d
             .sketch_constraints(k)?
             .iter()
@@ -775,6 +789,7 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
     classes.extend(point_classes());
     classes.extend(curves());
     classes.extend(constraints::classes());
+    classes.extend(dimensions::classes());
     classes.extend([
         class(
             PLANE,
@@ -790,6 +805,12 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
             Some(BASE),
             vec![
                 entry_name(),
+                prop("sketchDimensions", "cw.fusion.SketchDimensions", |o| {
+                    on(o, |d, s| {
+                        let Sketch(k) = s else { unreachable!() };
+                        Ok(item(d, Dimensions(k)))
+                    })
+                }),
                 prop(
                     "geometricConstraints",
                     "cw.fusion.GeometricConstraints",
