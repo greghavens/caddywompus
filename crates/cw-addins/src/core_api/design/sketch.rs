@@ -392,9 +392,6 @@ fn curves() -> Vec<ClassDef> {
         class(ARCS, Some(BASE), arcs),
         class(ELLIPSES, Some(BASE), ellipses),
         class(CONICS, Some(BASE), conics),
-        class(ARC, Some(CURVE), vec![]),
-        class(ELLIPSE, Some(CURVE), vec![]),
-        class(CONIC, Some(CURVE), vec![]),
         class(LINES, Some(BASE), lines),
         class(CIRCLES, Some(BASE), circles),
         class(
@@ -433,6 +430,9 @@ fn curves() -> Vec<ClassDef> {
                 }),
             ],
         ),
+        class(ARC, Some(CURVE), vec![]),
+        class(ELLIPSE, Some(CURVE), vec![]),
+        class(CONIC, Some(CURVE), vec![]),
         class(LINE, Some(CURVE), vec![]),
         class(CIRCLE, Some(CURVE), vec![]),
     ]
