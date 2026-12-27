@@ -39,7 +39,7 @@ impl ApiObject for CreatedPlane {
 
 pub(super) fn key(arg: &ApiValue) -> BindingResult<ConstructionKey> {
     let o = arg.as_object().ok_or_else(invalid)?;
-    if let Some(p) = o.as_any().downcast_ref::<CreatedPlane>() {
+    if let Some(p) = o.downcast::<CreatedPlane>() {
         return access(Some(p.0), |d| {
             d.construction_plane_geometry(&p.1)?;
             Ok(p.1.clone())
@@ -111,7 +111,7 @@ pub(super) fn classes() -> Vec<ClassDef> {
                         on(o, |d, s| {
                             let Planes(c) = s else { unreachable!() };
                             if def.0 != d.root_component_key() || def.1 != c {
-                                return Err(DesignError::bad_call(
+                                return Err(cw_design::DesignError::bad_call(
                                     "the input belongs to a different component",
                                 ));
                             }
