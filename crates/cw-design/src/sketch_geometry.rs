@@ -1364,6 +1364,50 @@ mod tests {
     }
 
     #[test]
+    fn angular_and_radial_measurements_survive_replay_and_redo() {
+        let mut d = Design::new(NewDesignOptions::default());
+        let root = d.root_component_key();
+        let plane = d.origin_construction(root, OriginItem::XyPlane).unwrap();
+        let k = d.add_sketch_on_plane(None, &plane).unwrap();
+        let a = d.add_sketch_line(k, [0.; 3], [1., 0., 0.]).unwrap();
+        let b = d.add_sketch_line(k, [0.; 3], [0., 1., 0.]).unwrap();
+        let c = d.add_sketch_circle(k, [3., 0., 0.], 2.).unwrap();
+        let angle = d
+            .add_sketch_dimension_between(
+                k,
+                SketchDimensionInput::Angular {
+                    lines: [a, b],
+                    text: [0.5, 0.5, 0.],
+                },
+                "",
+            )
+            .unwrap();
+        assert!((d.parameter_value(angle).unwrap() - std::f64::consts::FRAC_PI_2).abs() < 1e-10);
+        let radius = d
+            .add_sketch_dimension_between(
+                k,
+                SketchDimensionInput::Radial {
+                    curve: c,
+                    text: [4., 1., 0.],
+                },
+                "",
+            )
+            .unwrap();
+        assert!((d.parameter_value(radius).unwrap() - 2.).abs() < 1e-10);
+        d.set_parameter_expression(radius, "35 mm").unwrap();
+        let measure = |design: &Design, key| design.sketch_dimensions(key).unwrap()[1].1.value();
+        assert!((measure(&d, k) - 3.5).abs() < 1e-9);
+        assert!(d.undo().unwrap());
+        assert!((measure(&d, k) - 2.).abs() < 1e-9);
+        assert!(d.redo().unwrap());
+        let loaded = Design::from_history(d.seed().clone(), d.history().to_vec()).unwrap();
+        let key = loaded
+            .component_entries(loaded.root_component_key())
+            .unwrap()[0];
+        assert!((measure(&loaded, key) - 3.5).abs() < 1e-9);
+    }
+
+    #[test]
     fn a_rectangle_on_an_origin_plane_extrudes_from_its_profile() {
         let mut d = Design::new(NewDesignOptions::default());
         let root = d.root_component_key();
