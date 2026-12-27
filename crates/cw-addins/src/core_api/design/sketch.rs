@@ -240,35 +240,31 @@ fn add_curve(o: &ObjRef, input: SketchCurveInput) -> BindingResult<ApiValue> {
     })
 }
 
-fn subset(name: &'static str, ty: &'static str, kind: CurveKind) -> MemberDef {
-    prop(name, ty, move |o| {
-        on(o, |d, s| {
-            let Curves(k, _) = s else { unreachable!() };
-            Ok(item(d, Curves(k, Some(kind))))
-        })
+fn subset(o: &ObjRef, kind: CurveKind) -> BindingResult<ApiValue> {
+    on(o, |d, s| {
+        let Curves(k, _) = s else { unreachable!() };
+        Ok(item(d, Curves(k, Some(kind))))
     })
 }
 
 fn curves() -> Vec<ClassDef> {
     let mut all = collection_members("cw.fusion.SketchCurve");
     all.extend([
-        subset("sketchLines", "cw.fusion.SketchLines", CurveKind::Line),
-        subset(
-            "sketchCircles",
-            "cw.fusion.SketchCircles",
-            CurveKind::Circle,
-        ),
-        subset("sketchArcs", "cw.fusion.SketchArcs", CurveKind::Arc),
-        subset(
-            "sketchEllipses",
-            "cw.fusion.SketchEllipses",
-            CurveKind::Ellipse,
-        ),
-        subset(
-            "sketchConicCurves",
-            "cw.fusion.SketchConicCurves",
-            CurveKind::Conic,
-        ),
+        prop("sketchLines", "cw.fusion.SketchLines", |o| {
+            subset(o, CurveKind::Line)
+        }),
+        prop("sketchCircles", "cw.fusion.SketchCircles", |o| {
+            subset(o, CurveKind::Circle)
+        }),
+        prop("sketchArcs", "cw.fusion.SketchArcs", |o| {
+            subset(o, CurveKind::Arc)
+        }),
+        prop("sketchEllipses", "cw.fusion.SketchEllipses", |o| {
+            subset(o, CurveKind::Ellipse)
+        }),
+        prop("sketchConicCurves", "cw.fusion.SketchConicCurves", |o| {
+            subset(o, CurveKind::Conic)
+        }),
     ]);
     let mut arcs = collection_members("cw.fusion.SketchArc");
     arcs.extend([
