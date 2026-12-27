@@ -11,7 +11,7 @@ const SECTION: &str = "cw::fusion::LoftSection";
 struct Request {
     design: ComponentKey,
     component: ComponentKey,
-    operation: BodyOperation,
+    operation: Rc<std::cell::Cell<BodyOperation>>,
     sections: Rc<RefCell<Vec<(EntryKey, usize)>>>,
 }
 
@@ -50,6 +50,14 @@ impl Request {
         ApiValue::Object(ObjRef::new(LoftObject(self.clone(), class, index)))
     }
 }
+fn body_operation(value: &ApiValue) -> BindingResult<BodyOperation> {
+    let code = to_i32(value);
+    if !(0..=3).contains(&code) {
+        return Err(BindingError::Runtime("unsupported loft operation".into()));
+    }
+    Ok(BodyOperation::from_api(code))
+}
+
 pub(super) fn classes() -> Vec<ClassDef> {
     let mut features = collection_members("cw.fusion.LoftFeature");
     features.extend([
@@ -58,16 +66,13 @@ pub(super) fn classes() -> Vec<ClassDef> {
             vec![Param::new("operation", ParamType::Int)],
             "cw.fusion.LoftFeatureInput",
             |o, a| {
-                let op = to_i32(&a[0]);
-                if !(0..=3).contains(&op) {
-                    return Err(BindingError::Runtime("unsupported loft operation".into()));
-                }
+                let operation = Rc::new(std::cell::Cell::new(body_operation(&a[0])?));
                 on(o, |d, s| {
                     let Lofts(component) = s else { unreachable!() };
                     Ok(Request {
                         design: d.root_component_key(),
                         component,
-                        operation: BodyOperation::from_api(op),
+                        operation,
                         sections: Rc::default(),
                     }
                     .object(INPUT, None))
@@ -88,7 +93,7 @@ pub(super) fn classes() -> Vec<ClassDef> {
                             "the input belongs to another component",
                         ));
                     }
-                    let key = d.add_loft(&def.sections.borrow(), def.operation)?;
+                    let key = d.add_loft(&def.sections.borrow(), def.operation.get())?;
                     Ok(item(d, Loft(key)))
                 })
             },
@@ -103,9 +108,20 @@ pub(super) fn classes() -> Vec<ClassDef> {
                 prop("loftSections", "cw.fusion.LoftSections", |o| {
                     Ok(request(o)?.object(SECTIONS, None))
                 }),
-                prop("operation", "int", |o| {
-                    Ok(ApiValue::Int(request(o)?.operation.api_value().into()))
-                }),
+                prop_rw(
+                    "operation",
+                    "int",
+                    |o| {
+                        Ok(ApiValue::Int(i64::from(
+                            request(o)?.operation.get().api_value(),
+                        )))
+                    },
+                    ParamType::Int,
+                    |o, v| {
+                        request(o)?.operation.set(body_operation(v)?);
+                        Ok(())
+                    },
+                ),
             ],
         ),
         class(

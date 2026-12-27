@@ -113,6 +113,22 @@ export function run(context) {
     lines.addTwoPointRectangle(core.Point3D.create(),core.Point3D.create(2,3,0));
     const extrude = root.features.extrudeFeatures.addSimple(sketch.profiles.item(0),core.ValueInput.createByString('40 mm'),cw.fusion.FeatureOperations.NewBodyFeatureOperation);
     record.solid = [lines.count,sketch.profiles.count,extrude.bodies.count,extrude.bodies.item(0).volume];
+    const planes = root.constructionPlanes;
+    const planeInput = planes.createInput();
+    planeInput.setByOffset(root.xYConstructionPlane, core.ValueInput.createByReal(3));
+    const upper = root.sketches.add(planes.add(planeInput));
+    upper.sketchCurves.sketchLines.addTwoPointRectangle(core.Point3D.create(),core.Point3D.create(2,3,0));
+    const lofts = root.features.loftFeatures;
+    const spec = lofts.createInput(cw.fusion.FeatureOperations.JoinFeatureOperation);
+    spec.operation = cw.fusion.FeatureOperations.NewBodyFeatureOperation;
+    const sections = spec.loftSections;
+    sections.add(sketch.profiles.item(0));
+    const marker = design.timeline.markerPosition;
+    const failed = attempt(() => lofts.add(spec));
+    record.rejectedSection = [lofts.count, design.timeline.markerPosition === marker];
+    sections.add(upper.profiles.item(0));
+    const loft = lofts.add(spec);
+    record.loft = [lofts.count, spec.operation, sections.count, loft.bodies.count, loft.bodies.item(0).volume];
     parent.activate();
     const inside = parent.component;
     const drawing = inside.sketches.add(inside.xYConstructionPlane);
@@ -242,7 +258,11 @@ export function run(context) {
         record["attrs"],
         serde_json::json!([1, "new", "sample", true, 0])
     );
-    assert_eq!(record["inside"], serde_json::json!([true, 1, 1, 0, 1]));
+    assert_eq!(record["inside"], serde_json::json!([true, 1, 2, 0, 1]));
+    assert_eq!(record["rejectedSection"], serde_json::json!([0, true]));
+    let loft: [f64; 5] = serde_json::from_value(record["loft"].clone()).unwrap();
+    assert_eq!(&loft[..4], &[1., 3., 2., 1.]);
+    assert!((loft[4] - 18.).abs() < 1e-6);
     let solid: [f64; 4] = serde_json::from_value(record["solid"].clone()).unwrap();
     assert_eq!(&solid[..3], &[4., 1., 1.]);
     assert!((solid[3] - 24.).abs() < 1e-6);
@@ -264,7 +284,8 @@ export function run(context) {
         let bytes = cw_design::document::export_f3d_bytes(d).unwrap();
         let loaded = cw_design::document::import_f3d_bytes(&bytes).unwrap();
         let bodies = loaded.solid_bodies();
-        assert_eq!(bodies.len(), 1);
+        assert_eq!(bodies.len(), 2);
+        assert!((bodies[1].volume(1e-6).unwrap() - 18.).abs() < 1e-6);
         assert!((bodies[0].volume(1e-6).unwrap() - 24.).abs() < 1e-6);
         let param = d.user_parameter_by_name(Some("width")).unwrap().unwrap();
         assert!((d.parameter_value(param).unwrap() - 1.2).abs() < 1.0e-9);
