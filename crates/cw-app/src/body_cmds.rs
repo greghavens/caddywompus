@@ -5,7 +5,6 @@ use cw_design::geometry::{BodyOperation, PipeSection};
 use eframe::egui;
 
 use crate::shell::Shell;
-use crate::viewport::Source;
 use cw_design::RevolveAxisInput;
 
 /// The commands this module runs.
@@ -636,7 +635,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{app::Application, selection::Selection};
+    use crate::{app::Application, selection::Selection, viewport::Source};
     use cw_design::geometry::SketchPlane;
     #[test]
     fn revolve_keeps_the_axis_selected_in_the_canvas() {
