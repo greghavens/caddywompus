@@ -801,6 +801,13 @@ pub enum FeatureGeometry {
         /// The axis direction.
         axis: [f64; 3],
     },
+    /// A solid through sketch profiles in the order selected.
+    Loft {
+        /// Pairs of sketch timeline id and zero-based profile index.
+        sections: Vec<(u64, usize)>,
+        /// How the resulting solid acts on the component's bodies.
+        operation: BodyOperation,
+    },
 }
 
 /// The shape of a primitive and the parameter roles it reads.
@@ -1196,6 +1203,32 @@ pub(crate) fn build_bodies<'a>(
                     apply_tool(&mut bodies, &tool);
                     tools.push((f.index, tool));
                 }
+            }
+            FeatureGeometry::Loft {
+                sections,
+                operation,
+            } => {
+                let Some(profiles) = sections
+                    .iter()
+                    .map(|&(index, k)| {
+                        let (plane, profiles) = sketch(index)?;
+                        Some((plane, profiles.into_iter().nth(k)?))
+                    })
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    continue;
+                };
+                let Some(body) = crate::feature_bridge::loft_body(&profiles) else {
+                    continue;
+                };
+                let tool = Tool {
+                    body,
+                    padded: None,
+                    operation: *operation,
+                    source: None,
+                };
+                apply_tool(&mut bodies, &tool);
+                tools.push((f.index, tool));
             }
             FeatureGeometry::Revolve {
                 sketch: s,

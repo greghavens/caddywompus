@@ -106,6 +106,54 @@ fn profile_geometry(plane: &SketchPlane, profile: &ProfileLoop) -> ProfileGeomet
     }
 }
 
+/// Build one layer through the ordered sketch sections. Matching void loops
+/// form their own loft tools so a hollow profile retains its inner walls.
+pub(crate) fn loft_body(sections: &[(SketchPlane, SketchProfile)]) -> Option<BRepBody> {
+    use cw_brep::BooleanType;
+    use cw_features::extrude::FeatureOperations;
+    use cw_features::loft::{LoftFeatures, LoftSectionEntity};
+    let (_, first) = sections.first()?;
+    if sections.len() < 2
+        || sections
+            .iter()
+            .any(|(_, s)| s.voids.len() != first.voids.len())
+    {
+        return None;
+    }
+    let build = |inner: Option<usize>| {
+        let mut comp = Component::new();
+        let mut input = LoftFeatures::create_input(FeatureOperations::NewBodyFeatureOperation);
+        for (plane, profile) in sections {
+            let ring = match inner {
+                None => &profile.outer,
+                Some(i) => profile.voids.get(i)?,
+            };
+            let id = comp.add_profile(profile_geometry(plane, ring));
+            input
+                .loft_sections
+                .add(LoftSectionEntity::Profile(id))
+                .ok()?;
+        }
+        let feature = LoftFeatures::add(&mut comp, &input).ok()?;
+        let [body] = comp.result_bodies(feature) else {
+            return None;
+        };
+        comp.body_geometry(*body).cloned()
+    };
+    let mut result = build(None)?;
+    for i in 0..first.voids.len() {
+        let tool = build(Some(i))?;
+        TemporaryBRepManager::get()
+            .boolean_operation(
+                Some(&mut result),
+                Some(&tool),
+                BooleanType::Difference.to_raw(),
+            )
+            .ok()?;
+    }
+    Some(result)
+}
+
 /// The body a profile swept `angle` (rad) about an axis makes.
 pub(crate) fn revolve_body(
     plane: &SketchPlane,

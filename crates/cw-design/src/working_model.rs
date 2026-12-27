@@ -225,14 +225,23 @@ impl Design {
             } else {
                 continue;
             };
-            if let FeatureGeometry::Extrude { sketch, .. } | FeatureGeometry::Revolve { sketch, .. } =
-                &geometry
-                && let Some(g) = state.sketches.sketches.get(sketch)
-            {
-                layer
-                    .sketches
-                    .entry(*sketch)
-                    .or_insert_with(|| (g.frame.into(), profiles_of(&g.sketch)));
+            let mut capture_sketch = |sketch: u64| {
+                if let Some(g) = state.sketches.sketches.get(&sketch) {
+                    layer
+                        .sketches
+                        .entry(sketch)
+                        .or_insert_with(|| (g.frame.into(), profiles_of(&g.sketch)));
+                }
+            };
+            match &geometry {
+                FeatureGeometry::Extrude { sketch, .. }
+                | FeatureGeometry::Revolve { sketch, .. } => capture_sketch(*sketch),
+                FeatureGeometry::Loft { sections, .. } => {
+                    for &(sketch, _) in sections {
+                        capture_sketch(sketch);
+                    }
+                }
+                _ => {}
             }
             layer
                 .features

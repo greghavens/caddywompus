@@ -430,6 +430,57 @@ impl Design {
         })
     }
 
+    /// Loft through the selected sketch profiles in order, as a single undo step.
+    ///
+    /// # Errors
+    /// Rejects unavailable sections and combinations that cannot form a solid.
+    pub fn add_loft(
+        &mut self,
+        sections: &[(EntryKey, usize)],
+        operation: BodyOperation,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            let mut refs = Vec::with_capacity(sections.len());
+            let mut profiles = Vec::with_capacity(sections.len());
+            for &(key, profile) in sections {
+                let index = self.entry_index(key)?;
+                if !self
+                    .state
+                    .entries
+                    .iter()
+                    .take(self.state.marker)
+                    .any(|e| e.index == index && !e.suppressed)
+                {
+                    return Err(DesignError::bad_call("the loft sketch is unavailable"));
+                }
+                let sketch = self
+                    .state
+                    .sketches
+                    .sketches
+                    .get(&index)
+                    .ok_or_else(|| DesignError::bad_call("the sketch has no plane"))?;
+                let region = profiles_of(&sketch.sketch)
+                    .into_iter()
+                    .nth(profile)
+                    .ok_or_else(|| DesignError::bad_call("the profile does not exist"))?;
+                profiles.push((sketch.frame.into(), region));
+                refs.push((index, profile));
+            }
+            crate::feature_bridge::loft_body(&profiles)
+                .ok_or_else(|| DesignError::bad_call("the loft sections cannot form a solid"))?;
+            self.add_feature_with_geometry(
+                FeatureClass::Loft,
+                &[],
+                &[],
+                FeatureGeometry::Loft {
+                    sections: refs,
+                    operation,
+                },
+            )
+        })
+    }
+
     /// Adds a revolve of a sketch profile about an axis by an angle: one undo step.
     ///
     /// # Errors
@@ -1013,5 +1064,47 @@ mod imported_body_tests {
             restored.solid_bodies()[0].bounding_box(),
             body.bounding_box()
         );
+    }
+}
+
+#[cfg(test)]
+mod loft_tests {
+    use super::*;
+
+    #[test]
+    fn loft_replays_ordered_sketch_sections_and_survives_archive() -> DesignResult<()> {
+        let mut d = Design::new_parametric();
+        let mut sections = Vec::new();
+        for (z, r) in [(0., 2.), (3., 1.)] {
+            let sketch = d.add_sketch_on_frame(
+                None,
+                SketchPlane {
+                    origin: [0., 0., z],
+                    ..SketchPlane::XY
+                },
+            )?;
+            d.add_sketch_two_point_rectangle(sketch, [-r, -r], [r, r])?;
+            sections.push((sketch, 0));
+        }
+        let before = d.timeline_count()?;
+        assert!(d.add_loft(&sections[..1], BodyOperation::NewBody).is_err());
+        assert_eq!(d.timeline_count()?, before);
+        let id = d.add_loft(&sections, BodyOperation::NewBody)?;
+        let check = |d: &Design| {
+            let solids = d.solid_bodies();
+            assert_eq!(solids.len(), 1);
+            assert!((solids[0].volume(1e-6).unwrap() - 28.).abs() < 1e-6);
+        };
+        check(&d);
+        assert_eq!(d.feature_bodies(id)?.len(), 1);
+        assert!(d.undo()?);
+        assert!(d.solid_bodies().is_empty());
+        assert!(d.redo()?);
+        check(&d);
+        let bytes = crate::document::export_f3d_bytes(&d)?;
+        check(&crate::document::import_f3d_bytes(&bytes)?);
+        let model = d.create_working_model(d.root_component_key())?;
+        check(&model);
+        Ok(())
     }
 }
