@@ -85,6 +85,21 @@ pub enum SketchCurveInput {
         /// The position.
         position: [f64; 3],
     },
+    /// Circle with the given diameter endpoints.
+    TwoPointCircle {
+        /// Opposite points on the circumference.
+        points: [[f64; 3]; 2],
+    },
+    /// Circle passing through three non-collinear points.
+    ThreePointCircle {
+        /// The three circumference points.
+        points: [[f64; 3]; 3],
+    },
+    /// Arc passing through a point between its endpoints.
+    ThreePointArc {
+        /// Start, intermediate and end points in traversal order.
+        points: [[f64; 3]; 3],
+    },
 }
 
 /// A sketch edit on curves by creation index; picked points are in sketch space (cm).
@@ -194,6 +209,19 @@ impl SketchGeometry {
                 .add_line_by_two_points(
                     Some(PointArg::Raw(p3(*start))),
                     Some(PointArg::Raw(p3(*end))),
+                )
+                .map(drop),
+            SketchCurveInput::TwoPointCircle { points } => s
+                .add_two_point_circle(p3(points[0]), p3(points[1]))
+                .map(drop),
+            SketchCurveInput::ThreePointCircle { points } => s
+                .add_three_point_circle(p3(points[0]), p3(points[1]), p3(points[2]))
+                .map(drop),
+            SketchCurveInput::ThreePointArc { points } => s
+                .add_three_point_arc(
+                    PointArg::Raw(p3(points[0])),
+                    p3(points[1]),
+                    PointArg::Raw(p3(points[2])),
                 )
                 .map(drop),
             SketchCurveInput::ArcCenterStartEnd { center, start, end } => s
