@@ -106,7 +106,7 @@ impl Item {
     }
     pub(super) fn live(self, d: &Design) -> bool {
         match self {
-            Axis(k,_)
+            Axis(k, _)
             | Plane(k, _)
             | Planes(k)
             | Sketches(k)
@@ -184,7 +184,7 @@ fn objects(d: &Design, s: Item) -> DesignResult<Vec<Item>> {
             .collect(),
         Revolves(c) | Extrudes(c) | Lofts(c) | Pipes(c) | Sweeps(c) => {
             let (class, wrap): (cw_features::FeatureClass, fn(EntryKey) -> Item) = match s {
-                Revolves(_) => (cw_features::FeatureClass::Revolve,Revolve),
+                Revolves(_) => (cw_features::FeatureClass::Revolve, Revolve),
                 Pipes(_) => (cw_features::FeatureClass::Pipe, Pipe),
                 Sweeps(_) => (cw_features::FeatureClass::Sweep, Sweep),
                 Lofts(_) => (cw_features::FeatureClass::Loft, Loft),
@@ -729,9 +729,15 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
         .find(|c| c.class_type == "cw::fusion::Component")
         .unwrap();
     c.members.extend([
-        prop("xConstructionAxis","cw.fusion.ConstructionAxis",|o|revolve::axis(o,OriginItem::"Axis)),
-        prop("yConstructionAxis","cw.fusion.ConstructionAxis",|o|revolve::axis(o,OriginItem::YAxis)),
-        prop("zConstructionAxis","cw.fusion.ConstructionAxis",|o|revolve::axis(o,OriginItem::ZAxis)),
+        prop("xConstructionAxis", "cw.fusion.ConstructionAxis", |o| {
+            revolve::axis(o, OriginItem::XAxis)
+        }),
+        prop("yConstructionAxis", "cw.fusion.ConstructionAxis", |o| {
+            revolve::axis(o, OriginItem::YAxis)
+        }),
+        prop("zConstructionAxis", "cw.fusion.ConstructionAxis", |o| {
+            revolve::axis(o, OriginItem::ZAxis)
+        }),
         prop("constructionPlanes", "cw.fusion.ConstructionPlanes", |o| {
             with(o, |d, t| {
                 let T::Component(c) = t else { unreachable!() };
@@ -915,9 +921,12 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
                         Ok(item(d, Lofts(c)))
                     })
                 }),
-                prop("revolveFeatures","cw.fusion.RevolveFeatures",|o|on(o,|d,s|{
-                    let Features(c)=s else{unreachable!()};Ok(item(d,Revolves(c)))
-                })),
+                prop("revolveFeatures", "cw.fusion.RevolveFeatures", |o| {
+                    on(o, |d, s| {
+                        let Features(c) = s else { unreachable!() };
+                        Ok(item(d, Revolves(c)))
+                    })
+                }),
                 prop("extrudeFeatures", "cw.fusion.ExtrudeFeatures", |o| {
                     on(o, |d, s| {
                         let Features(c) = s else { unreachable!() };
