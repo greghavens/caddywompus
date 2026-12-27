@@ -701,6 +701,24 @@ impl Design {
         })
     }
 
+    /// Resolve the current origin and direction of a straight sketch line in model space.
+    ///
+    /// # Errors
+    /// Rejects a missing line, a rolled back sketch or a degenerate direction.
+    pub fn sketch_line_axis(
+        &self,
+        key: EntryKey,
+        index: usize,
+    ) -> DesignResult<([f64; 3], [f64; 3])> {
+        api(|| {
+            let reference = (self.section_sketch(key)?, index);
+            self.state
+                .path_segments(&[reference])
+                .and_then(|list| list.first()?.line_axis())
+                .ok_or_else(|| DesignError::bad_call("expected a straight sketch line"))
+        })
+    }
+
     /// Adds a revolve of a sketch profile about an axis by an angle: one undo step.
     ///
     /// # Errors
@@ -744,14 +762,8 @@ impl Design {
             let (origin, axis, line) = match reference {
                 RevolveAxisInput::Fixed(origin, axis) => (origin, axis, None),
                 RevolveAxisInput::Line(key, i) => {
-                    let id = (self.section_sketch(key)?, i);
-                    let (start, direction) = self
-                        .state
-                        .path_segments(&[id])
-                        .and_then(|list| list.first()?.line_axis())
-                        .ok_or_else(|| {
-                            DesignError::bad_call("the revolve axis needs a live straight line")
-                        })?;
+                    let id = (self.entry_index(key)?, i);
+                    let (start, direction) = self.sketch_line_axis(key, i)?;
                     (start, direction, Some(id))
                 }
             };
@@ -1379,7 +1391,7 @@ mod loft_tests {
         assert!(d.solid_bodies().is_empty());
         assert!(d.undo()?);
         check(&d, 7.5 * PI);
-        let reopened = Design::from_history(d.seed().clone(), d.history().to_vec())?;
+        let reopened = Design::from_history(*d.seed(), d.history().to_vec())?;
         check(&reopened, 7.5 * PI);
         Ok(())
     }

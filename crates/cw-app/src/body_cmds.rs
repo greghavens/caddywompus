@@ -5,7 +5,8 @@ use cw_design::geometry::{BodyOperation, PipeSection};
 use eframe::egui;
 
 use crate::shell::Shell;
-use crate::viewport::{Shape, Source};
+use crate::viewport::Source;
+use cw_design::RevolveAxisInput;
 
 /// The commands this module runs.
 pub const IDS: [&str; 8] = [
@@ -212,22 +213,19 @@ impl Shell {
         true
     }
 
-    /// The selected axis: a construction axis, a straight body edge or a sketch line.
-    fn picked_axis(&self) -> Option<([f64; 3], [f64; 3])> {
-        if let Some(a) = self.selected_axis() {
-            return Some(a);
+    /// Keep the sketch reference so a timeline rebuild follows its axis.
+    fn picked_axis(&self) -> Option<RevolveAxisInput> {
+        if let Some((o, v)) = self.selected_axis() {
+            return Some(RevolveAxisInput::Fixed(o, v));
         }
-        let doc = self.app.documents.active()?;
-        let prims = crate::modeling::sketch_scene(doc.design());
-        doc.selection.iter().find_map(|s| {
-            prims
-                .iter()
-                .find_map(|p| match (&p.source, &p.shape, &p.entity) {
-                    (Source::Sketch(_), Shape::Line(a, b), Some(e)) if e.id() == s.entity.id() => {
-                        Some(([a.x, a.y, a.z], [b.x - a.x, b.y - a.y, b.z - a.z]))
-                    }
-                    _ => None,
-                })
+        let design = self.app.documents.active()?.design();
+        self.selected_sketch_path().into_iter().find_map(|(k, i)| {
+            let curve = design
+                .sketch_curves(k)
+                .ok()?
+                .into_iter()
+                .find(|c| c.1 == i)?;
+            (curve.2 == cw_sketch::CurveKind::Line).then_some(RevolveAxisInput::Line(k, i))
         })
     }
 
@@ -561,10 +559,10 @@ impl Shell {
                 if profiles.is_empty() {
                     return Err("Select a profile".to_owned());
                 }
-                let (o, d) = axis.ok_or_else(|| "Select an axis".to_owned())?;
+                let reference = axis.ok_or_else(|| "Select an axis".to_owned())?;
                 for (sketch, i) in profiles {
                     design
-                        .add_revolve(sketch, i, o, d, &with_deg(angle), *operation)
+                        .add_revolve_about(sketch, i, reference, &with_deg(angle), None, *operation)
                         .map_err(message)?;
                 }
                 Ok(())
@@ -609,7 +607,13 @@ impl Shell {
                         let a = design
                             .evaluate_expression(&with_deg(angle), "rad")
                             .map_err(message)?;
-                        let (o, d) = axis.unwrap_or(([0.0; 3], [0.0, 0.0, 1.0]));
+                        let (o, d) = match axis {
+                            Some(RevolveAxisInput::Fixed(o, v)) => (o, v),
+                            Some(RevolveAxisInput::Line(k, i)) => {
+                                design.sketch_line_axis(k, i).map_err(message)?
+                            }
+                            None => ([0.; 3], [0., 0., 1.]),
+                        };
                         rotation(o, d, a).ok_or_else(|| "the axis has no direction".to_owned())?
                     }
                 };
@@ -636,6 +640,34 @@ mod tests {
     use super::*;
     use crate::{app::Application, selection::Selection};
     use cw_design::geometry::SketchPlane;
+    #[test]
+    fn revolve_keeps_the_axis_selected_in_the_canvas() {
+        let mut shell = Shell::new(Application::start(None));
+        let doc = shell.app.documents.active_mut().unwrap();
+        let d = doc.design_mut();
+        let base = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        d.add_sketch_two_point_rectangle(base, [1., 0.], [2., 3.])
+            .unwrap();
+        let rail = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        d.add_sketch_line(rail, [0.; 3], [0., 4., 0.]).unwrap();
+        for prim in crate::modeling::sketch_scene(doc.design()) {
+            if matches!(prim.source,Source::Sketch(k) if k==rail)
+                || matches!(prim.source,Source::Profile(k,0) if k==base)
+            {
+                doc.selection
+                    .add(Selection::new(prim.entity.unwrap(), None));
+            }
+        }
+        assert!(shell.run_body_command("Revolve"));
+        let dialog = shell.body_dialog.take().unwrap();
+        shell.apply_body_dialog(&dialog).unwrap();
+        let d = shell.app.documents.active_mut().unwrap().design_mut();
+        let volume = d.solid_bodies()[0].volume(1e-6).unwrap();
+        assert!((volume - 9. * std::f64::consts::PI).abs() < 1e-6);
+        d.delete_sketch_curves(rail, &[0]).unwrap();
+        assert!(d.solid_bodies().is_empty());
+    }
+
     #[test]
     fn sweep_and_pipe_use_selected_path_curves() {
         for id in ["Sweep", "PrimitivePipe"] {

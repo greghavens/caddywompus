@@ -1400,7 +1400,7 @@ mod tests {
         assert!(d.undo().unwrap());
         assert!((measure(&d, k) - 2.).abs() < 1e-9);
         assert!(d.redo().unwrap());
-        let loaded = Design::from_history(d.seed().clone(), d.history().to_vec()).unwrap();
+        let loaded = Design::from_history(*d.seed(), d.history().to_vec()).unwrap();
         let key = loaded
             .component_entries(loaded.root_component_key())
             .unwrap()[0];
