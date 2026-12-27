@@ -460,6 +460,65 @@ impl Design {
         Ok(index)
     }
 
+    /// Collect a chain from one sketch curve. Extend each end while
+    /// exactly one other non-construction segment meets it. At a branch
+    /// the selected path stops so another branch can be chosen explicitly.
+    ///
+    /// # Errors
+    /// Rejects an unavailable, deleted or unsupported starting curve.
+    pub fn sketch_path(
+        &self,
+        sketch: EntryKey,
+        seed: usize,
+        chain: bool,
+    ) -> DesignResult<Vec<usize>> {
+        api(|| {
+            let key = self.section_sketch(sketch)?;
+            let g = &self.state.sketches.sketches[&key];
+            let mut candidates = std::collections::BTreeMap::new();
+            for (_, i, _, construction) in self.sketch_curves(sketch)? {
+                if (i == seed || chain && !construction)
+                    && let Some(seg) = crate::geometry::path_segment(g, i)
+                {
+                    candidates.insert(i, seg.endpoints());
+                }
+            }
+            let (mut head, mut tail) = candidates
+                .remove(&seed)
+                .ok_or_else(|| DesignError::bad_call("invalid path seed"))?;
+            let mut path = std::collections::VecDeque::from([seed]);
+            for front in [false, true] {
+                while (head - tail).length() > 1e-6 {
+                    let p = if front { head } else { tail };
+                    let mut next = candidates.iter().filter_map(|(&id, &(a, b))| {
+                        if (p - a).length() < 1e-6 {
+                            Some((id, b))
+                        } else if (p - b).length() < 1e-6 {
+                            Some((id, a))
+                        } else {
+                            None
+                        }
+                    });
+                    let Some((id, new_end)) = next.next() else {
+                        break;
+                    };
+                    if next.next().is_some() {
+                        break;
+                    }
+                    candidates.remove(&id);
+                    if front {
+                        head = new_end;
+                        path.push_front(id);
+                    } else {
+                        tail = new_end;
+                        path.push_back(id);
+                    }
+                }
+            }
+            Ok(path.into())
+        })
+    }
+
     fn add_path_solid(
         &mut self,
         path: &[(EntryKey, usize)],
@@ -1304,6 +1363,24 @@ mod loft_tests {
         Ok(())
     }
 
+    #[test]
+    fn chain_selection_stops_at_branches_and_respects_creation_indices() -> DesignResult<()> {
+        let mut d = Design::new_parametric();
+        let sk = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        for (a, b) in [(3., 2.), (1., 2.), (0., 1.), (3., 4.)] {
+            d.add_sketch_line(sk, [a, 0., 0.], [b, 0., 0.])?;
+        }
+        assert_eq!(d.sketch_path(sk, 1, true)?, [2, 1, 0, 3]);
+        assert_eq!(d.sketch_path(sk, 1, false)?, [1]);
+        d.add_sketch_line(sk, [3., 0., 0.], [3., 1., 0.])?;
+        assert_eq!(d.sketch_path(sk, 1, true)?, [2, 1, 0]);
+        d.set_sketch_curve_construction(sk, 4, true)?;
+        assert_eq!(d.sketch_path(sk, 1, true)?, [2, 1, 0, 3]);
+        d.delete_sketch_curves(sk, &[0])?;
+        assert_eq!(d.sketch_path(sk, 1, true)?, [2, 1]);
+        assert!(d.sketch_path(sk, 0, true).is_err());
+        Ok(())
+    }
     #[test]
     fn pipe_distance_parameters_trim_from_either_side_of_a_closed_path() -> DesignResult<()> {
         use crate::geometry::PipeSection;
