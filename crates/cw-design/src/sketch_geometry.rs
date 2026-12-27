@@ -191,6 +191,13 @@ pub enum SketchOp {
         /// The feature operation (API value).
         operation: i32,
     },
+    /// Add one independent sketch point.
+    Point {
+        /// Owner sketch entry.
+        sketch: u64,
+        /// Position in sketch coordinates.
+        position: [f64; 3],
+    },
 }
 
 /// The geometry of one sketch entry.
@@ -489,6 +496,12 @@ impl State {
                         .map_err(|e| sketch_failure(&e))?;
                 }
                 g.dimensions.push((made.id(), param));
+            }
+            SketchOp::Point { sketch, position } => {
+                self.sketch_geometry_mut(*sketch)?
+                    .sketch
+                    .add_point(Some(p3(*position)))
+                    .map_err(|e| sketch_failure(&e))?;
             }
             SketchOp::Curve { sketch, curve } => {
                 self.sketch_geometry_mut(*sketch)?
@@ -947,6 +960,31 @@ impl Design {
                 id: u32::try_from(id).unwrap_or(u32::MAX),
                 curve: geometry,
             }))
+        })
+    }
+
+    /// Add an independent point in sketch space as a single undo step.
+    pub fn add_sketch_point(
+        &mut self,
+        sketch: EntryKey,
+        position: [f64; 3],
+    ) -> DesignResult<EntityId> {
+        api(|| {
+            let (index, _) = self.placed_sketch(sketch)?;
+            self.sketch_op(
+                "add sketch point",
+                SketchOp::Point {
+                    sketch: index,
+                    position,
+                },
+            )?;
+            self.placed_sketch(sketch)?
+                .1
+                .sketch
+                .iter()
+                .next_back()
+                .map(SketchEntity::id)
+                .ok_or_else(|| DesignError::internal("missing sketch point"))
         })
     }
 
