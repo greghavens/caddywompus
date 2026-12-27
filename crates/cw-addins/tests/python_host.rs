@@ -184,6 +184,19 @@ assert through.deleteMe()
 diameter = c.sketchCircles.addByTwoPoints(pt(-1,0,0),pt(1,0,0))
 circ = c.sketchCircles.addByThreePoints(pt(),pt(2,0,0),pt(1,1,0))
 assert c.sketchCircles.count == 2 and diameter.deleteMe() and circ.deleteMe()
+assert arc.startSketchPoint.geometry.x == 3
+assert abs(arc.endSketchPoint.geometry.x + 3) < 1e-10
+assert arc.centerSketchPoint.geometry.distanceTo(pt()) < 1e-10
+assert bends.originPoint.isReference and bends.originPoint.isFixed
+pts = bends.sketchPoints
+joint = pts.add(pt(0,0,0))
+oldCount = pts.count
+edge = c.sketchLines.addByTwoPoints(joint,pt(0,3,0))
+ring = c.sketchCircles.addByCenterRadius(edge.endSketchPoint,0.75)
+assert pts.count == oldCount + 1
+assert ring.centerSketchPoint.geometry.y == 3 and edge.startSketchPoint.geometry.x == 0
+assert ring.deleteMe() and edge.deleteMe()
+assert pts.count == oldCount and joint.isValid
 l1 = c.sketchLines.addByTwoPoints(pt(),pt(2,0,0))
 l2 = c.sketchLines.addByTwoPoints(pt(),pt(0,2,0))
 corner = c.sketchArcs.addFillet(l1,pt(1,0,0),l2,pt(0,1,0),0.25)

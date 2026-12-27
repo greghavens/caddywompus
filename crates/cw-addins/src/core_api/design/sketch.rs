@@ -7,6 +7,7 @@ use crate::core_api::geometry::{Geometry, arg, wrap};
 use crate::dispatch::VectorValue;
 use cw_design::geometry::BodyOperation;
 use cw_design::{construction::OriginItem, sketch_edits::SketchCurveInput, types::EntryKind};
+use cw_design::{sketch_edits::SketchPointInput, sketch_geometry::SketchPointRef};
 use cw_math::Point3;
 use cw_sketch::CurveKind;
 
@@ -16,6 +17,8 @@ pub(super) enum Item {
     Planes(ComponentKey),
     Sketches(ComponentKey),
     Sketch(EntryKey),
+    Points(EntryKey),
+    Point(EntryKey, usize),
     Curves(EntryKey, Option<CurveKind>),
     Curve(EntryKey, usize, CurveKind),
     Profiles(EntryKey),
@@ -35,6 +38,8 @@ use Item::*;
 const SKETCH: &str = "cw::fusion::Sketch";
 const PLANE: &str = "cw::fusion::ConstructionPlane";
 const PROFILE: &str = "cw::fusion::Profile";
+const POINT: &str = "cw::fusion::SketchPoint";
+const POINTS: &str = "cw::fusion::SketchPoints";
 const LINE: &str = "cw::fusion::SketchLine";
 const ARC: &str = "cw::fusion::SketchArc";
 const ARCS: &str = "cw::fusion::SketchArcs";
@@ -54,6 +59,8 @@ impl Item {
             Planes(_) => "cw::fusion::ConstructionPlanes",
             Sketches(_) => "cw::fusion::Sketches",
             Sketch(_) => SKETCH,
+            Points(_) => POINTS,
+            Point(..) => POINT,
             Curves(_, Some(CurveKind::Line)) => LINES,
             Curves(_, Some(CurveKind::Circle)) => CIRCLES,
             Curves(_, Some(CurveKind::Arc)) => ARCS,
@@ -92,7 +99,9 @@ impl Item {
             | Extrudes(k) => d.component_name(k).is_ok(),
             Curve(k, id, _) => curve(d, k, id).is_ok(),
             Profile(k, i) => d.sketch_profile_count(k).is_ok_and(|n| i < n),
+            Point(k, id) => d.sketch_point(k, id).is_ok(),
             Sketch(k)
+            | Points(k)
             | Curves(k, _)
             | Profiles(k)
             | Extrude(k)
@@ -160,6 +169,11 @@ fn objects(d: &Design, s: Item) -> DesignResult<Vec<Item>> {
                 .map(wrap)
                 .collect()
         }
+        Points(k) => d
+            .sketch_point_ids(k)?
+            .into_iter()
+            .map(|id| Point(k, id))
+            .collect(),
         Curves(k, filter) => d
             .sketch_curves(k)?
             .into_iter()
@@ -245,6 +259,105 @@ fn subset(o: &ObjRef, kind: CurveKind) -> BindingResult<ApiValue> {
         let Curves(k, _) = s else { unreachable!() };
         Ok(item(d, Curves(k, Some(kind))))
     })
+}
+
+fn point_input(a: &ApiValue, sketch: EntryKey) -> BindingResult<SketchPointInput> {
+    if a.as_object().is_some_and(|o| o.object_type() == POINT) {
+        let Point(owner, id) = input(a)? else {
+            return Err(invalid());
+        };
+        if owner != sketch {
+            return Err(BindingError::Runtime(
+                "point belongs to another sketch".into(),
+            ));
+        }
+        Ok(SketchPointInput::Existing(id))
+    } else {
+        Ok(SketchPointInput::Position(point_arg(a)?))
+    }
+}
+
+fn defining_point(o: &ObjRef, reference: fn(usize) -> SketchPointRef) -> BindingResult<ApiValue> {
+    on(o, |d, s| {
+        let Curve(k, id, _) = s else { unreachable!() };
+        let index = curve(d, k, id)?.0;
+        Ok(item(d, Point(k, d.sketch_point_id(k, reference(index))?)))
+    })
+}
+
+fn endpoints() -> Vec<MemberDef> {
+    vec![
+        prop("startSketchPoint", "cw.fusion.SketchPoint", |o| {
+            defining_point(o, SketchPointRef::Start)
+        }),
+        prop("endSketchPoint", "cw.fusion.SketchPoint", |o| {
+            defining_point(o, SketchPointRef::End)
+        }),
+    ]
+}
+
+fn center_member() -> MemberDef {
+    prop("centerSketchPoint", "cw.fusion.SketchPoint", |o| {
+        defining_point(o, SketchPointRef::Center)
+    })
+}
+
+fn point_classes() -> [ClassDef; 2] {
+    let mut points = collection_members("cw.fusion.SketchPoint");
+    points.push(method(
+        "add",
+        vec![point("point")],
+        "cw.fusion.SketchPoint",
+        |o, a| {
+            let p = point_arg(&a[0])?;
+            on(o, |d, s| {
+                let Points(k) = s else { unreachable!() };
+                let id = d.add_sketch_point(k, p)?;
+                Ok(item(d, Point(k, id)))
+            })
+        },
+    ));
+    [
+        class(POINTS, Some(BASE), points),
+        class(
+            POINT,
+            Some(BASE),
+            vec![
+                prop("parentSketch", "cw.fusion.Sketch", |o| {
+                    on(o, |d, s| {
+                        let Point(k, _) = s else { unreachable!() };
+                        Ok(item(d, Sketch(k)))
+                    })
+                }),
+                prop("geometry", "cw.core.Point3D", |o| {
+                    on(o, |d, s| {
+                        let Point(k, id) = s else { unreachable!() };
+                        Ok(wrap(d.sketch_point(k, id)?.geometry()))
+                    })
+                }),
+                prop("worldGeometry", "cw.core.Point3D", |o| {
+                    on(o, |d, s| {
+                        let Point(k, id) = s else { unreachable!() };
+                        let p = d.sketch_point(k, id)?.geometry();
+                        let [x, y, z] = d.sketch_to_model(k, p.as_array())?;
+                        Ok(wrap(Point3::new(x, y, z)))
+                    })
+                }),
+                prop("isFixed", "bool", |o| {
+                    on(o, |d, s| {
+                        let Point(k, id) = s else { unreachable!() };
+                        Ok(ApiValue::Bool(d.sketch_point(k, id)?.is_fixed()))
+                    })
+                }),
+                prop("isReference", "bool", |o| {
+                    on(o, |d, s| {
+                        let Point(k, id) = s else { unreachable!() };
+                        Ok(ApiValue::Bool(d.sketch_point(k, id)?.is_reference()))
+                    })
+                }),
+            ],
+        ),
+    ]
 }
 
 fn curves() -> Vec<ClassDef> {
@@ -397,13 +510,27 @@ fn curves() -> Vec<ClassDef> {
     lines.extend([
         method(
             "addByTwoPoints",
-            vec![point("startPoint"), point("endPoint")],
+            vec![
+                Param::new("startPoint", object(BASE)),
+                Param::new("endPoint", object(BASE)),
+            ],
             "cw.fusion.SketchLine",
             |o, a| {
-                let (start, end) = (point_arg(&a[0])?, point_arg(&a[1])?);
-                on(o, |d, s| {
-                    let Curves(k, _) = s else { unreachable!() };
-                    let i = d.add_sketch_line(k, start, end)?;
+                let Curves(k, _) = input(&ApiValue::Object(o.clone()))? else {
+                    unreachable!()
+                };
+                let points = [point_input(&a[0], k)?, point_input(&a[1], k)?];
+                on(o, |d, _| {
+                    let i = match points {
+                        [SketchPointInput::Position(p), SketchPointInput::Position(q)] => {
+                            d.add_sketch_line(k, p, q)?
+                        }
+                        _ => d.add_sketch_curve_inputs(
+                            k,
+                            &[SketchCurveInput::SharedLine { points }],
+                            "create sketch line",
+                        )?,
+                    };
                     create_curve(d, k, i)
                 })
             },
@@ -424,13 +551,26 @@ fn curves() -> Vec<ClassDef> {
     let mut circles = collection_members("cw.fusion.SketchCircle");
     circles.push(method(
         "addByCenterRadius",
-        vec![point("centerPoint"), Param::new("radius", ParamType::Float)],
+        vec![
+            Param::new("centerPoint", object(BASE)),
+            Param::new("radius", ParamType::Float),
+        ],
         "cw.fusion.SketchCircle",
         |o, a| {
-            let center = point_arg(&a[0])?;
-            on(o, |d, s| {
-                let Curves(k, _) = s else { unreachable!() };
-                let i = d.add_sketch_circle(k, center, a[1].as_float())?;
+            let Curves(k, _) = input(&ApiValue::Object(o.clone()))? else {
+                unreachable!()
+            };
+            let center = point_input(&a[0], k)?;
+            let radius = a[1].as_float();
+            on(o, |d, _| {
+                let i = match center {
+                    SketchPointInput::Position(p) => d.add_sketch_circle(k, p, radius)?,
+                    SketchPointInput::Existing(center) => d.add_sketch_curve_inputs(
+                        k,
+                        &[SketchCurveInput::SharedCircle { center, radius }],
+                        "create sketch circle",
+                    )?,
+                };
                 create_curve(d, k, i)
             })
         },
@@ -506,11 +646,15 @@ fn curves() -> Vec<ClassDef> {
                 }),
             ],
         ),
-        class(ARC, Some(CURVE), vec![]),
-        class(ELLIPSE, Some(CURVE), vec![]),
+        class(ARC, Some(CURVE), {
+            let mut members = endpoints();
+            members.push(center_member());
+            members
+        }),
+        class(ELLIPSE, Some(CURVE), vec![center_member()]),
         class(CONIC, Some(CURVE), vec![]),
-        class(LINE, Some(CURVE), vec![]),
-        class(CIRCLE, Some(CURVE), vec![]),
+        class(LINE, Some(CURVE), endpoints()),
+        class(CIRCLE, Some(CURVE), vec![center_member()]),
     ]
 }
 fn entry_name() -> MemberDef {
@@ -616,6 +760,7 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
     classes.extend(paths::classes());
     classes.extend(loft::classes());
     classes.extend(planes::classes());
+    classes.extend(point_classes());
     classes.extend(curves());
     classes.extend([
         class(
@@ -632,6 +777,21 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
             Some(BASE),
             vec![
                 entry_name(),
+                prop("originPoint", "cw.fusion.SketchPoint", |o| {
+                    on(o, |d, s| {
+                        let Sketch(k) = s else { unreachable!() };
+                        Ok(item(
+                            d,
+                            Point(k, d.sketch_point_id(k, SketchPointRef::Origin)?),
+                        ))
+                    })
+                }),
+                prop("sketchPoints", "cw.fusion.SketchPoints", |o| {
+                    on(o, |d, s| {
+                        let Sketch(k) = s else { unreachable!() };
+                        Ok(item(d, Points(k)))
+                    })
+                }),
                 prop("sketchCurves", "cw.fusion.SketchCurves", |o| {
                     on(o, |d, s| {
                         let Sketch(k) = s else { unreachable!() };
