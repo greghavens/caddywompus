@@ -8,7 +8,8 @@ use crate::shell::Shell;
 use crate::viewport::{Shape, Source};
 
 /// The commands this module runs.
-pub const IDS: [&str; 5] = [
+pub const IDS: [&str; 6] = [
+    "SolidLoft",
     "Revolve",
     "FusionShellBodyCommand",
     "FusionMoveCommand",
@@ -28,6 +29,11 @@ pub enum MoveType {
 /// An open body command.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BodyDialog {
+    /// Loft through the active profile selection in pick order.
+    Loft {
+        /// The body operation.
+        operation: BodyOperation,
+    },
     /// Revolve.
     Revolve {
         /// The Angle field.
@@ -67,6 +73,23 @@ fn operation_label(op: BodyOperation) -> &'static str {
     }
 }
 
+fn operation_row(ui: &mut egui::Ui, id: &str, operation: &mut BodyOperation) {
+    ui.label("Operation");
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(operation_label(*operation))
+        .show_ui(ui, |ui| {
+            for op in [
+                BodyOperation::Join,
+                BodyOperation::Cut,
+                BodyOperation::Intersect,
+                BodyOperation::NewBody,
+            ] {
+                ui.selectable_value(operation, op, operation_label(op));
+            }
+        });
+    ui.end_row();
+}
+
 /// The row-major transform turning `angle` (rad) about the axis through `o` along `d`.
 fn rotation(o: [f64; 3], d: [f64; 3], angle: f64) -> Option<[f64; 16]> {
     let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
@@ -99,19 +122,24 @@ impl Shell {
             return false;
         }
         match id {
-            "Revolve" => {
+            "Revolve" | "SolidLoft" => {
                 let has_bodies = self
                     .app
                     .documents
                     .active()
                     .is_some_and(|d| !d.design().solid_bodies().is_empty());
-                self.body_dialog = Some(BodyDialog::Revolve {
-                    angle: "360 deg".to_owned(),
-                    operation: if has_bodies {
-                        BodyOperation::Join
-                    } else {
-                        BodyOperation::NewBody
-                    },
+                let operation = if has_bodies {
+                    BodyOperation::Join
+                } else {
+                    BodyOperation::NewBody
+                };
+                self.body_dialog = Some(if id == "SolidLoft" {
+                    BodyDialog::Loft { operation }
+                } else {
+                    BodyDialog::Revolve {
+                        angle: "360 deg".to_owned(),
+                        operation,
+                    }
                 });
             }
             "FusionShellBodyCommand" => {
@@ -208,6 +236,7 @@ impl Shell {
             return;
         };
         let id = match dialog {
+            BodyDialog::Loft { .. } => "SolidLoft",
             BodyDialog::Revolve { .. } => "Revolve",
             BodyDialog::Shell { .. } => "FusionShellBodyCommand",
             BodyDialog::Move { .. } => "FusionMoveCommand",
@@ -251,20 +280,13 @@ impl Shell {
                             ui.label("Angle");
                             ui.text_edit_singleline(angle);
                             ui.end_row();
-                            ui.label("Operation");
-                            egui::ComboBox::from_id_salt("revolve-op")
-                                .selected_text(operation_label(*operation))
-                                .show_ui(ui, |ui| {
-                                    for op in [
-                                        BodyOperation::Join,
-                                        BodyOperation::Cut,
-                                        BodyOperation::Intersect,
-                                        BodyOperation::NewBody,
-                                    ] {
-                                        ui.selectable_value(operation, op, operation_label(op));
-                                    }
-                                });
+                            operation_row(ui, id, operation);
+                        }
+                        BodyDialog::Loft { operation } => {
+                            ui.label("Profiles");
+                            ui.label(picked(profiles));
                             ui.end_row();
+                            operation_row(ui, id, operation);
                         }
                         BodyDialog::Shell { thickness } => {
                             ui.label("Faces/Body");
@@ -391,6 +413,10 @@ impl Shell {
         let design = doc.design_mut();
         let message = |e: cw_design::DesignError| e.message().to_owned();
         match dialog {
+            BodyDialog::Loft { operation } => design
+                .add_loft(&profiles, *operation)
+                .map(|_| ())
+                .map_err(message),
             BodyDialog::Revolve { angle, operation } => {
                 if profiles.is_empty() {
                     return Err("Select a profile".to_owned());
@@ -462,5 +488,46 @@ impl Shell {
                     .map_err(message)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{app::Application, selection::Selection};
+    use cw_design::geometry::SketchPlane;
+    #[test]
+    fn loft_consumes_selected_profiles_in_one_undo_step() {
+        let mut shell = Shell::new(Application::start(None));
+        let doc = shell.app.documents.active_mut().unwrap();
+        for z in [0., 2.] {
+            let d = doc.design_mut();
+            let key = d
+                .add_sketch_on_frame(
+                    None,
+                    SketchPlane {
+                        origin: [0., 0., z],
+                        ..SketchPlane::XY
+                    },
+                )
+                .unwrap();
+            d.add_sketch_two_point_rectangle(key, [-1., -1.], [1., 1.])
+                .unwrap();
+            let entity = crate::modeling::sketch_scene(d)
+                .into_iter()
+                .find(|p| matches!(p.source,Source::Profile(k,0) if k==key))
+                .unwrap()
+                .entity
+                .unwrap();
+            doc.selection.add(Selection::new(entity, None));
+        }
+        assert!(shell.is_available("SolidLoft"));
+        assert!(shell.run_body_command("SolidLoft"));
+        let dialog = shell.body_dialog.take().unwrap();
+        shell.apply_body_dialog(&dialog).unwrap();
+        let d = shell.app.documents.active_mut().unwrap().design_mut();
+        assert!((d.solid_bodies()[0].volume(1e-6).unwrap() - 8.).abs() < 1e-6);
+        d.undo().unwrap();
+        assert!(d.solid_bodies().is_empty());
     }
 }
