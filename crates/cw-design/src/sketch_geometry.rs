@@ -69,6 +69,17 @@ pub enum SketchConstraint {
     PerpendicularToCurve(usize, usize),
 }
 
+/// Direction of a point-to-point distance in the sketch frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SketchDistanceAxis {
+    /// Measure along the segment.
+    Aligned,
+    /// Measure along sketch X.
+    Horizontal,
+    /// Measure along sketch Y.
+    Vertical,
+}
+
 /// A driving dimension, with its text position in sketch space.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum SketchDimensionInput {
@@ -87,6 +98,47 @@ pub enum SketchDimensionInput {
         /// The circle or arc.
         curve: usize,
         /// The text position.
+        text: [f64; 3],
+    },
+    /// Distance between two sketch points.
+    Distance {
+        /// The points measured.
+        points: [SketchPointRef; 2],
+        /// The direction of measurement.
+        axis: SketchDistanceAxis,
+        /// Label position.
+        text: [f64; 3],
+    },
+    /// Perpendicular distance between a line and a point.
+    PointOffset {
+        /// The baseline.
+        line: usize,
+        /// The point.
+        point: SketchPointRef,
+        /// Label position.
+        text: [f64; 3],
+    },
+    /// Angle between two lines, in radians.
+    Angular {
+        /// The two lines.
+        lines: [usize; 2],
+        /// Label location selecting the angle.
+        text: [f64; 3],
+    },
+    /// Radius of an arc or circle.
+    Radial {
+        /// Curve creation index.
+        curve: usize,
+        /// Label position.
+        text: [f64; 3],
+    },
+    /// Radius of one axis of an ellipse.
+    EllipseRadius {
+        /// Ellipse creation index.
+        curve: usize,
+        /// Major axis when true, minor otherwise.
+        major: bool,
+        /// Label position.
         text: [f64; 3],
     },
 }
@@ -483,20 +535,70 @@ impl State {
                 expression,
             } => {
                 let kind = match dimension {
-                    SketchDimensionInput::Offset { .. } => SketchDimensionKind::Linear,
+                    SketchDimensionInput::Offset { .. }
+                    | SketchDimensionInput::PointOffset { .. }
+                    | SketchDimensionInput::Distance { .. } => SketchDimensionKind::Linear,
+                    SketchDimensionInput::Angular { .. } => SketchDimensionKind::Angular,
+                    SketchDimensionInput::Radial { .. }
+                    | SketchDimensionInput::EllipseRadius { .. } => SketchDimensionKind::Radial,
                     SketchDimensionInput::Diameter { .. } => SketchDimensionKind::Diameter,
                 };
                 let param = self.next_index;
-                self.apply_sketch_dimension(*sketch, kind, expression, events)?;
-                let value = self
-                    .params
-                    .value(param)
-                    .ok_or_else(|| DesignError::internal("dimension without a parameter"))?;
                 let g = self.sketch_geometry_mut(*sketch)?;
                 let made = match *dimension {
                     SketchDimensionInput::Offset { line, other, text } => {
                         let (l, o) = (g.curve_id(line)?, g.curve_id(other)?);
                         g.sketch.add_offset_dimension(l, o, p3(text), true)
+                    }
+                    SketchDimensionInput::Distance {
+                        points: [a, b],
+                        axis,
+                        text,
+                    } => {
+                        use cw_sketch::DimensionOrientations;
+                        let orientation = match axis {
+                            SketchDistanceAxis::Aligned => DimensionOrientations::Aligned,
+                            SketchDistanceAxis::Horizontal => DimensionOrientations::Horizontal,
+                            SketchDistanceAxis::Vertical => DimensionOrientations::Vertical,
+                        };
+                        g.sketch.add_distance_dimension(
+                            g.point_id(a)?,
+                            g.point_id(b)?,
+                            orientation,
+                            p3(text),
+                            true,
+                        )
+                    }
+                    SketchDimensionInput::PointOffset { line, point, text } => {
+                        g.sketch.add_offset_dimension(
+                            g.curve_id(line)?,
+                            g.point_id(point)?,
+                            p3(text),
+                            true,
+                        )
+                    }
+                    SketchDimensionInput::Angular {
+                        lines: [a, b],
+                        text,
+                    } => g.sketch.add_angular_dimension(
+                        g.curve_id(a)?,
+                        g.curve_id(b)?,
+                        p3(text),
+                        true,
+                    ),
+                    SketchDimensionInput::Radial { curve, text } => {
+                        g.sketch
+                            .add_radial_dimension(g.curve_id(curve)?, p3(text), true)
+                    }
+                    SketchDimensionInput::EllipseRadius { curve, major, text } => {
+                        let c = g.curve_id(curve)?;
+                        if major {
+                            g.sketch
+                                .add_ellipse_major_radius_dimension(c, p3(text), true)
+                        } else {
+                            g.sketch
+                                .add_ellipse_minor_radius_dimension(c, p3(text), true)
+                        }
                     }
                     SketchDimensionInput::Diameter { curve, text } => {
                         let c = g.curve_id(curve)?;
@@ -504,6 +606,22 @@ impl State {
                     }
                 }
                 .map_err(|e| sketch_failure(&e))?;
+                // A dimension created without an explicit target measures the
+                // geometry in this transaction, before the parameter drives it.
+                let initial;
+                let expression = if expression.is_empty() {
+                    let unit = if kind.is_angle() { "rad" } else { "cm" };
+                    initial = format!("{} {unit}", made.value());
+                    &initial
+                } else {
+                    expression
+                };
+                self.apply_sketch_dimension(*sketch, kind, expression, events)?;
+                let value = self
+                    .params
+                    .value(param)
+                    .ok_or_else(|| DesignError::internal("dimension without a parameter"))?;
+                let g = self.sketch_geometry_mut(*sketch)?;
                 if (made.value() - value).abs() > f64::EPSILON * value.abs().max(1.0) {
                     g.sketch
                         .set_dimension_value(made.id(), value)
@@ -915,7 +1033,8 @@ impl Design {
         })
     }
 
-    /// Adds a driving dimension whose model parameter has this expression; the geometry
+    /// Adds a driving dimension whose model parameter takes the given expression
+    /// or the current measurement for an empty expression; the geometry
     /// moves to the parameter's value.
     ///
     /// # Errors
@@ -939,6 +1058,24 @@ impl Design {
                 },
             )?;
             Ok(self.state.param_key(param))
+        })
+    }
+
+    /// Live dimensions with the model parameter that drives each.
+    pub fn sketch_dimensions(
+        &self,
+        sketch: EntryKey,
+    ) -> DesignResult<Vec<(ParamKey, &cw_sketch::SketchDimension)>> {
+        api(|| {
+            let (_, g) = self.placed_sketch(sketch)?;
+            Ok(g.dimensions
+                .iter()
+                .filter_map(|&(id, index)| {
+                    g.sketch
+                        .dimension_by_id(id)
+                        .map(|dim| (self.state.param_key(index), dim))
+                })
+                .collect())
         })
     }
 
