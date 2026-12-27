@@ -472,6 +472,13 @@ impl Design {
             .iter()
             .map(|&(k, i)| Ok((self.section_sketch(k)?, i)))
             .collect::<DesignResult<Vec<_>>>()?;
+        if refs.is_empty()
+            || refs.iter().collect::<std::collections::BTreeSet<_>>().len() != refs.len()
+        {
+            return Err(DesignError::bad_call(
+                "the path needs distinct sketch curves",
+            ));
+        }
         let segments = self
             .state
             .path_segments(&refs)
@@ -1226,6 +1233,17 @@ mod loft_tests {
                 PipeSection::Circular,
                 "1 cm",
                 Some("1 cm"),
+                BodyOperation::NewBody
+            )
+            .is_err()
+        );
+        assert_eq!(d.timeline_count()?, before);
+        assert!(
+            d.add_pipe(
+                &[refs[0], refs[0]],
+                PipeSection::Square,
+                "1 cm",
+                None,
                 BodyOperation::NewBody
             )
             .is_err()

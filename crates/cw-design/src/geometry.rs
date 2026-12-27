@@ -1188,6 +1188,8 @@ impl DerivedSolids {
     }
 }
 
+type PathLookup<'a> = dyn Fn(u64, &[(u64, usize)]) -> Option<Vec<PathSegment>> + 'a;
+
 /// Builds the solid bodies of the live timeline. A feature whose geometry does not build
 /// (a profile that no longer exists, a solid operation the kernel refuses) is skipped.
 pub(crate) fn build_bodies<'a>(
@@ -1195,7 +1197,7 @@ pub(crate) fn build_bodies<'a>(
     features: &[LiveFeature<'a>],
     imported: &std::collections::BTreeMap<u64, BRepBody>,
     sketch: &dyn Fn(u64) -> Option<(SketchPlane, Vec<SketchProfile>)>,
-    path_inputs: &dyn Fn(u64, &[(u64, usize)]) -> Option<Vec<PathSegment>>,
+    path_inputs: &PathLookup<'_>,
 ) -> Vec<BRepBody> {
     let mut tools: Vec<(u64, Tool)> = Vec::new();
     for f in features {
