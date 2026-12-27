@@ -220,12 +220,10 @@ impl Shell {
         }
         let design = self.app.documents.active()?.design();
         self.selected_sketch_path().into_iter().find_map(|(k, i)| {
-            let curve = design
-                .sketch_curves(k)
-                .ok()?
-                .into_iter()
-                .find(|c| c.1 == i)?;
-            (curve.2 == cw_sketch::CurveKind::Line).then_some(RevolveAxisInput::Line(k, i))
+            design
+                .sketch_line_axis(k, i)
+                .ok()
+                .map(|_| RevolveAxisInput::Line(k, i))
         })
     }
 
