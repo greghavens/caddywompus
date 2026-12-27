@@ -880,6 +880,29 @@ impl State {
 
     // ------------------------------------------------------------------ apply
 
+    fn record_dependency(
+        &mut self,
+        supplier: u64,
+        consumer: u64,
+        bits: u16,
+        events: &mut Vec<DesignEvent>,
+    ) -> DesignResult<()> {
+        if self.entry(supplier).is_none() || self.entry(consumer).is_none() {
+            return Err(DesignError::internal("dependency between unknown entries"));
+        }
+        self.deps.push(Dependency {
+            supplier,
+            consumer,
+            bits,
+        });
+        self.edited.insert(Node::Entry(consumer));
+        events.push(DesignEvent::DependencyAdded {
+            supplier: self.entry_key(supplier),
+            consumer: self.entry_key(consumer),
+        });
+        Ok(())
+    }
+
     /// Applies one operation, returning the change events.
     pub fn apply(&mut self, op: &Op) -> DesignResult<Vec<DesignEvent>> {
         let marker_before = self.marker_position();
@@ -988,11 +1011,12 @@ impl State {
                     let mut seen = BTreeSet::new();
                     for &(sketch, _) in sections {
                         if seen.insert(sketch) {
-                            self.apply(&Op::AddDependency {
-                                supplier: sketch,
-                                consumer: index,
-                                bits: crate::recompute::DEP_INPUT,
-                            })?;
+                            self.record_dependency(
+                                sketch,
+                                index,
+                                crate::recompute::DEP_INPUT,
+                                &mut events,
+                            )?;
                         }
                     }
                 }
@@ -1045,19 +1069,7 @@ impl State {
                 consumer,
                 bits,
             } => {
-                if self.entry(*supplier).is_none() || self.entry(*consumer).is_none() {
-                    return Err(DesignError::internal("dependency between unknown entries"));
-                }
-                self.deps.push(Dependency {
-                    supplier: *supplier,
-                    consumer: *consumer,
-                    bits: *bits,
-                });
-                self.edited.insert(Node::Entry(*consumer));
-                events.push(DesignEvent::DependencyAdded {
-                    supplier: self.entry_key(*supplier),
-                    consumer: self.entry_key(*consumer),
-                });
+                self.record_dependency(*supplier, *consumer, *bits, &mut events)?;
             }
             Op::SetMarker(flat) => {
                 if *flat > self.entries.len() {
