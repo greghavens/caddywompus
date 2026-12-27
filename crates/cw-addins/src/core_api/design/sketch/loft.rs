@@ -118,7 +118,7 @@ pub(super) fn classes() -> Vec<ClassDef> {
                     },
                     ParamType::Int,
                     |o, v| {
-                        request(o)?.operation.set(body_operation(v)?);
+                        request(o)?.operation.set(body_operation(&v)?);
                         Ok(())
                     },
                 ),
