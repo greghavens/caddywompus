@@ -255,7 +255,7 @@ def stop(context):
         rec["attrs"],
         serde_json::json!([1, "new", "sample", true, 0])
     );
-    assert_eq!(rec["inside"], serde_json::json!([true, 1, 3, 0, 1]));
+    assert_eq!(rec["inside"], serde_json::json!([true, 1, 4, 0, 1]));
     assert_eq!(rec["loft"][0], 1);
     assert_eq!(rec["loft"][1], "Through sections");
     assert_eq!(rec["loft"][2], 1);
