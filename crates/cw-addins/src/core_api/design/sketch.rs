@@ -303,6 +303,54 @@ fn curves() -> Vec<ClassDef> {
             },
         ),
     ]);
+    arcs.push(method(
+        "addByThreePoints",
+        vec![point("startPoint"), point("point"), point("endPoint")],
+        "cw.fusion.SketchArc",
+        |o, a| {
+            add_curve(
+                o,
+                SketchCurveInput::ThreePointArc {
+                    points: [point_arg(&a[0])?, point_arg(&a[1])?, point_arg(&a[2])?],
+                },
+            )
+        },
+    ));
+    arcs.push(method(
+        "addFillet",
+        vec![
+            Param::new("firstEntity", object(CURVE)),
+            point("firstEntityPoint"),
+            Param::new("secondEntity", object(CURVE)),
+            point("secondEntityPoint"),
+            Param::new("radius", ParamType::Float),
+        ],
+        "cw.fusion.SketchArc",
+        |o, a| {
+            let (Curve(first, i, _), Curve(second, j, _)) = (input(&a[0])?, input(&a[2])?) else {
+                return Err(invalid());
+            };
+            let (pa, pb) = (point_arg(&a[1])?, point_arg(&a[3])?);
+            on(o, |d, s| {
+                let Curves(k, _) = s else { unreachable!() };
+                if first != k || second != k {
+                    return Err(cw_design::DesignError::bad_call(
+                        "curve belongs to a different sketch",
+                    ));
+                }
+                let curves = [(curve(d, k, i)?.0, pa), (curve(d, k, j)?.0, pb)];
+                let made = d.edit_sketch(
+                    k,
+                    cw_design::sketch_edits::SketchEdit::Fillet {
+                        curves,
+                        radius: a[4].as_float(),
+                    },
+                    "fillet sketch curves",
+                )?;
+                create_curve(d, k, made.start)
+            })
+        },
+    ));
     let mut ellipses = collection_members("cw.fusion.SketchEllipse");
     ellipses.push(method(
         "add",
@@ -387,6 +435,34 @@ fn curves() -> Vec<ClassDef> {
             })
         },
     ));
+    circles.extend([
+        method(
+            "addByTwoPoints",
+            vec![point("pointOne"), point("pointTwo")],
+            "cw.fusion.SketchCircle",
+            |o, a| {
+                add_curve(
+                    o,
+                    SketchCurveInput::TwoPointCircle {
+                        points: [point_arg(&a[0])?, point_arg(&a[1])?],
+                    },
+                )
+            },
+        ),
+        method(
+            "addByThreePoints",
+            vec![point("pointOne"), point("pointTwo"), point("pointThree")],
+            "cw.fusion.SketchCircle",
+            |o, a| {
+                add_curve(
+                    o,
+                    SketchCurveInput::ThreePointCircle {
+                        points: [point_arg(&a[0])?, point_arg(&a[1])?, point_arg(&a[2])?],
+                    },
+                )
+            },
+        ),
+    ]);
     vec![
         class("cw::fusion::SketchCurves", Some(BASE), all),
         class(ARCS, Some(BASE), arcs),

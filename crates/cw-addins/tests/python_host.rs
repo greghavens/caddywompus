@@ -179,6 +179,16 @@ ellipse = c.sketchEllipses.add(pt(),pt(2,0,0),pt(0,1,0))
 assert c.sketchEllipses.count == 1 and ellipse.deleteMe()
 conic = c.sketchConicCurves.add(pt(),pt(2,0,0),pt(1,1,0),0.5)
 assert c.sketchConicCurves.count == 1 and conic.deleteMe()
+through = c.sketchArcs.addByThreePoints(pt(),pt(1,1,0),pt(2,0,0))
+assert through.deleteMe()
+diameter = c.sketchCircles.addByTwoPoints(pt(-1,0,0),pt(1,0,0))
+circ = c.sketchCircles.addByThreePoints(pt(),pt(2,0,0),pt(1,1,0))
+assert c.sketchCircles.count == 2 and diameter.deleteMe() and circ.deleteMe()
+l1 = c.sketchLines.addByTwoPoints(pt(),pt(2,0,0))
+l2 = c.sketchLines.addByTwoPoints(pt(),pt(0,2,0))
+corner = c.sketchArcs.addFillet(l1,pt(1,0,0),l2,pt(0,1,0),0.25)
+assert corner.objectType == arc.objectType and c.sketchArcs.count == 2
+assert root.features.createPath(l1).count == 3
 parent.activate()
 inside = parent.component
 drawing = inside.sketches.add(inside.xYConstructionPlane)
@@ -288,7 +298,10 @@ def stop(context):
         let bytes = cw_design::document::export_f3d_bytes(d).unwrap();
         let loaded = cw_design::document::import_f3d_bytes(&bytes).unwrap();
         let bodies = loaded.solid_bodies();
-        assert_eq!(bodies.len(), 4);
+        assert_eq!(bodies.len(), 5);
+        assert!(
+            (bodies[4].volume(1e-6).unwrap() - 0.75 * std::f64::consts::PI.powi(2)).abs() < 1e-6
+        );
         assert!((bodies[2].volume(1e-6).unwrap() - 3.5).abs() < 1e-6);
         assert!((bodies[3].volume(1e-6).unwrap() - 24.).abs() < 1e-6);
         assert!((bodies[1].volume(1e-6).unwrap() - 18.).abs() < 1e-6);
