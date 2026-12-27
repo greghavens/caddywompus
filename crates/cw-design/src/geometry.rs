@@ -1104,14 +1104,13 @@ pub(crate) fn path_segment(
     let cw_sketch::SketchEntity::Curve(c) = g.sketch.entity_by_id(*g.curves.get(i)?)? else {
         return None;
     };
-    let bounded = |curve: &dyn CurveEvaluator<Point = Point3>| {
-        let r = curve.parameter_range();
+    let bounded = |r: cw_math::Interval| {
         let (span, (_, end)) = profile_span(c.geometry(), r.start, r.end, 1)?;
         Some((span, end))
     };
     let (span, end) = match c.geometry() {
-        CurveGeometry::Line(line) => bounded(line)?,
-        CurveGeometry::Arc(arc) => bounded(arc)?,
+        CurveGeometry::Line(line) => bounded(line.parameter_range())?,
+        CurveGeometry::Arc(arc) => bounded(arc.parameter_range())?,
         CurveGeometry::Circle(circle) => {
             let p = circle.center();
             let v = circle.reference_vector();

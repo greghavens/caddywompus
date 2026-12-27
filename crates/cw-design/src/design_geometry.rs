@@ -1201,6 +1201,99 @@ mod loft_tests {
     use super::*;
 
     #[test]
+    fn path_features_follow_original_geometry_parameters_and_undo() -> DesignResult<()> {
+        use crate::geometry::PipeSection;
+        let mut d = Design::new_parametric();
+        let base = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        d.add_sketch_two_point_rectangle(base, [-0.5, -0.5], [0.5, 0.5])?;
+        let path = d.add_sketch_on_frame(None, SketchPlane::XZ)?;
+        d.add_sketch_line(path, [0.; 3], [0., -3., 0.])?;
+        let refs = [(path, 0)];
+        let before = d.timeline_count()?;
+        assert!(
+            d.add_pipe(
+                &[],
+                PipeSection::Square,
+                "1 cm",
+                None,
+                BodyOperation::NewBody
+            )
+            .is_err()
+        );
+        assert!(
+            d.add_pipe(
+                &refs,
+                PipeSection::Circular,
+                "1 cm",
+                Some("1 cm"),
+                BodyOperation::NewBody
+            )
+            .is_err()
+        );
+        assert_eq!(d.timeline_count()?, before);
+        let pipe = d.add_pipe(
+            &refs,
+            PipeSection::Square,
+            "10 mm",
+            Some("1 mm"),
+            BodyOperation::NewBody,
+        )?;
+        let volume = |d: &Design, i: usize, expected: f64| {
+            let bodies = d.solid_bodies();
+            let v = bodies[i].volume(1e-6).unwrap();
+            assert!((v - expected).abs() < 1e-5, "{v} vs {expected}");
+        };
+        volume(&d, 0, 1.08);
+        let size = d.entry_parameters(pipe)[0];
+        d.set_parameter_expression(size, "2 cm")?;
+        volume(&d, 0, 2.28);
+        let sweep = d.add_sweep((base, 0), &refs, "0 deg", "90 deg", BodyOperation::NewBody)?;
+        assert_eq!(d.feature_bodies(sweep)?.len(), 1);
+        volume(&d, 1, 3.);
+        d.set_parameter_expression(d.entry_parameters(sweep)[0], "0 deg")?;
+        volume(&d, 1, 3.);
+        d.delete_sketch_curves(path, &[0])?;
+        assert!(d.solid_bodies().is_empty());
+        d.undo()?;
+        volume(&d, 0, 2.28);
+        let bytes = crate::document::export_f3d_bytes(&d)?;
+        let loaded = crate::document::import_f3d_bytes(&bytes)?;
+        volume(&loaded, 1, 3.);
+        let derived = d.create_working_model(d.root_component_key())?;
+        volume(&derived, 0, 2.28);
+        volume(&derived, 1, 3.);
+        Ok(())
+    }
+
+    #[test]
+    fn curved_pipe_uses_the_analytic_arc_and_its_sketch_plane() -> DesignResult<()> {
+        use crate::{geometry::PipeSection, sketch_edits::SketchCurveInput};
+        let mut d = Design::new_parametric();
+        let key = d.add_sketch_on_frame(None, SketchPlane::XZ)?;
+        d.add_sketch_curve_inputs(
+            key,
+            &[SketchCurveInput::ArcCenterStartSweep {
+                center: [0.; 3],
+                start: [5., 0., 0.],
+                sweep: std::f64::consts::FRAC_PI_2,
+            }],
+            "arc",
+        )?;
+        d.add_pipe(
+            &[(key, 0)],
+            PipeSection::Circular,
+            "1 cm",
+            None,
+            BodyOperation::NewBody,
+        )?;
+        let body = &d.solid_bodies()[0];
+        let expected = 0.625 * std::f64::consts::PI.powi(2);
+        assert!((body.volume(1e-6).unwrap() - expected).abs() < 1e-5);
+        assert!(body.bounding_box().min.z < -5. + 1e-6);
+        Ok(())
+    }
+
+    #[test]
     fn annular_loft_keeps_the_bore_and_tracks_both_sketches() -> DesignResult<()> {
         let mut d = Design::new_parametric();
         let mut sections = Vec::new();
