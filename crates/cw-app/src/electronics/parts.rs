@@ -633,6 +633,49 @@ mod tests {
     }
 
     #[test]
+    fn update_from_the_paired_unsaved_schematic_is_one_board_edit() {
+        let mut shell = Shell::new(crate::app::Application::start(None));
+        let mut prompt = crate::shell::DesktopPrompter;
+        shell.run_command(NEW, "", &mut prompt);
+        let source = shell.app.documents.active_id().unwrap();
+        shell.run_command(PCB, "", &mut prompt);
+        let board = shell.app.documents.active_id().unwrap();
+        let circuit = shell
+            .app
+            .documents
+            .get_mut(source)
+            .unwrap()
+            .electronics
+            .as_mut()
+            .unwrap();
+        let mut parts = Browser {
+            external: Some(sample()),
+            reference: "TP1".into(),
+            ..Default::default()
+        };
+        parts.refresh(&circuit.file, 0, circuit.revision);
+        circuit
+            .edit("Place", |f| parts.place(f, 0, (5., 5.)))
+            .unwrap();
+        assert_eq!(shell.counterpart(DrawingKind::Schematic), Some(source));
+        shell.annotate_layout(source).unwrap();
+        let count = |shell: &Shell| {
+            anchors(
+                shell.app.documents.active().unwrap().electronics().unwrap(),
+                0,
+            )
+            .unwrap()
+            .len()
+        };
+        assert_eq!(count(&shell), 1);
+        shell.annotate_layout(source).unwrap();
+        assert!(shell.app.undo().unwrap());
+        assert_eq!(count(&shell), 0);
+        assert_eq!(shell.app.documents.active_id(), Some(board));
+        assert!(shell.app.redo().unwrap());
+        assert_eq!(count(&shell), 1);
+    }
+    #[test]
     fn placed_contacts_drive_real_routing_and_undo() {
         let mut product = Product::new(DrawingKind::Board);
         let mut bar = Browser {

@@ -437,8 +437,75 @@ impl Shell {
             .active()
             .is_some_and(|d| d.electronics.is_some())
     }
+    fn counterpart(&self, kind: DrawingKind) -> Option<crate::documents::DocId> {
+        let doc = self.app.documents.active()?;
+        let source = doc.id();
+        let counterpart = doc.path().map(|p| p.with_extension(extension(kind)));
+        let associated = doc.electronics.as_ref().and_then(|p| p.paired);
+        associated
+            .filter(|&id| {
+                self.app
+                    .documents
+                    .get(id)
+                    .is_some_and(|d| d.electronics.as_ref().is_some_and(|e| e.kind == kind))
+            })
+            .or_else(|| {
+                self.app
+                    .documents
+                    .iter()
+                    .find(|d| {
+                        d.electronics.as_ref().is_some_and(|e| {
+                            e.kind == kind
+                                && (e.paired == Some(source)
+                                    || (d.path().is_some() && d.path() == counterpart.as_deref()))
+                        })
+                    })
+                    .map(|d| d.id())
+            })
+    }
+    fn annotate_layout(&mut self, source: crate::documents::DocId) -> AppResult<()> {
+        let drawing = self
+            .app
+            .documents
+            .get(source)
+            .and_then(|doc| doc.electronics.as_ref())
+            .ok_or_else(|| AppError::bad_call("open the schematic"))?;
+        let layout = self
+            .app
+            .documents
+            .active()
+            .and_then(|doc| doc.electronics.as_ref())
+            .ok_or_else(|| AppError::bad_call("open the board"))?;
+        let result = layout
+            .file
+            .updated_from_schematic(&drawing.file)
+            .map_err(|e| AppError::failed(e.to_string()))?;
+        let dest = self
+            .app
+            .documents
+            .active_mut()
+            .and_then(|doc| doc.electronics.as_mut())
+            .ok_or_else(|| AppError::bad_call("open the board"))?;
+        dest.edit("Update board", |tree| {
+            *tree = result;
+            Ok(())
+        })?;
+        dest.ui.frame = None;
+        dest.ui.zoom = 0.;
+        Ok(())
+    }
     pub(crate) fn electronics_bar(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
+            if self.app.documents.active().is_some_and(|d| {
+                d.electronics
+                    .as_ref()
+                    .is_some_and(|p| p.kind == DrawingKind::Board)
+            }) && let Some(source) = self.counterpart(DrawingKind::Schematic)
+                && ui.button("Update from schematic").clicked()
+            {
+                let result = self.annotate_layout(source);
+                self.report_result("Update board", result);
+            }
             for id in [
                 SCHEMATIC,
                 PCB,
@@ -484,29 +551,7 @@ impl Shell {
                 }
                 let source = doc.id();
                 let base = doc.name().to_owned();
-                let counterpart = doc.path().map(|p| p.with_extension(extension(kind)));
-                let associated = doc.electronics.as_ref().and_then(|p| p.paired);
-                let sibling = associated
-                    .filter(|&id| {
-                        self.app
-                            .documents
-                            .get(id)
-                            .is_some_and(|d| d.electronics.as_ref().is_some_and(|e| e.kind == kind))
-                    })
-                    .or_else(|| {
-                        self.app
-                            .documents
-                            .iter()
-                            .find(|d| {
-                                d.electronics.as_ref().is_some_and(|e| {
-                                    e.kind == kind
-                                        && (e.paired == Some(source)
-                                            || (d.path().is_some()
-                                                && d.path() == counterpart.as_deref()))
-                                })
-                            })
-                            .map(|d| d.id())
-                    });
+                let sibling = self.counterpart(kind);
                 if let Some(found) = sibling {
                     let answer = self.app.documents.activate(found);
                     self.report_result(label, answer);
