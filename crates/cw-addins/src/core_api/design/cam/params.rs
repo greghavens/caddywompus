@@ -162,7 +162,6 @@ fn set(o: &ObjRef, v: ApiValue) -> BindingResult<()> {
 }
 
 pub(super) fn install(classes: &mut Vec<ClassDef>) {
-    curves::install(classes);
     classes.extend([
         class(
             LIST,
@@ -266,4 +265,5 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
             vec![prop_rw("value", "str", get, ParamType::Str, set)],
         ),
     ]);
+    curves::install(classes);
 }
