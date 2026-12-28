@@ -121,6 +121,7 @@ impl Product {
 }
 use super::*;
 mod conditions;
+mod mesh;
 mod settings;
 mod units;
 mod viewer;
@@ -163,6 +164,7 @@ enum Node {
     Cases(u64),
     Case(u64, u64),
     Boundary(conditions::Boundary),
+    Refinement(u64, Option<usize>),
 }
 use Node::*;
 impl Node {
@@ -177,12 +179,14 @@ impl Node {
             Cases(_) => CASES,
             Case(..) => CASE,
             Boundary(b) => b.ty(),
+            Refinement(_, None) => mesh::SET,
+            Refinement(_, Some(_)) => mesh::CONTROL,
         }
     }
     fn study_id(self) -> u64 {
         match self {
             Boundary(b) => b.study,
-            Trial(id) | Cases(id) | Case(id, _) => id,
+            Refinement(id, _) | Trial(id) | Cases(id) | Case(id, _) => id,
             _ => unreachable!(),
         }
     }
@@ -196,6 +200,8 @@ impl Node {
     fn live(self, s: &Simulations) -> bool {
         match self {
             Boundary(b) => b.live(s),
+            Refinement(id, Some(i)) => s.study_by_id(id).is_some_and(|t| mesh::item(t, i).is_ok()),
+            Refinement(id, None) => s.study_by_id(id).is_some(),
             Model(n) | List(Some(n)) => find_model(s, n).is_ok(),
             Trial(id) | Cases(id) => s.study_by_id(id).is_some(),
             Case(id, n) => s.study_by_id(id).is_some_and(|t| case_index(t, n).is_ok()),
@@ -578,6 +584,7 @@ fn study_class() -> ClassDef {
             })
         }),
     ];
+    members.push(mesh::controls());
     members.extend(settings::study_members());
     members.extend(viewer::members());
     class(STUDY, Some(BASE), members)
@@ -709,6 +716,7 @@ fn case_class() -> ClassDef {
 pub(super) fn classes() -> Vec<ClassDef> {
     let mut all = settings::classes();
     all.extend(conditions::classes());
+    all.extend(mesh::classes());
     all.extend(units::classes());
     let mut product = units::product();
     product.extend([

@@ -775,6 +775,31 @@ mod tests {
             let faces = get(&solid, "faces");
             let supports = get(&case, "constraints");
             let selected = |i| V::List(vec![V::Object(call(&faces, "item", &[V::Int(i)]))]);
+            let controls = get(&study, "localMeshControls");
+            let refine = |face| {
+                call(
+                    &controls,
+                    "createByEntitiesLocalMeshControlInput",
+                    &[selected(face), V::Float(0.45), V::Int(1)],
+                )
+            };
+            let input = refine(1);
+            assert!(schema.set(&input, "meshSize", V::Float(0.)).is_err());
+            let a = call(&controls, "add", &[V::Object(input)]);
+            let b = call(&controls, "add", &[V::Object(refine(2))]);
+            schema
+                .set(&b, "name", V::Str("Support face".into()))
+                .unwrap();
+            assert_eq!(
+                call(&controls, "itemByName", &[V::Str("Support face".into())]),
+                b
+            );
+            assert_eq!(schema.call(&a, "deleteMe", &[]).unwrap(), V::Bool(true));
+            assert!(!a.object().is_valid());
+            assert_eq!(call(&controls, "item", &[V::Int(0)]), b);
+            schema.set(&b, "entities", selected(0)).unwrap();
+            assert_eq!(schema.get(&b, "entities").unwrap(), selected(0));
+            schema.set(&b, "meshSize", V::Float(0.4)).unwrap();
             let fixed = call(&supports, "createFixedConstraintInput", &[selected(0)]);
             let fixed = call(&supports, "add", &[V::Object(fixed)]);
             schema.set(&fixed, "name", V::Str("Base".into())).unwrap();
@@ -907,6 +932,20 @@ mod tests {
             .unwrap();
         let bytes = docs.active().unwrap().simulation_data().unwrap().unwrap();
         let saved = cw_simulation::persist::load_product(&bytes).unwrap();
+        let controls = saved
+            .studies()
+            .item(&saved, 0)
+            .unwrap()
+            .local_mesh_controls();
+        assert_eq!(controls.count(), 1);
+        assert_eq!(controls.item(0).unwrap().mesh_size(), 0.4);
+        lend_active(&slot, &mut docs, |_| {
+            let b = call(&get(&study, "localMeshControls"), "item", &[V::Int(0)]);
+            assert!(schema.set(&b, "meshSize", V::Float(-1.)).is_err());
+            assert_eq!(schema.get(&study, "resultState").unwrap(), V::Int(2));
+            schema.set(&b, "isSuppressed", V::Bool(true)).unwrap();
+            assert_eq!(schema.get(&study, "resultState").unwrap(), V::Int(3));
+        });
         assert_eq!(
             saved
                 .studies()

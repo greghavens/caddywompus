@@ -310,6 +310,8 @@ pub(super) fn classes() -> Vec<ClassDef> {
         sim_enum!(ElementOrderTypes),
         sim_enum!(ElementSizeDeterminationTypes),
         sim_enum!(HealthStatuses),
+        sim_enum!(LocalMeshSizeTypes),
+        sim_enum!(LocalMeshControlTypes),
         sim_enum!(SimulationUnitSystems),
         sim_enum!(ForceUnits),
         sim_enum!(ConstraintTypes),

@@ -217,6 +217,24 @@ impl Simulations {
         Ok(result)
     }
 
+    /// Apply a validated study input change and discard the previous mesh and results.
+    /// The callback must perform its checks before mutating the study.
+    ///
+    /// # Errors
+    /// A deleted study or an input rejected by its native setter.
+    pub fn edit_inputs<R>(
+        &mut self,
+        id: u64,
+        change: impl FnOnce(&mut Study, &EntityRegistry) -> Result<R, SimError>,
+    ) -> Result<R, SimError> {
+        let (study, registry) = self
+            .study_context(id)
+            .ok_or_else(|| bad("select a study"))?;
+        let result = change(study, registry)?;
+        invalidate(study);
+        Ok(result)
+    }
+
     /// Refresh the active study's readiness diagnostics.
     ///
     /// # Errors

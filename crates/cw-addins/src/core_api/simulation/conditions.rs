@@ -233,10 +233,10 @@ fn picks(v: &ApiValue) -> BindingResult<Vec<ObjRef>> {
         _ => Err(invalid()),
     }
 }
-fn selection(o: &ObjRef, v: &ApiValue) -> BindingResult<Vec<EntityRef>> {
+pub(super) fn selection(o: &ObjRef, v: &ApiValue) -> BindingResult<Vec<EntityRef>> {
     selected_by(handle(o)?, v)
 }
-fn selected_by(h: &Handle, v: &ApiValue) -> BindingResult<Vec<EntityRef>> {
+pub(super) fn selected_by(h: &Handle, v: &ApiValue) -> BindingResult<Vec<EntityRef>> {
     let slots = picks(v)?
         .iter()
         .map(|obj| design::simulation_pick(h.0, obj))
@@ -1068,7 +1068,7 @@ pub(super) fn classes() -> Vec<ClassDef> {
     ));
     all
 }
-fn objects(h: &Handle, entities: &[EntityRef]) -> BindingResult<ApiValue> {
+pub(super) fn objects(h: &Handle, entities: &[EntityRef]) -> BindingResult<ApiValue> {
     let slots = h.with_tables(false, |_, _, tables| {
         entities
             .iter()
