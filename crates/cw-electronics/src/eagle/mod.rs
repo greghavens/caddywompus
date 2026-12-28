@@ -11,9 +11,11 @@ pub mod dotnet;
 pub mod edb;
 pub mod export;
 pub mod number;
+mod pages;
 pub mod pdf;
 pub mod route;
-pub(crate) mod plot;
+pub use pages::Page;
+pub mod plot;
 pub mod xml;
 
 use std::path::Path;

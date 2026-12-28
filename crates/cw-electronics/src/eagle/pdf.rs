@@ -2,7 +2,7 @@
 use super::{
     DrawingKind, EagleFile,
     export::{ExportManager, ExportOptions},
-    plot::{Plot, Point, Shape, flatten},
+    plot::{Plot, Point, Shape},
 };
 use crate::{
     error::{EcadError, EngineStatus},
@@ -208,21 +208,9 @@ impl PdfExportOptions {
             }
         }
         let mut doc = PdfDocument::new();
-        if let Some(board) = file.board() {
-            self.print(&mut doc, flatten(board, board, board), &layers)?
-        } else if let Some(root) = file.schematic() {
-            let scopes = std::iter::once(root)
-                .chain(root.child("modules").into_iter().flat_map(|m| m.elements()));
-            let mut index = 0;
-            for scope in scopes {
-                if let Some(sheets) = scope.child("sheets") {
-                    for sheet in sheets.children_named("sheet") {
-                        if self.all_sheets || index == self.active_sheet {
-                            self.print(&mut doc, flatten(root, scope, sheet), &layers)?
-                        }
-                        index += 1;
-                    }
-                }
+        for (index, page) in file.pages().into_iter().enumerate() {
+            if self.all_sheets || index == self.active_sheet {
+                self.print(&mut doc, page.geometry(), &layers)?;
             }
         }
         if doc.page_count() == 0 {
@@ -304,9 +292,7 @@ impl PdfExportOptions {
                 page.rect(12., 12. + footer, pw, ph);
                 page.clip();
                 let tx = 12. + (pw * cols as f64 - dx * f) / 2. - x * f - pw * i as f64;
-                let ty = 12. + footer + (ph * rows as f64 - dy * f) / 2.
-                    - y * f
-                    - ph * j as f64;
+                let ty = 12. + footer + (ph * rows as f64 - dy * f) / 2. - y * f - ph * j as f64;
                 page.transform([f, 0., 0., f, tx, ty]);
                 paint(&mut page, &plot, layers);
                 page.restore();

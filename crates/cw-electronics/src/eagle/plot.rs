@@ -1,13 +1,21 @@
 //! Flatten drawing primitives into millimetres, resolving placed packages and gates.
 use super::xml::Element as E;
-pub(crate) type Point = (f64, f64);
-pub(crate) enum Shape {
+/// Millimetre coordinates, Y up.
+pub type Point = (f64, f64);
+/// Display geometry used by the editor, routing and PDF output.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Shape {
+    /// Points, width and solid fill.
     Path(Vec<Point>, f64, bool),
+    /// Center, radius and stroke width (0 for filled).
     Disk(Point, f64, f64),
+    /// Baseline position, size, rotation in radians and content.
     Text(Point, f64, f64, String),
+    /// Center, drill diameter and plating flag.
     Drill(Point, f64, bool),
 }
-pub(crate) type Plot = Vec<(usize, Shape)>;
+/// Layer numbers paired with geometry, in drawing order.
+pub type Plot = Vec<(usize, Shape)>;
 pub(crate) fn n(e: &E, k: &str) -> f64 {
     e.attr(k)
         .and_then(|v| v.parse::<f64>().ok())
