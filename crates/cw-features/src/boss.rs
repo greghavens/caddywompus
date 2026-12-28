@@ -646,6 +646,33 @@ mod tests {
     }
 
     #[test]
+    fn drafted_countersink_keeps_the_included_angle_and_meets_both_cones() {
+        let mut parts = [plate(2.5)];
+        let mut set = BossFeatureInput::new(vec![Point3::ORIGIN], Vector3::Z);
+        let mut side = BossSide::countersunk(1., 0.4, 0.8, 0.25, None);
+        side.draft = BossDraft {
+            shank: 0.,
+            pilot: 0.015,
+            seat: 0.025,
+        };
+        set.side1 = Some(side);
+        set.add_to(&mut parts).unwrap();
+        let major = 0.4 - 0.25 * 0.025_f64.tan();
+        let run = (major - 0.2 + 0.25 * 0.015_f64.tan()) / (1. - 0.015_f64.tan());
+        let section = |a: f64, b: f64, h: f64| PI * h * (a * a + a * b + b * b) / 3.;
+        let hole = section(0.4, major, 0.25)
+            + section(major, major - run, run)
+            + section(major - run, 0.2 - 3. * 0.015_f64.tan(), 2.75 - run);
+        let expected = 60. + PI * 0.5 - hole;
+        assert!(
+            (volume(&parts[0]) - expected).abs() < 1e-6,
+            "{} vs {expected}",
+            volume(&parts[0])
+        );
+        assert!(parts[0].validate().is_empty());
+    }
+
+    #[test]
     fn failed_second_side_does_not_modify_the_first() {
         let mut bodies = [plate(2.5)];
         let mut input = BossFeatureInput::new(vec![Point3::ORIGIN], Vector3::Z);
