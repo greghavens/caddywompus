@@ -181,6 +181,7 @@ pub(super) fn source_key(doc: &OpenDocument, sheet: Option<&Path>) -> ModelSourc
         creation_id: id.to_owned(),
         design: design.as_deref().map(path_fingerprint),
         relative: sheet.and_then(|p| relative_path(design.as_deref()?, p, id)),
+        pending_location: if sheet.is_none() { design } else { None },
     }
 }
 
@@ -288,7 +289,7 @@ impl Product {
         path: &Path,
     ) -> Option<(ModelSourceKey, String)> {
         let mut key = self.drawing.model_source_key()?.clone();
-        let local = project_location(&key, self.path.as_deref());
+        let local = project_location(&key, self.path.as_deref()).or(key.pending_location.take());
         if let Some(source) = self.linked_source(docs).and_then(|id| docs.get(id)) {
             let actual = source_key(source, Some(path));
             // An open original is a useful fallback for a moved sheet. Its
@@ -303,9 +304,9 @@ impl Product {
         }
         // Rebase the candidate, never overwrite the confirmed absolute
         // location with a guess made while the model was closed.
-        if let Some(local) = local {
-            key.relative = relative_path(&local, path, &key.creation_id);
-        }
+        key.relative = local
+            .as_deref()
+            .and_then(|parts| relative_path(parts, path, &key.creation_id));
         Some((key, self.drawing.model_source_name()?.to_owned()))
     }
     pub(super) fn source_saved_as(&mut self, key: &ModelSourceKey, name: &str) {

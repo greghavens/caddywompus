@@ -298,6 +298,10 @@ pub struct ModelSourceKey {
     pub design: Option<String>,
     /// Parent levels followed by opaque project-relative path components.
     pub relative: Option<(usize, Vec<String>)>,
+    /// In-memory source components until the first drawing save supplies
+    /// a base directory. Never write the absolute components to a file.
+    #[serde(skip)]
+    pub pending_location: Option<Vec<String>>,
 }
 
 /// A drawing document.
