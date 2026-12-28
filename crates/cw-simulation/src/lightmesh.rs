@@ -59,6 +59,39 @@ fn rows<const N: usize>(
     Ok(())
 }
 impl Preview {
+    /// Six-node exterior triangles paired with their original element index.
+    /// The four tetrahedral faces share a stable corner key across neighbouring
+    /// elements even if their trim direction differs.
+    #[must_use]
+    pub fn boundary(&self) -> Vec<([usize; 6], usize)> {
+        use std::collections::{BTreeMap, btree_map::Entry};
+        let mut outside = BTreeMap::new();
+        for (k, t) in self.solids.iter().enumerate() {
+            for face in crate::tet10::FACES {
+                let mut key = face.map(|i| t[i]);
+                key.sort_unstable();
+                match outside.entry(key) {
+                    Entry::Vacant(e) => {
+                        e.insert((face, k));
+                    }
+                    Entry::Occupied(e) => {
+                        e.remove();
+                    }
+                }
+            }
+        }
+        let mut surface = Vec::with_capacity(outside.len() + self.triangles.len());
+        for ([a, b, c], k) in outside.into_values() {
+            let t = &self.solids[k];
+            let mid = |i, j| t[4 + crate::tet10::edge_index(i, j).expect("different corner pair")];
+            surface.push(([t[a], t[b], t[c], mid(a, b), mid(b, c), mid(c, a)], k));
+        }
+        for (i, &tri) in self.triangles.iter().enumerate() {
+            surface.push((tri, self.solids.len() + i));
+        }
+        surface
+    }
+
     /// Decode a single light volume or boundary grid. Counts are checked
     /// against the remaining file before allocating node or element buffers.
     ///
@@ -213,6 +246,33 @@ mod tests {
         }
     }
     #[test]
+    fn opposite_tetrahedra_drop_the_whole_interface_and_keep_the_other_midsides() {
+        let mut raw = vec![0; 4];
+        raw.extend_from_slice(&14_u32.to_le_bytes());
+        for j in 0..14_u8 {
+            for v in [0., 0., f32::from(j)] {
+                raw.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        append(
+            &mut raw,
+            SOLID,
+            &[
+                [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+                [0, 2, 1, 10, 6, 5, 4, 11, 12, 13],
+            ],
+            0,
+        )
+        .unwrap();
+        let mesh = Preview::parse(&raw).unwrap();
+        let skin = mesh.boundary();
+        assert_eq!(skin.len(), 6);
+        assert!(skin.contains(&([0, 1, 3, 4, 8, 7], 0)));
+        assert!(skin.contains(&([0, 2, 10, 6, 12, 11], 1)));
+        assert!(skin.iter().all(|(t, _)| t.contains(&3) || t.contains(&10)));
+    }
+
+    #[test]
     fn multiple_mesh_parts_are_ordered_by_index_and_keep_duplicate_interface_nodes() {
         let d = std::env::temp_dir().join(format!("cw-preview-test-{}", std::process::id()));
         fs::create_dir(&d).unwrap();
@@ -254,21 +314,29 @@ mod tests {
             let volume = Preview::parse(&fs::read(b).unwrap()).unwrap();
             assert!(surface.solids.is_empty());
             assert!(!volume.solids.is_empty());
-            assert_eq!(volume.points[..surface.points.len()], surface.points);
-            let mut incidence = std::collections::BTreeMap::new();
-            for t in &volume.solids {
-                for face in crate::tet10::FACES {
-                    let mut tri = face.map(|i| t[i]);
-                    tri.sort_unstable();
-                    *incidence.entry(tri).or_insert(0) += 1;
-                }
-            }
-            for tri in &surface.triangles {
-                let mut face = [tri[0], tri[1], tri[2]];
-                face.sort_unstable();
-                assert_eq!(incidence.remove(&face), Some(1));
-            }
-            assert!(incidence.values().all(|&v| v == 2));
+            // Volume triangulation may permute boundary nodes or change
+            // its face orientation. Compare all six physical nodes per facet.
+            let faces = |grid: &Preview| {
+                let mut rows = grid
+                    .boundary()
+                    .into_iter()
+                    .map(|(ids, _)| {
+                        let mut points = ids.map(|k| grid.points[k].map(f64::to_bits));
+                        points.sort_unstable();
+                        points
+                    })
+                    .collect::<Vec<_>>();
+                rows.sort_unstable();
+                rows
+            };
+            let expected = faces(&surface);
+            let actual = faces(&volume);
+            assert_eq!(actual.len(), expected.len());
+            assert!(
+                actual == expected,
+                "boundary node mismatch at {}",
+                dir.display()
+            );
             pairs += 1;
         }
         assert!(pairs > 0);
