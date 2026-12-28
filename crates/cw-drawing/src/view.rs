@@ -573,6 +573,20 @@ pub struct View {
     #[serde(default)]
     pub(crate) source: Option<crate::auto_dimension::AutoDimensionModelType>,
     pub(crate) label: String,
+    /// The geometry a view of a drawing whose design is not loaded was opened with: every
+    /// change of scale draws it again from this, never from an earlier preview's rounding.
+    /// Not saved; the projected geometry replaces it once the design is read.
+    #[serde(skip)]
+    pub(crate) opened: Option<Box<OpenedGeometry>>,
+}
+
+/// A reopened view's geometry as opened (see [`View::opened`]).
+#[derive(Clone, Debug)]
+pub(crate) struct OpenedGeometry {
+    curves: Vec<ViewCurveRecord>,
+    edges: Vec<ProjectedEdge>,
+    axis_lines: Vec<(Point2, Point2)>,
+    scale: f64,
 }
 
 impl View {
@@ -1079,6 +1093,7 @@ impl Drawing {
             components: None,
             source: None,
             label: String::new(),
+            opened: None,
         };
         self.insert_view(sheet, view, "base view creation")
     }
@@ -1121,6 +1136,7 @@ impl Drawing {
             components: None,
             source: None,
             label: String::new(),
+            opened: None,
         };
         self.insert_view(sheet, view, "perspective view creation")
     }
@@ -1234,6 +1250,7 @@ impl Drawing {
             components: None,
             source: None,
             label: String::new(),
+            opened: None,
         };
         self.insert_view(sheet, view, "projected view creation")
     }
@@ -1308,6 +1325,7 @@ impl Drawing {
             components: None,
             source: None,
             label: String::new(),
+            opened: None,
         };
         self.insert_view(sheet, view, "auxiliary view creation")
     }
@@ -1352,6 +1370,7 @@ impl Drawing {
             components: component.map(|c| vec![c]),
             source: None,
             label: String::new(),
+            opened: None,
         };
         self.insert_view(sheet, view, "flat pattern view creation")
     }
@@ -1600,6 +1619,10 @@ impl Drawing {
                 _ => frame,
             };
         }
+        // a scale that is no number cannot be drawn or saved
+        if !view.scale.is_finite() {
+            return Err(too_large());
+        }
         if self.reference.is_none() {
             return self.rescale_cached_view(id, &view, parent_scale);
         }
@@ -1738,6 +1761,7 @@ impl Drawing {
             v.curves = curves;
             v.edges = edges;
             v.axis_lines = axis_lines;
+            v.opened = None;
         }
         self.refresh_automatic_center_marks(id)?;
         // Children that depend on this view.
@@ -1781,16 +1805,27 @@ impl Drawing {
         } else {
             parent_scale.unwrap_or(view.effective_scale)
         };
-        let factor = effective / view.effective_scale;
-        if factor.is_finite() && factor > 0.0 && factor != 1.0 {
+        // drawn again from the geometry as opened
+        let opened = view
+            .opened
+            .as_deref()
+            .cloned()
+            .unwrap_or_else(|| OpenedGeometry {
+                curves: view.curves.clone(),
+                edges: view.edges.clone(),
+                axis_lines: view.axis_lines.clone(),
+                scale: view.effective_scale,
+            });
+        let factor = effective / opened.scale;
+        if factor.is_finite() && factor > 0.0 && effective != view.effective_scale {
             let placement = Placement {
                 anchor: view.center,
                 origin: view.center,
                 k: factor,
             };
-            let mut curves = view.curves.clone();
-            let mut edges = view.edges.clone();
-            let mut axis_lines = view.axis_lines.clone();
+            let mut curves = opened.curves.clone();
+            let mut edges = opened.edges.clone();
+            let mut axis_lines = opened.axis_lines.clone();
             for c in &mut curves {
                 c.geometry = c.geometry.placed(&placement);
             }
@@ -1810,6 +1845,7 @@ impl Drawing {
             v.edges = edges;
             v.axis_lines = axis_lines;
             v.effective_scale = effective;
+            v.opened.get_or_insert_with(|| Box::new(opened));
         } else if !factor.is_finite() {
             return Err(too_large());
         }
