@@ -845,6 +845,24 @@ impl MeshDb {
         fragment
     }
 
+    /// Store a view-only grid keyed by the solver mesh it belongs to.
+    /// Preview nodes can be numbered differently from solver field samples.
+    pub(crate) fn keep_mesh_preview(&mut self, primary: Option<u32>, bytes: &[u8]) {
+        if let Some(key) = primary {
+            let _ = self.blobs.write_blob(&format!("{key}.msh_light"), bytes);
+        } else if self
+            .write_mesh_fragment_blob(self.next_mesh_fragment_id, bytes)
+            .is_ok()
+        {
+            self.make_mesh_fragment();
+        }
+    }
+
+    /// Optional display grid corresponding to this raw solver fragment.
+    #[must_use]
+    pub fn mesh_preview(&self, id: u32) -> Option<Vec<u8>> {
+        self.blobs.read_blob(&format!("{id}.msh_light")).ok()
+    }
     /// Every mesh fragment, in creation order (§7.1).
     #[must_use]
     pub fn mesh_fragments(&self) -> &[MeshFragment] {

@@ -64,24 +64,20 @@ impl Preview {
     /// elements even if their trim direction differs.
     #[must_use]
     pub fn boundary(&self) -> Vec<([usize; 6], usize)> {
-        use std::collections::{BTreeMap, btree_map::Entry};
+        use std::collections::BTreeMap;
         let mut outside = BTreeMap::new();
         for (k, t) in self.solids.iter().enumerate() {
             for face in crate::tet10::FACES {
                 let mut key = face.map(|i| t[i]);
                 key.sort_unstable();
-                match outside.entry(key) {
-                    Entry::Vacant(e) => {
-                        e.insert((face, k));
-                    }
-                    Entry::Occupied(e) => {
-                        e.remove();
-                    }
-                }
+                outside
+                    .entry(key)
+                    .and_modify(|shared| *shared = None)
+                    .or_insert(Some((face, k)));
             }
         }
         let mut surface = Vec::with_capacity(outside.len() + self.triangles.len());
-        for ([a, b, c], k) in outside.into_values() {
+        for ([a, b, c], k) in outside.into_values().flatten() {
             let t = &self.solids[k];
             let mid = |i, j| t[4 + crate::tet10::edge_index(i, j).expect("different corner pair")];
             surface.push(([t[a], t[b], t[c], mid(a, b), mid(b, c), mid(c, a)], k));
@@ -105,7 +101,7 @@ impl Preview {
         };
         let mut edges = std::collections::BTreeMap::new();
         let mut used = vec![false; mesh.nodes.len()];
-        let mut corners = std::collections::BTreeSet::new();
+        let mut owners = vec![None; mesh.nodes.len()];
         if self.solids.is_empty() || !self.triangles.is_empty() {
             return Err(invalid());
         }
@@ -117,7 +113,7 @@ impl Preview {
                     return Err(invalid());
                 };
                 if k < 4 {
-                    corners.insert(v);
+                    owners[v] = Some((v, v));
                 }
                 *seen = true;
             }
@@ -125,6 +121,9 @@ impl Preview {
                 let i = corners4[x];
                 let j = corners4[y];
                 let pair = (i.min(j), i.max(j));
+                if owners[m].replace(pair).is_some_and(|prior| prior != pair) {
+                    return Err(invalid());
+                }
                 if let Some(previous) = edges.insert(pair, m)
                     && previous != m
                 {
@@ -134,13 +133,12 @@ impl Preview {
             mesh.tets.push(corners4);
             mesh.mids.push(mids);
             mesh.material.push(0);
-            if !mesh.volume(mesh.tets.len() - 1).is_finite()
-                || mesh.volume(mesh.tets.len() - 1) == 0.
-            {
+            let volume = mesh.volume(mesh.tets.len() - 1);
+            if !volume.is_finite() || volume == 0. {
                 return Err(invalid());
             }
         }
-        if used.contains(&false) || edges.values().any(|m| corners.contains(m)) {
+        if used.contains(&false) || edges.values().any(|&m| owners[m] == Some((m, m))) {
             return Err(invalid());
         }
         crate::fem::orient(&mut mesh);
@@ -301,6 +299,21 @@ mod tests {
         }
     }
     #[test]
+    fn only_one_quadratic_edge_may_own_a_midpoint() {
+        let mut grid = Preview {
+            points: vec![[0.; 3]; 10],
+            solids: vec![[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]],
+            ..Default::default()
+        };
+        grid.points[1] = [1., 0., 0.];
+        grid.points[2] = [0., 1., 0.];
+        grid.points[3] = [0., 0., 1.];
+        assert!(grid.clone().into_volume().is_ok());
+        grid.solids[0][9] = 4;
+        grid.points.pop();
+        assert!(grid.into_volume().is_err());
+    }
+    #[test]
     fn opposite_tetrahedra_drop_the_whole_interface_and_keep_the_other_midsides() {
         let mut raw = vec![0; 4];
         raw.extend_from_slice(&14_u32.to_le_bytes());
@@ -321,6 +334,14 @@ mod tests {
         .unwrap();
         let mesh = Preview::parse(&raw).unwrap();
         let skin = mesh.boundary();
+        let mut non_manifold = mesh.clone();
+        non_manifold.solids.push(mesh.solids[0]);
+        assert!(
+            non_manifold
+                .boundary()
+                .iter()
+                .all(|(face, _)| face.contains(&10))
+        );
         assert_eq!(skin.len(), 6);
         assert!(skin.contains(&([0, 1, 3, 4, 8, 7], 0)));
         assert!(skin.contains(&([0, 2, 10, 6, 12, 11], 1)));

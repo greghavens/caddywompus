@@ -202,7 +202,8 @@ impl View {
         wire: bool,
         requested: &str,
     ) -> AppResult<Self> {
-        if study.mesh_state() != cw_simulation::StudyMeshStates::UpToDateMeshState {
+        let solved = study.result_state() == cw_simulation::StudyResultStates::UpToDateResultState;
+        if study.mesh_state() != cw_simulation::StudyMeshStates::UpToDateMeshState && !solved {
             return Err(fail("generate the mesh after editing the study"));
         }
         let db = study.mesh_db();
@@ -210,9 +211,21 @@ impl View {
             .mesh_fragments()
             .last()
             .ok_or_else(|| fail("generate the study mesh"))?;
+        if wire
+            && let Some(bytes) = db.mesh_preview(fragment.id)
+            && let Ok(view) = Self::grid(&bytes, true)
+        {
+            return Ok(view);
+        }
         let blob = db.read_mesh_fragment_blob(fragment.id).map_err(fail)?;
         let mut view = Self::grid(&blob, wire)?;
-        if study.result_state() != cw_simulation::StudyResultStates::UpToDateResultState {
+        if blob.starts_with(&[0; 4]) {
+            if !wire {
+                return Err(fail("generate local results on the analysis grid"));
+            }
+            return Ok(view);
+        }
+        if !solved {
             return Ok(view);
         }
         let choices = db

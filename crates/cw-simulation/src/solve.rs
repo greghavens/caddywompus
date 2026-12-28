@@ -1399,6 +1399,39 @@ done";
         let view = crate::lightmesh::Preview::parse(&blob).unwrap();
         assert_eq!(view.points[1], [100., 0., 0.]);
         assert_eq!(view.boundary().len(), 1);
+        let combined = write_solver_script(
+            &dir,
+            "solve.sh",
+            &format!(
+                r#"#!/bin/sh
+{FIND_FOLDER}
+printf 'full-grid' > "$folder/0.msh"
+printf 'opaque' > "$folder/0.res"
+cp "{}/skin.bin" "$folder/bodymesh1.msh_light"
+"#,
+                dir.display()
+            ),
+        );
+        sims.set_local_solver(LocalSolver::new(&combined));
+        assert!(
+            Studies::model(0)
+                .solve(&mut sims, 0)
+                .unwrap()
+                .is_succeeded()
+        );
+        let saved = crate::persist::save_product(&sims).unwrap();
+        let copy = crate::persist::load_product(&saved).unwrap();
+        let db = copy.study_at(pos).mesh_db();
+        assert_eq!(db.mesh_fragments().len(), 2);
+        let latest = db.mesh_fragments().last().unwrap().id;
+        assert_eq!(db.read_mesh_fragment_blob(latest).unwrap(), b"full-grid");
+        assert_eq!(
+            db.read_values_fragment_blob(db.values_fragments().last().unwrap().id)
+                .unwrap(),
+            b"opaque"
+        );
+        assert_eq!(db.mesh_preview(latest).unwrap(), blob);
+        assert!(db.mesh_preview(latest - 1).is_none());
     }
 
     /// The command line (ext §6.2): `/folder` with the fresh solve folder,
