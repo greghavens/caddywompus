@@ -30,8 +30,8 @@
 //!   frame stops the reading (advisory, non-fatal).
 //! * Results attachment (§7.1/§7.2): `0.msh` becomes a mesh fragment blob,
 //!   `0.res` a values fragment blob, `summary.xml` the solver summary and
-//!   `meshManifest.xml` the mesh details; the light files and the other
-//!   outputs are not attached (their layouts are open U-14).
+//!   `meshManifest.xml` the mesh details; per-body light meshes are
+//!   retained as a separate preview when the solver produces them.
 //! * A failed run is recorded as the document's last error with code 5
 //!   (OperationFailed) and the failure messages joined with "; "; the failed
 //!   future carries the same text.
@@ -478,6 +478,13 @@ fn attach_results(sims: &mut Simulations, pos: usize, folder: &Path) -> Result<(
         let db = sims.study_at_mut(pos).mesh_db_mut();
         let fragment = db.make_mesh_fragment();
         db.write_mesh_fragment_blob(fragment.id, &data)?;
+    }
+    // A preview is optional. Keep raw outputs usable if the solver reports
+    // another cell type or leaves a partial preview behind.
+    if let Some(bytes) = crate::lightmesh::read_output(folder) {
+        let db = sims.study_at_mut(pos).mesh_db_mut();
+        let fragment = db.make_mesh_fragment();
+        db.write_mesh_fragment_blob(fragment.id, &bytes)?;
     }
     if let Some(data) = read_if_present(&folder.join("0.res")) {
         let db = sims.study_at_mut(pos).mesh_db_mut();

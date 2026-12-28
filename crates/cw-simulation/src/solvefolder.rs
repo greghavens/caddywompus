@@ -6,9 +6,8 @@
 //! the geometry selection, the assert-notification file, the debug files, the
 //! per-body light outputs and the auto-mid-surface solid-contact fallback.
 //!
-//! The binary layouts of `*.msh_light`, `*.res_light` and `*.res` are produced
-//! inside the kernel (open spec question U-14); only their names and
-//! directions are settled here.
+//! The quadratic preview format is handled by [`crate::lightmesh`]. Solver
+//! values files are distinct from mesh previews.
 
 /// The direction a file travels relative to the solve.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

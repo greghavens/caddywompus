@@ -41,6 +41,7 @@ pub mod heat;
 pub mod insolve;
 pub mod jobxml;
 pub mod json;
+pub mod lightmesh;
 pub mod loadcase;
 pub mod loads;
 pub mod localsolve;

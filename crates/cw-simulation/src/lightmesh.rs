@@ -1,0 +1,276 @@
+//! Quadratic mesh previews from the local solver. Node tables use metres
+//! and zero-based indices, with midsides following the perimeter edges then
+//! the three edges to the fourth corner. Body files have independent indices.
+use crate::{
+    error::{ErrorCode, SimError},
+    solvefolder::body_mesh_file,
+};
+use std::{fs, path::Path};
+
+const LINE: u16 = 0x0201;
+const TRIANGLE: u16 = 0x0401;
+const SOLID: u16 = 0x0601;
+
+/// Quadratic grid in model coordinates, ready to display with the associated study.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Preview {
+    /// Node locations in design centimetres, corners and midsides.
+    pub points: Vec<[f64; 3]>,
+    /// Four corner indices followed by the mid-edge nodes in [`crate::tet10::EDGES`] order.
+    pub solids: Vec<[usize; 10]>,
+    /// Three corners, then the midsides on edges 01, 12, 20.
+    pub triangles: Vec<[usize; 6]>,
+    /// Geometric outlines in endpoint, endpoint, midpoint order.
+    pub edges: Vec<[usize; 3]>,
+}
+
+fn invalid() -> SimError {
+    SimError::new(ErrorCode::BadApiCall, "invalid solver mesh preview")
+}
+
+fn bytes<'a>(src: &mut &'a [u8], n: usize) -> Result<&'a [u8], SimError> {
+    let (head, tail) = src.split_at_checked(n).ok_or_else(invalid)?;
+    *src = tail;
+    Ok(head)
+}
+fn count(src: &mut &[u8]) -> Result<usize, SimError> {
+    Ok(u32::from_le_bytes(bytes(src, 4)?.try_into().map_err(|_| invalid())?) as usize)
+}
+
+fn rows<const N: usize>(
+    src: &mut &[u8],
+    n: usize,
+    limit: usize,
+    out: &mut Vec<[usize; N]>,
+) -> Result<(), SimError> {
+    let data = bytes(src, n.checked_mul(4 * N).ok_or_else(invalid)?)?;
+    out.try_reserve(n).map_err(|_| invalid())?;
+    for record in data.chunks_exact(4 * N) {
+        let mut row = [0; N];
+        for (slot, v) in record.as_chunks::<4>().0.iter().enumerate() {
+            let k = u32::from_le_bytes(*v) as usize;
+            if k >= limit || row[..slot].contains(&k) {
+                return Err(invalid());
+            }
+            row[slot] = k;
+        }
+        out.push(row);
+    }
+    Ok(())
+}
+impl Preview {
+    /// Decode a single light volume or boundary grid. Counts are checked
+    /// against the remaining file before allocating node or element buffers.
+    ///
+    /// # Errors
+    /// Unknown sections, non-finite coordinates, truncated or invalid connectivity.
+    pub fn parse(mut src: &[u8]) -> Result<Self, SimError> {
+        if count(&mut src)? != 0 {
+            return Err(invalid());
+        }
+        let n = count(&mut src)?;
+        let coords = bytes(&mut src, n.checked_mul(12).ok_or_else(invalid)?)?;
+        let mut grid = Self::default();
+        grid.points.try_reserve(n).map_err(|_| invalid())?;
+        for record in coords.chunks_exact(12) {
+            let [x, y, z] = record.as_chunks::<4>().0 else {
+                return Err(invalid());
+            };
+            let v = [*x, *y, *z].map(|x| 100. * f64::from(f32::from_le_bytes(x)));
+            if !v.into_iter().all(f64::is_finite) {
+                return Err(invalid());
+            }
+            grid.points.push(v);
+        }
+        while !src.is_empty() {
+            let kind = u16::from_le_bytes(bytes(&mut src, 2)?.try_into().map_err(|_| invalid())?);
+            let len = count(&mut src)?;
+            match kind {
+                LINE => rows(&mut src, len, n, &mut grid.edges)?,
+                TRIANGLE => rows(&mut src, len, n, &mut grid.triangles)?,
+                SOLID => rows(&mut src, len, n, &mut grid.solids)?,
+                _ => return Err(invalid()),
+            }
+        }
+        if grid.solids.is_empty() && grid.triangles.is_empty() {
+            return Err(invalid());
+        }
+        Ok(grid)
+    }
+}
+fn append<const N: usize>(
+    dst: &mut Vec<u8>,
+    kind: u16,
+    rows: &[[usize; N]],
+    base: u32,
+) -> Option<()> {
+    if rows.is_empty() {
+        return Some(());
+    }
+    dst.extend_from_slice(&kind.to_le_bytes());
+    dst.extend_from_slice(&u32::try_from(rows.len()).ok()?.to_le_bytes());
+    for &i in rows.as_flattened() {
+        dst.extend_from_slice(&base.checked_add(u32::try_from(i).ok()?)?.to_le_bytes());
+    }
+    Some(())
+}
+/// Concatenate the per-body grids, without welding disjoint part interfaces.
+fn assemble(paths: &[std::path::PathBuf]) -> Option<Vec<u8>> {
+    let mut output = vec![0; 8];
+    let mut tables = Vec::new();
+    let mut base = 0_u32;
+    for path in paths {
+        let raw = fs::read(path).ok()?;
+        let grid = Preview::parse(&raw).ok()?;
+        if paths.len() == 1 {
+            return Some(raw);
+        }
+        output.extend_from_slice(&raw[8..8 + grid.points.len() * 12]);
+        append(&mut tables, SOLID, &grid.solids, base)?;
+        append(&mut tables, TRIANGLE, &grid.triangles, base)?;
+        append(&mut tables, LINE, &grid.edges, base)?;
+        base = base.checked_add(u32::try_from(grid.points.len()).ok()?)?;
+    }
+    if base == 0 {
+        return None;
+    }
+    output[4..8].copy_from_slice(&base.to_le_bytes());
+    output.append(&mut tables);
+    Some(output)
+}
+
+pub(crate) fn read_output(folder: &Path) -> Option<Vec<u8>> {
+    let main = folder.join("0.msh_light");
+    if main.is_file()
+        && let Some(grid) = assemble(&[main])
+    {
+        return Some(grid);
+    }
+    let mut bodies = fs::read_dir(folder)
+        .ok()?
+        .filter_map(|e| {
+            let e = e.ok()?;
+            let name = e.file_name();
+            let id = name
+                .to_str()?
+                .strip_prefix("bodymesh")?
+                .strip_suffix(".msh_light")?
+                .parse::<u32>()
+                .ok()?;
+            (name.to_str()? == body_mesh_file(id) && e.file_type().ok()?.is_file())
+                .then_some((id, e.path()))
+        })
+        .collect::<Vec<_>>();
+    bodies.sort_by_key(|(id, _)| *id);
+    assemble(&bodies.into_iter().map(|(_, path)| path).collect::<Vec<_>>())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn surface(delta: f32) -> Vec<u8> {
+        let mut raw = vec![0; 4];
+        raw.extend_from_slice(&6_u32.to_le_bytes());
+        for [x, y] in [
+            [0., 0.],
+            [1., 0.],
+            [0., 1.],
+            [0.5, 0.],
+            [0.5, 0.5],
+            [0., 0.5],
+        ] {
+            for v in [x, y, delta] {
+                raw.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        append(&mut raw, TRIANGLE, &[[0, 1, 2, 3, 4, 5]], 0).unwrap();
+        append(&mut raw, LINE, &[[0, 1, 3]], 0).unwrap();
+        raw
+    }
+    #[test]
+    fn preview_indices_and_dimensions_are_validated_before_publication() {
+        let bytes = surface(0.25);
+        let mesh = Preview::parse(&bytes).unwrap();
+        assert_eq!(mesh.points[4], [50., 50., 25.]);
+        assert_eq!(mesh.triangles, [[0, 1, 2, 3, 4, 5]]);
+        assert_eq!(mesh.edges, [[0, 1, 3]]);
+        for i in 0..bytes.len() {
+            if i != bytes.len() - 18 {
+                assert!(Preview::parse(&bytes[..i]).is_err());
+            }
+        }
+        for (i, v) in [
+            (0, 11),
+            (4, u32::MAX),
+            (8, f32::NAN.to_bits()),
+            (82, u32::MAX),
+            (86, 11),
+            (90, 6),
+            (102, 1),
+        ] {
+            let mut bad = bytes.clone();
+            bad[i..i + 4].copy_from_slice(&v.to_le_bytes());
+            assert!(Preview::parse(&bad).is_err(), "offset {i}");
+        }
+    }
+    #[test]
+    fn multiple_mesh_parts_are_ordered_by_index_and_keep_duplicate_interface_nodes() {
+        let d = std::env::temp_dir().join(format!("cw-preview-test-{}", std::process::id()));
+        fs::create_dir(&d).unwrap();
+        for (k, z) in [(10, 0.), (2, 1.), (19, 1.)] {
+            fs::write(d.join(body_mesh_file(k)), surface(z)).unwrap();
+        }
+        let data = read_output(&d).unwrap();
+        let grid = Preview::parse(&data).unwrap();
+        assert_eq!(grid.points.len(), 18);
+        assert_eq!(grid.points[1][2], 100.);
+        assert_eq!(grid.points[8][2], 0.);
+        assert_eq!(grid.edges[2], [12, 13, 15]);
+        assert_eq!(grid.triangles[1], [6, 7, 8, 9, 10, 11]);
+        fs::write(d.join(body_mesh_file(2)), [1]).unwrap();
+        assert!(read_output(&d).is_none());
+        fs::write(d.join("0.msh_light"), surface(3.)).unwrap();
+        assert_eq!(read_output(&d).unwrap(), surface(3.));
+        fs::remove_dir_all(d).unwrap();
+    }
+    #[test]
+    fn recorded_quadratic_previews_pair_by_their_complete_boundary() {
+        let Some(folder) = std::env::var_os("CW_TEST_SIM_PREVIEWS") else {
+            return;
+        };
+        let mut pairs = 0;
+        for entry in fs::read_dir(folder).unwrap() {
+            let dir = entry.unwrap().path();
+            if !dir.is_dir() {
+                continue;
+            }
+            let mut files = fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.extension().is_some_and(|v| v == "msh_light"))
+                .collect::<Vec<_>>();
+            files.sort();
+            let [a, b] = files.as_slice() else { continue };
+            let surface = Preview::parse(&fs::read(a).unwrap()).unwrap();
+            let volume = Preview::parse(&fs::read(b).unwrap()).unwrap();
+            assert!(surface.solids.is_empty());
+            assert!(!volume.solids.is_empty());
+            assert_eq!(volume.points[..surface.points.len()], surface.points);
+            let mut incidence = std::collections::BTreeMap::new();
+            for t in &volume.solids {
+                for face in crate::tet10::FACES {
+                    let mut tri = face.map(|i| t[i]);
+                    tri.sort_unstable();
+                    *incidence.entry(tri).or_insert(0) += 1;
+                }
+            }
+            for tri in &surface.triangles {
+                let mut face = [tri[0], tri[1], tri[2]];
+                face.sort_unstable();
+                assert_eq!(incidence.remove(&face), Some(1));
+            }
+            assert!(incidence.values().all(|&v| v == 2));
+            pairs += 1;
+        }
+        assert!(pairs > 0);
+    }
+}
