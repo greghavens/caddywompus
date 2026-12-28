@@ -759,7 +759,7 @@ impl Drawing {
             }
             let windows = self.break_windows(id, limits)?;
             let gap = break_gap_mm(self.settings.units());
-            let horizontal = v.breaks_horizontal();
+            let horizontal = v.longer_side_horizontal();
             let (lo, hi) = v.extent_mm().unwrap_or((Point2::ORIGIN, Point2::ORIGIN));
             let children: Vec<ViewId> = self
                 .sheet(sheet)?
@@ -783,6 +783,7 @@ impl Drawing {
                 let vm = self.view_mut(target)?;
                 vm.breaks = windows.clone();
                 vm.break_gap = gap;
+                vm.break_axis = Some(horizontal);
             }
         }
         Ok(true)
@@ -794,7 +795,7 @@ impl Drawing {
         let Some((lo, hi)) = v.extent_mm() else {
             return Ok(Vec::new());
         };
-        let horizontal = v.breaks_horizontal();
+        let horizontal = v.longer_side_horizontal();
         let (length, cross) = if horizontal {
             (hi.x - lo.x, hi.y - lo.y)
         } else {
