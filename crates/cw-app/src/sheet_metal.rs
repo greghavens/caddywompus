@@ -3,8 +3,8 @@ use crate::{bodies::BodyMeshes, documents::DocId, shell::Shell};
 use cw_design::{
     Design, EntryKey,
     sheet_metal::{
-        BendMode, ContourSize, CornerTreatment, HemSize, HemStyle, LoftForm, LoftedSize,
-        SheetDefaults, SheetSection, SheetSide,
+        BendMode, ContourSize, CornerTreatment, HemSize, HemStyle, LoftForm, LoftedSize, RipEnd,
+        RipKind, SheetDefaults, SheetSection, SheetSide, SheetTarget,
     },
 };
 use cw_translators::formats::{
@@ -24,6 +24,7 @@ const RULES: &str = "FusionSheetMetalRulesCommand";
 const RULE_LIBRARY: &str = "FusionSheetMetalRulesLibraryCommand";
 const UNFOLD: &str = "FusionSheetmetalUnfoldCommand";
 const REFOLD: &str = "FusionSheetmetalRefoldCommand";
+const RIP: &str = "FusionSheetMetalRipCommand";
 const CLOSURE: &str = "FusionSheetMetalCornerCommand";
 const SHEET_FILLET: &str = "FusionSheetMetalFilletCommand";
 const SHEET_CHAMFER: &str = "FusionSheetMetalChamferCommand";
@@ -33,6 +34,7 @@ const JOG: &str = "FusionSheetMetalJogCommand";
 #[derive(Clone, Copy)]
 enum Operation {
     Flange,
+    Rip,
     Loft(LoftForm),
     Hem(HemStyle),
     Bend(BendMode),
@@ -44,6 +46,7 @@ impl Operation {
     fn command(self) -> &'static str {
         match self {
             Self::Flange => FLANGE,
+            Self::Rip => RIP,
             Self::Loft(_) => LOFT,
             Self::Rules { library: true } => RULE_LIBRARY,
             Self::Rules { library: false } => RULES,
@@ -77,7 +80,7 @@ pub(crate) struct Flange {
 pub(crate) struct FlatView {
     doc: DocId,
     revision: u64,
-    feature: EntryKey,
+    feature: SheetTarget,
     face: Option<usize>,
     meshes: Rc<BodyMeshes>,
 }
@@ -85,6 +88,7 @@ pub(crate) struct FlatView {
 struct Picks {
     profiles: Vec<(EntryKey, usize)>,
     edges: Vec<(usize, usize)>,
+    outline: Vec<RipEnd>,
     path: Vec<(EntryKey, usize)>,
     faces: Vec<(usize, usize)>,
     solids: Vec<usize>,
@@ -109,7 +113,11 @@ impl Picks {
                     continue;
                 };
                 match kind {
-                    "edge" => picks.edges.push((body, slot)),
+                    "edge" => {
+                        picks.edges.push((body, slot));
+                        picks.outline.push(RipEnd::Edge(slot));
+                    }
+                    "vertex" => picks.outline.push(RipEnd::Vertex(slot)),
                     "face" => picks.faces.push((body, slot)),
                     _ => {}
                 }
@@ -199,6 +207,28 @@ impl Picks {
                 .map(|_| ())
                 .map_err(|e| e.message().to_owned());
         }
+        if matches!(fields.operation, Operation::Rip) {
+            let (_, source) = self.sheet(d)?;
+            let cut = match (self.faces.as_slice(), self.outline.as_slice()) {
+                ([(_, face)], []) => RipKind::Face(*face),
+                ([], [RipEnd::Edge(edge)]) => RipKind::Along(*edge),
+                ([], [a, b]) => RipKind::Between(*a, *b),
+                _ => {
+                    return Err(
+                        "Select one face, a bend edge, or two points on the sheet boundary".into(),
+                    );
+                }
+            };
+            return d
+                .add_sheet_rip(
+                    source,
+                    cut,
+                    &distance(&fields.gap),
+                    [&distance(&fields.height), &distance(&fields.setback)],
+                )
+                .map(|_| ())
+                .map_err(|e| e.message().to_owned());
+        }
         if let Operation::Closure { overlap } = fields.operation {
             let [(_, a), (_, b)] = self.edges.as_slice() else {
                 return Err("Select the leading and mating side edges of two flanges".into());
@@ -225,9 +255,7 @@ impl Picks {
             let ([(body, face)], [line]) = (self.faces.as_slice(), self.path.as_slice()) else {
                 return Err("Select a stationary face and one sketch line on it".into());
             };
-            let source = d
-                .sheet_metal_source(*body)
-                .map_err(|e| e.message().to_owned())?;
+            let source = d.sheet_target(*body).map_err(|e| e.message().to_owned())?;
             let offset = (mode == BendMode::Jog).then(|| distance(&fields.height));
             return d
                 .add_sheet_bend(source, *face, *line, &degrees, mode, offset.as_deref())
@@ -238,9 +266,7 @@ impl Picks {
             let [(body, edge)] = self.edges.as_slice() else {
                 return Err("Select one straight edge of a sheet".into());
             };
-            let seed = d
-                .sheet_metal_source(*body)
-                .map_err(|e| e.message().to_owned())?;
+            let seed = d.sheet_target(*body).map_err(|e| e.message().to_owned())?;
             let size = HemSize {
                 style,
                 length: &distance(&fields.height),
@@ -286,9 +312,7 @@ impl Picks {
                 fields.side,
             ),
             ([], [(b, _), ..]) if self.edges.iter().all(|(body, _)| body == b) => {
-                let source = d
-                    .sheet_metal_source(*b)
-                    .map_err(|e| e.message().to_owned())?;
+                let source = d.sheet_target(*b).map_err(|e| e.message().to_owned())?;
                 let slots: Vec<_> = self.edges.iter().map(|e| e.1).collect();
                 d.add_edge_flange(
                     source,
@@ -303,14 +327,14 @@ impl Picks {
         result.map(|_| ()).map_err(|e| e.message().to_owned())
     }
 
-    fn sheet(&self, d: &Design) -> Result<(usize, EntryKey), String> {
+    fn sheet(&self, d: &Design) -> Result<(usize, SheetTarget), String> {
         let body = match self.solids.as_slice() {
             [i] => *i,
             [] => {
                 let mut candidates = d
                     .solid_body_keys()
                     .into_keys()
-                    .filter(|&i| d.sheet_metal_source(i).is_ok());
+                    .filter(|&i| d.sheet_target(i).is_ok());
                 let Some(i) = candidates.next() else {
                     return Err("Select a sheet metal body".into());
                 };
@@ -321,9 +345,7 @@ impl Picks {
             }
             _ => return Err("Select one sheet metal body".into()),
         };
-        let source = d
-            .sheet_metal_source(body)
-            .map_err(|e| e.message().to_owned())?;
+        let source = d.sheet_target(body).map_err(|e| e.message().to_owned())?;
         Ok((body, source))
     }
 
@@ -358,7 +380,7 @@ impl Picks {
         };
         result.map(|_| ()).map_err(|e| e.message().to_owned())
     }
-    fn target(&self, d: &Design) -> Result<(usize, EntryKey, Option<usize>), String> {
+    fn target(&self, d: &Design) -> Result<(usize, SheetTarget, Option<usize>), String> {
         let (body, source) = self.sheet(d)?;
         if self.faces.len() > 1 {
             return Err("Select one stationary face".into());
@@ -521,6 +543,7 @@ impl Shell {
                 | RULE_LIBRARY
                 | SHEET_FILLET
                 | SHEET_CHAMFER
+                | RIP
                 | CLOSURE
                 | FLAT
                 | FINISH
@@ -534,7 +557,7 @@ impl Shell {
         };
         match id {
             FLANGE | LOFT | HEM | FOLD | JOG | RULES | RULE_LIBRARY | SHEET_FILLET
-            | SHEET_CHAMFER | CLOSURE => {
+            | SHEET_CHAMFER | CLOSURE | RIP => {
                 if self.in_flat_pattern() {
                     return true;
                 }
@@ -571,10 +594,11 @@ impl Shell {
                         JOG => Operation::Bend(BendMode::Jog),
                         SHEET_FILLET => Operation::Corners(CornerTreatment::Fillet),
                         SHEET_CHAMFER => Operation::Corners(CornerTreatment::Chamfer),
+                        RIP => Operation::Rip,
                         CLOSURE => Operation::Closure { overlap: false },
                         _ => Operation::Flange,
                     },
-                    gap: if id == CLOSURE {
+                    gap: if matches!(id, CLOSURE | RIP) {
                         length(defaults.gap)
                     } else {
                         "2 mm".into()
@@ -590,7 +614,7 @@ impl Shell {
                         _ => "1 mm".into(),
                     },
                     side: SheetSide::Positive,
-                    height: "20 mm".into(),
+                    height: if id == RIP { "0 mm" } else { "20 mm" }.into(),
                     angle: if id == HEM { "180 deg" } else { "90 deg" }.into(),
                     flip: false,
                     symmetric: false,
@@ -723,6 +747,31 @@ impl Shell {
                                 ui.label("Flip");
                                 ui.checkbox(&mut fields.flip, "");
                                 ui.end_row();
+                            }
+                            return;
+                        }
+                        if matches!(fields.operation, Operation::Rip) {
+                            ui.label("Face, bend edge or points");
+                            ui.label((picks.outline.len() + picks.faces.len()).to_string());
+                            ui.end_row();
+                            if picks.faces.is_empty() {
+                                ui.label("Gap");
+                                ui.text_edit_singleline(&mut fields.gap);
+                                ui.end_row();
+                                if picks.outline.len() == 2 {
+                                    for ((pick, caption), field) in picks
+                                        .outline
+                                        .iter()
+                                        .zip(["Start offset", "End offset"])
+                                        .zip([&mut fields.height, &mut fields.setback])
+                                    {
+                                        if matches!(pick, RipEnd::Edge(_)) {
+                                            ui.label(caption);
+                                            ui.text_edit_singleline(field);
+                                            ui.end_row();
+                                        }
+                                    }
+                                }
                             }
                             return;
                         }
@@ -908,6 +957,59 @@ mod tests {
         selection::{EntityRef, Selection},
     };
     use cw_design::geometry::SketchPlane;
+    #[test]
+    fn rip_picks_two_vertices_and_exports_only_the_selected_piece() {
+        let mut ui = Shell::new(Application::start(None));
+        let doc = ui.app.documents.active_mut().unwrap();
+        let d = doc.design_mut();
+        let sketch = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        d.add_sketch_two_point_rectangle(sketch, [0., 0.], [10., 6.])
+            .unwrap();
+        d.add_base_flange(sketch, 0, "2 mm", "2 mm", SheetSide::Positive)
+            .unwrap();
+        let blank = ui.body_meshes();
+        let doc = ui.app.documents.active_mut().unwrap();
+        for (x, y) in [(0., 0.), (10., 6.)] {
+            let i = blank
+                .vertices
+                .iter()
+                .position(|p| (p.x - x).abs() < 1e-7 && (p.y - y).abs() < 1e-7 && p.z.abs() < 1e-7)
+                .unwrap();
+            doc.selection.add(Selection::new(
+                EntityRef::new("Vertices", format!("vertex:0:{}", blank.vertex_ids[i])),
+                None,
+            ));
+        }
+        assert!(ui.run_sheet_command(RIP));
+        let mut fields = ui.sheet_dialog.take().unwrap();
+        fields.gap = "1".into();
+        let picks = Picks::capture(&ui);
+        let doc = ui.app.documents.active_mut().unwrap();
+        picks.apply(doc.design_mut(), &fields, "mm").unwrap();
+        assert_eq!(doc.design().solid_bodies().len(), 2);
+        doc.selection.clear();
+        doc.selection
+            .add(Selection::new(EntityRef::new("Bodies", "body:1"), None));
+        assert!(ui.run_sheet_command(FLAT));
+        assert!(ui.in_flat_pattern(), "{}", ui.status);
+        let flat = ui.body_meshes();
+        assert!(flat.faces.iter().all(|f| f.body == 1));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("panel.dxf");
+        ui.export_flat(&path).unwrap();
+        assert!(std::fs::read_to_string(path).unwrap().contains("ENTITIES"));
+        assert!(ui.run_sheet_command(FINISH));
+        assert_eq!(
+            ui.app
+                .documents
+                .active()
+                .unwrap()
+                .design()
+                .solid_bodies()
+                .len(),
+            2
+        );
+    }
     #[test]
     fn rule_selection_drives_the_next_flange_and_undo_restores_the_component_default() {
         let mut ui = Shell::new(Application::start(None));
