@@ -763,6 +763,27 @@ mod tests {
                 V::Float(0.5)
             );
             assert!(schema.get(&study, "precheckMessages").is_ok());
+            let component = get(&get(&app, "activeProduct"), "rootComponent");
+            let solid = call(&get(&component, "bRepBodies"), "item", &[V::Int(0)]);
+            let faces = get(&solid, "faces");
+            let supports = get(&case, "constraints");
+            let selected = |i| V::List(vec![V::Object(call(&faces, "item", &[V::Int(i)]))]);
+            let fixed = call(&supports, "createFixedConstraintInput", &[selected(0)]);
+            let fixed = call(&supports, "add", &[V::Object(fixed)]);
+            schema.set(&fixed, "name", V::Str("Base".into())).unwrap();
+            assert_eq!(
+                call(&supports, "itemByName", &[V::Str("Base".into())]),
+                fixed
+            );
+            let loads = get(&case, "loads");
+            let request = call(
+                &loads,
+                "createPressureLoadInput",
+                &[selected(1), V::Float(-25.)],
+            );
+            let applied = call(&loads, "add", &[V::Object(request)]);
+            schema.set(&applied, "pressure", V::Float(-1000.)).unwrap();
+            assert_eq!(schema.get(&applied, "pressure").unwrap(), V::Float(-1000.));
             let mesh = call(&study, "generateMesh", &[]);
             assert_eq!(schema.get(&mesh, "isComplete").unwrap(), V::Bool(true));
             assert_eq!(
@@ -771,6 +792,14 @@ mod tests {
                 "{:?}",
                 schema.get(&mesh, "errors")
             );
+            let job = call(&study, "solve", &[]);
+            assert_eq!(
+                schema.get(&job, "isSucceeded").unwrap(),
+                V::Bool(true),
+                "{:?}",
+                schema.get(&job, "errors")
+            );
+            assert_eq!(schema.get(&study, "resultState").unwrap(), V::Int(2));
             study
         });
         let active = docs.active_mut().unwrap();
@@ -780,6 +809,7 @@ mod tests {
         assert_eq!(t.name(), "Load test");
         assert_eq!(t.load_cases().count(), 2);
         assert_eq!(t.mesh_state().api_value(), 2);
+        assert!(!t.mesh_db().fields().is_empty());
         docs.save_as(first, &dir.path().join("study.c3d"), "")
             .unwrap();
         let bytes = docs.active().unwrap().simulation_data().unwrap().unwrap();

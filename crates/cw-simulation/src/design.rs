@@ -185,13 +185,30 @@ impl Simulations {
         &mut self,
         edit: impl FnOnce(&mut crate::LoadCase, &EntityRegistry) -> Result<R, SimError>,
     ) -> Result<R, SimError> {
-        let (study, registry) = self.active_parts()?;
-        let cases = study.load_cases_mut();
-        let active = cases.active_state().active_id();
-        let case = cases
+        let (study, _) = self.active_parts()?;
+        let id = study.id();
+        let active = study.load_cases().active_state().active_id();
+        self.edit_case(id, active, edit)
+    }
+
+    /// Edit one named study and case without changing the active selection.
+    ///
+    /// # Errors
+    /// A deleted owner or a rejected operation. Only successful changes invalidate results.
+    pub fn edit_case<R>(
+        &mut self,
+        id: u64,
+        case_id: u64,
+        edit: impl FnOnce(&mut crate::LoadCase, &EntityRegistry) -> Result<R, SimError>,
+    ) -> Result<R, SimError> {
+        let (study, registry) = self
+            .study_context(id)
+            .ok_or_else(|| bad("select a study"))?;
+        let case = study
+            .load_cases_mut()
             .items_mut()
             .iter_mut()
-            .find(|c| c.id() == active)
+            .find(|c| c.id() == case_id && c.is_valid())
             .ok_or_else(|| bad("select a load case"))?;
         let mut next = case.clone();
         let result = edit(&mut next, registry)?;

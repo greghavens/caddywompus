@@ -118,6 +118,7 @@ impl Product {
     }
 }
 use super::*;
+mod conditions;
 mod settings;
 use cw_simulation::{ErrorCode, SimError, SimulationModel, Studies, Study, StudyTypes};
 
@@ -156,6 +157,7 @@ enum Node {
     Trial(u64),
     Cases(u64),
     Case(u64, u64),
+    Boundary(conditions::Boundary),
 }
 use Node::*;
 impl Node {
@@ -168,6 +170,7 @@ impl Node {
             Trial(_) => STUDY,
             Cases(_) => CASES,
             Case(..) => CASE,
+            Boundary(b) => b.ty(),
         }
     }
     fn study_id(self) -> u64 {
@@ -185,6 +188,7 @@ impl Node {
     }
     fn live(self, s: &Simulations) -> bool {
         match self {
+            Boundary(b) => b.live(s),
             Model(n) | List(Some(n)) => find_model(s, n).is_ok(),
             Trial(id) | Cases(id) => s.study_by_id(id).is_some(),
             Case(id, n) => s.study_by_id(id).is_some_and(|t| case_index(t, n).is_ok()),
@@ -203,6 +207,7 @@ fn case_index(t: &Study, n: u64) -> SimResult<usize> {
     t.load_cases()
         .items()
         .iter()
+        .filter(|c| c.is_valid())
         .position(|c| c.id() == n)
         .ok_or_else(stale)
 }
@@ -236,6 +241,13 @@ impl Handle {
         write: bool,
         work: impl FnOnce(&mut Simulations, Node) -> SimResult<R>,
     ) -> BindingResult<R> {
+        self.with_tables(write, |s, n, _| work(s, n))
+    }
+    fn with_tables<R>(
+        &self,
+        write: bool,
+        work: impl FnOnce(&mut Simulations, Node, &[(usize, BrepEntities)]) -> SimResult<R>,
+    ) -> BindingResult<R> {
         let session = require_session()?;
         let file = session.document.borrow().clone().ok_or_else(invalid)?;
         let guard = file.try_lock().map_err(|_| invalid())?;
@@ -249,8 +261,9 @@ impl Handle {
         {
             product.invalidate_plot = true;
         }
-        let sims = product.state.as_deref_mut().ok_or_else(invalid)?;
-        let output = work(sims, self.1).map_err(wrap_error)?;
+        let Product { state, tables, .. } = &mut *product;
+        let sims = state.as_deref_mut().ok_or_else(invalid)?;
+        let output = work(sims, self.1, tables).map_err(wrap_error)?;
         if write {
             product.edited = true;
             product.invalidate_plot = true;
@@ -595,6 +608,7 @@ fn change_case<R>(
     work: impl FnOnce(
         &mut cw_simulation::LoadCases,
         usize,
+        usize,
         &cw_simulation::EntityRegistry,
     ) -> SimResult<R>,
 ) -> BindingResult<R> {
@@ -602,76 +616,81 @@ fn change_case<R>(
         let Case(id, n) = n else { unreachable!() };
         let (t, reg) = s.study_context(id).ok_or_else(stale)?;
         let i = case_index(t, n)?;
-        work(t.load_cases_mut(), i, reg)
+        let raw = t
+            .load_cases()
+            .items()
+            .iter()
+            .position(|c| c.id() == n && c.is_valid())
+            .ok_or_else(stale)?;
+        work(t.load_cases_mut(), i, raw, reg)
     })
 }
 fn case_class() -> ClassDef {
-    class(
-        CASE,
-        Some(BASE),
-        vec![
-            prop_rw(
-                "name",
-                "str",
-                |o| case(o, |c| ApiValue::Str(c.name().to_owned())),
-                ParamType::Str,
-                |o, v| {
-                    change_case(o, |c, i, _| {
-                        c.items_mut()[i].set_name(v.as_str()).map(|_| ())
-                    })
-                },
-            ),
-            prop_rw(
-                "isSuppressed",
-                "bool",
-                |o| case(o, |c| ApiValue::Bool(c.is_suppressed())),
-                ParamType::Bool,
-                |o, v| change_case(o, |c, i, _| c.set_suppressed(i, v.as_bool()).map(|_| ())),
-            ),
-            prop_rw(
-                "isVisible",
-                "bool",
-                |o| case(o, |c| ApiValue::Bool(c.is_visible())),
-                ParamType::Bool,
-                |o, v| {
-                    change_case(o, |c, i, _| {
-                        c.items_mut()[i].set_visible(v.as_bool()).map(|_| ())
-                    })
-                },
-            ),
-            prop("isActive", "bool", |o| {
-                read(o, |s, n| {
-                    let Case(id, k) = n else { unreachable!() };
-                    let c = s.study_by_id(id).ok_or_else(stale)?.load_cases();
-                    Ok(ApiValue::Bool(c.active_state().active_id() == k))
+    let mut members = conditions::properties();
+    members.extend([
+        prop_rw(
+            "name",
+            "str",
+            |o| case(o, |c| ApiValue::Str(c.name().to_owned())),
+            ParamType::Str,
+            |o, v| {
+                change_case(o, |c, _, i, _| {
+                    c.items_mut()[i].set_name(v.as_str()).map(|_| ())
                 })
-            }),
-            method("activate", vec![], "bool", |o, _| {
-                change_case(o, |c, i, _| {
-                    let mut active = *c.active_state();
-                    let ok = c.items_mut()[i].activate(&mut active)?;
-                    *c.active_state_mut() = active;
-                    Ok(ApiValue::Bool(ok))
+            },
+        ),
+        prop_rw(
+            "isSuppressed",
+            "bool",
+            |o| case(o, |c| ApiValue::Bool(c.is_suppressed())),
+            ParamType::Bool,
+            |o, v| change_case(o, |c, i, _, _| c.set_suppressed(i, v.as_bool()).map(|_| ())),
+        ),
+        prop_rw(
+            "isVisible",
+            "bool",
+            |o| case(o, |c| ApiValue::Bool(c.is_visible())),
+            ParamType::Bool,
+            |o, v| {
+                change_case(o, |c, _, i, _| {
+                    c.items_mut()[i].set_visible(v.as_bool()).map(|_| ())
                 })
-            }),
-            method("clone", vec![], "cw.sim.LoadCase", |o, _| {
-                let h = handle(o)?;
-                change_case(o, |c, i, _| {
-                    Ok(value(
-                        h.0,
-                        Case(h.1.study_id(), cw_simulation::LoadCases::clone(c, i)?.id()),
-                    ))
-                })
-            }),
-            method("deleteMe", vec![], "bool", |o, _| {
-                change_case(o, |c, i, r| c.delete_me(i, r).map(ApiValue::Bool))
-            }),
-        ],
-    )
+            },
+        ),
+        prop("isActive", "bool", |o| {
+            read(o, |s, n| {
+                let Case(id, k) = n else { unreachable!() };
+                let c = s.study_by_id(id).ok_or_else(stale)?.load_cases();
+                Ok(ApiValue::Bool(c.active_state().active_id() == k))
+            })
+        }),
+        method("activate", vec![], "bool", |o, _| {
+            change_case(o, |c, _, i, _| {
+                let mut active = *c.active_state();
+                let ok = c.items_mut()[i].activate(&mut active)?;
+                *c.active_state_mut() = active;
+                Ok(ApiValue::Bool(ok))
+            })
+        }),
+        method("clone", vec![], "cw.sim.LoadCase", |o, _| {
+            let h = handle(o)?;
+            change_case(o, |c, _, i, _| {
+                Ok(value(
+                    h.0,
+                    Case(h.1.study_id(), cw_simulation::LoadCases::clone(c, i)?.id()),
+                ))
+            })
+        }),
+        method("deleteMe", vec![], "bool", |o, _| {
+            change_case(o, |c, i, _, r| c.delete_me(i, r).map(ApiValue::Bool))
+        }),
+    ]);
+    class(CASE, Some(BASE), members)
 }
 
 pub(super) fn classes() -> Vec<ClassDef> {
     let mut all = settings::classes();
+    all.extend(conditions::classes());
     all.extend([
         class(
             PRODUCT,

@@ -1,0 +1,842 @@
+//! Study-owned constraints and loads. Selection inputs keep the native simulation
+//! identity of each face or edge, so a rebuild cannot silently retarget an old input.
+use super::*;
+fn bad(text: &str) -> SimError {
+    SimError::new(ErrorCode::BadApiCall, text)
+}
+use crate::core_api::geometry::{Geometry, arg, wrap};
+use crate::dispatch::VectorValue;
+use cw_math::Vector3;
+use cw_simulation::{
+    AxisMaskDefinition as Mask, ConstraintInput, EntityRegistry, LoadCase,
+    loads::{LoadInput, VectorDefinition as Direction},
+    reference::EntityRef,
+};
+
+const LOADS: &str = "cw::sim::Loads";
+const CONSTRAINTS: &str = "cw::sim::Constraints";
+const LOAD: &str = "cw::sim::Load";
+const CONSTRAINT: &str = "cw::sim::Constraint";
+const LOAD_INPUT: &str = "cw::sim::LoadInput";
+const CONSTRAINT_INPUT: &str = "cw::sim::ConstraintInput";
+const AXES: &str = "cw::sim::AxisMaskDefinition";
+const VECTOR: &str = "cw::sim::VectorDefinition";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Group {
+    Loads,
+    Constraints,
+}
+use Group::*;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Boundary {
+    pub study: u64,
+    pub case: u64,
+    group: Group,
+    // Underlying collections retain tombstones. Re-indexing the live rows here
+    // would make existing objects point at their neighbours after deleteMe.
+    slot: Option<usize>,
+    class: &'static str,
+}
+impl Boundary {
+    pub(super) fn live(self, s: &Simulations) -> bool {
+        let Ok(c) = self.resolve(s) else { return false };
+        let Some(i) = self.slot else { return true };
+        match self.group {
+            Constraints => c
+                .constraints()
+                .items()
+                .get(i)
+                .is_some_and(cw_simulation::Constraint::is_valid),
+            Loads => c
+                .loads()
+                .items()
+                .get(i)
+                .is_some_and(cw_simulation::loads::Load::is_valid),
+        }
+    }
+    fn resolve(self, s: &Simulations) -> SimResult<&LoadCase> {
+        s.study_by_id(self.study)
+            .ok_or_else(stale)?
+            .load_cases()
+            .items()
+            .iter()
+            .find(|c| c.id() == self.case && c.is_valid())
+            .ok_or_else(stale)
+    }
+    pub(super) fn ty(self) -> &'static str {
+        self.class
+    }
+    fn item(self, slot: usize, class: &'static str) -> Self {
+        Self {
+            slot: Some(slot),
+            class,
+            ..self
+        }
+    }
+}
+fn group(o: &ObjRef, g: Group) -> BindingResult<ApiValue> {
+    let Handle(root, Case(study, case)) = *handle(o)? else {
+        unreachable!()
+    };
+    let class = if g == Loads { LOADS } else { CONSTRAINTS };
+    Ok(value(
+        root,
+        Node::Boundary(Boundary {
+            study,
+            case,
+            group: g,
+            slot: None,
+            class,
+        }),
+    ))
+}
+pub(super) fn properties() -> Vec<MemberDef> {
+    vec![
+        prop("constraints", "cw.sim.Constraints", |o| {
+            group(o, Constraints)
+        }),
+        prop("loads", "cw.sim.Loads", |o| group(o, Loads)),
+    ]
+}
+fn bound(o: &ObjRef) -> BindingResult<Boundary> {
+    let Node::Boundary(b) = handle(o)?.1 else {
+        return Err(invalid());
+    };
+    Ok(b)
+}
+fn query<R>(o: &ObjRef, f: impl FnOnce(&LoadCase, Boundary) -> SimResult<R>) -> BindingResult<R> {
+    let b = bound(o)?;
+    read(o, |s, _| {
+        if !b.live(s) {
+            return Err(stale());
+        }
+        f(b.resolve(s)?, b)
+    })
+}
+fn update<R>(
+    o: &ObjRef,
+    f: impl FnOnce(&mut LoadCase, Boundary, &EntityRegistry) -> SimResult<R>,
+) -> BindingResult<R> {
+    let b = bound(o)?;
+    edit(o, |s, _| {
+        if !b.live(s) {
+            return Err(stale());
+        }
+        s.edit_case(b.study, b.case, |c, r| f(c, b, r))
+    })
+}
+fn items(c: &LoadCase, b: Boundary) -> Vec<Boundary> {
+    match b.group {
+        Loads => c
+            .loads()
+            .items()
+            .iter()
+            .enumerate()
+            .filter(|(_, x)| x.is_valid())
+            .map(|(i, x)| b.item(i, load_class(x.kind())))
+            .collect(),
+        Constraints => c
+            .constraints()
+            .items()
+            .iter()
+            .enumerate()
+            .filter(|(_, x)| x.is_valid())
+            .map(|(i, x)| b.item(i, constraint_class(x.kind())))
+            .collect(),
+    }
+}
+fn constraint_class(kind: cw_simulation::ConstraintTypes) -> &'static str {
+    use cw_simulation::ConstraintTypes as K;
+    match kind {
+        K::FixedConstraintType => FIXED,
+        K::PinConstraintType => PIN,
+        K::FrictionlessConstraintType => SLIDE,
+        K::PrescribedDisplacementConstraintType => PRESCRIBED,
+        K::RemoteConstraintType => REMOTE,
+        _ => CONSTRAINT,
+    }
+}
+fn load_class(kind: cw_simulation::LoadTypes) -> &'static str {
+    use cw_simulation::LoadTypes as K;
+    match kind {
+        K::PressureLoadType => PRESSURE,
+        K::ForceLoadType => FORCE,
+        K::MomentLoadType => MOMENT,
+        K::BearingLoadType => BEARING,
+        K::GravityLoadType => GRAVITY,
+        K::LinearGlobalLoadType => LINEAR,
+        K::AppliedTemperatureLoadType => TEMPERATURE,
+        K::ThermalConvectionLoadType => CONVECTION,
+        _ => LOAD,
+    }
+}
+const FIXED: &str = "cw::sim::FixedConstraint";
+const REMOTE: &str = "cw::sim::RemoteConstraint";
+const PRESCRIBED: &str = "cw::sim::PrescribedDisplacementConstraint";
+const SLIDE: &str = "cw::sim::FrictionlessConstraint";
+const PIN: &str = "cw::sim::PinConstraint";
+const PRESSURE: &str = "cw::sim::PressureLoad";
+const FORCE: &str = "cw::sim::ForceLoad";
+const MOMENT: &str = "cw::sim::MomentLoad";
+const BEARING: &str = "cw::sim::BearingLoad";
+const GRAVITY: &str = "cw::sim::GravityLoad";
+const LINEAR: &str = "cw::sim::LinearGlobalLoad";
+const TEMPERATURE: &str = "cw::sim::AppliedTemperatureLoad";
+const CONVECTION: &str = "cw::sim::ThermalConvectionLoad";
+
+struct Draft(cw_design::ComponentKey, Boundary, RefCell<Input>);
+enum Input {
+    Load(LoadInput),
+    Constraint(ConstraintInput),
+}
+impl Input {
+    fn kind(&self) -> i32 {
+        match self {
+            Self::Load(i) => i.kind().api_value(),
+            Self::Constraint(i) => i.kind().api_value(),
+        }
+    }
+}
+impl ApiObject for Draft {
+    fn object_type(&self) -> String {
+        match self.1.group {
+            Loads => LOAD_INPUT,
+            Constraints => CONSTRAINT_INPUT,
+        }
+        .into()
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn is_valid(&self) -> bool {
+        Handle(self.0, Node::Boundary(self.1)).is_valid()
+    }
+}
+fn draft(o: &ObjRef) -> BindingResult<&Draft> {
+    downcast::<Draft>(o, "simulation input")
+}
+fn picks(v: &ApiValue) -> BindingResult<Vec<ObjRef>> {
+    match v {
+        ApiValue::List(items) | ApiValue::Vector(VectorValue { items, .. }) => items
+            .iter()
+            .map(|x| x.as_object().cloned().ok_or_else(invalid))
+            .collect(),
+        ApiValue::Object(o) if o.downcast::<ObjectCollectionObject>().is_some() => {
+            Ok(downcast::<ObjectCollectionObject>(o, OBJECT_COLLECTION)?.items())
+        }
+        ApiValue::Object(o) => Ok(vec![o.clone()]),
+        _ => Err(invalid()),
+    }
+}
+fn selection(o: &ObjRef, v: &ApiValue) -> BindingResult<Vec<EntityRef>> {
+    let h = handle(o)?;
+    let slots = picks(v)?
+        .iter()
+        .map(|obj| design::simulation_pick(h.0, obj))
+        .collect::<BindingResult<Vec<_>>>()?;
+    h.with_tables(false, |_, _, tables| {
+        slots
+            .into_iter()
+            .map(|(slot, category, i)| {
+                let mut placed = tables.iter().filter(|(key, _)| *key == slot);
+                let (_, refs) = placed.next().ok_or_else(stale)?;
+                if placed.next().is_some() {
+                    return Err(bad("ambiguous occurrence selection"));
+                }
+                match category {
+                    "face" => refs.faces.get(i).copied().ok_or_else(stale),
+                    "edge" => refs.edges.get(i).copied().ok_or_else(stale),
+                    "body" => Ok(EntityRef::body(refs.body)),
+                    _ => Err(stale()),
+                }
+            })
+            .collect()
+    })
+}
+fn make(
+    o: &ObjRef,
+    entities: Vec<EntityRef>,
+    create: impl FnOnce(&LoadCase, Vec<EntityRef>) -> Option<Input>,
+) -> BindingResult<ApiValue> {
+    let root = handle(o)?.0;
+    query(o, |c, b| {
+        Ok(create(c, entities).map_or(ApiValue::None, |spec| {
+            ApiValue::Object(ObjRef::new(Draft(root, b, RefCell::new(spec))))
+        }))
+    })
+}
+fn add(o: &ObjRef, a: &[ApiValue]) -> BindingResult<ApiValue> {
+    let request = draft(a[0].as_object().ok_or_else(invalid)?)?;
+    let h = handle(o)?;
+    if request.0 != h.0 || Node::Boundary(request.1) != h.1 {
+        return Err(invalid());
+    }
+    update(o, |c, b, reg| {
+        let new = match &*request.2.borrow() {
+            Input::Constraint(input) => {
+                let set = c.constraints_mut();
+                let id = set.items().len();
+                let v = set.add(Some(input), reg)?;
+                b.item(id, constraint_class(v.kind()))
+            }
+            Input::Load(input) => {
+                let set = c.loads_mut();
+                let id = set.items().len();
+                let v = set.add(Some(input), reg)?;
+                b.item(id, load_class(v.kind()))
+            }
+        };
+        Ok(value(h.0, Node::Boundary(new)))
+    })
+}
+struct Axes(Mask);
+impl ApiObject for Axes {
+    fn object_type(&self) -> String {
+        AXES.into()
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+fn axes(v: &ApiValue) -> BindingResult<Option<Mask>> {
+    v.as_object()
+        .map(|o| downcast::<Axes>(o, AXES).map(|m| m.0))
+        .transpose()
+}
+fn axes_class() -> ClassDef {
+    class(
+        AXES,
+        Some(BASE),
+        vec![
+            static_fn(
+                "create",
+                vec![
+                    Param::new("isConstrainedX", ParamType::Bool),
+                    Param::new("isConstrainedY", ParamType::Bool),
+                    Param::new("isConstrainedZ", ParamType::Bool),
+                ],
+                "cw.sim.AxisMaskDefinition",
+                |v| {
+                    Ok(ApiValue::Object(ObjRef::new(Axes(Mask::create(
+                        v[0].as_bool(),
+                        v[1].as_bool(),
+                        v[2].as_bool(),
+                    )))))
+                },
+            ),
+            prop("isConstrainedX", "bool", |o| {
+                Ok(ApiValue::Bool(
+                    downcast::<Axes>(o, AXES)?.0.is_constrained_x(),
+                ))
+            }),
+            prop("isConstrainedY", "bool", |o| {
+                Ok(ApiValue::Bool(
+                    downcast::<Axes>(o, AXES)?.0.is_constrained_y(),
+                ))
+            }),
+            prop("isConstrainedZ", "bool", |o| {
+                Ok(ApiValue::Bool(
+                    downcast::<Axes>(o, AXES)?.0.is_constrained_z(),
+                ))
+            }),
+        ],
+    )
+}
+struct Vector(Direction);
+impl ApiObject for Vector {
+    fn object_type(&self) -> String {
+        VECTOR.into()
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+fn vector(v: &ApiValue) -> BindingResult<Direction> {
+    Ok(
+        downcast::<Vector>(v.as_object().ok_or_else(invalid)?, VECTOR)?
+            .0
+            .clone(),
+    )
+}
+fn vector_class() -> ClassDef {
+    class(
+        VECTOR,
+        Some(BASE),
+        vec![
+            static_fn(
+                "createByVector",
+                vec![Param::new("vector", object(Vector3::CLASS))],
+                "cw.sim.VectorDefinition",
+                |a| {
+                    Ok(Direction::create_by_vector(arg(&a[0])?)
+                        .map_or(ApiValue::None, |v| ApiValue::Object(ObjRef::new(Vector(v)))))
+                },
+            ),
+            prop("vector", "cw.core.Vector3D", |o| {
+                Ok(downcast::<Vector>(o, VECTOR)?
+                    .0
+                    .vector()
+                    .map_or(ApiValue::None, wrap))
+            }),
+            prop("magnitude", "float", |o| {
+                Ok(ApiValue::Float(
+                    downcast::<Vector>(o, VECTOR)?.0.magnitude(),
+                ))
+            }),
+            prop("type", "int", |o| {
+                Ok(int_value(
+                    downcast::<Vector>(o, VECTOR)?.0.kind().api_value(),
+                ))
+            }),
+        ],
+    )
+}
+fn entities() -> Param {
+    Param::new("entities", ParamType::Any)
+}
+fn optional_axes() -> Param {
+    Param::optional("constrainedTranslations", ParamType::Any, ApiValue::None)
+}
+fn support_methods() -> Vec<MemberDef> {
+    vec![
+        method(
+            "createFixedConstraintInput",
+            vec![entities(), optional_axes()],
+            "cw.sim.ConstraintInput",
+            |o, a| {
+                let mask = axes(&a[1])?;
+                make(o, selection(o, &a[0])?, |c, v| {
+                    Some(Input::Constraint(
+                        c.constraints().create_fixed_constraint_input(v, mask),
+                    ))
+                })
+            },
+        ),
+        method(
+            "createPinConstraintInput",
+            vec![entities(), optional_axes()],
+            "cw.sim.ConstraintInput",
+            |o, a| {
+                let mask = axes(&a[1])?;
+                make(o, selection(o, &a[0])?, |c, v| {
+                    Some(Input::Constraint(
+                        c.constraints().create_pin_constraint_input(v, mask),
+                    ))
+                })
+            },
+        ),
+        method(
+            "createFrictionlessConstraintInput",
+            vec![entities()],
+            "cw.sim.ConstraintInput",
+            |o, a| {
+                make(o, selection(o, &a[0])?, |c, v| {
+                    Some(Input::Constraint(
+                        c.constraints().create_frictionless_constraint_input(v),
+                    ))
+                })
+            },
+        ),
+        method(
+            "createPrescribedDisplacementConstraintInput",
+            vec![
+                entities(),
+                Param::new("constrainedTranslations", ParamType::Any),
+                Param::new("displacement", object(Vector3::CLASS)),
+            ],
+            "cw.sim.ConstraintInput",
+            |o, a| {
+                let mask = axes(&a[1])?;
+                let delta = arg::<Vector3>(&a[2])?;
+                make(o, selection(o, &a[0])?, |c, v| {
+                    Some(Input::Constraint(
+                        c.constraints()
+                            .create_prescribed_displacement_constraint_input(v, mask, Some(delta)),
+                    ))
+                })
+            },
+        ),
+        method(
+            "createRemoteConstraintInput",
+            vec![
+                entities(),
+                Param::new("constrainedTranslations", ParamType::Any),
+                Param::new("constrainedRotations", ParamType::Any),
+                Param::new("remotePosition", object(Vector3::CLASS)),
+            ],
+            "cw.sim.ConstraintInput",
+            |o, a| {
+                let t = axes(&a[1])?;
+                let r = axes(&a[2])?;
+                let p = arg::<Vector3>(&a[3])?;
+                make(o, selection(o, &a[0])?, |c, v| {
+                    Some(Input::Constraint(
+                        c.constraints()
+                            .create_remote_constraint_input(v, t, r, Some(p)),
+                    ))
+                })
+            },
+        ),
+    ]
+}
+fn load_methods() -> Vec<MemberDef> {
+    let mut members = vec![
+        method(
+            "createPressureLoadInput",
+            vec![entities(), Param::new("pressure", ParamType::Float)],
+            "cw.sim.LoadInput",
+            |o, a| {
+                make(o, selection(o, &a[0])?, |c, v| {
+                    c.loads()
+                        .create_pressure_load_input(v, a[1].as_float())
+                        .map(Input::Load)
+                })
+            },
+        ),
+        method(
+            "createAppliedTemperatureLoadInput",
+            vec![entities(), Param::new("temperature", ParamType::Float)],
+            "cw.sim.LoadInput",
+            |o, a| {
+                make(o, selection(o, &a[0])?, |c, v| {
+                    c.loads()
+                        .create_applied_temperature_load_input(v, a[1].as_float())
+                        .map(Input::Load)
+                })
+            },
+        ),
+        method(
+            "createThermalConvectionLoadInput",
+            vec![
+                entities(),
+                Param::new("convectionCoefficient", ParamType::Float),
+                Param::new("ambientTemperature", ParamType::Float),
+            ],
+            "cw.sim.LoadInput",
+            |o, a| {
+                make(o, selection(o, &a[0])?, |c, v| {
+                    c.loads()
+                        .create_thermal_convection_load_input(v, a[1].as_float(), a[2].as_float())
+                        .map(Input::Load)
+                })
+            },
+        ),
+    ];
+    members.extend([
+        method(
+            "createForceLoadInput",
+            vec![entities(), Param::new("force", object(VECTOR))],
+            "cw.sim.LoadInput",
+            |o, a| {
+                let f = vector(&a[1])?;
+                make(o, selection(o, &a[0])?, |c, v| {
+                    c.loads().create_force_load_input(v, f).map(Input::Load)
+                })
+            },
+        ),
+        method(
+            "createMomentLoadInput",
+            vec![entities(), Param::new("moment", object(VECTOR))],
+            "cw.sim.LoadInput",
+            |o, a| {
+                let f = vector(&a[1])?;
+                make(o, selection(o, &a[0])?, |c, v| {
+                    c.loads().create_moment_load_input(v, f).map(Input::Load)
+                })
+            },
+        ),
+        method(
+            "createBearingLoadInput",
+            vec![entities(), Param::new("force", object(VECTOR))],
+            "cw.sim.LoadInput",
+            |o, a| {
+                let f = vector(&a[1])?;
+                make(o, selection(o, &a[0])?, |c, v| {
+                    c.loads().create_bearing_load_input(v, f).map(Input::Load)
+                })
+            },
+        ),
+        method(
+            "createGravityLoadInput",
+            vec![Param::new("gravityAcceleration", object(Vector3::CLASS))],
+            "cw.sim.LoadInput",
+            |o, a| {
+                let vector = arg::<Vector3>(&a[0])?;
+                make(o, vec![], |c, _| {
+                    c.loads().create_gravity_load_input(vector).map(Input::Load)
+                })
+            },
+        ),
+        method(
+            "createLinearGlobalLoadInput",
+            vec![Param::new("linearAcceleration", object(Vector3::CLASS))],
+            "cw.sim.LoadInput",
+            |o, a| {
+                let vector = arg::<Vector3>(&a[0])?;
+                make(o, vec![], |c, _| {
+                    c.loads()
+                        .create_linear_global_load_input(vector)
+                        .map(Input::Load)
+                })
+            },
+        ),
+    ]);
+    members
+}
+fn controls(group: Group) -> ClassDef {
+    let (ty, item, returns, kind, mut fields) = match group {
+        Loads => (
+            LOADS,
+            "cw.sim.Load",
+            "cw.sim.Load",
+            LOAD_INPUT,
+            load_methods(),
+        ),
+        Constraints => (
+            CONSTRAINTS,
+            "cw.sim.Constraint",
+            "cw.sim.Constraint",
+            CONSTRAINT_INPUT,
+            support_methods(),
+        ),
+    };
+    fields.extend([
+        prop("count", "int", |o| {
+            query(o, |c, b| {
+                Ok(ApiValue::Int(
+                    i64::try_from(items(c, b).len()).unwrap_or(i64::MAX),
+                ))
+            })
+        }),
+        method(
+            "item",
+            vec![Param::new("index", ParamType::Int)],
+            item,
+            |o, a| {
+                let root = handle(o)?.0;
+                let i = index_of(&a[0]).ok_or_else(bad_index)?;
+                query(o, |c, b| {
+                    Ok(value(
+                        root,
+                        Node::Boundary(*items(c, b).get(i).ok_or_else(stale)?),
+                    ))
+                })
+            },
+        ),
+        method(
+            "itemByName",
+            vec![Param::new("name", ParamType::Str)],
+            item,
+            |o, a| {
+                let root = handle(o)?.0;
+                let name = a[0].as_str();
+                query(o, |c, b| {
+                    let slot = match b.group {
+                        Loads => c
+                            .loads()
+                            .item_by_name(name)?
+                            .and_then(|target| {
+                                c.loads()
+                                    .items()
+                                    .iter()
+                                    .position(|l| std::ptr::eq(l, target))
+                            })
+                            .map(|i| b.item(i, load_class(c.loads().items()[i].kind()))),
+                        Constraints => c
+                            .constraints()
+                            .item_by_name(name)?
+                            .and_then(|target| {
+                                c.constraints()
+                                    .items()
+                                    .iter()
+                                    .position(|x| std::ptr::eq(x, target))
+                            })
+                            .map(|i| {
+                                b.item(i, constraint_class(c.constraints().items()[i].kind()))
+                            }),
+                    };
+                    Ok(slot.map_or(ApiValue::None, |v| value(root, Node::Boundary(v))))
+                })
+            },
+        ),
+        method("add", vec![Param::new("input", object(kind))], returns, add),
+        prop_rw(
+            "isVisible",
+            "bool",
+            |o| {
+                query(o, |c, b| {
+                    Ok(ApiValue::Bool(match b.group {
+                        Loads => c.loads().is_visible(),
+                        Constraints => c.constraints().is_visible(),
+                    }))
+                })
+            },
+            ParamType::Bool,
+            |o, v| {
+                update(o, |c, b, _| {
+                    match b.group {
+                        Loads => c.loads_mut().set_visible(v.as_bool()),
+                        Constraints => c.constraints_mut().set_visible(v.as_bool()),
+                    }
+                    .map(|_| ())
+                })
+            },
+        ),
+    ]);
+    class(ty, Some(BASE), fields)
+}
+macro_rules! rw {
+    ($key:literal,$ty:literal,$param:ident,$variant:ident,$extract:ident,$getter:ident,$set:ident) => {
+        prop_rw(
+            $key,
+            $ty,
+            |o| {
+                query(o, |c, b| {
+                    let i = b.slot.ok_or_else(stale)?;
+                    Ok(ApiValue::$variant(match b.group {
+                        Loads => c.loads().items()[i].$getter().to_owned(),
+                        Constraints => c.constraints().items()[i].$getter().to_owned(),
+                    }))
+                })
+            },
+            ParamType::$param,
+            |o, v| {
+                update(o, |c, b, _| {
+                    let i = b.slot.ok_or_else(stale)?;
+                    match b.group {
+                        Loads => c.loads_mut().items_mut()[i].$set(v.$extract()),
+                        Constraints => c.constraints_mut().items_mut()[i].$set(v.$extract()),
+                    }
+                    .map(|_| ())
+                })
+            },
+        )
+    };
+}
+fn common() -> Vec<MemberDef> {
+    vec![
+        rw!("name", "str", Str, Str, as_str, name, set_name),
+        rw!(
+            "isSuppressed",
+            "bool",
+            Bool,
+            Bool,
+            as_bool,
+            is_suppressed,
+            set_suppressed
+        ),
+        rw!(
+            "isVisible",
+            "bool",
+            Bool,
+            Bool,
+            as_bool,
+            is_visible,
+            set_visible
+        ),
+        prop("type", "int", |o| {
+            query(o, |c, b| {
+                let i = b.slot.ok_or_else(stale)?;
+                Ok(int_value(match b.group {
+                    Loads => c.loads().items()[i].kind().api_value(),
+                    Constraints => c.constraints().items()[i].kind().api_value(),
+                }))
+            })
+        }),
+        method("deleteMe", vec![], "bool", |o, _| {
+            update(o, |c, b, _| {
+                let i = b.slot.ok_or_else(stale)?;
+                match b.group {
+                    Loads => c.loads_mut().items_mut()[i].delete_me(),
+                    Constraints => c.constraints_mut().items_mut()[i].delete_me(),
+                }
+                .map(ApiValue::Bool)
+            })
+        }),
+    ]
+}
+fn input_class(kind: &'static str) -> ClassDef {
+    class(
+        kind,
+        Some(BASE),
+        vec![prop("type", "int", |o| {
+            Ok(int_value(draft(o)?.2.borrow().kind()))
+        })],
+    )
+}
+pub(super) fn classes() -> Vec<ClassDef> {
+    let mut all = vec![
+        axes_class(),
+        vector_class(),
+        controls(Loads),
+        controls(Constraints),
+        input_class(LOAD_INPUT),
+        input_class(CONSTRAINT_INPUT),
+        class(LOAD, Some(BASE), common()),
+        class(CONSTRAINT, Some(BASE), common()),
+        class(
+            PRESSURE,
+            Some(LOAD),
+            vec![prop_rw(
+                "pressure",
+                "float",
+                |o| {
+                    query(o, |c, b| {
+                        Ok(ApiValue::Float(
+                            c.loads().items()[b.slot.ok_or_else(stale)?].pressure(),
+                        ))
+                    })
+                },
+                ParamType::Float,
+                |o, v| {
+                    update(o, |c, b, _| {
+                        c.loads_mut().items_mut()[b.slot.ok_or_else(stale)?]
+                            .set_pressure(v.as_float())
+                            .map(|_| ())
+                    })
+                },
+            )],
+        ),
+        class(
+            FIXED,
+            Some(CONSTRAINT),
+            vec![prop_rw(
+                "constrainedTranslations",
+                "cw.sim.AxisMaskDefinition",
+                |o| {
+                    query(o, |c, b| {
+                        Ok(ApiValue::Object(ObjRef::new(Axes(
+                            c.constraints().items()[b.slot.ok_or_else(stale)?]
+                                .constrained_translations(),
+                        ))))
+                    })
+                },
+                object(AXES),
+                |o, v| {
+                    let mask = axes(&v)?;
+                    update(o, |c, b, _| {
+                        c.constraints_mut().items_mut()[b.slot.ok_or_else(stale)?]
+                            .set_constrained_translations(mask)
+                            .map(|_| ())
+                    })
+                },
+            )],
+        ),
+    ];
+    for ty in [
+        FORCE,
+        MOMENT,
+        BEARING,
+        GRAVITY,
+        LINEAR,
+        TEMPERATURE,
+        CONVECTION,
+    ] {
+        all.push(class(ty, Some(LOAD), vec![]))
+    }
+    for ty in [PIN, SLIDE, PRESCRIBED, REMOTE] {
+        all.push(class(ty, Some(CONSTRAINT), vec![]))
+    }
+    all
+}

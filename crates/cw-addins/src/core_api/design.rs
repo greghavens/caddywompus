@@ -115,6 +115,38 @@ fn with<R>(o: &ObjRef, f: impl FnOnce(&mut Design, Target) -> DesignResult<R>) -
     let h = downcast::<Handle>(o, "design handle")?;
     access(Some(h.0), |d| f(d, h.1))
 }
+/// Map a script geometry proxy to its slot in the current evaluated topology.
+pub(super) fn simulation_pick(
+    root: ComponentKey,
+    o: &ObjRef,
+) -> BindingResult<(usize, &'static str, usize)> {
+    let (owner, kind, id) = brep::boundary::reference(o).unwrap_or((o, "body", 0));
+    let h = downcast::<Handle>(owner, "BRepBody")?;
+    let T::Body(b) = h.1 else {
+        return Err(invalid());
+    };
+    if h.0 != root {
+        return Err(invalid());
+    }
+    access(Some(root), |d| {
+        let no_geometry = || cw_design::DesignError::bad_call("stale simulation geometry");
+        let slot = d
+            .solid_body_keys()
+            .into_iter()
+            .find_map(|(i, k)| (k == b).then_some(i))
+            .ok_or_else(no_geometry)?;
+        let solids = d.solid_bodies();
+        let shape = solids.get(slot).ok_or_else(no_geometry)?;
+        let ordinal = match kind {
+            "face" => shape.faces().into_iter().position(|i| i.index() == id),
+            "edge" => shape.edges().into_iter().position(|i| i.index() == id),
+            _ => Some(0),
+        }
+        .ok_or_else(no_geometry)?;
+        Ok((slot, kind, ordinal))
+    })
+}
+
 pub(super) fn document_key(o: &ObjRef) -> BindingResult<ComponentKey> {
     let h = downcast::<Handle>(o, "Document")?;
     match h.1 {
