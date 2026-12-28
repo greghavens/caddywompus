@@ -1119,11 +1119,11 @@ impl Reader<'_> {
     }
 
     /// A tessellated item as a triangle mesh.
-    fn mesh(&self, id: u64) -> Result<AtfMesh> {
+    fn mesh(&self, id: u64, events: &mut EventManager) -> Result<AtfMesh> {
         let mut result = AtfMesh::default();
-        let mut todo = vec![id];
+        let mut todo = vec![(id, false)];
         let mut visited = std::collections::HashSet::new();
-        while let Some(item) = todo.pop() {
+        while let Some((item, in_set)) = todo.pop() {
             if !visited.insert(item) {
                 continue;
             }
@@ -1134,7 +1134,10 @@ impl Reader<'_> {
                         .as_list()
                         .ok_or_else(|| bad("tessellated items"))?;
                     for child in members.iter().rev() {
-                        todo.push(self.reference(child)?);
+                        todo.push((
+                            self.reference(child)?,
+                            record.name == "TESSELLATED_GEOMETRIC_SET",
+                        ));
                     }
                 }
                 kind if MESH_ITEMS.contains(&kind) => {
@@ -1149,6 +1152,15 @@ impl Reader<'_> {
                     } else {
                         result.append(&part);
                     }
+                }
+                // A geometric set may also hold curves or points. These
+                // have no triangles and do not invalidate adjacent surfaces.
+                other if in_set && other.starts_with("TESSELLATED_") => {
+                    events.object(
+                        Severity::Warning,
+                        None,
+                        format!("item #{id}: skipped unsupported {other} #{item}"),
+                    );
                 }
                 other => {
                     return Err(TranslatorError::unsupported(format!(
@@ -2936,7 +2948,7 @@ pub fn read_with_options(
             }
             n
         } else if MESH_ITEMS.contains(&kind.as_str()) {
-            match st.rd.mesh(it) {
+            match st.rd.mesh(it, events) {
                 Ok(m) if !m.triangles.is_empty() => {
                     *st.bodies += 1;
                     AtfNode::new(name, AtfData::PolygonMesh(m))
@@ -4106,7 +4118,7 @@ ENDSEC;END-ISO-10303-21;";
             scale: 1.,
             angle: 1.,
         };
-        assert_eq!(rd.mesh(2).unwrap().triangles.len(), 2);
+        assert_eq!(rd.mesh(2, &mut events).unwrap().triangles.len(), 2);
         // A cycle in a container must never overflow the reader's stack.
         let cycle = String::from_utf8_lossy(bytes).replace("(#4),$", "(#5,#4),$");
         let ex = super::super::p21::parse(cycle.as_bytes()).unwrap();
@@ -4116,7 +4128,7 @@ ENDSEC;END-ISO-10303-21;";
                 scale: 1.,
                 angle: 1.
             }
-            .mesh(5)
+            .mesh(5, &mut events)
             .unwrap()
             .triangles,
             m.triangles
@@ -4130,7 +4142,7 @@ ENDSEC;END-ISO-10303-21;";
                 scale: 1.,
                 angle: 1.
             }
-            .mesh(5)
+            .mesh(5, &mut events)
             .is_err()
         );
     }
