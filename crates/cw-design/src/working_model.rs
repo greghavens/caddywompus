@@ -594,6 +594,53 @@ mod tests {
     }
 
     #[test]
+    fn derived_and_local_solids_keep_their_slots_across_history_conversion() -> DesignResult<()> {
+        use crate::DesignType;
+        let mut source = Design::new_parametric();
+        let feature = source.add_primitive(
+            PrimitiveShape::Box,
+            SketchPlane::XY,
+            &["1 cm", "2 cm", "3 cm"],
+            3,
+        )?;
+        let length = source.entry_parameters(feature)[0];
+        let mut model = source.create_working_model(source.root_component_key())?;
+        let base = model.solid_body_keys()[&0];
+        let local = model.add_primitive(
+            PrimitiveShape::Box,
+            SketchPlane::XY,
+            &["1 cm", "1 cm", "2 cm"],
+            3,
+        )?;
+        let scale = model.add_scale_bodies(&[0], [0.; 3], "2")?;
+        let check = |design: &Design, first: f64| {
+            let solids = design.solid_bodies();
+            assert_eq!(solids.len(), 2);
+            assert!((solids[0].volume(1e-6).unwrap() - first).abs() < 1e-6);
+            assert!((solids[1].volume(1e-6).unwrap() - 2.).abs() < 1e-6);
+        };
+        check(&model, 48.);
+        model.set_design_type(DesignType::Direct)?;
+        check(&model, 48.);
+        assert!(model.undo()?);
+        check(&model, 48.);
+        assert_eq!(model.feature_input_bodies(scale)?, [base]);
+        assert_eq!(model.feature_bodies(local)?, [model.solid_body_keys()[&1]]);
+        assert!(model.redo()?);
+        model.set_design_type(DesignType::Parametric)?;
+        check(&model, 48.);
+        source.set_parameter_value(length, 2.)?;
+        assert!(model.update(&source)?);
+        check(&model, 96.);
+        let bytes = crate::document::export_f3d_bytes(&model)?;
+        let reopened = crate::document::import_f3d_bytes(&bytes)?;
+        check(&reopened, 96.);
+        model.add_remove_bodies(&[0])?;
+        volume(&model, 2.);
+        Ok(())
+    }
+
+    #[test]
     fn refresh_replays_local_edits_without_changing_the_source() -> DesignResult<()> {
         let mut source = Design::new_parametric();
         let root = source.root_component_key();
