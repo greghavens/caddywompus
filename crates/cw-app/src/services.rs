@@ -719,7 +719,11 @@ mod tests {
             assert_eq!(schema.get(&all, "count").unwrap(), V::Int(1));
             assert_eq!(call(&all, "item", &[V::Int(0)]), study);
             let cases = get(&study, "loadCases");
+            let original = call(&cases, "item", &[V::Int(0)]);
             let case = call(&cases, "add", &[V::Str("Reverse".into())]);
+            schema
+                .set(&original, "isSuppressed", V::Bool(true))
+                .unwrap();
             assert_eq!(schema.call(&case, "activate", &[]).unwrap(), V::Bool(true));
             assert_eq!(schema.get(&case, "isActive").unwrap(), V::Bool(true));
             assert_eq!(schema.get(&cases, "count").unwrap(), V::Int(2));
@@ -792,7 +796,15 @@ mod tests {
                 "{:?}",
                 schema.get(&mesh, "errors")
             );
-            let job = call(&study, "solve", &[]);
+            let job = object(schema.call(&study, "solve", &[]).unwrap_or_else(|e| {
+                let check = schema.get(&study, "precheckMessages").unwrap();
+                if let V::Vector(messages) = check {
+                    for message in &messages.items {
+                        eprintln!("{:?}", schema.get(message.as_object().unwrap(), "message"));
+                    }
+                }
+                panic!("{e:?}")
+            }));
             assert_eq!(
                 schema.get(&job, "isSucceeded").unwrap(),
                 V::Bool(true),
