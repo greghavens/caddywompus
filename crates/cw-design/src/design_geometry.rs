@@ -1898,16 +1898,16 @@ mod imported_body_tests {
             let bb = b.bounding_box();
             assert!((b.volume(1e-7).unwrap() - volume).abs() < 1e-6);
             assert!((bb.min.y - y).abs() < 1e-6, "{}", bb.min.y);
-            assert!((bb.max.x).abs() < 1e-6);
+            assert!((bb.max.x - volume / 18.).abs() < 1e-6);
             assert!((bb.min.z + 1.25).abs() < 1e-6);
         };
-        check(&d, 36., 2.);
+        check(&d, 36., -1.);
         d.set_parameter_expression(d.entry_parameters(translation)[0], "4 cm")?;
         d.set_parameter_expression(d.entry_parameters(scale)[0], "4")?;
-        check(&d, 72., 8.);
+        check(&d, 72., 5.);
         let bytes = crate::document::export_f3d_bytes(&d)?;
         let restored = crate::document::import_f3d_bytes(&bytes)?;
-        check(&restored, 72., 8.);
+        check(&restored, 72., 5.);
         Ok(())
     }
 
