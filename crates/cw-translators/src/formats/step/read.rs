@@ -4107,11 +4107,21 @@ HEADER;FILE_DESCRIPTION((''),'2;1');FILE_NAME('','',(''),(''),'','','');FILE_SCH
 #1=COORDINATES_LIST('',4,((0.,0.,0.),(1.,0.,0.),(0.,1.,0.),(0.,0.,1.)));
 #2=TRIANGULATED_FACE('elbow',#1,6,((0.,0.,1.),(0.,0.,1.),(0.,0.,1.),(0.,1.,0.),(0.,1.,0.),(0.,1.,0.)),$,(1,2,3,1,4,2),((1,2,3),(4,5,6)));
 #3=COMPLEX_TRIANGULATED_FACE('',#1,4,((0.,0.,1.)),$,(),((1,2,3,4)),((1,3,4)));
-#4=TESSELLATED_SHELL('pair',(#2,#3),$);
-#5=TESSELLATED_SOLID('part',(#4),$);
+#4=TESSELLATED_SHELL('pair',(#2,#6,#3),$);
+#5=TESSELLATED_SOLID('part',(#4,#7),$);
+#6=TESSELLATED_EDGE('',#1,$,(1,2));
+#7=TESSELLATED_VERTEX('',#1,$,1);
 ENDSEC;END-ISO-10303-21;";
         let mut events = EventManager::default();
         let u = read(bytes, "Bent", &mut events).unwrap();
+        for item in ["#6", "#7"] {
+            assert!(
+                events
+                    .events()
+                    .iter()
+                    .any(|e| e.severity == Severity::Warning && e.message.contains(item))
+            );
+        }
         let parts = u
             .occurrences()
             .iter()
@@ -4147,7 +4157,20 @@ ENDSEC;END-ISO-10303-21;";
                 .unwrap();
             assert_eq!(mesh.positions, m.positions);
             assert_eq!(mesh.triangles, m.triangles);
-            assert!(mesh.normals.is_empty());
+            assert_eq!(mesh.normals.len(), mesh.positions.len());
+            assert_eq!(&mesh.normals[..6], &m.normals[..6]);
+            assert_eq!(&mesh.normals[6..], &mesh.computed_normals()[6..]);
+            let reversed = broken.replace("(#2,#6,#3)", "(#3,#6,#2)");
+            let ex = super::super::p21::parse(reversed.as_bytes()).unwrap();
+            let reordered = Reader {
+                ex: &ex,
+                scale: 1.,
+                angle: 1.,
+            }
+            .mesh(5, &mut events)
+            .unwrap();
+            assert_eq!(reordered.normals.len(), reordered.positions.len());
+            assert_eq!(&reordered.normals[4..], &m.normals[..6]);
             assert!(log.events().iter().any(|e| e.severity == Severity::Warning
                 && e.message.contains("#3")
                 && e.message.contains("normal")));
@@ -4160,7 +4183,7 @@ ENDSEC;END-ISO-10303-21;";
         };
         assert_eq!(rd.mesh(2, &mut events).unwrap().triangles.len(), 2);
         // A cycle in a container must never overflow the reader's stack.
-        let cycle = String::from_utf8_lossy(bytes).replace("(#4),$", "(#5,#4),$");
+        let cycle = String::from_utf8_lossy(bytes).replace("(#4,#7),$", "(#5,#4,#7),$");
         let ex = super::super::p21::parse(cycle.as_bytes()).unwrap();
         assert_eq!(
             Reader {
