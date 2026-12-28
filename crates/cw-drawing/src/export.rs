@@ -558,14 +558,44 @@ impl Drawing {
     }
 }
 
-/// The files of one export, written together: each is first written to a short temporary
+/// The files of one export, written together: each is first written to a new temporary
 /// file beside its target, and only when every file is staged are they renamed over their
-/// targets, in the order staged. A failure while staging leaves every earlier file as it
-/// was (the temporary files are removed), so an export that fails never changes what an
-/// earlier export refers to.
+/// targets, in the order staged. Before that, every target that exists is copied aside;
+/// if any rename fails, the targets already replaced are put back from those copies. So an
+/// export that fails, while staging or while renaming, leaves every earlier file as it was.
 #[derive(Debug, Default)]
 pub struct StagedFiles {
     staged: Vec<(PathBuf, PathBuf)>,
+    backups: Vec<PathBuf>,
+}
+
+/// The number of the next temporary file this process names.
+static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A new, empty temporary file beside `dir`'s other files, never one that already exists:
+/// short whatever the target's name, so a target of the longest valid name works.
+fn new_temporary(dir: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
+    loop {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = dir.join(format!(".cw-export-{}-{n}.tmp", std::process::id()));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// The folder of a file path ("." when it has none).
+fn folder_of(target: &Path) -> &Path {
+    match target.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    }
 }
 
 impl StagedFiles {
@@ -575,24 +605,18 @@ impl StagedFiles {
     /// # Errors
     /// When the target is a folder, or the folder or the temporary file cannot be written.
     pub fn stage(&mut self, target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        use std::io::Write as _;
         if target.is_dir() {
             return Err(std::io::Error::other("the target is a folder"));
         }
         if std::fs::read(target).is_ok_and(|old| old == bytes) {
             return Ok(());
         }
-        let dir = target.parent().unwrap_or_else(|| Path::new("."));
-        let dir = if dir.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            dir
-        };
+        let dir = folder_of(target);
         std::fs::create_dir_all(dir)?;
-        // short whatever the target's name, so a target of the longest valid name works
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tmp = dir.join(format!(".cw-export-{}-{n}.tmp", std::process::id()));
-        if let Err(e) = std::fs::write(&tmp, bytes) {
+        let (tmp, mut file) = new_temporary(dir)?;
+        if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+            drop(file);
             let _ = std::fs::remove_file(&tmp);
             return Err(e);
         }
@@ -600,25 +624,52 @@ impl StagedFiles {
         Ok(())
     }
 
-    /// Renames every staged file over its target.
+    /// Renames every staged file over its target; on a failure, puts back the targets
+    /// already replaced.
     ///
     /// # Errors
-    /// When a rename fails; the files not yet renamed are left as they were.
+    /// When a target cannot be copied aside or a rename fails; no target is then changed.
     pub fn commit(mut self) -> std::io::Result<()> {
-        for (tmp, target) in std::mem::take(&mut self.staged) {
-            if let Err(e) = std::fs::rename(&tmp, &target) {
-                let _ = std::fs::remove_file(&tmp);
+        // each existing target copied aside first (None: the target did not exist)
+        let mut aside: Vec<Option<PathBuf>> = Vec::with_capacity(self.staged.len());
+        for (_, target) in &self.staged {
+            if target.exists() {
+                let (copy, file) = new_temporary(folder_of(target))?;
+                drop(file);
+                self.backups.push(copy.clone());
+                std::fs::copy(target, &copy)?;
+                aside.push(Some(copy));
+            } else {
+                aside.push(None);
+            }
+        }
+        for i in 0..self.staged.len() {
+            let (tmp, target) = &self.staged[i];
+            if let Err(e) = std::fs::rename(tmp, target) {
+                for j in (0..i).rev() {
+                    let target = &self.staged[j].1;
+                    match &aside[j] {
+                        Some(copy) => {
+                            let _ = std::fs::rename(copy, target);
+                        }
+                        None => {
+                            let _ = std::fs::remove_file(target);
+                        }
+                    }
+                }
                 return Err(e);
             }
         }
+        // done: nothing staged is left to remove; the copies go in drop
+        self.staged.clear();
         Ok(())
     }
 }
 
 impl Drop for StagedFiles {
     fn drop(&mut self) {
-        for (tmp, _) in &self.staged {
-            let _ = std::fs::remove_file(tmp);
+        for path in self.staged.iter().map(|(tmp, _)| tmp).chain(&self.backups) {
+            let _ = std::fs::remove_file(path);
         }
     }
 }
@@ -674,6 +725,67 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(left.len(), 2, "{left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_rename_that_fails_puts_back_the_files_already_replaced() {
+        let dir = scratch("rollback");
+        let image = dir.join("logo.png");
+        let fresh = dir.join("new.png");
+        let cad = dir.join("out.dxf");
+        std::fs::write(&image, b"earlier logo").unwrap();
+        std::fs::write(&cad, b"earlier drawing").unwrap();
+        let mut f = StagedFiles::default();
+        f.stage(&image, b"later logo").unwrap();
+        f.stage(&fresh, b"new image").unwrap();
+        f.stage(&cad, b"later drawing").unwrap();
+        // the drawing file's staged copy goes missing: every target is copied aside, the
+        // images are renamed in, then the drawing's rename fails
+        std::fs::remove_file(&f.staged[2].0).unwrap();
+        assert!(f.commit().is_err());
+        assert_eq!(std::fs::read(&image).unwrap(), b"earlier logo");
+        assert_eq!(std::fs::read(&cad).unwrap(), b"earlier drawing");
+        assert!(!fresh.exists());
+        let mut left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["logo.png", "out.dxf"]);
+        // the first rename fails: the files staged after it are removed too
+        let mut f = StagedFiles::default();
+        f.stage(&image, b"later logo").unwrap();
+        f.stage(&fresh, b"new image").unwrap();
+        f.stage(&cad, b"later drawing").unwrap();
+        std::fs::remove_file(&f.staged[0].0).unwrap();
+        assert!(f.commit().is_err());
+        let mut left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["logo.png", "out.dxf"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn staging_never_writes_over_an_existing_file() {
+        let dir = scratch("taken");
+        // the next temporary names already exist, as files left by an earlier process
+        let from = NEXT.load(std::sync::atomic::Ordering::Relaxed);
+        let taken: Vec<PathBuf> = (from..from + 64)
+            .map(|k| dir.join(format!(".cw-export-{}-{k}.tmp", std::process::id())))
+            .collect();
+        for t in &taken {
+            std::fs::write(t, b"keep").unwrap();
+        }
+        let mut f = StagedFiles::default();
+        f.stage(&dir.join("a.dxf"), b"drawing").unwrap();
+        drop(f);
+        for t in &taken {
+            assert_eq!(std::fs::read(t).unwrap(), b"keep");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
