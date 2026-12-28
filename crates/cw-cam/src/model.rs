@@ -103,6 +103,11 @@ pub trait DesignModel {
     fn bounding_box(&self, entity: &EntityRef) -> Option<BoundingBox3>;
     /// Closed planar loops of a planar face, a sketch or a body silhouette (outer loops first).
     fn planar_loops(&self, entity: &EntityRef) -> Option<Vec<PlanarLoop>>;
+    /// Horizontal boundary faces grouped by face. The sign is the outward Z
+    /// normal, so an opening can be paired with its floor or through exit.
+    fn horizontal_faces(&self, _body: &EntityRef) -> Vec<(f64, Vec<PlanarLoop>)> {
+        Vec::new()
+    }
     /// Ordered points of an edge or sketch curve.
     fn curve_points(&self, entity: &EntityRef) -> Option<Vec<Point3>>;
     /// Normal of a planar face, `None` for a non-planar face or another entity.
@@ -222,6 +227,10 @@ impl InMemoryModel {
 
     /// Register the bounding box and tessellated surface of a solid.
     pub fn add_brep_body(&mut self, path: &str, body: &cw_brep::BRepBody) -> EntityRef {
+        self.add_placed_body(path, body, Rigid::IDENTITY)
+    }
+
+    fn add_placed_body(&mut self, path: &str, body: &cw_brep::BRepBody, pose: Rigid) -> EntityRef {
         let r = EntityRef::new(EntityKind::BRepBody, path);
         self.insert(
             r.clone(),
@@ -248,8 +257,9 @@ impl InMemoryModel {
                         .map(|t| t.map(|i| offset + i as usize)),
                 );
             }
-            self.meshes.insert(r.clone(), (mesh, Rigid::IDENTITY));
+            self.meshes.insert(r.clone(), (mesh, pose));
         }
+        self.subentities(body, path, pose);
         r
     }
 }
@@ -319,6 +329,17 @@ impl DesignModel for InMemoryModel {
         (!e.loops.is_empty()).then(|| e.loops.clone())
     }
 
+    fn horizontal_faces(&self, body: &EntityRef) -> Vec<(f64, Vec<PlanarLoop>)> {
+        let prefix = format!("{}/face/", body.path);
+        self.entities
+            .range(EntityRef::new(EntityKind::BRepFace, &prefix)..)
+            .take_while(|(r, _)| r.kind == EntityKind::BRepFace && r.path.starts_with(&prefix))
+            .filter_map(|(_, face)| {
+                let nz = face.normal?.z;
+                (nz.abs() > 1. - 1e-10 && !face.loops.is_empty()).then(|| (nz, face.loops.clone()))
+            })
+            .collect()
+    }
     fn curve_points(&self, entity: &EntityRef) -> Option<Vec<Point3>> {
         let e = self.entities.get(entity)?;
         (!e.curve.is_empty()).then(|| e.curve.clone())

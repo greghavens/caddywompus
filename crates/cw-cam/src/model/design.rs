@@ -63,10 +63,7 @@ impl InMemoryModel {
             );
             for (prefix, transform) in instances {
                 let path = format!("{prefix}/body/{source}");
-                let r = model.add_brep_body(&path, body);
-                if let Some((_, pose)) = model.meshes.get_mut(&r) {
-                    *pose = *transform;
-                }
+                let r = model.add_placed_body(&path, body, *transform);
                 let local = body.bounding_box();
                 let corners = std::array::from_fn::<_, 8, _>(|idx| {
                     Point3::from(transform.apply(std::array::from_fn(|axis| {
@@ -79,7 +76,6 @@ impl InMemoryModel {
                 });
                 model.entities.get_mut(&r).expect("registered").bounding_box =
                     BoundingBox3::from_points(&corners);
-                model.subentities(body, &path, *transform);
                 let mut ancestor = prefix.as_str();
                 while let Some((parent, _)) = ancestor.rsplit_once('/') {
                     groups
@@ -232,7 +228,7 @@ impl InMemoryModel {
         );
     }
 
-    fn subentities(&mut self, body: &BRepBody, prefix: &str, pose: Rigid) {
+    pub(super) fn subentities(&mut self, body: &BRepBody, prefix: &str, pose: Rigid) {
         let topo = body.topology();
         let settings = FaceSettings {
             surface_tol: 0.001,

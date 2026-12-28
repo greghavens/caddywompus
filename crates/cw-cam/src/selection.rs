@@ -447,11 +447,27 @@ impl CurveSelection {
                 .flat_map(|e| filter_loops(model.planar_loops(e).unwrap_or_default(), *loop_type))
                 .map(|l| loop_to_contour(&l))
                 .collect(),
-            CurveSelectionKind::PocketRecognition(_) => present
-                .iter()
-                .flat_map(|e| model.planar_loops(e).unwrap_or_default())
-                .map(|l| loop_to_contour(&l))
-                .collect(),
+            CurveSelectionKind::PocketRecognition(settings) => {
+                let mut targets = present;
+                if settings.is_setup_model_selected {
+                    targets.extend(setup);
+                }
+                let bodies: std::collections::BTreeSet<_> = targets
+                    .into_iter()
+                    .flat_map(|r| model.bodies_of(r))
+                    .collect();
+                let mut found = vec![];
+                for body in bodies {
+                    for pocket in crate::pockets::recognize(model, &body, settings) {
+                        found.extend(pocket.boundaries.iter().map(loop_to_contour));
+                    }
+                }
+                if found.is_empty() {
+                    self.diagnostics.error =
+                        "no pockets match the selected bodies and filters".into();
+                }
+                found
+            }
         }
     }
 }
