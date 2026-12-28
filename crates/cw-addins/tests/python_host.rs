@@ -495,6 +495,33 @@ assert split.splittingTool == divider and split.splitBodies.item(0) == part
 assert split.bodies.count == 2 and split.bodies.item(0) == part
 assert inside.bRepBodies.count == 3 and tool.isValid
 assert all(abs(split.bodies.item(i).volume - 0.25 * math.pi) < 1.e-6 for i in range(2))
+moves=inside.features.moveFeatures
+moving=cw.core.ObjectCollection.create()
+moving.add(tool)
+vi=cw.core.ValueInput.createByReal
+ms=moves.createInput2(moving)
+assert ms.inputEntities.item(0)==tool
+assert ms.defineAsTranslateXYZ(vi(2),vi(0),vi(0),True)
+moved=moves.add(ms)
+assert moved.inputEntities.item(0)==tool and moved.bodies.item(0)==tool
+assert moved.definition.parentMoveFeature == moved and moved.definition.isDesignSpace
+assert abs(moved.definition.xDistance.value-2)<1.e-7
+moved.definition.xDistance.expression="40 mm"
+assert abs(tool.boundingBox.minPoint.x-3.5)<1.e-6
+assert ms.defineAsRotate(inside.zConstructionAxis,vi(0.5*math.pi))
+turn=moves.add(ms)
+assert abs(turn.definition.angle.value-0.5*math.pi)<1.e-7
+assert abs(tool.boundingBox.minPoint.y-3.5)<1.e-6
+assert ms.defineAsTranslateAlongEntity(inside.zConstructionAxis,vi(3))
+slide=moves.add(ms)
+assert abs(slide.definition.distance.value-3)<1.e-7
+free=cw.core.Matrix3D.create()
+free.translation=cw.core.Vector3D.create(0,-4,-3)
+assert ms.defineAsFreeMove(free)
+reset=moves.add(ms)
+assert abs(reset.definition.transform.translation.y+4)<1.e-6
+assert abs(tool.boundingBox.minPoint.y+0.5)<1.e-6 and abs(tool.boundingBox.minPoint.z)<1.e-6
+assert moves.count == 4 and inside.bRepBodies.count==3
 design.activateRootComponent()
 REC['app_repr'] = repr(app)
 REC['object_type'] = app.objectType

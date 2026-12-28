@@ -45,7 +45,11 @@ fn request(o: &ObjRef) -> BindingResult<&Request> {
     downcast::<Request>(o, "revolve input")
 }
 
-fn resolve(d: &Design, component: ComponentKey, entity: Item) -> DesignResult<RevolveAxisInput> {
+pub(super) fn resolve(
+    d: &Design,
+    component: ComponentKey,
+    entity: Item,
+) -> DesignResult<RevolveAxisInput> {
     match entity {
         Axis(key, which) if key == component => {
             let direction = match which {
