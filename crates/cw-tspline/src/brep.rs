@@ -151,7 +151,9 @@ impl Cage {
             emit_face(self, face, split, &mut topology, shell, &mut sewing)
                 .ok_or_else(|| TsplineError::validation_message("inconsistent limit patches"))?;
         }
-        if closed && sewing.sides.values().any(|v| !v.2) || !topology.validate().is_empty() {
+        if closed && sewing.sides.values().any(|v| !v.2)
+            || !cw_topology::validity::check(&topology).is_empty()
+        {
             return Err(TsplineError::validation_message("invalid surface boundary"));
         }
         Ok(BRepBody::from_built_topology(topology))
