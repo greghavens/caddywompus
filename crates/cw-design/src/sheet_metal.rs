@@ -21,7 +21,7 @@ use cw_sheetmetal::{
     corner::CornerClosureFeatures,
     enums::FoldBendLinePositionTypes,
     enums::LoftedFlangeFormingTypes,
-    enums::{BendPositionTypes, FlangeOrientations},
+    enums::{BendPositionTypes, FlangeHeightDatumTypes, FlangeOrientations},
     fillet_chamfer::{SheetMetalChamferFeatures, SheetMetalFilletFeatures},
     flanges::{FlangeFeatureInput, FlangeFeatures},
     flatpattern::ComponentFlatPattern,
@@ -226,6 +226,81 @@ const SETBACK: &str = "Setback";
 const K_FACTOR: &str = "KFactor";
 const GAUGE: &str = "Thickness";
 const RADIUS: &str = "BendRadius";
+/// The extent along an edge, with dimensions provided as model expressions.
+#[derive(Clone, Copy, Debug)]
+pub enum EdgeSpan<'a> {
+    /// Follow the entire edge.
+    Full,
+    /// Span this width about the middle.
+    Symmetric(&'a str),
+    /// Extend by two independent distances either side of centre.
+    TwoSided(&'a str, &'a str),
+    /// Offsets measured from the ends of the edge.
+    Offsets(&'a str, &'a str),
+}
+
+/// Per-edge width mode stored separately from the editable lengths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WidthMode {
+    /// Full length.
+    Full,
+    /// Centered width.
+    Symmetric,
+    /// Unequal distances from the middle.
+    TwoSided,
+    /// Two end offsets.
+    Offsets,
+}
+
+/// Shared placement of the walls in a single flange.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WallPlacement {
+    /// Flange height datum, in API enumeration order.
+    pub datum: i32,
+    /// Bend placement relative to the free side face.
+    pub bend: i32,
+    /// Trim neighboring walls together.
+    pub miter: bool,
+    /// Reverse the selected direction.
+    pub flipped: bool,
+}
+impl Default for WallPlacement {
+    fn default() -> Self {
+        Self {
+            datum: FlangeHeightDatumTypes::OuterFaces as i32,
+            bend: BendPositionTypes::StartEdge as i32,
+            miter: true,
+            flipped: false,
+        }
+    }
+}
+impl WallPlacement {
+    fn configure(self, input: &mut cw_sheetmetal::flanges::EdgeFlangeInput) -> DesignResult<()> {
+        let height = match self.datum {
+            0 => FlangeHeightDatumTypes::InnerFaces,
+            1 => FlangeHeightDatumTypes::OuterFaces,
+            2 => FlangeHeightDatumTypes::TangentToBend,
+            _ => return Err(bad("unknown height datum")),
+        };
+        let bend = match self.bend {
+            0 => BendPositionTypes::Legacy,
+            1 => BendPositionTypes::Outside,
+            2 => BendPositionTypes::Inside,
+            3 => BendPositionTypes::StartEdge,
+            4 => BendPositionTypes::TangentToSide,
+            _ => return Err(bad("unknown bend position")),
+        };
+        input.set_height_datum_type(height);
+        input.set_bend_position_type(bend);
+        input.set_is_mitered_corners(self.miter);
+        input.set_is_flipped(self.flipped);
+        Ok(())
+    }
+}
+fn span_role(i: usize, end: usize) -> String {
+    format!("Edge{}Distance{}", i + 1, end + 1)
+}
+const HEIGHT_TWO: &str = "HeightTwo";
 const HEIGHT: &str = "Height";
 const ANGLE: &str = "BendAngle";
 fn bad(message: impl std::fmt::Display) -> DesignError {
@@ -502,7 +577,12 @@ impl Folded {
                     .create_contour_flange_input(&component, vec![section], ValueInput::Real(span))
                     .map_err(bad)?;
                 input.set_orientation(side.orientation());
-                if *symmetric {
+                if values.iter().any(|(r, _)| r == HEIGHT_TWO) {
+                    input.set_two_sides_direction(
+                        ValueInput::Real(span),
+                        ValueInput::Real(value(values, HEIGHT_TWO)?),
+                    );
+                } else if *symmetric {
                     input.set_symmetric_direction(ValueInput::Real(span));
                 }
                 FlangeFeatureInput::Contour(input)
@@ -786,9 +866,21 @@ impl Folded {
                 self.folds.add(input).map_err(bad)?;
                 Ok(())
             }
-            FeatureGeometry::EdgeFlange { edges, flipped, .. } => {
-                self.bend(edges, *flipped, params)
-            }
+            FeatureGeometry::DetailedFlange {
+                edges,
+                modes,
+                placement,
+                ..
+            } => self.bend(edges, modes, *placement, params),
+            FeatureGeometry::EdgeFlange { edges, flipped, .. } => self.bend(
+                edges,
+                &vec![WidthMode::Full; edges.len()],
+                WallPlacement {
+                    flipped: *flipped,
+                    ..Default::default()
+                },
+                params,
+            ),
             FeatureGeometry::Hem {
                 edge,
                 style,
@@ -861,7 +953,8 @@ impl Folded {
     fn bend(
         &mut self,
         edges: &[usize],
-        flipped: bool,
+        modes: &[WidthMode],
+        placement: WallPlacement,
         values: &[(String, f64)],
     ) -> DesignResult<()> {
         let picked = self.pick_edges(edges)?;
@@ -872,9 +965,21 @@ impl Folded {
         }
         let mut request = self
             .features
-            .create_edge_flange_input(picked, Some(ValueInput::Real(height)));
+            .create_edge_flange_input(Vec::new(), Some(ValueInput::Real(height)));
+        if picked.len() != modes.len() {
+            return Err(bad("incomplete flange widths"));
+        }
+        for (i, (edge, mode)) in picked.into_iter().zip(modes).enumerate() {
+            let length = |k| value(values, &span_role(i, k)).map(ValueInput::Real);
+            let _ = match mode {
+                WidthMode::Full => request.add_full_length_edge(edge),
+                WidthMode::Symmetric => request.add_symmetric_edge(edge, length(0)?),
+                WidthMode::TwoSided => request.add_two_sided_edge(edge, length(0)?, length(1)?),
+                WidthMode::Offsets => request.add_two_offsets_edge(edge, length(0)?, length(1)?),
+            };
+        }
         request.set_angle(ValueInput::Real(angle));
-        request.set_is_flipped(flipped);
+        placement.configure(&mut request)?;
         self.features
             .add(FlangeFeatureInput::Edge(request))
             .map_err(bad)?;
@@ -1006,13 +1111,34 @@ impl Design {
         chain: &[usize],
         size: ContourSize<'_>,
     ) -> DesignResult<EntryKey> {
+        self.add_contour_span(sketch, chain, size, None)
+    }
+
+    /// Extrude an open section by a separate distance on each side of its sketch.
+    ///
+    /// # Errors
+    /// Invalid sketch chain, dimensions or incompatible symmetric extent.
+    pub fn add_contour_span(
+        &mut self,
+        sketch: EntryKey,
+        chain: &[usize],
+        size: ContourSize<'_>,
+        opposite: Option<&str>,
+    ) -> DesignResult<EntryKey> {
         api(|| {
             self.timeline_check()?;
             let sketch = self.section_sketch(sketch)?;
             let defaults = self.sheet_defaults()?;
             let factor = defaults.k_factor.to_string();
-            let roles = [GAUGE, RADIUS, HEIGHT, K_FACTOR];
-            let inputs = [size.thickness, size.radius, size.height, &factor];
+            let mut roles = vec![GAUGE, RADIUS, HEIGHT, K_FACTOR];
+            let mut inputs = vec![size.thickness, size.radius, size.height, &factor];
+            if let Some(h) = opposite {
+                if size.symmetric {
+                    return Err(bad("select symmetric or two independent extents"));
+                }
+                roles.push(HEIGHT_TWO);
+                inputs.push(h);
+            }
             let spec = FeatureGeometry::ContourFlange {
                 sketch,
                 chain: chain.to_vec(),
@@ -1340,25 +1466,97 @@ impl Design {
         angle: &str,
         flipped: bool,
     ) -> DesignResult<EntryKey> {
+        let definitions = edges
+            .iter()
+            .map(|&i| (i, EdgeSpan::Full))
+            .collect::<Vec<_>>();
+        self.add_edge_walls(
+            source,
+            &definitions,
+            height,
+            angle,
+            WallPlacement {
+                flipped,
+                ..Default::default()
+            },
+        )
+    }
+
+    /// Bend multiple selected edges with independent parametric wall spans.
+    ///
+    /// # Errors
+    /// Suppressed stock, invalid selections or dimensions that cannot be formed.
+    pub fn add_edge_walls(
+        &mut self,
+        source: impl Into<SheetTarget>,
+        definitions: &[(usize, EdgeSpan<'_>)],
+        height: &str,
+        angle: &str,
+        placement: WallPlacement,
+    ) -> DesignResult<EntryKey> {
         api(|| {
             self.timeline_check()?;
             let target = source.into();
             let (source, body) = self.sheet_body_slot(target)?;
             let mut sheet = self.folded_part(source, target.key)?;
-            let inputs = [height, angle];
-            let roles = [HEIGHT, ANGLE];
-            sheet.bend(edges, flipped, &self.flange_inputs(&roles, &inputs)?)?;
-            self.add_feature_with_geometry(
-                FeatureClass::Flange,
-                &roles,
-                &inputs,
+            let mut fields = vec![HEIGHT.to_owned(), ANGLE.to_owned()];
+            let mut inputs = vec![height, angle];
+            let mut edges = Vec::new();
+            let mut modes = Vec::new();
+            for (i, &(edge, span)) in definitions.iter().enumerate() {
+                let mut add = |slot, text| {
+                    fields.push(span_role(i, slot));
+                    inputs.push(text);
+                };
+                let mode = match span {
+                    EdgeSpan::Full => WidthMode::Full,
+                    EdgeSpan::Symmetric(w) => {
+                        add(0, w);
+                        WidthMode::Symmetric
+                    }
+                    EdgeSpan::TwoSided(a, b) => {
+                        add(0, a);
+                        add(1, b);
+                        WidthMode::TwoSided
+                    }
+                    EdgeSpan::Offsets(a, b) => {
+                        add(0, a);
+                        add(1, b);
+                        WidthMode::Offsets
+                    }
+                };
+                edges.push(edge);
+                modes.push(mode);
+            }
+            let roles = fields.iter().map(String::as_str).collect::<Vec<_>>();
+            sheet.bend(
+                &edges,
+                &modes,
+                placement,
+                &self.flange_inputs(&roles, &inputs)?,
+            )?;
+            let geometry = if modes.iter().all(|&m| m == WidthMode::Full)
+                && placement
+                    == (WallPlacement {
+                        flipped: placement.flipped,
+                        ..Default::default()
+                    }) {
                 FeatureGeometry::EdgeFlange {
                     source,
                     body,
-                    edges: edges.to_vec(),
-                    flipped,
-                },
-            )
+                    edges,
+                    flipped: placement.flipped,
+                }
+            } else {
+                FeatureGeometry::DetailedFlange {
+                    source,
+                    body,
+                    edges,
+                    modes,
+                    placement,
+                }
+            };
+            self.add_feature_with_geometry(FeatureClass::Flange, &roles, &inputs, geometry)
         })
     }
 
@@ -1818,6 +2016,87 @@ mod tests {
         let h = d.entry_parameters(f)[2];
         d.set_parameter_expression(h, "3 cm")?;
         assert!((d.solid_bodies()[0].bounding_box().max.z - 3.).abs() < 1e-7);
+        Ok(())
+    }
+
+    #[test]
+    fn unequal_contour_extents_are_independent_model_parameters() -> DesignResult<()> {
+        let mut d = Design::new_parametric();
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        let line = d.add_sketch_line(k, [0.; 3], [6., 0., 0.])?;
+        let size = ContourSize {
+            thickness: "2 mm",
+            radius: "2 mm",
+            height: "3 cm",
+            symmetric: false,
+            side: SheetSide::Positive,
+        };
+        let flange = d.add_contour_span(k, &[line], size, Some("12 mm"))?;
+        let bounds = |d: &Design| {
+            let range = d.solid_bodies()[0].bounding_box();
+            (range.min.z, range.max.z)
+        };
+        let (lo, hi) = bounds(&d);
+        assert!(
+            (lo + 1.2).abs() < 1e-6 && (hi - 3.).abs() < 1e-6,
+            "{lo} {hi}"
+        );
+        let params = d.entry_parameters(flange);
+        d.set_parameter_expression(params[4], "20 mm")?;
+        let (lo, hi) = bounds(&d);
+        assert!((lo + 2.).abs() < 1e-6 && (hi - 3.).abs() < 1e-6);
+        Ok(())
+    }
+
+    #[test]
+    fn centered_wall_tracks_its_width_and_reopens_with_its_original_edge() -> DesignResult<()> {
+        use crate::document::{export_f3d_bytes, import_f3d_bytes};
+        let mut d = Design::new_parametric();
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        d.add_sketch_two_point_rectangle(k, [0., 0.], [10., 6.])?;
+        let base = d.add_base_flange(k, 0, "2.5 mm", "2.5 mm", SheetSide::Positive)?;
+        let stock = d.folded_sheet(d.entry_index(base)?)?.body()?;
+        let edge = stock
+            .edges()
+            .into_iter()
+            .position(|e| {
+                stock.edge_ends(e).is_some_and(|(a, b)| {
+                    (a.y - 6.).abs() < 1e-7
+                        && (b.y - 6.).abs() < 1e-7
+                        && a.z.abs() < 1e-7
+                        && b.z.abs() < 1e-7
+                })
+            })
+            .unwrap();
+        let selected = |w| [(edge, EdgeSpan::Symmetric(w))];
+        assert!(
+            d.add_edge_walls(
+                base,
+                &selected("0 mm"),
+                "2 cm",
+                "90 deg",
+                WallPlacement::default()
+            )
+            .is_err()
+        );
+        let feature = d.add_edge_walls(
+            base,
+            &selected("40 mm"),
+            "2 cm",
+            "90 deg",
+            WallPlacement::default(),
+        )?;
+        let before = d.solid_bodies()[0].volume(1e-7).unwrap();
+        let width = d.entry_parameters(feature)[2];
+        d.set_parameter_expression(width, "6 cm")?;
+        let after = d.solid_bodies()[0].volume(1e-7).unwrap();
+        assert!(after > before, "{before} -> {after}");
+        let reopened = import_f3d_bytes(&export_f3d_bytes(&d)?)?;
+        let current = reopened.sheet_metal_source(0)?;
+        assert_eq!(reopened.entry_parameters(current).len(), 3);
+        assert!((reopened.solid_bodies()[0].volume(1e-7).unwrap() - after).abs() < 1e-6);
+        d.undo()?;
+        assert!((d.solid_bodies()[0].volume(1e-7).unwrap() - before).abs() < 1e-6);
         Ok(())
     }
 

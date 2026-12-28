@@ -1247,13 +1247,28 @@ pub enum FeatureGeometry {
         /// Flip the beam axis.
         reverse: bool,
     },
+    /// Wall placement and per-edge width modes. The older full-width record
+    /// remains readable at its original history tag.
+    DetailedFlange {
+        /// Upstream folded feature.
+        source: u64,
+        /// Local slot of the folded body.
+        body: usize,
+        /// Folded edge ordinals.
+        edges: Vec<usize>,
+        /// Width mode of each corresponding edge.
+        modes: Vec<crate::sheet_metal::WidthMode>,
+        /// Bend position, reference faces and direction.
+        placement: crate::sheet_metal::WallPlacement,
+    },
 }
 
 impl FeatureGeometry {
     /// Upstream timeline key and component-local slot of a sheet operation.
     pub(crate) fn sheet_input(&self) -> Option<(u64, usize)> {
         match self {
-            Self::EdgeFlange { source, body, .. }
+            Self::DetailedFlange { source, body, .. }
+            | Self::EdgeFlange { source, body, .. }
             | Self::Hem { source, body, .. }
             | Self::SheetBend { source, body, .. }
             | Self::Unfold { source, body, .. }
@@ -1937,7 +1952,8 @@ pub(crate) fn build_bodies<'a>(
                 let kept = *body - usize::from(mate < body);
                 sheets.push((f.index, kept, sheet));
             }
-            step @ (FeatureGeometry::EdgeFlange { source, body, .. }
+            step @ (FeatureGeometry::DetailedFlange { source, body, .. }
+            | FeatureGeometry::EdgeFlange { source, body, .. }
             | FeatureGeometry::Hem { source, body, .. }
             | FeatureGeometry::SheetBend { source, body, .. }
             | FeatureGeometry::Unfold { source, body, .. }
