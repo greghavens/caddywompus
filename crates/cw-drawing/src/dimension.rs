@@ -1100,8 +1100,19 @@ pub(crate) fn dimension_shapes(
     d: &Dimension,
     style: &DimensionStyle,
     painter: &crate::render::Painter<'_>,
+    breaks: &crate::view::BreakMap,
 ) -> Vec<crate::render::Primitive> {
     use crate::render::{Primitive, TextAnchor, angle_of, arrowhead, line, readable};
+    // What a dimension measures is taken where its view draws it: points through the
+    // view's breaks, curves moved with the shift at a point on them. The placement point is
+    // where the dimension was put on the sheet, as it is.
+    let attachment = |a| drawing.attachment_point(a).map(|p| breaks.map(p));
+    let geometry = |c| {
+        drawing.geometry_of(c).map(|g| match g.point_at(0.5) {
+            Some(on) if !breaks.is_empty() => g.translated(breaks.map(on) - on),
+            _ => g.clone(),
+        })
+    };
     let ds = &drawing.settings.annotation_settings.dimension_settings;
     let stroke = painter.stroke(&ds.all_dimension);
     let ext_stroke = painter.stroke(&ds.edge_extension);
@@ -1148,8 +1159,8 @@ pub(crate) fn dimension_shapes(
             horizontal,
         } => {
             let (Some(p), Some(q)) = (
-                drawing.attachment_point(start),
-                drawing.attachment_point(end),
+                attachment(start),
+                attachment(end),
             ) else {
                 return out;
             };
@@ -1170,7 +1181,7 @@ pub(crate) fn dimension_shapes(
             label(&mut out, a.midpoint(b), angle_of(dir));
         }
         DimensionKind::Ordinate { point, along_x, .. } => {
-            let Some(p) = drawing.attachment_point(point) else {
+            let Some(p) = attachment(point) else {
                 return out;
             };
             let end = if *along_x {
@@ -1187,11 +1198,11 @@ pub(crate) fn dimension_shapes(
             label(&mut out, end, along);
         }
         DimensionKind::Angular { first, second } => {
-            let (Some(g1), Some(g2)) = (drawing.geometry_of(*first), drawing.geometry_of(*second))
+            let (Some(g1), Some(g2)) = (geometry(*first), geometry(*second))
             else {
                 return out;
             };
-            let (Some((a1, u1)), Some((a2, u2))) = (line_of(g1), line_of(g2)) else {
+            let (Some((a1, u1)), Some((a2, u2))) = (line_of(&g1), line_of(&g2)) else {
                 return out;
             };
             let cross = u1.x * u2.y - u1.y * u2.x;
@@ -1241,13 +1252,13 @@ pub(crate) fn dimension_shapes(
         | DimensionKind::Diameter { curve }
         | DimensionKind::ArcLength { curve }
         | DimensionKind::JoggedRadius { curve, .. } => {
-            let Some(g) = drawing.geometry_of(*curve) else {
+            let Some(g) = geometry(*curve) else {
                 return out;
             };
             let Some(c) = g.center() else {
                 return out;
             };
-            let Some(r) = round_radius(g) else {
+            let Some(r) = round_radius(&g) else {
                 return out;
             };
             let u = (d.placement - c).try_normalized().unwrap_or(Vector2::X);
@@ -1342,14 +1353,14 @@ pub(crate) fn dimension_shapes(
             }
         }
         DimensionKind::CurveMinMax { first, second } => {
-            let (Some(a), Some(b)) = (drawing.geometry_of(*first), drawing.geometry_of(*second))
+            let (Some(a), Some(b)) = (geometry(*first), geometry(*second))
             else {
                 return out;
             };
-            let Some((p, q)) = min_max_points(a, b) else {
+            let Some((p, q)) = min_max_points(&a, &b) else {
                 return out;
             };
-            let (from, to) = match (line_of(a), line_of(b)) {
+            let (from, to) = match (line_of(&a), line_of(&b)) {
                 (Some(l), None) => (l.0 + l.1 * (q - l.0).dot(l.1), q),
                 (None, Some(l)) => (p, l.0 + l.1 * (p - l.0).dot(l.1)),
                 _ => (p, q),
