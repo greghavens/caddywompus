@@ -40,6 +40,8 @@ pub struct ModelBody {
     pub component: String,
     /// Whether the body is visible in the design.
     pub visible: bool,
+    /// The body's display colour (linear RGB) in shaded views; `None` draws it grey.
+    pub color: Option<[f32; 3]>,
 }
 
 impl ModelBody {
@@ -52,6 +54,7 @@ impl ModelBody {
             name: name.into(),
             component: component.into(),
             visible: true,
+            color: None,
         }
     }
 }
