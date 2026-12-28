@@ -195,6 +195,48 @@ impl Surface {
         Ok(())
     }
 
+    fn pass(
+        &self,
+        faces: &[&Patch],
+        start: Point3,
+        end: Point3,
+        i: &GenerationInput,
+        b: &mut Builder,
+    ) -> Result<(), Error> {
+        let length = start.distance_to(end);
+        if length <= 1e-12 {
+            return Ok(());
+        }
+        let direction = (end - start) * (1. / length);
+        for (a, c) in spans(faces, start, direction, length) {
+            let from = self.height(faces, start + direction * a);
+            let to = self.height(faces, start + direction * c);
+            let mut path = vec![Contact {
+                point: from,
+                lift: 0.,
+            }];
+            self.path(faces, from, to, &mut path, 0)?;
+            b.reposition([from.x, from.y], i.clearance_height, i.retract_height);
+            // Both ends receive the chord correction. Shared vertices take the
+            // larger correction, so joining adjacent chords cannot lower either.
+            for (k, c) in path.iter().enumerate() {
+                let mut p = c.point;
+                p.z += c.lift.max(path.get(k + 1).map_or(0., |n| n.lift));
+                let (feed, m) = if p.x == b.pos[0] && p.y == b.pos[1] && p.z < b.pos[2] {
+                    (i.plunge_feed, movement::PLUNGE)
+                } else {
+                    (i.cutting_feed, movement::CUTTING)
+                };
+                b.feed(p.as_array(), feed, m);
+            }
+            b.rapid([to.x, to.y, i.clearance_height]);
+            if b.tp.moves.len() > 2_000_000 {
+                return Err(Error::InvalidParameter("stepover"));
+            }
+        }
+        Ok(())
+    }
+
     fn height(&self, faces: &[&Patch], mut p: Point3) -> Point3 {
         p.z = 0.;
         let h = faces
@@ -204,6 +246,49 @@ impl Surface {
         p.z = (h + self.allowance).max(self.bottom);
         p
     }
+}
+
+/// Clip the pass to the union of the projected machining surfaces. Keep
+/// holes and gaps between parts as separate clearance links.
+fn spans(faces: &[&Patch], start: Point3, direction: Vector3, length: f64) -> Vec<(f64, f64)> {
+    let mut spans = Vec::new();
+    for t in faces {
+        let projected = t.vertices.map(|p| {
+            let v = p - start;
+            (v.dot(direction), direction.x * v.y - direction.y * v.x)
+        });
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        let mut add = |x: f64| {
+            lo = lo.min(x);
+            hi = hi.max(x);
+        };
+        for j in 0..3 {
+            let (a, h) = projected[j];
+            let (b, k) = projected[(j + 1) % 3];
+            if h.abs() < 1e-10 {
+                add(a);
+            }
+            if (h < 0. && k > 0.) || (h > 0. && k < 0.) {
+                add(a + (b - a) * (h / (h - k)));
+            }
+        }
+        if hi.min(length) > lo.max(0.) {
+            spans.push((lo.max(0.), hi.min(length)));
+        }
+    }
+    spans.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let mut merged = Vec::<(f64, f64)>::new();
+    for (a, b) in spans {
+        if let Some(last) = merged.last_mut()
+            && a <= last.1 + 1e-10
+        {
+            last.1 = last.1.max(b);
+        } else {
+            merged.push((a, b));
+        }
+    }
+    merged
 }
 
 pub(crate) fn parallel(
@@ -276,44 +361,12 @@ pub(crate) fn parallel(
         {
             active.push(pending.next().expect("peeked"));
         }
-        if active.is_empty() {
-            continue;
-        }
-        let x0 = active
-            .iter()
-            .map(|t| t.bounds.min.x)
-            .fold(f64::INFINITY, f64::min);
-        let x1 = active
-            .iter()
-            .map(|t| t.bounds.max.x)
-            .fold(f64::NEG_INFINITY, f64::max);
-        let mut from = surface.height(&active, Point3::new(x0, y, 0.));
-        let mut to = surface.height(&active, Point3::new(x1, y, 0.));
+        let mut start = Point3::new(bounds.min.x, y, 0.);
+        let mut end = Point3::new(bounds.max.x, y, 0.);
         if row % 2 == 1 {
-            std::mem::swap(&mut from, &mut to);
+            std::mem::swap(&mut start, &mut end);
         }
-        let mut path = vec![Contact {
-            point: from,
-            lift: 0.,
-        }];
-        surface.path(&active, from, to, &mut path, 0)?;
-        b.reposition([from.x, y], i.clearance_height, i.retract_height);
-        // Both ends receive the chord correction. Shared vertices take the
-        // larger correction, so joining adjacent chords cannot lower either.
-        for (k, c) in path.iter().enumerate() {
-            let mut p = c.point;
-            p.z += c.lift.max(path.get(k + 1).map_or(0., |n| n.lift));
-            let (feed, m) = if p.x == b.pos[0] && p.z < b.pos[2] {
-                (i.plunge_feed, movement::PLUNGE)
-            } else {
-                (i.cutting_feed, movement::CUTTING)
-            };
-            b.feed(p.as_array(), feed, m);
-        }
-        b.rapid([to.x, y, i.clearance_height]);
-        if b.tp.moves.len() > 2_000_000 {
-            return Err(Error::InvalidParameter("stepover"));
-        }
+        surface.pass(&active, start, end, i, &mut b)?;
     }
     if b.tp.moves.is_empty() {
         return Err(Error::EmptyToolpath);
@@ -324,6 +377,36 @@ pub(crate) fn parallel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disconnected_parts_are_linked_at_clearance() {
+        let mut input = super::super::tests::input("parallel");
+        input.stepover = 0.5;
+        let plane = |x: f64| Mesh {
+            nodes: vec![
+                Point3::new(x, 0., 0.),
+                Point3::new(x + 1., 0., 0.),
+                Point3::new(x, 1., 0.),
+                Point3::new(x + 1., 1., 0.),
+            ],
+            faces: vec![[0, 1, 2], [2, 1, 3]],
+        };
+        let tp = parallel(&input, &[plane(0.), plane(5.)], false, 0.001).unwrap();
+        let mut last = tp.start;
+        let mut crossings = 0;
+        for m in &tp.moves {
+            if (m.target[0] - last[0]).abs() > 3. {
+                crossings += 1;
+                assert_eq!(
+                    (last[2], m.target[2]),
+                    (input.clearance_height, input.clearance_height)
+                );
+                assert_eq!(m.kind, crate::toolpath::MoveKind::Rapid);
+            }
+            last = m.target;
+        }
+        assert_eq!(crossings, 3);
+    }
 
     #[test]
     fn parallel_tracks_a_ramp_and_a_narrow_ridge() {
