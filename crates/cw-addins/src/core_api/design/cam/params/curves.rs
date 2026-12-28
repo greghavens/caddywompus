@@ -592,33 +592,33 @@ fn recognition_members() -> Vec<MemberDef> {
             },
         ),
     ];
-    let fields: [(&str, fn(&mut Settings) -> &mut f64); 5] = [
-        ("minimumHoleDiameter", |s| &mut s.minimum_hole_diameter),
-        ("minimumPocketDepth", |s| &mut s.minimum_pocket_depth),
-        ("maximumPocketDepth", |s| &mut s.maximum_pocket_depth),
-        ("minimumCornerRadius", |s| &mut s.minimum_corner_radius),
-        ("maximumCornerRadius", |s| &mut s.maximum_corner_radius),
-    ];
-    for (name, accessor) in fields {
-        props.push(prop_rw(
-            name,
-            "float",
-            move |o| modify(curve(o)?, |s| Ok(ApiValue::Float(*accessor(settings(s)?)))),
-            ParamType::Float,
-            move |o, v| {
-                modify(curve(o)?, |s| {
-                    let m = v.as_float();
-                    if m < 0. || m.is_nan() {
-                        return Err(CamError::bad_call("expected a nonnegative length"));
-                    }
-                    if name == "minimumHoleDiameter" {
-                        return s.set_minimum_hole_diameter(m);
-                    }
-                    *accessor(settings(s)?) = m;
-                    Ok(())
-                })
-            },
-        ));
+    macro_rules! length {
+        ($name:literal,$field:ident) => {
+            props.push(prop_rw(
+                $name,
+                "float",
+                |o| modify(curve(o)?, |s| Ok(ApiValue::Float(settings(s)?.$field))),
+                ParamType::Float,
+                |o, v| {
+                    modify(curve(o)?, |s| {
+                        let m = v.as_float();
+                        if m < 0. || m.is_nan() {
+                            return Err(CamError::bad_call("expected a nonnegative length"));
+                        }
+                        if $name == "minimumHoleDiameter" {
+                            return s.set_minimum_hole_diameter(m);
+                        }
+                        settings(s)?.$field = m;
+                        Ok(())
+                    })
+                },
+            ));
+        };
     }
+    length!("minimumHoleDiameter", minimum_hole_diameter);
+    length!("minimumPocketDepth", minimum_pocket_depth);
+    length!("maximumPocketDepth", maximum_pocket_depth);
+    length!("minimumCornerRadius", minimum_corner_radius);
+    length!("maximumCornerRadius", maximum_corner_radius);
     props
 }
