@@ -1355,10 +1355,10 @@ impl Drawing {
         }
     }
 
-    /// Multiplies the scale of every root view of a sheet by `k` and moves every view, its
-    /// break windows and its dimensions so that their offsets from the first root view's
-    /// centre scale with it.
-    fn rescale_sheet_views(&mut self, sheet: SheetId, k: f64) -> DrawingResult<()> {
+    /// Multiplies the scale of every root view of a sheet by `k` and moves every view and its
+    /// dimensions so that their offsets from the first root view's centre scale with it
+    /// (break windows are shares of each view, so they follow).
+    pub(crate) fn rescale_sheet_views(&mut self, sheet: SheetId, k: f64) -> DrawingResult<()> {
         let (_, isos) = self.nest_entries(sheet)?;
         let mut fixed = Vec::new();
         for (v, _) in isos {
@@ -1381,18 +1381,9 @@ impl Drawing {
                 if fixed.contains(&v.id) {
                     continue;
                 }
+                // break windows are shares of the extent: they follow the redraw
                 let old = v.center;
                 let new = anchor + (old - anchor) * k;
-                let horizontal = v.breaks_horizontal();
-                let (oc, nc) = if horizontal {
-                    (old.x, new.x)
-                } else {
-                    (old.y, new.y)
-                };
-                for (a, b) in &mut v.breaks {
-                    *a = nc + (*a - oc) * k;
-                    *b = nc + (*b - oc) * k;
-                }
                 v.center = new;
                 moved.push((v.id, old, new));
                 if v.parent.is_none() && v.kind != ViewTypes::Perspective {
