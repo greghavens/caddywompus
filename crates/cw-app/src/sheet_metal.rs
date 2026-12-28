@@ -403,11 +403,34 @@ impl Picks {
         let face = self.faces.first().map(|f| f.1);
         Ok((body, source, face))
     }
-    fn unfold(&self, d: &Design, doc: DocId) -> Result<FlatView, String> {
-        let (body, source, face) = self.target(d)?;
-        let pattern = d
-            .flange_flat_pattern(source, face)
+    fn pattern_target(
+        &self,
+        d: &Design,
+    ) -> Result<(usize, SheetTarget, Option<usize>, bool), String> {
+        let saved = d
+            .flat_pattern_selection(d.active_component())
             .map_err(|e| e.message().to_owned())?;
+        if let Some((slot, source, face)) = saved {
+            if self.solids.iter().any(|&body| body != slot) {
+                return Err(
+                    "This component already has a flat pattern for a different sheet".into(),
+                );
+            }
+            return Ok((slot, source, face, true));
+        }
+        let (slot, source, face) = self.target(d)?;
+        Ok((slot, source, face, false))
+    }
+
+    fn unfold(&self, d: &mut Design, doc: DocId) -> Result<FlatView, String> {
+        let (body, source, face, saved) = self.pattern_target(d)?;
+        let pattern = if saved {
+            d.flange_flat_pattern(source, face)
+        } else {
+            let key = *d.solid_body_keys().get(&body).ok_or("Missing sheet")?;
+            d.create_flat_pattern(key, face)
+        }
+        .map_err(|e| e.message().to_owned())?;
         let mut meshes = BodyMeshes::build(std::slice::from_ref(pattern.flat_body()));
         if let Some(lines) = pattern.bend_lines_body() {
             let line_mesh = BodyMeshes::build(std::slice::from_ref(&lines));
@@ -494,7 +517,7 @@ impl Shell {
                 (flat.feature, flat.face)
             } else {
                 let picks = Picks::capture(self);
-                let (_, key, face) = picks.target(doc.design())?;
+                let (_, key, face, _) = picks.pattern_target(doc.design())?;
                 (key, face)
             };
         let flat = doc
@@ -655,7 +678,11 @@ impl Shell {
             }
             FLAT => {
                 let picks = Picks::capture(self);
-                match picks.unfold(doc.design(), doc.id()) {
+                let id = doc.id();
+                let Some(doc) = self.app.documents.active_mut() else {
+                    return true;
+                };
+                match picks.unfold(doc.design_mut(), id) {
                     Ok(view) => {
                         self.flat_view = Some(view);
                         self.sheet_dialog = None;
@@ -1100,6 +1127,14 @@ mod tests {
             .add(Selection::new(EntityRef::new("Bodies", "body:1"), None));
         assert!(ui.run_sheet_command(FLAT));
         assert!(ui.in_flat_pattern(), "{}", ui.status);
+        let d = ui.app.documents.active().unwrap().design();
+        assert_eq!(
+            d.flat_pattern_selection(d.active_component())
+                .unwrap()
+                .unwrap()
+                .0,
+            1
+        );
         let flat = ui.body_meshes();
         assert!(flat.faces.iter().all(|f| f.body == 1));
         let dir = tempfile::tempdir().unwrap();
@@ -1117,6 +1152,10 @@ mod tests {
                 .len(),
             2
         );
+        // An empty selection reopens the same half of the split, even
+        // though the component contains more than one eligible part.
+        assert!(ui.run_sheet_command(FLAT));
+        assert_eq!(ui.body_meshes().vertices, flat.vertices);
     }
     #[test]
     fn rule_selection_drives_the_next_flange_and_undo_restores_the_component_default() {
@@ -1505,11 +1544,21 @@ mod tests {
         let doc = ui.app.documents.active_mut().unwrap();
         picks.apply(doc.design_mut(), &fields, "mm").unwrap();
         doc.selection.clear();
-        let before = doc.design().state_revision();
+        let owner = doc.design().active_component();
+        assert!(
+            doc.design()
+                .component_flat_pattern(owner)
+                .unwrap()
+                .is_none()
+        );
         let folded = ui.body_meshes();
         assert!(folded.vertices.iter().any(|p| p.z < -1.));
         assert!(ui.run_sheet_command(FLAT));
         assert!(ui.in_flat_pattern(), "{}", ui.status);
+        let d = ui.app.documents.active().unwrap().design();
+        let stored = d.component_flat_pattern(owner).unwrap().unwrap();
+        assert_eq!(stored.bend_line_edges().len(), 2);
+        let created = d.state_revision();
         let flat = ui.body_meshes();
         assert!(flat.vertices.iter().all(|v| v.z >= -0.26 && v.z < 1e-7));
         assert!(flat.vertices.iter().any(|v| v.y > 7.));
@@ -1530,9 +1579,13 @@ mod tests {
         assert_eq!(folded.vertices, ui.body_meshes().vertices);
         assert_eq!(
             ui.app.documents.active().unwrap().design().state_revision(),
-            before
+            created
         );
         assert!(ui.run_sheet_command(FLAT));
+        assert_eq!(
+            ui.app.documents.active().unwrap().design().state_revision(),
+            created
+        );
         ui.app
             .documents
             .active_mut()
@@ -1541,6 +1594,16 @@ mod tests {
             .undo()
             .unwrap();
         assert!(!ui.in_flat_pattern());
+        let d = ui.app.documents.active().unwrap().design();
+        assert!(d.component_flat_pattern(owner).unwrap().is_none());
+        assert_eq!(ui.body_meshes().vertices, folded.vertices);
+        ui.app
+            .documents
+            .active_mut()
+            .unwrap()
+            .design_mut()
+            .undo()
+            .unwrap();
         assert_eq!(ui.body_meshes().faces.len(), 6);
     }
 }
