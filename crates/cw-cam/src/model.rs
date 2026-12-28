@@ -3,15 +3,14 @@
 //!
 //! CAM never owns design geometry: setups, selections and fixtures hold [`EntityRef`]s (a kind
 //! plus a stable reference path, the CAM counterpart of a CAD reference), and every geometric
-//! question goes through the [`DesignModel`] trait. The design crate implements that trait for
-//! its document once it lands; until then [`InMemoryModel`] is a complete local implementation
-//! (used by tests and headless tools), and [`InMemoryModel::add_brep_body`] registers a
-//! `cw-brep` body by its bounding box.
+//! question goes through the [`DesignModel`] trait. [`InMemoryModel::from_design`] resolves
+//! the placed bodies, faces and curves of the current design for local manufacturing.
 //!
 //! Lengths are in centimetres.
 
 use crate::{additive::support::Mesh, machine::solver::Rigid};
 use std::collections::BTreeMap;
+mod design;
 
 use cw_math::{BoundingBox3, Point3, Vector3};
 
@@ -217,7 +216,7 @@ impl InMemoryModel {
         body
     }
 
-    /// Registers a `cw-brep` body under `path` by its bounding box.
+    /// Register the bounding box and tessellated surface of a solid.
     pub fn add_brep_body(&mut self, path: &str, body: &cw_brep::BRepBody) -> EntityRef {
         let r = EntityRef::new(EntityKind::BRepBody, path);
         self.insert(

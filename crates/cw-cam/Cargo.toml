@@ -9,8 +9,9 @@ rust-version.workspace = true
 cw-clipper = { path = "../cw-clipper" }
 cw-platform = { path = "../cw-platform" }
 cw-math = { path = "../cw-math" }
-# The design-side bodies a setup references: the B-Rep body adapter of `model` reads the
-# bounding box of a temporary `BRepBody` (the integration seam until the design crate lands).
+cw-design = { path = "../cw-design" }
+cw-geom = { path = "../cw-geom" }
+cw-topology = { path = "../cw-topology" }
 cw-brep = { path = "../cw-brep" }
 # Tool libraries and `.mch` machine definitions are JSON (already in the workspace lock graph).
 serde_json = { version = "1.0.157", features = ["preserve_order"] }

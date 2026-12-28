@@ -1,0 +1,275 @@
+//! Resolve native design solids into setup geometry at their assembly placements.
+use super::{EntityKind as Kind, EntityRef as Ref, InMemoryModel, ModelEntity, PlanarLoop, Rigid};
+use cw_brep::{
+    BRepBody,
+    facet::face::{FaceSettings, edge_points},
+};
+use cw_design::{Design, DesignResult};
+use cw_geom::Surface;
+use cw_math::{BoundingBox3, Point3, Vector3};
+use std::collections::BTreeMap;
+
+fn placement(m: &[f64; 16]) -> Rigid {
+    Rigid {
+        r: std::array::from_fn(|j| std::array::from_fn(|k| m[4 * j + k])),
+        t: [m[3], m[7], m[11]],
+    }
+}
+
+impl InMemoryModel {
+    /// The current design in setup coordinates, including all instances of
+    /// shared components. A selection stores the occurrence indices and
+    /// creating feature, independent of display names and sibling order.
+    ///
+    /// # Errors
+    /// A component occurrence cannot be resolved.
+    pub fn from_design(design: &Design) -> DesignResult<Self> {
+        let mut model = Self::new();
+        let root = design.root_component_key();
+        let keys = design.solid_body_keys();
+        let owners = design.solid_body_components();
+        let solids = design.solid_bodies();
+        let mut placements = BTreeMap::new();
+        placements.insert(root, vec![("root".to_string(), Rigid::IDENTITY)]);
+        let mut groups = BTreeMap::<Ref, ModelEntity>::new();
+        for path in design.component_all_occurrences(root)? {
+            let owner = design.occurrence_component(&path)?;
+            let transform = placement(&design.occurrence_transform2(&path)?);
+            let mut prefix = String::from("root");
+            for n in path.indices() {
+                prefix.push_str(&format!("/{n}"));
+            }
+            placements
+                .entry(owner)
+                .or_default()
+                .push((prefix, transform));
+        }
+        for (index, body) in solids.iter().enumerate() {
+            let Some(owner) = owners.get(index) else {
+                continue;
+            };
+            let Some(instances) = placements.get(owner) else {
+                continue;
+            };
+            let source = keys.get(&index).map_or_else(
+                || format!("solid-{index}"),
+                |key| format!("{}-{}", key.source(), key.ordinal()),
+            );
+            for (prefix, transform) in instances {
+                let path = format!("{prefix}/body/{source}");
+                let r = model.add_brep_body(&path, body);
+                if let Some((_, pose)) = model.meshes.get_mut(&r) {
+                    *pose = *transform;
+                }
+                let local = body.bounding_box();
+                let corners = std::array::from_fn::<_, 8, _>(|idx| {
+                    Point3::from(transform.apply(std::array::from_fn(|axis| {
+                        if idx & (1 << axis) == 0 {
+                            local.min.as_array()[axis]
+                        } else {
+                            local.max.as_array()[axis]
+                        }
+                    })))
+                });
+                model.entities.get_mut(&r).expect("registered").bounding_box =
+                    BoundingBox3::from_points(&corners);
+                model.subentities(body, &path, *transform);
+                let mut ancestor = prefix.as_str();
+                while let Some((parent, _)) = ancestor.rsplit_once('/') {
+                    groups
+                        .entry(Ref::new(Kind::Occurrence, ancestor))
+                        .or_default()
+                        .bodies
+                        .push(r.clone());
+                    ancestor = parent;
+                }
+                if *owner != root {
+                    groups
+                        .entry(Ref::new(
+                            Kind::Component,
+                            format!("component/{}", owner.index()),
+                        ))
+                        .or_default()
+                        .bodies
+                        .push(r.clone());
+                }
+                groups
+                    .entry(Ref::new(Kind::Component, "root"))
+                    .or_default()
+                    .bodies
+                    .push(r);
+            }
+        }
+        model.entities.extend(groups);
+        model.revision = design.state_revision();
+        Ok(model)
+    }
+
+    /// References available for setup models and geometry selections.
+    pub fn entities_of_kind(&self, kind: Kind) -> impl Iterator<Item = &Ref> {
+        self.entities.keys().filter(move |e| e.kind == kind)
+    }
+
+    fn subentities(&mut self, body: &BRepBody, prefix: &str, pose: Rigid) {
+        let topo = body.topology();
+        let settings = FaceSettings {
+            surface_tol: 0.001,
+            normal_tol: 5.,
+            max_edge_length: 0.,
+            grid_aspect_ratio: 0.,
+        };
+        let Ok(edges) = edge_points(body, &settings) else {
+            return;
+        };
+        let points: std::collections::HashMap<_, _> = edges
+            .into_iter()
+            .map(|(id, pts)| {
+                (
+                    id,
+                    pts.into_iter()
+                        .map(|p| Point3::from(pose.apply(p.point.as_array())))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        for edge in body.edges() {
+            let index = edge.index();
+            let Some(curve) = points.get(&edge) else {
+                continue;
+            };
+            self.insert(
+                Ref::new(Kind::BRepEdge, format!("{prefix}/edge/{index}")),
+                ModelEntity {
+                    bounding_box: BoundingBox3::from_points(curve),
+                    curve: curve.clone(),
+                    ..ModelEntity::default()
+                },
+            );
+        }
+        for id in body.faces() {
+            let index = id.index();
+            let Some(face) = body.face(id) else {
+                continue;
+            };
+            let Surface::Plane(plane) = &face.surface else {
+                continue;
+            };
+            let sign = if body.is_param_reversed(id) { -1. } else { 1. };
+            let normal = Vector3::from(pose.apply_vector((plane.normal() * sign).as_array()));
+            let mut loops = Vec::new();
+            let mut boundary = vec![];
+            for &key in &face.loops {
+                let mut ring = vec![];
+                let mut complete = true;
+                for &co in topo.loop_coedges(key) {
+                    let Some(run) = topo.coedge(co) else {
+                        complete = false;
+                        break;
+                    };
+                    let Some(pts) = points.get(&run.edge) else {
+                        if topo.edge(run.edge).is_some_and(|e| e.curve.is_none()) {
+                            continue;
+                        }
+                        complete = false;
+                        break;
+                    };
+                    if run.forward {
+                        ring.extend(pts.iter().take(pts.len().saturating_sub(1)).copied());
+                    } else {
+                        ring.extend(pts.iter().rev().take(pts.len().saturating_sub(1)).copied());
+                    }
+                }
+                if !complete || ring.len() < 3 {
+                    loops.clear();
+                    boundary.clear();
+                    break;
+                }
+                boundary.extend_from_slice(&ring);
+                if normal.z.abs() > 1. - 1e-10 {
+                    let mut outline = PlanarLoop {
+                        z: ring[0].z,
+                        points: ring.iter().map(|p| (p.x, p.y)).collect(),
+                    };
+                    let outer = cw_topology::loops::loop_is_outer(topo, key);
+                    if (outline.signed_area() > 0.) != outer {
+                        outline.points.reverse();
+                    }
+                    loops.push(outline);
+                }
+            }
+            loops.sort_by(|a, b| b.signed_area().total_cmp(&a.signed_area()));
+            self.insert(
+                Ref::new(Kind::BRepFace, format!("{prefix}/face/{index}")),
+                ModelEntity {
+                    normal: Some(normal),
+                    loops,
+                    bounding_box: BoundingBox3::from_points(&boundary),
+                    ..ModelEntity::default()
+                },
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::DesignModel;
+    use cw_design::{
+        geometry::{PrimitiveShape, SketchPlane},
+        types::translation,
+    };
+
+    #[test]
+    fn nested_occurrences_keep_separate_geometry_on_edit_and_undo() -> DesignResult<()> {
+        let mut design = Design::new_parametric();
+        let root = design.root_component_key();
+        let first = design.add_new_component(root, translation(4., 0., 0.))?;
+        let owner = design.occurrence_component(first)?;
+        let inner = design.add_new_component(owner, translation(0., 2., 0.))?;
+        design.activate_occurrence(inner)?;
+        let feature = design.add_primitive(
+            PrimitiveShape::Box,
+            SketchPlane::XY,
+            &["2 cm", "3 cm", "4 cm"],
+            3,
+        )?;
+        design.add_existing_component(root, owner, translation(14., 0., 0.))?;
+        let m = InMemoryModel::from_design(&design)?;
+        let bodies: Vec<_> = m.entities_of_kind(Kind::BRepBody).collect();
+        assert_eq!(bodies.len(), 2);
+        let mut x = vec![];
+        for body in &bodies {
+            let bb = m.bounding_box(body).unwrap();
+            x.push(bb.min.x);
+            let (mesh, t) = m.print_mesh(body).unwrap();
+            assert_eq!(mesh.faces.len(), 12);
+            assert_eq!(t.t[1], 2.);
+            let mesh_bounds = BoundingBox3::from_points(&mesh.nodes).unwrap();
+            assert_eq!(mesh_bounds, bb);
+        }
+        assert!(((x[0] - x[1]).abs() - 10.).abs() < 1e-9);
+        assert_eq!(m.entities_of_kind(Kind::BRepEdge).count(), 24);
+        let mut top = 0;
+        for face in m.entities_of_kind(Kind::BRepFace) {
+            if m.planar_normal(face).unwrap().z > 0.99 {
+                let outline = m.planar_loops(face).unwrap();
+                assert!((outline[0].signed_area() - 6.).abs() < 1e-9);
+                top += 1;
+            }
+        }
+        assert_eq!(top, 2);
+        design.set_parameter_value(design.entry_parameters(feature)[0], 5.)?;
+        let changed = InMemoryModel::from_design(&design)?;
+        assert_ne!(changed.revision(), m.revision());
+        for body in &bodies {
+            assert!((changed.bounding_box(body).unwrap().size().x - 5.).abs() < 1e-9);
+        }
+        design.undo()?;
+        let restored = InMemoryModel::from_design(&design)?;
+        for body in bodies {
+            assert_eq!(restored.bounding_box(body), m.bounding_box(body));
+        }
+        Ok(())
+    }
+}

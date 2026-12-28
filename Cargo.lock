@@ -2132,10 +2132,13 @@ version = "0.1.0"
 dependencies = [
  "cw-brep",
  "cw-clipper",
+ "cw-design",
  "cw-features",
+ "cw-geom",
  "cw-math",
  "cw-platform",
  "cw-render",
+ "cw-topology",
  "cw-translators",
  "cw-zip",
  "regex-lite",
