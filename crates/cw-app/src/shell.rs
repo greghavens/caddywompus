@@ -373,6 +373,7 @@ pub struct Shell {
     pub(crate) click_edit: Option<&'static str>,
     /// The open body command.
     pub(crate) body_dialog: Option<crate::body_cmds::BodyDialog>,
+    pub(crate) boss_dialog: Option<crate::plastics::BossDialog>,
     pub(crate) sheet_dialog: Option<crate::sheet_metal::Flange>,
     pub(crate) flat_view: Option<crate::sheet_metal::FlatView>,
     pub(crate) study_input: Option<crate::simulation::Setup>,
@@ -542,6 +543,7 @@ impl Shell {
             body_dialog: None,
             flat_view: None,
             sheet_dialog: None,
+            boss_dialog: None,
             study_input: None,
             services: None,
             mcp_capture: false,
@@ -731,6 +733,7 @@ impl Shell {
             other if self.run_simulation(other, argument) => {}
             other if self.run_form_command(other) => {}
             other if self.run_sheet_command(other) => {}
+            other if self.run_plastic_command(other) => {}
             other if self.run_body_command(other) => {}
             other if self.run_modeling_command(other) => {}
             other if self.run_canvas_command(other, argument) => {}
@@ -754,6 +757,9 @@ impl Shell {
     }
 
     fn cancel(&mut self) {
+        if self.boss_dialog.take().is_some() {
+            return;
+        }
         if self.sheet_dialog.take().is_some() {
             return;
         }
@@ -1044,6 +1050,7 @@ impl Shell {
         self.sketch_edit_window(&ctx, canvas);
         self.body_dialog_window(&ctx, canvas);
         self.sheet_dialog_window(&ctx, canvas);
+        self.plastic_window(&ctx, canvas);
         self.form_dialog_window(&ctx, canvas);
         self.study_window(&ctx);
         self.material_dialog_window(&ctx, canvas);

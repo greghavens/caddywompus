@@ -517,6 +517,30 @@ fn live_sketches(design: &cw_design::Design) -> Vec<EntryKey> {
         .collect()
 }
 
+/// Point markers for the boss command, including unconstrained points
+/// and the centres of arcs. The parting plane follows the live sketch.
+pub(crate) fn boss_locations(design: &cw_design::Design) -> Vec<(EntryKey, usize, Primitive)> {
+    let mut positions = Vec::new();
+    for k in live_sketches(design) {
+        let Ok(plane) = design.sketch_shapes(k).map(|g| g.plane) else {
+            continue;
+        };
+        for id in design.sketch_point_ids(k).unwrap_or_default() {
+            let Ok(p) = design.sketch_point(k, id) else {
+                continue;
+            };
+            let q = p.geometry();
+            let marker = Primitive {
+                shape: Shape::Point(p3(plane.to_world([q.x, q.y]))),
+                source: Source::Sketch(k),
+                entity: Some(EntityRef::new("SketchPoints", format!("point:{k:?}:{id}"))),
+            };
+            positions.push((k, id, marker));
+        }
+    }
+    positions
+}
+
 /// The curves and profiles of the visible sketches.
 #[must_use]
 pub fn sketch_scene(design: &cw_design::Design) -> Vec<Primitive> {
@@ -998,6 +1022,30 @@ impl Shell {
         if let Some(s) = screen {
             painter.add(egui::Shape::line(s, egui::Stroke::new(1.0, color)));
         }
+    }
+
+    pub(crate) fn selected_sketch_points(&self) -> Vec<(EntryKey, usize)> {
+        let Some(doc) = self.app.documents.active() else {
+            return Vec::new();
+        };
+        let mut selected = Vec::new();
+        for (k, id, p) in boss_locations(doc.design()) {
+            if p.entity
+                .is_some_and(|e| doc.selection.iter().any(|s| s.entity.id() == e.id()))
+            {
+                selected.push((k, id));
+            }
+        }
+        for (k, i) in self.selected_sketch_path() {
+            if let Ok(id) = doc
+                .design()
+                .sketch_point_id(k, cw_design::sketch_geometry::SketchPointRef::Center(i))
+                && !selected.contains(&(k, id))
+            {
+                selected.push((k, id));
+            }
+        }
+        selected
     }
 
     /// Selected path segments in pick order. Arc and circle strokes share

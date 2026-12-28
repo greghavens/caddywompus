@@ -1212,6 +1212,12 @@ impl Shell {
             origins.push(None);
             prims.push(p);
         }
+        if self.boss_dialog.is_some() {
+            for (_, _, marker) in crate::modeling::boss_locations(doc.design()) {
+                origins.push(None);
+                prims.push(marker);
+            }
+        }
         // A line or point under the pointer wins over a face; a face over a plane or profile.
         let priority = self.priority;
         let drag_mode = self.drag_mode;

@@ -36,6 +36,7 @@ mod mcp_view;
 pub mod menu_commands;
 pub mod modeling;
 mod params_dialog;
+mod plastics;
 pub mod pref_pages;
 pub mod preferences;
 pub mod prefs_dialog;
