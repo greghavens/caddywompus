@@ -362,6 +362,19 @@ fn length(ui: &mut egui::Ui, label: &str, x: &mut f64, units: &str) {
         );
     });
 }
+fn folder_choices(ui:&mut egui::Ui,cam:&CamDocument,root:ObjectId,target:&mut Option<ObjectId>){
+    let Ok(children)=cam.children(root) else{return};
+    for &key in children {
+        if let Ok(folder)=cam.object(key)
+            && matches!(folder.kind,cw_cam::document::ObjectKind::Folder){
+                ui.indent(key,|ui|{
+                    ui.selectable_value(target,Some(key),&folder.name);
+                    folder_choices(ui,cam,key,target);
+                });
+            }
+    }
+}
+
 impl Dialog {
     fn show(&mut self, ui: &mut egui::Ui, cam: &CamDocument) {
         if !matches!(self.request, Request::Setup { .. }) {
@@ -375,23 +388,7 @@ impl Dialog {
                     for id in cam.setups() {
                         if let Ok(entry) = cam.object(id) {
                             ui.selectable_value(&mut self.target, Some(id), &entry.name);
-                            for k in cam.all_operations(Some(id)) {
-                                if let Ok(Some(parent)) = cam.parent(k)
-                                    && parent != id
-                                    && let Ok(folder) = cam.object(parent)
-                                    && matches!(folder.kind, cw_cam::document::ObjectKind::Folder)
-                                    && cam
-                                        .children(parent)
-                                        .is_ok_and(|list| list.first() == Some(&k))
-                                {
-                                    ui.selectable_value(
-                                        &mut self.target,
-                                        Some(parent),
-                                        format!("  {}", folder.name),
-                                    );
-                                }
-                            }
-                        }
+                            folder_choices(ui,cam,id,&mut self.target);
                     }
                 });
         }
@@ -402,6 +399,7 @@ impl Dialog {
             });
         }
         match &mut self.request {
+            Request::Folder=>{},
             Request::Setup { stock } => {
                 for (name, v) in ["Side offset", "Top offset", "Bottom offset"]
                     .into_iter()
@@ -509,5 +507,94 @@ impl Shell {
         if open && !cancel {
             self.machining_input = Some(input);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use cw_design::{Design,geometry::{PrimitiveShape,SketchPlane}};
+    use crate::{documents::Documents,selection::{EntityRef as Selected,Selection}};
+    fn part()->Documents{
+        let mut d=Design::new_parametric();
+        d.add_primitive(PrimitiveShape::Box,SketchPlane::XY,&["40 mm","30 mm","10 mm"],3).unwrap();
+        let mut docs=Documents::new();
+        docs.add(d);
+        docs
+    }
+    fn apply(doc:&mut OpenDocument,command:&str)->String{
+        Dialog::start(doc,command).unwrap().run(doc).unwrap()
+    }
+    #[test]
+    fn native_setup_drives_the_active_mill_and_times_only_current_paths(){
+        let mut docs=part();
+        let doc=docs.active_mut().unwrap();
+        let id=format!("{PREFIX}face");
+        assert!(Dialog::start(doc,&id).is_err());
+        apply(doc,SETUP);
+        let setup=doc.manufacturing().unwrap().0.active().unwrap();
+        let draft=Dialog::start(doc,&id).unwrap();
+        apply(doc,FOLDER);
+        let parent=doc.manufacturing().unwrap().0.active().unwrap();
+        let mut operation=Dialog::start(doc,&id).unwrap();
+        operation.name="Surface".into();
+        let Request::Cut{cutter,..}=&mut operation.request else{unreachable!()};
+        cutter.number=7;
+        cutter.diameter=8.;
+        cutter.feed=600.;
+        operation.run(doc).unwrap();
+        assert_eq!(doc.manufacturing().unwrap().0.all_operations(Some(parent)).len(),1);
+        assert!(draft.run(doc).is_ok());
+        apply(doc,GENERATE);
+        let cam=doc.manufacturing().unwrap().0;
+        let ops=cam.all_operations(Some(setup));
+        assert_eq!(ops.len(),2);
+        let key=ops[0];
+        assert!(cam.is_toolpath_valid(key));
+        let path=cam.toolpath(key).unwrap();
+        assert!(!path.moves.is_empty());
+        let obj=cam.object(key).unwrap();
+        assert_eq!(obj.name,"Surface");
+        let tool=obj.tool.as_ref().unwrap();
+        assert_eq!(tool.number,7);
+        assert!((tool.geometry.cutter_diameter-0.8).abs()<1e-8);
+        assert_eq!(tool.default_preset().unwrap().cutting_feed,600.);
+        let restored=CamDocument::from_native(&cam.to_native().unwrap()).unwrap();
+        assert_eq!(restored.all_operations(Some(parent)),[key]);
+        assert_eq!(restored.object(key).unwrap().name,"Surface");
+        assert!(apply(doc,TIME).contains("min"));
+        let cam=doc.manufacturing().unwrap().0;
+        cam.set_parameter_expression(key,"stepover","3 mm").unwrap();
+        assert!(Dialog::start(doc,TIME).unwrap().run(doc).is_err());
+        apply(doc,GENERATE);
+        assert!(doc.manufacturing().unwrap().0.is_toolpath_valid(key));
+    }
+
+    #[test]
+    fn native_pocket_receives_the_picked_plane_and_stale_picks_cannot_add_operations(){
+        let mut docs=part();
+        let doc=docs.active_mut().unwrap();
+        apply(doc,SETUP);
+        let face=doc.design().solid_bodies()[0].faces().into_iter().find(|&f|{
+            let model=doc.manufacturing().unwrap().1;
+            let id=model.solid_boundary(&model.solid_instances(0)[0],EntityKind::BRepFace,f.index() as usize).unwrap();
+            cw_cam::model::DesignModel::planar_normal(model,&id).is_some_and(|n|n.z>0.99)
+        }).unwrap();
+        let pick=|n:u32|Selection::new(Selected::new("Faces",format!("face:0:{n}")),None);
+        doc.selection.add(pick(face.index()));
+        let cmd=format!("{PREFIX}pocket2d");
+        apply(doc,&cmd);
+        apply(doc,GENERATE);
+        let cam=doc.manufacturing().unwrap().0;
+        let setup=cam.active().unwrap();
+        let operations=cam.all_operations(Some(setup));
+        let first=cam.toolpath(operations[0]).unwrap().feed_distance();
+        assert!(first>0.);
+        doc.selection.clear();
+        doc.selection.add(pick(u32::MAX));
+        assert!(Dialog::start(doc,&cmd).unwrap().run(doc).is_err());
+        let cam=doc.manufacturing().unwrap().0;
+        assert_eq!(cam.all_operations(Some(setup)),operations);
+        assert_eq!(cam.toolpath(operations[0]).unwrap().feed_distance(),first);
     }
 }

@@ -772,7 +772,7 @@ impl Shell {
             return;
         }
         if self.machining_input.take().is_some() {
-            return true;
+            return;
         }
         if self.study_input.take().is_some() {
             return;
