@@ -302,6 +302,7 @@ pub(super) fn classes() -> Vec<ClassDef> {
     vec![
         sim_enum!(StudyTypes),
         sim_enum!(StudyMeshStates),
+        sim_enum!(StudyDisplayModes),
         sim_enum!(StudyResultStates),
         sim_enum!(PrecheckStates),
         sim_enum!(PrecheckMessageSeverities),

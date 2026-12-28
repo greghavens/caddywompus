@@ -733,6 +733,9 @@ mod tests {
             assert!(!copy.object().is_valid());
             assert!(study.object().is_valid());
             schema.call(&study, "activate", &[]).unwrap();
+            let estimate = call(&study, "solveCost", &[]);
+            assert_eq!(schema.get(&estimate, "cost").unwrap(), V::Int(0));
+            assert!(schema.call(&study, "showResults", &[]).is_err());
             let initial = get(&study, "settings");
             let config = get(&study, "settings");
             let options = get(&config, "meshSettings");
@@ -878,9 +881,21 @@ mod tests {
                 .unwrap();
             assert_eq!(schema.get(&heat, "resultState").unwrap(), V::Int(3));
             assert_eq!(schema.get(&study, "resultState").unwrap(), V::Int(2));
+            assert_eq!(
+                schema.call(&study, "showResults", &[]).unwrap(),
+                V::Bool(true)
+            );
             study
         });
+        assert!(docs.active().unwrap().simulation.has_plot());
+        lend_active(&slot, &mut docs, |_| {
+            assert_eq!(
+                schema.call(&study, "exitResults", &[]).unwrap(),
+                V::Bool(true)
+            );
+        });
         let active = docs.active_mut().unwrap();
+        assert!(!active.simulation.has_plot());
         assert!(active.is_modified());
         let sims = active.simulations().unwrap();
         let t = sims.studies().item(sims, 0).unwrap();

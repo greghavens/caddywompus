@@ -21,6 +21,8 @@ pub struct Product {
     pub edited: bool,
     /// Plot invalidation when scripts modify the model during a loan.
     pub invalidate_plot: bool,
+    /// Study presented by the result viewer, if any.
+    pub displayed: Option<u64>,
 }
 fn fail(err: impl std::fmt::Display) -> String {
     err.to_string()
@@ -121,6 +123,7 @@ use super::*;
 mod conditions;
 mod settings;
 mod units;
+mod viewer;
 use cw_simulation::{ErrorCode, SimError, SimulationModel, Studies, Study, StudyTypes};
 
 const PRODUCT: &str = "cw::sim::Simulations";
@@ -264,6 +267,7 @@ impl Handle {
             .map_err(BindingError::Runtime)?
         {
             product.invalidate_plot = true;
+            product.displayed = None;
         }
         let Product { state, tables, .. } = &mut *product;
         let sims = state.as_deref_mut().ok_or_else(invalid)?;
@@ -271,6 +275,7 @@ impl Handle {
         if write {
             product.edited = true;
             product.invalidate_plot = true;
+            product.displayed = None;
         }
         Ok(output)
     }
@@ -574,6 +579,7 @@ fn study_class() -> ClassDef {
         }),
     ];
     members.extend(settings::study_members());
+    members.extend(viewer::members());
     class(STUDY, Some(BASE), members)
 }
 fn cases() -> ClassDef {
@@ -722,6 +728,7 @@ pub(super) fn classes() -> Vec<ClassDef> {
     all.extend([
         class(PRODUCT, Some(BASE), product),
         models(),
+        viewer::cost_class(),
         task_class(SOLVE),
         task_class(MESH),
         model_class(),

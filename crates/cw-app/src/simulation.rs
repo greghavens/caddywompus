@@ -21,9 +21,19 @@ fn fail(err: impl std::fmt::Display) -> AppError {
 }
 
 impl Product {
+    #[cfg(test)]
+    pub(crate) fn has_plot(&self) -> bool {
+        self.plot.is_some()
+    }
     pub(crate) fn returned_from_host(&mut self) {
         if std::mem::take(&mut self.studies.invalidate_plot) {
-            self.plot = None;
+            self.plot = self.studies.displayed.and_then(|id| {
+                let t = self.studies.state.as_deref()?.study_by_id(id)?;
+                view::View::read(t, false, "").ok()
+            });
+            if self.plot.is_none() {
+                self.studies.displayed = None;
+            }
         }
     }
     fn refresh(&mut self, doc: &Document) -> AppResult<()> {
@@ -33,6 +43,7 @@ impl Product {
             .map_err(fail)?
         {
             self.plot = None;
+            self.studies.displayed = None;
         }
         Ok(())
     }
@@ -82,6 +93,7 @@ impl OpenDocument {
         let result = edit(sims, &product.studies.tables);
         product.studies.edited |= result.is_ok();
         product.plot = None;
+        product.studies.displayed = None;
         result.map_err(fail)
     }
 
@@ -254,6 +266,7 @@ fn show_study(doc: &mut OpenDocument, wire: bool, field: &str) -> AppResult<()> 
         return Err(fail("solve the study to obtain results"));
     }
     let plot = view::View::read(study, wire, field)?;
+    doc.simulation.studies.displayed = (!wire).then_some(study.id());
     doc.simulation.plot = Some(plot);
     Ok(())
 }
@@ -298,6 +311,7 @@ fn execute(doc: &mut OpenDocument, id: &str, arg: &str) -> AppResult<String> {
     }
     if id == "FinishResultsCmd" {
         doc.simulation.plot = None;
+        doc.simulation.studies.displayed = None;
         return Ok(label);
     }
     if id == "SimToggleMeshCmd" {
