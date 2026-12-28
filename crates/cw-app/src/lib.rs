@@ -47,6 +47,7 @@ pub mod save_prompt;
 mod select_tools;
 pub mod selection;
 pub mod services;
+mod sheet_metal;
 pub mod shell;
 pub mod shortcuts;
 mod simulation;

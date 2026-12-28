@@ -596,6 +596,10 @@ impl Shell {
     /// The meshes of the active design's bodies placed in the design: each body at each
     /// occurrence of its component (moved by the storyboard in the Animation workspace).
     pub(crate) fn body_meshes(&mut self) -> Rc<BodyMeshes> {
+        if let Some(flat) = self.flat_meshes() {
+            return flat;
+        }
+
         let raw = self.raw_body_meshes();
         let placements = self.body_placements(&raw);
         if let Some((cached, key, meshes)) = &self.placed_meshes

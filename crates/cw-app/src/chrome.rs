@@ -1072,16 +1072,29 @@ impl Shell {
             return;
         }
         // The tabs.
-        let tabs: Vec<String> = self
-            .app
-            .layout
-            .shown_tabs(&active_ws, Some(&active_ws), &mode, &|id| {
-                (id == "SketchStop" && self.sketch.is_some())
-                    || (id == crate::modeling::forms::FINISH && self.editing_form())
-            })
-            .into_iter()
-            .map(|t| t.id.clone())
-            .collect();
+        let in_flat = self.in_flat_pattern();
+        let tabs: Vec<String> = if in_flat {
+            self.app
+                .layout
+                .all_tabs()
+                .iter()
+                .filter(|tab| {
+                    tab.asset == "FlatPatternAssetType"
+                        && tab.contextual_finish_id == crate::sheet_metal::FINISH
+                })
+                .map(|t| t.id.clone())
+                .collect()
+        } else {
+            self.app
+                .layout
+                .shown_tabs(&active_ws, Some(&active_ws), &mode, &|id| {
+                    (id == "SketchStop" && self.sketch.is_some())
+                        || (id == crate::modeling::forms::FINISH && self.editing_form())
+                })
+                .into_iter()
+                .map(|t| t.id.clone())
+                .collect()
+        };
         // A sketch being edited brings its contextual tab forward once.
         let sketch_tab = self
             .sketch
@@ -1138,7 +1151,18 @@ impl Shell {
             x = rect.right();
         }
         // The panels of the selected tab.
-        if let Some(tab) = selected.and_then(|t| self.app.layout.tab(&active_ws, &t).cloned()) {
+        if let Some(tab) = selected.and_then(|t| {
+            if in_flat {
+                self.app
+                    .layout
+                    .all_tabs()
+                    .iter()
+                    .find(|v| v.asset == "FlatPatternAssetType" && v.id == t)
+                    .cloned()
+            } else {
+                self.app.layout.tab(&active_ws, &t).cloned()
+            }
+        }) {
             let panels: Vec<crate::toolbars::ToolbarPanel> = tab
                 .panels
                 .iter()
