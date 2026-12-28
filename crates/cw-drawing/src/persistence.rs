@@ -230,11 +230,15 @@ impl Drawing {
         } else {
             (None, model.revision())
         };
+        let current = model.revision() == revision;
         self.reference = Some(ModelReference {
             model,
             configuration,
             revision,
         });
+        if current {
+            self.restore_missing_shading();
+        }
     }
 }
 
