@@ -68,7 +68,9 @@ fn parse(bytes: &[u8]) -> AppResult<(Vec<Point3>, Vec<Cell>)> {
                             return Err(fail("invalid mesh points"));
                         }
                         points = f
-                            .chunks_exact(3)
+                            .as_chunks::<3>()
+                            .0
+                            .iter()
                             .map(|p| Point3::new(p[0], p[1], p[2]))
                             .collect();
                     }
