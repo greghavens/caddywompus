@@ -133,23 +133,34 @@ impl Simulations {
         view.item(self, index)
     }
 
+    fn active_parts(&mut self) -> Result<(&mut Study, &EntityRegistry), SimError> {
+        let s = self
+            .studies
+            .iter_mut()
+            .find(|s| !s.is_deleted() && s.is_active())
+            .ok_or_else(|| bad("select a simulation study"))?;
+        Ok((s, &self.registry))
+    }
+
     /// Commit an active study setup edit and clear data derived from the old inputs.
     ///
     /// # Errors
     /// Missing study or rejected edit. Rejected edits keep the previous setup.
     pub fn edit_active_setup<R>(
         &mut self,
-        edit: impl FnOnce(&mut Study, &EntityRegistry) -> Result<R, SimError>,
+        edit: impl FnOnce(
+            &mut crate::Settings,
+            &mut crate::MaterialAssignments,
+            &EntityRegistry,
+        ) -> Result<R, SimError>,
     ) -> Result<R, SimError> {
-        let study = self
-            .studies
-            .iter_mut()
-            .find(|s| !s.is_deleted() && s.is_active())
-            .ok_or_else(|| bad("select a simulation study"))?;
-        let mut next = study.clone();
-        let result = edit(&mut next, &self.registry)?;
-        invalidate(&mut next);
-        *study = next;
+        let (study, registry) = self.active_parts()?;
+        let mut settings = study.settings();
+        let mut materials = study.material_assignments().clone();
+        let result = edit(&mut settings, &mut materials, registry)?;
+        study.commit_settings(&settings)?;
+        *study.material_assignments_mut() = materials;
+        invalidate(study);
         Ok(result)
     }
 
@@ -161,16 +172,19 @@ impl Simulations {
         &mut self,
         edit: impl FnOnce(&mut crate::LoadCase, &EntityRegistry) -> Result<R, SimError>,
     ) -> Result<R, SimError> {
-        self.edit_active_setup(|study, registry| {
-            let cases = study.load_cases_mut();
-            let active = cases.active_state().active_id();
-            let case = cases
-                .items_mut()
-                .iter_mut()
-                .find(|c| c.id() == active)
-                .ok_or_else(|| bad("select a load case"))?;
-            edit(case, registry)
-        })
+        let (study, registry) = self.active_parts()?;
+        let cases = study.load_cases_mut();
+        let active = cases.active_state().active_id();
+        let case = cases
+            .items_mut()
+            .iter_mut()
+            .find(|c| c.id() == active)
+            .ok_or_else(|| bad("select a load case"))?;
+        let mut next = case.clone();
+        let result = edit(&mut next, registry)?;
+        *case = next;
+        invalidate(study);
+        Ok(result)
     }
 
     /// Refresh the active study's readiness diagnostics.
@@ -178,12 +192,8 @@ impl Simulations {
     /// # Errors
     /// No selected study.
     pub fn check_active(&mut self) -> Result<&[crate::study::PrecheckMessage], SimError> {
-        let study = self
-            .studies
-            .iter_mut()
-            .find(|s| !s.is_deleted() && s.is_active())
-            .ok_or_else(|| bad("select a simulation study"))?;
-        Ok(study.evaluate_precheck_messages(&self.registry))
+        let (study, registry) = self.active_parts()?;
+        Ok(study.evaluate_precheck_messages(registry))
     }
 }
 
@@ -283,14 +293,16 @@ mod tests {
         assert!(task.is_succeeded(), "{}", task.errors());
         let study = view.item(&reopened, idx).unwrap();
         assert!(!study.mesh_db().fields().is_empty());
-        let before = study.name();
-        let rejected = reopened.edit_active_setup(|s, _| {
-            s.set_name("Temporary")?;
+        let before = study.settings();
+        let rejected = reopened.edit_active_setup(|settings, _, _| {
+            settings
+                .mesh_settings_mut()?
+                .set_absolute_element_size(0.43)?;
             Err::<(), _>(bad("cancelled edit"))
         });
         assert!(rejected.is_err());
         let study = view.item(&reopened, idx).unwrap();
-        assert_eq!(study.name(), before);
+        assert_eq!(study.settings(), before);
         assert!(!study.mesh_db().fields().is_empty());
         let bytes = crate::persist::save_product(&reopened).unwrap();
         let mut copy = crate::persist::load_product(&bytes).unwrap();
