@@ -474,12 +474,12 @@ fn progress_messages(frames: &[Frame]) -> Vec<SolveDetailsMessage> {
 /// # Errors
 /// Code 5 when a fragment blob write fails (§7.2).
 fn attach_results(sims: &mut Simulations, pos: usize, folder: &Path) -> Result<(), SimError> {
-    let mut primary = None;
-    if let Some(data) = read_if_present(&folder.join("0.msh")) {
+    let mesh = read_if_present(&folder.join("0.msh"));
+    let has_grid = mesh.is_some();
+    if let Some(data) = mesh {
         let db = sims.study_at_mut(pos).mesh_db_mut();
         let fragment = db.make_mesh_fragment();
         db.write_mesh_fragment_blob(fragment.id, &data)?;
-        primary = Some(fragment.id);
     }
     if let Some(data) = read_if_present(&folder.join("0.res")) {
         let db = sims.study_at_mut(pos).mesh_db_mut();
@@ -496,10 +496,16 @@ fn attach_results(sims: &mut Simulations, pos: usize, folder: &Path) -> Result<(
             .mesh_db_mut()
             .set_solver_data_mesh_details(Some(data));
     }
-    if let Some(bytes) = crate::lightmesh::read_output(folder) {
-        sims.study_at_mut(pos)
-            .mesh_db_mut()
-            .keep_mesh_preview(primary, &bytes);
+    let preview = crate::lightmesh::read_output(folder).and_then(|bytes| {
+        if let Some(payload) = bytes {
+            sims.study_at_mut(pos)
+                .mesh_db_mut()
+                .keep_mesh_preview(&payload)?;
+        }
+        Ok(())
+    });
+    if !has_grid {
+        preview?;
     }
     Ok(())
 }

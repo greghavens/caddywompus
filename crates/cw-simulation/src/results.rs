@@ -845,24 +845,26 @@ impl MeshDb {
         fragment
     }
 
-    /// Store a view-only grid keyed by the solver mesh it belongs to.
-    /// Preview nodes can be numbered differently from solver field samples.
-    pub(crate) fn keep_mesh_preview(&mut self, primary: Option<u32>, bytes: &[u8]) {
-        if let Some(key) = primary {
-            let _ = self.blobs.write_blob(&format!("{key}.msh_light"), bytes);
-        } else if self
-            .write_mesh_fragment_blob(self.next_mesh_fragment_id, bytes)
-            .is_ok()
-        {
-            self.make_mesh_fragment();
-        }
+    /// A display grid has its own node order. Bind it to the current mesh
+    /// generation, even if the solver produced only a preview.
+    pub(crate) fn keep_mesh_preview(&mut self, bytes: &[u8]) -> Result<(), SimError> {
+        self.blobs
+            .write_blob(
+                &format!("preview-{}.msh_light", self.next_mesh_fragment_id),
+                bytes,
+            )
+            .map_err(|e| map_write_failure(BlobKind::MeshFragment, e))
     }
 
-    /// Optional display grid corresponding to this raw solver fragment.
+    /// Optional rendering grid for the current generation. Never use its
+    /// indices to address fields on the solver's mesh.
     #[must_use]
-    pub fn mesh_preview(&self, id: u32) -> Option<Vec<u8>> {
-        self.blobs.read_blob(&format!("{id}.msh_light")).ok()
+    pub fn mesh_preview(&self) -> Option<Vec<u8>> {
+        self.blobs
+            .read_blob(&format!("preview-{}.msh_light", self.next_mesh_fragment_id))
+            .ok()
     }
+
     /// Every mesh fragment, in creation order (§7.1).
     #[must_use]
     pub fn mesh_fragments(&self) -> &[MeshFragment] {

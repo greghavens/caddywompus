@@ -1393,9 +1393,8 @@ done";
         let saved = crate::persist::save_product(&sims).unwrap();
         let copy = crate::persist::load_product(&saved).unwrap();
         let db = copy.study_at(pos).mesh_db();
-        let blob = db
-            .read_mesh_fragment_blob(db.mesh_fragments().last().unwrap().id)
-            .unwrap();
+        assert!(db.mesh_fragments().is_empty());
+        let blob = db.mesh_preview().unwrap();
         let view = crate::lightmesh::Preview::parse(&blob).unwrap();
         assert_eq!(view.points[1], [100., 0., 0.]);
         assert_eq!(view.boundary().len(), 1);
@@ -1422,7 +1421,7 @@ cp "{}/skin.bin" "$folder/bodymesh1.msh_light"
         let saved = crate::persist::save_product(&sims).unwrap();
         let copy = crate::persist::load_product(&saved).unwrap();
         let db = copy.study_at(pos).mesh_db();
-        assert_eq!(db.mesh_fragments().len(), 2);
+        assert_eq!(db.mesh_fragments().len(), 1);
         let latest = db.mesh_fragments().last().unwrap().id;
         assert_eq!(db.read_mesh_fragment_blob(latest).unwrap(), b"full-grid");
         assert_eq!(
@@ -1430,8 +1429,47 @@ cp "{}/skin.bin" "$folder/bodymesh1.msh_light"
                 .unwrap(),
             b"opaque"
         );
-        assert_eq!(db.mesh_preview(latest).unwrap(), blob);
-        assert!(db.mesh_preview(latest - 1).is_none());
+        assert_eq!(db.mesh_preview().unwrap(), blob);
+
+        let only = write_solver_script(
+            &dir,
+            "preview-only.sh",
+            &format!(
+                r#"#!/bin/sh
+{FIND_FOLDER}
+cp "{}/skin.bin" "$folder/bodymesh1.msh_light"
+printf 'more' > "$folder/0.res"
+"#,
+                dir.display()
+            ),
+        );
+        sims.set_local_solver(LocalSolver::new(&only));
+        assert!(
+            Studies::model(0)
+                .solve(&mut sims, 0)
+                .unwrap()
+                .is_succeeded()
+        );
+        let db = sims.study_at(pos).mesh_db();
+        assert_eq!(db.mesh_fragments().len(), 1);
+        assert_eq!(db.read_mesh_fragment_blob(latest).unwrap(), b"full-grid");
+        let broken = write_solver_script(
+            &dir,
+            "truncated.sh",
+            &format!(
+                "#!/bin/sh\n{FIND_FOLDER}\nprintf 'partial' > \"$folder/bodymesh1.msh_light\"\n"
+            ),
+        );
+        sims.set_local_solver(LocalSolver::new(&broken));
+        let task = Studies::model(0)
+            .generate_mesh(&mut sims, 0)
+            .unwrap()
+            .unwrap();
+        assert!(!task.is_succeeded());
+        assert_eq!(
+            sims.study_at(pos).mesh_state(),
+            StudyMeshStates::FailedMeshState
+        );
     }
 
     /// The command line (ext §6.2): `/folder` with the fresh solve folder,

@@ -99,7 +99,9 @@ impl Preview {
             nodes: self.points,
             ..Default::default()
         };
-        let mut edges = std::collections::BTreeMap::new();
+        use std::collections::{BTreeMap, btree_map::Entry};
+        let mut edges = BTreeMap::new();
+        let mut incidence = BTreeMap::new();
         let mut used = vec![false; mesh.nodes.len()];
         let mut owners = vec![None; mesh.nodes.len()];
         if self.solids.is_empty() || !self.triangles.is_empty() {
@@ -136,6 +138,31 @@ impl Preview {
             let volume = mesh.volume(mesh.tets.len() - 1);
             if !volume.is_finite() || volume == 0. {
                 return Err(invalid());
+            }
+            // Neighbours must lie on opposite sides of a common face. A
+            // repeated tetrahedron, overlapping neighbour or third element
+            // on that face cannot be assembled into an analysis volume.
+            for face in crate::tet10::FACES {
+                let mut key = face.map(|i| corners4[i]);
+                let mut sign = true;
+                for i in 0..3 {
+                    for j in i + 1..3 {
+                        if key[i] > key[j] {
+                            key.swap(i, j);
+                            sign = !sign;
+                        }
+                    }
+                }
+                let normal = sign ^ (volume < 0.);
+                match incidence.entry(key) {
+                    Entry::Vacant(slot) => {
+                        slot.insert(Some(normal));
+                    }
+                    Entry::Occupied(mut slot) if slot.get() == &Some(!normal) => {
+                        slot.insert(None);
+                    }
+                    _ => return Err(invalid()),
+                }
             }
         }
         if used.contains(&false) || edges.values().any(|&m| owners[m] == Some((m, m))) {
@@ -225,15 +252,15 @@ fn assemble(paths: &[std::path::PathBuf]) -> Option<Vec<u8>> {
     Some(output)
 }
 
-pub(crate) fn read_output(folder: &Path) -> Option<Vec<u8>> {
+pub(crate) fn read_output(folder: &Path) -> Result<Option<Vec<u8>>, SimError> {
     let main = folder.join("0.msh_light");
     if main.is_file()
         && let Some(grid) = assemble(&[main])
     {
-        return Some(grid);
+        return Ok(Some(grid));
     }
     let mut bodies = fs::read_dir(folder)
-        .ok()?
+        .map_err(|_| invalid())?
         .filter_map(|e| {
             let e = e.ok()?;
             let name = e.file_name();
@@ -248,7 +275,12 @@ pub(crate) fn read_output(folder: &Path) -> Option<Vec<u8>> {
         })
         .collect::<Vec<_>>();
     bodies.sort_by_key(|(id, _)| *id);
+    if bodies.is_empty() && !folder.join("0.msh_light").exists() {
+        return Ok(None);
+    }
     assemble(&bodies.into_iter().map(|(_, path)| path).collect::<Vec<_>>())
+        .map(Some)
+        .ok_or_else(invalid)
 }
 #[cfg(test)]
 mod tests {
@@ -309,6 +341,9 @@ mod tests {
         grid.points[2] = [0., 1., 0.];
         grid.points[3] = [0., 0., 1.];
         assert!(grid.clone().into_volume().is_ok());
+        let mut duplicate = grid.clone();
+        duplicate.solids.push(grid.solids[0]);
+        assert!(duplicate.into_volume().is_err());
         grid.solids[0][9] = 4;
         grid.points.pop();
         assert!(grid.into_volume().is_err());
@@ -354,7 +389,7 @@ mod tests {
         for (k, z) in [(10, 0.), (2, 1.), (19, 1.)] {
             fs::write(d.join(body_mesh_file(k)), surface(z)).unwrap();
         }
-        let data = read_output(&d).unwrap();
+        let data = read_output(&d).unwrap().unwrap();
         let grid = Preview::parse(&data).unwrap();
         assert_eq!(grid.points.len(), 18);
         assert_eq!(grid.points[1][2], 100.);
@@ -362,9 +397,9 @@ mod tests {
         assert_eq!(grid.edges[2], [12, 13, 15]);
         assert_eq!(grid.triangles[1], [6, 7, 8, 9, 10, 11]);
         fs::write(d.join(body_mesh_file(2)), [1]).unwrap();
-        assert!(read_output(&d).is_none());
+        assert!(read_output(&d).is_err());
         fs::write(d.join("0.msh_light"), surface(3.)).unwrap();
-        assert_eq!(read_output(&d).unwrap(), surface(3.));
+        assert_eq!(read_output(&d).unwrap().unwrap(), surface(3.));
     }
     #[test]
     fn recorded_quadratic_previews_pair_by_their_complete_boundary() {
