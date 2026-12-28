@@ -2,7 +2,7 @@
 use crate::{bodies::BodyMeshes, documents::DocId, shell::Shell};
 use cw_design::{
     Design, EntryKey,
-    sheet_metal::{ContourSize, SheetSide},
+    sheet_metal::{ContourSize, HemSize, HemStyle, SheetSide},
 };
 use cw_translators::formats::{
     flat_pattern::FlatPatternCurves,
@@ -11,12 +11,17 @@ use cw_translators::formats::{
 use eframe::egui;
 use std::rc::Rc;
 
+const HEM: &str = "FusionSheetMetalHemFlangeCommand";
 const FLANGE: &str = "FusionSheetMetalFlangeCommand";
 const FLAT: &str = "FusionSheetMetalFlatPatternCmd";
 pub(crate) const FINISH: &str = "FusionSheetMetalExitFlatPatternCmd";
 
 pub(crate) struct Flange {
     document: DocId,
+    hem: Option<HemStyle>,
+    gap: String,
+    setback: String,
+    tangent: bool,
     gauge: String,
     radius: String,
     side: SheetSide,
@@ -80,6 +85,34 @@ impl Picks {
         if !self.path.is_empty() && (!self.profiles.is_empty() || !self.edges.is_empty()) {
             return Err("Select a profile, an open sketch path, or sheet edges".into());
         }
+        let angle = fields.angle.trim();
+        let degrees = if angle.parse::<f64>().is_ok() {
+            format!("{angle} deg")
+        } else {
+            angle.to_owned()
+        };
+        if let Some(style) = fields.hem {
+            let [(body, edge)] = self.edges.as_slice() else {
+                return Err("Select one straight edge of a sheet".into());
+            };
+            let seed = d
+                .sheet_metal_source(*body)
+                .map_err(|e| e.message().to_owned())?;
+            let size = HemSize {
+                style,
+                length: &distance(&fields.height),
+                radius: &distance(&fields.radius),
+                gap: &distance(&fields.gap),
+                setback: &distance(&fields.setback),
+                angle: &degrees,
+                flipped: fields.flip,
+                tangent: fields.tangent,
+            };
+            return d
+                .add_hem(seed, *edge, size)
+                .map(|_| ())
+                .map_err(|e| e.message().to_owned());
+        }
         let result = match (self.profiles.as_slice(), self.edges.as_slice()) {
             ([], []) if !self.path.is_empty() => {
                 let (sketch, seed) = self.path[0];
@@ -114,17 +147,11 @@ impl Picks {
                     .sheet_metal_source(*b)
                     .map_err(|e| e.message().to_owned())?;
                 let slots: Vec<_> = self.edges.iter().map(|e| e.1).collect();
-                let angle = fields.angle.trim();
-                let angle = if angle.parse::<f64>().is_ok() {
-                    format!("{angle} deg")
-                } else {
-                    angle.to_owned()
-                };
                 d.add_edge_flange(
                     source,
                     &slots,
                     &distance(&fields.height),
-                    &angle,
+                    &degrees,
                     fields.flip,
                 )
             }
@@ -189,6 +216,56 @@ impl Picks {
     }
 }
 
+fn hem_rows(
+    ui: &mut egui::Ui,
+    style: &mut HemStyle,
+    length: &mut String,
+    radius: &mut String,
+    gap: &mut String,
+    angle: &mut String,
+    setback: &mut String,
+) {
+    let choices = [
+        (HemStyle::Flat, "Flat"),
+        (HemStyle::Open, "Open"),
+        (HemStyle::Rolled, "Rolled"),
+        (HemStyle::Rope, "Rope"),
+        (HemStyle::Teardrop, "Teardrop"),
+        (HemStyle::Double, "Double"),
+    ];
+    ui.label("Type");
+    egui::ComboBox::from_id_salt("hem-type")
+        .selected_text(format!("{style:?}"))
+        .show_ui(ui, |ui| {
+            for (kind, name) in choices {
+                ui.selectable_value(style, kind, name);
+            }
+        });
+    ui.end_row();
+    let mut field = |name: &str, v: &mut String| {
+        ui.label(name);
+        ui.text_edit_singleline(v);
+        ui.end_row();
+    };
+    if *style != HemStyle::Rolled {
+        field("Length", length)
+    }
+    if !matches!(style, HemStyle::Flat | HemStyle::Rolled) {
+        field("Gap", gap)
+    }
+    if matches!(
+        style,
+        HemStyle::Rolled | HemStyle::Teardrop | HemStyle::Rope
+    ) {
+        field("Radius", radius)
+    }
+    if *style == HemStyle::Rolled {
+        field("Angle", angle)
+    }
+    if *style == HemStyle::Double {
+        field("Setback", setback)
+    }
+}
 impl Shell {
     fn export_flat(&self, path: &std::path::Path) -> Result<(), String> {
         let doc = self
@@ -254,24 +331,28 @@ impl Shell {
             .map(|v| Rc::clone(&v.meshes))
     }
     pub(crate) fn run_sheet_command(&mut self, id: &str) -> bool {
-        if !matches!(id, FLANGE | FLAT | FINISH) {
+        if !matches!(id, FLANGE | HEM | FLAT | FINISH) {
             return false;
         }
         let Some(doc) = self.app.documents.active() else {
             return true;
         };
         match id {
-            FLANGE => {
+            FLANGE | HEM => {
                 if self.in_flat_pattern() {
                     return true;
                 }
                 self.sheet_dialog = Some(Flange {
                     document: doc.id(),
+                    hem: (id == HEM).then_some(HemStyle::Flat),
+                    gap: "2 mm".into(),
+                    setback: "0 mm".into(),
+                    tangent: false,
                     gauge: "1 mm".into(),
-                    radius: "1 mm".into(),
+                    radius: if id == HEM { "5 mm" } else { "1 mm" }.into(),
                     side: SheetSide::Positive,
                     height: "20 mm".into(),
-                    angle: "90 deg".into(),
+                    angle: if id == HEM { "180 deg" } else { "90 deg" }.into(),
                     flip: false,
                     symmetric: false,
                 });
@@ -315,18 +396,40 @@ impl Shell {
         let unit = crate::grid_dialogs::active_unit(self).unit().to_string();
         let mut accept = false;
         let mut cancel = false;
-        let title = crate::labels::label(FLANGE);
+        let id = if fields.hem.is_some() { HEM } else { FLANGE };
+        let title = crate::labels::label(id);
         egui::Window::new(egui::RichText::new(title.to_uppercase()).size(11.))
-            .id(egui::Id::unique(FLANGE))
+            .id(egui::Id::unique(id))
             .collapsible(false)
             .resizable(false)
             .fixed_pos(egui::pos2(canvas.right() - 324., canvas.top() + 4.))
             .default_width(320.)
             .show(ctx, |ui| {
-                egui::Grid::new(FLANGE)
+                egui::Grid::new(id)
                     .num_columns(2)
                     .spacing([12., 6.])
                     .show(ui, |ui| {
+                        if let Some(style) = &mut fields.hem {
+                            ui.label("Edge");
+                            ui.label(picks.edges.len().to_string());
+                            ui.end_row();
+                            hem_rows(
+                                ui,
+                                style,
+                                &mut fields.height,
+                                &mut fields.radius,
+                                &mut fields.gap,
+                                &mut fields.angle,
+                                &mut fields.setback,
+                            );
+                            ui.label("Flip");
+                            ui.checkbox(&mut fields.flip, "");
+                            ui.end_row();
+                            ui.label("Tangent to side");
+                            ui.checkbox(&mut fields.tangent, "");
+                            ui.end_row();
+                            return;
+                        }
                         ui.label("Profile, path or edges");
                         ui.label(
                             (picks.profiles.len() + picks.edges.len() + picks.path.len())
@@ -476,6 +579,14 @@ mod tests {
             EntityRef::new("Edges", format!("edge:0:{}", plate.edge_ids[edge])),
             None,
         ));
+        assert!(ui.run_sheet_command(HEM));
+        let mut hem = ui.sheet_dialog.take().unwrap();
+        hem.hem = Some(HemStyle::Open);
+        let picks = Picks::capture(&ui);
+        let doc = ui.app.documents.active_mut().unwrap();
+        picks.apply(doc.design_mut(), &hem, "mm").unwrap();
+        assert!(doc.design().solid_bodies()[0].bounding_box().min.z < -0.44);
+        doc.design_mut().undo().unwrap();
         assert!(ui.run_sheet_command(FLANGE));
         let fields = ui.sheet_dialog.take().unwrap();
         let picks = Picks::capture(&ui);
