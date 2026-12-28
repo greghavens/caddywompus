@@ -10,12 +10,29 @@ enum Limit {
     Distance(String),
     Through,
 }
+#[derive(Clone, Copy)]
+enum Head {
+    Plain,
+    Counterbore,
+    Countersink,
+}
+impl Head {
+    fn code(self) -> i64 {
+        match self {
+            Self::Plain => 0,
+            Self::Counterbore => 1,
+            Self::Countersink => 2,
+        }
+    }
+}
+
 struct Request {
     document: ComponentKey,
     owner: ComponentKey,
     placement: RefCell<Option<(EntryKey, Vec<usize>)>>,
     diameter: RefCell<ValueInput>,
-    counterbore: Option<(ValueInput, ValueInput)>,
+    kind: Head,
+    head: Option<(ValueInput, ValueInput)>,
     tip: RefCell<ValueInput>,
     default_direction: Cell<bool>,
     extent: RefCell<Option<Limit>>,
@@ -92,17 +109,24 @@ fn add(o: &ObjRef, a: &[ApiValue]) -> BindingResult<ApiValue> {
         };
         let width = paths::text_value(&spec.diameter.borrow(), "cm");
         let tip = paths::text_value(&spec.tip.borrow(), "rad");
-        let seat = spec.counterbore.as_ref().map(|(diameter, amount)| {
-            (
-                paths::text_value(diameter, "cm"),
-                paths::text_value(amount, "cm"),
-            )
+        let seat = spec.head.as_ref().map(|(outer, n)| {
+            let unit = if matches!(spec.kind, Head::Countersink) {
+                "rad"
+            } else {
+                "cm"
+            };
+            (paths::text_value(outer, "cm"), paths::text_value(n, unit))
         });
-        let entry = seat
-            .as_ref()
-            .map_or(cw_design::HoleEntry::Simple, |(diameter, depth)| {
+        let entry = match (spec.kind, seat.as_ref()) {
+            (Head::Plain, None) => cw_design::HoleEntry::Simple,
+            (Head::Counterbore, Some((diameter, depth))) => {
                 cw_design::HoleEntry::Counterbore { diameter, depth }
-            });
+            }
+            (Head::Countersink, Some((diameter, angle))) => {
+                cw_design::HoleEntry::Countersink { diameter, angle }
+            }
+            _ => unreachable!(),
+        };
         let feature = d.add_drill_group(
             *k,
             ids,
@@ -129,9 +153,9 @@ fn parameter(o: &ObjRef, role: &str) -> BindingResult<ApiValue> {
     })
 }
 
-fn create(o: &ObjRef, a: &[ApiValue]) -> BindingResult<ApiValue> {
+fn create(o: &ObjRef, a: &[ApiValue], kind: Head) -> BindingResult<ApiValue> {
     let diameter = paths::scalar(&a[0])?;
-    let counterbore = match a {
+    let head = match a {
         [_] => None,
         [_, diameter, depth] => Some((paths::scalar(diameter)?, paths::scalar(depth)?)),
         _ => unreachable!(),
@@ -143,7 +167,8 @@ fn create(o: &ObjRef, a: &[ApiValue]) -> BindingResult<ApiValue> {
             owner,
             placement: RefCell::new(None),
             diameter: RefCell::new(diameter),
-            counterbore,
+            head,
+            kind,
             tip: RefCell::new(ValueInput::Real(118_f64.to_radians())),
             default_direction: Cell::new(true),
             extent: RefCell::new(None),
@@ -158,7 +183,7 @@ pub(super) fn classes() -> Vec<ClassDef> {
             "createSimpleInput",
             vec![Param::new("holeDiameter", object(VALUE))],
             "cw.fusion.HoleFeatureInput",
-            create,
+            |o, a| create(o, a, Head::Plain),
         ),
         method(
             "createCounterboreInput",
@@ -168,7 +193,17 @@ pub(super) fn classes() -> Vec<ClassDef> {
                 Param::new("counterboreDepth", object(VALUE)),
             ],
             "cw.fusion.HoleFeatureInput",
-            create,
+            |o, a| create(o, a, Head::Counterbore),
+        ),
+        method(
+            "createCountersinkInput",
+            vec![
+                Param::new("holeDiameter", object(VALUE)),
+                Param::new("countersinkDiameter", object(VALUE)),
+                Param::new("countersinkAngle", object(VALUE)),
+            ],
+            "cw.fusion.HoleFeatureInput",
+            |o, a| create(o, a, Head::Countersink),
         ),
         method(
             "add",
@@ -178,11 +213,24 @@ pub(super) fn classes() -> Vec<ClassDef> {
         ),
     ]);
     vec![
+        ClassDef {
+            class_type: "cw::fusion::HoleTypes",
+            base: None,
+            kind: ClassKind::Enum(vec![
+                ("SimpleHoleType", 0),
+                ("CounterboreHoleType", 1),
+                ("CountersinkHoleType", 2),
+            ]),
+            members: vec![],
+        },
         class(COLLECTION, Some(BASE), collection),
         class(
             INPUT,
             Some(BASE),
             vec![
+                prop("holeType", "int", |o| {
+                    Ok(ApiValue::Int(request(o)?.kind.code()))
+                }),
                 method(
                     "setPositionBySketchPoints",
                     vec![Param::new("points", object(OBJECT_COLLECTION))],
@@ -267,6 +315,29 @@ pub(super) fn classes() -> Vec<ClassDef> {
                 entry_name(),
                 prop("holeDiameter", "cw.fusion.ModelParameter", |o| {
                     parameter(o, "HoleDiameter")
+                }),
+                prop("holeType", "int", |o| {
+                    on(o, |d, s| {
+                        let Hole(k) = s else { unreachable!() };
+                        for p in d.entry_parameters(k) {
+                            match d.parameter_role(p)?.as_deref() {
+                                Some("CBDiameter") => {
+                                    return Ok(ApiValue::Int(Head::Counterbore.code()));
+                                }
+                                Some("CSDiameter") => {
+                                    return Ok(ApiValue::Int(Head::Countersink.code()));
+                                }
+                                _ => {}
+                            }
+                        }
+                        Ok(ApiValue::Int(Head::Plain.code()))
+                    })
+                }),
+                prop("countersinkDiameter", "cw.fusion.ModelParameter", |o| {
+                    parameter(o, "CSDiameter")
+                }),
+                prop("countersinkAngle", "cw.fusion.ModelParameter", |o| {
+                    parameter(o, "CSAngle")
                 }),
                 prop("counterboreDiameter", "cw.fusion.ModelParameter", |o| {
                     parameter(o, "CBDiameter")
