@@ -52,7 +52,7 @@ pub(super) struct OptionsBar {
     width: f64,
     hole: f64,
     layer: usize,
-    name: String,
+    pub(super) name: String,
     note: String,
     item: String,
     clearance: f64,
@@ -91,7 +91,7 @@ fn append(owner: &mut Element, tag: &str) -> usize {
     owner.children.push(Node::Element(Element::new(tag)));
     owner.children.len() - 1
 }
-fn container<'a>(owner: &'a mut Element, tag: &str) -> AppResult<&'a mut Element> {
+pub(super) fn container<'a>(owner: &'a mut Element, tag: &str) -> AppResult<&'a mut Element> {
     if owner.child(tag).is_none() {
         append(owner, tag);
     }
@@ -99,7 +99,11 @@ fn container<'a>(owner: &'a mut Element, tag: &str) -> AppResult<&'a mut Element
         .child_mut(tag)
         .ok_or_else(|| AppError::failed("missing geometry owner"))
 }
-fn group<'a>(owner: &'a mut Element, tag: &str, name: &str) -> AppResult<&'a mut Element> {
+pub(super) fn group<'a>(
+    owner: &'a mut Element,
+    tag: &str,
+    name: &str,
+) -> AppResult<&'a mut Element> {
     if name.is_empty() {
         return Err(AppError::bad_call("enter a net or signal name"));
     }
@@ -118,7 +122,7 @@ fn group<'a>(owner: &'a mut Element, tag: &str, name: &str) -> AppResult<&'a mut
         .find(|n| n.name == tag && n.attr("name") == Some(name))
         .ok_or_else(|| AppError::failed("missing signal"))
 }
-fn target(file: &mut EagleFile, page: usize) -> AppResult<&mut Element> {
+pub(super) fn target(file: &mut EagleFile, page: usize) -> AppResult<&mut Element> {
     let wanted = file.kind();
     let root = file
         .drawing_mut()
@@ -175,7 +179,7 @@ fn target(file: &mut EagleFile, page: usize) -> AppResult<&mut Element> {
     Err(AppError::bad_call("select a sheet, package or symbol"))
 }
 
-fn fmt(n: f64) -> AppResult<String> {
+pub(super) fn fmt(n: f64) -> AppResult<String> {
     if !n.is_finite() {
         return Err(AppError::bad_call("invalid coordinate"));
     }
@@ -183,7 +187,7 @@ fn fmt(n: f64) -> AppResult<String> {
         .map(units_to_mm_text)
         .ok_or_else(|| AppError::bad_call("coordinate is outside the editor range"))
 }
-fn xy(e: Element, (x, y): Point) -> AppResult<Element> {
+pub(super) fn xy(e: Element, (x, y): Point) -> AppResult<Element> {
     Ok(e.with_attr("x", fmt(x)?).with_attr("y", fmt(y)?))
 }
 fn wire(a: Point, b: Point, width: f64, layer: usize) -> AppResult<Element> {
@@ -382,7 +386,7 @@ impl Product {
         Ok(())
     }
 
-    fn route(&mut self) -> AppResult<usize> {
+    pub(super) fn route(&mut self) -> AppResult<usize> {
         let mode = &self.ui.params;
         let opt = Options {
             width: mode.width,
@@ -401,6 +405,7 @@ impl Product {
     }
 
     pub(super) fn switch_tool(&mut self, tool: Tool) {
+        self.ui.browser.cancel();
         let state = &mut self.ui.params;
         state.tool = tool;
         state.begin = None;
@@ -574,6 +579,18 @@ impl Product {
         };
         let q = self.ui.params.snapped(map.mm(at));
         self.ui.status = format!("{:.3}, {:.3} mm", q.0, q.1);
+        if response.secondary_clicked() {
+            self.ui.browser.cancel();
+        }
+        if let Some((at, click)) = self.ui.browser.pointer(map, response, painter) {
+            if click {
+                self.place_component(
+                    self.ui.params.snapped(at),
+                    f64::from(8. / map.scale).clamp(0.02, 2.),
+                )?;
+            }
+            return Ok(());
+        }
         if self.ui.params.tool == Tool::Pan {
             return Ok(());
         }

@@ -22,20 +22,28 @@ pub(crate) fn n(e: &E, k: &str) -> f64 {
         .filter(|v| v.is_finite())
         .unwrap_or_default()
 }
-pub(crate) fn xy(e: &E) -> Point {
+/// Placement in the owning coordinate system.
+#[must_use]
+pub fn xy(e: &E) -> Point {
     (n(e, "x"), n(e, "y"))
 }
-pub(crate) fn rot(e: &E) -> f64 {
+/// Rotation in radians, ignoring spin and reflection flags.
+#[must_use]
+pub fn rot(e: &E) -> f64 {
     e.attr("rot")
         .and_then(|s| s.split_once('R')?.1.parse::<f64>().ok())
         .filter(|a| a.is_finite())
         .unwrap_or_default()
         .to_radians()
 }
-pub(crate) fn mirror(e: &E) -> bool {
+/// Reflect an instance about its local Y axis.
+#[must_use]
+pub fn mirror(e: &E) -> bool {
     e.attr("rot").is_some_and(|r| r.contains('M'))
 }
-pub(crate) fn transform((x, y): Point, (u, v): Point, a: f64, m: bool) -> Point {
+/// Map a local pin or pad through a rotation, optional reflection and translation.
+#[must_use]
+pub fn transform((x, y): Point, (u, v): Point, a: f64, m: bool) -> Point {
     let (s, c) = a.sin_cos();
     (
         u + if m { -1. } else { 1. } * (c * x - s * y),

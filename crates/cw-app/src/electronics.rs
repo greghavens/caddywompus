@@ -151,6 +151,7 @@ impl Product {
 }
 
 use crate::shell::Shell;
+mod parts;
 mod tools;
 use cw_electronics::eagle::{
     Page,
@@ -178,10 +179,12 @@ pub(super) struct Editor {
     pages: Vec<String>,
     status: String,
     params: tools::OptionsBar,
+    browser: parts::Browser,
 }
 impl Editor {
     fn reset(&mut self) {
         self.plot = None;
+        self.browser.reset();
         self.pages.clear();
     }
 }
@@ -364,6 +367,7 @@ impl Product {
             self.change_sheet(page);
             self.ui.params.cancel();
         }
+        self.parts(ui)?;
         self.tools(ui)?;
         if self.ui.layers {
             egui::ScrollArea::vertical()
