@@ -866,11 +866,32 @@ pub enum FeatureGeometry {
         /// Evaluated plane normal.
         normal: [f64; 3],
     },
+    /// XYZ motion controlled by three independent distances.
+    TranslateBodies {
+        /// Component-local slots.
+        bodies: Vec<usize>,
+        /// Whether coordinates use the design axes.
+        design_space: bool,
+    },
+    /// Translation along or rotation around an axis.
+    AxisMove {
+        /// Component-local slots.
+        bodies: Vec<usize>,
+        /// Initial axis origin, cm.
+        origin: [f64; 3],
+        /// Initial direction.
+        axis: [f64; 3],
+        /// Optional sketch and line index supplying the current axis.
+        line: Option<(u64, usize)>,
+        /// Use the angle parameter for rotation or the distance for translation.
+        rotate: bool,
+    },
 }
 
 impl FeatureGeometry {
     pub(crate) fn section_sketches(&self) -> std::collections::BTreeSet<u64> {
         match self {
+            Self::AxisMove { line, .. } => line.iter().map(|q| q.0).collect(),
             Self::SketchHoles { sketch, .. } => [*sketch].into_iter().collect(),
             Self::Revolve { sketch, line, .. } => {
                 std::iter::once(*sketch).chain(line.map(|q| q.0)).collect()
@@ -1318,6 +1339,31 @@ pub(crate) fn split_parts(
     Some([below, above])
 }
 
+fn transform_slots(
+    bodies: &mut Vec<BRepBody>,
+    changes: &mut Vec<BodyChange>,
+    selected: &[usize],
+    matrix: &[f64; 16],
+    copy: bool,
+) {
+    let Some(results) = selected
+        .iter()
+        .map(|&slot| crate::feature_bridge::transformed(bodies.get(slot)?, matrix))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return;
+    };
+    for (&slot, moved) in selected.iter().zip(results) {
+        if copy {
+            changes.push(BodyChange::Insert(bodies.len()));
+            bodies.push(moved);
+        } else {
+            changes.push(BodyChange::Modify(slot));
+            bodies[slot] = moved;
+        }
+    }
+}
+
 fn split_selected(
     bodies: &mut Vec<BRepBody>,
     changes: &mut Vec<BodyChange>,
@@ -1640,38 +1686,78 @@ pub(crate) fn build_bodies<'a>(
                 matrix,
                 copy,
             } => {
-                for b in which {
-                    let Some(moved) = bodies
-                        .get(*b)
-                        .and_then(|body| crate::feature_bridge::transformed(body, matrix))
+                transform_slots(&mut bodies, changes, which, matrix, *copy);
+            }
+            FeatureGeometry::TranslateBodies { bodies: which, .. } => {
+                let (Some(x), Some(y), Some(z)) = (
+                    role(&f.parameters, "TranslateX"),
+                    role(&f.parameters, "TranslateY"),
+                    role(&f.parameters, "TranslateZ"),
+                ) else {
+                    continue;
+                };
+                let m = Matrix4::from_translation(Vector3::new(x, y, z));
+                transform_slots(&mut bodies, changes, which, &m.as_array(), false);
+            }
+            FeatureGeometry::AxisMove {
+                bodies: which,
+                origin,
+                axis,
+                line,
+                rotate,
+            } => {
+                let (o, dir) = if let Some(ref_id) = line {
+                    let Some(line) = path_inputs(f.index, &[*ref_id])
+                        .and_then(|segments| segments.first()?.line_axis())
                     else {
                         continue;
                     };
-                    if *copy {
-                        changes.push(BodyChange::Insert(bodies.len()));
-                        bodies.push(moved);
+                    line
+                } else {
+                    (*origin, *axis)
+                };
+                let Some(amount) = role(
+                    &f.parameters,
+                    if *rotate {
+                        "RotateAngle"
                     } else {
-                        changes.push(BodyChange::Modify(*b));
-                        bodies[*b] = moved;
-                    }
+                        "TranslateDistance"
+                    },
+                ) else {
+                    continue;
+                };
+                let dir = vec3(dir);
+                if !exceeds(dir.length(), 1e-12) {
+                    continue;
                 }
+                let unit = dir * (1. / dir.length());
+                let m = if *rotate {
+                    Matrix4::rotation(amount, unit, point3(o))
+                } else {
+                    Matrix4::from_translation(unit * amount)
+                };
+                transform_slots(&mut bodies, changes, which, &m.as_array(), false);
             }
             FeatureGeometry::ScaleBodies {
                 bodies: which,
                 origin,
             } => {
-                let Some(factor) = role(&f.parameters, "ScaleFactor") else {
-                    continue;
-                };
-                let m = crate::feature_bridge::scale_matrix(*origin, factor);
-                for b in which {
-                    if let Some(scaled) = bodies
-                        .get(*b)
-                        .and_then(|body| crate::feature_bridge::transformed(body, &m))
-                    {
-                        changes.push(BodyChange::Modify(*b));
-                        bodies[*b] = scaled;
+                let matrix = if let Some(factor) = role(&f.parameters, "ScaleFactor") {
+                    if factor <= 0. {
+                        continue;
                     }
+                    crate::feature_bridge::scale_matrix(*origin, factor)
+                } else {
+                    let mut matrix = Matrix4::IDENTITY.as_array();
+                    for (i, name) in ["ScaleX", "ScaleY", "ScaleZ"].iter().enumerate() {
+                        let factor = role(&f.parameters, name).unwrap_or(0.);
+                        matrix[i * 5] = factor;
+                        matrix[i * 4 + 3] = origin[i] * (1. - factor);
+                    }
+                    matrix
+                };
+                if [0, 5, 10].iter().all(|&i| matrix[i] > 0.) {
+                    transform_slots(&mut bodies, changes, which, &matrix, false);
                 }
             }
             FeatureGeometry::RemoveBodies { bodies: which } => {

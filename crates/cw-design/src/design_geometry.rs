@@ -1178,6 +1178,79 @@ impl Design {
         })
     }
 
+    /// Translate the selection by expression-driven offsets in centimetres.
+    ///
+    /// # Errors
+    /// Unknown bodies, mixed components, direct design or invalid length expressions.
+    pub fn translate_bodies(
+        &mut self,
+        bodies: &[usize],
+        distances: [&str; 3],
+        design_space: bool,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            let bodies = self.local_bodies(bodies)?;
+            self.add_feature_with_geometry(
+                FeatureClass::Move,
+                &["TranslateX", "TranslateY", "TranslateZ"],
+                &distances,
+                FeatureGeometry::TranslateBodies {
+                    bodies,
+                    design_space,
+                },
+            )
+        })
+    }
+
+    /// Move by a signed distance along a line or rotate about it by a signed angle.
+    ///
+    /// # Errors
+    /// Missing bodies, zero direction, invalid expression or unavailable sketch line.
+    pub fn move_on_axis(
+        &mut self,
+        bodies: &[usize],
+        axis_input: RevolveAxisInput,
+        amount: &str,
+        rotate: bool,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            let bodies = self.local_bodies(bodies)?;
+            let (origin, axis, line) = match axis_input {
+                RevolveAxisInput::Fixed(origin, axis) => (origin, axis, None),
+                RevolveAxisInput::Line(key, i) => {
+                    let (origin, axis) = self.sketch_line_axis(key, i)?;
+                    (origin, axis, Some((self.entry_index(key)?, i)))
+                }
+            };
+            if !origin.iter().chain(&axis).all(|v| v.is_finite())
+                || !exceeds(axis.iter().map(|v| v * v).sum(), 1e-24)
+            {
+                return Err(DesignError::bad_call(
+                    "expected a finite axis with a direction",
+                ));
+            }
+            let role = if rotate {
+                "RotateAngle"
+            } else {
+                "TranslateDistance"
+            };
+            self.add_feature_with_geometry(
+                FeatureClass::Move,
+                &[role],
+                &[amount],
+                FeatureGeometry::AxisMove {
+                    bodies,
+                    origin,
+                    axis,
+                    line,
+                    rotate,
+                },
+            )
+        })
+    }
+
     /// Scales bodies about a point: one undo step.
     ///
     /// # Errors
@@ -1189,17 +1262,46 @@ impl Design {
         origin: [f64; 3],
         factor: &str,
     ) -> DesignResult<EntryKey> {
+        self.scale_selection(bodies, origin, &["ScaleFactor"], &[factor])
+    }
+
+    /// Scale about one point with an independent factor for each component axis.
+    ///
+    /// # Errors
+    /// Invalid origins, factors, or body selections.
+    pub fn scale_bodies_xyz(
+        &mut self,
+        bodies: &[usize],
+        origin: [f64; 3],
+        factors: [&str; 3],
+    ) -> DesignResult<EntryKey> {
+        self.scale_selection(bodies, origin, &["ScaleX", "ScaleY", "ScaleZ"], &factors)
+    }
+
+    fn scale_selection(
+        &mut self,
+        bodies: &[usize],
+        origin: [f64; 3],
+        roles: &[&str],
+        factors: &[&str],
+    ) -> DesignResult<EntryKey> {
         api(|| {
             self.timeline_check()?;
-            let local = self.local_bodies(bodies)?;
+            let bodies = self.local_bodies(bodies)?;
+            if !origin.iter().all(|v| v.is_finite()) {
+                return Err(DesignError::bad_call("invalid scale centre"));
+            }
+            for expression in factors {
+                let factor = self.evaluate_expression(expression, "")?;
+                if !factor.is_finite() || factor <= 0.0 {
+                    return Err(DesignError::bad_call("a scale factor must be positive"));
+                }
+            }
             self.add_feature_with_geometry(
                 FeatureClass::Scale,
-                &["ScaleFactor"],
-                &[factor],
-                FeatureGeometry::ScaleBodies {
-                    bodies: local,
-                    origin,
-                },
+                roles,
+                factors,
+                FeatureGeometry::ScaleBodies { bodies, origin },
             )
         })
     }
@@ -1333,7 +1435,9 @@ impl Design {
                 }
                 Some(FeatureGeometry::SplitBody { body, .. }) => Ok(vec![get(body)?]),
                 Some(
-                    FeatureGeometry::PlaneSplit { bodies, .. }
+                    FeatureGeometry::TranslateBodies { bodies, .. }
+                    | FeatureGeometry::AxisMove { bodies, .. }
+                    | FeatureGeometry::PlaneSplit { bodies, .. }
                     | FeatureGeometry::MoveBodies { bodies, .. }
                     | FeatureGeometry::ScaleBodies { bodies, .. }
                     | FeatureGeometry::RemoveBodies { bodies },
@@ -1758,6 +1862,55 @@ mod imported_body_tests {
     use super::*;
     use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
     use cw_math::{Point3, Vector3};
+    #[test]
+    fn body_transforms_replay_lengths_angles_and_unitless_factors() -> DesignResult<()> {
+        let mut d = Design::new_parametric();
+        let root = d.root_component_key();
+        d.add_primitive(
+            PrimitiveShape::Box,
+            SketchPlane::XY,
+            &["2 cm", "2 cm", "3 cm"],
+            3,
+        )?;
+        let original = d.component_bodies(root)?;
+        let translation = d.translate_bodies(&[0], ["20 mm", "0 cm", "-3 cm"], true)?;
+        let rotation = d.move_on_axis(
+            &[0],
+            RevolveAxisInput::Fixed([0.; 3], [0., 0., 4.]),
+            "90 deg",
+            true,
+        )?;
+        let along = d.move_on_axis(
+            &[0],
+            RevolveAxisInput::Fixed([0.; 3], [0., 0., 2.]),
+            "5 mm",
+            false,
+        )?;
+        assert!(d.scale_bodies_xyz(&[0], [0.; 3], ["0", "1", "1"]).is_err());
+        let scale = d.scale_bodies_xyz(&[0], [0., 2., 0.], ["2", "3", "0.5"])?;
+        for key in [translation, rotation, along, scale] {
+            assert_eq!(d.feature_input_bodies(key)?, original);
+            assert_eq!(d.feature_bodies(key)?, original);
+        }
+        let check = |d: &Design, volume: f64, y: f64| {
+            let bodies = d.solid_bodies();
+            let b = &bodies[0];
+            let bb = b.bounding_box();
+            assert!((b.volume(1e-7).unwrap() - volume).abs() < 1e-6);
+            assert!((bb.min.y - y).abs() < 1e-6, "{}", bb.min.y);
+            assert!((bb.max.x).abs() < 1e-6);
+            assert!((bb.min.z + 1.25).abs() < 1e-6);
+        };
+        check(&d, 36., 2.);
+        d.set_parameter_expression(d.entry_parameters(translation)[0], "4 cm")?;
+        d.set_parameter_expression(d.entry_parameters(scale)[0], "4")?;
+        check(&d, 72., 8.);
+        let bytes = crate::document::export_f3d_bytes(&d)?;
+        let restored = crate::document::import_f3d_bytes(&bytes)?;
+        check(&restored, 72., 8.);
+        Ok(())
+    }
+
     #[test]
     fn planar_split_keeps_inputs_and_rejects_empty_parts_atomically() -> DesignResult<()> {
         let mut d = Design::new_parametric();

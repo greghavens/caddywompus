@@ -237,6 +237,13 @@ impl Design {
                 }
             };
             match &geometry {
+                FeatureGeometry::AxisMove {
+                    line: Some(pair), ..
+                } => {
+                    if let Some(path) = state.path_segments(&[*pair]) {
+                        layer.paths.insert(index, path);
+                    }
+                }
                 FeatureGeometry::SketchHoles { sketch, points, .. } => {
                     if let Some(data) = state.drill_locations(*sketch, points) {
                         layer.drills.insert(index, data);
