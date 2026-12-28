@@ -7,7 +7,7 @@ use crate::{
 use cw_drawing::{
     creation::DrawingManager,
     datafile::DataFile,
-    drawing::{Drawing, ModelSourceKey},
+    drawing::{Drawing, ModelSourceKey, ViewId},
     error::DrawingResult,
     model::{ModelBody, ModelComponent, ModelRef, PresentationPose, StaticModel},
 };
@@ -253,6 +253,7 @@ pub(super) struct Product {
     serial: u64,
     pub(super) revision: u64,
     saved: Option<u64>,
+    pub(super) scale_drag: Option<ViewId>,
     undo: Vec<Step>,
     redo: Vec<Step>,
 }
@@ -267,6 +268,7 @@ impl Product {
             drawing,
             source,
             saved: path.as_ref().map(|_| 0),
+            scale_drag: None,
             path,
             paper: crate::paper::Paper::default(),
             serial: 0,
@@ -338,6 +340,7 @@ impl Product {
         std::mem::swap(&mut self.drawing, &mut step.drawing);
         std::mem::swap(&mut self.revision, &mut step.revision);
         self.paper.after_history(&self.drawing, sheet);
+        self.scale_drag = None;
         to.push(step);
         true
     }
@@ -346,13 +349,32 @@ impl Product {
         label: &str,
         change: impl FnOnce(&mut Drawing) -> DrawingResult<T>,
     ) -> AppResult<T> {
+        self.apply_edit(label, None, change)
+    }
+    pub(super) fn scale_view(&mut self, id: ViewId, scale: f64, dragging: bool) -> AppResult<()> {
+        self.apply_edit("View scale", dragging.then_some(id), |d| {
+            d.set_view_scale(id, scale)
+        })
+    }
+    fn apply_edit<T>(
+        &mut self,
+        label: &str,
+        drag: Option<ViewId>,
+        change: impl FnOnce(&mut Drawing) -> DrawingResult<T>,
+    ) -> AppResult<T> {
         let mut next = self.drawing.clone();
         let out = change(&mut next)?;
-        self.undo.push(Step {
-            name: label.to_owned(),
-            revision: self.revision,
-            drawing: std::mem::replace(&mut self.drawing, next),
-        });
+        let previous = std::mem::replace(&mut self.drawing, next);
+        // Regenerate each preview frame, retaining only the state before
+        // this gesture. Every frame still needs a distinct render revision.
+        if drag.is_none() || drag != self.scale_drag {
+            self.undo.push(Step {
+                name: label.to_owned(),
+                revision: self.revision,
+                drawing: previous,
+            });
+        }
+        self.scale_drag = drag;
         self.redo.clear();
         self.serial += 1;
         self.revision = self.serial;
@@ -394,6 +416,7 @@ impl Product {
             self.source_saved_as(&key, &name);
         }
         self.saved = Some(self.revision);
+        self.scale_drag = None;
         self.path = Some(path.into());
         Ok(())
     }

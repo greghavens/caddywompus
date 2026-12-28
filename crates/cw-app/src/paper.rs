@@ -660,6 +660,7 @@ impl Product {
         let old = scale;
         let mut styled = false;
         let mut rescale = false;
+        let mut dragging = false;
         let mut move_it = false;
         ui.horizontal(|ui| {
             ui.label("Scale");
@@ -669,6 +670,10 @@ impl Product {
                     .range(0.0..=100.)
                     .update_while_editing(false),
             );
+            dragging = control.dragged();
+            if !dragging || control.drag_started() {
+                self.scale_drag = None;
+            }
             rescale = control.changed();
             if ui.button("Auto").clicked() {
                 scale = 0.;
@@ -681,7 +686,7 @@ impl Product {
             self.paper.mode = Placement::Move(id);
         }
         if rescale && (old - scale).abs() > f64::EPSILON {
-            self.edit("View scale", |d| d.set_view_scale(id, scale))?;
+            self.scale_view(id, scale, dragging)?;
         }
         if styled {
             let value = if hidden {
@@ -1282,6 +1287,18 @@ mod tests {
         p.place(Point2::new(340., 256.)).unwrap();
         assert!(p.drawing.revision_table(sheet).unwrap().is_some());
         let view = p.drawing.view_item(sheet, 0).unwrap().unwrap();
+        let original = p.drawing.view_scale(view).unwrap();
+        let before_drag = p.revision;
+        for value in [0.4, 0.5, 0.6] {
+            p.scale_view(view, value, true).unwrap();
+            assert_eq!(p.drawing.view_scale(view).unwrap(), value);
+        }
+        assert!(p.history(true));
+        assert_eq!(p.revision, before_drag);
+        assert_eq!(p.drawing.view_scale(view).unwrap(), original);
+        assert!(p.history(false));
+        assert_eq!(p.drawing.view_scale(view).unwrap(), 0.6);
+        assert!(p.history(true));
         let edge = p
             .drawing
             .view(view)
