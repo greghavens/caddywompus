@@ -154,6 +154,408 @@ impl OpenDocument {
     }
 }
 
+use crate::shell::Shell;
+use cw_math::Vector3;
+use cw_simulation::{
+    ErrorCode, LoadTypes, SimError, Studies, StudyTypes, loads::VectorDefinition,
+    reference::EntityRef, results::FieldValues,
+};
+
+pub(crate) const IDS: &[&str] = &[
+    "SimCreateSimCaseCommand",
+    "SimCopyStudyCommand",
+    "SimNewConstraintCmd",
+    "SimGravityActivateCommand",
+    "SimGravityDeactivateCommand",
+    "SimGravityCommand",
+    "SimLoadsCommand",
+    "SimThermalLoadsCmd",
+    "SimFEACSPreSolveCheckCmd",
+    "SimFEACSMeshSolveCmd",
+    "SimSolveCmd",
+    "SimSolveDetailsCmd",
+    "SimSolveLogCmd",
+    "SimResultsCmd",
+    "SimLSSResultsCmd",
+    "SimModalResultsCmd",
+    "SimThermalSteadyResultsCmd",
+    "SimThermalStressResultsCmd",
+    "SimBucklingResultsCmd",
+];
+
+const TYPES: [(StudyTypes, &str); 5] = [
+    (StudyTypes::LinearStaticStressStudyType, "Static Stress"),
+    (StudyTypes::ModalFrequenciesStudyType, "Modal Frequencies"),
+    (StudyTypes::ThermalStudyType, "Thermal"),
+    (StudyTypes::ThermalStressStudyType, "Thermal Stress"),
+    (
+        StudyTypes::StructuralBucklingStudyType,
+        "Structural Buckling",
+    ),
+];
+
+pub(crate) struct Setup {
+    doc: crate::documents::DocId,
+    command: &'static str,
+    index: usize,
+    values: [f64; 3],
+}
+
+fn bad(message: &str) -> SimError {
+    SimError::new(ErrorCode::BadApiCall, message)
+}
+
+fn active(sim: &Simulations) -> Result<usize, SimError> {
+    sim.active_index()
+        .ok_or_else(|| bad("select a simulation study"))
+}
+
+fn study_of(sim: &Simulations) -> Result<&cw_simulation::Study, SimError> {
+    sim.studies().item(sim, active(sim)?)
+}
+
+fn entities(
+    parts: &[(usize, BrepEntities)],
+    picked: &[String],
+) -> Result<Vec<EntityRef>, SimError> {
+    let mut selected = vec![];
+    for id in picked {
+        let mut fields = id.split(':');
+        let Some(what @ ("face" | "edge" | "vertex")) = fields.next() else {
+            continue;
+        };
+        let Some(slot) = fields.next().and_then(|v| v.parse::<usize>().ok()) else {
+            continue;
+        };
+        let Some(n) = fields.next().and_then(|v| v.parse::<usize>().ok()) else {
+            continue;
+        };
+        let mut instances = parts.iter().filter(|p| p.0 == slot);
+        let (_, table) = instances
+            .next()
+            .ok_or_else(|| bad("select geometry of the current model"))?;
+        if instances.next().is_some() {
+            return Err(bad("select an individual component instance"));
+        }
+        let refs = match what {
+            "face" => &table.faces,
+            "edge" => &table.edges,
+            _ => &table.vertices,
+        };
+        let target = *refs
+            .get(n)
+            .ok_or_else(|| bad("the selected geometry is stale"))?;
+        if !selected.contains(&target) {
+            selected.push(target);
+        }
+    }
+    if selected.is_empty() {
+        return Err(bad("select geometry on a solid"));
+    }
+    Ok(selected)
+}
+
+fn gravity(sim: &mut Simulations, enable: bool, accel: Option<Vector3>) -> Result<(), SimError> {
+    sim.edit_active_case(|case, registry| {
+        let loads = case.loads_mut();
+        if let Some(g) = loads
+            .items_mut()
+            .iter_mut()
+            .find(|v| v.kind() == LoadTypes::GravityLoadType)
+        {
+            if let Some(v) = accel {
+                g.set_acceleration(v)?;
+            }
+            g.set_suppressed(!enable)?;
+        } else if enable {
+            let input =
+                loads.create_gravity_load_input(accel.unwrap_or(Vector3::new(0., 0., -980.665)));
+            loads.add(input.as_ref(), registry)?;
+        }
+        Ok(())
+    })
+}
+
+fn report(study: &cw_simulation::Study) -> String {
+    let mut parts = vec![study.name()];
+    for field in study.mesh_db().fields() {
+        let range = match &field.values {
+            FieldValues::Scalar(values) => values.iter().copied().filter(|v| v.is_finite()).fold(
+                None,
+                |range: Option<(f64, f64)>, v| {
+                    Some(range.map_or((v, v), |(lo, hi)| (lo.min(v), hi.max(v))))
+                },
+            ),
+            FieldValues::Displacement(values) | FieldValues::Vector(values) => {
+                let max = values
+                    .iter()
+                    .map(|v| v.x.hypot(v.y).hypot(v.z))
+                    .reduce(f64::max);
+                if let Some(v) = max {
+                    parts.push(format!("{} max {v:.5e}", field.name));
+                }
+                continue;
+            }
+            FieldValues::Tensor2(_) => continue,
+        };
+        if let Some((lo, hi)) = range {
+            parts.push(format!("{} {lo:.5e} … {hi:.5e}", field.name));
+        }
+    }
+    parts.join(" · ")
+}
+
+fn execute(doc: &mut OpenDocument, id: &str, arg: &str) -> AppResult<String> {
+    let picked: Vec<_> = doc
+        .selection
+        .iter()
+        .map(|s| s.entity.id().to_owned())
+        .collect();
+    let label = crate::labels::label(id);
+    if matches!(id, "SimSolveLogCmd" | "SimSolveDetailsCmd") {
+        let study = study_of(doc.simulations()?).map_err(fail)?;
+        return Ok(study.solve_details().map_or_else(
+            || study.name(),
+            |log| {
+                log.messages()
+                    .iter()
+                    .map(|m| m.message())
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            },
+        ));
+    }
+    if id.ends_with("ResultsCmd") {
+        let study = study_of(doc.simulations()?).map_err(fail)?;
+        if study.mesh_db().fields().is_empty() {
+            return Err(fail("solve the study to obtain results"));
+        }
+        return Ok(report(study));
+    }
+    let values = || {
+        arg.split_whitespace()
+            .map(|v| {
+                v.parse::<f64>()
+                    .ok()
+                    .filter(|n| n.is_finite())
+                    .ok_or_else(|| bad("invalid load value"))
+            })
+            .collect::<Result<Vec<_>, _>>()
+    };
+    doc.edit_simulations(|sim, tables| {
+        let mut studies = sim.studies();
+        match id {
+            "SimCreateSimCaseCommand" => {
+                let kind = TYPES
+                    .iter()
+                    .find(|(_, name)| name.eq_ignore_ascii_case(arg))
+                    .map(|&(k, _)| k)
+                    .ok_or_else(|| bad("select a study type"))?;
+                return sim.add_design_study(kind).map(|s| s.name());
+            }
+            "SimCopyStudyCommand" => {
+                let index = active(sim)?;
+                let copy = Studies::clone(&mut studies, sim, index)?.id();
+                let index = (0..studies.count(sim))
+                    .find(|&i| studies.item(sim, i).is_ok_and(|s| s.id() == copy))
+                    .ok_or_else(|| bad("missing study copy"))?;
+                studies.activate(sim, index)?;
+                return Ok(studies.item(sim, index)?.name());
+            }
+            "SimNewConstraintCmd" => {
+                let selected = entities(tables, &picked)?;
+                sim.edit_active_case(|case, reg| {
+                    let cs = case.constraints_mut();
+                    let input = cs.create_fixed_constraint_input(selected, None);
+                    cs.add(Some(&input), reg)?;
+                    Ok(())
+                })?;
+            }
+            "SimGravityActivateCommand" | "SimGravityDeactivateCommand" => {
+                gravity(sim, id == "SimGravityActivateCommand", None)?
+            }
+            "SimGravityCommand" | "SimLoadsCommand" | "SimThermalLoadsCmd" => {
+                let nums = values()?;
+                let vector = |scale: f64| {
+                    let [x, y, z] = nums.as_slice() else {
+                        return Err(bad("enter three components"));
+                    };
+                    Ok(Vector3::new(x * scale, y * scale, z * scale))
+                };
+                if id == "SimGravityCommand" {
+                    gravity(sim, true, Some(vector(100.)?))?;
+                } else {
+                    let refs = entities(tables, &picked)?;
+                    sim.edit_active_case(|case, reg| {
+                        let loads = case.loads_mut();
+                        let input = match (id, nums.as_slice()) {
+                            ("SimThermalLoadsCmd", [c]) => {
+                                loads.create_applied_temperature_load_input(refs, c + 273.15)
+                            }
+                            ("SimLoadsCommand", [p]) => {
+                                loads.create_pressure_load_input(refs, p * 10000.)
+                            }
+                            ("SimLoadsCommand", [_, _, _]) => loads.create_force_load_input(
+                                refs,
+                                VectorDefinition::create_by_vector(vector(100.)?)
+                                    .ok_or_else(|| bad("invalid force"))?,
+                            ),
+                            _ => None,
+                        }
+                        .ok_or_else(|| bad("invalid load or target geometry"))?;
+                        loads.add(Some(&input), reg)?;
+                        Ok(())
+                    })?;
+                }
+            }
+            "SimFEACSPreSolveCheckCmd" => {
+                let notes = sim
+                    .check_active()?
+                    .iter()
+                    .map(|m| m.message())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                return Ok(if notes.is_empty() {
+                    format!("{label} · {:?}", study_of(sim)?.precheck_state())
+                } else {
+                    notes
+                });
+            }
+            "SimFEACSMeshSolveCmd" | "SimSolveCmd" => {
+                let idx = active(sim)?;
+                let task = if id == "SimSolveCmd" {
+                    studies.solve_locally(sim, idx)?
+                } else {
+                    studies
+                        .generate_mesh(sim, idx)?
+                        .ok_or_else(|| bad("mesh generation did not start"))?
+                };
+                if !task.is_succeeded() {
+                    return Err(SimError::new(ErrorCode::OperationFailed, task.errors()));
+                }
+                if id == "SimSolveCmd" {
+                    return Ok(report(study_of(sim)?));
+                }
+            }
+            _ => return Err(bad("unknown simulation action")),
+        }
+        Ok(format!("{} · {label}", study_of(sim)?.name()))
+    })
+}
+
+impl Shell {
+    pub(crate) fn run_simulation(&mut self, id: &str, arg: &str) -> bool {
+        let Some(&command) = IDS.iter().find(|&&c| c == id) else {
+            return false;
+        };
+        let Some(doc) = self.app.documents.active_mut() else {
+            return true;
+        };
+        if arg.trim().is_empty()
+            && matches!(
+                id,
+                "SimCreateSimCaseCommand"
+                    | "SimLoadsCommand"
+                    | "SimThermalLoadsCmd"
+                    | "SimGravityCommand"
+            )
+        {
+            self.study_input = Some(Setup {
+                doc: doc.id(),
+                command,
+                index: 0,
+                values: if command == "SimGravityCommand" {
+                    [0., 0., -9.80665]
+                } else {
+                    [0.; 3]
+                },
+            });
+            return true;
+        }
+        match execute(doc, id, arg) {
+            Err(e) => self.status = format!("{}: {}", crate::labels::label(id), e.message()),
+            Ok(msg) => {
+                self.status = msg;
+                if matches!(
+                    id,
+                    "SimLoadsCommand" | "SimNewConstraintCmd" | "SimThermalLoadsCmd"
+                ) {
+                    doc.selection.clear();
+                }
+            }
+        }
+        true
+    }
+
+    pub(crate) fn study_window(&mut self, ctx: &egui::Context) {
+        let Some(input) = self.study_input.as_mut() else {
+            return;
+        };
+        if self.app.documents.active_id() != Some(input.doc) {
+            self.study_input = None;
+            return;
+        }
+        let (mut apply, mut cancel, mut open) = (false, false, true);
+        let cmd = input.command;
+        egui::Window::new(crate::labels::label(cmd))
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                if cmd == "SimCreateSimCaseCommand" {
+                    for (k, (_, title)) in TYPES.iter().enumerate() {
+                        ui.radio_value(&mut input.index, k, *title);
+                    }
+                } else {
+                    let units = match cmd {
+                        "SimGravityCommand" => "m/s²",
+                        "SimThermalLoadsCmd" => "°C",
+                        _ => {
+                            ui.horizontal(|ui| {
+                                ui.radio_value(&mut input.index, 0, "Force");
+                                ui.radio_value(&mut input.index, 1, "Pressure");
+                            });
+                            if input.index == 0 { "N" } else { "MPa" }
+                        }
+                    };
+                    let vector = cmd == "SimGravityCommand"
+                        || (cmd == "SimLoadsCommand" && input.index == 0);
+                    for i in 0..if vector { 3 } else { 1 } {
+                        ui.horizontal(|ui| {
+                            if vector {
+                                ui.label(["X", "Y", "Z"][i]);
+                            }
+                            ui.add(
+                                egui::DragValue::new(&mut input.values[i])
+                                    .speed(0.1)
+                                    .suffix(format!(" {units}")),
+                            );
+                        });
+                    }
+                }
+                ui.horizontal(|ui| {
+                    apply = ui.button("OK").clicked();
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if apply {
+            let [x, y, z] = input.values;
+            let arg = match cmd {
+                "SimCreateSimCaseCommand" => TYPES[input.index].1.to_string(),
+                "SimThermalLoadsCmd" => x.to_string(),
+                "SimLoadsCommand" if input.index == 1 => x.to_string(),
+                _ => format!("{x} {y} {z}"),
+            };
+            self.study_input = None;
+            self.run_simulation(cmd, &arg);
+        } else if cancel || !open {
+            self.study_input = None;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -373,6 +373,7 @@ pub struct Shell {
     pub(crate) click_edit: Option<&'static str>,
     /// The open body command.
     pub(crate) body_dialog: Option<crate::body_cmds::BodyDialog>,
+    pub(crate) study_input: Option<crate::simulation::Setup>,
     /// The scripting, MCP and compute services, once started.
     pub services: Option<crate::services::Services>,
     pub(crate) mcp_capture: bool,
@@ -537,6 +538,7 @@ impl Shell {
             sketch_edit: None,
             click_edit: None,
             body_dialog: None,
+            study_input: None,
             services: None,
             mcp_capture: false,
             text_palette: None,
@@ -562,7 +564,8 @@ impl Shell {
         if let Some((_, target)) = ALIASES.iter().find(|(a, _)| *a == id) {
             return self.is_available(target);
         }
-        SHELL_COMMANDS.contains(&id)
+        crate::simulation::IDS.contains(&id)
+            || SHELL_COMMANDS.contains(&id)
             || crate::modeling::IDS.contains(&id)
             || crate::material_dialogs::IDS.contains(&id)
             || crate::animation::IDS.contains(&id)
@@ -719,6 +722,7 @@ impl Shell {
                 self.chrome.component_drag = !self.chrome.component_drag;
             }
             other if self.run_sketch_tool_command(other) => {}
+            other if self.run_simulation(other, argument) => {}
             other if self.run_body_command(other) => {}
             other if self.run_modeling_command(other) => {}
             other if self.run_canvas_command(other, argument) => {}
@@ -734,12 +738,6 @@ impl Shell {
                             self.status = format!("{}: {}", display_label(other), e.message());
                         }
                     }
-                } else if self.app.layout.active_workspace() == Some("SimulationEnvironment") {
-                    // Studies, their setup and the solver come with the simulation crate.
-                    self.status = format!(
-                        "{} needs the simulation solver, which is not built yet",
-                        crate::labels::label(other)
-                    );
                 } else {
                     self.status = format!("{} is not available yet", crate::labels::label(other));
                 }
@@ -748,6 +746,9 @@ impl Shell {
     }
 
     fn cancel(&mut self) {
+        if self.study_input.take().is_some() {
+            return;
+        }
         if self.chrome.nav_mode.take().is_some() || self.chrome.marking.take().is_some() {
             return;
         }
@@ -1008,6 +1009,7 @@ impl Shell {
         self.feature_dialog_window(&ctx, canvas);
         self.sketch_edit_window(&ctx, canvas);
         self.body_dialog_window(&ctx, canvas);
+        self.study_window(&ctx);
         self.material_dialog_window(&ctx, canvas);
         self.animation_dialog_window(&ctx, canvas);
         self.animation_tick(&ctx);
