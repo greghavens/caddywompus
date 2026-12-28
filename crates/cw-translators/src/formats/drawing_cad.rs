@@ -181,6 +181,8 @@ fn tables_and_entities(
                 db.images.push(CadImageDef {
                     file_name: name.clone(),
                     size: [f64::from(w), f64::from(h)],
+                    // a generated shaded image is clear outside the bodies
+                    transparent: cw_drawing::shade::is_generated_file_name(&name),
                 });
                 def_names.push(name);
             }
@@ -425,7 +427,15 @@ impl DwgWriter for DrawingDwgWriter {
             .unwrap_or_else(|| Path::new("."));
         for pic in &pictures {
             for (name, data) in image_files(pic) {
-                let _ = std::fs::write(folder.join(name), data.as_slice());
+                // a generated shaded image the drawing needs fails the export when it
+                // cannot be written
+                if std::fs::write(folder.join(&name), data.as_slice()).is_err()
+                    && cw_drawing::shade::is_generated_file_name(&name)
+                {
+                    return Err(drawing_failed(std::io::Error::other(
+                        "a shaded view image could not be written",
+                    )));
+                }
             }
         }
         Ok(())
@@ -613,6 +623,35 @@ mod tests {
             panic!()
         };
         assert_eq!((u.x, v.y), (10.0, 10.0), "one pixel's step");
+    }
+
+    #[test]
+    fn generated_shaded_images_are_transparent_and_placed_images_are_not() {
+        let mut pic = picture();
+        let Some(Primitive::Image { data, .. }) = pic
+            .primitives()
+            .find(|p| matches!(p, Primitive::Image { .. }))
+            .cloned()
+        else {
+            panic!("the fixture holds an image");
+        };
+        pic.layer("Hidden").push(Primitive::Image {
+            data,
+            origin: Point2::new(10.0, 10.0),
+            u: Vector2::new(40.0, 0.0),
+            v: Vector2::new(0.0, 20.0),
+            name: "shaded-0123456789abcdef.png".into(),
+        });
+        let db = sheet_database(&pic, DxfUnits::Millimeters, 1.0);
+        let flags: Vec<(&str, bool)> = db
+            .images
+            .iter()
+            .map(|i| (i.file_name.as_str(), i.transparent))
+            .collect();
+        assert_eq!(
+            flags,
+            [("shaded-0123456789abcdef.png", true), ("logo.png", false)]
+        );
     }
 
     #[test]
