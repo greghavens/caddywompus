@@ -1291,9 +1291,7 @@ pub(crate) fn split_parts(
         foot + x * reach + y * reach,
         foot - x * reach + y * reach,
     ];
-    let Some(slab) = prism(&corners, n, 0.0, reach) else {
-        return None;
-    };
+    let slab = prism(&corners, n, 0.0, reach)?;
     let manager = TemporaryBRepManager::get();
     let (mut above, mut below) = (target.clone(), target.clone());
     if manager
