@@ -846,7 +846,8 @@ impl Product {
                 && let Some(cw_drawing::view_scale::ScaleEntry::Explicit(value)) =
                     cw_drawing::view_scale::parse_view_scale(name)
             {
-                let id = u16::try_from(list.len()).ok();
+                // appended after every stored scale, listed or not
+                let id = u16::try_from(self.drawing.view_scales().len()).ok();
                 list.push(cw_drawing::view_scale::EditorScale {
                     name: name.clone(),
                     value,
@@ -2370,6 +2371,122 @@ mod tests {
         let id = app.documents.active_id().unwrap();
         app.save_as(id, &dir.path().join("sheet.f2d"), "").unwrap();
         assert!(!product(&mut app).is_template());
+    }
+
+    #[test]
+    fn a_backup_skips_a_drawing_while_a_view_edit_is_open() {
+        use cw_drawing::enums::ViewTypes;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut shell = crate::shell::Shell::new(box_drawing());
+        shell.start_recovery(Some(crate::recovery::Recovery::start(tmp.path()).unwrap()));
+        let id = shell.app.documents.active_id().unwrap();
+        let p = product(&mut shell.app);
+        let base = view_of(p, ViewTypes::Base);
+        edit_scale(p, base, "1:4");
+        p.begin_view_edit(base).unwrap();
+        p.type_view_scale("1:16").unwrap();
+        shell.backup_now();
+        let folder = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let file = folder.join(format!("{}.f2d", crate::recovery_ui::backup_key(id)));
+        // the preview is never backed up
+        assert!(!file.exists());
+        product(&mut shell.app).cancel_view_edit();
+        shell.backup_now();
+        let (back, _) = Drawing::open(&file).unwrap();
+        assert_eq!(back.view_scale(base).unwrap(), 0.25);
+    }
+
+    #[test]
+    fn a_new_automatic_scale_takes_its_place_after_an_external_references_scale() {
+        let mut app = box_drawing();
+        let p = product(&mut app);
+        // a file holding an external reference's scale after the template's
+        let bytes = p
+            .drawing
+            .to_bytes(cw_drawing::persistence::FileKind::Drawing)
+            .unwrap();
+        let archive = cw_zip::ZipArchive::new(&bytes).unwrap();
+        let entry = archive
+            .by_name(cw_drawing::persistence::DOCUMENT_MEMBER)
+            .unwrap();
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&archive.read(entry).unwrap()).unwrap();
+        json["added_scales"] = serde_json::json!([["1:3_XREF", 1.0 / 3.0]]);
+        let text = serde_json::to_vec(&json).unwrap();
+        let mut builder = cw_zip::ArchiveBuilder::new();
+        builder
+            .add_file(cw_drawing::persistence::DOCUMENT_MEMBER, &text)
+            .unwrap();
+        let file = builder.to_vec(cw_zip::WriterOptions::default()).unwrap();
+        let model = p.drawing.model_reference().unwrap().model.clone();
+        p.drawing = Drawing::from_bytes(&file).unwrap().0;
+        p.drawing.rebind_model_reference(model);
+        let stored = p.drawing.view_scales().len();
+        p.command("FusionDrawingViewBaseCommand").unwrap().unwrap();
+        // an automatic scale no stored scale names (below every automatic one)
+        let auto = "0.001150".to_owned();
+        p.paper.place_auto = Some(auto.clone());
+        let entry = p
+            .placement_scales()
+            .into_iter()
+            .find(|e| e.name == auto)
+            .unwrap();
+        assert_eq!(entry.id, u16::try_from(stored).ok());
+        p.type_placement_scale(&auto);
+        p.place(Point2::new(60., 60.)).unwrap();
+        let placed = p.paper.selected.unwrap();
+        assert_eq!(p.drawing.view(placed).unwrap().scale_id(), entry.id);
+        assert_eq!(p.drawing.view_scales()[stored].0, auto);
+        // the editor shows the view's scale by that name
+        p.begin_view_edit(placed).unwrap();
+        assert_eq!(p.paper.edit.as_ref().unwrap().scale.text, auto);
+        p.cancel_view_edit();
+    }
+
+    #[test]
+    fn a_reopened_drawing_is_bound_to_its_open_design() {
+        use cw_drawing::enums::ViewTypes;
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = crate::app::Application::start(None);
+        let source = app.documents.active_id().unwrap();
+        app.documents
+            .active_mut()
+            .unwrap()
+            .design_mut()
+            .add_primitive(
+                PrimitiveShape::Box,
+                SketchPlane::XY,
+                &["37 mm", "22 mm", "11 mm"],
+                3,
+            )
+            .unwrap();
+        app.save_as(source, &dir.path().join("Part.c3d"), "")
+            .unwrap();
+        let sheet = app.drawing_from_design().unwrap();
+        let file = dir.path().join("Part.f2d");
+        app.save_as(sheet, &file, "").unwrap();
+        app.close(sheet, &mut crate::shell::DesktopPrompter)
+            .unwrap();
+        app.open(&file).unwrap();
+        let p = product(&mut app);
+        assert!(p.drawing.model_reference().is_some());
+        // the hidden edges can be shown: the design draws them
+        let base = view_of(p, ViewTypes::Base);
+        p.begin_view_edit(base).unwrap();
+        p.set_edited_hidden_edges(true).unwrap();
+        p.finish_view_edit();
+        assert_eq!(
+            p.drawing.view_style(base).unwrap(),
+            cw_drawing::enums::DrawingViewStyleTypes::VisibleAndHiddenEdges
+        );
+        // Get Latest finds nothing new and the binding holds
+        assert!(app.update_drawing().is_err());
+        assert!(product(&mut app).drawing.model_reference().is_some());
     }
 
     #[test]
