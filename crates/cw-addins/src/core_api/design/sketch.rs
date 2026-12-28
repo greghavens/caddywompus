@@ -13,6 +13,7 @@ mod motion;
 mod paths;
 mod patterns;
 mod planes;
+mod returns;
 mod revolve;
 mod scale;
 mod shell;
@@ -51,6 +52,12 @@ pub(super) enum Item {
     Loft(EntryKey),
     Bosses(ComponentKey),
     Boss(EntryKey, usize),
+    Hems(ComponentKey),
+    Hem(EntryKey),
+    Unfolds(ComponentKey),
+    Unfold(EntryKey),
+    Refolds(ComponentKey),
+    Refold(EntryKey),
     Flanges(ComponentKey),
     Flange(EntryKey),
     Holes(ComponentKey),
@@ -118,6 +125,9 @@ impl Item {
             | Split(k)
             | Combine(k)
             | Hole(k)
+            | Hem(k)
+            | Unfold(k)
+            | Refold(k)
             | Flange(k)
             | Boss(k, _)
             | Revolve(k)
@@ -165,6 +175,12 @@ impl Item {
             Loft(_) => loft::FEATURE,
             Bosses(_) => bosses::COLLECTION,
             Boss(..) => bosses::FEATURE,
+            Hems(_) => "cw::fusion::HemFeatures",
+            Hem(_) => returns::HEM,
+            Unfolds(_) => "cw::fusion::UnfoldFeatures",
+            Unfold(_) => returns::UNFOLD,
+            Refolds(_) => "cw::fusion::RefoldFeatures",
+            Refold(_) => returns::REFOLD,
             Flanges(_) => flanges::COLLECTION,
             Flange(_) => flanges::FEATURE,
             Holes(_) => holes::COLLECTION,
@@ -209,6 +225,9 @@ impl Item {
             | Sweeps(k)
             | Lofts(k)
             | Bosses(k)
+            | Hems(k)
+            | Unfolds(k)
+            | Refolds(k)
             | Flanges(k)
             | Holes(k)
             | Moves(k)
@@ -243,6 +262,9 @@ impl Item {
             | Points(k)
             | Curves(k, _)
             | Profiles(k)
+            | Hem(k)
+            | Unfold(k)
+            | Refold(k)
             | Flange(k)
             | Hole(k)
             | Move(k)
@@ -319,8 +341,8 @@ fn objects(d: &Design, s: Item) -> DesignResult<Vec<Item>> {
             .map(Sketch)
             .collect(),
         Radials(c) | Grids(c) | Mirrors(c) | Moves(c) | Scales(c) | Shells(c) | Rounds(c)
-        | Bevels(c) | Forms(c) | Splits(c) | Combines(c) | Flanges(c) | Holes(c) | Revolves(c)
-        | Extrudes(c) | Lofts(c) | Pipes(c) | Sweeps(c) => {
+        | Bevels(c) | Forms(c) | Splits(c) | Combines(c) | Hems(c) | Unfolds(c) | Refolds(c)
+        | Flanges(c) | Holes(c) | Revolves(c) | Extrudes(c) | Lofts(c) | Pipes(c) | Sweeps(c) => {
             let (class, wrap): (cw_features::FeatureClass, fn(EntryKey) -> Item) = match s {
                 Moves(_) => (cw_features::FeatureClass::Move, Move),
                 Scales(_) => (cw_features::FeatureClass::Scale, Scale),
@@ -333,6 +355,9 @@ fn objects(d: &Design, s: Item) -> DesignResult<Vec<Item>> {
                 Forms(_) => (cw_features::FeatureClass::Form, Form),
                 Splits(_) => (cw_features::FeatureClass::SplitBody, Split),
                 Combines(_) => (cw_features::FeatureClass::Combine, Combine),
+                Hems(_) => (cw_features::FeatureClass::Hem, Hem),
+                Unfolds(_) => (cw_features::FeatureClass::Unfold, Unfold),
+                Refolds(_) => (cw_features::FeatureClass::Refold, Refold),
                 Flanges(_) => (cw_features::FeatureClass::Flange, Flange),
                 Holes(_) => (cw_features::FeatureClass::Hole, Hole),
                 Revolves(_) => (cw_features::FeatureClass::Revolve, Revolve),
@@ -981,6 +1006,7 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
         },
     ));
     classes.extend(bosses::classes());
+    classes.extend(returns::classes());
     classes.extend(flanges::classes());
     classes.extend(holes::classes());
     classes.extend(combine::classes());
@@ -1113,6 +1139,24 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
                     on(o, |d, s| {
                         let Features(c) = s else { unreachable!() };
                         Ok(item(d, Bosses(c)))
+                    })
+                }),
+                prop("hemFeatures", "cw.fusion.HemFeatures", |o| {
+                    on(o, |d, s| {
+                        let Features(c) = s else { unreachable!() };
+                        Ok(item(d, Hems(c)))
+                    })
+                }),
+                prop("unfoldFeatures", "cw.fusion.UnfoldFeatures", |o| {
+                    on(o, |d, s| {
+                        let Features(c) = s else { unreachable!() };
+                        Ok(item(d, Unfolds(c)))
+                    })
+                }),
+                prop("refoldFeatures", "cw.fusion.RefoldFeatures", |o| {
+                    on(o, |d, s| {
+                        let Features(c) = s else { unreachable!() };
+                        Ok(item(d, Refolds(c)))
                     })
                 }),
                 prop("flangeFeatures", "cw.fusion.FlangeFeatures", |o| {
