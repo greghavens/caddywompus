@@ -288,20 +288,31 @@ impl Shell {
     /// The body placements of the active design: each body at each occurrence of its
     /// component, moved and hidden by the active storyboard at its playhead in the
     /// Animation workspace.
-    pub(crate) fn body_placements(&mut self, raw: &BodyMeshes) -> Vec<Vec<[f64; 16]>> {
+    pub(crate) fn body_placements(&self, raw: &BodyMeshes) -> Vec<Vec<[f64; 16]>> {
+        self.visible_placements(raw, &[])
+    }
+
+    /// Limit a viewport query to a set of assembly subtrees. An empty slice
+    /// includes every visible placement.
+    pub(crate) fn visible_placements(
+        &self,
+        raw: &BodyMeshes,
+        subtrees: &[cw_design::OccurrencePath],
+    ) -> Vec<Vec<[f64; 16]>> {
         let Some(doc) = self.app.documents.active() else {
             return Vec::new();
         };
         let keys = doc.design().solid_body_keys();
         let isolated = self.isolated.get(&doc.id());
         let includes = |body: usize, path: &[u64]| {
-            isolated.is_none_or(|items| {
-                items.iter().any(|node| match node {
-                    NodeKind::Body(k) => keys.get(&body) == Some(k),
-                    NodeKind::Occurrence(parent) => path.starts_with(parent.indices()),
-                    _ => false,
+            (subtrees.is_empty() || subtrees.iter().any(|p| path.starts_with(p.indices())))
+                && isolated.is_none_or(|items| {
+                    items.iter().any(|node| match node {
+                        NodeKind::Body(k) => keys.get(&body) == Some(k),
+                        NodeKind::Occurrence(parent) => path.starts_with(parent.indices()),
+                        _ => false,
+                    })
                 })
-            })
         };
         let design = doc.design();
         let root = design.root_component_key();

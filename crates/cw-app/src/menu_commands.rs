@@ -218,18 +218,21 @@ impl Shell {
         let Some(doc) = self.app.documents.active() else {
             return;
         };
-        let picked: Vec<String> = doc
-            .selection
-            .iter()
-            .map(|s| s.entity.id().to_owned())
-            .collect();
+        let picked: std::collections::BTreeSet<_> =
+            doc.selection.iter().map(|s| s.entity.id()).collect();
+        let mut to = doc.camera;
         let mut points = Vec::new();
-        for p in viewport::construction_scene(doc.design()) {
-            if !p
-                .entity
-                .as_ref()
-                .is_some_and(|e| picked.contains(&e.id().to_owned()))
-            {
+        let prims = viewport::construction_scene(doc.design())
+            .into_iter()
+            .chain(crate::modeling::sketch_scene(doc.design()));
+        for p in prims {
+            let whole_sketch = match p.source {
+                viewport::Source::Sketch(k) | viewport::Source::Profile(k, _) => {
+                    picked.contains(crate::shell::timeline_entity_id(k).as_str())
+                }
+                _ => false,
+            };
+            if !whole_sketch && !p.entity.as_ref().is_some_and(|e| picked.contains(e.id())) {
                 continue;
             }
             match p.shape {
@@ -237,6 +240,34 @@ impl Shell {
                 Shape::Line(a, b) => points.extend([a, b]),
                 Shape::Point(a) => points.push(a),
             }
+        }
+        let subtrees: Vec<_> = doc
+            .design()
+            .component_all_occurrences(doc.design().root_component_key())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|path| picked.contains(format!("{path:?}").as_str()))
+            .collect();
+        let selected: Vec<_> = picked
+            .iter()
+            .filter(|id| crate::select_tools::body_of(id).is_some())
+            .map(|id| (*id).to_owned())
+            .collect();
+        if !selected.is_empty() {
+            let ids = selected.iter().map(String::as_str).collect();
+            points.extend(self.body_meshes().selected_points(&ids));
+        }
+        if !subtrees.is_empty() {
+            let raw = self.raw_body_meshes();
+            let matrices = self.visible_placements(&raw, &subtrees);
+            let placed = raw.placed(&matrices);
+            points.extend(
+                placed
+                    .faces
+                    .iter()
+                    .flat_map(|f| f.triangles.iter().flatten())
+                    .copied(),
+            );
         }
         let Some(first) = points.first().copied() else {
             self.status = "Find in Window: nothing selected has geometry to show".to_owned();
@@ -247,7 +278,6 @@ impl Shell {
             min = Point3::new(min.x.min(q.x), min.y.min(q.y), min.z.min(q.z));
             max = Point3::new(max.x.max(q.x), max.y.max(q.y), max.z.max(q.z));
         }
-        let mut to = doc.camera;
         to.fit_box(min, max, aspect);
         self.transition_to(to);
     }
@@ -463,6 +493,9 @@ mod tests {
         let path = cw_design::OccurrencePath::from(b);
         let selected = Selection::new(EntityRef::new("Occurrences", format!("{path:?}")), None);
         doc.selection.add(selected);
+        ui.find_in_window();
+        let (_, target, _) = ui.transition.take().unwrap();
+        assert!((target.target.y - 9.).abs() < 1e-7);
         let visible = ui.body_meshes();
         assert_eq!(visible.faces.len(), 12);
         assert!(visible.vertices.iter().all(|p| p.x < 2.));
@@ -476,6 +509,9 @@ mod tests {
         let doc = ui.app.documents.active_mut().unwrap();
         doc.selection.clear();
         doc.selection.add(body_selection(base));
+        ui.find_in_window();
+        let (_, target, _) = ui.transition.take().unwrap();
+        assert!(target.target.x.abs() < 1e-7 && target.target.y.abs() < 1e-7);
         ui.isolate(true);
         let just_root = ui.body_meshes();
         assert_eq!(just_root.faces.len(), 6);

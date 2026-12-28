@@ -116,7 +116,7 @@ impl Shell {
     /// Selects every entity of the kinds selected now that is not selected, and
     /// deselects the others (faces when nothing is selected).
     fn invert_selection(&mut self) {
-        let meshes = self.raw_body_meshes();
+        let meshes = self.body_meshes();
         let Some(doc) = self.app.documents.active_mut() else {
             return;
         };

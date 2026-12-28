@@ -157,6 +157,34 @@ impl BodyMeshes {
         out
     }
 
+    /// Visible samples of selected body and topology handles, after placement.
+    pub(crate) fn selected_points(&self, ids: &std::collections::BTreeSet<&str>) -> Vec<Point3> {
+        let mut points = Vec::new();
+        for f in &self.faces {
+            if ids.contains(crate::select_tools::body_id(f.body).as_str())
+                || ids.contains(format!("face:{}:{}", f.body, f.face).as_str())
+            {
+                points.extend(f.triangles.iter().flatten().copied());
+            }
+        }
+        for ((edge, b), n) in self.edges.iter().zip(&self.edge_bodies).zip(&self.edge_ids) {
+            if ids.contains(format!("edge:{b}:{n}").as_str()) {
+                points.extend(edge)
+            }
+        }
+        for ((point, b), n) in self
+            .vertices
+            .iter()
+            .zip(&self.vertex_bodies)
+            .zip(&self.vertex_ids)
+        {
+            if ids.contains(format!("vertex:{b}:{n}").as_str()) {
+                points.push(*point)
+            }
+        }
+        points
+    }
+
     /// The face nearest the eye along a ray, with the hit point.
     #[must_use]
     pub fn pick(&self, origin: Point3, direction: Vector3) -> Option<(&FaceMesh, Point3)> {
