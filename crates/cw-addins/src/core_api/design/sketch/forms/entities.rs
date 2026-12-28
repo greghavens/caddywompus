@@ -30,18 +30,18 @@ impl Kind {
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Element {
-    body: Reference,
+pub(super) struct Element {
+    pub(super) body: Reference,
     kind: Kind,
     index: u32,
 }
 
-fn missing() -> cw_design::DesignError {
+pub(super) fn missing() -> cw_design::DesignError {
     cw_design::DesignError::bad_call("invalid control cage entity")
 }
 
 impl Element {
-    fn target(self, c: &Cage) -> DesignResult<Target> {
+    pub(super) fn target(self, c: &Cage) -> DesignResult<Target> {
         match self.kind {
             Vertex => c.vertex_id(self.index).map(Target::Vertex),
             Edge => c.edge_id(self.index).map(Target::Edge),
@@ -67,6 +67,25 @@ impl Element {
         }
         .object()
     }
+}
+pub(super) fn handle(key: Reference, b: &TsplineBodies, e: Entity) -> DesignResult<ObjRef> {
+    for (body, net) in b.bodies().iter().enumerate() {
+        let key = Reference { body, ..key };
+        let (kind, index) = match e.target {
+            Target::Body(id) if id == net.serial() => return Ok(ObjRef::new(key)),
+            Target::Vertex(id) if net.vertex(id).is_some() => (Vertex, id.index()),
+            Target::Edge(id) if net.edge(id).is_some() => (Edge, id.index()),
+            Target::Face(id) if net.face(id).is_some() => (Face, id.index()),
+            Target::Grip(id) if net.grip(id).is_some() => (Grip, id.index()),
+            _ => continue,
+        };
+        return Ok(ObjRef::new(Element {
+            body: key,
+            kind,
+            index,
+        }));
+    }
+    Err(missing())
 }
 impl ApiObject for Element {
     fn object_type(&self) -> String {

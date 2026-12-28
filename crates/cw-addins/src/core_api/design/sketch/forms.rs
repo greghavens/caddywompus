@@ -5,6 +5,7 @@ use cw_tspline::{BodiesOwner, FormFeatureHandle, TsplineBodies, TsplineBody, Tsp
 
 mod entities;
 mod inputs;
+mod manager;
 
 pub(super) const FORM_LIST: &str = "cw::fusion::FormFeatures";
 pub(super) const FORM: &str = "cw::fusion::FormFeature";
@@ -299,6 +300,7 @@ pub(super) fn classes() -> Vec<ClassDef> {
     ];
 
     classes.extend(entities::classes());
+    classes.extend(manager::classes());
     attrs.extend(entities::body_members());
     classes.extend([
         class(FORM_LIST, Some(BASE), features),
@@ -307,6 +309,7 @@ pub(super) fn classes() -> Vec<ClassDef> {
             Some(BASE),
             vec![
                 entry_name(),
+                manager::property(),
                 method("startEdit", vec![], "bool", start),
                 method("finishEdit", vec![], "bool", |o, _| compute(o, true)),
                 method("updateBRep", vec![], "bool", |o, _| compute(o, false)),
