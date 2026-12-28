@@ -58,7 +58,7 @@ pub(super) fn property() -> MemberDef {
 }
 
 fn form(n: &ApiValue) -> BindingResult<ReliefForm> {
-    match as_i32(n) {
+    match to_i32(n) {
         0 => Ok(ReliefForm::Straight),
         1 => Ok(ReliefForm::Tear),
         2 => Ok(ReliefForm::Round),
