@@ -2081,6 +2081,7 @@ dependencies = [
  "cw-compute",
  "cw-design",
  "cw-drawing",
+ "cw-electronics",
  "cw-expr",
  "cw-features",
  "cw-geom",

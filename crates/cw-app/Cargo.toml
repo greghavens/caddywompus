@@ -17,6 +17,7 @@ cw-compute = { path = "../cw-compute" }
 cw-cam = { path = "../cw-cam" }
 cw-design = { path = "../cw-design" }
 cw-drawing = { path = "../cw-drawing" }
+cw-electronics = { path = "../cw-electronics" }
 cw-tspline = { path = "../cw-tspline" }
 cw-expr = { path = "../cw-expr" }
 cw-features = { path = "../cw-features" }

@@ -179,7 +179,9 @@ impl Recovery {
         if self.backed_up.remove(key) {
             let archive = self.archive(key);
             let _ = std::fs::remove_file(archive.with_extension(RECORD_EXT));
-            let _ = std::fs::remove_file(archive.with_extension("f2d"));
+            for ext in ["f2d", "sch", "brd", "lbr"] {
+                let _ = std::fs::remove_file(archive.with_extension(ext));
+            }
             let _ = std::fs::remove_file(archive);
         }
     }
@@ -215,7 +217,9 @@ impl Recovery {
             };
             let mut any = false;
             for f in files.filter_map(Result::ok).map(|e| e.path()) {
-                if f.extension().is_none_or(|e| e != "f3d" && e != "f2d") {
+                if f.extension().is_none_or(|e| e != "f3d" && e != "f2d")
+                    && crate::electronics::kind(&f).is_none()
+                {
                     continue;
                 }
                 let Ok(text) = std::fs::read_to_string(f.with_extension(RECORD_EXT)) else {

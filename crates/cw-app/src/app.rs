@@ -315,6 +315,13 @@ impl Application {
             if self
                 .documents
                 .active()
+                .is_some_and(|d| d.electronics.is_some())
+            {
+                return Err(AppError::bad_call("select the electronics tab directly"));
+            }
+            if self
+                .documents
+                .active()
                 .is_some_and(|doc| doc.drawing.is_some())
                 != (id == crate::chrome::DRAWING_WORKSPACE)
             {
@@ -348,6 +355,22 @@ impl Application {
     /// The design layer's error when the backup cannot be read.
     pub fn recover(&mut self, entry: &crate::recovery::RecoveryEntry) -> AppResult<DocId> {
         api(|| {
+            if crate::electronics::kind(&entry.file).is_some() {
+                let mut file = crate::electronics::Product::open(&entry.file, true)?;
+                file.path = entry
+                    .original
+                    .as_ref()
+                    .filter(|p| {
+                        p.is_file() && !self.documents.iter().any(|d| d.path() == Some(p.as_path()))
+                    })
+                    .cloned();
+                let id = self.documents.add_electronics(file, &entry.name);
+                if let Some(d) = self.documents.get_mut(id) {
+                    d.recovered = true;
+                }
+                self.sync_workspace();
+                return Ok(id);
+            }
             if crate::drafting::native(&entry.file) {
                 let (drawing, _) = cw_drawing::drawing::Drawing::open(&entry.file)?;
                 let mut product = crate::drafting::Product::new(drawing, None, None);
@@ -418,16 +441,11 @@ impl Application {
             if d.is_saved() {
                 return self.documents.save(id, description);
             }
-            let name = d.name().to_owned();
-            let path = match d.recovered_from.clone() {
-                Some(original) => original,
-                None if d.drawing.is_some() => prompter
-                    .drawing_path(&name)
-                    .ok_or_else(|| AppError::bad_call("the save was cancelled"))?,
-                None => prompter
-                    .save_path(&name)
-                    .ok_or_else(|| AppError::bad_call("the save was cancelled"))?,
-            };
+            let path = d
+                .recovered_from
+                .clone()
+                .or_else(|| d.suggested_path(prompter))
+                .ok_or_else(|| AppError::bad_call("the save was cancelled"))?;
             self.save_as(id, &path, description)
         })
     }

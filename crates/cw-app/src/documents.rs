@@ -90,6 +90,10 @@ pub trait Prompter {
     fn drawing_path(&mut self, name: &str) -> Option<PathBuf> {
         self.save_path(name)
     }
+    /// Destination for a local schematic, board or component library.
+    fn electronics_path(&mut self, name: &str, extension: &str) -> Option<PathBuf> {
+        self.save_path(name).map(|p| p.with_extension(extension))
+    }
     /// The save prompt for a modified recovered document (not saving deletes its recovery
     /// copy).
     fn save_recovered_changes(&mut self, name: &str) -> SaveChoice {
@@ -126,6 +130,7 @@ pub struct OpenDocument {
     /// The design and its file.
     pub doc: Document,
     pub(crate) drawing: Option<Box<crate::drafting::Product>>,
+    pub(crate) electronics: Option<Box<crate::electronics::Product>>,
     pub(crate) manufacturing: Manufacturing,
     pub(crate) simulation: crate::simulation::Product,
     name: String,
@@ -183,6 +188,7 @@ impl OpenDocument {
             id,
             doc,
             drawing: None,
+            electronics: None,
             manufacturing: Manufacturing::default(),
             simulation: crate::simulation::Product::default(),
             name,
@@ -275,6 +281,9 @@ impl OpenDocument {
     /// Whether any product changed since the document was saved or opened.
     #[must_use]
     pub fn is_modified(&self) -> bool {
+        if let Some(p) = &self.electronics {
+            return p.modified();
+        }
         if let Some(p) = &self.drawing {
             return p.modified();
         }
@@ -293,9 +302,28 @@ impl OpenDocument {
     /// The native path of the active product.
     #[must_use]
     pub fn path(&self) -> Option<&Path> {
+        if let Some(e) = &self.electronics {
+            return e.path.as_deref();
+        }
         self.drawing
             .as_ref()
             .map_or_else(|| self.doc.path(), |d| d.path.as_deref())
+    }
+
+    /// Local electronics data, for a schematic, board or library tab.
+    #[must_use]
+    pub fn electronics(&self) -> Option<&cw_electronics::eagle::EagleFile> {
+        self.electronics.as_ref().map(|e| &e.file)
+    }
+
+    pub(crate) fn suggested_path(&self, prompter: &mut dyn Prompter) -> Option<PathBuf> {
+        if let Some(e) = &self.electronics {
+            prompter.electronics_path(&self.name, crate::electronics::extension(e.kind))
+        } else if self.drawing.is_some() {
+            prompter.drawing_path(&self.name)
+        } else {
+            prompter.save_path(&self.name)
+        }
     }
 
     /// The paper-space document, when this tab holds a drawing.
@@ -328,6 +356,9 @@ impl OpenDocument {
     /// The label of the step undo would take.
     #[must_use]
     pub fn undo_label(&self) -> Option<String> {
+        if let Some(p) = &self.electronics {
+            return p.label(true);
+        }
         if let Some(p) = &self.drawing {
             return p.label(true);
         }
@@ -347,6 +378,9 @@ impl OpenDocument {
     /// The label of the step redo would take.
     #[must_use]
     pub fn redo_label(&self) -> Option<String> {
+        if let Some(p) = &self.electronics {
+            return p.label(false);
+        }
         if let Some(p) = &self.drawing {
             return p.label(false);
         }
@@ -362,6 +396,9 @@ impl OpenDocument {
     /// The design's failure when the remaining history does not replay.
     pub fn undo(&mut self) -> AppResult<bool> {
         api(|| {
+            if let Some(p) = &mut self.electronics {
+                return Ok(p.history(true));
+            }
             if let Some(p) = &mut self.drawing {
                 return Ok(p.history(true));
             }
@@ -403,6 +440,9 @@ impl OpenDocument {
     /// The design's failure when a transaction no longer applies.
     pub fn redo(&mut self) -> AppResult<bool> {
         api(|| {
+            if let Some(p) = &mut self.electronics {
+                return Ok(p.history(false));
+            }
             if let Some(p) = &mut self.drawing {
                 return Ok(p.history(false));
             }
@@ -601,6 +641,26 @@ impl Documents {
         id
     }
 
+    pub(crate) fn add_electronics(
+        &mut self,
+        product: crate::electronics::Product,
+        name: &str,
+    ) -> DocId {
+        let opened = product.path.is_some();
+        let id = self.push(Document::new(Design::new_parametric()));
+        let doc = self.get_mut(id).expect("new electronics tab");
+        name.clone_into(&mut doc.name);
+        doc.electronics = Some(Box::new(product));
+        if !opened {
+            self.notices.push(DocumentNotice::Created(id));
+        }
+        self.switch_to(Some(id));
+        if opened {
+            self.notices.push(DocumentNotice::Opened(id));
+        }
+        id
+    }
+
     pub(crate) fn add_drawing(&mut self, product: crate::drafting::Product, name: &str) -> DocId {
         let opened = product.path.is_some();
         let id = self.push(Document::new(Design::new_parametric()));
@@ -670,12 +730,17 @@ impl Documents {
                 .push(DocumentNotice::Opening(path.to_path_buf()));
             self.notices
                 .push(DocumentNotice::Opening(path.to_path_buf()));
+            if crate::electronics::kind(path).is_some() {
+                let file = crate::electronics::Product::open(path, false)?;
+                let id = self.add_electronics(file, &file_name(path));
+                return Ok((id, true));
+            }
             if crate::drafting::native(path) {
                 let (drawing, kind) = cw_drawing::drawing::Drawing::open(path)?;
                 let source = drawing.stored_model().and_then(|(name, _, _)| {
-                    let mut docs = self
-                        .iter()
-                        .filter(|doc| doc.drawing.is_none() && doc.name() == name);
+                    let mut docs = self.iter().filter(|doc| {
+                        doc.drawing.is_none() && doc.electronics.is_none() && doc.name() == name
+                    });
                     let first = docs.next()?.id();
                     docs.next().is_none().then_some(first)
                 });
@@ -735,7 +800,12 @@ impl Documents {
             let d = self
                 .get_mut(id)
                 .ok_or_else(|| AppError::deleted("the document is closed"))?;
-            if let Some(p) = &mut d.drawing {
+            if let Some(file) = &mut d.electronics {
+                let path = file.path.clone().ok_or_else(|| {
+                    AppError::bad_call("save the electronics document as a file first")
+                })?;
+                file.save(&path, false)?;
+            } else if let Some(p) = &mut d.drawing {
                 let path = p
                     .path
                     .clone()
@@ -772,6 +842,13 @@ impl Documents {
             let is_f3d = path
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("f3d"));
+            if let Some(file) = &mut d.electronics {
+                file.save(path, true)?;
+                d.name = file_name(path);
+                d.recovered = false;
+                self.notices.push(DocumentNotice::Saved(id));
+                return Ok(true);
+            }
             if let Some(p) = &mut d.drawing {
                 p.save(path, true)?;
                 d.name = file_name(path);
@@ -779,7 +856,7 @@ impl Documents {
                 self.notices.push(DocumentNotice::Saved(id));
                 return Ok(true);
             }
-            if crate::drafting::native(path) {
+            if crate::drafting::native(path) || crate::electronics::kind(path).is_some() {
                 return Err(AppError::bad_call("choose a design file extension"));
             }
             d.stage_products()?;
@@ -836,11 +913,7 @@ impl Documents {
                         if self.get(id).is_some_and(OpenDocument::is_saved) {
                             self.save(id, "")?;
                         } else {
-                            let dest = if self.get(id).is_some_and(|d| d.drawing.is_some()) {
-                                prompter.drawing_path(&name)
-                            } else {
-                                prompter.save_path(&name)
-                            };
+                            let dest = self.get(id).and_then(|d| d.suggested_path(prompter));
                             let Some(path) = dest else {
                                 return Err(AppError::bad_call("the user cancelled the close"));
                             };

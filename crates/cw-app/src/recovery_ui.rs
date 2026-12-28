@@ -120,6 +120,21 @@ impl Shell {
         };
         let mut failed = Vec::new();
         for d in self.app.documents.iter().filter(|d| d.is_modified()) {
+            if let Some(e) = &d.electronics {
+                if rec
+                    .backup_bytes(
+                        &backup_key(d.id()),
+                        d.name(),
+                        d.path(),
+                        crate::electronics::extension(e.kind),
+                        &e.bytes(),
+                    )
+                    .is_err()
+                {
+                    failed.push(d.name().to_owned());
+                }
+                continue;
+            }
             if let Some(sheet) = d.drawing() {
                 let ok = sheet
                     .to_bytes(cw_drawing::persistence::FileKind::Drawing)
