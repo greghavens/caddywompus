@@ -645,6 +645,7 @@ impl Shell {
                     }
                 }
             }
+            "ExportFlatPatternCmd" => self.export_flat_command(argument),
             "ExportCommand" => {
                 if let Some(doc) = self.app.documents.active_id() {
                     let name = self

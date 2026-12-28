@@ -1,6 +1,10 @@
 //! Sheet features on the active design and a read-only developed view.
 use crate::{bodies::BodyMeshes, documents::DocId, shell::Shell};
 use cw_design::{Design, EntryKey, sheet_metal::SheetSide};
+use cw_translators::formats::{
+    flat_pattern::FlatPatternCurves,
+    flat_pattern_dxf::{FlatPatternDxfOptions, export_flat_pattern_dxf},
+};
 use eframe::egui;
 use std::rc::Rc;
 
@@ -20,6 +24,8 @@ pub(crate) struct Flange {
 pub(crate) struct FlatView {
     doc: DocId,
     revision: u64,
+    feature: EntryKey,
+    face: Option<usize>,
     meshes: Rc<BodyMeshes>,
 }
 #[derive(Default)]
@@ -97,7 +103,7 @@ impl Picks {
         result.map(|_| ()).map_err(|e| e.message().to_owned())
     }
 
-    fn unfold(&self, d: &Design) -> Result<Rc<BodyMeshes>, String> {
+    fn target(&self, d: &Design) -> Result<(usize, EntryKey, Option<usize>), String> {
         let body = match self.solids.as_slice() {
             [i] => *i,
             [] => {
@@ -122,6 +128,10 @@ impl Picks {
             .sheet_metal_source(body)
             .map_err(|e| e.message().to_owned())?;
         let face = self.faces.first().map(|f| f.1);
+        Ok((body, source, face))
+    }
+    fn unfold(&self, d: &Design, doc: DocId) -> Result<FlatView, String> {
+        let (body, source, face) = self.target(d)?;
         let pattern = d
             .flange_flat_pattern(source, face)
             .map_err(|e| e.message().to_owned())?;
@@ -137,14 +147,68 @@ impl Picks {
         for f in &mut meshes.faces {
             f.body = body;
         }
-        meshes.edge_bodies.resize(meshes.edges.len(), body);
-        meshes.edge_bodies.fill(body);
+        meshes.edge_bodies = vec![body; meshes.edges.len()];
         meshes.vertex_bodies.fill(body);
-        Ok(Rc::new(meshes))
+        Ok(FlatView {
+            doc,
+            revision: d.state_revision(),
+            feature: source,
+            face,
+            meshes: Rc::new(meshes),
+        })
     }
 }
 
 impl Shell {
+    fn export_flat(&self, path: &std::path::Path) -> Result<(), String> {
+        let doc = self
+            .app
+            .documents
+            .active()
+            .ok_or("Open a sheet metal design")?;
+        let (key, face) =
+            if let Some(flat) = self.flat_view.as_ref().filter(|_| self.in_flat_pattern()) {
+                (flat.feature, flat.face)
+            } else {
+                let picks = Picks::capture(self);
+                let (_, key, face) = picks.target(doc.design())?;
+                (key, face)
+            };
+        let flat = doc
+            .design()
+            .flange_flat_pattern(key, face)
+            .map_err(|e| e.message().to_owned())?;
+        let curves = FlatPatternCurves::from_flat_pattern(&flat, &[]).map_err(|e| e.to_string())?;
+        let options = FlatPatternDxfOptions {
+            active_unit_system: "Custom".into(),
+            custom_length_unit: Some(crate::grid_dialogs::active_unit(self).unit().to_string()),
+            ..Default::default()
+        };
+        export_flat_pattern_dxf(path, &curves, &options).map_err(|e| e.to_string())
+    }
+    pub(crate) fn export_flat_command(&mut self, argument: &str) {
+        let path = if argument.is_empty() {
+            let Some(doc) = self.app.documents.active() else {
+                return;
+            };
+            let Some(p) = rfd::FileDialog::new()
+                .set_title(crate::labels::label("ExportFlatPatternCmd"))
+                .add_filter("DXF", &["dxf"])
+                .set_file_name(format!("{}.dxf", doc.name()))
+                .save_file()
+            else {
+                return;
+            };
+            p
+        } else {
+            std::path::PathBuf::from(argument)
+        };
+        let path = path.with_extension("dxf");
+        self.status = match self.export_flat(&path) {
+            Ok(()) => format!("Exported {}", path.display()),
+            Err(e) => e,
+        };
+    }
     pub(crate) fn in_flat_pattern(&self) -> bool {
         self.flat_view.as_ref().is_some_and(|v| {
             self.app
@@ -183,14 +247,9 @@ impl Shell {
             }
             FLAT => {
                 let picks = Picks::capture(self);
-                let revision = doc.design().state_revision();
-                match picks.unfold(doc.design()) {
-                    Ok(meshes) => {
-                        self.flat_view = Some(FlatView {
-                            doc: doc.id(),
-                            revision,
-                            meshes,
-                        });
+                match picks.unfold(doc.design(), doc.id()) {
+                    Ok(view) => {
+                        self.flat_view = Some(view);
                         self.sheet_dialog = None;
                         if let Some(doc) = self.app.documents.active_mut() {
                             doc.selection.clear();
@@ -227,7 +286,7 @@ impl Shell {
         let mut cancel = false;
         let title = crate::labels::label(FLANGE);
         egui::Window::new(egui::RichText::new(title.to_uppercase()).size(11.))
-            .id(egui::Id::new(FLANGE))
+            .id(egui::Id::unique(FLANGE))
             .collapsible(false)
             .resizable(false)
             .fixed_pos(egui::pos2(canvas.right() - 324., canvas.top() + 4.))
@@ -365,6 +424,11 @@ mod tests {
                 .iter()
                 .any(|t| t.asset == "FlatPatternAssetType" && t.contextual_finish_id == FINISH)
         );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("blank.dxf");
+        ui.export_flat(&path).unwrap();
+        let dxf = std::fs::read_to_string(&path).unwrap();
+        assert!(dxf.contains("ENTITIES") && dxf.contains("$INSUNITS") && dxf.contains("LINE"));
         assert!(ui.run_sheet_command(FINISH));
         assert_eq!(folded.vertices, ui.body_meshes().vertices);
         assert_eq!(

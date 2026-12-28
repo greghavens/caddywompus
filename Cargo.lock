@@ -2090,6 +2090,7 @@ dependencies = [
  "cw-simulation",
  "cw-textcmd",
  "cw-topology",
+ "cw-translators",
  "cw-tspline",
  "cw-units",
  "cw-zip",
