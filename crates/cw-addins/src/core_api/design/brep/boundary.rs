@@ -6,6 +6,8 @@ use cw_math::BoundingBox3;
 const FACES: &str = "cw::fusion::BRepFaces";
 const EDGES: &str = "cw::fusion::BRepEdges";
 const FACE: &str = "cw::fusion::BRepFace";
+const VERTICES: &str = "cw::fusion::BRepVertices";
+const VERTEX: &str = "cw::fusion::BRepVertex";
 const EDGE: &str = "cw::fusion::BRepEdge";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,6 +17,8 @@ enum Part {
     Edges(Option<u32>),
     Face(u32),
     Edge(u32),
+    Vertices,
+    Vertex(u32),
 }
 #[derive(Debug, PartialEq)]
 struct Member(ObjRef, Part);
@@ -26,6 +30,8 @@ impl ApiObject for Member {
             P::Edges(_) => EDGES,
             P::Face(_) => FACE,
             P::Edge(_) => EDGE,
+            P::Vertices => VERTICES,
+            P::Vertex(_) => VERTEX,
         }
         .into()
     }
@@ -39,7 +45,8 @@ impl ApiObject for Member {
         self.0.object().is_valid()
             && inspect(&self.0, |b| {
                 Ok(match self.1 {
-                    P::Faces | P::SideFaces | P::Edges(None) => true,
+                    P::Faces | P::SideFaces | P::Edges(None) | P::Vertices => true,
+                    P::Vertex(i) => b.vertices().iter().any(|v| v.index() == i),
                     P::Face(i) | P::Edges(Some(i)) => b.faces().iter().any(|f| f.index() == i),
                     P::Edge(i) => b.edges().iter().any(|e| e.index() == i),
                 })
@@ -59,11 +66,15 @@ pub(in crate::core_api::design) fn reference(o: &ObjRef) -> Option<(&ObjRef, &'s
     match t {
         P::Face(k) => Some((owner, "face", *k)),
         P::Edge(k) => Some((owner, "edge", *k)),
+        P::Vertex(k) => Some((owner, "vertex", *k)),
         _ => None,
     }
 }
 pub(in crate::core_api::design) fn object(owner: &ObjRef, face: bool, index: u32) -> ApiValue {
     child(owner, if face { P::Face(index) } else { P::Edge(index) })
+}
+pub(in crate::core_api::design) fn vertex(owner: &ObjRef, index: u32) -> ApiValue {
+    child(owner, P::Vertex(index))
 }
 fn contents(b: &BRepBody, part: Part) -> BindingResult<Vec<Part>> {
     match part {
@@ -90,7 +101,12 @@ fn contents(b: &BRepBody, part: Part) -> BindingResult<Vec<Part>> {
                 .map(|id| P::Edge(id.index()))
                 .collect())
         }
-        P::Edge(_) => Ok(vec![part]),
+        P::Vertices => Ok(b
+            .vertices()
+            .into_iter()
+            .map(|v| P::Vertex(v.index()))
+            .collect()),
+        P::Vertex(_) | P::Edge(_) => Ok(vec![part]),
     }
 }
 
@@ -161,6 +177,9 @@ fn collection_class(ty: &'static str, entry: &'static str) -> ClassDef {
 pub(super) fn install(classes: &mut Vec<ClassDef>) {
     let body = classes.iter_mut().find(|c| c.class_type == BODY).unwrap();
     body.members.extend([
+        prop("vertices", "cw.fusion.BRepVertices", |o| {
+            Ok(child(o, P::Vertices))
+        }),
         prop("faces", "cw.fusion.BRepFaces", |o| Ok(child(o, P::Faces))),
         prop("edges", "cw.fusion.BRepEdges", |o| {
             Ok(child(o, P::Edges(None)))
@@ -199,6 +218,30 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
     classes.extend([
         face,
         class(EDGE, Some(BASE), props()),
+        class(
+            VERTEX,
+            Some(BASE),
+            vec![
+                prop("body", "cw.fusion.BRepBody", |o| {
+                    Ok(ApiValue::Object(member(o)?.0.clone()))
+                }),
+                prop("geometry", "cw.core.Point3D", |o| {
+                    let Member(owner, P::Vertex(key)) = member(o)? else {
+                        return Err(invalid());
+                    };
+                    inspect(owner, |b| {
+                        let v = b
+                            .vertices()
+                            .into_iter()
+                            .find(|v| v.index() == *key)
+                            .and_then(|v| b.vertex(v))
+                            .ok_or_else(invalid)?;
+                        Ok(wrap(v.point))
+                    })
+                }),
+            ],
+        ),
+        collection_class(VERTICES, "cw.fusion.BRepVertex"),
         collection_class(FACES, "cw.fusion.BRepFace"),
         collection_class(EDGES, "cw.fusion.BRepEdge"),
     ]);

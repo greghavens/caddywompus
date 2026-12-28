@@ -145,6 +145,7 @@ pub(super) fn simulation_pick(
         let ordinal = match kind {
             "face" => shape.faces().into_iter().position(|i| i.index() == id),
             "edge" => shape.edges().into_iter().position(|i| i.index() == id),
+            "vertex" => shape.vertices().into_iter().position(|i| i.index() == id),
             _ => Some(0),
         }
         .ok_or_else(no_geometry)?;
@@ -167,17 +168,19 @@ pub(super) fn scene_objects(
             let id = match kind {
                 "face" => b.faces().get(index).map(|v| v.index()),
                 "edge" => b.edges().get(index).map(|v| v.index()),
+                "vertex" => b.vertices().get(index).map(|v| v.index()),
                 _ => {
                     resolved.push(owner);
                     continue;
                 }
             }
             .ok_or_else(missing)?;
-            resolved.push(brep::boundary::object(
-                owner.as_object().ok_or_else(missing)?,
-                kind == "face",
-                id,
-            ));
+            let owner = owner.as_object().ok_or_else(missing)?;
+            resolved.push(if kind == "vertex" {
+                brep::boundary::vertex(owner, id)
+            } else {
+                brep::boundary::object(owner, kind == "face", id)
+            });
         }
         Ok(ApiValue::List(resolved))
     })

@@ -273,6 +273,7 @@ pub(super) fn selected_by(h: &Handle, v: &ApiValue) -> BindingResult<Vec<EntityR
                 match category {
                     "face" => refs.faces.get(i).copied().ok_or_else(stale),
                     "edge" => refs.edges.get(i).copied().ok_or_else(stale),
+                    "vertex" => refs.vertices.get(i).copied().ok_or_else(stale),
                     "body" => Ok(EntityRef::body(refs.body)),
                     _ => Err(stale()),
                 }
@@ -1113,6 +1114,9 @@ pub(super) fn objects(h: &Handle, entities: &[EntityRef]) -> BindingResult<ApiVa
                 }
                 if let Some(n) = t.edges.iter().position(|v| v == r) {
                     return Ok((*slot, "edge", n));
+                }
+                if let Some(n) = t.vertices.iter().position(|v| v == r) {
+                    return Ok((*slot, "vertex", n));
                 }
                 if *r == EntityRef::body(t.body) {
                     return Ok((*slot, "body", 0));

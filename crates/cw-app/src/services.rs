@@ -836,8 +836,22 @@ mod tests {
             assert_eq!(call(&masses, "item", &[V::Int(0)]), m);
             assert!(schema.set(&m, "mass", V::Float(-2.)).is_err());
             assert_eq!(schema.get(&m, "mass").unwrap(), V::Float(0.125));
-            let fixed = call(&supports, "createFixedConstraintInput", &[selected(0)]);
+            let vertices = get(&solid, "vertices");
+            assert_eq!(schema.get(&vertices, "count").unwrap(), V::Int(8));
+            let corner = call(&vertices, "item", &[V::Int(3)]);
+            assert_eq!(get(&corner, "body"), solid);
+            let _point = get(&corner, "geometry");
+            let corners = V::List(vec![V::Object(corner)]);
+            let fixed = call(
+                &supports,
+                "createFixedConstraintInput",
+                std::slice::from_ref(&corners),
+            );
+            assert_eq!(schema.get(&fixed, "entities").unwrap(), corners);
             let fixed = call(&supports, "add", &[V::Object(fixed)]);
+            assert_eq!(schema.get(&fixed, "entities").unwrap(), corners);
+            schema.set(&fixed, "entities", selected(0)).unwrap();
+            assert_eq!(schema.get(&fixed, "entities").unwrap(), selected(0));
             schema.set(&fixed, "name", V::Str("Base".into())).unwrap();
             assert_eq!(
                 call(&supports, "itemByName", &[V::Str("Base".into())]),
