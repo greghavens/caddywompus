@@ -617,8 +617,9 @@ pub struct View {
     #[serde(default, rename = "break_shares")]
     pub(crate) breaks: Vec<(f64, f64)>,
     /// Break windows in paper mm, as files from before shares were kept hold them; turned
-    /// into shares when the file is opened.
-    #[serde(default, rename = "breaks", skip_serializing)]
+    /// into shares when the file is opened, or, for a view that drew nothing then, the
+    /// first time it draws again (kept in the file until then).
+    #[serde(default, rename = "breaks", skip_serializing_if = "Vec::is_empty")]
     pub(crate) legacy_breaks: Vec<(f64, f64)>,
     /// Gap (paper mm) left between the two halves of each break.
     #[serde(default)]
@@ -800,9 +801,10 @@ impl View {
     }
 
     /// Turns paper break windows read from an older file into shares, along the view's
-    /// longer side as such files broke it.
+    /// longer side as such files broke it. A view that draws nothing keeps them as they are
+    /// until it draws again.
     pub(crate) fn adopt_legacy_breaks(&mut self) {
-        if self.legacy_breaks.is_empty() {
+        if self.legacy_breaks.is_empty() || self.extent_mm().is_none() {
             return;
         }
         let windows = std::mem::take(&mut self.legacy_breaks);
@@ -2015,6 +2017,7 @@ impl Drawing {
             v.axis_lines = axis_lines;
             v.shade = shade;
             v.opened = None;
+            v.adopt_legacy_breaks();
         }
         self.refresh_automatic_center_marks(id)?;
         // Children that depend on this view.
@@ -2110,6 +2113,7 @@ impl Drawing {
             v.shade = shade;
             v.effective_scale = effective;
             v.opened.get_or_insert_with(|| Box::new(opened));
+            v.adopt_legacy_breaks();
         }
         self.refresh_automatic_center_marks(id)?;
         let children: Vec<ViewId> = self
