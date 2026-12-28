@@ -1607,7 +1607,7 @@ impl Shell {
                             ui.end_row();
                             for k in 0..2 {
                                 ui.label(format!("Direction {}", k + 1));
-                                ui.label(selection_text(usize::from(pattern.directions.len() > k)));
+                                ui.label(selection_text(usize::from(pattern.has_direction(k))));
                                 ui.end_row();
                                 ui.label("Quantity");
                                 ui.text_edit_singleline(&mut quantity[k]);
@@ -1625,7 +1625,7 @@ impl Shell {
                             ui.label(selection_text(pattern.count()));
                             ui.end_row();
                             ui.label("Axis");
-                            ui.label(selection_text(usize::from(!pattern.directions.is_empty())));
+                            ui.label(selection_text(usize::from(pattern.has_direction(0))));
                             ui.end_row();
                             ui.label("Angle");
                             ui.text_edit_singleline(angle);

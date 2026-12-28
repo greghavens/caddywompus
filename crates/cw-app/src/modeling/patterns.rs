@@ -6,7 +6,7 @@ use crate::{
 };
 use cw_design::{Design, EntryKey, PatternInput, geometry::BodyPattern};
 
-pub(super) struct Direction {
+struct Direction {
     origin: [f64; 3],
     vector: [f64; 3],
     guide: Option<PatternInput>,
@@ -105,6 +105,9 @@ impl Selection {
             }
         }
         picked
+    }
+    pub(super) fn has_direction(&self, i: usize) -> bool {
+        i < self.directions.len()
     }
     pub(super) fn count(&self) -> usize {
         self.features.len() + self.bodies.len()
