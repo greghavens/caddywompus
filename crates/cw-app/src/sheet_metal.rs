@@ -16,6 +16,8 @@ const FLANGE: &str = "FusionSheetMetalFlangeCommand";
 const FLAT: &str = "FusionSheetMetalFlatPatternCmd";
 pub(crate) const FINISH: &str = "FusionSheetMetalExitFlatPatternCmd";
 
+const UNFOLD: &str = "FusionSheetmetalUnfoldCommand";
+const REFOLD: &str = "FusionSheetmetalRefoldCommand";
 const FOLD: &str = "SheetMetalFoldCmd";
 const JOG: &str = "FusionSheetMetalJogCommand";
 
@@ -192,7 +194,7 @@ impl Picks {
         result.map(|_| ()).map_err(|e| e.message().to_owned())
     }
 
-    fn target(&self, d: &Design) -> Result<(usize, EntryKey, Option<usize>), String> {
+    fn sheet(&self, d: &Design) -> Result<(usize, EntryKey), String> {
         let body = match self.solids.as_slice() {
             [i] => *i,
             [] => {
@@ -210,12 +212,48 @@ impl Picks {
             }
             _ => return Err("Select one sheet metal body".into()),
         };
-        if self.faces.len() > 1 {
-            return Err("Select one stationary face".into());
-        }
         let source = d
             .sheet_metal_source(body)
             .map_err(|e| e.message().to_owned())?;
+        Ok((body, source))
+    }
+
+    fn change_bends(&self, d: &mut Design, id: &str) -> Result<(), String> {
+        let (body, source) = self.sheet(d)?;
+        let result = if id == REFOLD {
+            d.add_refold(source)
+        } else {
+            let solids = d.solid_bodies();
+            let sheet = solids.get(body).ok_or("Missing sheet")?;
+            let faces = sheet.faces();
+            let mut stationary = None;
+            let mut bends = Vec::new();
+            for &(_, index) in &self.faces {
+                let face = faces
+                    .get(index)
+                    .and_then(|&key| sheet.face(key))
+                    .ok_or("Missing sheet face")?;
+                if matches!(&face.surface, cw_geom::Surface::Plane(_)) {
+                    if stationary.replace(index).is_some() {
+                        return Err("Select one stationary face".into());
+                    }
+                } else {
+                    bends.push(index);
+                }
+            }
+            d.add_unfold(
+                source,
+                stationary.ok_or("Select a stationary face and optionally bend faces")?,
+                &bends,
+            )
+        };
+        result.map(|_| ()).map_err(|e| e.message().to_owned())
+    }
+    fn target(&self, d: &Design) -> Result<(usize, EntryKey, Option<usize>), String> {
+        let (body, source) = self.sheet(d)?;
+        if self.faces.len() > 1 {
+            return Err("Select one stationary face".into());
+        }
         let face = self.faces.first().map(|f| f.1);
         Ok((body, source, face))
     }
@@ -363,7 +401,10 @@ impl Shell {
             .map(|v| Rc::clone(&v.meshes))
     }
     pub(crate) fn run_sheet_command(&mut self, id: &str) -> bool {
-        if !matches!(id, FLANGE | HEM | FOLD | JOG | FLAT | FINISH) {
+        if !matches!(
+            id,
+            FLANGE | HEM | FOLD | JOG | FLAT | FINISH | UNFOLD | REFOLD
+        ) {
             return false;
         }
         let Some(doc) = self.app.documents.active() else {
@@ -393,6 +434,22 @@ impl Shell {
                     flip: false,
                     symmetric: false,
                 });
+            }
+            UNFOLD | REFOLD => {
+                if self.in_flat_pattern() {
+                    return true;
+                }
+                let picks = Picks::capture(self);
+                if let Some(doc) = self.app.documents.active_mut() {
+                    match picks.change_bends(doc.design_mut(), id) {
+                        Ok(()) => {
+                            doc.selection.clear();
+                            self.sheet_dialog = None;
+                            self.fit();
+                        }
+                        Err(message) => self.status = message,
+                    }
+                }
             }
             FLAT => {
                 let picks = Picks::capture(self);
@@ -573,6 +630,63 @@ mod tests {
         selection::{EntityRef, Selection},
     };
     use cw_design::geometry::SketchPlane;
+    #[test]
+    fn develop_selected_bend_in_history_without_entering_the_flat_view() {
+        let mut ui = Shell::new(Application::start(None));
+        let doc = ui.app.documents.active_mut().unwrap();
+        let d = doc.design_mut();
+        let sketch = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        d.add_sketch_two_point_rectangle(sketch, [0., 0.], [10., 6.])
+            .unwrap();
+        let seed = d
+            .add_base_flange(sketch, 0, "2 mm", "2 mm", SheetSide::Negative)
+            .unwrap();
+        let marks = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        let line = d
+            .add_sketch_line(marks, [4., -1., 0.], [4., 7., 0.])
+            .unwrap();
+        let fold = d
+            .add_sheet_bend(seed, 0, (marks, line), "90 deg", BendMode::Start, None)
+            .unwrap();
+        let original = d.solid_bodies()[0].bounding_box();
+        let meshes = ui.body_meshes();
+        let skin = meshes
+            .faces
+            .iter()
+            .find(|face| {
+                face.plane
+                    .is_some_and(|(a, b)| a.z.abs() < 1e-6 && b.z > 0.99)
+            })
+            .unwrap()
+            .face;
+        let wall = meshes
+            .faces
+            .iter()
+            .find(|face| face.plane.is_none())
+            .unwrap()
+            .face;
+        assert!(ui.run_sheet_command(UNFOLD));
+        let doc = ui.app.documents.active_mut().unwrap();
+        assert_eq!(doc.design().sheet_metal_source(0).unwrap(), fold);
+        for index in [wall, skin] {
+            doc.selection.add(Selection::new(
+                EntityRef::new("Faces", format!("face:0:{index}")),
+                None,
+            ));
+        }
+        assert!(ui.run_sheet_command(UNFOLD));
+        assert!(!ui.in_flat_pattern());
+        let d = ui.app.documents.active().unwrap().design();
+        assert_ne!(d.sheet_metal_source(0).unwrap(), fold);
+        let developed = d.solid_bodies()[0].bounding_box();
+        assert!((developed.max.z - developed.min.z - 0.2).abs() < 1e-6);
+        assert!(ui.run_sheet_command(REFOLD));
+        let doc = ui.app.documents.active_mut().unwrap();
+        assert_eq!(doc.design().solid_bodies()[0].bounding_box(), original);
+        doc.design_mut().undo().unwrap();
+        assert_eq!(doc.design().solid_bodies()[0].bounding_box(), developed);
+    }
+
     #[test]
     fn face_and_live_sketch_line_drive_fold_and_jog_commands() {
         for (command, expected) in [(FOLD, 2), (JOG, 4)] {
