@@ -240,7 +240,11 @@ impl OpenDocument {
             }
         } else {
             self.manufacturing = Some(Box::new((
-                CamDocument::new(),
+                match self.doc.manufacturing_data() {
+                    Some(data) => CamDocument::from_native(data)
+                        .map_err(|e| cw_design::DesignError::bad_call(e.message))?,
+                    None => CamDocument::new(),
+                },
                 InMemoryModel::from_design(design)?,
             )));
         }
@@ -248,10 +252,35 @@ impl OpenDocument {
         Ok((cam, model))
     }
 
-    /// Whether the design changed since it was last saved or opened.
+    pub(crate) fn manufacturing_data(&self) -> AppResult<Option<std::borrow::Cow<'_, [u8]>>> {
+        let saved = self.doc.manufacturing_data();
+        let Some(product) = &self.manufacturing else {
+            return Ok(saved.map(std::borrow::Cow::Borrowed));
+        };
+        let encode = |cam: &CamDocument| cam.to_native().map_err(|e| AppError::internal(e.message));
+        let bytes = encode(&product.0)?;
+        if saved.is_none() && bytes == encode(&CamDocument::new())? {
+            return Ok(None);
+        }
+        Ok(Some(std::borrow::Cow::Owned(bytes)))
+    }
+
+    fn stage_manufacturing(&mut self) -> AppResult<()> {
+        if let Some(std::borrow::Cow::Owned(data)) = self.manufacturing_data()? {
+            self.doc.set_manufacturing_data(Some(data));
+        }
+        Ok(())
+    }
+
+    /// Whether either product changed since the document was saved or opened.
     #[must_use]
     pub fn is_modified(&self) -> bool {
         self.doc.is_dirty()
+            || self.manufacturing.as_ref().is_some_and(|_| {
+                !self
+                    .manufacturing_data()
+                    .is_ok_and(|data| data.as_deref() == self.doc.manufacturing_data())
+            })
     }
 
     /// Whether the document has a file.
@@ -631,6 +660,7 @@ impl Documents {
             let d = self
                 .get_mut(id)
                 .ok_or_else(|| AppError::deleted("the document is closed"))?;
+            d.stage_manufacturing()?;
             d.doc.save(description)?;
             d.recovered = false;
             self.notices.push(DocumentNotice::Saved(id));
@@ -659,6 +689,7 @@ impl Documents {
             let is_f3d = path
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("f3d"));
+            d.stage_manufacturing()?;
             if is_f3d {
                 d.doc.export_f3d(path)?;
                 self.notices.push(DocumentNotice::Saved(id));
@@ -906,6 +937,50 @@ mod tests {
         assert!(!cam.is_toolpath_valid(id));
         cam.generate_toolpath(&[id], model).unwrap();
         assert!((cam.toolpath(id).unwrap().feed_distance() - distance).abs() < 1e-8);
+    }
+
+    #[test]
+    fn native_versions_and_archives_preserve_cam_only_edits() {
+        use cw_cam::enums::OperationTypes;
+        let path = scratch("job.c3d");
+        let archive = scratch("job.f3d");
+        let mut docs = Documents::new();
+        let id = docs.add(Design::new_parametric());
+        docs.save_as(id, &path, "empty").unwrap();
+        let d = docs.active_mut().unwrap();
+        assert!(d.manufacturing().unwrap().0.setups().is_empty());
+        assert!(!d.is_modified());
+        let cam = d.manufacturing().unwrap().0;
+        let setup = cam
+            .add_setup(cam.create_setup_input(OperationTypes::MillingOperation))
+            .unwrap();
+        cam.set_name(setup, "Outer contour").unwrap();
+        assert!(d.is_modified());
+        docs.save(id, "fixture").unwrap();
+        let d = docs.active_mut().unwrap();
+        assert!(!d.is_modified());
+        d.manufacturing()
+            .unwrap()
+            .0
+            .set_name(setup, "Inside")
+            .unwrap();
+        assert!(!docs.save_as(id, &archive, "copy").unwrap());
+        assert!(docs.active().unwrap().is_modified());
+        docs.save(id, "rename").unwrap();
+        drop(docs);
+        for (ordinal, expected) in [(1, None), (2, Some("Outer contour")), (3, Some("Inside"))] {
+            let doc = Document::open_version(&path, ordinal).unwrap();
+            let mut d = OpenDocument::new(DocId(7), doc, SceneOrientation::z_up());
+            let cam = d.manufacturing().unwrap().0;
+            assert_eq!(cam.object(setup).ok().map(|o| o.name.as_str()), expected);
+            assert!(!d.is_modified());
+        }
+        for file in [&path, &archive] {
+            let mut docs = Documents::new();
+            docs.open(file).unwrap();
+            let (cam, _) = docs.active_mut().unwrap().manufacturing().unwrap();
+            assert_eq!(cam.object(setup).unwrap().name, "Inside");
+        }
     }
 
     #[test]

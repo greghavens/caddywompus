@@ -219,6 +219,8 @@ struct ExportPayload {
     meta: Meta,
     journal: Vec<Transaction>,
     state: Snapshot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    manufacturing: Option<Vec<u8>>,
 }
 
 fn json_error(what: &str, e: &serde_json::Error) -> DesignError {
@@ -554,7 +556,7 @@ impl Document {
     /// Code 3 when the file cannot be written; code 2 when the archive would be malformed.
     pub fn export_f3d(&self, path: &Path) -> DesignResult<bool> {
         api(|| {
-            let bytes = export_f3d_bytes(&self.design)?;
+            let bytes = export_document_bytes(&self.design, self.manufacturing_data())?;
             std::fs::write(path, bytes)
                 .map_err(|e| DesignError::bad_call(format!("cannot write the file: {e}")))?;
             Ok(true)
@@ -571,8 +573,10 @@ impl Document {
         api(|| {
             let bytes = std::fs::read(path)
                 .map_err(|e| DesignError::bad_call(format!("cannot read the file: {e}")))?;
-            let design = import_f3d_bytes(&bytes)?;
-            Ok(Self::new(design))
+            let (design, product) = import_document_bytes(&bytes)?;
+            let mut doc = Self::new(design);
+            doc.set_manufacturing_data(product);
+            Ok(doc)
         })
     }
 }
@@ -632,6 +636,17 @@ fn wide(text: &str) -> Vec<u8> {
 /// # Errors
 /// Code 2 when the archive would be malformed.
 pub fn export_f3d_bytes(design: &Design) -> DesignResult<Vec<u8>> {
+    export_document_bytes(design, None)
+}
+
+/// Build an archive with its optional local manufacturing product.
+///
+/// # Errors
+/// A design record or the resulting archive cannot be encoded.
+pub fn export_document_bytes(
+    design: &Design,
+    manufacturing: Option<&[u8]>,
+) -> DesignResult<Vec<u8>> {
     let payload = ExportPayload {
         meta: Meta {
             format: FORMAT_TAG.into(),
@@ -641,6 +656,7 @@ pub fn export_f3d_bytes(design: &Design) -> DesignResult<Vec<u8>> {
         },
         journal: design.history().to_vec(),
         state: Snapshot::of(design),
+        manufacturing: manufacturing.map(<[u8]>::to_vec),
     };
     let json = serde_json::to_vec(&payload)
         .map_err(|e| DesignError::internal(format!("cannot encode the design: {e}")))?;
@@ -723,6 +739,10 @@ pub fn export_f3d_bytes(design: &Design) -> DesignResult<Vec<u8>> {
 /// Code 3 when the bytes are not an archive with a design payload; code 2 when the
 /// payload does not reproduce its design.
 pub fn import_f3d_bytes(bytes: &[u8]) -> DesignResult<Design> {
+    import_document_bytes(bytes).map(|(d, _)| d)
+}
+
+fn import_document_bytes(bytes: &[u8]) -> DesignResult<(Design, Option<Vec<u8>>)> {
     let doc = F3dDocument::open(bytes)
         .map_err(|e| DesignError::bad_call(format!("not a design archive: {e}")))?;
     let active = doc
@@ -750,7 +770,7 @@ pub fn import_f3d_bytes(bytes: &[u8]) -> DesignResult<Design> {
         serde_json::to_vec(&payload.journal).map_err(|e| json_error("design history", &e))?;
     let state =
         serde_json::to_vec(&payload.state).map_err(|e| json_error("design snapshot", &e))?;
-    decode(&meta, &journal, &state)
+    Ok((decode(&meta, &journal, &state)?, payload.manufacturing))
 }
 
 #[cfg(test)]

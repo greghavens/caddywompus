@@ -125,7 +125,18 @@ impl Recovery {
         original: Option<&Path>,
         design: &Design,
     ) -> io::Result<()> {
-        let bytes = cw_design::document::export_f3d_bytes(design)
+        self.backup_product(key, name, original, design, None)
+    }
+
+    pub(crate) fn backup_product(
+        &mut self,
+        key: &str,
+        name: &str,
+        original: Option<&Path>,
+        design: &Design,
+        manufacturing: Option<&[u8]>,
+    ) -> io::Result<()> {
+        let bytes = cw_design::document::export_document_bytes(design, manufacturing)
             .map_err(|e| io::Error::other(e.to_string()))?;
         let archive = self.archive(key);
         let staged = archive.with_extension("f3d.part");
