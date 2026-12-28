@@ -1049,14 +1049,28 @@ impl Reader<'_> {
                 };
                 let (u, v) = (locate(ta, a)?, locate(tb, b)?);
                 let (start, end, p, q) = if forward { (u, v, a, b) } else { (v, u, b, a) };
+                // STEP gives each segment one parameter unit. Unroll a
+                // closed path at most once, treating the last vertex as
+                // the first so that a coincident trim spans the full loop.
+                let segments = points.len() - 1;
+                let mut first = start.floor() as usize + 1;
+                let mut stop = end.ceil() as usize;
                 if start >= end {
-                    return Err(bad("inconsistent polyline trim direction"));
+                    if points[0].distance_to(points[segments]) > 1e-9 {
+                        return Err(bad("inconsistent polyline trim direction"));
+                    }
+                    if start == segments as f64 {
+                        first = 1;
+                        if end == 0. {
+                            stop = segments;
+                        }
+                    } else {
+                        stop += segments;
+                    }
                 }
                 let mut out = vec![p];
-                for (i, &pt) in points.iter().enumerate() {
-                    if (i as f64) > start && (i as f64) < end {
-                        out.push(pt);
-                    }
+                for i in first..stop {
+                    out.push(points[i % segments]);
                 }
                 out.push(q);
                 if !forward {
