@@ -116,6 +116,8 @@ pub enum FeatureClass {
     SheetMetalFillet,
     /// An equal setback on both sides of a sheet corner.
     SheetMetalChamfer,
+    /// Trim two walls to a shared seam.
+    CornerClosure,
 }
 
 impl FeatureClass {
@@ -187,11 +189,12 @@ impl FeatureClass {
             Self::Refold => 58,
             Self::SheetMetalFillet => 59,
             Self::SheetMetalChamfer => 60,
+            Self::CornerClosure => 61,
         }
     }
 
     /// The number of classes (the size of the per-class counter array).
-    pub const COUNT: usize = 61;
+    pub const COUNT: usize = 62;
 
     /// The `classType()` string: exactly `cw::fusion::` followed by the class name
     /// (§1.10, U-GEN6 resolved).
@@ -259,6 +262,7 @@ impl FeatureClass {
             Self::Refold => "cw::fusion::RefoldFeature",
             Self::SheetMetalFillet => "cw::fusion::SheetMetalFilletFeature",
             Self::SheetMetalChamfer => "cw::fusion::SheetMetalChamferFeature",
+            Self::CornerClosure => "cw::fusion::CornerClosureFeature",
         }
     }
 
@@ -362,6 +366,7 @@ impl FeatureClass {
             Self::Refold => "FeatureRefold",
             Self::SheetMetalFillet => "FeatureSheetMetalFillet",
             Self::SheetMetalChamfer => "FeatureSheetMetalChamfer",
+            Self::CornerClosure => "FeatureCornerClosure",
         }
     }
 
@@ -433,6 +438,7 @@ impl FeatureClass {
             Self::Refold => "Refold",
             Self::SheetMetalFillet => "SheetMetalFillet",
             Self::SheetMetalChamfer => "SheetMetalChamfer",
+            Self::CornerClosure => "CornerClosure",
         }
     }
 
@@ -933,7 +939,7 @@ mod tests {
         assert!(FeatureClass::Shell.is_proxyable());
         // The table covers every modelled class: the eight exceptions are the
         // only non-proxyable classes among the modelled variants (dense
-        // indices 0..=60).
+        // indices 0..=61).
         assert_eq!(FeatureClass::Derive.index(), 22);
         assert_eq!(FeatureClass::Sweep.index(), 23);
         assert_eq!(FeatureClass::Pipe.index(), 24);
@@ -949,7 +955,8 @@ mod tests {
         assert_eq!(FeatureClass::Refold.index(), 58);
         assert_eq!(FeatureClass::SheetMetalFillet.index(), 59);
         assert_eq!(FeatureClass::SheetMetalChamfer.index(), 60);
-        assert_eq!(FeatureClass::COUNT, 61);
+        assert_eq!(FeatureClass::CornerClosure.index(), 61);
+        assert_eq!(FeatureClass::COUNT, 62);
     }
 
     #[test]

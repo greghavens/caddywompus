@@ -14,6 +14,7 @@ use cw_features::{
 use cw_math::{Point3, Vector3};
 use cw_sheetmetal::{
     body::SheetBody,
+    corner::CornerClosureFeatures,
     enums::FoldBendLinePositionTypes,
     enums::{BendPositionTypes, FlangeOrientations},
     fillet_chamfer::{SheetMetalChamferFeatures, SheetMetalFilletFeatures},
@@ -128,6 +129,7 @@ impl CornerTreatment {
 
 const OFFSET: &str = "Offset";
 const GAP: &str = "Gap";
+const OVERLAP: &str = "Overlap";
 const SETBACK: &str = "Setback";
 const GAUGE: &str = "Thickness";
 const RADIUS: &str = "BendRadius";
@@ -199,6 +201,7 @@ pub(crate) struct Folded {
     folds: FoldFeatures,
     rounds: SheetMetalFilletFeatures,
     bevels: SheetMetalChamferFeatures,
+    closures: CornerClosureFeatures,
     rule: SheetMetalRule,
     // Replay steps hold weak references to the unfold records. Keep both
     // collections alive after pairing, including across later recomputes.
@@ -238,7 +241,10 @@ impl Folded {
         hems.set_active_rule(Some(rule.clone()));
         let mut folds = FoldFeatures::with_timeline(&features.timeline());
         folds.set_active_rule(Some(rule.clone()));
+        let mut closures = CornerClosureFeatures::with_timeline(&features.timeline());
+        closures.set_active_rule(Some(rule.clone()));
         let mut sheet = Self {
+            closures,
             folds,
             rounds: SheetMetalFilletFeatures::with_timeline(&features.timeline()),
             bevels: SheetMetalChamferFeatures::with_timeline(&features.timeline()),
@@ -322,6 +328,26 @@ impl Folded {
         path: &PathLookup<'_>,
     ) -> DesignResult<()> {
         match spec {
+            FeatureGeometry::CornerClosure { edges, overlap, .. } => {
+                let picked = self.pick_edges(edges)?;
+                let mut input = self
+                    .closures
+                    .create_corner_closure_feature_input(Some(picked[0]), Some(picked[1]))
+                    .map_err(bad)?;
+                input
+                    .set_gap(Some(ValueInput::Real(value(params, GAP)?)))
+                    .map_err(bad)?;
+                if let Some(reverse) = overlap {
+                    input
+                        .set_to_overlap_alignment_type(
+                            Some(ValueInput::Real(value(params, OVERLAP)?)),
+                            *reverse,
+                        )
+                        .map_err(bad)?;
+                }
+                self.closures.add(input).map_err(bad)?;
+                Ok(())
+            }
             FeatureGeometry::SheetCorners { edges, kind, .. } => {
                 let chosen = self.pick_edges(edges)?;
                 let size = ValueInput::Real(value(params, kind.role())?);
@@ -533,7 +559,7 @@ impl Design {
             .iter()
             .zip(text)
             .map(|(&role, s)| {
-                let units = if role == ANGLE { "rad" } else { "cm" };
+                let units = cw_features::role_units(role);
                 Ok((role.to_owned(), self.evaluate_expression(s, units)?))
             })
             .collect()
@@ -767,6 +793,41 @@ impl Design {
                     flipped,
                 },
             )
+        })
+    }
+
+    /// Close the seam between two flange side edges in selection order.
+    /// Pass the overlap fraction and reversal, or None for a symmetric gap.
+    ///
+    /// # Errors
+    /// Unrelated edges, missing sheet, invalid clearance or overlap outside zero to one.
+    pub fn add_corner_closure(
+        &mut self,
+        source: EntryKey,
+        edges: [usize; 2],
+        gap: &str,
+        overlap: Option<(&str, bool)>,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            let source = self.entry_index(source)?;
+            let body = self.sheet_body_slot(source)?;
+            let spec = FeatureGeometry::CornerClosure {
+                source,
+                body,
+                edges,
+                overlap: overlap.map(|(_, reverse)| reverse),
+            };
+            let mut roles = vec![GAP];
+            let mut inputs = vec![gap];
+            if let Some((fraction, _)) = overlap {
+                roles.push(OVERLAP);
+                inputs.push(fraction);
+            }
+            let values = self.flange_inputs(&roles, &inputs)?;
+            self.folded_sheet(source)?
+                .apply(&spec, &values, &|_, refs| self.state.path_segments(refs))?;
+            self.add_feature_with_geometry(FeatureClass::CornerClosure, &roles, &inputs, spec)
         })
     }
 
@@ -1095,6 +1156,64 @@ mod tests {
         d.undo()?;
         assert_eq!(d.sheet_metal_source(0)?, base);
         assert_eq!(d.solid_bodies()[0].faces().len(), 6);
+        Ok(())
+    }
+
+    #[test]
+    fn seam_closure_uses_both_wall_edges_and_a_unitless_overlap() -> DesignResult<()> {
+        let mut d = Design::new_parametric();
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        d.add_sketch_two_point_rectangle(k, [0., 0.], [10., 6.])?;
+        let base = d.add_base_flange(k, 0, "2.5 mm", "2.5 mm", SheetSide::Positive)?;
+        let sheet = d.folded_sheet(d.entry_index(base)?)?.body()?;
+        let along: Vec<_> = sheet
+            .edges()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, e)| {
+                let (a, b) = sheet.edge_ends(e)?;
+                let on_rim = (a.x - 10.).abs() < 1e-7 && (b.x - 10.).abs() < 1e-7
+                    || (a.y - 6.).abs() < 1e-7 && (b.y - 6.).abs() < 1e-7;
+                (on_rim && a.z.abs() < 1e-7 && b.z.abs() < 1e-7).then_some(i)
+            })
+            .collect();
+        let walls = d.add_edge_flange(base, &along, "20 mm", "90 deg", false)?;
+        let sheet = d.folded_sheet(d.entry_index(walls)?)?.body()?;
+        let at = |x: f64, y: f64| {
+            sheet.edges().into_iter().position(|e| {
+                sheet.edge_ends(e).is_some_and(|(a, b)| {
+                    (a.x - x).abs() < 1e-6
+                        && (a.y - y).abs() < 1e-6
+                        && (b.x - x).abs() < 1e-6
+                        && (b.y - y).abs() < 1e-6
+                        && (a.z - b.z).abs() > 1.
+                })
+            })
+        };
+        let sides = [at(10., 6.25).unwrap(), at(10.25, 6.).unwrap()];
+        let original = sheet.volume();
+        assert!(
+            d.add_corner_closure(walls, sides, "1 mm", Some(("1.01", false)))
+                .is_err()
+        );
+        let seam = d.add_corner_closure(walls, sides, "1 mm", None)?;
+        let gap = d.folded_sheet(d.entry_index(seam)?)?.body()?.volume();
+        assert!((gap - original).abs() > 1e-6);
+        d.undo()?;
+        for reverse in [false, true] {
+            let seam = d.add_corner_closure(walls, sides, "1 mm", Some(("0.25", reverse)))?;
+            let inputs = d.entry_parameters(seam);
+            assert_eq!(inputs.len(), 2);
+            d.set_parameter_expression(inputs[1], "0.75")?;
+            assert_eq!(d.sheet_metal_source(0)?, seam);
+            assert_eq!(
+                d.flange_flat_pattern(seam, None)?.bend_line_edges().len(),
+                4
+            );
+            d.undo()?;
+            d.undo()?;
+            assert!((d.solid_bodies()[0].volume(1e-6).unwrap() - original).abs() < 1e-5);
+        }
         Ok(())
     }
 

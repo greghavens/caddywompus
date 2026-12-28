@@ -1155,6 +1155,17 @@ pub enum FeatureGeometry {
         /// Round or clip the selected corners.
         kind: crate::sheet_metal::CornerTreatment,
     },
+    /// Trim two adjacent walls with a symmetric gap or an overlap.
+    CornerClosure {
+        /// Last sheet operation.
+        source: u64,
+        /// Local body slot.
+        body: usize,
+        /// Leading edge followed by the mating edge.
+        edges: [usize; 2],
+        /// Overlap direction, absent for a symmetric gap.
+        overlap: Option<bool>,
+    },
 }
 
 impl FeatureGeometry {
@@ -1166,7 +1177,8 @@ impl FeatureGeometry {
             | Self::SheetBend { source, body, .. }
             | Self::Unfold { source, body, .. }
             | Self::Refold { source, body }
-            | Self::SheetCorners { source, body, .. } => Some((*source, *body)),
+            | Self::SheetCorners { source, body, .. }
+            | Self::CornerClosure { source, body, .. } => Some((*source, *body)),
             _ => None,
         }
     }
@@ -1803,7 +1815,8 @@ pub(crate) fn build_bodies<'a>(
             | FeatureGeometry::SheetBend { source, body, .. }
             | FeatureGeometry::Unfold { source, body, .. }
             | FeatureGeometry::Refold { source, body }
-            | FeatureGeometry::SheetCorners { source, body, .. }) => {
+            | FeatureGeometry::SheetCorners { source, body, .. }
+            | FeatureGeometry::CornerClosure { source, body, .. }) => {
                 let Some((slot, mut sheet)) = sheets.remove(source) else {
                     continue;
                 };

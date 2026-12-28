@@ -602,6 +602,7 @@ pub(crate) const FEATURE_CLASSES: [FeatureClass; FeatureClass::COUNT] = [
     FeatureClass::Refold,
     FeatureClass::SheetMetalFillet,
     FeatureClass::SheetMetalChamfer,
+    FeatureClass::CornerClosure,
 ];
 
 /// The class persisted under `index`, when the index names one.
