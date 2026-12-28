@@ -250,6 +250,9 @@ pub(super) struct Product {
     pub drawing: Drawing,
     pub source: Option<DocId>,
     pub path: Option<PathBuf>,
+    /// Whether the document is a drawing template: read from the file it was opened from
+    /// (an unsaved template keeps it) and set again by each Save As.
+    pub template: bool,
     serial: u64,
     pub(super) revision: u64,
     saved: Option<u64>,
@@ -267,6 +270,7 @@ impl Product {
             drawing,
             source,
             saved: path.as_ref().map(|_| 0),
+            template: path.as_deref().is_some_and(template),
             path,
             paper: crate::paper::Paper::default(),
             serial: 0,
@@ -314,6 +318,10 @@ impl Product {
         // Undo restores projected geometry but never the previous file name.
         for step in self.undo.iter_mut().chain(&mut self.redo) {
             step.drawing.set_model_source(key, name);
+        }
+        // nor does ending a view edit open meanwhile, kept or cancelled
+        if let Some(edit) = self.paper.edit.as_mut() {
+            edit.before.set_model_source(key, name);
         }
         self.saved = None;
     }
@@ -415,6 +423,7 @@ impl Product {
             self.source_saved_as(&key, &name);
         }
         self.saved = Some(self.revision);
+        self.template = template(path);
         self.path = Some(path.into());
         Ok(())
     }
@@ -580,6 +589,32 @@ mod tests {
         let tab = second.documents.get(recovered).unwrap();
         assert!(tab.recovered && tab.is_modified() && !tab.is_saved());
         assert_eq!(tab.drawing().unwrap().sheet(paper).unwrap().name(), "Side");
+    }
+
+    #[test]
+    fn a_recovered_template_is_a_template() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("format.f2t");
+        let mut app = Application::start(None);
+        add_box(&mut app, "20 mm");
+        let sheet = app.drawing_from_design().unwrap();
+        app.documents
+            .get(sheet)
+            .unwrap()
+            .drawing()
+            .unwrap()
+            .clone()
+            .save(&file)
+            .unwrap();
+        let backup = crate::recovery::RecoveryEntry {
+            file,
+            name: "Format".into(),
+            original: None,
+            saved: std::time::SystemTime::now(),
+        };
+        let recovered = app.recover(&backup).unwrap();
+        assert!(app.documents.get(recovered).unwrap().is_drawing_template());
+        assert!(!app.documents.get(sheet).unwrap().is_drawing_template());
     }
 
     #[test]
