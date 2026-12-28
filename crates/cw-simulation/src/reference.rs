@@ -24,6 +24,8 @@ use cw_topology::{EdgeId, FaceId, VertexId};
 
 use cw_math::Vector3;
 
+pub(crate) mod naming;
+
 use crate::enums::HealthStatuses;
 use crate::materials::Material;
 use crate::tetmesh::Surface;
@@ -287,6 +289,8 @@ fn is_planar(pts: &[[f64; 3]]) -> bool {
 pub struct EntityRegistry {
     /// Persistent design key to reserved body number and last geometry revision.
     pub(crate) bindings: BTreeMap<String, (u32, u64)>,
+    /// Last selection identities, retained through deletion for undo.
+    pub(crate) names: BTreeMap<u32, naming::Names>,
     /// The alive bodies.
     pub(crate) bodies: BTreeSet<u32>,
     /// The bodies that were alive and have been deleted (§12: a reference to a
@@ -570,9 +574,20 @@ impl EntityRegistry {
     }
 
     pub(crate) fn attach_brep(&mut self, body: u32, brep: BRepBody) -> BrepEntities {
+        let mut names = self.names.get(&body).map(|v| v.entries.iter());
         let mut add = |kind: EntityKind| {
-            self.add_entity(body, kind)
-                .expect("a body just added accepts entities")
+            let id = if let Some(names) = names.as_mut() {
+                let entry = names.next().expect("one selection ID per B-rep entity");
+                debug_assert_eq!(entry.kind, kind);
+                entry.id
+            } else {
+                let next = self.next_entity.get_mut(&body).expect("registered body");
+                let id = *next;
+                *next += 1;
+                id
+            };
+            self.entities.insert((body, id), kind);
+            EntityRef::entity(body, id, kind)
         };
         let faces: Vec<(EntityRef, FaceId)> = brep
             .faces()
@@ -684,7 +699,7 @@ impl EntityRegistry {
             return None;
         }
         let id = *self.next_entity.get(&body)?;
-        self.next_entity.insert(body, id + 1);
+        self.next_entity.insert(body, id.checked_add(1)?);
         self.entities.insert((body, id), kind);
         Some(EntityRef::entity(body, id, kind))
     }
@@ -822,8 +837,8 @@ impl EntityRegistry {
     #[must_use]
     pub fn contains(&self, r: &EntityRef) -> bool {
         match r.kind {
-            EntityKind::Body => self.bodies.contains(&r.body),
-            _ => self.entities.contains_key(&(r.body, r.entity)),
+            EntityKind::Body => r.entity == 0 && self.bodies.contains(&r.body),
+            _ => self.entities.get(&(r.body, r.entity)) == Some(&r.kind),
         }
     }
 

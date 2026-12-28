@@ -77,7 +77,8 @@ const MAGIC: [u8; 5] = *b"CWSIM";
 /// version 3 adds its specific heat and each study's transient thermal
 /// settings.
 /// Version 4 keeps stable solid identities across timeline edits and reopening.
-const FORMAT_VERSION: u32 = 4;
+/// Version 5 keeps per-entity selection identities and the next unused ID.
+const FORMAT_VERSION: u32 = 5;
 /// The oldest format version the reader accepts; a version-1 override
 /// material gets the default Poisson's ratio, conductivity and expansion.
 const OLDEST_FORMAT_VERSION: u32 = 1;
@@ -446,6 +447,19 @@ pub fn save(sims: &Simulations) -> Vec<u8> {
         w.str(key);
         w.u32(body);
         w.u64(revision);
+    }
+
+    w.u32(sims.registry.names.len() as u32);
+    for (body, names) in &sims.registry.names {
+        w.u32(*body);
+        w.u64(names.next);
+        w.u32(names.entries.len() as u32);
+        for e in &names.entries {
+            w.u64(e.id);
+            w.i32(kind_code(e.kind));
+            w.u64(e.absolute);
+            w.u64(e.relative);
+        }
     }
 
     // The studies, in creation order; deleted studies stay in place.
@@ -887,6 +901,32 @@ pub fn load(bytes: &[u8]) -> Result<Simulations, SimError> {
                 || sims.registry.bindings.insert(key, (id, revision)).is_some()
             {
                 return Err(corrupt("invalid design body identity"));
+            }
+        }
+        if version >= 5 {
+            use crate::reference::naming::{Entry, Names};
+            for _ in 0..r.u32()? {
+                let body = r.u32()?;
+                let next = r.u64()?;
+                if !ids.remove(&body) || next == 0 {
+                    return Err(corrupt("invalid selection table"));
+                }
+                let mut entries = Vec::new();
+                let mut seen = BTreeSet::new();
+                for _ in 0..r.u32()? {
+                    let id = r.u64()?;
+                    let kind = kind_from_code(r.i32()?)?;
+                    if id == 0 || id >= next || kind == EntityKind::Body || !seen.insert(id) {
+                        return Err(corrupt("invalid selection identity"));
+                    }
+                    entries.push(Entry {
+                        id,
+                        kind,
+                        absolute: r.u64()?,
+                        relative: r.u64()?,
+                    });
+                }
+                sims.registry.names.insert(body, Names { next, entries });
             }
         }
     }

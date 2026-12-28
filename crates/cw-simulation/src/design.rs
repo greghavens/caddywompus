@@ -4,7 +4,7 @@ use crate::{
     enums::{StudyResultStates, StudyTypes},
     error::{ErrorCode, SimError},
     materials::Material,
-    reference::{BrepEntities, EntityRegistry},
+    reference::{BrepEntities, EntityRegistry, naming::Names},
     results::MeshDb,
 };
 use cw_brep::BRepBody;
@@ -33,7 +33,7 @@ impl Simulations {
     /// reserved through deletion so a support cannot jump to the next solid.
     ///
     /// # Errors
-    /// Missing or repeated identity, or exhaustion of body identifiers.
+    /// Missing or repeated identity, or exhaustion of body or entity identifiers.
     pub fn attach_design(
         &mut self,
         solids: Vec<DesignSolid>,
@@ -46,6 +46,7 @@ impl Simulations {
         }
         let mut registry = EntityRegistry::new();
         registry.bindings = self.registry.bindings.clone();
+        registry.names = self.registry.names.clone();
         let mut next = self
             .registry
             .bodies
@@ -56,8 +57,10 @@ impl Simulations {
         let mut tables = Vec::with_capacity(solids.len());
         let mut changed = false;
         for s in solids {
-            let id = if let Some(&(id, revision)) = registry.bindings.get(&s.key) {
-                changed |= revision != s.revision;
+            let binding = registry.bindings.get(&s.key).copied();
+            let revised = binding.is_some_and(|(_, rev)| rev != s.revision);
+            changed |= revised;
+            let id = if let Some((id, _)) = binding {
                 id
             } else {
                 let id = match next {
@@ -72,7 +75,12 @@ impl Simulations {
             registry.bindings.insert(s.key, (id, s.revision));
             registry.bodies.insert(id);
             registry.models.insert(id, 0);
-            registry.next_entity.insert(id, 1);
+            let old = registry.names.get(&id);
+            let names = Names::rebuild(&s.body, old, revised)
+                .ok_or_else(|| bad("no remaining simulation entity ids"))?;
+            changed |= old.is_some_and(|v| *v != names);
+            registry.next_entity.insert(id, names.next);
+            registry.names.insert(id, names);
             tables.push(registry.attach_brep(id, s.body));
             if let Some(material) = s.material {
                 registry.set_design_material(id, material);
