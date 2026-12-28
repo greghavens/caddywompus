@@ -288,9 +288,12 @@ pub(crate) fn revolve_body(
         .enumerate()
         .map(|(i, p)| crate::geometry::revolve_curves(plane, p, i != 0))
         .collect::<Option<Vec<_>>>()?;
-    revolve_sketch_topology(&comp, &input, &voids, &curves)
-        .ok()?
-        .map(BRepBody::from_built_topology)
+    let topology = revolve_sketch_topology(&comp, &input, &voids, &curves);
+    #[cfg(test)]
+    if let Err(e) = &topology {
+        eprintln!("revolve failed {e:?}");
+    }
+    topology.ok()?.map(BRepBody::from_built_topology)
 }
 
 /// The bodies a shell of a body leaves: the faces at the open points removed (none: a
