@@ -207,6 +207,12 @@ pub(super) fn active(document: bool) -> BindingResult<ApiValue> {
 
 fn list(d: &Design, t: Target) -> DesignResult<Vec<Target>> {
     Ok(match t {
+        T::Sketch(sketch::Item::BossResult(key, index)) => d
+            .boss_parts(key)?
+            .get(index)
+            .map(|s| T::Body(s.body))
+            .into_iter()
+            .collect(),
         T::Sketch(sketch::Item::Results(key)) => {
             d.feature_bodies(key)?.into_iter().map(T::Body).collect()
         }

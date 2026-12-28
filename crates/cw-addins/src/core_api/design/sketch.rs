@@ -81,6 +81,7 @@ pub(super) enum Item {
     Revolve(EntryKey),
     Extrudes(ComponentKey),
     Extrude(EntryKey),
+    BossResult(EntryKey, usize),
     Results(EntryKey),
 }
 use Item::*;
@@ -194,7 +195,7 @@ impl Item {
             Revolve(_) => revolve::FEATURE,
             Extrudes(_) => "cw::fusion::ExtrudeFeatures",
             Extrude(_) => EXTRUDE,
-            Results(_) => "cw::fusion::BRepBodies",
+            BossResult(..) | Results(_) => "cw::fusion::BRepBodies",
         }
     }
     pub(super) fn live(self, d: &Design) -> bool {
@@ -230,7 +231,12 @@ impl Item {
                 .is_ok_and(|list| list.iter().any(|q| q.0 == key)),
             Relation(k, r) => r.live(d, k),
             Point(k, id) => d.sketch_point(k, id).is_ok(),
-            Boss(k, index) => d.boss_parts(k).is_ok_and(|parts| index < parts.len()),
+            Boss(k, index) => {
+                d.boss_selection(k).is_ok()
+                    && (d.is_rolled_back(k).unwrap_or(false)
+                        || d.boss_parts(k).is_ok_and(|parts| index < parts.len()))
+            }
+            BossResult(k, index) => d.boss_parts(k).is_ok_and(|parts| index < parts.len()),
             Sketch(k)
             | Dimensions(k)
             | Constraints(k)

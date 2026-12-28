@@ -64,7 +64,7 @@ fn request(o: &ObjRef) -> BindingResult<&Request> {
 
 #[derive(Default, Clone)]
 struct Side {
-    values: BTreeMap<&'static str, ValueInput>,
+    values: BTreeMap<String, ValueInput>,
     extent: i64,
 }
 #[derive(Default)]
@@ -151,11 +151,13 @@ fn set_shape(o: &ObjRef, a: &[ApiValue]) -> BindingResult<ApiValue> {
     for role in ["HoleDiameter", "SeatDiameter", "SeatDepth", "SeatAngle"] {
         draft.values.remove(role);
     }
-    draft.values.extend(shape);
+    draft
+        .values
+        .extend(shape.into_iter().map(|(k, v)| (k.to_owned(), v)));
     Ok(ApiValue::None)
 }
 struct Dimensions {
-    fields: BTreeMap<&'static str, String>,
+    fields: BTreeMap<String, String>,
     extent: i64,
 }
 impl Dimensions {
@@ -164,13 +166,14 @@ impl Dimensions {
         let fields = wall
             .values
             .iter()
-            .map(|(&key, input)| {
+            .map(|(name, input)| {
+                let key = name.as_str();
                 let unit = match key {
                     "RibAngle" | "RibRotation" | "SeatAngle" => "rad",
                     "RibCount" => "",
                     _ => "cm",
                 };
-                (key, paths::text_value(input, unit))
+                (name.clone(), paths::text_value(input, unit))
             })
             .collect();
         Ok(Self {
@@ -225,8 +228,66 @@ impl Dimensions {
     }
 }
 
+fn from_feature(o: &ObjRef) -> BindingResult<ApiValue> {
+    on(o, |d, s| {
+        let Boss(k, _) = s else { unreachable!() };
+        let placement = d.boss_selection(k)?;
+        let owner = d
+            .all_components()
+            .into_iter()
+            .find(|&c| {
+                d.component_entries(c)
+                    .is_ok_and(|entries| entries.contains(&k))
+            })
+            .ok_or_else(|| bad("missing boss component"))?;
+        let r = Request::new(d, owner);
+        r.points.replace(Some((placement.sketch, placement.points)));
+        r.participants.replace(placement.participants);
+        r.forward.set(!placement.reverse);
+        let mut sides = [Side::default(), Side::default()];
+        for p in d.entry_parameters(k) {
+            let Some(name) = d.parameter_role(p)? else {
+                continue;
+            };
+            let expression = ValueInput::Expression(d.parameter_expression(p)?);
+            if name == "BossOffset" {
+                r.offset.replace(expression);
+                continue;
+            }
+            let (index, role) = if let Some(field) = name.strip_prefix("Boss1") {
+                (0, field)
+            } else if let Some(field) = name.strip_prefix("Boss2") {
+                (1, field)
+            } else {
+                continue;
+            };
+
+            let side = &mut sides[index];
+            let role = match role {
+                "Wall" => {
+                    side.extent = 1;
+                    "HoleDepth"
+                }
+                "Depth" => {
+                    side.extent = 2;
+                    "HoleDepth"
+                }
+                _ => role,
+            };
+            side.values.insert(role.to_owned(), expression);
+        }
+        for (slot, wall) in r.sides.iter().zip(sides) {
+            if !wall.values.is_empty() {
+                slot.replace(Some(ObjRef::new(SideInput(RefCell::new(wall)))));
+            }
+        }
+        Ok(wrap_object(r))
+    })
+}
 fn add(o: &ObjRef, a: &[ApiValue]) -> BindingResult<ApiValue> {
-    let r = request(a[0].as_object().ok_or_else(invalid)?)?;
+    apply_input(o, request(a[0].as_object().ok_or_else(invalid)?)?)
+}
+fn apply_input(o: &ObjRef, r: &Request) -> BindingResult<ApiValue> {
     let [top, bottom] = r
         .sides
         .each_ref()
@@ -234,7 +295,11 @@ fn add(o: &ObjRef, a: &[ApiValue]) -> BindingResult<ApiValue> {
     let sides = [top?, bottom?];
     let offset = paths::text_value(&r.offset.borrow(), "cm");
     on(o, |d, s| {
-        let Bosses(c) = s else { unreachable!() };
+        let c = match s {
+            Bosses(c) => c,
+            Boss(..) => r.owner,
+            _ => unreachable!(),
+        };
         active(d, c)?;
         if r.owner != c || r.root != d.root_component_key() {
             return Err(bad("foreign boss input"));
@@ -247,19 +312,20 @@ fn add(o: &ObjRef, a: &[ApiValue]) -> BindingResult<ApiValue> {
         let [first, second] = sides
             .each_ref()
             .map(|s| s.as_ref().map(Dimensions::wall).transpose());
-        let key = d.add_boss_connection(
-            *sketch,
-            points,
-            BossConnection {
-                offset: &offset,
-                reverse: !r.forward.get(),
-                sides: [first?, second?],
-                recesses: sides
-                    .each_ref()
-                    .map(|s| s.as_ref().and_then(Dimensions::recess)),
-                participants: &slots,
-            },
-        )?;
+        let connection = BossConnection {
+            offset: &offset,
+            reverse: !r.forward.get(),
+            sides: [first?, second?],
+            recesses: sides
+                .each_ref()
+                .map(|s| s.as_ref().and_then(Dimensions::recess)),
+            participants: &slots,
+        };
+        if let Boss(k, _) = s {
+            d.edit_boss(k, *sketch, points, connection)?;
+            return Ok(ApiValue::Bool(true));
+        }
+        let key = d.add_boss_connection(*sketch, points, connection)?;
         Ok(ApiValue::List(
             instances(d, key)?.into_iter().map(|s| item(d, s)).collect(),
         ))
@@ -373,7 +439,7 @@ macro_rules! dimension {
                 side(o)?
                     .borrow_mut()
                     .values
-                    .insert($role, paths::scalar(&v)?);
+                    .insert($role.to_owned(), paths::scalar(&v)?);
                 Ok(())
             },
         )
@@ -505,6 +571,18 @@ fn feature_class() -> ClassDef {
         Some(BASE),
         vec![
             entry_name(),
+            method(
+                "createInput",
+                vec![],
+                "cw.fusion.BossFeatureInput",
+                |o, _| from_feature(o),
+            ),
+            method(
+                "update",
+                vec![Param::new("input", object(INPUT))],
+                "bool",
+                add,
+            ),
             prop(
                 "positionDefinition",
                 "cw.fusion.BossPositionDefinition",
@@ -518,11 +596,23 @@ fn feature_class() -> ClassDef {
             prop("isGeometryOpposite", "bool", |o| {
                 inspect(o, |_, _, p| Ok(ApiValue::Bool(p.opposite)))
             }),
-            prop("isDirectionFlipped", "bool", |o| {
-                inspect(o, |d, k, _| {
-                    Ok(ApiValue::Bool(d.boss_selection(k)?.reverse))
-                })
-            }),
+            prop_rw(
+                "isDirectionFlipped",
+                "bool",
+                |o| {
+                    on(o, |d, s| {
+                        let Boss(k, _) = s else { unreachable!() };
+                        Ok(ApiValue::Bool(d.boss_selection(k)?.reverse))
+                    })
+                },
+                ParamType::Bool,
+                |o, v| {
+                    let input = from_feature(o)?;
+                    let draft = request(input.as_object().ok_or_else(invalid)?)?;
+                    draft.forward.set(!v.as_bool());
+                    apply_input(o, draft).map(drop)
+                },
+            ),
             prop("direction", "cw.core.Vector3D", |o| {
                 inspect(o, |d, k, p| {
                     let normal = cw_math::Vector3::from(d.sketch_plane_frame(p.sketch)?.normal());
@@ -534,7 +624,10 @@ fn feature_class() -> ClassDef {
                 })
             }),
             prop("bodies", "cw.fusion.BRepBodies", |o| {
-                inspect(o, |d, k, _| Ok(item(d, Results(k))))
+                on(o, |d, s| {
+                    let Boss(k, i) = s else { unreachable!() };
+                    Ok(item(d, BossResult(k, i)))
+                })
             }),
             prop("shapeType", "int", |o| {
                 Ok(ApiValue::Int(i64::from(present(o, "HoleDiameter")?)))
@@ -728,6 +821,30 @@ mod tests {
         assert!(get(&receiver, "isGeometryOpposite").as_bool());
         let positions = member(&member(&head, "positionDefinition"), "sketchPoints");
         assert_eq!(get(&positions, "count").as_int(), 2);
+        assert_eq!(get(&member(&head, "bodies"), "count").as_int(), 1);
+        let revision = call(&head, "createInput", &[]);
+        let revised = handle(revision.clone());
+        let new_top = member(&revised, "side1");
+        call(&new_top, "setBlank", &[real(1.1)]);
+        let update = || schema.call(&head, "update", std::slice::from_ref(&revision));
+        assert!(update().is_err());
+        let entry = on(&head, |_, s| Ok(s.entry().unwrap())).unwrap();
+        doc.lock()
+            .unwrap()
+            .design_mut()
+            .roll_to(entry, true)
+            .unwrap();
+        assert!(update().unwrap().as_bool());
+        doc.lock().unwrap().design_mut().move_to_end().unwrap();
+        assert_eq!(get(&head, "shapeType").as_int(), 0);
+        assert!((get(&member(&head, "diameter"), "value").as_float() - 1.1).abs() < 1e-8);
+        {
+            let mut state = doc.lock().unwrap();
+            for _ in 0..3 {
+                state.design_mut().undo().unwrap();
+            }
+        }
+        assert_eq!(get(&head, "holeType").as_int(), 1);
         let diameter = member(&head, "diameter");
         schema
             .set(&diameter, "expression", ApiValue::Str("12 mm".into()))
