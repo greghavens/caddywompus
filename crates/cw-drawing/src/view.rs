@@ -580,13 +580,36 @@ pub struct View {
     pub(crate) opened: Option<Box<OpenedGeometry>>,
 }
 
-/// A reopened view's geometry as opened (see [`View::opened`]).
+/// A reopened view's geometry as opened (see [`View::opened`]): the shapes by handle, at
+/// the scale and about the view center they were opened with.
 #[derive(Clone, Debug)]
 pub(crate) struct OpenedGeometry {
-    curves: Vec<ViewCurveRecord>,
-    edges: Vec<ProjectedEdge>,
+    curves: Vec<(u64, ViewGeometry)>,
+    edges: Vec<(u64, ViewGeometry, crate::projection::EdgeCurve3)>,
     axis_lines: Vec<(Point2, Point2)>,
     scale: f64,
+    center: Point2,
+}
+
+impl OpenedGeometry {
+    /// The geometry a view holds now.
+    pub(crate) fn of(view: &View) -> Self {
+        Self {
+            curves: view
+                .curves
+                .iter()
+                .map(|c| (c.handle, c.geometry.clone()))
+                .collect(),
+            edges: view
+                .edges
+                .iter()
+                .map(|e| (e.handle, e.geometry.clone(), e.curve.clone()))
+                .collect(),
+            axis_lines: view.axis_lines.clone(),
+            scale: view.effective_scale,
+            center: view.center,
+        }
+    }
 }
 
 impl View {
@@ -1805,49 +1828,50 @@ impl Drawing {
         } else {
             parent_scale.unwrap_or(view.effective_scale)
         };
-        // drawn again from the geometry as opened
+        // drawn again from the geometry as opened, at the view's scale and about its
+        // center now: never from an earlier preview's rounding, and wherever the view moved
         let opened = view
             .opened
             .as_deref()
             .cloned()
-            .unwrap_or_else(|| OpenedGeometry {
-                curves: view.curves.clone(),
-                edges: view.edges.clone(),
-                axis_lines: view.axis_lines.clone(),
-                scale: view.effective_scale,
-            });
+            .unwrap_or_else(|| OpenedGeometry::of(view));
         let factor = effective / opened.scale;
-        if factor.is_finite() && factor > 0.0 && effective != view.effective_scale {
-            let placement = Placement {
-                anchor: view.center,
-                origin: view.center,
-                k: factor,
-            };
-            let mut curves = opened.curves.clone();
-            let mut edges = opened.edges.clone();
-            let mut axis_lines = opened.axis_lines.clone();
-            for c in &mut curves {
-                c.geometry = c.geometry.placed(&placement);
+        if !(factor.is_finite() && factor > 0.0) {
+            return Err(too_large());
+        }
+        let placement = Placement {
+            anchor: opened.center,
+            origin: view.center,
+            k: factor,
+        };
+        let mut curves = view.curves.clone();
+        let mut edges = view.edges.clone();
+        for c in &mut curves {
+            if let Some((_, g)) = opened.curves.iter().find(|(h, _)| *h == c.handle) {
+                c.geometry = g.placed(&placement);
             }
-            for e in &mut edges {
-                e.geometry = e.geometry.placed(&placement);
-                e.curve = e.curve.placed(&placement);
+        }
+        for e in &mut edges {
+            if let Some((_, g, curve)) = opened.edges.iter().find(|(h, ..)| *h == e.handle) {
+                e.geometry = g.placed(&placement);
+                e.curve = curve.placed(&placement);
             }
-            for (a, b) in &mut axis_lines {
-                *a = placement.map(*a);
-                *b = placement.map(*b);
-            }
-            if !geometry_is_finite(&curves, &edges, &axis_lines) {
-                return Err(too_large());
-            }
+        }
+        let axis_lines: Vec<(Point2, Point2)> = opened
+            .axis_lines
+            .iter()
+            .map(|(a, b)| (placement.map(*a), placement.map(*b)))
+            .collect();
+        if !geometry_is_finite(&curves, &edges, &axis_lines) {
+            return Err(too_large());
+        }
+        {
             let v = self.view_mut(id)?;
             v.curves = curves;
             v.edges = edges;
             v.axis_lines = axis_lines;
             v.effective_scale = effective;
             v.opened.get_or_insert_with(|| Box::new(opened));
-        } else if !factor.is_finite() {
-            return Err(too_large());
         }
         self.refresh_automatic_center_marks(id)?;
         let children: Vec<ViewId> = self
