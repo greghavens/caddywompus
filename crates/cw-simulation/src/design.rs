@@ -24,6 +24,7 @@ pub struct DesignSolid {
 }
 
 /// An occurrence and the native body whose entity order it preserves.
+#[derive(Debug)]
 pub struct DesignInstance<'a> {
     /// Geometry in setup coordinates.
     pub solid: DesignSolid,
@@ -632,6 +633,63 @@ mod tests {
         assert_eq!(undone.faces, first.faces);
         assert_eq!(undone.edges, first.edges);
         assert_eq!(undone.vertices, first.vertices);
+    }
+
+    #[test]
+    fn occurrence_rotation_and_legacy_fallback_identity_follow_the_source() {
+        let mut sim = Simulations::new();
+        let before = sim
+            .attach_design(vec![block("solid-0", 0.), block("solid-1", 3.)])
+            .unwrap();
+        sim.registry.names.clear();
+        let first = block("key-a", 0.);
+        let second = block("key-b", 3.);
+        let (migrated, _) = sim
+            .attach_instances(vec![
+                DesignInstance {
+                    solid: first,
+                    source: None,
+                    legacy_key: Some("solid-0".into()),
+                },
+                DesignInstance {
+                    solid: second,
+                    source: None,
+                    legacy_key: Some("solid-1".into()),
+                },
+            ])
+            .unwrap();
+        assert_eq!(migrated[1].faces, before[1].faces);
+        let mut sim = crate::persist::load(&crate::persist::save(&sim)).unwrap();
+        let native = block("key-b", 3.);
+        let mut second = block("key-b", 3.);
+        let rotate = cw_math::Matrix4::rotation_about_axis(0.73, Vector3::new(1., 2., 3.));
+        TemporaryBRepManager::get()
+            .transform(Some(&mut second.body), Some(rotate))
+            .unwrap();
+        second.revision = 128;
+        let (placed, _) = sim
+            .attach_instances(vec![DesignInstance {
+                solid: second,
+                source: Some(&native.body),
+                legacy_key: Some("solid-0".into()),
+            }])
+            .unwrap();
+        assert_eq!(placed[0].faces, before[1].faces);
+        assert_eq!(placed[0].edges, before[1].edges);
+        assert_eq!(placed[0].vertices, before[1].vertices);
+        assert!(!sim.registry.contains(&before[0].faces[0]));
+    }
+
+    #[test]
+    fn selection_table_rejects_duplicate_or_out_of_range_ids() {
+        let mut sim = Simulations::new();
+        let body = sim.attach_design(vec![block("plate", 0.)]).unwrap()[0].body;
+        let names = sim.registry.names.get_mut(&body).unwrap();
+        names.entries[1].id = names.entries[0].id;
+        assert!(crate::persist::load(&crate::persist::save(&sim)).is_err());
+        let names = sim.registry.names.get_mut(&body).unwrap();
+        names.entries[1].id = names.next;
+        assert!(crate::persist::load(&crate::persist::save(&sim)).is_err());
     }
 
     #[test]
