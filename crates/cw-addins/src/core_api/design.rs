@@ -450,6 +450,25 @@ fn parameters() -> Vec<ClassDef> {
             "cw::core::ValueInput",
             Some(BASE),
             vec![
+                prop("realValue", "float", |o| {
+                    let Input(ValueInput::Real(v)) = downcast::<Input>(o, "ValueInput")? else {
+                        return Ok(ApiValue::None);
+                    };
+                    Ok(ApiValue::Float(*v))
+                }),
+                prop("stringValue", "str", |o| {
+                    let Input(ValueInput::Expression(v)) = downcast::<Input>(o, "ValueInput")?
+                    else {
+                        return Ok(ApiValue::None);
+                    };
+                    Ok(ApiValue::Str(v.clone()))
+                }),
+                prop("booleanValue", "bool", |o| {
+                    let Input(ValueInput::Boolean(v)) = downcast::<Input>(o, "ValueInput")? else {
+                        return Ok(ApiValue::None);
+                    };
+                    Ok(ApiValue::Bool(*v))
+                }),
                 static_fn(
                     "createByReal",
                     vec![Param::new("value", ParamType::Float)],

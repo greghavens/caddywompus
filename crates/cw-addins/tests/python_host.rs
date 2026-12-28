@@ -522,6 +522,24 @@ reset=moves.add(ms)
 assert abs(reset.definition.transform.translation.y+4)<1.e-6
 assert abs(tool.boundingBox.minPoint.y+0.5)<1.e-6 and abs(tool.boundingBox.minPoint.z)<1.e-6
 assert moves.count == 4 and inside.bRepBodies.count==3
+scales=inside.features.scaleFeatures
+spec=scales.createInput(moving, drawing.originPoint,vi(2))
+assert spec.isUniform and spec.inputEntities.item(0)==tool and spec.point==drawing.originPoint
+uniform=scales.add(spec)
+assert uniform.bodies.item(0)==tool and uniform.inputEntities.item(0)==tool
+assert uniform.isUniform and abs(uniform.scaleFactor.value-2)<1e-6
+assert uniform.point==drawing.originPoint and abs(tool.volume-6*math.pi)<1e-5
+uniform.scaleFactor.expression="1"
+assert abs(tool.volume-0.75*math.pi)<1e-6
+assert spec.setToNonUniform(vi(2),vi(2),vi(3))
+assert not spec.isUniform and abs(spec.zScale.realValue-3)<1e-6
+axes=scales.add(spec)
+assert not axes.isUniform and axes.scaleFactor is None
+assert abs(axes.yScale.value-2)<1e-6 and abs(tool.boundingBox.maxPoint.z-9)<1e-6
+assert abs(tool.volume-9*math.pi)<1e-5
+for par in (axes.xScale,axes.yScale,axes.zScale):
+    par.expression="1"
+assert scales.count==2 and abs(tool.volume-0.75*math.pi)<1e-6
 design.activateRootComponent()
 REC['app_repr'] = repr(app)
 REC['object_type'] = app.objectType

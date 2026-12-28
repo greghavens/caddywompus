@@ -41,19 +41,19 @@ fn request(o: &ObjRef) -> BindingResult<&Request> {
     downcast(o, INPUT)
 }
 
-fn selected(o: &ObjRef) -> BindingResult<Vec<BodyKey>> {
+pub(super) fn selected(o: &ObjRef) -> BindingResult<Vec<BodyKey>> {
     let objects = downcast::<ObjectCollectionObject>(o, OBJECT_COLLECTION)?.items();
     if objects.is_empty() {
         return Err(BindingError::Runtime("select one or more solids".into()));
     }
     objects.iter().map(combine::body).collect()
 }
-fn inputs(o: &ObjRef) -> BindingResult<ApiValue> {
+pub(super) fn inputs(o: &ObjRef) -> BindingResult<ApiValue> {
     if let Some(r) = o.downcast::<Request>() {
         return Ok(ApiValue::Object(r.entities.borrow().clone()));
     }
     on(o, |d, s| {
-        let k = s.entry().expect("move feature");
+        let k = s.entry().expect("body feature");
         let refs = d
             .feature_input_bodies(k)?
             .into_iter()

@@ -9,6 +9,7 @@ mod motion;
 mod paths;
 mod planes;
 mod revolve;
+mod scale;
 mod split;
 use crate::core_api::geometry::{Geometry, arg, wrap};
 use crate::dispatch::VectorValue;
@@ -46,6 +47,8 @@ pub(super) enum Item {
     Hole(EntryKey),
     Moves(ComponentKey),
     Move(EntryKey),
+    Scales(ComponentKey),
+    Scale(EntryKey),
     Splits(ComponentKey),
     Split(EntryKey),
     Combines(ComponentKey),
@@ -77,8 +80,8 @@ const EXTRUDE: &str = "cw::fusion::ExtrudeFeature";
 impl Item {
     fn entry(self) -> Option<EntryKey> {
         match self {
-            Sketch(k) | Move(k) | Split(k) | Combine(k) | Hole(k) | Revolve(k) | Extrude(k)
-            | Pipe(k) | Sweep(k) | Loft(k) => Some(k),
+            Sketch(k) | Move(k) | Scale(k) | Split(k) | Combine(k) | Hole(k) | Revolve(k)
+            | Extrude(k) | Pipe(k) | Sweep(k) | Loft(k) => Some(k),
             _ => None,
         }
     }
@@ -121,6 +124,8 @@ impl Item {
             Hole(_) => holes::FEATURE,
             Moves(_) => motion::MOVE_LIST,
             Move(_) => motion::MOVE,
+            Scales(_) => scale::SCALE_LIST,
+            Scale(_) => scale::SCALE,
             Splits(_) => split::LIST,
             Split(_) => split::FEATURE,
             Combines(_) => combine::COMBINES,
@@ -144,6 +149,7 @@ impl Item {
             | Lofts(k)
             | Holes(k)
             | Moves(k)
+            | Scales(k)
             | Splits(k)
             | Combines(k)
             | Revolves(k)
@@ -163,6 +169,7 @@ impl Item {
             | Profiles(k)
             | Hole(k)
             | Move(k)
+            | Scale(k)
             | Split(k)
             | Combine(k)
             | Revolve(k)
@@ -218,10 +225,11 @@ fn objects(d: &Design, s: Item) -> DesignResult<Vec<Item>> {
             .filter(|&k| matches!(d.entry_kind(k), Some(EntryKind::Sketch)))
             .map(Sketch)
             .collect(),
-        Moves(c) | Splits(c) | Combines(c) | Holes(c) | Revolves(c) | Extrudes(c) | Lofts(c)
-        | Pipes(c) | Sweeps(c) => {
+        Moves(c) | Scales(c) | Splits(c) | Combines(c) | Holes(c) | Revolves(c) | Extrudes(c)
+        | Lofts(c) | Pipes(c) | Sweeps(c) => {
             let (class, wrap): (cw_features::FeatureClass, fn(EntryKey) -> Item) = match s {
                 Moves(_) => (cw_features::FeatureClass::Move, Move),
+                Scales(_) => (cw_features::FeatureClass::Scale, Scale),
                 Splits(_) => (cw_features::FeatureClass::SplitBody, Split),
                 Combines(_) => (cw_features::FeatureClass::Combine, Combine),
                 Holes(_) => (cw_features::FeatureClass::Hole, Hole),
@@ -863,6 +871,7 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
     classes.extend(holes::classes());
     classes.extend(combine::classes());
     classes.extend(split::classes());
+    classes.extend(scale::classes());
     classes.extend(motion::classes());
     classes.extend(revolve::classes());
     classes.extend(paths::classes());
@@ -992,6 +1001,12 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
                     on(o, |d, s| {
                         let Features(c) = s else { unreachable!() };
                         Ok(item(d, Moves(c)))
+                    })
+                }),
+                prop("scaleFeatures", "cw.fusion.ScaleFeatures", |o| {
+                    on(o, |d, s| {
+                        let Features(c) = s else { unreachable!() };
+                        Ok(item(d, Scales(c)))
                     })
                 }),
                 prop("splitBodyFeatures", "cw.fusion.SplitBodyFeatures", |o| {
