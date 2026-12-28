@@ -7,6 +7,7 @@
 //! [`DesignModel`] seam: model revisions drive validity, bounding boxes give the stock, and
 //! curve selections resolve to contours when a toolpath is generated.
 
+mod archive;
 use std::collections::BTreeMap;
 
 use cw_math::{BoundingBox3, Point3};

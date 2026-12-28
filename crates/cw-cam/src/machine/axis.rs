@@ -11,7 +11,7 @@ pub const SNAP_FULL_TURN_TOLERANCE: f64 = 3.5e-5;
 pub const SNAP_BOUND_TOLERANCE: f64 = 8.709e-6;
 
 /// Rotation preference.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Preference {
     /// No preference (internal 0, reported 0).
     #[default]
@@ -46,7 +46,7 @@ impl Preference {
 }
 
 /// Reset mode of a rotary axis.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ResetMode {
     /// Never reset.
     #[default]
