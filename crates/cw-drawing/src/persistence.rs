@@ -36,6 +36,8 @@ pub enum FileKind {
 #[derive(Debug, Serialize, Deserialize)]
 struct ModelInfo {
     name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_key: Option<String>,
     configuration: Option<String>,
     revision: u64,
 }
@@ -94,7 +96,11 @@ impl Drawing {
                 .reference
                 .as_ref()
                 .map(|r| ModelInfo {
-                    name: r.model.name(),
+                    name: self
+                        .model_link
+                        .as_ref()
+                        .map_or_else(|| r.model.name(), |(_, name)| name.clone()),
+                    source_key: self.model_source_key().map(str::to_owned),
                     configuration: r.configuration.clone(),
                     revision: r.revision,
                 })
@@ -103,6 +109,7 @@ impl Drawing {
                         .as_ref()
                         .map(|(name, configuration, revision)| ModelInfo {
                             name: name.clone(),
+                            source_key: self.model_source_key().map(str::to_owned),
                             configuration: configuration.clone(),
                             revision: *revision,
                         })
@@ -144,7 +151,10 @@ impl Drawing {
         d.automation = file.automation;
         d.next_id = file.next_id;
         d.presentation = file.presentation;
-        d.stored_model = file.model.map(|m| (m.name, m.configuration, m.revision));
+        if let Some(m) = file.model {
+            d.model_link = m.source_key.map(|key| (key, m.name.clone()));
+            d.stored_model = Some((m.name, m.configuration, m.revision));
+        }
         if d.sheets.is_empty() || d.sheet(d.active).is_err() {
             return Err(io_error("read"));
         }
@@ -168,6 +178,21 @@ impl Drawing {
     pub fn open(path: &Path) -> DrawingResult<(Drawing, FileKind)> {
         let bytes = std::fs::read(path).map_err(|_| io_error("read"))?;
         Self::from_bytes(&bytes)
+    }
+
+    /// The local host's persistent identifier for the referenced model.
+    #[must_use]
+    pub fn model_source_key(&self) -> Option<&str> {
+        self.model_link.as_ref().map(|(key, _)| key.as_str())
+    }
+
+    /// Record the source after creation or Save As without changing view geometry
+    /// or advancing the revision that was last projected.
+    pub fn set_model_source(&mut self, key: &str, name: &str) {
+        self.model_link = Some((key.to_owned(), name.to_owned()));
+        if let Some((stored, _, _)) = &mut self.stored_model {
+            name.clone_into(stored);
+        }
     }
 
     /// The design name, configuration and revision recorded in an opened file.

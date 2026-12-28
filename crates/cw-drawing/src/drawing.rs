@@ -302,6 +302,8 @@ pub struct Drawing {
     pub(crate) next_id: u64,
     /// Design name, configuration and revision recorded in an opened file.
     pub(crate) stored_model: Option<(String, Option<String>, u64)>,
+    /// Persistent source key and display name, independent of the projected snapshot.
+    pub(crate) model_link: Option<(String, String)>,
     /// Sketch symbol definitions.
     pub(crate) sketch_symbols: Vec<crate::sketch::SketchSymbol>,
     /// Counter behind default sketch names; it only grows, so numbers are never reused.
@@ -361,6 +363,7 @@ impl Drawing {
             export_restricted: false,
             next_id: 1,
             stored_model: None,
+            model_link: None,
             sketch_symbols: Vec::new(),
             sketch_counter: 0,
             automation: crate::preferences::AutomationPreferences::default(),
@@ -470,6 +473,8 @@ impl Drawing {
 
     /// Binds the design this drawing documents.
     pub fn set_model_reference(&mut self, model: ModelRef, configuration: Option<String>) {
+        self.model_link = None;
+        self.stored_model = None;
         let revision = model.revision();
         self.reference = Some(ModelReference {
             model,
