@@ -1478,6 +1478,24 @@ impl Shell {
                 }
             }
             _ => {
+                // a view placed from a design changed since the drawing read it asks to Get
+                // Latest first
+                if matches!(
+                    id,
+                    "FusionDrawingViewBaseCommand" | "FusionDrawingViewPerspectiveCommand"
+                ) {
+                    match self
+                        .app
+                        .prepare_view_placement(&mut crate::shell::DesktopPrompter)
+                    {
+                        Ok(true) => {}
+                        Ok(false) => return true,
+                        Err(e) => {
+                            self.report_result::<()>("Drawing", Err(e));
+                            return true;
+                        }
+                    }
+                }
                 let Some(p) = self
                     .app
                     .documents
@@ -2540,6 +2558,66 @@ mod tests {
     }
 
     #[test]
+    fn placing_a_view_from_a_changed_design_asks_to_get_latest_first() {
+        struct Answer(Option<bool>, usize);
+        impl crate::documents::Prompter for Answer {
+            fn save_changes(&mut self, _: &str) -> crate::documents::SaveChoice {
+                crate::documents::SaveChoice::DontSave
+            }
+            fn save_path(&mut self, _: &str) -> Option<std::path::PathBuf> {
+                None
+            }
+            fn get_latest_for_view_placement(&mut self) -> bool {
+                self.1 += 1;
+                self.0.expect("not asked when the design is unchanged")
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = crate::app::Application::start(None);
+        let source = app.documents.active_id().unwrap();
+        let add = |app: &mut crate::app::Application, size: &str| {
+            app.documents
+                .get_mut(source)
+                .unwrap()
+                .design_mut()
+                .add_primitive(
+                    PrimitiveShape::Box,
+                    SketchPlane::XY,
+                    &[size, "22 mm", "11 mm"],
+                    3,
+                )
+                .unwrap();
+        };
+        add(&mut app, "37 mm");
+        app.save_as(source, &dir.path().join("Part.c3d"), "")
+            .unwrap();
+        let sheet = app.drawing_from_design().unwrap();
+        // the design as the drawing shows it: placed without a question
+        assert!(app.prepare_view_placement(&mut Answer(None, 0)).unwrap());
+        let file = dir.path().join("Part.f2d");
+        app.save_as(sheet, &file, "").unwrap();
+        app.close(sheet, &mut Answer(None, 0)).unwrap();
+        add(&mut app, "60 mm");
+        app.open(&file).unwrap();
+        // Cancel: nothing is placed and the drawing still shows the older design
+        let mut no = Answer(Some(false), 0);
+        assert!(!app.prepare_view_placement(&mut no).unwrap());
+        assert_eq!(no.1, 1);
+        assert!(product(&mut app).drawing.model_reference().is_none());
+        // OK: Get Latest runs, then the view is placed
+        let mut yes = Answer(Some(true), 0);
+        assert!(app.prepare_view_placement(&mut yes).unwrap());
+        assert_eq!(yes.1, 1);
+        let p = product(&mut app);
+        assert!(p.drawing.model_reference().is_some());
+        assert_eq!(p.label(true).as_deref(), Some("Get latest"));
+        p.command("FusionDrawingViewBaseCommand").unwrap().unwrap();
+        p.place(Point2::new(60., 60.)).unwrap();
+        // and asks no more
+        assert!(app.prepare_view_placement(&mut Answer(None, 0)).unwrap());
+    }
+
+    #[test]
     fn a_scale_too_large_to_draw_marks_the_field_and_leaves_the_view() {
         use cw_drawing::enums::ViewTypes;
         let mut app = box_drawing();
@@ -2626,6 +2704,24 @@ mod tests {
             .position(|e| e.as_deref() == Some("100:1"))
             .unwrap();
         assert!(menu[after + 1].is_some());
+
+        // the document's own option decides, not the standard: an ISO drawing whose
+        // option reads ANSI gets the ANSI menu, and an ASME one set to ISO does not
+        let mut iso_ansi = iso.clone();
+        iso_ansi
+            .document_settings_mut()
+            .set_annotation_format("ANSI");
+        assert!(ansi_annotations(&iso_ansi));
+        let mut asme_iso = asme.clone();
+        asme_iso
+            .document_settings_mut()
+            .set_annotation_format("ISO");
+        assert!(!ansi_annotations(&asme_iso));
+        // the comparison is exact, as the reference's is
+        asme_iso
+            .document_settings_mut()
+            .set_annotation_format("ansi");
+        assert!(!ansi_annotations(&asme_iso));
     }
 
     #[test]
