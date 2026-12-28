@@ -201,6 +201,7 @@ mod tests {
         std::fs::write(&file, archive).unwrap();
         docs.save(id, "study").unwrap();
         assert!(!docs.active().unwrap().is_modified());
+        drop(docs);
         assert!(
             Document::open_version(&path, 1)
                 .unwrap()
