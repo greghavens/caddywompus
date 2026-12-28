@@ -427,6 +427,66 @@ mod tests {
     }
 
     #[test]
+    fn selection_follows_geometry_through_reordering_and_expires_on_replacement() {
+        use crate::enums::HealthStatuses;
+        use crate::reference::{EntityKind, EntityRef, resolve_health};
+
+        let mut sim = Simulations::new();
+        let initial = sim
+            .attach_design(vec![block("plate", 0.)])
+            .unwrap()
+            .remove(0);
+        let mut sim = crate::persist::load(&crate::persist::save(&sim)).unwrap();
+        let mut changed = block("plate", 0.);
+        changed.revision = 1;
+        changed.body.topology_mut().parts_mut().shells[0]
+            .faces
+            .swap(0, 1);
+        let reordered = sim.attach_design(vec![changed]).unwrap().remove(0);
+        assert_eq!(reordered.faces[1], initial.faces[0]);
+        assert_eq!(reordered.faces[0], initial.faces[1]);
+        assert_eq!(reordered.edges, initial.edges);
+        assert_eq!(reordered.vertices, initial.vertices);
+        let moved = sim
+            .attach_design(vec![block("plate", 3.)])
+            .unwrap()
+            .remove(0);
+        assert_eq!(moved.faces, initial.faces);
+        assert!(!sim.entities().contains(&EntityRef::entity(
+            initial.body,
+            initial.faces[0].entity,
+            EntityKind::Edge
+        )));
+
+        let mut replacement = block("plate", 0.);
+        replacement.body = TemporaryBRepManager::get()
+            .create_sphere(Point3::new(0., 0., 0.), 1.)
+            .unwrap();
+        replacement.revision = 2;
+        let sphere = sim.attach_design(vec![replacement]).unwrap().remove(0);
+        assert_eq!(sphere.body, initial.body);
+        assert_eq!(
+            resolve_health(&initial.faces, sim.entities()),
+            HealthStatuses::InvalidHealthStatus
+        );
+        assert_eq!(
+            resolve_health(&initial.edges, sim.entities()),
+            HealthStatuses::InvalidHealthStatus
+        );
+        assert_eq!(
+            resolve_health(&initial.vertices, sim.entities()),
+            HealthStatuses::InvalidHealthStatus
+        );
+        let mut sim = crate::persist::load(&crate::persist::save(&sim)).unwrap();
+        let rebuilt = sim
+            .attach_design(vec![block("plate", 0.)])
+            .unwrap()
+            .remove(0);
+        assert_ne!(rebuilt.faces[0], initial.faces[0]);
+        assert!(!sim.entities().contains(&sphere.faces[0]));
+    }
+
+    #[test]
     fn body_order_deletion_and_undo_keep_the_original_selection() {
         let mut sim = Simulations::new();
         let initial = sim
