@@ -1276,6 +1276,7 @@ fn decode_point_mass(r: &mut Reader) -> Result<PointMass, SimError> {
         entities: r.entity_refs()?,
         bodies: r.entity_refs()?,
         mass: r.f64()?,
+        computed: Default::default(),
         is_mass_overridden: r.boolean()?,
         hide_source_bodies: r.boolean()?,
         position_type: r.enum_value("PointMassPositionTypes", PointMassPositionTypes::from_api)?,

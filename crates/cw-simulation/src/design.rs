@@ -93,6 +93,11 @@ impl Simulations {
         for s in &mut self.studies {
             if !s.is_deleted() {
                 s.material_assignments_mut().sync(&self.registry);
+                if let Some(masses) = s.point_masses_mut() {
+                    for mass in masses.items_mut() {
+                        mass.refresh(&self.registry);
+                    }
+                }
                 if changed {
                     invalidate(s);
                 }
@@ -286,6 +291,51 @@ mod tests {
                 4.0e6,
             )),
         }
+    }
+
+    #[test]
+    fn automatic_mass_tracks_placed_solids_and_restores_after_override() {
+        let mut sim = Simulations::new();
+        let tables = sim
+            .attach_design(vec![block("base", 0.), block("a", 2.), block("b", 6.)])
+            .unwrap();
+        let id = sim
+            .add_design_study(StudyTypes::LinearStaticStressStudyType)
+            .unwrap()
+            .id();
+        let face = tables[0].faces[0];
+        let sources = vec![
+            crate::EntityRef::body(tables[1].body),
+            crate::EntityRef::body(tables[2].body),
+        ];
+        sim.edit_inputs(id, |s, reg| {
+            let mut request = s
+                .point_masses()
+                .unwrap()
+                .create_automatic_point_mass_input(sources, vec![face])
+                .unwrap();
+            request.measure(reg);
+            assert!((request.mass() - 0.0314).abs() < 1e-10);
+            s.add_point_mass(&request, reg)?;
+            let m = &mut s.point_masses_mut().unwrap().items_mut()[0];
+            assert_eq!(m.attachments(), &[face]);
+            assert!((m.location().x - 4.).abs() < 1e-10);
+            m.set_mass(1.)?;
+            Ok(())
+        })
+        .unwrap();
+        let mut sim = crate::persist::load(&crate::persist::save(&sim)).unwrap();
+        sim.attach_design(vec![block("base", 0.), block("a", 2.), block("b", 8.)])
+            .unwrap();
+        sim.edit_inputs(id, |s, _| {
+            let m = &mut s.point_masses_mut().unwrap().items_mut()[0];
+            assert!((m.location().x - 5.).abs() < 1e-10);
+            assert_eq!(m.mass()?, 1.);
+            m.set_is_mass_overridden(false)?;
+            assert!((m.mass()? - 0.0314).abs() < 1e-10);
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]

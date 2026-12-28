@@ -12,10 +12,8 @@
 //! * Default names are the kind word plus the collection's running number for
 //!   that kind (`AutomaticPointMass1`, `ManualPointMass2`, ...), the same
 //!   convention as the load and connector names.
-//! * The registry carries no mass or density data, so an automatic point mass's
-//!   "computed mass" is 0.0 and its `location` (the combined center of gravity)
-//!   is the zero vector; setting an explicit mass works as documented and makes
-//!   the mass overridden.
+//! * Design-backed source solids contribute their integrated mass and first
+//!   moment. A bare selection registry can only supply an explicit mass.
 //! * Components do not exist in the port registry; the automatic source list
 //!   accepts bodies only (a `Component` would be the other accepted source).
 //! * The collection's browser visibility defaults to visible (no default is
@@ -29,7 +27,7 @@
 
 use std::collections::BTreeMap;
 
-use cw_math::Vector3;
+use cw_math::{Point3, Vector3};
 
 use crate::constraints::OwnerId;
 use crate::enums::{HealthStatuses, LoadTypes, PointMassPositionTypes, PointMassTypes, StudyTypes};
@@ -92,7 +90,46 @@ pub struct PointMassInput {
     offset: Vector3,
 }
 
+fn properties(bodies: &[EntityRef], registry: &EntityRegistry) -> (f64, Vector3) {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut mass = 0.;
+    let mut moment = Vector3::ZERO;
+    for source in bodies {
+        if !seen.insert(source.body) {
+            continue;
+        }
+        let (Some(geometry), Some(material)) = (
+            registry.geometry(source.body),
+            registry.design_material(source.body),
+        ) else {
+            return (0., Vector3::ZERO);
+        };
+        let Ok(props) = geometry.brep.mass_properties(1e-6) else {
+            return (0., Vector3::ZERO);
+        };
+        let kg = props.volume * material.density();
+        if !valid_mass(kg) {
+            return (0., Vector3::ZERO);
+        }
+        mass += kg;
+        moment = moment + (props.centroid - Point3::ORIGIN) * kg;
+    }
+    if valid_mass(mass) {
+        (mass, moment * (1. / mass))
+    } else {
+        (0., Vector3::ZERO)
+    }
+}
+
 impl PointMassInput {
+    /// Update the inferred mass after selecting a different set of sources.
+    pub fn measure(&mut self, registry: &EntityRegistry) {
+        if self.kind == PointMassTypes::AutomaticPointMassType && !self.is_mass_overridden {
+            self.mass = properties(&self.bodies, registry).0;
+            self.has_mass = valid_mass(self.mass);
+        }
+    }
+
     /// An input of the given kind stamped with `owner`; the [`PointMasses`]
     /// factories fill in the per-kind properties. The position type defaults
     /// to Absolute and the offset to the zero vector.
@@ -253,8 +290,10 @@ pub struct PointMass {
     /// The source bodies or components.
     pub(crate) bodies: Vec<EntityRef>,
     /// The mass (kg): the explicit value when overridden, otherwise the
-    /// auto-calculated mass (0.0 in the port — no mass or density data).
+    /// auto-calculated mass.
     pub(crate) mass: f64,
+    /// Derived from the attached design and rebuilt on document attachment.
+    pub(crate) computed: (f64, Vector3),
     pub(crate) is_mass_overridden: bool,
     pub(crate) hide_source_bodies: bool,
     // Manual members.
@@ -394,7 +433,271 @@ impl PointMass {
     /// (the source-kind and ownership rules are `add` rules).
     pub fn set_bodies(&mut self, bodies: Vec<EntityRef>) -> Result<bool, SimError> {
         self.not_deleted()?;
+        let attachments = self.attachments().to_vec();
+        self.entities = bodies.clone();
+        self.entities.extend(attachments);
         self.bodies = bodies;
+        self.computed = (0., Vector3::ZERO);
+        Ok(true)
+    }
+
+    /// Center of gravity of the source solids in model coordinates (cm).
+    #[must_use]
+    pub const fn location(&self) -> Vector3 {
+        self.computed.1
+    }
+
+    /// Geometry receiving the mass, excluding its source solids.
+    #[must_use]
+    pub fn attachments(&self) -> &[EntityRef] {
+        self.entities
+            .strip_prefix(self.bodies.as_slice())
+            .unwrap_or(&self.entities)
+    }
+
+    /// Rebuild derived values when design geometry or material changes.
+    pub fn refresh(&mut self, registry: &EntityRegistry) {
+        if self.kind == PointMassTypes::AutomaticPointMassType && !self.deleted {
+            self.computed = properties(&self.bodies, registry);
+            if !self.is_mass_overridden {
+                self.mass = self.computed.0;
+            }
+        }
+    }
+
+    /// `isMassOverridden` (automatic): when true, `mass` must also be set;
+    /// validated at `add`.
+    #[must_use]
+    pub const fn is_mass_overridden(&self) -> bool {
+        self.is_mass_overridden
+    }
+
+    /// `isMassOverridden` set.
+    pub const fn set_is_mass_overridden(&mut self, overridden: bool) {
+        self.is_mass_overridden = overridden;
+    }
+
+    /// `hideSourceBodies` (automatic).
+    #[must_use]
+    pub const fn hide_source_bodies(&self) -> bool {
+        self.hide_source_bodies
+    }
+
+    /// `hideSourceBodies` set.
+    pub const fn set_hide_source_bodies(&mut self, hide: bool) {
+        self.hide_source_bodies = hide;
+    }
+
+    /// `positionType` (manual): defaults to `AbsolutePointMassPositionType`.
+    #[must_use]
+    pub const fn position_type(&self) -> PointMassPositionTypes {
+        self.position_type
+    }
+
+    /// `positionType` set; no validation at input time (Reference without a
+    /// reference fails at `add`).
+    pub const fn set_position_type(&mut self, position_type: PointMassPositionTypes) {
+        self.position_type = position_type;
+    }
+
+    /// `reference` (manual): used when the position type is Reference; a new
+    /// manual point mass reads null.
+    #[must_use]
+    pub const fn reference(&self) -> Option<EntityRef> {
+        self.reference
+    }
+
+    /// `reference` set.
+    pub const fn set_reference(&mut self, reference: Option<EntityRef>) {
+        self.reference = reference;
+    }
+
+    /// `offset` (`Vector3D`, cm): measured from the world origin for Absolute
+    /// and from the reference for Reference; defaults to (0, 0, 0).
+    #[must_use]
+    pub const fn offset(&self) -> Vector3 {
+        self.offset
+    }
+
+    /// `offset` set; non-finite components fail at `add` (the spec's "rejects
+    /// null" has no path: `Vector3` is a value).
+    pub const fn set_offset(&mut self, offset: Vector3) {
+        self.offset = offset;
+    }
+}
+
+// -- PointMass (§11.3) -------------------------------------------------------------
+
+/// A point mass: automatic or manual, discriminated by
+/// [`PointMass::point_mass_type`] (the port models the `PointMass` base and
+/// its two subclasses as one type).
+///
+/// The automatic members are inert on a manual point mass and the manual
+/// members inert on an automatic one.
+#[derive(Debug, Clone)]
+pub struct PointMass {
+    pub(crate) kind: PointMassTypes,
+    pub(crate) name: String,
+    pub(crate) suppressed: bool,
+    pub(crate) visible: bool,
+    pub(crate) deleted: bool,
+    /// The entity set: for a manual point mass the validated faces, edges and
+    /// vertices; for an automatic one the union of the source bodies and the
+    /// entity list (the base rule "whole bodies are rejected" does not
+    /// restrict automatic point masses, §11.3).
+    pub(crate) entities: Vec<EntityRef>,
+    // Automatic members.
+    /// The source bodies or components.
+    pub(crate) bodies: Vec<EntityRef>,
+    /// The mass (kg): the explicit value when overridden, otherwise the
+    /// auto-calculated mass.
+    pub(crate) mass: f64,
+    /// Derived from the attached design and rebuilt on document attachment.
+    pub(crate) computed: (f64, Vector3),
+    pub(crate) is_mass_overridden: bool,
+    pub(crate) hide_source_bodies: bool,
+    // Manual members.
+    pub(crate) position_type: PointMassPositionTypes,
+    pub(crate) reference: Option<EntityRef>,
+    pub(crate) offset: Vector3,
+}
+
+impl PointMass {
+    /// `type`: `AutomaticPointMassType` or `ManualPointMassType`.
+    #[must_use]
+    pub const fn point_mass_type(&self) -> PointMassTypes {
+        self.kind
+    }
+
+    /// `name`: **fails with code 4 on a stale handle** after [`delete_me`]
+    /// (§11); renames read back verbatim.
+    pub fn name(&self) -> Result<&str, SimError> {
+        self.not_deleted()?;
+        Ok(&self.name)
+    }
+
+    /// `name` set: an empty name fails with code 3 (the shared name rule of
+    /// §1.2); a deleted point mass fails with code 4.
+    pub fn set_name(&mut self, name: &str) -> Result<bool, SimError> {
+        self.not_deleted()?;
+        if name.is_empty() {
+            return Err(bad_api("the point mass name is empty"));
+        }
+        self.name = name.to_string();
+        Ok(true)
+    }
+
+    /// `isSuppressed`: a suppressed point mass is left out of solving and
+    /// reports `ExcludedHealthStatus`.
+    #[must_use]
+    pub const fn is_suppressed(&self) -> bool {
+        self.suppressed
+    }
+
+    /// `isSuppressed` set; no point mass kind is documented as unsupported for
+    /// suppression, so the port returns true.
+    pub fn set_suppressed(&mut self, suppressed: bool) -> Result<bool, SimError> {
+        self.not_deleted()?;
+        self.suppressed = suppressed;
+        Ok(true)
+    }
+
+    /// `isVisible`.
+    #[must_use]
+    pub const fn is_visible(&self) -> bool {
+        self.visible
+    }
+
+    /// `isVisible` set; a deleted point mass fails with code 4.
+    pub fn set_visible(&mut self, visible: bool) -> Result<bool, SimError> {
+        self.not_deleted()?;
+        self.visible = visible;
+        Ok(true)
+    }
+
+    /// `entities` (§11.3): the entity set — for a manual point mass the
+    /// faces, edges and vertices it was created with (whole bodies are
+    /// rejected); for an automatic one the union of the source bodies and the
+    /// entity list.
+    #[must_use]
+    pub fn entities(&self) -> &[EntityRef] {
+        &self.entities
+    }
+
+    /// `mass` (kg): **fails with code 4 on a stale handle** after
+    /// [`delete_me`] (§11).
+    pub fn mass(&self) -> Result<f64, SimError> {
+        self.not_deleted()?;
+        Ok(self.mass)
+    }
+
+    /// `mass` set: the value must be finite and greater than zero (0, -1,
+    /// NaN and +inf fail with code 3); setting it on an automatic point mass
+    /// also makes [`is_mass_overridden`](Self::is_mass_overridden) true
+    /// (§11.3).
+    pub fn set_mass(&mut self, mass: f64) -> Result<bool, SimError> {
+        self.not_deleted()?;
+        if !valid_mass(mass) {
+            return Err(bad_api("the mass must be finite and greater than zero"));
+        }
+        self.mass = mass;
+        if self.kind == PointMassTypes::AutomaticPointMassType {
+            self.is_mass_overridden = true;
+        }
+        Ok(true)
+    }
+
+    /// `healthStatus`: recomputed on every query, not only while the
+    /// workspace is active (§11.3) — suppressed reports `ExcludedHealthStatus`,
+    /// otherwise the re-resolution of the entity set.
+    #[must_use]
+    pub fn health_status(&self, registry: &EntityRegistry) -> HealthStatuses {
+        object_health(&self.entities, registry, self.suppressed)
+    }
+
+    /// Whether the API object is still alive (§11: any call on a deleted
+    /// object fails with code 4).
+    #[must_use]
+    pub const fn is_valid(&self) -> bool {
+        !self.deleted
+    }
+
+    /// `deleteMe()`: after deletion, `mass`, `name` and `deleteMe` on the
+    /// stale handle fail with code 4 (§11).
+    pub fn delete_me(&mut self) -> Result<bool, SimError> {
+        self.not_deleted()?;
+        self.deleted = true;
+        Ok(true)
+    }
+
+    fn not_deleted(&self) -> Result<(), SimError> {
+        if self.deleted {
+            Err(SimError::new(
+                ErrorCode::UnderlyingObjectDeleted,
+                "the point mass has been deleted",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    // -- automatic members (§11.3) ---------------------------------------------
+
+    /// `bodies` (automatic): the source bodies or components.
+    #[must_use]
+    pub fn bodies(&self) -> &[EntityRef] {
+        &self.bodies
+    }
+
+    /// `bodies` set; no validation beyond the deleted object is documented
+    /// (the source-kind and ownership rules are `add` rules).
+    pub fn set_bodies(&mut self, bodies: Vec<EntityRef>) -> Result<bool, SimError> {
+        self.not_deleted()?;
+        let attachments = self.attachments().to_vec();
+        self.entities = bodies.clone();
+        self.entities.extend(attachments);
+        self.bodies = bodies;
+        self.computed = (0., Vector3::ZERO);
         Ok(true)
     }
 
@@ -415,7 +718,7 @@ impl PointMass {
 
     /// `isMassOverridden` set: setting true needs a positive finite mass
     /// (otherwise returns false); setting false restores the auto-calculated
-    /// mass (0.0 in the port) and clears the override.
+    /// mass and clears the override.
     pub fn set_is_mass_overridden(&mut self, overridden: bool) -> Result<bool, SimError> {
         self.not_deleted()?;
         if overridden {
@@ -426,7 +729,7 @@ impl PointMass {
             return Ok(true);
         }
         // Restoring the auto-calculated mass.
-        self.mass = 0.0;
+        self.mass = self.computed.0;
         self.is_mass_overridden = false;
         Ok(true)
     }
@@ -786,11 +1089,11 @@ impl PointMasses {
                 "an overridden mass must be set, finite and greater than zero",
             ));
         }
-        // The computed mass is 0.0 in the port (no mass or density data).
+        let computed = properties(input.bodies(), registry);
         let mass = if input.is_mass_overridden() {
             input.mass()
         } else {
-            0.0
+            computed.0
         };
         let mut entities = input.bodies().to_vec();
         entities.extend_from_slice(input.entities());
@@ -804,6 +1107,7 @@ impl PointMasses {
             entities,
             bodies: input.bodies().to_vec(),
             mass,
+            computed,
             is_mass_overridden: input.is_mass_overridden(),
             hide_source_bodies: input.hide_source_bodies(),
             // The position members are inert on an automatic point mass; the
@@ -879,6 +1183,7 @@ impl PointMasses {
             entities: input.entities().to_vec(),
             bodies: Vec::new(),
             mass: input.mass(),
+            computed: (0., Vector3::ZERO),
             is_mass_overridden: false,
             hide_source_bodies: false,
             position_type: input.position_type(),

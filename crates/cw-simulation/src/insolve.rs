@@ -727,9 +727,22 @@ fn body_strength(study: &Study, material: &Material, body: u32) -> f64 {
 }
 
 fn build_model(study: &Study, registry: &EntityRegistry) -> Result<Model, String> {
+    // An automatic point mass replaces its source solids. Only the selected
+    // attachment geometry participates in the distributed coupling.
+    let sources: BTreeSet<_> = study
+        .point_masses()
+        .into_iter()
+        .flat_map(|p| p.items())
+        .filter(|m| m.is_valid() && !m.is_suppressed() && m.mass().is_ok_and(|kg| kg > 0.))
+        .flat_map(|m| m.bodies().iter().map(|e| e.body))
+        .collect();
     let bodies: Vec<u32> = registry
         .bodies()
-        .filter(|&b| registry.model_of(b) == Some(study.model) && !registry.is_sheet_body(b))
+        .filter(|&b| {
+            registry.model_of(b) == Some(study.model)
+                && !registry.is_sheet_body(b)
+                && !sources.contains(&b)
+        })
         .collect();
     if bodies.is_empty() {
         return Err("the study has no bodies to mesh".to_string());
@@ -1749,7 +1762,7 @@ fn apply_point_masses(
             continue;
         }
         let entities: Vec<EntityRef> = pm
-            .entities
+            .attachments()
             .iter()
             .filter(|e| registry.contains(e))
             .copied()
@@ -1765,7 +1778,11 @@ fn apply_point_masses(
             (PointMassPositionTypes::AbsolutePointMassPositionType, _) => [0.0; 3],
             _ => centroid(b.model, &targets),
         };
-        let at = add(base, vec3(pm.offset));
+        let at = if pm.bodies().is_empty() {
+            add(base, vec3(pm.offset))
+        } else {
+            vec3(pm.location())
+        };
         let (m, _) = b.couple(&targets, at, false);
         b.case.masses.push((m, pm.mass));
         b.force(m, scale(acceleration, pm.mass));

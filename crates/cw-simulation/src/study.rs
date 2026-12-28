@@ -820,8 +820,7 @@ impl Study {
     /// # Errors
     /// Code 3 when the study type has no point masses, plus whatever
     /// [`PointMasses::add`](crate::pointmass::PointMasses::add) rejects.
-    #[allow(dead_code)] // used by the solve module's tests
-    pub(crate) fn add_point_mass(
+    pub fn add_point_mass(
         &mut self,
         input: &PointMassInput,
         registry: &EntityRegistry,
