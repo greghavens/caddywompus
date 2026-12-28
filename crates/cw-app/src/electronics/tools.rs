@@ -245,6 +245,7 @@ fn place(file: &mut EagleFile, page: usize, mode: &OptionsBar, at: Point) -> App
                         ) == coord
                     };
                     n.name == "wire" && (same("x1", "y1") || same("x2", "y2"))
+                        || n.name == "junction" && same("x", "y")
                 })
         });
         if let Some(s) = segment.take() {
@@ -319,9 +320,25 @@ fn place(file: &mut EagleFile, page: usize, mode: &OptionsBar, at: Point) -> App
 }
 
 impl Product {
+    #[cfg(test)]
     pub(super) fn put(&mut self, point: Point) -> AppResult<()> {
+        let snapped = self.cursor_point(point, self.ui.params.grid * 0.45);
+        self.place_at(snapped)
+    }
+    fn cursor_point(&mut self, point: Point, tolerance: f64) -> Point {
+        let mode = &self.ui.params;
+        if matches!(mode.tool, Tool::Net | Tool::Trace) {
+            self.ui
+                .browser
+                .refresh(&self.file, self.sheet, self.revision);
+            if let Some(pin) = self.ui.browser.snap_contact(point, tolerance) {
+                return pin;
+            }
+        }
+        mode.snapped(point)
+    }
+    fn place_at(&mut self, snapped: Point) -> AppResult<()> {
         let mode = &mut self.ui.params;
-        let snapped = mode.snapped(point);
         if mode.tool.pair() && mode.begin.is_none() {
             mode.begin = Some(snapped);
             return Ok(());
@@ -558,7 +575,8 @@ impl Product {
             }
         });
         if route {
-            self.route()?;
+            let tally = self.route()?;
+            self.ui.notice = format!("{tally} route segments");
         }
         Ok(())
     }
@@ -577,7 +595,9 @@ impl Product {
         let Some(at) = response.hover_pos() else {
             return Ok(());
         };
-        let q = self.ui.params.snapped(map.mm(at));
+        let cursor = map.mm(at);
+        let tolerance = f64::from(8. / map.scale).clamp(0.02, 2.);
+        let q = self.cursor_point(cursor, tolerance);
         self.ui.status = format!("{:.3}, {:.3} mm", q.0, q.1);
         if response.secondary_clicked() {
             self.ui.browser.cancel();
@@ -585,8 +605,12 @@ impl Product {
         if let Some((at, click)) = self.ui.browser.pointer(map, response, painter) {
             if click {
                 self.place_component(
-                    self.ui.params.snapped(at),
-                    f64::from(8. / map.scale).clamp(0.02, 2.),
+                    if self.ui.browser.placing() {
+                        self.ui.params.snapped(at)
+                    } else {
+                        at
+                    },
+                    tolerance,
                 )?;
             }
             return Ok(());
@@ -618,7 +642,7 @@ impl Product {
             }
         }
         if response.clicked() {
-            self.put(q)?;
+            self.place_at(q)?;
         }
         Ok(())
     }

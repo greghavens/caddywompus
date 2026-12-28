@@ -26,6 +26,7 @@ pub(super) struct Product {
     pub path: Option<PathBuf>,
     pub kind: DrawingKind,
     pub sheet: usize,
+    paired: Option<crate::documents::DocId>,
     pub ui: Editor,
     revision: u64,
     serial: u64,
@@ -46,6 +47,7 @@ impl Product {
             kind,
             path: None,
             sheet: 0,
+            paired: None,
             ui: Editor {
                 params: tools::OptionsBar::new(kind),
                 ..Default::default()
@@ -177,6 +179,7 @@ pub(super) struct Editor {
     zoom: f32,
     pan: Vec2,
     layers: bool,
+    layers_initialized: bool,
     pages: Vec<String>,
     status: String,
     notice: String,
@@ -208,6 +211,9 @@ impl Map {
     }
     fn view(ui: &Ui, response: &egui::Response, editor: &mut Editor) -> Self {
         let rect = response.rect;
+        if response.double_clicked() {
+            editor.frame = None;
+        }
         let (mut a, mut b) = *editor
             .frame
             .get_or_insert_with(|| Page::bounds(editor.plot.as_ref().expect("page")));
@@ -316,6 +322,16 @@ impl Product {
     fn load_page(&mut self) {
         if self.ui.plot.is_some() {
             return;
+        }
+        if !self.ui.layers_initialized {
+            self.ui.layers_initialized = true;
+            self.ui.hidden = self
+                .file
+                .layers()
+                .into_iter()
+                .filter(|e| e.attr("visible") == Some("no") || e.attr("active") == Some("no"))
+                .filter_map(|e| e.attr("number")?.parse().ok())
+                .collect();
         }
         let pages = self.file.pages();
         self.sheet = self.sheet.min(pages.len().saturating_sub(1));
@@ -466,21 +482,31 @@ impl Shell {
                 if doc.electronics.as_ref().is_some_and(|e| e.kind == kind) {
                     return true;
                 }
+                let source = doc.id();
                 let base = doc.name().to_owned();
                 let counterpart = doc.path().map(|p| p.with_extension(extension(kind)));
-                let sibling = self
-                    .app
-                    .documents
-                    .iter()
-                    .find(|d| {
-                        d.electronics.as_ref().is_some_and(|e| e.kind == kind)
-                            && match (d.path(), counterpart.as_deref()) {
-                                (Some(a), Some(b)) => a == b,
-                                (None, None) => d.name() == base,
-                                _ => false,
-                            }
+                let associated = doc.electronics.as_ref().and_then(|p| p.paired);
+                let sibling = associated
+                    .filter(|&id| {
+                        self.app
+                            .documents
+                            .get(id)
+                            .is_some_and(|d| d.electronics.as_ref().is_some_and(|e| e.kind == kind))
                     })
-                    .map(|d| d.id());
+                    .or_else(|| {
+                        self.app
+                            .documents
+                            .iter()
+                            .find(|d| {
+                                d.electronics.as_ref().is_some_and(|e| {
+                                    e.kind == kind
+                                        && (e.paired == Some(source)
+                                            || (d.path().is_some()
+                                                && d.path() == counterpart.as_deref()))
+                                })
+                            })
+                            .map(|d| d.id())
+                    });
                 if let Some(found) = sibling {
                     let answer = self.app.documents.activate(found);
                     self.report_result(label, answer);
@@ -507,7 +533,16 @@ impl Shell {
                             }
                         }
                     }
-                    self.app.documents.add_electronics(tab, &base);
+                    tab.paired = Some(source);
+                    let created = self.app.documents.add_electronics(tab, &base);
+                    if let Some(e) = self
+                        .app
+                        .documents
+                        .get_mut(source)
+                        .and_then(|d| d.electronics.as_mut())
+                    {
+                        e.paired = Some(created);
+                    }
                 }
             } else {
                 self.app
@@ -589,6 +624,10 @@ mod tests {
         output.textures_delta.clear();
         assert!(!output.shapes.is_empty());
         let dir = tempfile::tempdir().unwrap();
+        shell
+            .app
+            .save_as(board, &dir.path().join("renamed.brd"), "")
+            .unwrap();
         let dest = dir.path().join("board.pdf");
         shell.run_command("ExportCommand", dest.to_str().unwrap(), &mut prompt);
         assert!(std::fs::read(dest).unwrap().starts_with(b"%PDF"));

@@ -206,7 +206,7 @@ impl Browser {
         self.revision = None;
         Ok(())
     }
-    fn refresh(&mut self, file: &EagleFile, page: usize, revision: u64) {
+    pub(super) fn refresh(&mut self, file: &EagleFile, page: usize, revision: u64) {
         if self.revision == Some(revision) {
             return;
         }
@@ -399,12 +399,15 @@ impl Product {
         };
         self.ui.browser = browser;
         self.ui.browser.reset();
-        result.map(|s| self.ui.status = s)
+        result.map(|message| self.ui.notice = message)
     }
     pub(super) fn parts(&mut self, ui: &mut Ui) -> AppResult<()> {
         if self.kind == DrawingKind::Library {
             return Ok(());
         }
+        self.ui
+            .browser
+            .refresh(&self.file, self.sheet, self.revision);
         let mut switch = false;
         let mut import = false;
         let state = &mut self.ui.browser;
@@ -412,7 +415,6 @@ impl Product {
             ui.toggle_value(&mut state.open, "Components");
             if state.open {
                 import = ui.button("Library…").clicked();
-                state.refresh(&self.file, self.sheet, self.revision);
                 egui::ComboBox::from_id_salt("ecad-device")
                     .selected_text(
                         state
@@ -512,6 +514,20 @@ impl Browser {
         }
         Some((at, response.clicked()))
     }
+    pub(super) fn snap_contact(&self, cursor: Point, tolerance: f64) -> Option<Point> {
+        self.contacts
+            .iter()
+            .filter_map(|mark| {
+                let v = mark.position;
+                let gap = (v.0 - cursor.0).hypot(v.1 - cursor.1);
+                (gap <= tolerance).then_some((gap, v))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, point)| point)
+    }
+    pub(super) fn placing(&self) -> bool {
+        self.placing
+    }
     pub(super) fn cancel(&mut self) {
         self.placing = false;
         self.joining = false;
@@ -584,6 +600,11 @@ mod tests {
             bar.refresh(&doc.file, 0, doc.revision);
             doc.edit("Join", |f| bar.connect(f, 0, at, 0.1)).unwrap();
         }
+        doc.ui.params.name = "OUT".into();
+        doc.switch_tool(super::super::tools::Tool::Net);
+        doc.put((5.08, 10.16)).unwrap();
+        doc.put((25.4, 10.16)).unwrap();
+        assert!(doc.history(true));
         let projected = doc.file.new_board_from_schematic().unwrap();
         let pads = anchors(&projected, 0).unwrap();
         assert_eq!(pads.len(), 2);
@@ -622,7 +643,7 @@ mod tests {
         product.switch_tool(super::super::tools::Tool::Rectangle);
         product.put((0., 0.)).unwrap();
         product.put((40., 30.)).unwrap();
-        for (id, loc) in [("A", (5., 10.)), ("B", (25., 10.))] {
+        for (id, loc) in [("A", (5.13, 10.)), ("B", (25., 10.))] {
             bar.refresh(&product.file, 0, product.revision);
             id.clone_into(&mut bar.reference);
             product.edit("Place", |f| bar.place(f, 0, loc)).unwrap();
@@ -633,6 +654,17 @@ mod tests {
             assert!(bar.connect(&mut product.file, 0, loc, 0.1).is_err());
         }
         product.ui.params.name = "N".into();
+        product.switch_tool(super::super::tools::Tool::Trace);
+        product.put((5.14, 10.01)).unwrap();
+        product.put((25., 10.)).unwrap();
+        let wire = product
+            .file
+            .board()
+            .unwrap()
+            .path(&["signals", "signal", "wire"])
+            .unwrap();
+        assert_eq!(wire.attr("x1"), Some("5.13"));
+        assert!(product.history(true));
         assert!(product.route().unwrap() > 0);
         let wires = |doc: &Product| {
             doc.file
