@@ -735,6 +735,70 @@ mod tests {
         }
     }
     #[test]
+    fn recovery_keeps_the_last_good_cage_when_the_edit_target_changes() {
+        let mut shell = Shell::new(Application::start(None));
+        let design = shell.app.documents.active_mut().unwrap().design_mut();
+        let child = design
+            .add_new_component(
+                design.root_component_key(),
+                cw_design::types::translation(1., 0., 0.),
+            )
+            .unwrap();
+        design.activate_occurrence(child).unwrap();
+        shell.form_command(START).unwrap();
+        let doc = shell.app.documents.active_mut().unwrap();
+        let id = doc.id();
+        let mut dialog = Dialog::new(PLANE);
+        dialog.values = vec![2., 3.];
+        dialog.counts.fill(1);
+        doc.form
+            .as_mut()
+            .unwrap()
+            .apply(&dialog, Some(SketchPlane::XY), 1., &doc.selection)
+            .unwrap();
+        doc.design_mut().activate_root_component().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        shell.start_recovery(Some(crate::recovery::Recovery::start(tmp.path()).unwrap()));
+        shell.backup_now();
+        assert!(shell.status.contains("pending form"));
+        let folder = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let path = folder.join(format!("{}.f3d", crate::recovery_ui::backup_key(id)));
+        let initial = cw_design::Document::import_f3d(&path).unwrap();
+        assert_eq!(initial.design().all_components().len(), 2);
+
+        shell
+            .app
+            .documents
+            .active_mut()
+            .unwrap()
+            .design_mut()
+            .activate_occurrence(child)
+            .unwrap();
+        shell.backup_now();
+        let saved = cw_design::Document::import_f3d(&path).unwrap();
+        let d = saved.design();
+        assert_ne!(d.active_component(), d.root_component_key());
+        let key = crate::timeline::bar(d).items.last().unwrap().key;
+        assert_eq!(d.form_bodies(key).unwrap().count(), 1);
+        let before = std::fs::read(&path).unwrap();
+        shell
+            .app
+            .documents
+            .active_mut()
+            .unwrap()
+            .design_mut()
+            .activate_root_component()
+            .unwrap();
+        shell.backup_now();
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
     fn saving_a_pending_form_archives_the_edited_control_net() {
         let mut shell = app();
         let doc = shell.app.documents.active_mut().unwrap();

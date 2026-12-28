@@ -119,6 +119,7 @@ impl Shell {
             return;
         };
         let mut failed = Vec::new();
+        let mut incomplete = Vec::new();
         for d in self.app.documents.iter().filter(|d| d.is_modified()) {
             if let Some(e) = &d.electronics {
                 if rec
@@ -153,19 +154,26 @@ impl Shell {
                 .filter(|form| form.modified())
                 .map(|form| form.recovery_design(d.design()))
                 .transpose();
-            let Ok(snapshot) = snapshot else {
+            // A rejected cage must not overwrite a previously recoverable
+            // edit. On the first backup keep at least the committed products.
+            let key = backup_key(d.id());
+            if snapshot.is_err() && rec.has_backup(&key) {
                 failed.push(d.name().to_owned());
                 continue;
-            };
+            }
             if !d
                 .manufacturing_data()
                 .and_then(|m| d.simulation_data().map(|s| (m, s)))
                 .is_ok_and(|(product, studies)| {
                     rec.backup_product(
-                        &backup_key(d.id()),
+                        &key,
                         d.name(),
                         d.path(),
-                        snapshot.as_ref().unwrap_or_else(|| d.design()),
+                        snapshot
+                            .as_ref()
+                            .ok()
+                            .and_then(Option::as_ref)
+                            .unwrap_or_else(|| d.design()),
                         product.as_deref(),
                         studies.as_deref(),
                     )
@@ -173,6 +181,8 @@ impl Shell {
                 })
             {
                 failed.push(d.name().to_owned());
+            } else if snapshot.is_err() {
+                incomplete.push(d.name().to_owned());
             }
         }
         if !failed.is_empty() {
@@ -180,6 +190,18 @@ impl Shell {
                 "No recovery copy could be written for {}; save your work now",
                 failed.join(", ")
             );
+        }
+        if !incomplete.is_empty() {
+            let message = format!(
+                "Recovery excluded pending form edits in {}",
+                incomplete.join(", ")
+            );
+            if failed.is_empty() {
+                self.status = message;
+            } else {
+                self.status.push_str(". ");
+                self.status.push_str(&message);
+            }
         }
     }
 
