@@ -1,5 +1,6 @@
 //! Placed sketches, live curve and profile collections and simple extrusions.
 use super::*;
+mod blend;
 mod combine;
 mod constraints;
 mod dimensions;
@@ -59,6 +60,10 @@ pub(super) enum Item {
     Mirror(EntryKey),
     Shells(ComponentKey),
     Shell(EntryKey),
+    Rounds(ComponentKey),
+    Round(EntryKey),
+    Bevels(ComponentKey),
+    Bevel(EntryKey),
     Splits(ComponentKey),
     Split(EntryKey),
     Combines(ComponentKey),
@@ -90,9 +95,9 @@ const EXTRUDE: &str = "cw::fusion::ExtrudeFeature";
 impl Item {
     fn entry(self) -> Option<EntryKey> {
         match self {
-            Sketch(k) | Shell(k) | Move(k) | Mirror(k) | Grid(k) | Radial(k) | Scale(k)
-            | Split(k) | Combine(k) | Hole(k) | Revolve(k) | Extrude(k) | Pipe(k) | Sweep(k)
-            | Loft(k) => Some(k),
+            Sketch(k) | Bevel(k) | Round(k) | Shell(k) | Move(k) | Mirror(k) | Grid(k)
+            | Radial(k) | Scale(k) | Split(k) | Combine(k) | Hole(k) | Revolve(k) | Extrude(k)
+            | Pipe(k) | Sweep(k) | Loft(k) => Some(k),
             _ => None,
         }
     }
@@ -145,6 +150,10 @@ impl Item {
             Mirror(_) => patterns::MIRROR,
             Shells(_) => shell::SHELL_LIST,
             Shell(_) => shell::SHELL,
+            Rounds(_) => blend::ROUND_LIST,
+            Round(_) => blend::ROUND,
+            Bevels(_) => blend::BEVEL_LIST,
+            Bevel(_) => blend::BEVEL,
             Splits(_) => split::LIST,
             Split(_) => split::FEATURE,
             Combines(_) => combine::COMBINES,
@@ -173,6 +182,8 @@ impl Item {
             | Grids(k)
             | Mirrors(k)
             | Shells(k)
+            | Rounds(k)
+            | Bevels(k)
             | Splits(k)
             | Combines(k)
             | Revolves(k)
@@ -197,6 +208,8 @@ impl Item {
             | Grid(k)
             | Mirror(k)
             | Shell(k)
+            | Round(k)
+            | Bevel(k)
             | Split(k)
             | Combine(k)
             | Revolve(k)
@@ -252,8 +265,9 @@ fn objects(d: &Design, s: Item) -> DesignResult<Vec<Item>> {
             .filter(|&k| matches!(d.entry_kind(k), Some(EntryKind::Sketch)))
             .map(Sketch)
             .collect(),
-        Radials(c) | Grids(c) | Mirrors(c) | Moves(c) | Scales(c) | Shells(c) | Splits(c)
-        | Combines(c) | Holes(c) | Revolves(c) | Extrudes(c) | Lofts(c) | Pipes(c) | Sweeps(c) => {
+        Radials(c) | Grids(c) | Mirrors(c) | Moves(c) | Scales(c) | Shells(c) | Rounds(c)
+        | Bevels(c) | Splits(c) | Combines(c) | Holes(c) | Revolves(c) | Extrudes(c) | Lofts(c)
+        | Pipes(c) | Sweeps(c) => {
             let (class, wrap): (cw_features::FeatureClass, fn(EntryKey) -> Item) = match s {
                 Moves(_) => (cw_features::FeatureClass::Move, Move),
                 Scales(_) => (cw_features::FeatureClass::Scale, Scale),
@@ -261,6 +275,8 @@ fn objects(d: &Design, s: Item) -> DesignResult<Vec<Item>> {
                 Grids(_) => (cw_features::FeatureClass::RectangularPattern, Grid),
                 Mirrors(_) => (cw_features::FeatureClass::Mirror, Mirror),
                 Shells(_) => (cw_features::FeatureClass::Shell, Shell),
+                Rounds(_) => (cw_features::FeatureClass::Fillet, Round),
+                Bevels(_) => (cw_features::FeatureClass::Chamfer, Bevel),
                 Splits(_) => (cw_features::FeatureClass::SplitBody, Split),
                 Combines(_) => (cw_features::FeatureClass::Combine, Combine),
                 Holes(_) => (cw_features::FeatureClass::Hole, Hole),
@@ -902,6 +918,7 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
     classes.extend(holes::classes());
     classes.extend(combine::classes());
     classes.extend(split::classes());
+    classes.extend(blend::classes());
     classes.extend(shell::classes());
     classes.extend(patterns::classes());
     classes.extend(scale::classes());
@@ -1072,6 +1089,18 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
                     on(o, |d, s| {
                         let Features(c) = s else { unreachable!() };
                         Ok(item(d, Shells(c)))
+                    })
+                }),
+                prop("filletFeatures", "cw.fusion.FilletFeatures", |o| {
+                    on(o, |d, s| {
+                        let Features(c) = s else { unreachable!() };
+                        Ok(item(d, Rounds(c)))
+                    })
+                }),
+                prop("chamferFeatures", "cw.fusion.ChamferFeatures", |o| {
+                    on(o, |d, s| {
+                        let Features(c) = s else { unreachable!() };
+                        Ok(item(d, Bevels(c)))
                     })
                 }),
                 prop("splitBodyFeatures", "cw.fusion.SplitBodyFeatures", |o| {

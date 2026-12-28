@@ -592,6 +592,36 @@ assert skin.bodies.item(0)==cube and skin.insideThickness.value==0.5
 assert abs(cube.volume-32.5)<1e-5
 skin.insideThickness.expression="1 cm"
 assert abs(cube.volume-52)<1e-5 and abs(skin.outsideThickness.value)<1e-6
+for bevel in (True, False):
+    profile=inside.sketches.add(inside.xYConstructionPlane)
+    pos=21 if bevel else 31
+    profile.sketchCurves.sketchLines.addTwoPointRectangle(P(pos,0,0),P(pos+4,4,0))
+    blank=create.addSimple(profile.profiles.item(0),vi(4),newBody).bodies.item(0)
+    edges=cw.core.ObjectCollection.create()
+    assert edges.add(blank.edges.item(0))
+    if bevel:
+        col=inside.features.chamferFeatures
+        data=col.createInput2()
+        edgeSets=data.chamferEdgeSets
+        group=edgeSets.addEqualDistanceChamferEdgeSet(edges,vi(0.5),False)
+    else:
+        col=inside.features.filletFeatures
+        data=col.createInput()
+        edgeSets=data.edgeSetInputs
+        group=edgeSets.addConstantRadiusEdgeSet(edges,vi(0.3),False)
+        group.radius=vi(0.5)
+        assert abs(group.radius.realValue-0.5)<1e-6 and group.entities.item(0)==blank.edges.item(0)
+    assert edgeSets.count==1 and group==edgeSets.item(0)
+    cutback=col.add(data)
+    assert col.count==1 and col.item(0)==cutback and cutback.bodies.item(0)==blank
+    assert cutback.edgeSets.count==1 and not cutback.edgeSets.item(0).isTangentChain
+    size=cutback.edgeSets.item(0).distance if bevel else cutback.edgeSets.item(0).radius
+    assert abs(size.value-0.5)<1e-6
+    reduction=0.5 if bevel else 1-math.pi/4
+    assert abs(blank.volume-(64-reduction))<1e-5
+    size.expression="1 cm"
+    assert abs(blank.volume-(64-4*reduction))<1e-5
+    assert abs(cube.volume-52)<1e-5
 design.activateRootComponent()
 REC['app_repr'] = repr(app)
 REC['object_type'] = app.objectType
@@ -693,7 +723,9 @@ def stop(context):
         let bytes = cw_design::document::export_f3d_bytes(d).unwrap();
         let loaded = cw_design::document::import_f3d_bytes(&bytes).unwrap();
         let bodies = loaded.solid_bodies();
-        assert_eq!(bodies.len(), 13);
+        assert_eq!(bodies.len(), 15);
+        assert!((bodies[13].volume(1e-7).unwrap() - 62.).abs() < 1e-5);
+        assert!((bodies[14].volume(1e-7).unwrap() - 60. - std::f64::consts::PI).abs() < 1e-5);
         assert!((bodies[12].volume(1e-7).unwrap() - 52.).abs() < 1e-5);
         assert!((bodies[11].volume(1e-6).unwrap() - 0.75 * std::f64::consts::PI).abs() < 1e-6);
         assert!((bodies[8].volume(1e-6).unwrap() - 0.25 * std::f64::consts::PI).abs() < 1e-6);
