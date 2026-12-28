@@ -550,6 +550,43 @@ mod tests {
     }
 
     #[test]
+    fn tension_from_a_static_solve_has_no_buckling_factor() {
+        let elastic = Elastic {
+            poisson_ratio: 0.,
+            ..STEEL
+        };
+        for angle in [0_f64, 0.66] {
+            let mut mesh = box_mesh([6., 1., 1.], [6, 1, 1]);
+            let (s, c) = angle.sin_cos();
+            let rotate = |[x, y, z]: [f64; 3]| [c * x - s * y, s * x + c * y, z];
+            let mut case = StaticCase::default();
+            for (n, p) in mesh.nodes.iter_mut().enumerate() {
+                if p[0] == 0. || p[0] == 6. {
+                    let u = rotate([p[0] * 1e-5, 0., 0.]);
+                    for (a, v) in u.into_iter().enumerate() {
+                        case.fixed.insert((n, a), v);
+                    }
+                }
+                *p = rotate(*p);
+            }
+            let result = fem::solve_static(&mesh, &[elastic], &case).unwrap();
+            let axial = elastic.youngs_modulus * 1e-5;
+            for p in result.point_stress.iter().flatten() {
+                for (v, expected) in p.iter().zip([c * c, s * s, 0., s * c, 0., 0.]) {
+                    assert!((v / axial - expected).abs() < 1e-10);
+                }
+            }
+            let buckling =
+                solve_buckling(&mesh, &[elastic], &case, &result.point_stress, 2).unwrap();
+            assert!(
+                buckling.load_factors.is_empty(),
+                "{angle}: {:?}",
+                buckling.load_factors
+            );
+        }
+    }
+
+    #[test]
     fn tension_only_bar_has_no_positive_buckling_factors() {
         let mesh = box_mesh([6., 1., 1.], [6, 1, 1]);
         let mut case = StaticCase::default();
