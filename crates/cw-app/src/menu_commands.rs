@@ -7,8 +7,8 @@ use eframe::egui;
 use crate::browser::{self, Node, NodeKind};
 use crate::camera::Camera;
 use crate::shell::Shell;
-use crate::viewport::{self, Shape};
-use cw_math::Point3;
+use crate::viewport;
+use cw_math::BoundingBox3;
 
 /// The design types in the Change Design Type list.
 pub const DESIGN_TYPES: [&str; 3] = ["Part Design", "Assembly Design", "Hybrid Design"];
@@ -221,7 +221,7 @@ impl Shell {
         let picked: std::collections::BTreeSet<_> =
             doc.selection.iter().map(|s| s.entity.id()).collect();
         let mut to = doc.camera;
-        let mut points = Vec::new();
+        let mut bounds = BoundingBox3::EMPTY;
         let prims = viewport::construction_scene(doc.design())
             .into_iter()
             .chain(crate::modeling::sketch_scene(doc.design()));
@@ -235,10 +235,8 @@ impl Shell {
             if !whole_sketch && !p.entity.as_ref().is_some_and(|e| picked.contains(e.id())) {
                 continue;
             }
-            match p.shape {
-                Shape::Polygon(pts) => points.extend(pts),
-                Shape::Line(a, b) => points.extend([a, b]),
-                Shape::Point(a) => points.push(a),
+            for point in viewport::shape_points(&p.shape) {
+                bounds.expand(point);
             }
         }
         let subtrees: Vec<_> = doc
@@ -255,30 +253,18 @@ impl Shell {
             .collect();
         if !selected.is_empty() {
             let ids = selected.iter().map(String::as_str).collect();
-            points.extend(self.body_meshes().selected_points(&ids));
+            self.body_meshes().extend_bounds(&mut bounds, Some(&ids));
         }
         if !subtrees.is_empty() {
             let raw = self.raw_body_meshes();
             let matrices = self.visible_placements(&raw, &subtrees);
-            let placed = raw.placed(&matrices);
-            points.extend(
-                placed
-                    .faces
-                    .iter()
-                    .flat_map(|f| f.triangles.iter().flatten())
-                    .copied(),
-            );
+            raw.placed(&matrices).extend_bounds(&mut bounds, None);
         }
-        let Some(first) = points.first().copied() else {
+        if bounds.is_empty() {
             self.status = "Find in Window: nothing selected has geometry to show".to_owned();
             return;
         };
-        let (mut min, mut max) = (first, first);
-        for q in &points {
-            min = Point3::new(min.x.min(q.x), min.y.min(q.y), min.z.min(q.z));
-            max = Point3::new(max.x.max(q.x), max.y.max(q.y), max.z.max(q.z));
-        }
-        to.fit_box(min, max, aspect);
+        to.fit_box(bounds.min, bounds.max, aspect);
         self.transition_to(to);
     }
 
@@ -496,6 +482,9 @@ mod tests {
         ui.find_in_window();
         let (_, target, _) = ui.transition.take().unwrap();
         assert!((target.target.y - 9.).abs() < 1e-7);
+        ui.fit();
+        let (_, frame, _) = ui.transition.take().unwrap();
+        assert!((frame.target.y - 4.5).abs() < 1e-7);
         let visible = ui.body_meshes();
         assert_eq!(visible.faces.len(), 12);
         assert!(visible.vertices.iter().all(|p| p.x < 2.));
@@ -504,6 +493,9 @@ mod tests {
         assert_eq!(placed.faces.len(), 6);
         assert!(placed.vertices.iter().all(|p| p.y > 7.));
         assert!(placed.edge_bodies.iter().all(|i| *i == child));
+        ui.fit();
+        let (_, frame, _) = ui.transition.take().unwrap();
+        assert!((frame.target.y - 9.).abs() < 1e-7);
         ui.isolate(false);
         assert_eq!(ui.body_meshes().faces.len(), 12);
         let doc = ui.app.documents.active_mut().unwrap();

@@ -856,14 +856,25 @@ impl Shell {
         }
     }
 
-    fn fit(&mut self) {
+    pub(crate) fn fit(&mut self) {
         let aspect = self.rect.aspect();
-        if let Some(d) = self.app.documents.active() {
-            let mut c = d.camera;
-            let r = grid_major(c.view_extents()).max(25.0) / 2.0;
-            c.fit_box(Point3::new(-r, -r, -r), Point3::new(r, r, r), aspect);
-            self.transition_to(c);
+        let Some(doc) = self.app.documents.active() else {
+            return;
+        };
+        let mut c = doc.camera;
+        let mut bounds = cw_math::BoundingBox3::EMPTY;
+        for primitive in crate::modeling::sketch_scene(doc.design()) {
+            for p in viewport::shape_points(&primitive.shape) {
+                bounds.expand(p);
+            }
         }
+        self.body_meshes().extend_bounds(&mut bounds, None);
+        if bounds.is_empty() {
+            let r = grid_major(c.view_extents()).max(25.0) / 2.0;
+            bounds = cw_math::BoundingBox3::new(Point3::new(-r, -r, -r), Point3::new(r, r, r));
+        }
+        c.fit_box(bounds.min, bounds.max, aspect);
+        self.transition_to(c);
     }
 
     /// The menu context at `source` for the active design and its selection.

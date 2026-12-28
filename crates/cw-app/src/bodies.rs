@@ -158,18 +158,27 @@ impl BodyMeshes {
     }
 
     /// Visible samples of selected body and topology handles, after placement.
-    pub(crate) fn selected_points(&self, ids: &std::collections::BTreeSet<&str>) -> Vec<Point3> {
-        let mut points = Vec::new();
+    pub(crate) fn extend_bounds(
+        &self,
+        bounds: &mut cw_math::BoundingBox3,
+        selected: Option<&std::collections::BTreeSet<&str>>,
+    ) {
         for f in &self.faces {
-            if ids.contains(crate::select_tools::body_id(f.body).as_str())
-                || ids.contains(format!("face:{}:{}", f.body, f.face).as_str())
-            {
-                points.extend(f.triangles.iter().flatten().copied());
+            if selected.is_none_or(|ids| {
+                ids.contains(crate::select_tools::body_id(f.body).as_str())
+                    || ids.contains(format!("face:{}:{}", f.body, f.face).as_str())
+            }) {
+                for p in f.triangles.iter().flatten() {
+                    bounds.expand(*p);
+                }
             }
         }
+        let Some(ids) = selected else { return };
         for ((edge, b), n) in self.edges.iter().zip(&self.edge_bodies).zip(&self.edge_ids) {
             if ids.contains(format!("edge:{b}:{n}").as_str()) {
-                points.extend(edge)
+                for p in edge {
+                    bounds.expand(*p);
+                }
             }
         }
         for ((point, b), n) in self
@@ -179,10 +188,9 @@ impl BodyMeshes {
             .zip(&self.vertex_ids)
         {
             if ids.contains(format!("vertex:{b}:{n}").as_str()) {
-                points.push(*point)
+                bounds.expand(*point)
             }
         }
-        points
     }
 
     /// The face nearest the eye along a ray, with the hit point.
