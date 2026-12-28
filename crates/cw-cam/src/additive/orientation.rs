@@ -8,7 +8,7 @@ use crate::machine::{attach::Frame, solver::Rigid};
 use cw_math::{BoundingBox3, Point3};
 
 /// Relative penalties for support volume, support area, box volume, height and centroid height.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq)]
 pub struct OrientationSettings {
     /// Distance of the lowest point above the build plate.
     pub lift: f64,

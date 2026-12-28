@@ -66,7 +66,7 @@ impl std::fmt::Display for SolveError {
 }
 
 /// A rigid transform `p ↦ r·p + t` (`r` by rows).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Rigid {
     /// Rotation rows.
     pub r: [[f64; 3]; 3],

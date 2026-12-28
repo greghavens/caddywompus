@@ -91,7 +91,7 @@ impl FloatParameterValueTypes {
 }
 
 /// One choice of an enumeration parameter: display name and value string.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Choice {
     /// Display name.
     pub name: String,
@@ -110,7 +110,7 @@ impl Choice {
 }
 
 /// Value kind of a parameter.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub enum ParameterKind {
     /// `BooleanParameterValue`.
     Boolean,
@@ -151,7 +151,7 @@ impl ParameterKind {
 }
 
 /// Static definition of a parameter.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct ParameterDef {
     /// Internal name (e.g. `tolerance`, `job_programName`).
     pub name: String,
@@ -279,7 +279,7 @@ pub fn quote(text: &str) -> String {
 }
 
 /// Geometry payload of a geometry parameter.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub enum GeometryValue {
     /// Plain entities (`CadObjectParameterValue`).
     Objects(Vec<EntityRef>),
@@ -328,7 +328,7 @@ pub enum ParameterValue {
 }
 
 /// One parameter of an object or input.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct CamParameter {
     def: ParameterDef,
     expression: String,
@@ -427,7 +427,7 @@ impl CamParameter {
 }
 
 /// Stored user defaults (a user preference store, not document data).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct UserDefaults {
     values: std::collections::BTreeMap<(String, String), String>,
 }
@@ -460,9 +460,10 @@ pub struct EditContext<'a> {
 }
 
 /// The parameters of one object or input (`CAMParameters`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct CamParameters {
     items: Vec<CamParameter>,
+    #[serde(skip)]
     table: Table,
     /// Attached to a document object (edits are evaluated); false for inputs.
     attached: bool,
@@ -500,7 +501,7 @@ impl CamParameters {
         s
     }
 
-    fn rebuild_table(&mut self) {
+    pub(crate) fn rebuild_table(&mut self) {
         let mut t = Table::new();
         t.flags = std::mem::take(&mut self.table.flags);
         for p in &self.items {

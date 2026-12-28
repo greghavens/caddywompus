@@ -111,7 +111,7 @@ impl std::error::Error for MachineFileError {}
 type R<T> = Result<T, MachineFileError>;
 
 /// Kinematic part types.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PartType {
     /// `static`.
     Static,
@@ -189,7 +189,7 @@ pub const COOLANTS: [&str; 8] = [
 ];
 
 /// Spindle data of a part.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct SpindleData {
     /// Minimum speed (rpm).
     pub min_speed: f64,
@@ -204,7 +204,7 @@ pub struct SpindleData {
 }
 
 /// Tool station data of a part.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct ToolStationData {
     /// Coolants.
     pub coolants: Vec<String>,
@@ -217,7 +217,7 @@ pub struct ToolStationData {
 }
 
 /// A kinematic part (tree).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct Part {
     /// Id.
     pub id: String,
@@ -256,7 +256,7 @@ pub struct Part {
 }
 
 /// Controller settings of one axis part.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct ControllerPart {
     /// Coordinate override.
     pub coordinate: Option<i32>,
@@ -275,7 +275,7 @@ pub struct ControllerPart {
 }
 
 /// One controller configuration.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct ControllerConfig {
     /// Head info part id.
     pub head_info_part_id: Option<String>,
@@ -303,7 +303,7 @@ pub const SOLID_TYPES: [&str; 8] = [
 ];
 
 /// One solid of an interaction pair.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct InteractSolid {
     /// Part id (may be empty for stock/fixture/tool).
     pub id: String,
@@ -312,7 +312,7 @@ pub struct InteractSolid {
 }
 
 /// Flags of an interaction pair.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct InteractSetting {
     /// Check collisions.
     pub check_collisions: bool,
@@ -338,7 +338,7 @@ impl InteractSetting {
 }
 
 /// An interaction pair.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct InteractPair {
     /// The two solids.
     pub solids: [InteractSolid; 2],
@@ -347,7 +347,7 @@ pub struct InteractPair {
 }
 
 /// Machining-time information (`machining` block).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct MachiningTimeInformation {
     /// Feed ratio (default 1).
     pub feedrate_ratio: f64,
@@ -365,7 +365,7 @@ impl Default for MachiningTimeInformation {
 }
 
 /// A machine definition read from a `.mch` file.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct MachineDefinition {
     /// The whole document (unknown keys and network settings are kept for writing back).
     pub raw: Json,

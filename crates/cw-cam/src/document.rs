@@ -45,7 +45,7 @@ pub type ObjectId = i32;
 pub type MachineId = usize;
 
 /// Kind of a tree object.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObjectKind {
     /// A setup of a kind.
     Setup(OperationTypes),
@@ -101,7 +101,7 @@ pub struct SetupEvent {
 }
 
 /// One object of the tree.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct CamObject {
     /// Stable id.
     pub id: ObjectId,
@@ -133,22 +133,32 @@ pub struct CamObject {
     pub tool_preset_id: Option<String>,
     /// Reference (rest machining) tool.
     pub reference_tool: Option<Tool>,
+    #[serde(skip)]
     toolpath: Option<Toolpath>,
+    #[serde(skip)]
     pub(crate) face_path: Option<crate::cld::Operation>,
     pub(crate) imported_cld: Option<crate::cld::Operation>,
+    #[serde(skip)]
     orientation: Option<(EntityRef, OptimizedOrientationResults)>,
     orientation_settings: OrientationSettings,
     build_settings: Option<BuildSettings>,
+    #[serde(skip)]
     build: Option<Build>,
     support_settings: Option<BarSupportSettings>,
+    #[serde(skip)]
     supports: Vec<(EntityRef, Mesh)>,
+    #[serde(skip)]
     valid: bool,
+    #[serde(skip)]
     generated_revision: Option<u64>,
     /// Generation counter value stamped when generation last started.
+    #[serde(skip)]
     pub generation_stamp: u64,
     /// Current warning (empty when none).
+    #[serde(skip)]
     pub warning: String,
     /// Current error (empty when none).
+    #[serde(skip)]
     pub error: String,
     /// Setup models.
     pub models: Vec<EntityRef>,
@@ -431,13 +441,14 @@ fn apply_tool_parameters(p: &mut CamParameters, tool: &Tool, preset_id: Option<&
 }
 
 /// The CAM product of one document.
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct CamDocument {
     objects: BTreeMap<ObjectId, CamObject>,
     roots: Vec<ObjectId>,
     nc_programs: Vec<ObjectId>,
     next_id: ObjectId,
     /// Generation counter (incremented after every complete generation pass).
+    #[serde(skip)]
     pub generation_counter: u64,
     /// The document tool library (copies of every tool used).
     pub tool_library: ToolLibrary,
@@ -450,6 +461,7 @@ pub struct CamDocument {
     pub auto_generate: bool,
     active_setup: Option<ObjectId>,
     /// Setup events in order.
+    #[serde(skip)]
     pub events: Vec<SetupEvent>,
     machines: Vec<MachineDefinition>,
     machine_assets: BTreeMap<MachineId, MachineAsset>,

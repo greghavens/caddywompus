@@ -15,7 +15,7 @@ use crate::error::{CamError, CamResult};
 use crate::model::{DesignModel, EntityKind, EntityRef, PlanarLoop};
 
 /// Diagnostics a selection carries from its last application to a parent.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Diagnostics {
     /// Warning text (empty when none).
     pub warning: String,
@@ -38,7 +38,7 @@ impl Diagnostics {
 }
 
 /// Settings of a chain selection (B-Rep edges and sketch curves).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct ChainSettings {
     /// Open chain (when false and the input is open, closing segments are generated).
     pub is_open: bool,
@@ -71,7 +71,7 @@ impl Default for ChainSettings {
 }
 
 /// Settings of a pocket-recognition selection (lengths in cm).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct PocketRecognitionSettings {
     /// Add the setup's model bodies.
     pub is_setup_model_selected: bool,
@@ -104,7 +104,7 @@ impl Default for PocketRecognitionSettings {
 }
 
 /// The kind of a curve selection with its kind-specific settings.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub enum CurveSelectionKind {
     /// Chain of edges / sketch curves.
     Chain(ChainSettings),
@@ -166,7 +166,7 @@ impl CurveSelectionKind {
 }
 
 /// One curve selection.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct CurveSelection {
     id: u32,
     kind: CurveSelectionKind,
@@ -379,7 +379,7 @@ impl CurveSelection {
 }
 
 /// Container of curve selections (the working copy of a `CadContours2d` parameter value).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct CurveSelections {
     items: Vec<CurveSelection>,
     next_id: u32,
@@ -527,7 +527,7 @@ impl CurveSelections {
 }
 
 /// Which kind of machine/avoid group.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub enum GroupSource {
     /// Parameter-driven default group (input geometry read-only).
     Default(DefaultGroupType),
@@ -536,7 +536,7 @@ pub enum GroupSource {
 }
 
 /// One machine/avoid group.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct MachineAvoidGroup {
     id: u32,
     source: GroupSource,
@@ -667,7 +667,7 @@ impl MachineAvoidGroup {
 }
 
 /// Container of machine/avoid groups.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct MachineAvoidGroups {
     items: Vec<MachineAvoidGroup>,
     next_id: u32,
@@ -793,7 +793,7 @@ impl MachineAvoidGroups {
 }
 
 /// One additive arrange selection.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct ArrangeSelection {
     id: u32,
     /// The arranged occurrence.
@@ -908,7 +908,7 @@ impl ArrangeSelection {
 }
 
 /// Container of arrange selections.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct ArrangeSelections {
     items: Vec<ArrangeSelection>,
     next_id: u32,
@@ -985,13 +985,47 @@ impl ArrangeSelections {
 }
 
 /// One toolpath-edit scratch polygon.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct ScratchPolygonSelection {
     id: u32,
+    #[serde(with = "scratch_points")]
     points: Vec<Point3>,
+    #[serde(with = "view_axis")]
     view_direction: Vector3,
 }
 
+mod scratch_points {
+    use super::Point3;
+    use serde::{Deserialize, Serialize};
+    pub(super) fn serialize<S: serde::Serializer>(
+        points: &[Point3],
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        points
+            .iter()
+            .map(|p| p.as_array())
+            .collect::<Vec<_>>()
+            .serialize(s)
+    }
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> Result<Vec<Point3>, D::Error> {
+        Ok(Vec::<[f64; 3]>::deserialize(d)?
+            .into_iter()
+            .map(Point3::from)
+            .collect())
+    }
+}
+mod view_axis {
+    use super::Vector3;
+    use serde::{Deserialize, Serialize};
+    pub(super) fn serialize<S: serde::Serializer>(v: &Vector3, s: S) -> Result<S::Ok, S::Error> {
+        v.as_array().serialize(s)
+    }
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vector3, D::Error> {
+        <[f64; 3]>::deserialize(d).map(Vector3::from)
+    }
+}
 impl ScratchPolygonSelection {
     /// Identity within the container.
     #[must_use]
@@ -1045,7 +1079,7 @@ impl ScratchPolygonSelection {
 }
 
 /// Container of scratch polygons.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct ScratchPolygonSelections {
     items: Vec<ScratchPolygonSelection>,
     next_id: u32,

@@ -32,7 +32,7 @@ type Result<T> = std::result::Result<T, BuilderError>;
 
 /// Machine definition with its document-local model placement and part map.
 /// Clone before editing to retain a snapshot for undo.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct MachineAsset {
     definition: MachineDefinition,
     placement: Rigid,

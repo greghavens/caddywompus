@@ -15,7 +15,9 @@ mod design;
 use cw_math::{BoundingBox3, Point3, Vector3};
 
 /// Kind of design entity a CAM reference points at.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub enum EntityKind {
     /// An occurrence of a component.
     Occurrence,
@@ -38,7 +40,9 @@ pub enum EntityKind {
 }
 
 /// A reference to a design entity: its kind and a stable reference path.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord,
+)]
 pub struct EntityRef {
     /// Entity kind.
     pub kind: EntityKind,

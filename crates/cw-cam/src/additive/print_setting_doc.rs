@@ -86,7 +86,7 @@ impl TechnologyKind {
 
 /// One parameter. `ptype` is the internal type: file types 6 and 7 are swapped on load and
 /// on write, other values 1–5 are kept, anything else becomes 0.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct Parameter {
     /// Id (`prm_...`).
     pub id: String,
@@ -152,7 +152,7 @@ pub fn type_to_file(internal: i32) -> i32 {
 }
 
 /// A parameter group.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct ParameterGroup {
     /// Id.
     pub group_id: String,
@@ -187,7 +187,7 @@ impl ParameterGroup {
 }
 
 /// What a parameter set is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SetKind {
     /// A body preset (`additional_parameters`).
     BodyPreset,
@@ -200,7 +200,7 @@ pub enum SetKind {
 }
 
 /// A named parameter set.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct ParameterSet {
     /// Name (`strategy`).
     pub name: String,
@@ -276,7 +276,7 @@ impl FffTemplate for TemplateFromSetting {
 
 /// The embedded process block of an EBPA-family setting (`SLM-Parameter`): child element
 /// texts in the written order. Payload and key are kept byte for byte.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProcessBlock {
     /// `(element name, text)` of the known children, in [`PROCESS_BLOCK_CHILDREN`] order.
     pub fields: Vec<(String, String)>,
@@ -313,7 +313,7 @@ impl ProcessBlock {
 }
 
 /// A print setting (`PrintSetting`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct PrintSetting {
     /// Namespace URI of the document the setting was loaded from.
     pub namespace: String,
@@ -342,6 +342,7 @@ pub struct PrintSetting {
     /// Name of the default body preset (`""` when none).
     pub default_name: String,
     /// The PRM file of the EBPA process (read by `base64PRMData`).
+    #[serde(skip)]
     pub prm_file: Option<std::path::PathBuf>,
 }
 

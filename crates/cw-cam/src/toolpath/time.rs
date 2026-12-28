@@ -3,7 +3,7 @@
 use super::Toolpath;
 
 /// Machining-time options: feed ratio, rapid feed (mm/min) and tool change time (s).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct MachiningTimeOptions {
     /// Feed ratio (1 = programmed feed).
     pub feed_ratio: f64,

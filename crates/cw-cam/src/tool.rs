@@ -15,6 +15,7 @@ macro_rules! tool_types {
     ($( $variant:ident = $v:expr, $name:literal ;)+) => {
         /// Tool type, numbered as the NC/post tool types.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        #[derive(serde::Serialize, serde::Deserialize)]
         pub enum ToolType {
             $(
                 #[doc = $name]
@@ -155,7 +156,7 @@ impl ToolType {
 }
 
 /// Length unit of a library entry (geometry in the file is in this unit).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolUnit {
     /// Millimetres.
     Millimeters,
@@ -199,7 +200,7 @@ impl ToolUnit {
 }
 
 /// Parametric tool geometry. Lengths in cm, angles in degrees.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct ToolGeometry {
     /// Cutter diameter.
     pub cutter_diameter: f64,
@@ -243,7 +244,7 @@ pub struct ToolGeometry {
 }
 
 /// One shaft or holder segment: its own height and its lower and upper diameters (cm).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Segment {
     /// Height of this segment.
     pub height: f64,
@@ -298,7 +299,7 @@ impl Default for ToolGeometry {
 }
 
 /// Feeds and speeds of a preset. Feeds in mm/min, spindle speed rpm.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct ToolPreset {
     /// Preset id.
     pub id: String,
@@ -342,7 +343,7 @@ impl ToolPreset {
 }
 
 /// A tool.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct Tool {
     /// Unique id (`guid` in the library).
     pub guid: String,
@@ -866,7 +867,7 @@ fn wildcard_match(pattern: &str, text: &str) -> bool {
 }
 
 /// A tool library.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct ToolLibrary {
     tools: Vec<Tool>,
     /// Location the library was loaded from (needed for `update_tool`).

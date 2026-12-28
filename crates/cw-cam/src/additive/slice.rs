@@ -201,7 +201,7 @@ pub fn slice(mesh: &Mesh, height: f32, range: Option<[f32; 2]>) -> CamResult<Sli
 }
 
 /// Layer thickness and optional hatch pitch in mm. Hatch angles are radians.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct BuildSettings {
     /// Layer thickness.
     pub height: f32,

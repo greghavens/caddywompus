@@ -1217,7 +1217,7 @@ impl Mesh {
 }
 
 /// Settings of the overhang bar-support generator (cm and radians).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct BarSupportSettings {
     /// Faces whose outward normal is within this angle of straight down need support.
     pub critical_angle: f64,

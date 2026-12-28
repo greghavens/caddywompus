@@ -15,6 +15,7 @@ macro_rules! cam_enum {
         $(#[$meta])*
         #[allow(non_camel_case_types)]
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        #[derive(serde::Serialize, serde::Deserialize)]
         pub enum $name {
             $( $(#[$vmeta])* $variant ),+
         }

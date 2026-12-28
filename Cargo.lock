@@ -2131,6 +2131,7 @@ dependencies = [
 name = "cw-cam"
 version = "0.1.0"
 dependencies = [
+ "ciborium",
  "cw-brep",
  "cw-clipper",
  "cw-design",
@@ -2143,6 +2144,7 @@ dependencies = [
  "cw-translators",
  "cw-zip",
  "regex-lite",
+ "serde",
  "serde_json",
  "unicode-properties",
  "uuid",

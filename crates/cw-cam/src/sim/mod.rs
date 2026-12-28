@@ -17,7 +17,7 @@ use format::{LineCursor, escape, format_g17};
 pub const SIGNATURE: &str = "TextFileSimulationStream:";
 
 /// A frame: origin, x-axis direction and z-axis direction.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Frame {
     /// Origin.
     pub origin: [f64; 3],

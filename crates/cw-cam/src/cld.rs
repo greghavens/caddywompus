@@ -63,7 +63,7 @@ pub fn movement_name(value: u32) -> Option<&'static str> {
 }
 
 /// A value of a `KEY=value` pair.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub enum Value {
     /// A quoted string (written with `"`).
     Quoted(String),
@@ -139,7 +139,7 @@ pub fn num(v: f64) -> String {
 }
 
 /// A record line inside an operation block.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub enum Record {
     /// `<WORD> K=v, K=v, …` (OPERATION, TOOL, HOLDER, SPINDLE).
     Pairs {
@@ -237,7 +237,7 @@ impl Record {
 }
 
 /// One `OPERATION BEGIN` … `OPERATION END` block.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Operation {
     /// Records in order.
     pub records: Vec<Record>,
