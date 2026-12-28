@@ -126,11 +126,26 @@ impl Simulations {
     /// # Errors
     /// No registered bodies or an unsupported study type.
     pub fn add_design_study(&mut self, kind: StudyTypes) -> Result<&Study, SimError> {
+        self.create_design_study(|view, sim| Ok(view.add(kind, "", sim)?.id()))
+    }
+
+    /// Create and activate a transient heat-transfer study for the attached solids.
+    ///
+    /// # Errors
+    /// No attached bodies or an invalid simulation model.
+    pub fn add_design_thermal_transient(&mut self) -> Result<&Study, SimError> {
+        self.create_design_study(|view, sim| Ok(view.add_thermal_transient("", sim)?.id()))
+    }
+
+    fn create_design_study(
+        &mut self,
+        create: impl FnOnce(&mut Studies, &mut Self) -> Result<u64, SimError>,
+    ) -> Result<&Study, SimError> {
         if self.registry.bodies.is_empty() {
             return Err(bad("the design has no simulation bodies"));
         }
         let mut view = Studies::model(0);
-        let id = view.add(kind, "", self)?.id();
+        let id = create(&mut view, self)?;
         let index = (0..view.count(self))
             .find(|&i| view.item(self, i).is_ok_and(|s| s.id() == id))
             .ok_or_else(|| bad("missing study"))?;
@@ -156,6 +171,32 @@ impl Simulations {
             .study_context(id)
             .ok_or_else(|| bad("the study has been deleted"))?;
         study.commit_settings(config)?;
+        invalidate(study);
+        Ok(())
+    }
+
+    /// Apply mesh and transient settings together. Invalid schedules leave
+    /// both the inputs and any existing results available.
+    ///
+    /// # Errors
+    /// Missing study, incompatible setup, or an invalid thermal time schedule.
+    pub fn commit_transient_setup(
+        &mut self,
+        id: u64,
+        setup: &crate::Settings,
+        time: &crate::transient::ThermalTransientGeneralSettings,
+    ) -> Result<(), SimError> {
+        let (study, _) = self
+            .study_context(id)
+            .ok_or_else(|| bad("the study has been deleted"))?;
+        if !study.is_thermal_transient() {
+            return Err(bad("select a transient thermal study"));
+        }
+        if let Some(field) = time.out_of_range().first() {
+            return Err(bad(&format!("invalid transient setting {field}")));
+        }
+        study.commit_settings(setup)?;
+        study.transient = Some(time.clone());
         invalidate(study);
         Ok(())
     }
@@ -252,7 +293,7 @@ impl Simulations {
 
 fn invalidate(s: &mut Study) {
     let previous = s.result_state();
-    let kind = s.study_type();
+    let kind = s.setup_type();
     let runs = s.last_solve_time();
     s.state = crate::study::StudyState::new(kind);
     s.state.last_solve_time = runs;
@@ -291,6 +332,35 @@ mod tests {
                 4.0e6,
             )),
         }
+    }
+
+    #[test]
+    fn workspace_transient_settings_are_atomic_and_survive_reopen() {
+        use crate::transient::OutputIntervalType;
+        let mut sim = Simulations::new();
+        assert!(sim.add_design_thermal_transient().is_err());
+        sim.attach_design(vec![block("plate", 0.)]).unwrap();
+        sim.add_design_study(StudyTypes::LinearStaticStressStudyType)
+            .unwrap();
+        let transient = sim.add_design_thermal_transient().unwrap();
+        let id = transient.id();
+        let settings = transient.settings();
+        let mut thermal = transient.thermal_transient_settings().unwrap().clone();
+        assert_eq!(sim.active_index(), Some(1));
+        thermal.set_end_time(0.);
+        assert!(sim.commit_transient_setup(id, &settings, &thermal).is_err());
+        thermal.set_end_time(12.);
+        thermal.set_initial_temperature(323.15);
+        thermal.set_output_interval_type(OutputIntervalType::TotalNumber);
+        thermal.set_output_count(3);
+        thermal.set_heat_conductance(Some(3.));
+        sim.commit_transient_setup(id, &settings, &thermal).unwrap();
+        let bytes = crate::persist::save_product(&sim).unwrap();
+        let restored = crate::persist::load_product(&bytes).unwrap();
+        let study = restored.studies().item(&restored, 1).unwrap();
+        assert!(study.is_thermal_transient());
+        assert_eq!(study.thermal_transient_settings(), Some(&thermal));
+        assert_eq!(thermal.output_times(), [4., 8., 12.]);
     }
 
     #[test]

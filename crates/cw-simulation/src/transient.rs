@@ -233,7 +233,7 @@ impl ThermalTransientGeneralSettings {
         }
         match self.output_interval_type {
             OutputIntervalType::ActualTime => {
-                if !OUTPUT_INTERVAL_LIMITS.is_in_range(self.output_interval) {
+                if !self.interval_fits() {
                     out.push("Output Interval");
                 }
             }
@@ -251,6 +251,14 @@ impl ThermalTransientGeneralSettings {
         out
     }
 
+    // Apply the output count limit before allocating frames. Check the
+    // millionth sample against the same end-time tolerance as output_times.
+    fn interval_fits(&self) -> bool {
+        OUTPUT_INTERVAL_LIMITS.is_in_range(self.output_interval)
+            && (!END_TIME_LIMITS.is_in_range(self.end_time)
+                || self.output_interval * 1_000_000. >= self.end_time - 1e-9 * self.end_time)
+    }
+
     /// The times results are reported at, ascending and ending at the end
     /// time. Empty when the settings in use are out of range.
     #[must_use]
@@ -262,7 +270,7 @@ impl ThermalTransientGeneralSettings {
         match self.output_interval_type {
             OutputIntervalType::ActualTime => {
                 let step = self.output_interval;
-                if !OUTPUT_INTERVAL_LIMITS.is_in_range(step) {
+                if !self.interval_fits() {
                     return Vec::new();
                 }
                 // Multiples of the interval closer to the end than this are
@@ -348,6 +356,10 @@ mod tests {
             s.output_times(),
             vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]
         );
+        s.set_end_time(1e30);
+        assert!(s.output_times().is_empty());
+        assert_eq!(s.out_of_range(), ["Output Interval"]);
+        s.set_end_time(10.);
         s.set_output_interval(3.0);
         assert_eq!(s.output_times(), vec![3.0, 6.0, 9.0, 10.0]);
         s.set_output_interval(20.0);
