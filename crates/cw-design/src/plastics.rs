@@ -288,7 +288,8 @@ impl Design {
                 .solid_bodies()
                 .iter()
                 .zip(self.solid_body_components())
-                .filter_map(|(b, c)| (c == self.active_component()).then(|| b.clone()))
+                .filter(|(_, c)| *c == self.active_component())
+                .map(|(b, _)| b.clone())
                 .collect();
             if bosses(&locations, reverse, &parameters, &mut stock).is_none_or(|t| t.is_empty()) {
                 return Err(DesignError::bad_call(
@@ -306,5 +307,113 @@ impl Design {
                 },
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::document::{export_f3d_bytes, import_f3d_bytes};
+    use crate::geometry::SketchPlane;
+
+    fn plate(d: &mut Design, z: f64) -> DesignResult<()> {
+        let mut frame = SketchPlane::XY;
+        frame.origin[2] = z;
+        let sketch = d.add_sketch_on_frame(None, frame)?;
+        d.add_sketch_two_point_rectangle(sketch, [-5., -3.], [5., 3.])?;
+        d.add_extrude_simple(sketch, 0, "1 cm", 3)?;
+        Ok(())
+    }
+    fn volume(d: &Design, slot: usize) -> f64 {
+        d.solid_bodies()[slot].volume(1e-7).unwrap()
+    }
+
+    #[test]
+    fn paired_boss_selects_nearest_walls_and_updates_both_locations() -> DesignResult<()> {
+        let mut d = Design::new_parametric();
+        plate(&mut d, 4.)?;
+        plate(&mut d, 2.)?;
+        plate(&mut d, -3.)?;
+        let sketch = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        let a = d.add_sketch_point(sketch, [0.; 3])?;
+        let b = d.add_sketch_point(sketch, [2., 0., 0.])?;
+        let miss = d.add_sketch_point(sketch, [12., 0., 0.])?;
+        let head = BossWall {
+            hole: Some("4 mm"),
+            ..BossWall::solid("10 mm")
+        };
+        let sides = [Some(head), Some(BossWall::solid("1 cm"))];
+        let before = d.timeline_count()?;
+        for bad in [[a, miss], [a, a]] {
+            assert!(d.add_boss(sketch, &bad, "0 cm", false, sides).is_err());
+        }
+        assert_eq!(before, d.timeline_count()?);
+        let boss = d.add_boss(sketch, &[a, b], "0 cm", false, sides)?;
+        let keys = d.solid_body_keys();
+        assert_eq!(d.feature_input_bodies(boss)?, [keys[&1], keys[&2]]);
+        let check = |doc: &Design, rad: f64| {
+            assert_eq!(doc.solid_bodies().len(), 3);
+            for (i, extra) in [0., 2. * (2. * rad * rad - 3. * 0.04), 1.]
+                .into_iter()
+                .enumerate()
+            {
+                let actual = volume(doc, i);
+                assert!(
+                    (actual - 60. - std::f64::consts::PI * extra).abs() < 1e-6,
+                    "{i}: {actual}"
+                );
+            }
+        };
+        check(&d, 0.5);
+        d.set_parameter_expression(d.entry_parameters(boss)[1], "12 mm")?;
+        check(&d, 0.6);
+        let restored = import_f3d_bytes(&export_f3d_bytes(&d)?)?;
+        check(&restored, 0.6);
+        d.undo()?;
+        check(&d, 0.5);
+        d.undo()?;
+        assert!((volume(&d, 1) - 60.).abs() < 1e-6);
+        Ok(())
+    }
+
+    #[test]
+    fn reversed_receiver_accepts_a_blind_pilot_and_reinforcing_webs() -> DesignResult<()> {
+        let mut d = Design::new_parametric();
+        plate(&mut d, 2.)?;
+        let sketch = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        let p = d.add_sketch_point(sketch, [0.; 3])?;
+        let mut wall = BossWall {
+            hole: Some("4 mm"),
+            end: PilotEnd::Wall("5 mm"),
+            seat: HoleEntry::Counterbore {
+                diameter: "8 mm",
+                depth: "0.25 cm",
+            },
+            ..BossWall::solid("10 mm")
+        };
+        let sides = |v| [None, Some(v)];
+        d.add_boss(sketch, &[p], "0 cm", true, sides(wall))?;
+        let bare = volume(&d, 0);
+        assert!(
+            (bare - 60. - std::f64::consts::PI * (0.5 - 0.04 * 2.5 - 0.12 * 0.25)).abs() < 1e-5
+        );
+        d.undo()?;
+        let webs = BossWebs {
+            count: "4",
+            length: "1 cm",
+            thickness: "2 mm",
+            offset: "0 cm",
+            rotation: "0 deg",
+            sweep: "360 deg",
+        };
+        wall.ribs = Some(BossWebs {
+            count: "1.5",
+            ..webs
+        });
+        assert!(d.add_boss(sketch, &[p], "0 cm", true, sides(wall)).is_err());
+        wall.ribs = Some(webs);
+        d.add_boss(sketch, &[p], "0 cm", true, sides(wall))?;
+        assert!(volume(&d, 0) > bare);
+        Ok(())
     }
 }
