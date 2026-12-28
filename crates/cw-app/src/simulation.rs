@@ -1730,6 +1730,72 @@ mod tests {
     }
 
     #[test]
+    fn failed_study_attachment_preserves_the_last_setup_while_saving_design_edits() {
+        for edited in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("attachment.c3d");
+            let mut docs = Documents::new();
+            let mut design = Design::new_parametric();
+            let add_box = |design: &mut Design| {
+                design
+                    .add_primitive(
+                        PrimitiveShape::Box,
+                        SketchPlane::XY,
+                        &["2 cm", "1 cm", "1 cm"],
+                        3,
+                    )
+                    .unwrap()
+            };
+            add_box(&mut design);
+            let id = docs.add(design);
+            let key = docs
+                .active_mut()
+                .unwrap()
+                .edit_simulations(|s, _| {
+                    let key = s
+                        .add_design_study(StudyTypes::LinearStaticStressStudyType)?
+                        .id();
+                    // Reserve the final body ID in an otherwise valid saved
+                    // setup. The next new solid cannot acquire a study ID.
+                    let extra = s.registry_mut().add_body();
+                    s.registry_mut().remove_body(extra);
+                    let mut setup = persist::save(s);
+                    let offset = 5 + 4 + 4 + 4 + 4; // header, one live body, retired count
+                    assert_eq!(setup[offset..offset + 4], extra.to_le_bytes());
+                    setup[offset..offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+                    *s = persist::load(&setup)?;
+                    Ok(key)
+                })
+                .unwrap();
+            docs.save_as(id, &path, "initial").unwrap();
+            let doc = docs.active_mut().unwrap();
+            if edited {
+                doc.edit_simulations(|s, _| {
+                    s.study_context(key).unwrap().0.set_name("New study name")
+                })
+                .unwrap();
+            }
+            let expected = doc.simulation_data().unwrap().unwrap().into_owned();
+            add_box(doc.design_mut());
+            assert!(doc.simulations().is_err());
+            docs.save(id, "added solid").unwrap();
+            let reopened = Document::open(&path).unwrap();
+            assert_eq!(reopened.design().solid_bodies().len(), 2);
+            assert_eq!(reopened.simulation_data(), Some(expected.as_slice()));
+            let prior = Document::open_version(&path, 1).unwrap();
+            assert_eq!(prior.design().solid_bodies().len(), 1);
+            assert_eq!(
+                prior.simulation_data() != reopened.simulation_data(),
+                edited
+            );
+            let doc = docs.active_mut().unwrap();
+            assert!(doc.simulations().is_err());
+            doc.design_mut().undo().unwrap();
+            assert!(doc.simulations().unwrap().study_by_id(key).is_some());
+        }
+    }
+
+    #[test]
     fn studies_follow_document_revisions_and_recovery_archives() {
         let temp = tempfile::tempdir().unwrap();
         let mut design = Design::new_parametric();
