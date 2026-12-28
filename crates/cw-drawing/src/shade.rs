@@ -959,7 +959,11 @@ mod tests {
             .map(|w| w[1])
             .filter(|k| !matches!(*k, "Model" | "Layout1"))
             .collect();
-        let stem = std::path::Path::new(base).file_stem().unwrap().to_str().unwrap();
+        let stem = std::path::Path::new(base)
+            .file_stem()
+            .unwrap()
+            .to_str()
+            .unwrap();
         assert_eq!(keys, [stem.to_string(), format!("{stem}_1")]);
         let _ = std::fs::remove_dir_all(&dir);
     }
