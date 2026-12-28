@@ -1286,45 +1286,48 @@ const KNOWN_SCHEMAS: [&str; 5] = [
 
 /// The length unit of a unit instance, as its factor to centimetres.
 fn length_factor(ex: &Exchange, id: u64) -> Option<f64> {
-    if let Some(si) = ex.record(id, "SI_UNIT") {
-        if si.params.get(1).and_then(Param::as_enum) != Some("METRE") {
-            return None;
-        }
-        let prefix = match si.params.first().and_then(Param::as_enum) {
-            Some("MILLI") => 0.1,
-            Some("CENTI") => 1.0,
-            Some("DECI") => 10.0,
-            Some("KILO") => 100_000.0,
-            Some("MICRO") => 1e-4,
-            Some("NANO") => 1e-7,
-            _ => 100.0,
-        };
-        return Some(prefix);
-    }
+    length_power_factor(ex, id, 1)
+}
+
+/// Resolve a unit conversion chain. Only the SI base fixes the dimension.
+/// Each conversion uses a positive multiplier, in the referenced unit.
+fn conversion(ex: &Exchange, id: u64) -> Option<(f64, u64)> {
     let c = ex.record(id, "CONVERSION_BASED_UNIT")?;
-    let m = c.params.get(1)?.as_ref()?;
-    let mr = ex
-        .get(m)?
+    let key = c.params.get(1)?.as_ref()?;
+    let measure = ex
+        .get(key)?
         .iter()
         .find(|r| r.name.ends_with("MEASURE_WITH_UNIT"))?;
-    let v = mr.params.first()?.as_f64()?;
-    let base = mr.params.get(1)?.as_ref()?;
-    Some(v * length_factor(ex, base)?)
+    let factor = measure.params.first()?.as_f64()?;
+    if !factor.is_finite() || factor <= 0. {
+        return None;
+    }
+    Some((factor, measure.params.get(1)?.as_ref()?))
 }
 
 /// The plane-angle unit factor to radians.
-fn angle_factor(ex: &Exchange, id: u64) -> Option<f64> {
-    if let Some(si) = ex.record(id, "SI_UNIT") {
-        return (si.params.get(1).and_then(Param::as_enum) == Some("RADIAN")).then_some(1.0);
+fn angle_factor(ex: &Exchange, mut id: u64) -> Option<f64> {
+    let mut factor = 1.;
+    let mut visited = std::collections::HashSet::new();
+    loop {
+        if let Some(si) = ex.record(id, "SI_UNIT") {
+            if si.params.get(1)?.as_enum()? != "RADIAN" {
+                return None;
+            }
+            factor *= si
+                .params
+                .first()
+                .and_then(Param::as_enum)
+                .map_or(1., si_prefix);
+            return (factor > 0. && factor.is_finite()).then_some(factor);
+        }
+        if !visited.insert(id) {
+            return None;
+        }
+        let (k, next) = conversion(ex, id)?;
+        factor *= k;
+        id = next;
     }
-    let c = ex.record(id, "CONVERSION_BASED_UNIT")?;
-    let m = c.params.get(1)?.as_ref()?;
-    let mr = ex
-        .get(m)?
-        .iter()
-        .find(|r| r.name.ends_with("MEASURE_WITH_UNIT"))?;
-    let v = mr.params.first()?.as_f64()?;
-    Some(v * angle_factor(ex, mr.params.get(1)?.as_ref()?)?)
 }
 
 /// The file's length unit (as a unit of the unit table when it is one) and its factor
@@ -1525,57 +1528,65 @@ fn shape_product(ex: &Exchange, pds: u64) -> Option<u64> {
 /// The factor taking a value in the unit `unit` to centimetres raised to `dim`; `None`
 /// for units that are not lengths, areas or volumes.
 fn length_power_factor(ex: &Exchange, unit: u64, dim: i32) -> Option<f64> {
-    if let Some(si) = ex.record(unit, "SI_UNIT") {
-        let (k, base) = match si.params.get(1).and_then(Param::as_enum)? {
-            "METRE" => (1, 100.0),
-            "SQUARE_METRE" => (2, 100.0),
-            "CUBIC_METRE" => (3, 100.0),
-            _ => return None,
-        };
-        if k != dim {
+    fn factor(
+        ex: &Exchange,
+        unit: u64,
+        dim: i32,
+        active: &mut Vec<u64>,
+        cache: &mut HashMap<(u64, i32), f64>,
+    ) -> Option<f64> {
+        if let Some(&v) = cache.get(&(unit, dim)) {
+            return Some(v);
+        }
+        if active.len() >= 64 || active.contains(&unit) {
             return None;
         }
-        let prefix = si
-            .params
-            .first()
-            .and_then(Param::as_enum)
-            .map_or(1.0, si_prefix);
-        return Some((prefix * base).powi(k));
-    }
-    if let Some(d) = ex.record(unit, "DERIVED_UNIT") {
-        let mut f = 1.0;
-        let mut total = 0;
-        for e in d
-            .params
-            .first()?
-            .as_list()?
-            .iter()
-            .filter_map(Param::as_ref)
-        {
-            let el = ex.record(e, "DERIVED_UNIT_ELEMENT")?;
-            let exp = el.params.get(1)?.as_f64()?;
-            let k = exp.round() as i32;
-            f *= length_power_factor(ex, el.params.first()?.as_ref()?, 1)?.powi(k);
-            total += k;
-        }
-        return (total == dim).then_some(f);
-    }
-    if let Some(c) = ex.record(unit, "CONVERSION_BASED_UNIT") {
-        let m = c.params.get(1)?.as_ref()?;
-        let mr = ex
-            .get(m)?
-            .iter()
-            .find(|r| r.name.ends_with("MEASURE_WITH_UNIT"))?;
-        let v = mr.params.first()?.as_f64()?;
-        let base = mr.params.get(1)?.as_ref()?;
-        // A conversion-based length unit scales an area or volume by its power.
-        return if dim > 1 && ex.is(unit, "LENGTH_UNIT") {
-            Some((v * length_power_factor(ex, base, 1)?).powi(dim))
+        active.push(unit);
+        let value = if let Some(si) = ex.record(unit, "SI_UNIT") {
+            let power = match si.params.get(1)?.as_enum()? {
+                "METRE" => 1,
+                "SQUARE_METRE" => 2,
+                "CUBIC_METRE" => 3,
+                _ => return None,
+            };
+            if power != dim {
+                return None;
+            }
+            let prefix = si
+                .params
+                .first()
+                .and_then(Param::as_enum)
+                .map_or(1., si_prefix);
+            (100. * prefix).powi(power)
+        } else if let Some(d) = ex.record(unit, "DERIVED_UNIT") {
+            let mut scale = 1.;
+            let mut sum = 0_i32;
+            for e in d.params.first()?.as_list()? {
+                let part = ex.record(e.as_ref()?, "DERIVED_UNIT_ELEMENT")?;
+                let k = i32::try_from(part.params.get(1)?.as_i64()?).ok()?;
+                sum = sum.checked_add(k)?;
+                scale *= factor(ex, part.params.first()?.as_ref()?, 1, active, cache)?.powi(k);
+            }
+            if sum != dim {
+                return None;
+            }
+            scale
         } else {
-            Some(v * length_power_factor(ex, base, dim)?)
+            let (k, base) = conversion(ex, unit)?;
+            if dim > 1 && ex.is(unit, "LENGTH_UNIT") {
+                (k * factor(ex, base, 1, active, cache)?).powi(dim)
+            } else {
+                k * factor(ex, base, dim, active, cache)?
+            }
         };
+        active.pop();
+        if !value.is_finite() || value <= 0. {
+            return None;
+        }
+        cache.insert((unit, dim), value);
+        Some(value)
     }
-    None
+    factor(ex, unit, dim, &mut Vec::new(), &mut HashMap::new())
 }
 
 /// The factor of an SI prefix.
@@ -3938,6 +3949,32 @@ ENDSEC;END-ISO-10303-21;";
         assert!(start.y > 0.9999 && end.x > 0.9999 && mid.x > 0.7 && mid.y > 0.7);
         let [a, _, b] = ends(15);
         assert_eq!((a.x, b.x), (6., 3.));
+    }
+
+    #[test]
+    fn scaled_units_apply_prefixes_and_reject_recursive_or_fractional_definitions() {
+        let bytes = br"ISO-10303-21;HEADER;FILE_SCHEMA(('AP242'));ENDSEC;DATA;
+#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.HECTO.,.METRE.));
+#2=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT(.MILLI.,.RADIAN.));
+#3=(CONVERSION_BASED_UNIT('chain',#4)LENGTH_UNIT()NAMED_UNIT(*));
+#4=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.01),#1);
+#5=(CONVERSION_BASED_UNIT('cycle',#6)LENGTH_UNIT()NAMED_UNIT(*));
+#6=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.),#5);
+#7=DERIVED_UNIT((#8));#8=DERIVED_UNIT_ELEMENT(#7,1.);
+#9=DERIVED_UNIT((#10));#10=DERIVED_UNIT_ELEMENT(#1,1.2);
+#11=(CONVERSION_BASED_UNIT('angle',#12)NAMED_UNIT(*)PLANE_ANGLE_UNIT());
+#12=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(15.),#2);
+#13=DERIVED_UNIT((#14,#15));#14=DERIVED_UNIT_ELEMENT(#3,2.);#15=DERIVED_UNIT_ELEMENT(#1,1.);
+ENDSEC;END-ISO-10303-21;";
+        let ex = super::super::p21::parse(bytes).unwrap();
+        assert_eq!(length_factor(&ex, 1), Some(10000.));
+        assert_eq!(length_factor(&ex, 3), Some(100.));
+        assert_eq!(length_power_factor(&ex, 13, 3), Some(1e8));
+        assert_eq!(angle_factor(&ex, 11), Some(0.015));
+        for id in [5, 7, 9] {
+            assert_eq!(length_factor(&ex, id), None);
+        }
+        assert_eq!(angle_factor(&ex, 5), None);
     }
 
     #[test]
