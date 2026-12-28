@@ -148,6 +148,10 @@ impl Drawing {
         d.name = file.name;
         d.settings = file.settings;
         d.sheets = file.sheets;
+        // no design is bound yet: each view keeps its geometry as opened to draw again from
+        for v in d.sheets.iter_mut().flat_map(|s| s.content.views.iter_mut()) {
+            v.opened = Some(Box::new(crate::view::OpenedGeometry::of(v)));
+        }
         d.active = file.active;
         d.title_blocks = file.title_blocks;
         d.sketch_symbols = file.sketch_symbols;
@@ -270,6 +274,24 @@ mod tests {
             }
             expected = Some(info.2);
         }
+    }
+
+    #[test]
+    fn the_annotation_format_option_is_saved_and_defaults_from_the_standard() {
+        let mut drawing = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        assert_eq!(drawing.document_settings().annotation_format(), "ISO");
+        // an unset option is not written, so it keeps following the standard
+        let bytes = drawing.to_bytes(FileKind::Drawing).unwrap();
+        let back = Drawing::from_bytes(&bytes).unwrap().0;
+        assert_eq!(back.document_settings().annotation_format(), "ISO");
+        // a set option is saved as given
+        drawing
+            .document_settings_mut()
+            .set_annotation_format("ANSI");
+        let bytes = drawing.to_bytes(FileKind::Drawing).unwrap();
+        let back = Drawing::from_bytes(&bytes).unwrap().0;
+        assert_eq!(back.document_settings().annotation_format(), "ANSI");
+        assert_eq!(back.standard(), DrawingStandardTypes::Iso);
     }
 
     #[test]
