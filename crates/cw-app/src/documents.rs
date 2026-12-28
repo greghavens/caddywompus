@@ -332,6 +332,12 @@ impl OpenDocument {
         self.drawing.as_ref().map(|d| &d.drawing)
     }
 
+    /// Whether this tab holds a drawing template.
+    #[must_use]
+    pub fn is_drawing_template(&self) -> bool {
+        self.drawing.as_ref().is_some_and(|d| d.template)
+    }
+
     /// `Document.name` setter: only while never saved.
     ///
     /// # Errors
@@ -747,10 +753,9 @@ impl Documents {
                 let (drawing, kind) = cw_drawing::drawing::Drawing::open(path)?;
                 let file =
                     (kind == cw_drawing::persistence::FileKind::Drawing).then(|| path.to_owned());
-                let id = self.add_drawing(
-                    crate::drafting::Product::new(drawing, None, file),
-                    &file_name(path),
-                );
+                let mut product = crate::drafting::Product::new(drawing, None, file);
+                product.template = kind == cw_drawing::persistence::FileKind::Template;
+                let id = self.add_drawing(product, &file_name(path));
                 return Ok((id, true));
             }
             let is_f3d = path
