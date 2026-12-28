@@ -29,6 +29,7 @@ pub mod ids;
 pub mod inputs;
 mod inspect;
 pub mod labels;
+mod manufacturing;
 pub mod material_dialogs;
 pub mod materials;
 pub mod mcp_prefs;

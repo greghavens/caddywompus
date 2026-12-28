@@ -376,6 +376,7 @@ pub struct Shell {
     pub(crate) plastic_dialog: Option<crate::plastics::PlasticDialog>,
     pub(crate) sheet_dialog: Option<crate::sheet_metal::Flange>,
     pub(crate) flat_view: Option<crate::sheet_metal::FlatView>,
+    pub(crate) machining_input: Option<crate::manufacturing::Dialog>,
     pub(crate) study_input: Option<crate::simulation::Setup>,
     /// The scripting, MCP and compute services, once started.
     pub services: Option<crate::services::Services>,
@@ -544,6 +545,7 @@ impl Shell {
             flat_view: None,
             sheet_dialog: None,
             plastic_dialog: None,
+            machining_input: None,
             study_input: None,
             services: None,
             mcp_capture: false,
@@ -570,7 +572,8 @@ impl Shell {
         if let Some((_, target)) = ALIASES.iter().find(|(a, _)| *a == id) {
             return self.is_available(target);
         }
-        crate::simulation::IDS.contains(&id)
+        crate::manufacturing::available(id)
+            || crate::simulation::IDS.contains(&id)
             || SHELL_COMMANDS.contains(&id)
             || crate::modeling::IDS.contains(&id)
             || crate::material_dialogs::IDS.contains(&id)
@@ -730,6 +733,7 @@ impl Shell {
                 self.chrome.component_drag = !self.chrome.component_drag;
             }
             other if self.run_sketch_tool_command(other) => {}
+            other if self.run_manufacturing(other) => {}
             other if self.run_simulation(other, argument) => {}
             other if self.run_form_command(other) => {}
             other if self.run_sheet_command(other) => {}
@@ -766,6 +770,9 @@ impl Shell {
         if self.in_flat_pattern() {
             self.run_sheet_command(crate::sheet_metal::FINISH);
             return;
+        }
+        if self.machining_input.take().is_some() {
+            return true;
         }
         if self.study_input.take().is_some() {
             return;
@@ -1052,6 +1059,7 @@ impl Shell {
         self.sheet_dialog_window(&ctx, canvas);
         self.plastic_window(&ctx, canvas);
         self.form_dialog_window(&ctx, canvas);
+        self.machining_window(&ctx);
         self.study_window(&ctx);
         self.material_dialog_window(&ctx, canvas);
         self.animation_dialog_window(&ctx, canvas);
