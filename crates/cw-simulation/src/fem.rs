@@ -943,7 +943,14 @@ impl ConstrainedSystem {
         }
         let max_iter = 20 * ndof + 100;
         let mut lambda = vec![0.0; self.cons.len()];
-        let mut u = vec![0.0; ndof];
+        // The eliminated rows are identities. Start exactly at their
+        // prescribed displacements so their residual stays zero even when
+        // the free rows are many orders of magnitude stiffer.
+        let mut u: Vec<f64> = base
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| if self.is_prescribed(i) { v } else { 0. })
+            .collect();
         let mut iterations = 0;
         let mut settled = self.cons.is_empty();
         for _ in 0..MAX_MULTIPLIER_UPDATES {
