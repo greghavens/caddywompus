@@ -242,6 +242,7 @@ fn container(cam: &CamDocument) -> Option<ObjectId> {
 impl Dialog {
     fn start(doc: &mut OpenDocument, id: &str) -> Result<Self, String> {
         let (cam, _) = doc.manufacturing().map_err(|e| e.message().to_string())?;
+        let print = additive::Action::start(id);
         let request = match id {
             SETUP => Request::Setup {
                 stock: [1., 1., 0.],
@@ -254,9 +255,7 @@ impl Dialog {
             GENERATE if !container(cam).is_some_and(|id| additive::is_setup(cam, id)) => {
                 Request::Generate
             }
-            _ if additive::Action::start(id).is_some() => {
-                Request::Print(additive::Action::start(id).expect("print command"))
-            }
+            _ if print.is_some() => Request::Print(print.ok_or("unknown additive action")?),
             TIME => Request::Time,
             _ => Request::Cut {
                 strategy: strategy(id).ok_or("unknown machining strategy")?,
@@ -265,9 +264,9 @@ impl Dialog {
         };
         let target = if matches!(request, Request::Print(_)) {
             Some(
-                cam.setups()
+                container(cam)
                     .into_iter()
-                    .rev()
+                    .chain(cam.setups().into_iter().rev())
                     .find(|&id| additive::is_setup(cam, id))
                     .ok_or("create an additive setup first")?,
             )

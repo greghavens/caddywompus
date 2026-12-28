@@ -154,7 +154,7 @@ impl Action {
         if generated.is_err() {
             cam.delete(id).map_err(|e| e.message)?;
         }
-        Ok(generated)
+        generated
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, cam: &CamDocument, root: ObjectId) {
