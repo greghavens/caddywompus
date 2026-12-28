@@ -2790,6 +2790,11 @@ fn drill_difference(target: &BRepBody, tool: &BRepBody) -> Option<crate::prism::
             Some(Curve3D::Circle(c)) if (c.radius() - radius).abs() <= KERNEL_POINT_TOL => {
                 rings.push(c.center())
             }
+            Some(Curve3D::Arc(c))
+                if edge.start == edge.end && (c.radius() - radius).abs() <= KERNEL_POINT_TOL =>
+            {
+                rings.push(c.center())
+            }
             None if edge.start == edge.end => apex = Some(tool.vertex(edge.start)?.point),
             _ => return None,
         }
@@ -2833,11 +2838,18 @@ fn drill_difference(target: &BRepBody, tool: &BRepBody) -> Option<crate::prism::
         return None;
     }
     let topo = &mut cut.topology;
-    let slot=topo.parts().faces.iter().position(|face|{
-        if !matches!(face.surface,Surface::Plane(_)) || face.loops.len()!=1 {return false;}
-        let [co]=topo.loop_coedges(face.loops[0]) else{return false};
-        let Some(edge)=topo.coedge(*co).and_then(|c|topo.edge(c.edge)) else{return false};
-        matches!(&edge.curve,Some(Curve3D::Circle(c)) if points_equal(c.center(),shoulder) && (c.radius()-radius).abs() < KERNEL_POINT_TOL)
+    let slot = topo.parts().faces.iter().position(|face| {
+        if !matches!(face.surface, Surface::Plane(_)) || face.loops.len() != 1 {
+            return false;
+        }
+        let [co] = topo.loop_coedges(face.loops[0]) else {
+            return false;
+        };
+        let Some(edge) = topo.coedge(*co).and_then(|c| topo.edge(c.edge)) else {
+            return false;
+        };
+        matches!(&edge.curve, Some(Curve3D::Circle(c))
+            if points_equal(c.center(),shoulder) && (c.radius()-radius).abs() < KERNEL_POINT_TOL)
     })?;
     let id = FaceId::new(u32::try_from(slot).ok()?);
     let side = Cone::create(shoulder, drill, radius, -radius.atan2(height)).ok()?;
