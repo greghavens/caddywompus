@@ -73,4 +73,5 @@ pub mod text;
 pub mod title_block;
 pub mod units;
 pub mod view;
+pub mod view_scale;
 pub mod weld;

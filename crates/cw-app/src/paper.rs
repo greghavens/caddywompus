@@ -255,7 +255,72 @@ pub(crate) struct Paper {
     style: Style,
     cache: Option<(SheetId, u64, SheetPicture)>,
     images: Vec<(std::sync::Arc<Vec<u8>>, egui::TextureHandle)>,
+    /// The scale field's text while it is being edited, with its view.
+    scale_text: Option<(ViewId, String)>,
 }
+/// Whether a view can take its parent's scale.
+fn is_dependent(d: &Drawing, id: ViewId) -> AppResult<bool> {
+    Ok(matches!(
+        d.view(id)?.view_type(),
+        cw_drawing::enums::ViewTypes::Projected | cw_drawing::enums::ViewTypes::Auxiliary
+    ))
+}
+
+/// The template's name for a scale, else its ratio.
+fn scale_name(standard: cw_drawing::enums::DrawingStandardTypes, scale: f64) -> String {
+    use cw_drawing::view_scale::{ScaleEntry, available_view_scales, parse_view_scale};
+    available_view_scales(standard)
+        .iter()
+        .find(|name| {
+            matches!(parse_view_scale(name), Some(ScaleEntry::Explicit(v))
+                if (v - scale).abs() <= 1e-9 * scale.abs().max(1.0))
+        })
+        .map_or_else(
+            || cw_drawing::title_block::format_scale(scale),
+            |name| (*name).to_owned(),
+        )
+}
+
+/// The scale menu of a view, `None` standing for a separator: on a projected or auxiliary
+/// view first its parent's scale, then the scales of the drawing's template.
+fn scale_menu(d: &Drawing, id: ViewId) -> AppResult<Vec<Option<String>>> {
+    use cw_drawing::view_scale::{FROM_PARENT, available_view_scales, scale_menu_separator_after};
+    let standard = d.standard();
+    let mut out = Vec::new();
+    if is_dependent(d, id)?
+        && let Some(parent) = d.view(id)?.parent()
+    {
+        let scale = d.view(parent)?.effective_scale();
+        out.push(Some(format!(
+            "{} ({FROM_PARENT})",
+            scale_name(standard, scale)
+        )));
+    }
+    let separator =
+        scale_menu_separator_after(standard == cw_drawing::enums::DrawingStandardTypes::Asme);
+    let mut after = false;
+    for name in available_view_scales(standard) {
+        if after {
+            out.push(None);
+        }
+        after = *name == separator;
+        out.push(Some((*name).to_owned()));
+    }
+    Ok(out)
+}
+
+/// The text the scale field shows for a view: its scale's name, marked when the view follows
+/// its parent.
+fn scale_label(d: &Drawing, id: ViewId) -> AppResult<String> {
+    let v = d.view(id)?;
+    let name = scale_name(d.standard(), v.effective_scale());
+    Ok(if is_dependent(d, id)? && v.scale_setting() <= 0.0 {
+        format!("{name} ({})", cw_drawing::view_scale::FROM_PARENT)
+    } else {
+        name
+    })
+}
+
 impl Paper {
     pub(super) fn after_history(&mut self, drawing: &Drawing, previous: SheetId) {
         let sheet = drawing.active_sheet();
@@ -278,6 +343,11 @@ impl Paper {
         self.selected = self
             .selected
             .filter(|&id| drawing.view_sheet(id).ok() == Some(sheet));
+        // text typed for a view's scale is dropped with the view, and otherwise kept
+        self.scale_text = self
+            .scale_text
+            .take()
+            .filter(|(id, _)| drawing.view_sheet(*id).ok() == Some(sheet));
         if self
             .sketch
             .as_deref()
@@ -301,6 +371,7 @@ impl Default for Paper {
             style: Style::VisibleEdges,
             cache: None,
             images: Vec::new(),
+            scale_text: None,
         }
     }
 }
@@ -653,41 +724,58 @@ impl Product {
         Ok(())
     }
 
+    /// The scale field of the selected view: typed text, or a pick from the scales the
+    /// drawing's template offers, is read as the view editor reads it and applied as one
+    /// step when accepted. Text that is not a scale leaves the view as it was.
     fn view_controls(&mut self, ui: &mut Ui, id: ViewId) -> AppResult<Rect> {
         let d = &self.drawing;
         let mut hidden = d.view_effective_style(id)?.shows_hidden();
-        let mut scale = d.view_scale(id)?;
-        let old = scale;
+        let shown = scale_label(d, id)?;
+        let menu = scale_menu(d, id)?;
+        let mut text = match &self.paper.scale_text {
+            Some((view, t)) if *view == id => t.clone(),
+            _ => shown,
+        };
+        let mut accepted = None;
+        let mut editing = false;
         let mut styled = false;
-        let mut rescale = false;
-        let mut dragging = false;
         let mut move_it = false;
         let row = ui.horizontal(|ui| {
             ui.label("Scale");
-            let control = ui.add(
-                egui::DragValue::new(&mut scale)
-                    .speed(0.01)
-                    .range(0.0..=100.)
-                    .update_while_editing(false),
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut text)
+                    .id_salt(("view scale", id))
+                    .desired_width(110.),
             );
-            dragging = control.dragged();
-            if !dragging || control.drag_started() {
-                self.scale_drag = None;
+            editing = field.has_focus();
+            if field.lost_focus() {
+                accepted = Some(text.clone());
             }
-            rescale = control.changed();
-            if ui.button("Auto").clicked() {
-                scale = 0.;
-                rescale = true;
-            }
+            ui.menu_button("\u{25be}", |ui| {
+                for entry in &menu {
+                    match entry {
+                        None => {
+                            ui.separator();
+                        }
+                        Some(name) => {
+                            if ui.button(name).clicked() {
+                                accepted = Some(name.clone());
+                                ui.close();
+                            }
+                        }
+                    }
+                }
+            });
             styled = ui.checkbox(&mut hidden, "Hidden edges").changed();
             move_it = ui.button("Move").clicked();
-            control.rect
+            field.rect
         });
+        self.paper.scale_text = editing.then_some((id, text));
         if move_it {
             self.paper.mode = Placement::Move(id);
         }
-        if rescale && (old - scale).abs() > f64::EPSILON {
-            self.scale_view(id, scale, dragging)?;
+        if let Some(text) = accepted {
+            self.accept_scale(id, &text)?;
         }
         if styled {
             let value = if hidden {
@@ -698,6 +786,23 @@ impl Product {
             self.edit("View style", |d| d.set_view_style(id, value))?;
         }
         Ok(row.inner)
+    }
+
+    /// Applies scale text accepted in the view editor. A scale of the view's own replaces
+    /// its setting; the parent's scale, offered on projected and auxiliary views, makes the
+    /// view follow its parent. Anything else changes nothing.
+    pub(super) fn accept_scale(&mut self, id: ViewId, text: &str) -> AppResult<()> {
+        use cw_drawing::view_scale::{ScaleEntry, parse_view_scale};
+        let setting = self.drawing.view(id)?.scale_setting();
+        let target = match parse_view_scale(text) {
+            Some(ScaleEntry::Explicit(v)) if v.is_finite() => v,
+            Some(ScaleEntry::FromParent(_)) if is_dependent(&self.drawing, id)? => 0.0,
+            _ => return Ok(()),
+        };
+        if target != setting {
+            self.edit("View scale", |d| d.set_view_scale(id, target))?;
+        }
+        Ok(())
     }
 
     fn sheets(&mut self, ui: &mut Ui) -> AppResult<()> {
@@ -1289,61 +1394,80 @@ mod tests {
         assert!(p.drawing.revision_table(sheet).unwrap().is_some());
         let view = p.drawing.view_item(sheet, 0).unwrap().unwrap();
         let original = p.drawing.view_scale(view).unwrap();
-        let before_drag = p.revision;
+        let start = p.revision;
+        let steps = p.undo_depth();
         let controls = egui::Context::default();
-        let drag = |p: &mut Product| {
-            let frame = |p: &mut Product, events| {
-                let mut center = Pos2::ZERO;
-                let mut output = controls.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(700., 80.))),
-                        events,
-                        ..Default::default()
-                    },
-                    |ui| {
-                        center = p.view_controls(ui, view).unwrap().center();
-                    },
-                );
-                // headless frames have no painter to apply font texture updates
-                output.textures_delta.clear();
-                center
-            };
-            let button = |pos, pressed| egui::Event::PointerButton {
-                pos,
+        // one frame of the view controls; returns the scale field's rectangle
+        let frame = |p: &mut Product, events| {
+            let mut field = Rect::NOTHING;
+            let mut output = controls.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(700., 80.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    field = p.view_controls(ui, view).unwrap();
+                },
+            );
+            // headless frames have no painter to apply font texture updates
+            output.textures_delta.clear();
+            field
+        };
+        let typed = |p: &mut Product, text: &str| {
+            let at = frame(p, vec![]).center();
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
                 pressed,
                 button: egui::PointerButton::Primary,
                 modifiers: egui::Modifiers::default(),
             };
-            let start = frame(p, vec![]);
+            let key = |key, modifiers| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            };
             frame(
                 p,
-                vec![egui::Event::PointerMoved(start), button(start, true)],
+                vec![egui::Event::PointerMoved(at), button(true), button(false)],
             );
-            let mut previous = p.drawing.view_scale(view).unwrap();
-            for offset in [18., 35., 50.] {
-                frame(
-                    p,
-                    vec![egui::Event::PointerMoved(start + egui::vec2(offset, 0.))],
-                );
-                let next = p.drawing.view_scale(view).unwrap();
-                assert!(next > previous);
-                previous = next;
-            }
-            frame(p, vec![button(start + egui::vec2(50., 0.), false)]);
-            previous
+            frame(
+                p,
+                vec![
+                    key(egui::Key::A, egui::Modifiers::COMMAND),
+                    egui::Event::Text(text.to_owned()),
+                ],
+            );
+            // the scale is only read once the text is accepted
+            assert_eq!(p.undo_depth(), steps + usize::from(p.revision != start));
+            frame(p, vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+            frame(p, vec![]);
         };
-        let first = drag(p);
-        let second = drag(p);
+        typed(p, "1:4");
+        assert_eq!(p.drawing.view_scale(view).unwrap(), 0.25);
+        assert_eq!(p.undo_depth(), steps + 1);
+        assert!(p.paper.scale_text.is_none());
+        // text that is no scale above zero leaves the view and the history alone
+        for text in ["0", "abc", "1:0", "-2"] {
+            typed(p, text);
+            assert_eq!(p.drawing.view_scale(view).unwrap(), 0.25, "{text}");
+            assert_eq!(p.undo_depth(), steps + 1, "{text}");
+        }
+        // the same scale again is no change
+        typed(p, "1/4");
+        assert_eq!(p.undo_depth(), steps + 1);
+        typed(p, "1/2\" = 1'-0\"");
+        assert!((p.drawing.view_scale(view).unwrap() - 0.5 / 12.).abs() < 1e-15);
+        assert_eq!(p.undo_depth(), steps + 2);
         assert!(p.history(true));
-        assert_eq!(p.drawing.view_scale(view).unwrap(), first);
+        assert_eq!(p.drawing.view_scale(view).unwrap(), 0.25);
         assert!(p.history(true));
-        assert_eq!(p.revision, before_drag);
+        assert_eq!(p.revision, start);
         assert_eq!(p.drawing.view_scale(view).unwrap(), original);
         assert!(p.history(false));
-        assert_eq!(p.drawing.view_scale(view).unwrap(), first);
-        assert!(p.history(false));
-        assert_eq!(p.drawing.view_scale(view).unwrap(), second);
-        assert!(p.history(true));
+        assert_eq!(p.drawing.view_scale(view).unwrap(), 0.25);
         assert!(p.history(true));
         let edge = p
             .drawing
@@ -1426,5 +1550,174 @@ mod tests {
                 assert!(String::from_utf8_lossy(&data).contains("ENTITIES"));
             }
         }
+    }
+
+    /// A drawing of a 37 x 22 x 11 mm box in a fresh application.
+    fn box_drawing() -> crate::app::Application {
+        let mut app = crate::app::Application::start(None);
+        app.documents
+            .active_mut()
+            .unwrap()
+            .design_mut()
+            .add_primitive(
+                PrimitiveShape::Box,
+                SketchPlane::XY,
+                &["37 mm", "22 mm", "11 mm"],
+                3,
+            )
+            .unwrap();
+        app.drawing_from_design().unwrap();
+        app
+    }
+
+    fn product(app: &mut crate::app::Application) -> &mut Product {
+        app.documents
+            .active_mut()
+            .unwrap()
+            .drawing
+            .as_mut()
+            .unwrap()
+    }
+
+    /// The first view of a type on the active sheet.
+    fn view_of(p: &Product, kind: cw_drawing::enums::ViewTypes) -> ViewId {
+        let sheet = p.drawing.active_sheet();
+        (0..p.drawing.view_count(sheet).unwrap())
+            .filter_map(|i| p.drawing.view_item(sheet, i).unwrap())
+            .find(|v| p.drawing.view_type(*v).unwrap() == kind)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_projected_view_takes_its_parents_scale_or_one_of_its_own() {
+        use cw_drawing::enums::ViewTypes;
+        let mut app = box_drawing();
+        let p = product(&mut app);
+        let base = view_of(p, ViewTypes::Base);
+        let child = view_of(p, ViewTypes::Projected);
+        p.accept_scale(base, "1:2").unwrap();
+        assert_eq!(p.drawing.view(child).unwrap().scale_setting(), 0.);
+        assert_eq!(scale_label(&p.drawing, child).unwrap(), "1:2 (From parent)");
+        let steps = p.undo_depth();
+
+        // the parent's own ratio typed on the child is a setting of its own
+        p.accept_scale(child, "1:2").unwrap();
+        assert_eq!(p.drawing.view(child).unwrap().scale_setting(), 0.5);
+        assert_eq!(scale_label(&p.drawing, child).unwrap(), "1:2");
+        assert_eq!(p.undo_depth(), steps + 1);
+        p.accept_scale(base, "1:4").unwrap();
+        assert_eq!(p.drawing.view_effective_scale(child).unwrap(), 0.5);
+
+        // the menu offers the parent's scale first, then the template's
+        let menu = scale_menu(&p.drawing, child).unwrap();
+        assert_eq!(menu[0].as_deref(), Some("1:4 (From parent)"));
+        assert_eq!(menu.len(), 18);
+        assert!(menu.iter().all(Option::is_some));
+        p.accept_scale(child, menu[0].as_deref().unwrap()).unwrap();
+        assert_eq!(p.drawing.view(child).unwrap().scale_setting(), 0.);
+        assert_eq!(p.drawing.view_effective_scale(child).unwrap(), 0.25);
+        assert_eq!(p.undo_depth(), steps + 3);
+
+        // a base view has no parent to follow
+        let before = p.revision;
+        p.accept_scale(base, "1:2 (From parent)").unwrap();
+        assert_eq!(p.revision, before);
+        assert_eq!(scale_menu(&p.drawing, base).unwrap().len(), 17);
+        assert!(p.history(true));
+        assert_eq!(p.drawing.view(child).unwrap().scale_setting(), 0.5);
+    }
+
+    #[test]
+    fn asme_drawings_offer_the_architectural_scales_too() {
+        use cw_drawing::enums::{DrawingStandardTypes, DrawingUnitTypes};
+        let drawing = Drawing::new(DrawingStandardTypes::Asme, DrawingUnitTypes::Inch);
+        let names: Vec<&str> =
+            cw_drawing::view_scale::available_view_scales(drawing.standard()).to_vec();
+        assert_eq!(names.len(), 33);
+        assert_eq!(names[17], "1/128\" = 1'-0\"");
+        assert_eq!(scale_name(drawing.standard(), 0.25 / 12.), "1/4\" = 1'-0\"");
+        assert_eq!(scale_name(drawing.standard(), 0.3), "1:3.333333");
+    }
+
+    #[test]
+    fn undo_keeps_surviving_selections_and_drops_picks_on_replaced_geometry() {
+        use cw_drawing::enums::ViewTypes;
+        let mut app = box_drawing();
+        let p = product(&mut app);
+        let sheet = p.drawing.active_sheet();
+        let base = view_of(p, ViewTypes::Base);
+        let views = p.drawing.view_count(sheet).unwrap();
+
+        // a selected view that an undone step removes is released
+        p.command("FusionDrawingViewBaseCommand").unwrap().unwrap();
+        p.place(Point2::new(60., 60.)).unwrap();
+        assert_eq!(p.drawing.view_count(sheet).unwrap(), views + 1);
+        let added = p.drawing.view_item(sheet, views).unwrap().unwrap();
+        p.paper.selected = Some(added);
+        assert!(p.history(true));
+        assert_eq!(p.paper.selected, None);
+        // redo brings the view back but not the selection
+        assert!(p.history(false));
+        assert_eq!(p.drawing.view_count(sheet).unwrap(), views + 1);
+        assert_eq!(p.paper.selected, None);
+
+        // a selection that survives the undone step stays
+        p.paper.selected = Some(base);
+        assert!(p.history(true));
+        assert_eq!(p.paper.selected, Some(base));
+
+        // a half-placed auxiliary view drops its picked edge; typed text stays
+        p.accept_scale(base, "1:4").unwrap();
+        let edge = p
+            .drawing
+            .view(base)
+            .unwrap()
+            .curves()
+            .iter()
+            .find(|c| c.is_visible())
+            .unwrap()
+            .geometry()
+            .point_at(0.5)
+            .unwrap();
+        p.command("FusionDrawingViewAuxiliaryCommand")
+            .unwrap()
+            .unwrap();
+        p.place(edge).unwrap();
+        assert!(matches!(p.paper.mode, Placement::Auxiliary(Some(_))));
+        assert!(p.history(true));
+        assert!(matches!(p.paper.mode, Placement::Select));
+        p.command("FusionDrawingMTextCommand").unwrap().unwrap();
+        if let Placement::Text(text) = &mut p.paper.mode {
+            "NOTE".clone_into(text);
+        }
+        p.accept_scale(base, "1:2").unwrap();
+        assert!(p.history(true));
+        assert!(matches!(&p.paper.mode, Placement::Text(t) if t == "NOTE"));
+
+        // a sketch that still has a line stays active
+        p.paper.mode = Placement::Select;
+        for (a, b) in [((11., 17.), (43., 23.)), ((50., 50.), (70., 60.))] {
+            p.command("FusionDrawingLineCommand").unwrap().unwrap();
+            p.place(Point2::new(a.0, a.1)).unwrap();
+            p.place(Point2::new(b.0, b.1)).unwrap();
+            p.paper.mode = Placement::Select;
+        }
+        let name = p.paper.sketch.clone();
+        assert!(name.is_some());
+        assert!(p.history(true));
+        assert_eq!(p.paper.sketch, name);
+
+        // replaying onto another sheet starts the sheet's view afresh
+        p.paper.zoom = 3.;
+        p.paper.selected = Some(base);
+        p.edit("New sheet", |d| {
+            d.add_sheet(&cw_drawing::drawing::SheetInput::default())
+        })
+        .unwrap();
+        assert_ne!(p.drawing.active_sheet(), sheet);
+        assert!(p.history(true));
+        assert_eq!(p.drawing.active_sheet(), sheet);
+        assert_eq!(p.paper.zoom, 1.);
+        assert_eq!(p.paper.selected, None);
     }
 }

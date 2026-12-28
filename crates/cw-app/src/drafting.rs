@@ -7,7 +7,7 @@ use crate::{
 use cw_drawing::{
     creation::DrawingManager,
     datafile::DataFile,
-    drawing::{Drawing, ModelSourceKey, ViewId},
+    drawing::{Drawing, ModelSourceKey},
     error::DrawingResult,
     model::{ModelBody, ModelComponent, ModelRef, PresentationPose, StaticModel},
 };
@@ -253,7 +253,6 @@ pub(super) struct Product {
     serial: u64,
     pub(super) revision: u64,
     saved: Option<u64>,
-    pub(super) scale_drag: Option<ViewId>,
     undo: Vec<Step>,
     redo: Vec<Step>,
 }
@@ -268,7 +267,6 @@ impl Product {
             drawing,
             source,
             saved: path.as_ref().map(|_| 0),
-            scale_drag: None,
             path,
             paper: crate::paper::Paper::default(),
             serial: 0,
@@ -327,6 +325,11 @@ impl Product {
             .last()
             .map(|s| s.name.clone())
     }
+    /// The number of steps Undo can take.
+    #[cfg(test)]
+    pub(super) fn undo_depth(&self) -> usize {
+        self.undo.len()
+    }
     pub fn history(&mut self, undo: bool) -> bool {
         let (from, to) = if undo {
             (&mut self.undo, &mut self.redo)
@@ -340,7 +343,6 @@ impl Product {
         std::mem::swap(&mut self.drawing, &mut step.drawing);
         std::mem::swap(&mut self.revision, &mut step.revision);
         self.paper.after_history(&self.drawing, sheet);
-        self.scale_drag = None;
         to.push(step);
         true
     }
@@ -349,32 +351,13 @@ impl Product {
         label: &str,
         change: impl FnOnce(&mut Drawing) -> DrawingResult<T>,
     ) -> AppResult<T> {
-        self.apply_edit(label, None, change)
-    }
-    pub(super) fn scale_view(&mut self, id: ViewId, scale: f64, dragging: bool) -> AppResult<()> {
-        self.apply_edit("View scale", dragging.then_some(id), |d| {
-            d.set_view_scale(id, scale)
-        })
-    }
-    fn apply_edit<T>(
-        &mut self,
-        label: &str,
-        drag: Option<ViewId>,
-        change: impl FnOnce(&mut Drawing) -> DrawingResult<T>,
-    ) -> AppResult<T> {
         let mut next = self.drawing.clone();
         let out = change(&mut next)?;
-        let previous = std::mem::replace(&mut self.drawing, next);
-        // Regenerate each preview frame, retaining only the state before
-        // this gesture. Every frame still needs a distinct render revision.
-        if drag.is_none() || drag != self.scale_drag {
-            self.undo.push(Step {
-                name: label.to_owned(),
-                revision: self.revision,
-                drawing: previous,
-            });
-        }
-        self.scale_drag = drag;
+        self.undo.push(Step {
+            name: label.to_owned(),
+            revision: self.revision,
+            drawing: std::mem::replace(&mut self.drawing, next),
+        });
         self.redo.clear();
         self.serial += 1;
         self.revision = self.serial;
@@ -416,7 +399,6 @@ impl Product {
             self.source_saved_as(&key, &name);
         }
         self.saved = Some(self.revision);
-        self.scale_drag = None;
         self.path = Some(path.into());
         Ok(())
     }
@@ -573,86 +555,6 @@ mod tests {
         let tab = second.documents.get(recovered).unwrap();
         assert!(tab.recovered && tab.is_modified() && !tab.is_saved());
         assert_eq!(tab.drawing().unwrap().sheet(paper).unwrap().name(), "Side");
-    }
-
-    #[test]
-    fn scale_drags_split_their_undo_steps_at_saves_undos_and_other_views() {
-        let mut app = Application::start(None);
-        app.documents
-            .active_mut()
-            .unwrap()
-            .design_mut()
-            .add_primitive(
-                PrimitiveShape::Box,
-                SketchPlane::XY,
-                &["37 mm", "22 mm", "11 mm"],
-                3,
-            )
-            .unwrap();
-        app.drawing_from_design().unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("Scale.f2d");
-        let doc = app.documents.active_mut().unwrap();
-        let p = doc.drawing.as_mut().unwrap();
-        let sheet = p.drawing.active_sheet();
-        let a = p.drawing.view_item(sheet, 0).unwrap().unwrap();
-        let b = p.drawing.view_item(sheet, 1).unwrap().unwrap();
-        let (a0, b0) = (
-            p.drawing.view_scale(a).unwrap(),
-            p.drawing.view_scale(b).unwrap(),
-        );
-        let steps = p.undo.len();
-
-        // one gesture through zero (automatic scale) and back is one step
-        for s in [a0 * 2., 0., a0 * 1.5] {
-            p.scale_view(a, s, true).unwrap();
-        }
-        assert_eq!(p.undo.len(), steps + 1);
-        assert_eq!(p.drawing.view_scale(a).unwrap(), a0 * 1.5);
-
-        // moving on to another view while the pointer is held starts a new step
-        p.scale_view(b, b0 * 3., true).unwrap();
-        assert_eq!(p.undo.len(), steps + 2);
-
-        // saving closes the gesture: later frames are a separate, unsaved change
-        p.save(&file, true, None).unwrap();
-        p.scale_view(b, b0 * 3.5, true).unwrap();
-        assert_eq!(p.undo.len(), steps + 3);
-        assert_ne!(p.saved, Some(p.revision));
-
-        // undo closes it too, and the next frame drops the redo it made
-        assert!(p.history(true));
-        assert_eq!(p.drawing.view_scale(b).unwrap(), b0 * 3.);
-        p.scale_view(b, b0 * 4., true).unwrap();
-        assert_eq!(p.undo.len(), steps + 3);
-        assert!(p.redo.is_empty());
-
-        // a plain edit in between also ends the gesture
-        p.scale_view(b, b0 * 4.5, true).unwrap();
-        assert_eq!(p.undo.len(), steps + 3);
-        p.edit("Rename sheet", |d| d.set_sheet_name(sheet, "S"))
-            .unwrap();
-        p.scale_view(b, b0 * 5., true).unwrap();
-        assert_eq!(p.undo.len(), steps + 5);
-
-        // every step restores the state before its own gesture
-        for expected in [
-            (a0 * 1.5, b0 * 4.5),
-            (a0 * 1.5, b0 * 4.5),
-            (a0 * 1.5, b0 * 3.),
-            (a0 * 1.5, b0),
-            (a0, b0),
-        ] {
-            assert!(p.history(true));
-            assert_eq!(
-                (
-                    p.drawing.view_scale(a).unwrap(),
-                    p.drawing.view_scale(b).unwrap()
-                ),
-                expected
-            );
-        }
-        assert_eq!(p.undo.len(), steps);
     }
 
     #[test]

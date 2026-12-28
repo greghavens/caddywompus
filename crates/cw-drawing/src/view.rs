@@ -601,6 +601,13 @@ impl View {
         self.center
     }
 
+    /// The scale setting as stored: 0 for an automatic scale, or on a projected or auxiliary
+    /// view for the parent's.
+    #[must_use]
+    pub fn scale_setting(&self) -> f64 {
+        self.scale
+    }
+
     /// The scale in use (the automatic or inherited value when the setting is 0).
     #[must_use]
     pub fn effective_scale(&self) -> f64 {
