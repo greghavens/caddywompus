@@ -186,8 +186,48 @@ impl Drawing {
     }
 }
 
+/// The keys of image definitions in a CAD file's image dictionary, one per file name in
+/// order. A key is the file's name without folder or extension; when an earlier definition
+/// already holds that key (compared without regard to case, as dictionary keys are), the
+/// key takes the first free suffix `_1`, `_2`, … as the CAD engine's raster-image name
+/// suggestion does.
+#[must_use]
+pub fn image_dictionary_keys<S: AsRef<str>>(files: &[S]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(files.len());
+    for f in files {
+        let file = f.as_ref().rsplit(['/', '\\']).next().unwrap_or("");
+        let stem = match file.rfind('.') {
+            Some(i) if i > 0 => &file[..i],
+            _ => file,
+        };
+        let stem = if stem.is_empty() { "image" } else { stem };
+        let taken = |n: &str| out.iter().any(|o| o.eq_ignore_ascii_case(n));
+        let mut name = stem.to_string();
+        let mut k = 0u32;
+        while taken(&name) {
+            k += 1;
+            name = format!("{stem}_{k}");
+        }
+        out.push(name);
+    }
+    out
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
+
+    #[test]
+    fn image_dictionary_keys_take_the_first_free_numbered_suffix() {
+        let keys = super::image_dictionary_keys(&[
+            "a/logo.png",
+            "b\\LOGO.jpg",
+            "logo.png",
+            "logo_1.png",
+            ".png",
+            "",
+        ]);
+        assert_eq!(keys, ["logo", "LOGO_1", "logo_2", "logo_1_1", ".png", "image"]);
+    }
     use super::*;
     use crate::enums::DrawingUnitTypes;
 
