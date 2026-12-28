@@ -13,6 +13,7 @@ use std::collections::HashMap;
 /// Bodies indexed in caller order. Face references are unique even where two
 /// solids reuse the same topology indices. Neighbours are looked up by slot,
 /// while face evaluators use the persistent face handle.
+#[derive(Debug)]
 pub struct SolidModel<'a> {
     bodies: Vec<&'a BRepBody>,
     faces: Vec<(usize, FaceId)>,
@@ -213,6 +214,39 @@ mod tests {
     use super::super::recognition::{recognize_hole_groups, recognize_holes};
     use super::*;
     use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
+
+    #[test]
+    fn a_transverse_blind_bore_is_oriented_towards_its_mouth() {
+        let m = TemporaryBRepManager::get();
+        let mut block = m
+            .create_box(
+                &OrientedBoundingBox3D::create(
+                    Point3::new(4., 0., 0.),
+                    Vector3::new(1., 0., 0.),
+                    Vector3::new(0., 1., 0.),
+                    6.,
+                    4.,
+                    4.,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let bore = m
+            .create_cylinder_or_cone(Point3::new(0., 0., 0.), 0.6, Point3::new(3., 0., 0.), 0.6)
+            .unwrap();
+        assert!(
+            m.boolean_operation(Some(&mut block), Some(&bore), 0)
+                .unwrap()
+        );
+        let model = SolidModel::new([&block]);
+        let holes = recognize_holes(&model, &[Some(0)], None).unwrap();
+        assert_eq!(holes.len(), 1);
+        let hole = &holes[0];
+        assert!(!hole.is_through && !hole.has_errors, "{hole:?}");
+        assert!((hole.axis.x + 1.).abs() < 1e-9);
+        assert!((hole.top.x - 1.).abs() < 1e-9 && (hole.bottom.x - 3.).abs() < 1e-9);
+        assert_eq!(hole.segments.last().unwrap().hole_segment_type, 2);
+    }
 
     #[test]
     fn through_holes_share_a_group_across_bodies_and_outward_cylinders_are_rejected() {
