@@ -167,8 +167,15 @@ fn paint(p: &egui::Painter, map: Map, pic: &SheetPicture, textures: &mut Images)
                     continue;
                 }
                 let ink = rgb(*color);
-                let galley =
-                    p.layout_no_wrap(text.clone(), egui::FontId::proportional(size * 1.35), ink);
+                let mut job = egui::text::LayoutJob::simple_singleline(
+                    text.clone(),
+                    egui::FontId::proportional(size * 1.35),
+                    ink,
+                );
+                for section in &mut job.sections {
+                    section.format.italics = *italic;
+                }
+                let galley = p.layout_job(job);
                 let width = galley.size().x;
                 let x = match anchor {
                     TextAnchor::Left => 0.,
@@ -177,13 +184,12 @@ fn paint(p: &egui::Painter, map: Map, pic: &SheetPicture, textures: &mut Images)
                 };
                 let rotation = egui::emath::Rot2::from_angle(-*angle as f32);
                 let baseline = map.screen(*position) - rotation * egui::vec2(x, 0.);
-                let mut label = egui::epaint::TextShape::new(
+                let label = egui::epaint::TextShape::new(
                     baseline - rotation * egui::vec2(0., size * 1.07),
                     galley,
                     ink,
                 )
                 .with_angle(-*angle as f32);
-                label.italics = *italic;
                 if *bold {
                     let mut extra = label.clone();
                     extra.pos += rotation * egui::vec2(size * 0.035, 0.);
@@ -621,5 +627,99 @@ impl Product {
             _ => return None,
         }
         Some(Ok(()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cw_design::geometry::{PrimitiveShape, SketchPlane};
+    #[test]
+    fn from_design_enters_paper_space_and_saves_the_edited_sheet_in_all_print_formats() {
+        let mut shell = Shell::new(crate::app::Application::start(None));
+        shell
+            .app
+            .documents
+            .active_mut()
+            .unwrap()
+            .design_mut()
+            .add_primitive(
+                PrimitiveShape::Box,
+                SketchPlane::XY,
+                &["37 mm", "22 mm", "11 mm"],
+                3,
+            )
+            .unwrap();
+        let mut prompt = crate::shell::DesktopPrompter;
+        let from = crate::chrome::DRAWING_FROM[0];
+        assert!(shell.is_available(from));
+        shell.run_command(from, "", &mut prompt);
+        assert!(shell.in_drawing());
+        let context = egui::Context::default();
+        let output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1280., 800.))),
+                ..Default::default()
+            },
+            |ui| shell.draw(ui),
+        );
+        assert!(output.shapes.len() > 80);
+        let p = shell
+            .app
+            .documents
+            .active_mut()
+            .unwrap()
+            .drawing
+            .as_mut()
+            .unwrap();
+        let sheet = p.drawing.active_sheet();
+        assert!(p.paper.cache.is_some());
+        let before = p.drawing.view_count(sheet).unwrap();
+        p.command("FusionDrawingViewBaseCommand").unwrap().unwrap();
+        p.place(Point2::new(90., 85.)).unwrap();
+        p.command("FusionDrawingViewProjectCommand")
+            .unwrap()
+            .unwrap();
+        p.place(Point2::new(210., 85.)).unwrap();
+        assert_eq!(p.drawing.view_count(sheet).unwrap(), before + 2);
+        p.command("FusionDrawingMTextCommand").unwrap().unwrap();
+        let Placement::Text(text) = &mut p.paper.mode else {
+            panic!()
+        };
+        "SECTION α".clone_into(text);
+        p.place(Point2::new(45., 225.)).unwrap();
+        assert_eq!(p.drawing.text_count(sheet).unwrap(), 1);
+        shell.run_command("DrawingUndoCommand", "", &mut prompt);
+        assert_eq!(
+            shell
+                .app
+                .documents
+                .active()
+                .unwrap()
+                .drawing()
+                .unwrap()
+                .text_count(sheet)
+                .unwrap(),
+            0
+        );
+        shell.run_command("DrawingRedoCommand", "", &mut prompt);
+        let folder = tempfile::tempdir().unwrap();
+        for (command, ext, prefix) in [
+            ("FusionDrawingExportPDFCommand", "pdf", b"%PDF".as_slice()),
+            ("FusionDrawingExportDXFCommand", "dxf", b"".as_slice()),
+            (
+                "ExportFusionDrawingDocumentCommand",
+                "dwg",
+                b"AC".as_slice(),
+            ),
+        ] {
+            let dest = folder.path().join(format!("drawing.{ext}"));
+            shell.run_command(command, dest.to_str().unwrap(), &mut prompt);
+            let data = std::fs::read(&dest).unwrap_or_else(|_| panic!("{}", shell.status));
+            assert!(data.len() > 500 && data.starts_with(prefix), "{ext}");
+            if ext == "dxf" {
+                assert!(String::from_utf8_lossy(&data).contains("ENTITIES"));
+            }
+        }
     }
 }
