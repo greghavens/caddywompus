@@ -13,7 +13,12 @@ use cw_cam::{
     tool::{Tool, ToolType},
 };
 use eframe::egui;
+mod output;
 mod preview;
+
+const PROGRAM: &str = "IronNcProgram";
+const POST: &str = "IronPostProcess";
+const SHEET: &str = "IronSetupSheetSwitchboard";
 pub(crate) use preview::Preview;
 const SIMULATE: &str = "IronSimulation";
 
@@ -43,7 +48,10 @@ fn strategy(id: &str) -> Option<Strategy> {
         .copied()
 }
 pub(crate) fn available(id: &str) -> bool {
-    matches!(id, SETUP | GENERATE | TIME | FOLDER | SIMULATE) || strategy(id).is_some()
+    matches!(
+        id,
+        SETUP | GENERATE | TIME | FOLDER | SIMULATE | PROGRAM | POST | SHEET
+    ) || strategy(id).is_some()
 }
 fn field(p: &mut CamParameters, name: &str, text: &str) -> Result<(), String> {
     if text.trim().is_empty() {
@@ -207,6 +215,9 @@ enum Request {
     Cut { strategy: Strategy, cutter: Cutter },
     Generate,
     Time,
+    Program(output::Program),
+    Sheet,
+    Post(output::Post),
 }
 pub(crate) struct Dialog {
     doc: DocId,
@@ -227,6 +238,9 @@ impl Dialog {
                 stock: [1., 1., 0.],
             },
             FOLDER => Request::Folder,
+            PROGRAM => Request::Program(output::Program::default()),
+            POST => Request::Post(output::Post::default()),
+            SHEET => Request::Sheet,
             GENERATE => Request::Generate,
             TIME => Request::Time,
             _ => Request::Cut {
@@ -234,7 +248,15 @@ impl Dialog {
                 cutter: Cutter::default(),
             },
         };
-        let target = container(cam);
+        let target = if id == POST {
+            Some(
+                *cam.nc_programs()
+                    .last()
+                    .ok_or("create an NC program first")?,
+            )
+        } else {
+            container(cam)
+        };
         if !matches!(request, Request::Setup { .. }) && target.is_none() {
             return Err("create a milling setup first".into());
         }
@@ -313,6 +335,22 @@ impl Dialog {
                     .add_operation(parent, operation, model)
                     .map_err(|e| e.message)?;
                 cam.object(id).map_err(|e| e.message)?.name.clone()
+            }
+            Request::Program(options) => {
+                options.create(cam, self.target.ok_or("select a setup")?, &self.name)?
+            }
+            Request::Post(_) | Request::Sheet => {
+                let post = if let Request::Post(settings) = &self.request {
+                    Some(settings)
+                } else {
+                    None
+                };
+                output::export(
+                    cam,
+                    self.target.ok_or("select a program or setup")?,
+                    post,
+                    |name| rfd::FileDialog::new().set_file_name(name).save_file(),
+                )?
             }
             Request::Generate | Request::Time => {
                 let parent = self.target.ok_or("select a setup")?;
@@ -393,18 +431,39 @@ impl Dialog {
                 .target
                 .and_then(|k| cam.object(k).ok())
                 .map_or("", |o| o.name.as_str());
-            egui::ComboBox::from_label("Setup")
-                .selected_text(name)
-                .show_ui(ui, |ui| {
-                    for id in cam.setups() {
-                        if let Ok(entry) = cam.object(id) {
-                            ui.selectable_value(&mut self.target, Some(id), &entry.name);
-                            folder_choices(ui, cam, id, &mut self.target);
+            let programs = matches!(self.request, Request::Post(_) | Request::Sheet);
+            let program_only = matches!(self.request, Request::Post(_));
+            egui::ComboBox::from_label(if program_only {
+                "NC program"
+            } else if programs {
+                "Setup or NC program"
+            } else {
+                "Setup"
+            })
+            .selected_text(name)
+            .show_ui(ui, |ui| {
+                if programs {
+                    for &id in cam.nc_programs() {
+                        if let Ok(program) = cam.object(id) {
+                            ui.selectable_value(&mut self.target, Some(id), &program.name);
                         }
                     }
-                });
+                    if program_only {
+                        return;
+                    }
+                }
+                for id in cam.setups() {
+                    if let Ok(entry) = cam.object(id) {
+                        ui.selectable_value(&mut self.target, Some(id), &entry.name);
+                        folder_choices(ui, cam, id, &mut self.target);
+                    }
+                }
+            });
         }
-        if !matches!(self.request, Request::Generate | Request::Time) {
+        if !matches!(
+            self.request,
+            Request::Generate | Request::Time | Request::Post(_) | Request::Sheet
+        ) {
             ui.horizontal(|ui| {
                 ui.label("Name");
                 ui.text_edit_singleline(&mut self.name);
@@ -412,6 +471,9 @@ impl Dialog {
         }
         match &mut self.request {
             Request::Folder => {}
+            Request::Program(program) => program.show(ui),
+            Request::Post(post) => post.show(ui),
+            Request::Sheet => {}
             Request::Setup { stock } => {
                 for (name, v) in ["Side offset", "Top offset", "Bottom offset"]
                     .into_iter()
@@ -559,6 +621,50 @@ mod tests {
     fn apply(doc: &mut OpenDocument, command: &str) -> String {
         Dialog::start(doc, command).unwrap().run(doc).unwrap()
     }
+    #[test]
+    fn nc_selection_and_setup_sheet_share_motion_and_reject_stale_jobs() {
+        let mut docs = part();
+        let doc = docs.active_mut().unwrap();
+        for id in [PROGRAM, POST, SHEET] {
+            assert!(available(id));
+        }
+        apply(doc, SETUP);
+        assert!(Dialog::start(doc, POST).is_err());
+        assert!(Dialog::start(doc, PROGRAM).unwrap().run(doc).is_err());
+        apply(doc, &format!("{PREFIX}face"));
+        let mut create = Dialog::start(doc, PROGRAM).unwrap();
+        create.name = "Top side".into();
+        create.request = Request::Program(output::Program {
+            by_tool: true,
+            inches: true,
+        });
+        create.run(doc).unwrap();
+        let program = Dialog::start(doc, POST).unwrap().target.unwrap();
+        let cam = doc.manufacturing().unwrap().0;
+        assert_eq!(cam.nc_program_by_name("Top side"), Some(program));
+        assert!(cam.output_operations(program).is_err());
+        apply(doc, GENERATE);
+        let cam = doc.manufacturing().unwrap().0;
+        let data = &cam.object(program).unwrap().parameters;
+        assert_eq!(data.text("nc_program_unit", &[]).as_deref(), Some("Inches"));
+        assert_eq!(data.boolean("nc_program_orderByTool", &[]), Some(true));
+        assert!(!cam.nc_program_input_bytes(program).unwrap().is_empty());
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("sheet.html");
+        output::export(cam, program, None, |_| Some(path.clone())).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("Top side") && text.contains("T1 "));
+        let op = cam.output_operations(program).unwrap()[0];
+        cam.set_parameter_expression(op, "stepover", "2 mm")
+            .unwrap();
+        assert!(output::export(cam, program, None, |_| Some(path.clone())).is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), text);
+        assert!(cam.nc_program_input_bytes(program).is_err());
+        let restored = CamDocument::from_native(&cam.to_native().unwrap()).unwrap();
+        assert_eq!(restored.nc_programs(), [program]);
+        assert!(restored.output_operations(program).is_err());
+    }
+
     #[test]
     fn desktop_stock_playback_rewinds_the_generated_setup_and_rejects_stale_motion() {
         let mut docs = part();

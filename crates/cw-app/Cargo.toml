@@ -37,10 +37,10 @@ jiff = "1.1.1"
 rfd = "0.18.0"
 serde_json = "1.0.157"
 xml-rs = "0.8.29"
+tempfile = "3.27.0"
 
 [dev-dependencies]
 cw-zip = { path = "../cw-zip" }
-tempfile = "3.27.0"
 
 [lints]
 workspace = true
