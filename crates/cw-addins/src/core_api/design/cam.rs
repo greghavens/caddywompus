@@ -1,4 +1,5 @@
 //! Scripting objects for the manufacturing product of the active document.
+mod params;
 use super::*;
 use crate::dispatch::VectorValue;
 use cw_cam::{
@@ -439,19 +440,33 @@ fn cam_class() -> ClassDef {
     )
 }
 
-pub(super) fn install(classes: &mut Vec<ClassDef>) {
-    classes.extend([
-        ClassDef {
-            class_type: "cw::cam::OperationTypes",
+macro_rules! enum_api {
+    ($list:expr,$ty:ident,$name:literal) => {
+        $list.push(ClassDef {
+            class_type: $name,
             base: None,
             kind: ClassKind::Enum(
-                OperationTypes::ALL
+                $ty::ALL
                     .iter()
                     .map(|v| (v.name(), i64::from(v.value())))
                     .collect(),
             ),
-            members: vec![],
-        },
+            members: Vec::new(),
+        })
+    };
+}
+pub(super) fn install(classes: &mut Vec<ClassDef>) {
+    params::install(classes);
+    enum_api!(classes, OperationTypes, "cw::cam::OperationTypes");
+    use cw_cam::enums::{AutomaticGenerationModes, OperationStates, SetupStockModes};
+    enum_api!(classes, OperationStates, "cw::cam::OperationStates");
+    enum_api!(classes, SetupStockModes, "cw::cam::SetupStockModes");
+    enum_api!(
+        classes,
+        AutomaticGenerationModes,
+        "cw::cam::AutomaticGenerationModes"
+    );
+    classes.extend([
         class(
             PRODUCTS,
             Some(BASE),
@@ -494,6 +509,7 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
             SETUP_IN,
             Some(BASE),
             vec![
+                params::member(),
                 prop_rw(
                     "name",
                     "str",
@@ -563,6 +579,32 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
             OP_IN,
             Some(BASE),
             vec![
+                params::member(),
+                prop_rw(
+                    "generationMode",
+                    "int",
+                    |o| {
+                        Ok(int_value(
+                            downcast::<Draft<OperationInput>>(o, "OperationInput")?
+                                .1
+                                .borrow()
+                                .generation_mode
+                                .value(),
+                        ))
+                    },
+                    ParamType::Int,
+                    |o, v| {
+                        let mode =
+                            AutomaticGenerationModes::from_value(to_i32(&v)).ok_or_else(|| {
+                                failure(CamError::bad_call("invalid generation mode"))
+                            })?;
+                        downcast::<Draft<OperationInput>>(o, "OperationInput")?
+                            .1
+                            .borrow_mut()
+                            .generation_mode = mode;
+                        Ok(())
+                    },
+                ),
                 prop_rw(
                     "displayName",
                     "str",
@@ -599,6 +641,7 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
             BASE_OP,
             Some(BASE),
             vec![
+                params::member(),
                 prop_rw(
                     "name",
                     "str",

@@ -117,7 +117,14 @@ export function run(context) {
     const config = cam.setups.createInput(cw.cam.OperationTypes.MillingOperation);
     config.models = [root];
     const setup = cam.setups.add(config);
-    const pass = setup.operations.add(setup.operations.createInput('face'));
+    const inputOp=setup.operations.createInput('face');
+    inputOp.parameters.itemByName('stepover').expression='2.5 mm';
+    inputOp.generationMode=cw.cam.AutomaticGenerationModes.ForceGeneration;
+    const pass=setup.operations.add(inputOp);
+    const widthParam=pass.parameters.itemByName('stepover');
+    if (!pass.isToolpathValid || Math.abs(widthParam.value.value-0.25)>1e-9) throw new Error('operation input');
+    widthParam.value.value=0.3;
+    if (pass.isToolpathValid) throw new Error('old path is still valid');
     const future = cam.generateToolpath(pass);
     if (!future.isGenerationCompleted || future.numberOfOperations!==1 || !pass.isToolpathValid ||
         !cam.clearToolpath(pass) || pass.hasToolpath || !pass.deleteMe() || pass.isValid) {

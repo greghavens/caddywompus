@@ -1509,7 +1509,23 @@ impl CamDocument {
 
     /// Runs one parameter edit with the owner's protection and parent tables; the toolpath is
     /// invalidated when the edit succeeded or stored a new expression.
-    fn edit_parameter(
+    /// Evaluate an attached parameter with the same parent tables used
+    /// when its operation is generated.
+    ///
+    /// # Errors
+    /// Unknown object or parameter, or the expression cannot be evaluated.
+    pub fn parameter_value(
+        &self,
+        id: ObjectId,
+        name: &str,
+    ) -> CamResult<crate::params::ParameterValue> {
+        let parents = self.parent_tables(id);
+        self.object(id)?
+            .parameters
+            .evaluate(name, &parents.iter().collect::<Vec<_>>())
+    }
+
+    pub(crate) fn edit_parameter(
         &mut self,
         id: ObjectId,
         name: &str,

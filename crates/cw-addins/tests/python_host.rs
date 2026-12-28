@@ -130,12 +130,23 @@ setup = cam.setups.add(setupIn)
 assert cam.setups.itemByName("Stock") == setup
 operationIn = setup.operations.createInput("face")
 operationIn.displayName = "Mill top"
+step = operationIn.parameters.itemByName("stepover")
+step.expression = "3 mm"
+assert abs(step.value.value-.3)<1e-9
 job = setup.operations.add(operationIn)
 assert job.strategy=="face" and cam.allOperations.count==1
 result = cam.generateToolpath(job)
 assert result.isGenerationCompleted and result.numberOfOperations==1 and job.isToolpathValid
 assert cam.clearToolpath(setup) and not job.hasToolpath
+applied = job.parameters.itemByName("stepover")
+assert abs(applied.value.value-0.3)<1e-9
+step.value.value = 0.25
+assert abs(applied.value.value-0.3)<1e-9
+applied.value.value = 0.2
+assert abs(job.parameters.itemByName("stepover").value.value-.2)<1e-9
 assert cam.generateAllToolpaths(False).numberOfCompleted == 1 and job.hasToolpath
+applied.expression="tool_diameter/4"
+assert not job.isToolpathValid and abs(applied.value.value-.15)<1e-9
 planes = root.constructionPlanes
 pi = planes.createInput()
 assert pi.setByOffset(root.xYConstructionPlane, cw.core.ValueInput.createByString('30 mm'))
