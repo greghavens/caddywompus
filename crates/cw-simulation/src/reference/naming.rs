@@ -220,6 +220,65 @@ fn signatures(body: &BRepBody) -> Vec<(EntityKind, u64)> {
     faces
 }
 
+// A cut or split can renumber handles. Once incidence changes, only
+// uniquely surviving geometry may keep its ID. If several closed faces
+// have the same incidence, a translated sibling may occupy the old
+// location. Require an unchanged group before using positions in it.
+fn remap(old: &[Entry], new: &mut [Entry]) {
+    let groups = |entries: &[Entry]| {
+        let mut sets = BTreeMap::<_, Vec<u64>>::new();
+        for e in entries {
+            sets.entry((e.kind, e.incidence))
+                .or_default()
+                .push(e.absolute);
+        }
+        sets
+    };
+    let before = groups(old);
+    let after = groups(new);
+    let intact = before
+        .iter()
+        .map(|(k, v)| (k, v.len()))
+        .eq(after.iter().map(|(k, v)| (k, v.len())));
+    let key = |e: &Entry| {
+        let k = (e.kind, e.incidence);
+        if before.get(&k).is_some_and(|v| v.len() > 1) || after.get(&k).is_some_and(|v| v.len() > 1)
+        {
+            return (before.get(&k) == after.get(&k)).then_some((
+                e.kind,
+                Some(e.incidence),
+                Some(e.absolute),
+            ));
+        }
+        Some(if intact {
+            (e.kind, Some(e.incidence), None)
+        } else {
+            (e.kind, None, Some(e.absolute))
+        })
+    };
+    let mut matches = BTreeMap::new();
+    for e in old {
+        if let Some(k) = key(e) {
+            matches
+                .entry(k)
+                .and_modify(|id| *id = None)
+                .or_insert(Some(e.id));
+        }
+    }
+    let mut seen = BTreeMap::new();
+    for k in new.iter().filter_map(key) {
+        *seen.entry(k).or_insert(0usize) += 1;
+    }
+    for e in new {
+        if let Some(k) = key(e)
+            && seen[&k] == 1
+            && let Some(Some(id)) = matches.get(&k)
+        {
+            e.id = *id;
+        }
+    }
+}
+
 impl Names {
     /// The serializer and the selection table can visit the same faces in
     /// different orders. Undo must agree on both before reusing IDs by slot.
@@ -267,51 +326,7 @@ impl Names {
                 return Some(old.clone());
             }
 
-            // A cut or split can renumber handles. Once incidence changes,
-            // only uniquely surviving geometry may keep its ID.
-            let incidence_keys = |items: &[Entry]| {
-                let mut keys: Vec<_> = items.iter().map(|e| (e.kind, e.incidence)).collect();
-                keys.sort_unstable();
-                keys
-            };
-            let intact = incidence_keys(&old.entries) == incidence_keys(&entries);
-            // Multiple closed faces without a boundary can have identical
-            // incidence. Resolve ties only when the geometry is also unique.
-            let mut multiplicity = BTreeMap::new();
-            if intact {
-                for e in &entries {
-                    *multiplicity.entry((e.kind, e.incidence)).or_insert(0usize) += 1;
-                }
-            }
-            let key = |e: &Entry| {
-                if intact {
-                    (
-                        e.kind,
-                        e.incidence,
-                        (multiplicity[&(e.kind, e.incidence)] > 1).then_some(e.absolute),
-                    )
-                } else {
-                    (e.kind, 0, Some(e.absolute))
-                }
-            };
-            let mut matches = BTreeMap::new();
-            for e in &old.entries {
-                matches
-                    .entry(key(e))
-                    .and_modify(|id| *id = None)
-                    .or_insert(Some(e.id));
-            }
-            let mut seen = BTreeMap::new();
-            for e in &entries {
-                *seen.entry(key(e)).or_insert(0usize) += 1;
-            }
-            for e in &mut entries {
-                if seen[&key(e)] == 1
-                    && let Some(Some(id)) = matches.get(&key(e))
-                {
-                    e.id = *id;
-                }
-            }
+            remap(&old.entries, &mut entries);
         }
         for e in &mut entries {
             if e.id == 0 {
@@ -324,5 +339,30 @@ impl Names {
             next,
             entries,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closed_faces_do_not_inherit_a_sibling_selection_when_the_group_moves() {
+        let face = |id, absolute| Entry {
+            id,
+            kind: EntityKind::Face,
+            incidence: 7,
+            absolute,
+        };
+        let original = [face(1, 10), face(2, 20)];
+        let mut moved = [face(0, 20), face(0, 30)];
+        remap(&original, &mut moved);
+        assert_eq!(moved.map(|e| e.id), [0, 0]);
+        let mut stationary = [face(0, 10), face(0, 20)];
+        remap(&original, &mut stationary);
+        assert_eq!(stationary.map(|e| e.id), [1, 2]);
+        let mut ambiguous = [face(0, 10), face(0, 10)];
+        remap(&[face(1, 10), face(2, 10)], &mut ambiguous);
+        assert_eq!(ambiguous.map(|e| e.id), [0, 0]);
     }
 }
