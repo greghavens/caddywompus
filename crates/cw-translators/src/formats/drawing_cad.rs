@@ -29,7 +29,7 @@ use std::path::Path;
 use cw_drawing::drawing::Drawing;
 use cw_drawing::enums::DWGFormats;
 use cw_drawing::error::{DrawingError, DrawingResult};
-use cw_drawing::export::{DwgExportOptions, DwgWriter, write_file_whole, write_image_file};
+use cw_drawing::export::{DwgExportOptions, DwgWriter, StagedFiles};
 
 use super::cad::{
     CadColor, CadDatabase, CadEntity, CadImageDef, CadKind, CadLayer, CadLayout, CadLinetype,
@@ -402,24 +402,28 @@ impl DwgWriter for DrawingDwgWriter {
             }
         };
         let bytes = write_dwg(&db, DRAWING_DWG_VERSION).map_err(drawing_failed)?;
-        // Image files go next to the drawing first, replacing files of the same name: a
-        // generated shaded image that cannot be written fails the export before an earlier
-        // drawing file is replaced; a placed source that cannot be written is skipped, as
-        // the DXF export does.
+        // Image files go next to the drawing, staged with the drawing file and replacing
+        // files of the same name only once everything is staged: a generated shaded image or
+        // the drawing file that cannot be written fails the export with no earlier file
+        // changed; a placed source that cannot be written is skipped, as the DXF export does.
         let folder = options
             .filename()
             .parent()
             .unwrap_or_else(|| Path::new("."));
+        let mut files = StagedFiles::default();
         for pic in &pictures {
             for (name, data, generated) in image_files(pic) {
-                if write_image_file(&folder.join(&name), &data).is_err() && generated {
+                if files.stage(&folder.join(&name), &data).is_err() && generated {
                     return Err(drawing_failed(std::io::Error::other(
                         "a shaded view image could not be written",
                     )));
                 }
             }
         }
-        write_file_whole(options.filename(), &bytes).map_err(drawing_failed)?;
+        files
+            .stage(options.filename(), &bytes)
+            .and_then(|()| files.commit())
+            .map_err(drawing_failed)?;
         Ok(())
     }
 }
