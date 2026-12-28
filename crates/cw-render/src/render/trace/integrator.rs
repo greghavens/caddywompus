@@ -7,7 +7,7 @@ use super::bsdf::Bsdf;
 use super::bvh::Hit;
 use super::material::ShadingPoint;
 use super::rng::Rng;
-use super::scene::{Background, Scene};
+use super::scene::{Background, Light, Scene};
 use super::subsurface::Medium;
 use super::vec::{Ray, V3};
 
@@ -227,9 +227,9 @@ fn direct_with(
             }
         }
     }
-    // Lights (singular: no MIS).
+    // Explicit lights have one direct sample each.
     for light in &scene.lights {
-        if let Some((wi, dist, li)) = light.sample(sp.p) {
+        if let Some((wi, dist, li)) = light.direct_sample(sp.p, rng) {
             let (f, _) = bsdf.eval(wo, wi, sp.ng);
             if f.max_component() <= 0.0 {
                 continue;
@@ -330,6 +330,28 @@ pub fn radiance(scene: &Scene, camera_ray: Ray, rng: &mut Rng, clamp: f32) -> Sa
                     continue;
                 }
             }
+        }
+        // Direct lamp sampling already accounts for diffuse paths. Include
+        // visible emitting surfaces on primary rays and in specular chains.
+        if last_delta
+            && let Some((t, energy)) = scene
+                .lights
+                .iter()
+                .filter_map(|light| {
+                    let Light::Extended(lamp) = light else {
+                        return None;
+                    };
+                    lamp.hit(ray)
+                })
+                .filter(|(t, _)| hit.as_ref().is_none_or(|(h, ..)| *t < h.t))
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+        {
+            l += throughput * energy;
+            if primary {
+                out.alpha = 1.;
+                out.depth = t;
+            }
+            break;
         }
         let Some((_, sp, mat_index, is_ground)) = hit else {
             let le = if primary {

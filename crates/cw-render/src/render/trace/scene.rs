@@ -311,6 +311,8 @@ pub enum Background {
 /// A light source (radiometric, in the renderer's radiance units).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Light {
+    /// Finite length or area source.
+    Extended(super::emitter::Emitter),
     /// A point emitting `intensity` per steradian in every direction.
     Point {
         /// Position.
@@ -349,12 +351,31 @@ pub enum Light {
     },
 }
 
+pub(super) fn spot_weight(c: f32, cos_inner: f32, cos_outer: f32) -> f32 {
+    if c >= cos_inner {
+        1.
+    } else if c <= cos_outer {
+        0.
+    } else {
+        let t = (c - cos_outer) / (cos_inner - cos_outer);
+        t * t * (3. - 2. * t)
+    }
+}
 impl Light {
+    pub(super) fn direct_sample(&self, p: V3, rng: &mut super::rng::Rng) -> Option<(V3, f32, V3)> {
+        if let Self::Extended(lamp) = self {
+            lamp.sample(p, rng.next_2d())
+        } else {
+            self.sample(p)
+        }
+    }
+
     /// Samples the light from `p`: (direction to the light, distance, incoming radiance ×
-    /// geometry / density). Singular lights only.
+    /// geometry / density). For a finite light this returns one representative sample.
     #[must_use]
     pub fn sample(&self, p: V3) -> Option<(V3, f32, V3)> {
         match *self {
+            Self::Extended(lamp) => lamp.sample(p, (0.5, 0.5)),
             Self::Point {
                 position,
                 intensity,
@@ -395,14 +416,7 @@ impl Light {
                 let dist = dist2.sqrt();
                 let wi = d / dist;
                 let c = (-wi).dot(direction);
-                let falloff = if c >= cos_inner {
-                    1.0
-                } else if c <= cos_outer {
-                    0.0
-                } else {
-                    let t = (c - cos_outer) / (cos_inner - cos_outer);
-                    t * t * (3.0 - 2.0 * t)
-                };
+                let falloff = spot_weight(c, cos_inner, cos_outer);
                 (falloff > 0.0).then(|| (wi, dist, intensity * (falloff / dist2)))
             }
             Self::Directional {

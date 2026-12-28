@@ -277,7 +277,7 @@ pub fn build(
     ))
 }
 
-/// Resolve a photometric point emitter in the same illuminance units as
+/// Resolve a photometric emitter in the same illuminance units as
 /// the environment. Integrate the spot's smoothstep in cosine space: the
 /// transition interval contributes half as much flux as its full cone.
 #[allow(clippy::cast_possible_truncation)]
@@ -287,11 +287,27 @@ fn photometric(r: &super::LightRecord, color: V3) -> crate::ApiResult<Light> {
         .photometric
         .as_ref()
         .ok_or_else(|| crate::ApiError::internal("missing photometric record"))?;
-    if p.shape != 0 {
-        return Err(crate::ApiError::not_implemented("photometric area emitter"));
+    use super::trace::{
+        bsdf::Frame,
+        emitter::{Emitter, Pattern, Shape},
+    };
+    let [width, height, _] = p.shape_dimension.map(|v| v as f32);
+    if !width.is_finite() || !height.is_finite() || width < 0. || height < 0. {
+        return Err(crate::ApiError::bad_call("invalid lamp dimensions"));
     }
+    let surface = match p.shape {
+        0 => None,
+        1 => Some(Shape::Line(width)),
+        2 => Some(Shape::Disc(width)),
+        3 => Some(Shape::Rectangle(width, height)),
+        4 => Some(Shape::Sphere(width)),
+        5 => Some(Shape::Cylinder(width, height)),
+        _ => return Err(crate::ApiError::bad_call("invalid lamp geometry")),
+    };
     let [inner, outer] = r.spot_cone.map(|angle| (angle * 0.5).cos());
     let angle = match p.distribution {
+        0 if matches!(surface, Some(Shape::Disc(_) | Shape::Rectangle(..))) => 2. * PI,
+        0 if matches!(surface, Some(Shape::Cylinder(..))) => PI * PI,
         0 => 4. * PI,
         1 => PI,
         2 => PI * (2. - f64::from(inner) - f64::from(outer)),
@@ -316,6 +332,27 @@ fn photometric(r: &super::LightRecord, color: V3) -> crate::ApiResult<Light> {
     let intensity = color * V3::new(p.filter.r, p.filter.g, p.filter.b) * scale;
     let position = v3(r.position);
     let direction = v3v(r.direction).normalize();
+    if let Some(shape) = surface {
+        let normal = if direction == V3::ZERO {
+            V3::new(0., 0., -1.)
+        } else {
+            direction
+        };
+        let frame = Frame::from_normal_tangent(normal, v3v(p.up).cross(normal));
+        let pattern = match p.distribution {
+            1 => Pattern::Diffuse,
+            2 => Pattern::Cone(inner, outer),
+            _ => Pattern::Uniform,
+        };
+        return Ok(Light::Extended(Emitter {
+            origin: position,
+            frame,
+            shape,
+            pattern,
+            intensity,
+            visible: p.object_visible,
+        }));
+    }
     Ok(match p.distribution {
         1 => Light::Diffuse {
             position,
@@ -339,7 +376,7 @@ fn photometric(r: &super::LightRecord, color: V3) -> crate::ApiResult<Light> {
 /// The active point, spot and distant lights in a design's scene.
 ///
 /// # Errors
-/// Invalid light records and unsupported area or web distributions.
+/// Invalid light records and unsupported web distributions.
 pub fn scene_lights(lights: &super::Lights) -> crate::ApiResult<Vec<Light>> {
     use crate::enums::LightType;
     if !lights.is_light_bulb_on() {
@@ -407,6 +444,59 @@ mod tests {
         assert!(l.sample(V3::new(0., 0., -100.)).is_none());
         let (_, _, energy) = l.sample(V3::new(80., 0., 60.)).unwrap();
         assert!((energy.x - 36.).abs() < 1e-4);
+    }
+
+    #[test]
+    fn area_samples_span_the_surface_and_preserve_far_field_intensity() {
+        use super::super::trace::{rng::Rng, vec::Ray};
+        use crate::enums::{PhotometricColorMode, PhotometricIntensityUnit as Unit};
+        let mut lamps = Lights::new(true);
+        let key = lamps
+            .add_photometric_light(Point3::ORIGIN, Vector3::Z)
+            .unwrap();
+        lamps
+            .set_color_mode(key, PhotometricColorMode::Rgb)
+            .unwrap();
+        lamps.set_intensity_unit(key, Unit::Candela).unwrap();
+        lamps.set_intensity(key, 10.).unwrap();
+        lamps.set_shape_dimension(key, 0, 2.).unwrap();
+        lamps.set_shape_dimension(key, 1, 6.).unwrap();
+        lamps.set_shape_visible(key, true).unwrap();
+        let mut rng = Rng::new(1, 4);
+        for shape in 1..=5 {
+            lamps.set_shape(key, shape).unwrap();
+            let Light::Extended(source) = scene_lights(&lamps).unwrap()[0] else {
+                panic!()
+            };
+            let dir = if shape == 5 {
+                V3::new(1., 0., 0.)
+            } else {
+                V3::new(0., 0., 1.)
+            };
+            let mut total = 0.;
+            let mut spread = 0.;
+            for _ in 0..32768 {
+                if let Some((wi, d, li)) = source.sample(dir * 100., rng.next_2d()) {
+                    total += li.x;
+                    spread += (dir * 100. + wi * d).length();
+                }
+            }
+            assert!(spread > 100.);
+            assert!(
+                (total / 32768. - 10.).abs() < 0.35,
+                "shape {shape}: {}",
+                total / 32768.
+            );
+            if shape != 1 {
+                let (t, color) = source
+                    .hit(Ray {
+                        origin: dir * 100.,
+                        dir: -dir,
+                    })
+                    .unwrap();
+                assert!((98. ..=100.).contains(&t) && color.x > 0.);
+            }
+        }
     }
 
     #[test]
