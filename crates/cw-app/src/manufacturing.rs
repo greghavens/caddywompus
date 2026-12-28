@@ -13,6 +13,7 @@ use cw_cam::{
     tool::{Tool, ToolType},
 };
 use eframe::egui;
+mod additive;
 mod output;
 mod preview;
 
@@ -52,6 +53,7 @@ pub(crate) fn available(id: &str) -> bool {
         id,
         SETUP | GENERATE | TIME | FOLDER | SIMULATE | PROGRAM | POST | SHEET
     ) || strategy(id).is_some()
+        || additive::Action::start(id).is_some()
 }
 fn field(p: &mut CamParameters, name: &str, text: &str) -> Result<(), String> {
     if text.trim().is_empty() {
@@ -210,9 +212,16 @@ impl Cutter {
 }
 
 enum Request {
-    Setup { stock: [f64; 3] },
+    Setup {
+        stock: [f64; 3],
+        platform: Option<[f64; 3]>,
+    },
+    Print(additive::Action),
     Folder,
-    Cut { strategy: Strategy, cutter: Cutter },
+    Cut {
+        strategy: Strategy,
+        cutter: Cutter,
+    },
     Generate,
     Time,
     Program(output::Program),
@@ -236,19 +245,33 @@ impl Dialog {
         let request = match id {
             SETUP => Request::Setup {
                 stock: [1., 1., 0.],
+                platform: None,
             },
             FOLDER => Request::Folder,
             PROGRAM => Request::Program(output::Program::default()),
             POST => Request::Post(output::Post::default()),
             SHEET => Request::Sheet,
-            GENERATE => Request::Generate,
+            GENERATE if !container(cam).is_some_and(|id| additive::is_setup(cam, id)) => {
+                Request::Generate
+            }
+            _ if additive::Action::start(id).is_some() => {
+                Request::Print(additive::Action::start(id).expect("print command"))
+            }
             TIME => Request::Time,
             _ => Request::Cut {
                 strategy: strategy(id).ok_or("unknown machining strategy")?,
                 cutter: Cutter::default(),
             },
         };
-        let target = if id == POST {
+        let target = if matches!(request, Request::Print(_)) {
+            Some(
+                cam.setups()
+                    .into_iter()
+                    .rev()
+                    .find(|&id| additive::is_setup(cam, id))
+                    .ok_or("create an additive setup first")?,
+            )
+        } else if id == POST {
             Some(
                 *cam.nc_programs()
                     .last()
@@ -280,25 +303,39 @@ impl Dialog {
             .collect();
         let (cam, model) = doc.manufacturing().map_err(|e| e.message().to_owned())?;
         let result = match &self.request {
-            Request::Setup { stock } => {
+            Request::Print(action) => action.run(
+                cam,
+                model,
+                self.target.ok_or("select an additive setup")?,
+                &self.name,
+            )?,
+            Request::Setup { stock, platform } => {
                 if stock.iter().any(|x| !x.is_finite() || *x < 0.) {
                     return Err("invalid stock allowance".into());
                 }
-                let mut setup = cam.create_setup_input(OperationTypes::MillingOperation);
+                let mut setup = cam.create_setup_input(if platform.is_some() {
+                    OperationTypes::AdditiveOperation
+                } else {
+                    OperationTypes::MillingOperation
+                });
                 setup.models = model_selection(model, &picks)?;
                 if setup.models.is_empty() {
                     return Err("select a model body".into());
                 }
                 setup.name = self.name.trim().to_owned();
-                for (role, length) in [
-                    "job_stockOffsetSides",
-                    "job_stockOffsetTop",
-                    "job_stockOffsetBottom",
-                ]
-                .into_iter()
-                .zip(stock)
-                {
-                    field(&mut setup.parameters, role, &format!("{length} mm"))?;
+                if let Some(size) = platform {
+                    setup.machine = Some(additive::machine(*size)?);
+                } else {
+                    for (role, length) in [
+                        "job_stockOffsetSides",
+                        "job_stockOffsetTop",
+                        "job_stockOffsetBottom",
+                    ]
+                    .into_iter()
+                    .zip(stock)
+                    {
+                        field(&mut setup.parameters, role, &format!("{length} mm"))?;
+                    }
                 }
                 let id = cam.add_setup(setup).map_err(|e| e.message)?;
                 cam.activate(id).map_err(|e| e.message)?;
@@ -431,6 +468,7 @@ impl Dialog {
                 .target
                 .and_then(|k| cam.object(k).ok())
                 .map_or("", |o| o.name.as_str());
+            let print = matches!(self.request, Request::Print(_));
             let programs = matches!(self.request, Request::Post(_) | Request::Sheet);
             let program_only = matches!(self.request, Request::Post(_));
             egui::ComboBox::from_label(if program_only {
@@ -453,6 +491,13 @@ impl Dialog {
                     }
                 }
                 for id in cam.setups() {
+                    if print && !additive::is_setup(cam, id) {
+                        continue;
+                    }
+                    if print && let Ok(root) = cam.object(id) {
+                        ui.selectable_value(&mut self.target, Some(id), &root.name);
+                        continue;
+                    }
                     if let Ok(entry) = cam.object(id) {
                         ui.selectable_value(&mut self.target, Some(id), &entry.name);
                         folder_choices(ui, cam, id, &mut self.target);
@@ -460,10 +505,12 @@ impl Dialog {
                 }
             });
         }
-        if !matches!(
-            self.request,
-            Request::Generate | Request::Time | Request::Post(_) | Request::Sheet
-        ) {
+        if !matches!(&self.request, Request::Print(action) if !action.creates())
+            && !matches!(
+                self.request,
+                Request::Generate | Request::Time | Request::Post(_) | Request::Sheet
+            )
+        {
             ui.horizontal(|ui| {
                 ui.label("Name");
                 ui.text_edit_singleline(&mut self.name);
@@ -474,7 +521,30 @@ impl Dialog {
             Request::Program(program) => program.show(ui),
             Request::Post(post) => post.show(ui),
             Request::Sheet => {}
-            Request::Setup { stock } => {
+            Request::Print(action) => {
+                if let Some(root) = self.target {
+                    action.show(ui, cam, root);
+                }
+            }
+            Request::Setup { stock, platform } => {
+                let mut print = platform.is_some();
+                ui.horizontal(|ui| {
+                    ui.label("Operation type");
+                    ui.selectable_value(&mut print, false, "Milling");
+                    ui.selectable_value(&mut print, true, "Additive");
+                });
+                if print {
+                    let size = platform.get_or_insert(
+                        cw_cam::additive::Platform::generic_fff()
+                            .size
+                            .map(|x| x * 10.),
+                    );
+                    for (label, v) in ["Width", "Depth", "Height"].into_iter().zip(size) {
+                        length(ui, label, v, "mm");
+                    }
+                    return;
+                }
+                *platform = None;
                 for (name, v) in ["Side offset", "Top offset", "Bottom offset"]
                     .into_iter()
                     .zip(stock)
@@ -665,6 +735,76 @@ mod tests {
         assert!(restored.output_operations(program).is_err());
     }
 
+    #[test]
+    fn additive_setup_generates_layer_sections_and_local_scene_files() {
+        let mut docs = part();
+        let doc = docs.active_mut().unwrap();
+        let mut setup = Dialog::start(doc, SETUP).unwrap();
+        setup.request = Request::Setup {
+            stock: [0.; 3],
+            platform: Some([250., 210., 230.]),
+        };
+        setup.run(doc).unwrap();
+        for cmd in [
+            additive::BUILD,
+            additive::SCENE,
+            additive::SLICE,
+            additive::STATISTICS,
+            "IronStrategy_areabar_additive_support",
+        ] {
+            assert!(available(cmd), "{cmd}");
+        }
+        assert!(
+            Dialog::start(doc, additive::SLICE)
+                .unwrap()
+                .run(doc)
+                .is_err()
+        );
+        let mut job = Dialog::start(doc, GENERATE).unwrap();
+        let Request::Print(additive::Action::Slices(ref mut settings)) = job.request else {
+            panic!()
+        };
+        settings.height = 0.5;
+        settings.hatch = Some((2., 0.));
+        let root = job.target.unwrap();
+        job.run(doc).unwrap();
+        let (cam, model) = doc.manufacturing().unwrap();
+        assert_eq!(
+            cam.machine(root).unwrap().platform.unwrap().1,
+            [250., 210., 230.]
+        );
+        let id = cam.all_operations(Some(root))[0];
+        let stack = &cam.additive_build(id).unwrap().0[0].1;
+        assert_eq!(stack.layers.len(), 20);
+        assert!(stack.layers.iter().any(|l| !l.hatches.is_empty()));
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("part.cli");
+        let scene = folder.path().join("part.3mf");
+        additive::Action::File
+            .export(cam, model, root, |_| Some(file.clone()))
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file)
+                .unwrap()
+                .matches("$LAYER/")
+                .count(),
+            20
+        );
+        additive::Action::Scene {
+            supports: true,
+            slices: true,
+        }
+        .export(cam, model, root, |_| Some(scene.clone()))
+        .unwrap();
+        assert!(std::fs::read(&scene).unwrap().starts_with(b"PK"));
+        let mut reloaded = CamDocument::from_native(&cam.to_native().unwrap()).unwrap();
+        assert!(reloaded.additive_build(id).is_none());
+        reloaded.generate_toolpath(&[root], model).unwrap();
+        assert_eq!(reloaded.additive_build(id).unwrap().0[0].1, *stack);
+        apply(doc, "IronStrategy_areabar_additive_support");
+        apply(doc, GENERATE);
+        assert!(apply(doc, additive::STATISTICS).contains("layers"));
+    }
     #[test]
     fn desktop_stock_playback_rewinds_the_generated_setup_and_rejects_stale_motion() {
         let mut docs = part();
