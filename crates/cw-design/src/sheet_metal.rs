@@ -2339,6 +2339,26 @@ mod tests {
             let shape = d.solid_bodies()[0].bounding_box();
             assert!(shape.min.z < -0.24, "{style:?}: {shape:?}");
             assert!(d.add_hem(base, edge, inputs).is_err());
+            if style == HemStyle::Flat {
+                let length = d.entry_parameters(hem)[0];
+                d.roll_to(hem, true)?;
+                let open = HemSize {
+                    style: HemStyle::Open,
+                    length: "25 mm",
+                    ..inputs
+                };
+                assert!(d.redefine_hem(hem, usize::MAX, open).is_err());
+                d.redefine_hem(hem, edge, open)?;
+                assert_eq!(d.entry_parameters(hem)[0], length);
+                assert_eq!(d.entry_parameters(hem).len(), 2);
+                d.move_to_end()?;
+                assert_eq!(d.sheet_metal_source(0)?, hem);
+                assert!((d.parameter_value(length)? - 2.5).abs() < 1e-8);
+                d.undo()?;
+                d.undo()?;
+                d.undo()?;
+                assert_eq!(d.entry_parameters(hem), [length]);
+            }
             d.undo()?;
             assert_eq!(d.sheet_metal_source(0)?, base);
         }
@@ -3078,11 +3098,23 @@ mod tests {
         assert!(d.add_unfold(walls, bend, &[]).is_err());
         assert!(d.add_unfold(walls, anchor, &[anchor]).is_err());
         let half = d.add_unfold(walls, anchor, &[bend])?;
+        assert_eq!(d.bend_partner(half)?, None);
+        d.roll_to(half, true)?;
+        assert!(d.edit_unfold(half, bend, &[]).is_err());
+        d.edit_unfold(half, anchor, &[])?;
+        d.move_to_end()?;
+        let all = d.solid_bodies()[0].bounding_box();
+        assert!((all.max.z - all.min.z - 0.2).abs() < 1e-6);
+        d.undo()?;
+        d.undo()?;
+        d.undo()?;
         let middle = d.solid_bodies()[0].bounding_box();
         assert!(middle.max.y - middle.min.y > before.max.y - before.min.y + 1.);
         assert!(middle.min.z < -1.);
         assert_eq!(d.sheet_metal_source(0)?, half);
         let refold = d.add_refold(half)?;
+        assert_eq!(d.bend_partner(half)?, Some(refold));
+        assert_eq!(d.bend_partner(refold)?, Some(half));
         assert_eq!(d.solid_bodies()[0].bounding_box(), before);
         assert!(d.add_refold(refold).is_err());
         assert!(d.add_unfold(walls, anchor, &[]).is_err());
@@ -3093,6 +3125,10 @@ mod tests {
         assert_eq!(d.sheet_metal_source(0)?, opened);
         let mut restored = import_f3d_bytes(&export_f3d_bytes(&d)?)?;
         assert_eq!(restored.solid_bodies()[0].bounding_box(), flat);
+        assert_eq!(
+            restored.bend_partner(restored.sheet_metal_source(0)?)?,
+            None
+        );
         let end = restored.add_refold(restored.sheet_metal_source(0)?)?;
         assert_eq!(restored.solid_bodies()[0].bounding_box(), before);
         assert_eq!(
