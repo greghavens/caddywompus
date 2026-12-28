@@ -1141,7 +1141,7 @@ impl Reader<'_> {
                     }
                 }
                 kind if MESH_ITEMS.contains(&kind) => {
-                    let part = self.triangulated(record)?;
+                    let part = self.triangulated(item, record, events)?;
                     if result.positions.len().saturating_add(part.positions.len())
                         > u32::MAX as usize
                     {
@@ -1172,7 +1172,7 @@ impl Reader<'_> {
         Ok(result)
     }
 
-    fn triangulated(&self, r: &Record) -> Result<AtfMesh> {
+    fn triangulated(&self, id: u64, r: &Record, events: &mut EventManager) -> Result<AtfMesh> {
         let coords = self.by_name(self.reference(param(r, 1)?)?, "COORDINATES_LIST")?;
         let triples = |p: &Param| -> Result<Vec<[f64; 3]>> {
             p.as_list()
@@ -1187,10 +1187,6 @@ impl Reader<'_> {
                 .collect()
         };
         let points = triples(param(coords, 2)?)?;
-        let normals = match param(r, 3)? {
-            Param::Unset => vec![],
-            table => triples(table)?,
-        };
         let off = usize::from(r.name.ends_with("_FACE"));
         let index = |p: &Param| -> Result<usize> {
             p.as_i64()
@@ -1210,9 +1206,6 @@ impl Reader<'_> {
         } else {
             remap.len()
         };
-        if !normals.is_empty() && normals.len() != n && normals.len() != 1 {
-            return Err(bad("normal table size"));
-        }
         let mut m = AtfMesh::default();
         for i in 0..n {
             let at = if remap.is_empty() {
@@ -1225,12 +1218,37 @@ impl Reader<'_> {
                 .ok_or_else(|| bad("coordinate index out of range"))?;
             m.positions
                 .push(Point3::new(x * self.scale, y * self.scale, z * self.scale));
-            if let Some(&[a, b, c]) = normals.get(i).or_else(|| normals.first()) {
+        }
+        // The coordinate remap remains authoritative even when the optional
+        // shading vectors cannot form a complete per-vertex table.
+        let read_normals = |table: &Param| -> Result<Vec<Vector3>> {
+            let values = triples(table)?;
+            if !values.is_empty() && values.len() != 1 && values.len() != n {
+                return Err(bad("normal table size"));
+            }
+            let mut normals = Vec::with_capacity(values.len());
+            for [a, b, c] in values {
                 let normal = Vector3::new(a, b, c);
-                if normal.length() <= 1e-15 {
-                    return Err(bad("zero mesh normal"));
+                let length = normal.length();
+                if !length.is_finite() || length <= 1e-15 {
+                    return Err(bad("invalid mesh normal"));
                 }
-                m.normals.push(normal.normalized());
+                normals.push(normal / length);
+            }
+            if normals.len() == 1 {
+                normals.resize(n, normals[0]);
+            }
+            Ok(normals)
+        };
+        let table = param(r, 3)?;
+        if !matches!(table, Param::Unset) {
+            match read_normals(table) {
+                Ok(normals) => m.normals = normals,
+                Err(e) => events.object(
+                    Severity::Warning,
+                    None,
+                    format!("item #{id}: skipped normals: {e}"),
+                ),
             }
         }
         let mut triangles = |column: usize, fan: bool| -> Result<()> {
