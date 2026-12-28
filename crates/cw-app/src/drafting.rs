@@ -128,17 +128,56 @@ fn snapshot(doc: &OpenDocument, frame: &[PresentationPose]) -> AppResult<ModelRe
 
 // Copies keep their creation ID. Disambiguate native files without
 // embedding the user's directory names in a shared drawing.
-pub(super) fn source_key(doc: &OpenDocument) -> String {
+pub(super) fn source_key(doc: &OpenDocument, sheet: Option<&Path>) -> String {
     let id = doc.creation_id();
     let Some(path) = doc.path() else {
         return id.to_owned();
     };
     let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
-    format!("{id}/{}", blake3::hash(path.as_os_str().as_encoded_bytes()))
+    let hash = |path: &Path| blake3::hash(path.as_os_str().as_encoded_bytes());
+    let absolute = hash(&path);
+    // A project folder can move as a unit. The destination file might
+    // not exist yet, so canonicalize only the drawing's parent.
+    let Some(base) = sheet.and_then(Path::parent).and_then(|p| {
+        if p.as_os_str().is_empty() {
+            std::env::current_dir().ok()
+        } else {
+            p.canonicalize().ok()
+        }
+    }) else {
+        return format!("{id}/{absolute}");
+    };
+    let shared = base
+        .components()
+        .zip(path.components())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut relative: PathBuf = base.components().skip(shared).map(|_| "..").collect();
+    relative.extend(path.components().skip(shared));
+    format!("{id}/{absolute}/{}", hash(&relative))
 }
 
-pub(super) fn resolve_source(
+fn matches_key(key: &str, doc: &OpenDocument, sheet: Option<&Path>) -> bool {
+    let mut fields = key.split('/');
+    if doc.creation_id().is_empty() || fields.next() != Some(doc.creation_id()) {
+        return false;
+    }
+    // A drawing saved before its design's first save only has the ID.
+    let Some(absolute) = fields.next() else {
+        return true;
+    };
+    let current = source_key(doc, sheet);
+    let mut paths = current.split('/').skip(1);
+    let exact = paths.next() == Some(absolute);
+    let relative = fields
+        .next()
+        .is_some_and(|value| paths.next() == Some(value));
+    fields.next().is_none() && (exact || relative)
+}
+
+fn resolve_source(
     drawing: &Drawing,
+    sheet: Option<&Path>,
     docs: &crate::documents::Documents,
 ) -> Option<DocId> {
     let mut candidates = docs.iter().filter(|doc| {
@@ -146,8 +185,7 @@ pub(super) fn resolve_source(
             return false;
         }
         if let Some(key) = drawing.model_source_key() {
-            // A drawing saved before its design's first save only has the ID.
-            return !key.is_empty() && (key == doc.creation_id() || key == source_key(doc));
+            return matches_key(key, doc, sheet);
         }
         // Older files have only a display name. An unsaved tab is never
         // evidence of a link, even if it is the only tab with that name.
@@ -190,6 +228,14 @@ impl Product {
             undo: Vec::new(),
             redo: Vec::new(),
         }
+    }
+    pub(super) fn linked_source(&self, docs: &crate::documents::Documents) -> Option<DocId> {
+        self.source
+            .filter(|id| docs.get(*id).is_some())
+            .or_else(|| {
+                self.drawing.model_source_key()?;
+                resolve_source(&self.drawing, self.path.as_deref(), docs)
+            })
     }
     pub(super) fn source_saved_as(&mut self, key: &str, name: &str) {
         self.drawing.set_model_source(key, name);
@@ -238,7 +284,12 @@ impl Product {
         self.revision = self.serial;
         Ok(out)
     }
-    pub fn save(&mut self, path: &Path, new: bool) -> AppResult<()> {
+    pub fn save(
+        &mut self,
+        path: &Path,
+        new: bool,
+        link: Option<(String, String)>,
+    ) -> AppResult<()> {
         if !native(path) {
             return Err(AppError::bad_call(
                 "save the drawing as an .f2d or .f2t file",
@@ -250,6 +301,9 @@ impl Product {
         let mut next = self.drawing.clone();
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         next.set_name(name.as_ref());
+        if let Some((key, name)) = &link {
+            next.set_model_source(key, name);
+        }
         let file = tempfile::Builder::new()
             .suffix(if template(path) { ".f2t" } else { ".f2d" })
             .tempfile_in(folder)
@@ -262,6 +316,9 @@ impl Product {
         }
         .map_err(|e| AppError::failed(e.error.to_string()))?;
         self.drawing = next;
+        if let Some((key, name)) = link {
+            self.source_saved_as(&key, &name);
+        }
         self.saved = Some(self.revision);
         self.path = Some(path.into());
         Ok(())
@@ -293,10 +350,10 @@ impl Application {
         let source = product
             .source
             .filter(|id| self.documents.get(*id).is_some())
-            .or_else(|| resolve_source(&product.drawing, &self.documents))
+            .or_else(|| resolve_source(&product.drawing, product.path.as_deref(), &self.documents))
             .ok_or_else(|| AppError::bad_call("open the source design first"))?;
         let doc = self.documents.get(source).expect("open source");
-        let key = source_key(doc);
+        let key = source_key(doc, product.path.as_deref());
         let name = doc.name().to_owned();
         let model = snapshot(doc, product.drawing.presentation())?;
         let target = self
@@ -342,7 +399,7 @@ impl Application {
         let mut drawing = manager
             .create_drawing(Some(&input), &|_: &DataFile| Some(model.clone()))?
             .drawing;
-        drawing.set_model_source(&source_key(doc), doc.name());
+        drawing.set_model_source(&source_key(doc, None), doc.name());
         drawing.set_presentation(frame);
         drawing.set_name(&name);
         let drawing = self

@@ -737,13 +737,10 @@ impl Documents {
             }
             if crate::drafting::native(path) {
                 let (drawing, kind) = cw_drawing::drawing::Drawing::open(path)?;
-                let source = drawing
-                    .model_source_key()
-                    .and_then(|_| crate::drafting::resolve_source(&drawing, self));
                 let file =
                     (kind == cw_drawing::persistence::FileKind::Drawing).then(|| path.to_owned());
                 let id = self.add_drawing(
-                    crate::drafting::Product::new(drawing, source, file),
+                    crate::drafting::Product::new(drawing, None, file),
                     &file_name(path),
                 );
                 return Ok((id, true));
@@ -806,7 +803,7 @@ impl Documents {
                     .path
                     .clone()
                     .ok_or_else(|| AppError::bad_call("save the drawing as a file first"))?;
-                p.save(&path, false)?;
+                p.save(&path, false, None)?;
             } else {
                 d.stage_products()?;
                 d.doc.save(description)?;
@@ -832,6 +829,26 @@ impl Documents {
             if self.fire_saving(id) {
                 return Err(AppError::bad_call("the save was cancelled"));
             }
+            // Resolve links before changing either end of the relationship.
+            // An opened drawing may not have refreshed the design yet.
+            let drawing_link = self
+                .get(id)
+                .and_then(|d| d.drawing.as_ref())
+                .and_then(|p| p.linked_source(self))
+                .and_then(|source| self.get(source))
+                .map(|source| {
+                    (
+                        crate::drafting::source_key(source, Some(path)),
+                        source.name().to_owned(),
+                    )
+                });
+            let linked: Vec<_> = self
+                .iter()
+                .filter_map(|tab| {
+                    let p = tab.drawing.as_ref()?;
+                    (p.linked_source(self) == Some(id)).then_some(tab.id())
+                })
+                .collect();
             let d = self
                 .get_mut(id)
                 .ok_or_else(|| AppError::deleted("the document is closed"))?;
@@ -846,7 +863,7 @@ impl Documents {
                 return Ok(true);
             }
             if let Some(p) = &mut d.drawing {
-                p.save(path, true)?;
+                p.save(path, true, drawing_link)?;
                 d.name = file_name(path);
                 d.recovered = false;
                 self.notices.push(DocumentNotice::Saved(id));
@@ -864,10 +881,12 @@ impl Documents {
             d.doc.save_as(path, description)?;
             d.name = file_name(path);
             d.recovered = false;
-            let key = crate::drafting::source_key(d);
             let name = d.name.clone();
-            for product in self.docs.iter_mut().filter_map(|tab| tab.drawing.as_mut()) {
-                if product.source == Some(id) {
+            for tab in linked {
+                let sheet = self.get(tab).and_then(OpenDocument::path);
+                let key = crate::drafting::source_key(self.get(id).expect("saved design"), sheet);
+                if let Some(product) = self.get_mut(tab).and_then(|tab| tab.drawing.as_mut()) {
+                    product.source = Some(id);
                     product.source_saved_as(&key, &name);
                 }
             }
