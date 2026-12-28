@@ -288,6 +288,14 @@ pub struct ModelReference {
     pub(crate) revision: u64,
 }
 
+impl ModelReference {
+    /// The design revision the drawing content was last computed from.
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+}
+
 /// A host document identity and opaque location components. A design
 /// copy keeps its creation ID, so the ID alone cannot distinguish files.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
