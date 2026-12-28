@@ -139,14 +139,14 @@ impl ApiObject for PathRequest {
 fn request(o: &ObjRef) -> BindingResult<&PathRequest> {
     downcast::<PathRequest>(o, "path feature input")
 }
-fn scalar(v: &ApiValue) -> BindingResult<ValueInput> {
+pub(super) fn scalar(v: &ApiValue) -> BindingResult<ValueInput> {
     let n = downcast::<Input>(v.as_object().ok_or_else(invalid)?, "ValueInput")?;
     if matches!(n.0, ValueInput::Boolean(_)) {
         return Err(BindingError::Type("expected a numeric input".into()));
     }
     Ok(n.0.clone())
 }
-fn text_value(value: &ValueInput, unit: &str) -> String {
+pub(super) fn text_value(value: &ValueInput, unit: &str) -> String {
     match value {
         ValueInput::Expression(s) => s.clone(),
         ValueInput::Real(n) => format!("{n} {unit}").trim_end().to_owned(),

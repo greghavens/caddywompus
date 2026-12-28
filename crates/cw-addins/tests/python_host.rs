@@ -242,6 +242,30 @@ assert rev.setTwoSideAngleExtent(cw.core.ValueInput.createByString("30 deg"),cw.
 quarter = turns.add(rev)
 quarter.name="Turn"
 assert turns.item(1).name=="Turn" and abs(quarter.bodies.item(0).volume - 3.75 * math.pi) < 1e-6
+plate = root.sketches.add(root.xYConstructionPlane)
+plate.sketchCurves.sketchLines.addTwoPointRectangle(pt(30,0,0),pt(36,4,0))
+stock = root.features.extrudeFeatures.addSimple(plate.profiles.item(0),cw.core.ValueInput.createByReal(5),newBody)
+centers = cw.core.ObjectCollection.create()
+centers.add(plate.sketchPoints.add(pt(32,2,0)))
+centers.add(plate.sketchPoints.add(pt(34,2,0)))
+holes = root.features.holeFeatures
+cut = holes.createSimpleInput(cw.core.ValueInput.createByString('10 mm'))
+assert cut.setPositionBySketchPoints(centers)
+assert cut.setAllExtent(1) and not cut.isDefaultDirection
+group = holes.add(cut)
+assert group.holeDepth is None and abs(group.holeDiameter.value-1)<1e-8
+group.holeDiameter.expression = '12 mm'
+assert abs(stock.bodies.item(0).volume - (120 - 3.6 * math.pi)) < 1e-6
+single = holes.createSimpleInput(cw.core.ValueInput.createByReal(1))
+location = cw.core.ObjectCollection.create()
+location.add(plate.sketchPoints.add(pt(33,1,0)))
+assert single.setPositionBySketchPoints(location)
+single.isDefaultDirection = False
+single.tipAngle=cw.core.ValueInput.createByString('90 deg')
+assert single.setDistanceExtent(cw.core.ValueInput.createByString('2 cm'))
+drill = holes.add(single)
+assert holes.count == 2 and abs(drill.holeDepth.value-2)<1e-8
+assert abs(stock.bodies.item(0).volume - (120 - (3.6+0.25*(2+1/6))*math.pi)) < 1e-6
 parent.activate()
 inside = parent.component
 drawing = inside.sketches.add(inside.xYConstructionPlane)
@@ -318,7 +342,7 @@ def stop(context):
         rec["attrs"],
         serde_json::json!([1, "new", "sample", true, 0])
     );
-    assert_eq!(rec["inside"], serde_json::json!([true, 1, 5, 0, 1]));
+    assert_eq!(rec["inside"], serde_json::json!([true, 1, 6, 0, 1]));
     assert_eq!(rec["loft"][0], 1);
     assert_eq!(rec["loft"][1], "Through sections");
     assert_eq!(rec["loft"][2], 1);
@@ -351,9 +375,15 @@ def stop(context):
         let bytes = cw_design::document::export_f3d_bytes(d).unwrap();
         let loaded = cw_design::document::import_f3d_bytes(&bytes).unwrap();
         let bodies = loaded.solid_bodies();
-        assert_eq!(bodies.len(), 7);
-        assert!((bodies[5].volume(1e-6).unwrap()-9.*std::f64::consts::PI).abs()<1e-6);
-        assert!((bodies[6].volume(1e-6).unwrap()-3.75*std::f64::consts::PI).abs()<1e-6);
+        assert_eq!(bodies.len(), 8);
+        assert!(
+            (bodies[7].volume(1e-7).unwrap()
+                - (120. - (3.6 + 0.25 * (2. + 1. / 6.)) * std::f64::consts::PI))
+                .abs()
+                < 1e-6
+        );
+        assert!((bodies[5].volume(1e-6).unwrap() - 9. * std::f64::consts::PI).abs() < 1e-6);
+        assert!((bodies[6].volume(1e-6).unwrap() - 3.75 * std::f64::consts::PI).abs() < 1e-6);
         assert!(
             (bodies[4].volume(1e-6).unwrap() - 0.75 * std::f64::consts::PI.powi(2)).abs() < 1e-6
         );
