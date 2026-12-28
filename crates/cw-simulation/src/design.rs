@@ -8,9 +8,10 @@ use crate::{
     results::MeshDb,
 };
 use cw_brep::BRepBody;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 /// A solid in setup coordinates and its identity across rebuilds.
+#[derive(Debug)]
 pub struct DesignSolid {
     /// Creation feature, output ordinal and occurrence path.
     pub key: String,
@@ -181,4 +182,98 @@ fn invalidate(s: &mut Study) {
         s.set_result_state(StudyResultStates::OutOfDateResultState);
     }
     *s.mesh_db_mut() = MeshDb::new();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
+    use cw_math::{Point3, Vector3};
+
+    fn block(name: &str, x: f64) -> DesignSolid {
+        let bounds = OrientedBoundingBox3D::create(
+            Point3::new(x, 0., 0.),
+            Vector3::X,
+            Vector3::Y,
+            2.,
+            1.,
+            1.,
+        )
+        .unwrap();
+        DesignSolid {
+            key: name.into(),
+            revision: x.to_bits(),
+            body: TemporaryBRepManager::get().create_box(&bounds).unwrap(),
+            material: Some(Material::new(
+                "Steel".into(),
+                "Metal".into(),
+                0.00785,
+                2.0e9,
+                2.5e6,
+                4.0e6,
+            )),
+        }
+    }
+
+    #[test]
+    fn body_order_deletion_and_undo_keep_the_original_selection() {
+        let mut sim = Simulations::new();
+        let initial = sim
+            .attach_design(vec![block("one", 0.), block("two", 4.)])
+            .unwrap();
+        let face = initial[0].faces[0];
+        let reloaded = crate::persist::save(&sim);
+        let mut sim = crate::persist::load(&reloaded).unwrap();
+        let reordered = sim
+            .attach_design(vec![block("two", 4.), block("one", 0.)])
+            .unwrap();
+        assert_eq!(reordered[1].faces[0], face);
+        let replacement = sim.attach_design(vec![block("three", 3.)]).unwrap();
+        assert_ne!(replacement[0].body, face.body);
+        assert!(!sim.entities().contains(&face));
+        let restored = sim.attach_design(vec![block("one", 0.)]).unwrap();
+        assert_eq!(restored[0].faces[0], face);
+        assert!(sim.entities().contains(&face));
+        assert!(
+            sim.attach_design(vec![block("one", 0.), block("one", 3.)])
+                .is_err()
+        );
+        assert!(sim.entities().contains(&face));
+    }
+
+    #[test]
+    fn solve_attached_block_reload_the_setup_and_invalidate_when_moved() {
+        let mut sim = Simulations::new();
+        let tables = sim.attach_design(vec![block("bar", 0.)]).unwrap();
+        sim.add_design_study(StudyTypes::LinearStaticStressStudyType)
+            .unwrap();
+        let faces = &tables[0].faces;
+        sim.edit_active_case(|case, reg| {
+            let cs = case.constraints_mut();
+            let pin = cs.create_fixed_constraint_input(vec![faces[0]], None);
+            cs.add(Some(&pin), reg)?;
+            let loads = case.loads_mut();
+            let pressure = loads
+                .create_pressure_load_input(vec![faces[1]], -1000.)
+                .unwrap();
+            loads.add(Some(&pressure), reg)?;
+            Ok(())
+        })
+        .unwrap();
+        let mut reopened = crate::persist::load(&crate::persist::save(&sim)).unwrap();
+        reopened.attach_design(vec![block("bar", 0.)]).unwrap();
+        let mut view = reopened.studies();
+        let idx = reopened.active_index().unwrap();
+        let task = view.solve_locally(&mut reopened, idx).unwrap();
+        assert!(task.is_succeeded(), "{}", task.errors());
+        let study = view.item(&reopened, idx).unwrap();
+        assert!(!study.mesh_db().fields().is_empty());
+        reopened.attach_design(vec![block("bar", 3.)]).unwrap();
+        let study = view.item(&reopened, idx).unwrap();
+        assert_eq!(
+            study.result_state(),
+            StudyResultStates::OutOfDateResultState
+        );
+        assert!(study.mesh_db().fields().is_empty());
+    }
 }

@@ -1938,7 +1938,7 @@ mod tests {
 
         // Wrong version.
         let mut bad = bytes.clone();
-        bad[5..9].copy_from_slice(&4u32.to_le_bytes());
+        bad[5..9].copy_from_slice(&(FORMAT_VERSION + 1).to_le_bytes());
         assert_eq!(load(&bad).unwrap_err().code(), ErrorCode::Unexpected);
 
         // An enum value the enum does not hold: a hand-built stream whose
