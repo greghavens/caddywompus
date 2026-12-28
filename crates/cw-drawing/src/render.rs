@@ -1161,8 +1161,8 @@ fn cut_conic(g: &ViewGeometry, map: &crate::view::BreakMap) -> Vec<ViewGeometry>
         .collect()
 }
 
-/// The parts of a line, spline or polyline outside every window: each segment is cut where
-/// it crosses a window edge.
+/// The parts of a line, spline or polyline outside every window: each segment between its
+/// points is cut where it crosses a window edge.
 fn cut_chain(g: &ViewGeometry, map: &crate::view::BreakMap) -> Vec<ViewGeometry> {
     let breaks = &map.windows;
     let inside = |t: f64| breaks.iter().any(|(a, b)| t > *a && t < *b);
@@ -1212,16 +1212,19 @@ fn cut_chain(g: &ViewGeometry, map: &crate::view::BreakMap) -> Vec<ViewGeometry>
     if !cut && runs.len() == 1 {
         return vec![g.clone()];
     }
+    // what is kept of a spline stays a spline through its points (so an export that keeps
+    // splines keeps it); of a line, a line; of a polyline, a polyline
     runs.into_iter()
-        .map(|r| {
-            if r.len() == 2 {
-                ViewGeometry::Line {
-                    start: r[0],
-                    end: r[1],
-                }
-            } else {
-                ViewGeometry::Polyline { points: r }
-            }
+        .map(|r| match g {
+            ViewGeometry::Spline { center, .. } => ViewGeometry::Spline {
+                points: r,
+                center: *center,
+            },
+            _ if r.len() == 2 => ViewGeometry::Line {
+                start: r[0],
+                end: r[1],
+            },
+            _ => ViewGeometry::Polyline { points: r },
         })
         .collect()
 }
@@ -1264,6 +1267,57 @@ mod tests {
             .flat_map(|g| g.samples(20_000))
             .map(|p| if horizontal { p.x } else { p.y })
             .fold(f64::NEG_INFINITY, f64::max)
+    }
+
+    #[test]
+    fn what_is_kept_of_a_cut_spline_stays_a_spline() {
+        let points: Vec<Point2> = (0..=20)
+            .map(|i| {
+                let x = f64::from(i) * 5.0;
+                Point2::new(x, (x / 15.0).sin() * 8.0)
+            })
+            .collect();
+        let spline = ViewGeometry::Spline {
+            points,
+            center: None,
+        };
+        let pieces = apply_breaks(&spline, &across_x(vec![(32.0, 61.0)]));
+        assert_eq!(pieces.len(), 2);
+        for piece in &pieces {
+            let ViewGeometry::Spline { points, center } = piece else {
+                panic!("{piece:?}");
+            };
+            assert!(center.is_none() && points.len() >= 2);
+            assert!(points.iter().all(|p| p.x <= 32.0 + 1e-9 || p.x >= 61.0 - 1e-9));
+        }
+        // the DXF keeps them as splines when asked to
+        let mut pic = SheetPicture {
+            name: "S".into(),
+            width: 100.0,
+            height: 100.0,
+            layers: Vec::new(),
+        };
+        let stroke = Stroke {
+            width: 0.35,
+            color: Color { r: 0, g: 0, b: 0, a: 255 },
+            line_type: LineTypes::Continuous,
+            dash_scale: 1.0,
+        };
+        for geometry in pieces {
+            pic.layer(layers::VISIBLE).push(Primitive::Shape {
+                geometry,
+                stroke: stroke.clone(),
+            });
+        }
+        let text = crate::dxf::write_dxf(
+            &pic,
+            &crate::dxf::DxfOptions {
+                splines_as_splines: true,
+                units: crate::dxf::DxfUnits::Millimeters,
+                line_type_scale: 1.0,
+            },
+        );
+        assert_eq!(text.matches("\nSPLINE\n").count(), 2);
     }
 
     fn across_x(windows: Vec<(f64, f64)>) -> crate::view::BreakMap {
