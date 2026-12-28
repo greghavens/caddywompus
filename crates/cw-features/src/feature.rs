@@ -100,6 +100,8 @@ pub enum FeatureClass {
     Scale,
     Rib,
     Shell,
+    /// A sheet-metal base, contour, or edge flange.
+    Flange,
 }
 
 impl FeatureClass {
@@ -163,11 +165,12 @@ impl FeatureClass {
             Self::Scale => 50,
             Self::Rib => 51,
             Self::Shell => 52,
+            Self::Flange => 53,
         }
     }
 
     /// The number of classes (the size of the per-class counter array).
-    pub const COUNT: usize = 53;
+    pub const COUNT: usize = 54;
 
     /// The `classType()` string: exactly `cw::fusion::` followed by the class name
     /// (§1.10, U-GEN6 resolved).
@@ -227,6 +230,7 @@ impl FeatureClass {
             Self::Scale => "cw::fusion::ScaleFeature",
             Self::Rib => "cw::fusion::RibFeature",
             Self::Shell => "cw::fusion::ShellFeature",
+            Self::Flange => "cw::fusion::FlangeFeature",
         }
     }
 
@@ -322,6 +326,7 @@ impl FeatureClass {
             Self::Scale => "FeatureScale",
             Self::Rib => "FeatureRib",
             Self::Shell => "FeatureShell",
+            Self::Flange => "FeatureFlange",
         }
     }
 
@@ -385,6 +390,7 @@ impl FeatureClass {
             Self::Scale => "Scale",
             Self::Rib => "Rib",
             Self::Shell => "Shell",
+            Self::Flange => "Flange",
         }
     }
 
@@ -884,8 +890,8 @@ mod tests {
         assert!(FeatureClass::Rib.is_proxyable());
         assert!(FeatureClass::Shell.is_proxyable());
         // The table covers every modelled class: the eight exceptions are the
-        // only non-proxyable classes among the 53 modelled variants (dense
-        // indices 0..=52).
+        // only non-proxyable classes among the modelled variants (dense
+        // indices 0..=53).
         assert_eq!(FeatureClass::Derive.index(), 22);
         assert_eq!(FeatureClass::Sweep.index(), 23);
         assert_eq!(FeatureClass::Pipe.index(), 24);
@@ -893,7 +899,8 @@ mod tests {
         assert_eq!(FeatureClass::SplitFace.index(), 26);
         assert_eq!(FeatureClass::RuledSurface.index(), 49);
         assert_eq!(FeatureClass::Shell.index(), 52);
-        assert_eq!(FeatureClass::COUNT, 53);
+        assert_eq!(FeatureClass::Flange.index(), 53);
+        assert_eq!(FeatureClass::COUNT, 54);
     }
 
     #[test]

@@ -17,6 +17,7 @@ cw-geom = { path = "../cw-geom" }
 cw-math = { path = "../cw-math" }
 # The naming tags that name B-Rep faces and edges for their attributes.
 cw-pim = { path = "../cw-pim" }
+cw-sheetmetal = { path = "../cw-sheetmetal" }
 cw-sketch = { path = "../cw-sketch" }
 cw-topology = { path = "../cw-topology" }
 cw-tspline = { path = "../cw-tspline" }

@@ -2186,6 +2186,7 @@ dependencies = [
  "cw-geom",
  "cw-math",
  "cw-pim",
+ "cw-sheetmetal",
  "cw-sketch",
  "cw-topology",
  "cw-tspline",
