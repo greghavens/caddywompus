@@ -1,5 +1,6 @@
 //! Simplified toolpath generators, one per strategy family.
 
+mod pocket;
 use cw_math::BoundingBox3;
 
 use super::{Cycle, Move, MoveKind, Toolpath, movement};
@@ -452,8 +453,10 @@ fn contour2d(i: &GenerationInput, kerf_only: bool) -> Result<Toolpath, Generatio
     for c in &i.contours {
         let pts = contour_xy(c);
         if c.closed {
-            // Outside loops (counter-clockwise) are cut outside, holes inside.
-            let ring = offset_polygon(&pts, r).ok_or(GenerationError::EmptyToolpath)?;
+            // Outer contours run counter-clockwise, bore contours clockwise.
+            // A kerf follows the same material-side convention.
+            let side = if signed_area(&pts) < 0. { -r } else { r };
+            let ring = offset_polygon(&pts, side).ok_or(GenerationError::EmptyToolpath)?;
             for (k, z) in zs.iter().enumerate() {
                 closed_ring(&mut b, &ring, *z, i, k == 0);
             }
@@ -471,41 +474,6 @@ fn contour2d(i: &GenerationInput, kerf_only: bool) -> Result<Toolpath, Generatio
             }
         }
         b.rapid([b.pos[0], b.pos[1], i.clearance_height]);
-    }
-    if b.tp.moves.is_empty() {
-        return Err(GenerationError::EmptyToolpath);
-    }
-    Ok(b.tp)
-}
-
-fn pocket(i: &GenerationInput) -> Result<Toolpath, GenerationError> {
-    if i.contours.is_empty() {
-        return Err(GenerationError::NoGeometry);
-    }
-    let r = i.tool_diameter / 2.0 + i.stock_to_leave;
-    let mut b = Builder::new([0.0, 0.0, i.clearance_height], i.tool_axis, i.spindle_speed);
-    for c in i.contours.iter().filter(|c| c.closed) {
-        let pts = contour_xy(c);
-        // Rings from the boundary inward.
-        let mut rings = Vec::new();
-        let mut d = -r;
-        while let Some(ring) = offset_polygon(&pts, d) {
-            rings.push(ring);
-            d -= i.stepover;
-            if rings.len() > 10_000 {
-                break;
-            }
-        }
-        if rings.is_empty() {
-            continue;
-        }
-        rings.reverse();
-        for z in levels(i.top_height, i.bottom_height, i.stepdown) {
-            for (k, ring) in rings.iter().enumerate() {
-                closed_ring(&mut b, ring, z, i, k == 0);
-            }
-            b.rapid([b.pos[0], b.pos[1], i.clearance_height]);
-        }
     }
     if b.tp.moves.is_empty() {
         return Err(GenerationError::EmptyToolpath);
@@ -719,7 +687,7 @@ pub fn generate(i: &GenerationInput) -> Result<Toolpath, GenerationError> {
         Family::Facing => face(i),
         Family::Profile2D => contour2d(i, false),
         Family::Jet => contour2d(i, true),
-        Family::Clearing2D => pocket(i),
+        Family::Clearing2D => pocket::generate(i),
         Family::Hole => drill(i),
         Family::Roughing3D => z_level(i, true),
         Family::Finishing3D | Family::MultiAxis => z_level(i, false),
@@ -843,6 +811,88 @@ mod tests {
             );
         }
         assert!(tp.feed_distance() > 0.0);
+    }
+
+    #[test]
+    fn a_clockwise_bore_contour_offsets_into_the_opening() {
+        let mut i = input("contour2d");
+        i.contours[0].points.reverse();
+        let t = generate(&i).unwrap();
+        for [x, y, _] in feed_points(&t) {
+            assert!(
+                (2.5..=5.5).contains(&x) && (2.5..=3.5).contains(&y),
+                "{x} {y}"
+            );
+        }
+    }
+
+    #[test]
+    fn nested_pocket_rings_leave_islands_even_when_every_loop_has_the_same_winding() {
+        use crate::stock::{CutOptions, DexelStock, ToolProfile};
+        use crate::tool::{ToolGeometry, ToolType};
+        let mut i = input("pocket2d");
+        i.contours = vec![
+            square(0., 0., 8., 8.),
+            square(2., 2., 6., 6.),
+            square(3., 3., 5., 5.),
+        ];
+        let path = generate(&i).unwrap();
+        let mut stock = DexelStock::from_box([0., 0., -1.], [8., 8., 0.], 0.1);
+        let cutter = ToolProfile::from_geometry(
+            ToolType::FlatEndMill,
+            &ToolGeometry {
+                cutter_diameter: i.tool_diameter,
+                flute_length: 2.,
+                body_length: 2.,
+                ..ToolGeometry::default()
+            },
+        );
+        let result = stock.cut_toolpath(&cutter, &path, &CutOptions::default());
+        assert!(result.contacts.is_empty());
+        let material = |x, y| {
+            let (u, v) = stock.cell_of(x, y);
+            !stock.rays[v * stock.nx + u].is_empty()
+        };
+        assert!(!material(1., 4.) && !material(7., 4.));
+        assert!(material(2.5, 4.) && material(5.5, 4.));
+        assert!(!material(4., 4.));
+        assert!(material(2.5, 2.5));
+    }
+
+    #[test]
+    fn narrow_links_split_a_pocket_into_independent_regions() {
+        let mut i = input("pocket2d");
+        i.contours[0].points = [
+            [0., 0.],
+            [3., 0.],
+            [3., 1.25],
+            [5., 1.25],
+            [5., 0.],
+            [8., 0.],
+            [8., 3.],
+            [5., 3.],
+            [5., 1.75],
+            [3., 1.75],
+            [3., 3.],
+            [0., 3.],
+        ]
+        .map(|[x, y]| Point3::new(x, y, 0.))
+        .to_vec();
+        let tp = generate(&i).unwrap();
+        let mut previous = tp.start;
+        let mut cut = [false; 2];
+        for m in tp.moves {
+            let [x, _, z] = m.target;
+            if z < 0. {
+                assert!(x <= 2.5 + 1e-8 || x >= 5.5 - 1e-8, "{x}");
+                cut[usize::from(x >= 5.)] = true;
+            }
+            if (x - 4.) * (previous[0] - 4.) <= 0. {
+                assert!(z >= i.clearance_height && previous[2] >= i.clearance_height);
+            }
+            previous = m.target;
+        }
+        assert_eq!(cut, [true, true]);
     }
 
     #[test]
