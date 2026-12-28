@@ -482,6 +482,7 @@ fn taper(
         let edge = &parts.edges[id];
         let (position, radius) = match edge.curve.as_ref()? {
             Curve3D::Circle(c) => (c.center(), c.radius()),
+            Curve3D::Arc(a) => (a.center(), a.radius()),
             Curve3D::Ellipse(e) if (e.major_radius() - e.minor_radius()).abs() < EPS => {
                 (e.center(), e.major_radius())
             }
@@ -510,6 +511,7 @@ fn taper(
     let edge = &mut parts.edges[id];
     let normal = match &edge.curve {
         Some(Curve3D::Circle(c)) => c.normal(),
+        Some(Curve3D::Arc(a)) => a.normal(),
         Some(Curve3D::Ellipse(e)) => e.normal(),
         _ => return Err(Invalid("invalid countersink rim")),
     };
