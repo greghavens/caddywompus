@@ -332,6 +332,9 @@ pub struct Drawing {
     pub(crate) modified: Option<i64>,
     /// Preferences of automatic drawing creation and automatic dimensioning.
     pub(crate) automation: crate::preferences::AutomationPreferences,
+    /// Named scales added to the drawing after its template's, in the order they were added:
+    /// a name and its scale.
+    pub(crate) added_scales: Vec<(String, f64)>,
 }
 
 /// The current time in seconds since 1970 (UTC), if the clock is readable.
@@ -382,6 +385,7 @@ impl Drawing {
             model_link: None,
             sketch_symbols: Vec::new(),
             sketch_counter: 0,
+            added_scales: Vec::new(),
             automation: crate::preferences::AutomationPreferences::default(),
             author: std::env::var("USER").unwrap_or_default(),
             created: now_seconds(),
