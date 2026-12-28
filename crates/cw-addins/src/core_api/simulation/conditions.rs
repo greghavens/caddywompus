@@ -168,6 +168,8 @@ fn load_class(kind: cw_simulation::LoadTypes) -> &'static str {
         K::LinearGlobalLoadType => LINEAR,
         K::AppliedTemperatureLoadType => TEMPERATURE,
         K::ThermalConvectionLoadType => CONVECTION,
+        K::ThermalSurfaceHeatLoadType => SURFACE,
+        K::ThermalInternalHeatLoadType => INTERNAL,
         _ => LOAD,
     }
 }
@@ -183,6 +185,8 @@ const BEARING: &str = "cw::sim::BearingLoad";
 const GRAVITY: &str = "cw::sim::GravityLoad";
 const LINEAR: &str = "cw::sim::LinearGlobalLoad";
 const TEMPERATURE: &str = "cw::sim::AppliedTemperatureLoad";
+const INTERNAL: &str = "cw::sim::ThermalInternalHeatLoad";
+const SURFACE: &str = "cw::sim::ThermalSurfaceHeatLoad";
 const CONVECTION: &str = "cw::sim::ThermalConvectionLoad";
 
 struct Draft(cw_design::ComponentKey, Boundary, RefCell<Input>);
@@ -361,11 +365,72 @@ fn vector(v: &ApiValue) -> BindingResult<Direction> {
             .clone(),
     )
 }
+fn active_product() -> BindingResult<cw_design::ComponentKey> {
+    let current = design::active(true)?;
+    design::document_key(current.as_object().ok_or_else(invalid)?)
+}
+fn direction_reference(v: &ApiValue) -> BindingResult<Option<EntityRef>> {
+    if v == &ApiValue::None {
+        return Ok(None);
+    }
+    let ids = selected_by(&Handle(active_product()?, Root), v)?;
+    if ids.len() != 1 {
+        return Err(invalid());
+    }
+    Ok(Some(ids[0]))
+}
 fn vector_class() -> ClassDef {
     class(
         VECTOR,
         Some(BASE),
         vec![
+            static_fn(
+                "createByMagnitude",
+                vec![
+                    Param::new("magnitude", ParamType::Float),
+                    Param::optional("reference", ParamType::Any, ApiValue::None),
+                ],
+                "cw.sim.VectorDefinition",
+                |a| {
+                    let reference = direction_reference(&a[1])?;
+                    Ok(Direction::create_by_magnitude(a[0].as_float(), reference)
+                        .map_or(ApiValue::None, |v| ApiValue::Object(ObjRef::new(Vector(v)))))
+                },
+            ),
+            static_fn(
+                "createByAngles",
+                vec![
+                    Param::new("magnitude", ParamType::Float),
+                    Param::new("angles", object(Vector3::CLASS)),
+                    Param::optional("reference", ParamType::Any, ApiValue::None),
+                ],
+                "cw.sim.VectorDefinition",
+                |a| {
+                    let reference = direction_reference(&a[2])?;
+                    Ok(Direction::create_by_angles(
+                        a[0].as_float(),
+                        arg::<Vector3>(&a[1])?,
+                        reference,
+                    )
+                    .map_or(ApiValue::None, |v| ApiValue::Object(ObjRef::new(Vector(v)))))
+                },
+            ),
+            prop("angles", "cw.core.Vector3D", |o| {
+                Ok(downcast::<Vector>(o, VECTOR)?
+                    .0
+                    .angles()
+                    .map_or(ApiValue::None, wrap))
+            }),
+            prop("reference", "cw.core.Base", |o| {
+                let Some(r) = downcast::<Vector>(o, VECTOR)?.0.reference() else {
+                    return Ok(ApiValue::None);
+                };
+                let current = active_product()?;
+                let ApiValue::List(entries) = objects(&Handle(current, Root), &[r])? else {
+                    unreachable!()
+                };
+                Ok(entries.into_iter().next().unwrap_or(ApiValue::None))
+            }),
             static_fn(
                 "createByVector",
                 vec![Param::new("vector", object(Vector3::CLASS))],
@@ -482,8 +547,40 @@ fn support_methods() -> Vec<MemberDef> {
         ),
     ]
 }
+fn heat_input(internal: bool) -> MemberDef {
+    let (name, unit) = if internal {
+        ("createThermalInternalHeatLoadInput", "isPerUnitVolume")
+    } else {
+        ("createThermalSurfaceHeatLoadInput", "isPerUnitArea")
+    };
+    let parameters = vec![
+        entities(),
+        Param::new("heatPower", ParamType::Float),
+        Param::optional(unit, ParamType::Bool, ApiValue::Bool(false)),
+    ];
+    let ret = "cw.sim.LoadInput";
+    if internal {
+        method(name, parameters, ret, |o, a| {
+            make(o, selection(o, &a[0])?, |c, p| {
+                c.loads()
+                    .create_thermal_internal_heat_load_input(p, a[1].as_float(), a[2].as_bool())
+                    .map(|x| Input::Load(Box::new(x)))
+            })
+        })
+    } else {
+        method(name, parameters, ret, |o, a| {
+            make(o, selection(o, &a[0])?, |c, p| {
+                c.loads()
+                    .create_thermal_surface_heat_load_input(p, a[1].as_float(), a[2].as_bool())
+                    .map(|x| Input::Load(Box::new(x)))
+            })
+        })
+    }
+}
 fn load_methods() -> Vec<MemberDef> {
     let mut members = vec![
+        heat_input(true),
+        heat_input(false),
         method(
             "createPressureLoadInput",
             vec![entities(), Param::new("pressure", ParamType::Float)],
@@ -805,6 +902,28 @@ macro_rules! scalar {
         )
     };
 }
+fn translations() -> MemberDef {
+    prop_rw(
+        "constrainedTranslations",
+        "cw.sim.AxisMaskDefinition",
+        |o| {
+            query(o, |c, b| {
+                Ok(ApiValue::Object(ObjRef::new(Axes(
+                    c.constraints().items()[b.slot.ok_or_else(stale)?].constrained_translations(),
+                ))))
+            })
+        },
+        object(AXES),
+        |o, v| {
+            let mask = axes(&v)?;
+            update(o, |c, b, _| {
+                c.constraints_mut().items_mut()[b.slot.ok_or_else(stale)?]
+                    .set_constrained_translations(mask)
+                    .map(|_| ())
+            })
+        },
+    )
+}
 pub(super) fn classes() -> Vec<ClassDef> {
     let mut all = vec![
         axes_class(),
@@ -838,33 +957,10 @@ pub(super) fn classes() -> Vec<ClassDef> {
                 },
             )],
         ),
-        class(
-            FIXED,
-            Some(CONSTRAINT),
-            vec![prop_rw(
-                "constrainedTranslations",
-                "cw.sim.AxisMaskDefinition",
-                |o| {
-                    query(o, |c, b| {
-                        Ok(ApiValue::Object(ObjRef::new(Axes(
-                            c.constraints().items()[b.slot.ok_or_else(stale)?]
-                                .constrained_translations(),
-                        ))))
-                    })
-                },
-                object(AXES),
-                |o, v| {
-                    let mask = axes(&v)?;
-                    update(o, |c, b, _| {
-                        c.constraints_mut().items_mut()[b.slot.ok_or_else(stale)?]
-                            .set_constrained_translations(mask)
-                            .map(|_| ())
-                    })
-                },
-            )],
-        ),
     ];
     all.extend([
+        thermal_quantity(INTERNAL, "isPerUnitVolume"),
+        thermal_quantity(SURFACE, "isPerUnitArea"),
         class(FORCE, Some(LOAD), vec![directed("force"), per_entity()]),
         class(MOMENT, Some(LOAD), vec![directed("moment")]),
         class(BEARING, Some(LOAD), vec![directed("force")]),
@@ -892,9 +988,84 @@ pub(super) fn classes() -> Vec<ClassDef> {
             ],
         ),
     ]);
-    for ty in [PIN, SLIDE, PRESCRIBED, REMOTE] {
-        all.push(class(ty, Some(CONSTRAINT), vec![]))
-    }
+    all.push(class(FIXED, Some(CONSTRAINT), vec![translations()]));
+    all.push(class(PIN, Some(CONSTRAINT), vec![translations()]));
+    all.push(class(SLIDE, Some(CONSTRAINT), vec![]));
+    all.push(class(
+        PRESCRIBED,
+        Some(CONSTRAINT),
+        vec![
+            translations(),
+            prop_rw(
+                "displacement",
+                "cw.core.Vector3D",
+                |o| {
+                    query(o, |c, b| {
+                        Ok(wrap(
+                            c.constraints().items()[b.slot.ok_or_else(stale)?].displacement(),
+                        ))
+                    })
+                },
+                object(Vector3::CLASS),
+                |o, v| {
+                    let d = arg::<Vector3>(&v)?;
+                    update(o, |c, b, _| {
+                        c.constraints_mut().items_mut()[b.slot.ok_or_else(stale)?]
+                            .set_displacement(d)
+                            .map(|_| ())
+                    })
+                },
+            ),
+        ],
+    ));
+    all.push(class(
+        REMOTE,
+        Some(CONSTRAINT),
+        vec![
+            translations(),
+            prop_rw(
+                "constrainedRotations",
+                "cw.sim.AxisMaskDefinition",
+                |o| {
+                    query(o, |c, b| {
+                        Ok(ApiValue::Object(ObjRef::new(Axes(
+                            c.constraints().items()[b.slot.ok_or_else(stale)?]
+                                .constrained_rotations(),
+                        ))))
+                    })
+                },
+                object(AXES),
+                |o, v| {
+                    let mask = axes(&v)?;
+                    update(o, |c, b, _| {
+                        c.constraints_mut().items_mut()[b.slot.ok_or_else(stale)?]
+                            .set_constrained_rotations(mask)
+                            .map(|_| ())
+                    })
+                },
+            ),
+            prop_rw(
+                "remotePosition",
+                "cw.core.Vector3D",
+                |o| {
+                    query(o, |c, b| {
+                        Ok(wrap(
+                            c.constraints().items()[b.slot.ok_or_else(stale)?].remote_position(),
+                        ))
+                    })
+                },
+                object(Vector3::CLASS),
+                |o, v| {
+                    let pos = arg::<Vector3>(&v)?;
+                    update(o, |c, b, _| {
+                        c.constraints_mut().items_mut()[b.slot.ok_or_else(stale)?]
+                            .set_remote_position(pos)
+                            .map(|_| ())
+                    })
+                },
+            ),
+        ],
+    ));
     all
 }
 fn objects(h: &Handle, entities: &[EntityRef]) -> BindingResult<ApiValue> {
@@ -1022,6 +1193,41 @@ fn directed(name: &'static str) -> MemberDef {
                 .map(|_| ())
             })
         },
+    )
+}
+fn thermal_quantity(kind: &'static str, label: &'static str) -> ClassDef {
+    class(
+        kind,
+        Some(LOAD),
+        vec![
+            scalar!("heatPower", heat_power, set_heat_power),
+            prop_rw(
+                label,
+                "bool",
+                |o| {
+                    query(o, |c, b| {
+                        let v = &c.loads().items()[b.slot.ok_or_else(stale)?];
+                        Ok(ApiValue::Bool(if b.class == SURFACE {
+                            v.is_per_unit_area()
+                        } else {
+                            v.is_per_unit_volume()
+                        }))
+                    })
+                },
+                ParamType::Bool,
+                |o, a| {
+                    update(o, |c, b, _| {
+                        let v = &mut c.loads_mut().items_mut()[b.slot.ok_or_else(stale)?];
+                        if b.class == SURFACE {
+                            v.set_is_per_unit_area(a.as_bool())
+                        } else {
+                            v.set_is_per_unit_volume(a.as_bool())
+                        }
+                        .map(|_| ())
+                    })
+                },
+            ),
+        ],
     )
 }
 fn acceleration() -> MemberDef {

@@ -823,6 +823,61 @@ mod tests {
                 schema.get(&job, "errors")
             );
             assert_eq!(schema.get(&study, "resultState").unwrap(), V::Int(2));
+            let heat = call(&scoped, "add", &[V::Int(4), V::Str("Heat flow".into())]);
+            let settings = get(&heat, "settings");
+            let mesh = get(&settings, "meshSettings");
+            schema
+                .set(&mesh, "elementSizeDeterminationType", V::Int(2))
+                .unwrap();
+            schema
+                .set(&mesh, "absoluteElementSize", V::Float(0.5))
+                .unwrap();
+            schema.set(&heat, "settings", V::Object(settings)).unwrap();
+            let case = call(&get(&heat, "loadCases"), "item", &[V::Int(0)]);
+            let thermal = get(&case, "loads");
+            let init = call(
+                &thermal,
+                "createThermalInternalHeatLoadInput",
+                &[V::List(vec![V::Object(solid.clone())]), V::Float(1000.)],
+            );
+            let heat_source = call(&thermal, "add", &[V::Object(init)]);
+            assert_eq!(
+                schema.get(&heat_source, "heatPower").unwrap(),
+                V::Float(1000.)
+            );
+            let faces = V::List(
+                (0..6)
+                    .map(|i| V::Object(call(&faces, "item", &[V::Int(i)])))
+                    .collect(),
+            );
+            let cool = call(
+                &thermal,
+                "createThermalConvectionLoadInput",
+                &[faces, V::Float(100.), V::Float(300.)],
+            );
+            let film = call(&thermal, "add", &[V::Object(cool)]);
+            assert!(
+                schema
+                    .set(&film, "convectionCoefficient", V::Float(-0.5))
+                    .is_err()
+            );
+            assert_eq!(
+                schema.get(&film, "convectionCoefficient").unwrap(),
+                V::Float(100.)
+            );
+            let job = call(&heat, "solve", &[]);
+            assert_eq!(
+                schema.get(&job, "isSucceeded").unwrap(),
+                V::Bool(true),
+                "{:?}",
+                schema.get(&job, "errors")
+            );
+            assert_eq!(schema.get(&heat, "resultState").unwrap(), V::Int(2));
+            schema
+                .set(&heat_source, "heatPower", V::Float(2000.))
+                .unwrap();
+            assert_eq!(schema.get(&heat, "resultState").unwrap(), V::Int(3));
+            assert_eq!(schema.get(&study, "resultState").unwrap(), V::Int(2));
             study
         });
         let active = docs.active_mut().unwrap();

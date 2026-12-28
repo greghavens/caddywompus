@@ -628,6 +628,14 @@ fn change_case<R>(
 }
 fn case_class() -> ClassDef {
     let mut members = conditions::properties();
+    members.push(prop("healthStatus", "int", |o| {
+        read(o, |s, n| {
+            let Case(id, k) = n else { unreachable!() };
+            let (t, r) = s.study_context(id).ok_or_else(stale)?;
+            let c = t.load_cases().item(case_index(t, k)?)?;
+            c.health_status(r).map(|h| int_value(h.api_value()))
+        })
+    }));
     members.extend([
         prop_rw(
             "name",
