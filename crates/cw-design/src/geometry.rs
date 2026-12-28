@@ -1924,6 +1924,7 @@ pub(crate) fn build_bodies<'a>(
                 bodies: which,
                 layout,
                 suppressed,
+                ..
             } => {
                 if let Some(instances) = layout.placements(&f.parameters) {
                     repeat_solids(&mut bodies, changes, which, layout, &instances, suppressed);

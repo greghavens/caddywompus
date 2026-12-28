@@ -2005,34 +2005,35 @@ impl crate::state::State {
         Some(current)
     }
 
-    pub(crate) fn resolve_construction_inputs(
+    pub(crate) fn resolve_construction_inputs<'a>(
         &self,
-        geometry: &FeatureGeometry,
-    ) -> Option<FeatureGeometry> {
-        if let FeatureGeometry::BodyPattern { guides, layout, .. } = geometry
-            && !guides.is_empty()
-        {
-            let mut updated = geometry.clone();
-            if let FeatureGeometry::BodyPattern {
-                layout: computed, ..
-            } = &mut updated
-            {
-                *computed = self.pattern_layout(layout, guides)?;
+        geometry: &'a FeatureGeometry,
+    ) -> Option<std::borrow::Cow<'a, FeatureGeometry>> {
+        use std::borrow::Cow;
+        match geometry {
+            FeatureGeometry::BodyPattern { guides, layout, .. } if !guides.is_empty() => {
+                let current = self.pattern_layout(layout, guides)?;
+                let mut updated = geometry.clone();
+                if let FeatureGeometry::BodyPattern { layout, .. } = &mut updated {
+                    *layout = current;
+                }
+                Some(Cow::Owned(updated))
             }
-            return Some(updated);
+            FeatureGeometry::PlaneSplit { plane, .. } => {
+                let crate::construction::compute::Shape::Plane(frame) =
+                    self.target_shape(*plane)?
+                else {
+                    return None;
+                };
+                let mut updated = geometry.clone();
+                if let FeatureGeometry::PlaneSplit { origin, normal, .. } = &mut updated {
+                    *origin = frame.origin;
+                    *normal = frame.normal();
+                }
+                Some(Cow::Owned(updated))
+            }
+            _ => Some(Cow::Borrowed(geometry)),
         }
-        let FeatureGeometry::PlaneSplit { plane, .. } = geometry else {
-            return None;
-        };
-        let crate::construction::compute::Shape::Plane(frame) = self.target_shape(*plane)? else {
-            return None;
-        };
-        let mut updated = geometry.clone();
-        if let FeatureGeometry::PlaneSplit { origin, normal, .. } = &mut updated {
-            *origin = frame.origin;
-            *normal = frame.normal();
-        }
-        Some(updated)
     }
 
     pub(crate) fn built_solids(&self) -> BuiltSolids {
@@ -2067,7 +2068,7 @@ impl crate::state::State {
             .iter()
             .filter_map(|(id, g)| {
                 self.resolve_construction_inputs(g)
-                    .map(|split| (*id, split))
+                    .map(|feature| (*id, feature))
             })
             .collect();
         let live: Vec<(u64, LiveFeature<'_>)> = self
@@ -2078,7 +2079,7 @@ impl crate::state::State {
             .filter_map(|e| {
                 let geometry = resolved
                     .get(&e.index)
-                    .or_else(|| self.feature_geometry.get(&e.index))
+                    .map(std::borrow::Cow::as_ref)
                     .or_else(|| extrudes.get(&e.index))?;
                 Some((
                     e.component,
@@ -2205,6 +2206,41 @@ mod imported_body_tests {
     use super::*;
     use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
     use cw_math::{Point3, Vector3};
+    #[test]
+    fn circular_instances_follow_an_offset_line_and_its_undo() -> DesignResult<()> {
+        let mut d = Design::new_parametric();
+        let sketch = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        let line = d.add_sketch_line(sketch, [2., -1., 0.], [2., 1., 0.])?;
+        d.add_primitive(
+            PrimitiveShape::Box,
+            SketchPlane::XY,
+            &["1 cm", "1 cm", "1 cm"],
+            3,
+        )?;
+        let guide = PatternInput::Line(sketch, line);
+        let ring = d.pattern_bodies_with_guides(
+            &[0],
+            crate::geometry::BodyPattern::Circular {
+                origin: [0.; 3],
+                axis: [0., 0., 1.],
+                symmetric: false,
+            },
+            &["2", "180 deg"],
+            &[],
+            std::slice::from_ref(&guide),
+        )?;
+        assert_eq!(d.pattern_input(ring, 0)?, Some(guide));
+        assert!((d.solid_bodies()[1].bounding_box().min.x - 3.5).abs() < 1e-6);
+        d.delete_sketch_curves(sketch, &[line])?;
+        assert_eq!(d.solid_bodies().len(), 1);
+        assert!(d.body_pattern_matrices(ring).is_err());
+        assert!(d.undo()?);
+        assert!((d.solid_bodies()[1].bounding_box().min.x - 3.5).abs() < 1e-6);
+        let copy = Design::from_history(*d.seed(), d.history().to_vec())?;
+        assert_eq!(copy.solid_bodies().len(), 2);
+        Ok(())
+    }
+
     #[test]
     fn solid_patterns_duplicate_finished_seeds_and_respond_to_parameter_edits() -> DesignResult<()>
     {
