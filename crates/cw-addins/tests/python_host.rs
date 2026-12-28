@@ -184,7 +184,27 @@ assert shelf.update(edited,True)
 assert not job.isToolpathValid
 assert job.parameters.itemByName("tool_spindleSpeed").value.value==6100
 assert cam.generateToolpath(job).isGenerationCompleted and job.isToolpathValid
+programs=cam.ncPrograms
+assert programs.count==0
+proposal=programs.createInput()
+proposal.displayName="First program"
+proposal.operations=[setup]
+proposal.parameters.itemByName("nc_program_orderByTool").expression="true"
+nc=programs.add(proposal)
+assert programs.item(0)==nc and programs.itemByName(nc.name)==nc
+assert programs.itemByOperationId(nc.operationId)==nc
+assert nc.parameters.itemByName("nc_program_orderByTool").value.value
+assert nc.operations[0]==setup and len(nc.filteredOperations)==1
+nc.operations=[job]
+assert nc.operations[0]==job and proposal.operations[0]==setup
+clock=cam.getMachiningTime([nc],1.,30000.,15.)
+assert clock.feedDistance>0 and clock.rapidDistance>0
+assert abs(clock.machiningTime-clock.totalFeedTime-clock.totalRapidTime-clock.totalToolChangeTime)<1e-8
 assert cam.clearToolpath(setup) and not job.hasToolpath
+assert len(nc.filteredOperations)==0
+assert cam.generateToolpath(nc.operations).isGenerationCompleted
+assert nc.filteredOperations[0]==job
+assert cam.clearToolpath(job)
 applied = job.parameters.itemByName("stepover")
 assert abs(applied.value.value-0.3)<1e-9
 step.value.value = 0.25

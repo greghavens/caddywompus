@@ -58,6 +58,9 @@ fn read<R>(o: &ObjRef, f: impl FnOnce(&CamParameters, &str) -> CamResult<R>) -> 
     if let Some(h) = v.owner.downcast::<Draft<OperationInput>>() {
         return f(&h.1.borrow().parameters, &v.name).map_err(failure);
     }
+    if let Some(h) = v.owner.downcast::<Draft<NcProgramInput>>() {
+        return f(&h.1.borrow().parameters, &v.name).map_err(failure);
+    }
     if let Some(h) = v.owner.downcast::<Draft<SetupInput>>() {
         return f(&h.1.borrow().parameters, &v.name).map_err(failure);
     }
@@ -104,6 +107,11 @@ fn change(o: &ObjRef, edit: Edit<'_>) -> BindingResult<()> {
             .map_err(failure);
     }
     if let Some(h) = v.owner.downcast::<Draft<OperationInput>>() {
+        return edit
+            .apply(&mut h.1.borrow_mut().parameters, &v.name)
+            .map_err(failure);
+    }
+    if let Some(h) = v.owner.downcast::<Draft<NcProgramInput>>() {
         return edit
             .apply(&mut h.1.borrow_mut().parameters, &v.name)
             .map_err(failure);

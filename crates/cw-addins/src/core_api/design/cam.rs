@@ -1,5 +1,7 @@
 //! Scripting objects for the manufacturing product of the active document.
 mod params;
+mod programs;
+use cw_cam::document::NcProgramInput;
 mod tools;
 use super::*;
 use crate::dispatch::VectorValue;
@@ -26,6 +28,8 @@ pub(super) enum Item {
     Products,
     Product,
     Setups,
+    Programs,
+    Program(ObjectId),
     Setup(ObjectId),
     Operations(ObjectId),
     Operation(ObjectId),
@@ -36,6 +40,8 @@ impl Item {
         match self {
             I::Products => PRODUCTS,
             I::Product => CAM,
+            I::Programs => programs::PROGRAMS,
+            I::Program(_) => programs::PROGRAM,
             I::Setups => "cw::cam::Setups",
             I::Setup(_) => SETUP,
             I::Operations(_) => "cw::cam::Operations",
@@ -44,7 +50,7 @@ impl Item {
     }
     fn id(self) -> Option<ObjectId> {
         match self {
-            I::Setup(id) | I::Operations(id) | I::Operation(id) => Some(id),
+            I::Setup(id) | I::Operations(id) | I::Operation(id) | I::Program(id) => Some(id),
             _ => None,
         }
     }
@@ -200,6 +206,8 @@ impl<K: 'static> ApiObject for Draft<K> {
     fn object_type(&self) -> String {
         if std::any::TypeId::of::<K>() == std::any::TypeId::of::<SetupInput>() {
             SETUP_IN
+        } else if std::any::TypeId::of::<K>() == std::any::TypeId::of::<NcProgramInput>() {
+            programs::INPUT
         } else {
             OP_IN
         }
@@ -244,6 +252,7 @@ fn future(o: &ObjRef) -> BindingResult<&GenerateToolpathFuture> {
 
 fn children(cam: &CamDocument, owner: Item) -> CamResult<Vec<ObjectId>> {
     match owner {
+        I::Programs => Ok(cam.nc_programs().to_vec()),
         I::Setups => Ok(cam.setups()),
         I::Operations(id) => Ok(cam
             .children(id)?
@@ -258,17 +267,18 @@ fn children(cam: &CamDocument, owner: Item) -> CamResult<Vec<ObjectId>> {
     }
 }
 fn entry(owner: Item, id: ObjectId) -> Item {
-    if owner == I::Setups {
-        I::Setup(id)
-    } else {
-        I::Operation(id)
+    match owner {
+        I::Setups => I::Setup(id),
+        I::Programs => I::Program(id),
+        _ => I::Operation(id),
     }
 }
-fn collection_class(setup: bool) -> ClassDef {
-    let (kind, item_type) = if setup {
-        (I::Setups.class(), "cw.cam.Setup")
-    } else {
-        (I::Operations(0).class(), "cw.cam.Operation")
+fn collection_class(owner: Item) -> ClassDef {
+    let kind = owner.class();
+    let item_type = match owner {
+        I::Programs => "cw.cam.NCProgram",
+        I::Setups => "cw.cam.Setup",
+        _ => "cw.cam.Operation",
     };
     let mut c = class(
         kind,
@@ -309,7 +319,7 @@ fn collection_class(setup: bool) -> ClassDef {
             ),
         ],
     );
-    if setup {
+    if owner == I::Setups {
         c.members.extend([
             method(
                 "createInput",
@@ -340,7 +350,7 @@ fn collection_class(setup: bool) -> ClassDef {
                 },
             ),
         ]);
-    } else {
+    } else if matches!(owner, I::Operations(_)) {
         c.members.extend([
             method(
                 "createInput",
@@ -386,6 +396,10 @@ fn cam_class() -> ClassDef {
         vec![
             prop("setups", "cw.cam.Setups", |o| {
                 on(o, |d, _, _, _| Ok(item(d, I::Setups)))
+            }),
+            programs::estimate(),
+            prop("ncPrograms", "cw.cam.NCPrograms", |o| {
+                on(o, |d, _, _, _| Ok(item(d, I::Programs)))
             }),
             prop("activeSetup", "cw.cam.Setup", |o| {
                 on(o, |d, c, _, _| {
@@ -531,8 +545,8 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
             ],
         ),
         cam_class(),
-        collection_class(true),
-        collection_class(false),
+        collection_class(I::Setups),
+        collection_class(I::Operations(0)),
         class(
             SETUP_IN,
             Some(BASE),
@@ -756,5 +770,6 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
             ],
         ),
     ]);
+    programs::install(classes);
     tools::install(classes);
 }
