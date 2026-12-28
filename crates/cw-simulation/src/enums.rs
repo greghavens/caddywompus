@@ -54,6 +54,8 @@ macro_rules! sim_enum {
                 pub const fn api_value(self) -> i32 {
                     self as i32
                 }
+                /// Script identifiers and ordinals from this enumeration.
+                pub const BINDINGS:&[(&str,i32)]=&[$((stringify!($variant),$value),)*];
                 /// All declared values, in ordinal order.
                 pub const ALL: &[$name] = &[$(Self::$variant,)*];
             }

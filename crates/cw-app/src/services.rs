@@ -729,6 +729,40 @@ mod tests {
             assert!(!copy.object().is_valid());
             assert!(study.object().is_valid());
             schema.call(&study, "activate", &[]).unwrap();
+            let initial = get(&study, "settings");
+            let config = get(&study, "settings");
+            let options = get(&config, "meshSettings");
+            schema
+                .set(&options, "elementSizeDeterminationType", V::Int(2))
+                .unwrap();
+            schema
+                .set(&options, "absoluteElementSize", V::Float(0.5))
+                .unwrap();
+            assert_ne!(
+                schema
+                    .get(
+                        &get(&initial, "meshSettings"),
+                        "elementSizeDeterminationType"
+                    )
+                    .unwrap(),
+                V::Int(2)
+            );
+            assert!(
+                schema
+                    .set(&options, "elementSizeDeterminationType", V::Int(99))
+                    .is_err()
+            );
+            schema.set(&study, "settings", V::Object(config)).unwrap();
+            assert_eq!(
+                schema
+                    .get(
+                        &get(&get(&study, "settings"), "meshSettings"),
+                        "absoluteElementSize"
+                    )
+                    .unwrap(),
+                V::Float(0.5)
+            );
+            assert!(schema.get(&study, "precheckMessages").is_ok());
             let mesh = call(&study, "generateMesh", &[]);
             assert_eq!(schema.get(&mesh, "isComplete").unwrap(), V::Bool(true));
             assert_eq!(

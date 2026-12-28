@@ -142,6 +142,19 @@ impl Simulations {
         Ok((s, &self.registry))
     }
 
+    /// Apply the fields changed on a detached settings copy to a specific study.
+    ///
+    /// # Errors
+    /// Deleted study, incompatible study type or a setup validation error.
+    pub fn commit_setup(&mut self, id: u64, config: &crate::Settings) -> Result<(), SimError> {
+        let (study, _) = self
+            .study_context(id)
+            .ok_or_else(|| bad("the study has been deleted"))?;
+        study.commit_settings(config)?;
+        invalidate(study);
+        Ok(())
+    }
+
     /// Commit an active study setup edit and clear data derived from the old inputs.
     ///
     /// # Errors

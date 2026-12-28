@@ -118,6 +118,7 @@ impl Product {
     }
 }
 use super::*;
+mod settings;
 use cw_simulation::{ErrorCode, SimError, SimulationModel, Studies, Study, StudyTypes};
 
 const PRODUCT: &str = "cw::sim::Simulations";
@@ -495,70 +496,68 @@ fn run(o: &ObjRef, mode: &'static str) -> BindingResult<ApiValue> {
     })
 }
 fn study_class() -> ClassDef {
-    class(
-        STUDY,
-        Some(BASE),
-        vec![
-            prop("type", "int", |o| {
-                study(o, |t| int_value(t.study_type().api_value()))
-            }),
-            prop_rw(
-                "name",
-                "str",
-                |o| study(o, |t| ApiValue::Str(t.name())),
-                ParamType::Str,
-                |o, v| {
-                    edit(o, |s, n| {
-                        let i = index(s, n.study_id())?;
-                        s.studies().rename(s, i, v.as_str()).map(|_| ())
-                    })
-                },
-            ),
-            prop("isActive", "bool", |o| {
-                study(o, |t| ApiValue::Bool(t.is_active()))
-            }),
-            prop("meshState", "int", |o| {
-                study(o, |t| int_value(t.mesh_state().api_value()))
-            }),
-            prop("resultState", "int", |o| {
-                study(o, |t| int_value(t.result_state().api_value()))
-            }),
-            method("solve", vec![], "cw.sim.SolveFuture", |o, _| run(o, SOLVE)),
-            method("generateMesh", vec![], "cw.sim.MeshFuture", |o, _| {
-                run(o, MESH)
-            }),
-            prop("precheckState", "int", |o| {
-                read(o, |s, n| {
-                    let (t, reg) = s.study_context(n.study_id()).ok_or_else(stale)?;
-                    Ok(int_value(t.evaluate_precheck_state(reg).api_value()))
-                })
-            }),
-            prop("loadCases", "cw.sim.LoadCases", |o| {
-                let h = handle(o)?;
-                Ok(value(h.0, Cases(h.1.study_id())))
-            }),
-            method("activate", vec![], "bool", |o, _| {
+    let mut members = vec![
+        prop("type", "int", |o| {
+            study(o, |t| int_value(t.study_type().api_value()))
+        }),
+        prop_rw(
+            "name",
+            "str",
+            |o| study(o, |t| ApiValue::Str(t.name())),
+            ParamType::Str,
+            |o, v| {
                 edit(o, |s, n| {
                     let i = index(s, n.study_id())?;
-                    s.studies().activate(s, i).map(ApiValue::Bool)
+                    s.studies().rename(s, i, v.as_str()).map(|_| ())
                 })
-            }),
-            method("clone", vec![], "cw.sim.Study", |o, _| {
-                let root = handle(o)?.0;
-                edit(o, |s, n| {
-                    let i = index(s, n.study_id())?;
-                    let new = Studies::clone(&mut s.studies(), s, i)?;
-                    Ok(value(root, Trial(new.id())))
-                })
-            }),
-            method("deleteMe", vec![], "bool", |o, _| {
-                edit(o, |s, n| {
-                    let i = index(s, n.study_id())?;
-                    s.studies().delete_me(s, i).map(ApiValue::Bool)
-                })
-            }),
-        ],
-    )
+            },
+        ),
+        prop("isActive", "bool", |o| {
+            study(o, |t| ApiValue::Bool(t.is_active()))
+        }),
+        prop("meshState", "int", |o| {
+            study(o, |t| int_value(t.mesh_state().api_value()))
+        }),
+        prop("resultState", "int", |o| {
+            study(o, |t| int_value(t.result_state().api_value()))
+        }),
+        method("solve", vec![], "cw.sim.SolveFuture", |o, _| run(o, SOLVE)),
+        method("generateMesh", vec![], "cw.sim.MeshFuture", |o, _| {
+            run(o, MESH)
+        }),
+        prop("precheckState", "int", |o| {
+            read(o, |s, n| {
+                let (t, reg) = s.study_context(n.study_id()).ok_or_else(stale)?;
+                Ok(int_value(t.evaluate_precheck_state(reg).api_value()))
+            })
+        }),
+        prop("loadCases", "cw.sim.LoadCases", |o| {
+            let h = handle(o)?;
+            Ok(value(h.0, Cases(h.1.study_id())))
+        }),
+        method("activate", vec![], "bool", |o, _| {
+            edit(o, |s, n| {
+                let i = index(s, n.study_id())?;
+                s.studies().activate(s, i).map(ApiValue::Bool)
+            })
+        }),
+        method("clone", vec![], "cw.sim.Study", |o, _| {
+            let root = handle(o)?.0;
+            edit(o, |s, n| {
+                let i = index(s, n.study_id())?;
+                let new = Studies::clone(&mut s.studies(), s, i)?;
+                Ok(value(root, Trial(new.id())))
+            })
+        }),
+        method("deleteMe", vec![], "bool", |o, _| {
+            edit(o, |s, n| {
+                let i = index(s, n.study_id())?;
+                s.studies().delete_me(s, i).map(ApiValue::Bool)
+            })
+        }),
+    ];
+    members.extend(settings::study_members());
+    class(STUDY, Some(BASE), members)
 }
 fn cases() -> ClassDef {
     let mut members = collection("cw.sim.LoadCase");
@@ -672,23 +671,8 @@ fn case_class() -> ClassDef {
 }
 
 pub(super) fn classes() -> Vec<ClassDef> {
-    vec![
-        ClassDef {
-            class_type: "cw::sim::StudyTypes",
-            base: None,
-            kind: ClassKind::Enum(vec![
-                ("UnknownStudyType", 0),
-                ("LinearStaticStressStudyType", 1),
-                ("ModalFrequenciesStudyType", 2),
-                ("ElectronicsCoolingStudyType", 3),
-                ("ThermalStudyType", 4),
-                ("ThermalStressStudyType", 5),
-                ("StructuralBucklingStudyType", 6),
-                ("InjectionMoldingStudyType", 7),
-                ("GenerativeStudyType", 8),
-            ]),
-            members: vec![],
-        },
+    let mut all = settings::classes();
+    all.extend([
         class(
             PRODUCT,
             Some(BASE),
@@ -715,5 +699,6 @@ pub(super) fn classes() -> Vec<ClassDef> {
         study_class(),
         cases(),
         case_class(),
-    ]
+    ]);
+    all
 }
