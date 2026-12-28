@@ -244,6 +244,11 @@ impl Design {
                         layer.paths.insert(index, path);
                     }
                 }
+                FeatureGeometry::ScaleAtPoint { sketch, point, .. } => {
+                    if let Some(data) = state.drill_locations(*sketch, &[*point]) {
+                        layer.drills.insert(index, data);
+                    }
+                }
                 FeatureGeometry::SketchHoles { sketch, points, .. } => {
                     if let Some(data) = state.drill_locations(*sketch, points) {
                         layer.drills.insert(index, data);

@@ -886,13 +886,24 @@ pub enum FeatureGeometry {
         /// Use the angle parameter for rotation or the distance for translation.
         rotate: bool,
     },
+    /// Bodies scaled around a sketch point that follows the sketch solution.
+    ScaleAtPoint {
+        /// Component-local body slots.
+        bodies: Vec<usize>,
+        /// Sketch entry.
+        sketch: u64,
+        /// Stable point identifier.
+        point: usize,
+    },
 }
 
 impl FeatureGeometry {
     pub(crate) fn section_sketches(&self) -> std::collections::BTreeSet<u64> {
         match self {
             Self::AxisMove { line, .. } => line.iter().map(|q| q.0).collect(),
-            Self::SketchHoles { sketch, .. } => [*sketch].into_iter().collect(),
+            Self::ScaleAtPoint { sketch, .. } | Self::SketchHoles { sketch, .. } => {
+                [*sketch].into_iter().collect()
+            }
             Self::Revolve { sketch, line, .. } => {
                 std::iter::once(*sketch).chain(line.map(|q| q.0)).collect()
             }
@@ -1738,15 +1749,25 @@ pub(crate) fn build_bodies<'a>(
                 };
                 transform_slots(&mut bodies, changes, which, &m.as_array(), false);
             }
-            FeatureGeometry::ScaleBodies {
-                bodies: which,
-                origin,
-            } => {
+            FeatureGeometry::ScaleBodies { bodies: which, .. }
+            | FeatureGeometry::ScaleAtPoint { bodies: which, .. } => {
+                let origin = match f.geometry {
+                    FeatureGeometry::ScaleBodies { origin, .. } => *origin,
+                    FeatureGeometry::ScaleAtPoint { sketch, point, .. } => {
+                        let Some(p) = drill_inputs(f.index, *sketch, &[*point])
+                            .and_then(|v| v.centers.first().copied())
+                        else {
+                            continue;
+                        };
+                        p
+                    }
+                    _ => unreachable!(),
+                };
                 let matrix = if let Some(factor) = role(&f.parameters, "ScaleFactor") {
                     if factor <= 0. {
                         continue;
                     }
-                    crate::feature_bridge::scale_matrix(*origin, factor)
+                    crate::feature_bridge::scale_matrix(origin, factor)
                 } else {
                     let mut matrix = Matrix4::IDENTITY.as_array();
                     for (i, name) in ["ScaleX", "ScaleY", "ScaleZ"].iter().enumerate() {

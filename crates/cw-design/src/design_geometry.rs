@@ -1262,7 +1262,7 @@ impl Design {
         origin: [f64; 3],
         factor: &str,
     ) -> DesignResult<EntryKey> {
-        self.scale_selection(bodies, origin, &["ScaleFactor"], &[factor])
+        self.scale_selection(bodies, origin, None, &["ScaleFactor"], &[factor])
     }
 
     /// Scale about one point with an independent factor for each component axis.
@@ -1275,13 +1275,64 @@ impl Design {
         origin: [f64; 3],
         factors: [&str; 3],
     ) -> DesignResult<EntryKey> {
-        self.scale_selection(bodies, origin, &["ScaleX", "ScaleY", "ScaleZ"], &factors)
+        self.scale_selection(
+            bodies,
+            origin,
+            None,
+            &["ScaleX", "ScaleY", "ScaleZ"],
+            &factors,
+        )
+    }
+
+    /// Scale solids about a persistent sketch point with either one or three unitless factors.
+    ///
+    /// # Errors
+    /// Invalid sketch point, bodies, or factors.
+    pub fn scale_about_sketch_point(
+        &mut self,
+        bodies: &[usize],
+        sketch: EntryKey,
+        point: usize,
+        factors: &[&str],
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            let roles: &[&str] = match factors.len() {
+                1 => &["ScaleFactor"],
+                3 => &["ScaleX", "ScaleY", "ScaleZ"],
+                _ => return Err(DesignError::bad_call("a scale needs one or three factors")),
+            };
+            let index = self.section_sketch(sketch)?;
+            let centre = self.sketch_to_model(
+                sketch,
+                self.sketch_point(sketch, point)?.geometry().as_array(),
+            )?;
+            self.scale_selection(bodies, centre, Some((index, point)), roles, factors)
+        })
+    }
+
+    /// The driving sketch point of a solid scale.
+    ///
+    /// # Errors
+    /// Unknown feature or deleted point.
+    pub fn scale_centre_point(&self, key: EntryKey) -> DesignResult<Option<(EntryKey, usize)>> {
+        api(|| {
+            let id = self.entry_index(key)?;
+            let Some(FeatureGeometry::ScaleAtPoint { sketch, point, .. }) =
+                self.state.feature_geometry.get(&id)
+            else {
+                return Ok(None);
+            };
+            let k = self.state.entry_key(*sketch);
+            self.sketch_point(k, *point)?;
+            Ok(Some((k, *point)))
+        })
     }
 
     fn scale_selection(
         &mut self,
         bodies: &[usize],
         origin: [f64; 3],
+        pivot: Option<(u64, usize)>,
         roles: &[&str],
         factors: &[&str],
     ) -> DesignResult<EntryKey> {
@@ -1301,7 +1352,15 @@ impl Design {
                 FeatureClass::Scale,
                 roles,
                 factors,
-                FeatureGeometry::ScaleBodies { bodies, origin },
+                if let Some((sketch, point)) = pivot {
+                    FeatureGeometry::ScaleAtPoint {
+                        bodies,
+                        sketch,
+                        point,
+                    }
+                } else {
+                    FeatureGeometry::ScaleBodies { bodies, origin }
+                },
             )
         })
     }
@@ -1439,6 +1498,7 @@ impl Design {
                     | FeatureGeometry::AxisMove { bodies, .. }
                     | FeatureGeometry::PlaneSplit { bodies, .. }
                     | FeatureGeometry::MoveBodies { bodies, .. }
+                    | FeatureGeometry::ScaleAtPoint { bodies, .. }
                     | FeatureGeometry::ScaleBodies { bodies, .. }
                     | FeatureGeometry::RemoveBodies { bodies },
                 ) => bodies.iter().map(get).collect(),
