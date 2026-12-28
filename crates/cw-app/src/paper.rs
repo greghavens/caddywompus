@@ -266,6 +266,9 @@ pub(crate) struct Paper {
     /// The name of the design's automatic scale, which the command adds to the drawing's
     /// scale list (when no scale has that name) as it places a view.
     place_auto: Option<String>,
+    /// A sheet click of the base or perspective view command, placed by the application
+    /// once it has checked the design is still the one the drawing shows.
+    pub(crate) place_click: Option<Point2>,
 }
 
 /// A scale field: its text, and whether the text reads as no scale.
@@ -282,6 +285,38 @@ pub(crate) struct ViewEdit {
     pub(super) before: Drawing,
     changed: bool,
     pub scale: ScaleField,
+}
+
+/// The four styles of a view command's style list, in the reference's order.
+const STYLE_CHOICES: [(Style, &str); 4] = [
+    (Style::VisibleEdges, "Visible Edges"),
+    (Style::VisibleAndHiddenEdges, "Visible and Hidden Edges"),
+    (Style::ShadedVisibleEdges, "Shaded"),
+    (Style::ShadedAndHiddenEdges, "Shaded with Hidden Edges"),
+];
+
+/// A style list as a drop-down; returns the style picked.
+fn style_dropdown(
+    ui: &mut Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    current: Style,
+    choices: &[(Style, &'static str)],
+) -> Option<Style> {
+    let shown = choices
+        .iter()
+        .find(|(s, _)| *s == current)
+        .map_or("", |(_, label)| *label);
+    let mut picked = None;
+    egui::ComboBox::from_id_salt(salt)
+        .selected_text(shown)
+        .show_ui(ui, |ui| {
+            for (style, label) in choices {
+                if ui.selectable_label(*style == current, *label).clicked() && *style != current {
+                    picked = Some(*style);
+                }
+            }
+        });
+    picked
 }
 
 /// The key every view command's scale field keeps its recently used values under: the
@@ -445,6 +480,7 @@ impl Default for Paper {
             preview: 0,
             place_field: ScaleField::default(),
             place_scale: None,
+            place_click: None,
             place_auto: None,
         }
     }
@@ -998,25 +1034,43 @@ impl Product {
         Ok(())
     }
 
-    /// Shows the edited view with or without its hidden edges.
-    pub(super) fn set_edited_hidden_edges(&mut self, hidden: bool) -> AppResult<()> {
+    /// Shows the edited view in a style picked from its style list.
+    pub(super) fn set_edited_style(&mut self, style: Style) -> AppResult<()> {
         let Some(edit) = self.paper.edit.as_mut() else {
             return Ok(());
         };
-        let value = if hidden {
-            Style::VisibleAndHiddenEdges
-        } else {
-            Style::VisibleEdges
-        };
-        self.drawing.set_view_style(edit.view, value)?;
+        if self.drawing.view_style(edit.view)? == style {
+            return Ok(());
+        }
+        self.drawing.set_view_style(edit.view, style)?;
         edit.changed = true;
         self.paper.preview += 1;
         Ok(())
     }
 
+    /// The styles a view's style list offers, as the reference's view commands list them:
+    /// the parent's (on a view that can inherit it) first, then the four styles.
+    pub(super) fn style_choices(&self, id: Option<ViewId>) -> Vec<(Style, &'static str)> {
+        let inherits = id
+            .and_then(|id| self.drawing.view(id).ok())
+            .is_some_and(|v| {
+                v.parent().is_some()
+                    && matches!(
+                        v.view_type(),
+                        cw_drawing::enums::ViewTypes::Projected
+                            | cw_drawing::enums::ViewTypes::Auxiliary
+                    )
+            });
+        inherits
+            .then_some((Style::FromParent, "From Parent"))
+            .into_iter()
+            .chain(STYLE_CHOICES)
+            .collect()
+    }
+
     /// The controls of the selected view, or the view editor while the view is edited: its
     /// scale field (typed text is read at once; the right-click menu offers recently used
-    /// values and the scale list), hidden edges, OK and Cancel. Escape cancels. Returns the
+    /// values and the scale list), its style list, OK and Cancel. Escape cancels. Returns the
     /// scale field's rectangle while editing.
     fn view_controls(&mut self, ui: &mut Ui, id: ViewId) -> AppResult<Option<Rect>> {
         if self.paper.edit.as_ref().is_none_or(|e| e.view != id) {
@@ -1042,14 +1096,16 @@ impl Product {
             ansi_annotations(&self.drawing),
             self.edit_offers_automatic(id),
         );
-        let mut hidden = self.drawing.view_effective_style(id)?.shows_hidden();
+        let style = self.drawing.view_style(id)?;
+        let styles = self.style_choices(Some(id));
         let mut field = self.paper.edit.as_ref().expect("view edit").scale.clone();
-        let (mut typed, mut styled, mut ok, mut cancel) = (None, false, false, false);
+        let (mut typed, mut styled, mut ok, mut cancel) = (None, None, false, false);
         let row = ui.horizontal(|ui| {
             ui.label("Scale");
             let (text, rect) = scale_field_ui(ui, ("view scale", id), &mut field, &menu);
             typed = text;
-            styled = ui.checkbox(&mut hidden, "Hidden edges").changed();
+            ui.label("Style");
+            styled = style_dropdown(ui, ("view style", id), style, &styles);
             // text that reads as no scale holds the editor open
             ok = ui
                 .add_enabled(!field.error, egui::Button::new("OK"))
@@ -1061,8 +1117,8 @@ impl Product {
         if let Some(text) = typed {
             self.type_view_scale(&text)?;
         }
-        if styled {
-            self.set_edited_hidden_edges(hidden)?;
+        if let Some(style) = styled {
+            self.set_edited_style(style)?;
         }
         let invalid = self.paper.edit.as_ref().is_some_and(|e| e.scale.error);
         if cancel {
@@ -1173,13 +1229,12 @@ impl Product {
                         });
                     ui.label("Scale");
                     typed = scale_field_ui(ui, "place scale", &mut self.paper.place_field, &menu).0;
-                    let mut hidden = self.paper.style == Style::VisibleAndHiddenEdges;
-                    if ui.checkbox(&mut hidden, "Hidden edges").changed() {
-                        self.paper.style = if hidden {
-                            Style::VisibleAndHiddenEdges
-                        } else {
-                            Style::VisibleEdges
-                        };
+                    ui.label("Style");
+                    let styles = self.style_choices(None);
+                    if let Some(style) =
+                        style_dropdown(ui, "place style", self.paper.style, &styles)
+                    {
+                        self.paper.style = style;
                     }
                 });
                 if let Some(text) = typed {
@@ -1343,7 +1398,13 @@ impl Product {
                 .interact_pointer_pos()
                 .filter(|p| page.contains(*p))
         {
-            self.place(map.paper(pos))?;
+            if matches!(self.paper.mode, Placement::Base | Placement::Perspective) {
+                // the design is checked again at the click, as it may have changed since
+                // the command started
+                self.paper.place_click = Some(map.paper(pos));
+            } else {
+                self.place(map.paper(pos))?;
+            }
         }
         Ok(())
     }
@@ -1391,6 +1452,18 @@ impl Shell {
             && let Err(error) = p.show(ui)
         {
             self.status = error.message().to_string();
+        }
+        let click = self
+            .app
+            .documents
+            .active_mut()
+            .and_then(|d| d.drawing.as_deref_mut())
+            .and_then(|p| p.paper.place_click.take());
+        if let Some(at) = click {
+            let r = self
+                .app
+                .place_view_at(at, &mut crate::shell::DesktopPrompter);
+            self.report_result("Drawing", r);
         }
     }
 
@@ -1799,7 +1872,7 @@ mod tests {
         assert!((p.drawing.view_scale(view).unwrap() - 0.5 / 12.).abs() < 1e-15);
         assert!(!p.paper.edit.as_ref().unwrap().scale.error);
         // the scale and the hidden-edge change of one edit are one step
-        p.set_edited_hidden_edges(true).unwrap();
+        p.set_edited_style(Style::VisibleAndHiddenEdges).unwrap();
         p.finish_view_edit();
         assert!(p.paper.edit.is_none());
         assert_eq!(p.undo_depth(), steps + 1);
@@ -1935,6 +2008,59 @@ mod tests {
             .drawing
             .as_mut()
             .unwrap()
+    }
+
+    #[test]
+    fn the_view_editor_offers_the_reference_style_list() {
+        use cw_drawing::enums::ViewTypes;
+        let mut app = box_drawing();
+        let p = product(&mut app);
+        let base = view_of(p, ViewTypes::Base);
+        let child = view_of(p, ViewTypes::Projected);
+        let labels = |c: Vec<(Style, &'static str)>| c.into_iter().map(|x| x.1).collect::<Vec<_>>();
+        let four = [
+            "Visible Edges",
+            "Visible and Hidden Edges",
+            "Shaded",
+            "Shaded with Hidden Edges",
+        ];
+        // a base view (and the placement commands) list the four styles
+        assert_eq!(labels(p.style_choices(Some(base))), four);
+        assert_eq!(labels(p.style_choices(None)), four);
+        // a projected view lists its parent's style first
+        let mut inherited = vec!["From Parent"];
+        inherited.extend(four);
+        assert_eq!(labels(p.style_choices(Some(child))), inherited);
+
+        // a projected view set to its own style can be set back to its parent's
+        p.begin_view_edit(child).unwrap();
+        p.set_edited_style(Style::ShadedAndHiddenEdges).unwrap();
+        assert_eq!(
+            p.drawing.view_style(child).unwrap(),
+            Style::ShadedAndHiddenEdges
+        );
+        p.finish_view_edit();
+        p.begin_view_edit(child).unwrap();
+        p.set_edited_style(Style::FromParent).unwrap();
+        p.finish_view_edit();
+        assert_eq!(p.drawing.view_style(child).unwrap(), Style::FromParent);
+        assert_eq!(
+            p.drawing.view_effective_style(child).unwrap(),
+            p.drawing.view_effective_style(base).unwrap()
+        );
+        // and picking the style it already has records no step
+        assert!(p.history(true));
+        assert_eq!(
+            p.drawing.view_style(child).unwrap(),
+            Style::ShadedAndHiddenEdges
+        );
+        assert!(p.history(false));
+        let before = p.label(true);
+        p.begin_view_edit(child).unwrap();
+        p.set_edited_style(Style::FromParent).unwrap();
+        assert!(!p.paper.edit.as_ref().unwrap().changed);
+        p.finish_view_edit();
+        assert_eq!(p.label(true), before);
     }
 
     /// The first view of a type on the active sheet.
@@ -2498,7 +2624,7 @@ mod tests {
         // the hidden edges can be shown: the design draws them
         let base = view_of(p, ViewTypes::Base);
         p.begin_view_edit(base).unwrap();
-        p.set_edited_hidden_edges(true).unwrap();
+        p.set_edited_style(Style::VisibleAndHiddenEdges).unwrap();
         p.finish_view_edit();
         assert_eq!(
             p.drawing.view_style(base).unwrap(),
@@ -2551,7 +2677,7 @@ mod tests {
         let p = product(&mut app);
         assert!(p.drawing.model_reference().is_none());
         p.begin_view_edit(base).unwrap();
-        assert!(p.set_edited_hidden_edges(false).is_err());
+        assert!(p.set_edited_style(Style::VisibleEdges).is_err());
         p.cancel_view_edit();
         app.update_drawing().unwrap();
         assert!(product(&mut app).drawing.model_reference().is_some());
@@ -2632,6 +2758,90 @@ mod tests {
         assert!(p.drawing.model_reference().is_some());
         p.command("FusionDrawingViewBaseCommand").unwrap().unwrap();
         p.place(Point2::new(80., 80.)).unwrap();
+    }
+
+    #[test]
+    fn a_design_changed_after_placement_starts_is_checked_again_at_the_click() {
+        struct Answer(usize);
+        impl crate::documents::Prompter for Answer {
+            fn save_changes(&mut self, _: &str) -> crate::documents::SaveChoice {
+                crate::documents::SaveChoice::DontSave
+            }
+            fn save_path(&mut self, _: &str) -> Option<std::path::PathBuf> {
+                None
+            }
+            fn get_latest_for_view_placement(&mut self) -> bool {
+                self.0 += 1;
+                false
+            }
+        }
+        let mut app = box_drawing();
+        let sheet = app.documents.active_id().unwrap();
+        let source = product(&mut app).source.unwrap();
+        // the command starts on the design the drawing shows
+        assert!(app.prepare_view_placement(&mut Answer(0)).unwrap());
+        let p = product(&mut app);
+        let views = p.drawing.view_count(p.drawing.active_sheet()).unwrap();
+        p.command("FusionDrawingViewBaseCommand").unwrap().unwrap();
+        // the design changes in its own tab before the click
+        app.documents.activate(source).unwrap();
+        assert!(app.documents.get_mut(source).unwrap().undo().unwrap());
+        app.documents.activate(sheet).unwrap();
+        let mut ask = Answer(0);
+        assert!(!app.place_view_at(Point2::new(60., 60.), &mut ask).unwrap());
+        assert_eq!(ask.0, 1);
+        let p = product(&mut app);
+        assert_eq!(
+            p.drawing.view_count(p.drawing.active_sheet()).unwrap(),
+            views
+        );
+    }
+
+    #[test]
+    fn a_reopened_drawing_is_bound_when_its_design_is_back_at_its_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = box_drawing();
+        let sheet = app.documents.active_id().unwrap();
+        let source = product(&mut app).source.unwrap();
+        app.save_as(source, &dir.path().join("Part.c3d"), "")
+            .unwrap();
+        let file = dir.path().join("Part.f2d");
+        app.save_as(sheet, &file, "").unwrap();
+        struct Discard;
+        impl crate::documents::Prompter for Discard {
+            fn save_changes(&mut self, _: &str) -> crate::documents::SaveChoice {
+                crate::documents::SaveChoice::DontSave
+            }
+            fn save_path(&mut self, _: &str) -> Option<std::path::PathBuf> {
+                None
+            }
+        }
+        app.close(sheet, &mut Discard).unwrap();
+        app.documents
+            .get_mut(source)
+            .unwrap()
+            .design_mut()
+            .add_primitive(
+                PrimitiveShape::Box,
+                SketchPlane::XY,
+                &["5 mm", "5 mm", "50 mm"],
+                3,
+            )
+            .unwrap();
+        let sheet = app.open(&file).unwrap();
+        assert!(product(&mut app).drawing.model_reference().is_none());
+        // the change is undone in the design's tab, then the drawing's tab is chosen again
+        app.documents.activate(source).unwrap();
+        app.sync_workspace();
+        assert!(app.undo().unwrap());
+        app.documents.activate(sheet).unwrap();
+        app.sync_workspace();
+        let p = product(&mut app);
+        assert!(p.drawing.model_reference().is_some());
+        let base = view_of(p, cw_drawing::enums::ViewTypes::Base);
+        p.begin_view_edit(base).unwrap();
+        p.set_edited_style(Style::VisibleAndHiddenEdges).unwrap();
+        p.finish_view_edit();
     }
 
     #[test]
