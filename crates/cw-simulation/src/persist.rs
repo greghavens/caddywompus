@@ -459,7 +459,7 @@ pub fn save(sims: &Simulations) -> Vec<u8> {
             w.u64(e.id);
             w.i32(kind_code(e.kind));
             w.u64(e.absolute);
-            w.u64(e.relative);
+            w.u64(e.incidence);
         }
     }
 
@@ -925,7 +925,7 @@ pub fn load(bytes: &[u8]) -> Result<Simulations, SimError> {
                         id,
                         kind,
                         absolute: r.u64()?,
-                        relative: r.u64()?,
+                        incidence: r.u64()?,
                     });
                 }
                 sims.registry.names.insert(

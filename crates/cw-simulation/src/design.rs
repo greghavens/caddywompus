@@ -151,15 +151,17 @@ impl Simulations {
             if let Some(old) = old
                 && old.undo_key() != names.undo_key()
             {
-                let live: BTreeSet<_> = names.entries.iter().map(|e| e.id).collect();
-                if live.len() != old.entries.len()
-                    || old.entries.iter().any(|e| !live.contains(&e.id))
-                {
-                    registry.retired.insert(
-                        (id, old.undo_key()),
-                        old.entries.iter().map(|e| e.id).collect(),
-                    );
-                }
+                // Undo may skip intermediate revisions, including a resize
+                // which preserved every ID before a later cut removed some.
+                let ids = registry
+                    .retired
+                    .range((id, 0)..=(id, u64::MAX))
+                    .next_back()
+                    .map(|(_, ids)| ids)
+                    .filter(|ids| ids.iter().copied().eq(old.entries.iter().map(|e| e.id)))
+                    .cloned()
+                    .unwrap_or_else(|| old.entries.iter().map(|e| e.id).collect());
+                registry.retired.insert((id, old.undo_key()), ids);
             }
             changed |= old.is_some_and(|v| *v != names);
             registry.next_entity.insert(id, names.next);
@@ -633,6 +635,57 @@ mod tests {
         assert_eq!(undone.faces, first.faces);
         assert_eq!(undone.edges, first.edges);
         assert_eq!(undone.vertices, first.vertices);
+    }
+
+    #[test]
+    fn native_rotations_and_skipped_undo_keep_kernel_sides() {
+        let mut sim = Simulations::new();
+        let initial = sim
+            .attach_design(vec![block("part", 0.)])
+            .unwrap()
+            .remove(0);
+        for angle in [std::f64::consts::FRAC_PI_2, std::f64::consts::PI] {
+            let mut rotated = block("part", 0.);
+            let pose = cw_math::Matrix4::rotation_about_axis(angle, Vector3::Z);
+            TemporaryBRepManager::get()
+                .transform(Some(&mut rotated.body), Some(pose))
+                .unwrap();
+            rotated.revision = angle.to_bits();
+            let current = sim.attach_design(vec![rotated]).unwrap().remove(0);
+            assert_eq!(current.faces, initial.faces);
+            assert_eq!(current.edges, initial.edges);
+            assert_eq!(current.vertices, initial.vertices);
+        }
+        let mut changed = block("part", 0.);
+        changed.body = TemporaryBRepManager::get()
+            .create_sphere(Point3::new(0., 0., 0.), 1.)
+            .unwrap();
+        changed.revision = 3;
+        sim.attach_design(vec![changed]).unwrap();
+        let undo = sim
+            .attach_design(vec![block("part", 0.)])
+            .unwrap()
+            .remove(0);
+        assert_eq!(undo.faces, initial.faces);
+
+        let mut first = None;
+        for height in [4., 8.] {
+            let mut cylinder = block("cylinder", 0.);
+            cylinder.body = TemporaryBRepManager::get()
+                .create_cylinder_or_cone(
+                    Point3::new(0., 0., 0.),
+                    1.,
+                    Point3::new(0., 0., height),
+                    1.,
+                )
+                .unwrap();
+            cylinder.revision = height.to_bits();
+            let table = sim.attach_design(vec![cylinder]).unwrap().remove(0);
+            assert_eq!(
+                first.get_or_insert_with(|| table.faces.clone()),
+                &table.faces
+            );
+        }
     }
 
     #[test]

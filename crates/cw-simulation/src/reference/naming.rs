@@ -21,7 +21,7 @@ pub(crate) struct Entry {
     pub id: u64,
     pub kind: EntityKind,
     pub absolute: u64,
-    pub relative: u64,
+    pub incidence: u64,
 }
 
 fn digest(values: impl IntoIterator<Item = u64>) -> u64 {
@@ -38,22 +38,64 @@ fn coordinate(x: f64) -> u64 {
     ((x * 1e8).round() + 0.).to_bits()
 }
 
-fn signatures(body: &BRepBody, normalized: bool) -> Vec<(EntityKind, u64)> {
-    let bounds = body.bounding_box();
-    let axis = |x: f64, lo: f64, hi: f64| {
-        coordinate(if normalized && hi > lo {
-            (x - lo) / (hi - lo)
-        } else {
-            x
-        })
-    };
-    let point = |p: Point3| {
-        digest([
-            axis(p.x, bounds.min.x, bounds.max.x),
-            axis(p.y, bounds.min.y, bounds.max.y),
-            axis(p.z, bounds.min.z, bounds.max.z),
-        ])
-    };
+// A rigid body operation preserves the kernel's edge and vertex handles,
+// but can swap two geometric positions. Match by incidence only when the
+// *entire* directed, typed topology agrees. Face iteration order is irrelevant.
+fn incidence(body: &BRepBody) -> Vec<u64> {
+    let parts = body.topology().parts();
+    let mut adjacent = vec![Vec::new(); parts.edges.len()];
+    let mut vertices = vec![Vec::new(); parts.vertices.len()];
+    let mut out = Vec::new();
+    for handle in body.faces() {
+        let face = body.face(handle).expect("live face handle");
+        let mut loops = Vec::new();
+        for &l in &face.loops {
+            let mut trim = Vec::new();
+            for &c in body.topology().loop_coedges(l) {
+                let co = &parts.coedges[c.index() as usize];
+                trim.push(u64::from(co.edge.index()) * 2 + u64::from(co.forward));
+            }
+            trim.sort_unstable();
+            loops.push(digest(trim));
+        }
+        loops.sort_unstable();
+        let face_id = digest(
+            [
+                face.surface.surface_type() as u64,
+                u64::from(face.reversed),
+                u64::from(body.is_param_reversed(handle)),
+            ]
+            .into_iter()
+            .chain(loops),
+        );
+        for &l in &face.loops {
+            for &c in body.topology().loop_coedges(l) {
+                let co = &parts.coedges[c.index() as usize];
+                adjacent[co.edge.index() as usize].push(face_id);
+            }
+        }
+        out.push(face_id);
+    }
+    for (i, (e, mut faces)) in parts.edges.iter().zip(adjacent).enumerate() {
+        faces.sort_unstable();
+        let a = u64::from(e.start.index());
+        let b = u64::from(e.end.index());
+        let kind = e.curve.as_ref().map_or(u64::MAX, |c| c.curve_type() as u64);
+        let edge = digest(
+            [i as u64, a, b, kind, u64::from(e.reversed)]
+                .into_iter()
+                .chain(faces),
+        );
+        vertices[a as usize].push(edge);
+        vertices[b as usize].push(edge);
+        out.push(edge);
+    }
+    out.extend(vertices.into_iter().map(digest));
+    out
+}
+
+fn signatures(body: &BRepBody) -> Vec<(EntityKind, u64)> {
+    let point = |p: Point3| digest([p.x, p.y, p.z].map(coordinate));
     let parts = body.topology().parts();
     let vertices: Vec<_> = parts.vertices.iter().map(|v| point(v.point)).collect();
     let mut directions = Vec::new();
@@ -181,7 +223,7 @@ impl Names {
             std::iter::once(self.geometry).chain(
                 self.entries
                     .iter()
-                    .flat_map(|e| [e.kind as u64, e.absolute, e.relative]),
+                    .flat_map(|e| [e.kind as u64, e.absolute, e.incidence]),
             ),
         )
     }
@@ -192,16 +234,16 @@ impl Names {
         previous: Option<&Self>,
         revision_changed: bool,
     ) -> Option<Self> {
-        let absolute = signatures(body, false);
-        let relative = signatures(body, true);
+        let absolute = signatures(body);
+        let incidence = incidence(body);
         let mut entries: Vec<_> = absolute
             .into_iter()
-            .zip(relative)
-            .map(|((kind, absolute), (_, relative))| Entry {
+            .zip(incidence)
+            .map(|((kind, absolute), (_, incidence))| Entry {
                 id: 0,
                 kind,
                 absolute,
-                relative,
+                incidence,
             })
             .collect();
 
@@ -214,21 +256,21 @@ impl Names {
             if geometry == old.geometry
                 && old.entries.len() == entries.len()
                 && old.entries.iter().zip(&entries).all(|(a, b)| {
-                    (a.kind, a.absolute, a.relative) == (b.kind, b.absolute, b.relative)
+                    (a.kind, a.absolute, a.incidence) == (b.kind, b.absolute, b.incidence)
                 })
             {
                 return Some(old.clone());
             }
 
-            // A relative match is safe only when the entire solid resizes or translates
-            // together. A cut moving the minimum corner must not shift a support.
-            let relative_keys = |items: &[Entry]| {
-                let mut keys: Vec<_> = items.iter().map(|e| (e.kind, e.relative)).collect();
+            // A cut or split can renumber handles. Once incidence changes,
+            // only uniquely surviving geometry may keep its ID.
+            let incidence_keys = |items: &[Entry]| {
+                let mut keys: Vec<_> = items.iter().map(|e| (e.kind, e.incidence)).collect();
                 keys.sort_unstable();
                 keys
             };
-            let translated = relative_keys(&old.entries) == relative_keys(&entries);
-            let key = |e: &Entry| (e.kind, if translated { e.relative } else { e.absolute });
+            let intact = incidence_keys(&old.entries) == incidence_keys(&entries);
+            let key = |e: &Entry| (e.kind, if intact { e.incidence } else { e.absolute });
             let mut matches = BTreeMap::new();
             for e in &old.entries {
                 matches
