@@ -865,34 +865,60 @@ impl MeshDb {
             .map_err(|e| map_write_failure(BlobKind::MeshFragment, e))
     }
 
-    /// Read the grid for the latest operation. A display grid has independent
-    /// point numbering. Only an explicit mesh preview can use that numbering.
+    fn optional_grid_blob(&self, name: &str) -> Result<Option<Vec<u8>>, SimError> {
+        match self.blobs.read_blob(name) {
+            Ok(data) => Ok(Some(data)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(map_read_failure(BlobKind::MeshFragment, e)),
+        }
+    }
+
+    fn field_key(&self) -> String {
+        format!("field-grid-{}.id", self.next_field_id)
+    }
+
+    // Mesh generation preserves previous fields. Remember their ordered
+    // analysis nodes before changing either the display or the solver mesh.
+    pub(crate) fn pin_field_grid(&mut self) -> Result<(), SimError> {
+        if self.fields.is_empty() {
+            return Ok(());
+        }
+        let name = self.field_key();
+        if self.optional_grid_blob(&name)?.is_none() {
+            let id = self.mesh_fragments.last().map(|m| m.id.to_le_bytes());
+            self.blobs
+                .write_blob(&name, id.as_ref().map_or(&[], |a| a.as_slice()))
+                .map_err(|e| map_write_failure(BlobKind::MeshFragment, e))?;
+        }
+        Ok(())
+    }
+    /// Select the latest display grid for mesh-only commands, or the grid
+    /// associated with the current fields for a results plot.
     ///
     /// # Errors
-    /// The requested analysis grid is absent or unreadable, or this generation
-    /// contains only a visual preview.
+    /// Missing, incompatible or unreadable mesh or field binding.
     pub fn display_mesh(&self, mesh_only: bool) -> Result<Vec<u8>, SimError> {
-        if let Ok(bytes) = self.blobs.read_blob(&self.preview_key(true)) {
+        let missing = || SimError::new(ErrorCode::BadApiCall, "no analysis mesh for this result");
+        if !mesh_only
+            && !self.fields.is_empty()
+            && let Some(key) = self.optional_grid_blob(&self.field_key())?
+        {
+            let id = u32::from_le_bytes(key.as_slice().try_into().map_err(|_| missing())?);
+            return self.read_mesh_fragment_blob(id);
+        }
+        if let Some(bytes) = self.optional_grid_blob(&self.preview_key(true))? {
             if bytes.is_empty() || !mesh_only {
-                return Err(SimError::new(
-                    ErrorCode::BadApiCall,
-                    "this run has no analysis mesh",
-                ));
+                return Err(missing());
             }
             return Ok(bytes);
         }
-        if mesh_only && let Ok(data) = self.blobs.read_blob(&self.preview_key(false)) {
+        if mesh_only && let Some(data) = self.optional_grid_blob(&self.preview_key(false))? {
             return Ok(data);
         }
-        let fragment = self.mesh_fragments.last().ok_or_else(|| {
-            SimError::new(ErrorCode::BadApiCall, "generate a mesh with analysis data")
-        })?;
+        let fragment = self.mesh_fragments.last().ok_or_else(missing)?;
         let data = self.read_mesh_fragment_blob(fragment.id)?;
         if !mesh_only && data.starts_with(&[0; 4]) {
-            return Err(SimError::new(
-                ErrorCode::BadApiCall,
-                "generate results on the analysis grid",
-            ));
+            return Err(missing());
         }
         Ok(data)
     }
@@ -1647,6 +1673,25 @@ mod tests {
     // ---------------------------------------------------------- §7.2 blob layer
 
     /// Blob round-trip inside the document stream (external blobs off).
+    #[test]
+    fn remeshing_never_reindexes_saved_fields_or_shows_superseded_solution_grids() {
+        let mut db = MeshDb::new();
+        let first = db.make_mesh_fragment();
+        db.write_mesh_fragment_blob(first.id, b"grid-A").unwrap();
+        db.make_scalar_field("temperature", vec![50., 40.]);
+        db.pin_field_grid().unwrap();
+        db.keep_mesh_preview(true, b"only").unwrap();
+        assert_eq!(db.display_mesh(true).unwrap(), b"only");
+        assert_eq!(db.display_mesh(false).unwrap(), b"grid-A");
+        db.pin_field_grid().unwrap();
+        let next = db.make_mesh_fragment();
+        db.write_mesh_fragment_blob(next.id, b"grid-B").unwrap();
+        assert_eq!(db.display_mesh(true).unwrap(), b"grid-B");
+        assert_eq!(db.display_mesh(false).unwrap(), b"grid-A");
+        db.reset_fields();
+        db.make_scalar_field("temperature", vec![20., 10.]);
+        assert_eq!(db.display_mesh(false).unwrap(), b"grid-B");
+    }
     #[test]
     fn internal_blob_round_trip() {
         let mut db = MeshDb::new();

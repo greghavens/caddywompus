@@ -2521,6 +2521,9 @@ fn attach(
 ) -> Result<(), String> {
     let vtu = mesh_vtu(model);
     let db = sims.study_at_mut(pos).mesh_db_mut();
+    if fields.is_none() {
+        db.pin_field_grid().map_err(|e| e.message().to_owned())?;
+    }
     let fragment = db.make_mesh_fragment();
     db.write_mesh_fragment_blob(fragment.id, &vtu)
         .map_err(|e| e.message().to_string())?;

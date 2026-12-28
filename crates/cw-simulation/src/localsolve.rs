@@ -394,7 +394,7 @@ fn run_in_folder(
     // do not block); the study's results are attached on success (§7.2).
     let has_errors = entries.iter().any(|entry| !entry.warning);
     if status.success() && !has_errors {
-        match attach_results(sims, pos, folder) {
+        match attach_results(sims, pos, folder, mesh_only) {
             Ok(()) => return PipelineOutcome::Success(progress_messages(&frames)),
             Err(e) => return failure(e.message().to_string()),
         }
@@ -473,7 +473,15 @@ fn progress_messages(frames: &[Frame]) -> Vec<SolveDetailsMessage> {
 ///
 /// # Errors
 /// Code 5 when a fragment blob write fails (§7.2).
-fn attach_results(sims: &mut Simulations, pos: usize, folder: &Path) -> Result<(), SimError> {
+fn attach_results(
+    sims: &mut Simulations,
+    pos: usize,
+    folder: &Path,
+    mesh_only: bool,
+) -> Result<(), SimError> {
+    if mesh_only {
+        sims.study_at_mut(pos).mesh_db_mut().pin_field_grid()?;
+    }
     let mesh = read_if_present(&folder.join("0.msh"));
     let has_grid = mesh.is_some();
     if let Some(data) = mesh {
@@ -506,6 +514,11 @@ fn attach_results(sims: &mut Simulations, pos: usize, folder: &Path) -> Result<(
         // An empty job is still a valid command-line run. Mark it as having
         // no grid instead of reusing an unrelated previous run's display.
         db.keep_mesh_preview(true, &output?.unwrap_or_default())?;
+    }
+    if !mesh_only {
+        // The external result blob is opaque. Old in-process fields cannot
+        // describe a new external solve, even at the same mesh resolution.
+        sims.study_at_mut(pos).mesh_db_mut().reset_fields();
     }
     Ok(())
 }

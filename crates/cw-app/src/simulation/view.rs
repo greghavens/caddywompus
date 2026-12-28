@@ -210,10 +210,7 @@ impl View {
         let preview = wire && requested.is_empty();
         let blob = db.display_mesh(preview).map_err(fail)?;
         let mut view = Self::grid(&blob, wire)?;
-        if preview && blob.starts_with(&[0; 4]) {
-            return Ok(view);
-        }
-        if !solved {
+        if preview || !solved {
             return Ok(view);
         }
         let choices = db
