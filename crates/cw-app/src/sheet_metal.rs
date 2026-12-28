@@ -24,6 +24,7 @@ const RULES: &str = "FusionSheetMetalRulesCommand";
 const RULE_LIBRARY: &str = "FusionSheetMetalRulesLibraryCommand";
 const UNFOLD: &str = "FusionSheetmetalUnfoldCommand";
 const REFOLD: &str = "FusionSheetmetalRefoldCommand";
+const JOIN: &str = "FusionJoinByBendCommand";
 const RIP: &str = "FusionSheetMetalRipCommand";
 const CLOSURE: &str = "FusionSheetMetalCornerCommand";
 const SHEET_FILLET: &str = "FusionSheetMetalFilletCommand";
@@ -35,6 +36,7 @@ const JOG: &str = "FusionSheetMetalJogCommand";
 enum Operation {
     Flange,
     Rip,
+    Join,
     Loft(LoftForm),
     Hem(HemStyle),
     Bend(BendMode),
@@ -47,6 +49,7 @@ impl Operation {
         match self {
             Self::Flange => FLANGE,
             Self::Rip => RIP,
+            Self::Join => JOIN,
             Self::Loft(_) => LOFT,
             Self::Rules { library: true } => RULE_LIBRARY,
             Self::Rules { library: false } => RULES,
@@ -204,6 +207,18 @@ impl Picks {
             };
             return d
                 .add_lofted_flange(sections, size)
+                .map(|_| ())
+                .map_err(|e| e.message().to_owned());
+        }
+        if matches!(fields.operation, Operation::Join) {
+            let [(one, a), (two, b)] = self.edges.as_slice() else {
+                return Err("Select a free edge on each sheet".into());
+            };
+            let pick = |body| d.sheet_target(body).map_err(|e| e.message().to_owned());
+            let first = (pick(*one)?, *a);
+            let other = (pick(*two)?, *b);
+            return d
+                .join_sheets(first, other, &distance(&fields.radius))
                 .map(|_| ())
                 .map_err(|e| e.message().to_owned());
         }
@@ -544,6 +559,7 @@ impl Shell {
                 | SHEET_FILLET
                 | SHEET_CHAMFER
                 | RIP
+                | JOIN
                 | CLOSURE
                 | FLAT
                 | FINISH
@@ -557,7 +573,7 @@ impl Shell {
         };
         match id {
             FLANGE | LOFT | HEM | FOLD | JOG | RULES | RULE_LIBRARY | SHEET_FILLET
-            | SHEET_CHAMFER | CLOSURE | RIP => {
+            | SHEET_CHAMFER | CLOSURE | RIP | JOIN => {
                 if self.in_flat_pattern() {
                     return true;
                 }
@@ -595,6 +611,7 @@ impl Shell {
                         SHEET_FILLET => Operation::Corners(CornerTreatment::Fillet),
                         SHEET_CHAMFER => Operation::Corners(CornerTreatment::Chamfer),
                         RIP => Operation::Rip,
+                        JOIN => Operation::Join,
                         CLOSURE => Operation::Closure { overlap: false },
                         _ => Operation::Flange,
                     },
@@ -610,7 +627,7 @@ impl Shell {
                     facet: "12".into(),
                     radius: match id {
                         HEM => "5 mm".into(),
-                        FLANGE => length(defaults.radius),
+                        FLANGE | JOIN => length(defaults.radius),
                         _ => "1 mm".into(),
                     },
                     side: SheetSide::Positive,
@@ -748,6 +765,15 @@ impl Shell {
                                 ui.checkbox(&mut fields.flip, "");
                                 ui.end_row();
                             }
+                            return;
+                        }
+                        if matches!(fields.operation, Operation::Join) {
+                            ui.label("Sheet edges");
+                            ui.label(format!("{} / 2", picks.edges.len()));
+                            ui.end_row();
+                            ui.label("Inside radius");
+                            ui.text_edit_singleline(&mut fields.radius);
+                            ui.end_row();
                             return;
                         }
                         if matches!(fields.operation, Operation::Rip) {
@@ -957,6 +983,59 @@ mod tests {
         selection::{EntityRef, Selection},
     };
     use cw_design::geometry::SketchPlane;
+    #[test]
+    fn join_command_retains_the_first_of_two_selected_sheets() {
+        let mut ui = Shell::new(Application::start(None));
+        let d = ui.app.documents.active_mut().unwrap().design_mut();
+        for (plane, size) in [
+            (
+                SketchPlane {
+                    origin: [0., 7., 1.],
+                    ..SketchPlane::XZ
+                },
+                [10., -4.],
+            ),
+            (SketchPlane::XY, [10., 6.]),
+        ] {
+            let k = d.add_sketch_on_frame(None, plane).unwrap();
+            d.add_sketch_two_point_rectangle(k, [0., 0.], size).unwrap();
+            d.add_base_flange(k, 0, "2.5 mm", "2.5 mm", SheetSide::Positive)
+                .unwrap();
+        }
+        let keep = d.solid_body_keys()[&1];
+        let mesh = ui.body_meshes();
+        let doc = ui.app.documents.active_mut().unwrap();
+        for (body, y, z) in [(1, 6., 0.), (0, 7., 1.)] {
+            let index = mesh
+                .edges
+                .iter()
+                .enumerate()
+                .position(|(i, points)| {
+                    mesh.edge_bodies[i] == body
+                        && points
+                            .iter()
+                            .all(|p| (p.y - y).abs() < 1e-6 && (p.z - z).abs() < 1e-6)
+                        && (points[0].x - points.last().unwrap().x).abs() > 9.
+                })
+                .unwrap();
+            doc.selection.add(Selection::new(
+                EntityRef::new("Edges", format!("edge:{body}:{}", mesh.edge_ids[index])),
+                None,
+            ));
+        }
+        assert!(ui.run_sheet_command(JOIN));
+        let mut fields = ui.sheet_dialog.take().unwrap();
+        fields.radius = "2.5".into();
+        let picks = Picks::capture(&ui);
+        let doc = ui.app.documents.active_mut().unwrap();
+        picks.apply(doc.design_mut(), &fields, "mm").unwrap();
+        assert_eq!(doc.design().solid_body_keys()[&0], keep);
+        doc.selection.clear();
+        assert!(ui.run_sheet_command(FLAT));
+        assert!(ui.in_flat_pattern(), "{}", ui.status);
+        assert!(ui.body_meshes().vertices.iter().any(|p| p.y > 10.));
+    }
+
     #[test]
     fn rip_picks_two_vertices_and_exports_only_the_selected_piece() {
         let mut ui = Shell::new(Application::start(None));
