@@ -1294,7 +1294,7 @@ mod tests {
         let drag = |p: &mut Product| {
             let frame = |p: &mut Product, events| {
                 let mut center = Pos2::ZERO;
-                let _ = controls.run_ui(
+                let mut output = controls.run_ui(
                     egui::RawInput {
                         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(700., 80.))),
                         events,
@@ -1304,6 +1304,8 @@ mod tests {
                         center = p.view_controls(ui, view).unwrap().center();
                     },
                 );
+                // headless frames have no painter to apply font texture updates
+                output.textures_delta.clear();
                 center
             };
             let button = |pos, pressed| egui::Event::PointerButton {
