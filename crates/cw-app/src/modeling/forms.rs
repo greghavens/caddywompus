@@ -429,8 +429,8 @@ impl Shell {
         let title = crate::labels::label(dialog.command);
         let mut ok = false;
         let mut cancel = false;
-        egui::Window::new(title)
-            .id(egui::Id::new("form-dialog"))
+        egui::Window::new(title.as_str())
+            .id(egui::Id::unique("form-dialog"))
             .collapsible(false)
             .resizable(false)
             .fixed_pos(egui::pos2(canvas.right() - 324., canvas.top() + 4.))
@@ -502,5 +502,107 @@ impl Shell {
             }
         }
         form.dialog = Some(dialog);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::Application;
+    fn app() -> Shell {
+        let mut s = Shell::new(Application::start(None));
+        assert!(s.run_form_command(START));
+        assert!(s.editing_form(), "{}", s.status);
+        s
+    }
+    #[test]
+    fn primitive_controls_drive_all_six_factories() {
+        let mut shell = app();
+        let doc = shell.app.documents.active_mut().unwrap();
+        let session = doc.form.as_mut().unwrap();
+        for command in [BOX, CYLINDER, PLANE, SPHERE, TORUS, BALL] {
+            let mut dialog = Dialog::new(command);
+            dialog.values.fill(6.);
+            if command == TORUS {
+                dialog.values[1] = 1.;
+            }
+            let scene_count = session.bodies.count();
+            session
+                .apply(&dialog, Some(SketchPlane::XY), 0.1, &doc.selection)
+                .unwrap_or_else(|e| panic!("{command}: {e}"));
+            assert_eq!(session.bodies.count(), scene_count + 1);
+        }
+    }
+    #[test]
+    fn control_cage_edits_are_one_document_operation() {
+        let mut shell = app();
+        let doc = shell.app.documents.active_mut().unwrap();
+        let form = doc.form.as_mut().unwrap();
+        let mut dialog = Dialog::new(BOX);
+        dialog.values = vec![20., 30., 40.];
+        dialog.counts.fill(1);
+        assert!(form.apply(&dialog, None, 0.1, &doc.selection).is_err());
+        assert_eq!(form.bodies.count(), 0);
+        form.apply(&dialog, Some(SketchPlane::XY), 0.1, &doc.selection)
+            .unwrap();
+        let net = scene(form);
+        assert_eq!(net.len(), 26);
+        for p in &net {
+            if matches!(p.shape, Shape::Line(..)) {
+                doc.selection
+                    .add(Selection::new(p.entity.clone().unwrap(), None));
+            }
+        }
+        assert_eq!(doc.selection.iter().count(), 12);
+        shell.form_command(CREASE).unwrap();
+        let doc = shell.app.documents.active_mut().unwrap();
+        let form = doc.form.as_mut().unwrap();
+        assert!(
+            form.bodies.bodies()[0]
+                .cage()
+                .edges()
+                .all(|e| e.is_creased())
+        );
+        let point = net
+            .iter()
+            .find(|p| matches!(p.shape, Shape::Point(_)))
+            .unwrap();
+        doc.selection
+            .add(Selection::new(point.entity.clone().unwrap(), None));
+        let mut shift = Dialog::new(MOVE);
+        shift.values[0] = 3.;
+        form.apply(&shift, None, 0.1, &doc.selection).unwrap();
+        assert_ne!(scene(form)[0].shape, net[0].shape);
+        form.history(true);
+        assert_eq!(scene(form)[0].shape, net[0].shape);
+        assert!(doc.design().solid_bodies().is_empty());
+        shell.form_command(FINISH).unwrap();
+        assert!(!shell.editing_form());
+        let doc = shell.app.documents.active().unwrap();
+        let bodies = doc.design().solid_bodies();
+        assert_eq!(bodies.len(), 1);
+        assert!((bodies[0].volume(1e-6).unwrap() - 24.).abs() < 1e-5);
+        let feature = crate::timeline::bar(doc.design()).items.last().unwrap().key;
+        let doc = shell.app.documents.active_mut().unwrap();
+        doc.selection.add(Selection::new(
+            EntityRef::new("Features", crate::shell::timeline_entity_id(feature)),
+            None,
+        ));
+        shell.form_command(START).unwrap();
+        let doc = shell.app.documents.active_mut().unwrap();
+        assert_eq!(doc.form.as_ref().unwrap().feature, Some(feature));
+        assert_eq!(doc.form.as_ref().unwrap().bodies.count(), 1);
+        shell.form_command(FINISH).unwrap();
+        assert!(shell.app.undo().unwrap());
+        assert!(
+            shell
+                .app
+                .documents
+                .active()
+                .unwrap()
+                .design()
+                .solid_bodies()
+                .is_empty()
+        );
     }
 }
