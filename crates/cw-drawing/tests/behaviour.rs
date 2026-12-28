@@ -633,6 +633,13 @@ fn automatic_on_a_reopened_view_is_the_scale_it_was_opened_at_whatever_came_befo
     assert!(back.set_view_scale_from_editor(v, 0.0, None).unwrap());
     assert_eq!(back.view_effective_scale(v).unwrap(), 1.0);
     assert_eq!(back.view(v).unwrap().curves(), opened.as_slice());
+    // a preview so small it lies within the editor's tolerance of 0 does not hide Automatic
+    assert!(back.set_view_scale_from_editor(v, 1e-7, None).unwrap());
+    assert!(back.set_view_scale_from_editor(v, 0.0, None).unwrap());
+    assert_eq!(back.view(v).unwrap().scale_setting(), 0.0);
+    assert_eq!(back.view_effective_scale(v).unwrap(), 1.0);
+    // Automatic on a view already automatic changes nothing
+    assert!(!back.set_view_scale_from_editor(v, 0.0, None).unwrap());
 }
 
 #[test]
