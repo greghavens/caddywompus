@@ -149,7 +149,7 @@ setup = cam.setups.add(setupIn)
 assert cam.setups.itemByName("Stock") == setup
 operationIn = setup.operations.createInput("face")
 operationIn.displayName = "Mill top"
-cutter=cw.cam.Tool.createFromJson('{"guid":"t1","type":"flat end mill","unit":"millimeters","geometry":{"DC":8},"start-values":{"presets":[{"guid":"a","name":"Aluminum","n":5000,"v_f":1000,"v_f_plunge":333}]}}')
+cutter=cw.cam.Tool.createFromJson('{{"guid":"t1","type":"flat end mill","unit":"millimeters","geometry":{{"DC":8}},"start-values":{{"presets":[{{"guid":"a","name":"Aluminum","n":5000,"v_f":1000,"v_f_plunge":333}}]}}}}')
 assert abs(cutter.parameters.itemByName("tool_diameter").value.value-.8)<1e-8
 cutter.parameters.itemByName("tool_diameter").expression="6 mm"
 extra=cutter.presets.add()
