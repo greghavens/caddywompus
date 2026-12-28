@@ -677,6 +677,15 @@ assert q.widthFaceCount==2 and q.faces[0]==fc
 q.lengthFaceCount=3
 assert m.subdivide(q)
 assert scratch.tSplineBodies.item(0).faces.count==6
+patch=m.addFace(cw.fusion.FormAddFaceInput.create([P(4,0,0),P(6,0,0),P(6,2,0),P(4,2,0)]))
+assert patch.parentBody!=fc.parentBody
+point=cw.fusion.FormInsertPointInput.create()
+point.insertionMode=cw.fusion.FormInsertionModes.SimpleFormInsertionMode
+assert point.addEdgePointAtFraction(patch.edges.item(0),0.5)
+assert point.addEdgePointAtFraction(patch.edges.item(2),0.5)
+made=m.insertPoint(point)
+assert len(made)==2 and made[0].parentBody==patch.parentBody
+assert made[0].parentBody.faces.count==2
 assert scratch.finishEdit()
 assert abs(corner.geometry.x-x-2)<1e-6
 design.activateRootComponent()
@@ -780,7 +789,7 @@ def stop(context):
         let bytes = cw_design::document::export_f3d_bytes(d).unwrap();
         let loaded = cw_design::document::import_f3d_bytes(&bytes).unwrap();
         let bodies = loaded.solid_bodies();
-        assert_eq!(bodies.len(), 17);
+        assert_eq!(bodies.len(), 18);
         assert!((bodies[15].volume(1e-7).unwrap() - 24.).abs() < 1e-5);
         assert!((bodies[13].volume(1e-7).unwrap() - 62.).abs() < 1e-5);
         assert!((bodies[14].volume(1e-7).unwrap() - 60. - std::f64::consts::PI).abs() < 1e-5);

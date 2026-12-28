@@ -92,6 +92,41 @@ fn list(v: &ApiValue) -> BindingResult<Vec<ApiValue>> {
         _ => Err(error()),
     }
 }
+fn checked_selection(kind: &str, v: &ApiValue) -> BindingResult<Vec<ApiValue>> {
+    let picks = list(v)?;
+    let mut owner = None;
+    for value in &picks {
+        let obj = value.as_object().ok_or_else(error)?;
+        let r = if let Some(e) = obj.downcast::<entities::Element>() {
+            if matches!(kind, INSERT_EDGE | SUBDIVIDE | FACE)
+                && e.object_type()
+                    != match kind {
+                        INSERT_EDGE => "cw::fusion::TSplineEdge",
+                        SUBDIVIDE => "cw::fusion::TSplineFace",
+                        _ => "cw::fusion::TSplineVertex",
+                    }
+            {
+                return Err(error());
+            }
+            e.body
+        } else if kind == FACE {
+            arg::<Point3>(value)?;
+            continue;
+        } else if kind == EDIT {
+            *downcast::<Reference>(obj, BODY)?
+        } else {
+            return Err(error());
+        };
+        let id = (r.design, r.feature);
+        if owner.replace(id).is_some_and(|old| old != id) {
+            return Err(error());
+        }
+    }
+    if kind == FACE && picks.len() < 3 {
+        return Err(error());
+    }
+    Ok(picks)
+}
 fn make(kind: &'static str, a: &[ApiValue]) -> BindingResult<ApiValue> {
     let mut r = Request {
         points: RefCell::default(),
@@ -109,7 +144,7 @@ fn make(kind: &'static str, a: &[ApiValue]) -> BindingResult<ApiValue> {
         }),
     };
     if kind != INSERT_POINT {
-        *r.picks.get_mut() = list(&a[0])?;
+        *r.picks.get_mut() = checked_selection(kind, &a[0])?;
     }
     match kind {
         EDIT => r.edit.get_mut().transform = arg::<Matrix4>(&a[1])?,
@@ -308,7 +343,8 @@ fn selection(label: &'static str) -> MemberDef {
         |o| Ok(ApiValue::List(request(o)?.picks.borrow().clone())),
         ParamType::Any,
         |o, v| {
-            *request(o)?.picks.borrow_mut() = list(&v)?;
+            let r = request(o)?;
+            *r.picks.borrow_mut() = checked_selection(r.kind, &v)?;
             Ok(())
         },
     )
@@ -492,8 +528,30 @@ macro_rules! split_count {
     };
 }
 
+fn enum_class(class_type: &'static str, values: Vec<(&'static str, i32)>) -> ClassDef {
+    ClassDef {
+        class_type,
+        base: None,
+        kind: ClassKind::Enum(values),
+        members: vec![],
+    }
+}
 pub(super) fn classes() -> Vec<ClassDef> {
     vec![
+        enum_class(
+            "cw::fusion::FormInsertionModes",
+            vec![
+                ("SimpleFormInsertionMode", 0),
+                ("ExactFormInsertionMode", 1),
+            ],
+        ),
+        enum_class(
+            "cw::fusion::FormEdgeInsertionSides",
+            vec![
+                ("SingleFormEdgeInsertionSide", 0),
+                ("BothFormEdgeInsertionSide", 1),
+            ],
+        ),
         manager(),
         points(),
         edit(),
@@ -708,7 +766,7 @@ fn points() -> ClassDef {
                 "bool",
                 |o, a| {
                     let t = a[1].as_float();
-                    if !(1e-6..0.999999).contains(&t) || t <= 1e-6 {
+                    if !(t > 1e-6 && t < 0.999999) {
                         return Err(error());
                     }
                     request(o)?
