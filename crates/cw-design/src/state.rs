@@ -866,15 +866,20 @@ impl State {
                                 .map(|(pos, _)| pos)
                         };
                         match *edit {
-                            BodyChange::Insert(slot) => {
+                            BodyChange::Insert(slot) | BodyChange::Instance(slot, _) => {
+                                let key = if let BodyChange::Instance(_, id) = *edit {
+                                    id
+                                } else {
+                                    ordinal
+                                };
                                 let pos = position(slot).unwrap_or(out.len());
                                 out.insert(
                                     pos,
                                     BodyRecord {
                                         source: e.index,
-                                        ordinal,
+                                        ordinal: key,
                                         component: e.component,
-                                        extent: r.extents.get(ordinal as usize).copied(),
+                                        extent: r.extents.get(key as usize).copied(),
                                     },
                                 );
                                 ordinal += 1;
@@ -1057,6 +1062,14 @@ impl State {
                     },
                     &mut events,
                 )?;
+            }
+            Op::SuppressPatternElements { entry, elements } => {
+                let Some(crate::geometry::FeatureGeometry::BodyPattern { suppressed, .. }) =
+                    self.feature_geometry.get_mut(entry)
+                else {
+                    return Err(DesignError::bad_call("a solid pattern is required"));
+                };
+                suppressed.clone_from(elements);
             }
             Op::EditCombine {
                 entry,

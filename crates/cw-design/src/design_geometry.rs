@@ -680,6 +680,39 @@ impl Design {
         })
     }
 
+    /// Replace the disabled copies in one undo step, preserving other instances.
+    ///
+    /// # Errors
+    /// A suppressed seed, an out-of-range id or a non-pattern feature.
+    pub fn suppress_pattern_elements(
+        &mut self,
+        feature: EntryKey,
+        ids: &[usize],
+    ) -> DesignResult<bool> {
+        api(|| {
+            self.timeline_check()?;
+            let entry = self.entry_index(feature)?;
+            let count = self.body_pattern_matrices(feature)?.len();
+            if ids.iter().any(|i| *i == 0 || *i >= count) {
+                return Err(DesignError::bad_call("invalid pattern element"));
+            }
+            let mut elements = ids.to_vec();
+            elements.sort_unstable();
+            elements.dedup();
+            if let Some(FeatureGeometry::BodyPattern { suppressed, .. }) =
+                self.state.feature_geometry.get(&entry)
+                && suppressed != &elements
+            {
+                self.commit(
+                    "suppress pattern elements",
+                    true,
+                    vec![Op::SuppressPatternElements { entry, elements }],
+                )?;
+            }
+            Ok(true)
+        })
+    }
+
     /// Adds a circular pattern of feature entries around an axis: one undo step.
     ///
     /// # Errors
@@ -2043,7 +2076,14 @@ mod imported_body_tests {
         )?;
         assert_eq!(d.feature_input_bodies(circle)?, [key]);
         assert_eq!(d.body_pattern_matrices(circle)?.len(), 4);
-        assert_eq!(d.feature_bodies(circle)?.len(), 2);
+        let copies = d.feature_bodies(circle)?;
+        assert_eq!(copies.len(), 2);
+        assert!(d.suppress_pattern_elements(circle, &[0]).is_err());
+        d.suppress_pattern_elements(circle, &[1, 2])?;
+        assert_eq!(d.feature_bodies(circle)?, [copies[1]]);
+        assert_eq!(d.solid_body_keys().get(&1), Some(&copies[1]));
+        d.undo()?;
+        assert_eq!(d.feature_bodies(circle)?, copies);
         let grid = d.pattern_bodies(
             &[0, 1],
             BodyPattern::Rectangular {

@@ -436,6 +436,13 @@ pub enum Op {
         /// Retain tool solids after the operation.
         keep_tools: bool,
     },
+    /// Replace the disabled copies of an existing solid array.
+    SuppressPatternElements {
+        /// Stable timeline entry.
+        entry: u64,
+        /// Sorted nonzero instance identifiers.
+        elements: Vec<usize>,
+    },
 }
 
 /// Serializes an `f32` as its bit pattern.

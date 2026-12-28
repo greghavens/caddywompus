@@ -1509,7 +1509,7 @@ fn repeat_solids(
         if suppressed.contains(&id) {
             continue;
         }
-        for &slot in selected {
+        for (seed, &slot) in selected.iter().enumerate() {
             let mut body = bodies[slot].clone();
             if let BodyPattern::Reflection {
                 origin,
@@ -1540,15 +1540,15 @@ fn repeat_solids(
             } else if manager.transform(Some(&mut body), Some(*matrix)).is_err() {
                 return;
             }
-            copies.push((slot, body));
+            copies.push((slot, ((id - 1) * selected.len() + seed) as u32, body));
         }
     }
-    for (slot, b) in copies {
+    for (slot, ordinal, b) in copies {
         if matches!(layout, BodyPattern::Reflection { combine: true, .. }) {
             changes.push(BodyChange::Modify(slot));
             bodies[slot] = b;
         } else {
-            changes.push(BodyChange::Insert(bodies.len()));
+            changes.push(BodyChange::Instance(bodies.len(), ordinal));
             bodies.push(b);
         }
     }
@@ -1607,6 +1607,8 @@ fn split_selected(
 /// Component-local slots in the order the kernel changed them.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum BodyChange {
+    /// Copy with an ordinal that survives suppression of its neighbours.
+    Instance(usize, u32),
     Insert(usize),
     Remove(usize),
     Modify(usize),
