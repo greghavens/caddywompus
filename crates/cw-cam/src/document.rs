@@ -8,6 +8,8 @@
 //! curve selections resolve to contours when a toolpath is generated.
 
 mod archive;
+mod product;
+pub use product::Manufacturing;
 use std::collections::BTreeMap;
 
 use cw_math::{BoundingBox3, Point3};

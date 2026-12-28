@@ -45,6 +45,10 @@ pub type IdleTurn = Rc<dyn Fn()>;
 pub struct HostSession {
     /// The desktop lends its active document during a script call.
     pub document: ActiveDocument,
+    /// Manufacturing state loaned alongside the active design during a host call.
+    pub manufacturing: Rc<RefCell<cw_cam::document::Manufacturing>>,
+    /// Whether the active document is in its manufacturing workspace.
+    pub machining_workspace: Rc<std::cell::Cell<bool>>,
     /// The script manager.
     pub manager: SharedManager,
     /// The API preferences (`Preferences.apiPreferences`).
@@ -80,6 +84,8 @@ impl HostSession {
             .into_owned();
         Self {
             document: Rc::default(),
+            manufacturing: Rc::default(),
+            machining_workspace: Rc::default(),
             manager,
             api_preferences: Rc::new(RefCell::new(ApiPreferences::new(default_path))),
             version: version.into(),

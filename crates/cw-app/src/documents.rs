@@ -19,8 +19,8 @@
 use std::path::{Path, PathBuf};
 
 use cw_cam::{
-    document::CamDocument,
-    model::{DesignModel, InMemoryModel},
+    document::{CamDocument, Manufacturing},
+    model::InMemoryModel,
 };
 use cw_design::{Design, Document};
 
@@ -121,7 +121,7 @@ pub struct OpenDocument {
     id: DocId,
     /// The design and its file.
     pub doc: Document,
-    manufacturing: Option<Box<(CamDocument, InMemoryModel)>>,
+    pub(crate) manufacturing: Manufacturing,
     name: String,
     creation_id: String,
     /// The active workspace of this document.
@@ -175,7 +175,7 @@ impl OpenDocument {
         Self {
             id,
             doc,
-            manufacturing: None,
+            manufacturing: Manufacturing::default(),
             name,
             creation_id,
             workspace: DEFAULT_WORKSPACE.to_owned(),
@@ -232,37 +232,13 @@ impl OpenDocument {
     /// # Errors
     /// A selected component or assembly placement cannot be evaluated.
     pub fn manufacturing(&mut self) -> cw_design::DesignResult<(&mut CamDocument, &InMemoryModel)> {
-        let design = self.doc.design();
-        if let Some(product) = &mut self.manufacturing {
-            if product.1.revision() != design.state_revision() {
-                product.1 = InMemoryModel::from_design(design)?;
-                product.0.check_validity(&product.1);
-            }
-        } else {
-            self.manufacturing = Some(Box::new((
-                match self.doc.manufacturing_data() {
-                    Some(data) => CamDocument::from_native(data)
-                        .map_err(|e| cw_design::DesignError::bad_call(e.message))?,
-                    None => CamDocument::new(),
-                },
-                InMemoryModel::from_design(design)?,
-            )));
-        }
-        let (cam, model) = self.manufacturing.as_deref_mut().expect("initialised");
-        Ok((cam, model))
+        self.manufacturing.resolve(&self.doc)
     }
 
     pub(crate) fn manufacturing_data(&self) -> AppResult<Option<std::borrow::Cow<'_, [u8]>>> {
-        let saved = self.doc.manufacturing_data();
-        let Some(product) = &self.manufacturing else {
-            return Ok(saved.map(std::borrow::Cow::Borrowed));
-        };
-        let encode = |cam: &CamDocument| cam.to_native().map_err(|e| AppError::internal(e.message));
-        let bytes = encode(&product.0)?;
-        if saved.is_none() && bytes == encode(&CamDocument::new())? {
-            return Ok(None);
-        }
-        Ok(Some(std::borrow::Cow::Owned(bytes)))
+        self.manufacturing
+            .data(&self.doc)
+            .map_err(|e| AppError::internal(e.message))
     }
 
     fn stage_manufacturing(&mut self) -> AppResult<()> {
@@ -275,12 +251,7 @@ impl OpenDocument {
     /// Whether either product changed since the document was saved or opened.
     #[must_use]
     pub fn is_modified(&self) -> bool {
-        self.doc.is_dirty()
-            || self.manufacturing.as_ref().is_some_and(|_| {
-                !self
-                    .manufacturing_data()
-                    .is_ok_and(|data| data.as_deref() == self.doc.manufacturing_data())
-            })
+        self.doc.is_dirty() || self.manufacturing.modified(&self.doc)
     }
 
     /// Whether the document has a file.
@@ -874,7 +845,11 @@ mod tests {
 
     #[test]
     fn manufacturing_selections_follow_design_history_and_document_activation() {
-        use cw_cam::{enums::OperationTypes, model::EntityKind, params::GeometryValue};
+        use cw_cam::{
+            enums::OperationTypes,
+            model::{DesignModel, EntityKind},
+            params::GeometryValue,
+        };
         use cw_design::geometry::{PrimitiveShape, SketchPlane};
         let mut design = Design::new_parametric();
         let block = design

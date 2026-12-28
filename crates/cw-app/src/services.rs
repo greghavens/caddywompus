@@ -447,6 +447,15 @@ pub fn lend_active<R>(
     let Some(active) = documents.active_mut() else {
         return body(slot);
     };
+    let host = cw_addins::core_api::session().filter(|h| Rc::ptr_eq(&h.document, slot));
+    if let Some(h) = &host {
+        h.machining_workspace
+            .set(active.workspace == "CAMEnvironment");
+        std::mem::swap(
+            &mut *h.manufacturing.borrow_mut(),
+            &mut active.manufacturing,
+        );
+    }
     let placeholder = Document::new(Design::default());
     let lent = std::mem::replace(&mut active.doc, placeholder);
     #[allow(clippy::arc_with_non_send_sync)]
@@ -454,6 +463,13 @@ pub fn lend_active<R>(
     *slot.borrow_mut() = Some(Arc::clone(&shared));
     let result = body(slot);
     *slot.borrow_mut() = None;
+    if let Some(h) = &host {
+        std::mem::swap(
+            &mut *h.manufacturing.borrow_mut(),
+            &mut active.manufacturing,
+        );
+        h.machining_workspace.set(false);
+    }
     match Arc::try_unwrap(shared) {
         Ok(mutex) => {
             active.doc = mutex

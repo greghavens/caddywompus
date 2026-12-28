@@ -9,6 +9,7 @@ rust-version.workspace = true
 links = "cw_python"
 
 [dependencies]
+cw-cam = { path = "../cw-cam" }
 cw-design = { path = "../cw-design" }
 cw-brep = { path = "../cw-brep" }
 cw-math = { path = "../cw-math" }
