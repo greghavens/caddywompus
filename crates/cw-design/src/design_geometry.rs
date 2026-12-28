@@ -1569,13 +1569,14 @@ mod loft_tests {
     fn a_countersink_preserves_the_cylindrical_pilot_and_the_conical_point() -> DesignResult<()> {
         let mut d = Design::new_parametric();
         let k = d.add_sketch_on_frame(None, SketchPlane::XY)?;
-        d.add_sketch_two_point_rectangle(k, [-2., -2.], [2., 2.])?;
+        d.add_sketch_two_point_rectangle(k, [-3., -2.], [3., 2.])?;
         d.add_extrude_simple(k, 0, "5 cm", 3)?;
-        let a = d.add_sketch_point(k, [0.; 3])?;
+        let a = d.add_sketch_point(k, [-1.5, 0., 0.])?;
+        let b = d.add_sketch_point(k, [1.5, 0., 0.])?;
         for depth in [None, Some("3 cm")] {
             let key = d.add_drill_group(
                 k,
-                &[a],
+                &[a, b],
                 SketchDrill {
                     diameter: "1 cm",
                     depth,
@@ -1593,7 +1594,8 @@ mod loft_tests {
             let straight = if depth.is_some() { 2.5 } else { 4.5 };
             let tip = if depth.is_some() { 0.125 / 3. } else { 0. };
             let v = body.volume(1e-7).unwrap();
-            let expected = 80. - std::f64::consts::PI * (0.5 * 1.75 / 3. + 0.25 * straight + tip);
+            let expected =
+                120. - 2. * std::f64::consts::PI * (0.5 * 1.75 / 3. + 0.25 * straight + tip);
             assert!((v - expected).abs() < 1e-6, "{v} vs {expected}");
             assert!(d.entry_parameters(key).len() >= 4);
             assert!(d.undo()?);

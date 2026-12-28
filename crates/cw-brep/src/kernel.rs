@@ -2837,6 +2837,18 @@ fn drill_difference(target: &BRepBody, tool: &BRepBody) -> Option<crate::prism::
     if height >= clearance - KERNEL_POINT_TOL {
         return None;
     }
+    let side = Cone::create(shoulder, drill, radius, -radius.atan2(height)).ok()?;
+    add_drill_point(&mut cut, shoulder, radius, apex, side)?;
+    Some(cut)
+}
+
+fn add_drill_point(
+    cut: &mut crate::prism::Outcome,
+    shoulder: Point3,
+    radius: f64,
+    apex: Point3,
+    side: Cone,
+) -> Option<()> {
     let topo = &mut cut.topology;
     let slot = topo.parts().faces.iter().position(|face| {
         if !matches!(face.surface, Surface::Plane(_)) || face.loops.len() != 1 {
@@ -2852,7 +2864,7 @@ fn drill_difference(target: &BRepBody, tool: &BRepBody) -> Option<crate::prism::
             if points_equal(c.center(),shoulder) && (c.radius()-radius).abs() < KERNEL_POINT_TOL)
     })?;
     let id = FaceId::new(u32::try_from(slot).ok()?);
-    let side = Cone::create(shoulder, drill, radius, -radius.atan2(height)).ok()?;
+
     topo.parts_mut().faces[slot].surface = Surface::Cone(side);
     let pole = topo.add_vertex(apex);
     let edge = topo.add_degenerate_edge(pole).ok()?;
@@ -2860,6 +2872,166 @@ fn drill_difference(target: &BRepBody, tool: &BRepBody) -> Option<crate::prism::
     topo.add_coedge(edge, ring, false).ok()?;
     if !cut.reversed.contains(&id) {
         cut.reversed.push(id);
+    }
+    Some(())
+}
+
+/// End cases of an otherwise axial bore. The prism arrangement can work
+/// with the straight wall and its circular cap when the new cutter's
+/// footprint is disjoint. Reattach each analytic trim to the solved rings.
+enum DrillEnd {
+    Point {
+        shoulder: Point3,
+        radius: f64,
+        apex: Point3,
+        cone: Cone,
+    },
+    Seat {
+        entry: Point3,
+        direction: Vector3,
+        shaft: f64,
+        mouth: f64,
+        angle: f64,
+    },
+}
+
+fn profile_drill_wall(stock: &mut BRepBody, slot: usize, tool: &BRepBody) -> Option<DrillEnd> {
+    let topo = stock.topology_mut();
+    let cap = &topo.parts().faces[slot];
+    let Surface::Cone(ref surface) = cap.surface else {
+        return None;
+    };
+    let cone = surface.clone();
+    let [a, b] = *cap.loops.as_slice() else {
+        return None;
+    };
+    let rim = |id| {
+        let [co] = topo.loop_coedges(id) else {
+            return None;
+        };
+        let e = topo.coedge(*co)?.edge;
+        let edge = topo.edge(e)?;
+        if edge.start != edge.end {
+            return None;
+        }
+        match &edge.curve {
+            Some(Curve3D::Circle(c)) => Some((e, c.center(), c.radius())),
+            None => Some((e, topo.vertex(edge.start)?.point, 0.)),
+            _ => None,
+        }
+    };
+    let (first, second) = (rim(a)?, rim(b)?);
+    let ((edge, center, large), (_, end, r)) = if first.2 > second.2 {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    let delta = end - center;
+    let axis = delta.try_normalized()?;
+    if !cap.reversed
+        || large - r <= KERNEL_POINT_TOL
+        || cone.axis().cross(axis).length() > VECTOR_EQUALITY_TOL
+    {
+        return None;
+    }
+    // A disjoint bounding box in the section is sufficient; for cylindrical
+    // tools use the actual radial distance even along diagonal patterns.
+    let other = tool
+        .faces()
+        .into_iter()
+        .find_map(|id| match &tool.face(id)?.surface {
+            Surface::Cylinder(c) if c.axis().cross(axis).length() <= VECTOR_EQUALITY_TOL => Some(c),
+            _ => None,
+        })?;
+    if (other.origin() - center).cross(axis).length() <= large + other.radius() + KERNEL_POINT_TOL {
+        return None;
+    }
+    if r <= KERNEL_POINT_TOL {
+        // The private profile copy feeds only the prism cap extractor. Drop
+        // the pole loop from that face; the output gets fresh incidence ids.
+        let floor = Plane::create(center, axis).ok()?;
+        let parts = topo.parts_mut();
+        let face = &mut parts.faces[slot];
+        face.surface = Surface::Plane(floor);
+        face.loops
+            .retain(|&q| q == if first.2 > second.2 { a } else { b });
+        return Some(DrillEnd::Point {
+            shoulder: center,
+            radius: large,
+            apex: end,
+            cone,
+        });
+    }
+    let item = topo.edge(edge)?;
+    let vertex = item.start;
+    let radial = (topo.vertex(vertex)?.point - center).try_normalized()?;
+    let cylinder = Cylinder::create(center, axis, r).ok()?;
+    let parts = topo.parts_mut();
+    let Some(Curve3D::Circle(c)) = &mut parts.edges[edge.index() as usize].curve else {
+        return None;
+    };
+    c.set_radius(r).ok()?;
+    parts.vertices[vertex.index() as usize].point = center + radial * r;
+    parts.faces[slot].surface = Surface::Cylinder(cylinder);
+    Some(DrillEnd::Seat {
+        entry: center,
+        direction: axis,
+        shaft: r,
+        mouth: large,
+        angle: 2. * (large - r).atan2(delta.length()),
+    })
+}
+
+fn next_drill(target: &BRepBody, tool: &BRepBody) -> Option<crate::prism::Outcome> {
+    let solids = &target.topology().parts().faces;
+    let candidates = solids
+        .iter()
+        .enumerate()
+        .filter(|(_, face)| matches!(face.surface, Surface::Cone(_)));
+    let mut stock = target.clone();
+    let ends = candidates
+        .map(|(i, _)| profile_drill_wall(&mut stock, i, tool))
+        .collect::<Option<Vec<_>>>()?;
+    if ends.is_empty() {
+        return None;
+    }
+    let mut cut = if crate::prism::applies(&stock, tool) {
+        crate::prism::boolean(&stock, tool, crate::prism::Op::Subtract).ok()?
+    } else {
+        drill_difference(&stock, tool)?
+    };
+    for e in &ends {
+        if let DrillEnd::Point {
+            shoulder,
+            radius,
+            apex,
+            cone,
+        } = e
+        {
+            add_drill_point(&mut cut, *shoulder, *radius, *apex, cone.clone())?;
+        }
+    }
+    for e in ends {
+        if let DrillEnd::Seat {
+            entry,
+            direction,
+            shaft,
+            mouth,
+            angle,
+        } = e
+        {
+            let mut body = BRepBody::from_built_topology(cut.topology);
+            for id in cut.reversed {
+                body.mark_param_reversed(id);
+            }
+            let shaped = body.countersink(entry, direction, shaft, mouth, angle)?;
+            cut.reversed = shaped
+                .faces()
+                .into_iter()
+                .filter(|&id| shaped.is_param_reversed(id))
+                .collect();
+            cut.topology = shaped.topology().clone();
+        }
     }
     Some(cut)
 }
@@ -2872,7 +3044,7 @@ fn boolean_impl(
     op: BooleanOp,
 ) -> Result<crate::prism::Outcome, BRepError> {
     if matches!(op, BooleanOp::Subtract)
-        && let Some(result) = drill_difference(target, tool)
+        && let Some(result) = drill_difference(target, tool).or_else(|| next_drill(target, tool))
     {
         return Ok(result);
     }
