@@ -249,7 +249,7 @@ fn encode_dated(
     let bytes = if format.is_binary() {
         binary_bytes(&header, date, &records, format)?
     } else {
-        text_bytes(&header, &date, &records, format).into_bytes()
+        text_bytes(&header, date, &records, format).into_bytes()
     };
     Ok(bytes)
 }
