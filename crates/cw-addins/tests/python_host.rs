@@ -622,6 +622,38 @@ for bevel in (True, False):
     size.expression="1 cm"
     assert abs(blank.volume-(64-4*reduction))<1e-5, (bevel,blank.volume,64-4*reduction,size.expression)
     assert abs(cube.volume-52)<1e-5
+forms=inside.features.formFeatures
+form=forms.add()
+assert form.startEdit()
+cages=form.tSplineBodies
+V=cw.core.Vector3D.create
+shape=cages.createBoxInput(P(0,0,0),V(1,0,0),V(0,1,0),2.,3.,4.)
+shape.xFaceCount=1
+shape.yFaceCount=1
+shape.zFaceCount=1
+net=cages.addByShapeInput(shape)
+net.name="Block"
+assert forms.item(0)==form and cages.itemByName("Block")==net
+assert net.parentFormFeature==form and net.getTSMDescription()
+assert net.faces.count==6 and net.edges.count==12 and net.vertices.count==8
+face=net.faces.item(0)
+assert face.sideCount==face.edges.count==face.vertices.count==4
+edge=face.edges.item(0)
+assert edge.parentBody==net and edge.faces.count==2
+corner=edge.startVertex
+assert corner.edges.count==corner.faces.count==3 and corner!=edge.endVertex
+assert corner.grips.count>0 and corner.grips.item(0).parentVertex==corner
+x=corner.geometry.x
+assert corner.move(V(1,0,0)) and abs(corner.geometry.x-x-1)<1e-6
+assert corner.move(V(-1,0,0))
+for i in range(net.edges.count):
+    net.edges.item(i).isCreased=True
+assert edge.isCreased
+assert form.finishEdit()
+assert net.bRepBody==form.bodies.item(0) and abs(net.bRepBody.volume-24)<1e-6
+assert form.startEdit()
+assert net.move(V(2,0,0)) and form.finishEdit()
+assert abs(corner.geometry.x-x-2)<1e-6
 design.activateRootComponent()
 REC['app_repr'] = repr(app)
 REC['object_type'] = app.objectType
@@ -723,7 +755,8 @@ def stop(context):
         let bytes = cw_design::document::export_f3d_bytes(d).unwrap();
         let loaded = cw_design::document::import_f3d_bytes(&bytes).unwrap();
         let bodies = loaded.solid_bodies();
-        assert_eq!(bodies.len(), 15);
+        assert_eq!(bodies.len(), 16);
+        assert!((bodies[15].volume(1e-7).unwrap() - 24.).abs() < 1e-5);
         assert!((bodies[13].volume(1e-7).unwrap() - 62.).abs() < 1e-5);
         assert!((bodies[14].volume(1e-7).unwrap() - 60. - std::f64::consts::PI).abs() < 1e-5);
         assert!((bodies[12].volume(1e-7).unwrap() - 52.).abs() < 1e-5);

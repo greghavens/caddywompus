@@ -238,7 +238,7 @@ fn collection() -> (Vec<MemberDef>, Vec<ClassDef>) {
             |o, a| add_body(o, |b| b.add_by_tsm_description(Some(a[0].as_str()))),
         ),
     ];
-    let mut classes = inputs::classes(&mut entries);
+    let classes = inputs::classes(&mut entries);
 
     (entries, classes)
 }
