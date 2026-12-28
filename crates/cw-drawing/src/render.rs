@@ -950,11 +950,10 @@ impl Drawing {
                     (true, true) => (layers::VISIBLE_NARROW, &tangent),
                     (true, false) => (layers::VISIBLE, &visible),
                 };
-                let pieces = crate::render::apply_breaks(&c.geometry, &breaks);
                 let out = pic.layer(layer);
-                for g in pieces {
+                for geometry in drawn_pieces(&c.geometry, &breaks) {
                     out.push(Primitive::Shape {
-                        geometry: g.mapped_points(&|q| breaks.map(q)),
+                        geometry,
                         stroke: stroke.clone(),
                     });
                 }
@@ -1015,9 +1014,104 @@ impl Drawing {
     }
 }
 
+/// The pieces of one placed curve of a view as the sheet draws them: its break windows cut
+/// out and each remaining piece moved to its drawn place. Picking and highlighting use the
+/// same pieces, so what is picked is what is drawn.
+#[must_use]
+pub fn drawn_pieces(g: &ViewGeometry, map: &crate::view::BreakMap) -> Vec<ViewGeometry> {
+    if map.is_empty() {
+        return vec![g.clone()];
+    }
+    apply_breaks(g, map)
+        .into_iter()
+        .map(|p| p.mapped_points(&|q| map.map(q)))
+        .collect()
+}
+
+/// The points a curve is cut through: lines by their ends, other shapes by even samples
+/// together with every point where the shape turns back along the break axis. Between two
+/// of these points the shape runs one way along the axis, so it enters a window exactly
+/// where the chord between them does.
+fn cut_points(g: &ViewGeometry, horizontal: bool) -> Vec<Point2> {
+    use std::f64::consts::{PI, TAU};
+    const SAMPLES: usize = 96;
+    // the parameter range (radians) and the point at a parameter, for the conic shapes
+    let (start, end, at): (f64, f64, Box<dyn Fn(f64) -> Point2>) = match g {
+        ViewGeometry::Line { start, end } => return vec![*start, *end],
+        ViewGeometry::Spline { .. } | ViewGeometry::Polyline { .. } => {
+            return g.samples(SAMPLES);
+        }
+        ViewGeometry::Arc {
+            center,
+            radius,
+            start_angle,
+            end_angle,
+        } => {
+            let (c, r) = (*center, *radius);
+            (
+                *start_angle,
+                *end_angle,
+                Box::new(move |t: f64| Point2::new(c.x + r * t.cos(), c.y + r * t.sin())),
+            )
+        }
+        ViewGeometry::Circle { center, radius } => {
+            let (c, r) = (*center, *radius);
+            (
+                0.0,
+                TAU,
+                Box::new(move |t: f64| Point2::new(c.x + r * t.cos(), c.y + r * t.sin())),
+            )
+        }
+        ViewGeometry::Ellipse {
+            center,
+            major,
+            ratio,
+            start,
+            end,
+        } => {
+            let (c, m) = (*center, *major);
+            let n = Vector2::new(-m.y, m.x) * *ratio;
+            (
+                *start,
+                *end,
+                Box::new(move |t: f64| c + m * t.cos() + n * t.sin()),
+            )
+        }
+    };
+    // turning points along the axis: where d/dt of the axis coordinate is zero
+    let first = match g {
+        ViewGeometry::Ellipse { major, ratio, .. } => {
+            let n = Vector2::new(-major.y, major.x) * *ratio;
+            if horizontal {
+                n.x.atan2(major.x)
+            } else {
+                n.y.atan2(major.y)
+            }
+        }
+        _ if horizontal => 0.0,
+        _ => FRAC_PI_2,
+    };
+    let mut ts: Vec<f64> = (0..=SAMPLES)
+        .map(|i| {
+            #[allow(clippy::cast_precision_loss)]
+            let f = i as f64 / SAMPLES as f64;
+            start + (end - start) * f
+        })
+        .collect();
+    let lowest = ((start - first) / PI).ceil();
+    let mut k = lowest;
+    while first + k * PI < end {
+        ts.push(first + k * PI);
+        k += 1.0;
+    }
+    ts.sort_by(f64::total_cmp);
+    ts.dedup();
+    ts.into_iter().map(at).collect()
+}
+
 /// Removes the break windows of a view from one placed curve. Windows run along the view's
-/// break axis; geometry inside a window is cut out (sampled shapes are cut as polylines,
-/// lines exactly).
+/// break axis; geometry inside a window is cut out (lines exactly, other shapes as polylines
+/// through [`cut_points`]).
 pub(crate) fn apply_breaks(g: &ViewGeometry, map: &crate::view::BreakMap) -> Vec<ViewGeometry> {
     let breaks = &map.windows;
     if breaks.is_empty() {
@@ -1026,10 +1120,7 @@ pub(crate) fn apply_breaks(g: &ViewGeometry, map: &crate::view::BreakMap) -> Vec
     let coord = |p: Point2| map.along(p);
     let inside = |t: f64| breaks.iter().any(|(a, b)| t > *a && t < *b);
     let mut cut = false;
-    let points = match g {
-        ViewGeometry::Line { start, end } => vec![*start, *end],
-        other => other.samples(96),
-    };
+    let points = cut_points(g, map.horizontal);
     // Split each segment at window boundaries.
     let mut runs: Vec<Vec<Point2>> = Vec::new();
     let mut current: Vec<Point2> = Vec::new();
@@ -1114,6 +1205,53 @@ pub(crate) fn readable(angle: f64) -> f64 {
 mod tests {
     use super::*;
     use crate::enums::DrawingUnitTypes;
+
+    /// The highest point along the axis of every piece, sampled finely.
+    fn reach(pieces: &[ViewGeometry], horizontal: bool) -> f64 {
+        pieces
+            .iter()
+            .flat_map(|g| g.samples(20_000))
+            .map(|p| if horizontal { p.x } else { p.y })
+            .fold(f64::NEG_INFINITY, f64::max)
+    }
+
+    #[test]
+    fn a_curve_whose_peak_lies_between_samples_is_still_cut() {
+        // radius 10 from 10 to 190 degrees: the top (10 mm) lies between even samples
+        let arc = ViewGeometry::Arc {
+            center: Point2::ORIGIN,
+            radius: 10.0,
+            start_angle: 10f64.to_radians(),
+            end_angle: 190f64.to_radians(),
+        };
+        let map = crate::view::BreakMap {
+            windows: vec![(9.9998, 20.0)],
+            gap: 6.0,
+            horizontal: false,
+        };
+        let pieces = apply_breaks(&arc, &map);
+        assert!(!pieces.contains(&arc));
+        assert!(reach(&pieces, false) <= 9.9998 + 1e-12);
+        // a turned ellipse across X, cut just below its true extreme
+        let ellipse = ViewGeometry::Ellipse {
+            center: Point2::ORIGIN,
+            major: Vector2::new(8.0, 6.0),
+            ratio: 0.3,
+            start: -1.0,
+            end: 2.0,
+        };
+        // x = 8 cos t - 1.8 sin t peaks at sqrt(64 + 3.24), near t = -0.2213: between the
+        // even samples -0.25 and -0.21875
+        let top = (64.0f64 + 3.24).sqrt();
+        let map = crate::view::BreakMap {
+            windows: vec![(top - 1e-6, top + 5.0)],
+            gap: 6.0,
+            horizontal: true,
+        };
+        let pieces = apply_breaks(&ellipse, &map);
+        assert!(!pieces.contains(&ellipse));
+        assert!(reach(&pieces, true) <= top - 1e-6 + 1e-12);
+    }
 
     #[test]
     fn empty_sheet_has_border_zones_and_title_block() {
