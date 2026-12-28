@@ -540,6 +540,40 @@ assert abs(tool.volume-18*math.pi)<1e-5
 for par in (axes.xScale,axes.yScale,axes.zScale):
     par.expression="1"
 assert scales.count==2 and abs(tool.volume-0.75*math.pi)<1e-6
+assert ms.defineAsTranslateXYZ(vi(4),vi(0),vi(0),True)
+moves.add(ms)
+radial=inside.features.circularPatternFeatures
+cir=radial.createInput(moving,inside.zConstructionAxis)
+cir.quantity=vi(4)
+cir.totalAngle=cw.core.ValueInput.createByString('360 deg')
+ring=radial.add(cir)
+assert ring.bodies.count==3 and ring.inputEntities.item(0)==tool
+assert abs(ring.totalAngle.value-2*math.pi)<1e-6 and ring.quantity.value==4
+assert ring.patternElements.count==4 and ring.patternElements.item(0).id==0
+last=ring.bodies.item(2)
+assert abs(last.boundingBox.minPoint.y+4.5)<1e-6
+ring.patternElements.item(1).isSuppressed=True
+assert ring.bodies.count==2 and ring.bodies.item(1)==last
+assert list(ring.suppressedElementsIds)==[1] and ring.patternElements.item(1).isSuppressed
+ring.suppressedElementsIds=[1,2,3]
+assert ring.bodies.count==0
+patterns=inside.features.rectangularPatternFeatures
+req=patterns.createInput(moving,inside.xConstructionAxis,vi(3),vi(5),cw.fusion.PatternDistanceType.SpacingPatternDistanceType)
+assert req.setDirectionTwo(inside.zConstructionAxis,vi(2),vi(4))
+req.isSymmetricInDirectionOne=True
+grid=patterns.add(req)
+assert grid.bodies.count==5 and grid.quantityOne.value==3 and grid.quantityTwo.value==2
+assert abs(grid.distanceOne.value-5)<1e-6 and grid.isSymmetricInDirectionOne
+assert grid.patternElements.count==6
+assert abs(grid.patternElements.item(1).transform.translation.x+5)<1e-6
+assert abs(grid.bodies.item(4).boundingBox.maxPoint.z-7)<1e-6
+grid.suppressedElementsIds=[1,2,3,4,5]
+assert grid.bodies.count==0
+mirrors=inside.features.mirrorFeatures
+flip=mirrors.createInput(moving,inside.yZConstructionPlane)
+reflected=mirrors.add(flip)
+assert mirrors.count==1 and reflected.bodies.count==1 and not reflected.isCombine
+assert abs(reflected.bodies.item(0).boundingBox.minPoint.x+4.5)<1e-6
 design.activateRootComponent()
 REC['app_repr'] = repr(app)
 REC['object_type'] = app.objectType
@@ -641,7 +675,8 @@ def stop(context):
         let bytes = cw_design::document::export_f3d_bytes(d).unwrap();
         let loaded = cw_design::document::import_f3d_bytes(&bytes).unwrap();
         let bodies = loaded.solid_bodies();
-        assert_eq!(bodies.len(), 11);
+        assert_eq!(bodies.len(), 12);
+        assert!((bodies[11].volume(1e-6).unwrap() - 0.75 * std::f64::consts::PI).abs() < 1e-6);
         assert!((bodies[8].volume(1e-6).unwrap() - 0.25 * std::f64::consts::PI).abs() < 1e-6);
         assert!((bodies[9].volume(1e-6).unwrap() - 0.25 * std::f64::consts::PI).abs() < 1e-6);
         assert!((bodies[10].volume(1e-6).unwrap() - 0.75 * std::f64::consts::PI).abs() < 1e-6);
