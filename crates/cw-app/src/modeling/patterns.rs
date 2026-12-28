@@ -1,0 +1,286 @@
+//! Capture pattern seeds separately from the selected direction and plane geometry.
+use super::{FeatureDialog, PlaceOn, SketchPlane, curve_id, live_sketches};
+use crate::{
+    shell::Shell,
+    viewport::{self, Source},
+};
+use cw_design::{Design, EntryKey, PatternInput, geometry::BodyPattern};
+
+pub(super) struct Direction {
+    origin: [f64; 3],
+    vector: [f64; 3],
+    guide: Option<PatternInput>,
+}
+
+pub(super) fn selected_axis(shell: &Shell) -> Option<([f64; 3], [f64; 3])> {
+    Selection::gather(shell, false)
+        .directions
+        .first()
+        .map(|d| (d.origin, d.vector))
+}
+
+#[derive(Default)]
+pub(super) struct Selection {
+    features: Vec<EntryKey>,
+    bodies: Vec<usize>,
+    directions: Vec<Direction>,
+}
+impl Selection {
+    pub(super) fn capture(shell: &Shell) -> Self {
+        Self::gather(shell, true)
+    }
+    fn gather(shell: &Shell, for_pattern: bool) -> Self {
+        let Some(doc) = shell.app.documents.active() else {
+            return Self::default();
+        };
+        let design = doc.design();
+        let mut picked = Self::default();
+        if for_pattern {
+            picked.features = shell.selected_features();
+        }
+        let mut edges = None;
+        let mut constructions = None;
+        let mut curves = None;
+        for obj in doc.selection.iter() {
+            let id = obj.entity.id();
+            if let Some(n) = id
+                .strip_prefix("body:")
+                .and_then(|index| index.parse().ok())
+            {
+                picked.bodies.push(n);
+                continue;
+            }
+            if picked.directions.len() >= 2 {
+                continue;
+            }
+            if for_pattern && id.starts_with("curve:") {
+                let ids = curves.get_or_insert_with(|| {
+                    let mut ids = std::collections::HashMap::new();
+                    for key in live_sketches(design) {
+                        if let Ok(items) = design.sketch_curves(key) {
+                            for (_, i, _, _) in items {
+                                ids.insert(curve_id(key, i), (key, i));
+                            }
+                        }
+                    }
+                    ids
+                });
+                if let Some(&(key, i)) = ids.get(id)
+                    && let Ok((origin, vector)) = design.sketch_line_axis(key, i)
+                {
+                    picked.directions.push(Direction {
+                        origin,
+                        vector,
+                        guide: Some(PatternInput::Line(key, i)),
+                    });
+                }
+            } else if id.starts_with("edge:") {
+                use cw_design::construction::{ConstructionEntity, CurveGeometry};
+                let bodies = edges.get_or_insert_with(|| design.solid_bodies());
+                if let Some(ConstructionEntity::Edge(e)) =
+                    crate::construction_cmds::body_entity(bodies, id)
+                    && let CurveGeometry::Line { start, end } = e.curve
+                {
+                    picked.directions.push(Direction {
+                        origin: start,
+                        vector: std::array::from_fn(|i| end[i] - start[i]),
+                        guide: None,
+                    });
+                }
+            } else {
+                let scene =
+                    constructions.get_or_insert_with(|| viewport::construction_scene(design));
+                if let Some(Source::Construction(k)) = scene
+                    .iter()
+                    .find(|p| p.entity.as_ref().is_some_and(|e| e.id() == id))
+                    .map(|p| &p.source)
+                    && let Ok(a) = design.construction_axis_geometry(k)
+                {
+                    picked.directions.push(Direction {
+                        origin: a.origin,
+                        vector: a.direction,
+                        guide: Some(PatternInput::Construction(k.clone())),
+                    });
+                }
+            }
+        }
+        picked
+    }
+    pub(super) fn count(&self) -> usize {
+        self.features.len() + self.bodies.len()
+    }
+    pub(super) fn apply(
+        &self,
+        design: &mut Design,
+        dialog: &FeatureDialog,
+        plane: Option<PlaceOn>,
+        placement: Option<SketchPlane>,
+        with_unit: impl Fn(&str) -> String,
+    ) -> Result<EntryKey, String> {
+        if !self.features.is_empty() && !self.bodies.is_empty() {
+            return Err("Select either bodies or features".into());
+        }
+        let selected = &self.features;
+        let solid = !self.bodies.is_empty();
+        let result = match dialog {
+            FeatureDialog::Mirror => {
+                let frame = placement.ok_or("Select a mirror plane")?;
+                let normal = frame.normal();
+                if solid {
+                    let layout = BodyPattern::Reflection {
+                        origin: frame.origin,
+                        normal,
+                        combine: false,
+                    };
+                    let guides = match plane {
+                        Some(PlaceOn::Plane(k)) => vec![PatternInput::Construction(k)],
+                        _ => Vec::new(),
+                    };
+                    design.pattern_bodies_with_guides(&self.bodies, layout, &[], &[], &guides)
+                } else {
+                    design.add_mirror(selected, frame.origin, normal)
+                }
+            }
+            FeatureDialog::CircularPattern { quantity, angle } => {
+                let line = self.directions.first().ok_or("Select an axis")?;
+                let (origin, axis) = (line.origin, line.vector);
+                if solid {
+                    let layout = BodyPattern::Circular {
+                        origin,
+                        axis,
+                        symmetric: false,
+                    };
+                    design.pattern_bodies_with_guides(
+                        &self.bodies,
+                        layout,
+                        &[quantity.trim(), angle],
+                        &[],
+                        line.guide.as_slice(),
+                    )
+                } else {
+                    design.add_circular_pattern(selected, origin, axis, quantity.trim(), angle)
+                }
+            }
+            FeatureDialog::RectangularPattern { quantity, distance } => {
+                let first = self.directions.first().ok_or("Select a direction")?;
+                let other = self.directions.get(1).map_or([0.; 3], |d| d.vector);
+                let directions = [first.vector, other];
+                let [u, v] = quantity.each_ref().map(|s| s.trim());
+                let [dx, dy] = distance.each_ref().map(|s| with_unit(s));
+                if solid {
+                    // Guides map to leading dimensions. A straight solid edge supplies
+                    // a fixed direction, so later picks keep their explicit vectors.
+                    let guides: Vec<_> = self
+                        .directions
+                        .iter()
+                        .map_while(|d| d.guide.clone())
+                        .collect();
+                    let layout = BodyPattern::Rectangular {
+                        directions,
+                        spacing: false,
+                        symmetric: [false; 2],
+                    };
+                    design.pattern_bodies_with_guides(
+                        &self.bodies,
+                        layout,
+                        &[u, v, &dx, &dy],
+                        &[],
+                        &guides,
+                    )
+                } else {
+                    design.add_rectangular_pattern(selected, directions, u, &dx, v, &dy)
+                }
+            }
+            _ => unreachable!(),
+        };
+        result.map_err(|e| e.message().to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        app::Application,
+        select_tools::body_selection,
+        selection::{EntityRef, Selection as Pick},
+    };
+    use cw_design::geometry::PrimitiveShape;
+    fn setup() -> Shell {
+        let mut ui = Shell::new(Application::start(None));
+        let doc = ui.app.documents.active_mut().unwrap();
+        let d = doc.design_mut();
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        let x = d.add_sketch_line(k, [2., 0., 0.], [4., 0., 0.]).unwrap();
+        let y = d.add_sketch_line(k, [2., 0., 0.], [2., 4., 0.]).unwrap();
+        d.add_primitive(
+            PrimitiveShape::Box,
+            SketchPlane::XY,
+            &["1 cm", "1 cm", "1 cm"],
+            3,
+        )
+        .unwrap();
+        doc.selection.add(body_selection(0));
+        for i in [y, x] {
+            doc.selection.add(Pick::new(
+                EntityRef::new("SketchLines", curve_id(k, i)),
+                None,
+            ));
+        }
+        ui
+    }
+    #[test]
+    fn picked_solid_uses_sketch_directions_in_pick_order() {
+        let mut ui = setup();
+        let picks = Selection::capture(&ui);
+        assert_eq!(picks.count(), 1);
+        let d = ui.app.documents.active_mut().unwrap().design_mut();
+        let array = FeatureDialog::RectangularPattern {
+            quantity: ["3".into(), "2".into()],
+            distance: ["6".into(), "8".into()],
+        };
+        let grid = picks
+            .apply(d, &array, None, None, |n| format!("{n} cm"))
+            .unwrap();
+        assert_eq!(d.solid_bodies().len(), 6);
+        assert!(matches!(
+            d.pattern_input(grid, 0).unwrap(),
+            Some(PatternInput::Line(..))
+        ));
+        let bb = d.solid_bodies()[1].bounding_box();
+        assert!((bb.min.y - 2.5).abs() < 1e-7);
+        let bb = d.solid_bodies()[3].bounding_box();
+        assert!((bb.min.x - 7.5).abs() < 1e-7);
+    }
+    #[test]
+    fn picked_solid_can_rotate_or_reflect_independently_of_features() {
+        let mut ui = setup();
+        let picks = Selection::capture(&ui);
+        let d = ui.app.documents.active_mut().unwrap().design_mut();
+        let ring = FeatureDialog::CircularPattern {
+            quantity: "4".into(),
+            angle: "360 deg".into(),
+        };
+        let key = picks.apply(d, &ring, None, None, str::to_owned).unwrap();
+        assert_eq!(d.feature_bodies(key).unwrap().len(), 3);
+        assert!(matches!(
+            d.pattern_input(key, 0).unwrap(),
+            Some(PatternInput::Line(..))
+        ));
+        let plane = SketchPlane {
+            origin: [0., 0., 4.],
+            ..SketchPlane::XY
+        };
+        let mirror = picks
+            .apply(
+                d,
+                &FeatureDialog::Mirror,
+                Some(PlaceOn::Face(plane)),
+                Some(plane),
+                str::to_owned,
+            )
+            .unwrap();
+        assert_eq!(d.feature_bodies(mirror).unwrap().len(), 1);
+        assert!((d.solid_bodies()[4].bounding_box().max.z - 8.).abs() < 1e-7);
+    }
+}

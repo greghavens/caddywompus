@@ -5,6 +5,7 @@
 //! body faces are selectable in the canvas.
 
 pub(crate) mod forms;
+mod patterns;
 use std::rc::Rc;
 
 use cw_brep::BRepBody;
@@ -358,7 +359,7 @@ pub enum FeatureDialog {
     },
     /// A mirror of sketch curves across a selected sketch line.
     SketchMirror,
-    /// Mirror of features across a plane.
+    /// Mirror whole solids or timeline features across a plane.
     Mirror,
     /// Split Body: the first selected body by the selected plane or planar face.
     SplitBody,
@@ -1131,7 +1132,7 @@ impl Shell {
 
     /// The selected construction axis: (origin, direction).
     pub(crate) fn selected_axis(&self) -> Option<([f64; 3], [f64; 3])> {
-        self.selected_lines().into_iter().next()
+        patterns::selected_axis(self)
     }
 
     /// The selected curves of the sketch being edited, by creation index, in selection
@@ -1256,45 +1257,6 @@ impl Shell {
         out
     }
 
-    /// The selected construction axes and straight body edges, in selection order:
-    /// (a point on the line, its direction).
-    fn selected_lines(&self) -> Vec<([f64; 3], [f64; 3])> {
-        let Some(doc) = self.app.documents.active() else {
-            return Vec::new();
-        };
-        let prims = viewport::construction_scene(doc.design());
-        let bodies = doc.design().solid_bodies();
-        doc.selection
-            .iter()
-            .filter_map(|s| {
-                let id = s.entity.id();
-                if let Some(p) = prims
-                    .iter()
-                    .find(|p| p.entity.as_ref().is_some_and(|e| e.id() == id))
-                {
-                    return match &p.source {
-                        Source::Construction(k) => doc
-                            .design()
-                            .construction_axis_geometry(k)
-                            .ok()
-                            .map(|a| (a.origin, a.direction)),
-                        _ => None,
-                    };
-                }
-                match crate::construction_cmds::body_entity(&bodies, id)? {
-                    cw_design::construction::ConstructionEntity::Edge(e) => match e.curve {
-                        cw_design::construction::CurveGeometry::Line { start, end } => Some((
-                            start,
-                            [end[0] - start[0], end[1] - start[1], end[2] - start[2]],
-                        )),
-                        _ => None,
-                    },
-                    _ => None,
-                }
-            })
-            .collect()
-    }
-
     /// Starts editing a new sketch on `plane`, looking at it.
     fn start_sketch(&mut self, on: PlaceOn) {
         let Some(doc) = self.app.documents.active_mut() else {
@@ -1365,9 +1327,7 @@ impl Shell {
             *diameter = short(unit.unit().from_internal(d));
             depth.clone_from(diameter);
         }
-        let features = self.selected_features();
-        let axis = self.selected_axis();
-        let lines = self.selected_lines();
+        let pattern = patterns::Selection::capture(self);
         let picked_bodies = self.selected_bodies();
         // Split Body: a selected construction plane is the tool, else the last selected
         // planar face; the body is the first selected one apart from that face's.
@@ -1439,11 +1399,12 @@ impl Shell {
                     .collect()
             })
             .unwrap_or_default();
-        let placement: Option<SketchPlane> = match self.selected_sketch_plane() {
-            Some(PlaceOn::Face(plane)) => Some(plane),
+        let selected_plane = self.selected_sketch_plane();
+        let placement: Option<SketchPlane> = match &selected_plane {
+            Some(PlaceOn::Face(plane)) => Some(*plane),
             Some(PlaceOn::Plane(k)) => self.app.documents.active().and_then(|d| {
                 d.design()
-                    .construction_plane_geometry(&k)
+                    .construction_plane_geometry(k)
                     .ok()
                     .map(|f| SketchPlane {
                         origin: f.origin,
@@ -1634,7 +1595,7 @@ impl Shell {
                         }
                         FeatureDialog::Mirror => {
                             ui.label("Objects");
-                            ui.label(selection_text(features.len()));
+                            ui.label(selection_text(pattern.count()));
                             ui.end_row();
                             ui.label("Mirror Plane");
                             ui.label(selection_text(usize::from(placement.is_some())));
@@ -1642,11 +1603,11 @@ impl Shell {
                         }
                         FeatureDialog::RectangularPattern { quantity, distance } => {
                             ui.label("Objects");
-                            ui.label(selection_text(features.len()));
+                            ui.label(selection_text(pattern.count()));
                             ui.end_row();
                             for k in 0..2 {
                                 ui.label(format!("Direction {}", k + 1));
-                                ui.label(selection_text(usize::from(lines.len() > k)));
+                                ui.label(selection_text(usize::from(pattern.directions.len() > k)));
                                 ui.end_row();
                                 ui.label("Quantity");
                                 ui.text_edit_singleline(&mut quantity[k]);
@@ -1661,10 +1622,10 @@ impl Shell {
                         }
                         FeatureDialog::CircularPattern { quantity, angle } => {
                             ui.label("Objects");
-                            ui.label(selection_text(features.len()));
+                            ui.label(selection_text(pattern.count()));
                             ui.end_row();
                             ui.label("Axis");
-                            ui.label(selection_text(usize::from(axis.is_some())));
+                            ui.label(selection_text(usize::from(!pattern.directions.is_empty())));
                             ui.end_row();
                             ui.label("Angle");
                             ui.text_edit_singleline(angle);
@@ -1975,37 +1936,11 @@ impl Shell {
                     .map_err(|e| e.message().to_owned()),
                 _ => Err("Select a body and a splitting plane".to_owned()),
             },
-            FeatureDialog::Mirror => match placement {
-                None => Err("Select a mirror plane".to_owned()),
-                Some(plane) => design
-                    .add_mirror(&features, plane.origin, plane.normal())
-                    .map(|_| ())
-                    .map_err(|e| e.message().to_owned()),
-            },
-            FeatureDialog::RectangularPattern { quantity, distance } => match lines.first() {
-                None => Err("Select a direction".to_owned()),
-                Some((_, one)) => {
-                    let two = lines.get(1).map_or([0.0; 3], |(_, d)| *d);
-                    design
-                        .add_rectangular_pattern(
-                            &features,
-                            [*one, two],
-                            quantity[0].trim(),
-                            &with_unit(&distance[0]),
-                            quantity[1].trim(),
-                            &with_unit(&distance[1]),
-                        )
-                        .map(|_| ())
-                        .map_err(|e| e.message().to_owned())
-                }
-            },
-            FeatureDialog::CircularPattern { quantity, angle } => match axis {
-                None => Err("Select an axis".to_owned()),
-                Some((origin, direction)) => design
-                    .add_circular_pattern(&features, origin, direction, quantity.trim(), angle)
-                    .map(|_| ())
-                    .map_err(|e| e.message().to_owned()),
-            },
+            FeatureDialog::Mirror
+            | FeatureDialog::RectangularPattern { .. }
+            | FeatureDialog::CircularPattern { .. } => pattern
+                .apply(design, &dialog, selected_plane, placement, &with_unit)
+                .map(|_| ()),
             FeatureDialog::Primitive {
                 shape,
                 values,
