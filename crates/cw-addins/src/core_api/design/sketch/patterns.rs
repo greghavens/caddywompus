@@ -146,6 +146,31 @@ fn add(o: &ObjRef, a: &[ApiValue]) -> BindingResult<ApiValue> {
             }
         }
     };
+    let guides = axes
+        .iter()
+        .take_while(|q| !matches!(q, ApiValue::None))
+        .map(|v| {
+            use cw_design::PatternInput;
+            if r.class == REFLECT {
+                return Ok(PatternInput::Construction(planes::key(v)?));
+            }
+            let selected = input(v)?;
+            access(None, |d| {
+                let link = match selected {
+                    Axis(owner, kind) if owner == c => {
+                        PatternInput::Construction(d.origin_construction(owner, kind)?)
+                    }
+                    Curve(k, id, CurveKind::Line) => PatternInput::Line(k, curve(d, k, id)?.0),
+                    _ => {
+                        return Err(cw_design::DesignError::bad_call(
+                            "invalid pattern reference",
+                        ));
+                    }
+                };
+                Ok(link)
+            })
+        })
+        .collect::<BindingResult<Vec<_>>>()?;
     on(o, |d, s| {
         let (owner, class, wrap): (ComponentKey, _, fn(EntryKey) -> Item) = match s {
             Radials(c) => (c, RADIAL, Radial),
@@ -159,7 +184,7 @@ fn add(o: &ObjRef, a: &[ApiValue]) -> BindingResult<ApiValue> {
         }
         let ids = combine::resolve(d, c, &keys)?;
         let expressions = expr.iter().map(String::as_str).collect::<Vec<_>>();
-        let feature = d.pattern_bodies(&ids, layout, &expressions, &[])?;
+        let feature = d.pattern_bodies_with_guides(&ids, layout, &expressions, &[], &guides)?;
         Ok(item(d, wrap(feature)))
     })
 }
@@ -473,7 +498,32 @@ macro_rules! symmetry {
     };
 }
 fn direction_field(o: &ObjRef, i: usize) -> BindingResult<ApiValue> {
-    Ok(request(o)?.directions.borrow()[i].clone())
+    if let Some(r) = o.downcast::<Request>() {
+        return Ok(r.directions.borrow()[i].clone());
+    }
+    on(o, |d, s| {
+        let Some(reference) = d.pattern_input(s.entry().expect("body pattern"), i)? else {
+            return Ok(ApiValue::None);
+        };
+        match reference {
+            cw_design::PatternInput::Line(k, j) => create_curve(d, k, j),
+            cw_design::PatternInput::Construction(key) => {
+                Ok(if let Some(which) = key.origin_item() {
+                    let c = d.construction_component(&key)?;
+                    item(
+                        d,
+                        if matches!(s, Mirror(_)) {
+                            Plane(c, which)
+                        } else {
+                            Axis(c, which)
+                        },
+                    )
+                } else {
+                    planes::plane(d, key)
+                })
+            }
+        }
+    })
 }
 fn set_direction(o: &ObjRef, i: usize, v: ApiValue) -> BindingResult<()> {
     let r = request(o)?;
@@ -494,6 +544,7 @@ fn radial() -> [ClassDef; 3] {
         object(BASE),
         |o, v| set_direction(o, 0, v),
     ));
+    b.push(prop("axis", "cw.core.Base", |o| direction_field(o, 0)));
     b.push(suppression());
     [
         list(
@@ -563,6 +614,12 @@ fn grid() -> [ClassDef; 3] {
         ),
     ]);
     b.extend([
+        prop("directionOneEntity", "cw.core.Base", |o| {
+            direction_field(o, 0)
+        }),
+        prop("directionTwoEntity", "cw.core.Base", |o| {
+            direction_field(o, 1)
+        }),
         suppression(),
         prop("patternDistanceType", "int", distance_mode),
     ]);
@@ -610,6 +667,9 @@ fn mirror() -> [ClassDef; 3] {
             },
         ),
     ]);
+    b.push(prop("mirrorPlane", "cw.core.Base", |o| {
+        direction_field(o, 0)
+    }));
     b.push(prop("isCombine", "bool", combine_results));
     [
         list(

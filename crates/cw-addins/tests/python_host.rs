@@ -547,6 +547,7 @@ cir=radial.createInput(moving,inside.zConstructionAxis)
 cir.quantity=vi(4)
 cir.totalAngle=cw.core.ValueInput.createByString('360 deg')
 ring=radial.add(cir)
+assert ring.axis==inside.zConstructionAxis
 assert ring.bodies.count==3 and ring.inputEntities.item(0)==tool
 assert abs(ring.totalAngle.value-2*math.pi)<1e-6 and ring.quantity.value==4
 assert ring.patternElements.count==4 and ring.patternElements.item(0).id==0
@@ -562,6 +563,7 @@ req=patterns.createInput(moving,inside.xConstructionAxis,vi(3),vi(5),cw.fusion.P
 assert req.setDirectionTwo(inside.zConstructionAxis,vi(2),vi(4))
 req.isSymmetricInDirectionOne=True
 grid=patterns.add(req)
+assert grid.directionOneEntity==inside.xConstructionAxis and grid.directionTwoEntity==inside.zConstructionAxis
 assert grid.bodies.count==5 and grid.quantityOne.value==3 and grid.quantityTwo.value==2
 assert abs(grid.distanceOne.value-5)<1e-6 and grid.isSymmetricInDirectionOne
 assert grid.patternElements.count==6
@@ -572,6 +574,7 @@ assert grid.bodies.count==0
 mirrors=inside.features.mirrorFeatures
 flip=mirrors.createInput(moving,inside.yZConstructionPlane)
 reflected=mirrors.add(flip)
+assert reflected.mirrorPlane==inside.yZConstructionPlane
 assert mirrors.count==1 and reflected.bodies.count==1 and not reflected.isCombine
 assert abs(reflected.bodies.item(0).boundingBox.minPoint.x+4.5)<1e-6
 design.activateRootComponent()
