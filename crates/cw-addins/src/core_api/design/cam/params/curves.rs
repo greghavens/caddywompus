@@ -1,0 +1,365 @@
+//! Curve selections are detached working copies until applied to their parameter.
+use super::*;
+use cw_cam::{
+    params::GeometryValue,
+    selection::{CurveSelection, CurveSelectionKind as Kind, CurveSelections},
+};
+type Key = u32;
+pub(super) const CLASS: &str = "cw::cam::CadContours2dParameterValue";
+const SET: &str = "cw::cam::CurveSelections";
+const SINGLE: &str = "cw::cam::CurveSelection";
+const FACE: &str = "cw::cam::FaceContourSelection";
+const CHAIN: &str = "cw::cam::ChainSelection";
+const POCKET: &str = "cw::cam::PocketSelection";
+
+#[derive(Debug)]
+struct Working(ComponentKey, RefCell<CurveSelections>);
+#[derive(Debug)]
+struct Curve {
+    list: ObjRef,
+    key: Key,
+    ty: &'static str,
+}
+fn detached(o: &ObjRef) -> BindingResult<&Working> {
+    downcast(o, "CurveSelections")
+}
+fn curve(o: &ObjRef) -> BindingResult<&Curve> {
+    downcast(o, "CurveSelection")
+}
+fn selection(list: &ObjRef, c: &CurveSelection) -> ApiValue {
+    let ty = match c.kind() {
+        Kind::FaceContour { .. } => FACE,
+        Kind::Pocket { .. } => POCKET,
+        Kind::Chain(_) => CHAIN,
+        _ => SINGLE,
+    };
+    ApiValue::Object(ObjRef::new(Curve {
+        list: list.clone(),
+        key: c.id(),
+        ty,
+    }))
+}
+impl ApiObject for Working {
+    fn object_type(&self) -> String {
+        SET.into()
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn is_valid(&self) -> bool {
+        access(Some(self.0), |_| Ok(())).is_ok()
+    }
+}
+impl ApiObject for Curve {
+    fn object_type(&self) -> String {
+        self.ty.into()
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn is_valid(&self) -> bool {
+        self.list.object().is_valid() && modify(self, |_| Ok(())).is_ok()
+    }
+    fn same_object(&self, other: &dyn ApiObject) -> bool {
+        other
+            .as_any()
+            .downcast_ref::<Self>()
+            .is_some_and(|h| h.list == self.list && h.key == self.key)
+    }
+}
+fn modify<R>(c: &Curve, f: impl FnOnce(&mut CurveSelection) -> CamResult<R>) -> BindingResult<R> {
+    let mut entries = detached(&c.list)?
+        .1
+        .try_borrow_mut()
+        .map_err(|_| invalid())?;
+    let ix = entries
+        .items()
+        .iter()
+        .position(|v| v.id() == c.key)
+        .ok_or_else(invalid)?;
+    f(entries.item_mut(ix).map_err(failure)?).map_err(failure)
+}
+
+fn geometry(o: &ObjRef) -> BindingResult<ApiValue> {
+    let c = curve(o)?;
+    let root = detached(&c.list)?.0;
+    let references = modify(c, |s| Ok(s.input_geometry().to_vec()))?;
+    access(Some(root), |d| {
+        let mut handles = vec![];
+        let keys = d.solid_body_keys();
+        for r in references {
+            let Some((path, index)) = r.path.rsplit_once('/') else {
+                continue;
+            };
+            let Some((path, _)) = path.rsplit_once('/') else {
+                continue;
+            };
+            let (Some(body), Ok(slot)) = (
+                keys.values().find(|key| {
+                    path.ends_with(&format!("/body/{}-{}", key.source(), key.ordinal()))
+                }),
+                index.parse::<u32>(),
+            ) else {
+                continue;
+            };
+            let handle = ObjRef::new(Handle(root, T::Body(*body)));
+            let object = brep::boundary::object(&handle, r.kind == EntityKind::BRepFace, slot);
+            if !handles.contains(&object) {
+                handles.push(object);
+            }
+        }
+        Ok(ApiValue::Vector(VectorValue {
+            element: "Object".into(),
+            items: handles,
+        }))
+    })
+}
+fn assign(o: &ObjRef, v: ApiValue) -> BindingResult<()> {
+    let c = curve(o)?;
+    let root = detached(&c.list)?.0;
+    let selected = product(root, |d, _, model| {
+        let mut selected = Vec::new();
+        for wrapper in items(&v)? {
+            let (owner, part, slot) = brep::boundary::reference(&wrapper)
+                .ok_or_else(|| CamError::bad_call("expected a face or edge"))?;
+            let kind = if part == "face" {
+                EntityKind::BRepFace
+            } else {
+                EntityKind::BRepEdge
+            };
+            for body in body_or_component(d, model, owner)? {
+                let r = EntityRef::new(kind, format!("{}/{part}/{slot}", body.path));
+                if !model.contains(&r) {
+                    return Err(CamError::bad_call(
+                        "the selected boundary cannot be machined",
+                    ));
+                }
+                selected.push(r);
+            }
+        }
+        Ok(selected)
+    })?;
+    modify(c, |s| s.set_input_geometry(selected))
+}
+
+pub(super) fn install(classes: &mut Vec<ClassDef>) {
+    classes.extend([
+        class(
+            CLASS,
+            Some(VALUE),
+            vec![
+                method(
+                    "getCurveSelections",
+                    vec![],
+                    "cw.cam.CurveSelections",
+                    |o, _| {
+                        let ParameterValue::Geometry(GeometryValue::Contours(current)) =
+                            current(o)?
+                        else {
+                            return Err(invalid());
+                        };
+                        access(None, |d| {
+                            Ok(ApiValue::Object(ObjRef::new(Working(
+                                d.root_component_key(),
+                                RefCell::new(current),
+                            ))))
+                        })
+                    },
+                ),
+                method(
+                    "applyCurveSelections",
+                    vec![Param::new("selections", object(SET))],
+                    "bool",
+                    |o, a| {
+                        let edits = detached(a[0].as_object().ok_or_else(invalid)?)?;
+                        if !edits.is_valid() || !o.object().is_valid() {
+                            return Err(invalid());
+                        }
+                        let curves = edits.1.borrow().clone();
+                        change(
+                            o,
+                            Edit::Value(ParameterValue::Geometry(GeometryValue::Contours(curves))),
+                        )?;
+                        Ok(ApiValue::Bool(true))
+                    },
+                ),
+            ],
+        ),
+        class(
+            SET,
+            Some(BASE),
+            vec![
+                prop("count", "int", |o| {
+                    Ok(ApiValue::Int(detached(o)?.1.borrow().count() as i64))
+                }),
+                method(
+                    "item",
+                    vec![Param::new("index", ParamType::Int)],
+                    "cw.cam.CurveSelection",
+                    |o, a| {
+                        let entries = detached(o)?.1.borrow();
+                        Ok(index_of(&a[0])
+                            .and_then(|k| entries.item(k).ok())
+                            .map_or(ApiValue::None, |item| selection(o, item)))
+                    },
+                ),
+                method(
+                    "createNewChainSelection",
+                    vec![],
+                    "cw.cam.ChainSelection",
+                    |o, _| {
+                        Ok(selection(
+                            o,
+                            detached(o)?.1.borrow_mut().create_new_chain_selection(),
+                        ))
+                    },
+                ),
+                method(
+                    "createNewFaceContourSelection",
+                    vec![],
+                    "cw.cam.FaceContourSelection",
+                    |o, _| {
+                        Ok(selection(
+                            o,
+                            detached(o)?
+                                .1
+                                .borrow_mut()
+                                .create_new_face_contour_selection(),
+                        ))
+                    },
+                ),
+                method(
+                    "createNewPocketSelection",
+                    vec![],
+                    "cw.cam.PocketSelection",
+                    |o, _| {
+                        Ok(selection(
+                            o,
+                            detached(o)?.1.borrow_mut().create_new_pocket_selection(),
+                        ))
+                    },
+                ),
+                method("clear", vec![], "bool", |o, _| {
+                    detached(o)?.1.borrow_mut().clear();
+                    Ok(ApiValue::Bool(true))
+                }),
+                method(
+                    "remove",
+                    vec![Param::new("index", ParamType::Int)],
+                    "bool",
+                    |o, a| {
+                        let ix = index_of(&a[0]).ok_or_else(invalid)?;
+                        detached(o)?.1.borrow_mut().remove(ix).map_err(failure)?;
+                        Ok(ApiValue::Bool(true))
+                    },
+                ),
+                method(
+                    "removeByObject",
+                    vec![Param::new("selection", object(SINGLE))],
+                    "bool",
+                    |o, a| {
+                        let c = curve(a[0].as_object().ok_or_else(invalid)?)?;
+                        if !c.list.same(o) {
+                            return Err(invalid());
+                        }
+                        detached(o)?
+                            .1
+                            .borrow_mut()
+                            .remove_by_object(c.key)
+                            .map_err(failure)?;
+                        Ok(ApiValue::Bool(true))
+                    },
+                ),
+            ],
+        ),
+        class(
+            SINGLE,
+            Some(BASE),
+            vec![prop_rw(
+                "inputGeometry",
+                "object[]",
+                geometry,
+                ParamType::Any,
+                assign,
+            )],
+        ),
+        class(POCKET, Some(SINGLE), vec![]),
+        class(
+            CHAIN,
+            Some(SINGLE),
+            vec![
+                prop_rw(
+                    "isOpen",
+                    "bool",
+                    |o| {
+                        modify(curve(o)?, |s| {
+                            let Kind::Chain(c) = s.kind() else {
+                                unreachable!()
+                            };
+                            Ok(ApiValue::Bool(c.is_open))
+                        })
+                    },
+                    ParamType::Bool,
+                    |o, v| {
+                        modify(curve(o)?, |s| {
+                            let Kind::Chain(c) = s.kind_mut() else {
+                                unreachable!()
+                            };
+                            c.is_open = v.as_bool();
+                            Ok(())
+                        })
+                    },
+                ),
+                prop_rw(
+                    "isReverted",
+                    "bool",
+                    |o| {
+                        modify(curve(o)?, |s| {
+                            let Kind::Chain(c) = s.kind() else {
+                                unreachable!()
+                            };
+                            Ok(ApiValue::Bool(c.is_reverted))
+                        })
+                    },
+                    ParamType::Bool,
+                    |o, v| {
+                        modify(curve(o)?, |s| {
+                            let Kind::Chain(c) = s.kind_mut() else {
+                                unreachable!()
+                            };
+                            c.is_reverted = v.as_bool();
+                            Ok(())
+                        })
+                    },
+                ),
+            ],
+        ),
+        class(
+            FACE,
+            Some(SINGLE),
+            vec![prop_rw(
+                "loopType",
+                "int",
+                |o| {
+                    modify(curve(o)?, |s| {
+                        let Kind::FaceContour { loop_type, .. } = s.kind() else {
+                            unreachable!()
+                        };
+                        Ok(int_value(loop_type.value()))
+                    })
+                },
+                ParamType::Int,
+                |o, v| {
+                    modify(curve(o)?, |s| {
+                        let Kind::FaceContour { loop_type, .. } = s.kind_mut() else {
+                            unreachable!()
+                        };
+                        *loop_type = cw_cam::enums::LoopTypes::from_value(to_i32(&v))
+                            .ok_or_else(|| CamError::bad_call("invalid loop filter"))?;
+                        Ok(())
+                    })
+                },
+            )],
+        ),
+    ]);
+}

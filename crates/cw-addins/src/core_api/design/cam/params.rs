@@ -1,4 +1,5 @@
 //! Script views share parameters with their input or document operation.
+mod curves;
 use super::*;
 use cw_cam::params::{CamParameter, CamParameters, EditContext, ParameterKind, ParameterValue};
 
@@ -117,6 +118,7 @@ fn value_object(o: &ObjRef) -> BindingResult<ApiValue> {
         ParameterKind::Boolean => SWITCH,
         ParameterKind::Choice(_) => CHOICE,
         ParameterKind::String => TEXT,
+        ParameterKind::CadContours2d => curves::CLASS,
         _ => VALUE,
     })?;
     let v = view(o)?;
@@ -160,6 +162,7 @@ fn set(o: &ObjRef, v: ApiValue) -> BindingResult<()> {
 }
 
 pub(super) fn install(classes: &mut Vec<ClassDef>) {
+    curves::install(classes);
     classes.extend([
         class(
             LIST,

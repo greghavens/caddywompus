@@ -717,6 +717,12 @@ impl CamParameters {
         ctx: EditContext<'_>,
     ) -> CamResult<()> {
         let i = self.index_of(name)?;
+        if let ParameterValue::Geometry(g) = value {
+            if ctx.owner_protected || !self.items[i].is_editable() {
+                return Err(CamError::bad_call("the geometry selection is read-only"));
+            }
+            return self.apply_geometry(name, g);
+        }
         let expression = match (&self.items[i].def.kind, value) {
             (ParameterKind::Boolean, ParameterValue::Boolean(b)) => b.to_string(),
             (ParameterKind::Integer, ParameterValue::Integer(v)) => v.to_string(),

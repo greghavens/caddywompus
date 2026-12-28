@@ -147,6 +147,31 @@ assert abs(job.parameters.itemByName("stepover").value.value-.2)<1e-9
 assert cam.generateAllToolpaths(False).numberOfCompleted == 1 and job.hasToolpath
 applied.expression="tool_diameter/4"
 assert not job.isToolpathValid and abs(applied.value.value-.15)<1e-9
+solid=extrude.bodies.item(0)
+assert solid.faces.count==6 and solid.edges.count==12
+roof=max(solid.faces,key=lambda f:f.boundingBox.minPoint.z)
+assert roof.edges.count==4 and roof.body==solid
+boundary=setup.operations.createInput("pocket2d")
+path=cw.cam.CadContours2dParameterValue.cast(boundary.parameters.itemByName("contours").value)
+work=path.getCurveSelections()
+pick=work.createNewPocketSelection()
+pick.inputGeometry=[roof]
+assert work.count==1 and path.getCurveSelections().count==0
+path.applyCurveSelections(work)
+assert path.getCurveSelections().item(0).inputGeometry[0]==roof
+work.clear()
+assert not pick.isValid and path.getCurveSelections().count==1
+rough=setup.operations.add(boundary)
+assert cam.generateToolpath(rough).isGenerationCompleted and rough.isToolpathValid
+profile=setup.operations.createInput("contour2d")
+outline=profile.parameters.itemByName("contours").value
+curves=outline.getCurveSelections()
+chain=curves.createNewChainSelection()
+chain.inputGeometry=[e for e in roof.edges]
+assert len(chain.inputGeometry)==4
+outline.applyCurveSelections(curves)
+cut=setup.operations.add(profile)
+assert cam.generateToolpath(cut).isGenerationCompleted and cut.isToolpathValid
 planes = root.constructionPlanes
 pi = planes.createInput()
 assert pi.setByOffset(root.xYConstructionPlane, cw.core.ValueInput.createByString('30 mm'))

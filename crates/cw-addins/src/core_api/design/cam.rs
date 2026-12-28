@@ -462,6 +462,9 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
         FloatParameterValueTypes,
         "cw::cam::FloatParameterValueTypes"
     );
+    use cw_cam::enums::{LoopTypes, SideTypes};
+    enum_api!(classes, LoopTypes, "cw::cam::LoopTypes");
+    enum_api!(classes, SideTypes, "cw::cam::SideTypes");
     params::install(classes);
     enum_api!(classes, OperationTypes, "cw::cam::OperationTypes");
     use cw_cam::enums::{AutomaticGenerationModes, OperationStates, SetupStockModes};
