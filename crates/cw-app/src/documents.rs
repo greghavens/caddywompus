@@ -18,6 +18,10 @@
 
 use std::path::{Path, PathBuf};
 
+use cw_cam::{
+    document::CamDocument,
+    model::{DesignModel, InMemoryModel},
+};
 use cw_design::{Design, Document};
 
 use crate::camera::{Camera, SceneOrientation};
@@ -117,6 +121,7 @@ pub struct OpenDocument {
     id: DocId,
     /// The design and its file.
     pub doc: Document,
+    manufacturing: Option<Box<(CamDocument, InMemoryModel)>>,
     name: String,
     creation_id: String,
     /// The active workspace of this document.
@@ -170,6 +175,7 @@ impl OpenDocument {
         Self {
             id,
             doc,
+            manufacturing: None,
             name,
             creation_id,
             workspace: DEFAULT_WORKSPACE.to_owned(),
@@ -217,6 +223,29 @@ impl OpenDocument {
     /// The design, for editing.
     pub const fn design_mut(&mut self) -> &mut Design {
         self.doc.design_mut()
+    }
+
+    /// The manufacturing product of this document and the current setup geometry.
+    /// Build the placed geometry on first use and refresh it after a design
+    /// transaction, including rollback, undo and redo.
+    ///
+    /// # Errors
+    /// A selected component or assembly placement cannot be evaluated.
+    pub fn manufacturing(&mut self) -> cw_design::DesignResult<(&mut CamDocument, &InMemoryModel)> {
+        let design = self.doc.design();
+        if let Some(product) = &mut self.manufacturing {
+            if product.1.revision() != design.state_revision() {
+                product.1 = InMemoryModel::from_design(design)?;
+                product.0.check_validity(&product.1);
+            }
+        } else {
+            self.manufacturing = Some(Box::new((
+                CamDocument::new(),
+                InMemoryModel::from_design(design)?,
+            )));
+        }
+        let (cam, model) = self.manufacturing.as_deref_mut().expect("initialised");
+        Ok((cam, model))
     }
 
     /// Whether the design changed since it was last saved or opened.
@@ -810,6 +839,73 @@ mod tests {
         assert!(docs.item(2).is_err());
         assert_eq!(docs.get(a).unwrap().workspace, DEFAULT_WORKSPACE);
         let _ = Entity::Occurrence;
+    }
+
+    #[test]
+    fn manufacturing_selections_follow_design_history_and_document_activation() {
+        use cw_cam::{enums::OperationTypes, model::EntityKind, params::GeometryValue};
+        use cw_design::geometry::{PrimitiveShape, SketchPlane};
+        let mut design = Design::new_parametric();
+        let block = design
+            .add_primitive(
+                PrimitiveShape::Box,
+                SketchPlane::XY,
+                &["3 cm", "4 cm", "2 cm"],
+                3,
+            )
+            .unwrap();
+        let length = design.entry_parameters(block)[0];
+        let mut docs = Documents::new();
+        let first = docs.add(design);
+        let doc = docs.active_mut().unwrap();
+        let (cam, model) = doc.manufacturing().unwrap();
+        let mut input = cam.create_setup_input(OperationTypes::MillingOperation);
+        input.models = model
+            .entities_of_kind(EntityKind::BRepBody)
+            .cloned()
+            .collect();
+        assert_eq!(input.models.len(), 1);
+        let setup = cam.add_setup(input).unwrap();
+        let top = model
+            .entities_of_kind(EntityKind::BRepFace)
+            .find(|id| model.planar_normal(id).is_some_and(|n| n.z > 0.99))
+            .unwrap()
+            .clone();
+        let mut op = cam.create_operation_input("pocket2d").unwrap();
+        let GeometryValue::Contours(curves) = op.parameters.geometry_mut("contours").unwrap()
+        else {
+            panic!()
+        };
+        curves
+            .create_new_face_contour_selection()
+            .set_input_geometry(vec![top])
+            .unwrap();
+        let id = cam.add_operation(setup, op, model).unwrap();
+        cam.generate_toolpath(&[id], model).unwrap();
+        assert!(cam.is_toolpath_valid(id));
+        let distance = cam.toolpath(id).unwrap().feed_distance();
+        doc.design_mut().set_parameter_value(length, 5.).unwrap();
+        let (cam, model) = doc.manufacturing().unwrap();
+        assert!(!cam.is_toolpath_valid(id));
+        cam.generate_toolpath(&[id], model).unwrap();
+        assert!(cam.toolpath(id).unwrap().feed_distance() > distance);
+        docs.add(Design::new_parametric());
+        assert!(
+            docs.active_mut()
+                .unwrap()
+                .manufacturing()
+                .unwrap()
+                .0
+                .setups()
+                .is_empty()
+        );
+        docs.activate(first).unwrap();
+        let doc = docs.active_mut().unwrap();
+        assert!(doc.design_mut().undo().unwrap());
+        let (cam, model) = doc.manufacturing().unwrap();
+        assert!(!cam.is_toolpath_valid(id));
+        cam.generate_toolpath(&[id], model).unwrap();
+        assert!((cam.toolpath(id).unwrap().feed_distance() - distance).abs() < 1e-8);
     }
 
     #[test]
