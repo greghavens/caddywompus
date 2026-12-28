@@ -1,5 +1,6 @@
 //! Flange feature inputs, document-backed definitions and their model parameters.
 use super::*;
+mod relief;
 use cw_design::geometry::FeatureGeometry as Spec;
 use cw_design::sheet_metal::{ContourSize, EdgeSpan, SheetSection, SheetSide, WallPlacement};
 use std::cell::Cell;
@@ -126,6 +127,7 @@ struct Draft {
     second: RefCell<Option<ValueInput>>,
     angle: RefCell<Option<ValueInput>>,
     radius: Rc<RefCell<DraftRadius>>,
+    relief: Rc<RefCell<relief::Settings>>,
     placement: Cell<WallPlacement>,
     edges: Rc<EdgeList>,
 }
@@ -174,6 +176,7 @@ fn create(o: &ObjRef, args: &[ApiValue], kind: Kind) -> BindingResult<ApiValue> 
             second: RefCell::new(None),
             angle: RefCell::new(None),
             radius: Rc::default(),
+            relief: Rc::default(),
             placement: Cell::new(WallPlacement::default()),
             edges,
         }))
@@ -184,9 +187,10 @@ fn add(o: &ObjRef, args: &[ApiValue]) -> BindingResult<ApiValue> {
     let r = draft(args[0].as_object().ok_or_else(invalid)?)?;
     let radius = r.radius.borrow();
     let local = radius.value.as_ref().filter(|_| radius.active).map(text);
+    let relief = r.relief.borrow().expressions();
     let overrides = cw_design::sheet_metal::FlangeOverrides {
         bend_radius: local.as_deref(),
-        ..Default::default()
+        bend_relief: relief.as_ref().map(relief::Settings::parameters),
     };
     let profile = if r.kind == Kind::Edge {
         None
@@ -833,15 +837,22 @@ struct DraftRadius {
     active: bool,
     value: Option<ValueInput>,
 }
-enum Radius {
-    Draft(Rc<RefCell<DraftRadius>>),
+enum View<S> {
+    Draft(Rc<RefCell<S>>),
     Live(Definition),
 }
+type Radius = View<DraftRadius>;
 const OVERRIDE: &str = "cw::fusion::BendRadiusOverride";
 const LOCAL: &str = "BendRadiusOverride";
-impl ApiObject for Radius {
+trait LocalRule {
+    const TYPE: &'static str;
+}
+impl LocalRule for DraftRadius {
+    const TYPE: &'static str = OVERRIDE;
+}
+impl<S: LocalRule + 'static> ApiObject for View<S> {
     fn object_type(&self) -> String {
-        OVERRIDE.into()
+        S::TYPE.into()
     }
     fn as_any(&self) -> &dyn Any {
         self
@@ -951,6 +962,7 @@ fn radius_class() -> ClassDef {
 fn edge_fields() -> Vec<MemberDef> {
     vec![
         radius_member(),
+        relief::property(),
         prop("edgeDefinitions", "cw.fusion.FlangeEdgeDefinitions", |o| {
             Ok(wrapped(Rows(draft(o)?.edges.clone())))
         }),
@@ -1226,6 +1238,7 @@ fn placement(o: &ObjRef) -> BindingResult<WallPlacement> {
 fn wall_fields() -> Vec<MemberDef> {
     vec![
         radius_member(),
+        relief::property(),
         prop("angle", DISTANCE, |o| parameter(o, "BendAngle")),
         prop("distance", DISTANCE, |o| parameter(o, "Height")),
         prop(
@@ -1272,6 +1285,7 @@ pub(super) fn classes() -> Vec<ClassDef> {
         collection_class(),
         feature_class(),
         radius_class(),
+        relief::definition(),
         class(INPUT, Some(BASE), vec![]),
         class(DEFINITION, Some(BASE), vec![]),
         class(BASE_INPUT, Some(INPUT), profile_fields(false)),
@@ -1433,6 +1447,26 @@ mod tests {
         );
         let wall_input = call(&list, "createEdgeFlangeInput", &[edge.clone(), real(2.)]);
         let walls = handle(wall_input.clone());
+        let relief = member(&walls, "bendReliefOverride");
+        assert!(get(&relief, "isTemporary").as_bool());
+        assert!(!get(&relief, "isOverridden").as_bool());
+        assert!(
+            schema
+                .call(&relief, "setOverride", &[ApiValue::Int(2)])
+                .is_err()
+        );
+        assert!(!get(&relief, "isOverridden").as_bool());
+        assert!(
+            call(
+                &relief,
+                "setOverride",
+                &[ApiValue::Int(2), real(0.1), real(0.25), real(0.05)]
+            )
+            .as_bool()
+        );
+        schema.set(&relief, "shape", ApiValue::Int(1)).unwrap();
+        assert!(get(&relief, "widthValue").as_object().is_some());
+        schema.set(&relief, "shape", ApiValue::Int(2)).unwrap();
         let local = member(&walls, "bendRadiusOverride");
         assert!(get(&local, "isTemporary").as_bool());
         schema.set(&local, "bendRadiusValue", real(0.3)).unwrap();
@@ -1457,6 +1491,10 @@ mod tests {
         schema.set(&narrow, "widthValue", real(1.5)).unwrap();
         let joined = add(wall_input);
         let def = member(&joined, "definition");
+        let cut = member(&def, "bendReliefOverride");
+        assert_eq!(get(&cut, "shape").as_int(), 2);
+        assert!((get(&member(&cut, "width"), "value").as_float() - 0.1).abs() < 1e-8);
+        assert!(schema.set(&cut, "depthValue", real(0.1)).is_err());
         let actual = member(&def, "bendRadiusOverride");
         assert!(!get(&actual, "isTemporary").as_bool());
         assert!(get(&actual, "isOverridden").as_bool());
@@ -1466,12 +1504,26 @@ mod tests {
         assert!(schema.call(&actual, "clearOverride", &[]).is_err());
         let key = live(&def).unwrap().1;
         doc.lock().unwrap().design_mut().roll_to(key, true).unwrap();
+        assert!(
+            schema
+                .call(
+                    &cut,
+                    "setOverride",
+                    &[ApiValue::Int(2), real(1.), real(0.1), real(0.)]
+                )
+                .is_err()
+        );
+        assert_eq!(get(&cut, "shape").as_int(), 2);
+        schema.set(&cut, "shape", ApiValue::Int(0)).unwrap();
+        assert_eq!(get(&cut, "shape").as_int(), 0);
         assert!(call(&actual, "clearOverride", &[]).as_bool());
         assert!(!get(&actual, "isOverridden").as_bool());
         assert!(get(&actual, "bendRadius").as_object().is_none());
         assert!(call(&actual, "setOverride", &[real(0.25)]).as_bool());
         doc.lock().unwrap().design_mut().move_to_end().unwrap();
         assert!((get(&member(&actual, "bendRadius"), "value").as_float() - 0.25).abs() < 1e-8);
+        assert_eq!(get(&cut, "shape").as_int(), 0);
+        assert!((get(&member(&cut, "depth"), "value").as_float() - 0.25).abs() < 1e-8);
         let placed = member(&def, "edgeDefinitions");
         let result = handle(call(&placed, "item", &[ApiValue::Int(0)]));
         assert!(!get(&result, "isTemporary").as_bool());
