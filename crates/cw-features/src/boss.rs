@@ -270,9 +270,10 @@ impl BossFeatureInput {
                         target,
                         origin + dir * height,
                         dir,
-                        major * 0.5,
-                        hole * 0.5,
+                        shoulder,
+                        pilot,
                         run,
+                        pilot - run * side.draft.pilot.tan(),
                     ));
                 }
                 if let Some(f) = features
@@ -293,11 +294,14 @@ impl BossFeatureInput {
             return Err(Invalid("a boss needs at least one side"));
         }
         // Complete the prismatic cuts before replacing the annular shoulders.
-        for (id, center, dir, outer, inner, run) in tapers {
-            taper(&mut results[id], center, dir, outer, inner, run)?;
-        }
         for (id, p, d, near, far, side) in drafts {
             side.apply_draft(&mut results[id], p, d, near, far)?;
+        }
+        for (id, center, dir, outer, inner, run, tip) in tapers {
+            taper(&mut results[id], center, dir, outer, inner, run, tip)?;
+        }
+        if results.iter().any(|shape| !shape.validate().is_empty()) {
+            return Err(Invalid("boss topology is invalid"));
         }
         participants.swap_with_slice(&mut results);
         Ok(features)
@@ -465,6 +469,7 @@ fn taper(
     outer: f64,
     inner: f64,
     run: f64,
+    tip: f64,
 ) -> Result<(), FeatureError> {
     use cw_geom::{Cone, Curve3D, Surface};
     let mut topo = body.topology().clone();
@@ -507,10 +512,16 @@ fn taper(
     circle
         .set_center(center + dir * run)
         .map_err(|_| Invalid("invalid countersink center"))?;
+    circle
+        .set_radius(tip)
+        .map_err(|_| Invalid("invalid countersink tip radius"))?;
     let vertex = &mut parts.vertices[edge.start.index() as usize];
-    vertex.point += dir * run;
+    let radial = (vertex.point - center)
+        .try_normalized()
+        .ok_or(Invalid("missing pilot seam"))?;
+    vertex.point = center + dir * run + radial * tip;
     parts.faces[face].surface = Surface::Cone(
-        Cone::create(center, dir, outer, ((inner - outer) / run).atan())
+        Cone::create(center, dir, outer, ((tip - outer) / run).atan())
             .map_err(|_| Invalid("invalid countersink cone"))?,
     );
     parts.faces[face].reversed = true;
