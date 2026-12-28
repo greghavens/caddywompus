@@ -36,6 +36,7 @@ use cw_zip::layout::ArchiveBuilder;
 use cw_zip::write::WriterOptions;
 
 use crate::error::{ErrorCode, SimError};
+mod native;
 
 /// The blob extension of a mesh fragment (§7.2).
 pub const MESH_FRAGMENT_BLOB_EXTENSION: &str = ".msh_frag";

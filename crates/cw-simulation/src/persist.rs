@@ -83,13 +83,13 @@ const FORMAT_VERSION: u32 = 4;
 const OLDEST_FORMAT_VERSION: u32 = 1;
 
 /// Builds the error a corrupt stream fails with (code 1).
-fn corrupt(message: impl Into<String>) -> SimError {
+pub(crate) fn corrupt(message: impl Into<String>) -> SimError {
     SimError::new(ErrorCode::Unexpected, message)
 }
 
 /// The stream writer: every integer is little-endian, every string is a
 /// `u32` byte length followed by the UTF-8 bytes.
-struct Writer {
+pub(crate) struct Writer {
     buf: Vec<u8>,
 }
 
@@ -98,15 +98,15 @@ impl Writer {
         Self { buf: Vec::new() }
     }
 
-    fn bytes(&mut self, b: &[u8]) {
+    pub(crate) fn bytes(&mut self, b: &[u8]) {
         self.buf.extend_from_slice(b);
     }
 
-    fn u32(&mut self, v: u32) {
+    pub(crate) fn u32(&mut self, v: u32) {
         self.buf.extend_from_slice(&v.to_le_bytes());
     }
 
-    fn u64(&mut self, v: u64) {
+    pub(crate) fn u64(&mut self, v: u64) {
         self.buf.extend_from_slice(&v.to_le_bytes());
     }
 
@@ -114,15 +114,15 @@ impl Writer {
         self.buf.extend_from_slice(&v.to_le_bytes());
     }
 
-    fn f64(&mut self, v: f64) {
+    pub(crate) fn f64(&mut self, v: f64) {
         self.buf.extend_from_slice(&v.to_le_bytes());
     }
 
-    fn boolean(&mut self, v: bool) {
+    pub(crate) fn boolean(&mut self, v: bool) {
         self.buf.push(u8::from(v));
     }
 
-    fn str(&mut self, s: &str) {
+    pub(crate) fn str(&mut self, s: &str) {
         self.u32(s.len() as u32);
         self.bytes(s.as_bytes());
     }
@@ -149,14 +149,14 @@ impl Writer {
         }
     }
 
-    fn opt_str(&mut self, v: Option<&str>) {
+    pub(crate) fn opt_str(&mut self, v: Option<&str>) {
         self.boolean(v.is_some());
         if let Some(s) = v {
             self.str(s);
         }
     }
 
-    fn vec3(&mut self, v: Vector3) {
+    pub(crate) fn vec3(&mut self, v: Vector3) {
         self.f64(v.x);
         self.f64(v.y);
         self.f64(v.z);
@@ -208,7 +208,7 @@ impl Writer {
 }
 
 /// The stream reader; every read past the end fails with a code-1 error.
-struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     data: &'a [u8],
     pos: usize,
     /// The format version of the stream (set once the header is read).
@@ -224,7 +224,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn take(&mut self, n: usize) -> Result<&'a [u8], SimError> {
+    pub(crate) fn take(&mut self, n: usize) -> Result<&'a [u8], SimError> {
         let end = self
             .pos
             .checked_add(n)
@@ -237,11 +237,11 @@ impl<'a> Reader<'a> {
         Ok(slice)
     }
 
-    fn u32(&mut self) -> Result<u32, SimError> {
+    pub(crate) fn u32(&mut self) -> Result<u32, SimError> {
         Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
     }
 
-    fn u64(&mut self) -> Result<u64, SimError> {
+    pub(crate) fn u64(&mut self) -> Result<u64, SimError> {
         Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
     }
 
@@ -249,15 +249,15 @@ impl<'a> Reader<'a> {
         Ok(i32::from_le_bytes(self.take(4)?.try_into().unwrap()))
     }
 
-    fn f64(&mut self) -> Result<f64, SimError> {
+    pub(crate) fn f64(&mut self) -> Result<f64, SimError> {
         Ok(f64::from_le_bytes(self.take(8)?.try_into().unwrap()))
     }
 
-    fn boolean(&mut self) -> Result<bool, SimError> {
+    pub(crate) fn boolean(&mut self) -> Result<bool, SimError> {
         Ok(self.take(1)?[0] != 0)
     }
 
-    fn str(&mut self) -> Result<String, SimError> {
+    pub(crate) fn str(&mut self) -> Result<String, SimError> {
         let len = self.u32()? as usize;
         let bytes = self.take(len)?;
         String::from_utf8(bytes.to_vec())
@@ -288,7 +288,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn opt_str(&mut self) -> Result<Option<String>, SimError> {
+    pub(crate) fn opt_str(&mut self) -> Result<Option<String>, SimError> {
         if self.boolean()? {
             Ok(Some(self.str()?))
         } else {
@@ -296,7 +296,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn vec3(&mut self) -> Result<Vector3, SimError> {
+    pub(crate) fn vec3(&mut self) -> Result<Vector3, SimError> {
         Ok(Vector3 {
             x: self.f64()?,
             y: self.f64()?,
@@ -357,6 +357,42 @@ impl<'a> Reader<'a> {
         let v = self.i32()?;
         from_api(v).ok_or_else(|| corrupt(format!("the stream holds an invalid {name} value")))
     }
+}
+
+/// Save study setups together with embedded mesh and field data for a local design.
+///
+/// # Errors
+/// A study is configured to store results externally.
+pub fn save_product(sims: &Simulations) -> Result<Vec<u8>, SimError> {
+    let mut w = Writer::new();
+    w.bytes(b"CWSR1");
+    let setup = save(sims);
+    w.u64(setup.len() as u64);
+    w.bytes(&setup);
+    for s in &sims.studies {
+        s.mesh_db().write_product(&mut w)?;
+    }
+    Ok(w.into_inner())
+}
+
+/// Restore local studies with their result fields and embedded mesh fragments.
+///
+/// # Errors
+/// Incomplete, corrupt or incompatible study and result data.
+pub fn load_product(data: &[u8]) -> Result<Simulations, SimError> {
+    let mut r = Reader::new(data);
+    if r.take(5)? != b"CWSR1" {
+        return Err(corrupt("wrong study product header"));
+    }
+    let len = usize::try_from(r.u64()?).map_err(|_| corrupt("study section size overflow"))?;
+    let mut sims = load(r.take(len)?)?;
+    for s in &mut sims.studies {
+        *s.mesh_db_mut() = MeshDb::read_product(&mut r)?;
+    }
+    if r.pos != data.len() {
+        return Err(corrupt("trailing study result bytes"));
+    }
+    Ok(sims)
 }
 
 /// The `EntityKind` discriminants the format stores (the enum order).

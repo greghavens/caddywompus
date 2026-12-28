@@ -268,6 +268,21 @@ mod tests {
         assert!(task.is_succeeded(), "{}", task.errors());
         let study = view.item(&reopened, idx).unwrap();
         assert!(!study.mesh_db().fields().is_empty());
+        let bytes = crate::persist::save_product(&reopened).unwrap();
+        let mut copy = crate::persist::load_product(&bytes).unwrap();
+        copy.attach_design(vec![block("bar", 0.)]).unwrap();
+        let restored = view.item(&copy, idx).unwrap();
+        assert_eq!(restored.mesh_db().fields(), study.mesh_db().fields());
+        assert_eq!(crate::persist::save_product(&copy).unwrap(), bytes);
+        assert!(crate::persist::load_product(&bytes[..bytes.len() - 1]).is_err());
+        assert!(
+            !restored
+                .mesh_db()
+                .clone()
+                .read_mesh_fragment_blob(1)
+                .unwrap()
+                .is_empty()
+        );
         reopened.attach_design(vec![block("bar", 3.)]).unwrap();
         let study = view.item(&reopened, idx).unwrap();
         assert_eq!(
