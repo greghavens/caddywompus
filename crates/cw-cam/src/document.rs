@@ -427,6 +427,25 @@ pub fn nc_program_parameter_defs() -> Vec<ParameterDef> {
 }
 
 fn apply_tool_parameters(p: &mut CamParameters, tool: &Tool, preset_id: Option<&str>) {
+    apply_cutter(p, tool);
+    let preset = match preset_id {
+        Some(id) => tool.preset_by_id(id),
+        None => tool.default_preset(),
+    };
+    if let Some(pr) = preset {
+        apply_feeds(p, pr);
+    }
+}
+
+fn apply_feeds(p: &mut CamParameters, pr: &crate::tool::ToolPreset) {
+    let ctx = EditContext::default();
+    let g = crate::sim::format::format_g17;
+    let _ = p.set_expression("tool_feedCutting", &g(pr.cutting_feed), ctx);
+    let _ = p.set_expression("tool_feedPlunge", &g(pr.plunge_feed), ctx);
+    let _ = p.set_expression("tool_spindleSpeed", &g(pr.spindle_speed), ctx);
+}
+
+fn apply_cutter(p: &mut CamParameters, tool: &Tool) {
     let ctx = EditContext::default();
     let mm = |cm: f64| format!("{}mm", crate::sim::format::format_g17(cm * 10.0));
     let _ = p.set_expression("tool_diameter", &mm(tool.geometry.cutter_diameter), ctx);
@@ -436,16 +455,53 @@ fn apply_tool_parameters(p: &mut CamParameters, tool: &Tool, preset_id: Option<&
     if p.item_by_name("threadPitch").is_some() {
         let _ = p.set_expression("threadPitch", &mm(tool.geometry.thread_pitch), ctx);
     }
-    let preset = match preset_id {
-        Some(id) => tool.preset_by_id(id),
-        None => tool.default_preset(),
-    };
-    if let Some(pr) = preset {
-        let g = crate::sim::format::format_g17;
-        let _ = p.set_expression("tool_feedCutting", &g(pr.cutting_feed), ctx);
-        let _ = p.set_expression("tool_feedPlunge", &g(pr.plunge_feed), ctx);
-        let _ = p.set_expression("tool_spindleSpeed", &g(pr.spindle_speed), ctx);
+}
+
+/// Parameter views use the same units and feed conversions as operation assignment.
+#[must_use]
+pub fn cutter_parameters(tool: &Tool) -> CamParameters {
+    let mut defs = vec![
+        ParameterDef::length("tool_diameter", "Tool diameter", "0"),
+        ParameterDef::length("tool_cornerRadius", "Corner radius", "0"),
+        ParameterDef::length("threadPitch", "Thread pitch", "0"),
+        ParameterDef::integer("tool_number", "Tool number", tool.number),
+        ParameterDef::string("tool_description", "Description", &tool.description),
+        ParameterDef::string("tool_vendor", "Vendor", &tool.vendor),
+    ];
+    let mm = |cm: f64| crate::sim::format::format_g17(cm * 10.);
+    let geom = &tool.geometry;
+    for (name, label, value) in [
+        ("tool_fluteLength", "Flute length", geom.flute_length),
+        (
+            "tool_shoulderLength",
+            "Shoulder length",
+            geom.shoulder_length,
+        ),
+        ("tool_overallLength", "Overall length", geom.overall_length),
+        ("tool_shaftDiameter", "Shaft diameter", geom.shaft_diameter),
+    ] {
+        defs.push(ParameterDef::length(name, label, &mm(value)));
     }
+    let mut params = CamParameters::new("tool", defs, None);
+    apply_cutter(&mut params, tool);
+    params
+}
+
+/// Feed and speed controls for an individual cutting preset.
+#[must_use]
+pub fn preset_parameters(preset: &crate::tool::ToolPreset) -> CamParameters {
+    let defs = operation_parameter_defs()
+        .into_iter()
+        .filter(|d| {
+            matches!(
+                d.name.as_str(),
+                "tool_feedCutting" | "tool_feedPlunge" | "tool_spindleSpeed"
+            )
+        })
+        .collect();
+    let mut p = CamParameters::new("preset", defs, None);
+    apply_feeds(&mut p, preset);
+    p
 }
 
 /// The CAM product of one document.
@@ -1551,12 +1607,11 @@ impl CamDocument {
                 {
                     op.tool_preset_id = None;
                 }
-                let preset = if feeds {
-                    op.tool_preset_id.as_deref()
+                if feeds {
+                    apply_tool_parameters(&mut op.parameters, &tool, op.tool_preset_id.as_deref());
                 } else {
-                    Some("")
-                };
-                apply_tool_parameters(&mut op.parameters, &tool, preset);
+                    apply_cutter(&mut op.parameters, &tool);
+                }
                 op.tool = Some(tool.clone());
             }
             if reference {
