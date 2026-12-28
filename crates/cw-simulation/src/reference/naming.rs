@@ -232,6 +232,9 @@ fn remap(old: &[Entry], new: &mut [Entry]) {
                 .or_default()
                 .push(e.absolute);
         }
+        for values in sets.values_mut() {
+            values.sort_unstable();
+        }
         sets
     };
     let before = groups(old);
@@ -240,37 +243,40 @@ fn remap(old: &[Entry], new: &mut [Entry]) {
         .iter()
         .map(|(k, v)| (k, v.len()))
         .eq(after.iter().map(|(k, v)| (k, v.len())));
-    let key = |e: &Entry| {
+    let tied = |k| {
+        before.get(&k).is_some_and(|v| v.len() > 1) || after.get(&k).is_some_and(|v| v.len() > 1)
+    };
+    let eligible = |e: &Entry| {
         let k = (e.kind, e.incidence);
-        if before.get(&k).is_some_and(|v| v.len() > 1) || after.get(&k).is_some_and(|v| v.len() > 1)
-        {
-            return (before.get(&k) == after.get(&k)).then_some((
+        !tied(k) || before.get(&k) == after.get(&k)
+    };
+    // Count every candidate, even ineligible ones. Filtering first could
+    // turn two coincident entities into an apparently unique match.
+    let key = |e: &Entry| {
+        if !intact {
+            (e.kind, None, Some(e.absolute))
+        } else {
+            (
                 e.kind,
                 Some(e.incidence),
-                Some(e.absolute),
-            ));
+                tied((e.kind, e.incidence)).then_some(e.absolute),
+            )
         }
-        Some(if intact {
-            (e.kind, Some(e.incidence), None)
-        } else {
-            (e.kind, None, Some(e.absolute))
-        })
     };
     let mut matches = BTreeMap::new();
     for e in old {
-        if let Some(k) = key(e) {
-            matches
-                .entry(k)
-                .and_modify(|id| *id = None)
-                .or_insert(Some(e.id));
-        }
+        matches
+            .entry(key(e))
+            .and_modify(|id| *id = None)
+            .or_insert(eligible(e).then_some(e.id));
     }
     let mut seen = BTreeMap::new();
-    for k in new.iter().filter_map(key) {
+    for k in new.iter().map(key) {
         *seen.entry(k).or_insert(0usize) += 1;
     }
     for e in new {
-        if let Some(k) = key(e)
+        let k = key(e);
+        if eligible(e)
             && seen[&k] == 1
             && let Some(Some(id)) = matches.get(&k)
         {
@@ -361,6 +367,28 @@ mod tests {
         let mut stationary = [face(0, 10), face(0, 20)];
         remap(&original, &mut stationary);
         assert_eq!(stationary.map(|e| e.id), [1, 2]);
+        let mut reordered = [face(0, 20), face(0, 10)];
+        remap(&original, &mut reordered);
+        assert_eq!(reordered.map(|e| e.id), [2, 1]);
+        // Deleting one sibling and moving another into its position
+        // cannot be distinguished from a deletion alone.
+        let mut reduced = [face(0, 20)];
+        remap(&original, &mut reduced);
+        assert_eq!(reduced[0].id, 0);
+        let mut coincident = face(3, 10);
+        coincident.incidence = 8;
+        let mut lone = face(0, 10);
+        lone.incidence = 9;
+        let mut single = [lone];
+        let mut many = [face(1, 10), face(2, 20), coincident];
+        remap(&many, &mut single);
+        assert_eq!(single[0].id, 0);
+        single[0].id = 4;
+        for e in &mut many {
+            e.id = 0;
+        }
+        remap(&single, &mut many);
+        assert_eq!(many.map(|e| e.id), [0, 0, 0]);
         let mut ambiguous = [face(0, 10), face(0, 10)];
         remap(&[face(1, 10), face(2, 10)], &mut ambiguous);
         assert_eq!(ambiguous.map(|e| e.id), [0, 0]);
