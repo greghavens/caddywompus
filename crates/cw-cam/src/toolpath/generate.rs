@@ -882,9 +882,13 @@ mod tests {
         let mut previous = tp.start;
         let mut cut = [false; 2];
         for m in tp.moves {
-            let [x, _, z] = m.target;
+            let [x, y, z] = m.target;
             if z < 0. {
-                assert!(x <= 2.5 + 1e-8 || x >= 5.5 - 1e-8, "{x}");
+                // The tool can reach into the neck until it touches the
+                // nearest corner. Its disk must clear both shoulders.
+                let gap = (x - 4.).abs() - 1.;
+                let side = (0.25 - (y - 1.5).abs()).max(0.);
+                assert!(gap > 0. && gap.hypot(side) >= 0.5 - 1e-7, "{x}, {y}");
                 cut[usize::from(x >= 5.)] = true;
             }
             if (x - 4.) * (previous[0] - 4.) <= 0. {
