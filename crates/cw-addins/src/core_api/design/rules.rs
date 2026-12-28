@@ -456,3 +456,115 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
         ),
     ]);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{manifest::ReaderSettings, paths::HostPaths};
+    use cw_design::{geometry::SketchPlane, sheet_metal::SheetSide};
+    use std::{
+        cell::RefCell,
+        sync::{Arc, Mutex},
+    };
+
+    fn handle(v: ApiValue) -> ObjRef {
+        v.as_object().expect("API handle").clone()
+    }
+
+    #[test]
+    #[allow(clippy::arc_with_non_send_sync)]
+    fn rule_handles_follow_renames_and_journal_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = Rc::new(RefCell::new(ScriptManager::new(
+            HostPaths::under(dir.path()),
+            ReaderSettings::default(),
+            Default::default(),
+        )));
+        let session = HostSession::new(manager, "1");
+        let mut d = Design::new_parametric();
+        let design = handle(value(&d, T::Design));
+        let component = handle(value(&d, T::Component(d.active_component())));
+        let doc = Arc::new(Mutex::new(cw_design::Document::new(d)));
+        *session.document.borrow_mut() = Some(doc.clone());
+        install_session(session);
+        let schema = core_schema();
+        let get = |o: &ObjRef, name: &str| schema.get(o, name).unwrap();
+        let member = |o: &ObjRef, name: &str| handle(get(o, name));
+        let library = member(&design, "librarySheetMetalRules");
+        let local = member(&design, "designSheetMetalRules");
+        assert_eq!(get(&local, "count").as_int(), 0);
+        let first = handle(schema.call(&library, "item", &[ApiValue::Int(0)]).unwrap());
+        let copy = |set: &ObjRef, source: &ObjRef, name: &str| {
+            handle(
+                schema
+                    .call(
+                        set,
+                        "addByCopy",
+                        &[
+                            ApiValue::Object(source.clone()),
+                            ApiValue::Str(name.to_owned()),
+                        ],
+                    )
+                    .unwrap(),
+            )
+        };
+        let preset = copy(&library, &first, "Sheet stock");
+        schema
+            .set(&preset, "kFactor", ApiValue::Float(0.365))
+            .unwrap();
+        let rule = copy(&local, &preset, "Stock");
+        let gauge = member(&rule, "thickness");
+        let radius = member(&rule, "bendRadius");
+        assert!((get(&rule, "kFactor").as_float() - 0.365).abs() < 1e-9);
+        assert!(design.same(&member(&rule, "parentDesign")));
+        schema
+            .set(&gauge, "expression", ApiValue::Str("2 mm".into()))
+            .unwrap();
+        schema
+            .set(&radius, "expression", ApiValue::Str("2 * Thickness".into()))
+            .unwrap();
+        schema
+            .set(&rule, "name", ApiValue::Str("Renamed".into()))
+            .unwrap();
+        assert!(
+            schema
+                .set(
+                    &gauge,
+                    "expression",
+                    ApiValue::Str("Thickness + 1 mm".into())
+                )
+                .is_err()
+        );
+        schema.set(&gauge, "value", ApiValue::Float(0.3)).unwrap();
+        assert!((get(&radius, "value").as_float() - 0.6).abs() < 1e-9);
+        let renamed = handle(
+            schema
+                .call(&local, "itemByName", &[ApiValue::Str("Renamed".into())])
+                .unwrap(),
+        );
+        assert!(rule.same(&renamed));
+        assert!(gauge.same(&member(&renamed, "thickness")));
+        schema
+            .set(
+                &component,
+                "activeSheetMetalRule",
+                ApiValue::Object(rule.clone()),
+            )
+            .unwrap();
+        assert!(rule.same(&member(&component, "activeSheetMetalRule")));
+        assert!(get(&rule, "isUsed").as_bool());
+        assert!(schema.call(&rule, "deleteMe", &[]).is_err());
+        let other = copy(&local, &rule, "Unused");
+        assert!(!get(&other, "isUsed").as_bool());
+        schema.call(&other, "deleteMe", &[]).unwrap();
+        assert!(!other.object().is_valid());
+        doc.lock().unwrap().design_mut().undo().unwrap();
+        assert!(other.object().is_valid());
+        assert_eq!(get(&local, "count").as_int(), 2);
+        schema.call(&preset, "deleteMe", &[]).unwrap();
+        assert!(!preset.object().is_valid());
+        assert!(rule.object().is_valid());
+        clear_session();
+        assert!(!gauge.object().is_valid());
+    }
+}
