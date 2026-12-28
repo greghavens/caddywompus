@@ -23,6 +23,16 @@ pub struct DesignSolid {
     pub material: Option<Material>,
 }
 
+/// An occurrence and the native body whose entity order it preserves.
+pub struct DesignInstance<'a> {
+    /// Geometry in setup coordinates.
+    pub solid: DesignSolid,
+    /// Source geometry before rigid placement, for stable study selections.
+    pub source: Option<&'a BRepBody>,
+    /// Positional body key used by a version 4 document, if unambiguous.
+    pub legacy_key: Option<String>,
+}
+
 fn bad(message: &str) -> SimError {
     SimError::new(ErrorCode::BadApiCall, message)
 }
@@ -38,8 +48,31 @@ impl Simulations {
         &mut self,
         solids: Vec<DesignSolid>,
     ) -> Result<Vec<BrepEntities>, SimError> {
+        self.attach_instances(
+            solids
+                .into_iter()
+                .map(|solid| DesignInstance {
+                    solid,
+                    source: None,
+                    legacy_key: None,
+                })
+                .collect(),
+        )
+        .map(|(tables, _)| tables)
+    }
+
+    /// Attach occurrence geometry using the source body to identify selections.
+    /// Also reports whether an existing study needs to be saved again.
+    ///
+    /// # Errors
+    /// Invalid identity, incompatible source topology or exhausted identifiers.
+    pub fn attach_instances(
+        &mut self,
+        solids: Vec<DesignInstance<'_>>,
+    ) -> Result<(Vec<BrepEntities>, bool), SimError> {
         let mut keys = BTreeSet::new();
-        for s in &solids {
+        for instance in &solids {
+            let s = &instance.solid;
             if s.key.is_empty() || !keys.insert(&s.key) {
                 return Err(bad("expected distinct solid identifiers"));
             }
@@ -57,7 +90,23 @@ impl Simulations {
             .max();
         let mut tables = Vec::with_capacity(solids.len());
         let mut changed = false;
-        for s in solids {
+        let mut migrated = false;
+        for DesignInstance {
+            solid: s,
+            source,
+            legacy_key,
+        } in solids
+        {
+            if !registry.bindings.contains_key(&s.key)
+                && let Some(legacy) = legacy_key
+                && let Some(&(id, rev)) = registry.bindings.get(&legacy)
+                && !registry.names.contains_key(&id)
+                && rev == s.revision
+            {
+                registry.bindings.remove(&legacy);
+                registry.bindings.insert(s.key.clone(), (id, rev));
+                migrated = true;
+            }
             let binding = registry.bindings.get(&s.key).copied();
             let revised = binding.is_some_and(|(_, rev)| rev != s.revision);
             changed |= revised;
@@ -77,9 +126,19 @@ impl Simulations {
             registry.bodies.insert(id);
             registry.models.insert(id, 0);
             let old = registry.names.get(&id);
+            let native = source.unwrap_or(&s.body);
+            if source.is_some()
+                && (native.faces().len() != s.body.faces().len()
+                    || native.topology().parts().edges.len()
+                        != s.body.topology().parts().edges.len()
+                    || native.topology().parts().vertices.len()
+                        != s.body.topology().parts().vertices.len())
+            {
+                return Err(bad("placement changed simulation topology"));
+            }
             let geometry =
-                cw_brep::geometry_revision(&s.body).map_err(|_| bad("invalid simulation solid"))?;
-            let mut names = Names::rebuild(&s.body, geometry, old, revised)
+                cw_brep::geometry_revision(native).map_err(|_| bad("invalid simulation solid"))?;
+            let mut names = Names::rebuild(native, geometry, old, revised)
                 .ok_or_else(|| bad("no remaining simulation entity ids"))?;
             if let Some(prior) = registry.retired.remove(&(id, names.undo_key()))
                 && prior.len() == names.entries.len()
@@ -134,7 +193,10 @@ impl Simulations {
                 }
             }
         }
-        Ok(tables)
+        Ok((
+            tables,
+            (changed || migrated) && self.studies.iter().any(|s| !s.is_deleted()),
+        ))
     }
 
     /// Entities of the current design, used for selection and precheck.

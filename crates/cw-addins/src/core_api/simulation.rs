@@ -2,7 +2,12 @@
 use cw_brep::TemporaryBRepManager;
 use cw_design::{Design, Document};
 use cw_math::Matrix4;
-use cw_simulation::{Simulations, design::DesignSolid, persist, reference::BrepEntities};
+use cw_simulation::{
+    Simulations,
+    design::{DesignInstance, DesignSolid},
+    persist,
+    reference::BrepEntities,
+};
 use std::collections::BTreeMap;
 
 /// Resolve a design material in the host's active material catalogue.
@@ -30,7 +35,7 @@ fn fail(err: impl std::fmt::Display) -> String {
 fn placed_solids(
     design: &Design,
     lookup: MaterialLookup,
-) -> Result<Vec<(usize, DesignSolid)>, String> {
+) -> Result<Vec<(usize, DesignSolid, Option<String>)>, String> {
     let mut instances = BTreeMap::new();
     let root = design.root_component_key();
     instances.insert(root, vec![(Vec::new(), Matrix4::IDENTITY)]);
@@ -46,6 +51,24 @@ fn placed_solids(
     let solids = design.solid_bodies();
     let keys = design.solid_body_keys();
     let owners = design.solid_body_components();
+    // A fallback ordinal alone would transfer a study to the next solid
+    // after deletion. Give coincident copies a new group if their count changes.
+    let mut counts = BTreeMap::new();
+    let mut fallback = BTreeMap::new();
+    for (n, shape) in solids.iter().enumerate() {
+        if keys.contains_key(&n) {
+            continue;
+        }
+        if let Some(owner) = owners.get(n) {
+            let key = (
+                owner.index(),
+                cw_brep::geometry_revision(shape).map_err(fail)?,
+            );
+            let count = counts.entry(key).or_insert(0usize);
+            fallback.insert(n, (key, *count));
+            *count += 1;
+        }
+    }
     let mut out = vec![];
     for (n, shape) in solids.iter().enumerate() {
         let Some(component) = owners.get(n) else {
@@ -57,8 +80,10 @@ fn placed_solids(
                 design.body_material(k).map_err(fail)?,
             )
         } else {
+            let (key, copy) = fallback[&n];
+            let (owner, digest) = key;
             (
-                format!("solid-{n}"),
+                format!("native-{owner}-{digest:016x}-{}-{copy}", counts[&key]),
                 design.component_material(*component).map_err(fail)?,
             )
         };
@@ -83,6 +108,10 @@ fn placed_solids(
                     body,
                     material: material.clone(),
                 },
+                fallback
+                    .get(&n)
+                    .filter(|(key, _)| counts[key] == 1)
+                    .map(|_| format!("{indices:?}/solid-{n}")),
             ));
         }
     }
@@ -100,8 +129,20 @@ impl Product {
         if self.revision == Some(rev) {
             return Ok(false);
         }
-        let (indices, solids): (Vec<_>, Vec<_>) =
-            placed_solids(design, lookup)?.into_iter().unzip();
+        let shapes = design.solid_bodies();
+        let (indices, solids): (Vec<_>, Vec<_>) = placed_solids(design, lookup)?
+            .into_iter()
+            .map(|(n, solid, legacy_key)| {
+                (
+                    n,
+                    DesignInstance {
+                        solid,
+                        legacy_key,
+                        source: Some(&shapes[n]),
+                    },
+                )
+            })
+            .unzip();
         if self.state.is_none() {
             let restored = doc
                 .simulation_data()
@@ -112,7 +153,8 @@ impl Product {
             self.state = Some(Box::new(restored));
         }
         let sim = self.state.as_mut().expect("loaded");
-        let tables = sim.attach_design(solids).map_err(fail)?;
+        let (tables, changed) = sim.attach_instances(solids).map_err(fail)?;
+        self.edited |= changed;
 
         self.tables = indices.into_iter().zip(tables).collect();
         self.revision = Some(rev);
