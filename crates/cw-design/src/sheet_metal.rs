@@ -263,6 +263,46 @@ const RADIUS: &str = "BendRadius";
 pub struct FlangeOverrides<'a> {
     /// Inside radius expression for this operation alone.
     pub bend_radius: Option<&'a str>,
+    /// Relief at the ends of edge bends.
+    pub bend_relief: Option<BendRelief<'a>>,
+}
+/// End cut for a partial-width wall.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReliefForm {
+    /// Rectangular slot.
+    Straight,
+    /// Split along the free edge.
+    Tear,
+    /// Slot with a semicircular end.
+    Round,
+}
+/// Local relief geometry and its independent length expressions.
+#[derive(Clone, Copy, Debug)]
+pub struct BendRelief<'a> {
+    /// Shape of the cut.
+    pub shape: ReliefForm,
+    /// Width across the cut.
+    pub width: Option<&'a str>,
+    /// Length along the stock.
+    pub depth: Option<&'a str>,
+    /// Remaining material.
+    pub remnant: Option<&'a str>,
+}
+const RELIEF_FIELDS: [&str; 3] = ["BendWidth", "BendDepth", "BendRemnant"];
+impl<'a> BendRelief<'a> {
+    fn dimensions(self) -> DesignResult<Vec<(&'static str, &'a str)>> {
+        if self.shape == ReliefForm::Tear {
+            return Ok(vec![]);
+        }
+        RELIEF_FIELDS
+            .into_iter()
+            .zip([self.width, self.depth, self.remnant])
+            .map(|(role, v)| {
+                let expr = v.ok_or_else(|| bad(format!("enter {role}")))?;
+                Ok((role, expr))
+            })
+            .collect()
+    }
 }
 const LOCAL_RADIUS: &str = "BendRadiusOverride";
 
@@ -309,6 +349,9 @@ pub struct WallPlacement {
     pub miter: bool,
     /// Reverse the selected direction.
     pub flipped: bool,
+    /// Local relief form, or the stock rule when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relief: Option<ReliefForm>,
 }
 impl Default for WallPlacement {
     fn default() -> Self {
@@ -317,6 +360,7 @@ impl Default for WallPlacement {
             bend: BendPositionTypes::StartEdge as i32,
             miter: true,
             flipped: false,
+            relief: None,
         }
     }
 }
@@ -1032,6 +1076,25 @@ impl Folded {
         }
         request.set_angle(ValueInput::Real(angle));
         placement.configure(&mut request)?;
+        if let Some(form) = placement.relief {
+            use cw_sheetmetal::enums::BendReliefShapes as Shape;
+            let shape = match form {
+                ReliefForm::Tear => Shape::Tear,
+                ReliefForm::Round => Shape::Round,
+                ReliefForm::Straight => Shape::Straight,
+            };
+            let slots = RELIEF_FIELDS.map(|name| {
+                values
+                    .iter()
+                    .find(|(k, _)| k == name)
+                    .map(|(_, v)| ValueInput::Real(*v))
+            });
+            let [width, depth, remnant] = slots;
+            request
+                .bend_relief_override_mut()
+                .set_override(shape, width, depth, remnant)
+                .map_err(bad)?;
+        }
         if let Some(radius) = override_radius(values) {
             request
                 .bend_radius_override_mut()
@@ -1097,9 +1160,64 @@ impl Design {
         feature: EntryKey,
         radius: Option<&str>,
     ) -> DesignResult<()> {
+        self.edit_flange_overrides(feature, |_, fields| {
+            fields.retain(|(role, _)| role != LOCAL_RADIUS);
+            if let Some(text) = radius {
+                fields.push((LOCAL_RADIUS.into(), text.to_owned()));
+            }
+            Ok(())
+        })
+    }
+    /// Update the form and dimensions of a local edge relief in one timeline edit.
+    ///
+    /// # Errors
+    /// Invalid wall, incompatible expression, incomplete dimensions or impossible relief.
+    pub fn set_flange_relief_override(
+        &mut self,
+        feature: EntryKey,
+        relief: Option<BendRelief<'_>>,
+    ) -> DesignResult<()> {
+        self.edit_flange_overrides(feature, |spec, fields| {
+            if let FeatureGeometry::EdgeFlange {
+                source,
+                body,
+                edges,
+                flipped,
+            } = spec
+            {
+                *spec = FeatureGeometry::DetailedFlange {
+                    source: *source,
+                    body: *body,
+                    modes: vec![WidthMode::Full; edges.len()],
+                    edges: edges.clone(),
+                    placement: WallPlacement {
+                        flipped: *flipped,
+                        ..Default::default()
+                    },
+                };
+            }
+            let FeatureGeometry::DetailedFlange { placement, .. } = spec else {
+                return Err(bad("select an edge flange"));
+            };
+            placement.relief = relief.map(|r| r.shape);
+            fields.retain(|(role, _)| !RELIEF_FIELDS.contains(&role.as_str()));
+            if let Some(relief) = relief {
+                for (role, expr) in relief.dimensions()? {
+                    fields.push((role.into(), expr.into()));
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn edit_flange_overrides(
+        &mut self,
+        feature: EntryKey,
+        edit: impl FnOnce(&mut FeatureGeometry, &mut Vec<(String, String)>) -> DesignResult<()>,
+    ) -> DesignResult<()> {
         api(|| {
             let entry = self.entry_index(feature)?;
-            let spec = self
+            let mut spec = self
                 .feature_geometry(feature)?
                 .ok_or_else(|| bad("missing flange"))?;
             let mut dimensions = Vec::new();
@@ -1107,13 +1225,9 @@ impl Design {
                 let role = self
                     .parameter_role(p)?
                     .ok_or_else(|| bad("missing flange dimension"))?;
-                if role != LOCAL_RADIUS {
-                    dimensions.push((role, self.parameter_expression(p)?));
-                }
+                dimensions.push((role, self.parameter_expression(p)?));
             }
-            if let Some(text) = radius {
-                dimensions.push((LOCAL_RADIUS.into(), text.to_owned()));
-            }
+            edit(&mut spec, &mut dimensions)?;
             let values = dimensions
                 .iter()
                 .map(|(role, s)| {
@@ -1136,7 +1250,7 @@ impl Design {
                 return Err(bad("select a contour or edge flange"));
             }
             self.commit(
-                "flange bend radius",
+                "flange rule overrides",
                 true,
                 vec![Op::SetSheetOperation {
                     entry,
@@ -1461,6 +1575,9 @@ impl Design {
                 }
                 roles.push(HEIGHT_TWO);
                 inputs.push(length);
+            }
+            if overrides.bend_relief.is_some() {
+                return Err(bad("select an edge flange for bend relief"));
             }
             if let Some(radius) = overrides.bend_radius {
                 if !matches!(spec, FeatureGeometry::ContourFlange { .. }) {
@@ -1898,6 +2015,14 @@ impl Design {
                 };
                 edges.push(edge);
                 modes.push(mode);
+            }
+            let mut placement = placement;
+            placement.relief = overrides.bend_relief.map(|v| v.shape);
+            if let Some(relief) = overrides.bend_relief {
+                for (field, expr) in relief.dimensions()? {
+                    fields.push(field.to_owned());
+                    inputs.push(expr);
+                }
             }
             if let Some(radius) = overrides.bend_radius {
                 fields.push(LOCAL_RADIUS.to_owned());

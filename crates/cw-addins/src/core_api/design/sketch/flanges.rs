@@ -186,6 +186,7 @@ fn add(o: &ObjRef, args: &[ApiValue]) -> BindingResult<ApiValue> {
     let local = radius.value.as_ref().filter(|_| radius.active).map(text);
     let overrides = cw_design::sheet_metal::FlangeOverrides {
         bend_radius: local.as_deref(),
+        ..Default::default()
     };
     let profile = if r.kind == Kind::Edge {
         None
