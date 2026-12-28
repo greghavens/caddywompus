@@ -4,9 +4,14 @@
 use crate::design::Design;
 use crate::error::{DesignError, DesignResult, api};
 use crate::geometry::{FeatureGeometry, SketchPlane, SketchProfile, profiles_of};
+use crate::geometry::{PathLookup, PathSegment};
 use crate::types::EntryKey;
 use cw_brep::BRepBody;
-use cw_features::{Component, FeatureClass, ValueInput};
+use cw_features::{
+    Component, FeatureClass, ValueInput,
+    extrude::{ProfileGeometry, ProfileShape},
+};
+use cw_math::{Point3, Vector3};
 use cw_sheetmetal::{
     body::SheetBody,
     enums::FlangeOrientations,
@@ -27,6 +32,21 @@ pub enum SheetSide {
     Centered,
 }
 
+/// Material orientation, bend radius and extents for an open sketch profile.
+#[derive(Clone, Copy, Debug)]
+pub struct ContourSize<'a> {
+    /// Thickness expression.
+    pub thickness: &'a str,
+    /// Internal radius expression.
+    pub radius: &'a str,
+    /// One side's extrusion distance.
+    pub height: &'a str,
+    /// Apply the same distance in the opposite direction too.
+    pub symmetric: bool,
+    /// Material orientation.
+    pub side: SheetSide,
+}
+
 const GAUGE: &str = "Thickness";
 const RADIUS: &str = "BendRadius";
 const HEIGHT: &str = "Height";
@@ -42,20 +62,60 @@ fn value(values: &[(String, f64)], name: &str) -> DesignResult<f64> {
         .ok_or_else(|| bad("invalid flange dimension"))
 }
 
+impl SheetSide {
+    fn orientation(self) -> FlangeOrientations {
+        match self {
+            Self::Positive => FlangeOrientations::SideOne,
+            Self::Negative => FlangeOrientations::SideTwo,
+            Self::Centered => FlangeOrientations::Centered,
+        }
+    }
+}
+fn contour_profile(plane: &SketchPlane, segments: &[PathSegment]) -> DesignResult<ProfileGeometry> {
+    let mut points: Vec<Point3> = vec![];
+    for seg in segments {
+        if seg.line_axis().is_none() {
+            return Err(bad("select straight sketch segments"));
+        }
+        let (a, b) = seg.endpoints();
+        let near = |x: Point3, y: Point3| x.distance_to(y) < 1e-7;
+        if points.is_empty() {
+            points.extend([a, b]);
+            continue;
+        }
+        if points.len() == 2 && (near(points[0], a) || near(points[0], b)) {
+            points.reverse()
+        }
+        let end = *points.last().ok_or_else(|| bad("missing path"))?;
+        let next = if near(a, end) {
+            b
+        } else if near(b, end) {
+            a
+        } else {
+            return Err(bad("select a connected path in order"));
+        };
+        if points.iter().any(|&v| near(v, next)) {
+            return Err(bad("a contour flange requires an open path"));
+        }
+        points.push(next)
+    }
+    let [x, y, z] = plane.normal();
+    Ok(ProfileGeometry {
+        normal: Vector3::new(x, y, z),
+        origin: Point3::new(plane.origin[0], plane.origin[1], plane.origin[2]),
+        shape: ProfileShape::Polygon {
+            points,
+            closed: false,
+        },
+    })
+}
+
 /// One independent sheet, including its material rule and the live bend graph.
 pub(crate) struct Folded {
     features: FlangeFeatures,
 }
 impl Folded {
-    pub(crate) fn base(
-        plane: &SketchPlane,
-        region: &SketchProfile,
-        side: SheetSide,
-        values: &[(String, f64)],
-    ) -> DesignResult<Self> {
-        if !region.voids.is_empty() {
-            return Err(bad("select a closed region without inner loops"));
-        }
+    fn with_rule(values: &[(String, f64)]) -> DesignResult<FlangeFeatures> {
         let thickness = value(values, GAUGE)?;
         let radius = value(values, RADIUS)?;
         if thickness <= 0. || radius < 0. {
@@ -72,21 +132,66 @@ impl Folded {
         rule.bend_radius().set_value(radius).map_err(bad)?;
         let mut features = FlangeFeatures::new();
         features.set_active_rule(Some(rule));
+        Ok(features)
+    }
+
+    pub(crate) fn start(
+        spec: &FeatureGeometry,
+        plane: &SketchPlane,
+        profiles: &[SketchProfile],
+        values: &[(String, f64)],
+        path: &PathLookup<'_>,
+    ) -> DesignResult<Self> {
+        let mut sheet = Self {
+            features: Self::with_rule(values)?,
+        };
         let mut component = Component::new();
-        let profile = component.add_profile(crate::feature_bridge::profile_geometry(
-            plane,
-            &region.outer,
-        ));
-        let mut input = features
-            .create_base_flange_input(&component, vec![profile])
-            .map_err(bad)?;
-        input.set_orientation(match side {
-            SheetSide::Positive => FlangeOrientations::SideOne,
-            SheetSide::Negative => FlangeOrientations::SideTwo,
-            SheetSide::Centered => FlangeOrientations::Centered,
-        });
-        features.add(FlangeFeatureInput::Base(input)).map_err(bad)?;
-        let sheet = Self { features };
+        let input = match spec {
+            FeatureGeometry::BaseFlange { profile, side, .. } => {
+                let region = profiles
+                    .get(*profile)
+                    .ok_or_else(|| bad("missing sheet profile"))?;
+                if !region.voids.is_empty() {
+                    return Err(bad("select a closed profile without inner loops"));
+                }
+                let section = component.add_profile(crate::feature_bridge::profile_geometry(
+                    plane,
+                    &region.outer,
+                ));
+                let mut input = sheet
+                    .features
+                    .create_base_flange_input(&component, vec![section])
+                    .map_err(bad)?;
+                input.set_orientation(side.orientation());
+                FlangeFeatureInput::Base(input)
+            }
+            FeatureGeometry::ContourFlange {
+                sketch,
+                chain,
+                symmetric,
+                side,
+            } => {
+                let refs: Vec<_> = chain.iter().map(|i| (*sketch, *i)).collect();
+                let segments = path(*sketch, &refs).ok_or_else(|| bad("missing contour curve"))?;
+                let contour = contour_profile(plane, &segments)?;
+                let section = component.add_profile(contour);
+                let span = value(values, HEIGHT)?;
+                if span.abs() < 1e-9 {
+                    return Err(bad("enter a nonzero extrusion distance"));
+                }
+                let mut input = sheet
+                    .features
+                    .create_contour_flange_input(&component, vec![section], ValueInput::Real(span))
+                    .map_err(bad)?;
+                input.set_orientation(side.orientation());
+                if *symmetric {
+                    input.set_symmetric_direction(ValueInput::Real(span));
+                }
+                FlangeFeatureInput::Contour(input)
+            }
+            _ => return Err(bad("expected a sheet profile")),
+        };
+        sheet.features.add(input).map_err(bad)?;
         sheet.body()?;
         Ok(sheet)
     }
@@ -157,25 +262,60 @@ impl Design {
             .collect()
     }
 
-    fn sheet_region(
+    fn sheet_start(
         &self,
-        sketch: u64,
-        profile: usize,
-    ) -> DesignResult<(SketchPlane, SketchProfile)> {
+        spec: &FeatureGeometry,
+        params: &[(String, f64)],
+    ) -> DesignResult<Folded> {
+        let (FeatureGeometry::BaseFlange { sketch, .. }
+        | FeatureGeometry::ContourFlange { sketch, .. }) = spec
+        else {
+            return Err(bad("missing first flange"));
+        };
         let state = &self.state;
         let g = state
             .sketches
             .sketches
-            .get(&sketch)
+            .get(sketch)
             .filter(|_| {
-                !state.is_rolled_back(sketch) && state.entry(sketch).is_some_and(|e| !e.suppressed)
+                !state.is_rolled_back(*sketch)
+                    && state.entry(*sketch).is_some_and(|e| !e.suppressed)
             })
-            .ok_or_else(|| bad("missing base flange sketch"))?;
-        let region = profiles_of(&g.sketch)
-            .into_iter()
-            .nth(profile)
-            .ok_or_else(|| bad("missing base flange profile"))?;
-        Ok((g.frame.into(), region))
+            .ok_or_else(|| bad("missing sheet profile sketch"))?;
+        Folded::start(
+            spec,
+            &g.frame.into(),
+            &profiles_of(&g.sketch),
+            params,
+            &|_, refs| state.path_segments(refs),
+        )
+    }
+
+    /// Form one open profile with the selected rule and extrusion distance.
+    /// The distance applies to each side for a symmetric extent.
+    ///
+    /// # Errors
+    /// Invalid or disconnected sketch selections, a closed path, or an invalid dimension.
+    pub fn add_contour_flange(
+        &mut self,
+        sketch: EntryKey,
+        chain: &[usize],
+        size: ContourSize<'_>,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            let sketch = self.section_sketch(sketch)?;
+            let roles = [GAUGE, RADIUS, HEIGHT];
+            let inputs = [size.thickness, size.radius, size.height];
+            let spec = FeatureGeometry::ContourFlange {
+                sketch,
+                chain: chain.to_vec(),
+                symmetric: size.symmetric,
+                side: size.side,
+            };
+            self.sheet_start(&spec, &self.flange_inputs(&roles, &inputs)?)?;
+            self.add_feature_with_geometry(FeatureClass::Flange, &roles, &inputs, spec)
+        })
     }
 
     /// Add a sheet body from a closed sketch profile. Bare lengths use the design unit.
@@ -193,20 +333,15 @@ impl Design {
         api(|| {
             self.timeline_check()?;
             let sketch = self.section_sketch(sketch)?;
-            let (plane, region) = self.sheet_region(sketch, profile)?;
             let inputs = [thickness, bend_radius];
             let roles = [GAUGE, RADIUS];
-            Folded::base(&plane, &region, side, &self.flange_inputs(&roles, &inputs)?)?;
-            self.add_feature_with_geometry(
-                FeatureClass::Flange,
-                &roles,
-                &inputs,
-                FeatureGeometry::BaseFlange {
-                    sketch,
-                    profile,
-                    side,
-                },
-            )
+            let spec = FeatureGeometry::BaseFlange {
+                sketch,
+                profile,
+                side,
+            };
+            self.sheet_start(&spec, &self.flange_inputs(&roles, &inputs)?)?;
+            self.add_feature_with_geometry(FeatureClass::Flange, &roles, &inputs, spec)
         })
     }
 
@@ -223,14 +358,10 @@ impl Design {
             }
             let params = self.state.entry_parameters(id);
             match self.state.feature_geometry.get(&id) {
-                Some(FeatureGeometry::BaseFlange {
-                    sketch,
-                    profile,
-                    side,
-                }) => {
-                    let (plane, region) = self.sheet_region(*sketch, *profile)?;
-                    break Folded::base(&plane, &region, *side, &params)?;
-                }
+                Some(
+                    seed @ (FeatureGeometry::BaseFlange { .. }
+                    | FeatureGeometry::ContourFlange { .. }),
+                ) => break self.sheet_start(seed, &params)?,
                 Some(FeatureGeometry::EdgeFlange {
                     source,
                     edges,
@@ -297,7 +428,11 @@ impl Design {
             if !found
                 || !matches!(
                     self.state.feature_geometry.get(&source),
-                    Some(FeatureGeometry::BaseFlange { .. } | FeatureGeometry::EdgeFlange { .. })
+                    Some(
+                        FeatureGeometry::BaseFlange { .. }
+                            | FeatureGeometry::ContourFlange { .. }
+                            | FeatureGeometry::EdgeFlange { .. }
+                    )
                 )
             {
                 return Err(bad("select a sheet-metal body"));
@@ -371,6 +506,34 @@ impl Design {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn open_chain_tracks_height_from_mixed_line_directions() -> DesignResult<()> {
+        let mut d = Design::new_parametric();
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        let a = d.add_sketch_line(k, [6., 0., 0.], [0., 0., 0.])?;
+        let b = d.add_sketch_line(k, [6., 4., 0.], [6., 0., 0.])?;
+        let c = d.add_sketch_line(k, [9., 5., 0.], [9., 0., 0.])?;
+        let input = ContourSize {
+            height: "20 mm",
+            thickness: "2.5 mm",
+            radius: "2.5 mm",
+            side: SheetSide::Positive,
+            symmetric: true,
+        };
+        assert!(d.add_contour_flange(k, &[a, c], input).is_err());
+        assert!(d.solid_bodies().is_empty());
+        let f = d.add_contour_flange(k, &[a, b], input)?;
+        assert_eq!(d.sheet_metal_source(0)?, f);
+        let bb = d.solid_bodies()[0].bounding_box();
+        assert!((bb.max.z - 2.).abs() < 1e-7 && (bb.min.z + 2.).abs() < 1e-7);
+        let pattern = d.flange_flat_pattern(f, None)?;
+        assert_eq!(pattern.bend_line_edges().len(), 2);
+        let h = d.entry_parameters(f)[2];
+        d.set_parameter_expression(h, "3 cm")?;
+        assert!((d.solid_bodies()[0].bounding_box().max.z - 3.).abs() < 1e-7);
+        Ok(())
+    }
+
     #[test]
     fn edge_flange_replays_through_archive_and_flattening() -> DesignResult<()> {
         use crate::document::{export_f3d_bytes, import_f3d_bytes};

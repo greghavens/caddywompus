@@ -1074,6 +1074,17 @@ pub enum FeatureGeometry {
         /// Positive, negative or centred relative to the sketch normal.
         side: crate::sheet_metal::SheetSide,
     },
+    /// A plate swept normal to a planar open chain with formed corners.
+    ContourFlange {
+        /// Driving sketch history id.
+        sketch: u64,
+        /// Indices of connected sketch curves in traversal order.
+        chain: Vec<usize>,
+        /// Extent on each side of the path.
+        symmetric: bool,
+        /// Material side of the path.
+        side: crate::sheet_metal::SheetSide,
+    },
     /// Full-width bends from exposed edges of a preceding sheet feature.
     EdgeFlange {
         /// The sheet feature immediately upstream of this operation.
@@ -1090,7 +1101,9 @@ pub enum FeatureGeometry {
 impl FeatureGeometry {
     pub(crate) fn section_sketches(&self) -> std::collections::BTreeSet<u64> {
         match self {
-            Self::BaseFlange { sketch, .. } => [*sketch].into_iter().collect(),
+            Self::BaseFlange { sketch, .. } | Self::ContourFlange { sketch, .. } => {
+                [*sketch].into_iter().collect()
+            }
             Self::BodyPattern { guides, .. } => guides
                 .iter()
                 .filter_map(|g| match g {
@@ -1693,20 +1706,18 @@ pub(crate) fn build_bodies<'a>(
     for f in features {
         let changes = history.entry(f.index).or_default();
         match f.geometry {
-            FeatureGeometry::BaseFlange {
-                sketch: s,
-                profile,
-                side,
-            } => {
+            FeatureGeometry::BaseFlange { sketch: s, .. }
+            | FeatureGeometry::ContourFlange { sketch: s, .. } => {
                 let Some((plane, profiles)) = sketch(*s) else {
                     continue;
                 };
-                let Some(region) = profiles.get(*profile) else {
-                    continue;
-                };
-                let Ok(sheet) =
-                    crate::sheet_metal::Folded::base(&plane, region, *side, &f.parameters)
-                else {
+                let Ok(sheet) = crate::sheet_metal::Folded::start(
+                    f.geometry,
+                    &plane,
+                    &profiles,
+                    &f.parameters,
+                    path_inputs,
+                ) else {
                     continue;
                 };
                 let slot = bodies.len();
