@@ -271,7 +271,7 @@ impl OpenDocument {
     pub fn is_modified(&self) -> bool {
         self.form.as_ref().is_some_and(|s| s.modified())
             || self.doc.is_dirty()
-            || self.simulation.edited
+            || self.simulation.studies.edited
             || self.manufacturing.modified(&self.doc)
     }
 

@@ -2028,6 +2028,7 @@ dependencies = [
  "cw-design",
  "cw-features",
  "cw-math",
+ "cw-simulation",
  "cw-sketch",
  "cw-textcmd",
  "cw-tspline",

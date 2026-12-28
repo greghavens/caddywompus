@@ -240,12 +240,20 @@ impl Simulations {
 
     /// The live study with an id; deleted studies never resolve (their API
     /// objects fail with code 4).
-    fn study_by_id(&self, id: u64) -> Option<&Study> {
+    pub fn study_by_id(&self, id: u64) -> Option<&Study> {
         self.studies
             .iter()
             .find(|s| s.id() == id && !s.is_deleted())
     }
 
+    /// Borrow a study for editing with the geometry that validates its setup.
+    pub fn study_context(&mut self, id: u64) -> Option<(&mut Study, &EntityRegistry)> {
+        let study = self
+            .studies
+            .iter_mut()
+            .find(|s| s.id() == id && !s.is_deleted())?;
+        Some((study, &self.registry))
+    }
     /// The live study with an id, mutably.
     fn study_by_id_mut(&mut self, id: u64) -> Option<&mut Study> {
         self.studies

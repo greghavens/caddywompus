@@ -13,6 +13,7 @@
 
 mod design;
 mod geometry;
+pub mod simulation;
 pub type ActiveDocument =
     Rc<RefCell<Option<std::sync::Arc<std::sync::Mutex<cw_design::Document>>>>>;
 use std::any::Any;
@@ -48,6 +49,11 @@ pub struct HostSession {
     /// The desktop lends its active document during a script call.
     pub document: ActiveDocument,
     /// Manufacturing state loaned alongside the active design during a host call.
+    /// Local studies borrowed with the active document.
+    pub simulation: Rc<RefCell<simulation::Product>>,
+    /// Design material resolution for study assignments.
+    pub simulation_material: simulation::MaterialLookup,
+    /// Shared manufacturing data.
     pub manufacturing: Rc<RefCell<cw_cam::document::Manufacturing>>,
     /// Whether the active document is in its manufacturing workspace.
     pub machining_workspace: Rc<std::cell::Cell<bool>>,
@@ -87,6 +93,8 @@ impl HostSession {
         Self {
             document: Rc::default(),
             form: Rc::default(),
+            simulation: Rc::default(),
+            simulation_material: |_| None,
             manufacturing: Rc::default(),
             machining_workspace: Rc::default(),
             manager,

@@ -285,6 +285,7 @@ impl Services {
         install_schema(core_schema());
         let mut session = HostSession::new(Rc::clone(&manager), env!("CARGO_PKG_VERSION"));
         session.document = Rc::clone(&lent);
+        session.simulation_material = crate::materials::simulation_material;
         session.log_file = Some(Rc::clone(&log));
         let weak = Rc::downgrade(&processor);
         session.text_commands = Some(Rc::new(move |line: &str| {
@@ -449,6 +450,10 @@ pub fn lend_active<R>(
     };
     let host = cw_addins::core_api::session().filter(|h| Rc::ptr_eq(&h.document, slot));
     if let Some(h) = &host {
+        std::mem::swap(
+            &mut *h.simulation.borrow_mut(),
+            &mut active.simulation.studies,
+        );
         h.machining_workspace
             .set(active.workspace == "CAMEnvironment");
         std::mem::swap(
@@ -465,9 +470,16 @@ pub fn lend_active<R>(
     *slot.borrow_mut() = None;
     if let Some(h) = &host {
         std::mem::swap(
+            &mut *h.simulation.borrow_mut(),
+            &mut active.simulation.studies,
+        );
+        std::mem::swap(
             &mut *h.manufacturing.borrow_mut(),
             &mut active.manufacturing,
         );
+        if std::mem::take(&mut active.simulation.studies.invalidate_plot) {
+            active.simulation.plot = None;
+        }
         h.machining_workspace.set(false);
     }
     match Arc::try_unwrap(shared) {

@@ -5,119 +5,46 @@ use crate::{
     documents::OpenDocument,
     error::{AppError, AppResult},
 };
-use cw_brep::TemporaryBRepManager;
-use cw_design::{Design, Document};
-use cw_math::Matrix4;
-use cw_simulation::{Simulations, design::DesignSolid, persist, reference::BrepEntities};
-use std::{borrow::Cow, collections::BTreeMap};
+use cw_addins::core_api::simulation::Product as StudyProduct;
+use cw_design::Document;
+use cw_simulation::{Simulations, persist, reference::BrepEntities};
+use std::borrow::Cow;
 
 #[derive(Default)]
 pub(crate) struct Product {
-    state: Option<Box<Simulations>>,
-    plot: Option<view::View>,
-    revision: Option<u64>,
-    pub(crate) tables: Vec<(usize, BrepEntities)>,
-    pub(crate) edited: bool,
+    pub(crate) studies: StudyProduct,
+    pub(crate) plot: Option<view::View>,
 }
 
 fn fail(err: impl std::fmt::Display) -> AppError {
     AppError::failed(err.to_string())
 }
 
-fn placed_solids(design: &Design) -> AppResult<Vec<(usize, DesignSolid)>> {
-    let mut instances = BTreeMap::new();
-    let root = design.root_component_key();
-    instances.insert(root, vec![(Vec::new(), Matrix4::IDENTITY)]);
-    for path in design.component_all_occurrences(root)? {
-        let component = design.occurrence_component(&path)?;
-        let matrix = Matrix4::from_array(&design.occurrence_transform2(&path)?).map_err(fail)?;
-        instances
-            .entry(component)
-            .or_default()
-            .push((path.indices().to_vec(), matrix));
-    }
-    let solids = design.solid_bodies();
-    let keys = design.solid_body_keys();
-    let owners = design.solid_body_components();
-    let mut out = vec![];
-    for (n, shape) in solids.iter().enumerate() {
-        let Some(component) = owners.get(n) else {
-            continue;
-        };
-        let (source, name) = if let Some(&k) = keys.get(&n) {
-            (
-                format!("{}-{}", k.source(), k.ordinal()),
-                design.body_material(k)?,
-            )
-        } else {
-            (format!("solid-{n}"), design.component_material(*component)?)
-        };
-        let material = crate::materials::simulation_material(&name);
-        for (indices, pose) in instances.get(component).into_iter().flatten() {
-            let mut body = shape.clone();
-            if *pose != Matrix4::IDENTITY {
-                body.set_is_transient(true);
-                TemporaryBRepManager::get()
-                    .transform(Some(&mut body), Some(*pose))
-                    .map_err(fail)?;
-            }
-            let mut revision = cw_brep::geometry_revision(&body).map_err(fail)?;
-            for b in name.bytes() {
-                revision = (revision ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
-            }
-            out.push((
-                n,
-                DesignSolid {
-                    key: format!("{indices:?}/{source}"),
-                    revision,
-                    body,
-                    material: material.clone(),
-                },
-            ));
-        }
-    }
-    Ok(out)
-}
-
 impl Product {
     fn refresh(&mut self, doc: &Document) -> AppResult<()> {
-        let design = doc.design();
-        let rev = design.state_revision();
-        if self.revision == Some(rev) {
-            return Ok(());
+        if self
+            .studies
+            .refresh(doc, crate::materials::simulation_material)
+            .map_err(fail)?
+        {
+            self.plot = None;
         }
-        let (indices, solids): (Vec<_>, Vec<_>) = placed_solids(design)?.into_iter().unzip();
-        if self.state.is_none() {
-            let restored = doc
-                .simulation_data()
-                .map(persist::load_product)
-                .transpose()
-                .map_err(fail)?
-                .unwrap_or_default();
-            self.state = Some(Box::new(restored));
-        }
-        let sim = self.state.as_mut().expect("loaded");
-        let tables = sim.attach_design(solids).map_err(fail)?;
-        self.plot = None;
-        self.tables = indices.into_iter().zip(tables).collect();
-        self.revision = Some(rev);
         Ok(())
     }
-
     pub(crate) fn data<'a>(&self, doc: &'a Document) -> AppResult<Option<Cow<'a, [u8]>>> {
-        if !self.edited {
+        if !self.studies.edited {
             return Ok(doc.simulation_data().map(Cow::Borrowed));
         }
-        let sim = self.state.as_ref().expect("edited study");
+        let sim = self.studies.state.as_ref().expect("edited study");
         Ok(Some(Cow::Owned(persist::save_product(sim).map_err(fail)?)))
     }
     pub(crate) fn stage(&mut self, doc: &mut Document) -> AppResult<()> {
-        if self.state.is_some() {
+        if self.studies.state.is_some() {
             self.refresh(doc)?;
         }
         if let Some(Cow::Owned(data)) = self.data(doc)? {
             doc.set_simulation_data(Some(data));
-            self.edited = false;
+            self.studies.edited = false;
         }
         Ok(())
     }
@@ -130,7 +57,7 @@ impl OpenDocument {
     /// Incompatible setup data or invalid solid geometry.
     pub fn simulations(&mut self) -> AppResult<&Simulations> {
         self.simulation.refresh(&self.doc)?;
-        Ok(self.simulation.state.as_deref().expect("loaded"))
+        Ok(self.simulation.studies.state.as_deref().expect("loaded"))
     }
 
     /// Edit studies of the current solids, including their local results.
@@ -146,9 +73,9 @@ impl OpenDocument {
     ) -> AppResult<R> {
         self.simulation.refresh(&self.doc)?;
         let product = &mut self.simulation;
-        let sims = product.state.as_deref_mut().expect("loaded");
+        let sims = product.studies.state.as_deref_mut().expect("loaded");
         let result = edit(sims, &product.tables);
-        product.edited |= result.is_ok();
+        product.studies.edited |= result.is_ok();
         product.plot = None;
         result.map_err(fail)
     }
@@ -335,7 +262,7 @@ impl Product {
         origin: egui::Pos2,
     ) -> bool {
         if let Some(plot) = &self.plot
-            && self.revision == Some(doc.design().state_revision())
+            && self.studies.revision == Some(doc.design().state_revision())
         {
             plot.paint(painter, camera, rect, origin);
             return true;
@@ -967,7 +894,8 @@ mod tests {
         assert!(!view.colors.is_empty());
         assert!(view.colors.iter().any(|x| *x != view.colors[0]));
         let saved =
-            crate::simulation::persist::save_product(product.state.as_deref().unwrap()).unwrap();
+            crate::simulation::persist::save_product(product.studies.state.as_deref().unwrap())
+                .unwrap();
         let opened = crate::simulation::persist::load_product(&saved).unwrap();
         let restored =
             super::view::View::read(study_of(&opened).unwrap(), false, "Displacement").unwrap();
@@ -1068,7 +996,7 @@ mod tests {
             assert!(stored.simulation_data().is_some());
             let mut product = Product::default();
             product.refresh(&stored).unwrap();
-            let s = product.state.unwrap();
+            let s = product.studies.state.unwrap();
             assert_eq!(s.active_index(), Some(0));
             assert_eq!(s.studies().count(&s), 1);
         }
