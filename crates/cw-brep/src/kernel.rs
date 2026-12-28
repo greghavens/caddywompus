@@ -166,6 +166,98 @@ pub fn copy_edge_entity(body: &BRepBody, edge: EdgeId) -> Result<BRepBody, BRepE
     Ok(finish(out))
 }
 
+/// Transform the generators of a ruled quadric. The projection along the
+/// transformed axis describes the same infinite cylinder even for a shear.
+/// Diagonalising the radial Gram matrix gives the new principal radii.
+fn affine_ruled(surface: &Surface, m: &Matrix4) -> Result<Option<Surface>, BRepError> {
+    let (centre, axis, first, a, b, angle, inside) = match surface {
+        Surface::Cylinder(c) => (
+            c.origin(),
+            c.axis(),
+            c.reference_direction(),
+            c.radius(),
+            c.radius(),
+            0.,
+            c.is_inward(),
+        ),
+        Surface::EllipticalCylinder(c) => (
+            c.origin(),
+            c.axis(),
+            c.reference_direction(),
+            c.major_radius(),
+            c.minor_radius(),
+            0.,
+            c.is_inward(),
+        ),
+        Surface::Cone(c) => (
+            c.origin(),
+            c.axis(),
+            c.reference_direction(),
+            c.radius(),
+            c.radius(),
+            c.half_angle(),
+            c.is_inward(),
+        ),
+        Surface::EllipticalCone(c) => (
+            c.origin(),
+            c.axis(),
+            c.reference_direction(),
+            c.major_radius(),
+            c.minor_radius(),
+            c.half_angle(),
+            c.is_inward(),
+        ),
+        _ => return Ok(None),
+    };
+    let centre = centre.transformed(m);
+    let axis_image = m.transform_vector(axis);
+    let height = axis_image.length();
+    let Some(n) = axis_image.try_normalized() else {
+        return Err(BRepError::internal("collapsed axis"));
+    };
+    let x = m.transform_vector(first * a);
+    let y = m.transform_vector(axis.cross(first) * b);
+    if angle != 0. && [x, y].iter().any(|v| v.dot(n).abs() > 1e-10 * v.length()) {
+        return Err(BRepError::internal(
+            "an oblique cone requires a spline surface",
+        ));
+    }
+    let x = x - n * x.dot(n);
+    let y = y - n * y.dot(n);
+    let phase = 0.5 * (2. * x.dot(y)).atan2(x.dot(x) - y.dot(y));
+    let (s, c) = phase.sin_cos();
+    let major = x * c + y * s;
+    let longest = major.length();
+    let shortest = (y * c - x * s).length();
+    if !finite_point(centre) || !longest.is_finite() || !shortest.is_finite() || shortest <= 1e-12 {
+        return Err(BRepError::internal("degenerate section"));
+    }
+    let opening = (angle.tan() * longest / (height * a)).atan();
+    let mut mapped = if (longest - shortest).abs() <= 1e-12 * longest {
+        if angle == 0. {
+            Surface::Cylinder(Cylinder::create(centre, n, longest)?)
+        } else {
+            Surface::Cone(Cone::create(centre, n, longest, opening)?)
+        }
+    } else if angle == 0. {
+        Surface::EllipticalCylinder(EllipticalCylinder::create(
+            centre, n, major, longest, shortest,
+        )?)
+    } else {
+        Surface::EllipticalCone(EllipticalCone::create(
+            centre, n, major, longest, shortest, opening,
+        )?)
+    };
+    match &mut mapped {
+        Surface::Cylinder(c) => c.set_inward(inside),
+        Surface::Cone(c) => c.set_inward(inside),
+        Surface::EllipticalCylinder(c) => c.set_inward(inside),
+        Surface::EllipticalCone(c) => c.set_inward(inside),
+        _ => unreachable!(),
+    }
+    Ok(Some(mapped))
+}
+
 /// Applies the 4×4 homogeneous `matrix` to every vertex,
 /// edge curve and face surface of the body, in place (§8 `transform`). The identity matrix
 /// is skipped (Fusion leaves the body untouched for it). Scale, reflection and
@@ -206,8 +298,33 @@ pub fn transform_body(body: &mut BRepBody, matrix: &Matrix4) -> Result<(), BRepE
             curve.transform_by(matrix)?;
         }
     }
-    for face in &mut parts.faces {
-        face.surface.transform_by(matrix)?;
+    let mut remapped = HashSet::new();
+    for (slot, face) in parts.faces.iter_mut().enumerate() {
+        if let Surface::Nurbs(surface) = &mut face.surface {
+            surface
+                .transform_by(matrix)
+                .map_err(|_| BRepError::internal("invalid surface transform"))?;
+        } else if face.surface.transform_proper(matrix).is_err() {
+            let Some(surface) = affine_ruled(&face.surface, matrix)? else {
+                return Err(BRepError::internal(
+                    "surface cannot be represented by the body transform",
+                ));
+            };
+            face.surface = surface;
+            remapped.insert(slot);
+        }
+    }
+    // A different axis scale or ellipse phase changes the face coordinates.
+    // The edge curves still give the exact 3-D trims.
+    if !remapped.is_empty() {
+        for coedge in &mut parts.coedges {
+            if let cw_topology::CoEdgeOwner::Loop(l) = coedge.owner
+                && let Some(lp) = parts.loops.get(l.index() as usize)
+                && remapped.contains(&(lp.face.index() as usize))
+            {
+                coedge.pcurve = None;
+            }
+        }
     }
     *body.topology_mut().parts_mut() = parts;
     // The exact extent of the moved geometry.

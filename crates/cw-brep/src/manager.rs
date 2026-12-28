@@ -992,6 +992,36 @@ mod tests {
     }
 
     #[test]
+    fn affine_scale_changes_the_side_surface_and_volume_of_round_stock() {
+        let manager = TemporaryBRepManager::get();
+        for end in [1., 2.] {
+            let source = manager
+                .create_cylinder_or_cone(Point3::new(1., 2., 1.), 1., Point3::new(1., 2., 5.), end)
+                .unwrap();
+            let v = source.volume(1e-7).unwrap();
+            for (x, y) in [(2., 2.), (2., 4.), (4., 2.)] {
+                let mut body = source.clone();
+                let m = Matrix4::from_rows([
+                    [x, 0., 0., -1.],
+                    [0., y, 0., 2.],
+                    [0., 0., 3., -5.],
+                    [0., 0., 0., 1.],
+                ]);
+                manager.transform(Some(&mut body), Some(m)).unwrap();
+                let actual = body.volume(1e-7).unwrap();
+                let expected = v * x * y * 3.;
+                assert!(
+                    (actual - expected).abs() < 1e-6 * expected,
+                    "r={end} x={x} y={y} volume {actual}, expected {expected}"
+                );
+                let bb = body.bounding_box();
+                assert!((bb.min.z + 2.).abs() < 1e-6 && (bb.max.z - 10.).abs() < 1e-6);
+                assert!((bb.max.y - (y * (2. + end) + 2.)).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
     fn transform_shear_and_reflection_succeed() {
         let mut body = two_face_body();
         // Shear: cell (0, 1) = 1 maps (x, y, z) to (x + y, y, z).
