@@ -997,7 +997,118 @@ impl Folded {
     }
 }
 
+pub(crate) fn same_flange_inputs(before: &FeatureGeometry, after: &FeatureGeometry) -> bool {
+    use FeatureGeometry as Shape;
+    let mut comparable = before.clone();
+    match (&mut comparable, after) {
+        (Shape::BaseFlange { side, .. }, Shape::BaseFlange { side: s, .. })
+        | (Shape::ContourFlange { side, .. }, Shape::ContourFlange { side: s, .. }) => *side = *s,
+        (Shape::DetailedFlange { placement, .. }, Shape::DetailedFlange { placement: p, .. }) => {
+            *placement = *p
+        }
+        (
+            Shape::EdgeFlange {
+                source,
+                body,
+                edges,
+                ..
+            },
+            Shape::DetailedFlange { placement, .. },
+        ) => {
+            comparable = Shape::DetailedFlange {
+                source: *source,
+                body: *body,
+                modes: vec![WidthMode::Full; edges.len()],
+                edges: edges.clone(),
+                placement: *placement,
+            };
+        }
+        _ => return false,
+    }
+    &comparable == after
+}
+
 impl Design {
+    /// Change which side of a live flange section receives the material.
+    ///
+    /// # Errors
+    /// Deleted, invalid or non-profile seed or an impossible bend section.
+    pub fn set_flange_orientation(
+        &mut self,
+        feature: EntryKey,
+        orientation: SheetSide,
+    ) -> DesignResult<()> {
+        api(|| {
+            let i = self.entry_index(feature)?;
+            let mut spec = self
+                .feature_geometry(feature)?
+                .ok_or_else(|| bad("deleted flange"))?;
+            match &mut spec {
+                FeatureGeometry::BaseFlange { side, .. }
+                | FeatureGeometry::ContourFlange { side, .. } => *side = orientation,
+                _ => return Err(bad("expected a base or contour flange")),
+            }
+            self.sheet_start(&spec, &self.state.entry_parameters(i))?;
+            self.commit(
+                "flange orientation",
+                true,
+                vec![Op::SetFlange { entry: i, spec }],
+            )
+        })
+    }
+
+    /// Change the bend placement of a wall. Validate against the folded
+    /// input at this step, including the appropriate half of a split.
+    ///
+    /// # Errors
+    /// Invalid orientation, missing stock or an impossible bend.
+    pub fn set_wall_placement(
+        &mut self,
+        feature: EntryKey,
+        placement: WallPlacement,
+    ) -> DesignResult<()> {
+        api(|| {
+            let i = self.entry_index(feature)?;
+            let (source, body, edges, modes) = match self.feature_geometry(feature)? {
+                Some(FeatureGeometry::EdgeFlange {
+                    source,
+                    body,
+                    edges,
+                    ..
+                }) => {
+                    let modes = vec![WidthMode::Full; edges.len()];
+                    (source, body, edges, modes)
+                }
+                Some(FeatureGeometry::DetailedFlange {
+                    source,
+                    body,
+                    edges,
+                    modes,
+                    ..
+                }) => (source, body, edges, modes),
+                _ => return Err(bad("expected an edge flange")),
+            };
+            let key = self.sheet_part_before(i, body)?;
+            self.folded_part(source, Some(key))?.bend(
+                &edges,
+                &modes,
+                placement,
+                &self.state.entry_parameters(i),
+            )?;
+            let spec = FeatureGeometry::DetailedFlange {
+                source,
+                body,
+                edges,
+                modes,
+                placement,
+            };
+            self.commit(
+                "edge flange placement",
+                true,
+                vec![Op::SetFlange { entry: i, spec }],
+            )
+        })
+    }
     /// Sheet presets available for local designs, in library order.
     ///
     /// # Errors
@@ -2215,6 +2326,26 @@ mod tests {
             WallPlacement::default(),
         )?;
         let before = d.solid_bodies()[0].volume(1e-7).unwrap();
+        let feature_count = d.timeline_count()?;
+        let flipped = WallPlacement {
+            flipped: true,
+            ..Default::default()
+        };
+        assert!(
+            d.set_wall_placement(
+                feature,
+                WallPlacement {
+                    datum: 9,
+                    ..flipped
+                }
+            )
+            .is_err()
+        );
+        d.set_wall_placement(feature, flipped)?;
+        assert!(d.solid_bodies()[0].bounding_box().max.z > 1.);
+        assert_eq!(d.timeline_count()?, feature_count);
+        d.undo()?;
+        assert!(d.solid_bodies()[0].bounding_box().min.z < -1.);
         let width = d.entry_parameters(feature)[2];
         d.set_parameter_expression(width, "45 mm")?;
         let after = d.solid_bodies()[0].volume(1e-7).unwrap();

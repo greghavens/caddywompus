@@ -457,6 +457,13 @@ pub enum Op {
         /// Stored cages in component order.
         contents: Vec<crate::forms::FormBodyData>,
     },
+    /// Adjust the material side or edge placement of an existing flange.
+    SetFlange {
+        /// Timeline owner.
+        entry: u64,
+        /// Revised selection with the original dependencies and roles.
+        spec: crate::geometry::FeatureGeometry,
+    },
 }
 
 /// Serializes an `f32` as its bit pattern.

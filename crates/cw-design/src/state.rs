@@ -1111,6 +1111,16 @@ impl State {
                 *kind = *operation;
                 *keep = *keep_tools;
             }
+            Op::SetFlange { entry, spec } => {
+                let old = self
+                    .feature_geometry
+                    .get_mut(entry)
+                    .ok_or_else(|| DesignError::bad_call("missing flange"))?;
+                if !crate::sheet_metal::same_flange_inputs(old, spec) {
+                    return Err(DesignError::bad_call("flange inputs changed"));
+                }
+                old.clone_from(spec);
+            }
             Op::AttachGeometry(geometry) => {
                 let index = self
                     .marker
