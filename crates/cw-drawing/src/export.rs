@@ -535,7 +535,12 @@ impl Drawing {
                 // written is skipped
                 let folder = o.filename.parent().unwrap_or_else(|| Path::new("."));
                 for (name, data, generated) in crate::dxf::image_files(&pic) {
-                    if std::fs::write(folder.join(&name), data.as_slice()).is_err() && generated {
+                    let file = folder.join(&name);
+                    let written = file
+                        .parent()
+                        .map_or(Ok(()), std::fs::create_dir_all)
+                        .and_then(|()| std::fs::write(&file, data.as_slice()));
+                    if written.is_err() && generated {
                         return Err(failed());
                     }
                 }
