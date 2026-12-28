@@ -3,7 +3,8 @@ use crate::{bodies::BodyMeshes, documents::DocId, shell::Shell};
 use cw_design::{
     Design, EntryKey,
     sheet_metal::{
-        BendMode, ContourSize, CornerTreatment, HemSize, HemStyle, SheetDefaults, SheetSide,
+        BendMode, ContourSize, CornerTreatment, HemSize, HemStyle, LoftForm, LoftedSize,
+        SheetDefaults, SheetSection, SheetSide,
     },
 };
 use cw_translators::formats::{
@@ -18,6 +19,7 @@ const FLANGE: &str = "FusionSheetMetalFlangeCommand";
 const FLAT: &str = "FusionSheetMetalFlatPatternCmd";
 pub(crate) const FINISH: &str = "FusionSheetMetalExitFlatPatternCmd";
 
+const LOFT: &str = "FusionSheetMetalLoftCommand";
 const RULES: &str = "FusionSheetMetalRulesCommand";
 const RULE_LIBRARY: &str = "FusionSheetMetalRulesLibraryCommand";
 const UNFOLD: &str = "FusionSheetmetalUnfoldCommand";
@@ -31,6 +33,7 @@ const JOG: &str = "FusionSheetMetalJogCommand";
 #[derive(Clone, Copy)]
 enum Operation {
     Flange,
+    Loft(LoftForm),
     Hem(HemStyle),
     Bend(BendMode),
     Corners(CornerTreatment),
@@ -41,6 +44,7 @@ impl Operation {
     fn command(self) -> &'static str {
         match self {
             Self::Flange => FLANGE,
+            Self::Loft(_) => LOFT,
             Self::Rules { library: true } => RULE_LIBRARY,
             Self::Rules { library: false } => RULES,
             Self::Closure { .. } => CLOSURE,
@@ -62,6 +66,7 @@ pub(crate) struct Flange {
     setback: String,
     tangent: bool,
     gauge: String,
+    facet: String,
     radius: String,
     side: SheetSide,
     height: String,
@@ -112,6 +117,37 @@ impl Picks {
         }
         picks
     }
+    fn loft_sections(&self, d: &Design) -> Result<[(EntryKey, SheetSection); 2], String> {
+        match (self.profiles.as_slice(), self.path.as_slice()) {
+            ([(a, i), (b, j)], []) => Ok([
+                (*a, SheetSection::Profile(*i)),
+                (*b, SheetSection::Profile(*j)),
+            ]),
+            ([], [_, ..]) => {
+                let mut sections: Vec<(EntryKey, Vec<usize>)> = Vec::new();
+                for &(sketch, i) in &self.path {
+                    if let Some((_, chain)) = sections.iter_mut().find(|(key, _)| *key == sketch) {
+                        chain.push(i);
+                    } else {
+                        sections.push((sketch, vec![i]));
+                    }
+                }
+                let mut sections: [(EntryKey, Vec<usize>); 2] = sections
+                    .try_into()
+                    .map_err(|_| "Select open paths in two sketches")?;
+                for (key, chain) in &mut sections {
+                    if let [seed] = chain.as_slice() {
+                        *chain = d
+                            .sketch_path(*key, *seed, true)
+                            .map_err(|e| e.message().to_owned())?;
+                    }
+                }
+                Ok(sections.map(|(sketch, chain)| (sketch, SheetSection::Chain(chain))))
+            }
+            _ => Err("Select two closed profiles or two open paths".into()),
+        }
+    }
+
     fn apply(&self, d: &mut Design, fields: &Flange, unit: &str) -> Result<(), String> {
         if matches!(fields.operation, Operation::Rules { .. }) {
             let component = d.active_component();
@@ -142,6 +178,27 @@ impl Picks {
         } else {
             angle.to_owned()
         };
+        if let Operation::Loft(forming) = fields.operation {
+            let sections = self.loft_sections(d)?;
+            let text = fields.facet.trim();
+            let limit = match forming {
+                LoftForm::Count | LoftForm::Die => text.to_owned(),
+                LoftForm::Angle if text.parse::<f64>().is_ok() => format!("{text} deg"),
+                LoftForm::Angle => text.to_owned(),
+                LoftForm::Chord | LoftForm::Distance => distance(text),
+            };
+            let size = LoftedSize {
+                thickness: &distance(&fields.gauge),
+                radius: &distance(&fields.radius),
+                side: fields.side,
+                forming,
+                limit: &limit,
+            };
+            return d
+                .add_lofted_flange(sections, size)
+                .map(|_| ())
+                .map_err(|e| e.message().to_owned());
+        }
         if let Operation::Closure { overlap } = fields.operation {
             let [(_, a), (_, b)] = self.edges.as_slice() else {
                 return Err("Select the leading and mating side edges of two flanges".into());
@@ -456,6 +513,7 @@ impl Shell {
         if !matches!(
             id,
             FLANGE
+                | LOFT
                 | HEM
                 | FOLD
                 | JOG
@@ -475,8 +533,8 @@ impl Shell {
             return true;
         };
         match id {
-            FLANGE | HEM | FOLD | JOG | RULES | RULE_LIBRARY | SHEET_FILLET | SHEET_CHAMFER
-            | CLOSURE => {
+            FLANGE | LOFT | HEM | FOLD | JOG | RULES | RULE_LIBRARY | SHEET_FILLET
+            | SHEET_CHAMFER | CLOSURE => {
                 if self.in_flat_pattern() {
                     return true;
                 }
@@ -507,6 +565,7 @@ impl Shell {
                         RULES | RULE_LIBRARY => Operation::Rules {
                             library: id == RULE_LIBRARY,
                         },
+                        LOFT => Operation::Loft(LoftForm::Count),
                         HEM => Operation::Hem(HemStyle::Flat),
                         FOLD => Operation::Bend(BendMode::Center),
                         JOG => Operation::Bend(BendMode::Jog),
@@ -524,6 +583,7 @@ impl Shell {
                     setback: "0 mm".into(),
                     tangent: false,
                     gauge: length(defaults.thickness),
+                    facet: "12".into(),
                     radius: match id {
                         HEM => "5 mm".into(),
                         FLANGE => length(defaults.radius),
@@ -723,14 +783,57 @@ impl Shell {
                             ui.end_row();
                             return;
                         }
-                        ui.label("Profile, path or edges");
+                        ui.label(if id == LOFT {
+                            "Sections"
+                        } else {
+                            "Profile, path or edges"
+                        });
                         ui.label(
                             (picks.profiles.len() + picks.edges.len() + picks.path.len())
                                 .to_string(),
                         );
                         ui.end_row();
-                        if picks.edges.is_empty() {
-                            if !picks.path.is_empty() {
+                        if id == LOFT || picks.edges.is_empty() {
+                            if let Operation::Loft(mode) = &mut fields.operation {
+                                let prior = *mode;
+                                let label = |kind: LoftForm| match kind {
+                                    LoftForm::Die => "Die form",
+                                    LoftForm::Count => "Facet count",
+                                    LoftForm::Chord => "Chord tolerance",
+                                    LoftForm::Angle => "Facet angle",
+                                    LoftForm::Distance => "Facet distance",
+                                };
+                                ui.label("Forming");
+                                egui::ComboBox::from_id_salt("forming")
+                                    .selected_text(label(*mode))
+                                    .show_ui(ui, |ui| {
+                                        for choice in [
+                                            LoftForm::Count,
+                                            LoftForm::Angle,
+                                            LoftForm::Chord,
+                                            LoftForm::Distance,
+                                            LoftForm::Die,
+                                        ] {
+                                            ui.selectable_value(mode, choice, label(choice));
+                                        }
+                                    });
+                                ui.end_row();
+                                if *mode != prior {
+                                    fields.facet = match mode {
+                                        LoftForm::Count => "12",
+                                        LoftForm::Chord => "0.1 mm",
+                                        LoftForm::Angle => "15 deg",
+                                        LoftForm::Distance => "5 mm",
+                                        LoftForm::Die => "",
+                                    }
+                                    .into();
+                                }
+                                if *mode != LoftForm::Die {
+                                    ui.label(label(*mode));
+                                    ui.text_edit_singleline(&mut fields.facet);
+                                    ui.end_row();
+                                }
+                            } else if !picks.path.is_empty() {
                                 ui.label("Distance");
                                 ui.text_edit_singleline(&mut fields.height);
                                 ui.end_row();
@@ -1066,6 +1169,49 @@ mod tests {
                 assert!((d.solid_bodies()[0].bounding_box().max.z - 1.5).abs() < 1e-6);
             }
         }
+    }
+
+    #[test]
+    fn loft_command_consumes_sections_from_two_sketch_planes() {
+        let mut ui = Shell::new(Application::start(None));
+        let doc = ui.app.documents.active_mut().unwrap();
+        let d = doc.design_mut();
+        let mut sections = Vec::new();
+        for (z, radius) in [(0., 2.), (5., 1.)] {
+            let k = d
+                .add_sketch_on_frame(
+                    None,
+                    SketchPlane {
+                        origin: [0., 0., z],
+                        ..SketchPlane::XY
+                    },
+                )
+                .unwrap();
+            d.add_sketch_circle(k, [0.; 3], radius).unwrap();
+            sections.push(k);
+        }
+        let profiles = crate::modeling::sketch_scene(d);
+        for k in sections {
+            let profile = profiles
+                .iter()
+                .find(|p| matches!(p.source,crate::viewport::Source::Profile(key,0) if key==k))
+                .unwrap();
+            doc.selection
+                .add(Selection::new(profile.entity.clone().unwrap(), None));
+        }
+        assert!(ui.run_sheet_command(LOFT));
+        let mut fields = ui.sheet_dialog.take().unwrap();
+        fields.facet = "8".into();
+        fields.gauge = "1".into();
+        fields.radius = "1".into();
+        let picks = Picks::capture(&ui);
+        let d = ui.app.documents.active_mut().unwrap().design_mut();
+        picks.apply(d, &fields, "mm").unwrap();
+        assert_eq!(d.solid_bodies()[0].faces().len(), 64);
+        d.undo().unwrap();
+        fields.operation = Operation::Loft(LoftForm::Die);
+        picks.apply(d, &fields, "mm").unwrap();
+        assert_eq!(d.solid_bodies()[0].faces().len(), 4);
     }
 
     #[test]
