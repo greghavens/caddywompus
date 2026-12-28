@@ -1192,6 +1192,7 @@ mod tests {
         };
         let sides = [at(10., 6.25).unwrap(), at(10.25, 6.).unwrap()];
         let original = sheet.volume();
+        let before = d.solid_bodies()[0].volume(1e-6).unwrap();
         assert!(
             d.add_corner_closure(walls, sides, "1 mm", Some(("1.01", false)))
                 .is_err()
@@ -1204,7 +1205,26 @@ mod tests {
             let seam = d.add_corner_closure(walls, sides, "1 mm", Some(("0.25", reverse)))?;
             let inputs = d.entry_parameters(seam);
             assert_eq!(inputs.len(), 2);
+            assert!(d.parameter_unit(inputs[1])?.is_empty());
             d.set_parameter_expression(inputs[1], "0.75")?;
+            let sheet = d.folded_sheet(d.entry_index(seam)?)?.body()?;
+            // The lead wall covers three quarters of the mating thickness.
+            let (x, y) = if reverse {
+                (10.25, 6.4375)
+            } else {
+                (10.4375, 6.25)
+            };
+            assert!(
+                sheet
+                    .vertices()
+                    .into_iter()
+                    .any(
+                        |v| sheet.vertex_point(v).is_some_and(|p| (p.x - x).abs() < 1e-6
+                            && (p.y - y).abs() < 1e-6
+                            && (p.z + 1.75).abs() < 1e-6)
+                    )
+            );
+
             assert_eq!(d.sheet_metal_source(0)?, seam);
             assert_eq!(
                 d.flange_flat_pattern(seam, None)?.bend_line_edges().len(),
@@ -1212,7 +1232,11 @@ mod tests {
             );
             d.undo()?;
             d.undo()?;
-            assert!((d.solid_bodies()[0].volume(1e-6).unwrap() - original).abs() < 1e-5);
+            assert_eq!(d.solid_bodies()[0].volume(1e-6).unwrap(), before);
+            assert_eq!(
+                d.folded_sheet(d.entry_index(walls)?)?.body()?.volume(),
+                original
+            );
         }
         Ok(())
     }

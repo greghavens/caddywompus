@@ -715,7 +715,6 @@ impl ComputeStep for CornerStep {
         }
         if failures.is_empty()
             && data.closure_type == CornerClosureTypes::TwoBend
-            && data.alignment == CornerClosureAlignmentTypes::SymmetricGap
             && ((data.two_bend_shape == TwoBendReliefShapes::Round
                 && data.two_bend_placement == TwoBendCornerOverridePlacements::Intersection)
                 || matches!(
@@ -729,11 +728,19 @@ impl ComputeStep for CornerStep {
                 ))
             && let (Some(a), Some(b)) = (data.dominant_edge, data.submissive_edge)
         {
+            let overlap =
+                (data.alignment == CornerClosureAlignmentTypes::Overlap).then_some(data.overlap);
+            let (first, second) = if overlap.is_some() && input.is_overlap_flipped {
+                (b, a)
+            } else {
+                (a, b)
+            };
             return geometry::close_corner(
                 bodies,
-                a,
-                b,
+                first,
+                second,
                 data.gap,
+                overlap,
                 data.two_bend_size,
                 data.two_bend_shape,
             );

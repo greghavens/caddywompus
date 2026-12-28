@@ -3563,7 +3563,7 @@ fn curved_weld(
     Err(fail())
 }
 
-/// Close perpendicular flange sides at their inner faces. At a symmetric
+/// Close perpendicular walls at their inner faces or extend one over the other. At a symmetric
 /// corner the clearance runs along the diagonal between the two inner
 /// edges. A square relief also trims the adjoining bends.
 pub(crate) fn close_corner(
@@ -3571,6 +3571,7 @@ pub(crate) fn close_corner(
     first: EdgeRef,
     second: EdgeRef,
     gap: f64,
+    overlap: Option<f64>,
     size: f64,
     relief: crate::enums::TwoBendReliefShapes,
 ) -> Result<(), SheetMetalError> {
@@ -3595,9 +3596,17 @@ pub(crate) fn close_corner(
     }
     let reach = |e: &PanelEdge, other: &PanelEdge, axis: Vector3| {
         let distance = |w| (point(other, w, 0.) - point(e, 0., 0.)).dot(axis);
-        distance(0.).min(distance(body.thickness)) - gap * std::f64::consts::FRAC_1_SQRT_2
+        distance(0.).min(distance(body.thickness))
     };
     let (da, db) = (reach(&a, &b, u), reach(&b, &a, v));
+    let (da, db) = if let Some(fraction) = overlap {
+        // The leading wall crosses the mating wall's thickness. The clearance
+        // is normal to the leading wall, measured from its inner skin.
+        (da + body.thickness * fraction, db - gap)
+    } else {
+        let inset = gap * std::f64::consts::FRAC_1_SQRT_2;
+        (da - inset, db - inset)
+    };
     for (edge, extension) in [(&a, da), (&b, db)] {
         if extension.abs() > EPS {
             cut_back(&mut body, edge, edge.s0, edge.s1, -extension)?;
