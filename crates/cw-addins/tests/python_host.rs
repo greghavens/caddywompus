@@ -577,6 +577,21 @@ reflected=mirrors.add(flip)
 assert reflected.mirrorPlane==inside.yZConstructionPlane
 assert mirrors.count==1 and reflected.bodies.count==1 and not reflected.isCombine
 assert abs(reflected.bodies.item(0).boundingBox.minPoint.x+4.5)<1e-6
+panel=inside.sketches.add(inside.xYConstructionPlane)
+P=cw.core.Point3D.create
+panel.sketchCurves.sketchLines.addTwoPointRectangle(P(10,0,0),P(14,4,0))
+cube=create.addSimple(panel.profiles.item(0),vi(4),newBody).bodies.item(0)
+panels=cw.core.ObjectCollection.create()
+assert panels.add(cube.faces.item(0))
+shells=inside.features.shellFeatures
+shellIn=shells.createInput(panels,False)
+shellIn.insideThickness=vi(0.5)
+assert shellIn.inputEntities.item(0)==cube.faces.item(0) and not shellIn.isTangentChain
+skin=shells.add(shellIn)
+assert skin.bodies.item(0)==cube and skin.insideThickness.value==0.5
+assert abs(cube.volume-32.5)<1e-5
+skin.insideThickness.expression="1 cm"
+assert abs(cube.volume-52)<1e-5 and abs(skin.outsideThickness.value)<1e-6
 design.activateRootComponent()
 REC['app_repr'] = repr(app)
 REC['object_type'] = app.objectType
@@ -678,7 +693,8 @@ def stop(context):
         let bytes = cw_design::document::export_f3d_bytes(d).unwrap();
         let loaded = cw_design::document::import_f3d_bytes(&bytes).unwrap();
         let bodies = loaded.solid_bodies();
-        assert_eq!(bodies.len(), 12);
+        assert_eq!(bodies.len(), 13);
+        assert!((bodies[12].volume(1e-7).unwrap() - 52.).abs() < 1e-5);
         assert!((bodies[11].volume(1e-6).unwrap() - 0.75 * std::f64::consts::PI).abs() < 1e-6);
         assert!((bodies[8].volume(1e-6).unwrap() - 0.25 * std::f64::consts::PI).abs() < 1e-6);
         assert!((bodies[9].volume(1e-6).unwrap() - 0.25 * std::f64::consts::PI).abs() < 1e-6);

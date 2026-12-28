@@ -11,6 +11,7 @@ mod patterns;
 mod planes;
 mod revolve;
 mod scale;
+mod shell;
 mod split;
 use crate::core_api::geometry::{Geometry, arg, wrap};
 use crate::dispatch::VectorValue;
@@ -56,6 +57,8 @@ pub(super) enum Item {
     Grid(EntryKey),
     Mirrors(ComponentKey),
     Mirror(EntryKey),
+    Shells(ComponentKey),
+    Shell(EntryKey),
     Splits(ComponentKey),
     Split(EntryKey),
     Combines(ComponentKey),
@@ -87,10 +90,9 @@ const EXTRUDE: &str = "cw::fusion::ExtrudeFeature";
 impl Item {
     fn entry(self) -> Option<EntryKey> {
         match self {
-            Sketch(k) | Move(k) | Mirror(k) | Grid(k) | Radial(k) | Scale(k) | Split(k)
-            | Combine(k) | Hole(k) | Revolve(k) | Extrude(k) | Pipe(k) | Sweep(k) | Loft(k) => {
-                Some(k)
-            }
+            Sketch(k) | Shell(k) | Move(k) | Mirror(k) | Grid(k) | Radial(k) | Scale(k)
+            | Shell(k) | Split(k) | Combine(k) | Hole(k) | Revolve(k) | Extrude(k) | Pipe(k)
+            | Sweep(k) | Loft(k) => Some(k),
             _ => None,
         }
     }
@@ -141,6 +143,8 @@ impl Item {
             Grid(_) => patterns::RECT,
             Mirrors(_) => patterns::MIRROR_LIST,
             Mirror(_) => patterns::MIRROR,
+            Shells(_) => shell::SHELL_LIST,
+            Shell(_) => shell::SHELL,
             Splits(_) => split::LIST,
             Split(_) => split::FEATURE,
             Combines(_) => combine::COMBINES,
@@ -168,6 +172,7 @@ impl Item {
             | Radials(k)
             | Grids(k)
             | Mirrors(k)
+            | Shells(k)
             | Splits(k)
             | Combines(k)
             | Revolves(k)
@@ -246,14 +251,15 @@ fn objects(d: &Design, s: Item) -> DesignResult<Vec<Item>> {
             .filter(|&k| matches!(d.entry_kind(k), Some(EntryKind::Sketch)))
             .map(Sketch)
             .collect(),
-        Radials(c) | Grids(c) | Mirrors(c) | Moves(c) | Scales(c) | Splits(c) | Combines(c)
-        | Holes(c) | Revolves(c) | Extrudes(c) | Lofts(c) | Pipes(c) | Sweeps(c) => {
+        Radials(c) | Grids(c) | Mirrors(c) | Moves(c) | Scales(c) | Shells(c) | Splits(c)
+        | Combines(c) | Holes(c) | Revolves(c) | Extrudes(c) | Lofts(c) | Pipes(c) | Sweeps(c) => {
             let (class, wrap): (cw_features::FeatureClass, fn(EntryKey) -> Item) = match s {
                 Moves(_) => (cw_features::FeatureClass::Move, Move),
                 Scales(_) => (cw_features::FeatureClass::Scale, Scale),
                 Radials(_) => (cw_features::FeatureClass::CircularPattern, Radial),
                 Grids(_) => (cw_features::FeatureClass::RectangularPattern, Grid),
                 Mirrors(_) => (cw_features::FeatureClass::Mirror, Mirror),
+                Shells(_) => (cw_features::FeatureClass::Shell, Shell),
                 Splits(_) => (cw_features::FeatureClass::SplitBody, Split),
                 Combines(_) => (cw_features::FeatureClass::Combine, Combine),
                 Holes(_) => (cw_features::FeatureClass::Hole, Hole),
@@ -895,6 +901,7 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
     classes.extend(holes::classes());
     classes.extend(combine::classes());
     classes.extend(split::classes());
+    classes.extend(shell::classes());
     classes.extend(patterns::classes());
     classes.extend(scale::classes());
     classes.extend(motion::classes());
@@ -1058,6 +1065,12 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
                     on(o, |d, s| {
                         let Features(c) = s else { unreachable!() };
                         Ok(item(d, Mirrors(c)))
+                    })
+                }),
+                prop("shellFeatures", "cw.fusion.ShellFeatures", |o| {
+                    on(o, |d, s| {
+                        let Features(c) = s else { unreachable!() };
+                        Ok(item(d, Shells(c)))
                     })
                 }),
                 prop("splitBodyFeatures", "cw.fusion.SplitBodyFeatures", |o| {

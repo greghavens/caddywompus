@@ -37,6 +37,7 @@ pub enum PatternInput {
 }
 
 /// One equal-distance chamfer or constant-radius fillet selection.
+#[derive(Clone, Debug)]
 pub struct EdgeGroup {
     /// Positions in the input solid's edge collection.
     pub slots: Vec<usize>,
