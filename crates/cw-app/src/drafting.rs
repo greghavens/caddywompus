@@ -646,6 +646,72 @@ mod tests {
     }
 
     #[test]
+    fn saving_a_moved_drawing_keeps_absolute_and_project_locations_independent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("Project");
+        let moved = tmp.path().join("Moved");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&moved).unwrap();
+        let model = project.join("Base.c3d");
+        let sheet = project.join("Detail.f2d");
+        let dest = moved.join("Detail.f2d");
+        let mut app = Application::start(None);
+        let source = app.documents.active_id().unwrap();
+        add_box(&mut app, "20 mm");
+        app.save_as(source, &model, "").unwrap();
+        let id = app.drawing_from_design().unwrap();
+        app.save_as(id, &sheet, "").unwrap();
+        drop(app);
+
+        for original_open in [false, true] {
+            std::fs::copy(&sheet, &dest).unwrap();
+            let mut app = Application::start(None);
+            if original_open {
+                app.open(&model).unwrap();
+            }
+            let id = app.open(&dest).unwrap();
+            let p = app
+                .documents
+                .active_mut()
+                .unwrap()
+                .drawing
+                .as_mut()
+                .unwrap();
+            p.edit("Rename sheet", |d| {
+                d.set_sheet_name(d.active_sheet(), "Side")
+            })
+            .unwrap();
+            app.documents.save(id, "").unwrap();
+            drop(app);
+
+            let mut app = Application::start(None);
+            let original = app.open(&model).unwrap();
+            add_box(&mut app, "30 mm");
+            let expected = if original_open {
+                let local = moved.join("Base.c3d");
+                std::fs::copy(&model, &local).unwrap();
+                let id = app.open(&local).unwrap();
+                add_box(&mut app, "40 mm");
+                id
+            } else {
+                original
+            };
+            app.open(&dest).unwrap();
+            app.update_drawing().unwrap();
+            assert_eq!(
+                app.documents
+                    .active()
+                    .unwrap()
+                    .drawing
+                    .as_ref()
+                    .unwrap()
+                    .source,
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
     fn copied_drawing_prefers_the_local_model_and_rebases_closed_links() {
         let tmp = tempfile::tempdir().unwrap();
         let project = tmp.path().join("Project");
