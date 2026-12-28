@@ -269,6 +269,16 @@ assert single.setPositionBySketchPoints(location)
 single.isDefaultDirection = False
 single.tipAngle=cw.core.ValueInput.createByString('90 deg')
 assert single.setDistanceExtent(cw.core.ValueInput.createByString('2 cm'))
+try:
+    holes.add(single)
+except RuntimeError:
+    pass
+else:
+    raise AssertionError('a seat intersecting another opening was committed')
+assert holes.count == 1
+location = cw.core.ObjectCollection.create()
+location.add(plate.sketchPoints.add(pt(33,0.8,0)))
+assert single.setPositionBySketchPoints(location)
 drill = holes.add(single)
 assert drill.holeType == cw.fusion.HoleTypes.CountersinkHoleType
 assert abs(drill.countersinkAngle.value - math.pi/2) < 1e-7
