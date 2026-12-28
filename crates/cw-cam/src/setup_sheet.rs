@@ -299,6 +299,40 @@ impl CamDocument {
         self.sheet_input(&ops)
     }
 
+    /// Post an NC program with an explicitly selected local engine and configuration.
+    /// Install the completed file only after the engine produces a nonempty result.
+    ///
+    /// # Errors
+    /// Invalid program, paths or settings, or a failed local post.
+    pub fn post_nc_program(
+        &self,
+        id: ObjectId,
+        engine: &Path,
+        configuration: &Path,
+        output: &Path,
+    ) -> CamResult<()> {
+        let input = self.nc_program_input_bytes(id)?;
+        let parameters = &self.object(id)?.parameters;
+        let program = parameters.text("nc_program_name", &[]).unwrap_or_default();
+        let comment = parameters
+            .text("nc_program_comment", &[])
+            .unwrap_or_default();
+        if program.trim().is_empty() {
+            return Err(CamError::bad_call("missing program number"));
+        }
+        let unit = match parameters.text("nc_program_unit", &[]).as_deref() {
+            Some("Inches") => "0",
+            Some("Millimeters" | "DocumentUnit") => "1",
+            _ => return Err(CamError::bad_call("invalid output unit")),
+        };
+        let mut settings = local_settings(configuration.to_path_buf(), &program, &comment, unit)
+            .map_err(|e| CamError::unexpected(e.to_string()))?;
+        staged_post(engine, &mut settings, output, &input)
+            .map_err(|e| CamError::unexpected(e.to_string()))?
+            .then_some(())
+            .ok_or_else(|| CamError::bad_call("NC post failed or produced no output"))
+    }
+
     /// Expand the selection in order, suppress duplicates and post its valid paths.
     ///
     /// # Errors
@@ -399,40 +433,49 @@ impl Drop for Stage {
     }
 }
 
-fn local_post(engine: &Path, configuration: PathBuf, sheet: &SetupSheet<'_>) -> io::Result<bool> {
-    use crate::post::{PostRunSettings, run_engine};
-    use std::fs;
-    let stage = Stage::new(sheet.output.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
-    let input = stage.0.join("path.cnc");
-    fs::write(&input, &sheet.input)?;
-    let output = stage.0.join(
-        sheet
-            .output
-            .file_name()
-            .ok_or(io::ErrorKind::InvalidInput)?,
-    );
-    let settings = PostRunSettings {
+fn local_settings(
+    configuration: PathBuf,
+    program: &str,
+    comment: &str,
+    unit: &str,
+) -> io::Result<crate::post::PostRunSettings> {
+    Ok(crate::post::PostRunSettings {
         configuration,
-        input,
-        output,
         builtin_properties: vec![
-            ("programName".into(), serde_json::to_string(sheet.program)?),
-            (
-                "programComment".into(),
-                serde_json::to_string(sheet.comment)?,
-            ),
-            ("unit".into(), "1".into()),
+            ("programName".into(), serde_json::to_string(program)?),
+            ("programComment".into(), serde_json::to_string(comment)?),
+            ("unit".into(), unit.into()),
         ],
-        log: stage.0.join("post.log"),
         sandbox: true,
         ..Default::default()
-    };
-    if run_engine(engine, &settings)?.exit_code != 0
+    })
+}
+
+fn staged_post(
+    engine: &Path,
+    settings: &mut crate::post::PostRunSettings,
+    output: &Path,
+    input: &[u8],
+) -> io::Result<bool> {
+    use std::fs;
+    let folder = output.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let stage = Stage::new(if folder.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        folder
+    })?;
+    settings.input = stage.0.join("path.cnc");
+    fs::write(&settings.input, input)?;
+    settings.log = stage.0.join("post.log");
+    let destination = stage.0.join("result");
+    fs::create_dir(&destination)?;
+    settings.output = destination.join(output.file_name().ok_or(io::ErrorKind::InvalidInput)?);
+    if crate::post::run_engine(engine, settings)?.exit_code != 0
         || !fs::symlink_metadata(&settings.output).is_ok_and(|m| m.is_file() && m.len() > 0)
     {
         return Ok(false);
     }
-    fs::rename(settings.output, &sheet.output)?;
+    fs::rename(&settings.output, output)?;
     Ok(true)
 }
 
@@ -442,7 +485,9 @@ impl<F: FnMut(&Path) -> CamResult<()>> SetupSheetHost for LocalSetupSheetHost<F>
         if !configuration.is_file() || !self.posts.join(sheet.dependency).is_file() {
             return Err(CamError::bad_call("missing setup sheet post or dependency"));
         }
-        local_post(&self.engine, configuration, sheet)
+        let mut settings = local_settings(configuration, sheet.program, sheet.comment, "1")
+            .map_err(|e| CamError::unexpected(e.to_string()))?;
+        staged_post(&self.engine, &mut settings, &sheet.output, &sheet.input)
             .map_err(|e| CamError::unexpected(e.to_string()))
     }
     fn open(&mut self, path: &Path) -> CamResult<()> {
@@ -527,6 +572,7 @@ test -f "$1" && test -s "$2" && cp "$2" "$3"
                 .iter()
                 .any(|r| matches!(r,Record::Tool(t) if t.core.cutter_diameter==12.5))
         );
+        let original = doc.object(op).unwrap().name.clone();
         doc.set_name(op, "Face <outside> & top").unwrap();
         let mut program = doc.create_nc_program_input();
         program.operations = vec![setup, op];
@@ -537,6 +583,18 @@ test -f "$1" && test -s "$2" && cp "$2" "$3"
         assert_eq!(html.matches("<tr><td>").count(), 1);
         let stream = doc.nc_program_input_bytes(program).unwrap();
         assert!(crate::nci::read(&stream).unwrap().iter().any(|r|matches!(r,Record::ParamStr{name,value,..} if name=="operation-comment" && value=="Face <outside> & top")));
+        let nc = folder.join("path.cnc");
+        let config = folder.join("setup-sheet.cps");
+        doc.post_nc_program(program, &host.engine, &config, &nc)
+            .unwrap();
+        assert_eq!(fs::read(&nc).unwrap(), stream);
+        assert!(
+            doc.post_nc_program(program, Path::new("/bin/false"), &config, &nc)
+                .is_err()
+        );
+        assert_eq!(fs::read(&nc).unwrap(), stream);
+        fs::remove_file(&nc).unwrap();
+        doc.set_name(op, &original).unwrap();
         let path = doc.toolpath(op).unwrap();
         assert!(
             records.iter().any(
@@ -566,6 +624,9 @@ test -f "$1" && test -s "$2" && cp "$2" "$3"
             doc.generate_all_setup_sheets(HTMLFormat, folder, true, &mut host)
                 .is_err()
         );
+        doc.clear_toolpath(&[op]).unwrap();
+        assert!(doc.nc_program_input_bytes(program).is_err());
+        assert!(doc.setup_sheet_html(program).is_err());
         doc.set_suppressed(op, true).unwrap();
         assert!(
             !doc.generate_all_setup_sheets(HTMLFormat, folder, true, &mut host)
