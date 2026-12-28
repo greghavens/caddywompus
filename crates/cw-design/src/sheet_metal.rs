@@ -131,6 +131,7 @@ const OFFSET: &str = "Offset";
 const GAP: &str = "Gap";
 const OVERLAP: &str = "Overlap";
 const SETBACK: &str = "Setback";
+const K_FACTOR: &str = "KFactor";
 const GAUGE: &str = "Thickness";
 const RADIUS: &str = "BendRadius";
 const HEIGHT: &str = "Height";
@@ -194,6 +195,39 @@ fn contour_profile(plane: &SketchPlane, segments: &[PathSegment]) -> DesignResul
     })
 }
 
+/// Default dimensions copied when creating a new sheet.
+#[derive(Clone, Debug)]
+pub struct SheetDefaults {
+    /// Name of the source rule.
+    pub name: String,
+    /// Sheet thickness in cm.
+    pub thickness: f64,
+    /// Inner radius in cm.
+    pub radius: f64,
+    /// Neutral-axis depth as a fraction of thickness.
+    pub k_factor: f64,
+    /// Clearance between adjacent walls in cm.
+    pub gap: f64,
+}
+impl SheetDefaults {
+    fn from_template(rule: &SheetMetalRule) -> DesignResult<Self> {
+        Ok(Self {
+            name: rule.name(),
+            thickness: rule.thickness().value().map_err(bad)?,
+            radius: rule.bend_radius().value().map_err(bad)?,
+            k_factor: rule.k_factor(),
+            gap: rule.gap().value().map_err(bad)?,
+        })
+    }
+}
+fn template(name: Option<&str>) -> DesignResult<SheetMetalRule> {
+    let library = SheetMetalRules::library();
+    name.and_then(|n| library.item_by_name(n))
+        .or_else(|| library.default_rule())
+        .or_else(|| library.item(0))
+        .ok_or_else(|| bad("missing sheet metal rule"))
+}
+
 /// One independent sheet, including its material rule and the live bend graph.
 pub(crate) struct Folded {
     features: FlangeFeatures,
@@ -209,21 +243,26 @@ pub(crate) struct Folded {
     refolds: RefoldFeatures,
 }
 impl Folded {
-    fn with_rule(values: &[(String, f64)]) -> DesignResult<SheetMetalRule> {
+    fn with_rule(spec: &FeatureGeometry, values: &[(String, f64)]) -> DesignResult<SheetMetalRule> {
         let thickness = value(values, GAUGE)?;
         let radius = value(values, RADIUS)?;
         if thickness <= 0. || radius < 0. {
             return Err(bad("invalid sheet thickness or bend radius"));
         }
-        let library = SheetMetalRules::library();
-        let template = library
-            .default_rule()
-            .or_else(|| library.item(0))
-            .ok_or_else(|| bad("missing sheet metal rule"))?;
+        let (FeatureGeometry::BaseFlange { rule, .. }
+        | FeatureGeometry::ContourFlange { rule, .. }) = spec
+        else {
+            return Err(bad("missing sheet profile"));
+        };
+        let template = template(rule.as_deref())?;
         let rules = SheetMetalRules::design("Sheet");
         let rule = rules.add_by_copy(&template, "Sheet").map_err(bad)?;
         rule.thickness().set_value(thickness).map_err(bad)?;
         rule.bend_radius().set_value(radius).map_err(bad)?;
+        // Older history records predate the editable K factor.
+        if values.iter().any(|(name, _)| name == K_FACTOR) {
+            rule.set_k_factor(value(values, K_FACTOR)?).map_err(bad)?;
+        }
         Ok(rule)
     }
 
@@ -234,7 +273,7 @@ impl Folded {
         values: &[(String, f64)],
         path: &PathLookup<'_>,
     ) -> DesignResult<Self> {
-        let rule = Self::with_rule(values)?;
+        let rule = Self::with_rule(spec, values)?;
         let mut features = FlangeFeatures::new();
         features.set_active_rule(Some(rule.clone()));
         let mut hems = HemFeatures::with_timeline(&features.timeline());
@@ -285,6 +324,7 @@ impl Folded {
                 chain,
                 symmetric,
                 side,
+                ..
             } => {
                 let refs: Vec<_> = chain.iter().map(|i| (*sketch, *i)).collect();
                 let segments = path(*sketch, &refs).ok_or_else(|| bad("missing contour curve"))?;
@@ -554,6 +594,27 @@ impl Folded {
 }
 
 impl Design {
+    /// Sheet presets available for local designs, in library order.
+    ///
+    /// # Errors
+    /// A library dimension could not be evaluated.
+    pub fn sheet_rule_library() -> DesignResult<Vec<SheetDefaults>> {
+        let library = SheetMetalRules::library();
+        (0..library.count())
+            .filter_map(|i| library.item(i))
+            .map(|r| SheetDefaults::from_template(&r))
+            .collect()
+    }
+    /// The template for the next flange in the active component. Each new
+    /// sheet owns its dimensions, so changing components cannot change a blank.
+    ///
+    /// # Errors
+    /// Unavailable component or missing material rules.
+    pub fn sheet_defaults(&self) -> DesignResult<SheetDefaults> {
+        let name = self.component_sheet_metal_rule(self.active_component())?;
+        SheetDefaults::from_template(&template(name.as_deref())?)
+    }
+
     fn flange_inputs(&self, roles: &[&str], text: &[&str]) -> DesignResult<Vec<(String, f64)>> {
         roles
             .iter()
@@ -608,13 +669,16 @@ impl Design {
         api(|| {
             self.timeline_check()?;
             let sketch = self.section_sketch(sketch)?;
-            let roles = [GAUGE, RADIUS, HEIGHT];
-            let inputs = [size.thickness, size.radius, size.height];
+            let defaults = self.sheet_defaults()?;
+            let factor = defaults.k_factor.to_string();
+            let roles = [GAUGE, RADIUS, HEIGHT, K_FACTOR];
+            let inputs = [size.thickness, size.radius, size.height, &factor];
             let spec = FeatureGeometry::ContourFlange {
                 sketch,
                 chain: chain.to_vec(),
                 symmetric: size.symmetric,
                 side: size.side,
+                rule: Some(defaults.name),
             };
             self.sheet_start(&spec, &self.flange_inputs(&roles, &inputs)?)?;
             self.add_feature_with_geometry(FeatureClass::Flange, &roles, &inputs, spec)
@@ -636,12 +700,15 @@ impl Design {
         api(|| {
             self.timeline_check()?;
             let sketch = self.section_sketch(sketch)?;
-            let inputs = [thickness, bend_radius];
-            let roles = [GAUGE, RADIUS];
+            let defaults = self.sheet_defaults()?;
+            let factor = defaults.k_factor.to_string();
+            let inputs = [thickness, bend_radius, &factor];
+            let roles = [GAUGE, RADIUS, K_FACTOR];
             let spec = FeatureGeometry::BaseFlange {
                 sketch,
                 profile,
                 side,
+                rule: Some(defaults.name),
             };
             self.sheet_start(&spec, &self.flange_inputs(&roles, &inputs)?)?;
             self.add_feature_with_geometry(FeatureClass::Flange, &roles, &inputs, spec)
@@ -1469,6 +1536,61 @@ mod tests {
         for face in [rebuilt.top_face(), rebuilt.bottom_face()] {
             assert_eq!(rebuilt.flat_body().face(face).unwrap().loops.len(), 3);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn component_defaults_seed_live_bend_allowance_without_resizing_the_folded_part()
+    -> DesignResult<()> {
+        use crate::document::{export_f3d_bytes, import_f3d_bytes};
+        let mut d = Design::new_parametric();
+        let library = Design::sheet_rule_library()?;
+        let selected = library.last().unwrap();
+        d.set_component_sheet_metal_rule(d.active_component(), &selected.name)?;
+        let current = d.sheet_defaults()?;
+        assert_eq!(current.name, selected.name);
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        d.add_sketch_two_point_rectangle(k, [0., 0.], [10., 6.])?;
+        let base = d.add_base_flange(k, 0, "2.5 mm", "2.5 mm", SheetSide::Positive)?;
+        let factor = d.entry_parameters(base)[2];
+        assert!(d.parameter_unit(factor)?.is_empty());
+        assert_eq!(d.parameter_value(factor)?, selected.k_factor);
+        let sheet = d.folded_sheet(d.entry_index(base)?)?.body()?;
+        let i = sheet
+            .edges()
+            .into_iter()
+            .position(|e| {
+                sheet.edge_ends(e).is_some_and(|(a, b)| {
+                    (a.y - 6.).abs() < 1e-8
+                        && (b.y - 6.).abs() < 1e-8
+                        && a.z.abs() < 1e-8
+                        && b.z.abs() < 1e-8
+                })
+            })
+            .unwrap();
+        let wall = d.add_edge_flange(base, &[i], "20 mm", "90 deg", false)?;
+        let size = |d: &Design| -> DesignResult<f64> {
+            let b = d
+                .flange_flat_pattern(d.sheet_metal_source(0)?, None)?
+                .flat_body()
+                .bounding_box();
+            Ok((b.max.x - b.min.x).min(b.max.y - b.min.y))
+        };
+        d.set_parameter_expression(factor, "0.2")?;
+        let initial = size(&d)?;
+        let folded = d.solid_bodies()[0].bounding_box();
+        d.set_parameter_expression(factor, "0.7")?;
+        let delta = size(&d)? - initial;
+        assert!(
+            (delta - std::f64::consts::FRAC_PI_2 * 0.25 * 0.5).abs() < 1e-5,
+            "{delta}"
+        );
+        assert_eq!(d.solid_bodies()[0].bounding_box(), folded);
+        assert_eq!(d.sheet_metal_source(0)?, wall);
+        d.set_component_sheet_metal_rule(d.active_component(), &library[0].name)?;
+        let restored = import_f3d_bytes(&export_f3d_bytes(&d)?)?;
+        assert_eq!(size(&restored)?, size(&d)?);
+        assert_eq!(restored.sheet_defaults()?.name, library[0].name);
         Ok(())
     }
 

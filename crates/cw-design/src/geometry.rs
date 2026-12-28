@@ -1073,6 +1073,9 @@ pub enum FeatureGeometry {
         profile: usize,
         /// Positive, negative or centred relative to the sketch normal.
         side: crate::sheet_metal::SheetSide,
+        /// Source material preset at creation, absent on early sheets.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rule: Option<String>,
     },
     /// A plate swept normal to a planar open chain with formed corners.
     ContourFlange {
@@ -1084,6 +1087,9 @@ pub enum FeatureGeometry {
         symmetric: bool,
         /// Material side of the path.
         side: crate::sheet_metal::SheetSide,
+        /// Source material preset at creation, absent on early sheets.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rule: Option<String>,
     },
     /// Full-width bends from exposed edges of a preceding sheet feature.
     EdgeFlange {
