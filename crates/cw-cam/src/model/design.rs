@@ -4,7 +4,11 @@ use cw_brep::{
     BRepBody,
     facet::face::{FaceSettings, edge_points},
 };
-use cw_design::{Design, DesignResult};
+use cw_design::{
+    Design, DesignResult,
+    geometry::{ProfileLoop, SketchCurve, SketchShapes},
+    types::EntryKind,
+};
 use cw_geom::Surface;
 use cw_math::{BoundingBox3, Point3, Vector3};
 use std::collections::BTreeMap;
@@ -98,6 +102,29 @@ impl InMemoryModel {
                     .push(r);
             }
         }
+        for (owner, instances) in placements {
+            for key in design.component_entries(owner)? {
+                if design.entry_kind(key) != Some(EntryKind::Sketch)
+                    || design.is_suppressed(key)?
+                    || design.is_rolled_back(key)?
+                {
+                    continue;
+                }
+                let Ok(shapes) = design.sketch_shapes(key) else {
+                    continue;
+                };
+                let curves = design.sketch_curves(key)?;
+                for (prefix, pose) in &instances {
+                    let path = format!("{prefix}/sketch/{}", key.index());
+                    model.sketch_geometry(
+                        &path,
+                        &shapes,
+                        *pose,
+                        curves.iter().map(|&(id, index, _, _)| (id, index)),
+                    );
+                }
+            }
+        }
         model.entities.extend(groups);
         model.revision = design.state_revision();
         Ok(model)
@@ -106,6 +133,100 @@ impl InMemoryModel {
     /// References available for setup models and geometry selections.
     pub fn entities_of_kind(&self, kind: Kind) -> impl Iterator<Item = &Ref> {
         self.entities.keys().filter(move |e| e.kind == kind)
+    }
+
+    // Sketch collections keep the original curve id across deletions. The
+    // creation index is only used to look up the current sampled geometry.
+    fn sketch_geometry(
+        &mut self,
+        path: &str,
+        shapes: &SketchShapes,
+        pose: Rigid,
+        ids: impl Iterator<Item = (usize, usize)>,
+    ) {
+        let to_world = |xy| Point3::from(pose.apply(shapes.plane.to_world(xy)));
+        let normal = Vector3::from(pose.apply_vector(shapes.plane.normal()));
+        let mut bounds = None::<BoundingBox3>;
+        for (id, slot) in ids {
+            let Some(curve) = shapes.curves.get(slot) else {
+                continue;
+            };
+            let points = match curve {
+                SketchCurve::Line { start, end } => vec![*start, *end],
+                SketchCurve::Polyline(ps) => ps.clone(),
+                SketchCurve::Circle { center, radius } => {
+                    let mut ps = ProfileLoop::Circle {
+                        center: *center,
+                        radius: *radius,
+                    }
+                    .points();
+                    ps.push(ps[0]);
+                    ps
+                }
+            };
+            let curve: Vec<_> = points.into_iter().map(to_world).collect();
+            let Some(bb) = BoundingBox3::from_points(&curve) else {
+                continue;
+            };
+            if let Some(b) = &mut bounds {
+                b.combine(&bb);
+            } else {
+                bounds = Some(bb);
+            }
+            self.insert(
+                Ref::new(Kind::SketchCurve, format!("{path}/curve/{id}")),
+                ModelEntity {
+                    bounding_box: Some(bb),
+                    curve,
+                    ..Default::default()
+                },
+            );
+        }
+        // A shared profile edge has material on both sides. Keep the loops
+        // of the bounded sketch regions only once, even for concentric profiles.
+        let mut outlines = Vec::new();
+        if normal.z.abs() > 1. - 1e-10 {
+            let mut unique = Vec::new();
+            for profile in &shapes.profiles {
+                for (ring, outer) in std::iter::once((&profile.outer, true))
+                    .chain(profile.voids.iter().map(|v| (v, false)))
+                {
+                    let mut vertices = ring.points();
+                    if vertices.len() < 3 {
+                        continue;
+                    }
+                    let mut key: Vec<_> = vertices.iter().map(|p| p.map(f64::to_bits)).collect();
+                    key.sort_unstable();
+                    if unique.contains(&key) {
+                        continue;
+                    }
+                    unique.push(key);
+                    let mut outline = PlanarLoop {
+                        z: to_world(vertices[0]).z,
+                        points: vertices
+                            .drain(..)
+                            .map(|p| {
+                                let q = to_world(p);
+                                (q.x, q.y)
+                            })
+                            .collect(),
+                    };
+                    if (outline.signed_area() > 0.) != outer {
+                        outline.points.reverse();
+                    }
+                    outlines.push(outline);
+                }
+            }
+        }
+        self.insert(
+            Ref::new(Kind::Sketch, path),
+            ModelEntity {
+                bounding_box: bounds,
+                loops: outlines,
+                normal: Some(normal),
+                ..Default::default()
+            },
+        );
     }
 
     fn subentities(&mut self, body: &BRepBody, prefix: &str, pose: Rigid) {
@@ -217,6 +338,36 @@ mod tests {
         geometry::{PrimitiveShape, SketchPlane},
         types::translation,
     };
+
+    #[test]
+    fn sketch_loops_and_curve_ids_follow_the_plane_and_timeline() -> DesignResult<()> {
+        let mut d = Design::new_parametric();
+        let frame = SketchPlane {
+            origin: [5., 1., 2.],
+            x_axis: [0., 1., 0.],
+            y_axis: [-1., 0., 0.],
+        };
+        let key = d.add_sketch_on_frame(None, frame)?;
+        d.add_sketch_two_point_rectangle(key, [0., 0.], [2., 4.])?;
+        let m = InMemoryModel::from_design(&d)?;
+        let sketch = m.entities_of_kind(Kind::Sketch).next().unwrap();
+        let ring = &m.planar_loops(sketch).unwrap()[0];
+        assert!((ring.z - 2.).abs() < 1e-9 && (ring.signed_area() - 8.).abs() < 1e-9);
+        let mut line_keys = m.entities_of_kind(Kind::SketchCurve);
+        let first = line_keys.next().unwrap();
+        assert_eq!(
+            m.curve_points(first).unwrap(),
+            [Point3::new(5., 1., 2.), Point3::new(5., 3., 2.)]
+        );
+        assert_eq!(line_keys.count(), 3);
+        d.undo()?;
+        let before = InMemoryModel::from_design(&d)?;
+        assert!(before.contains(sketch));
+        assert!(!before.contains(first));
+        d.redo()?;
+        assert!(InMemoryModel::from_design(&d)?.contains(first));
+        Ok(())
+    }
 
     #[test]
     fn nested_occurrences_keep_separate_geometry_on_edit_and_undo() -> DesignResult<()> {
