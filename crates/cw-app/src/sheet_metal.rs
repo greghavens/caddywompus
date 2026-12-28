@@ -18,6 +18,7 @@ pub(crate) const FINISH: &str = "FusionSheetMetalExitFlatPatternCmd";
 
 const UNFOLD: &str = "FusionSheetmetalUnfoldCommand";
 const REFOLD: &str = "FusionSheetmetalRefoldCommand";
+const CLOSURE: &str = "FusionSheetMetalCornerCommand";
 const SHEET_FILLET: &str = "FusionSheetMetalFilletCommand";
 const SHEET_CHAMFER: &str = "FusionSheetMetalChamferCommand";
 const FOLD: &str = "SheetMetalFoldCmd";
@@ -29,11 +30,13 @@ enum Operation {
     Hem(HemStyle),
     Bend(BendMode),
     Corners(CornerTreatment),
+    Closure { overlap: bool },
 }
 impl Operation {
     fn command(self) -> &'static str {
         match self {
             Self::Flange => FLANGE,
+            Self::Closure { .. } => CLOSURE,
             Self::Hem(_) => HEM,
             Self::Bend(BendMode::Jog) => JOG,
             Self::Bend(_) => FOLD,
@@ -46,6 +49,7 @@ pub(crate) struct Flange {
     document: DocId,
     operation: Operation,
     gap: String,
+    fraction: String,
     setback: String,
     tangent: bool,
     gauge: String,
@@ -117,6 +121,17 @@ impl Picks {
         } else {
             angle.to_owned()
         };
+        if let Operation::Closure { overlap } = fields.operation {
+            let [(_, a), (_, b)] = self.edges.as_slice() else {
+                return Err("Select the leading and mating side edges of two flanges".into());
+            };
+            let (_, source) = self.sheet(d)?;
+            let alignment = overlap.then_some((fields.fraction.trim(), fields.flip));
+            return d
+                .add_corner_closure(source, [*a, *b], &distance(&fields.gap), alignment)
+                .map(|_| ())
+                .map_err(|e| e.message().to_owned());
+        }
         if let Operation::Corners(kind) = fields.operation {
             if self.edges.is_empty() || !self.faces.is_empty() || !self.profiles.is_empty() {
                 return Err("Select thickness edges on one sheet".into());
@@ -425,6 +440,7 @@ impl Shell {
                 | JOG
                 | SHEET_FILLET
                 | SHEET_CHAMFER
+                | CLOSURE
                 | FLAT
                 | FINISH
                 | UNFOLD
@@ -436,7 +452,7 @@ impl Shell {
             return true;
         };
         match id {
-            FLANGE | HEM | FOLD | JOG | SHEET_FILLET | SHEET_CHAMFER => {
+            FLANGE | HEM | FOLD | JOG | SHEET_FILLET | SHEET_CHAMFER | CLOSURE => {
                 if self.in_flat_pattern() {
                     return true;
                 }
@@ -448,9 +464,11 @@ impl Shell {
                         JOG => Operation::Bend(BendMode::Jog),
                         SHEET_FILLET => Operation::Corners(CornerTreatment::Fillet),
                         SHEET_CHAMFER => Operation::Corners(CornerTreatment::Chamfer),
+                        CLOSURE => Operation::Closure { overlap: false },
                         _ => Operation::Flange,
                     },
-                    gap: "2 mm".into(),
+                    gap: if id == CLOSURE { "0.2 mm" } else { "2 mm" }.into(),
+                    fraction: "0.5".into(),
                     setback: "0 mm".into(),
                     tangent: false,
                     gauge: "1 mm".into(),
@@ -530,6 +548,29 @@ impl Shell {
                     .num_columns(2)
                     .spacing([12., 6.])
                     .show(ui, |ui| {
+                        if let Operation::Closure { overlap } = &mut fields.operation {
+                            ui.label("Wall edges");
+                            ui.label(format!("{} / 2", picks.edges.len()));
+                            ui.end_row();
+                            ui.label("Gap");
+                            ui.text_edit_singleline(&mut fields.gap);
+                            ui.end_row();
+                            ui.label("Alignment");
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(overlap, false, "Symmetric");
+                                ui.selectable_value(overlap, true, "Overlap");
+                            });
+                            ui.end_row();
+                            if *overlap {
+                                ui.label("Overlap fraction");
+                                ui.text_edit_singleline(&mut fields.fraction);
+                                ui.end_row();
+                                ui.label("Flip");
+                                ui.checkbox(&mut fields.flip, "");
+                                ui.end_row();
+                            }
+                            return;
+                        }
                         if let Operation::Corners(kind) = fields.operation {
                             ui.label("Thickness edges");
                             ui.label(picks.edges.len().to_string());
@@ -669,6 +710,74 @@ mod tests {
         selection::{EntityRef, Selection},
     };
     use cw_design::geometry::SketchPlane;
+    #[test]
+    fn closure_routes_ordered_wall_picks_and_converts_only_the_gap() {
+        let mut ui = Shell::new(Application::start(None));
+        let doc = ui.app.documents.active_mut().unwrap();
+        let d = doc.design_mut();
+        let sketch = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        d.add_sketch_two_point_rectangle(sketch, [0., 0.], [10., 6.])
+            .unwrap();
+        let base = d
+            .add_base_flange(sketch, 0, "2.5 mm", "2.5 mm", SheetSide::Positive)
+            .unwrap();
+        let plate = ui.body_meshes();
+        let rim = plate
+            .edges
+            .iter()
+            .zip(&plate.edge_ids)
+            .filter_map(|(points, &id)| {
+                let on = |x: f64, y: f64| {
+                    points
+                        .iter()
+                        .all(|p| (p.x - x).abs() < 1e-6 && p.z.abs() < 1e-7)
+                        || points
+                            .iter()
+                            .all(|p| (p.y - y).abs() < 1e-6 && p.z.abs() < 1e-7)
+                };
+                on(10., 6.).then_some(id)
+            })
+            .collect::<Vec<_>>();
+        let doc = ui.app.documents.active_mut().unwrap();
+        doc.design_mut()
+            .add_edge_flange(base, &rim, "20 mm", "90 deg", false)
+            .unwrap();
+        let walls = ui.body_meshes();
+        let doc = ui.app.documents.active_mut().unwrap();
+        for (x, y) in [(10., 6.25), (10.25, 6.)] {
+            let index = walls
+                .edges
+                .iter()
+                .position(|points| {
+                    points
+                        .iter()
+                        .all(|p| (p.x - x).abs() < 1e-6 && (p.y - y).abs() < 1e-6)
+                        && (points[0].z - points.last().unwrap().z).abs() > 1.
+                })
+                .unwrap();
+            doc.selection.add(Selection::new(
+                EntityRef::new("Edges", format!("edge:0:{}", walls.edge_ids[index])),
+                None,
+            ));
+        }
+        assert!(ui.run_sheet_command(CLOSURE));
+        let mut fields = ui.sheet_dialog.take().unwrap();
+        assert!(matches!(
+            fields.operation,
+            Operation::Closure { overlap: false }
+        ));
+        fields.operation = Operation::Closure { overlap: true };
+        fields.gap = "1".into();
+        fields.fraction = "0.25".into();
+        let picks = Picks::capture(&ui);
+        let d = ui.app.documents.active_mut().unwrap().design_mut();
+        picks.apply(d, &fields, "mm").unwrap();
+        let seam = d.sheet_metal_source(0).unwrap();
+        let params = d.entry_parameters(seam);
+        assert!((d.parameter_value(params[0]).unwrap() - 0.1).abs() < 1e-7);
+        assert!((d.parameter_value(params[1]).unwrap() - 0.25).abs() < 1e-7);
+    }
+
     #[test]
     fn corner_commands_use_mesh_edge_ids_and_active_length_units() {
         let mut ui = Shell::new(Application::start(None));
