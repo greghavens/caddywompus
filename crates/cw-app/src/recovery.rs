@@ -151,15 +151,16 @@ impl Recovery {
         bytes: &[u8],
     ) -> io::Result<()> {
         let archive = self.archive(key).with_extension(extension);
-        // a drawing saved as a template (or back) leaves no backup of its old kind
+        let staged = archive.with_extension("part");
+        std::fs::write(&staged, bytes)?;
+        std::fs::rename(&staged, &archive)?;
+        // a drawing saved as a template (or back) leaves no backup of its old kind, removed
+        // only once the new one is in place
         for other in ["f2d", "f2t"] {
             if extension != other && (extension == "f2d" || extension == "f2t") {
                 let _ = std::fs::remove_file(archive.with_extension(other));
             }
         }
-        let staged = archive.with_extension("part");
-        std::fs::write(&staged, bytes)?;
-        std::fs::rename(&staged, &archive)?;
         let original = original.map_or_else(String::new, |p| p.to_string_lossy().into_owned());
         std::fs::write(
             archive.with_extension(RECORD_EXT),
