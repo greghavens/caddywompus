@@ -126,6 +126,10 @@ pub enum FeatureClass {
     JoinBend,
     /// A plastic fastener support located by sketch points.
     Boss,
+    /// A raised plastic mounting platform.
+    Rest,
+    /// A raised rim or recessed mating groove.
+    Lip,
 }
 
 impl FeatureClass {
@@ -202,11 +206,13 @@ impl FeatureClass {
             Self::Rip => 63,
             Self::JoinBend => 64,
             Self::Boss => 65,
+            Self::Rest => 66,
+            Self::Lip => 67,
         }
     }
 
     /// The number of classes (the size of the per-class counter array).
-    pub const COUNT: usize = 66;
+    pub const COUNT: usize = 68;
 
     /// The `classType()` string: exactly `cw::fusion::` followed by the class name
     /// (§1.10, U-GEN6 resolved).
@@ -279,6 +285,8 @@ impl FeatureClass {
             Self::Rip => "cw::fusion::RipFeature",
             Self::JoinBend => "cw::fusion::JoinBendFeature",
             Self::Boss => "cw::fusion::BossFeature",
+            Self::Rest => "cw::fusion::RestFeature",
+            Self::Lip => "cw::fusion::LipFeature",
         }
     }
 
@@ -387,6 +395,8 @@ impl FeatureClass {
             Self::Rip => "FeatureRip",
             Self::JoinBend => "FeatureJoinBend",
             Self::Boss => "FeatureBoss",
+            Self::Rest => "FeatureRest",
+            Self::Lip => "FeatureLip",
         }
     }
 
@@ -463,6 +473,8 @@ impl FeatureClass {
             Self::Rip => "Rip",
             Self::JoinBend => "JoinBend",
             Self::Boss => "Boss",
+            Self::Rest => "Rest",
+            Self::Lip => "Lip",
         }
     }
 
@@ -963,7 +975,7 @@ mod tests {
         assert!(FeatureClass::Shell.is_proxyable());
         // The table covers every modelled class: the eight exceptions are the
         // only non-proxyable classes among the modelled variants (dense
-        // indices 0..=65).
+        // indices 0..=67).
         assert_eq!(FeatureClass::Derive.index(), 22);
         assert_eq!(FeatureClass::Sweep.index(), 23);
         assert_eq!(FeatureClass::Pipe.index(), 24);
@@ -984,7 +996,9 @@ mod tests {
         assert_eq!(FeatureClass::Rip.index(), 63);
         assert_eq!(FeatureClass::JoinBend.index(), 64);
         assert_eq!(FeatureClass::Boss.index(), 65);
-        assert_eq!(FeatureClass::COUNT, 66);
+        assert_eq!(FeatureClass::Rest.index(), 66);
+        assert_eq!(FeatureClass::Lip.index(), 67);
+        assert_eq!(FeatureClass::COUNT, 68);
     }
 
     #[test]

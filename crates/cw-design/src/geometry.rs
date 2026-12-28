@@ -1214,6 +1214,26 @@ pub enum FeatureGeometry {
         /// Swap the screw head and receiving sides.
         reverse: bool,
     },
+    /// A raised landing supported by hollow walls.
+    Rest {
+        /// Local participant.
+        body: usize,
+        /// Live profile sketch.
+        sketch: u64,
+        /// Region ordinal.
+        profile: usize,
+    },
+    /// A raised rim or a matching recessed groove along a sketch chain.
+    Lip {
+        /// Local participant.
+        body: usize,
+        /// Ordered sketch curve references.
+        path: Vec<(u64, usize)>,
+        /// Cut the receiving groove.
+        groove: bool,
+        /// Reverse the pull direction.
+        reverse: bool,
+    },
 }
 
 impl FeatureGeometry {
@@ -1250,7 +1270,9 @@ impl FeatureGeometry {
                 })
                 .collect(),
             Self::AxisMove { line, .. } => line.iter().map(|q| q.0).collect(),
-            Self::ScaleAtPoint { sketch, .. }
+            Self::Lip { path, .. } => path.iter().map(|i| i.0).collect(),
+            Self::Rest { sketch, .. }
+            | Self::ScaleAtPoint { sketch, .. }
             | Self::Boss { sketch, .. }
             | Self::SketchHoles { sketch, .. } => [*sketch].into_iter().collect(),
             Self::Revolve { sketch, line, .. } => {
@@ -1506,7 +1528,7 @@ pub(crate) struct LiveFeature<'a> {
 /// explicit endpoint since there may be no next span.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct PathSegment {
-    plane: SketchPlane,
+    pub plane: SketchPlane,
     span: ProfileSpan,
     end: [f64; 2],
 }
@@ -2001,6 +2023,36 @@ pub(crate) fn build_bodies<'a>(
                         crate::plastics::bosses(&positions, *reverse, &f.parameters, &mut bodies)
                 {
                     changes.extend(ids.into_iter().map(BodyChange::Modify));
+                }
+            }
+            FeatureGeometry::Rest {
+                sketch: key,
+                profile,
+                body,
+            } => {
+                if let Some((plane, profiles)) = sketch(*key)
+                    && let Some(region) = profiles.get(*profile)
+                    && let Some(stock) = bodies.get(*body)
+                    && let Some(result) =
+                        crate::plastics::platform(stock, &plane, region, &f.parameters)
+                {
+                    bodies[*body] = result;
+                    changes.push(BodyChange::Modify(*body));
+                }
+            }
+            FeatureGeometry::Lip {
+                body,
+                path,
+                groove,
+                reverse,
+            } => {
+                if let Some(chain) = path_inputs(f.index, path)
+                    && let Some(stock) = bodies.get(*body)
+                    && let Some(result) =
+                        crate::plastics::rim(stock, &chain, *groove, *reverse, &f.parameters)
+                {
+                    bodies[*body] = result;
+                    changes.push(BodyChange::Modify(*body));
                 }
             }
             FeatureGeometry::SketchHoles {

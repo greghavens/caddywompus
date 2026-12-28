@@ -272,7 +272,14 @@ impl Design {
                         layer.drills.insert(index, data);
                     }
                 }
-                FeatureGeometry::Extrude { sketch, .. } => capture_sketch(*sketch),
+                FeatureGeometry::Rest { sketch, .. } | FeatureGeometry::Extrude { sketch, .. } => {
+                    capture_sketch(*sketch)
+                }
+                FeatureGeometry::Lip { path, .. } => {
+                    if let Some(segments) = state.path_segments(path) {
+                        layer.paths.insert(index, segments);
+                    }
+                }
                 FeatureGeometry::Loft { .. }
                 | FeatureGeometry::AlongPath { .. }
                 | FeatureGeometry::Revolve { .. } => {

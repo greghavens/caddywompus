@@ -1925,7 +1925,9 @@ impl Design {
                     std::iter::once(target).chain(tools).map(get).collect()
                 }
                 Some(
-                    FeatureGeometry::SplitBody { body, .. }
+                    FeatureGeometry::Rest { body, .. }
+                    | FeatureGeometry::Lip { body, .. }
+                    | FeatureGeometry::SplitBody { body, .. }
                     | FeatureGeometry::SolidShell { body, .. }
                     | FeatureGeometry::Shell { body, .. },
                 ) => Ok(vec![get(body)?]),

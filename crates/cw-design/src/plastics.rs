@@ -274,16 +274,7 @@ impl Design {
                     side.parameters(&mut roles, &mut expressions, i)?;
                 }
             }
-            let parameters = roles
-                .iter()
-                .zip(&expressions)
-                .map(|(&r, v)| {
-                    Ok((
-                        r.to_owned(),
-                        self.evaluate_expression(v, cw_features::role_units(r))?,
-                    ))
-                })
-                .collect::<DesignResult<Vec<_>>>()?;
+            let parameters = self.plastic_values(&roles, &expressions)?;
             let mut stock: Vec<_> = self
                 .solid_bodies()
                 .iter()
@@ -310,6 +301,261 @@ impl Design {
     }
 }
 
+/// Dimensions of a hollow landing. The sign of height controls direction.
+#[derive(Debug, Clone, Copy)]
+pub struct Landing<'a> {
+    /// Rise above the sketch.
+    pub height: &'a str,
+    /// Top material thickness.
+    pub thickness: &'a str,
+    /// Side wall thickness.
+    pub wall: &'a str,
+    /// Taper of the outside wall.
+    pub platform_draft: &'a str,
+    /// Taper of the inner wall.
+    pub clearance_draft: &'a str,
+    /// Expansion of the outline.
+    pub offset: &'a str,
+}
+/// A rim or a matching groove, referenced to the left side of a directed path.
+#[derive(Debug, Clone, Copy)]
+pub struct Rim<'a> {
+    /// Projection above the wall.
+    pub height: &'a str,
+    /// Width at the base.
+    pub width: &'a str,
+    /// Shoulder setback.
+    pub shoulder: &'a str,
+    /// Taper of the inside surface.
+    pub inside_angle: &'a str,
+    /// Taper of the outside surface.
+    pub outside_angle: &'a str,
+    /// Side and top clearance for a mating groove. Omit to join a lip.
+    pub clearance: Option<&'a str>,
+    /// Switch the pull direction.
+    pub reverse: bool,
+}
+
+pub(crate) fn platform(
+    body: &cw_brep::BRepBody,
+    plane: &crate::geometry::SketchPlane,
+    profile: &crate::geometry::SketchProfile,
+    params: &[(String, f64)],
+) -> Option<cw_brep::BRepBody> {
+    let crate::geometry::ProfileLoop::Polygon(outline) = &profile.outer else {
+        return None;
+    };
+    if !profile.voids.is_empty() {
+        return None;
+    }
+    let points = outline
+        .iter()
+        .map(|&p| Point3::from(plane.to_world(p)))
+        .collect::<Vec<_>>();
+    let get = |id: &str| params.iter().find(|(r, _)| r == id).map(|(_, v)| *v);
+    let rest = cw_features::rest::Rest {
+        height: get("RestHeight")?,
+        thickness: get("PlatformThickness")?,
+        wall_thickness: get("WallThickness")?,
+        platform_draft: get("PlatformDraft")?,
+        clearance_draft: get("ClearanceDraft")?,
+        offset: get("RestOffset")?,
+    };
+    rest.apply(body, &points, Vector3::from(plane.normal()))
+        .ok()
+}
+
+pub(crate) fn rim(
+    body: &cw_brep::BRepBody,
+    path: &[crate::geometry::PathSegment],
+    groove: bool,
+    reverse: bool,
+    params: &[(String, f64)],
+) -> Option<cw_brep::BRepBody> {
+    let mut points: Vec<Point3> = Vec::new();
+    let mut pull = Vector3::from(path.first()?.plane.normal());
+    if reverse {
+        pull = -pull;
+    }
+    for seg in path {
+        seg.line_axis()?;
+        let (a, b) = seg.endpoints();
+        if points.is_empty() {
+            points.extend([a, b]);
+            continue;
+        }
+        let near = |p: Point3, q: Point3| p.distance_to(q) < 1e-7;
+        if points.len() == 2 && (near(points[0], a) || near(points[0], b)) {
+            points.reverse();
+        }
+        let last = *points.last()?;
+        if near(last, a) {
+            points.push(b);
+        } else if near(last, b) {
+            points.push(a);
+        } else {
+            return None;
+        }
+    }
+    let get = |id: &str| params.iter().find(|(r, _)| r == id).map(|(_, v)| *v);
+    let lip = cw_features::lip::Lip {
+        height: get("LipHeight")?,
+        width: get("LipWidth")?,
+        shoulder: get("Shoulder")?,
+        inside_angle: get("LipInsideAngle")?,
+        outside_angle: get("LipOutsideAngle")?,
+        groove,
+        clearance: get("GrooveClearance").unwrap_or(0.),
+    };
+    lip.apply(body, &points, pull).ok()
+}
+impl Design {
+    fn plastic_target(&self, body: usize) -> DesignResult<usize> {
+        let slot = self.local_body(body)?;
+        if self.solid_body_components()[body] != self.active_component() {
+            return Err(DesignError::bad_call(
+                "select a body in the active component",
+            ));
+        }
+        Ok(slot)
+    }
+    fn plastic_values(&self, fields: &[&str], values: &[&str]) -> DesignResult<Vec<(String, f64)>> {
+        fields
+            .iter()
+            .zip(values)
+            .map(|(&field, text)| {
+                Ok((
+                    field.to_owned(),
+                    self.evaluate_expression(text, cw_features::role_units(field))?,
+                ))
+            })
+            .collect()
+    }
+
+    /// Form a wall-supported platform from a sketch region on a housing.
+    ///
+    /// # Errors
+    /// Missing stock or profile, invalid draft or a platform that misses the housing.
+    pub fn add_rest(
+        &mut self,
+        target: usize,
+        owner: EntryKey,
+        profile: usize,
+        size: Landing<'_>,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            let sketch = self.section_sketch(owner)?;
+            let body = self.plastic_target(target)?;
+            let source = self.sketch_shapes(owner)?;
+            let region = source
+                .profiles
+                .get(profile)
+                .ok_or_else(|| DesignError::bad_call("select a closed footprint"))?;
+            let roles = [
+                "RestHeight",
+                "PlatformThickness",
+                "WallThickness",
+                "PlatformDraft",
+                "ClearanceDraft",
+                "RestOffset",
+            ];
+            let values = [
+                size.height,
+                size.thickness,
+                size.wall,
+                size.platform_draft,
+                size.clearance_draft,
+                size.offset,
+            ];
+            let params = self.plastic_values(&roles, &values)?;
+            platform(&self.solid_bodies()[target], &source.plane, region, &params).ok_or_else(
+                || {
+                    DesignError::bad_call(
+                        "the profile and dimensions cannot form a rest on this body",
+                    )
+                },
+            )?;
+            self.add_feature_with_geometry(
+                FeatureClass::Rest,
+                &roles,
+                &values,
+                FeatureGeometry::Rest {
+                    body,
+                    sketch,
+                    profile,
+                },
+            )
+        })
+    }
+
+    /// Create a lip or cut the receiving groove along a sketch chain.
+    ///
+    /// # Errors
+    /// Invalid selections, disconnected curves, collapsed walls or missing stock.
+    pub fn add_lip(
+        &mut self,
+        target: usize,
+        chain: &[(EntryKey, usize)],
+        spec: Rim<'_>,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            let body = self.plastic_target(target)?;
+            let path = chain
+                .iter()
+                .map(|&(key, i)| Ok((self.section_sketch(key)?, i)))
+                .collect::<DesignResult<Vec<_>>>()?;
+            let segments = self
+                .state
+                .path_segments(&path)
+                .ok_or_else(|| DesignError::bad_call("missing path segment"))?;
+            let mut roles = vec![
+                "LipHeight",
+                "LipWidth",
+                "Shoulder",
+                "LipInsideAngle",
+                "LipOutsideAngle",
+            ];
+            let mut values = vec![
+                spec.height,
+                spec.width,
+                spec.shoulder,
+                spec.inside_angle,
+                spec.outside_angle,
+            ];
+            if let Some(gap) = spec.clearance {
+                roles.push("GrooveClearance");
+                values.push(gap);
+            }
+            let params = self.plastic_values(&roles, &values)?;
+            let groove = spec.clearance.is_some();
+            let reverse = spec.reverse;
+            rim(
+                &self.solid_bodies()[target],
+                &segments,
+                groove,
+                reverse,
+                &params,
+            )
+            .ok_or_else(|| {
+                DesignError::bad_call("select a connected planar path that meets the part")
+            })?;
+            self.add_feature_with_geometry(
+                FeatureClass::Lip,
+                &roles,
+                &values,
+                FeatureGeometry::Lip {
+                    body,
+                    path,
+                    groove,
+                    reverse,
+                },
+            )
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,6 +572,77 @@ mod tests {
     }
     fn volume(d: &Design, slot: usize) -> f64 {
         d.solid_bodies()[slot].volume(1e-7).unwrap()
+    }
+
+    #[test]
+    fn raised_platform_keeps_a_pocket_below_the_landing() -> DesignResult<()> {
+        let mut d = Design::new_parametric();
+        plate(&mut d, -1.)?;
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        d.add_sketch_two_point_rectangle(k, [-2., -2.], [2., 2.])?;
+        let sizes = Landing {
+            height: "2 cm",
+            thickness: "5 mm",
+            wall: "5 mm",
+            platform_draft: "0 deg",
+            clearance_draft: "0 deg",
+            offset: "0 mm",
+        };
+        assert!(
+            d.add_rest(
+                0,
+                k,
+                0,
+                Landing {
+                    wall: "5 cm",
+                    ..sizes
+                }
+            )
+            .is_err()
+        );
+        let id = d.add_rest(0, k, 0, sizes)?;
+        assert_eq!(d.feature_input_bodies(id)?, [d.solid_body_keys()[&0]]);
+        assert!((volume(&d, 0) - 78.5).abs() < 1e-6);
+        d.set_parameter_expression(d.entry_parameters(id)[0], "3 cm")?;
+        assert!((volume(&d, 0) - 85.5).abs() < 1e-6);
+        let loaded = import_f3d_bytes(&export_f3d_bytes(&d)?)?;
+        assert!((volume(&loaded, 0) - 85.5).abs() < 1e-6);
+        Ok(())
+    }
+
+    #[test]
+    fn raised_lip_and_recessed_groove_share_the_same_live_path() -> DesignResult<()> {
+        let mut d = Design::new_parametric();
+        plate(&mut d, -1.)?;
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        let path = d.add_sketch_line(k, [-2., 0., 0.], [2., 0., 0.])?;
+        let refs = [(k, path)];
+        let lip = Rim {
+            height: "5 mm",
+            width: "4 mm",
+            shoulder: "0 mm",
+            inside_angle: "0 deg",
+            outside_angle: "0 deg",
+            clearance: None,
+            reverse: false,
+        };
+        assert!(d.add_lip(0, &[], lip).is_err());
+        d.add_lip(0, &refs, lip)?;
+        assert!((volume(&d, 0) - 60.8).abs() < 1e-6);
+        d.undo()?;
+        let key = d.add_lip(
+            0,
+            &refs,
+            Rim {
+                clearance: Some("0 mm"),
+                ..lip
+            },
+        )?;
+        assert!((volume(&d, 0) - 59.2).abs() < 1e-6);
+        d.set_parameter_expression(d.entry_parameters(key)[5], "0.5 mm")?;
+        let loaded = import_f3d_bytes(&export_f3d_bytes(&d)?)?;
+        assert!((volume(&loaded, 0) - 58.9).abs() < 1e-6);
+        Ok(())
     }
 
     #[test]

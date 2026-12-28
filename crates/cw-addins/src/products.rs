@@ -83,6 +83,8 @@ pub const FEATURE_CLASSES: [FeatureClass; FeatureClass::COUNT] = [
     FeatureClass::Rip,
     FeatureClass::JoinBend,
     FeatureClass::Boss,
+    FeatureClass::Rest,
+    FeatureClass::Lip,
 ];
 
 /// The core classes the host implements: (class, base, settable properties).
