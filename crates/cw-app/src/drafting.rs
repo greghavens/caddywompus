@@ -437,6 +437,15 @@ impl Application {
     /// # Errors
     /// Missing design, no change, or a projection failure.
     pub fn update_drawing(&mut self) -> AppResult<()> {
+        // another command ends a view edit in progress, discarding it, before it reads
+        // the drawing
+        if let Some(p) = self
+            .documents
+            .active_mut()
+            .and_then(|d| d.drawing.as_deref_mut())
+        {
+            p.cancel_view_edit();
+        }
         let product = self
             .documents
             .active()
