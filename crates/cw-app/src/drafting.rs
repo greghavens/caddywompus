@@ -563,6 +563,9 @@ impl Application {
         &mut self,
         prompter: &mut dyn crate::documents::Prompter,
     ) -> AppResult<bool> {
+        // a drawing reopened while its design was changed becomes bound once the design
+        // is back at the revision the drawing shows
+        self.bind_open_sources();
         if !self.placement_design_changed() {
             return Ok(true);
         }
@@ -591,14 +594,15 @@ impl Application {
         else {
             return false;
         };
-        let Some(Ok(model)) = self
-            .documents
-            .get(source)
-            .map(|doc| snapshot(doc, p.drawing.presentation()))
-        else {
+        let Some(doc) = self.documents.get(source) else {
             return false;
         };
-        shown.is_some_and(|r| r != model.revision())
+        let Some(shown) = shown else {
+            return false;
+        };
+        // a design that no longer yields a model (its bodies undone or hidden) differs from
+        // the one the views show
+        snapshot(doc, p.drawing.presentation()).map_or(true, |model| shown != model.revision())
     }
 
     /// Create a drawing of the active design at the current timeline position.
