@@ -503,10 +503,10 @@ impl Application {
     }
 
     /// Binds every open drawing that holds no design (one reopened from its file) to its
-    /// source design when that design is open: references stay live, as they do in the
-    /// reference application. The drawing's geometry and revision are kept, so Get Latest
-    /// still reports whether the design changed; undo steps and an open view edit hold the
-    /// same binding.
+    /// source design when that design is open at the revision the drawing shows. A design
+    /// changed since stays unbound until Get Latest reads it, so no edit draws one view
+    /// from a newer design than the rest. Undo steps and an open view edit hold the same
+    /// binding.
     pub(super) fn bind_open_sources(&mut self) {
         let unbound: Vec<DocId> = self
             .documents
@@ -536,6 +536,14 @@ impl Application {
             else {
                 continue;
             };
+            // only the design revision the drawing shows: a changed design waits for Get
+            // Latest, which the reference application requires before the views change
+            if p.drawing
+                .stored_model()
+                .is_none_or(|(_, _, revision)| *revision != model.revision())
+            {
+                continue;
+            }
             // only the views' design: the link itself is confirmed by Get Latest, so a
             // moved copy's saved link is not retargeted to whichever design is open
             if let Some(p) = self.documents.get_mut(id).and_then(|d| d.drawing.as_mut()) {
