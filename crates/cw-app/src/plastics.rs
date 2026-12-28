@@ -3,7 +3,7 @@ use crate::{documents::DocId, shell::Shell};
 use cw_design::{
     Design, EntryKey, HoleEntry,
     plastic_rules::{PlasticRule, PlasticRuleLibraryStore, PlasticRules},
-    plastics::{BossWall, BossWebs, Landing, PilotEnd, Rim, SnapStyle},
+    plastics::{BossDraft, BossWall, BossWebs, Landing, PilotEnd, Rim, SnapStyle},
 };
 use eframe::egui;
 
@@ -27,6 +27,7 @@ struct Side {
     enabled: bool,
     diameter: String,
     clearance: String,
+    draft: BossDraft<String>,
     drill: bool,
     bore: String,
     stop: Stop,
@@ -62,6 +63,7 @@ impl Side {
             enabled,
             diameter: "8 mm".into(),
             clearance: "0 mm".into(),
+            draft: BossDraft::default(),
             drill: false,
             bore: "3 mm".into(),
             stop: Stop::Through,
@@ -82,11 +84,13 @@ impl Side {
     fn form(&mut self, ui: &mut egui::Ui, receiver: bool) {
         field(ui, "Diameter", &mut self.diameter);
         field(ui, "Clearance", &mut self.clearance);
+        field(ui, "Draft angle", &mut self.draft.shank);
         ui.label("Hole");
         ui.checkbox(&mut self.drill, "");
         ui.end_row();
         if self.drill {
             field(ui, "Hole diameter", &mut self.bore);
+            field(ui, "Hole draft", &mut self.draft.pilot);
             if receiver {
                 ui.label("Extent");
                 ui.horizontal(|ui| {
@@ -116,6 +120,7 @@ impl Side {
             ui.end_row();
             if self.seat != Seat::Plain {
                 field(ui, "Seat diameter", &mut self.major);
+                field(ui, "Seat draft", &mut self.draft.seat);
                 if self.seat == Seat::Flat {
                     field(ui, "Seat depth", &mut self.shoulder);
                 } else {
@@ -156,7 +161,14 @@ impl Side {
         ] {
             *v = measure(v, unit);
         }
-        for v in [&mut self.angle, &mut self.turn, &mut self.sweep] {
+        for v in [
+            &mut self.angle,
+            &mut self.turn,
+            &mut self.sweep,
+            &mut self.draft.shank,
+            &mut self.draft.pilot,
+            &mut self.draft.seat,
+        ] {
             *v = measure(v, "deg");
         }
         let (end, seat) = if self.drill {
@@ -180,8 +192,15 @@ impl Side {
         } else {
             (PilotEnd::Through, HoleEntry::Simple)
         };
+        fn expression(s: &str) -> Option<&str> {
+            (!s.trim().is_empty()).then_some(s)
+        }
         Some(BossWall {
-            draft: Default::default(),
+            draft: BossDraft {
+                shank: expression(&self.draft.shank),
+                pilot: expression(&self.draft.pilot),
+                seat: expression(&self.draft.seat),
+            },
             diameter: &self.diameter,
             clearance: &self.clearance,
             hole: self.drill.then_some(self.bore.as_str()),
@@ -1069,6 +1088,15 @@ mod tests {
         cmd.form.apply(d, &picks, "mm").unwrap();
         let vol = d.solid_bodies()[0].volume(1e-7).unwrap();
         assert!((vol - 60. - std::f64::consts::FRAC_PI_2).abs() < 1e-6);
+        d.undo().unwrap();
+        let Form::Boss(form) = &mut cmd.form else {
+            unreachable!()
+        };
+        form.sides[0].draft.shank = "3".into();
+        cmd.form.apply(d, &picks, "mm").unwrap();
+        let end = 0.5 + 2. * 3_f64.to_radians().tan();
+        let goal = 60. + std::f64::consts::TAU * (0.25 + 0.5 * end + end * end) / 3.;
+        assert!((d.solid_bodies()[0].volume(1e-7).unwrap() - goal).abs() < 1e-6);
         d.undo().unwrap();
         assert!((d.solid_bodies()[0].volume(1e-7).unwrap() - 60.).abs() < 1e-6);
     }
