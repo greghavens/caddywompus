@@ -1487,6 +1487,7 @@ struct Tool {
 /// and the parameter values by role.
 #[derive(Clone)]
 pub(crate) struct LiveFeature<'a> {
+    pub sheet_rules: Option<&'a str>,
     pub index: u64,
     pub geometry: &'a FeatureGeometry,
     pub parameters: Vec<(String, f64)>,
@@ -1596,6 +1597,7 @@ impl DerivedSolids {
                 .features
                 .iter()
                 .map(|(index, geometry, parameters)| LiveFeature {
+                    sheet_rules: None,
                     index: *index,
                     geometry,
                     parameters: parameters.clone(),
@@ -1838,6 +1840,7 @@ pub(crate) fn build_bodies<'a>(
             | FeatureGeometry::LoftedFlange { .. } => {
                 let Ok(sheet) = crate::sheet_metal::Folded::start(
                     f.geometry,
+                    f.sheet_rules,
                     sketch,
                     &f.parameters,
                     path_inputs,

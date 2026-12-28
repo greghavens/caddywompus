@@ -2360,6 +2360,7 @@ impl crate::state::State {
                 Some((
                     e.component,
                     LiveFeature {
+                        sheet_rules: self.assets.sheet_rules.as_deref(),
                         index: e.index,
                         geometry,
                         parameters: self.entry_parameters(e.index),

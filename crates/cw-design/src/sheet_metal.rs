@@ -353,7 +353,11 @@ pub(crate) struct Folded {
     refolds: RefoldFeatures,
 }
 impl Folded {
-    fn with_rule(spec: &FeatureGeometry, values: &[(String, f64)]) -> DesignResult<SheetMetalRule> {
+    fn with_rule(
+        spec: &FeatureGeometry,
+        definitions: Option<&str>,
+        values: &[(String, f64)],
+    ) -> DesignResult<SheetMetalRule> {
         let thickness = value(values, GAUGE)?;
         let radius = value(values, RADIUS)?;
         if thickness <= 0. || radius < 0. {
@@ -365,7 +369,17 @@ impl Folded {
         else {
             return Err(bad("missing sheet profile"));
         };
-        let template = template(rule.as_deref())?;
+        let stored = definitions
+            .map(|s| SheetMetalRules::restore_design("Sheet", s))
+            .transpose()
+            .map_err(bad)?;
+        let template = match stored
+            .as_ref()
+            .and_then(|book| book.item_by_name(rule.as_deref()?))
+        {
+            Some(custom) => custom,
+            None => template(rule.as_deref())?,
+        };
         let rules = SheetMetalRules::design("Sheet");
         let rule = rules.add_by_copy(&template, "Sheet").map_err(bad)?;
         rule.thickness().set_value(thickness).map_err(bad)?;
@@ -379,11 +393,12 @@ impl Folded {
 
     pub(crate) fn start(
         spec: &FeatureGeometry,
+        definitions: Option<&str>,
         sketch_input: &dyn Fn(u64) -> Option<(SketchPlane, Vec<SketchProfile>)>,
         values: &[(String, f64)],
         path: &PathLookup<'_>,
     ) -> DesignResult<Self> {
-        let rule = Self::with_rule(spec, values)?;
+        let rule = Self::with_rule(spec, definitions, values)?;
         let mut sheet = Self::new(rule, FlangeFeatures::new());
         let mut component = Component::new();
         let frame = |key| sketch_input(key).ok_or_else(|| bad("missing sheet profile sketch"));
@@ -923,6 +938,7 @@ impl Design {
         let state = &self.state;
         Folded::start(
             spec,
+            state.assets.sheet_rules.as_deref(),
             &|key| {
                 if state.is_rolled_back(key) || state.entry(key)?.suppressed {
                     return None;
