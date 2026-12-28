@@ -49,6 +49,7 @@ pub const META_SECTION: &str = "design/meta";
 pub const JOURNAL_SECTION: &str = "design/journal";
 /// The section of the structural snapshot.
 pub const STATE_SECTION: &str = "design/state";
+const MANUFACTURING_SECTION: &str = "manufacturing/state";
 /// The format tag.
 pub const FORMAT_TAG: &str = "caddywompus-design";
 /// The format version this build writes and reads.
@@ -282,6 +283,8 @@ pub struct Document {
     path: Option<PathBuf>,
     container: Option<Container>,
     saved_history: Option<Vec<Transaction>>,
+    manufacturing: Option<std::sync::Arc<[u8]>>,
+    saved_manufacturing: Option<std::sync::Arc<[u8]>>,
 }
 
 impl std::fmt::Debug for Document {
@@ -303,6 +306,8 @@ impl Document {
             path: None,
             container: None,
             saved_history: None,
+            manufacturing: None,
+            saved_manufacturing: None,
         }
     }
 
@@ -323,14 +328,27 @@ impl Document {
         self.path.as_deref()
     }
 
+    /// Native manufacturing section of this revision, if the document
+    /// has a manufacturing product. The product owns its schema and units.
+    #[must_use]
+    pub fn manufacturing_data(&self) -> Option<&[u8]> {
+        self.manufacturing.as_deref()
+    }
+
+    /// Stage the manufacturing product for the same commit as the design.
+    pub fn set_manufacturing_data(&mut self, data: Option<Vec<u8>>) {
+        self.manufacturing = data.map(Into::into);
+    }
+
     /// Whether the design changed since it was last saved or opened (an unsaved document
     /// is dirty once it has any history).
     #[must_use]
     pub fn is_dirty(&self) -> bool {
-        match &self.saved_history {
-            Some(h) => h.as_slice() != self.design.history(),
-            None => !self.design.history().is_empty(),
-        }
+        self.manufacturing != self.saved_manufacturing
+            || match &self.saved_history {
+                Some(h) => h.as_slice() != self.design.history(),
+                None => !self.design.history().is_empty(),
+            }
     }
 
     /// Opens the latest version of a design file. The file stays locked while the
@@ -380,12 +398,20 @@ impl Document {
         )?;
         design.set_root_name_from(path);
         design.deliver(&[DesignEvent::DocumentOpened]);
+        let manufacturing = commit
+            .sections
+            .contains_key(MANUFACTURING_SECTION)
+            .then(|| read(MANUFACTURING_SECTION))
+            .transpose()?
+            .map(std::sync::Arc::<[u8]>::from);
         let saved = Some(design.history().to_vec());
         Ok(Self {
             design,
             path: Some(path.to_path_buf()),
             container: Some(container),
             saved_history: saved,
+            saved_manufacturing: manufacturing.clone(),
+            manufacturing,
         })
     }
 
@@ -508,7 +534,13 @@ impl Document {
         c.set_section(JOURNAL_SECTION, &payload.journal)
             .map_err(fail)?;
         c.set_section(STATE_SECTION, &payload.state).map_err(fail)?;
+        if let Some(data) = &self.manufacturing {
+            c.set_section(MANUFACTURING_SECTION, data).map_err(fail)?;
+        } else {
+            c.remove_section(MANUFACTURING_SECTION);
+        }
         let commit = c.save(message).map_err(fail)?;
+        self.saved_manufacturing = self.manufacturing.clone();
         let version = c.versions().map_or(commit.ordinal, |v| v.len());
         self.saved_history = Some(self.design.history().to_vec());
         self.design
