@@ -443,6 +443,13 @@ pub enum Op {
         /// Sorted nonzero instance identifiers.
         elements: Vec<usize>,
     },
+    /// Recompute a form after an interactive cage editing session.
+    ChangeForm {
+        /// Original form feature identity.
+        entry: u64,
+        /// New cage definitions in collection order.
+        contents: Vec<crate::forms::FormBodyData>,
+    },
 }
 
 /// Serializes an `f32` as its bit pattern.

@@ -2360,7 +2360,7 @@ impl Design {
 
     /// Adds a feature with its parameter roles and expressions and attaches its geometry,
     /// as one undo step; the new entry.
-    fn add_feature_with_geometry(
+    pub(crate) fn add_feature_with_geometry(
         &mut self,
         class: FeatureClass,
         roles: &[&str],

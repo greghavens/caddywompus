@@ -1075,6 +1075,14 @@ impl State {
                 };
                 suppressed.clone_from(elements);
             }
+            Op::ChangeForm { entry, contents } => {
+                let Some(crate::geometry::FeatureGeometry::Form(records)) =
+                    self.feature_geometry.get_mut(entry)
+                else {
+                    return Err(DesignError::bad_call("expected an editable form"));
+                };
+                records.clone_from(contents);
+            }
             Op::EditCombine {
                 entry,
                 operation,

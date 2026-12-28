@@ -1063,6 +1063,8 @@ pub enum FeatureGeometry {
         /// Include tangent faces of the selected openings.
         chain: bool,
     },
+    /// Editable T-spline bodies of a single timeline form.
+    Form(Vec<crate::forms::FormBodyData>),
 }
 
 impl FeatureGeometry {
@@ -1669,6 +1671,20 @@ pub(crate) fn build_bodies<'a>(
     for f in features {
         let changes = history.entry(f.index).or_default();
         match f.geometry {
+            FeatureGeometry::Form(stored) => {
+                if let Ok(collection) = crate::forms::load_form(f.index, stored)
+                    && let Some(solids) = collection
+                        .bodies()
+                        .iter()
+                        .map(|b| b.cage().limit_brep().ok())
+                        .collect::<Option<Vec<_>>>()
+                {
+                    changes.extend(
+                        (bodies.len()..bodies.len() + solids.len()).map(BodyChange::Insert),
+                    );
+                    bodies.extend(solids);
+                }
+            }
             FeatureGeometry::ImportedBody(_) => {
                 if let Some(body) = imported.get(&f.index) {
                     changes.push(BodyChange::Insert(bodies.len()));

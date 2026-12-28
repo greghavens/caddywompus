@@ -2185,6 +2185,7 @@ dependencies = [
  "cw-pim",
  "cw-sketch",
  "cw-topology",
+ "cw-tspline",
  "cw-units",
  "cw-zip",
  "encoding_rs",
