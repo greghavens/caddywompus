@@ -186,37 +186,40 @@ impl InMemoryModel {
         // of the bounded sketch regions only once, even for concentric profiles.
         let mut outlines = Vec::new();
         if normal.z.abs() > 1. - 1e-10 {
-            let mut unique = Vec::new();
-            for profile in &shapes.profiles {
-                for (ring, outer) in std::iter::once((&profile.outer, true))
-                    .chain(profile.voids.iter().map(|v| (v, false)))
-                {
-                    let mut vertices = ring.points();
-                    if vertices.len() < 3 {
-                        continue;
-                    }
-                    let mut key: Vec<_> = vertices.iter().map(|p| p.map(f64::to_bits)).collect();
-                    key.sort_unstable();
-                    if unique.contains(&key) {
-                        continue;
-                    }
-                    unique.push(key);
-                    let mut outline = PlanarLoop {
-                        z: to_world(vertices[0]).z,
-                        points: vertices
-                            .drain(..)
-                            .map(|p| {
-                                let q = to_world(p);
-                                (q.x, q.y)
-                            })
-                            .collect(),
-                    };
-                    if (outline.signed_area() > 0.) != outer {
-                        outline.points.reverse();
-                    }
-                    outlines.push(outline);
+            // A nested profile is also the outer ring of the region inside it.
+            // Visit holes first so their winding is independent of profile order.
+            let mut unique = std::collections::BTreeSet::new();
+            let holes = shapes
+                .profiles
+                .iter()
+                .flat_map(|p| &p.voids)
+                .map(|v| (v, false));
+            for (ring, outer) in holes.chain(shapes.profiles.iter().map(|p| (&p.outer, true))) {
+                let mut vertices = ring.points();
+                if vertices.len() < 3 {
+                    continue;
                 }
+                let mut key: Vec<_> = vertices.iter().map(|p| p.map(f64::to_bits)).collect();
+                key.sort_unstable();
+                if !unique.insert(key) {
+                    continue;
+                }
+                let mut outline = PlanarLoop {
+                    z: to_world(vertices[0]).z,
+                    points: vertices
+                        .drain(..)
+                        .map(|p| {
+                            let q = to_world(p);
+                            (q.x, q.y)
+                        })
+                        .collect(),
+                };
+                if (outline.signed_area() > 0.) != outer {
+                    outline.points.reverse();
+                }
+                outlines.push(outline);
             }
+            outlines.sort_by(|a, b| b.signed_area().total_cmp(&a.signed_area()));
         }
         self.insert(
             Ref::new(Kind::Sketch, path),
@@ -353,19 +356,33 @@ mod tests {
         let sketch = m.entities_of_kind(Kind::Sketch).next().unwrap();
         let ring = &m.planar_loops(sketch).unwrap()[0];
         assert!((ring.z - 2.).abs() < 1e-9 && (ring.signed_area() - 8.).abs() < 1e-9);
-        let mut line_keys = m.entities_of_kind(Kind::SketchCurve);
-        let first = line_keys.next().unwrap();
+        let id = d.sketch_curves(key)?[0].0;
+        let first = &Ref::new(Kind::SketchCurve, format!("{}/curve/{id}", sketch.path));
         assert_eq!(
             m.curve_points(first).unwrap(),
             [Point3::new(5., 1., 2.), Point3::new(5., 3., 2.)]
         );
-        assert_eq!(line_keys.count(), 3);
+        assert_eq!(m.entities_of_kind(Kind::SketchCurve).count(), 4);
         d.undo()?;
         let before = InMemoryModel::from_design(&d)?;
         assert!(before.contains(sketch));
         assert!(!before.contains(first));
         d.redo()?;
         assert!(InMemoryModel::from_design(&d)?.contains(first));
+        Ok(())
+    }
+
+    #[test]
+    fn inner_profile_retains_its_winding_when_created_first() -> DesignResult<()> {
+        let mut d = Design::new_parametric();
+        let key = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        d.add_sketch_circle(key, [0.; 3], 1.)?;
+        d.add_sketch_circle(key, [0.; 3], 2.)?;
+        let m = InMemoryModel::from_design(&d)?;
+        let sketch = m.entities_of_kind(Kind::Sketch).next().unwrap();
+        let rings = m.planar_loops(sketch).unwrap();
+        assert_eq!(rings.len(), 2);
+        assert!(rings[0].signed_area() > 12. && rings[1].signed_area() < -3.);
         Ok(())
     }
 
