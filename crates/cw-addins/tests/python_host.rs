@@ -184,7 +184,8 @@ whole=curves.createNewSketchSelection()
 whole.inputGeometry=[sketch]
 whole.loopType=cw.cam.LoopTypes.OnlyOutsideLoops
 outline.applyCurveSelections(curves)
-assert outline.getCurveSelections().item(0).inputGeometry==[sketch]
+picked=outline.getCurveSelections().item(0).inputGeometry
+assert len(picked)==1 and picked[0]==sketch
 sketchCut=setup.operations.add(profile)
 assert cam.generateToolpath(sketchCut).isGenerationCompleted and sketchCut.isToolpathValid
 planes = root.constructionPlanes
