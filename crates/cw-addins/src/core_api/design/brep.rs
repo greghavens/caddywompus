@@ -1,5 +1,6 @@
 //! Transient B-Rep construction. Native bodies are read through their design
 //! key and can be copied, but never mutated outside a feature transaction.
+pub(super) mod boundary;
 use super::*;
 use crate::core_api::geometry::{Geometry, arg, change, get, wrap};
 use cw_brep::{
@@ -338,6 +339,7 @@ fn oriented() -> ClassDef {
     )
 }
 pub(super) fn install(classes: &mut Vec<ClassDef>) {
+    boundary::install(classes);
     let body = classes.iter_mut().find(|c| c.class_type == BODY).unwrap();
     body.members.extend([
         prop("isTemporary", "bool", |o| {
