@@ -535,16 +535,11 @@ impl Drawing {
                 // written is skipped
                 let folder = o.filename.parent().unwrap_or_else(|| Path::new("."));
                 for (name, data, generated) in crate::dxf::image_files(&pic) {
-                    let file = folder.join(&name);
-                    let written = file
-                        .parent()
-                        .map_or(Ok(()), std::fs::create_dir_all)
-                        .and_then(|()| std::fs::write(&file, data.as_slice()));
-                    if written.is_err() && generated {
+                    if write_image_file(&folder.join(&name), &data).is_err() && generated {
                         return Err(failed());
                     }
                 }
-                std::fs::write(&o.filename, text).map_err(|_| failed())?;
+                write_file_whole(&o.filename, text.as_bytes()).map_err(|_| failed())?;
                 Ok(true)
             }
             DrawingExportOptions::Dwg(o) => {
@@ -558,6 +553,42 @@ impl Drawing {
     }
 }
 
+/// Writes bytes to a file whole or not at all: into a sibling temporary file first, then
+/// renamed over the target, so a failure leaves any earlier file as it was.
+///
+/// # Errors
+/// When the temporary file cannot be written or renamed.
+pub fn write_file_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let name = path
+        .file_name()
+        .map_or_else(Default::default, |n| n.to_os_string());
+    let mut tmp_name = std::ffi::OsString::from(".");
+    tmp_name.push(&name);
+    tmp_name.push(format!(".{}.tmp", std::process::id()));
+    let tmp = path.with_file_name(tmp_name);
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// Writes an image file a CAD export refers to, creating its folder. A file that already
+/// holds exactly these bytes is left untouched; any other is replaced whole (see
+/// [`write_file_whole`]), so a failure never leaves an earlier export's image empty or
+/// partial.
+///
+/// # Errors
+/// When the folder or the file cannot be written.
+pub fn write_image_file(file: &Path, data: &[u8]) -> std::io::Result<()> {
+    if std::fs::read(file).is_ok_and(|old| old == data) {
+        return Ok(());
+    }
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    write_file_whole(file, data)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -569,6 +600,34 @@ mod tests {
             std::env::temp_dir().join(format!("cw-drawing-export-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn an_image_file_with_the_same_bytes_is_left_untouched() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = scratch("same-image");
+        let file = dir.join("img/a.png");
+        write_image_file(&file, b"one").unwrap();
+        let ino = std::fs::metadata(&file).unwrap().ino();
+        write_image_file(&file, b"one").unwrap();
+        assert_eq!(std::fs::metadata(&file).unwrap().ino(), ino);
+        write_image_file(&file, b"two").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"two");
+        assert_ne!(std::fs::metadata(&file).unwrap().ino(), ino);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_whole_write_keeps_the_earlier_file() {
+        let dir = scratch("whole");
+        let file = dir.join("a.dxf");
+        std::fs::write(&file, b"earlier").unwrap();
+        // the temporary file's name is taken by a folder, so the write fails
+        std::fs::create_dir_all(dir.join(format!(".a.dxf.{}.tmp", std::process::id()))).unwrap();
+        assert!(write_file_whole(&file, b"later").is_err());
+        assert!(write_image_file(&file, b"later").is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"earlier");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
