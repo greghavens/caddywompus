@@ -471,28 +471,11 @@ impl CadDatabase {
     }
 
     /// The names of the image definitions in the image dictionary, in
-    /// [`CadDatabase::images`] order: each file's name without folder or extension, made
-    /// unique (without regard to case) by a numeric suffix.
+    /// [`CadDatabase::images`] order (see [`cw_drawing::image::image_dictionary_keys`]).
     #[must_use]
     pub fn image_names(&self) -> Vec<String> {
-        let mut out: Vec<String> = Vec::with_capacity(self.images.len());
-        for d in &self.images {
-            let file = d.file_name.rsplit(['/', '\\']).next().unwrap_or("");
-            let stem = match file.rfind('.') {
-                Some(i) if i > 0 => &file[..i],
-                _ => file,
-            };
-            let stem = if stem.is_empty() { "image" } else { stem };
-            let taken = |n: &str| out.iter().any(|o| o.eq_ignore_ascii_case(n));
-            let mut name = stem.to_string();
-            let mut k = 1;
-            while taken(&name) {
-                k += 1;
-                name = format!("{stem}{k}");
-            }
-            out.push(name);
-        }
-        out
+        let files: Vec<&str> = self.images.iter().map(|d| d.file_name.as_str()).collect();
+        cw_drawing::image::image_dictionary_keys(&files)
     }
 
     /// The definition of a linetype by name (compared without regard to case).
