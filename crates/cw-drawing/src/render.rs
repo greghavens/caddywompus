@@ -1015,8 +1015,10 @@ impl Drawing {
 }
 
 /// The pieces of one placed curve of a view as the sheet draws them: its break windows cut
-/// out and each remaining piece moved to its drawn place. Picking and highlighting use the
-/// same pieces, so what is picked is what is drawn.
+/// out and each remaining piece moved to its drawn place. Every piece lies between two
+/// windows, so it moves as a whole by the shift at a point on it (never at a centre that
+/// may lie in a window). Picking and highlighting use the same pieces, so what is picked
+/// is what is drawn.
 #[must_use]
 pub fn drawn_pieces(g: &ViewGeometry, map: &crate::view::BreakMap) -> Vec<ViewGeometry> {
     if map.is_empty() {
@@ -1024,103 +1026,158 @@ pub fn drawn_pieces(g: &ViewGeometry, map: &crate::view::BreakMap) -> Vec<ViewGe
     }
     apply_breaks(g, map)
         .into_iter()
-        .map(|p| p.mapped_points(&|q| map.map(q)))
+        .map(|piece| match piece.point_at(0.5) {
+            Some(on) => piece.translated(map.map(on) - on),
+            None => piece,
+        })
         .collect()
 }
 
-/// The points a curve is cut through: lines by their ends, other shapes by even samples
-/// together with every point where the shape turns back along the break axis. Between two
-/// of these points the shape runs one way along the axis, so it enters a window exactly
-/// where the chord between them does.
-fn cut_points(g: &ViewGeometry, horizontal: bool) -> Vec<Point2> {
-    use std::f64::consts::{PI, TAU};
-    const SAMPLES: usize = 96;
-    // the parameter range (radians) and the point at a parameter, for the conic shapes
-    let (start, end, at): (f64, f64, Box<dyn Fn(f64) -> Point2>) = match g {
-        ViewGeometry::Line { start, end } => return vec![*start, *end],
-        ViewGeometry::Spline { .. } | ViewGeometry::Polyline { .. } => {
-            return g.samples(SAMPLES);
+/// Removes the break windows of a view from one placed curve. Windows run along the view's
+/// break axis. Lines and chains are cut exactly where their segments cross a window edge;
+/// arcs, circles and ellipses are cut in their own parameter where they meet a window edge,
+/// so what is kept of them stays round.
+pub(crate) fn apply_breaks(g: &ViewGeometry, map: &crate::view::BreakMap) -> Vec<ViewGeometry> {
+    if map.windows.is_empty() {
+        return vec![g.clone()];
+    }
+    match g {
+        ViewGeometry::Arc { .. } | ViewGeometry::Circle { .. } | ViewGeometry::Ellipse { .. } => {
+            cut_conic(g, map)
         }
+        _ => cut_chain(g, map),
+    }
+}
+
+/// The parts of an arc, circle or ellipse outside every window, as arcs or elliptical arcs.
+fn cut_conic(g: &ViewGeometry, map: &crate::view::BreakMap) -> Vec<ViewGeometry> {
+    use std::f64::consts::TAU;
+    // the shape is centre + a cos t + b sin t for t in start..end
+    let (center, a, b, start, end) = match g {
         ViewGeometry::Arc {
             center,
             radius,
             start_angle,
             end_angle,
-        } => {
-            let (c, r) = (*center, *radius);
-            (
-                *start_angle,
-                *end_angle,
-                Box::new(move |t: f64| Point2::new(c.x + r * t.cos(), c.y + r * t.sin())),
-            )
-        }
-        ViewGeometry::Circle { center, radius } => {
-            let (c, r) = (*center, *radius);
-            (
-                0.0,
-                TAU,
-                Box::new(move |t: f64| Point2::new(c.x + r * t.cos(), c.y + r * t.sin())),
-            )
-        }
+        } => (
+            *center,
+            Vector2::new(*radius, 0.0),
+            Vector2::new(0.0, *radius),
+            *start_angle,
+            *end_angle,
+        ),
+        ViewGeometry::Circle { center, radius } => (
+            *center,
+            Vector2::new(*radius, 0.0),
+            Vector2::new(0.0, *radius),
+            0.0,
+            TAU,
+        ),
         ViewGeometry::Ellipse {
             center,
             major,
             ratio,
             start,
             end,
-        } => {
-            let (c, m) = (*center, *major);
-            let n = Vector2::new(-m.y, m.x) * *ratio;
-            (
-                *start,
-                *end,
-                Box::new(move |t: f64| c + m * t.cos() + n * t.sin()),
-            )
-        }
+        } => (
+            *center,
+            *major,
+            Vector2::new(-major.y, major.x) * *ratio,
+            *start,
+            *end,
+        ),
+        _ => return cut_chain(g, map),
     };
-    // turning points along the axis: where d/dt of the axis coordinate is zero
-    let first = match g {
-        ViewGeometry::Ellipse { major, ratio, .. } => {
-            let n = Vector2::new(-major.y, major.x) * *ratio;
-            if horizontal {
-                n.x.atan2(major.x)
-            } else {
-                n.y.atan2(major.y)
+    let along = |v: Vector2| if map.horizontal { v.x } else { v.y };
+    let (c0, p, q) = (map.along(center), along(a), along(b));
+    // the coordinate along the axis: c0 + p cos t + q sin t = c0 + r cos(t - phi)
+    let (r, phi) = (p.hypot(q), q.atan2(p));
+    let coord = |t: f64| c0 + p * t.cos() + q * t.sin();
+    let mut ts = vec![start, end];
+    if r > 0.0 {
+        for x in map.windows.iter().flat_map(|(w0, w1)| [*w0, *w1]) {
+            let k = (x - c0) / r;
+            if k.abs() > 1.0 {
+                continue;
+            }
+            let d = k.acos();
+            for base in [phi + d, phi - d] {
+                // every turn of `base` strictly inside start..end
+                let mut t = base + ((start - base) / TAU).ceil() * TAU;
+                while t < end {
+                    if t > start {
+                        ts.push(t);
+                    }
+                    t += TAU;
+                }
             }
         }
-        _ if horizontal => 0.0,
-        _ => FRAC_PI_2,
-    };
-    let mut ts: Vec<f64> = (0..=SAMPLES)
-        .map(|i| {
-            #[allow(clippy::cast_precision_loss)]
-            let f = i as f64 / SAMPLES as f64;
-            start + (end - start) * f
-        })
-        .collect();
-    let lowest = ((start - first) / PI).ceil();
-    let mut k = lowest;
-    while first + k * PI < end {
-        ts.push(first + k * PI);
-        k += 1.0;
     }
     ts.sort_by(f64::total_cmp);
     ts.dedup();
-    ts.into_iter().map(at).collect()
-}
-
-/// Removes the break windows of a view from one placed curve. Windows run along the view's
-/// break axis; geometry inside a window is cut out (lines exactly, other shapes as polylines
-/// through [`cut_points`]).
-pub(crate) fn apply_breaks(g: &ViewGeometry, map: &crate::view::BreakMap) -> Vec<ViewGeometry> {
-    let breaks = &map.windows;
-    if breaks.is_empty() {
+    let inside = |x: f64| map.windows.iter().any(|(w0, w1)| x > *w0 && x < *w1);
+    // the kept parameter spans, neighbours joined
+    let mut kept: Vec<(f64, f64)> = Vec::new();
+    let mut joined = false;
+    let mut dropped = false;
+    for w in ts.windows(2) {
+        let (t0, t1) = (w[0], w[1]);
+        if inside(coord(0.5 * (t0 + t1))) {
+            joined = false;
+            dropped = true;
+            continue;
+        }
+        match kept.last_mut() {
+            Some(last) if joined => last.1 = t1,
+            _ => kept.push((t0, t1)),
+        }
+        joined = true;
+    }
+    if !dropped {
         return vec![g.clone()];
     }
-    let coord = |p: Point2| map.along(p);
+    // a closed shape kept across its seam is one piece
+    let closed = end - start >= TAU - 1e-12;
+    if closed && kept.len() >= 2 {
+        let starts_kept = !inside(coord(start + (ts[1] - start) * 0.5));
+        let ends_kept = !inside(coord(end - (end - ts[ts.len() - 2]) * 0.5));
+        if starts_kept && ends_kept {
+            let first = kept.remove(0);
+            if let Some(last) = kept.last_mut() {
+                last.1 = first.1 + TAU;
+            }
+        }
+    }
+    kept.into_iter()
+        .map(|(t0, t1)| match g {
+            ViewGeometry::Ellipse { major, ratio, .. } => ViewGeometry::Ellipse {
+                center,
+                major: *major,
+                ratio: *ratio,
+                start: t0,
+                end: t1,
+            },
+            _ => ViewGeometry::Arc {
+                center,
+                radius: a.x,
+                start_angle: t0,
+                end_angle: t1,
+            },
+        })
+        .collect()
+}
+
+/// The parts of a line, spline or polyline outside every window: each segment is cut where
+/// it crosses a window edge.
+fn cut_chain(g: &ViewGeometry, map: &crate::view::BreakMap) -> Vec<ViewGeometry> {
+    let breaks = &map.windows;
     let inside = |t: f64| breaks.iter().any(|(a, b)| t > *a && t < *b);
     let mut cut = false;
-    let points = cut_points(g, map.horizontal);
+    let points = match g {
+        ViewGeometry::Line { start, end } => vec![*start, *end],
+        other => other.samples(96),
+    };
+    let coord = |p: Point2| map.along(p);
     // Split each segment at window boundaries.
     let mut runs: Vec<Vec<Point2>> = Vec::new();
     let mut current: Vec<Point2> = Vec::new();
@@ -1213,6 +1270,78 @@ mod tests {
             .flat_map(|g| g.samples(20_000))
             .map(|p| if horizontal { p.x } else { p.y })
             .fold(f64::NEG_INFINITY, f64::max)
+    }
+
+    fn across_x(windows: Vec<(f64, f64)>) -> crate::view::BreakMap {
+        crate::view::BreakMap {
+            windows,
+            gap: 6.0,
+            horizontal: true,
+        }
+    }
+
+    #[test]
+    fn an_arc_beyond_a_cut_moves_with_its_own_points_not_its_centre() {
+        // the sweep lies at x 288.633..290, right of the cut; its centre (200) is inside it
+        let arc = ViewGeometry::Arc {
+            center: Point2::new(200.0, 0.0),
+            radius: 90.0,
+            start_angle: (-10f64).to_radians(),
+            end_angle: 10f64.to_radians(),
+        };
+        let pieces = drawn_pieces(&arc, &across_x(vec![(120.0, 280.0)]));
+        assert_eq!(pieces.len(), 1);
+        assert!(matches!(pieces[0], ViewGeometry::Arc { .. }));
+        let (lo, hi) = pieces[0].extent().unwrap();
+        assert!((lo.x - (200.0 + 90.0 * 10f64.to_radians().cos() - 154.0)).abs() < 1e-9);
+        assert!((hi.x - 136.0).abs() < 1e-9, "{hi:?}");
+    }
+
+    #[test]
+    fn what_is_kept_of_a_cut_circle_or_ellipse_stays_round() {
+        let circle = ViewGeometry::Circle {
+            center: Point2::ORIGIN,
+            radius: 100.0,
+        };
+        let map = across_x(vec![(-10.0, 10.0)]);
+        let pieces = apply_breaks(&circle, &map);
+        assert_eq!(pieces.len(), 2);
+        for piece in &pieces {
+            assert!(matches!(piece, ViewGeometry::Arc { radius, .. } if *radius == 100.0));
+            for p in piece.samples(500) {
+                assert!((p.x.hypot(p.y) - 100.0).abs() < 1e-9);
+                assert!(p.x <= -10.0 + 1e-9 || p.x >= 10.0 - 1e-9, "{p:?}");
+            }
+        }
+        // cut away from its seam: one arc across the seam
+        let pieces = apply_breaks(&circle, &across_x(vec![(-200.0, -90.0)]));
+        assert_eq!(pieces.len(), 1);
+        let ViewGeometry::Arc {
+            start_angle,
+            end_angle,
+            ..
+        } = pieces[0]
+        else {
+            panic!("{pieces:?}");
+        };
+        let d = 0.9f64.acos();
+        assert!((start_angle - (std::f64::consts::PI + d)).abs() < 1e-12);
+        assert!((end_angle - (3.0 * std::f64::consts::PI - d)).abs() < 1e-12);
+        let ellipse = ViewGeometry::Ellipse {
+            center: Point2::ORIGIN,
+            major: Vector2::new(80.0, 30.0),
+            ratio: 0.4,
+            start: 0.0,
+            end: std::f64::consts::TAU,
+        };
+        let pieces = apply_breaks(&ellipse, &map);
+        assert_eq!(pieces.len(), 2);
+        for piece in &pieces {
+            assert!(matches!(piece, ViewGeometry::Ellipse { ratio, .. } if *ratio == 0.4));
+            for p in piece.samples(500) {
+                assert!(p.x <= -10.0 + 1e-9 || p.x >= 10.0 - 1e-9, "{p:?}");
+            }
+        }
     }
 
     #[test]
