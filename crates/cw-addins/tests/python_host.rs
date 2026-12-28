@@ -262,7 +262,7 @@ assert group.holeType == cw.fusion.HoleTypes.CounterboreHoleType
 plain = holes.createSimpleInput(cw.core.ValueInput.createByReal(1))
 assert plain.holeType == cw.fusion.HoleTypes.SimpleHoleType
 single = holes.createCountersinkInput(cw.core.ValueInput.createByReal(1),
-    cw.core.ValueInput.createByReal(1.5),cw.core.ValueInput.createByString('90 deg'))
+    cw.core.ValueInput.createByReal(1.4),cw.core.ValueInput.createByString('90 deg'))
 location = cw.core.ObjectCollection.create()
 location.add(plate.sketchPoints.add(pt(33,1,0)))
 assert single.setPositionBySketchPoints(location)
@@ -273,7 +273,7 @@ drill = holes.add(single)
 assert drill.holeType == cw.fusion.HoleTypes.CountersinkHoleType
 assert abs(drill.countersinkAngle.value - math.pi/2) < 1e-7
 assert holes.count == 2 and abs(drill.holeDepth.value-2)<1e-8
-assert abs(stock.bodies.item(0).volume - (120 - (4.16+0.25*(2+1/6)+7/192)*math.pi)) < 1e-6
+assert abs(stock.bodies.item(0).volume - (120 - (4.16+0.25*(2+1/6)+0.2*0.34/3)*math.pi)) < 1e-6
 parent.activate()
 inside = parent.component
 drawing = inside.sketches.add(inside.xYConstructionPlane)
@@ -386,7 +386,7 @@ def stop(context):
         assert_eq!(bodies.len(), 8);
         assert!(
             (bodies[7].volume(1e-7).unwrap()
-                - (120. - (4.16 + 0.25 * (2. + 1. / 6.) + 7. / 192.) * std::f64::consts::PI))
+                - (120. - (4.16 + 0.25 * (2. + 1. / 6.) + 0.2 * 0.34 / 3.) * std::f64::consts::PI))
                 .abs()
                 < 1e-6
         );
