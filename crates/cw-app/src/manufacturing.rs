@@ -648,6 +648,10 @@ impl Shell {
                     .max_height(440.)
                     .show(ui, |ui| input.show(ui, cam));
                 ui.horizontal(|ui| {
+                    if matches!(&input.request,Request::Print(action) if action.preview()) {
+                        cancel = ui.button("Close").clicked();
+                        return;
+                    }
                     apply = ui.button("OK").clicked();
                     cancel = ui.button("Cancel").clicked();
                 });
@@ -778,6 +782,8 @@ mod tests {
             [250., 210., 230.]
         );
         let id = cam.all_operations(Some(root))[0];
+        let mut sim = additive::filament::Simulation::default();
+        assert!(sim.calculate(cam, root).unwrap().contains("20 part layers"));
         let stack = &cam.additive_build(id).unwrap().0[0].1;
         assert_eq!(stack.layers.len(), 20);
         assert!(stack.layers.iter().any(|l| !l.hatches.is_empty()));

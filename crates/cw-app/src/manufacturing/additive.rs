@@ -1,5 +1,7 @@
 //! Additive setup, support and layer generation.
 use super::*;
+pub(super) mod filament;
+pub(super) const SIMULATE_PRINT: &str = "IronAdditiveSimulation";
 use cw_cam::{
     additive::{
         slice::{Build, BuildSettings},
@@ -55,6 +57,7 @@ pub(super) enum Action {
     File,
     Analysis { plane: i32 },
     Statistics,
+    Simulate(filament::Simulation),
 }
 
 impl Action {
@@ -71,8 +74,15 @@ impl Action {
             BUILD => Self::File,
             SLICE => Self::Analysis { plane: 1 },
             STATISTICS => Self::Statistics,
+            SIMULATE_PRINT => Self::Simulate(filament::Simulation::default()),
             _ => Self::Support(support(cmd)?, BarSupportSettings::default()),
         })
+    }
+    pub fn preview(&self) -> bool {
+        matches!(
+            self,
+            Self::Simulate(_) | Self::Analysis { .. } | Self::Statistics
+        )
     }
     pub fn creates(&self) -> bool {
         matches!(self, Self::Support(..) | Self::Slices(_))
@@ -114,6 +124,7 @@ impl Action {
                 }
                 (strategy.name, None, Some(*options))
             }
+            Self::Simulate(_) => return Err("calculate the filament paths in the preview".into()),
             Self::Statistics | Self::Analysis { .. } => return Ok(summary(current(cam, root)?)),
             Self::File | Self::Scene { .. } => {
                 return self.export(cam, model, root, |name| {
@@ -212,6 +223,7 @@ impl Action {
                     }
                 }
             }
+            Self::Simulate(view) => view.show(ui, cam, root),
             Self::Scene { supports, slices } => {
                 ui.checkbox(supports, "Supports");
                 ui.checkbox(slices, "Slices");
