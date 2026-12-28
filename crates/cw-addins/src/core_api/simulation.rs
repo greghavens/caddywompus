@@ -621,7 +621,7 @@ fn change_case<R>(
             .load_cases()
             .items()
             .iter()
-            .position(|c| c.id() == n && c.is_valid())
+            .position(|c| c.id() == n)
             .ok_or_else(stale)?;
         work(t.load_cases_mut(), i, raw, reg)
     })

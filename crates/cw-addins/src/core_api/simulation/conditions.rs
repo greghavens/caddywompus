@@ -780,6 +780,31 @@ fn input_class(kind: &'static str) -> ClassDef {
         ],
     )
 }
+macro_rules! scalar {
+    ($name:literal,$get:ident,$set:ident) => {
+        prop_rw(
+            $name,
+            "float",
+            |o| {
+                query(o, |c, b| {
+                    Ok(ApiValue::Float(
+                        c.loads().items()[b.slot.ok_or_else(stale)?]
+                            .$get()
+                            .ok_or_else(stale)?,
+                    ))
+                })
+            },
+            ParamType::Float,
+            |o, v| {
+                update(o, |c, b, _| {
+                    c.loads_mut().items_mut()[b.slot.ok_or_else(stale)?]
+                        .$set(v.as_float())
+                        .map(|_| ())
+                })
+            },
+        )
+    };
+}
 pub(super) fn classes() -> Vec<ClassDef> {
     let mut all = vec![
         axes_class(),
@@ -970,31 +995,6 @@ fn health() -> MemberDef {
             ))
         })
     })
-}
-macro_rules! scalar {
-    ($name:literal,$get:ident,$set:ident) => {
-        prop_rw(
-            $name,
-            "float",
-            |o| {
-                query(o, |c, b| {
-                    Ok(ApiValue::Float(
-                        c.loads().items()[b.slot.ok_or_else(stale)?]
-                            .$get()
-                            .ok_or_else(stale)?,
-                    ))
-                })
-            },
-            ParamType::Float,
-            |o, v| {
-                update(o, |c, b, _| {
-                    c.loads_mut().items_mut()[b.slot.ok_or_else(stale)?]
-                        .$set(v.as_float())
-                        .map(|_| ())
-                })
-            },
-        )
-    };
 }
 fn directed(name: &'static str) -> MemberDef {
     prop_rw(
