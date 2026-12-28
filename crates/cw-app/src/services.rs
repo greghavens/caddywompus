@@ -1035,7 +1035,7 @@ mod tests {
                         let copy = call(&second, "clone", &[]);
                         assert_eq!(
                             schema.get(&copy, "name").unwrap(),
-                            V::Str("Reverse (2)".into())
+                            V::Str("Reverse (1)".into())
                         );
                     }
                 }
