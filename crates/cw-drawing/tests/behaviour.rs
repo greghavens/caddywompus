@@ -620,6 +620,22 @@ fn a_reopened_drawing_keeps_its_views_through_a_scale_edit() {
 }
 
 #[test]
+fn automatic_on_a_reopened_view_is_the_scale_it_was_opened_at_whatever_came_before() {
+    let (mut d, _, v) = with_view(1.0);
+    let dir = scratch("automatic-after-preview");
+    let file = dir.join("auto.f2d");
+    d.save(&file).unwrap();
+    let (mut back, _) = Drawing::open(&file).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    let opened = back.view(v).unwrap().curves().to_vec();
+    // an explicit preview, then Automatic: the same result as Automatic alone
+    assert!(back.set_view_scale_from_editor(v, 0.5, None).unwrap());
+    assert!(back.set_view_scale_from_editor(v, 0.0, None).unwrap());
+    assert_eq!(back.view_effective_scale(v).unwrap(), 1.0);
+    assert_eq!(back.view(v).unwrap().curves(), opened.as_slice());
+}
+
+#[test]
 fn a_reopened_view_is_drawn_again_from_its_geometry_as_opened() {
     let (mut d, _, v) = with_view(1.0);
     let dir = scratch("tiny-preview");
