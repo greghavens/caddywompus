@@ -1033,15 +1033,22 @@ mod tests {
         doc.selection.clear();
         assert!(ui.run_sheet_command(FLAT));
         assert!(ui.in_flat_pattern(), "{}", ui.status);
-        // The stationary panel can orient the blank toward negative Y.
-        // Compare its span, independent of the position of the drawing origin.
+        // The stationary face sets both the origin and the axes of the
+        // drawing, so measure the two developed spans in either orientation.
         let mesh = ui.body_meshes();
-        let (low, high) = mesh
-            .vertices
-            .iter()
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), p| {
-                (low.min(p.y), high.max(p.y))
-            });
+        let span = |coord: fn(&cw_math::Point3) -> f64| {
+            let (min, max) = mesh
+                .vertices
+                .iter()
+                .map(coord)
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(min, max), p| {
+                    (min.min(p), max.max(p))
+                });
+            max - min
+        };
+        let x = span(|p| p.x);
+        let y = span(|p| p.y);
+        assert!((x.min(y) - 10.).abs() < 1e-6);
         let factor = ui
             .app
             .documents
@@ -1053,8 +1060,8 @@ mod tests {
             .k_factor;
         let expected = 6.75 + 4.5 + std::f64::consts::FRAC_PI_2 * (0.25 + 0.25 * factor);
         assert!(
-            (high - low - expected).abs() < 1e-5,
-            "{low}..{high}, expected {expected}"
+            (x.max(y) - expected).abs() < 1e-5,
+            "{x} by {y}, expected length {expected}"
         );
     }
 
