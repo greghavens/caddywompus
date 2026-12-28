@@ -635,3 +635,113 @@ pub(super) fn classes() -> Vec<ClassDef> {
         ),
     ]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{manifest::ReaderSettings, paths::HostPaths};
+    use cw_design::geometry::SketchPlane;
+    use std::sync::{Arc, Mutex};
+    fn handle(v: ApiValue) -> ObjRef {
+        v.as_object().expect("boss handle").clone()
+    }
+    fn real(v: f64) -> ApiValue {
+        scalar(&ValueInput::Real(v))
+    }
+    #[test]
+    #[allow(clippy::arc_with_non_send_sync)]
+    fn paired_boss_registry_exposes_live_dimensions_and_grouped_positions() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = Rc::new(RefCell::new(ScriptManager::new(
+            HostPaths::under(dir.path()),
+            ReaderSettings::default(),
+            Default::default(),
+        )));
+        let session = HostSession::new(manager, "1");
+        let mut d = Design::new_parametric();
+        let c = d.active_component();
+
+        for z in [2., -3.] {
+            let mut frame = SketchPlane::XY;
+            frame.origin[2] = z;
+            let k = d.add_sketch_on_frame(None, frame).unwrap();
+            d.add_sketch_two_point_rectangle(k, [-5., -3.], [5., 3.])
+                .unwrap();
+            d.add_extrude_simple(k, 0, "1 cm", 3).unwrap();
+        }
+        let sketch = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        let a = d.add_sketch_point(sketch, [0.; 3]).unwrap();
+        let b = d.add_sketch_point(sketch, [2., 0., 0.]).unwrap();
+        let pts = [a, b]
+            .into_iter()
+            .map(|id| handle(item(&d, Point(sketch, id))))
+            .collect();
+        let group = wrap_object(ObjectCollectionObject::read_only(pts));
+        let bodies = d
+            .solid_body_keys()
+            .values()
+            .map(|&k| value(&d, T::Body(k)))
+            .collect();
+        let component = handle(value(&d, T::Component(c)));
+        let doc = Arc::new(Mutex::new(cw_design::Document::new(d)));
+        *session.document.borrow_mut() = Some(doc.clone());
+        install_session(session);
+        let schema = core_schema();
+        let get = |o: &ObjRef, k: &str| schema.get(o, k).unwrap();
+        let member = |o: &ObjRef, k: &str| handle(get(o, k));
+        let list = member(&member(&component, "features"), "bossFeatures");
+        let call = |o: &ObjRef, k: &str, a: &[ApiValue]| schema.call(o, k, a).unwrap();
+
+        let draft = call(&list, "createInput", &[]);
+        let input = handle(draft.clone());
+        let add = || schema.call(&list, "add", std::slice::from_ref(&draft));
+        assert!(add().is_err());
+        assert!(call(&input, "setPositionBySketchPoints", &[group]).as_bool());
+        let side1 = call(&input, "createSideInput", &[]);
+        let side2 = call(&input, "createSideInput", &[]);
+        call(
+            &handle(side1.clone()),
+            "setCounterbore",
+            &[real(1.), real(0.4), real(0.7), real(0.2)],
+        );
+        call(&handle(side2.clone()), "setSimple", &[real(1.), real(0.3)]);
+        schema
+            .set(&handle(side2.clone()), "holeExtentType", ApiValue::Int(1))
+            .unwrap();
+        schema
+            .set(&handle(side2.clone()), "holeDepth", real(0.25))
+            .unwrap();
+        schema.set(&input, "side1", side1).unwrap();
+        schema.set(&input, "side2", side2).unwrap();
+        schema
+            .set(&input, "participantBodies", ApiValue::List(bodies))
+            .unwrap();
+        let ApiValue::List(walls) = add().unwrap() else {
+            panic!("missing walls")
+        };
+        assert_eq!(walls.len(), 2);
+        let head = handle(walls[0].clone());
+        let receiver = handle(walls[1].clone());
+        assert_eq!(get(&list, "count").as_int(), 2);
+        assert_eq!(get(&head, "holeType").as_int(), 1);
+        assert_eq!(get(&receiver, "holeExtentType").as_int(), 1);
+        assert!(get(&receiver, "isGeometryOpposite").as_bool());
+        let positions = member(&member(&head, "positionDefinition"), "sketchPoints");
+        assert_eq!(get(&positions, "count").as_int(), 2);
+        let diameter = member(&head, "diameter");
+        schema
+            .set(&diameter, "expression", ApiValue::Str("12 mm".into()))
+            .unwrap();
+        assert!((get(&diameter, "value").as_float() - 1.2).abs() < 1e-8);
+        assert!((get(&member(&receiver, "diameter"), "value").as_float() - 1.).abs() < 1e-8);
+        {
+            let mut guard = doc.lock().unwrap();
+            let design = guard.design_mut();
+            design.undo().unwrap();
+            design.undo().unwrap();
+        }
+        assert!(!head.object().is_valid());
+        assert_eq!(get(&list, "count").as_int(), 0);
+        clear_session();
+    }
+}
