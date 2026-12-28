@@ -160,6 +160,7 @@ use cw_simulation::{
     ErrorCode, LoadTypes, SimError, Studies, StudyTypes, loads::VectorDefinition,
     reference::EntityRef, results::FieldValues,
 };
+use eframe::egui;
 
 pub(crate) const IDS: &[&str] = &[
     "SimCreateSimCaseCommand",
@@ -566,6 +567,146 @@ mod tests {
     };
     use cw_simulation::StudyTypes;
 
+    #[test]
+    fn selected_faces_drive_local_meshing_and_a_pressure_solve() {
+        use crate::{
+            app::Application,
+            selection::{EntityRef, Selection},
+            shell::Shell,
+        };
+        let mut shell = Shell::new(Application::start(None));
+        let doc = shell.app.documents.active_mut().unwrap();
+        doc.design_mut()
+            .add_primitive(
+                PrimitiveShape::Box,
+                SketchPlane::XY,
+                &["2 cm", "1 cm", "1 cm"],
+                3,
+            )
+            .unwrap();
+        let setup = IDS[0];
+        assert!(shell.is_available(setup));
+        shell.run_command(setup, TYPES[0].1, &mut crate::shell::DesktopPrompter);
+        assert!(
+            shell
+                .app
+                .documents
+                .active_mut()
+                .unwrap()
+                .simulations()
+                .unwrap()
+                .active_index()
+                .is_some(),
+            "{}",
+            shell.status()
+        );
+        let mesh = shell.body_meshes();
+        let pick = |min: bool| {
+            let face = mesh
+                .faces
+                .iter()
+                .filter_map(|f| f.plane.map(|(p, n)| (f.face, p, n)))
+                .find(|(_, _, n)| if min { n.x < -0.99 } else { n.x > 0.99 })
+                .unwrap();
+            Selection::new(
+                EntityRef::new("Faces", format!("face:0:{}", face.0)),
+                Some([face.1.x, face.1.y, face.1.z]),
+            )
+        };
+        shell
+            .app
+            .documents
+            .active_mut()
+            .unwrap()
+            .selection
+            .add(pick(true));
+        shell.run_command(
+            "SimNewConstraintCmd",
+            "",
+            &mut crate::shell::DesktopPrompter,
+        );
+        assert!(
+            shell
+                .app
+                .documents
+                .active()
+                .unwrap()
+                .selection
+                .iter()
+                .next()
+                .is_none(),
+            "{}",
+            shell.status()
+        );
+        shell
+            .app
+            .documents
+            .active_mut()
+            .unwrap()
+            .selection
+            .add(pick(false));
+        shell.run_command("SimLoadsCommand", "0.1", &mut crate::shell::DesktopPrompter);
+        assert!(
+            shell
+                .app
+                .documents
+                .active()
+                .unwrap()
+                .selection
+                .iter()
+                .next()
+                .is_none(),
+            "{}",
+            shell.status()
+        );
+        for command in [
+            "SimGravityActivateCommand",
+            "SimGravityDeactivateCommand",
+            "SimFEACSPreSolveCheckCmd",
+            "SimFEACSMeshSolveCmd",
+            "SimSolveCmd",
+            "SimResultsCmd",
+        ] {
+            shell.run_command(command, "", &mut crate::shell::DesktopPrompter);
+            let state = shell
+                .app
+                .documents
+                .active_mut()
+                .unwrap()
+                .simulations()
+                .unwrap();
+            let study = study_of(state).unwrap();
+            if command == "SimFEACSMeshSolveCmd" {
+                assert!(
+                    !study.mesh_db().mesh_fragments().is_empty(),
+                    "{}",
+                    shell.status()
+                );
+            }
+            if command == "SimSolveCmd" {
+                assert!(!study.mesh_db().fields().is_empty(), "{}", shell.status());
+            }
+        }
+        assert!(
+            shell.status().contains("Displacement"),
+            "{}",
+            shell.status()
+        );
+        shell.run_command(
+            "SimCopyStudyCommand",
+            "",
+            &mut crate::shell::DesktopPrompter,
+        );
+        let s = shell
+            .app
+            .documents
+            .active_mut()
+            .unwrap()
+            .simulations()
+            .unwrap();
+        assert_eq!(s.active_index(), Some(1));
+        assert!(study_of(s).unwrap().mesh_db().fields().is_empty());
+    }
     #[test]
     fn studies_follow_document_revisions_and_recovery_archives() {
         let temp = tempfile::tempdir().unwrap();
