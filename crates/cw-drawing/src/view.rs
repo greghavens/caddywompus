@@ -537,8 +537,8 @@ pub struct View {
     pub(crate) center: Point2,
     pub(crate) scale: f64,
     pub(crate) effective_scale: f64,
-    /// The named scale the view editor set the scale from: an index into the drawing
-    /// template's scale list ([`crate::view_scale::available_view_scales`]). Unset for a
+    /// The named scale the view editor set the scale from: an index into the drawing's
+    /// scale list ([`Drawing::view_scales`]). Unset for a
     /// typed scale, a scale set any other way and a view that takes its parent's scale.
     #[serde(default)]
     pub(crate) scale_id: Option<u16>,
@@ -1524,6 +1524,17 @@ impl Drawing {
         Ok(auto_scale(diag, reach, auto_scale_uses_ansi_list(s.size)))
     }
 
+    /// The name the base view command gives the automatic scale of a new base view on a
+    /// sheet ([`Drawing::automatic_base_view_scale`]):
+    /// [`crate::view_scale::automatic_scale_text`] on the sheet's list of automatic scales.
+    pub fn automatic_base_view_scale_name(&self, sheet: SheetId) -> DrawingResult<String> {
+        let ansi = auto_scale_uses_ansi_list(self.sheet(sheet)?.size);
+        Ok(crate::view_scale::automatic_scale_text(
+            self.automatic_base_view_scale(sheet)?,
+            ansi,
+        ))
+    }
+
     pub(crate) fn view_bodies(&self, view: &View) -> Vec<(BRepBody, Matrix4)> {
         // Dependent views show what their root view shows.
         let root = self.root_of(view);
@@ -1587,6 +1598,9 @@ impl Drawing {
                     .unwrap_or(frame),
                 _ => frame,
             };
+        }
+        if self.reference.is_none() {
+            return self.rescale_cached_view(id, &view, parent_scale);
         }
         let bodies = self.view_bodies(&view);
         let style = self.effective_style(&view);
@@ -1723,6 +1737,56 @@ impl Drawing {
         }
         self.refresh_automatic_center_marks(id)?;
         // Children that depend on this view.
+        let children: Vec<ViewId> = self
+            .sheets
+            .iter()
+            .flat_map(|s| s.content.views.iter())
+            .filter(|v| v.parent == Some(id))
+            .map(|v| v.id)
+            .collect();
+        for c in children {
+            self.regenerate_view(c)?;
+        }
+        Ok(())
+    }
+
+    /// Redraws a view of a drawing whose design is not loaded (a drawing reopened before
+    /// its design is bound): the saved geometry is kept, scaled about the view's center to
+    /// the view's new scale, and an automatic scale stays as it was drawn. Dependants
+    /// follow.
+    fn rescale_cached_view(
+        &mut self,
+        id: ViewId,
+        view: &View,
+        parent_scale: Option<f64>,
+    ) -> DrawingResult<()> {
+        let effective = if view.scale > 0.0 {
+            view.scale
+        } else {
+            parent_scale.unwrap_or(view.effective_scale)
+        };
+        let factor = effective / view.effective_scale;
+        if factor.is_finite() && factor > 0.0 && factor != 1.0 {
+            let placement = Placement {
+                anchor: view.center,
+                origin: view.center,
+                k: factor,
+            };
+            let v = self.view_mut(id)?;
+            for c in &mut v.curves {
+                c.geometry = c.geometry.placed(&placement);
+            }
+            for e in &mut v.edges {
+                e.geometry = e.geometry.placed(&placement);
+                e.curve = e.curve.placed(&placement);
+            }
+            for (a, b) in &mut v.axis_lines {
+                *a = placement.map(*a);
+                *b = placement.map(*b);
+            }
+            v.effective_scale = effective;
+        }
+        self.refresh_automatic_center_marks(id)?;
         let children: Vec<ViewId> = self
             .sheets
             .iter()
