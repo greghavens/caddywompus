@@ -487,5 +487,526 @@ fn outputs() -> MemberDef {
     })
 }
 pub(super) fn classes() -> Vec<ClassDef> {
-    hem_classes()
+    let mut all = hem_classes();
+    all.extend(unfold_classes());
+    all
+}
+
+// The root is part of every pick. Re-resolve topology on add because a
+// script can roll the marker or change a driving dimension after createInput.
+struct BendDraft {
+    root: ComponentKey,
+    owner: ComponentKey,
+    fixed: RefCell<ObjRef>,
+    picks: RefCell<Vec<ObjRef>>,
+    all: Cell<bool>,
+}
+impl ApiObject for BendDraft {
+    fn object_type(&self) -> String {
+        UNFOLD_INPUT.into()
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn is_valid(&self) -> bool {
+        access(Some(self.root), |d| d.component_name(self.owner)).is_ok()
+    }
+}
+fn draft(o: &ObjRef) -> BindingResult<&BendDraft> {
+    downcast(o, UNFOLD_INPUT)
+}
+fn create_unfold(o: &ObjRef, a: &[ApiValue]) -> BindingResult<ApiValue> {
+    let fixed = a[0].as_object().ok_or_else(invalid)?.clone();
+    let (root, owner) = on(o, |d, s| {
+        let Unfolds(c) = s else { unreachable!() };
+        Ok((d.root_component_key(), c))
+    })?;
+    let (i, _) = pick(root, &fixed, "face")?;
+    access(Some(root), |d| {
+        if d.solid_body_components().get(i) != Some(&owner) {
+            return Err(bad("stationary face belongs to a different component"));
+        }
+        d.sheet_target(i)?;
+        Ok(wrapped(BendDraft {
+            root,
+            owner,
+            fixed: RefCell::new(fixed),
+            picks: RefCell::default(),
+            all: Cell::new(false),
+        }))
+    })
+}
+fn faces(v: &ApiValue) -> BindingResult<Vec<ObjRef>> {
+    match v {
+        ApiValue::List(list) | ApiValue::Vector(VectorValue { items: list, .. }) => list
+            .iter()
+            .map(|v| v.as_object().cloned().ok_or_else(invalid))
+            .collect(),
+        ApiValue::None => Ok(Vec::new()),
+        _ => Err(invalid()),
+    }
+}
+fn selected(root: ComponentKey, body: usize, refs: &[ObjRef]) -> BindingResult<Vec<usize>> {
+    let mut slots = Vec::new();
+    for obj in refs {
+        let (i, face) = pick(root, obj, "face")?;
+        if i != body || slots.contains(&face) {
+            return Err(error("select distinct bends on one sheet"));
+        }
+        slots.push(face);
+    }
+    Ok(slots)
+}
+fn limits(
+    root: ComponentKey,
+    body: usize,
+    all: bool,
+    refs: &[ObjRef],
+) -> BindingResult<Vec<usize>> {
+    if all {
+        return Ok(vec![]);
+    }
+    if refs.is_empty() {
+        return Err(error("select bends or enable unfolding all bends"));
+    }
+    selected(root, body, refs)
+}
+fn add_unfold(o: &ObjRef, a: &[ApiValue]) -> BindingResult<ApiValue> {
+    let input = draft(a[0].as_object().ok_or_else(invalid)?)?;
+    let (i, anchor) = pick(input.root, &input.fixed.borrow(), "face")?;
+    let faces = limits(input.root, i, input.all.get(), &input.picks.borrow())?;
+    on(o, |d, s| {
+        let Unfolds(c) = s else { unreachable!() };
+        active(d, c)?;
+        if d.root_component_key() != input.root
+            || input.owner != c
+            || d.solid_body_components().get(i) != Some(&c)
+        {
+            return Err(bad("foreign unfold selection"));
+        }
+        let k = d.add_unfold(d.sheet_target(i)?, anchor, &faces)?;
+        Ok(item(d, Unfold(k)))
+    })
+}
+
+struct Restore(ComponentKey, ComponentKey, Cell<EntryKey>);
+impl ApiObject for Restore {
+    fn object_type(&self) -> String {
+        REFOLD_INPUT.into()
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn is_valid(&self) -> bool {
+        access(Some(self.0), |d| {
+            Ok(d.component_entries(self.1)?.contains(&self.2.get())
+                && d.bend_partner(self.2.get())?.is_none())
+        })
+        .unwrap_or(false)
+    }
+}
+fn restore(o: &ObjRef) -> BindingResult<&Restore> {
+    downcast(o, REFOLD_INPUT)
+}
+fn origin(d: &Design, c: ComponentKey, k: EntryKey) -> DesignResult<()> {
+    if !d.component_entries(c)?.contains(&k)
+        || !matches!(shape(d, k)?, GeometryInput::Unfold { .. })
+        || d.bend_partner(k)?.is_some()
+    {
+        return Err(bad("select a live unpaired unfold in this component"));
+    }
+    Ok(())
+}
+fn source(v: &ApiValue) -> BindingResult<EntryKey> {
+    let Unfold(k) = input(v)? else {
+        return Err(invalid());
+    };
+    Ok(k)
+}
+fn make_refold(o: &ObjRef, a: &[ApiValue]) -> BindingResult<ApiValue> {
+    let k = source(&a[0])?;
+    on(o, |d, s| {
+        let Refolds(c) = s else { unreachable!() };
+        origin(d, c, k)?;
+        Ok(wrapped(Restore(d.root_component_key(), c, Cell::new(k))))
+    })
+}
+fn add_refold(o: &ObjRef, a: &[ApiValue]) -> BindingResult<ApiValue> {
+    let request = restore(a[0].as_object().ok_or_else(invalid)?)?;
+    on(o, |d, s| {
+        let Refolds(c) = s else { unreachable!() };
+        active(d, c)?;
+        if d.root_component_key() != request.0 || request.1 != c {
+            return Err(bad("foreign refold input"));
+        }
+        let k = request.2.get();
+        origin(d, c, k)?;
+        let i = stock(d, k)?;
+        if d.sheet_metal_source(i)? != k {
+            return Err(bad("the unfold must be the current sheet operation"));
+        }
+        let end = d.add_refold(d.sheet_target(i)?)?;
+        Ok(item(d, Refold(end)))
+    })
+}
+fn fixed(o: &ObjRef) -> BindingResult<ApiValue> {
+    if let Some(request) = o.downcast::<BendDraft>() {
+        return Ok(ApiValue::Object(request.fixed.borrow().clone()));
+    }
+    on(o, |d, s| {
+        let Unfold(k) = s else { unreachable!() };
+        let GeometryInput::Unfold { stationary, .. } = shape(d, k)? else {
+            return Err(bad("expected an unfold"));
+        };
+        boundary(d, k, true, stationary)
+    })
+}
+fn set_fixed(o: &ObjRef, v: ApiValue) -> BindingResult<()> {
+    let face = v.as_object().ok_or_else(invalid)?.clone();
+    if let Some(r) = o.downcast::<BendDraft>() {
+        let (i, _) = pick(r.root, &face, "face")?;
+        selected(r.root, i, &r.picks.borrow())?;
+        r.fixed.replace(face);
+        return Ok(());
+    }
+    let root = on(o, |d, _| Ok(d.root_component_key()))?;
+    let (body, index) = pick(root, &face, "face")?;
+    on(o, |d, s| {
+        let Unfold(k) = s else { unreachable!() };
+        let GeometryInput::Unfold { bends, .. } = shape(d, k)? else {
+            return Err(bad("expected an unfold"));
+        };
+        if body != stock(d, k)? {
+            return Err(bad("foreign stationary face"));
+        }
+        d.edit_unfold(k, index, &bends)
+    })
+}
+fn all(o: &ObjRef) -> BindingResult<ApiValue> {
+    if let Some(request) = o.downcast::<BendDraft>() {
+        return Ok(ApiValue::Bool(request.all.get()));
+    }
+    on(o, |d, s| {
+        let Unfold(k) = s else { unreachable!() };
+        let GeometryInput::Unfold { bends, .. } = shape(d, k)? else {
+            return Err(bad("expected an unfold"));
+        };
+        Ok(ApiValue::Bool(bends.is_empty()))
+    })
+}
+fn picks(o: &ObjRef) -> BindingResult<ApiValue> {
+    if let Some(request) = o.downcast::<BendDraft>() {
+        return Ok(ApiValue::List(
+            request
+                .picks
+                .borrow()
+                .iter()
+                .cloned()
+                .map(ApiValue::Object)
+                .collect(),
+        ));
+    }
+    on(o, |d, s| {
+        let Unfold(k) = s else { unreachable!() };
+        let GeometryInput::Unfold { bends, .. } = shape(d, k)? else {
+            return Err(bad("expected an unfold"));
+        };
+        Ok(ApiValue::List(
+            bends
+                .into_iter()
+                .map(|i| boundary(d, k, true, i))
+                .collect::<DesignResult<_>>()?,
+        ))
+    })
+}
+fn set_selection(o: &ObjRef, a: &[ApiValue]) -> BindingResult<ApiValue> {
+    let (root, body) = on(o, |d, s| {
+        let Unfold(k) = s else { unreachable!() };
+        Ok((d.root_component_key(), stock(d, k)?))
+    })?;
+    let slots = limits(root, body, a[0].as_bool(), &faces(&a[1])?)?;
+    on(o, |d, s| {
+        let Unfold(k) = s else { unreachable!() };
+        let GeometryInput::Unfold { stationary, .. } = shape(d, k)? else {
+            return Err(bad("missing unfold"));
+        };
+        d.edit_unfold(k, stationary, &slots)?;
+        Ok(ApiValue::Bool(true))
+    })
+}
+fn partner(o: &ObjRef) -> BindingResult<ApiValue> {
+    on(o, |d, s| {
+        let Some(k) = d.bend_partner(s.entry().ok_or_else(|| bad("missing bend operation"))?)?
+        else {
+            return Ok(ApiValue::None);
+        };
+        Ok(item(
+            d,
+            if matches!(s, Unfold(_)) {
+                Refold(k)
+            } else {
+                Unfold(k)
+            },
+        ))
+    })
+}
+fn unfold_classes() -> Vec<ClassDef> {
+    let mut open = collection_members("cw.fusion.UnfoldFeature");
+    open.extend([
+        method(
+            "createInput",
+            vec![Param::new("stationaryFace", object(FACE))],
+            "cw.fusion.UnfoldFeatureInput",
+            create_unfold,
+        ),
+        method(
+            "add",
+            vec![Param::new("input", object(UNFOLD_INPUT))],
+            "cw.fusion.UnfoldFeature",
+            add_unfold,
+        ),
+    ]);
+    let mut close = collection_members("cw.fusion.RefoldFeature");
+    close.extend([
+        method(
+            "createInput",
+            vec![Param::new("unfold", object(UNFOLD))],
+            "cw.fusion.RefoldFeatureInput",
+            make_refold,
+        ),
+        method(
+            "add",
+            vec![Param::new("input", object(REFOLD_INPUT))],
+            "cw.fusion.RefoldFeature",
+            add_refold,
+        ),
+    ]);
+    let anchor = || {
+        prop_rw(
+            "stationaryFace",
+            "cw.fusion.BRepFace",
+            fixed,
+            object(FACE),
+            set_fixed,
+        )
+    };
+    vec![
+        class("cw::fusion::UnfoldFeatures", Some(BASE), open),
+        class("cw::fusion::RefoldFeatures", Some(BASE), close),
+        class(
+            UNFOLD_INPUT,
+            Some(BASE),
+            vec![
+                anchor(),
+                prop_rw(
+                    "bendFaces",
+                    "cw.fusion.BRepFace[]",
+                    picks,
+                    ParamType::ObjectList(FACE),
+                    |o, v| {
+                        let r = draft(o)?;
+                        let items = faces(&v)?;
+                        let (body, _) = pick(r.root, &r.fixed.borrow(), "face")?;
+                        selected(r.root, body, &items)?;
+                        r.picks.replace(items);
+                        Ok(())
+                    },
+                ),
+                prop_rw("isUnfoldAllBends", "bool", all, ParamType::Bool, |o, v| {
+                    draft(o)?.all.set(v.as_bool());
+                    Ok(())
+                }),
+            ],
+        ),
+        class(
+            REFOLD_INPUT,
+            Some(BASE),
+            vec![prop_rw(
+                "unfoldFeature",
+                "cw.fusion.UnfoldFeature",
+                |o| {
+                    let r = restore(o)?;
+                    access(Some(r.0), |d| Ok(item(d, Unfold(r.2.get()))))
+                },
+                object(UNFOLD),
+                |o, v| {
+                    let r = restore(o)?;
+                    let k = source(&v)?;
+                    access(Some(r.0), |d| origin(d, r.1, k))?;
+                    r.2.set(k);
+                    Ok(())
+                },
+            )],
+        ),
+        class(
+            UNFOLD,
+            Some(BASE),
+            vec![
+                entry_name(),
+                outputs(),
+                anchor(),
+                prop("bendFaces", "cw.fusion.BRepFace[]", picks),
+                prop("isUnfoldAllBends", "bool", all),
+                prop("refoldFeature", "cw.fusion.RefoldFeature", partner),
+                method(
+                    "setUnfoldBends",
+                    vec![
+                        Param::new("isUnfoldAllBends", ParamType::Bool),
+                        Param::optional("bendFaces", ParamType::Any, ApiValue::None),
+                    ],
+                    "bool",
+                    set_selection,
+                ),
+            ],
+        ),
+        class(
+            REFOLD,
+            Some(BASE),
+            vec![
+                entry_name(),
+                outputs(),
+                prop("unfoldFeature", "cw.fusion.UnfoldFeature", partner),
+            ],
+        ),
+    ]
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{manifest::ReaderSettings, paths::HostPaths};
+    use cw_design::geometry::SketchPlane;
+    use std::sync::{Arc, Mutex};
+    fn handle(v: ApiValue) -> ObjRef {
+        v.as_object().expect("sheet handle").clone()
+    }
+    fn real(v: f64) -> ApiValue {
+        wrapped(Input(ValueInput::Real(v)))
+    }
+    #[test]
+    #[allow(clippy::arc_with_non_send_sync)]
+    fn returns_and_bends_replay_through_feature_collections() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = Rc::new(RefCell::new(ScriptManager::new(
+            HostPaths::under(dir.path()),
+            ReaderSettings::default(),
+            Default::default(),
+        )));
+        let session = HostSession::new(manager, "1");
+        let mut d = Design::new_parametric();
+        let c = d.active_component();
+        let sketch = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        d.add_sketch_two_point_rectangle(sketch, [0., 0.], [10., 6.])
+            .unwrap();
+
+        let base = d
+            .add_base_flange(
+                sketch,
+                0,
+                "2.5 mm",
+                "2.5 mm",
+                cw_design::sheet_metal::SheetSide::Positive,
+            )
+            .unwrap();
+        let solid = d.solid_bodies();
+        let b = &solid[0];
+        let index = b
+            .edges()
+            .into_iter()
+            .position(|e| {
+                let ends = b.edge(e).unwrap();
+                let a = b.vertex(ends.start).unwrap().point;
+                let z = b.vertex(ends.end).unwrap().point;
+                (a.y - 6.).abs() < 1e-7
+                    && (z.y - 6.).abs() < 1e-7
+                    && a.z.abs() < 1e-7
+                    && z.z.abs() < 1e-7
+            })
+            .unwrap();
+        let stock = handle(value(&d, T::Body(d.solid_body_keys()[&0])));
+        let component = handle(value(&d, T::Component(c)));
+        let doc = Arc::new(Mutex::new(cw_design::Document::new(d)));
+        *session.document.borrow_mut() = Some(doc.clone());
+        install_session(session);
+        let schema = core_schema();
+        let get = |o: &ObjRef, k: &str| schema.get(o, k).unwrap();
+        let member = |o: &ObjRef, k: &str| handle(get(o, k));
+        let list = member(&member(&component, "features"), "hemFeatures");
+        let call = |o: &ObjRef, k: &str, a: &[ApiValue]| schema.call(o, k, a).unwrap();
+
+        let features = member(&component, "features");
+        let edge = call(
+            &member(&stock, "edges"),
+            "item",
+            &[ApiValue::Int(i64::try_from(index).unwrap())],
+        );
+        let draft = call(&list, "createHemFeatureInput", &[]);
+        let request = handle(draft.clone());
+        assert!(
+            schema
+                .call(&list, "add", std::slice::from_ref(&draft))
+                .is_err()
+        );
+        let placement = [ApiValue::Bool(false), ApiValue::Int(3)];
+        let mut args = vec![edge, real(2.)];
+        args.extend(placement.clone());
+        assert!(call(&request, "setFlatHem", &args).as_bool());
+        let feature = handle(call(&list, "add", &[draft]));
+        assert_eq!(get(&feature, "definitionType").as_int(), 1);
+        let def = member(&feature, "definition");
+        assert!((get(&member(&def, "length"), "value").as_float() - 2.).abs() < 1e-7);
+        let k = on(&feature, |_, s| Ok(s.entry().unwrap())).unwrap();
+        doc.lock().unwrap().design_mut().roll_to(k, true).unwrap();
+        let mut redefine = vec![real(2.), real(0.2)];
+        redefine.extend(placement);
+        assert!(call(&feature, "redefineAsOpenHem", &redefine).as_bool());
+        assert!(!def.object().is_valid());
+        let open = member(&feature, "definition");
+        assert_eq!(get(&feature, "definitionType").as_int(), 2);
+        assert!((get(&member(&open, "gap"), "value").as_float() - 0.2).abs() < 1e-7);
+        let count = {
+            let mut state = doc.lock().unwrap();
+            let d = state.design_mut();
+            d.move_to_end().unwrap();
+            for _ in 0..4 {
+                d.undo().unwrap();
+            }
+            d.add_edge_flange(base, &[index], "20 mm", "90 deg", false)
+                .unwrap();
+            d.solid_bodies()[0].faces().len()
+        };
+        let unfold = member(&features, "unfoldFeatures");
+        let refold = member(&features, "refoldFeatures");
+        let faces = member(&stock, "faces");
+        let mut chosen = None;
+        for i in 0..count {
+            let face = call(&faces, "item", &[ApiValue::Int(i64::try_from(i).unwrap())]);
+            let candidate = call(&unfold, "createInput", &[face]);
+            let draft = handle(candidate.clone());
+            assert!(!get(&draft, "isUnfoldAllBends").as_bool());
+            assert!(
+                schema
+                    .call(&unfold, "add", std::slice::from_ref(&candidate))
+                    .is_err()
+            );
+            schema
+                .set(&draft, "isUnfoldAllBends", ApiValue::Bool(true))
+                .unwrap();
+            if let Ok(formed) = schema.call(&unfold, "add", &[candidate]) {
+                chosen = Some(formed);
+                break;
+            }
+        }
+        let first = chosen.expect("stationary face");
+        let operation = handle(first.clone());
+        assert!(get(&operation, "isUnfoldAllBends").as_bool());
+        assert!(matches!(get(&operation, "refoldFeature"), ApiValue::None));
+        let pending = call(&refold, "createInput", &[first]);
+        let paired = handle(call(&refold, "add", std::slice::from_ref(&pending)));
+        assert!(schema.call(&refold, "add", &[pending]).is_err());
+        assert!(member(&paired, "unfoldFeature").same(&operation));
+        assert!(member(&operation, "refoldFeature").same(&paired));
+        doc.lock().unwrap().design_mut().undo().unwrap();
+        assert!(matches!(get(&operation, "refoldFeature"), ApiValue::None));
+        clear_session();
+    }
 }
