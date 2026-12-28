@@ -1394,7 +1394,8 @@ done";
         let copy = crate::persist::load_product(&saved).unwrap();
         let db = copy.study_at(pos).mesh_db();
         assert!(db.mesh_fragments().is_empty());
-        let blob = db.mesh_preview().unwrap();
+        assert!(db.display_mesh(false).is_err());
+        let blob = db.display_mesh(true).unwrap();
         let view = crate::lightmesh::Preview::parse(&blob).unwrap();
         assert_eq!(view.points[1], [100., 0., 0.]);
         assert_eq!(view.boundary().len(), 1);
@@ -1429,7 +1430,8 @@ cp "{}/skin.bin" "$folder/bodymesh1.msh_light"
                 .unwrap(),
             b"opaque"
         );
-        assert_eq!(db.mesh_preview().unwrap(), blob);
+        assert_eq!(db.display_mesh(true).unwrap(), blob);
+        assert_eq!(db.display_mesh(false).unwrap(), b"full-grid");
 
         let only = write_solver_script(
             &dir,
@@ -1455,6 +1457,21 @@ printf 'more' > "$folder/0.res"
         let db = sims.study_at(pos).mesh_db();
         assert_eq!(db.mesh_fragments().len(), 1);
         assert_eq!(db.read_mesh_fragment_blob(latest).unwrap(), b"full-grid");
+        assert_eq!(db.display_mesh(true).unwrap(), blob);
+        assert!(db.display_mesh(false).is_err());
+        let stored = crate::persist::save_product(&sims).unwrap();
+        let copy = crate::persist::load_product(&stored).unwrap();
+        assert!(copy.study_at(pos).mesh_db().display_mesh(false).is_err());
+        let empty = write_solver_script(&dir, "empty.sh", "#!/bin/sh\nexit 0\n");
+        sims.study_at_mut(pos)
+            .set_mesh_state(StudyMeshStates::OutOfDateMeshState);
+        sims.set_local_solver(LocalSolver::new(&empty));
+        let task = Studies::model(0)
+            .generate_mesh(&mut sims, 0)
+            .unwrap()
+            .unwrap();
+        assert!(task.is_succeeded());
+        assert!(sims.study_at(pos).mesh_db().display_mesh(true).is_err());
         let broken = write_solver_script(
             &dir,
             "truncated.sh",

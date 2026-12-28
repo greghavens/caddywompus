@@ -207,26 +207,11 @@ impl View {
             return Err(fail("generate the mesh after editing the study"));
         }
         let db = study.mesh_db();
-        // An explicit mesh command has no field. Solution colouring, even
-        // in wireframe, must use the grid that supplied the field indices.
-        if wire
-            && requested.is_empty()
-            && let Some(bytes) = db.mesh_preview()
-            && let Ok(view) = Self::grid(&bytes, true)
-        {
-            return Ok(view);
-        }
-        let fragment = db
-            .mesh_fragments()
-            .last()
-            .ok_or_else(|| fail("generate a mesh with analysis data"))?;
-        let blob = db.read_mesh_fragment_blob(fragment.id).map_err(fail)?;
+        let preview = wire && requested.is_empty();
+        let blob = db.display_mesh(preview).map_err(fail)?;
         let mut view = Self::grid(&blob, wire)?;
-        if blob.starts_with(&[0; 4]) {
-            if wire && requested.is_empty() {
-                return Ok(view);
-            }
-            return Err(fail("generate results on the analysis grid"));
+        if preview && blob.starts_with(&[0; 4]) {
+            return Ok(view);
         }
         if !solved {
             return Ok(view);

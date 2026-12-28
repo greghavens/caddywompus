@@ -496,16 +496,16 @@ fn attach_results(sims: &mut Simulations, pos: usize, folder: &Path) -> Result<(
             .mesh_db_mut()
             .set_solver_data_mesh_details(Some(data));
     }
-    let preview = crate::lightmesh::read_output(folder).and_then(|bytes| {
-        if let Some(payload) = bytes {
-            sims.study_at_mut(pos)
-                .mesh_db_mut()
-                .keep_mesh_preview(&payload)?;
+    let output = crate::lightmesh::read_output(folder);
+    let db = sims.study_at_mut(pos).mesh_db_mut();
+    if has_grid {
+        if let Ok(Some(bytes)) = output {
+            let _ = db.keep_mesh_preview(false, &bytes);
         }
-        Ok(())
-    });
-    if !has_grid {
-        preview?;
+    } else {
+        // An empty job is still a valid command-line run. Mark it as having
+        // no grid instead of reusing an unrelated previous run's display.
+        db.keep_mesh_preview(true, &output?.unwrap_or_default())?;
     }
     Ok(())
 }

@@ -845,24 +845,56 @@ impl MeshDb {
         fragment
     }
 
-    /// A display grid has its own node order. Bind it to the current mesh
-    /// generation, even if the solver produced only a preview.
-    pub(crate) fn keep_mesh_preview(&mut self, bytes: &[u8]) -> Result<(), SimError> {
+    // A preview-only run must not re-use a previous grid, even when their
+    // vertex counts coincide. A later analysis fragment advances the key.
+    fn preview_key(&self, standalone: bool) -> String {
+        let name = if standalone {
+            "display-only"
+        } else {
+            "preview"
+        };
+        format!("{name}-{}.msh_light", self.next_mesh_fragment_id)
+    }
+    pub(crate) fn keep_mesh_preview(
+        &mut self,
+        standalone: bool,
+        bytes: &[u8],
+    ) -> Result<(), SimError> {
         self.blobs
-            .write_blob(
-                &format!("preview-{}.msh_light", self.next_mesh_fragment_id),
-                bytes,
-            )
+            .write_blob(&self.preview_key(standalone), bytes)
             .map_err(|e| map_write_failure(BlobKind::MeshFragment, e))
     }
 
-    /// Optional rendering grid for the current generation. Never use its
-    /// indices to address fields on the solver's mesh.
-    #[must_use]
-    pub fn mesh_preview(&self) -> Option<Vec<u8>> {
-        self.blobs
-            .read_blob(&format!("preview-{}.msh_light", self.next_mesh_fragment_id))
-            .ok()
+    /// Read the grid for the latest operation. A display grid has independent
+    /// point numbering. Only an explicit mesh preview can use that numbering.
+    ///
+    /// # Errors
+    /// The requested analysis grid is absent or unreadable, or this generation
+    /// contains only a visual preview.
+    pub fn display_mesh(&self, mesh_only: bool) -> Result<Vec<u8>, SimError> {
+        if let Ok(bytes) = self.blobs.read_blob(&self.preview_key(true)) {
+            if bytes.is_empty() || !mesh_only {
+                return Err(SimError::new(
+                    ErrorCode::BadApiCall,
+                    "this run has no analysis mesh",
+                ));
+            }
+            return Ok(bytes);
+        }
+        if mesh_only && let Ok(data) = self.blobs.read_blob(&self.preview_key(false)) {
+            return Ok(data);
+        }
+        let fragment = self.mesh_fragments.last().ok_or_else(|| {
+            SimError::new(ErrorCode::BadApiCall, "generate a mesh with analysis data")
+        })?;
+        let data = self.read_mesh_fragment_blob(fragment.id)?;
+        if !mesh_only && data.starts_with(&[0; 4]) {
+            return Err(SimError::new(
+                ErrorCode::BadApiCall,
+                "generate results on the analysis grid",
+            ));
+        }
+        Ok(data)
     }
 
     /// Every mesh fragment, in creation order (§7.1).
