@@ -71,13 +71,12 @@ fn measure(id: &str) -> Option<MeasureKind> {
     })
 }
 
-#[derive(Default)]
 pub(crate) struct Measurement {
     first: Option<CurveRef>,
     second: Option<CurveRef>,
     start: Option<DrawingPoint>,
     end: Option<DrawingPoint>,
-    kind: Option<MeasureKind>,
+    kind: MeasureKind,
 }
 
 fn pick(d: &Drawing, at: Point2, tolerance: f64) -> AppResult<CurveRef> {
@@ -107,8 +106,8 @@ impl Measurement {
             return "Select a view curve.";
         }
         match self.kind {
-            Some(MeasureKind::Angle) if self.second.is_none() => "Select the other line.",
-            Some(MeasureKind::Linear | MeasureKind::Aligned) if self.end.is_none() => {
+            MeasureKind::Angle if self.second.is_none() => "Select the other line.",
+            MeasureKind::Linear | MeasureKind::Aligned if self.end.is_none() => {
                 "Select the second end point."
             }
             _ => "Place the dimension.",
@@ -124,12 +123,12 @@ impl Measurement {
         };
         let first = self.first.is_none();
         match self.kind {
-            Some(MeasureKind::Mark) => {
+            MeasureKind::Mark => {
                 self.first = Some(curve);
                 return Ok(true);
             }
-            Some(MeasureKind::Angle) if !first => self.second = Some(curve),
-            Some(MeasureKind::Linear | MeasureKind::Aligned) => {
+            MeasureKind::Angle if !first => self.second = Some(curve),
+            MeasureKind::Linear | MeasureKind::Aligned => {
                 let point = near()?;
                 if first {
                     self.start = Some(point);
@@ -137,14 +136,14 @@ impl Measurement {
                     self.end = Some(point);
                 }
             }
-            Some(MeasureKind::Single) => {
-                self.kind = Some(if d.curve_center_point(curve)?.is_some() {
+            MeasureKind::Single => {
+                self.kind = if d.curve_radius(curve).is_ok() {
                     MeasureKind::Diameter
                 } else {
                     self.start = Some(d.curve_start_point(curve)?);
                     self.end = Some(d.curve_end_point(curve)?);
                     MeasureKind::Aligned
-                });
+                };
             }
             _ => {}
         }
@@ -394,8 +393,8 @@ impl Product {
         if let Placement::Measure(measuring) = &mut self.paper.mode {
             let complete = measuring.first.is_some()
                 && match measuring.kind {
-                    Some(MeasureKind::Linear | MeasureKind::Aligned) => measuring.end.is_some(),
-                    Some(MeasureKind::Angle) => measuring.second.is_some(),
+                    MeasureKind::Linear | MeasureKind::Aligned => measuring.end.is_some(),
+                    MeasureKind::Angle => measuring.second.is_some(),
                     _ => true,
                 };
             if !complete && !measuring.pick(&self.drawing, at, self.paper.pick_mm)? {
@@ -409,24 +408,22 @@ impl Product {
                 kind,
             } = *measuring;
             self.edit("Dimension", |d| match kind {
-                Some(MeasureKind::Mark) => d.add_center_mark(
+                MeasureKind::Mark => d.add_center_mark(
                     sheet,
                     first.ok_or_else(|| {
                         cw_drawing::error::DrawingError::bad_call("pick a circle")
                     })?,
                 ),
-                Some(MeasureKind::Linear | MeasureKind::Aligned) => d.add_linear_dimension(
+                MeasureKind::Linear | MeasureKind::Aligned => d.add_linear_dimension(
                     sheet,
                     start.as_ref(),
                     end.as_ref(),
                     point.as_ref(),
-                    kind == Some(MeasureKind::Aligned),
+                    kind == MeasureKind::Aligned,
                 ),
-                Some(MeasureKind::Angle) => {
-                    d.add_angular_dimension(sheet, first, second, point.as_ref())
-                }
-                Some(MeasureKind::Radius) => d.add_radial_dimension(sheet, first, point.as_ref()),
-                Some(MeasureKind::Arc) => d.add_arc_length_dimension(sheet, first, point.as_ref()),
+                MeasureKind::Angle => d.add_angular_dimension(sheet, first, second, point.as_ref()),
+                MeasureKind::Radius => d.add_radial_dimension(sheet, first, point.as_ref()),
+                MeasureKind::Arc => d.add_arc_length_dimension(sheet, first, point.as_ref()),
                 _ => d.add_diameter_dimension(sheet, first, point.as_ref()),
             })?;
             self.paper.mode = Placement::Select;
@@ -831,10 +828,14 @@ impl Product {
                 }));
             }
             _ if measure(id).is_some() => {
+                let kind = measure(id)?;
                 self.paper.mode = Placement::Measure(Measurement {
-                    kind: measure(id),
-                    ..Default::default()
-                })
+                    kind,
+                    first: None,
+                    second: None,
+                    start: None,
+                    end: None,
+                });
             }
             "FusionDrawingMTextCommand" => self.paper.mode = Placement::Text(String::new()),
             "FusionDrawingAutoDimensionCommand" => {
