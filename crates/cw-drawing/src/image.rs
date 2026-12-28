@@ -226,7 +226,10 @@ pub(crate) mod tests {
             ".png",
             "",
         ]);
-        assert_eq!(keys, ["logo", "LOGO_1", "logo_2", "logo_1_1", ".png", "image"]);
+        assert_eq!(
+            keys,
+            ["logo", "LOGO_1", "logo_2", "logo_1_1", ".png", "image"]
+        );
     }
     use super::*;
     use crate::enums::DrawingUnitTypes;
