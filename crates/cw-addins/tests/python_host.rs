@@ -579,7 +579,9 @@ def stop(context):
         let bytes = cw_design::document::export_f3d_bytes(d).unwrap();
         let loaded = cw_design::document::import_f3d_bytes(&bytes).unwrap();
         let bodies = loaded.solid_bodies();
-        assert_eq!(bodies.len(), 8);
+        assert_eq!(bodies.len(), 10);
+        assert!((bodies[8].volume(1e-6).unwrap() - 0.5 * std::f64::consts::PI).abs() < 1e-6);
+        assert!((bodies[9].volume(1e-6).unwrap() - 0.75 * std::f64::consts::PI).abs() < 1e-6);
         assert!(
             (bodies[7].volume(1e-7).unwrap()
                 - (120. - (4.16 + 0.25 * (2. + 1. / 6.) + 0.2 * 0.34 / 3.) * std::f64::consts::PI))
