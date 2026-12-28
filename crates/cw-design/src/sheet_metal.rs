@@ -503,6 +503,11 @@ impl Folded {
     fn rip(&mut self, cut: RipKind, params: &[(String, f64)]) -> DesignResult<Vec<Self>> {
         let original = self.body()?;
         let timeline = self.features.timeline();
+        let existing = timeline
+            .bodies()
+            .iter()
+            .map(SheetBody::key)
+            .collect::<std::collections::BTreeSet<_>>();
         let mut rips = RipFeatures::with_timeline(&timeline);
         let mut input = rips.create_rip_feature_input();
         let gap = || value(params, GAP).map(|v| Some(ValueInput::Real(v)));
@@ -542,16 +547,13 @@ impl Folded {
         }
         .map_err(bad)?;
         rips.add(input).map_err(bad)?;
-        // The largest piece keeps the original identity. Other parts must be
-        // addressable independently, even after editing them in a different order.
-        let mut pieces = timeline.bodies();
-        let keeper = pieces
-            .iter()
-            .position(|b| b.key() == original.key())
-            .ok_or_else(|| bad("rip removed the whole sheet"))?;
-        pieces.remove(keeper);
-        pieces
+        // Retain the original panel's history. Each new output starts its
+        // own branch. A later cut of the retained sheet must not re-emit a
+        // sibling already handed to the design by an earlier rip.
+        timeline
+            .bodies()
             .into_iter()
+            .filter(|part| !existing.contains(&part.key()))
             .map(|body| {
                 let detached = Timeline::from_sheet(body).map_err(bad)?;
                 Ok(Self::new(
@@ -1123,24 +1125,24 @@ impl Design {
 
     fn sheet_body_slot(&self, selection: SheetTarget) -> DesignResult<(u64, usize)> {
         let source = self.entry_index(selection.feature)?;
+        let split = matches!(
+            self.state.feature_geometry.get(&source),
+            Some(FeatureGeometry::SheetRip { .. })
+        );
         let body = self
             .solid_body_keys()
             .into_iter()
             .find(|(index, key)| {
-                selection.key.map_or_else(
-                    || {
-                        key.source() != source
-                            || !matches!(
-                                self.state.feature_geometry.get(&source),
-                                Some(FeatureGeometry::SheetRip { .. })
-                            )
-                    },
-                    |picked| picked == *key,
-                ) && self
-                    .sheet_metal_source(*index)
-                    .is_ok_and(|e| e == selection.feature)
+                let matches = match selection.key {
+                    Some(picked) => picked == *key,
+                    None => !split || key.source() != source,
+                };
+                matches
+                    && self
+                        .sheet_metal_source(*index)
+                        .is_ok_and(|e| e == selection.feature)
             })
-            .map(|v| v.0)
+            .map(|(slot, _)| slot)
             .ok_or_else(|| bad("select the current sheet"))?;
         Ok((source, self.local_body(body)?))
     }
@@ -1666,6 +1668,71 @@ mod tests {
                 original
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn face_and_edge_rips_only_append_the_new_pieces_of_the_picked_panel() -> DesignResult<()> {
+        use cw_sheetmetal::body::FaceKind;
+        let mut d = Design::new_parametric();
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        d.add_sketch_two_point_rectangle(k, [0., 0.], [10., 6.])?;
+        let base = d.add_base_flange(k, 0, "2 mm", "2 mm", SheetSide::Positive)?;
+        let body = d.folded_sheet(d.entry_index(base)?)?.body()?;
+        let long: Vec<_> = body
+            .edges()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, e)| {
+                let (a, b) = body.edge_ends(e)?;
+                ((a.x - b.x).abs() > 9.9 && a.z.abs() < 1e-7 && b.z.abs() < 1e-7).then_some(i)
+            })
+            .collect();
+        let walls = d.add_edge_flange(base, &long, "20 mm", "90 deg", false)?;
+        let formed = d.folded_sheet(d.entry_index(walls)?)?.body()?;
+        let arc = formed
+            .faces()
+            .into_iter()
+            .position(|f| formed.face_kind(f) == Some(FaceKind::BendInner))
+            .unwrap();
+        let first = d.add_sheet_rip(walls, RipKind::Face(arc), "", ["", ""])?;
+        assert!(d.entry_parameters(first).is_empty());
+        assert_eq!(d.solid_bodies().len(), 2);
+        let original = d.solid_bodies()[1].bounding_box();
+        let left = d.folded_sheet(d.entry_index(first)?)?.body()?;
+        let edge = left
+            .edges()
+            .into_iter()
+            .position(|e| {
+                left.edge_ends(e).is_some_and(|(a, b)| {
+                    (a.x - b.x).abs() > 9.9
+                        && a.z.abs() < 1e-7
+                        && b.z.abs() < 1e-7
+                        && left.edge_faces(e).iter().any(|&f| {
+                            matches!(
+                                left.face_kind(f),
+                                Some(FaceKind::BendInner | FaceKind::BendOuter)
+                            )
+                        })
+                })
+            })
+            .unwrap();
+        let part = d.sheet_target(0)?;
+        let cut = d.add_sheet_rip(part, RipKind::Along(edge), "1 mm", ["", ""])?;
+        assert_eq!(d.solid_bodies().len(), 3);
+        assert_eq!(d.sheet_metal_source(0)?, cut);
+        assert_eq!(d.sheet_metal_source(1)?, first);
+        assert_eq!(d.sheet_metal_source(2)?, cut);
+        assert_eq!(d.solid_bodies()[1].bounding_box(), original);
+        let gap = d.entry_parameters(cut)[0];
+        d.set_parameter_expression(gap, "1.5 mm")?;
+        assert_eq!(d.solid_bodies().len(), 3);
+        assert_eq!(d.solid_bodies()[1].bounding_box(), original);
+        d.undo()?;
+        d.undo()?;
+        assert_eq!(d.solid_bodies().len(), 2);
+        d.undo()?;
+        assert_eq!(d.solid_bodies().len(), 1);
         Ok(())
     }
 
