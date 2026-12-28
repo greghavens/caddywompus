@@ -718,6 +718,39 @@ fn probe(i: &GenerationInput) -> Result<Toolpath, GenerationError> {
     Ok(b.tp)
 }
 
+/// Clear each floor as a separate planar region, preserving all of its
+/// islands. Each region starts and ends at clearance, including the links
+/// between two different depths.
+pub(crate) fn recognized_pockets(
+    mut input: GenerationInput,
+    offset: f64,
+) -> Result<Toolpath, GenerationError> {
+    let mut rings = std::mem::take(&mut input.contours);
+    let z = |ring: &Contour| ring.points.first().map_or(f64::NAN, |p| p.z);
+    rings.sort_by(|a, b| z(a).total_cmp(&z(b)));
+    let mut passes = None::<Toolpath>;
+    for group in rings.chunk_by(|a, b| (z(a) - z(b)).abs() < 1e-8) {
+        input.contours = group.to_vec();
+        input.bottom_height = z(&group[0]) + offset;
+        let path = generate(&input)?;
+        if let Some(prev) = &mut passes {
+            if prev.moves.last().is_some_and(|m| m.target != path.start) {
+                prev.moves.push(Move {
+                    kind: MoveKind::Rapid,
+                    target: path.start,
+                    tool_axis: input.tool_axis,
+                    feed: 0.,
+                    movement: movement::RAPID,
+                });
+            }
+            prev.moves.extend(path.moves);
+        } else {
+            passes = Some(path);
+        }
+    }
+    passes.ok_or(GenerationError::NoGeometry)
+}
+
 /// Generates the toolpath of a strategy.
 ///
 /// # Errors

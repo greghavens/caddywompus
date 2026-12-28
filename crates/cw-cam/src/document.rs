@@ -2283,8 +2283,40 @@ impl CamDocument {
         } else if strategy.family == Family::Additive {
             Ok(Toolpath::default())
         } else {
-            self.generation_input(id, strategy, model)
-                .and_then(|i| generate(&i).map_err(|e| e.to_string()))
+            self.generation_input(id, strategy, model).and_then(|i| {
+                if strategy.family == Family::Clearing2D {
+                    let parameters = &self.objects[&id].parameters;
+                    if let Some(GeometryValue::Contours(selections)) = parameters
+                        .item_by_name("contours")
+                        .and_then(|p| p.geometry())
+                    {
+                        let mut automatic = false;
+                        let mut explicit = false;
+                        for s in selections.items() {
+                            if matches!(
+                                s.kind(),
+                                crate::selection::CurveSelectionKind::PocketRecognition(_)
+                            ) {
+                                automatic = true;
+                            } else {
+                                explicit = true;
+                            }
+                        }
+                        if automatic {
+                            if explicit {
+                                return Err(
+                                    "cannot combine automatic floors with fixed-depth boundaries"
+                                        .into(),
+                                );
+                            }
+                            let dz = i.bottom_height - i.model.ok_or("missing setup bounds")?.min.z;
+                            return crate::toolpath::generate::recognized_pockets(i, dz)
+                                .map_err(|e| e.to_string());
+                        }
+                    }
+                }
+                generate(&i).map_err(|e| e.to_string())
+            })
         };
         let revision = model.revision();
         let o = self.objects.get_mut(&id).expect("found");
@@ -2869,6 +2901,63 @@ mod tests {
         assert!(sim.steps().iter().all(|s| s.contacts.is_empty()));
     }
 
+    #[test]
+    fn automatic_pocketing_stops_at_each_floor_and_never_cuts_the_part_outline() {
+        use crate::toolpath::MoveKind;
+        use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
+        use cw_math::Vector3;
+        let mgr = TemporaryBRepManager::get();
+        let block = |center, l, w, h| {
+            mgr.create_box(
+                &OrientedBoundingBox3D::create(
+                    center,
+                    Vector3::new(1., 0., 0.),
+                    Vector3::new(0., 1., 0.),
+                    l,
+                    w,
+                    h,
+                )
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        let mut part = block(Point3::new(5., 3., 2.), 10., 6., 4.);
+        for (x, floor) in [(2.5, 1.), (7.5, 2.5)] {
+            let cutter = block(Point3::new(x, 3., (5. + floor) / 2.), 3., 3., 5. - floor);
+            assert!(
+                mgr.boolean_operation(Some(&mut part), Some(&cutter), 0)
+                    .unwrap()
+            );
+        }
+        let mut model = InMemoryModel::new();
+        let part = model.add_brep_body("solid", &part);
+        let mut doc = CamDocument::new();
+        let mut s = doc.create_setup_input(OperationTypes::MillingOperation);
+        s.models = vec![part];
+        let setup = doc.add_setup(s).unwrap();
+        let mut input = doc.create_operation_input("pocket2d").unwrap();
+        let GeometryValue::Contours(c) = input.parameters.geometry_mut("contours").unwrap() else {
+            panic!()
+        };
+        let crate::selection::CurveSelectionKind::PocketRecognition(cfg) =
+            c.create_new_pocket_recognition_selection().kind_mut()
+        else {
+            panic!()
+        };
+        cfg.is_setup_model_selected = true;
+        let op = doc.add_operation(setup, input, &model).unwrap();
+        doc.generate_toolpath(&[op], &model).unwrap();
+        let mut low = [f64::INFINITY; 2];
+        for m in &doc.toolpath(op).expect("machining pass").moves {
+            if m.kind == MoveKind::Linear {
+                let [x, y, z] = m.target;
+                let j = usize::from(x > 5.);
+                assert!((x - [2.5, 7.5][j]).abs() < 1.5 && (y - 3.).abs() < 1.5);
+                low[j] = low[j].min(z);
+            }
+        }
+        assert_eq!(low, [1., 2.5]);
+    }
     #[test]
     fn thread_tool_pitch_controls_axial_travel_per_turn() {
         use crate::model::{EntityKind, ModelEntity};
