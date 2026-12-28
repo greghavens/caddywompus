@@ -1443,6 +1443,8 @@ printf 'more' > "$folder/0.res"
                 dir.display()
             ),
         );
+        sims.study_at_mut(pos)
+            .set_result_state(StudyResultStates::OutOfDateResultState);
         sims.set_local_solver(LocalSolver::new(&only));
         assert!(
             Studies::model(0)
@@ -1460,6 +1462,8 @@ printf 'more' > "$folder/0.res"
                 "#!/bin/sh\n{FIND_FOLDER}\nprintf 'partial' > \"$folder/bodymesh1.msh_light\"\n"
             ),
         );
+        sims.study_at_mut(pos)
+            .set_mesh_state(StudyMeshStates::OutOfDateMeshState);
         sims.set_local_solver(LocalSolver::new(&broken));
         let task = Studies::model(0)
             .generate_mesh(&mut sims, 0)
