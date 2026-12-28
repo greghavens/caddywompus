@@ -963,6 +963,9 @@ mod tests {
             let cases = get(&study, "loadCases");
             let second = call(&cases, "item", &[V::Int(1)]);
             schema.set(&second, "isVisible", V::Bool(false)).unwrap();
+            schema.set(&second, "isSuppressed", V::Bool(false)).unwrap();
+            let pressure = call(&get(&second, "loads"), "item", &[V::Int(1)]);
+            schema.set(&pressure, "pressure", V::Float(-1000.)).unwrap();
             let gravity = call(&get(&second, "loads"), "item", &[V::Int(0)]);
             assert_eq!(
                 schema.call(&gravity, "deleteMe", &[]).unwrap(),

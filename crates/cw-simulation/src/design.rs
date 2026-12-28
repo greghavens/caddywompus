@@ -247,6 +247,21 @@ impl Simulations {
         case_id: u64,
         edit: impl FnOnce(&mut crate::LoadCase, &EntityRegistry) -> Result<R, SimError>,
     ) -> Result<R, SimError> {
+        self.edit_case_with_status(id, case_id, edit)
+            .map(|(result, _)| result)
+    }
+
+    /// Also report whether the case changed, so hosts can retain displayed
+    /// results and the document's save point after an unchanged assignment.
+    ///
+    /// # Errors
+    /// As for [`Self::edit_case`].
+    pub fn edit_case_with_status<R>(
+        &mut self,
+        id: u64,
+        case_id: u64,
+        edit: impl FnOnce(&mut crate::LoadCase, &EntityRegistry) -> Result<R, SimError>,
+    ) -> Result<(R, bool), SimError> {
         let (study, registry) = self
             .study_context(id)
             .ok_or_else(|| bad("select a study"))?;
@@ -258,11 +273,12 @@ impl Simulations {
             .ok_or_else(|| bad("select a load case"))?;
         let mut next = case.clone();
         let result = edit(&mut next, registry)?;
-        if *case != next {
+        let changed = *case != next;
+        if changed {
             *case = next;
             invalidate(study);
         }
-        Ok(result)
+        Ok((result, changed))
     }
 
     /// Apply a validated study input change and discard the previous mesh and results.

@@ -119,11 +119,12 @@ fn update<R>(
     f: impl FnOnce(&mut LoadCase, Boundary, &EntityRegistry) -> SimResult<R>,
 ) -> BindingResult<R> {
     let b = bound(o)?;
-    edit(o, |s, _| {
+    handle(o)?.with_tables(|s, _, _| {
         if !b.live(s) {
             return Err(stale());
         }
-        s.edit_case(b.study, b.case, |c, r| f(c, b, r))
+        let (output, changed) = s.edit_case_with_status(b.study, b.case, |c, r| f(c, b, r))?;
+        Ok((output, changed.then_some(Change::Inputs)))
     })
 }
 fn presentation<R>(
@@ -260,7 +261,7 @@ pub(super) fn selected_by(h: &Handle, v: &ApiValue) -> BindingResult<Vec<EntityR
         .iter()
         .map(|obj| design::simulation_pick(h.0, obj))
         .collect::<BindingResult<Vec<_>>>()?;
-    h.with_tables(None, |_, _, tables| {
+    h.read_tables(|tables| {
         slots
             .into_iter()
             .map(|(slot, category, i)| {
@@ -884,11 +885,6 @@ fn common() -> Vec<MemberDef> {
             })
         }),
         method("deleteMe", vec![], "bool", |o, _| {
-            // Native gravity belongs to the case and refuses deletion.
-            // Preserve the displayed plot and document save point on refusal.
-            if bound(o)?.class == GRAVITY {
-                return query(o, |_, _| Ok(ApiValue::Bool(false)));
-            }
             update(o, |c, b, _| {
                 let i = b.slot.ok_or_else(stale)?;
                 match b.group {
@@ -1104,7 +1100,7 @@ pub(super) fn classes() -> Vec<ClassDef> {
     all
 }
 pub(super) fn objects(h: &Handle, entities: &[EntityRef]) -> BindingResult<ApiValue> {
-    let slots = h.with_tables(None, |_, _, tables| {
+    let slots = h.read_tables(|tables| {
         entities
             .iter()
             .map(|r| {

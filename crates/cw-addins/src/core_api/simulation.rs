@@ -273,12 +273,21 @@ impl Handle {
         change: Option<Change>,
         work: impl FnOnce(&mut Simulations, Node) -> SimResult<R>,
     ) -> BindingResult<R> {
-        self.with_tables(change, |s, n, _| work(s, n))
+        self.with_tables(|s, n, _| Ok((work(s, n)?, change)))
+    }
+    fn read_tables<R>(
+        &self,
+        work: impl FnOnce(&[(usize, BrepEntities)]) -> SimResult<R>,
+    ) -> BindingResult<R> {
+        self.with_tables(|_, _, tables| Ok((work(tables)?, None)))
     }
     fn with_tables<R>(
         &self,
-        change: Option<Change>,
-        work: impl FnOnce(&mut Simulations, Node, &[(usize, BrepEntities)]) -> SimResult<R>,
+        work: impl FnOnce(
+            &mut Simulations,
+            Node,
+            &[(usize, BrepEntities)],
+        ) -> SimResult<(R, Option<Change>)>,
     ) -> BindingResult<R> {
         let session = require_session()?;
         let file = session.document.borrow().clone().ok_or_else(invalid)?;
@@ -296,7 +305,7 @@ impl Handle {
         }
         let Product { state, tables, .. } = &mut *product;
         let sims = state.as_deref_mut().ok_or_else(invalid)?;
-        let output = work(sims, self.1, tables).map_err(wrap_error)?;
+        let (output, change) = work(sims, self.1, tables).map_err(wrap_error)?;
         product.edited |= change.is_some();
         if matches!(change, Some(Change::Inputs)) {
             product.invalidate_plot = true;
@@ -708,6 +717,9 @@ fn case_class() -> ClassDef {
             |o| case(o, |c| ApiValue::Bool(c.is_suppressed())),
             ParamType::Bool,
             |o, v| {
+                if case(o, |c| ApiValue::Bool(c.is_suppressed()))? == v {
+                    return Ok(());
+                }
                 change_case(o, Change::Inputs, |c, i, _, _| {
                     c.set_suppressed(i, v.as_bool()).map(|_| ())
                 })
