@@ -1,6 +1,9 @@
 //! Sheet features on the active design and a read-only developed view.
 use crate::{bodies::BodyMeshes, documents::DocId, shell::Shell};
-use cw_design::{Design, EntryKey, sheet_metal::SheetSide};
+use cw_design::{
+    Design, EntryKey,
+    sheet_metal::{ContourSize, SheetSide},
+};
 use cw_translators::formats::{
     flat_pattern::FlatPatternCurves,
     flat_pattern_dxf::{FlatPatternDxfOptions, export_flat_pattern_dxf},
@@ -20,6 +23,7 @@ pub(crate) struct Flange {
     height: String,
     angle: String,
     flip: bool,
+    symmetric: bool,
 }
 pub(crate) struct FlatView {
     doc: DocId,
@@ -32,6 +36,7 @@ pub(crate) struct FlatView {
 struct Picks {
     profiles: Vec<(EntryKey, usize)>,
     edges: Vec<(usize, usize)>,
+    path: Vec<(EntryKey, usize)>,
     faces: Vec<(usize, usize)>,
     solids: Vec<usize>,
 }
@@ -39,6 +44,7 @@ impl Picks {
     fn capture(shell: &Shell) -> Self {
         let mut picks = Self {
             profiles: shell.selected_profiles(),
+            path: shell.selected_sketch_path(),
             solids: shell.selected_bodies(),
             ..Self::default()
         };
@@ -71,7 +77,31 @@ impl Picks {
                 text.to_owned()
             }
         };
+        if !self.path.is_empty() && (!self.profiles.is_empty() || !self.edges.is_empty()) {
+            return Err("Select a profile, an open sketch path, or sheet edges".into());
+        }
         let result = match (self.profiles.as_slice(), self.edges.as_slice()) {
+            ([], []) if !self.path.is_empty() => {
+                let (sketch, seed) = self.path[0];
+                if !self.path.iter().all(|p| p.0 == sketch) {
+                    return Err("Select a path on one sketch".into());
+                }
+                let chain = if self.path.len() == 1 {
+                    d.sketch_path(sketch, seed, true)
+                        .map_err(|e| e.message().to_owned())?
+                } else {
+                    self.path.iter().map(|p| p.1).collect()
+                };
+                let input = ContourSize {
+                    height: &distance(&fields.height),
+                    thickness: &distance(&fields.gauge),
+                    radius: &distance(&fields.radius),
+                    side: fields.side,
+                    symmetric: fields.symmetric,
+                };
+                d.add_contour_flange(sketch, &chain, input)
+            }
+
             ([(sketch, i)], []) => d.add_base_flange(
                 *sketch,
                 *i,
@@ -98,7 +128,7 @@ impl Picks {
                     fields.flip,
                 )
             }
-            _ => return Err("Select one profile or straight edges of one sheet".into()),
+            _ => return Err("Select a profile, an open sketch path, or edges of one sheet".into()),
         };
         result.map(|_| ()).map_err(|e| e.message().to_owned())
     }
@@ -243,6 +273,7 @@ impl Shell {
                     height: "20 mm".into(),
                     angle: "90 deg".into(),
                     flip: false,
+                    symmetric: false,
                 });
             }
             FLAT => {
@@ -296,10 +327,21 @@ impl Shell {
                     .num_columns(2)
                     .spacing([12., 6.])
                     .show(ui, |ui| {
-                        ui.label("Profile or edges");
-                        ui.label((picks.profiles.len() + picks.edges.len()).to_string());
+                        ui.label("Profile, path or edges");
+                        ui.label(
+                            (picks.profiles.len() + picks.edges.len() + picks.path.len())
+                                .to_string(),
+                        );
                         ui.end_row();
                         if picks.edges.is_empty() {
+                            if !picks.path.is_empty() {
+                                ui.label("Distance");
+                                ui.text_edit_singleline(&mut fields.height);
+                                ui.end_row();
+                                ui.label("Symmetric");
+                                ui.checkbox(&mut fields.symmetric, "");
+                                ui.end_row();
+                            }
                             ui.label("Thickness");
                             ui.text_edit_singleline(&mut fields.gauge);
                             ui.end_row();
@@ -367,6 +409,38 @@ mod tests {
         selection::{EntityRef, Selection},
     };
     use cw_design::geometry::SketchPlane;
+    #[test]
+    fn selected_sketch_curve_chains_an_open_section() {
+        let mut ui = Shell::new(Application::start(None));
+        let doc = ui.app.documents.active_mut().unwrap();
+        let d = doc.design_mut();
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        d.add_sketch_line(k, [0., 0., 0.], [6., 0., 0.]).unwrap();
+        d.add_sketch_line(k, [6., 0., 0.], [6., 4., 0.]).unwrap();
+        let line = crate::modeling::sketch_scene(doc.design())
+            .into_iter()
+            .find(|p| matches!(p.source, crate::viewport::Source::Sketch(_)))
+            .unwrap();
+        doc.selection
+            .add(Selection::new(line.entity.unwrap(), None));
+        assert!(ui.run_sheet_command(FLANGE));
+        let mut fields = ui.sheet_dialog.take().unwrap();
+        fields.height = "30 mm".into();
+        let picks = Picks::capture(&ui);
+        let doc = ui.app.documents.active_mut().unwrap();
+        picks.apply(doc.design_mut(), &fields, "mm").unwrap();
+        let d = doc.design();
+        assert_eq!(d.solid_bodies().len(), 1);
+        let k = d.sheet_metal_source(0).unwrap();
+        assert_eq!(
+            d.flange_flat_pattern(k, None)
+                .unwrap()
+                .bend_line_edges()
+                .len(),
+            2
+        );
+        assert!((d.solid_bodies()[0].bounding_box().max.z - 3.).abs() < 1e-6);
+    }
     #[test]
     fn sketch_to_fold_and_flat_pattern_uses_native_command_selections() {
         let mut ui = Shell::new(Application::start(None));
