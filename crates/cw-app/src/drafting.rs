@@ -544,6 +544,64 @@ mod tests {
     }
 
     #[test]
+    fn drawing_opened_before_its_design_follows_save_as_and_a_project_move() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("Project");
+        let moved = temp.path().join("Moved");
+        std::fs::create_dir_all(project.join("Models")).unwrap();
+        let path = project.join("Models/Base.c3d");
+        let sheet = project.join("Detail.f2d");
+        let revised = project.join("Models/Bracket.c3d");
+        let mut app = Application::start(None);
+        let source = app.documents.active_id().unwrap();
+        add_box(&mut app, "20 mm");
+        app.save_as(source, &path, "").unwrap();
+        let id = app.drawing_from_design().unwrap();
+        app.save_as(id, &sheet, "").unwrap();
+        drop(app);
+
+        let mut app = Application::start(None);
+        let id = app.open(&sheet).unwrap();
+        let source = app.open(&path).unwrap();
+        app.documents.activate(id).unwrap();
+        assert!(
+            app.update_drawing()
+                .unwrap_err()
+                .message()
+                .contains("already shows")
+        );
+        assert!(!app.documents.active().unwrap().is_modified());
+        app.save_as(source, &revised, "").unwrap();
+        assert!(app.documents.get(id).unwrap().is_modified());
+        app.documents.save(id, "").unwrap();
+        drop(app);
+        std::fs::rename(&project, &moved).unwrap();
+
+        let mut app = Application::start(None);
+        let drawing = app.open(&moved.join("Detail.f2d")).unwrap();
+        let stored = app.documents.active().unwrap().drawing().unwrap();
+        assert_eq!(stored.stored_model().unwrap().0, "Bracket");
+        app.open(&moved.join("Models/Base.c3d")).unwrap();
+        add_box(&mut app, "80 mm");
+        app.documents.activate(drawing).unwrap();
+        assert!(app.update_drawing().is_err());
+        let source = app.open(&moved.join("Models/Bracket.c3d")).unwrap();
+        add_box(&mut app, "30 mm");
+        app.documents.activate(drawing).unwrap();
+        app.update_drawing().unwrap();
+        assert_eq!(
+            app.documents
+                .active()
+                .unwrap()
+                .drawing
+                .as_ref()
+                .unwrap()
+                .source,
+            Some(source)
+        );
+    }
+
+    #[test]
     fn saved_drawing_tracks_a_renamed_source_instead_of_an_unrelated_untitled_design() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Bracket.c3d");
