@@ -201,6 +201,18 @@ impl DexelStock {
         s
     }
 
+    /// Add each solid on this grid independently. Overlapping parts of
+    /// separate solids are material even when a ray crosses both shells.
+    pub(crate) fn add_solid(&mut self, triangles: &[[[f64; 3]; 3]]) {
+        let solid = self.mesh_on_grid(triangles);
+        for (ray, mut spans) in self.rays.iter_mut().zip(solid.rays) {
+            if !spans.is_empty() {
+                spans.append(ray);
+                *ray = union(spans);
+            }
+        }
+    }
+
     /// The centre of a cell.
     #[must_use]
     pub fn center(&self, i: usize, j: usize) -> (f64, f64) {
@@ -917,6 +929,33 @@ mod tests {
             .abs()
                 < 1e-9
         );
+        Ok(())
+    }
+
+    #[test]
+    fn playback_uses_the_union_of_selected_stock_and_the_setup_offsets() -> crate::CamResult<()> {
+        use crate::{document::CamDocument, enums::OperationTypes, model::InMemoryModel};
+        use cw_math::Point3;
+        let mut model = InMemoryModel::new();
+        let mut doc = CamDocument::new();
+        let mut input = doc.create_setup_input(OperationTypes::MillingOperation);
+        let part = model.add_box_body("part", Point3::new(0., 0., 0.), Point3::new(4., 2., 1.));
+        input.models.push(part.clone());
+        let setup = doc.add_setup(input.clone())?;
+        assert!(doc.simulation_stock(setup, &model, 0).is_err());
+        assert!(doc.simulation_stock(setup, &model, 513).is_err());
+        let initial = doc.simulation_stock(setup, &model, 42)?;
+        assert_eq!(initial.origin, [-0.1, -0.1]);
+        assert!((initial.volume() - 4.2 * 2.2 * 1.1).abs() < 1e-8);
+        let second =
+            model.add_box_body("second", Point3::new(2., 0., 0.5), Point3::new(6., 2., 1.5));
+        input.set_stock_solids(vec![part, second.clone()]);
+        let setup = doc.add_setup(input)?;
+        let solid = doc.simulation_stock(setup, &model, 60)?;
+        assert!((solid.volume() - 14.).abs() < 1e-8);
+        assert_eq!(solid.z_range(), Some((0., 1.5)));
+        model.remove(&second);
+        assert!(doc.simulation_stock(setup, &model, 60).is_err());
         Ok(())
     }
 

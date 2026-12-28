@@ -2795,8 +2795,9 @@ impl CamDocument {
         if s.stock_mode != SetupStockModes::SolidStock {
             return Ok(DexelStock::from_box(min, max, cell));
         }
-        let mut triangles = Vec::new();
+        let mut stock = DexelStock::empty([min[0], min[1]], [max[0], max[1]], cell);
         for entity in &s.stock_solids {
+            let mut triangles = Vec::new();
             let (mesh, _) = model
                 .print_mesh(entity)
                 .ok_or_else(|| bad("missing stock surface"))?;
@@ -2817,8 +2818,9 @@ impl CamDocument {
                 }
                 triangles.push(tri);
             }
+            stock.add_solid(&triangles);
         }
-        Ok(DexelStock::from_mesh(&triangles, cell))
+        Ok(stock)
     }
 
     fn machining_bounds(
