@@ -250,11 +250,35 @@ pub struct Timeline {
     state: Rc<RefCell<TimelineState>>,
 }
 
+// The design history handles sheet splits. A detached panel keeps its bend
+// graph and placement, but references on it belong to an independent timeline.
+struct SheetSeed(SheetBody);
+
+impl ComputeStep for SheetSeed {
+    fn compute(&self, bodies: &mut BodySet, _: &ParameterStore) -> Result<(), SheetMetalError> {
+        let key = bodies.new_key();
+        bodies.insert(self.0.clone().into_timeline(key))?;
+        Ok(())
+    }
+}
+
 impl Timeline {
     /// An empty timeline with the marker at the end.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Begin a new part history from a separated sheet, retaining its material,
+    /// bend graph and model-space placement. All entity references are local to
+    /// the new history.
+    ///
+    /// # Errors
+    /// Rebuilding the detached part failed.
+    pub fn from_sheet(body: SheetBody) -> Result<Self, SheetMetalError> {
+        let history = Self::new();
+        history.add_step(Rc::new(SheetSeed(body)))?;
+        Ok(history)
     }
 
     /// The number of nodes.
@@ -559,6 +583,25 @@ impl TimelineObject {
 mod tests {
     use super::*;
     use cw_features::FeatureErrorCode;
+
+    #[test]
+    fn a_detached_sheet_preserves_bend_geometry_and_gets_new_selection_handles() {
+        let original = crate::testing::flanged_plate();
+        let body = original.bodies().pop().unwrap();
+        let prior = body.key();
+        let timeline = Timeline::from_sheet(body.clone()).unwrap();
+        let detached = timeline.bodies().pop().unwrap();
+        assert_ne!(detached.key(), prior);
+        assert_eq!(detached.bounding_box(), body.bounding_box());
+        assert_eq!(detached.flat_area(), body.flat_area());
+        assert!(timeline.body(prior).is_none());
+        assert!(detached.edge_ends(body.edges()[0]).is_none());
+        assert_eq!(
+            body.edge_ends(body.edges()[0]),
+            detached.edge_ends(detached.edges()[0])
+        );
+        assert_eq!(body.flat_area(), original.bodies()[0].flat_area());
+    }
 
     #[test]
     fn the_gate_needs_the_marker_immediately_before_the_feature() {

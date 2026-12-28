@@ -903,6 +903,12 @@ impl SheetBody {
         }
     }
 
+    pub(crate) fn into_timeline(mut self, key: BodyKey) -> Self {
+        self.key = key;
+        self.invalidate();
+        self
+    }
+
     /// The body's identity.
     #[must_use]
     pub fn key(&self) -> BodyKey {
