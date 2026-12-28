@@ -405,6 +405,22 @@ impl EdgeCurve3 {
         })
     }
 
+    /// Whether every number describing the curve is finite.
+    #[must_use]
+    pub fn is_finite(&self) -> bool {
+        let p = |q: &[f64; 3]| q.iter().all(|v| v.is_finite());
+        match self {
+            Self::Line { start, end } | Self::Other { start, end } => p(start) && p(end),
+            Self::Arc {
+                center,
+                radius,
+                start,
+                end,
+                ..
+            } => p(center) && radius.is_finite() && p(start) && p(end),
+        }
+    }
+
     /// The curve placed on the sheet: `x` and `y` through the placement, `z` scaled alike.
     #[must_use]
     pub fn placed(&self, p: &crate::geometry2d::Placement) -> Self {
