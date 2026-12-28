@@ -968,6 +968,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn a_failed_export_keeps_the_images_an_earlier_export_shows() {
+        let dir = std::env::temp_dir().join(format!("cw-shade-failed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let source = dir.join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        let logo = source.join("logo.png");
+        let first = encode_png(2, 2, &[7; 16]);
+        std::fs::write(&logo, &first).unwrap();
+        let out = dir.join("out.dxf");
+        let export = |logo_bytes: &[u8]| {
+            std::fs::write(&logo, logo_bytes).unwrap();
+            let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+            let s = d.active_sheet();
+            let mut input = d.create_image_insert_input();
+            input.set_image_file_path(logo.to_str());
+            assert!(d.insert_image(s, Some(&input)).unwrap());
+            let o = crate::export::DrawingExportOptions::Dxf(
+                d.create_dxf_export_options(out.to_str()).unwrap(),
+            );
+            d.execute_export(Some(&o))
+        };
+        assert!(export(&first).unwrap());
+        assert_eq!(std::fs::read(dir.join("logo.png")).unwrap(), first);
+        // the second export cannot write its DXF: the earlier image must stay as it was
+        std::fs::remove_file(&out).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        let second = encode_png(2, 2, &[9; 16]);
+        assert!(export(&second).is_err());
+        assert_eq!(std::fs::read(dir.join("logo.png")).unwrap(), first);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The paper windows of a view after breaking it (mm along X).
     fn windows(d: &Drawing, v: ViewId) -> Vec<(f64, f64)> {
         d.view(v).unwrap().breaks()
