@@ -74,7 +74,7 @@ impl OpenDocument {
         self.simulation.refresh(&self.doc)?;
         let product = &mut self.simulation;
         let sims = product.studies.state.as_deref_mut().expect("loaded");
-        let result = edit(sims, &product.tables);
+        let result = edit(sims, &product.studies.tables);
         product.studies.edited |= result.is_ok();
         product.plot = None;
         result.map_err(fail)

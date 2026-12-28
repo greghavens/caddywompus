@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 pub type MaterialLookup = fn(&str) -> Option<cw_simulation::Material>;
 
 /// One in-memory simulation product, loaned with the active design.
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct Product {
     /// Native model, loaded lazily on first use.
     pub state: Option<Box<Simulations>>,
@@ -116,4 +116,537 @@ impl Product {
         self.revision = Some(rev);
         Ok(true)
     }
+}
+use super::*;
+use cw_simulation::{ErrorCode, SimError, SimulationModel, Studies, Study, StudyTypes};
+
+const PRODUCT: &str = "cw::sim::Simulations";
+const MODELS: &str = "cw::sim::SimulationModels";
+const MODEL: &str = "cw::sim::SimulationModel";
+const STUDIES: &str = "cw::sim::Studies";
+const STUDY: &str = "cw::sim::Study";
+const CASES: &str = "cw::sim::LoadCases";
+const CASE: &str = "cw::sim::LoadCase";
+
+type SimResult<T> = Result<T, SimError>;
+fn stale() -> SimError {
+    SimError::new(
+        ErrorCode::UnderlyingObjectDeleted,
+        "the study or load case is no longer available",
+    )
+}
+fn invalid() -> BindingError {
+    BindingError::Runtime("invalid simulation object".to_owned())
+}
+fn bad_index() -> BindingError {
+    BindingError::Index("index out of range".into())
+}
+fn wrap_error(e: SimError) -> BindingError {
+    BindingError::Runtime(e.runtime_message())
+}
+
+/// A study or load case is identified by its native id, independent of its row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Node {
+    Root,
+    Models,
+    Model(u32),
+    List(Option<u32>),
+    Trial(u64),
+    Cases(u64),
+    Case(u64, u64),
+}
+use Node::*;
+impl Node {
+    fn ty(self) -> &'static str {
+        match self {
+            Root => PRODUCT,
+            Models => MODELS,
+            Model(_) => MODEL,
+            List(_) => STUDIES,
+            Trial(_) => STUDY,
+            Cases(_) => CASES,
+            Case(..) => CASE,
+        }
+    }
+    fn study_id(self) -> u64 {
+        match self {
+            Trial(id) | Cases(id) | Case(id, _) => id,
+            _ => unreachable!(),
+        }
+    }
+    fn studies(self, s: &Simulations) -> SimResult<Studies> {
+        match self {
+            List(Some(model)) => Ok(find_model(s, model)?.studies()),
+            List(None) => Ok(s.studies()),
+            _ => unreachable!(),
+        }
+    }
+    fn live(self, s: &Simulations) -> bool {
+        match self {
+            Model(n) | List(Some(n)) => find_model(s, n).is_ok(),
+            Trial(id) | Cases(id) => s.study_by_id(id).is_some(),
+            Case(id, n) => s.study_by_id(id).is_some_and(|t| case_index(t, n).is_ok()),
+            _ => true,
+        }
+    }
+}
+fn find_model(s: &Simulations, key: u32) -> SimResult<SimulationModel> {
+    let view = s.simulation_models();
+    (0..view.count(s))
+        .filter_map(|i| view.item(s, i).ok())
+        .find(|m| m.model() == key)
+        .ok_or_else(stale)
+}
+fn case_index(t: &Study, n: u64) -> SimResult<usize> {
+    t.load_cases()
+        .items()
+        .iter()
+        .position(|c| c.id() == n)
+        .ok_or_else(stale)
+}
+fn index(s: &Simulations, id: u64) -> SimResult<usize> {
+    let view = s.studies();
+    (0..view.count(s))
+        .find(|&i| view.item(s, i).is_ok_and(|t| t.id() == id))
+        .ok_or_else(stale)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Handle(cw_design::ComponentKey, Node);
+impl ApiObject for Handle {
+    fn object_type(&self) -> String {
+        self.1.ty().into()
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn same_object(&self, other: &dyn ApiObject) -> bool {
+        other.as_any().downcast_ref::<Self>() == Some(self)
+    }
+    fn is_valid(&self) -> bool {
+        self.access(false, |s, node| Ok(node.live(s)))
+            .unwrap_or(false)
+    }
+}
+impl Handle {
+    fn access<R>(
+        &self,
+        write: bool,
+        work: impl FnOnce(&mut Simulations, Node) -> SimResult<R>,
+    ) -> BindingResult<R> {
+        let session = require_session()?;
+        let file = session.document.borrow().clone().ok_or_else(invalid)?;
+        let guard = file.try_lock().map_err(|_| invalid())?;
+        if guard.design().root_component_key() != self.0 {
+            return Err(invalid());
+        }
+        let mut product = session.simulation.try_borrow_mut().map_err(|_| invalid())?;
+        if product
+            .refresh(&guard, session.simulation_material)
+            .map_err(BindingError::Runtime)?
+        {
+            product.invalidate_plot = true;
+        }
+        let sims = product.state.as_deref_mut().ok_or_else(invalid)?;
+        let output = work(sims, self.1).map_err(wrap_error)?;
+        if write {
+            product.edited = true;
+            product.invalidate_plot = true;
+        }
+        Ok(output)
+    }
+}
+fn handle(o: &ObjRef) -> BindingResult<&Handle> {
+    downcast::<Handle>(o, "simulation handle")
+}
+fn value(root: cw_design::ComponentKey, node: Node) -> ApiValue {
+    ApiValue::Object(ObjRef::new(Handle(root, node)))
+}
+fn read<R>(o: &ObjRef, f: impl FnOnce(&mut Simulations, Node) -> SimResult<R>) -> BindingResult<R> {
+    handle(o)?.access(false, f)
+}
+fn edit<R>(o: &ObjRef, f: impl FnOnce(&mut Simulations, Node) -> SimResult<R>) -> BindingResult<R> {
+    handle(o)?.access(true, f)
+}
+fn study<R>(o: &ObjRef, f: impl FnOnce(&Study) -> R) -> BindingResult<R> {
+    read(o, |s, n| {
+        s.study_by_id(n.study_id()).map(f).ok_or_else(stale)
+    })
+}
+fn get(args: &[ApiValue]) -> BindingResult<ApiValue> {
+    let doc = args[0].as_object().ok_or_else(invalid)?;
+    let root = design::document_key(doc)?;
+    let obj = Handle(root, Root);
+    obj.access(false, |_, _| Ok(()))?;
+    Ok(ApiValue::Object(ObjRef::new(obj)))
+}
+fn collection(ty: &'static str) -> Vec<MemberDef> {
+    vec![
+        prop("count", "int", |o| {
+            read(o, |s, n| {
+                let count = match n {
+                    Models => s.simulation_models().count(s),
+                    List(_) => n.studies(s)?.count(s),
+                    Cases(id) => s.study_by_id(id).ok_or_else(stale)?.load_cases().count(),
+                    _ => unreachable!(),
+                };
+                Ok(ApiValue::Int(i64::try_from(count).unwrap_or(i64::MAX)))
+            })
+        }),
+        method(
+            "item",
+            vec![Param::new("index", ParamType::Int)],
+            ty,
+            |o, a| {
+                let i = index_of(&a[0]).ok_or_else(bad_index)?;
+                let root = handle(o)?.0;
+                read(o, |s, n| {
+                    let node = match n {
+                        Models => Model(s.simulation_models().item(s, i)?.model()),
+                        List(_) => Trial(n.studies(s)?.item(s, i)?.id()),
+                        Cases(id) => Case(
+                            id,
+                            s.study_by_id(id)
+                                .ok_or_else(stale)?
+                                .load_cases()
+                                .item(i)?
+                                .id(),
+                        ),
+                        _ => unreachable!(),
+                    };
+                    Ok(value(root, node))
+                })
+            },
+        ),
+        method(
+            "itemByName",
+            vec![Param::new("name", ParamType::Str)],
+            ty,
+            |o, a| {
+                let root = handle(o)?.0;
+                let name = a[0].as_str();
+                read(o, |s, n| {
+                    let target = match n {
+                        Models => {
+                            return Ok(ApiValue::object_vector(
+                                "SimulationModel",
+                                s.simulation_models()
+                                    .item_by_name(s, name)?
+                                    .into_iter()
+                                    .map(|m| ObjRef::new(Handle(root, Model(m.model())))),
+                            ));
+                        }
+                        List(_) => n.studies(s)?.item_by_name(s, name)?.map(|t| Trial(t.id())),
+                        Cases(id) => s
+                            .study_by_id(id)
+                            .ok_or_else(stale)?
+                            .load_cases()
+                            .item_by_name(name)?
+                            .map(|c| Case(id, c.id())),
+                        _ => unreachable!(),
+                    };
+                    Ok(target.map_or(ApiValue::None, |node| value(root, node)))
+                })
+            },
+        ),
+    ]
+}
+fn models() -> ClassDef {
+    let mut members = collection("cw.sim.SimulationModel");
+    members.push(method(
+        "itemById",
+        vec![Param::new("id", ParamType::Int)],
+        "cw.sim.SimulationModel",
+        |o, a| {
+            let root = handle(o)?.0;
+            let id = u32::try_from(a[0].as_int()).map_err(|_| bad_index())?;
+            read(o, |s, _| {
+                Ok(s.simulation_models()
+                    .item_by_id(s, id)?
+                    .map_or(ApiValue::None, |v| value(root, Model(v.model()))))
+            })
+        },
+    ));
+    class(MODELS, Some(BASE), members)
+}
+fn model_class() -> ClassDef {
+    class(
+        MODEL,
+        Some(BASE),
+        vec![
+            prop_rw(
+                "name",
+                "str",
+                |o| {
+                    read(o, |s, n| {
+                        let Model(id) = n else { unreachable!() };
+                        Ok(ApiValue::Str(find_model(s, id)?.name()))
+                    })
+                },
+                ParamType::Str,
+                |o, v| {
+                    edit(o, |s, n| {
+                        let Model(id) = n else { unreachable!() };
+                        find_model(s, id)?.set_name(v.as_str()).map(|_| ())
+                    })
+                },
+            ),
+            prop("studies", "cw.sim.Studies", |o| {
+                let Handle(root, Model(id)) = *handle(o)? else {
+                    unreachable!()
+                };
+                Ok(value(root, List(Some(id))))
+            }),
+            prop("isActive", "bool", |o| {
+                read(o, |s, n| {
+                    let Model(id) = n else { unreachable!() };
+                    Ok(ApiValue::Bool(find_model(s, id)?.is_active(s)))
+                })
+            }),
+            method("activate", vec![], "bool", |o, _| {
+                edit(o, |s, n| {
+                    let Model(id) = n else { unreachable!() };
+                    Ok(ApiValue::Bool(find_model(s, id)?.activate(s)))
+                })
+            }),
+        ],
+    )
+}
+fn studies() -> ClassDef {
+    let mut members = collection("cw.sim.Study");
+    members.push(method(
+        "add",
+        vec![
+            Param::new("type", ParamType::Int),
+            Param::optional("name", ParamType::Str, ApiValue::Str(String::new())),
+        ],
+        "cw.sim.Study",
+        |o, a| {
+            let root = handle(o)?.0;
+            let kind = StudyTypes::from_api(to_i32(&a[0])).ok_or_else(invalid)?;
+            edit(o, |s, n| {
+                let id = n.studies(s)?.add(kind, a[1].as_str(), s)?.id();
+                Ok(value(root, Trial(id)))
+            })
+        },
+    ));
+    class(STUDIES, Some(BASE), members)
+}
+fn study_class() -> ClassDef {
+    class(
+        STUDY,
+        Some(BASE),
+        vec![
+            prop("type", "int", |o| {
+                study(o, |t| int_value(t.study_type().api_value()))
+            }),
+            prop_rw(
+                "name",
+                "str",
+                |o| study(o, |t| ApiValue::Str(t.name())),
+                ParamType::Str,
+                |o, v| {
+                    edit(o, |s, n| {
+                        let i = index(s, n.study_id())?;
+                        s.studies().rename(s, i, v.as_str()).map(|_| ())
+                    })
+                },
+            ),
+            prop("isActive", "bool", |o| {
+                study(o, |t| ApiValue::Bool(t.is_active()))
+            }),
+            prop("meshState", "int", |o| {
+                study(o, |t| int_value(t.mesh_state().api_value()))
+            }),
+            prop("resultState", "int", |o| {
+                study(o, |t| int_value(t.result_state().api_value()))
+            }),
+            prop("precheckState", "int", |o| {
+                read(o, |s, n| {
+                    let (t, reg) = s.study_context(n.study_id()).ok_or_else(stale)?;
+                    Ok(int_value(t.evaluate_precheck_state(reg).api_value()))
+                })
+            }),
+            prop("loadCases", "cw.sim.LoadCases", |o| {
+                let h = handle(o)?;
+                Ok(value(h.0, Cases(h.1.study_id())))
+            }),
+            method("activate", vec![], "bool", |o, _| {
+                edit(o, |s, n| {
+                    let i = index(s, n.study_id())?;
+                    s.studies().activate(s, i).map(ApiValue::Bool)
+                })
+            }),
+            method("clone", vec![], "cw.sim.Study", |o, _| {
+                let root = handle(o)?.0;
+                edit(o, |s, n| {
+                    let i = index(s, n.study_id())?;
+                    let new = Studies::clone(&mut s.studies(), s, i)?;
+                    Ok(value(root, Trial(new.id())))
+                })
+            }),
+            method("deleteMe", vec![], "bool", |o, _| {
+                edit(o, |s, n| {
+                    let i = index(s, n.study_id())?;
+                    s.studies().delete_me(s, i).map(ApiValue::Bool)
+                })
+            }),
+        ],
+    )
+}
+fn cases() -> ClassDef {
+    let mut members = collection("cw.sim.LoadCase");
+    members.push(method(
+        "add",
+        vec![Param::new("name", ParamType::Str)],
+        "cw.sim.LoadCase",
+        |o, a| {
+            let root = handle(o)?.0;
+            edit(o, |s, n| {
+                let id = n.study_id();
+                let (t, registry) = s.study_context(id).ok_or_else(stale)?;
+                let new = t.load_cases_mut().add(a[0].as_str(), registry)?;
+                Ok(value(root, Case(id, new.id())))
+            })
+        },
+    ));
+    class(CASES, Some(BASE), members)
+}
+fn case(
+    o: &ObjRef,
+    f: impl FnOnce(&cw_simulation::LoadCase) -> ApiValue,
+) -> BindingResult<ApiValue> {
+    read(o, |s, n| {
+        let Case(id, n) = n else { unreachable!() };
+        let cases = s.study_by_id(id).ok_or_else(stale)?.load_cases();
+        Ok(f(cases.item(case_index(
+            s.study_by_id(id).ok_or_else(stale)?,
+            n,
+        )?)?))
+    })
+}
+fn change_case<R>(
+    o: &ObjRef,
+    work: impl FnOnce(
+        &mut cw_simulation::LoadCases,
+        usize,
+        &cw_simulation::EntityRegistry,
+    ) -> SimResult<R>,
+) -> BindingResult<R> {
+    edit(o, |s, n| {
+        let Case(id, n) = n else { unreachable!() };
+        let (t, reg) = s.study_context(id).ok_or_else(stale)?;
+        let i = case_index(t, n)?;
+        work(t.load_cases_mut(), i, reg)
+    })
+}
+fn case_class() -> ClassDef {
+    class(
+        CASE,
+        Some(BASE),
+        vec![
+            prop_rw(
+                "name",
+                "str",
+                |o| case(o, |c| ApiValue::Str(c.name().to_owned())),
+                ParamType::Str,
+                |o, v| {
+                    change_case(o, |c, i, _| {
+                        c.items_mut()[i].set_name(v.as_str()).map(|_| ())
+                    })
+                },
+            ),
+            prop_rw(
+                "isSuppressed",
+                "bool",
+                |o| case(o, |c| ApiValue::Bool(c.is_suppressed())),
+                ParamType::Bool,
+                |o, v| change_case(o, |c, i, _| c.set_suppressed(i, v.as_bool()).map(|_| ())),
+            ),
+            prop_rw(
+                "isVisible",
+                "bool",
+                |o| case(o, |c| ApiValue::Bool(c.is_visible())),
+                ParamType::Bool,
+                |o, v| {
+                    change_case(o, |c, i, _| {
+                        c.items_mut()[i].set_visible(v.as_bool()).map(|_| ())
+                    })
+                },
+            ),
+            prop("isActive", "bool", |o| {
+                read(o, |s, n| {
+                    let Case(id, k) = n else { unreachable!() };
+                    let c = s.study_by_id(id).ok_or_else(stale)?.load_cases();
+                    Ok(ApiValue::Bool(c.active_state().active_id() == k))
+                })
+            }),
+            method("activate", vec![], "bool", |o, _| {
+                change_case(o, |c, i, _| {
+                    let mut active = *c.active_state();
+                    let ok = c.items_mut()[i].activate(&mut active)?;
+                    *c.active_state_mut() = active;
+                    Ok(ApiValue::Bool(ok))
+                })
+            }),
+            method("clone", vec![], "cw.sim.LoadCase", |o, _| {
+                let h = handle(o)?;
+                change_case(o, |c, i, _| {
+                    Ok(value(
+                        h.0,
+                        Case(h.1.study_id(), cw_simulation::LoadCases::clone(c, i)?.id()),
+                    ))
+                })
+            }),
+            method("deleteMe", vec![], "bool", |o, _| {
+                change_case(o, |c, i, r| c.delete_me(i, r).map(ApiValue::Bool))
+            }),
+        ],
+    )
+}
+
+pub(super) fn classes() -> Vec<ClassDef> {
+    vec![
+        ClassDef {
+            class_type: "cw::sim::StudyTypes",
+            base: None,
+            kind: ClassKind::Enum(vec![
+                ("UnknownStudyType", 0),
+                ("LinearStaticStressStudyType", 1),
+                ("ModalFrequenciesStudyType", 2),
+                ("ElectronicsCoolingStudyType", 3),
+                ("ThermalStudyType", 4),
+                ("ThermalStressStudyType", 5),
+                ("StructuralBucklingStudyType", 6),
+                ("InjectionMoldingStudyType", 7),
+                ("GenerativeStudyType", 8),
+            ]),
+            members: vec![],
+        },
+        class(
+            PRODUCT,
+            Some(BASE),
+            vec![
+                static_fn(
+                    "get",
+                    vec![Param::new("document", object("cw::core::Document"))],
+                    "cw.sim.Simulations",
+                    get,
+                ),
+                prop("simulationModels", "cw.sim.SimulationModels", |o| {
+                    Ok(value(handle(o)?.0, Models))
+                }),
+                prop("studies", "cw.sim.Studies", |o| {
+                    Ok(value(handle(o)?.0, List(None)))
+                }),
+            ],
+        ),
+        models(),
+        model_class(),
+        studies(),
+        study_class(),
+        cases(),
+        case_class(),
+    ]
 }

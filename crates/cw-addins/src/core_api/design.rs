@@ -115,6 +115,13 @@ fn with<R>(o: &ObjRef, f: impl FnOnce(&mut Design, Target) -> DesignResult<R>) -
     let h = downcast::<Handle>(o, "design handle")?;
     access(Some(h.0), |d| f(d, h.1))
 }
+pub(super) fn document_key(o: &ObjRef) -> BindingResult<ComponentKey> {
+    let h = downcast::<Handle>(o, "Document")?;
+    match h.1 {
+        T::Document => Ok(h.0),
+        _ => Err(invalid()),
+    }
+}
 pub(super) fn active(document: bool) -> BindingResult<ApiValue> {
     if require_session()?.document.borrow().is_none() {
         return Ok(ApiValue::None);

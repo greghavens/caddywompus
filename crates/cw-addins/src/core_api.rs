@@ -1652,6 +1652,7 @@ pub fn core_classes() -> Vec<ClassDef> {
     classes.extend(preferences_classes());
     classes.extend(geometry::classes());
     classes.extend(design::classes());
+    classes.extend(simulation::classes());
     classes.push(application_class());
     classes.extend(enum_classes());
     classes

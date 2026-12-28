@@ -123,7 +123,7 @@ fn parse(bytes: &[u8]) -> AppResult<(Vec<Point3>, Vec<Cell>)> {
 
 fn exterior(cells: &[Cell]) -> Vec<Face> {
     use std::collections::btree_map::Entry;
-    let mut outer = BTreeMap::new();
+    let mut outer = std::collections::BTreeMap::new();
     for &([a, b, c, d], element) in cells {
         for mut ids in [[a, b, c], [a, c, d], [a, b, d], [b, c, d]] {
             ids.sort_unstable();
