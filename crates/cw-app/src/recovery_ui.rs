@@ -140,12 +140,16 @@ impl Shell {
                 continue;
             }
             if let Some(sheet) = d.drawing() {
-                let ok = sheet
-                    .to_bytes(cw_drawing::persistence::FileKind::Drawing)
-                    .is_ok_and(|bytes| {
-                        rec.backup_bytes(&backup_key(d.id()), d.name(), d.path(), "f2d", &bytes)
-                            .is_ok()
-                    });
+                // a template's backup stays a template
+                let (kind, ext) = if d.is_drawing_template() {
+                    (cw_drawing::persistence::FileKind::Template, "f2t")
+                } else {
+                    (cw_drawing::persistence::FileKind::Drawing, "f2d")
+                };
+                let ok = sheet.to_bytes(kind).is_ok_and(|bytes| {
+                    rec.backup_bytes(&backup_key(d.id()), d.name(), d.path(), ext, &bytes)
+                        .is_ok()
+                });
                 if !ok {
                     failed.push(d.name().to_owned());
                 }
