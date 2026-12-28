@@ -533,8 +533,13 @@ impl Drawing {
                 std::fs::write(&o.filename, text).map_err(|_| failed())?;
                 let folder = o.filename.parent().unwrap_or_else(|| Path::new("."));
                 for (name, data) in crate::dxf::image_files(&pic) {
-                    // A source that cannot be written is skipped.
-                    let _ = std::fs::write(folder.join(name), data.as_slice());
+                    // A source that cannot be written is skipped; a generated shaded image
+                    // the export needs fails it.
+                    if std::fs::write(folder.join(&name), data.as_slice()).is_err()
+                        && crate::shade::is_generated_file_name(&name)
+                    {
+                        return Err(failed());
+                    }
                 }
                 Ok(true)
             }
