@@ -167,33 +167,64 @@ impl<'a> Reader<'a> {
         })
     }
 
-    fn knots(mults: &Param, knots: &Param) -> Result<Vec<f64>> {
+    /// Expand multiplicities against the control net, accepting both full
+    /// vectors and files which omit one copy of each end knot.
+    fn knots(mults: &Param, knots: &Param, n: usize, degree: usize) -> Result<Vec<f64>> {
+        if degree == 0 || degree >= n {
+            return Err(bad("spline degree outside control net"));
+        }
         let m = mults.as_list().ok_or_else(|| bad("knot multiplicities"))?;
         let k = knots.as_list().ok_or_else(|| bad("knots"))?;
-        let mut out = Vec::new();
+        if m.len() != k.len() || m.len() < 2 {
+            return Err(bad("knot arrays have different or incomplete lengths"));
+        }
+        let size = n + degree + 1;
+        let mut out = Vec::with_capacity(size);
         for (m, k) in m.iter().zip(k) {
-            let n = m.as_i64().ok_or_else(|| bad("knot multiplicity"))?;
-            out.extend(std::iter::repeat_n(Self::real(k)?, n.max(0) as usize));
+            let copies = m
+                .as_i64()
+                .and_then(|v| usize::try_from(v).ok())
+                .ok_or_else(|| bad("knot multiplicity"))?;
+            let value = Self::real(k)?;
+            if copies == 0
+                || copies > size - out.len()
+                || !value.is_finite()
+                || out.last().is_some_and(|&prev| prev > value)
+            {
+                return Err(bad("invalid spline knot sequence"));
+            }
+            out.extend(std::iter::repeat_n(value, copies));
+        }
+        if out.len() + 2 == size {
+            out.insert(0, out[0]);
+            out.push(out[out.len() - 1]);
+        }
+        if out.len() != size {
+            return Err(bad("spline knot count"));
         }
         Ok(out)
     }
 
-    /// The B-spline knot vector with the end knots the kernel wants (STEP lists one
-    /// knot fewer at each end than the n + p + 1 of the kernel when the file follows the
-    /// older convention; both are accepted).
-    fn full_knots(mut k: Vec<f64>, n: usize, p: usize) -> Vec<f64> {
-        while k.len() < n + p + 1 {
-            if let (Some(&a), Some(&b)) = (k.first(), k.last()) {
-                k.insert(0, a);
-                k.push(b);
-            } else {
+    fn curve(&self, mut id: u64) -> Result<Curve3D> {
+        // Unwrap aliases iteratively. A self-referential entity must not
+        // recurse until the stack runs out.
+        let mut seen = std::collections::HashSet::new();
+        while let [r] = self.rec(id)? {
+            if !matches!(
+                r.name.as_str(),
+                "SURFACE_CURVE"
+                    | "SEAM_CURVE"
+                    | "INTERSECTION_CURVE"
+                    | "BOUNDED_SURFACE_CURVE"
+                    | "TRIMMED_CURVE"
+            ) {
                 break;
             }
+            if !seen.insert(id) {
+                return Err(bad("recursive curve definition"));
+            }
+            id = self.reference(param(r, 1)?)?;
         }
-        k
-    }
-
-    fn curve(&self, id: u64) -> Result<Curve3D> {
         let geom = |e: cw_geom::GeomError| bad(format!("curve #{id}: {e}"));
         let recs = self.rec(id)?;
         if let Some(b) = recs.iter().find(|r| r.name == "B_SPLINE_CURVE_WITH_KNOTS") {
@@ -215,11 +246,11 @@ impl<'a> Reader<'a> {
                 .iter()
                 .map(|q| self.point(self.reference(q)?))
                 .collect::<Result<_>>()?;
-            let k = Self::full_knots(Self::knots(mults, knots)?, cps.len(), p);
+            let k = Self::knots(mults, knots, cps.len(), p)?;
             let nerr = |e: cw_nurbs::NurbsError| bad(format!("curve #{id}: {e}"));
             let n = match weights.and_then(Param::as_list) {
                 Some(w) => {
-                    let w: Vec<f64> = w.iter().filter_map(Param::as_f64).collect();
+                    let w: Vec<f64> = w.iter().map(Self::real).collect::<Result<_>>()?;
                     NurbsCurve3::create_rational(&cps, p, &k, &w, false).map_err(nerr)?
                 }
                 None => NurbsCurve3::create_non_rational(&cps, p, &k, false).map_err(nerr)?,
@@ -258,10 +289,6 @@ impl<'a> Reader<'a> {
                     .collect::<Result<_>>()?;
                 Curve3D::Polyline(Polyline3D::create(pts).map_err(geom)?)
             }
-            "SURFACE_CURVE" | "SEAM_CURVE" | "INTERSECTION_CURVE" | "BOUNDED_SURFACE_CURVE" => {
-                self.curve(self.reference(param(r, 1)?)?)?
-            }
-            "TRIMMED_CURVE" => self.curve(self.reference(param(r, 1)?)?)?,
             other => {
                 return Err(TranslatorError::unsupported(format!(
                     "curve {other} (#{id})"
@@ -312,24 +339,33 @@ impl<'a> Reader<'a> {
             let mut cv = 0;
             for row in rows {
                 let row = row.as_list().ok_or_else(|| bad("control grid row"))?;
+                if row.is_empty() || (cv != 0 && cv != row.len()) {
+                    return Err(bad("invalid surface control grid"));
+                }
                 cv = row.len();
                 for q in row {
                     pts.push(self.point(self.reference(q)?)?);
                 }
             }
             let cu = rows.len();
-            let ku = Self::full_knots(Self::knots(mu, ku)?, cu, du);
-            let kv = Self::full_knots(Self::knots(mv, kv)?, cv, dv);
-            let w: Vec<f64> = weights
-                .and_then(Param::as_list)
-                .map(|rows| {
-                    rows.iter()
-                        .filter_map(Param::as_list)
-                        .flatten()
-                        .filter_map(Param::as_f64)
-                        .collect()
-                })
-                .unwrap_or_default();
+            let ku = Self::knots(mu, ku, cu, du)?;
+            let kv = Self::knots(mv, kv, cv, dv)?;
+            let mut w = Vec::new();
+            if let Some(grid) = weights {
+                let rows = grid
+                    .as_list()
+                    .filter(|rows| rows.len() == cu)
+                    .ok_or_else(|| bad("weight grid"))?;
+                for r in rows {
+                    let weights = r
+                        .as_list()
+                        .filter(|row| row.len() == cv)
+                        .ok_or_else(|| bad("weight grid row"))?;
+                    for weight in weights {
+                        w.push(Self::real(weight)?);
+                    }
+                }
+            }
             // A rational surface states it in both directions.
             let props = if w.is_empty() {
                 NurbsSurfaceProperties::NONE
@@ -3441,6 +3477,32 @@ END-ISO-10303-21;
         assert!(!text.contains("INVISIBILITY"));
         assert_eq!(text.matches("MANIFOLD_SOLID_BREP(").count(), 1);
         assert_eq!(ev.events().len(), 1);
+    }
+
+    #[test]
+    fn spline_dimensions_bound_knot_expansion_and_curve_aliases_terminate() {
+        let pair = Param::List(vec![Param::Real(0.), Param::Real(1.)]);
+        let mult = |x, y| Param::List(vec![Param::Int(x), Param::Int(y)]);
+        assert_eq!(
+            Reader::knots(&mult(2, 2), &pair, 3, 2).unwrap(),
+            vec![0., 0., 0., 1., 1., 1.]
+        );
+        for invalid in [mult(0, 6), mult(-1, 7), mult(3, i64::MAX), mult(2, 3)] {
+            assert!(Reader::knots(&invalid, &pair, 3, 2).is_err());
+        }
+        assert!(Reader::knots(&mult(3, 3), &pair, 3, usize::MAX).is_err());
+        let input=br"ISO-10303-21;HEADER;FILE_SCHEMA(('AP242'));ENDSEC;DATA;
+        #1=SURFACE_CURVE('',#2,(),.CURVE_3D.);#2=SEAM_CURVE('',#1,(),.CURVE_3D.);ENDSEC;END-ISO-10303-21;";
+        let ex = super::super::p21::parse(input).unwrap();
+        assert!(
+            Reader {
+                ex: &ex,
+                scale: 1.,
+                angle: 1.
+            }
+            .curve(1)
+            .is_err()
+        );
     }
 
     #[test]
