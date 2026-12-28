@@ -81,10 +81,19 @@ fn placed_solids(
                 design.body_material(k).map_err(fail)?,
             )
         } else if let Some(&(feature, ordinal)) = sources.get(&n) {
-            (
-                format!("{feature}-{ordinal}"),
-                design.component_material(*component).map_err(fail)?,
-            )
+            // A sibling can fail to build while this output still owns
+            // a material override. Match by creation key, never by slot.
+            let key = design
+                .component_bodies(*component)
+                .map_err(fail)?
+                .into_iter()
+                .find(|b| (b.source(), b.ordinal()) == (feature, ordinal));
+            let material = match key {
+                Some(k) => design.body_material(k),
+                None => design.component_material(*component),
+            }
+            .map_err(fail)?;
+            (format!("{feature}-{ordinal}"), material)
         } else {
             let (key, copy) = fallback[&n];
             let (owner, digest) = key;

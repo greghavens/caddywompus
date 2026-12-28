@@ -86,11 +86,16 @@ fn incidence(body: &BRepBody) -> Vec<u64> {
                 .into_iter()
                 .chain(faces),
         );
-        vertices[a as usize].push(edge);
-        vertices[b as usize].push(edge);
+        vertices[a as usize].push(digest([edge, 0]));
+        vertices[b as usize].push(digest([edge, 1]));
         out.push(edge);
     }
-    out.extend(vertices.into_iter().map(digest));
+    out.extend(
+        vertices
+            .into_iter()
+            .enumerate()
+            .map(|(i, edges)| digest(std::iter::once(i as u64).chain(edges))),
+    );
     out
 }
 
@@ -270,7 +275,25 @@ impl Names {
                 keys
             };
             let intact = incidence_keys(&old.entries) == incidence_keys(&entries);
-            let key = |e: &Entry| (e.kind, if intact { e.incidence } else { e.absolute });
+            // Multiple closed faces without a boundary can have identical
+            // incidence. Resolve ties only when the geometry is also unique.
+            let mut multiplicity = BTreeMap::new();
+            if intact {
+                for e in &entries {
+                    *multiplicity.entry((e.kind, e.incidence)).or_insert(0usize) += 1;
+                }
+            }
+            let key = |e: &Entry| {
+                if intact {
+                    (
+                        e.kind,
+                        e.incidence,
+                        (multiplicity[&(e.kind, e.incidence)] > 1).then_some(e.absolute),
+                    )
+                } else {
+                    (e.kind, 0, Some(e.absolute))
+                }
+            };
             let mut matches = BTreeMap::new();
             for e in &old.entries {
                 matches
