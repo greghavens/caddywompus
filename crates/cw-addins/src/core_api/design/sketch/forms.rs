@@ -24,7 +24,7 @@ fn convert(e: TsplineError) -> cw_design::DesignError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Reference {
     design: ComponentKey,
-    feature: EntryKey,
+    feature: Option<EntryKey>,
     body: usize,
 }
 impl Reference {
@@ -52,18 +52,28 @@ impl Reference {
         work: impl FnOnce(&mut TsplineBodies) -> DesignResult<R>,
     ) -> BindingResult<R> {
         let session = require_session()?;
-        access(Some(self.design), |d| {
-            if !matches!(
-                d.entry_kind(self.feature),
-                Some(EntryKind::Feature(cw_features::FeatureClass::Form))
-            ) {
+        access(None, |d| {
+            let Some(feature) = self.feature else {
+                let mut collection = d.component_forms(self.design)?;
+                let value = work(&mut collection)?;
+                if editing {
+                    d.update_component_forms(self.design, &collection)?;
+                }
+                return Ok(value);
+            };
+            if self.design != d.root_component_key()
+                || !matches!(
+                    d.entry_kind(feature),
+                    Some(EntryKind::Feature(cw_features::FeatureClass::Form))
+                )
+            {
                 return Err(cw_design::DesignError::bad_call("the form is unavailable"));
             }
             if let Some(draft) = session
                 .form
                 .borrow_mut()
                 .as_mut()
-                .filter(|x| x.owner == self.feature)
+                .filter(|x| x.owner == feature)
             {
                 return work(&mut draft.bodies);
             }
@@ -72,7 +82,7 @@ impl Reference {
                     "start editing the form first",
                 ));
             }
-            let mut stored = d.form_bodies(self.feature)?;
+            let mut stored = d.form_bodies(feature)?;
             work(&mut stored)
         })
     }
@@ -102,7 +112,7 @@ fn body(o: &ObjRef) -> BindingResult<Reference> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct Bodies(ComponentKey, EntryKey);
+struct Bodies(ComponentKey, Option<EntryKey>);
 impl ApiObject for Bodies {
     fn object_type(&self) -> String {
         BODIES.into()
@@ -114,8 +124,26 @@ impl ApiObject for Bodies {
         other.as_any().downcast_ref::<Self>() == Some(self)
     }
     fn is_valid(&self) -> bool {
-        access(Some(self.0), |d| Ok(d.entry_kind(self.1).is_some())).unwrap_or(false)
+        access(None, |d| {
+            Ok(match self.1 {
+                Some(k) => d.root_component_key() == self.0 && d.entry_kind(k).is_some(),
+                None => d.component_id(self.0).is_ok(),
+            })
+        })
+        .unwrap_or(false)
     }
+}
+fn direct(o: &ObjRef, wrap: impl FnOnce(ComponentKey) -> ObjRef) -> BindingResult<ApiValue> {
+    with(o, |_, s| {
+        let T::Component(c) = s else { unreachable!() };
+        Ok(ApiValue::Object(wrap(c)))
+    })
+}
+pub(super) fn component_bodies(o: &ObjRef) -> BindingResult<ApiValue> {
+    direct(o, |c| ObjRef::new(Bodies(c, None)))
+}
+pub(super) fn component_manager(o: &ObjRef) -> BindingResult<ApiValue> {
+    direct(o, manager::component)
 }
 fn reference(o: &ObjRef) -> BindingResult<Reference> {
     let Bodies(design, feature) = downcast::<Bodies>(o, BODIES)?;
@@ -257,7 +285,10 @@ pub(super) fn classes() -> Vec<ClassDef> {
         ),
         prop("parentFormFeature", "cw.fusion.FormFeature", |o| {
             let key = body(o)?;
-            access(Some(key.design), |d| Ok(item(d, Form(key.feature))))
+            let Some(feature) = key.feature else {
+                return Ok(ApiValue::None);
+            };
+            access(Some(key.design), |d| Ok(item(d, Form(feature))))
         }),
         prop_rw(
             "displayMode",
@@ -291,8 +322,15 @@ pub(super) fn classes() -> Vec<ClassDef> {
         }),
         prop("bRepBody", "cw.fusion.BRepBody", |o| {
             let r = body(o)?;
-            access(Some(r.design), |d| {
-                Ok(d.feature_bodies(r.feature)?
+            access(None, |d| {
+                let keys = match r.feature {
+                    Some(feature) if r.design == d.root_component_key() => {
+                        d.feature_bodies(feature)?
+                    }
+                    Some(_) => return Err(cw_design::DesignError::bad_call("stale feature")),
+                    None => d.component_form_keys(r.design)?,
+                };
+                Ok(keys
                     .get(r.body)
                     .map_or(ApiValue::None, |key| value(d, T::Body(*key))))
             })
@@ -318,7 +356,7 @@ pub(super) fn classes() -> Vec<ClassDef> {
                         let Form(k) = s else { unreachable!() };
                         Ok(ApiValue::Object(ObjRef::new(Bodies(
                             d.root_component_key(),
-                            k,
+                            Some(k),
                         ))))
                     })
                 }),

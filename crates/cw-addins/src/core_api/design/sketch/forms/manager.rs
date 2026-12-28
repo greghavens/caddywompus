@@ -36,13 +36,20 @@ impl ApiObject for Owner {
 fn owner(o: &ObjRef) -> BindingResult<Reference> {
     Ok(downcast::<Owner>(o, MANAGER)?.0)
 }
+pub(super) fn component(design: ComponentKey) -> ObjRef {
+    ObjRef::new(Owner(Reference {
+        design,
+        feature: None,
+        body: 0,
+    }))
+}
 pub(super) fn property() -> MemberDef {
     prop("tSplineManager", "cw.fusion.TSplineManager", |o| {
         on(o, |d, s| {
             let Form(feature) = s else { unreachable!() };
             Ok(ApiValue::Object(ObjRef::new(Owner(Reference {
                 design: d.root_component_key(),
-                feature,
+                feature: Some(feature),
                 body: 0,
             }))))
         })
@@ -273,9 +280,16 @@ fn command(o: &ObjRef, args: &[ApiValue]) -> BindingResult<ApiValue> {
 }
 fn manager() -> ClassDef {
     let mut members = vec![
-        prop("parent", "cw.fusion.FormFeature", |o| {
+        prop("parent", "cw.core.Base", |o| {
             let r = owner(o)?;
-            access(Some(r.design), |d| Ok(item(d, Form(r.feature))))
+            access(None, |d| match r.feature {
+                None => {
+                    d.component_id(r.design)?;
+                    Ok(value(d, T::Component(r.design)))
+                }
+                Some(k) if r.design == d.root_component_key() => Ok(item(d, Form(k))),
+                _ => Err(entities::missing()),
+            })
         }),
         method(
             "hasConsistentOrientation",

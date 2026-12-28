@@ -136,6 +136,28 @@ impl crate::state::State {
     }
 }
 impl Design {
+    /// Body handles corresponding to the active direct control nets in component order.
+    ///
+    /// # Errors
+    /// The component belongs to a different document or no longer exists.
+    pub fn component_form_keys(
+        &self,
+        component: ComponentKey,
+    ) -> DesignResult<Vec<crate::BodyKey>> {
+        api(|| {
+            let c = self.component_index(component)?;
+            Ok(self
+                .state
+                .direct_bodies
+                .iter()
+                .filter(|r| {
+                    r.component == c && self.state.frozen_forms.contains_key(&(r.source, r.ordinal))
+                })
+                .map(|r| self.body_key(r.source, r.ordinal))
+                .collect())
+        })
+    }
+
     /// Direct control cages belonging to a component. The collection is read-only in history mode.
     ///
     /// # Errors

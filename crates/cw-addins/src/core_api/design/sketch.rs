@@ -879,6 +879,16 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
                 Ok(item(d, Sketches(c)))
             })
         }),
+        prop(
+            "tSplineBodies",
+            "cw.fusion.TSplineBodies",
+            forms::component_bodies,
+        ),
+        prop(
+            "tSplineManager",
+            "cw.fusion.TSplineManager",
+            forms::component_manager,
+        ),
         prop("features", "cw.fusion.Features", |o| {
             with(o, |d, t| {
                 let T::Component(c) = t else { unreachable!() };

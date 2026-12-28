@@ -910,6 +910,56 @@ def stop(context):
             .unwrap()
     });
     assert!(!still_loaded);
+    #[allow(clippy::arc_with_non_send_sync)]
+    let direct_doc = std::sync::Arc::new(std::sync::Mutex::new(cw_design::Document::new(
+        cw_design::Design::new_direct(),
+    )));
+    let session = HostSession::new(Rc::clone(&manager), "1.0.0");
+    *session.document.borrow_mut() = Some(direct_doc.clone());
+    install_session(session);
+    let free = write_program(
+        &programs,
+        "ControlCages",
+        "script",
+        r#"
+import cw.core,cw.fusion
+def run(context):
+    design=cw.fusion.Design.cast(cw.core.Application.get().activeProduct)
+    comp=design.rootComponent
+    manager=comp.tSplineManager
+    assert manager.parent==comp
+    pool=comp.tSplineBodies
+    assert pool.count==0
+    P=cw.core.Point3D.create
+    V=cw.core.Vector3D.create
+    q=pool.createPlaneInput(P(0,0,0),V(1,0,0),V(0,1,0),2.,3.)
+    q.xFaceCount=q.yFaceCount=1
+    net=pool.addByShapeInput(q)
+    assert net.parentFormFeature is None and comp.bRepBodies.count==1
+    assert net.bRepBody==comp.bRepBodies.item(0)
+    assert manager.subdivide(cw.fusion.FormSubdivideInput.create([net.faces.item(0)],2,2))
+    assert net.faces.count==4 and abs(net.bRepBody.area-6)<1e-5
+    net.name="Plate"
+"#,
+    );
+    let free = Scripts::new(Rc::clone(&manager))
+        .add_existing(Some(&free.to_string_lossy()))
+        .unwrap();
+    free.run(true).unwrap();
+    let guard = direct_doc.lock().unwrap();
+    let design = guard.design();
+    let cages = design.component_forms(design.root_component_key()).unwrap();
+    assert_eq!(cages.count(), 1, "{:?}", manager.borrow().console().lines());
+    assert_eq!(
+        cages.bodies()[0].name(),
+        "Plate",
+        "{:?}",
+        manager.borrow().console().lines()
+    );
+    drop(guard);
+    let session = HostSession::new(Rc::clone(&manager), "1.0.0");
+    *session.document.borrow_mut() = Some(document.clone());
+    install_session(session);
 
     // A raising run is reported with its traceback and the program does not run.
     let failing = write_program(
