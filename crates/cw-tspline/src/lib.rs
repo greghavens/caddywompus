@@ -20,6 +20,7 @@
 //! (null, empty array, `false`) on failure.
 
 pub mod body;
+mod brep;
 pub mod cage;
 pub mod creation;
 pub mod design;

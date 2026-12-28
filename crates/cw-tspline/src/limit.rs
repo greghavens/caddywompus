@@ -26,7 +26,7 @@
 //! * **Face.** A face with four corners is one bicubic Bézier patch whose
 //!   boundary curves are the edge curves of its four sides (taken corner to
 //!   corner) and whose interior points are the bicubic B-spline weights of the
-//!   four corners. Any other face (a star face) produces one bilinear patch per
+//!   four corners. Any other face (a star face) produces one bicubic patch per
 //!   corner, from the corner's limit point through the midpoints of its two
 //!   sides to the face centre, so star faces produce several patches.
 
@@ -38,7 +38,6 @@ use crate::cage::{Cage, centroid};
 /// The clamped cubic Bézier knot vector.
 const CUBIC_KNOTS: [f64; 8] = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
 /// The clamped linear knot vector.
-const LINEAR_KNOTS: [f64; 4] = [0.0, 0.0, 1.0, 1.0];
 
 /// Whether an edge is sharp for the limit rules: creased, or on the open
 /// boundary (fewer than two faces).
@@ -116,11 +115,13 @@ fn side_controls(cage: &Cage, a: u32, b: u32) -> [Point3; 4] {
     ]
 }
 
-/// The point at the middle of a side curve.
-fn side_midpoint(cage: &Cage, a: u32, b: u32) -> Point3 {
-    let c = side_controls(cage, a, b);
-    ((c[0].as_vector() + c[1].as_vector() * 3.0 + c[2].as_vector() * 3.0 + c[3].as_vector()) / 8.0)
-        .as_point()
+/// Left half of a clamped cubic, from the corner to the side midpoint.
+fn half_side(cage: &Cage, a: u32, b: u32) -> [Point3; 4] {
+    let [p, q, r, s] = side_controls(cage, a, b);
+    let mid = |a: Point3, b: Point3| a + (b - a) * 0.5;
+    let (ab, bc, cd) = (mid(p, q), mid(q, r), mid(r, s));
+    let (left, right) = (mid(ab, bc), mid(bc, cd));
+    [p, ab, left, mid(left, right)]
 }
 
 /// The edge's image on the limit surface (§4.3 `smoothGeometry`), from
@@ -150,25 +151,37 @@ pub(crate) fn face_patches(cage: &Cage, face: u32) -> Vec<NurbsSurface> {
             let previous = corners[(k + n - 1) % n];
             // u runs from the corner along its outgoing side; v along its
             // incoming side (backwards).
-            let points = [
-                limit_point(cage, corner),
-                side_midpoint(cage, previous, corner),
-                side_midpoint(cage, corner, next),
-                centre,
-            ];
+            // A bilinear wedge would replace the two curved sides by chords.
+            // Interpolate the inner spokes linearly while preserving both exact
+            // cubic boundary halves, including at a mixed quad and star seam.
+            let bottom = half_side(cage, corner, next);
+            let left = half_side(cage, corner, previous);
+            let mut points = Vec::with_capacity(16);
+            for (i, x) in bottom.iter().enumerate() {
+                for (j, y) in left.iter().enumerate() {
+                    let u = i as f64 / 3.;
+                    let v = j as f64 / 3.;
+                    points.push(
+                        (x.as_vector() * (1. - v) + y.as_vector() * (1. - u)
+                            - bottom[0].as_vector() * ((1. - u) * (1. - v))
+                            + centre.as_vector() * (u * v))
+                            .as_point(),
+                    );
+                }
+            }
             NurbsSurface::create(
-                1,
-                1,
-                2,
-                2,
+                3,
+                3,
+                4,
+                4,
                 &points,
-                &LINEAR_KNOTS,
-                &LINEAR_KNOTS,
+                &CUBIC_KNOTS,
+                &CUBIC_KNOTS,
                 &[],
                 NurbsSurfaceProperties::NONE,
                 NurbsSurfaceProperties::NONE,
             )
-            .expect("a finite bilinear patch is a valid surface")
+            .expect("a finite corner patch is a valid surface")
         })
         .collect()
 }
