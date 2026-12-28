@@ -574,6 +574,7 @@ impl Shell {
             || crate::select_tools::IDS.contains(&id)
             || crate::sketch_tools::IDS.contains(&id)
             || crate::body_cmds::IDS.contains(&id)
+            || crate::modeling::forms::IDS.contains(&id)
             || id == crate::params_dialog::ID
             || id == "MaterialCommand"
             || id == "FusionViewColorCyclingToggleCmd"
@@ -667,6 +668,12 @@ impl Shell {
                     self.request_close(doc);
                 }
             }
+            "UndoCommand" | "RedoCommand" if self.editing_form() => {
+                let doc = self.app.documents.active_mut().unwrap();
+                let form = doc.form.as_mut().unwrap();
+                form.history(id == "UndoCommand");
+                doc.selection.clear();
+            }
             "UndoCommand" => {
                 let r = self.app.undo();
                 if self.report("Undo", r) == Some(false) {
@@ -723,6 +730,7 @@ impl Shell {
             }
             other if self.run_sketch_tool_command(other) => {}
             other if self.run_simulation(other, argument) => {}
+            other if self.run_form_command(other) => {}
             other if self.run_body_command(other) => {}
             other if self.run_modeling_command(other) => {}
             other if self.run_canvas_command(other, argument) => {}
@@ -1009,6 +1017,7 @@ impl Shell {
         self.feature_dialog_window(&ctx, canvas);
         self.sketch_edit_window(&ctx, canvas);
         self.body_dialog_window(&ctx, canvas);
+        self.form_dialog_window(&ctx, canvas);
         self.study_window(&ctx);
         self.material_dialog_window(&ctx, canvas);
         self.animation_dialog_window(&ctx, canvas);

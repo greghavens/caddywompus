@@ -208,6 +208,8 @@ pub fn orbit(camera: &mut Camera, scene: &SceneOrientation, dx: f64, dy: f64, co
 /// What a shown primitive belongs to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
+    /// A selectable control cage entity of the form being edited.
+    Form,
     /// A construction plane, axis or point (origin ones included).
     Construction(ConstructionKey),
     /// The layout grid (not selectable).

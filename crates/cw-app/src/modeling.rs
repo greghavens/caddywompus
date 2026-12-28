@@ -4,6 +4,7 @@
 //! bodies through `cw-design` and `cw-features`. The sketch curves, their profiles and the
 //! body faces are selectable in the canvas.
 
+pub(crate) mod forms;
 use std::rc::Rc;
 
 use cw_brep::BRepBody;

@@ -1189,6 +1189,12 @@ impl Shell {
             }
             prims.push(p);
         }
+        if let Some(form) = doc.form.as_ref() {
+            for p in crate::modeling::forms::scene(form) {
+                origins.push(None);
+                prims.push(p);
+            }
+        }
         for p in crate::modeling::sketch_scene(doc.design()) {
             origins.push(None);
             prims.push(p);

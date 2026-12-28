@@ -1067,7 +1067,8 @@ impl Shell {
             .app
             .layout
             .shown_tabs(&active_ws, Some(&active_ws), &mode, &|id| {
-                id == "SketchStop" && self.sketch.is_some()
+                (id == "SketchStop" && self.sketch.is_some())
+                    || (id == crate::modeling::forms::FINISH && self.editing_form())
             })
             .into_iter()
             .map(|t| t.id.clone())

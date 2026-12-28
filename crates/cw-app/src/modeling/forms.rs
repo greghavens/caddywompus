@@ -1,0 +1,506 @@
+//! Control cage edits live in the active document until Finish Form.
+//! The timeline records the complete edit as one feature operation.
+use super::*;
+use cw_math::{Matrix4, Point3, Vector3};
+use cw_tspline::{
+    BodiesOwner, EditFormInput, Entity, FormFeatureHandle, FormSubdivideInput, ShapeInput,
+    TsplineBodies, TsplineError,
+};
+
+const START: &str = "TSplineBaseFeatureCreationCommand";
+pub(crate) const FINISH: &str = "TSplineBaseFeatureStop";
+const MOVE: &str = "TSplineEditCommand";
+const EXTRUDE: &str = "TSplineExtrudeCommand";
+const SUBDIVIDE: &str = "TSplineSubsetCmd";
+const CREASE: &str = "TSplineCreasedEdgeCommand";
+const UNCREASE: &str = "TSplineUnCreaseEdgeCmd";
+const BOX: &str = "TSplinePrimitiveBoxCommand";
+const CYLINDER: &str = "TSplinePrimitiveCylinderCommand";
+const PLANE: &str = "TSplinePrimitivePlaneCommand";
+const TORUS: &str = "TSplinePrimitiveTorusCommand";
+const BALL: &str = "TSplinePrimitiveQuadBallCommand";
+const SPHERE: &str = "TSplinePrimitiveSphereCommand";
+pub(crate) const IDS: &[&str] = &[
+    START, FINISH, MOVE, EXTRUDE, SUBDIVIDE, CREASE, UNCREASE, BOX, CYLINDER, PLANE, TORUS, BALL,
+    SPHERE,
+];
+
+pub(crate) struct Session {
+    feature: Option<EntryKey>,
+    owner: cw_design::ComponentKey,
+    bodies: TsplineBodies,
+    dialog: Option<Dialog>,
+}
+
+struct Dialog {
+    command: &'static str,
+    values: Vec<f64>,
+    counts: Vec<u32>,
+}
+
+fn lengths(id: &str) -> &'static [&'static str] {
+    match id {
+        BOX => &["Length", "Width", "Height"],
+        PLANE => &["Length", "Width"],
+        CYLINDER => &["Diameter", "Height"],
+        BALL | SPHERE => &["Diameter"],
+        TORUS => &["Major Diameter", "Minor Diameter"],
+        MOVE | EXTRUDE => &["X Distance", "Y Distance", "Z Distance"],
+        _ => &[],
+    }
+}
+fn counts(id: &str) -> &'static [&'static str] {
+    match id {
+        BOX => &["Length Faces", "Width Faces", "Height Faces"],
+        PLANE | SUBDIVIDE => &["Length Faces", "Width Faces"],
+        CYLINDER => &["Diameter Faces", "Height Faces"],
+        SPHERE => &["Longitude Faces", "Latitude Faces"],
+        BALL => &["Faces"],
+        TORUS => &["Major Faces", "Minor Faces"],
+        _ => &[],
+    }
+}
+fn failed(e: TsplineError) -> String {
+    e.message().to_owned()
+}
+fn accepted((ok, error): (bool, Option<TsplineError>)) -> Result<(), String> {
+    if let Some(e) = error {
+        return Err(failed(e));
+    }
+    if ok {
+        Ok(())
+    } else {
+        Err("The form edit was rejected".into())
+    }
+}
+impl Dialog {
+    fn new(command: &'static str) -> Self {
+        let counts = match command {
+            CYLINDER => vec![8, 2],
+            SPHERE => vec![8, 4],
+            TORUS => vec![8, 4],
+            _ => vec![2; counts(command).len()],
+        };
+        Self {
+            command,
+            values: vec![0.; lengths(command).len()],
+            counts,
+        }
+    }
+    fn shape(
+        &self,
+        b: &TsplineBodies,
+        plane: SketchPlane,
+        unit: f64,
+    ) -> Result<ShapeInput, String> {
+        let [x, y, z] = plane.origin;
+        let origin = Some(Point3::new(x, y, z));
+        let [x, y, z] = plane.x_axis;
+        let axis = Some(Vector3::new(x, y, z));
+        let [x, y, z] = plane.y_axis;
+        let up = Some(Vector3::new(x, y, z));
+        let v = |i: usize| self.values[i] * unit;
+        let n = &self.counts;
+        let (input, valid) = match self.command {
+            BOX => {
+                let mut q = b
+                    .create_box_input(origin, axis, up, v(0), v(1), v(2))
+                    .map_err(failed)?;
+                let ok = q.set_x_face_count(n[0])
+                    && q.set_y_face_count(n[1])
+                    && q.set_z_face_count(n[2]);
+                (ShapeInput::Box(q), ok)
+            }
+            PLANE => {
+                let mut q = b
+                    .create_plane_input(origin, axis, up, v(0), v(1))
+                    .map_err(failed)?;
+                let ok = q.set_x_face_count(n[0]) && q.set_y_face_count(n[1]);
+                (ShapeInput::Plane(q), ok)
+            }
+            CYLINDER => {
+                let mut q = b
+                    .create_cylinder_input(origin, axis, up, v(0) / 2., v(1))
+                    .map_err(failed)?;
+                let ok = q.set_radial_face_count(n[0]) && q.set_length_face_count(n[1]);
+                (ShapeInput::Cylinder(q), ok)
+            }
+            SPHERE => {
+                let mut q = b
+                    .create_sphere_input(origin, axis, up, v(0) / 2.)
+                    .map_err(failed)?;
+                let ok = q.set_longitude_face_count(n[0]) && q.set_latitude_face_count(n[1]);
+                (ShapeInput::Sphere(q), ok)
+            }
+            TORUS => {
+                let mut q = b
+                    .create_torus_input(origin, axis, up, v(0) / 2., v(1) / 2.)
+                    .map_err(failed)?;
+                let ok = q.set_major_face_count(n[0]) && q.set_minor_face_count(n[1]);
+                (ShapeInput::Torus(q), ok)
+            }
+            BALL => {
+                let mut q = b
+                    .create_quadball_input(origin, axis, up, v(0) / 2.)
+                    .map_err(failed)?;
+                let ok = q.set_face_count(n[0]);
+                (ShapeInput::Quadball(q), ok)
+            }
+            _ => unreachable!(),
+        };
+        if !valid {
+            return Err("Invalid face count".into());
+        }
+        Ok(input)
+    }
+}
+
+pub(crate) fn scene(session: &Session) -> Vec<Primitive> {
+    let mut out = Vec::new();
+    for (i, body) in session.bodies.bodies().iter().enumerate() {
+        if !body.is_visible() {
+            continue;
+        }
+        let c = body.cage();
+        let mut add = |shape, filter, kind, index| {
+            out.push(Primitive {
+                source: Source::Form,
+                shape,
+                entity: Some(EntityRef::new(filter, format!("form:{i}:{kind}:{index}"))),
+            });
+        };
+        for v in c.vertices() {
+            add(
+                Shape::Point(v.position()),
+                "TSplineVertices",
+                "v",
+                v.id().index(),
+            )
+        }
+        for e in c.edges() {
+            if let (Some(a), Some(b)) = (c.vertex(e.start()), c.vertex(e.end())) {
+                add(
+                    Shape::Line(a.position(), b.position()),
+                    "TSplineEdges",
+                    "e",
+                    e.id().index(),
+                );
+            }
+        }
+        for f in c.faces() {
+            let points = f
+                .vertices()
+                .iter()
+                .filter_map(|&id| c.vertex(id).map(|v| v.position()))
+                .collect();
+            add(Shape::Polygon(points), "TSplineFaces", "f", f.id().index());
+        }
+    }
+    out
+}
+
+impl Session {
+    pub(crate) fn history(&mut self, undo: bool) {
+        if undo {
+            self.bodies.undo();
+        } else {
+            self.bodies.redo();
+        }
+    }
+    fn selected(&self, sel: &crate::selection::Selections) -> Result<Vec<Entity>, String> {
+        let mut entities = Vec::new();
+        for choice in sel.iter() {
+            let Some(id) = choice.entity.id().strip_prefix("form:") else {
+                continue;
+            };
+            let mut fields = id.split(':');
+            let Some(b) = fields
+                .next()
+                .and_then(|n| n.parse::<usize>().ok())
+                .and_then(|i| self.bodies.bodies().get(i))
+            else {
+                continue;
+            };
+            let kind = fields.next();
+            let Some(slot) = fields.next().and_then(|n| n.parse().ok()) else {
+                continue;
+            };
+            let c = b.cage();
+            let e = match kind {
+                Some("v") => c.vertex_id(slot).map(Entity::vertex),
+                Some("e") => c.edge_id(slot).map(Entity::edge),
+                Some("f") => c.face_id(slot).map(Entity::face),
+                _ => None,
+            };
+            if let Some(e) = e {
+                entities.push(e)
+            }
+        }
+        if entities.is_empty() {
+            return Err("Select control cage entities".into());
+        }
+        Ok(entities)
+    }
+    fn apply(
+        &mut self,
+        dialog: &Dialog,
+        plane: Option<SketchPlane>,
+        unit: f64,
+        selection: &crate::selection::Selections,
+    ) -> Result<(), String> {
+        match dialog.command {
+            MOVE | EXTRUDE => {
+                let entities = self.selected(selection)?;
+                let [x, y, z] = std::array::from_fn(|i| dialog.values[i] * unit);
+                let mut input =
+                    EditFormInput::new(entities, Matrix4::from_translation(Vector3::new(x, y, z)))
+                        .map_err(failed)?;
+                input.is_extrude = dialog.command == EXTRUDE;
+                accepted(self.bodies.manager().edit_form(&input))
+            }
+            SUBDIVIDE => {
+                let faces = self.selected(selection)?;
+                let input = FormSubdivideInput::new(faces, dialog.counts[0], dialog.counts[1])
+                    .map_err(failed)?;
+                accepted(self.bodies.manager().subdivide(&input))
+            }
+            CREASE | UNCREASE => {
+                let edges = self.selected(selection)?;
+                for e in &edges {
+                    if !matches!(e.target, cw_tspline::EntityTarget::Edge(_)) {
+                        return Err("Select cage edges".into());
+                    }
+                }
+                for e in edges {
+                    let cw_tspline::EntityTarget::Edge(edge) = e.target else {
+                        unreachable!()
+                    };
+                    let b = self
+                        .bodies
+                        .bodies_mut()
+                        .iter_mut()
+                        .find(|b| b.edge(edge).is_some())
+                        .ok_or("Select cage edges")?;
+                    accepted(b.set_edge_is_creased(edge, dialog.command == CREASE))?;
+                }
+                Ok(())
+            }
+            _ => {
+                let shape = dialog.shape(
+                    &self.bodies,
+                    plane.ok_or("Select a plane or planar face")?,
+                    unit,
+                )?;
+                self.bodies
+                    .add_by_shape_input(Some(&shape))
+                    .map_err(failed)?;
+                Ok(())
+            }
+        }
+    }
+    fn finish(&self, d: &mut cw_design::Design) -> Result<(), String> {
+        if self.owner != d.active_component() {
+            return Err("Activate the component being edited".into());
+        }
+        if let Some(key) = self.feature {
+            d.update_form(key, &self.bodies).map(|_| ())
+        } else if self.bodies.count() > 0 {
+            d.add_form(&self.bodies).map(|_| ())
+        } else {
+            return Ok(());
+        }
+        .map_err(|e| e.message().to_owned())
+    }
+}
+impl Shell {
+    pub(crate) fn editing_form(&self) -> bool {
+        self.app
+            .documents
+            .active()
+            .is_some_and(|d| d.form.is_some())
+    }
+
+    fn start_form(&mut self) -> Result<(), String> {
+        let selected = self.selected_features();
+        let Some(doc) = self.app.documents.active_mut() else {
+            return Err("Open a design".into());
+        };
+        if doc.form.is_some() {
+            return Ok(());
+        }
+        let d = doc.design();
+        let feature = selected.into_iter().find(|&key| {
+            matches!(
+                d.entry_kind(key),
+                Some(cw_design::types::EntryKind::Feature(
+                    cw_features::FeatureClass::Form
+                ))
+            )
+        });
+        let bodies = match feature {
+            Some(k) => d.form_bodies(k).map_err(|e| e.message().to_owned())?,
+            None => TsplineBodies::new(
+                cw_tspline::Design::new(false),
+                BodiesOwner::FormFeature(FormFeatureHandle::new(1)),
+            ),
+        };
+        doc.form = Some(Session {
+            feature,
+            owner: d.active_component(),
+            bodies,
+            dialog: None,
+        });
+        doc.selection.clear();
+        self.tab
+            .insert("FusionSolidEnvironment".to_owned(), "FormTab".to_owned());
+        Ok(())
+    }
+    pub(crate) fn run_form_command(&mut self, id: &str) -> bool {
+        let Some(&command) = IDS.iter().find(|&&c| c == id) else {
+            return false;
+        };
+        if let Err(message) = self.form_command(command) {
+            self.status = format!("{}: {message}", crate::labels::label(id));
+        }
+        true
+    }
+    fn form_command(&mut self, command: &'static str) -> Result<(), String> {
+        if command == START || (command == MOVE && !self.editing_form()) {
+            self.start_form()?;
+        }
+        if command == START {
+            return Ok(());
+        }
+        let doc = self.app.documents.active_mut().ok_or("Open a design")?;
+        let mut form = doc.form.take().ok_or("Create or edit a form first")?;
+        let result = match command {
+            FINISH => match form.finish(doc.design_mut()) {
+                Ok(()) => {
+                    doc.selection.clear();
+                    return Ok(());
+                }
+                Err(e) => Err(e),
+            },
+            CREASE | UNCREASE => {
+                let r = form.apply(&Dialog::new(command), None, 1., &doc.selection);
+                if r.is_ok() {
+                    doc.selection.clear();
+                }
+                r
+            }
+            _ => {
+                form.dialog = Some(Dialog::new(command));
+                Ok(())
+            }
+        };
+        doc.form = Some(form);
+        result
+    }
+    fn form_placement(&mut self) -> Option<SketchPlane> {
+        match self.selected_sketch_plane()? {
+            PlaceOn::Face(plane) => Some(plane),
+            PlaceOn::Plane(key) => {
+                let frame = self
+                    .app
+                    .documents
+                    .active()?
+                    .design()
+                    .construction_plane_geometry(&key)
+                    .ok()?;
+                Some(SketchPlane {
+                    origin: frame.origin,
+                    x_axis: frame.u_direction,
+                    y_axis: frame.v_direction,
+                })
+            }
+        }
+    }
+    pub(crate) fn form_dialog_window(&mut self, ctx: &egui::Context, canvas: egui::Rect) {
+        let Some(mut dialog) = self
+            .app
+            .documents
+            .active_mut()
+            .and_then(|d| d.form.as_mut()?.dialog.take())
+        else {
+            return;
+        };
+        let unit = crate::grid_dialogs::active_unit(self).unit();
+        let plane = self.form_placement();
+        let title = crate::labels::label(dialog.command);
+        let mut ok = false;
+        let mut cancel = false;
+        egui::Window::new(title)
+            .id(egui::Id::new("form-dialog"))
+            .collapsible(false)
+            .resizable(false)
+            .fixed_pos(egui::pos2(canvas.right() - 324., canvas.top() + 4.))
+            .default_width(320.)
+            .show(ctx, |ui| {
+                egui::Grid::new("form-fields")
+                    .num_columns(2)
+                    .show(ui, |ui| {
+                        if matches!(dialog.command, MOVE | EXTRUDE | SUBDIVIDE) {
+                            ui.label("Entities");
+                            let n = self
+                                .app
+                                .documents
+                                .active()
+                                .unwrap()
+                                .selection
+                                .iter()
+                                .filter(|s| s.entity.id().starts_with("form:"))
+                                .count();
+                            ui.label(format!("{n} selected"));
+                        } else {
+                            ui.label("Placement");
+                            ui.label(if plane.is_some() {
+                                "1 selected"
+                            } else {
+                                "Select"
+                            });
+                        }
+                        ui.end_row();
+                        for (label, x) in lengths(dialog.command).iter().zip(&mut dialog.values) {
+                            ui.label(*label);
+                            ui.add(
+                                egui::DragValue::new(x)
+                                    .speed(0.1)
+                                    .suffix(format!(" {unit}")),
+                            );
+                            ui.end_row();
+                        }
+                        for (label, n) in counts(dialog.command).iter().zip(&mut dialog.counts) {
+                            ui.label(*label);
+                            ui.add(
+                                egui::DragValue::new(n)
+                                    .range(1..=if dialog.command == SUBDIVIDE { 8 } else { 1024 }),
+                            );
+                            ui.end_row();
+                        }
+                    });
+                ui.horizontal(|ui| {
+                    ok = ui.button("OK").clicked();
+                    cancel = ui.button("Cancel").clicked();
+                });
+            });
+        if cancel || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            return;
+        }
+        let Some(doc) = self.app.documents.active_mut() else {
+            return;
+        };
+        let Some(form) = doc.form.as_mut() else {
+            return;
+        };
+        if ok {
+            match form.apply(&dialog, plane, unit.to_internal(1.), &doc.selection) {
+                Ok(()) => {
+                    doc.selection.clear();
+                    return;
+                }
+                Err(e) => self.status = format!("{title}: {e}"),
+            }
+        }
+        form.dialog = Some(dialog);
+    }
+}
