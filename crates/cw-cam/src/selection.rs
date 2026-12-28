@@ -184,6 +184,50 @@ pub struct Contour {
     pub closed: bool,
 }
 
+/// Topology stores edge directions independently of the order in which a
+/// user selects them. Grow from both ends of the first edge to keep its
+/// direction and avoid inventing diagonal links between disconnected ends.
+fn join_chain(mut runs: Vec<Vec<Point3>>) -> Option<Vec<Point3>> {
+    if runs.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut path: std::collections::VecDeque<_> = runs.remove(0).into();
+    while !runs.is_empty() {
+        let first = *path.front()?;
+        let last = *path.back()?;
+        if first.is_equal_to(last) {
+            return None;
+        }
+        let (k, prepend, reverse) = runs.iter().enumerate().find_map(|(k, run)| {
+            let start = *run.first()?;
+            let end = *run.last()?;
+            if last.is_equal_to(start) {
+                Some((k, false, false))
+            } else if last.is_equal_to(end) {
+                Some((k, false, true))
+            } else if first.is_equal_to(end) {
+                Some((k, true, true))
+            } else if first.is_equal_to(start) {
+                Some((k, true, false))
+            } else {
+                None
+            }
+        })?;
+        let mut run = runs.remove(k);
+        if reverse {
+            run.reverse();
+        }
+        for p in run.into_iter().skip(1) {
+            if prepend {
+                path.push_front(p);
+            } else {
+                path.push_back(p);
+            }
+        }
+    }
+    Some(path.into())
+}
+
 fn loop_to_contour(l: &PlanarLoop) -> Contour {
     Contour {
         points: l
@@ -328,14 +372,22 @@ impl CurveSelection {
             .collect();
         match &self.kind {
             CurveSelectionKind::Chain(c) => {
-                let mut points: Vec<Point3> = Vec::new();
+                let mut curves = Vec::new();
                 for e in present {
-                    for p in model.curve_points(e).unwrap_or_default() {
-                        if points.last().is_none_or(|q: &Point3| !q.is_equal_to(p)) {
-                            points.push(p);
-                        }
+                    let Some(mut run) = model.curve_points(e) else {
+                        self.diagnostics.error = "a selected edge has no evaluable geometry".into();
+                        return Vec::new();
+                    };
+                    run.dedup_by(|a, b| a.is_equal_to(*b));
+                    if !run.is_empty() {
+                        curves.push(run);
                     }
                 }
+                let Some(mut points) = join_chain(curves) else {
+                    self.diagnostics.error =
+                        "the selected curves do not form a connected chain".into();
+                    return Vec::new();
+                };
                 if c.is_reverted {
                     points.reverse();
                 }
@@ -1196,6 +1248,23 @@ mod tests {
         chain.set_end_extension_length(0.25).unwrap();
         let pr = s.create_new_pocket_recognition_selection();
         assert!(pr.set_minimum_hole_diameter(0.3).is_err());
+    }
+
+    #[test]
+    fn shuffled_boundary_uses_native_endpoints_without_cross_links() {
+        let [a, b, c, d] =
+            [[0., 0.], [1., 0.], [1., 1.], [0., 1.]].map(|[x, y]| Point3::new(x, y, 0.));
+        let path = join_chain(vec![vec![b, c], vec![d, a], vec![b, a], vec![d, c]]).unwrap();
+        assert_eq!(path[0], path[4]);
+        assert!(
+            path.windows(2)
+                .all(|pair| (pair[0].distance_to(pair[1]) - 1.).abs() < 1e-12)
+        );
+        assert!(join_chain(vec![vec![a, b], vec![d, c]]).is_none());
+        assert_eq!(
+            join_chain(vec![vec![b, c], vec![b, a]]).unwrap(),
+            vec![a, b, c]
+        );
     }
 
     #[test]

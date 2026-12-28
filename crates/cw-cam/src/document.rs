@@ -2579,7 +2579,13 @@ impl CamDocument {
         let parents = [&setup_table];
         let o = self.objects.get_mut(&id).expect("op");
         let contours = match o.parameters.geometry_mut("contours") {
-            Ok(GeometryValue::Contours(c)) => c.resolve(model),
+            Ok(GeometryValue::Contours(c)) => {
+                let resolved = c.resolve(model);
+                if let Some(missing) = c.items().iter().find(|s| s.diagnostics.has_error()) {
+                    return Err(missing.diagnostics.error.clone());
+                }
+                resolved
+            }
             _ => Vec::new(),
         };
         let p = &o.parameters;
