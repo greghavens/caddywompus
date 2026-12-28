@@ -1815,18 +1815,22 @@ impl Drawing {
 
     /// Redraws a view of a drawing whose design is not loaded (a drawing reopened before
     /// its design is bound): the saved geometry is kept, scaled about the view's center to
-    /// the view's new scale, and an automatic scale stays as it was drawn. Dependants
-    /// follow.
+    /// the view's new scale, and an automatic scale is the one the view was opened at
+    /// (whatever scales were shown before it). Dependants follow.
     fn rescale_cached_view(
         &mut self,
         id: ViewId,
         view: &View,
         parent_scale: Option<f64>,
     ) -> DrawingResult<()> {
+        let opened_scale = view
+            .opened
+            .as_deref()
+            .map_or(view.effective_scale, |o| o.scale);
         let effective = if view.scale > 0.0 {
             view.scale
         } else {
-            parent_scale.unwrap_or(view.effective_scale)
+            parent_scale.unwrap_or(opened_scale)
         };
         // drawn again from the geometry as opened, at the view's scale and about its
         // center now: never from an earlier preview's rounding, and wherever the view moved
