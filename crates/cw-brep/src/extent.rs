@@ -131,7 +131,7 @@ fn face_interior_extremes(topo: &Topology, face_id: FaceId, reversed: bool) -> V
         // Straight along a family of lines: the extremes lie on the boundary edges.
         _ => Vec::new(),
     };
-    if face.loops.is_empty() {
+    if candidates.is_empty() || face.loops.is_empty() || full_bezier_domain(topo, face_id) {
         return candidates;
     }
     let Some(region) = FaceRegion::new(topo, face_id, reversed) else {
@@ -319,6 +319,70 @@ pub(crate) struct ParamLoop {
     pub(crate) wrap_v: f64,
 }
 
+/// An untrimmed Bézier patch has just four exact boundary isocurves. Verify
+/// all the control points, not just corners: a different trim can share the
+/// same endpoints. The integral can then use the parameter rectangle directly.
+pub(crate) fn full_bezier_domain(topo: &Topology, slot: FaceId) -> bool {
+    let Some(face) = topo.face(slot) else {
+        return false;
+    };
+    let Surface::Nurbs(net) = &face.surface else {
+        return false;
+    };
+    if net.is_periodic_u()
+        || net.is_periodic_v()
+        || net.is_rational()
+        || net.control_point_count_u() != net.degree_u() + 1
+        || net.control_point_count_v() != net.degree_v() + 1
+        || face.loops.len() != 1
+    {
+        return false;
+    }
+    let sides = topo.loop_coedges(face.loops[0]);
+    if sides.len() != 4 {
+        return false;
+    }
+    let u = net.degree_u();
+    let v = net.degree_v();
+    let mut used = [false; 4];
+    for &co in sides {
+        let Some(edge) = topo.coedge(co).and_then(|c| topo.edge(c.edge)) else {
+            return false;
+        };
+        let Some(cw_geom::Curve3D::Nurbs(spline)) = &edge.curve else {
+            return false;
+        };
+        if edge.range.is_some()
+            || spline.is_rational()
+            || spline.control_point_count() != spline.degree() + 1
+        {
+            return false;
+        }
+        let points = spline.control_points();
+        let Some(side) = (0..4).find(|&i| {
+            let degree = if i % 2 == 0 { u } else { v };
+            if used[i] || spline.degree() != degree {
+                return false;
+            }
+            let point = |j| match i {
+                0 => net.control_point(j, 0),
+                1 => net.control_point(u, j),
+                2 => net.control_point(j, v),
+                _ => net.control_point(0, j),
+            };
+            [false, true].into_iter().any(|reverse| {
+                points.iter().enumerate().all(|(i, p)| {
+                    p.distance_to(point(if reverse { degree - i } else { i })) <= 1e-12
+                })
+            })
+        }) else {
+            return false;
+        };
+        used[side] = true;
+    }
+    true
+}
+
 /// A face's trimmed region in its surface's parameter plane: the material lies on the
 /// left of every co-edge as seen from the face normal.
 pub(crate) struct FaceRegion<'a> {
@@ -338,7 +402,29 @@ impl<'a> FaceRegion<'a> {
         let period_u = surface.period_u();
         let period_v = surface.period_v();
         let mut loops = Vec::with_capacity(face.loops.len());
+        // The four boundary rails are known in parameter space. Inverting
+        // sampled 3-D points at every seam is both expensive and ambiguous.
+        let whole = full_bezier_domain(topo, face_id);
         for &loop_id in &face.loops {
+            if whole {
+                let u = surface.u_range();
+                let v = surface.v_range();
+                let mut points = vec![
+                    Point2::new(u.start, v.start),
+                    Point2::new(u.end, v.start),
+                    Point2::new(u.end, v.end),
+                    Point2::new(u.start, v.end),
+                ];
+                if reversed {
+                    points.reverse();
+                }
+                loops.push(ParamLoop {
+                    points,
+                    wrap_u: 0.,
+                    wrap_v: 0.,
+                });
+                continue;
+            }
             let mut pts3: Vec<Point3> = Vec::new();
             for &coedge_id in topo.loop_coedges(loop_id) {
                 let coedge = topo.coedge(coedge_id)?;

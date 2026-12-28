@@ -362,68 +362,6 @@ fn loop_orientation(
     Err(EvalError::NoSolution)
 }
 
-/// An untrimmed Bézier patch has just four exact boundary isocurves. Verify
-/// all the control points, not just corners: a different trim can share the
-/// same endpoints. The integral can then use the parameter rectangle directly.
-fn full_bezier_domain(topo: &Topology, slot: FaceId) -> bool {
-    let Some(face) = topo.face(slot) else {
-        return false;
-    };
-    let Surface::Nurbs(net) = &face.surface else {
-        return false;
-    };
-    if net.is_rational()
-        || net.control_point_count_u() != net.degree_u() + 1
-        || net.control_point_count_v() != net.degree_v() + 1
-        || face.loops.len() != 1
-    {
-        return false;
-    }
-    let sides = topo.loop_coedges(face.loops[0]);
-    if sides.len() != 4 {
-        return false;
-    }
-    let u = net.degree_u();
-    let v = net.degree_v();
-    let mut used = [false; 4];
-    for &co in sides {
-        let Some(edge) = topo.coedge(co).and_then(|c| topo.edge(c.edge)) else {
-            return false;
-        };
-        let Some(cw_geom::Curve3D::Nurbs(spline)) = &edge.curve else {
-            return false;
-        };
-        if edge.range.is_some()
-            || spline.is_rational()
-            || spline.control_point_count() != spline.degree() + 1
-        {
-            return false;
-        }
-        let points = spline.control_points();
-        let Some(side) = (0..4).find(|&i| {
-            let degree = if i % 2 == 0 { u } else { v };
-            if used[i] || spline.degree() != degree {
-                return false;
-            }
-            let point = |j| match i {
-                0 => net.control_point(j, 0),
-                1 => net.control_point(u, j),
-                2 => net.control_point(j, v),
-                _ => net.control_point(0, j),
-            };
-            [false, true].into_iter().any(|reverse| {
-                points.iter().enumerate().all(|(i, p)| {
-                    p.distance_to(point(if reverse { degree - i } else { i })) <= 1e-12
-                })
-            })
-        }) else {
-            return false;
-        };
-        used[side] = true;
-    }
-    true
-}
-
 /// The contribution of one face: its moments about the projection origin and the
 /// volume error estimate.
 fn face_moments(
@@ -440,7 +378,7 @@ fn face_moments(
     let sing_v = !surface.singularities_v().as_slice().is_empty();
     let swap = (surface.period_v().is_some() || sing_u) && !sing_v;
     let param = Param { surface, swap };
-    if !swap && full_bezier_domain(topo, slot) {
+    if !swap && crate::extent::full_bezier_domain(topo, slot) {
         let (lo, hi) = param.inner_range();
         let (a, b) = param.outer_range();
         let (i, o) = (finite_mid(lo, hi), finite_mid(a, b));

@@ -550,6 +550,13 @@ pub(crate) fn spline_area(
         let d = surface.evaluate(cw_math::Point2::new(u, v), 1)?;
         Ok(d.du.cross(d.dv).length())
     };
+    if crate::extent::full_bezier_domain(topo, face) {
+        let vr = surface.v_range();
+        return gauss_kronrod(vr.start, vr.end, tol, &mut |v| {
+            Ok(gauss_kronrod(ur.start, ur.end, tol, &mut |u| area_element(u, v))?.0)
+        })
+        .map(|(area, _)| area);
+    }
     let mut area = 0.0;
     let mut previous: Option<cw_math::Point2> = None;
     for tr in face_traversals(topo, face) {
