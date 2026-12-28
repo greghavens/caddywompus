@@ -277,6 +277,12 @@ impl Drawing {
             .collect()
     }
 
+    /// Whether a scale name is one the drawing lists: not one of an external reference's
+    /// scales, whose names end in `_XREF`.
+    fn listed_scale_name(name: &str) -> bool {
+        !name.ends_with("_XREF")
+    }
+
     /// Adds a named scale to the drawing, as the base view command adds the name of an
     /// automatic scale: nothing when a scale of that name (case aside) is in the list, or
     /// when the name is not a scale above zero. Returns the index of the scale of that name.
@@ -285,6 +291,9 @@ impl Drawing {
         let lower = name.to_lowercase();
         if let Some(i) = scales.iter().position(|(n, _)| n.to_lowercase() == lower) {
             return u16::try_from(i).ok();
+        }
+        if !Self::listed_scale_name(name) {
+            return None;
         }
         let value = match parse_view_scale(name) {
             Some(ScaleEntry::Explicit(v)) if v > 0.0 => v,
@@ -296,8 +305,10 @@ impl Drawing {
     }
 
     /// Records the named scale a view's scale was set from, without changing the scale.
+    /// An index that is not in the drawing's list records none.
     pub fn set_view_named_scale(&mut self, id: ViewId, named: Option<u16>) -> DrawingResult<()> {
-        self.view_mut(id)?.scale_id = named;
+        let count = self.view_scales().len();
+        self.view_mut(id)?.scale_id = named.filter(|i| usize::from(*i) < count);
         Ok(())
     }
 
@@ -323,6 +334,7 @@ impl Drawing {
         if d < 1e-6 && -1e-6 < d && current_id == named {
             return Ok(false);
         }
+        let named = named.filter(|i| usize::from(*i) < self.view_scales().len());
         if value >= 0.0 {
             let view = self.view_mut(id)?;
             view.scale = value;
@@ -851,6 +863,8 @@ mod tests {
         // a name of the same scale but other text is another scale
         assert_eq!(d.add_view_scale("1:2.0"), u16::try_from(stock + 1).ok());
         assert_eq!(d.add_view_scale("0.001150"), u16::try_from(stock).ok());
+        // nor is an external reference's scale
+        assert_eq!(d.add_view_scale("1_XREF"), None);
         // text that is no scale is not added
         assert_eq!(d.add_view_scale("nonsense"), None);
         assert_eq!(d.add_view_scale("0"), None);
