@@ -24,6 +24,7 @@ use cw_sheetmetal::{
     fold::{FoldFeatures, FoldSketchLine},
     hem::HemFeatures,
     jog::Jog,
+    join::JoinByBendFeatures,
     lofted::LoftedFlangeFeatures,
     rip::{RipFeatures, RipPointEntity},
     rules::SheetMetalRule,
@@ -324,6 +325,7 @@ pub(crate) struct Folded {
     rounds: SheetMetalFilletFeatures,
     bevels: SheetMetalChamferFeatures,
     closures: CornerClosureFeatures,
+    joins: JoinByBendFeatures,
     rule: SheetMetalRule,
     // Replay steps hold weak references to the unfold records. Keep both
     // collections alive after pairing, including across later recomputes.
@@ -486,7 +488,10 @@ impl Folded {
         closures.set_active_rule(Some(rule.clone()));
         let mut lofts = LoftedFlangeFeatures::with_timeline(&features.timeline());
         lofts.set_active_rule(Some(rule.clone()));
+        let mut joins = JoinByBendFeatures::with_timeline(&features.timeline());
+        joins.set_active_rule(Some(rule.clone()));
         Self {
+            joins,
             lofts,
             closures,
             folds,
@@ -498,6 +503,39 @@ impl Folded {
             hems,
             rule,
         }
+    }
+
+    pub(crate) fn join(
+        &self,
+        other: &Self,
+        edges: [usize; 2],
+        params: &[(String, f64)],
+    ) -> DesignResult<Self> {
+        let first = self.body()?;
+        let second = other.body()?;
+        if (first.thickness() - second.thickness()).abs() > 1e-7 {
+            return Err(bad("select sheets of equal thickness"));
+        }
+        let timeline = Timeline::from_sheet(first).map_err(bad)?;
+        timeline.add_sheet(second).map_err(bad)?;
+        let mut combined = Self::new(self.rule.clone(), FlangeFeatures::with_timeline(&timeline));
+        let bodies = timeline.bodies();
+        let mut input = combined
+            .joins
+            .create_join_by_bend_feature_input(
+                bodies[0].edges().get(edges[0]).copied(),
+                bodies[1].edges().get(edges[1]).copied(),
+            )
+            .map_err(bad)?;
+        input
+            .bend_radius_override_mut()
+            .set_override(Some(ValueInput::Real(value(params, RADIUS)?)))
+            .map_err(bad)?;
+        combined.joins.add(input).map_err(bad)?;
+        if timeline.bodies().len() != 1 {
+            return Err(bad("the bend must connect both panels"));
+        }
+        Ok(combined)
     }
 
     fn rip(&mut self, cut: RipKind, params: &[(String, f64)]) -> DesignResult<Vec<Self>> {
@@ -973,6 +1011,27 @@ impl Design {
     fn folded_sheet(&self, index: u64) -> DesignResult<Folded> {
         self.folded_part(index, None)
     }
+    fn sheet_part_before(&self, feature: u64, slot: usize) -> DesignResult<BodyKey> {
+        let pos = self
+            .state
+            .entries
+            .iter()
+            .position(|e| e.index == feature)
+            .ok_or_else(|| bad("missing sheet operation"))?;
+        let body = self
+            .state
+            .history_bodies_before(pos)
+            .into_iter()
+            .filter(|b| b.component == self.state.active_component())
+            .nth(slot)
+            .ok_or_else(|| bad("missing sheet panel"))?;
+        Ok(BodyKey {
+            design: self.state.entry_key(feature).design,
+            source: body.source,
+            ordinal: body.ordinal,
+        })
+    }
+
     fn folded_part(&self, index: u64, mut key: Option<BodyKey>) -> DesignResult<Folded> {
         let mut steps = Vec::new();
         let mut id = index;
@@ -998,36 +1057,33 @@ impl Design {
                     let part = key
                         .filter(|k| k.source() == id)
                         .map(|k| k.ordinal() as usize);
-                    steps.push((op, params, part));
+                    steps.push((id, op, params, part));
                     if matches!(
                         self.state.feature_geometry.get(&source),
                         Some(FeatureGeometry::SheetRip { .. })
                     ) {
-                        let pos = self
-                            .state
-                            .entries
-                            .iter()
-                            .position(|e| e.index == id)
-                            .ok_or_else(|| bad("missing history step"))?;
-                        let record = self
-                            .state
-                            .history_bodies_before(pos)
-                            .into_iter()
-                            .filter(|b| b.component == self.state.active_component())
-                            .nth(slot)
-                            .ok_or_else(|| bad("missing sheet part"))?;
-                        key = Some(BodyKey {
-                            design: self.state.entry_key(id).design,
-                            source: record.source,
-                            ordinal: record.ordinal,
-                        });
+                        key = Some(self.sheet_part_before(id, slot)?);
                     }
                     id = source;
                 }
                 _ => return Err(bad("expected a sheet metal feature")),
             }
         };
-        for (spec, values, part) in steps.into_iter().rev() {
+        for (feature, spec, values, part) in steps.into_iter().rev() {
+            if let FeatureGeometry::JoinBend {
+                other, mate, edges, ..
+            } = spec
+            {
+                if self.state.item_index(*other) < 0
+                    || self.state.item_index(*other) >= self.state.item_index(feature)
+                {
+                    return Err(bad("the other sheet must precede the bend"));
+                }
+                let key = self.sheet_part_before(feature, *mate)?;
+                let other = self.folded_part(*other, Some(key))?;
+                sheet = sheet.join(&other, *edges, &values)?;
+                continue;
+            }
             let siblings = sheet.apply(spec, &values, &|_, refs| self.state.path_segments(refs))?;
             if let Some(ordinal) = part {
                 sheet = siblings
@@ -1145,6 +1201,41 @@ impl Design {
             .map(|(slot, _)| slot)
             .ok_or_else(|| bad("select the current sheet"))?;
         Ok((source, self.local_body(body)?))
+    }
+
+    /// Bridge parallel straight edges of two separate sheets with a bend.
+    /// The first panel retains its identity and material rule. Selections
+    /// reference the edge indices on their respective unjoined solids.
+    ///
+    /// # Errors
+    /// Stale sheets, incompatible gauges or edges that cannot meet at a bend.
+    pub fn join_sheets(
+        &mut self,
+        first: (SheetTarget, usize),
+        second: (SheetTarget, usize),
+        radius: &str,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            let (source, body) = self.sheet_body_slot(first.0)?;
+            let (other, mate) = self.sheet_body_slot(second.0)?;
+            if body == mate {
+                return Err(bad("select edges on two different sheets"));
+            }
+            let edges = [first.1, second.1];
+            let input = self.flange_inputs(&[RADIUS], &[radius])?;
+            let stationary = self.folded_part(source, first.0.key)?;
+            let moving = self.folded_part(other, second.0.key)?;
+            stationary.join(&moving, edges, &input)?;
+            let spec = FeatureGeometry::JoinBend {
+                source,
+                body,
+                other,
+                mate,
+                edges,
+            };
+            self.add_feature_with_geometry(FeatureClass::JoinBend, &[RADIUS], &[radius], spec)
+        })
     }
 
     /// Cut a face away, open a bend along its tangent or separate a sheet
@@ -1667,6 +1758,91 @@ mod tests {
                 d.folded_sheet(d.entry_index(walls)?)?.body()?.volume(),
                 original
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn joining_panels_tracks_input_slots_bend_allowance_and_the_retained_body() -> DesignResult<()>
+    {
+        use crate::document::{export_f3d_bytes, import_f3d_bytes};
+        for reversed in [false, true] {
+            let mut d = Design::new_parametric();
+            let mut blank = |plane: SketchPlane, end: [f64; 2]| -> DesignResult<()> {
+                let k = d.add_sketch_on_frame(None, plane)?;
+                d.add_sketch_two_point_rectangle(k, [0., 0.], end)?;
+                d.add_base_flange(k, 0, "2.5 mm", "2.5 mm", SheetSide::Positive)?;
+                Ok(())
+            };
+            let floor = (SketchPlane::XY, [10., 6.]);
+            let wall = (
+                SketchPlane {
+                    origin: [0., 7., 1.],
+                    ..SketchPlane::XZ
+                },
+                [10., -4.],
+            );
+            for (plane, end) in if reversed {
+                [wall, floor]
+            } else {
+                [floor, wall]
+            } {
+                blank(plane, end)?;
+            }
+            let before = d.solid_body_keys();
+            let edge = |i: usize, y: f64, z: f64| -> DesignResult<_> {
+                let target = d.sheet_target(i)?;
+                let body = d
+                    .folded_part(d.entry_index(target.feature)?, target.key)?
+                    .body()?;
+                let e = body
+                    .edges()
+                    .into_iter()
+                    .position(|e| {
+                        body.edge_ends(e).is_some_and(|(a, b)| {
+                            (a.y - y).abs() < 1e-6
+                                && (b.y - y).abs() < 1e-6
+                                && (a.z - z).abs() < 1e-6
+                                && (b.z - z).abs() < 1e-6
+                                && (a.x - b.x).abs() > 9.
+                        })
+                    })
+                    .unwrap();
+                Ok((target, e))
+            };
+            let i = usize::from(reversed);
+            let first = edge(i, 6., 0.)?;
+            let second = edge(1 - i, 7., 1.)?;
+            assert!(d.join_sheets(first, first, "2.5 mm").is_err());
+            let join = d.join_sheets(first, second, "2.5 mm")?;
+            assert_eq!(d.solid_bodies().len(), 1);
+            assert_eq!(d.sheet_metal_source(0)?, join);
+            assert_eq!(d.solid_body_keys()[&0], before[&i]);
+            assert_eq!(
+                d.feature_input_bodies(join)?,
+                vec![before[&i], before[&(1 - i)]]
+            );
+            let flat = d.flange_flat_pattern(join, None)?;
+            assert_eq!(flat.bend_line_edges().len(), 2);
+            let original = flat.flat_body().bounding_box();
+            d.set_parameter_expression(d.entry_parameters(join)[0], "3 mm")?;
+            let edited = d
+                .flange_flat_pattern(join, None)?
+                .flat_body()
+                .bounding_box();
+            assert_ne!(edited, original);
+            let restored = import_f3d_bytes(&export_f3d_bytes(&d)?)?;
+            assert_eq!(restored.solid_bodies().len(), 1);
+            assert_eq!(
+                restored
+                    .flange_flat_pattern(restored.sheet_target(0)?, None)?
+                    .flat_body()
+                    .bounding_box(),
+                edited
+            );
+            d.undo()?;
+            d.undo()?;
+            assert_eq!(d.solid_body_keys(), before);
         }
         Ok(())
     }

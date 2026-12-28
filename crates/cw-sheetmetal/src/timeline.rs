@@ -277,8 +277,17 @@ impl Timeline {
     /// Rebuilding the detached part failed.
     pub fn from_sheet(body: SheetBody) -> Result<Self, SheetMetalError> {
         let history = Self::new();
-        history.add_step(Rc::new(SheetSeed(body)))?;
+        history.add_sheet(body)?;
         Ok(history)
+    }
+
+    /// Import one more independent bent sheet into this timeline. An
+    /// imported body receives its own key before any references are issued.
+    ///
+    /// # Errors
+    /// Rebuilding the incoming part failed.
+    pub fn add_sheet(&self, body: SheetBody) -> Result<TimelineObject, SheetMetalError> {
+        self.add_step(Rc::new(SheetSeed(body)))
     }
 
     /// The number of nodes.

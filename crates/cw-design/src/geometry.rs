@@ -1192,6 +1192,19 @@ pub enum FeatureGeometry {
         /// Folded selections in the parent body's local order.
         cut: crate::sheet_metal::RipKind,
     },
+    /// Connect two exposed sheet edges with a bend, retaining the first panel.
+    JoinBend {
+        /// Previous feature of the stationary panel.
+        source: u64,
+        /// Component-local stationary body slot.
+        body: usize,
+        /// Previous feature of the other panel.
+        other: u64,
+        /// Component-local slot of the panel consumed by the bend.
+        mate: usize,
+        /// Edge index on each wall in pick order.
+        edges: [usize; 2],
+    },
 }
 
 impl FeatureGeometry {
@@ -1205,7 +1218,8 @@ impl FeatureGeometry {
             | Self::Refold { source, body }
             | Self::SheetCorners { source, body, .. }
             | Self::CornerClosure { source, body, .. }
-            | Self::SheetRip { source, body, .. } => Some((*source, *body)),
+            | Self::SheetRip { source, body, .. }
+            | Self::JoinBend { source, body, .. } => Some((*source, *body)),
             _ => None,
         }
     }
@@ -1835,6 +1849,43 @@ pub(crate) fn build_bodies<'a>(
                 changes.push(BodyChange::Insert(slot));
                 bodies.push(shape);
                 sheets.push((f.index, slot, sheet));
+            }
+            FeatureGeometry::JoinBend {
+                source,
+                body,
+                other,
+                mate,
+                edges,
+            } => {
+                if body == mate {
+                    continue;
+                }
+                let find = |parent: u64, slot: usize| {
+                    sheets
+                        .iter()
+                        .position(|(index, at, _)| (*index, *at) == (parent, slot))
+                };
+                let (Some(first), Some(second)) = (find(*source, *body), find(*other, *mate))
+                else {
+                    continue;
+                };
+                let Ok(sheet) = sheets[first]
+                    .2
+                    .join(&sheets[second].2, *edges, &f.parameters)
+                else {
+                    continue;
+                };
+                let Some(shape) = sheet.shape() else {
+                    continue;
+                };
+                bodies[*body] = shape;
+                changes.push(BodyChange::Modify(*body));
+                bodies.remove(*mate);
+                changes.push(BodyChange::Remove(*mate));
+                sheets.swap_remove(first.max(second));
+                sheets.swap_remove(first.min(second));
+                let kept = *body - usize::from(mate < body);
+                sheets.push((f.index, kept, sheet));
             }
             step @ (FeatureGeometry::EdgeFlange { source, body, .. }
             | FeatureGeometry::Hem { source, body, .. }

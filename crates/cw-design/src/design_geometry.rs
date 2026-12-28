@@ -1891,6 +1891,11 @@ impl Design {
                     .copied()
                     .ok_or_else(|| DesignError::bad_call("missing input body"))
             };
+            if let Some(FeatureGeometry::JoinBend { body, mate, .. }) =
+                self.state.feature_geometry.get(&id)
+            {
+                return Ok(vec![get(body)?, get(mate)?]);
+            }
             if let Some((_, body)) = self
                 .state
                 .feature_geometry
