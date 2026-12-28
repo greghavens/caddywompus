@@ -150,6 +150,15 @@ const TYPES: [(StudyTypes, &str); 5] = [
     ),
 ];
 
+const HEAT_LOADS: [(&str, &str, &str); 6] = [
+    ("temperature", "Temperature", "°C"),
+    ("convection", "Convection", "W/(m²·K)"),
+    ("power", "Internal heat", "W"),
+    ("volume", "Internal heat per volume", "W/m³"),
+    ("surface", "Surface heat", "W"),
+    ("flux", "Heat flux", "W/m²"),
+];
+
 pub(crate) struct Setup {
     doc: crate::documents::DocId,
     command: &'static str,
@@ -179,6 +188,23 @@ fn entities(
 ) -> Result<Vec<EntityRef>, SimError> {
     let mut selected = vec![];
     for id in picked {
+        if let Some(slot) = id
+            .strip_prefix("body:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
+            let mut matches = parts.iter().filter(|(i, _)| *i == slot);
+            let (_, body) = matches
+                .next()
+                .ok_or_else(|| bad("missing simulation body"))?;
+            if matches.next().is_some() {
+                return Err(bad("select a single body instance"));
+            }
+            let entity = EntityRef::body(body.body);
+            if !selected.contains(&entity) {
+                selected.push(entity);
+            }
+            continue;
+        }
         let mut fields = id.split(':');
         let Some(what @ ("face" | "edge" | "vertex")) = fields.next() else {
             continue;
@@ -339,8 +365,16 @@ fn execute(
         show_study(doc, false, arg)?;
         return Ok(result);
     }
+    let (load_kind, arguments) = if id == "SimThermalLoadsCmd" {
+        arg.split_once(' ')
+            .filter(|(key, _)| key.chars().all(char::is_alphabetic))
+            .unwrap_or(("temperature", arg))
+    } else {
+        ("", arg)
+    };
     let values = || {
-        arg.split_whitespace()
+        arguments
+            .split_whitespace()
             .map(|v| {
                 v.parse::<f64>()
                     .ok()
@@ -499,14 +533,35 @@ fn execute(
                     let refs = entities(tables, &picked)?;
                     sim.edit_active_case(|case, reg| {
                         let loads = case.loads_mut();
-                        let input = match (id, nums.as_slice()) {
-                            ("SimThermalLoadsCmd", [c]) => {
+                        let input = match (id, load_kind, nums.as_slice()) {
+                            ("SimThermalLoadsCmd", "convection", [coefficient, ambient]) => loads
+                                .create_thermal_convection_load_input(
+                                    refs,
+                                    *coefficient,
+                                    ambient + 273.15,
+                                ),
+                            // Internal power is kg cm²/s³. The area factors cancel
+                            // for W/m², and W/m³ needs an extra factor of 0.01.
+                            ("SimThermalLoadsCmd", "power", [watts]) => loads
+                                .create_thermal_internal_heat_load_input(refs, watts * 1e4, false),
+                            ("SimThermalLoadsCmd", "volume", [density]) => loads
+                                .create_thermal_internal_heat_load_input(
+                                    refs,
+                                    density * 0.01,
+                                    true,
+                                ),
+                            ("SimThermalLoadsCmd", "surface", [watts]) => loads
+                                .create_thermal_surface_heat_load_input(refs, watts * 1e4, false),
+                            ("SimThermalLoadsCmd", "flux", [flux]) => {
+                                loads.create_thermal_surface_heat_load_input(refs, *flux, true)
+                            }
+                            ("SimThermalLoadsCmd", "temperature", [c]) => {
                                 loads.create_applied_temperature_load_input(refs, c + 273.15)
                             }
-                            ("SimLoadsCommand", [p]) => {
+                            ("SimLoadsCommand", _, [p]) => {
                                 loads.create_pressure_load_input(refs, p * 10000.)
                             }
-                            ("SimLoadsCommand", [_, _, _]) => loads.create_force_load_input(
+                            ("SimLoadsCommand", _, [_, _, _]) => loads.create_force_load_input(
                                 refs,
                                 VectorDefinition::create_by_vector(vector(100.)?)
                                     .ok_or_else(|| bad("invalid force"))?,
@@ -772,10 +827,32 @@ impl Shell {
                         ui.radio_value(&mut input.index, k, *title);
                     }
                     ui.radio_value(&mut input.index, TYPES.len(), TRANSIENT);
+                } else if cmd == "SimThermalLoadsCmd" {
+                    egui::ComboBox::from_id_salt(cmd)
+                        .selected_text(HEAT_LOADS[input.index].1)
+                        .show_ui(ui, |ui| {
+                            for (i, (_, name, _)) in HEAT_LOADS.iter().enumerate() {
+                                ui.selectable_value(&mut input.index, i, *name);
+                            }
+                        });
+                    ui.add(
+                        egui::DragValue::new(&mut input.values[0])
+                            .speed(0.1)
+                            .suffix(format!(" {}", HEAT_LOADS[input.index].2)),
+                    );
+                    if input.index == 1 {
+                        ui.horizontal(|ui| {
+                            ui.label("Ambient temperature");
+                            ui.add(
+                                egui::DragValue::new(&mut input.values[1])
+                                    .speed(0.1)
+                                    .suffix(" °C"),
+                            );
+                        });
+                    }
                 } else {
                     let units = match cmd {
                         "SimGravityCommand" => "m/s²",
-                        "SimThermalLoadsCmd" => "°C",
                         _ => {
                             ui.horizontal(|ui| {
                                 ui.radio_value(&mut input.index, 0, "Force");
@@ -823,7 +900,8 @@ impl Shell {
                 "SimCreateSimCaseCommand" => {
                     TYPES.get(input.index).map_or(TRANSIENT, |t| t.1).to_owned()
                 }
-                "SimThermalLoadsCmd" => x.to_string(),
+                "SimThermalLoadsCmd" if input.index == 1 => format!("convection {x} {y}"),
+                "SimThermalLoadsCmd" => format!("{} {x}", HEAT_LOADS[input.index].0),
                 "SimLoadsCommand" if input.index == 1 => x.to_string(),
                 _ => format!("{x} {y} {z}"),
             };
@@ -845,6 +923,102 @@ mod tests {
         geometry::{PrimitiveShape, SketchPlane},
     };
     use cw_simulation::StudyTypes;
+
+    #[test]
+    fn transient_study_heats_a_selected_body_and_reports_the_requested_times() {
+        use crate::{
+            app::Application,
+            selection::{EntityRef, Selection},
+            shell::Shell,
+        };
+        let mut shell = Shell::new(Application::start(None));
+        let doc = shell.app.documents.active_mut().unwrap();
+        doc.design_mut()
+            .add_primitive(
+                PrimitiveShape::Box,
+                SketchPlane::XY,
+                &["2 cm", "1 cm", "1 cm"],
+                3,
+            )
+            .unwrap();
+
+        execute(doc, "SimCreateSimCaseCommand", TRANSIENT, None).unwrap();
+        let mut time = TimeSettings::default();
+        time.set_output_interval_type(OutputIntervalType::TotalNumber);
+        time.set_output_count(2);
+        time.set_end_time(4.);
+        time.set_initial_temperature(300.);
+        execute(doc, "SimCasePropertiesCmd", "0 mm 5", Some(&time)).unwrap();
+        let doc = shell.app.documents.active_mut().unwrap();
+        doc.selection.add(Selection::new(
+            EntityRef::new("SolidBodies", crate::select_tools::body_id(0)),
+            None,
+        ));
+        shell.run_command(
+            "SimOverrideMaterialCommand",
+            "Aluminum",
+            &mut crate::shell::DesktopPrompter,
+        );
+        let mesh = shell.body_meshes();
+        let pick = |min: bool| {
+            let face = mesh
+                .faces
+                .iter()
+                .filter_map(|f| f.plane.map(|(p, n)| (f.face, p, n)))
+                .find(|(_, _, n)| if min { n.x < -0.99 } else { n.x > 0.99 })
+                .unwrap();
+            Selection::new(
+                EntityRef::new("Faces", format!("face:0:{}", face.0)),
+                Some([face.1.x, face.1.y, face.1.z]),
+            )
+        };
+
+        let doc = shell.app.documents.active_mut().unwrap();
+        doc.selection.clear();
+        doc.selection.add(Selection::new(
+            EntityRef::new("SolidBodies", crate::select_tools::body_id(0)),
+            None,
+        ));
+        execute(doc, "SimThermalLoadsCmd", "power 1", None).unwrap();
+        doc.selection.clear();
+        doc.selection.add(pick(true));
+        execute(doc, "SimThermalLoadsCmd", "convection 25 15", None).unwrap();
+        doc.selection.clear();
+        doc.selection.add(pick(false));
+        execute(doc, "SimThermalLoadsCmd", "65", None).unwrap();
+        doc.selection.clear();
+        execute(doc, "SimSolveCmd", "", None).unwrap();
+        let study = study_of(doc.simulations().unwrap()).unwrap();
+        assert_eq!(study.thermal_transient_settings(), Some(&time));
+        let db = study.mesh_db();
+        let samples: Vec<_> = db
+            .fields()
+            .iter()
+            .filter(|f| f.name.ends_with(": Temperature"))
+            .collect();
+        assert_eq!(samples.len(), 2);
+        assert!(samples[0].name.contains("@ 2 s"));
+        assert!(samples[1].name.contains("@ 4 s"));
+        let field = samples[1].name.clone();
+        show_study(doc, false, &field).unwrap();
+        assert!(
+            doc.simulation
+                .plot
+                .as_ref()
+                .is_some_and(|p| !p.colors.is_empty())
+        );
+        time.set_output_count(0);
+        assert!(execute(doc, "SimCasePropertiesCmd", "0 mm 3", Some(&time)).is_err());
+        let kept = study_of(doc.simulations().unwrap()).unwrap();
+        assert_eq!(
+            kept.settings()
+                .mesh_settings()
+                .unwrap()
+                .absolute_element_size(),
+            0.5
+        );
+        assert_eq!(kept.mesh_db().fields().len(), 6);
+    }
 
     #[test]
     fn selected_faces_drive_local_meshing_and_a_pressure_solve() {
