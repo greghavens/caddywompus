@@ -884,6 +884,11 @@ fn common() -> Vec<MemberDef> {
             })
         }),
         method("deleteMe", vec![], "bool", |o, _| {
+            // Native gravity belongs to the case and refuses deletion.
+            // Preserve the displayed plot and document save point on refusal.
+            if bound(o)?.class == GRAVITY {
+                return query(o, |_, _| Ok(ApiValue::Bool(false)));
+            }
             update(o, |c, b, _| {
                 let i = b.slot.ok_or_else(stale)?;
                 match b.group {

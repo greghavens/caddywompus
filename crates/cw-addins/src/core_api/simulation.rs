@@ -741,7 +741,7 @@ fn case_class() -> ClassDef {
         }),
         method("clone", vec![], "cw.sim.LoadCase", |o, _| {
             let h = handle(o)?;
-            change_case(o, Change::Inputs, |c, _, i, _| {
+            change_case(o, Change::Inputs, |c, i, _, _| {
                 Ok(value(
                     h.0,
                     Case(h.1.study_id(), cw_simulation::LoadCases::clone(c, i)?.id()),

@@ -258,8 +258,10 @@ impl Simulations {
             .ok_or_else(|| bad("select a load case"))?;
         let mut next = case.clone();
         let result = edit(&mut next, registry)?;
-        *case = next;
-        invalidate(study);
+        if *case != next {
+            *case = next;
+            invalidate(study);
+        }
         Ok(result)
     }
 

@@ -963,6 +963,12 @@ mod tests {
             let cases = get(&study, "loadCases");
             let second = call(&cases, "item", &[V::Int(1)]);
             schema.set(&second, "isVisible", V::Bool(false)).unwrap();
+            let gravity = call(&get(&second, "loads"), "item", &[V::Int(0)]);
+            assert_eq!(
+                schema.call(&gravity, "deleteMe", &[]).unwrap(),
+                V::Bool(false)
+            );
+            assert_eq!(schema.get(&study, "resultState").unwrap(), V::Int(2));
         });
         assert!(docs.active().unwrap().simulation.has_plot());
         lend_active(&slot, &mut docs, |_| {
@@ -1003,16 +1009,40 @@ mod tests {
             let b = call(&get(&study, "localMeshControls"), "item", &[V::Int(0)]);
             assert!(schema.set(&b, "meshSize", V::Float(-1.)).is_err());
             assert_eq!(schema.get(&study, "resultState").unwrap(), V::Int(2));
-            let cases = get(&study, "loadCases");
-            let original = call(&cases, "item", &[V::Int(0)]);
-            schema
-                .set(&original, "isSuppressed", V::Bool(false))
-                .unwrap();
-            assert_eq!(schema.get(&study, "resultState").unwrap(), V::Int(3));
-            assert!(schema.call(&study, "showResults", &[]).is_err());
             schema.set(&b, "isSuppressed", V::Bool(true)).unwrap();
             assert_eq!(schema.get(&study, "resultState").unwrap(), V::Int(3));
         });
+        // Reload the same solved revision for each independent case operation.
+        for action in ["isSuppressed", "add", "clone", "deleteMe"] {
+            docs.active_mut().unwrap().simulation = Default::default();
+            lend_active(&slot, &mut docs, |_| {
+                assert_eq!(schema.get(&study, "resultState").unwrap(), V::Int(2));
+                let cases = get(&study, "loadCases");
+                let original = call(&cases, "item", &[V::Int(0)]);
+                let second = call(&cases, "item", &[V::Int(1)]);
+                match action {
+                    "isSuppressed" => schema.set(&original, action, V::Bool(false)).unwrap(),
+                    "add" => {
+                        call(&cases, action, &[V::Str("Extra".into())]);
+                    }
+                    "clone" => {
+                        call(&second, action, &[]);
+                    }
+                    _ => {
+                        assert_eq!(schema.call(&original, action, &[]).unwrap(), V::Bool(true));
+                        assert_eq!(schema.get(&study, "resultState").unwrap(), V::Int(3));
+                        // The second case now occupies live index zero, raw index one.
+                        let copy = call(&second, "clone", &[]);
+                        assert_eq!(
+                            schema.get(&copy, "name").unwrap(),
+                            V::Str("Reverse (2)".into())
+                        );
+                    }
+                }
+                assert_eq!(schema.get(&study, "resultState").unwrap(), V::Int(3));
+                assert!(schema.call(&study, "showResults", &[]).is_err());
+            });
+        }
         assert_eq!(
             saved
                 .studies()
