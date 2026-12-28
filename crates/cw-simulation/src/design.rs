@@ -133,6 +133,26 @@ impl Simulations {
         view.item(self, index)
     }
 
+    /// Commit an active study setup edit and clear data derived from the old inputs.
+    ///
+    /// # Errors
+    /// Missing study or rejected edit. Rejected edits keep the previous setup.
+    pub fn edit_active_setup<R>(
+        &mut self,
+        edit: impl FnOnce(&mut Study, &EntityRegistry) -> Result<R, SimError>,
+    ) -> Result<R, SimError> {
+        let study = self
+            .studies
+            .iter_mut()
+            .find(|s| !s.is_deleted() && s.is_active())
+            .ok_or_else(|| bad("select a simulation study"))?;
+        let mut next = study.clone();
+        let result = edit(&mut next, &self.registry)?;
+        invalidate(&mut next);
+        *study = next;
+        Ok(result)
+    }
+
     /// Edit the active case with the registry that owns its selections.
     ///
     /// # Errors
@@ -141,21 +161,16 @@ impl Simulations {
         &mut self,
         edit: impl FnOnce(&mut crate::LoadCase, &EntityRegistry) -> Result<R, SimError>,
     ) -> Result<R, SimError> {
-        let study = self
-            .studies
-            .iter_mut()
-            .find(|s| !s.is_deleted() && s.is_active())
-            .ok_or_else(|| bad("select a simulation study"))?;
-        let cases = study.load_cases_mut();
-        let active = cases.active_state().active_id();
-        let case = cases
-            .items_mut()
-            .iter_mut()
-            .find(|c| c.id() == active)
-            .ok_or_else(|| bad("select a load case"))?;
-        let result = edit(case, &self.registry)?;
-        invalidate(study);
-        Ok(result)
+        self.edit_active_setup(|study, registry| {
+            let cases = study.load_cases_mut();
+            let active = cases.active_state().active_id();
+            let case = cases
+                .items_mut()
+                .iter_mut()
+                .find(|c| c.id() == active)
+                .ok_or_else(|| bad("select a load case"))?;
+            edit(case, registry)
+        })
     }
 
     /// Refresh the active study's readiness diagnostics.
@@ -267,6 +282,15 @@ mod tests {
         let task = view.solve_locally(&mut reopened, idx).unwrap();
         assert!(task.is_succeeded(), "{}", task.errors());
         let study = view.item(&reopened, idx).unwrap();
+        assert!(!study.mesh_db().fields().is_empty());
+        let before = study.name();
+        let rejected = reopened.edit_active_setup(|s, _| {
+            s.set_name("Temporary")?;
+            Err::<(), _>(bad("cancelled edit"))
+        });
+        assert!(rejected.is_err());
+        let study = view.item(&reopened, idx).unwrap();
+        assert_eq!(study.name(), before);
         assert!(!study.mesh_db().fields().is_empty());
         let bytes = crate::persist::save_product(&reopened).unwrap();
         let mut copy = crate::persist::load_product(&bytes).unwrap();
