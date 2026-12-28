@@ -401,6 +401,11 @@ fn scale_field_ui(
     (out, response.rect)
 }
 impl Paper {
+    /// Drops the cached sheet picture, so the sheet is drawn again from the drawing.
+    pub(super) fn redraw(&mut self) {
+        self.cache = None;
+    }
+
     pub(super) fn after_history(&mut self, drawing: &Drawing, previous: SheetId) {
         let sheet = drawing.active_sheet();
         if sheet != previous {
@@ -2015,6 +2020,35 @@ mod tests {
             .drawing
             .as_mut()
             .unwrap()
+    }
+
+    #[test]
+    fn binding_a_drawing_draws_its_sheet_again() {
+        use cw_drawing::enums::ViewTypes;
+        let mut app = box_drawing();
+        let p = product(&mut app);
+        let base = view_of(p, ViewTypes::Base);
+        p.begin_view_edit(base).unwrap();
+        p.set_edited_style(Style::ShadedVisibleEdges).unwrap();
+        p.finish_view_edit();
+        let model = p.drawing.model_reference().unwrap().model.clone();
+        // as reopened with its design closed: no binding, and the sheet already drawn
+        let bytes = p
+            .drawing
+            .to_bytes(cw_drawing::persistence::FileKind::Drawing)
+            .unwrap();
+        p.drawing = Drawing::from_bytes(&bytes).unwrap().0;
+        let sheet = p.drawing.active_sheet();
+        p.paper.cache = Some((
+            sheet,
+            p.revision,
+            p.paper.preview,
+            p.drawing.render_sheet(sheet).unwrap(),
+        ));
+        // the design opens: binding restores nothing visible until the sheet is drawn again
+        p.bind(&model);
+        assert!(p.drawing.model_reference().is_some());
+        assert!(p.paper.cache.is_none());
     }
 
     #[test]
