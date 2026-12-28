@@ -209,7 +209,7 @@ fn affine_revolution(surface: &Surface, matrix: &Matrix4) -> Result<Surface, BRe
         &knots[..]
     };
     let weight = |i: usize| {
-        if i % 2 == 0 {
+        if i.is_multiple_of(2) {
             1.
         } else {
             std::f64::consts::FRAC_1_SQRT_2
