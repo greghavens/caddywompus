@@ -50,13 +50,14 @@ fn placed_solids(
     }
     let solids = design.solid_bodies();
     let keys = design.solid_body_keys();
+    let sources = design.evaluated_solid_sources();
     let owners = design.solid_body_components();
     // A fallback ordinal alone would transfer a study to the next solid
     // after deletion. Give coincident copies a new group if their count changes.
     let mut counts = BTreeMap::new();
     let mut fallback = BTreeMap::new();
     for (n, shape) in solids.iter().enumerate() {
-        if keys.contains_key(&n) {
+        if keys.contains_key(&n) || sources.contains_key(&n) {
             continue;
         }
         if let Some(owner) = owners.get(n) {
@@ -78,6 +79,11 @@ fn placed_solids(
             (
                 format!("{}-{}", k.source(), k.ordinal()),
                 design.body_material(k).map_err(fail)?,
+            )
+        } else if let Some(&(feature, ordinal)) = sources.get(&n) {
+            (
+                format!("{feature}-{ordinal}"),
+                design.component_material(*component).map_err(fail)?,
             )
         } else {
             let (key, copy) = fallback[&n];
@@ -108,10 +114,9 @@ fn placed_solids(
                     body,
                     material: material.clone(),
                 },
-                fallback
-                    .get(&n)
-                    .filter(|(key, _)| counts[key] == 1)
-                    .map(|_| format!("{indices:?}/solid-{n}")),
+                (!keys.contains_key(&n)
+                    && fallback.get(&n).is_none_or(|(key, _)| counts[key] == 1))
+                .then(|| format!("{indices:?}/solid-{n}")),
             ));
         }
     }

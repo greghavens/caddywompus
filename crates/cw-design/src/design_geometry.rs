@@ -91,6 +91,7 @@ pub(crate) struct BuiltSolids {
     bodies: std::rc::Rc<Vec<BRepBody>>,
     owners: std::rc::Rc<Vec<u64>>,
     pub changes: std::rc::Rc<crate::geometry::BodyChanges>,
+    sources: std::rc::Rc<BTreeMap<usize, (u64, u32)>>,
 }
 type CachedBodies = (u64, u64, BuiltSolids);
 
@@ -2120,6 +2121,14 @@ impl Design {
         overrides
     }
 
+    /// Creating feature and output ordinal for each evaluated solid. These
+    /// also cover geometry without a scriptable history body, for example
+    /// while a sibling feature failed to build. They are not body handles.
+    #[must_use]
+    pub fn evaluated_solid_sources(&self) -> std::rc::Rc<BTreeMap<usize, (u64, u32)>> {
+        self.state.built_solids().sources
+    }
+
     /// Indices in solid_bodies that can be matched to native history bodies.
     pub fn solid_body_keys(&self) -> BTreeMap<usize, crate::types::BodyKey> {
         let mut matched = BTreeMap::new();
@@ -2268,12 +2277,20 @@ impl crate::state::State {
     }
 
     pub(crate) fn frozen_solids(&self) -> BTreeMap<u64, Vec<BRepBody>> {
+        self.frozen_outputs(&mut BTreeMap::new())
+    }
+
+    fn frozen_outputs(
+        &self,
+        sources: &mut BTreeMap<u64, Vec<(u64, u32)>>,
+    ) -> BTreeMap<u64, Vec<BRepBody>> {
         let mut result = BTreeMap::<u64, Vec<_>>::new();
         let mut append = |key, owner| {
             if let Some(shape) = self.frozen.get(&key)
                 && self.component_live(owner)
             {
                 result.entry(owner).or_default().push(shape.clone());
+                sources.entry(owner).or_default().push(key);
             }
         };
         if self.parametric() {
@@ -2371,7 +2388,15 @@ impl crate::state::State {
             .copied()
             .filter(|c| state.component_live(*c))
             .collect();
-        let mut frozen = self.frozen_solids();
+        let mut base_sources = BTreeMap::new();
+        let mut frozen = self.frozen_outputs(&mut base_sources);
+        for b in &self.derived_bodies {
+            base_sources
+                .entry(b.component)
+                .or_default()
+                .push((b.source, b.ordinal));
+        }
+        let mut sources = BTreeMap::new();
         for c in frozen.keys() {
             if !components.contains(c) {
                 components.push(*c)
@@ -2399,7 +2424,9 @@ impl crate::state::State {
                     .map(|s| s.build())
                     .unwrap_or_default(),
             );
-            for b in build_bodies(
+            let mut ids = base_sources.remove(&c).unwrap_or_default();
+            let mut reliable = ids.len() == base.len();
+            let built = build_bodies(
                 base,
                 &features,
                 &imported,
@@ -2407,7 +2434,41 @@ impl crate::state::State {
                 &|_, refs| state.path_segments(refs),
                 &|_, k, points| state.drill_locations(k, points),
                 &mut changes,
-            ) {
+            );
+            // Follow the actual kernel slots even if a failed feature has
+            // left history and geometry with different body counts.
+            for f in &features {
+                let mut ordinal = 0;
+                for edit in changes.get(&f.index).into_iter().flatten() {
+                    use crate::geometry::BodyChange;
+                    match *edit {
+                        BodyChange::Insert(slot) | BodyChange::Instance(slot, _)
+                            if slot <= ids.len() =>
+                        {
+                            let output = if let BodyChange::Instance(_, i) = *edit {
+                                i
+                            } else {
+                                ordinal
+                            };
+                            ids.insert(slot, (f.index, output));
+                            ordinal += 1;
+                        }
+                        BodyChange::Remove(slot) if slot < ids.len() => {
+                            ids.remove(slot);
+                        }
+                        BodyChange::Modify(_) | BodyChange::BossPoint(..) => {}
+                        _ => reliable = false,
+                    }
+                }
+            }
+            if reliable && ids.len() == built.len() {
+                sources.extend(
+                    ids.into_iter()
+                        .enumerate()
+                        .map(|(i, id)| (all.len() + i, id)),
+                );
+            }
+            for b in built {
                 all.push(b);
                 owners.push(c);
             }
@@ -2416,6 +2477,7 @@ impl crate::state::State {
             bodies: all.into(),
             owners: owners.into(),
             changes: changes.into(),
+            sources: sources.into(),
         };
         BODIES.with(|cache| {
             let mut cache = cache.borrow_mut();
@@ -2647,6 +2709,10 @@ mod imported_body_tests {
         d.suppress_pattern_elements(circle, &[1, 2])?;
         assert_eq!(d.feature_bodies(circle)?, [copies[1]]);
         assert_eq!(d.solid_body_keys().get(&1), Some(&copies[1]));
+        assert_eq!(
+            d.evaluated_solid_sources().get(&1),
+            Some(&(copies[1].source(), copies[1].ordinal()))
+        );
         d.undo()?;
         assert_eq!(d.feature_bodies(circle)?, copies);
         let grid = d.pattern_bodies(
