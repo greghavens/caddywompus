@@ -312,6 +312,16 @@ impl Application {
                 .documents
                 .active_id()
                 .ok_or_else(|| AppError::bad_call("no document is open"))?;
+            if self
+                .documents
+                .active()
+                .is_some_and(|doc| doc.drawing.is_some())
+                != (id == crate::chrome::DRAWING_WORKSPACE)
+            {
+                return Err(AppError::bad_call(
+                    "activate a document of the requested workspace",
+                ));
+            }
             self.layout.activate_workspace(id, &|_| true)?;
             self.documents.set_workspace(doc, id);
             Ok(true)
@@ -338,6 +348,23 @@ impl Application {
     /// The design layer's error when the backup cannot be read.
     pub fn recover(&mut self, entry: &crate::recovery::RecoveryEntry) -> AppResult<DocId> {
         api(|| {
+            if crate::drafting::native(&entry.file) {
+                let (drawing, _) = cw_drawing::drawing::Drawing::open(&entry.file)?;
+                let mut product = crate::drafting::Product::new(drawing, None, None);
+                product.path = entry
+                    .original
+                    .as_ref()
+                    .filter(|p| {
+                        p.is_file() && !self.documents.iter().any(|d| d.path() == Some(p.as_path()))
+                    })
+                    .cloned();
+                let id = self.documents.add_drawing(product, &entry.name);
+                if let Some(tab) = self.documents.get_mut(id) {
+                    tab.recovered = true;
+                }
+                self.sync_workspace();
+                return Ok(id);
+            }
             let mut doc = crate::recovery::Recovery::load(entry)?;
             // A recovered copy of a file opens on that file, so saving it writes a new
             // version there; a file that is gone or already open leaves it unsaved.

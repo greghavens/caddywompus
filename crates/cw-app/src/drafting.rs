@@ -198,6 +198,45 @@ pub(super) fn native(path: &Path) -> bool {
 }
 
 impl Application {
+    /// Refresh sheet geometry from the open design associated with this drawing.
+    ///
+    /// # Errors
+    /// Missing design, no change, or a projection failure.
+    pub fn update_drawing(&mut self) -> AppResult<()> {
+        let product = self
+            .documents
+            .active()
+            .and_then(|tab| tab.drawing.as_deref())
+            .ok_or_else(|| AppError::bad_call("open a drawing first"))?;
+        let source = product
+            .source
+            .or_else(|| {
+                let name = &product.drawing.stored_model()?.0;
+                let mut candidates = self
+                    .documents
+                    .iter()
+                    .filter(|d| d.drawing.is_none() && d.name() == name);
+                let id = candidates.next()?.id();
+                candidates.next().is_none().then_some(id)
+            })
+            .ok_or_else(|| AppError::bad_call("open the source design first"))?;
+        let doc = self
+            .documents
+            .get(source)
+            .ok_or_else(|| AppError::bad_call("the source design is closed"))?;
+        let model = snapshot(doc)?;
+        let target = self
+            .documents
+            .active_mut()
+            .and_then(|d| d.drawing.as_mut())
+            .ok_or_else(|| AppError::bad_call("open the drawing first"))?;
+        target.source = Some(source);
+        target.edit("Get latest", |drawing| {
+            drawing.rebind_model_reference(model);
+            drawing.update_all_references()
+        })
+    }
+
     /// Create a drawing of the active design at the current timeline position.
     ///
     /// # Errors
@@ -281,5 +320,65 @@ mod tests {
         assert_eq!(sheet.sheet(paper).unwrap().name(), "Side");
         assert!(sheet.view_count(paper).unwrap() >= 2);
         assert!(sheet.stored_model().is_some());
+        let backup = crate::recovery::RecoveryEntry {
+            file: file.clone(),
+            name: "Detail".into(),
+            original: None,
+            saved: std::time::SystemTime::now(),
+        };
+        let recovered = second.recover(&backup).unwrap();
+        let tab = second.documents.get(recovered).unwrap();
+        assert!(tab.recovered && tab.is_modified() && !tab.is_saved());
+        assert_eq!(tab.drawing().unwrap().sheet(paper).unwrap().name(), "Side");
+    }
+
+    #[test]
+    fn refresh_projects_source_changes_and_history_restores_the_old_snapshot() {
+        let mut app = Application::start(None);
+        let source = app.documents.active_id().unwrap();
+        app.documents
+            .active_mut()
+            .unwrap()
+            .design_mut()
+            .add_primitive(
+                PrimitiveShape::Box,
+                SketchPlane::XY,
+                &["20 mm", "15 mm", "10 mm"],
+                3,
+            )
+            .unwrap();
+        app.drawing_from_design().unwrap();
+        let first = app
+            .documents
+            .active()
+            .unwrap()
+            .drawing()
+            .unwrap()
+            .active_sheet();
+        let picture = |a: &Application| {
+            a.documents
+                .active()
+                .unwrap()
+                .drawing()
+                .unwrap()
+                .render_sheet(first)
+                .unwrap()
+        };
+        let original = picture(&app);
+        app.documents
+            .get_mut(source)
+            .unwrap()
+            .design_mut()
+            .add_primitive(
+                PrimitiveShape::Box,
+                SketchPlane::XY,
+                &["50 mm", "42 mm", "10 mm"],
+                3,
+            )
+            .unwrap();
+        app.update_drawing().unwrap();
+        assert_ne!(picture(&app), original);
+        assert!(app.undo().unwrap());
+        assert_eq!(picture(&app), original);
     }
 }

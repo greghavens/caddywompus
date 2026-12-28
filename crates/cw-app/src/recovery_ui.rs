@@ -120,6 +120,18 @@ impl Shell {
         };
         let mut failed = Vec::new();
         for d in self.app.documents.iter().filter(|d| d.is_modified()) {
+            if let Some(sheet) = d.drawing() {
+                let ok = sheet
+                    .to_bytes(cw_drawing::persistence::FileKind::Drawing)
+                    .is_ok_and(|bytes| {
+                        rec.backup_bytes(&backup_key(d.id()), d.name(), d.path(), "f2d", &bytes)
+                            .is_ok()
+                    });
+                if !ok {
+                    failed.push(d.name().to_owned());
+                }
+                continue;
+            }
             if !d
                 .manufacturing_data()
                 .and_then(|m| d.simulation_data().map(|s| (m, s)))
@@ -127,7 +139,7 @@ impl Shell {
                     rec.backup_product(
                         &backup_key(d.id()),
                         d.name(),
-                        d.doc.path(),
+                        d.path(),
                         d.design(),
                         product.as_deref(),
                         studies.as_deref(),
@@ -164,7 +176,7 @@ impl Shell {
                 self.app
                     .documents
                     .iter()
-                    .find(|d| d.doc.path() == Some(path))
+                    .find(|d| d.path() == Some(path))
                     .map(crate::documents::OpenDocument::id)
             });
             if let Some(doc) = open {

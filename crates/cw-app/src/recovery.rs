@@ -139,8 +139,19 @@ impl Recovery {
     ) -> io::Result<()> {
         let bytes = cw_design::document::export_product_bytes(design, manufacturing, simulation)
             .map_err(|e| io::Error::other(e.to_string()))?;
-        let archive = self.archive(key);
-        let staged = archive.with_extension("f3d.part");
+        self.backup_bytes(key, name, original, "f3d", &bytes)
+    }
+
+    pub(crate) fn backup_bytes(
+        &mut self,
+        key: &str,
+        name: &str,
+        original: Option<&Path>,
+        extension: &str,
+        bytes: &[u8],
+    ) -> io::Result<()> {
+        let archive = self.archive(key).with_extension(extension);
+        let staged = archive.with_extension("part");
         std::fs::write(&staged, bytes)?;
         std::fs::rename(&staged, &archive)?;
         let original = original.map_or_else(String::new, |p| p.to_string_lossy().into_owned());
@@ -168,6 +179,7 @@ impl Recovery {
         if self.backed_up.remove(key) {
             let archive = self.archive(key);
             let _ = std::fs::remove_file(archive.with_extension(RECORD_EXT));
+            let _ = std::fs::remove_file(archive.with_extension("f2d"));
             let _ = std::fs::remove_file(archive);
         }
     }
@@ -203,7 +215,7 @@ impl Recovery {
             };
             let mut any = false;
             for f in files.filter_map(Result::ok).map(|e| e.path()) {
-                if f.extension().is_none_or(|e| e != "f3d") {
+                if f.extension().is_none_or(|e| e != "f3d" && e != "f2d") {
                     continue;
                 }
                 let Ok(text) = std::fs::read_to_string(f.with_extension(RECORD_EXT)) else {

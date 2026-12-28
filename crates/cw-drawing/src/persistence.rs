@@ -176,9 +176,12 @@ impl Drawing {
     /// design's revision differs from the saved one,
     /// [`update_all_references`](Self::update_all_references) recomputes them.
     pub fn rebind_model_reference(&mut self, model: ModelRef) {
-        let (configuration, revision) = match &self.stored_model {
-            Some((_, c, r)) => (c.clone(), *r),
-            None => (None, model.revision()),
+        let (configuration, revision) = if let Some(current) = &self.reference {
+            (current.configuration.clone(), current.revision)
+        } else if let Some((_, c, r)) = &self.stored_model {
+            (c.clone(), *r)
+        } else {
+            (None, model.revision())
         };
         self.reference = Some(ModelReference {
             model,
