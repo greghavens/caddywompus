@@ -443,17 +443,18 @@ fn execute(doc: &mut OpenDocument, id: &str, arg: &str) -> AppResult<String> {
                 studies.activate(sim, target)?;
                 let mesh = settings.mesh_settings()?;
                 let v = next.mesh_settings()?;
-                if mesh.element_size_determination_type() != v.element_size_determination_type()
+                let changed = mesh.element_size_determination_type()
+                    != v.element_size_determination_type()
                     || mesh.model_based_element_size() != v.model_based_element_size()
-                    || mesh.absolute_element_size() != v.absolute_element_size()
-                {
-                    if let Err(e) = sim.edit_active_setup(|config, _, _| {
+                    || mesh.absolute_element_size() != v.absolute_element_size();
+                if changed
+                    && let Err(err) = sim.edit_active_setup(|config, _, _| {
                         *config = next;
                         Ok(())
-                    }) {
-                        studies.activate(sim, index)?;
-                        return Err(e);
-                    }
+                    })
+                {
+                    studies.activate(sim, index)?;
+                    return Err(err);
                 }
             }
             "SimOverrideMaterialCommand" => {
