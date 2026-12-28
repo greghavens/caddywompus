@@ -342,6 +342,9 @@ impl Drawing {
                     e.geometry = e.geometry.translated(delta);
                     e.curve = e.curve.placed(&by);
                 }
+                if let Some(image) = &mut v.shade {
+                    *image = image.placed(&by);
+                }
                 for (a, b) in &mut v.axis_lines {
                     *a += delta;
                     *b += delta;
