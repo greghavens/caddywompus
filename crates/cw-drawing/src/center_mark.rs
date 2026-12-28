@@ -238,7 +238,8 @@ impl Drawing {
 
     /// Replaces a view's automatic center marks with those its options ask for: one per
     /// visible end-on circle of a qualifying kind; of concentric circles (a counterbore, a
-    /// stepped boss) only the largest is marked.
+    /// stepped boss) only the largest is marked. Hand-placed marks are moved to their
+    /// curve's current centre and radius.
     pub(crate) fn refresh_automatic_center_marks(&mut self, view: ViewId) -> DrawingResult<()> {
         let sheet = self.view_sheet(view)?;
         let v = self.view(view)?;
@@ -275,8 +276,29 @@ impl Drawing {
             .into_iter()
             .map(|(r, c, rad, _)| (r, c, rad))
             .collect();
+        // a hand-placed mark follows the curve it is attached to, wherever and at whatever
+        // size the view draws that curve now
+        let attached: Vec<(u64, Point2, f64)> = v
+            .curves
+            .iter()
+            .filter_map(|c| {
+                let center = c.geometry.center()?;
+                Some((c.handle, center, c.geometry.radius().unwrap_or(0.0)))
+            })
+            .collect();
         let ids: Vec<EntityId> = keep.iter().map(|_| EntityId(self.next())).collect();
         let content = &mut self.sheet_mut(sheet)?.content;
+        for m in content
+            .center_marks
+            .iter_mut()
+            .filter(|m| !m.automatic && m.curve.view == view)
+        {
+            if let Some((_, center, radius)) = attached.iter().find(|(h, ..)| *h == m.curve.handle)
+            {
+                m.center = *center;
+                m.radius = *radius;
+            }
+        }
         content
             .center_marks
             .retain(|m| !(m.automatic && m.curve.view == view));
@@ -356,6 +378,85 @@ mod tests {
                 .message()
                 .contains("not valid")
         );
+    }
+
+    #[test]
+    fn a_hand_placed_mark_follows_its_circle_through_a_scale_change() {
+        // two pins side by side, so a circle sits away from the view's center
+        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        let pin = |x: f64| {
+            TemporaryBRepManager::get()
+                .create_cylinder_or_cone(
+                    Point3::new(x, 0.0, 0.0),
+                    1.0,
+                    Point3::new(x, 0.0, 2.0),
+                    1.0,
+                )
+                .unwrap()
+        };
+        let model = StaticModel::new("Pins")
+            .with_body(ModelBody::new("A", "Pins", pin(0.0)))
+            .with_body(ModelBody::new("B", "Pins", pin(4.0)))
+            .into_ref();
+        d.set_model_reference(model, None);
+        let mut input = d.create_base_view_input();
+        input.placement_point = Some(DrawingPoint::create(Point2::new(100.0, 100.0)));
+        input.view_parameters.set_scale_value(1.0).unwrap();
+        input
+            .view_parameters
+            .set_orientation(ViewOrientationTypes::Front)
+            .unwrap();
+        let sheet = d.active_sheet();
+        let v = d.add_base_view(sheet, &input).unwrap();
+        let circle = *d
+            .view_curves(v)
+            .unwrap()
+            .iter()
+            .filter(|c| d.curve_type(**c).unwrap() == ViewCurveTypes::Circle)
+            .max_by(|a, b| {
+                let x = |c: &CurveRef| d.curve_center_point(*c).unwrap().unwrap().coordinate().x;
+                x(a).total_cmp(&x(b))
+            })
+            .unwrap();
+        let m = d.add_center_mark(sheet, circle).unwrap();
+        let check = |d: &Drawing| {
+            let mark = d
+                .sheet(sheet)
+                .unwrap()
+                .content
+                .center_marks
+                .iter()
+                .find(|x| x.id == m)
+                .cloned()
+                .unwrap();
+            let g = &d
+                .view(v)
+                .unwrap()
+                .curves
+                .iter()
+                .find(|c| c.handle == circle.handle)
+                .unwrap()
+                .geometry;
+            assert!(mark.center.distance_to(g.center().unwrap()) < 1e-9);
+            assert!((mark.radius - g.radius().unwrap()).abs() < 1e-9);
+        };
+        check(&d);
+        let before = d.center_mark_center_point(m).unwrap().coordinate();
+        // drawn again from the design
+        assert!(d.set_view_scale_from_editor(v, 2.0, None).unwrap());
+        check(&d);
+        assert!(
+            d.center_mark_center_point(m)
+                .unwrap()
+                .coordinate()
+                .distance_to(before)
+                > 1.0
+        );
+        // and from the geometry as opened, without the design
+        let bytes = d.to_bytes(crate::persistence::FileKind::Drawing).unwrap();
+        let mut back = Drawing::from_bytes(&bytes).unwrap().0;
+        assert!(back.set_view_scale_from_editor(v, 0.5, None).unwrap());
+        check(&back);
     }
 
     #[test]
