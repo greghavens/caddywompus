@@ -1757,12 +1757,11 @@ mod tests {
                         .id();
                     // Reserve the final body ID in an otherwise valid saved
                     // setup. The next new solid cannot acquire a study ID.
-                    let extra = s.registry_mut().add_body();
-                    s.registry_mut().remove_body(extra);
                     let mut setup = persist::save(s);
-                    let offset = 5 + 4 + 4 + 4 + 4; // header, one live body, retired count
-                    assert_eq!(setup[offset..offset + 4], extra.to_le_bytes());
-                    setup[offset..offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+                    let offset = 5 + 4 + 4 + 4; // header, live count, one live ID
+                    assert_eq!(setup[offset..offset + 4], 0u32.to_le_bytes());
+                    setup[offset..offset + 4].copy_from_slice(&1u32.to_le_bytes());
+                    setup.splice(offset + 4..offset + 4, u32::MAX.to_le_bytes());
                     *s = persist::load(&setup)?;
                     Ok(key)
                 })
