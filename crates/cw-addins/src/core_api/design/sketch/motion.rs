@@ -203,7 +203,7 @@ fn parameter(o: &ObjRef, role: &str) -> BindingResult<ApiValue> {
         Ok(ApiValue::None)
     })
 }
-fn get_matrix(d: &Design, k: EntryKey) -> DesignResult<ApiValue> {
+fn get_matrix(d: &mut Design, k: EntryKey) -> DesignResult<ApiValue> {
     let Some(FeatureGeometry::MoveBodies { matrix, .. }) = d.feature_geometry(k)? else {
         return Ok(ApiValue::None);
     };
