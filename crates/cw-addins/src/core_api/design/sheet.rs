@@ -265,7 +265,7 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
             prop("topFace", "cw.fusion.BRepFace", |o| skin(o, true)),
             prop("bottomFace", "cw.fusion.BRepFace", |o| skin(o, false)),
             prop("sideFaces", "cw.fusion.BRepFaces", |o| {
-                Ok(brep::boundary::sides(
+                Ok(brep::boundary::side_faces(
                     &body(o, Role::Blank)?.ok_or_else(invalid)?,
                 ))
             }),
@@ -286,4 +286,126 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
             }),
         ],
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{manifest::ReaderSettings, paths::HostPaths};
+    use cw_design::{geometry::SketchPlane, sheet_metal::SheetSide};
+    use std::{
+        cell::RefCell,
+        sync::{Arc, Mutex},
+    };
+
+    fn handle(v: ApiValue) -> ObjRef {
+        v.as_object().expect("API handle").clone()
+    }
+
+    #[test]
+    #[allow(clippy::arc_with_non_send_sync)]
+    fn scripts_share_design_panels_and_developed_bend_references() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = Rc::new(RefCell::new(ScriptManager::new(
+            HostPaths::under(dir.path()),
+            ReaderSettings::default(),
+            Default::default(),
+        )));
+        let session = HostSession::new(manager, "1");
+        let mut d = Design::new_parametric();
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        d.add_sketch_two_point_rectangle(k, [0., 0.], [10., 6.])
+            .unwrap();
+        let base = d
+            .add_base_flange(k, 0, "2 mm", "2 mm", SheetSide::Positive)
+            .unwrap();
+        let edge = |i: usize| {
+            let bodies = d.solid_bodies();
+            let body = &bodies[0];
+            let edge = body.edge(body.edges()[i]).unwrap();
+            let a = body.vertex(edge.start).unwrap().point;
+            let b = body.vertex(edge.end).unwrap().point;
+            (a.x - b.x).abs() > 9.9
+                && (a.y - 6.).abs() < 1e-6
+                && a.z.abs() < 1e-6
+                && b.z.abs() < 1e-6
+        };
+        let position = (0..d.solid_bodies()[0].edges().len())
+            .find(|&i| edge(i))
+            .unwrap();
+        let bend = d
+            .add_edge_flange(base, &[position], "20 mm", "90 deg", false)
+            .unwrap();
+        let component = handle(value(&d, T::Component(d.active_component())));
+        let original = handle(value(&d, T::Body(d.solid_body_keys()[&0])));
+        let skin = d.solid_bodies()[0].faces()[0];
+        let stationary = brep::boundary::object(&original, true, skin.index());
+        let doc = Arc::new(Mutex::new(cw_design::Document::new(d)));
+        *session.document.borrow_mut() = Some(doc.clone());
+        install_session(session);
+        let schema = core_schema();
+        let get = |o: &ObjRef, name: &str| schema.get(o, name).unwrap();
+        let member = |o: &ObjRef, name: &str| handle(get(o, name));
+        let first = |set: &ObjRef| schema.call(set, "item", &[ApiValue::Int(0)]).unwrap();
+        let create = || {
+            schema.call(
+                &component,
+                "createFlatPattern",
+                std::slice::from_ref(&stationary),
+            )
+        };
+        assert!(get(&original, "isSheetMetal").as_bool());
+        assert!(matches!(get(&component, "flatPattern"), ApiValue::None));
+        let pattern = handle(create().unwrap());
+        assert!(create().is_err());
+        assert!(pattern.same(&member(&component, "flatPattern")));
+        assert!(original.same(&member(&pattern, "foldedBody")));
+        let body = member(&pattern, "flatBody");
+        assert!(!get(&body, "isTemporary").as_bool());
+        assert!(!get(&body, "isSheetMetal").as_bool());
+        let before = get(&body, "volume").as_float();
+        assert!(before > 12.);
+        for name in ["topFace", "bottomFace"] {
+            assert!(member(&member(&pattern, name), "body").same(&body));
+        }
+        let walls = member(&pattern, "sideFaces");
+        assert_eq!(
+            get(&walls, "count").as_int() + 2,
+            get(&member(&body, "faces"), "count").as_int()
+        );
+        assert!(get(&member(&pattern, "extentLinesBody"), "isValid").as_bool());
+        let bends = member(&member(&pattern, "bendLinesBody"), "edges");
+        assert_eq!(get(&bends, "count").as_int(), 2);
+        let line = first(&bends);
+        let info = schema
+            .call(&pattern, "getBendInfo", std::slice::from_ref(&line))
+            .unwrap();
+        let ApiValue::List(info) = info else {
+            panic!("missing bend info")
+        };
+        assert!(info[0].as_bool());
+        assert!((info[2].as_float() - std::f64::consts::FRAC_PI_2).abs() < 1e-6);
+        let wrong = first(&member(&body, "edges"));
+        assert!(schema.call(&pattern, "getBendInfo", &[wrong]).is_err());
+        {
+            let mut doc = doc.lock().unwrap();
+            let design = doc.design_mut();
+            design
+                .set_parameter_expression(design.entry_parameters(bend)[0], "30 mm")
+                .unwrap();
+        }
+        assert!(!body.object().is_valid());
+        assert!(pattern.object().is_valid());
+        assert!(
+            (get(&member(&pattern, "flatBody"), "volume").as_float() - before - 2.).abs() < 1e-5
+        );
+        assert!(schema.call(&pattern, "deleteMe", &[]).unwrap().as_bool());
+        assert!(!pattern.object().is_valid());
+        assert!(matches!(get(&component, "flatPattern"), ApiValue::None));
+        let next = handle(create().unwrap());
+        assert!(!pattern.same(&next));
+        assert!(!pattern.object().is_valid());
+        clear_session();
+        assert!(!next.object().is_valid());
+    }
 }
