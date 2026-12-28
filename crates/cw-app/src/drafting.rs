@@ -862,6 +862,43 @@ mod tests {
     }
 
     #[test]
+    fn updating_a_legacy_drawing_upgrades_its_name_only_reference() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Plate.c3d");
+        let sheet = dir.path().join("Detail.f2d");
+        let mut app = Application::start(None);
+        let source = app.documents.active_id().unwrap();
+        add_box(&mut app, "20 mm");
+        app.save_as(source, &path, "").unwrap();
+        app.drawing_from_design().unwrap();
+        let mut legacy = app.documents.active().unwrap().drawing().unwrap().clone();
+        let model = legacy.model_reference().unwrap().model.clone();
+        legacy.set_model_reference(model, None);
+        legacy.save(&sheet).unwrap();
+        drop(app);
+        let mut app = Application::start(None);
+        let model = app.open(&path).unwrap();
+        add_box(&mut app, "40 mm");
+        let id = app.open(&sheet).unwrap();
+        assert!(
+            app.documents
+                .active()
+                .unwrap()
+                .drawing()
+                .unwrap()
+                .model_source_key()
+                .is_none()
+        );
+        app.update_drawing().unwrap();
+        app.documents.save(id, "").unwrap();
+        let (saved, _) = Drawing::open(&sheet).unwrap();
+        assert_eq!(
+            saved.model_source_key().unwrap().creation_id,
+            app.documents.get(model).unwrap().creation_id()
+        );
+    }
+
+    #[test]
     fn saved_drawing_tracks_a_renamed_source_instead_of_an_unrelated_untitled_design() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Bracket.c3d");
@@ -875,6 +912,12 @@ mod tests {
             .unwrap();
         app.save_as(drawing, &sheet, "").unwrap();
         drop(app);
+        let moved = dir.path().join("Moved");
+        std::fs::create_dir(&moved).unwrap();
+        std::fs::rename(path, moved.join("Bracket.c3d")).unwrap();
+        std::fs::rename(sheet, moved.join("Detail.f2d")).unwrap();
+        let path = moved.join("Bracket.c3d");
+        let sheet = moved.join("Detail.f2d");
 
         let mut app = Application::start(None);
         add_box(&mut app, "80 mm");
