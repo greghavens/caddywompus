@@ -615,10 +615,20 @@ mod tests {
                 *p = rotate(*p);
             }
             let result = fem::solve_static(&mesh, &[elastic], &case).unwrap();
+            for (&(node, axis), &value) in &case.fixed {
+                assert_eq!(
+                    result.displacement[node][axis], value,
+                    "angle {angle} node {node} axis {axis}"
+                );
+            }
             let axial = elastic.youngs_modulus * 1e-5;
             for p in result.point_stress.iter().flatten() {
                 for (v, expected) in p.iter().zip([c * c, s * s, 0., s * c, 0., 0.]) {
-                    assert!((v / axial - expected).abs() < 1e-10);
+                    assert!(
+                        (v / axial - expected).abs() < 1e-10,
+                        "angle {angle} stress {p:?} expected ratio {expected} actual {}",
+                        v / axial
+                    );
                 }
             }
             let buckling =
