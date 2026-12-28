@@ -15,7 +15,7 @@ pub(crate) struct Product {
     state: Option<Box<Simulations>>,
     revision: Option<u64>,
     pub(crate) tables: Vec<(usize, BrepEntities)>,
-    edited: bool,
+    pub(crate) edited: bool,
 }
 
 fn fail(err: impl std::fmt::Display) -> AppError {

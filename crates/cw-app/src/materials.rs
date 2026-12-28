@@ -142,10 +142,8 @@ fn read() -> Libraries {
 /// Convert the assigned isotropic material from catalogue units to kg, cm and s.
 pub(crate) fn simulation_material(name: &str) -> Option<cw_simulation::Material> {
     let meta = libraries().material(name)?;
-    let store = &cw_materials::native::native_catalog()
-        .ok()?
-        .store("advancedphysical")?
-        .store;
+    let catalog = cw_materials::native::native_catalog().ok()?;
+    let store = &catalog.store("advancedphysical")?.store;
     let links = &store
         .asset(&meta.id)?
         .property("physmat_aspects")?
