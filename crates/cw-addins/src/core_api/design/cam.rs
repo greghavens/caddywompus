@@ -134,6 +134,22 @@ fn ids(d: &Design, v: &ApiValue) -> CamResult<Vec<ObjectId>> {
         .collect()
 }
 
+fn model_object(d: &Design, r: &EntityRef) -> DesignResult<Option<ApiValue>> {
+    let root = d.root_component_key();
+    Ok(match r.kind {
+        EntityKind::Component if r.path == "root" => Some(value(d, T::Component(root))),
+        EntityKind::BRepBody => d
+            .solid_body_keys()
+            .values()
+            .find(|k| {
+                r.path
+                    .ends_with(&format!("/body/{}-{}", k.source(), k.ordinal()))
+            })
+            .map(|k| value(d, T::Body(*k))),
+        EntityKind::Occurrence => occurrences::machining_instance(d, &r.path)?,
+        _ => None,
+    })
+}
 fn body_or_component(d: &Design, model: &InMemoryModel, o: &ObjRef) -> CamResult<Vec<EntityRef>> {
     let bad =
         || CamError::bad_call("the setup needs a body, occurrence or component in this design");
@@ -548,19 +564,8 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
                         access(Some(draft.0), |d| {
                             let mut list = vec![];
                             for r in &draft.1.borrow().models {
-                                if r.kind == EntityKind::Component && r.path == "root" {
-                                    list.push(value(d, T::Component(d.root_component_key())));
-                                } else if r.kind == EntityKind::BRepBody {
-                                    for key in d.solid_body_keys().values() {
-                                        if r.path.ends_with(&format!(
-                                            "/body/{}-{}",
-                                            key.source(),
-                                            key.ordinal()
-                                        )) {
-                                            list.push(value(d, T::Body(*key)));
-                                            break;
-                                        }
-                                    }
+                                if let Some(h) = model_object(d, r)? {
+                                    list.push(h);
                                 }
                             }
                             Ok(ApiValue::Vector(VectorValue {

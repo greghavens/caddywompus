@@ -188,6 +188,21 @@ picked=outline.getCurveSelections().item(0).inputGeometry
 assert len(picked)==1 and picked[0]==sketch
 sketchCut=setup.operations.add(profile)
 assert cam.generateToolpath(sketchCut).isGenerationCompleted and sketchCut.isToolpathValid
+curves.clear()
+shadow=curves.createNewSilhouetteSelection()
+shadow.inputGeometry=[solid]
+shadow.silhouetteTolerance=.0005
+shadow.loopType=cw.cam.LoopTypes.OnlyOutsideLoops
+outline.applyCurveSelections(curves)
+saved=outline.getCurveSelections().item(0)
+assert saved.inputGeometry[0]==solid and abs(saved.silhouetteTolerance-.0005)<1e-9
+perimeter=setup.operations.add(profile)
+assert cam.generateToolpath(perimeter).isGenerationCompleted and perimeter.isToolpathValid
+shadow.inputGeometry=[]
+shadow.isSetupModelSelected=True
+outline.applyCurveSelections(curves)
+auto=setup.operations.add(profile)
+assert cam.generateToolpath(auto).isGenerationCompleted and auto.isToolpathValid
 planes = root.constructionPlanes
 pi = planes.createInput()
 assert pi.setByOffset(root.xYConstructionPlane, cw.core.ValueInput.createByString('30 mm'))

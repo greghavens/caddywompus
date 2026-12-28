@@ -57,6 +57,18 @@ pub(super) fn machining_path(o: &ObjRef, root: ComponentKey) -> Option<String> {
     Some(result)
 }
 
+pub(super) fn machining_instance(d: &Design, wanted: &str) -> DesignResult<Option<ApiValue>> {
+    let root = d.root_component_key();
+    for p in d.component_all_occurrences(root)? {
+        if let ApiValue::Object(o) = instance(d, P::Item(p))
+            && machining_path(&o, root).as_deref() == Some(wanted)
+        {
+            return Ok(Some(ApiValue::Object(o)));
+        }
+    }
+    Ok(None)
+}
+
 fn instance(d: &Design, p: P) -> ApiValue {
     ApiValue::Object(ObjRef::new(Instance(d.root_component_key(), p)))
 }

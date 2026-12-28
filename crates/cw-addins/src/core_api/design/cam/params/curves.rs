@@ -8,6 +8,7 @@ type Key = u32;
 pub(super) const CLASS: &str = "cw::cam::CadContours2dParameterValue";
 const SET: &str = "cw::cam::CurveSelections";
 const SINGLE: &str = "cw::cam::CurveSelection";
+const SILHOUETTE: &str = "cw::cam::SilhouetteSelection";
 const SKETCH: &str = "cw::cam::SketchSelection";
 const FACE: &str = "cw::cam::FaceContourSelection";
 const CHAIN: &str = "cw::cam::ChainSelection";
@@ -31,6 +32,7 @@ fn selection(list: &ObjRef, c: &CurveSelection) -> ApiValue {
     let ty = match c.kind() {
         Kind::FaceContour { .. } => FACE,
         Kind::Pocket { .. } => POCKET,
+        Kind::Silhouette { .. } => SILHOUETTE,
         Kind::Sketch { .. } => SKETCH,
         Kind::Chain(_) => CHAIN,
         _ => SINGLE,
@@ -90,6 +92,14 @@ fn geometry(o: &ObjRef) -> BindingResult<ApiValue> {
         let mut handles = vec![];
         let keys = d.solid_body_keys();
         for r in references {
+            if matches!(r.kind, EntityKind::BRepBody | EntityKind::Occurrence) {
+                if let Some(h) = model_object(d, &r)?
+                    && !handles.contains(&h)
+                {
+                    handles.push(h);
+                }
+                continue;
+            }
             if matches!(r.kind, EntityKind::Sketch | EntityKind::SketchCurve) {
                 let Some((_, suffix)) = r.path.rsplit_once("/sketch/") else {
                     continue;
@@ -178,6 +188,14 @@ fn assign(o: &ObjRef, v: ApiValue) -> BindingResult<()> {
                 if selected.len() == before {
                     return Err(CamError::bad_call("missing sketch geometry"));
                 }
+                continue;
+            }
+            if wrapper
+                .downcast::<Handle>()
+                .is_some_and(|h| matches!(h.1, T::Body(_)))
+                || occurrences::machining_path(&wrapper, root).is_some()
+            {
+                selected.extend(body_or_component(d, model, &wrapper)?);
                 continue;
             }
             let (owner, part, slot) = brep::boundary::reference(&wrapper)
@@ -289,6 +307,20 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
                     },
                 ),
                 method(
+                    "createNewSilhouetteSelection",
+                    vec![],
+                    "cw.cam.SilhouetteSelection",
+                    |o, _| {
+                        Ok(selection(
+                            o,
+                            detached(o)?
+                                .1
+                                .borrow_mut()
+                                .create_new_silhouette_selection(),
+                        ))
+                    },
+                ),
+                method(
                     "createNewSketchSelection",
                     vec![],
                     "cw.cam.SketchSelection",
@@ -356,6 +388,74 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
         ),
         class(POCKET, Some(SINGLE), vec![]),
         class(SKETCH, Some(SINGLE), loop_members()),
+        class(SILHOUETTE, Some(SINGLE), {
+            let mut props = loop_members();
+            props.push(prop_rw(
+                "isSetupModelSelected",
+                "bool",
+                |o| {
+                    modify(curve(o)?, |s| {
+                        let Kind::Silhouette {
+                            is_setup_model_selected,
+                            ..
+                        } = s.kind()
+                        else {
+                            return Err(CamError::bad_call("expected a silhouette"));
+                        };
+                        Ok(ApiValue::Bool(*is_setup_model_selected))
+                    })
+                },
+                ParamType::Bool,
+                |o, v| {
+                    modify(curve(o)?, |s| {
+                        let Kind::Silhouette {
+                            is_setup_model_selected,
+                            ..
+                        } = s.kind_mut()
+                        else {
+                            return Err(CamError::bad_call("expected a silhouette"));
+                        };
+                        *is_setup_model_selected = v.as_bool();
+                        Ok(())
+                    })
+                },
+            ));
+            props.push(prop_rw(
+                "silhouetteTolerance",
+                "float",
+                |o| {
+                    modify(curve(o)?, |s| {
+                        let Kind::Silhouette {
+                            silhouette_tolerance,
+                            ..
+                        } = s.kind()
+                        else {
+                            return Err(CamError::bad_call("expected a silhouette"));
+                        };
+                        Ok(ApiValue::Float(*silhouette_tolerance))
+                    })
+                },
+                ParamType::Float,
+                |o, v| {
+                    modify(curve(o)?, |s| {
+                        let Kind::Silhouette {
+                            silhouette_tolerance,
+                            ..
+                        } = s.kind_mut()
+                        else {
+                            return Err(CamError::bad_call("expected a silhouette"));
+                        };
+                        let t = v.as_float();
+                        if !t.is_finite() || t <= 0. {
+                            return Err(CamError::bad_call("invalid projection tolerance"));
+                        }
+                        *silhouette_tolerance = t;
+                        Ok(())
+                    })
+                },
+            ));
+            props
+        }),
         class(
             CHAIN,
             Some(SINGLE),
@@ -415,17 +515,18 @@ fn loop_members() -> Vec<MemberDef> {
         "int",
         |o| {
             modify(curve(o)?, |s| match s.kind() {
-                Kind::Sketch { loop_type, .. } | Kind::FaceContour { loop_type, .. } => {
-                    Ok(int_value(loop_type.value()))
-                }
+                Kind::Sketch { loop_type, .. }
+                | Kind::FaceContour { loop_type, .. }
+                | Kind::Silhouette { loop_type, .. } => Ok(int_value(loop_type.value())),
                 _ => Err(CamError::bad_call("expected a loop selection")),
             })
         },
         ParamType::Int,
         |o, v| {
             modify(curve(o)?, |s| {
-                let (Kind::Sketch { loop_type, .. } | Kind::FaceContour { loop_type, .. }) =
-                    s.kind_mut()
+                let (Kind::Sketch { loop_type, .. }
+                | Kind::FaceContour { loop_type, .. }
+                | Kind::Silhouette { loop_type, .. }) = s.kind_mut()
                 else {
                     return Err(CamError::bad_call("expected a loop selection"));
                 };
