@@ -258,6 +258,20 @@ const SETBACK: &str = "Setback";
 const K_FACTOR: &str = "KFactor";
 const GAUGE: &str = "Thickness";
 const RADIUS: &str = "BendRadius";
+/// Local dimensions that take precedence over a flange's stock rule.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct FlangeOverrides<'a> {
+    /// Inside radius expression for this operation alone.
+    pub bend_radius: Option<&'a str>,
+}
+const LOCAL_RADIUS: &str = "BendRadiusOverride";
+
+fn override_radius(values: &[(String, f64)]) -> Option<f64> {
+    values
+        .iter()
+        .find(|(role, _)| role == LOCAL_RADIUS)
+        .map(|(_, v)| *v)
+}
 /// The extent along an edge, with dimensions provided as model expressions.
 #[derive(Clone, Copy, Debug)]
 pub enum EdgeSpan<'a> {
@@ -616,6 +630,12 @@ impl Folded {
                     );
                 } else if *symmetric {
                     input.set_symmetric_direction(ValueInput::Real(span));
+                }
+                if let Some(radius) = override_radius(values) {
+                    input
+                        .bend_radius_override_mut()
+                        .set_override(Some(ValueInput::Real(radius)))
+                        .map_err(bad)?;
                 }
                 FlangeFeatureInput::Contour(input)
             }
@@ -1012,6 +1032,12 @@ impl Folded {
         }
         request.set_angle(ValueInput::Real(angle));
         placement.configure(&mut request)?;
+        if let Some(radius) = override_radius(values) {
+            request
+                .bend_radius_override_mut()
+                .set_override(Some(ValueInput::Real(radius)))
+                .map_err(bad)?;
+        }
         self.features
             .add(FlangeFeatureInput::Edge(request))
             .map_err(bad)?;
@@ -1061,6 +1087,65 @@ pub(crate) fn same_flange_inputs(before: &FeatureGeometry, after: &FeatureGeomet
 }
 
 impl Design {
+    /// Set a local bend radius, or clear it to inherit the material rule again.
+    /// Other dimensions retain their parameter keys, expressions and dependants.
+    ///
+    /// # Errors
+    /// Invalid feature, incompatible units or unformable section.
+    pub fn set_flange_radius_override(
+        &mut self,
+        feature: EntryKey,
+        radius: Option<&str>,
+    ) -> DesignResult<()> {
+        api(|| {
+            let entry = self.entry_index(feature)?;
+            let spec = self
+                .feature_geometry(feature)?
+                .ok_or_else(|| bad("missing flange"))?;
+            let mut dimensions = Vec::new();
+            for p in self.entry_parameters(feature) {
+                let role = self
+                    .parameter_role(p)?
+                    .ok_or_else(|| bad("missing flange dimension"))?;
+                if role != LOCAL_RADIUS {
+                    dimensions.push((role, self.parameter_expression(p)?));
+                }
+            }
+            if let Some(text) = radius {
+                dimensions.push((LOCAL_RADIUS.into(), text.to_owned()));
+            }
+            let values = dimensions
+                .iter()
+                .map(|(role, s)| {
+                    let n = self.evaluate_expression(s, cw_features::role_units(role))?;
+                    Ok((role.clone(), n))
+                })
+                .collect::<DesignResult<Vec<_>>>()?;
+            if matches!(spec, FeatureGeometry::ContourFlange { .. }) {
+                self.sheet_start(&spec, &values)?;
+            } else if let Some((source, slot)) = spec.sheet_input()
+                && matches!(
+                    spec,
+                    FeatureGeometry::EdgeFlange { .. } | FeatureGeometry::DetailedFlange { .. }
+                )
+            {
+                let key = self.sheet_part_before(entry, slot)?;
+                self.folded_part(source, Some(key))?
+                    .apply(&spec, &values, &|_, refs| self.state.path_segments(refs))?;
+            } else {
+                return Err(bad("select a contour or edge flange"));
+            }
+            self.commit(
+                "flange bend radius",
+                true,
+                vec![Op::SetSheetOperation {
+                    entry,
+                    spec,
+                    dimensions: Some(dimensions),
+                }],
+            )
+        })
+    }
     /// Change which side of a live flange section receives the material.
     ///
     /// # Errors
@@ -1319,6 +1404,29 @@ impl Design {
         opposite: Option<&str>,
         new_component: bool,
     ) -> DesignResult<EntryKey> {
+        self.form_flange_with_overrides(
+            owner,
+            section,
+            size,
+            opposite,
+            new_component,
+            FlangeOverrides::default(),
+        )
+    }
+
+    /// Create the flange and its local rule overrides in one timeline step.
+    ///
+    /// # Errors
+    /// Invalid sheet selections, spans or incompatible override values.
+    pub fn form_flange_with_overrides(
+        &mut self,
+        owner: EntryKey,
+        section: SheetSection,
+        size: ContourSize<'_>,
+        opposite: Option<&str>,
+        new_component: bool,
+        overrides: FlangeOverrides<'_>,
+    ) -> DesignResult<EntryKey> {
         api(|| {
             self.timeline_check()?;
             let sketch = self.section_sketch(owner)?;
@@ -1353,6 +1461,13 @@ impl Design {
                 }
                 roles.push(HEIGHT_TWO);
                 inputs.push(length);
+            }
+            if let Some(radius) = overrides.bend_radius {
+                if !matches!(spec, FeatureGeometry::ContourFlange { .. }) {
+                    return Err(bad("base flanges inherit the rule radius"));
+                }
+                roles.push(LOCAL_RADIUS);
+                inputs.push(radius);
             }
             self.sheet_start(&spec, &self.flange_inputs(&roles, &inputs)?)?;
             if !new_component {
@@ -1727,6 +1842,29 @@ impl Design {
         angle: &str,
         placement: WallPlacement,
     ) -> DesignResult<EntryKey> {
+        self.add_edge_walls_with_overrides(
+            source,
+            definitions,
+            height,
+            angle,
+            placement,
+            FlangeOverrides::default(),
+        )
+    }
+
+    /// Create the flange and its local rule overrides in one timeline step.
+    ///
+    /// # Errors
+    /// Invalid sheet selections, spans or incompatible override values.
+    pub fn add_edge_walls_with_overrides(
+        &mut self,
+        source: impl Into<SheetTarget>,
+        definitions: &[(usize, EdgeSpan<'_>)],
+        height: &str,
+        angle: &str,
+        placement: WallPlacement,
+        overrides: FlangeOverrides<'_>,
+    ) -> DesignResult<EntryKey> {
         api(|| {
             self.timeline_check()?;
             let target = source.into();
@@ -1760,6 +1898,10 @@ impl Design {
                 };
                 edges.push(edge);
                 modes.push(mode);
+            }
+            if let Some(radius) = overrides.bend_radius {
+                fields.push(LOCAL_RADIUS.to_owned());
+                inputs.push(radius);
             }
             let roles = fields.iter().map(String::as_str).collect::<Vec<_>>();
             sheet.bend(
@@ -2568,6 +2710,40 @@ mod tests {
                 .abs()
                 < 1e-6
         );
+        let depth = after.flat_body().bounding_box().max.y;
+        assert!(d.set_flange_radius_override(wall, Some("0 mm")).is_err());
+        assert_eq!(d.entry_parameters(wall).len(), 2);
+        d.set_flange_radius_override(wall, Some("5 mm"))?;
+        assert_eq!(length, d.entry_parameters(wall)[0]);
+        let radius = d.entry_parameters(wall)[2];
+        assert!((d.parameter_value(radius)? - 0.5).abs() < 1e-8);
+        let changed = d
+            .flange_flat_pattern(wall, None)?
+            .flat_body()
+            .bounding_box()
+            .max
+            .y;
+        assert!((depth - changed).abs() > 1e-6);
+        let copy = import_f3d_bytes(&export_f3d_bytes(&d)?)?;
+        let edited = copy.sheet_metal_source(0)?;
+        assert_eq!(copy.entry_parameters(edited).len(), 3);
+        assert!(
+            (copy
+                .flange_flat_pattern(edited, None)?
+                .flat_body()
+                .bounding_box()
+                .max
+                .y
+                - changed)
+                .abs()
+                < 1e-6
+        );
+        d.set_flange_radius_override(wall, None)?;
+        assert_eq!(d.entry_parameters(wall).len(), 2);
+        assert_eq!(d.entry_parameters(wall)[0], length);
+        d.undo()?;
+        assert_eq!(d.entry_parameters(wall)[2], radius);
+        d.undo()?;
         let restored = import_f3d_bytes(&export_f3d_bytes(&d)?)?;
         let rebuilt = restored.flange_flat_pattern(restored.sheet_metal_source(0)?, None)?;
         assert_eq!(rebuilt.bend_line_edges().len(), 2);

@@ -1151,6 +1151,16 @@ impl State {
                             fields,
                             &mut events,
                         )?,
+                    (
+                        G::EdgeFlange { .. } | G::DetailedFlange { .. } | G::ContourFlange { .. },
+                        _,
+                        Some(fields),
+                    ) if old == spec => self.revise_feature_parameters(
+                        *entry,
+                        FeatureClass::Flange,
+                        fields,
+                        &mut events,
+                    )?,
                     (G::Unfold { .. }, G::Unfold { .. }, None) => {
                         self.edited.insert(Node::Entry(*entry));
                     }
