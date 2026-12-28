@@ -4224,6 +4224,39 @@ impl Component {
         self.params.get_mut(id)
     }
 
+    /// Reorder or resize a feature's parameter list during a definition edit.
+    /// Every handle must belong to this registry.
+    ///
+    /// # Errors
+    /// Missing feature, duplicate or stale parameter.
+    pub fn rebind_feature_parameters(
+        &mut self,
+        id: FeatureId,
+        parameters: Vec<ParamId>,
+    ) -> Result<(), FeatureError> {
+        let old = self
+            .feature(id)
+            .ok_or(FeatureError::RequestFailed("missing feature".into()))?
+            .parameters()
+            .to_vec();
+        if parameters
+            .iter()
+            .enumerate()
+            .any(|(i, p)| self.param(*p).is_none() || parameters[..i].contains(p))
+        {
+            return Err(FeatureError::RequestFailed(
+                "invalid feature parameters".into(),
+            ));
+        }
+        for p in old {
+            if !parameters.contains(&p) {
+                self.remove_param(p);
+            }
+        }
+        self.feature_mut(id).expect("checked feature").param_ids = parameters;
+        Ok(())
+    }
+
     /// Allocates a parameter in this component's registry (on-demand roles: thin-wall
     /// thicknesses, counterbore/countersink hole parameters, ...).
     pub fn allocate_param(&mut self, role: &'static str, expression: &str) -> ParamId {

@@ -278,7 +278,12 @@ impl ParamStore {
     /// Detaches the model parameters of a deleted entry: unreferenced ones are deleted,
     /// referenced ones stay without an owner. Returns the deleted indices.
     pub fn release_owner(&mut self, entry: u64) -> Vec<u64> {
-        let owned = self.owned_by(entry);
+        self.release(self.owned_by(entry))
+    }
+
+    /// Remove dimensions no longer used by an edited feature, preserving any
+    /// that still drive another expression.
+    pub fn release(&mut self, owned: Vec<u64>) -> Vec<u64> {
         // Delete dependents-first so a parameter referenced only by a sibling of the same
         // owner goes with it.
         let mut deleted = Vec::new();

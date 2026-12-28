@@ -1111,6 +1111,20 @@ impl State {
                 *kind = *operation;
                 *keep = *keep_tools;
             }
+            Op::SetBoss {
+                entry,
+                spec,
+                dimensions,
+            } => {
+                if !matches!(
+                    spec,
+                    FeatureGeometry::Boss { .. } | FeatureGeometry::SelectedBoss { .. }
+                ) {
+                    return Err(DesignError::bad_call("expected boss geometry"));
+                }
+                self.revise_feature_parameters(*entry, dimensions, &mut events)?;
+                self.feature_geometry.insert(*entry, spec.clone());
+            }
             Op::SetFlange { entry, spec } => {
                 let old = self
                     .feature_geometry
@@ -1663,35 +1677,113 @@ impl State {
             .feature(fid)
             .map(|f| f.parameters().to_vec())
             .unwrap_or_default();
-        let context = self.units.context();
         for (k, pid) in pids.into_iter().enumerate() {
-            let (name, role) = match self.component.param(pid) {
-                Some(p) => (p.name().to_owned(), p.role()),
-                None => continue,
-            };
-            let number = name_number(&name);
-            self.param_counter = self.param_counter.max(number);
-            let expression = expressions.get(k).map_or("0", String::as_str);
-            let unit = role_display_unit(role, &context);
-            let index = self.alloc();
-            self.params
-                .add_model(
+            self.attach_parameter(
+                entry,
+                pid,
+                expressions.get(k).map_or("0", String::as_str),
+                events,
+            )?;
+        }
+        self.write_through();
+        Ok(())
+    }
+
+    fn attach_parameter(
+        &mut self,
+        entry: u64,
+        pid: cw_features::ParamId,
+        expression: &str,
+        events: &mut Vec<DesignEvent>,
+    ) -> DesignResult<()> {
+        let context = self.units.context();
+        let (name, role) = match self.component.param(pid) {
+            Some(p) => (p.name().to_owned(), p.role()),
+            None => return Err(DesignError::internal("unknown model parameter")),
+        };
+        let number = name_number(&name);
+        self.param_counter = self.param_counter.max(number);
+        let unit = role_display_unit(role, &context);
+        let index = self.alloc();
+        self.params
+            .add_model(
+                index,
+                number,
+                &name,
+                expression,
+                &unit,
+                entry,
+                role,
+                Some(pid),
+            )
+            .map_err(|e| request_error(&e))?;
+        self.edited.insert(Node::Param(index));
+        events.push(DesignEvent::ParameterAdded {
+            parameter: self.param_key(index),
+            name,
+        });
+        Ok(())
+    }
+
+    fn revise_feature_parameters(
+        &mut self,
+        entry: u64,
+        dimensions: &[(String, String)],
+        events: &mut Vec<DesignEvent>,
+    ) -> DesignResult<()> {
+        let Some(EntryData::Feature {
+            fid,
+            class: FeatureClass::Boss,
+        }) = self.entry(entry).map(|e| &e.data)
+        else {
+            return Err(DesignError::bad_call("missing boss"));
+        };
+        let fid = *fid;
+        let mut prior = std::collections::BTreeMap::new();
+        for index in self.params.owned_by(entry) {
+            if let Some(ParamOwner::Model {
+                role,
+                registry: Some(pid),
+                ..
+            }) = self.params.record(index).map(|p| &p.owner)
+            {
+                prior.insert(role.clone(), (index, *pid));
+            }
+        }
+        let mut edits = Vec::new();
+        let mut next = Vec::with_capacity(dimensions.len());
+        for (role, expression) in dimensions {
+            if let Some((index, pid)) = prior.remove(role) {
+                next.push(pid);
+                edits.push((
                     index,
-                    number,
-                    &name,
-                    expression,
-                    &unit,
-                    entry,
-                    role,
-                    Some(pid),
-                )
-                .map_err(|e| request_error(&e))?;
+                    crate::journal::ParamEdit::Expression(expression.clone()),
+                ));
+            } else {
+                let pid = self.component.allocate_param(intern(role), "0");
+                self.attach_parameter(entry, pid, expression, events)?;
+                next.push(pid);
+            }
+        }
+        self.params.modify(&edits).map_err(|e| request_error(&e))?;
+        for (index, _) in edits {
             self.edited.insert(Node::Param(index));
-            events.push(DesignEvent::ParameterAdded {
+            events.push(DesignEvent::ParameterChanged {
                 parameter: self.param_key(index),
-                name,
             });
         }
+        for index in self
+            .params
+            .release(prior.into_values().map(|(i, _)| i).collect())
+        {
+            events.push(DesignEvent::ParameterDeleted {
+                name: format!("#{index}"),
+            });
+        }
+        self.component
+            .rebind_feature_parameters(fid, next)
+            .map_err(|e| DesignError::internal(e.message()))?;
+        self.edited.insert(Node::Entry(entry));
         self.write_through();
         Ok(())
     }

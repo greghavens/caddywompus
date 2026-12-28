@@ -464,6 +464,15 @@ pub enum Op {
         /// Revised selection with the original dependencies and roles.
         spec: crate::geometry::FeatureGeometry,
     },
+    /// Edit a paired boss at its original timeline location.
+    SetBoss {
+        /// Owner of both sides.
+        entry: u64,
+        /// Driving points and eligible stock.
+        spec: crate::geometry::FeatureGeometry,
+        /// Ordered role and expression pairs.
+        dimensions: Vec<(String, String)>,
+    },
 }
 
 /// Serializes an `f32` as its bit pattern.

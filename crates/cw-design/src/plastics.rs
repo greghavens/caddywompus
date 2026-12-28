@@ -328,75 +328,125 @@ impl Design {
         connection: BossConnection<'_>,
     ) -> DesignResult<EntryKey> {
         api(|| {
-            let BossConnection {
-                offset,
-                reverse,
-                sides,
-                participants,
-                recesses,
-            } = connection;
             self.timeline_check()?;
-            let sketch = self.section_sketch(owner)?;
-            let bodies = participants
-                .iter()
-                .map(|&i| self.plastic_target(i))
-                .collect::<DesignResult<Vec<_>>>()?;
-            if bodies
-                .iter()
-                .collect::<std::collections::BTreeSet<_>>()
-                .len()
-                != bodies.len()
-            {
-                return Err(DesignError::bad_call("duplicate boss body"));
-            }
-            let locations = self.plastic_points(sketch, points)?;
-            if sides.iter().all(Option::is_none) {
-                return Err(DesignError::bad_call("select at least one boss side"));
-            }
-            let mut roles = vec!["BossOffset"];
-            let mut expressions = vec![offset];
-            for (i, side) in sides.into_iter().enumerate() {
-                if let Some(side) = side {
-                    side.parameters(&mut roles, &mut expressions, i, recesses[i])?;
-                }
-            }
-            let parameters = self.plastic_values(&roles, &expressions)?;
-            let mut stock: Vec<_> = self
-                .solid_bodies()
-                .iter()
-                .zip(self.solid_body_components())
-                .filter(|(_, c)| *c == self.active_component())
-                .map(|(b, _)| b.clone())
-                .collect();
-            let candidates = (!bodies.is_empty()).then_some(bodies.as_slice());
-            if bosses(&locations, reverse, &parameters, &mut stock, candidates)
-                .is_none_or(|t| t.is_empty())
+            let (roles, expressions, spec) = self.prepare_boss(owner, points, connection)?;
+            self.add_feature_with_geometry(FeatureClass::Boss, &roles, &expressions, spec)
+        })
+    }
+
+    /// Revise both sides as one edit, keeping the entry and matching parameters.
+    ///
+    /// # Errors
+    /// Roll back immediately before the connection. Invalid points, stock and
+    /// dimensions are rejected before the history changes.
+    pub fn edit_boss(
+        &mut self,
+        key: EntryKey,
+        owner: EntryKey,
+        points: &[usize],
+        connection: BossConnection<'_>,
+    ) -> DesignResult<()> {
+        api(|| {
+            self.edit_gate(key)?;
+            let entry = self.entry_index(key)?;
+            if self
+                .state
+                .entries
+                .get(self.state.marker)
+                .is_none_or(|e| e.index != entry || e.component != self.state.active_component())
             {
                 return Err(DesignError::bad_call(
-                    "boss dimensions or participants are invalid",
+                    "roll immediately before the active boss",
                 ));
             }
-            self.add_feature_with_geometry(
-                FeatureClass::Boss,
-                &roles,
-                &expressions,
-                if bodies.is_empty() {
-                    FeatureGeometry::Boss {
-                        sketch,
-                        points: points.to_vec(),
-                        reverse,
-                    }
-                } else {
-                    FeatureGeometry::SelectedBoss {
-                        sketch,
-                        points: points.to_vec(),
-                        reverse,
-                        bodies,
-                    }
-                },
+            let (roles, expressions, spec) = self.prepare_boss(owner, points, connection)?;
+            let dimensions = roles
+                .into_iter()
+                .zip(expressions)
+                .map(|(role, expr)| (role.to_owned(), expr.to_owned()))
+                .collect();
+            self.commit(
+                "edit boss",
+                true,
+                vec![crate::journal::Op::SetBoss {
+                    entry,
+                    spec,
+                    dimensions,
+                }],
             )
         })
     }
+
+    fn prepare_boss<'a>(
+        &self,
+        owner: EntryKey,
+        points: &[usize],
+        connection: BossConnection<'a>,
+    ) -> DesignResult<(Vec<&'static str>, Vec<&'a str>, FeatureGeometry)> {
+        let BossConnection {
+            offset,
+            reverse,
+            sides,
+            participants,
+            recesses,
+        } = connection;
+        let sketch = self.section_sketch(owner)?;
+        let bodies = participants
+            .iter()
+            .map(|&i| self.plastic_target(i))
+            .collect::<DesignResult<Vec<_>>>()?;
+        if bodies
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            != bodies.len()
+        {
+            return Err(DesignError::bad_call("duplicate boss body"));
+        }
+        let locations = self.plastic_points(sketch, points)?;
+        if sides.iter().all(Option::is_none) {
+            return Err(DesignError::bad_call("select at least one boss side"));
+        }
+        let mut roles = vec!["BossOffset"];
+        let mut expressions = vec![offset];
+        for (i, side) in sides.into_iter().enumerate() {
+            if let Some(side) = side {
+                side.parameters(&mut roles, &mut expressions, i, recesses[i])?;
+            }
+        }
+        let parameters = self.plastic_values(&roles, &expressions)?;
+        let mut stock: Vec<_> = self
+            .solid_bodies()
+            .iter()
+            .zip(self.solid_body_components())
+            .filter(|(_, c)| *c == self.active_component())
+            .map(|(b, _)| b.clone())
+            .collect();
+        let candidates = (!bodies.is_empty()).then_some(bodies.as_slice());
+        if bosses(&locations, reverse, &parameters, &mut stock, candidates)
+            .is_none_or(|t| t.is_empty())
+        {
+            return Err(DesignError::bad_call(
+                "boss dimensions or participants are invalid",
+            ));
+        }
+        let spec = if bodies.is_empty() {
+            FeatureGeometry::Boss {
+                sketch,
+                points: points.to_vec(),
+                reverse,
+            }
+        } else {
+            FeatureGeometry::SelectedBoss {
+                sketch,
+                points: points.to_vec(),
+                reverse,
+                bodies,
+            }
+        };
+        Ok((roles, expressions, spec))
+    }
+
     fn boss_stock(&self, id: u64) -> DesignResult<Vec<crate::types::BodyKey>> {
         let pos = self
             .state
