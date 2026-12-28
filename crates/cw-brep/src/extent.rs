@@ -198,9 +198,9 @@ fn nurbs_critical_points(surface: &Surface) -> Vec<Point3> {
                 if !is_max {
                     continue;
                 }
-                if let Some(p) = newton_critical(surface, uv(i, j), d) {
-                    out.push(p);
-                }
+                // A knot can be a strict maximum where the second derivatives
+                // used by Newton are one-sided or the Hessian is singular.
+                out.push(newton_critical(surface, uv(i, j), d).unwrap_or(c));
             }
         }
     }
@@ -275,7 +275,9 @@ fn domain_boundary_extremes(surface: &Surface) -> Vec<Point3> {
             if let Some((pt, _, ptan)) = prev {
                 for axis in 0..3 {
                     let (fa, fb) = (coord(ptan, axis), coord(tan, axis));
-                    if fa * fb < 0.0 {
+                    if fb == 0. && fa != 0. {
+                        out.push(p);
+                    } else if fa * fb < 0.0 {
                         let (mut a, mut b, mut fa) = (pt, t, fa);
                         for _ in 0..80 {
                             let m = 0.5 * (a + b);
