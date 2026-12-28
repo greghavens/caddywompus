@@ -2,7 +2,7 @@
 use crate::{documents::DocId, shell::Shell};
 use cw_design::{
     Design, EntryKey, HoleEntry,
-    plastics::{BossWall, BossWebs, PilotEnd},
+    plastics::{BossWall, BossWebs, Landing, PilotEnd, Rim, SnapStyle},
 };
 use eframe::egui;
 
@@ -196,8 +196,7 @@ impl Side {
         })
     }
 }
-pub(crate) struct BossDialog {
-    document: DocId,
+struct BossDialog {
     offset: String,
     flip: bool,
     sides: [Side; 2],
@@ -210,13 +209,7 @@ impl BossDialog {
         selected: &[(EntryKey, usize)],
         unit: &str,
     ) -> Result<(), String> {
-        let Some(&(owner, _)) = selected.first() else {
-            return Err("Select sketch points or circle centers".into());
-        };
-        if selected.iter().any(|(k, _)| *k != owner) {
-            return Err("Select positions in one sketch".into());
-        }
-        let ids = selected.iter().map(|&(_, id)| id).collect::<Vec<_>>();
+        let (owner, ids) = positions(selected)?;
         let [first, second] = &mut self.sides;
         d.add_boss(
             owner,
@@ -251,26 +244,325 @@ impl BossDialog {
         }
     }
 }
+const REST: &str = "FusionRestCommand";
+const LIP: &str = "FusionLipCommand";
+const SNAP: &str = "FusionSnapFitCommand";
+
+pub(crate) struct PlasticDialog {
+    document: DocId,
+    form: Form,
+}
+
+enum Form {
+    Boss(Box<BossDialog>),
+    Rest([String; 6]),
+    Lip {
+        values: [String; 6],
+        groove: bool,
+        flip: bool,
+    },
+    Snap {
+        style: SnapStyle,
+        flip: bool,
+        values: Vec<String>,
+    },
+}
+struct Picks {
+    sites: Vec<(EntryKey, usize)>,
+    profiles: Vec<(EntryKey, usize)>,
+    path: Vec<(EntryKey, usize)>,
+    stock: Vec<usize>,
+}
+impl Picks {
+    fn capture(shell: &Shell) -> Self {
+        let mut stock = shell.selected_bodies();
+        if stock.is_empty()
+            && let Some(doc) = shell.app.documents.active()
+        {
+            let d = doc.design();
+            let mut choices = d
+                .solid_body_components()
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, owner)| (owner == d.active_component()).then_some(i));
+            if let Some(i) = choices.next()
+                && choices.next().is_none()
+            {
+                stock.push(i);
+            }
+        }
+        Self {
+            sites: shell.selected_sketch_points(),
+            profiles: shell.selected_profiles(),
+            path: shell.selected_sketch_path(),
+            stock,
+        }
+    }
+    fn stock(&self) -> Result<usize, String> {
+        match self.stock.as_slice() {
+            [slot] => Ok(*slot),
+            _ => Err("Select one target body or face".into()),
+        }
+    }
+}
+fn snap_values(style: SnapStyle) -> Vec<String> {
+    let values: &[&str] = match style {
+        SnapStyle::Cantilever => &[
+            "0 deg", "30 mm", "10 mm", "10 mm", "5 mm", "3 mm", "6 mm", "2 mm", "2 mm", "90 deg",
+            "45 deg",
+        ],
+        SnapStyle::Clip => &[
+            "0 deg", "30 mm", "20 mm", "4 mm", "2 mm", "10 mm", "2.5 mm", "10 mm",
+        ],
+        SnapStyle::Catch => &["0 deg", "5 mm", "1 mm", "45 deg", "10 mm", "1 mm"],
+        SnapStyle::Across => &["0 deg", "5 mm", "10 mm", "1 mm", "0 mm", "0 deg", "4 mm"],
+        SnapStyle::Along => &[
+            "0 deg", "30 mm", "3 mm", "6 mm", "2 mm", "1 mm", "12 mm", "1 mm", "1 mm",
+        ],
+    };
+    values.iter().map(|s| (*s).to_owned()).collect()
+}
+fn selection_row(ui: &mut egui::Ui, label: &str, count: usize) {
+    ui.label(label);
+    ui.label(count.to_string());
+    ui.end_row();
+}
+fn positions(selected: &[(EntryKey, usize)]) -> Result<(EntryKey, Vec<usize>), String> {
+    let Some(&(owner, _)) = selected.first() else {
+        return Err("Select sketch points or circle centers".into());
+    };
+    if selected.iter().any(|(k, _)| *k != owner) {
+        return Err("Select points in one sketch".into());
+    }
+    Ok((owner, selected.iter().map(|&(_, id)| id).collect()))
+}
+fn flip_row(ui: &mut egui::Ui, flip: &mut bool) {
+    ui.label("Flip direction");
+    ui.checkbox(flip, "");
+    ui.end_row();
+}
+impl Form {
+    fn command(&self) -> &'static str {
+        match self {
+            Self::Boss(_) => BOSS,
+            Self::Rest(_) => REST,
+            Self::Lip { .. } => LIP,
+            Self::Snap { .. } => SNAP,
+        }
+    }
+    fn rows(&mut self, ui: &mut egui::Ui, p: &Picks) {
+        if let Self::Boss(form) = self {
+            return form.rows(ui, p.sites.len());
+        }
+        selection_row(ui, "Target body", p.stock.len());
+        match self {
+            Self::Boss(_) => unreachable!(),
+            Self::Rest(values) => {
+                selection_row(ui, "Profile", p.profiles.len());
+                for (name, input) in [
+                    "Height",
+                    "Platform thickness",
+                    "Wall thickness",
+                    "Platform draft",
+                    "Clearance draft",
+                    "Offset",
+                ]
+                .into_iter()
+                .zip(values)
+                {
+                    field(ui, name, input);
+                }
+            }
+            Self::Lip {
+                values,
+                groove,
+                flip,
+            } => {
+                selection_row(ui, "Sketch curves", p.path.len());
+                ui.label("Groove");
+                ui.checkbox(groove, "");
+                ui.end_row();
+                flip_row(ui, flip);
+                for (label, input) in [
+                    "Height",
+                    "Width",
+                    "Shoulder",
+                    "Inside angle",
+                    "Outside angle",
+                    "Clearance",
+                ]
+                .into_iter()
+                .zip(values)
+                {
+                    if label != "Clearance" || *groove {
+                        field(ui, label, input);
+                    }
+                }
+            }
+            Self::Snap {
+                style,
+                flip,
+                values,
+            } => {
+                selection_row(ui, "Sketch points", p.sites.len());
+                flip_row(ui, flip);
+                let old = *style;
+                ui.label("Type");
+                let name = |s| match s {
+                    SnapStyle::Cantilever => "Cantilever",
+                    SnapStyle::Clip => "Clip",
+                    SnapStyle::Catch => "Catch",
+                    SnapStyle::Across => "Perpendicular groove",
+                    SnapStyle::Along => "Parallel groove",
+                };
+                egui::ComboBox::from_id_salt(SNAP)
+                    .selected_text(name(*style))
+                    .show_ui(ui, |ui| {
+                        for variant in [
+                            SnapStyle::Cantilever,
+                            SnapStyle::Clip,
+                            SnapStyle::Catch,
+                            SnapStyle::Across,
+                            SnapStyle::Along,
+                        ] {
+                            ui.selectable_value(style, variant, name(variant));
+                        }
+                    });
+                ui.end_row();
+                if old != *style {
+                    *values = snap_values(*style);
+                }
+                for (role, input) in style.roles().iter().zip(values) {
+                    let mut label = String::new();
+                    for c in role.chars() {
+                        if c.is_ascii_uppercase() && !label.is_empty() {
+                            label.push(' ');
+                        }
+                        label.push(c);
+                    }
+                    field(ui, &label, input);
+                }
+            }
+        }
+    }
+    fn apply(&mut self, d: &mut Design, p: &Picks, unit: &str) -> Result<(), String> {
+        let result = match self {
+            Self::Boss(dialog) => return dialog.apply(d, &p.sites, unit),
+            Self::Rest(fields) => {
+                let &[(owner, i)] = p.profiles.as_slice() else {
+                    return Err("Select a sketch profile".into());
+                };
+                let [h, t, w, a, b, o] = fields;
+                d.add_rest(
+                    p.stock()?,
+                    owner,
+                    i,
+                    Landing {
+                        height: &measure(h, unit),
+                        thickness: &measure(t, unit),
+                        wall: &measure(w, unit),
+                        platform_draft: &measure(a, "deg"),
+                        clearance_draft: &measure(b, "deg"),
+                        offset: &measure(o, unit),
+                    },
+                )
+            }
+            Self::Lip {
+                values,
+                groove,
+                flip,
+            } => {
+                let chain = match p.path.as_slice() {
+                    [(owner, seed)] => d
+                        .sketch_path(*owner, *seed, true)
+                        .map_err(|e| e.message().to_owned())?
+                        .into_iter()
+                        .map(|i| (*owner, i))
+                        .collect(),
+                    other => other.to_vec(),
+                };
+                let [h, w, s, a, b, c] = values;
+                let gap = measure(c, unit);
+                d.add_lip(
+                    p.stock()?,
+                    &chain,
+                    Rim {
+                        height: &measure(h, unit),
+                        width: &measure(w, unit),
+                        shoulder: &measure(s, unit),
+                        inside_angle: &measure(a, "deg"),
+                        outside_angle: &measure(b, "deg"),
+                        clearance: groove.then_some(gap.as_str()),
+                        reverse: *flip,
+                    },
+                )
+            }
+            Self::Snap {
+                style,
+                flip,
+                values,
+            } => {
+                let (owner, ids) = positions(&p.sites)?;
+                let dims = style
+                    .roles()
+                    .iter()
+                    .zip(values)
+                    .map(|(key, v)| {
+                        measure(
+                            v,
+                            if key.ends_with("Angle") || key.ends_with("Rotation") {
+                                "deg"
+                            } else {
+                                unit
+                            },
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let text = dims.iter().map(String::as_str).collect::<Vec<_>>();
+                d.add_snap_fit(p.stock()?, owner, &ids, *style, *flip, &text)
+            }
+        };
+        result.map(drop).map_err(|e| e.message().to_owned())
+    }
+}
+impl PlasticDialog {
+    pub(crate) fn uses_positions(&self) -> bool {
+        matches!(self.form, Form::Boss(_) | Form::Snap { .. })
+    }
+}
 impl Shell {
     pub(crate) fn run_plastic_command(&mut self, id: &str) -> bool {
-        if id != BOSS {
-            return false;
-        }
-        if !self.in_flat_pattern()
-            && let Some(document) = self.app.documents.active_id()
-        {
-            self.boss_dialog = Some(BossDialog {
-                document,
+        let form = match id {
+            BOSS => Form::Boss(Box::new(BossDialog {
                 offset: "0 mm".into(),
                 flip: false,
                 sides: [Side::new(true), Side::new(false)],
                 tab: 0,
-            });
+            })),
+            REST => {
+                Form::Rest(["10 mm", "2 mm", "2 mm", "0 deg", "0 deg", "0 mm"].map(String::from))
+            }
+            LIP => Form::Lip {
+                values: ["2 mm", "1 mm", "1 mm", "0 deg", "0 deg", "0.1 mm"].map(String::from),
+                groove: false,
+                flip: false,
+            },
+            SNAP => Form::Snap {
+                style: SnapStyle::Cantilever,
+                flip: false,
+                values: snap_values(SnapStyle::Cantilever),
+            },
+            _ => return false,
+        };
+        if !self.in_flat_pattern()
+            && let Some(document) = self.app.documents.active_id()
+        {
+            self.plastic_dialog = Some(PlasticDialog { document, form });
         }
         true
     }
     pub(crate) fn plastic_window(&mut self, ctx: &egui::Context, canvas: egui::Rect) {
-        let Some(mut dialog) = self.boss_dialog.take() else {
+        let Some(mut dialog) = self.plastic_dialog.take() else {
             return;
         };
         if self.app.documents.active_id() != Some(dialog.document)
@@ -278,21 +570,22 @@ impl Shell {
         {
             return;
         }
-        let picks = self.selected_sketch_points();
-        let title = crate::labels::label(BOSS);
+        let picks = Picks::capture(self);
+        let command = dialog.form.command();
+        let title = crate::labels::label(command);
         let mut cancel = false;
         let mut accept = false;
         egui::Window::new(egui::RichText::new(title.to_uppercase()).size(11.))
-            .id(egui::Id::unique(BOSS))
+            .id(egui::Id::unique(command))
             .collapsible(false)
             .resizable(false)
             .fixed_pos(egui::pos2(canvas.right() - 324., canvas.top() + 4.))
             .default_width(320.)
             .show(ctx, |ui| {
                 ui.spacing_mut().text_edit_width = 150.;
-                egui::Grid::new(BOSS)
+                egui::Grid::new(command)
                     .num_columns(2)
-                    .show(ui, |ui| dialog.rows(ui, picks.len()));
+                    .show(ui, |ui| dialog.form.rows(ui, &picks));
                 ui.separator();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     cancel = ui.button("Cancel").clicked();
@@ -305,7 +598,7 @@ impl Shell {
         if accept {
             let unit = crate::grid_dialogs::active_unit(self).unit().to_string();
             if let Some(doc) = self.app.documents.active_mut() {
-                match dialog.apply(doc.design_mut(), &picks, &unit) {
+                match dialog.form.apply(doc.design_mut(), &picks, &unit) {
                     Ok(()) => {
                         doc.selection.clear();
                         return;
@@ -314,7 +607,7 @@ impl Shell {
                 }
             }
         }
-        self.boss_dialog = Some(dialog);
+        self.plastic_dialog = Some(dialog);
     }
 }
 
@@ -338,19 +631,22 @@ mod tests {
         d.add_extrude_simple(plate, 0, "1 cm", 3).unwrap();
         let sketch = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
         let p = d.add_sketch_point(sketch, [1., 1., 0.]).unwrap();
-        let (k, id, marker) = crate::modeling::boss_locations(d)
+        let (k, id, marker) = crate::modeling::plastic_positions(d)
             .into_iter()
             .find(|(k, id, _)| *k == sketch && *id == p)
             .unwrap();
         doc.selection
             .add(Selection::new(marker.entity.unwrap(), None));
-        let picks = shell.selected_sketch_points();
-        assert_eq!(picks, [(k, id)]);
-        let mut cmd = shell.boss_dialog.take().unwrap();
+        let picks = Picks::capture(&shell);
+        assert_eq!(picks.sites, [(k, id)]);
+        let mut cmd = shell.plastic_dialog.take().unwrap();
         let doc = shell.app.documents.active_mut().unwrap();
         let d = doc.design_mut();
-        cmd.sides[0].diameter = "10".into();
-        cmd.apply(d, &picks, "mm").unwrap();
+        let Form::Boss(form) = &mut cmd.form else {
+            unreachable!()
+        };
+        form.sides[0].diameter = "10".into();
+        cmd.form.apply(d, &picks, "mm").unwrap();
         let vol = d.solid_bodies()[0].volume(1e-7).unwrap();
         assert!((vol - 60. - std::f64::consts::FRAC_PI_2).abs() < 1e-6);
         d.undo().unwrap();

@@ -517,9 +517,9 @@ fn live_sketches(design: &cw_design::Design) -> Vec<EntryKey> {
         .collect()
 }
 
-/// Point markers for the boss command, including unconstrained points
+/// Point markers for bosses and snap fits, including unconstrained points
 /// and the centres of arcs. The parting plane follows the live sketch.
-pub(crate) fn boss_locations(design: &cw_design::Design) -> Vec<(EntryKey, usize, Primitive)> {
+pub(crate) fn plastic_positions(design: &cw_design::Design) -> Vec<(EntryKey, usize, Primitive)> {
     let mut positions = Vec::new();
     for k in live_sketches(design) {
         let Ok(plane) = design.sketch_shapes(k).map(|g| g.plane) else {
@@ -1029,7 +1029,7 @@ impl Shell {
             return Vec::new();
         };
         let mut selected = Vec::new();
-        for (k, id, p) in boss_locations(doc.design()) {
+        for (k, id, p) in plastic_positions(doc.design()) {
             if p.entity
                 .is_some_and(|e| doc.selection.iter().any(|s| s.entity.id() == e.id()))
             {

@@ -1212,7 +1212,11 @@ impl Shell {
             origins.push(None);
             prims.push(p);
         }
-        if self.boss_dialog.is_some() {
+        if self
+            .plastic_dialog
+            .as_ref()
+            .is_some_and(crate::plastics::PlasticDialog::uses_positions)
+        {
             for (_, _, marker) in crate::modeling::boss_locations(doc.design()) {
                 origins.push(None);
                 prims.push(marker);
