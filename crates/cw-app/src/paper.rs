@@ -2615,6 +2615,58 @@ mod tests {
         p.place(Point2::new(60., 60.)).unwrap();
         // and asks no more
         assert!(app.prepare_view_placement(&mut Answer(None, 0)).unwrap());
+
+        // reopened while the design was changed, then the change is undone: the design is
+        // back at the revision the drawing shows, so the drawing is bound and placement
+        // goes ahead without a question
+        let file2 = dir.path().join("Part2.f2d");
+        let sheet = app.documents.active_id().unwrap();
+        app.save_as(sheet, &file2, "").unwrap();
+        app.close(sheet, &mut Answer(None, 0)).unwrap();
+        add(&mut app, "70 mm");
+        app.open(&file2).unwrap();
+        assert!(product(&mut app).drawing.model_reference().is_none());
+        assert!(app.documents.get_mut(source).unwrap().undo().unwrap());
+        assert!(app.prepare_view_placement(&mut Answer(None, 0)).unwrap());
+        let p = product(&mut app);
+        assert!(p.drawing.model_reference().is_some());
+        p.command("FusionDrawingViewBaseCommand").unwrap().unwrap();
+        p.place(Point2::new(80., 80.)).unwrap();
+    }
+
+    #[test]
+    fn a_design_whose_bodies_are_undone_has_changed_for_view_placement() {
+        struct Answer(usize);
+        impl crate::documents::Prompter for Answer {
+            fn save_changes(&mut self, _: &str) -> crate::documents::SaveChoice {
+                crate::documents::SaveChoice::DontSave
+            }
+            fn save_path(&mut self, _: &str) -> Option<std::path::PathBuf> {
+                None
+            }
+            fn get_latest_for_view_placement(&mut self) -> bool {
+                self.0 += 1;
+                false
+            }
+        }
+        let mut app = crate::app::Application::start(None);
+        let source = app.documents.active_id().unwrap();
+        app.documents
+            .get_mut(source)
+            .unwrap()
+            .design_mut()
+            .add_primitive(
+                PrimitiveShape::Box,
+                SketchPlane::XY,
+                &["37 mm", "22 mm", "11 mm"],
+                3,
+            )
+            .unwrap();
+        app.drawing_from_design().unwrap();
+        assert!(app.documents.get_mut(source).unwrap().undo().unwrap());
+        let mut ask = Answer(0);
+        assert!(!app.prepare_view_placement(&mut ask).unwrap());
+        assert_eq!(ask.0, 1);
     }
 
     #[test]
