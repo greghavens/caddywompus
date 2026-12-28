@@ -444,7 +444,7 @@ fn sample_curve(curve: &Curve3D, a: Point3, z: Point3) -> Vec<Point3> {
 }
 
 /// The ray parameter of a ray–triangle hit (Möller–Trumbore), front or back.
-fn ray_triangle(o: Point3, d: Vector3, t: &[Point3; 3]) -> Option<f64> {
+pub(crate) fn ray_triangle(o: Point3, d: Vector3, t: &[Point3; 3]) -> Option<f64> {
     let (e1, e2) = (t[1] - t[0], t[2] - t[0]);
     let p = d.cross(e2);
     let det = e1.dot(p);

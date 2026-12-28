@@ -361,62 +361,114 @@ fn tri_area(tris: &[[Point3; 3]]) -> f64 {
         .sum()
 }
 
-/// Sample points of a measured entity: edge points, triangle corners and centres, or the
-/// vertex.
-fn samples(it: &Item) -> Vec<Point3> {
-    match it {
-        Item::Edge(p) => p.clone(),
-        Item::Vertex(p) => vec![*p],
-        Item::Face(tris) => tris
-            .iter()
-            .flat_map(|t| {
-                let c = Point3::new(
-                    (t[0].x + t[1].x + t[2].x) / 3.0,
-                    (t[0].y + t[1].y + t[2].y) / 3.0,
-                    (t[0].z + t[1].z + t[2].z) / 3.0,
-                );
-                [t[0], t[1], t[2], c]
-            })
-            .collect(),
-    }
-}
-
-/// The smallest distance between the sample points of two entities, also to the segments
-/// of an edge.
+/// Closest distance on the displayed polylines and triangles. The minimum
+/// can be interior to an edge or a face even when every vertex is far away.
 fn min_distance(a: &Item, b: &Item) -> f64 {
-    let (pa, pb) = (samples(a), samples(b));
     let mut best = f64::INFINITY;
-    for p in &pa {
-        for q in &pb {
-            best = best.min(sub(*p, *q).length());
-        }
-    }
-    let segment = |p: Point3, s: &[Point3]| {
-        s.windows(2)
-            .map(|w| {
-                let d = sub(w[1], w[0]);
-                let l2 = d.dot(d);
-                let t = if l2 > 0.0 {
-                    (sub(p, w[0]).dot(d) / l2).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                let x = Point3::new(w[0].x + d.x * t, w[0].y + d.y * t, w[0].z + d.z * t);
-                sub(p, x).length()
-            })
-            .fold(f64::INFINITY, f64::min)
-    };
-    if let Item::Edge(e) = b {
-        for p in &pa {
-            best = best.min(segment(*p, e));
-        }
-    }
-    if let Item::Edge(e) = a {
-        for q in &pb {
-            best = best.min(segment(*q, e));
+    for left in a.elements() {
+        for right in b.elements() {
+            best = best.min(left.distance(right));
+            if best == 0. {
+                return 0.;
+            }
         }
     }
     best
+}
+#[derive(Clone, Copy)]
+enum Element {
+    Point(Point3),
+    Segment([Point3; 2]),
+    Triangle([Point3; 3]),
+}
+impl Item {
+    fn elements(&self) -> impl Iterator<Item = Element> + '_ {
+        let count = match self {
+            Self::Vertex(_) => 1,
+            Self::Edge(e) => e.len().saturating_sub(1),
+            Self::Face(t) => t.len(),
+        };
+        (0..count).map(|i| match self {
+            Self::Vertex(p) => Element::Point(*p),
+            Self::Edge(e) => Element::Segment([e[i], e[i + 1]]),
+            Self::Face(t) => Element::Triangle(t[i]),
+        })
+    }
+}
+impl Element {
+    fn distance(self, other: Self) -> f64 {
+        use Element::{Point, Segment, Triangle};
+        match (self, other) {
+            (Point(a), Point(b)) => a.distance_to(b),
+            (Point(p), Segment(e)) | (Segment(e), Point(p)) => point_segment(p, e),
+            (Point(p), Triangle(f)) | (Triangle(f), Point(p)) => point_triangle(p, f),
+            (Segment(a), Segment(b)) => segment_pair(a, b),
+            (Segment(e), Triangle(f)) | (Triangle(f), Segment(e)) => segment_face(e, f),
+            (Triangle(a), Triangle(b)) => edges(a)
+                .into_iter()
+                .map(|e| segment_face(e, b))
+                .chain(edges(b).into_iter().map(|e| segment_face(e, a)))
+                .fold(f64::INFINITY, f64::min),
+        }
+    }
+}
+fn edges([a, b, c]: [Point3; 3]) -> [[Point3; 2]; 3] {
+    [[a, b], [b, c], [c, a]]
+}
+
+fn point_segment(p: Point3, [a, b]: [Point3; 2]) -> f64 {
+    let axis = b - a;
+    let square = axis.length_squared();
+    if square == 0. {
+        return a.distance_to(p);
+    }
+    let t = ((p - a).dot(axis) / square).clamp(0., 1.);
+    p.distance_to(a + axis * t)
+}
+
+fn segment_pair([a, b]: [Point3; 2], [c, d]: [Point3; 2]) -> f64 {
+    let (u, v) = (b - a, d - c);
+    let n = u.cross(v);
+    let det = n.length_squared();
+    if det > 0. {
+        let delta = c - a;
+        let s = delta.cross(v).dot(n) / det;
+        let t = delta.cross(u).dot(n) / det;
+        if (0.0..=1.).contains(&s) && (0.0..=1.).contains(&t) {
+            return (a + u * s).distance_to(c + v * t);
+        }
+    }
+    point_segment(a, [c, d])
+        .min(point_segment(b, [c, d]))
+        .min(point_segment(c, [a, b]))
+        .min(point_segment(d, [a, b]))
+}
+
+fn point_triangle(p: Point3, face: [Point3; 3]) -> f64 {
+    let [a, b, c] = face;
+    let n = (b - a).cross(c - a);
+    if n.length_squared() > 0.
+        && edges(face)
+            .iter()
+            .all(|&[x, y]| (y - x).cross(p - x).dot(n) >= 0.)
+    {
+        return (p - a).dot(n).abs() / n.length();
+    }
+    edges(face)
+        .into_iter()
+        .map(|edge| point_segment(p, edge))
+        .fold(f64::INFINITY, f64::min)
+}
+
+fn segment_face([a, b]: [Point3; 2], face: [Point3; 3]) -> f64 {
+    if crate::bodies::ray_triangle(a, b - a, &face).is_some_and(|t| t <= 1.) {
+        return 0.;
+    }
+    let ends = point_triangle(a, face).min(point_triangle(b, face));
+    edges(face)
+        .into_iter()
+        .map(|edge| segment_pair([a, b], edge))
+        .fold(ends, f64::min)
 }
 
 /// A value with at most three decimals and no trailing zeros.
@@ -441,6 +493,24 @@ mod tests {
         geometry::{BodyOperation, PrimitiveShape, SketchPlane},
         types::translation,
     };
+
+    #[test]
+    fn measure_includes_edge_and_face_interiors() {
+        let p = Point3::new;
+        let face = Item::Face(vec![[p(0., 0., 0.), p(4., 0., 0.), p(0., 4., 0.)]]);
+        let above = Item::Vertex(p(0.25, 0.5, 3.));
+        assert!((min_distance(&above, &face) - 3.).abs() < 1e-12);
+        let chord = Item::Edge(vec![p(1., 1., -2.), p(1., 1., 3.)]);
+        assert!(min_distance(&face, &chord) < 1e-12);
+        let cross = Item::Edge(vec![p(-1., 1., 2.), p(3., 1., 2.)]);
+        assert!(min_distance(&chord, &cross) < 1e-12);
+        let skew = Item::Edge(vec![p(-1., 2., 1.), p(3., 2., 1.)]);
+        assert!((min_distance(&chord, &skew) - 1.).abs() < 1e-12);
+        let beyond = Item::Vertex(p(3., 3., 0.));
+        assert!((min_distance(&beyond, &face) - 2_f64.sqrt()).abs() < 1e-12);
+        let flat = Item::Face(vec![[p(0., 0., 0.), p(1., 0., 0.), p(1., 0., 0.)]]);
+        assert!((min_distance(&flat, &above) - 9.25_f64.sqrt()).abs() < 1e-12);
+    }
 
     #[test]
     fn mass_measurement_and_interference_use_the_picked_occurrence_frame() {
