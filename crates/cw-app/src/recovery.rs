@@ -30,6 +30,35 @@ const LOCK_FILE: &str = "session.lock";
 /// document it describes, whatever the moment a session stops.
 const RECORD_EXT: &str = "rec";
 
+/// A backup's record as stored: a JSON object of the document's `name`, its own file as the
+/// platform's path bytes (`original`, empty for none) and the file name of the archive
+/// beside it (`archive`), so any name and path survive whole.
+fn record_json(name: &str, original: Option<&Path>, archive: &str) -> serde_json::Value {
+    use std::os::unix::ffi::OsStrExt;
+    serde_json::json!({
+        "name": name,
+        "original": original.map_or_else(Vec::new, |p| p.as_os_str().as_bytes().to_vec()),
+        "archive": archive,
+    })
+}
+
+/// A record read back: name, own file and archive file name.
+fn read_record(bytes: &[u8]) -> Option<(String, Option<PathBuf>, String)> {
+    use std::os::unix::ffi::OsStrExt;
+    let v: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let name = v.get("name")?.as_str()?.to_owned();
+    let original: Vec<u8> = v
+        .get("original")?
+        .as_array()?
+        .iter()
+        .map(|b| b.as_u64().and_then(|b| u8::try_from(b).ok()))
+        .collect::<Option<_>>()?;
+    let archive = v.get("archive")?.as_str()?.to_owned();
+    let original =
+        (!original.is_empty()).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(&original)));
+    Some((name, original, archive))
+}
+
 /// The date format of the Recovered Date column (`hh:mm AP, MMMM d, yyyy`).
 const DATE_FORMAT: &str = "%I:%M %p, %B %-d, %Y";
 
@@ -173,14 +202,15 @@ impl Recovery {
         let staged = archive.with_extension("part");
         std::fs::write(&staged, bytes)?;
         std::fs::rename(&staged, &archive)?;
-        let original = original.map_or_else(String::new, |p| p.to_string_lossy().into_owned());
         let file = archive
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let text =
+            serde_json::to_vec(&record_json(name, original, &file)).map_err(io::Error::other)?;
         let record = self.archive(key).with_extension(RECORD_EXT);
         let staged = record.with_extension("rec-part");
-        std::fs::write(&staged, format!("{name}\n{original}\n{file}\n"))?;
+        std::fs::write(&staged, text)?;
         std::fs::rename(&staged, &record)?;
         if let Some(old) = self.backed_up.insert(key.to_owned(), archive.clone())
             && old != archive
@@ -246,30 +276,37 @@ impl Recovery {
                 continue;
             };
             let mut any = false;
+            let mut unreadable = false;
             for record in files.filter_map(Result::ok).map(|e| e.path()) {
                 if record.extension().is_none_or(|e| e != RECORD_EXT) {
                     continue;
                 }
-                let Ok(text) = std::fs::read_to_string(&record) else {
+                let Ok(bytes) = std::fs::read(&record) else {
+                    unreadable = true;
                     continue;
                 };
-                let mut lines = text.lines();
-                let name = lines.next().unwrap_or_default().to_owned();
-                let original = lines.next().filter(|l| !l.is_empty()).map(PathBuf::from);
-                // the archive the record names; an older session's record has none and
-                // sits beside an archive of its own stem
-                let f = match lines.next().filter(|l| !l.is_empty()) {
-                    Some(file) => dir.join(file),
-                    None => match ["f3d", "f2d", "f2t", "sch", "brd", "lbr"]
+                let (name, original, f) = if let Some((name, original, file)) = read_record(&bytes)
+                {
+                    (name, original, dir.join(file))
+                } else {
+                    // an older session's record: name and file on two lines, beside an
+                    // archive of its own stem
+                    let text = String::from_utf8_lossy(&bytes);
+                    let mut lines = text.lines();
+                    let name = lines.next().unwrap_or_default().to_owned();
+                    let original = lines.next().filter(|l| !l.is_empty()).map(PathBuf::from);
+                    let Some(f) = ["f3d", "f2d", "f2t", "sch", "brd", "lbr"]
                         .iter()
                         .map(|e| record.with_extension(e))
                         .find(|p| p.is_file())
-                    {
-                        Some(p) => p,
-                        None => continue,
-                    },
+                    else {
+                        unreadable = true;
+                        continue;
+                    };
+                    (name, original, f)
                 };
                 if !f.is_file() {
+                    unreadable = true;
                     continue;
                 }
                 let saved = std::fs::metadata(&f)
@@ -283,7 +320,10 @@ impl Recovery {
                     saved,
                 });
             }
-            if !any {
+            // a folder whose records could not all be read is kept, so no backup is ever
+            // deleted for want of reading it; an archive no record names was never
+            // committed (its session stopped before the record was written)
+            if !any && !unreadable {
                 let _ = std::fs::remove_dir_all(&dir);
             }
         }
@@ -333,6 +373,40 @@ impl Drop for Recovery {
 mod template_backup_tests {
     use super::*;
 
+    fn stop(mut rec: Recovery) {
+        // the session ends without a clean exit
+        drop(rec.lock.take());
+        std::mem::forget(rec);
+    }
+
+    #[test]
+    fn any_file_path_comes_back_whole() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rec = Recovery::start(root.path()).unwrap();
+        let original = Path::new("/projects/odd\nfolder/Part.f2d");
+        rec.backup_bytes("k", "Part\nTwo", Some(original), "f2d", b"d")
+            .unwrap();
+        stop(rec);
+        let found = Recovery::start(root.path()).unwrap().recovered();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].original.as_deref(), Some(original));
+        assert_eq!(found[0].name, "Part\nTwo");
+    }
+
+    #[test]
+    fn a_folder_with_a_record_that_cannot_be_read_is_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rec = Recovery::start(root.path()).unwrap();
+        rec.backup_bytes("k", "Part", None, "f2d", b"d").unwrap();
+        let archive = rec.backup_file("k").unwrap().to_path_buf();
+        // a record naming an archive that is not there
+        std::fs::write(archive.with_file_name("j.rec"), b"garbage").unwrap();
+        std::fs::remove_file(archive.with_file_name("k.rec")).unwrap();
+        stop(rec);
+        assert!(Recovery::start(root.path()).unwrap().recovered().is_empty());
+        assert!(archive.is_file());
+    }
+
     #[test]
     fn a_template_keeps_one_backup_of_its_own_kind_and_is_recovered() {
         let root = tempfile::tempdir().unwrap();
@@ -348,9 +422,7 @@ mod template_backup_tests {
             .filter(|p| p.extension().is_some_and(|e| e == "f2d" || e == "f2t"))
             .collect();
         assert_eq!(kept, vec![archive.clone()]);
-        // the session ends without a clean exit
-        drop(rec.lock.take());
-        std::mem::forget(rec);
+        stop(rec);
         let next = Recovery::start(root.path()).unwrap();
         let found = next.recovered();
         assert_eq!(found.len(), 1);
