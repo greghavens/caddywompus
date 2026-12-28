@@ -289,17 +289,24 @@ impl Recovery {
                 {
                     (name, original, dir.join(file))
                 } else {
-                    // an older session's record: name and file on two lines, beside an
-                    // archive of its own stem
+                    // an older session's record: name and file on two lines, then either
+                    // the archive's own file name on a third or an archive of the record's
+                    // stem beside it
                     let text = String::from_utf8_lossy(&bytes);
                     let mut lines = text.lines();
                     let name = lines.next().unwrap_or_default().to_owned();
                     let original = lines.next().filter(|l| !l.is_empty()).map(PathBuf::from);
-                    let Some(f) = ["f3d", "f2d", "f2t", "sch", "brd", "lbr"]
-                        .iter()
-                        .map(|e| record.with_extension(e))
-                        .find(|p| p.is_file())
-                    else {
+                    let named = lines
+                        .next()
+                        .filter(|l| !l.is_empty() && Path::new(l).file_name() == Some(l.as_ref()))
+                        .map(|l| dir.join(l))
+                        .filter(|p| p.is_file());
+                    let Some(f) = named.or_else(|| {
+                        ["f3d", "f2d", "f2t", "sch", "brd", "lbr"]
+                            .iter()
+                            .map(|e| record.with_extension(e))
+                            .find(|p| p.is_file())
+                    }) else {
                         unreadable = true;
                         continue;
                     };
@@ -391,6 +398,31 @@ mod template_backup_tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].original.as_deref(), Some(original));
         assert_eq!(found[0].name, "Part\nTwo");
+    }
+
+    #[test]
+    fn an_earlier_three_line_record_finds_the_archive_it_names() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rec = Recovery::start(root.path()).unwrap();
+        rec.backup_bytes("k", "Part", None, "f2d", b"d").unwrap();
+        let archive = rec.backup_file("k").unwrap().to_path_buf();
+        // the record format before JSON: name, original path, archive file name
+        let old = archive.with_file_name("k~7.f2d");
+        std::fs::rename(&archive, &old).unwrap();
+        std::fs::write(
+            archive.with_file_name("k.rec"),
+            "Part\n/projects/Part.f2d\nk~7.f2d\n",
+        )
+        .unwrap();
+        stop(rec);
+        let found = Recovery::start(root.path()).unwrap().recovered();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].file, old);
+        assert_eq!(found[0].name, "Part");
+        assert_eq!(
+            found[0].original.as_deref(),
+            Some(Path::new("/projects/Part.f2d"))
+        );
     }
 
     #[test]
