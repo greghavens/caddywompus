@@ -508,45 +508,6 @@ pub fn zone_letter(i: i32) -> String {
     s
 }
 
-/// Gives every generated image whose file name a placed image already uses, on any of the
-/// sheets, a free name, so an export of them never writes one file over the other.
-pub fn rename_clashing_generated_images(pics: &mut [SheetPicture]) {
-    let placed: Vec<String> = pics
-        .iter()
-        .flat_map(SheetPicture::primitives)
-        .filter_map(|p| match p {
-            Primitive::Image {
-                name,
-                generated: false,
-                ..
-            } => Some(name.clone()),
-            _ => None,
-        })
-        .collect();
-    if placed.is_empty() {
-        return;
-    }
-    let taken = |n: &str| placed.iter().any(|m| m == n);
-    for layer in pics.iter_mut().flat_map(|p| &mut p.layers) {
-        for p in &mut layer.primitives {
-            if let Primitive::Image {
-                name,
-                generated: true,
-                ..
-            } = p
-                && taken(name)
-            {
-                let stem = name.trim_end_matches(".png").to_owned();
-                let mut k = 1;
-                while taken(&format!("{stem}-{k}.png")) {
-                    k += 1;
-                }
-                *name = format!("{stem}-{k}.png");
-            }
-        }
-    }
-}
-
 impl Drawing {
     /// The display list of a sheet.
     pub fn render_sheet(&self, sheet: SheetId) -> DrawingResult<SheetPicture> {
@@ -567,7 +528,6 @@ impl Drawing {
         self.render_dimensions(sheet, &painter, &mut pic)?;
         self.render_tables(sheet, &painter, &mut pic)?;
         self.render_symbols(sheet, &painter, &mut pic)?;
-        rename_clashing_generated_images(std::slice::from_mut(&mut pic));
         Ok(pic)
     }
 
@@ -636,10 +596,13 @@ impl Drawing {
             .flat_map(|d| {
                 let shapes = crate::dimension::dimension_shapes(self, d, &style, p);
                 match self.view(d.view) {
-                    Ok(v) if !v.breaks.is_empty() => shapes
-                        .iter()
-                        .map(|x| x.mapped(&|q| v.break_map(q)))
-                        .collect(),
+                    Ok(v) if !v.breaks.is_empty() => {
+                        let breaks = v.break_mapper();
+                        shapes
+                            .iter()
+                            .map(|x| x.mapped(&|q| breaks.map(q)))
+                            .collect()
+                    }
                     _ => shapes,
                 }
             })
@@ -955,7 +918,7 @@ impl Drawing {
             pic.layer(layers::VISIBLE);
         }
         for v in &s.content.views {
-            let breaks = &v.breaks;
+            let breaks = v.break_mapper();
             let style = self.effective_style_of(v);
             let shows_hidden = style.shows_hidden();
             // a shaded view's image lies under its lines
@@ -987,18 +950,18 @@ impl Drawing {
                     (true, true) => (layers::VISIBLE_NARROW, &tangent),
                     (true, false) => (layers::VISIBLE, &visible),
                 };
-                let pieces = crate::render::apply_breaks(&c.geometry, breaks, v);
+                let pieces = crate::render::apply_breaks(&c.geometry, &breaks);
                 let out = pic.layer(layer);
                 for g in pieces {
                     out.push(Primitive::Shape {
-                        geometry: g.mapped_points(&|q| v.break_map(q)),
+                        geometry: g.mapped_points(&|q| breaks.map(q)),
                         stroke: stroke.clone(),
                     });
                 }
             }
             let out = pic.layer(layers::SMART_CENTERS);
             for (a, b) in &v.axis_lines {
-                out.push(line(v.break_map(*a), v.break_map(*b), &center));
+                out.push(line(breaks.map(*a), breaks.map(*b), &center));
             }
             // Only auxiliary views carry a label: the letter with the scale under it.
             if !v.label.is_empty()
@@ -1053,22 +1016,16 @@ impl Drawing {
 }
 
 /// Removes the break windows of a view from one placed curve. Windows run along the view's
-/// longer paper axis; geometry inside a window is cut out (sampled shapes are cut as
-/// polylines, lines exactly).
-pub(crate) fn apply_breaks(
-    g: &ViewGeometry,
-    breaks: &[(f64, f64)],
-    view: &crate::view::View,
-) -> Vec<ViewGeometry> {
+/// break axis; geometry inside a window is cut out (sampled shapes are cut as polylines,
+/// lines exactly).
+pub(crate) fn apply_breaks(g: &ViewGeometry, map: &crate::view::BreakMap) -> Vec<ViewGeometry> {
+    let breaks = &map.windows;
     if breaks.is_empty() {
         return vec![g.clone()];
     }
-    let Some((lo, hi)) = view.extent_mm() else {
-        return vec![g.clone()];
-    };
-    let horizontal = hi.x - lo.x >= hi.y - lo.y;
-    let coord = |p: Point2| if horizontal { p.x } else { p.y };
+    let coord = |p: Point2| map.along(p);
     let inside = |t: f64| breaks.iter().any(|(a, b)| t > *a && t < *b);
+    let mut cut = false;
     let points = match g {
         ViewGeometry::Line { start, end } => vec![*start, *end],
         other => other.samples(96),
@@ -1093,6 +1050,7 @@ pub(crate) fn apply_breaks(
             let p1 = a + (b - a) * pair[1];
             let mid = coord(p0.midpoint(p1));
             if inside(mid) {
+                cut = true;
                 if current.len() >= 2 {
                     runs.push(std::mem::take(&mut current));
                 }
@@ -1108,7 +1066,8 @@ pub(crate) fn apply_breaks(
     if current.len() >= 2 {
         runs.push(current);
     }
-    if runs.len() == 1 && runs[0].len() == points.len() {
+    // untouched by any window: the curve as it is (a shortened line is a new line)
+    if !cut && runs.len() == 1 {
         return vec![g.clone()];
     }
     runs.into_iter()
