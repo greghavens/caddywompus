@@ -456,6 +456,12 @@ macro_rules! enum_api {
     };
 }
 pub(super) fn install(classes: &mut Vec<ClassDef>) {
+    use cw_cam::params::FloatParameterValueTypes;
+    enum_api!(
+        classes,
+        FloatParameterValueTypes,
+        "cw::cam::FloatParameterValueTypes"
+    );
     params::install(classes);
     enum_api!(classes, OperationTypes, "cw::cam::OperationTypes");
     use cw_cam::enums::{AutomaticGenerationModes, OperationStates, SetupStockModes};

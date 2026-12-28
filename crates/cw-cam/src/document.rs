@@ -1525,7 +1525,7 @@ impl CamDocument {
             .evaluate(name, &parents.iter().collect::<Vec<_>>())
     }
 
-    pub(crate) fn edit_parameter(
+    fn edit_parameter(
         &mut self,
         id: ObjectId,
         name: &str,

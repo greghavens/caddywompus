@@ -1,9 +1,6 @@
 //! Script views share parameters with their input or document operation.
 use super::*;
-use cw_cam::params::{
-    CamParameter, CamParameters, EditContext, FloatParameterValueTypes, ParameterKind,
-    ParameterValue,
-};
+use cw_cam::params::{CamParameter, CamParameters, EditContext, ParameterKind, ParameterValue};
 
 const LIST: &str = "cw::cam::CAMParameters";
 const PARAM: &str = "cw::cam::CAMParameter";
@@ -80,32 +77,36 @@ fn parameter<R>(o: &ObjRef, f: impl FnOnce(&CamParameter) -> R) -> BindingResult
     })
 }
 
-fn change(
-    o: &ObjRef,
-    edit: impl FnOnce(&mut CamParameters, &str, EditContext<'_>) -> CamResult<()>,
-) -> BindingResult<()> {
+enum Edit<'a> {
+    Expression(&'a str),
+    Value(ParameterValue),
+}
+impl Edit<'_> {
+    fn apply(self, p: &mut CamParameters, n: &str) -> CamResult<()> {
+        match self {
+            Self::Expression(e) => p.set_expression(n, e, EditContext::default()),
+            Self::Value(v) => p.set_value(n, v, EditContext::default()),
+        }
+    }
+}
+fn change(o: &ObjRef, edit: Edit<'_>) -> BindingResult<()> {
     let v = view(o)?;
     if !v.is_valid() {
         return Err(invalid());
     }
     if let Some(h) = v.owner.downcast::<Draft<OperationInput>>() {
-        return edit(
-            &mut h.1.borrow_mut().parameters,
-            &v.name,
-            EditContext::default(),
-        )
-        .map_err(failure);
+        return edit
+            .apply(&mut h.1.borrow_mut().parameters, &v.name)
+            .map_err(failure);
     }
     if let Some(h) = v.owner.downcast::<Draft<SetupInput>>() {
-        return edit(
-            &mut h.1.borrow_mut().parameters,
-            &v.name,
-            EditContext::default(),
-        )
-        .map_err(failure);
+        return edit
+            .apply(&mut h.1.borrow_mut().parameters, &v.name)
+            .map_err(failure);
     }
-    on(&v.owner, |_, c, _, t| {
-        c.edit_parameter(t.id().unwrap(), &v.name, |p, ctx| edit(p, &v.name, ctx))
+    on(&v.owner, |_, c, _, t| match edit {
+        Edit::Expression(e) => c.set_parameter_expression(t.id().unwrap(), &v.name, e),
+        Edit::Value(val) => c.set_parameter_value(t.id().unwrap(), &v.name, val),
     })
 }
 
@@ -155,15 +156,10 @@ fn set(o: &ObjRef, v: ApiValue) -> BindingResult<()> {
         ParameterValue::Choice(_) => ParameterValue::Choice(v.as_str().to_string()),
         ParameterValue::Geometry(_) => return Err(invalid()),
     };
-    change(o, |p, n, ctx| p.set_value(n, next, ctx))
+    change(o, Edit::Value(next))
 }
 
 pub(super) fn install(classes: &mut Vec<ClassDef>) {
-    enum_api!(
-        classes,
-        FloatParameterValueTypes,
-        "cw::cam::FloatParameterValueTypes"
-    );
     classes.extend([
         class(
             LIST,
@@ -230,7 +226,7 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
                     "str",
                     |o| parameter(o, |p| ApiValue::Str(p.expression().into())),
                     ParamType::Str,
-                    |o, a| change(o, |p, n, ctx| p.set_expression(n, a.as_str(), ctx)),
+                    |o, a| change(o, Edit::Expression(a.as_str())),
                 ),
             ],
         ),
