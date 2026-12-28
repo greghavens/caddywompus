@@ -1243,6 +1243,9 @@ impl CamDocument {
             return Err(bad(format!("'{strategy}' is not an operation strategy")));
         }
         let mut defs = operation_parameter_defs();
+        if s.name == "parallel" {
+            defs.push(ParameterDef::length("tolerance", "Tolerance", "0.01"));
+        }
         if s.name == "thread" {
             defs.push(ParameterDef::length("threadPitch", "Thread pitch", "0"));
         }
@@ -2169,6 +2172,33 @@ impl CamDocument {
         let mut face_path = None;
         let result = if let Some(source) = &o.imported_cld {
             source.to_toolpath().map_err(|e| e.message)
+        } else if strategy.name == "parallel" {
+            self.generation_input(id, strategy, model).and_then(|i| {
+                let setup = self.setup_by_operation_id(id).map_err(|e| e.message)?;
+                let op = &self.objects[&id];
+                let ball = op
+                    .tool
+                    .as_ref()
+                    .is_some_and(|tool| tool.tool_type == crate::tool::ToolType::BallEndMill);
+                let tolerance = op.parameters.float("tolerance", &[]).ok_or("tolerance")?;
+                let mut meshes = Vec::new();
+                for entity in &self.objects[&setup].models {
+                    let bodies = model.bodies_of(entity);
+                    for body in &bodies {
+                        let (mesh, _) =
+                            model.print_mesh(body).ok_or("missing machining geometry")?;
+                        meshes.push(mesh);
+                    }
+                    if bodies.is_empty() {
+                        let (mesh, _) = model
+                            .print_mesh(entity)
+                            .ok_or("missing machining geometry")?;
+                        meshes.push(mesh);
+                    }
+                }
+                crate::toolpath::generate::surface::parallel(&i, &meshes, ball, tolerance)
+                    .map_err(|e| e.to_string())
+            })
         } else if strategy.name == "face" {
             self.generation_input(id, strategy, model).and_then(|i| {
                 let op = crate::toolpath::generate::linked_face(&i, &self.objects[&id].parameters)
@@ -2756,6 +2786,29 @@ mod tests {
     ) -> ObjectId {
         let input = doc.create_operation_input(strategy).unwrap();
         doc.add_operation(container, input, model).unwrap()
+    }
+
+    #[test]
+    fn parallel_faces_the_whole_top_at_the_requested_spacing() {
+        let (mut doc, model, setup) = doc_with_box();
+        let id = op(&mut doc, setup, "parallel", &model);
+        doc.set_parameter_expression(id, "stepover", "8 mm")
+            .unwrap();
+        doc.generate_toolpath(&[id], &model).unwrap();
+        let tp = doc.toolpath(id).unwrap();
+        let mut last = tp.start;
+        let mut passes = 0;
+        for m in &tp.moves {
+            if m.movement == crate::toolpath::movement::CUTTING {
+                assert!((last[2] - 2.).abs() < 1e-10 && (m.target[2] - 2.).abs() < 1e-10);
+                assert_eq!(last[1], m.target[1]);
+                assert_eq!((m.target[0] - last[0]).abs(), 10.);
+                assert_eq!(m.target[0], if passes % 2 == 0 { 10. } else { 0. });
+                passes += 1;
+            }
+            last = m.target;
+        }
+        assert_eq!(passes, 9);
     }
 
     #[test]

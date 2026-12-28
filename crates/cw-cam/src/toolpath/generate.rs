@@ -2,7 +2,7 @@
 
 mod hole;
 mod pocket;
-mod surface;
+pub(crate) mod surface;
 use cw_math::BoundingBox3;
 
 use super::{Cycle, Move, MoveKind, Toolpath, movement};
@@ -744,7 +744,7 @@ mod tests {
     use super::*;
     use cw_math::Point3;
 
-    fn input(name: &str) -> GenerationInput {
+    pub(super) fn input(name: &str) -> GenerationInput {
         GenerationInput {
             strategy: Strategy::from_name(name).unwrap(),
             tool_diameter: 1.0,

@@ -1,6 +1,8 @@
 //! Vertical drop-cutter contact against world-space triangles.
 
-use cw_math::{Point3, Vector3};
+use super::{Builder, GenerationError as Error, GenerationInput, Toolpath, movement, validate};
+use crate::additive::support::Mesh;
+use cw_math::{BoundingBox3, Point3, Vector3};
 
 #[derive(Clone, Copy)]
 struct Cutter {
@@ -103,9 +105,282 @@ impl Cutter {
     }
 }
 
+/// A triangle and its XY range. Restrict each subdivision to faces the
+/// cutter can still reach, including at the ends of the pass.
+struct Patch {
+    vertices: [Point3; 3],
+    bounds: BoundingBox3,
+}
+
+struct Surface {
+    cutter: Cutter,
+    bottom: f64,
+    allowance: f64,
+    tolerance: f64,
+}
+
+struct Contact {
+    point: Point3,
+    // Additional height required by the incoming chord.
+    lift: f64,
+}
+
+impl Surface {
+    fn path(
+        &self,
+        faces: &[&Patch],
+        from: Point3,
+        to: Point3,
+        out: &mut Vec<Contact>,
+        depth: u32,
+    ) -> Result<(), Error> {
+        let r = self.cutter.radius;
+        let overlaps = |t: &&Patch| {
+            t.bounds.min.x <= from.x.max(to.x) + r
+                && t.bounds.max.x >= from.x.min(to.x) - r
+                && t.bounds.min.y <= from.y.max(to.y) + r
+                && t.bounds.max.y >= from.y.min(to.y) - r
+        };
+        let nearby: Vec<_> = faces.iter().copied().filter(overlaps).collect();
+        let lift = |a, b| {
+            nearby
+                .iter()
+                .map(|t| self.cutter.lift(t.vertices, a, b))
+                .fold(f64::NEG_INFINITY, f64::max)
+                + self.allowance
+        };
+        let mid = from + (to - from) * 0.5;
+        let excess = lift(from, to);
+        let actual = mid.z + lift(mid, mid);
+        let gap = mid.z - actual.max(self.bottom);
+        // Test the entire proposed chord, not just the endpoints. A chord
+        // over a valley is safe but must also reach the surface to tolerance.
+        if excess > self.tolerance || gap > self.tolerance {
+            if depth < 32 && (to.x - from.x).hypot(to.y - from.y) > self.tolerance * 0.25 {
+                let mid = Point3::new(mid.x, mid.y, actual.max(self.bottom));
+                self.path(&nearby, from, mid, out, depth + 1)?;
+                return self.path(&nearby, mid, to, out, depth + 1);
+            }
+            let z = from.z.max(to.z).max(lift(
+                Point3::new(from.x, from.y, 0.),
+                Point3::new(to.x, to.y, 0.),
+            ));
+            out.push(Contact {
+                point: Point3::new(from.x, from.y, z),
+                lift: 0.,
+            });
+            out.push(Contact {
+                point: Point3::new(to.x, to.y, z),
+                lift: 0.,
+            });
+            out.push(Contact {
+                point: to,
+                lift: 0.,
+            });
+        } else {
+            out.push(Contact {
+                point: to,
+                lift: excess.max(0.),
+            });
+        }
+        if out.len() > 1_000_000 {
+            return Err(Error::InvalidParameter("tolerance"));
+        }
+        Ok(())
+    }
+
+    fn height(&self, faces: &[&Patch], mut p: Point3) -> Point3 {
+        p.z = 0.;
+        let h = faces
+            .iter()
+            .map(|t| self.cutter.lift(t.vertices, p, p))
+            .fold(f64::NEG_INFINITY, f64::max);
+        p.z = (h + self.allowance).max(self.bottom);
+        p
+    }
+}
+
+pub(crate) fn parallel(
+    i: &GenerationInput,
+    meshes: &[Mesh],
+    ball: bool,
+    tolerance: f64,
+) -> Result<Toolpath, Error> {
+    validate(i)?;
+    if !tolerance.is_finite() || tolerance <= 0. {
+        return Err(Error::InvalidParameter("tolerance"));
+    }
+    if !i.stock_to_leave.is_finite() || i.stock_to_leave < 0. {
+        return Err(Error::InvalidParameter("stockToLeave"));
+    }
+    let cutter = Cutter {
+        radius: 0.5 * i.tool_diameter + i.stock_to_leave,
+        ball,
+    };
+    let surface = Surface {
+        cutter,
+        bottom: i.bottom_height,
+        allowance: i.stock_to_leave,
+        tolerance,
+    };
+    let mut triangles = vec![];
+    for mesh in meshes {
+        for &[a, b, c] in &mesh.faces {
+            let vertex = |k| mesh.nodes.get(k).copied().ok_or(Error::NoGeometry);
+            let vertices = [vertex(a)?, vertex(b)?, vertex(c)?];
+            if vertices
+                .iter()
+                .any(|p| p.as_array().iter().any(|v| !v.is_finite()))
+            {
+                return Err(Error::NoGeometry);
+            }
+            let bounds = BoundingBox3::from_points(&vertices).ok_or(Error::NoGeometry)?;
+            triangles.push(Patch { vertices, bounds });
+        }
+    }
+    let mut bounds = triangles.first().ok_or(Error::NoGeometry)?.bounds;
+    for t in &triangles {
+        bounds.combine(&t.bounds);
+    }
+    if (bounds.max.z + i.stock_to_leave).max(i.bottom_height) + tolerance > i.retract_height {
+        return Err(Error::InvalidParameter("retractHeight"));
+    }
+    let rows = (bounds.size().y / i.stepover).ceil().max(1.);
+    if rows > 100_000. || bounds.size().x <= 0. {
+        return Err(Error::InvalidParameter("stepover"));
+    }
+    let rows = rows as usize;
+    let mut b = Builder::new(
+        [bounds.min.x, bounds.min.y, i.clearance_height],
+        i.tool_axis,
+        i.spindle_speed,
+    );
+    triangles.sort_unstable_by(|a, b| a.bounds.min.y.total_cmp(&b.bounds.min.y));
+    let mut pending = triangles.iter().peekable();
+    let mut active = Vec::<&Patch>::new();
+    for row in 0..=rows {
+        let y = bounds.min.y + bounds.size().y * (row as f64 / rows as f64);
+        active.retain(|t| t.bounds.max.y >= y - cutter.radius);
+        while pending
+            .peek()
+            .is_some_and(|t| t.bounds.min.y <= y + cutter.radius)
+        {
+            active.push(pending.next().expect("peeked"));
+        }
+        if active.is_empty() {
+            continue;
+        }
+        let x0 = active
+            .iter()
+            .map(|t| t.bounds.min.x)
+            .fold(f64::INFINITY, f64::min);
+        let x1 = active
+            .iter()
+            .map(|t| t.bounds.max.x)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let mut from = surface.height(&active, Point3::new(x0, y, 0.));
+        let mut to = surface.height(&active, Point3::new(x1, y, 0.));
+        if row % 2 == 1 {
+            std::mem::swap(&mut from, &mut to);
+        }
+        let mut path = vec![Contact {
+            point: from,
+            lift: 0.,
+        }];
+        surface.path(&active, from, to, &mut path, 0)?;
+        b.reposition([from.x, y], i.clearance_height, i.retract_height);
+        // Both ends receive the chord correction. Shared vertices take the
+        // larger correction, so joining adjacent chords cannot lower either.
+        for (k, c) in path.iter().enumerate() {
+            let mut p = c.point;
+            p.z += c.lift.max(path.get(k + 1).map_or(0., |n| n.lift));
+            let (feed, m) = if p.x == b.pos[0] && p.z < b.pos[2] {
+                (i.plunge_feed, movement::PLUNGE)
+            } else {
+                (i.cutting_feed, movement::CUTTING)
+            };
+            b.feed(p.as_array(), feed, m);
+        }
+        b.rapid([to.x, y, i.clearance_height]);
+        if b.tp.moves.len() > 2_000_000 {
+            return Err(Error::InvalidParameter("stepover"));
+        }
+    }
+    if b.tp.moves.is_empty() {
+        return Err(Error::EmptyToolpath);
+    }
+    Ok(b.tp)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parallel_tracks_a_ramp_and_a_narrow_ridge() {
+        let mut i = super::super::tests::input("parallel");
+        i.tool_diameter = 0.4;
+        i.stepover = 0.2;
+        i.top_height = 1.;
+        let mut mesh = Mesh::default();
+        for (x, z) in [
+            (0., -1.),
+            (1., 0.),
+            (1.45, 0.),
+            (1.45, 0.7),
+            (1.5, 0.7),
+            (1.5, 0.),
+            (4., 0.),
+        ] {
+            mesh.nodes
+                .extend([Point3::new(x, 0., z), Point3::new(x, 1., z)]);
+            let n = mesh.nodes.len();
+            if n > 2 {
+                mesh.faces
+                    .extend([[n - 4, n - 2, n - 1], [n - 4, n - 1, n - 3]]);
+            }
+        }
+        for ball in [true, false] {
+            let tp = parallel(&i, std::slice::from_ref(&mesh), ball, 0.001).unwrap();
+            let mut prev = tp.start;
+            let mut crosses = 0;
+            let mut ramp = false;
+            for m in &tp.moves {
+                if m.movement == movement::CUTTING {
+                    if (prev[0] - 1.47) * (m.target[0] - 1.47) < 0. {
+                        assert!(prev[2].min(m.target[2]) >= 0.7 - 1e-9);
+                        crosses += 1;
+                    }
+                    // Independent dense sampling of each move against all
+                    // mesh vertices, including on the two sides of the rib.
+                    for k in 0..=30 {
+                        let p = Point3::from(prev)
+                            + (Point3::from(m.target) - Point3::from(prev)) * (f64::from(k) / 30.);
+                        if (0.2..0.65).contains(&p.x) {
+                            let expected =
+                                p.x - 1. + if ball { 0.2 * (2f64.sqrt() - 1.) } else { 0.2 };
+                            assert!((p.z - expected).abs() < 0.00101, "{p:?}");
+                            ramp = true;
+                        }
+                        for q in &mesh.nodes {
+                            let d = (p.x - q.x).hypot(p.y - q.y);
+                            if d < 0.2 {
+                                let rise = if ball {
+                                    0.2 - (0.04 - d * d).sqrt()
+                                } else {
+                                    0.
+                                };
+                                assert!(p.z + rise >= q.z - 1e-8);
+                            }
+                        }
+                    }
+                }
+                prev = m.target;
+            }
+            assert!(ramp);
+            assert_eq!(crosses, 6);
+        }
+    }
 
     #[test]
     fn inclined_facet_support_depends_on_the_cutter_profile() {
