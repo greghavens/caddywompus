@@ -98,12 +98,9 @@ impl<'a> Layout<'a> {
                             .entry(instance)
                             .or_default()
                             .insert(port, (name.to_owned(), class.to_owned()))
+                            && prev != name
                         {
-                            if prev != name {
-                                return Err(bad(format!(
-                                    "conflicting signals at {instance}:{port}"
-                                )));
-                            }
+                            return Err(bad(format!("conflicting signals at {instance}:{port}")));
                         }
                     }
                     _ => {}
