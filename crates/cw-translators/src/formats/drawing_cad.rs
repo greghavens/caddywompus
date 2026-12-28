@@ -403,13 +403,10 @@ impl DwgWriter for DrawingDwgWriter {
             DWGFormats::AutoCad => {
                 // The whole drawing: every sheet a layout, opening on the active one.
                 let ids = drawing.sheet_ids();
-                let mut pics = ids
+                let pics = ids
                     .iter()
                     .map(|&s| drawing.render_sheet(s))
                     .collect::<DrawingResult<Vec<_>>>()?;
-                // one folder of images for every sheet: a generated image never takes a
-                // placed image's name from another sheet
-                cw_drawing::render::rename_clashing_generated_images(&mut pics);
                 let active = ids
                     .iter()
                     .position(|&s| s == drawing.active_sheet())
@@ -431,7 +428,12 @@ impl DwgWriter for DrawingDwgWriter {
             .unwrap_or_else(|| Path::new("."));
         for pic in &pictures {
             for (name, data, generated) in image_files(pic) {
-                if std::fs::write(folder.join(&name), data.as_slice()).is_err() && generated {
+                let file = folder.join(&name);
+                let written = file
+                    .parent()
+                    .map_or(Ok(()), std::fs::create_dir_all)
+                    .and_then(|()| std::fs::write(&file, data.as_slice()));
+                if written.is_err() && generated {
                     return Err(drawing_failed(std::io::Error::other(
                         "a shaded view image could not be written",
                     )));
