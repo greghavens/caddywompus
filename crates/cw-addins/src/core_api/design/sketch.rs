@@ -91,8 +91,8 @@ impl Item {
     fn entry(self) -> Option<EntryKey> {
         match self {
             Sketch(k) | Shell(k) | Move(k) | Mirror(k) | Grid(k) | Radial(k) | Scale(k)
-            | Shell(k) | Split(k) | Combine(k) | Hole(k) | Revolve(k) | Extrude(k) | Pipe(k)
-            | Sweep(k) | Loft(k) => Some(k),
+            | Split(k) | Combine(k) | Hole(k) | Revolve(k) | Extrude(k) | Pipe(k) | Sweep(k)
+            | Loft(k) => Some(k),
             _ => None,
         }
     }
@@ -196,6 +196,7 @@ impl Item {
             | Radial(k)
             | Grid(k)
             | Mirror(k)
+            | Shell(k)
             | Split(k)
             | Combine(k)
             | Revolve(k)
