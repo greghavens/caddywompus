@@ -1650,6 +1650,68 @@ impl Drawing {
         self.regenerate_view(id)
     }
 
+    /// The shaded image of a view's bodies under its projector and placement, for the two
+    /// shaded styles; `None` for the others.
+    fn shade_view(
+        &self,
+        view: &View,
+        style: DrawingViewStyleTypes,
+        bodies: &[(BRepBody, Matrix4)],
+        projector: &Projector,
+        placement: &Placement,
+    ) -> Option<crate::shade::ShadedImage> {
+        if !matches!(
+            style,
+            DrawingViewStyleTypes::ShadedVisibleEdges | DrawingViewStyleTypes::ShadedAndHiddenEdges
+        ) {
+            return None;
+        }
+        let colors = self.view_body_colors(view);
+        crate::shade::shade(bodies, &colors, projector, placement)
+    }
+
+    /// Gives every shaded view that has no image (a file saved before images were kept) its
+    /// image from the bound design, leaving its lines as saved. Only for a design at the
+    /// revision the drawing was saved from.
+    pub(crate) fn restore_missing_shading(&mut self) {
+        if self.reference.is_none() {
+            return;
+        }
+        let ids: Vec<ViewId> = self
+            .sheets
+            .iter()
+            .flat_map(|s| s.content.views.iter().map(|v| v.id))
+            .collect();
+        for id in ids {
+            let Ok(view) = self.view(id).cloned() else {
+                continue;
+            };
+            if view.shade.is_some() || !view.effective_scale.is_finite() {
+                continue;
+            }
+            let style = self.effective_style(&view);
+            let bodies = self.view_bodies(&view);
+            let projector = match view.kind {
+                ViewTypes::Perspective => match bodies_extent(&bodies) {
+                    Some(ext) => Projector::perspective(view.frame, ext, view.lens),
+                    None => Projector::Orthographic(view.frame),
+                },
+                _ => Projector::Orthographic(view.frame),
+            };
+            let placement = Placement {
+                anchor: view.anchor,
+                origin: view.center,
+                k: 10.0 * view.effective_scale,
+            };
+            let shade = self
+                .shade_view(&view, style, &bodies, &projector, &placement)
+                .filter(crate::shade::ShadedImage::is_finite);
+            if let Ok(v) = self.view_mut(id) {
+                v.shade = shade;
+            }
+        }
+    }
+
     /// Recomputes a view's curves from the design, then its dependants (children that
     /// inherit, automatic center marks).
     pub(crate) fn regenerate_view(&mut self, id: ViewId) -> DrawingResult<()> {
@@ -1709,6 +1771,7 @@ impl Drawing {
             v.curves.clear();
             v.edges.clear();
             v.axis_lines.clear();
+            v.shade = None;
             return Ok(());
         };
         let anchor = lo.midpoint(hi);
@@ -1811,15 +1874,7 @@ impl Drawing {
         if !geometry_is_finite(&curves, &edges, &axis_lines) || !effective.is_finite() {
             return Err(too_large());
         }
-        let shade = if matches!(
-            style,
-            DrawingViewStyleTypes::ShadedVisibleEdges | DrawingViewStyleTypes::ShadedAndHiddenEdges
-        ) {
-            let colors = self.view_body_colors(&view);
-            crate::shade::shade(&bodies, &colors, &projector, &placement)
-        } else {
-            None
-        };
+        let shade = self.shade_view(&view, style, &bodies, &projector, &placement);
         if shade.as_ref().is_some_and(|i| !i.is_finite()) {
             return Err(too_large());
         }
