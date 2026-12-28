@@ -392,7 +392,6 @@ impl BlobStore {
         match self {
             Self::Internal { stream, index } => {
                 let offset = stream.size();
-                let mut stream = stream.clone();
                 stream.seek(offset)?;
                 stream.write(data)?;
                 match index.iter_mut().find(|(n, _, _)| n == name) {
@@ -424,6 +423,7 @@ impl BlobStore {
                             format!("blob {name:?} is not in the document stream"),
                         )
                     })?;
+                let mut stream = stream.clone();
                 stream.seek(offset)?;
                 let n = usize::try_from(len).map_err(|_| {
                     io::Error::new(io::ErrorKind::InvalidInput, "blob length overflows")
@@ -1626,7 +1626,7 @@ mod tests {
     /// error (code 3).
     #[test]
     fn internal_missing_blob_error() {
-        let mut db = MeshDb::new();
+        let db = MeshDb::new();
         let err = db.read_mesh_fragment_blob(7).expect_err("missing blob");
         assert_eq!(err.code(), ErrorCode::BadApiCall);
         assert_eq!(err.message(), MESH_FRAGMENT_BLOB_FILE_DOESNT_EXIST);
@@ -1658,7 +1658,7 @@ mod tests {
     #[test]
     fn external_missing_blob_file_error() {
         let scratch = ScratchDir::new("missing");
-        let mut db = MeshDb::with_external_blobs(scratch.path().join(".Blobs"));
+        let db = MeshDb::with_external_blobs(scratch.path().join(".Blobs"));
         let err = db.read_mesh_fragment_blob(3).expect_err("missing file");
         assert_eq!(err.code(), ErrorCode::BadApiCall);
         assert_eq!(err.message(), MESH_FRAGMENT_BLOB_FILE_DOESNT_EXIST);
@@ -1675,7 +1675,7 @@ mod tests {
         let folder = scratch.path().join(".Blobs");
         fs::create_dir_all(folder.join(format!("5{MESH_FRAGMENT_BLOB_EXTENSION}")))
             .expect("blob dir");
-        let mut db = MeshDb::with_external_blobs(folder);
+        let db = MeshDb::with_external_blobs(folder);
         let err = db.read_mesh_fragment_blob(5).expect_err("read must fail");
         assert_eq!(err.code(), ErrorCode::OperationFailed);
         assert_eq!(err.message(), FAIL_UNABLE_TO_READ_MESH_FRAGMENT_BLOB_DATA);
