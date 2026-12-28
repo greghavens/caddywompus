@@ -18,6 +18,9 @@ pub const PIXELS_PER_MM: f64 = 8.0;
 /// The largest side of a shaded image (pixels); a larger view is drawn at a lower density.
 pub const MAX_PIXELS: f64 = 2048.0;
 
+/// The fewest pixels across an image's shorter side, whatever the view's size on paper.
+const MIN_PIXELS: f64 = 16.0;
+
 /// The colour of a body without one of its own (linear RGB).
 pub const DEFAULT_COLOR: [f32; 3] = [0.5, 0.5, 0.5];
 
@@ -171,18 +174,6 @@ impl ShadedImage {
     }
 }
 
-/// The prefix of the file names generated shaded images are exported under.
-const FILE_PREFIX: &str = "shaded-";
-
-/// True for the export file name of a generated shaded image (as opposed to an image a
-/// user placed on a sheet).
-#[must_use]
-pub fn is_generated_file_name(name: &str) -> bool {
-    name.strip_prefix(FILE_PREFIX)
-        .and_then(|r| r.strip_suffix(".png"))
-        .is_some_and(|h| h.len() == 16 && h.bytes().all(|c| c.is_ascii_hexdigit()))
-}
-
 /// The file a generated image is exported as, named by its content (64-bit FNV-1a), so
 /// exports of different drawings into one folder never share a name for different images.
 fn file_name(png: &[u8]) -> String {
@@ -191,7 +182,7 @@ fn file_name(png: &[u8]) -> String {
         h ^= u64::from(b);
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    format!("{FILE_PREFIX}{h:016x}.png")
+    format!("shaded-{h:016x}.png")
 }
 
 /// Width, height and RGBA rows (top first) of a PNG [`encode_png`] wrote.
@@ -309,7 +300,10 @@ fn raster(triangles: &[Triangle]) -> Option<ShadedImage> {
     if !(w_mm.is_finite() && h_mm.is_finite()) || w_mm <= 0.0 || h_mm <= 0.0 {
         return None;
     }
-    let density = PIXELS_PER_MM.min(MAX_PIXELS / w_mm.max(h_mm));
+    // never fewer than MIN_PIXELS across the shorter side, so a small view still fills
+    let density = PIXELS_PER_MM
+        .max(MIN_PIXELS / w_mm.min(h_mm))
+        .min(MAX_PIXELS / w_mm.max(h_mm));
     let w = (w_mm * density).ceil().max(1.0);
     let h = (h_mm * density).ceil().max(1.0);
     // pixel counts are at most MAX_PIXELS, so they fit
@@ -599,8 +593,8 @@ mod tests {
         // different images never take the same names
         let files = crate::dxf::image_files(&pic);
         assert_eq!(files.len(), pieces.len());
-        for (name, data) in &files {
-            assert!(is_generated_file_name(name));
+        for (name, data, generated) in &files {
+            assert!(generated);
             assert_eq!(name, &file_name(data));
             assert!(crate::image::image_pixel_size(data).is_some());
         }
@@ -614,7 +608,7 @@ mod tests {
         assert!(
             theirs
                 .iter()
-                .all(|(n, _)| files.iter().all(|(m, _)| m != n))
+                .all(|(n, _, _)| files.iter().all(|(m, _, _)| m != n))
         );
         // a DXF shows them with transparency on (display flags 15)
         let text = crate::dxf::write_dxf(&pic, &crate::dxf::DxfOptions::default());
@@ -644,16 +638,13 @@ mod tests {
         // a folder where the image goes: the image cannot be written, so the export fails
         std::fs::remove_file(dir.join(&name)).unwrap();
         std::fs::create_dir(dir.join(&name)).unwrap();
+        // an earlier export of other content stands at the DXF's name
+        let earlier = b"0\nSECTION\n0\nENDSEC\n0\nEOF\n".to_vec();
+        std::fs::write(&out, &earlier).unwrap();
         assert!(d.execute_export(Some(&o)).is_err());
+        // the earlier DXF is left as it was
+        assert_eq!(std::fs::read(&out).unwrap(), earlier);
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn generated_names_are_told_apart_from_placed_images() {
-        assert!(is_generated_file_name("shaded-0123456789abcdef.png"));
-        assert!(!is_generated_file_name("shaded-logo.png"));
-        assert!(!is_generated_file_name("shaded-0123456789abcdef.jpg"));
-        assert!(!is_generated_file_name("logo.png"));
     }
 
     #[test]
@@ -772,5 +763,139 @@ mod tests {
             .into_ref();
         later.rebind_model_reference(changed);
         assert!(later.view_shaded_image(v).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_break_keeps_its_paper_gap_however_small_the_view_gets() {
+        let (mut d, v, _) = shaded_bar();
+        let s = d.active_sheet();
+        assert!(d.auto_break(s, Some(&[Some(v)])).unwrap());
+        assert!(d.set_view_scale_from_editor(v, 0.01, None).unwrap());
+        let view = d.view(v).unwrap();
+        let gap = view.break_gap();
+        let (a, b) = view.breaks()[0];
+        // the cut is now narrower than the gap, and the halves still sit a gap apart
+        assert!(b - a < gap, "{} {gap}", b - a);
+        let drawn = view.break_map(Point2::new(b, 0.0)).x - view.break_map(Point2::new(a, 0.0)).x;
+        assert!((drawn - gap).abs() < 1e-9, "{drawn} {gap}");
+    }
+
+    #[test]
+    fn breaks_keep_their_axis_when_the_design_turns_the_view_tall() {
+        let (mut d, v, _) = shaded_bar();
+        let s = d.active_sheet();
+        assert!(d.auto_break(s, Some(&[Some(v)])).unwrap());
+        let before = d.view(v).unwrap().breaks().to_vec();
+        // the bar becomes a tall post: its front view is now 4 cm wide and 40 cm tall
+        let mut m = StaticModel::new("Bar");
+        m.edit_bodies(vec![ModelBody::new(
+            "b",
+            "c",
+            crate::test_support::block(4.0, 40.0, 2.0),
+        )]);
+        d.reference.as_mut().unwrap().model = m.into_ref();
+        d.update_all_references().unwrap();
+        let view = d.view(v).unwrap();
+        assert!(!view.longer_side_horizontal());
+        // still cut across X, at the same shares of the view's width
+        assert!(view.breaks_horizontal());
+        assert_eq!(view.breaks().len(), before.len());
+        let (lo, hi) = view.extent_mm().unwrap();
+        for (a, b) in view.breaks() {
+            assert!(lo.x <= *a && *b <= hi.x, "{a} {b} {lo:?} {hi:?}");
+        }
+        // and the axis is saved with the drawing
+        let bytes = d.to_bytes(crate::persistence::FileKind::Drawing).unwrap();
+        let back = Drawing::from_bytes(&bytes).unwrap().0;
+        assert!(back.view(v).unwrap().breaks_horizontal());
+    }
+
+    #[test]
+    fn hidden_lines_of_a_later_shaded_view_are_drawn_over_its_image() {
+        // a first view with hidden lines only: a small block behind a larger one
+        let mut behind = ModelBody::new("a", "c", crate::test_support::block(4.0, 4.0, 2.0));
+        behind.transform =
+            cw_math::Matrix4::from_translation(cw_math::Vector3::new(1.0, 1.0, -5.0));
+        let front = ModelBody::new("b", "c", crate::test_support::block(10.0, 10.0, 2.0));
+        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        d.set_model_reference(
+            StaticModel::new("P")
+                .with_body(behind)
+                .with_body(front)
+                .into_ref(),
+            None,
+        );
+        let s = d.active_sheet();
+        let place = |d: &mut Drawing, x: f64| {
+            let mut input = d.create_base_view_input();
+            input.placement_point = Some(DrawingPoint::create(Point2::new(x, 120.0)));
+            input
+                .view_parameters
+                .set_orientation(ViewOrientationTypes::Front)
+                .unwrap();
+            input.view_parameters.set_scale_value(1.0).unwrap();
+            d.add_base_view(s, &input).unwrap()
+        };
+        let first = place(&mut d, 80.0);
+        d.set_view_style(first, DrawingViewStyleTypes::VisibleAndHiddenEdges)
+            .unwrap();
+        assert!(d.view(first).unwrap().curves.iter().any(|c| !c.visible));
+        let second = place(&mut d, 250.0);
+        d.set_view_style(second, DrawingViewStyleTypes::ShadedAndHiddenEdges)
+            .unwrap();
+        let pic = d.render_sheet(s).unwrap();
+        let at = |name: &str| pic.layers.iter().position(|l| l.name == name);
+        let visible = at(crate::render::layers::VISIBLE).unwrap();
+        for later in [
+            crate::render::layers::HIDDEN,
+            crate::render::layers::HIDDEN_NARROW,
+            crate::render::layers::VISIBLE_NARROW,
+        ] {
+            assert!(at(later).is_none_or(|i| i > visible), "{later}");
+        }
+        assert!(
+            pic.layers[visible]
+                .primitives
+                .iter()
+                .any(|p| matches!(p, Primitive::Image { .. }))
+        );
+    }
+
+    #[test]
+    fn a_small_view_still_has_a_filled_image() {
+        let (mut d, v) = drawing(Some([1.0, 0.0, 0.0]));
+        d.set_view_style(v, DrawingViewStyleTypes::ShadedVisibleEdges)
+            .unwrap();
+        assert!(d.set_view_scale_from_editor(v, 1.0 / 200.0, None).unwrap());
+        let (w, h, rgba) = decode(d.view_shaded_image(v).unwrap().unwrap().data());
+        assert!(w.min(h) >= 16, "{w} x {h}");
+        assert!(rgba.chunks(4).any(|p| p == [255, 0, 0, 255]));
+    }
+
+    #[test]
+    fn a_placed_image_never_takes_a_generated_image_s_file() {
+        let (mut d, v) = drawing(None);
+        d.set_view_style(v, DrawingViewStyleTypes::ShadedVisibleEdges)
+            .unwrap();
+        let s = d.active_sheet();
+        let generated = file_name(d.view_shaded_image(v).unwrap().unwrap().data());
+        // a different PNG saved under the generated image's name, placed on the sheet
+        let dir = std::env::temp_dir().join(format!("cw-shade-clash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let placed = dir.join(&generated);
+        std::fs::write(&placed, encode_png(2, 2, &[9; 16])).unwrap();
+        let mut input = d.create_image_insert_input();
+        input.set_image_file_path(placed.to_str());
+        assert!(d.insert_image(s, Some(&input)).unwrap());
+        let pic = d.render_sheet(s).unwrap();
+        let files = crate::dxf::image_files(&pic);
+        assert_eq!(files.len(), 2);
+        let mine = files.iter().find(|f| f.2).unwrap();
+        let theirs = files.iter().find(|f| !f.2).unwrap();
+        assert_eq!(theirs.0, generated);
+        assert_ne!(mine.0, theirs.0);
+        assert_eq!(*mine.1, *d.view_shaded_image(v).unwrap().unwrap().data);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
