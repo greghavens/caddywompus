@@ -1482,7 +1482,14 @@ impl Shell {
                 .documents
                 .active()
                 .is_some_and(|d| d.simulation.paint(&d.doc, &painter, &camera, rect, origin));
-        if !study_view {
+        let stock_view = self.app.layout.active_workspace() == Some("CAMEnvironment")
+            && self.stock_preview.as_ref().is_some_and(|session| {
+                self.app
+                    .documents
+                    .active()
+                    .is_some_and(|doc| session.paint(doc, &painter, &camera, rect, origin))
+            });
+        if !study_view && !stock_view {
             crate::modeling::paint_bodies(
                 &painter,
                 &meshes,

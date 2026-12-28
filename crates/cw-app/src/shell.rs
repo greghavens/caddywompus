@@ -376,6 +376,7 @@ pub struct Shell {
     pub(crate) plastic_dialog: Option<crate::plastics::PlasticDialog>,
     pub(crate) sheet_dialog: Option<crate::sheet_metal::Flange>,
     pub(crate) flat_view: Option<crate::sheet_metal::FlatView>,
+    pub(crate) stock_preview: Option<crate::manufacturing::Preview>,
     pub(crate) machining_input: Option<crate::manufacturing::Dialog>,
     pub(crate) study_input: Option<crate::simulation::Setup>,
     /// The scripting, MCP and compute services, once started.
@@ -545,6 +546,7 @@ impl Shell {
             flat_view: None,
             sheet_dialog: None,
             plastic_dialog: None,
+            stock_preview: None,
             machining_input: None,
             study_input: None,
             services: None,
@@ -771,7 +773,7 @@ impl Shell {
             self.run_sheet_command(crate::sheet_metal::FINISH);
             return;
         }
-        if self.machining_input.take().is_some() {
+        if self.stock_preview.take().is_some() || self.machining_input.take().is_some() {
             return;
         }
         if self.study_input.take().is_some() {

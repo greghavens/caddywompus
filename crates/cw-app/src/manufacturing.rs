@@ -13,6 +13,9 @@ use cw_cam::{
     tool::{Tool, ToolType},
 };
 use eframe::egui;
+mod preview;
+pub(crate) use preview::Preview;
+const SIMULATE: &str = "IronSimulation";
 
 const SETUP: &str = "CreateSetupCmd";
 const GENERATE: &str = "IronGenerateToolpath";
@@ -40,7 +43,7 @@ fn strategy(id: &str) -> Option<Strategy> {
         .copied()
 }
 pub(crate) fn available(id: &str) -> bool {
-    matches!(id, SETUP | GENERATE | TIME | FOLDER) || strategy(id).is_some()
+    matches!(id, SETUP | GENERATE | TIME | FOLDER | SIMULATE) || strategy(id).is_some()
 }
 fn field(p: &mut CamParameters, name: &str, text: &str) -> Result<(), String> {
     if text.trim().is_empty() {
@@ -468,6 +471,15 @@ impl Shell {
         let Some(doc) = self.app.documents.active_mut() else {
             return true;
         };
+        self.stock_preview = None;
+        if id == SIMULATE {
+            self.machining_input = None;
+            match Preview::open(doc) {
+                Ok(view) => self.stock_preview = Some(view),
+                Err(msg) => self.status = msg,
+            }
+            return true;
+        }
         match Dialog::start(doc, id) {
             Ok(input) => self.machining_input = Some(input),
             Err(reason) => self.status = reason,
@@ -476,6 +488,7 @@ impl Shell {
     }
 
     pub(crate) fn machining_window(&mut self, ctx: &egui::Context) {
+        self.play_stock(ctx);
         let Some(mut input) = self.machining_input.take() else {
             return;
         };
@@ -545,6 +558,34 @@ mod tests {
     }
     fn apply(doc: &mut OpenDocument, command: &str) -> String {
         Dialog::start(doc, command).unwrap().run(doc).unwrap()
+    }
+    #[test]
+    fn desktop_stock_playback_rewinds_the_generated_setup_and_rejects_stale_motion() {
+        let mut docs = part();
+        let doc = docs.active_mut().unwrap();
+        apply(doc, SETUP);
+        assert!(Preview::open(doc).is_err());
+        let face = format!("{PREFIX}face");
+        apply(doc, &face);
+        apply(doc, GENERATE);
+        let mut cut = Preview::open(doc).unwrap();
+        cut.pause_on_contact = false;
+        let n = cut.frames.command_count();
+        let uncut = cut.frames.initial().volume();
+        cut.seek(n).unwrap();
+        assert!(!cut.triangles.is_empty());
+        let remaining = cut.frames.current().volume();
+        assert!(remaining > 0. && remaining < uncut);
+        assert!((uncut - remaining - cut.removed).abs() < 1e-8);
+        cut.seek(0).unwrap();
+        assert_eq!(cut.frames.current(), cut.frames.initial());
+        cut.seek(n).unwrap();
+        assert!((cut.frames.current().volume() - remaining).abs() < 1e-9);
+        let cam = doc.manufacturing().unwrap().0;
+        let op = cam.all_operations(None)[0];
+        cam.set_parameter_expression(op, "stepover", "2.2 mm")
+            .unwrap();
+        assert!(Preview::open(doc).is_err());
     }
     #[test]
     fn native_setup_drives_the_active_mill_and_times_only_current_paths() {
