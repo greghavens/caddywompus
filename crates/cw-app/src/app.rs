@@ -372,8 +372,9 @@ impl Application {
                 return Ok(id);
             }
             if crate::drafting::native(&entry.file) {
-                let (drawing, _) = cw_drawing::drawing::Drawing::open(&entry.file)?;
+                let (drawing, kind) = cw_drawing::drawing::Drawing::open(&entry.file)?;
                 let mut product = crate::drafting::Product::new(drawing, None, None);
+                product.template = kind == cw_drawing::persistence::FileKind::Template;
                 product.path = entry
                     .original
                     .as_ref()
