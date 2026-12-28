@@ -768,6 +768,7 @@ pub fn generate(i: &GenerationInput) -> Result<Toolpath, GenerationError> {
         Family::Hole => hole::mill(i),
         Family::Roughing3D => z_level(i, true),
         Family::Finishing3D | Family::MultiAxis => z_level(i, false),
+        Family::Turning if i.strategy.name == "turning_face" => turning::face(i),
         Family::Turning => turning(i),
         Family::Probing => probe(i),
         Family::Additive | Family::Manual | Family::Container => Ok(Toolpath::default()),

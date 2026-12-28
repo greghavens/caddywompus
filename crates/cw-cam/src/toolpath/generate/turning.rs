@@ -116,6 +116,43 @@ fn profile(meshes: &[Mesh], tolerance: f64, leave: f64) -> Result<Vec<Span>, Err
     Ok(envelope(&edges))
 }
 
+/// Face the front of the bar from the outside to the spindle axis.
+/// Retract axially into the previous layer before crossing back over stock.
+pub(super) fn face(i: &GenerationInput) -> Result<Toolpath, Error> {
+    let model = i.model.ok_or(Error::NoGeometry)?;
+    let size = i.stock.size();
+    let radius = size.x.max(size.y) * 0.5;
+    let top = i.top_height.min(i.stock.max.z);
+    let bottom = model.max.z.max(i.bottom_height) + i.stock_to_leave;
+    if !i.stock_to_leave.is_finite() || i.stock_to_leave < 0. {
+        return Err(Error::InvalidParameter("stockToLeave"));
+    }
+    if !radius.is_finite() || radius <= 0. {
+        return Err(Error::InvalidParameter("stock"));
+    }
+    if i.retract_height <= i.stock.max.z {
+        return Err(Error::InvalidParameter("retractHeight"));
+    }
+    if bottom >= top {
+        return Err(Error::EmptyToolpath);
+    }
+    if (top - bottom) / i.stepdown > 100_000. {
+        return Err(Error::InvalidParameter("maximumStepdown"));
+    }
+    let clear = radius + (i.clearance_height - i.top_height).max(i.tool_diameter / 2.);
+    let mut path = Builder::new([clear, 0., i.retract_height], i.tool_axis, i.spindle_speed);
+    let mut prev = top;
+    for z in super::levels(top, bottom, i.stepdown) {
+        path.rapid([clear, 0., z]);
+        path.feed([0., 0., z], i.cutting_feed, movement::CUTTING);
+        path.feed([0., 0., prev], i.cutting_feed, movement::LEAD_OUT);
+        path.rapid([0., 0., i.retract_height]);
+        path.rapid([clear, 0., i.retract_height]);
+        prev = z;
+    }
+    Ok(path.tp)
+}
+
 pub(crate) fn generate(
     i: &GenerationInput,
     meshes: &[Mesh],
@@ -138,8 +175,11 @@ pub(crate) fn generate(
     let stock = (size.x.max(size.y) * 0.5).max(max_r - i.stock_to_leave);
     let front = i.retract_height;
     let back = i.bottom_height.max(part[0].0[0]);
-    let end = part.last().unwrap().1[0].min(i.top_height);
-    if back >= end || front < i.stock.max.z || front < end {
+    let end = part.last().unwrap().1[0];
+    if end > i.top_height {
+        return Err(Error::InvalidParameter("topHeight"));
+    }
+    if back >= end || front <= i.stock.max.z || front <= end {
         return Err(Error::InvalidParameter("retractHeight"));
     }
     let clear = stock.max(max_r) + (i.clearance_height - i.top_height).max(tolerance);
@@ -192,6 +232,34 @@ mod tests {
     use super::super::tests::input;
     use super::*;
     use cw_math::Point3;
+
+    #[test]
+    fn facing_steps_down_to_the_front_face_and_withdraws_before_each_return() {
+        let mut i = input("turning_face");
+        i.stepdown = 0.08;
+        i.stock_to_leave = 0.02;
+        let tp = super::super::generate(&i).unwrap();
+        let mut prev = tp.start;
+        let mut levels = vec![];
+        for m in &tp.moves {
+            let [x, y, z] = m.target;
+            if m.movement == movement::CUTTING {
+                assert_eq!([x, y], [0., 0.]);
+                assert!(prev[0] > 5. && prev[2] == z);
+                levels.push(z);
+            } else if x > prev[0] {
+                assert_eq!(z, i.retract_height);
+            }
+            prev = m.target;
+        }
+        assert_eq!(levels.len(), 3);
+        assert!((levels[2] + 0.18).abs() < 1e-10);
+        i.retract_height = 0.;
+        assert_eq!(
+            super::super::generate(&i),
+            Err(Error::InvalidParameter("retractHeight"))
+        );
+    }
 
     #[test]
     fn intersecting_tapers_keep_the_outer_radius_and_discontinuous_shoulders() {
