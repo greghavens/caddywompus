@@ -552,6 +552,55 @@ impl Application {
         }
     }
 
+    /// Before a base or perspective view is placed on the active drawing: when its design is
+    /// open and has changed since the drawing read it, asks whether to Get Latest. OK runs
+    /// Get Latest and the placement goes ahead; Cancel (or a Get Latest that fails) stops
+    /// it. Returns whether to place the view.
+    ///
+    /// # Errors
+    /// Get Latest's error after OK.
+    pub fn prepare_view_placement(
+        &mut self,
+        prompter: &mut dyn crate::documents::Prompter,
+    ) -> AppResult<bool> {
+        if !self.placement_design_changed() {
+            return Ok(true);
+        }
+        if !prompter.get_latest_for_view_placement() {
+            return Ok(false);
+        }
+        self.update_drawing()?;
+        Ok(true)
+    }
+
+    /// Whether the active drawing's design is open at another revision than the one its
+    /// views show.
+    fn placement_design_changed(&self) -> bool {
+        let Some(p) = self.documents.active().and_then(|d| d.drawing.as_deref()) else {
+            return false;
+        };
+        let shown = p
+            .drawing
+            .model_reference()
+            .map(cw_drawing::drawing::ModelReference::revision)
+            .or_else(|| p.drawing.stored_model().map(|(_, _, r)| *r));
+        let Some(source) = p
+            .source
+            .filter(|s| self.documents.get(*s).is_some())
+            .or_else(|| resolve_source(&p.drawing, p.path.as_deref(), &self.documents))
+        else {
+            return false;
+        };
+        let Some(Ok(model)) = self
+            .documents
+            .get(source)
+            .map(|doc| snapshot(doc, p.drawing.presentation()))
+        else {
+            return false;
+        };
+        shown.is_some_and(|r| r != model.revision())
+    }
+
     /// Create a drawing of the active design at the current timeline position.
     ///
     /// # Errors
