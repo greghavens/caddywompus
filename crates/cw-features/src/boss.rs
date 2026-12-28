@@ -480,12 +480,14 @@ fn taper(
         };
         let id = parts.coedges[co.index() as usize].edge.index() as usize;
         let edge = &parts.edges[id];
-        let Some(Curve3D::Circle(circle)) = &edge.curve else {
-            return None;
+        let (position, radius) = match edge.curve.as_ref()? {
+            Curve3D::Circle(c) => (c.center(), c.radius()),
+            Curve3D::Ellipse(e) if (e.major_radius() - e.minor_radius()).abs() < EPS => {
+                (e.center(), e.major_radius())
+            }
+            _ => return None,
         };
-        (edge.start == edge.end
-            && circle.center().distance_to(center) < EPS
-            && (circle.radius() - r).abs() < EPS)
+        (edge.start == edge.end && position.distance_to(center) < EPS && (radius - r).abs() < EPS)
             .then_some(id)
     };
     let (face, id) = parts
@@ -506,20 +508,21 @@ fn taper(
         })
         .ok_or(Invalid("countersink needs an intact annular shoulder"))?;
     let edge = &mut parts.edges[id];
-    let Some(Curve3D::Circle(circle)) = &mut edge.curve else {
-        return Err(Invalid("invalid countersink rim"));
+    let normal = match &edge.curve {
+        Some(Curve3D::Circle(c)) => c.normal(),
+        Some(Curve3D::Ellipse(e)) => e.normal(),
+        _ => return Err(Invalid("invalid countersink rim")),
     };
-    circle
-        .set_center(center + dir * run)
-        .map_err(|_| Invalid("invalid countersink center"))?;
-    circle
-        .set_radius(tip)
-        .map_err(|_| Invalid("invalid countersink tip radius"))?;
     let vertex = &mut parts.vertices[edge.start.index() as usize];
     let radial = (vertex.point - center)
         .try_normalized()
         .ok_or(Invalid("missing pilot seam"))?;
     vertex.point = center + dir * run + radial * tip;
+    edge.curve = Some(crate::brep_build::arc_curve_full(
+        center + dir * run,
+        normal,
+        vertex.point,
+    )?);
     parts.faces[face].surface = Surface::Cone(
         Cone::create(center, dir, outer, ((tip - outer) / run).atan())
             .map_err(|_| Invalid("invalid countersink cone"))?,
