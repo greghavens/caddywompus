@@ -90,7 +90,7 @@ fn emit_face(
     shell: ShellId,
     sewing: &mut Sewing,
 ) -> Option<()> {
-    let corners = cage.raw_face(index)?.raw_corners();
+    let corners = cage.raw_face(index)?.raw_vertices();
     let n = corners.len();
     if n < 3 {
         return None;
@@ -128,12 +128,23 @@ impl Cage {
     /// Boundary edges remain open on a sheet. Adjacent faces share one model edge.
     ///
     /// # Errors
-    /// The cage is empty, has unmatched junctions, has multiple sheets or has
+    /// The cage is empty, has multiple disconnected sheets or has
     /// inconsistent or degenerate patch boundaries.
     pub fn limit_brep(&self) -> Result<BRepBody, TsplineError> {
-        if self.face_count() == 0 || self.faces().any(|f| !f.t_junctions().is_empty()) {
+        let mut pending: Vec<_> = self.faces().take(1).map(|f| f.id()).collect();
+        let mut visited = std::collections::BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if visited.insert(id)
+                && let Some(face) = self.face(id)
+            {
+                for edge in face.edges().into_iter().filter_map(|e| self.edge(e)) {
+                    pending.extend(edge.faces());
+                }
+            }
+        }
+        if visited.is_empty() || visited.len() != self.face_count() {
             return Err(TsplineError::validation_message(
-                "a connected control net without partial edges is required",
+                "expected a connected control net",
             ));
         }
         let split = self.faces().any(|f| f.vertices().len() != 4);
@@ -186,6 +197,37 @@ mod tests {
                 .faces()
                 .iter()
                 .all(|&f| matches!(solid.face(f).unwrap().surface, Surface::Nurbs(_)))
+        );
+    }
+
+    #[test]
+    fn a_partial_row_ends_at_a_sewn_vertex() {
+        let mut cage = Cage::new();
+        let v = [
+            [0., 0.],
+            [2., 0.],
+            [2., 1.],
+            [1., 1.],
+            [0., 1.],
+            [0., 2.],
+            [1., 2.],
+            [2., 2.],
+        ]
+        .map(|[x, y]| cage.add_vertex(Point3::new(x, y, x * y / 10.)).unwrap());
+        let wide = cage.add_face(&v[..5]).unwrap();
+        cage.add_face(&[v[4], v[3], v[6], v[5]]).unwrap();
+        cage.add_face(&[v[3], v[2], v[7], v[6]]).unwrap();
+        cage.mark_t_junction(wide.index(), v[3].index());
+        let sheet = cage.limit_brep().unwrap();
+        assert_eq!(sheet.faces().len(), 13);
+        assert_eq!(sheet.edges().len(), 33);
+        assert_eq!(
+            sheet
+                .edges()
+                .iter()
+                .filter(|&&e| sheet.topology().edge_faces(e).len() == 1)
+                .count(),
+            14
         );
     }
 

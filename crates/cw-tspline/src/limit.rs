@@ -37,8 +37,6 @@ use crate::cage::{Cage, centroid};
 
 /// The clamped cubic Bézier knot vector.
 const CUBIC_KNOTS: [f64; 8] = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
-/// The clamped linear knot vector.
-
 /// Whether an edge is sharp for the limit rules: creased, or on the open
 /// boundary (fewer than two faces).
 fn is_sharp(cage: &Cage, edge: u32) -> bool {
@@ -138,9 +136,11 @@ pub(crate) fn edge_curve(cage: &Cage, edge: u32) -> NurbsCurve3 {
 /// (§4.2 `patches`).
 #[must_use]
 pub(crate) fn face_patches(cage: &Cage, face: u32) -> Vec<NurbsSurface> {
-    let corners = cage.raw_face(face).expect("live face").raw_corners();
+    // Every link at a T-junction must bound its own side curve; otherwise
+    // a long patch would span over two different neighbouring trims.
+    let corners = cage.raw_face(face).expect("live face").raw_vertices();
     if corners.len() == 4 {
-        return vec![quad_patch(cage, &corners)];
+        return vec![quad_patch(cage, corners)];
     }
     let n = corners.len();
     let centre = centroid(corners.iter().map(|&c| limit_point(cage, c)));
