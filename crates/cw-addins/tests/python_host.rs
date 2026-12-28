@@ -114,6 +114,25 @@ manager.booleanOperation(block,tool,cw.fusion.BooleanTypes.DifferenceBooleanType
 moved = manager.copy(block)
 manager.transform(moved,matrix)
 REC['volume'] = [block.volume,tool.volume,moved.boundingBox.maxPoint.z,block.boundingBox.maxPoint.z]
+probe=manager.copy(block)
+bore=manager.createCylinderOrCone(cw.core.Point3D.create(1.5,0,-3),.25,cw.core.Point3D.create(1.5,0,3),.25)
+assert manager.booleanOperation(probe,bore,cw.fusion.BooleanTypes.DifferenceBooleanType)
+opts=cw.cam.RecognizedHolesInput.create()
+assert opts.arePartialHolesFiltered
+opts.arePartialHolesFiltered=False
+assert not opts.filterPartialHoles
+detected=cw.cam.RecognizedHole.recognizeHolesWithInput([probe,bore],opts)
+assert detected.count==1
+borehole=detected.item(0)
+assert borehole.segmentCount==1 and borehole.isThrough and not borehole.hasErrors
+assert abs(borehole.topDiameter-.5)<1e-7 and abs(borehole.totalLength-4)<1e-7
+assert abs(borehole.top.x-1.5)<1e-7 and borehole.axis.z>.999 and abs(borehole.bottom.z+2)<1e-7
+wall=borehole.segment(0)
+assert wall.holeSegmentType==cw.cam.HoleSegmentType.HoleSegmentTypeCylinder
+assert wall.faces[0].body==probe and wall.face==wall.faces[0]
+assert len(borehole.getHoleSignatureXML())>30
+groups=cw.cam.RecognizedHoleGroup.recognizeHoleGroups([probe,manager.copy(probe)])
+assert groups.count==1 and groups.item(0).count==2 and not groups.item(0).hasErrors
 root = design.rootComponent
 sketch = root.sketches.add(root.xYConstructionPlane)
 lines = sketch.sketchCurves.sketchLines

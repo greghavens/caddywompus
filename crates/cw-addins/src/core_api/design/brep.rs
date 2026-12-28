@@ -49,7 +49,10 @@ fn temporary(result: Result<BRepBody, BRepError>) -> BindingResult<ApiValue> {
         result.map_err(error)?,
     )))))
 }
-fn inspect<R>(o: &ObjRef, f: impl FnOnce(&BRepBody) -> BindingResult<R>) -> BindingResult<R> {
+pub(super) fn inspect<R>(
+    o: &ObjRef,
+    f: impl FnOnce(&BRepBody) -> BindingResult<R>,
+) -> BindingResult<R> {
     if let Some(t) = o.downcast::<Temp>() {
         let borrowed =
             t.0.try_borrow()
@@ -57,7 +60,9 @@ fn inspect<R>(o: &ObjRef, f: impl FnOnce(&BRepBody) -> BindingResult<R>) -> Bind
         return f(&borrowed);
     }
     let (bodies, index) = with(o, |d, t| {
-        let T::Body(key) = t else { unreachable!() };
+        let T::Body(key) = t else {
+            return Err(cw_design::DesignError::bad_call("expected a solid body"));
+        };
         let index = d
             .solid_body_keys()
             .into_iter()

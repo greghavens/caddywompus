@@ -1,4 +1,5 @@
 //! Scripting objects for the manufacturing product of the active document.
+mod holes;
 mod params;
 use super::*;
 use crate::dispatch::VectorValue;
@@ -482,6 +483,7 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
     enum_api!(classes, LoopTypes, "cw::cam::LoopTypes");
     enum_api!(classes, SideTypes, "cw::cam::SideTypes");
     params::install(classes);
+    holes::install(classes);
     enum_api!(classes, OperationTypes, "cw::cam::OperationTypes");
     use cw_cam::enums::{AutomaticGenerationModes, OperationStates, SetupStockModes};
     enum_api!(classes, OperationStates, "cw::cam::OperationStates");
