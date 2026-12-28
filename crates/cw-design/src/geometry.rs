@@ -842,11 +842,23 @@ pub enum FeatureGeometry {
         /// How the resulting solid acts on the component.
         operation: BodyOperation,
     },
+    /// Bores drilled along the normal of a placed sketch using its live points.
+    SketchHoles {
+        /// Owning sketch entry.
+        sketch: u64,
+        /// Point entity ids in the sketch.
+        points: Vec<usize>,
+        /// Drill along the normal instead of into its back side.
+        reverse: bool,
+        /// Drill through all intersected material instead of using the depth parameter.
+        through: bool,
+    },
 }
 
 impl FeatureGeometry {
     pub(crate) fn section_sketches(&self) -> std::collections::BTreeSet<u64> {
         match self {
+            Self::SketchHoles { sketch, .. } => [*sketch].into_iter().collect(),
             Self::Revolve { sketch, line, .. } => {
                 std::iter::once(*sketch).chain(line.map(|q| q.0)).collect()
             }
@@ -1181,6 +1193,8 @@ pub(crate) struct SolidLayer {
     pub selected: Option<Vec<usize>>,
     #[serde(default)]
     pub paths: std::collections::BTreeMap<u64, Vec<PathSegment>>,
+    #[serde(default)]
+    pub drills: std::collections::BTreeMap<u64, DrillLocations>,
 }
 
 type DerivedFeature = (u64, FeatureGeometry, Vec<(String, f64)>);
@@ -1205,6 +1219,7 @@ impl DerivedSolids {
                 &imported,
                 &|i| layer.sketches.get(&i).cloned(),
                 &|index, _| layer.paths.get(&index).cloned(),
+                &|index, _, _| layer.drills.get(&index).cloned(),
             );
             if let Some(indices) = &layer.selected {
                 bodies = bodies
@@ -1218,6 +1233,13 @@ impl DerivedSolids {
     }
 }
 
+/// Captured model-space hole centres and the forward sketch normal.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct DrillLocations {
+    pub centers: Vec<[f64; 3]>,
+    pub normal: [f64; 3],
+}
+
 type PathLookup<'a> = dyn Fn(u64, &[(u64, usize)]) -> Option<Vec<PathSegment>> + 'a;
 
 /// Builds the solid bodies of the live timeline. A feature whose geometry does not build
@@ -1228,6 +1250,7 @@ pub(crate) fn build_bodies<'a>(
     imported: &std::collections::BTreeMap<u64, BRepBody>,
     sketch: &dyn Fn(u64) -> Option<(SketchPlane, Vec<SketchProfile>)>,
     path_inputs: &PathLookup<'_>,
+    drill_inputs: &dyn Fn(u64, u64, &[usize]) -> Option<DrillLocations>,
 ) -> Vec<BRepBody> {
     let mut tools: Vec<(u64, Tool)> = Vec::new();
     for f in features {
@@ -1269,6 +1292,43 @@ pub(crate) fn build_bodies<'a>(
                 apply_tool(&mut bodies, &tool);
                 tools.push((f.index, tool));
             }
+            FeatureGeometry::SketchHoles {
+                sketch,
+                points,
+                reverse,
+                through,
+            } => {
+                let Some(locations) = drill_inputs(f.index, *sketch, points) else {
+                    continue;
+                };
+                let Some(diameter) = role(&f.parameters, "HoleDiameter") else {
+                    continue;
+                };
+                let angle = role(&f.parameters, "TipAngle").unwrap_or(std::f64::consts::PI);
+                let direction = locations.normal.map(|c| if *reverse { c } else { -c });
+                let depth = role(&f.parameters, "HoleDepth");
+                let cutters = locations
+                    .centers
+                    .into_iter()
+                    .map(|p| {
+                        let (depth, tip) = if *through {
+                            (
+                                through_depth(&bodies, p, direction, diameter)?,
+                                std::f64::consts::PI,
+                            )
+                        } else {
+                            (depth?, angle)
+                        };
+                        make_drill(p, direction, diameter, depth, tip)
+                    })
+                    .collect::<Option<Vec<_>>>();
+                if let Some(cutters) = cutters {
+                    for tool in cutters {
+                        apply_tool(&mut bodies, &tool);
+                        tools.push((f.index, tool));
+                    }
+                }
+            }
             FeatureGeometry::Hole { point, direction } => {
                 let (Some(diameter), Some(depth)) = (
                     role(&f.parameters, "HoleDiameter"),
@@ -1277,20 +1337,8 @@ pub(crate) fn build_bodies<'a>(
                     continue;
                 };
                 let tip = role(&f.parameters, "TipAngle").unwrap_or(std::f64::consts::PI);
-                let Some(body) = hole_body(*point, *direction, diameter, depth, tip) else {
+                let Some(tool) = make_drill(*point, *direction, diameter, depth, tip) else {
                     continue;
-                };
-                let tool = Tool {
-                    body,
-                    padded: None,
-                    operation: BodyOperation::Cut,
-                    source: Some(ToolSource::Hole {
-                        point: *point,
-                        direction: *direction,
-                        diameter,
-                        depth,
-                        tip,
-                    }),
                 };
                 apply_tool(&mut bodies, &tool);
                 tools.push((f.index, tool));
@@ -1712,7 +1760,12 @@ pub(crate) fn build_bodies<'a>(
                 let (su, sv) = (step(du, nu), step(dv, nv));
                 let sources: Vec<Tool> = inputs
                     .iter()
-                    .filter_map(|i| tools.iter().find(|(k, _)| k == i).map(|(_, t)| t.clone()))
+                    .flat_map(|i| {
+                        tools
+                            .iter()
+                            .filter(move |(k, _)| k == i)
+                            .map(|(_, t)| t.clone())
+                    })
                     .collect();
                 let mut added = Vec::new();
                 for i in 0..nu as usize {
@@ -1784,7 +1837,12 @@ pub(crate) fn build_bodies<'a>(
                 }
                 let sources: Vec<Tool> = inputs
                     .iter()
-                    .filter_map(|i| tools.iter().find(|(k, _)| k == i).map(|(_, t)| t.clone()))
+                    .flat_map(|i| {
+                        tools
+                            .iter()
+                            .filter(move |(k, _)| k == i)
+                            .map(|(_, t)| t.clone())
+                    })
                     .collect();
                 let mut added = Vec::new();
                 for k in 1..count {
@@ -2422,6 +2480,55 @@ fn blend_tool(edge: &BlendEdge, size: f64, chamfer: bool) -> Option<BRepBody> {
 fn unit_v(v: Vector3) -> Option<Vector3> {
     let l = v.length();
     exceeds(l, 1e-12).then(|| v * (1.0 / l))
+}
+
+/// Project the far support point of every stock box onto the drilling axis.
+fn through_depth(
+    stock: &[BRepBody],
+    start: [f64; 3],
+    axis: [f64; 3],
+    diameter: f64,
+) -> Option<f64> {
+    let far = stock
+        .iter()
+        .map(|body| {
+            let b = body.bounding_box();
+            let low = [b.min.x, b.min.y, b.min.z];
+            let high = [b.max.x, b.max.y, b.max.z];
+            (0..3)
+                .map(|i| {
+                    axis[i]
+                        * if axis[i] >= 0. {
+                            high[i] - start[i]
+                        } else {
+                            low[i] - start[i]
+                        }
+                })
+                .sum::<f64>()
+        })
+        .fold(0., f64::max);
+    exceeds(far, 1e-9).then_some(far + diameter.max(1e-4))
+}
+
+fn make_drill(
+    point: [f64; 3],
+    direction: [f64; 3],
+    diameter: f64,
+    depth: f64,
+    tip: f64,
+) -> Option<Tool> {
+    Some(Tool {
+        body: hole_body(point, direction, diameter, depth, tip)?,
+        padded: None,
+        operation: BodyOperation::Cut,
+        source: Some(ToolSource::Hole {
+            point,
+            direction,
+            diameter,
+            depth,
+            tip,
+        }),
+    })
 }
 
 /// Revolve a single closed tool profile so the bore and drill tip share a circular edge.

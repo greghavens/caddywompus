@@ -37,6 +37,32 @@ thread_local! {
 }
 
 impl crate::state::State {
+    pub(crate) fn drill_locations(
+        &self,
+        key: u64,
+        ids: &[usize],
+    ) -> Option<crate::geometry::DrillLocations> {
+        if self.is_rolled_back(key) || self.entry(key)?.suppressed {
+            return None;
+        }
+        let g = self.sketches.sketches.get(&key)?;
+        let centers = ids
+            .iter()
+            .map(|&id| {
+                let cw_sketch::SketchEntity::Point(p) = g.sketch.entity_by_id(id)? else {
+                    return None;
+                };
+                let q = g.sketch.sketch_to_model_space(p.geometry());
+                Some([q.x, q.y, q.z])
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let plane: SketchPlane = g.frame.into();
+        Some(crate::geometry::DrillLocations {
+            centers,
+            normal: plane.normal(),
+        })
+    }
+
     pub(crate) fn path_segments(
         &self,
         refs: &[(u64, usize)],
@@ -262,6 +288,76 @@ impl Design {
                 &[depth, diameter, "118 deg"],
                 FeatureGeometry::Hole { point, direction },
             )
+        })
+    }
+
+    /// Drill a set of points from the same sketch as a single hole feature.
+    /// Distances are in the document's length units, with an absent depth
+    /// meaning through all. The default direction is opposite the sketch normal.
+    ///
+    /// # Errors
+    /// Rejects missing stock, stale or repeated positions and invalid sizes.
+    pub fn add_sketch_holes(
+        &mut self,
+        owner: EntryKey,
+        points: &[usize],
+        diameter: &str,
+        depth: Option<&str>,
+        tip: &str,
+        reverse: bool,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            let sketch = self.section_sketch(owner)?;
+            if points.is_empty()
+                || points
+                    .iter()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len()
+                    != points.len()
+                || self.state.drill_locations(sketch, points).is_none()
+            {
+                return Err(DesignError::bad_call(
+                    "expected distinct points from this sketch",
+                ));
+            }
+            if !self
+                .solid_body_components()
+                .contains(&self.active_component())
+            {
+                return Err(DesignError::bad_call("no body to drill"));
+            }
+            let angle = self.evaluate_expression(tip, "rad")?;
+            if !exceeds(self.evaluate_expression(diameter, "cm")?, 1e-9)
+                || !exceeds(angle, 1e-12)
+                || angle > std::f64::consts::PI + 1e-12
+            {
+                return Err(DesignError::bad_call("invalid hole dimensions"));
+            }
+            let geo = FeatureGeometry::SketchHoles {
+                sketch,
+                points: points.to_vec(),
+                reverse,
+                through: depth.is_none(),
+            };
+            if let Some(distance) = depth {
+                if !exceeds(self.evaluate_expression(distance, "cm")?, 1e-9) {
+                    return Err(DesignError::bad_call("invalid hole depth"));
+                }
+                self.add_feature_with_geometry(
+                    FeatureClass::Hole,
+                    &["HoleDepth", "HoleDiameter", "TipAngle"],
+                    &[distance, diameter, tip],
+                    geo,
+                )
+            } else {
+                self.add_feature_with_geometry(
+                    FeatureClass::Hole,
+                    &["HoleDiameter", "TipAngle"],
+                    &[diameter, tip],
+                    geo,
+                )
+            }
         })
     }
 
@@ -1266,9 +1362,14 @@ impl Design {
                 .get(&c)
                 .map(|s| s.build())
                 .unwrap_or_default();
-            for b in build_bodies(base, &features, &imported, &lookup, &|_, refs| {
-                state.path_segments(refs)
-            }) {
+            for b in build_bodies(
+                base,
+                &features,
+                &imported,
+                &lookup,
+                &|_, refs| state.path_segments(refs),
+                &|_, k, points| state.drill_locations(k, points),
+            ) {
                 all.push(b);
                 owners.push(c);
             }
@@ -1360,6 +1461,43 @@ mod imported_body_tests {
 #[cfg(test)]
 mod loft_tests {
     use super::*;
+
+    #[test]
+    fn sketch_point_bores_share_diameter_undo_and_archive() -> DesignResult<()> {
+        let mut d = Design::new_parametric();
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        d.add_sketch_two_point_rectangle(k, [-3., -2.], [3., 2.])?;
+        d.add_extrude_simple(k, 0, "5 cm", 3)?;
+        let a = d.add_sketch_point(k, [-1., 0., 0.])?;
+        let b = d.add_sketch_point(k, [1., 0., 0.])?;
+        let before = d.timeline_count()?;
+        assert!(
+            d.add_sketch_holes(k, &[a, a], "1 cm", None, "118 deg", true)
+                .is_err()
+        );
+        assert_eq!(d.timeline_count()?, before);
+        let group = d.add_sketch_holes(k, &[a, b], "1 cm", None, "118 deg", true)?;
+        assert_eq!(d.timeline_count()?, before + 1);
+        let measure = |d: &Design, r: f64| {
+            let bodies = d.solid_bodies();
+            let body = &bodies[0];
+            assert!(body.validate().is_empty());
+            let v = body.volume(1e-7).unwrap();
+            let expected = 120. - 10. * std::f64::consts::PI * r * r;
+            assert!((v - expected).abs() < 1e-6, "{v} vs {expected}");
+        };
+        measure(&d, 0.5);
+        assert!(d.undo()?);
+        measure(&d, 0.);
+        assert!(d.redo()?);
+        let params = d.entry_parameters(group);
+        assert_eq!(params.len(), 2);
+        d.set_parameter_expression(params[0], "12 mm")?;
+        measure(&d, 0.6);
+        let loaded = Design::from_history(*d.seed(), d.history().to_vec())?;
+        measure(&loaded, 0.6);
+        Ok(())
+    }
 
     #[test]
     fn a_blind_drill_includes_the_tip_beyond_the_specified_bore_depth() -> DesignResult<()> {

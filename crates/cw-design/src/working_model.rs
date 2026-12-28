@@ -237,6 +237,11 @@ impl Design {
                 }
             };
             match &geometry {
+                FeatureGeometry::SketchHoles { sketch, points, .. } => {
+                    if let Some(data) = state.drill_locations(*sketch, points) {
+                        layer.drills.insert(index, data);
+                    }
+                }
                 FeatureGeometry::Extrude { sketch, .. } => capture_sketch(*sketch),
                 FeatureGeometry::Loft { .. }
                 | FeatureGeometry::AlongPath { .. }
