@@ -478,6 +478,23 @@ cut.operation=cw.fusion.FeatureOperations.IntersectFeatureOperation
 assert abs(part.volume-0.5*math.pi)<1e-5
 cut.isKeepToolBodies=True
 assert inside.bRepBodies.count==2 and tool.isValid
+splits = inside.features.splitBodyFeatures
+pi = inside.constructionPlanes.createInput()
+assert pi.setByOffset(inside.xYConstructionPlane, cw.core.ValueInput.createByString("10 mm"))
+divider = inside.constructionPlanes.add(pi)
+spec = splits.createInput(tool, inside.xYConstructionPlane, False)
+assert spec.splitBodies == tool and not spec.isSplittingToolExtended
+spec.splitBodies = part
+spec.splittingTool = divider
+spec.isSplittingToolExtended = True
+assert spec.splitBodies == part and spec.splittingTool == divider
+split = splits.add(spec)
+split.name = "Halves"
+assert splits.itemByName("Halves") == split and split.isSplittingToolExtended
+assert split.splittingTool == divider and split.splitBodies.item(0) == part
+assert split.bodies.count == 2 and split.bodies.item(0) == part
+assert inside.bRepBodies.count == 3 and tool.isValid
+assert all(abs(split.bodies.item(i).volume - 0.25 * math.pi) < 1.e-6 for i in range(2))
 design.activateRootComponent()
 REC['app_repr'] = repr(app)
 REC['object_type'] = app.objectType
@@ -579,9 +596,10 @@ def stop(context):
         let bytes = cw_design::document::export_f3d_bytes(d).unwrap();
         let loaded = cw_design::document::import_f3d_bytes(&bytes).unwrap();
         let bodies = loaded.solid_bodies();
-        assert_eq!(bodies.len(), 10);
-        assert!((bodies[8].volume(1e-6).unwrap() - 0.5 * std::f64::consts::PI).abs() < 1e-6);
-        assert!((bodies[9].volume(1e-6).unwrap() - 0.75 * std::f64::consts::PI).abs() < 1e-6);
+        assert_eq!(bodies.len(), 11);
+        assert!((bodies[8].volume(1e-6).unwrap() - 0.25 * std::f64::consts::PI).abs() < 1e-6);
+        assert!((bodies[9].volume(1e-6).unwrap() - 0.25 * std::f64::consts::PI).abs() < 1e-6);
+        assert!((bodies[10].volume(1e-6).unwrap() - 0.75 * std::f64::consts::PI).abs() < 1e-6);
         assert!(
             (bodies[7].volume(1e-7).unwrap()
                 - (120. - (4.16 + 0.25 * (2. + 1. / 6.) + 0.2 * 0.34 / 3.) * std::f64::consts::PI))

@@ -51,7 +51,7 @@ pub(super) fn key(arg: &ApiValue) -> BindingResult<ConstructionKey> {
     access(None, |d| d.origin_construction(component, which))
 }
 
-fn plane(d: &Design, k: ConstructionKey) -> ApiValue {
+pub(super) fn plane(d: &Design, k: ConstructionKey) -> ApiValue {
     ApiValue::Object(ObjRef::new(CreatedPlane(d.root_component_key(), k)))
 }
 
