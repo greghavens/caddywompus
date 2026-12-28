@@ -601,6 +601,72 @@ mod tests {
     }
 
     #[test]
+    fn copied_drawing_prefers_the_local_model_and_rebases_closed_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("Project");
+        let copy = tmp.path().join("Copy");
+        let moved = tmp.path().join("Moved");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(copy.join("Sheets")).unwrap();
+        let model = project.join("Base.c3d");
+        let sheet = project.join("Detail.f2d");
+        let mut app = Application::start(None);
+        let source = app.documents.active_id().unwrap();
+        add_box(&mut app, "20 mm");
+        app.save_as(source, &model, "").unwrap();
+        let id = app.drawing_from_design().unwrap();
+        app.save_as(id, &sheet, "").unwrap();
+        drop(app);
+        for file in ["Base.c3d", "Detail.f2d"] {
+            std::fs::copy(project.join(file), copy.join(file)).unwrap();
+        }
+        let mut app = Application::start(None);
+        app.open(&model).unwrap();
+        let local = app.open(&copy.join("Base.c3d")).unwrap();
+        add_box(&mut app, "50 mm");
+        app.open(&copy.join("Detail.f2d")).unwrap();
+        app.update_drawing().unwrap();
+        assert_eq!(
+            app.documents
+                .active()
+                .unwrap()
+                .drawing
+                .as_ref()
+                .unwrap()
+                .source,
+            Some(local)
+        );
+        drop(app);
+
+        let mut app = Application::start(None);
+        let sheet = app.open(&copy.join("Detail.f2d")).unwrap();
+        app.save_as(sheet, &copy.join("Sheets/Detail.f2d"), "")
+            .unwrap();
+        drop(app);
+        std::fs::copy(copy.join("Base.c3d"), copy.join("Sheets/Base.c3d")).unwrap();
+        std::fs::rename(&copy, &moved).unwrap();
+        let mut app = Application::start(None);
+        app.open(&moved.join("Sheets/Base.c3d")).unwrap();
+        add_box(&mut app, "60 mm");
+        let sheet = app.open(&moved.join("Sheets/Detail.f2d")).unwrap();
+        assert!(app.update_drawing().is_err());
+        let local = app.open(&moved.join("Base.c3d")).unwrap();
+        add_box(&mut app, "40 mm");
+        app.documents.activate(sheet).unwrap();
+        app.update_drawing().unwrap();
+        assert_eq!(
+            app.documents
+                .active()
+                .unwrap()
+                .drawing
+                .as_ref()
+                .unwrap()
+                .source,
+            Some(local)
+        );
+    }
+
+    #[test]
     fn drawing_opened_before_its_design_follows_save_as_and_a_project_move() {
         let temp = tempfile::tempdir().unwrap();
         let project = temp.path().join("Project");
