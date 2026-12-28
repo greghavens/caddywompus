@@ -139,6 +139,15 @@ impl ApiObject for PathRequest {
 fn request(o: &ObjRef) -> BindingResult<&PathRequest> {
     downcast::<PathRequest>(o, "path feature input")
 }
+pub(super) fn segments(o: &ObjRef) -> BindingResult<Option<Vec<(EntryKey, usize)>>> {
+    let Some(path) = o.downcast::<PathObject>() else {
+        return Ok(None);
+    };
+    if path.1.is_some() {
+        return Err(invalid());
+    }
+    access(Some(path.0.document), |d| path.0.indices(d).map(Some))
+}
 pub(super) fn scalar(v: &ApiValue) -> BindingResult<ValueInput> {
     let n = downcast::<Input>(v.as_object().ok_or_else(invalid)?, "ValueInput")?;
     if matches!(n.0, ValueInput::Boolean(_)) {

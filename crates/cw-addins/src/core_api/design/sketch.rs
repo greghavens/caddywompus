@@ -4,6 +4,7 @@ mod blend;
 mod combine;
 mod constraints;
 mod dimensions;
+mod flanges;
 pub(in crate::core_api) mod forms;
 mod holes;
 mod loft;
@@ -47,6 +48,8 @@ pub(super) enum Item {
     Sweep(EntryKey),
     Lofts(ComponentKey),
     Loft(EntryKey),
+    Flanges(ComponentKey),
+    Flange(EntryKey),
     Holes(ComponentKey),
     Hole(EntryKey),
     Moves(ComponentKey),
@@ -99,8 +102,8 @@ impl Item {
     fn entry(self) -> Option<EntryKey> {
         match self {
             Sketch(k) | Form(k) | Bevel(k) | Round(k) | Shell(k) | Move(k) | Mirror(k)
-            | Grid(k) | Radial(k) | Scale(k) | Split(k) | Combine(k) | Hole(k) | Revolve(k)
-            | Extrude(k) | Pipe(k) | Sweep(k) | Loft(k) => Some(k),
+            | Grid(k) | Radial(k) | Scale(k) | Split(k) | Combine(k) | Hole(k) | Flange(k)
+            | Revolve(k) | Extrude(k) | Pipe(k) | Sweep(k) | Loft(k) => Some(k),
             _ => None,
         }
     }
@@ -139,6 +142,8 @@ impl Item {
             Sweep(_) => paths::SWEEP,
             Lofts(_) => "cw::fusion::LoftFeatures",
             Loft(_) => loft::FEATURE,
+            Flanges(_) => flanges::COLLECTION,
+            Flange(_) => flanges::FEATURE,
             Holes(_) => holes::COLLECTION,
             Hole(_) => holes::FEATURE,
             Moves(_) => motion::MOVE_LIST,
@@ -180,6 +185,7 @@ impl Item {
             | Pipes(k)
             | Sweeps(k)
             | Lofts(k)
+            | Flanges(k)
             | Holes(k)
             | Moves(k)
             | Scales(k)
@@ -207,6 +213,7 @@ impl Item {
             | Points(k)
             | Curves(k, _)
             | Profiles(k)
+            | Flange(k)
             | Hole(k)
             | Move(k)
             | Scale(k)
@@ -273,8 +280,8 @@ fn objects(d: &Design, s: Item) -> DesignResult<Vec<Item>> {
             .map(Sketch)
             .collect(),
         Radials(c) | Grids(c) | Mirrors(c) | Moves(c) | Scales(c) | Shells(c) | Rounds(c)
-        | Bevels(c) | Forms(c) | Splits(c) | Combines(c) | Holes(c) | Revolves(c) | Extrudes(c)
-        | Lofts(c) | Pipes(c) | Sweeps(c) => {
+        | Bevels(c) | Forms(c) | Splits(c) | Combines(c) | Flanges(c) | Holes(c) | Revolves(c)
+        | Extrudes(c) | Lofts(c) | Pipes(c) | Sweeps(c) => {
             let (class, wrap): (cw_features::FeatureClass, fn(EntryKey) -> Item) = match s {
                 Moves(_) => (cw_features::FeatureClass::Move, Move),
                 Scales(_) => (cw_features::FeatureClass::Scale, Scale),
@@ -287,6 +294,7 @@ fn objects(d: &Design, s: Item) -> DesignResult<Vec<Item>> {
                 Forms(_) => (cw_features::FeatureClass::Form, Form),
                 Splits(_) => (cw_features::FeatureClass::SplitBody, Split),
                 Combines(_) => (cw_features::FeatureClass::Combine, Combine),
+                Flanges(_) => (cw_features::FeatureClass::Flange, Flange),
                 Holes(_) => (cw_features::FeatureClass::Hole, Hole),
                 Revolves(_) => (cw_features::FeatureClass::Revolve, Revolve),
                 Pipes(_) => (cw_features::FeatureClass::Pipe, Pipe),
@@ -933,6 +941,7 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
             })
         },
     ));
+    classes.extend(flanges::classes());
     classes.extend(holes::classes());
     classes.extend(combine::classes());
     classes.extend(split::classes());
@@ -1058,6 +1067,12 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
                     on(o, |d, s| {
                         let Features(c) = s else { unreachable!() };
                         Ok(item(d, Lofts(c)))
+                    })
+                }),
+                prop("flangeFeatures", "cw.fusion.FlangeFeatures", |o| {
+                    on(o, |d, s| {
+                        let Features(c) = s else { unreachable!() };
+                        Ok(item(d, Flanges(c)))
                     })
                 }),
                 prop("holeFeatures", "cw.fusion.HoleFeatures", |o| {
