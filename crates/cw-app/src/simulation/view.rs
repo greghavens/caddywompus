@@ -1,4 +1,4 @@
-//! Display the boundary of the local solver's tetrahedral grid. The colour
+//! Display the solver's boundary grid, including local body previews. The colour
 //! samples belong to the solution nodes or elements, including quadratic midsides.
 use super::*;
 use crate::{
@@ -160,6 +160,43 @@ fn color(v: f64, lo: f64, hi: f64) -> Color32 {
 }
 
 impl View {
+    fn grid(blob: &[u8], wire: bool) -> AppResult<Self> {
+        let (points, skin, elements) = if blob.starts_with(&[0; 4]) {
+            let preview =
+                cw_simulation::lightmesh::Preview::parse(blob).map_err(|e| fail(e.message()))?;
+            let boundary = preview.boundary();
+            let mut skin = Vec::with_capacity(boundary.len() * 4);
+            for ([a, b, c, ab, bc, ca], element) in boundary {
+                skin.extend(
+                    [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]
+                        .map(|ids| Face { ids, element }),
+                );
+            }
+            let points = preview
+                .points
+                .into_iter()
+                .map(|[x, y, z]| Point3::new(x, y, z))
+                .collect();
+            (points, skin, preview.solids.len() + preview.triangles.len())
+        } else {
+            let (points, cells) = parse(blob)?;
+            let n = cells.last().map_or(0, |(_, i)| i + 1);
+            (points, exterior(&cells), n)
+        };
+        if skin.is_empty() {
+            return Err(fail("mesh has no exterior faces"));
+        }
+        Ok(Self {
+            points,
+            skin,
+            colors: vec![],
+            nodal: true,
+            legend: None,
+            field: None,
+            elements,
+            wire,
+        })
+    }
     pub(super) fn read(
         study: &cw_simulation::Study,
         wire: bool,
@@ -173,19 +210,8 @@ impl View {
             .mesh_fragments()
             .last()
             .ok_or_else(|| fail("generate the study mesh"))?;
-        let xml = db.read_mesh_fragment_blob(fragment.id).map_err(fail)?;
-        let (points, cells) = parse(&xml)?;
-        let skin = exterior(&cells);
-        let mut view = Self {
-            points,
-            skin,
-            colors: vec![],
-            nodal: true,
-            legend: None,
-            field: None,
-            elements: cells.last().map_or(0, |(_, i)| i + 1),
-            wire,
-        };
+        let blob = db.read_mesh_fragment_blob(fragment.id).map_err(fail)?;
+        let mut view = Self::grid(&blob, wire)?;
         if study.result_state() != cw_simulation::StudyResultStates::UpToDateResultState {
             return Ok(view);
         }
@@ -358,6 +384,50 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn light_sheet_and_volume_preview_render_the_same_quadratic_skin() {
+        let mut raw = vec![0; 4];
+        raw.extend_from_slice(&10_u32.to_le_bytes());
+        for point in [
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [0., 0., 1.],
+            [0.5, 0., 0.],
+            [0.5, 0.5, 0.],
+            [0., 0.5, 0.],
+            [0., 0., 0.5],
+            [0.5, 0., 0.5],
+            [0., 0.5, 0.5],
+        ] {
+            for n in point {
+                raw.extend_from_slice(&f32::to_le_bytes(n));
+            }
+        }
+        let body = |tag: u16, records: &[u32]| {
+            let mut grid = raw.clone();
+            grid.extend_from_slice(&tag.to_le_bytes());
+            grid.extend_from_slice(&1_u32.to_le_bytes());
+            for k in records {
+                grid.extend_from_slice(&k.to_le_bytes());
+            }
+            View::grid(&grid, true).unwrap()
+        };
+        let part = body(0x0601, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        let sheet = body(0x0401, &[0, 2, 1, 6, 5, 4]);
+        assert_eq!(part.skin.len(), 16);
+        assert_eq!(sheet.skin.len(), 4);
+        assert_eq!(part.elements, 1);
+        assert_eq!(part.points[5], Point3::new(50., 50., 0.));
+        assert!(
+            sheet
+                .skin
+                .iter()
+                .all(|t| part.skin.iter().any(|f| f.ids == t.ids && f.element == 0))
+        );
+        assert!(View::grid(&raw, true).is_err());
+    }
 
     #[test]
     fn surface_cancels_common_faces_and_maps_quadratic_triangles_to_the_parent() {
