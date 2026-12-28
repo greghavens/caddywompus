@@ -133,6 +133,11 @@ pub struct Dimension {
     /// sets `\u{2205}<>` on diameters seen edge-on).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) text_override: Option<String>,
+    /// Where each measured curve was picked on the sheet (paper mm, in the order the
+    /// curves are measured): on a broken view, the drawn piece of the curve the pick was on
+    /// is the one measured. Empty when the dimension was made without picks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "crate::serde_util::vec_p2")]
+    pub(crate) picks: Vec<Point2>,
 }
 
 impl Dimension {
@@ -146,6 +151,13 @@ impl Dimension {
     #[must_use]
     pub fn view(&self) -> ViewId {
         self.view
+    }
+
+    /// Where the measured curves were picked on the sheet (paper mm), in measuring order;
+    /// empty when the dimension was made without picks.
+    #[must_use]
+    pub fn picks(&self) -> &[Point2] {
+        &self.picks
     }
 
     /// What it measures.
@@ -676,6 +688,17 @@ impl Drawing {
             .ok_or_else(DrawingError::deleted)
     }
 
+    /// Records where a dimension's curves were picked on the sheet (paper mm, in the order
+    /// the dimension measures them): on a broken view each curve is measured on the drawn
+    /// piece the pick was on.
+    ///
+    /// # Errors
+    /// When there is no such dimension.
+    pub fn set_dimension_picks(&mut self, id: EntityId, picks: &[Point2]) -> DrawingResult<()> {
+        self.dimension_mut(id)?.picks = picks.to_vec();
+        Ok(())
+    }
+
     pub(crate) fn dimension_mut(&mut self, id: EntityId) -> DrawingResult<&mut Dimension> {
         self.sheets
             .iter_mut()
@@ -763,6 +786,7 @@ impl Drawing {
             user_placed: false,
             last_value: 0.0,
             text_override: None,
+            picks: Vec::new(),
         };
         d.last_value = self.dimension_value_of(&d);
         self.sheet_mut(sheet)?.content.dimensions.push(d);
@@ -857,6 +881,7 @@ impl Drawing {
             user_placed: false,
             last_value: 0.0,
             text_override: None,
+            picks: Vec::new(),
         };
         if self.measure(&probe).is_none() {
             // Parallel lines have no angle.
@@ -1107,10 +1132,23 @@ pub(crate) fn dimension_shapes(
     // view's breaks, curves moved with the shift at a point on them. The placement point is
     // where the dimension was put on the sheet, as it is.
     let attachment = |a| drawing.attachment_point(a).map(|p| breaks.map(p));
-    let geometry = |c| {
-        drawing.geometry_of(c).map(|g| match g.point_at(0.5) {
-            Some(on) if !breaks.is_empty() => g.translated(breaks.map(on) - on),
-            _ => g.clone(),
+    // a curve cut by breaks is measured on one drawn piece: the one nearest where the curve
+    // was picked (or, with no pick, the placement point), and moves with that piece's shift
+    let geometry = |c, k: usize| {
+        drawing.geometry_of(c).map(|g| {
+            if breaks.is_empty() {
+                return g.clone();
+            }
+            let near = d.picks.get(k).copied().unwrap_or(d.placement);
+            crate::render::apply_breaks(g, breaks)
+                .iter()
+                .filter_map(|piece| {
+                    let on = piece.point_at(0.5)?;
+                    let shift = breaks.map(on) - on;
+                    Some((piece.translated(shift).distance_to(near), shift))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map_or_else(|| g.clone(), |(_, shift)| g.translated(shift))
         })
     };
     let ds = &drawing.settings.annotation_settings.dimension_settings;
@@ -1195,7 +1233,7 @@ pub(crate) fn dimension_shapes(
             label(&mut out, end, along);
         }
         DimensionKind::Angular { first, second } => {
-            let (Some(g1), Some(g2)) = (geometry(*first), geometry(*second)) else {
+            let (Some(g1), Some(g2)) = (geometry(*first, 0), geometry(*second, 1)) else {
                 return out;
             };
             let (Some((a1, u1)), Some((a2, u2))) = (line_of(&g1), line_of(&g2)) else {
@@ -1248,7 +1286,7 @@ pub(crate) fn dimension_shapes(
         | DimensionKind::Diameter { curve }
         | DimensionKind::ArcLength { curve }
         | DimensionKind::JoggedRadius { curve, .. } => {
-            let Some(g) = geometry(*curve) else {
+            let Some(g) = geometry(*curve, 0) else {
                 return out;
             };
             let Some(c) = g.center() else {
@@ -1349,7 +1387,7 @@ pub(crate) fn dimension_shapes(
             }
         }
         DimensionKind::CurveMinMax { first, second } => {
-            let (Some(a), Some(b)) = (geometry(*first), geometry(*second)) else {
+            let (Some(a), Some(b)) = (geometry(*first, 0), geometry(*second, 1)) else {
                 return out;
             };
             let Some((p, q)) = min_max_points(&a, &b) else {
@@ -1407,6 +1445,82 @@ mod tests {
             .into_iter()
             .filter(|c| d.curve_type(*c).unwrap() == ViewCurveTypes::Line)
             .collect()
+    }
+
+    /// The radial dimension tip drawn for a circle cut by a break: placed at x 150, picked
+    /// where `picks` says.
+    fn radial_tip_on_a_broken_circle(picks: &[Point2]) -> Point2 {
+        // a cylinder of radius 9 cm seen along its axis at 1:1: a circle of 90 mm about x 200
+        let cylinder = cw_brep::TemporaryBRepManager::get()
+            .create_cylinder_or_cone(
+                cw_math::Point3::new(0.0, 0.0, 0.0),
+                9.0,
+                cw_math::Point3::new(0.0, 0.0, 1.0),
+                9.0,
+            )
+            .unwrap();
+        let model = StaticModel::new("Disc").with_body(ModelBody::new("b", "c", cylinder));
+        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        d.set_model_reference(model.into_ref(), None);
+        let s = d.active_sheet();
+        let mut input = d.create_base_view_input();
+        input.placement_point = Some(DrawingPoint::create(Point2::new(200.0, 150.0)));
+        input
+            .view_parameters
+            .set_orientation(ViewOrientationTypes::Front)
+            .unwrap();
+        input.view_parameters.set_scale_value(1.0).unwrap();
+        let v = d.add_base_view(s, &input).unwrap();
+        let circle = d
+            .view_curves(v)
+            .unwrap()
+            .into_iter()
+            .find(|c| d.curve_type(*c).unwrap() == ViewCurveTypes::Circle)
+            .unwrap();
+        let (lo, hi) = d.view(v).unwrap().extent_mm().unwrap();
+        assert!((lo.x - 110.0).abs() < 1e-6 && (hi.x - 290.0).abs() < 1e-6);
+        let view = d.view_mut(v).unwrap();
+        view.set_break_windows(&[(120.0, 280.0)], true);
+        view.break_gap = 6.0;
+        let id = d
+            .add_radial_dimension(
+                s,
+                Some(circle),
+                Some(&DrawingPoint::create(Point2::new(150.0, 150.0))),
+            )
+            .unwrap();
+        d.set_dimension_picks(id, picks).unwrap();
+        let pic = d.render_sheet(s).unwrap();
+        let dims = pic
+            .layers
+            .iter()
+            .find(|l| l.name == crate::render::layers::DIMENSIONS)
+            .unwrap();
+        // the leader runs from the centre to the tip on the curve: the tip is the end of the
+        // line that is not the centre, 90 mm from it
+        dims.primitives
+            .iter()
+            .find_map(|p| match p {
+                crate::render::Primitive::Shape {
+                    geometry: ViewGeometry::Line { start, end },
+                    ..
+                } if (start.distance_to(*end) - 90.0).abs() < 1e-6 => Some(*end),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn a_radial_dimension_measures_the_piece_of_a_broken_circle_it_was_picked_on() {
+        // the right arc, drawn at x 126..136: its tip is drawn at 136
+        let tip = radial_tip_on_a_broken_circle(&[Point2::new(136.0, 150.0)]);
+        assert!(tip.distance_to(Point2::new(136.0, 150.0)) < 1e-6, "{tip:?}");
+        // picked on the left arc instead: the leader leaves the uncut centre for x 110
+        let tip = radial_tip_on_a_broken_circle(&[Point2::new(110.0, 150.0)]);
+        assert!(tip.distance_to(Point2::new(110.0, 150.0)) < 1e-6, "{tip:?}");
+        // no pick: the piece nearest the placement point, the right arc
+        let tip = radial_tip_on_a_broken_circle(&[]);
+        assert!(tip.distance_to(Point2::new(136.0, 150.0)) < 1e-6, "{tip:?}");
     }
 
     #[test]
