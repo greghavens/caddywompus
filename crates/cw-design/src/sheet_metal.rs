@@ -842,10 +842,9 @@ mod tests {
             after.flat_body_edges().len()
         );
         assert_eq!(rebuilt.bend_line_edges().len(), 2);
-        assert_eq!(
-            rebuilt.flat_body_edges().len(),
-            flat.flat_body_edges().len() + 6
-        );
+        for face in [rebuilt.top_face(), rebuilt.bottom_face()] {
+            assert_eq!(rebuilt.flat_body().face(face).unwrap().loops.len(), 3);
+        }
         Ok(())
     }
 

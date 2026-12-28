@@ -71,6 +71,36 @@ fn profile_outline(frame: &Frame, profile: &ProfileGeometry) -> Result<Vec<Seg>,
     }
 }
 
+fn boundaries_touch(a: &[Seg], b: &[Seg]) -> bool {
+    a.iter().any(|left| {
+        b.iter().any(|right| match (left, right) {
+            (
+                Seg::Arc { c, r, .. },
+                Seg::Arc {
+                    c: other,
+                    r: radius,
+                    ..
+                },
+            ) => {
+                let distance = c.sub(*other).len();
+                distance <= r + radius + EPS && distance >= (r - radius).abs() - EPS
+            }
+            (line @ Seg::Line { .. }, Seg::Arc { c, r, .. })
+            | (Seg::Arc { c, r, .. }, line @ Seg::Line { .. }) => {
+                let nearest = line.nearest(*c);
+                nearest.sub(*c).len() <= r + EPS
+                    && line.start().sub(*c).len().max(line.end().sub(*c).len()) >= r - EPS
+            }
+            (Seg::Line { a, b }, seg) => {
+                segment_meets(*a, b.sub(*a), seg)
+                    .iter()
+                    .any(|&t| (-EPS..=1. + EPS).contains(&t))
+                    || seg.start().sub(left.nearest(seg.start())).len() <= EPS
+            }
+        })
+    })
+}
+
 /// The body a base flange builds from one closed profile: the profile's region,
 /// thickened by `thickness` on the side `orientation` names (side one is the positive
 /// side of the profile normal, side two the negative side, centered splits it).
@@ -97,7 +127,16 @@ pub(crate) fn base_flange_body(
     };
     for boundary in inner {
         let hole = profile_outline(&frame, boundary)?;
-        if loop_area(&hole).abs() < EPS || hole.iter().any(|seg| !panel.contains(seg.start())) {
+        let interior = Panel::new(hole.clone());
+        if loop_area(&hole).abs() < EPS
+            || !panel.contains(hole[0].start())
+            || panel.loops.iter().any(|boundary| {
+                // Each loop in a sketch region is either a full circle or a polygon.
+                // Test the complete spans, including circles whose seam is inside
+                // the panel but whose far side crosses the rim.
+                boundaries_touch(&hole, boundary) || interior.contains(boundary[0].start())
+            })
+        {
             return Err(SheetMetalError::Compute(
                 "invalid inner boundary on base flange",
             ));
