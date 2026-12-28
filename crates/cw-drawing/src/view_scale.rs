@@ -301,7 +301,7 @@ impl Drawing {
             return None;
         }
         let value = match parse_view_scale(name) {
-            Some(ScaleEntry::Explicit(v)) if v > 0.0 => v,
+            Some(ScaleEntry::Explicit(v)) if v > 0.0 && v.is_finite() => v,
             _ => return None,
         };
         let id = u16::try_from(scales.len()).ok()?;
@@ -898,8 +898,9 @@ mod tests {
         assert_eq!(d.add_view_scale("0.001150"), u16::try_from(stock).ok());
         // nor is an external reference's scale
         assert_eq!(d.add_view_scale("1_XREF"), None);
-        // text that is no scale is not added
+        // text that is no scale is not added, nor a scale that cannot be saved
         assert_eq!(d.add_view_scale("nonsense"), None);
+        assert_eq!(d.add_view_scale("inf"), None);
         assert_eq!(d.add_view_scale("0"), None);
         assert_eq!(d.view_scales().len(), stock + 2);
         // the added scales are offered after the template's, and kept through a save
