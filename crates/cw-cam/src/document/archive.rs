@@ -42,12 +42,9 @@ impl CamDocument {
         let invalid = || bad("invalid manufacturing object tree");
         if self.next_id < 1
             || self.next_id == i32::MAX
-            || self.active_setup.is_some_and(|id| {
-                !self
-                    .objects
-                    .get(&id)
-                    .is_some_and(|o| matches!(o.kind, ObjectKind::Setup(_)))
-            })
+            || self
+                .active_setup
+                .is_some_and(|id| !self.objects.get(&id).is_some_and(|o| o.kind.is_container()))
             || self
                 .machine_assets
                 .keys()
@@ -149,6 +146,21 @@ mod tests {
         reopened.generate_toolpath(&[id], &model)?;
         assert_eq!(reopened.toolpath(id), Some(&expected));
         assert_eq!(reopened.to_native()?, bytes);
+        Ok(())
+    }
+
+    #[test]
+    fn active_nested_folder_is_legal_and_a_missing_active_container_is_rejected() -> CamResult<()> {
+        let mut cam = CamDocument::new();
+        let setup = cam.add_setup(cam.create_setup_input(OperationTypes::MillingOperation))?;
+        let parent = cam.add_folder(setup, "Finishing")?;
+        let child = cam.add_folder(parent, "Final wall")?;
+        cam.activate(child)?;
+        let reopened = CamDocument::from_native(&cam.to_native()?)?;
+        assert_eq!(reopened.active(), Some(child));
+        assert_eq!(reopened.parent_setup(child)?, Some(setup));
+        cam.active_setup = Some(i32::MAX);
+        assert!(CamDocument::from_native(&cam.to_native()?).is_err());
         Ok(())
     }
 
