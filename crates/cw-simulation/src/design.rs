@@ -478,6 +478,78 @@ mod tests {
     }
 
     #[test]
+    fn automatic_mass_uses_study_density_before_and_after_reopen() {
+        let mut sim = Simulations::new();
+        let blocks = || vec![block("plate", 0.), block("a", 2.), block("b", 6.)];
+        let tables = sim.attach_design(blocks()).unwrap();
+        let id = sim
+            .add_design_study(StudyTypes::LinearStaticStressStudyType)
+            .unwrap()
+            .id();
+        sim.edit_inputs(id, |s, reg| {
+            let sources = vec![
+                crate::EntityRef::body(tables[1].body),
+                crate::EntityRef::body(tables[2].body),
+            ];
+            let input = s
+                .point_masses()
+                .unwrap()
+                .create_automatic_point_mass_input(sources, vec![tables[0].faces[0]])
+                .unwrap();
+            s.add_point_mass(&input, reg)
+        })
+        .unwrap();
+        let light = Material::new(
+            "Light".into(),
+            "Metal".into(),
+            0.003925,
+            2.0e9,
+            2.5e6,
+            4.0e6,
+        );
+        sim.edit_active_setup(|_, materials, _| {
+            materials
+                .items_mut()
+                .iter_mut()
+                .find(|a| a.body() == tables[1].body)
+                .unwrap()
+                .assign_material(Some(&light))
+        })
+        .unwrap();
+        let check = |sim: &Simulations| {
+            let m = &sim.study_by_id(id).unwrap().point_masses().unwrap().items()[0];
+            assert!((m.mass().unwrap() - 0.02355).abs() < 1e-10);
+            assert!((m.location().x - 14. / 3.).abs() < 1e-10);
+        };
+        check(&sim);
+        let mut sim = crate::persist::load(&crate::persist::save(&sim)).unwrap();
+        sim.attach_design(blocks()).unwrap();
+        check(&sim);
+        sim.edit_inputs(id, |s, _| {
+            s.point_masses_mut().unwrap().items_mut()[0].set_mass(5.)
+        })
+        .unwrap();
+        sim.edit_active_setup(|_, materials, _| {
+            materials
+                .items_mut()
+                .iter_mut()
+                .find(|a| a.body() == tables[1].body)
+                .unwrap()
+                .revert_to_model_material()
+        })
+        .unwrap();
+        sim.edit_inputs(id, |s, _| {
+            let m = &mut s.point_masses_mut().unwrap().items_mut()[0];
+            assert!((m.location().x - 4.).abs() < 1e-10);
+            assert_eq!(m.mass()?, 5.);
+            m.set_is_mass_overridden(false)?;
+            assert!((m.mass()? - 0.0314).abs() < 1e-10);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
     fn automatic_mass_tracks_placed_solids_and_restores_after_override() {
         let mut sim = Simulations::new();
         let tables = sim

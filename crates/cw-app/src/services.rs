@@ -808,6 +808,15 @@ mod tests {
             );
             assert!(schema.get(&auto, "mass").unwrap().as_float() > 0.);
             let temp = call(&masses, "add", &[V::Object(auto)]);
+            let targets = schema.get(&temp, "entities").unwrap();
+            assert_eq!(targets, selected(0));
+            schema.set(&temp, "entities", targets).unwrap();
+            assert!(schema.set(&temp, "bodies", selected(1)).is_err());
+            assert!(schema.set(&temp, "bodies", V::List(Vec::new())).is_err());
+            assert_eq!(
+                schema.get(&temp, "bodies").unwrap(),
+                V::List(vec![V::Object(solid.clone())])
+            );
             let kg = schema.get(&temp, "mass").unwrap();
             schema.set(&temp, "mass", V::Float(2.)).unwrap();
             assert_eq!(

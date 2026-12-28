@@ -2647,6 +2647,56 @@ mod tests {
     }
 
     #[test]
+    fn explicit_automatic_mass_requires_a_real_center_of_gravity() {
+        use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
+        use cw_math::{Point3, Vector3};
+        let mut sims = Simulations::new();
+        let (_, faces) = add_box(&mut sims, [0.; 3], [1.; 3]);
+        let bounds = OrientedBoundingBox3D::create(
+            Point3::new(7., 0.5, 0.5),
+            Vector3::X,
+            Vector3::Y,
+            1.,
+            1.,
+            1.,
+        )
+        .unwrap();
+        let body = TemporaryBRepManager::get().create_box(&bounds).unwrap();
+        let source = sims.registry_mut().add_brep_body(0, body).body;
+        let pos = static_study(&mut sims);
+        let id = sims.study_at(pos).id();
+        sims.edit_inputs(id, |t, r| {
+            let mut input = t
+                .point_masses()
+                .unwrap()
+                .automatic_input(vec![EntityRef::body(source)], vec![faces[0]], r)
+                .unwrap();
+            input.set_mass(5.);
+            t.add_point_mass(&input, r)
+        })
+        .unwrap();
+        let t = sims.study_at(pos);
+        let model = build_model(t, sims.registry()).unwrap();
+        let mut b = Builder::new(&model);
+        apply_point_masses(&mut b, t, sims.registry(), [0., 0., -981.]).unwrap();
+        let (node, kg) = b.case.masses[0];
+        assert_eq!(kg, 5.);
+        assert!((b.nodes[node][0] - 7.).abs() < 1e-10);
+        // The centroid of several bodies is underdetermined without
+        // their relative densities, even when their total mass is known.
+        let second = sims
+            .registry_mut()
+            .add_brep_body(0, TemporaryBRepManager::get().create_box(&bounds).unwrap())
+            .body;
+        sims.edit_inputs(id, |t, _| {
+            t.point_masses_mut().unwrap().items_mut()[0]
+                .set_bodies(vec![EntityRef::body(source), EntityRef::body(second)])
+        })
+        .unwrap();
+        assert!(build_model(sims.study_at(pos), sims.registry()).is_err());
+    }
+
+    #[test]
     fn automatic_mass_replaces_only_the_source_and_couples_at_its_center() {
         use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
         use cw_math::{Point3, Vector3};
