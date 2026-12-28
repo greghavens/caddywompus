@@ -5,7 +5,7 @@ use cw_brep::{BRepBody, OrientedBoundingBox3D, TemporaryBRepManager};
 use cw_drawing::drawing::{Drawing, SheetInput};
 use cw_drawing::enums::{
     DWGFormats, DrawingStandardTypes, DrawingUnitTypes, DrawingViewStyleTypes, PDFSheetsExport,
-    WeldDistanceTypes, WeldSymbolTypes,
+    TangentEdgeDisplayTypes, ViewOrientationTypes, WeldDistanceTypes, WeldSymbolTypes,
 };
 use cw_drawing::error::ErrorCode;
 use cw_drawing::export::DrawingExportOptions;
@@ -593,6 +593,59 @@ fn a_reopened_drawing_keeps_its_views_through_a_scale_edit() {
     };
     assert!(back.set_view_style(v, other).is_err());
     assert_eq!(back.view_effective_style(v).unwrap(), style);
+    // nor can anything else only the design can draw; a setting set to its own value passes
+    let curves = back.view(v).unwrap().curves().to_vec();
+    let orientation = back.view_orientation(v).unwrap();
+    let turned = if orientation == ViewOrientationTypes::Top {
+        ViewOrientationTypes::Front
+    } else {
+        ViewOrientationTypes::Top
+    };
+    assert!(back.set_view_orientation(v, turned).is_err());
+    assert_eq!(back.view_orientation(v).unwrap(), orientation);
+    assert!(back.set_view_orientation(v, orientation).is_ok());
+    let tangent = back.view_tangent_edges(v).unwrap();
+    let other = if tangent == TangentEdgeDisplayTypes::Off {
+        TangentEdgeDisplayTypes::Shortened
+    } else {
+        TangentEdgeDisplayTypes::Off
+    };
+    assert!(back.set_view_tangent_edges(v, other).is_err());
+    assert_eq!(back.view_tangent_edges(v).unwrap(), tangent);
+    let mut lines = back.view_center_line_options(v).unwrap();
+    lines.is_applied_to_holes = !lines.is_applied_to_holes;
+    assert!(back.set_view_center_line_options(v, lines).is_err());
+    assert_ne!(back.view_center_line_options(v).unwrap(), lines);
+    assert_eq!(back.view(v).unwrap().curves(), curves.as_slice());
+}
+
+#[test]
+fn a_scale_too_large_to_draw_leaves_the_drawing_as_it_was() {
+    let (mut d, s, v) = with_view(1.0);
+    let mut input = d.create_projected_view_input(v).unwrap();
+    input.placement_point = Some(DrawingPoint::create(Point2::new(320.0, 150.0)));
+    let child = d.add_projected_view(s, &input).unwrap();
+    let before = d.clone();
+    // finite, but the projection overflows: nothing changes and the drawing still saves
+    assert!(d.set_view_scale(v, 1e308).is_err());
+    assert!(d.set_view_scale_from_editor(v, 1e308, None).is_err());
+    let same = |a: &Drawing, b: &Drawing| {
+        [v, child].iter().all(|&id| {
+            let (x, y) = (a.view(id).unwrap(), b.view(id).unwrap());
+            x.curves() == y.curves() && x.scale_setting() == y.scale_setting()
+        }) && a.view_effective_scale(v).unwrap() == b.view_effective_scale(v).unwrap()
+    };
+    assert!(same(&d, &before));
+    let dir = scratch("too-large");
+    let file = dir.join("large.f2d");
+    d.save(&file).unwrap();
+    let (mut back, _) = Drawing::open(&file).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    assert_eq!(back.view(v).unwrap().curves(), d.view(v).unwrap().curves());
+    // reopened without the design: the saved geometry cannot grow that far either
+    let kept = back.clone();
+    assert!(back.set_view_scale_from_editor(v, 1e308, None).is_err());
+    assert!(same(&back, &kept));
 }
 
 #[test]
