@@ -1737,6 +1737,69 @@ mod tests {
     }
 
     #[test]
+    fn open_sections_and_unit_aware_facet_controls_replay_on_their_own_planes() -> DesignResult<()>
+    {
+        let mut d = Design::new_parametric();
+        let mut section = |z: f64, scale: f64| -> DesignResult<_> {
+            let k = d.add_sketch_on_frame(
+                None,
+                SketchPlane {
+                    origin: [0., 0., z],
+                    ..SketchPlane::XY
+                },
+            )?;
+            let x = scale * 4.;
+            let first = d.add_sketch_line(k, [x, 0., 0.], [0.; 3])?;
+            let last = d.add_sketch_line(k, [x, 0., 0.], [x, 3. * scale, 0.])?;
+            Ok((k, SheetSection::Chain(vec![first, last])))
+        };
+        let open = [section(0., 1.)?, section(4., 0.5)?];
+        let size = LoftedSize {
+            thickness: "1 mm",
+            radius: "1 mm",
+            side: SheetSide::Positive,
+            forming: LoftForm::Count,
+            limit: "8",
+        };
+        let wall = d.add_lofted_flange(open, size)?;
+        assert_eq!(d.solid_bodies()[0].faces().len(), 14);
+        assert_eq!(d.sheet_metal_source(0)?, wall);
+        d.undo()?;
+        let mut circle = |z: f64, r| -> DesignResult<_> {
+            let k = d.add_sketch_on_frame(
+                None,
+                SketchPlane {
+                    origin: [0., 0., z],
+                    ..SketchPlane::XY
+                },
+            )?;
+            d.add_sketch_circle(k, [0.; 3], r)?;
+            Ok((k, SheetSection::Profile(0)))
+        };
+        let sections = [circle(0., 2.)?, circle(5., 1.)?];
+        for (forming, limit, expect) in [
+            (LoftForm::Angle, "45 deg", std::f64::consts::FRAC_PI_4),
+            (LoftForm::Distance, "15 mm", 1.5),
+            (LoftForm::Chord, "1 mm", 0.1),
+        ] {
+            let key = d.add_lofted_flange(
+                sections.clone(),
+                LoftedSize {
+                    forming,
+                    limit,
+                    ..size
+                },
+            )?;
+            let t = d.entry_parameters(key)[3];
+            assert!((d.parameter_value(t)? - expect).abs() < 1e-7);
+            assert!(d.solid_bodies()[0].faces().len() > 12);
+            d.undo()?;
+            assert!(d.solid_bodies().is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn lofted_flanges_preserve_section_order_facet_edits_and_die_form() -> DesignResult<()> {
         use crate::document::{export_f3d_bytes, import_f3d_bytes};
         let mut d = Design::new_parametric();
