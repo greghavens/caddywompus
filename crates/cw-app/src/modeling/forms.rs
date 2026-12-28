@@ -716,10 +716,39 @@ mod tests {
         let key = crate::timeline::bar(doc.design()).items.last().unwrap().key;
         assert_eq!(doc.design().form_bodies(key).unwrap().count(), 1);
         assert!(!doc.is_modified());
+        drop(shell);
         let saved = cw_design::Document::open(&path).unwrap();
         let d = saved.design();
         let key = crate::timeline::bar(d).items.last().unwrap().key;
         assert_eq!(d.form_bodies(key).unwrap().count(), 1);
+    }
+    #[test]
+    fn subdivide_then_undo_recovers_the_picked_face() {
+        let mut shell = app();
+        let doc = shell.app.documents.active_mut().unwrap();
+        let form = doc.form.as_mut().unwrap();
+        let mut dialog = Dialog::new(PLANE);
+        dialog.values = vec![8., 8.];
+        dialog.counts.fill(1);
+        form.apply(&dialog, Some(SketchPlane::XY), 1., &doc.selection)
+            .unwrap();
+        let pick = scene(form)
+            .into_iter()
+            .find(|p| matches!(p.shape, Shape::Polygon(_)))
+            .unwrap();
+        doc.selection
+            .add(Selection::new(pick.entity.unwrap(), None));
+        form.apply(&Dialog::new(FREEZE), None, 1., &doc.selection)
+            .unwrap();
+        form.apply(&Dialog::new(THAW), None, 1., &doc.selection)
+            .unwrap();
+        let subdivide = Dialog::new(SUBDIVIDE);
+        form.apply(&subdivide, None, 1., &doc.selection).unwrap();
+        assert_eq!(form.bodies.bodies()[0].cage().face_count(), 4);
+        assert!(form.history(true));
+        assert_eq!(form.bodies.bodies()[0].cage().face_count(), 1);
+        assert!(form.history(false));
+        assert_eq!(form.bodies.bodies()[0].cage().face_count(), 4);
     }
     #[test]
     fn control_cage_edits_are_one_document_operation() {
