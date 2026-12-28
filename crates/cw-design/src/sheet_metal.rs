@@ -23,7 +23,7 @@ use cw_sheetmetal::{
     jog::Jog,
     rules::SheetMetalRule,
     rules::SheetMetalRules,
-    unfold::{RefoldFeatures, UnfoldFeature, UnfoldFeatures},
+    unfold::{RefoldFeatures, UnfoldFeatures},
 };
 use serde::{Deserialize, Serialize};
 
@@ -173,7 +173,10 @@ pub(crate) struct Folded {
     features: FlangeFeatures,
     hems: HemFeatures,
     rule: SheetMetalRule,
-    open: Vec<UnfoldFeature>,
+    // Replay steps hold weak references to the unfold records. Keep both
+    // collections alive after pairing, including across later recomputes.
+    unfolds: UnfoldFeatures,
+    refolds: RefoldFeatures,
 }
 impl Folded {
     fn with_rule(values: &[(String, f64)]) -> DesignResult<SheetMetalRule> {
@@ -207,10 +210,11 @@ impl Folded {
         let mut hems = HemFeatures::with_timeline(&features.timeline());
         hems.set_active_rule(Some(rule.clone()));
         let mut sheet = Self {
+            unfolds: UnfoldFeatures::with_timeline(&features.timeline()),
+            refolds: RefoldFeatures::with_timeline(&features.timeline()),
             features,
             hems,
             rule,
-            open: Vec::new(),
         };
         let mut component = Component::new();
         let input = match spec {
@@ -296,8 +300,10 @@ impl Folded {
                         .copied()
                         .ok_or_else(|| bad("missing sheet face"))
                 };
-                let mut unfolds = UnfoldFeatures::with_timeline(&self.features.timeline());
-                let mut input = unfolds.create_input(Some(pick(stationary)?)).map_err(bad)?;
+                let mut input = self
+                    .unfolds
+                    .create_input(Some(pick(stationary)?))
+                    .map_err(bad)?;
                 if bends.is_empty() {
                     input.set_is_unfold_all_bends(true);
                 } else {
@@ -305,18 +311,17 @@ impl Folded {
                         .set_bend_faces(bends.iter().map(pick).collect::<DesignResult<_>>()?)
                         .map_err(bad)?;
                 }
-                self.open.push(unfolds.add(input).map_err(bad)?);
+                self.unfolds.add(input).map_err(bad)?;
                 Ok(())
             }
             FeatureGeometry::Refold { .. } => {
-                let previous = self
-                    .open
-                    .last()
+                let previous = (0..self.unfolds.count())
+                    .rev()
+                    .filter_map(|i| self.unfolds.item(i))
+                    .find(|op| op.refold_feature_id().is_none())
                     .ok_or_else(|| bad("no open unfold on this sheet"))?;
-                let mut refolds = RefoldFeatures::with_timeline(&self.features.timeline());
-                let input = refolds.create_input(Some(previous)).map_err(bad)?;
-                refolds.add(input).map_err(bad)?;
-                self.open.pop();
+                let input = self.refolds.create_input(Some(&previous)).map_err(bad)?;
+                self.refolds.add(input).map_err(bad)?;
                 Ok(())
             }
             FeatureGeometry::SheetBend {
