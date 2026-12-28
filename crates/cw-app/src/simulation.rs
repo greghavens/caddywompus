@@ -208,6 +208,7 @@ pub(crate) struct Setup {
     command: &'static str,
     index: usize,
     values: [f64; 3],
+    loaded_index: Option<usize>,
     material: String,
 }
 
@@ -610,6 +611,7 @@ impl Shell {
                 doc: doc.id(),
                 command,
                 material: "model".into(),
+                loaded_index: None,
                 index: if id == "SimCasePropertiesCmd" {
                     doc.simulations()
                         .ok()
@@ -701,11 +703,12 @@ impl Shell {
                             let setup = s.settings();
                             if let Ok(mesh) = setup.mesh_settings() {
                                 use cw_simulation::ElementSizeDeterminationTypes as Mode;
-                                if input.values[2] != input.index as f64 + 1. {
+                                if input.loaded_index != Some(input.index) {
+                                    input.loaded_index = Some(input.index);
                                     input.values = [
                                         mesh.absolute_element_size() * 10.,
                                         mesh.model_based_element_size() * 100.,
-                                        input.index as f64 + 1.,
+                                        0.,
                                     ];
                                     input.material = if mesh.element_size_determination_type()
                                         == Mode::AbsoluteElementSizeDeterminationType
@@ -817,7 +820,7 @@ mod tests {
                 3,
             )
             .unwrap();
-        let setup = IDS[0];
+        let setup = "SimCreateSimCaseCommand";
         assert!(shell.is_available(setup));
         shell.run_command(setup, TYPES[0].1, &mut crate::shell::DesktopPrompter);
         assert!(
