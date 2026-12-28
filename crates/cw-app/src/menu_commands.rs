@@ -460,7 +460,8 @@ mod tests {
             .unwrap();
         let base = 1 - child;
         d.set_occurrence_light_bulb(a, false).unwrap();
-        let selected = Selection::new(EntityRef::new("Occurrences", format!("{b:?}")), None);
+        let path = cw_design::OccurrencePath::from(b);
+        let selected = Selection::new(EntityRef::new("Occurrences", format!("{path:?}")), None);
         doc.selection.add(selected);
         let visible = ui.body_meshes();
         assert_eq!(visible.faces.len(), 12);
