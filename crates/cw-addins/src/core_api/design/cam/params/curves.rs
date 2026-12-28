@@ -8,6 +8,7 @@ type Key = u32;
 pub(super) const CLASS: &str = "cw::cam::CadContours2dParameterValue";
 const SET: &str = "cw::cam::CurveSelections";
 const SINGLE: &str = "cw::cam::CurveSelection";
+const SKETCH: &str = "cw::cam::SketchSelection";
 const FACE: &str = "cw::cam::FaceContourSelection";
 const CHAIN: &str = "cw::cam::ChainSelection";
 const POCKET: &str = "cw::cam::PocketSelection";
@@ -30,6 +31,7 @@ fn selection(list: &ObjRef, c: &CurveSelection) -> ApiValue {
     let ty = match c.kind() {
         Kind::FaceContour { .. } => FACE,
         Kind::Pocket { .. } => POCKET,
+        Kind::Sketch { .. } => SKETCH,
         Kind::Chain(_) => CHAIN,
         _ => SINGLE,
     };
@@ -88,6 +90,38 @@ fn geometry(o: &ObjRef) -> BindingResult<ApiValue> {
         let mut handles = vec![];
         let keys = d.solid_body_keys();
         for r in references {
+            if matches!(r.kind, EntityKind::Sketch | EntityKind::SketchCurve) {
+                let Some((_, suffix)) = r.path.rsplit_once("/sketch/") else {
+                    continue;
+                };
+                let (entry, id) = suffix
+                    .split_once("/curve/")
+                    .map_or((suffix, None), |(e, i)| (e, Some(i)));
+                let Some(key) = d
+                    .entries()
+                    .into_iter()
+                    .find(|k| Some(k.index()) == entry.parse().ok())
+                else {
+                    continue;
+                };
+                let item = if let Some(index) = id {
+                    let Some((id, _, kind, _)) = d
+                        .sketch_curves(key)?
+                        .into_iter()
+                        .find(|(c, ..)| Some(*c) == index.parse().ok())
+                    else {
+                        continue;
+                    };
+                    sketch::Item::Curve(key, id, kind)
+                } else {
+                    sketch::Item::Sketch(key)
+                };
+                let h = value(d, T::Sketch(item));
+                if !handles.contains(&h) {
+                    handles.push(h);
+                }
+                continue;
+            }
             let Some((path, index)) = r.path.rsplit_once('/') else {
                 continue;
             };
@@ -120,6 +154,32 @@ fn assign(o: &ObjRef, v: ApiValue) -> BindingResult<()> {
     let selected = product(root, |d, _, model| {
         let mut selected = Vec::new();
         for wrapper in items(&v)? {
+            if let Some(Handle(owner, T::Sketch(item))) = wrapper.downcast::<Handle>() {
+                if *owner != root {
+                    return Err(CamError::bad_call("different document"));
+                }
+                let (kind, suffix) = match item {
+                    sketch::Item::Sketch(k) => {
+                        (EntityKind::Sketch, format!("/sketch/{}", k.index()))
+                    }
+                    sketch::Item::Curve(k, id, ..) => (
+                        EntityKind::SketchCurve,
+                        format!("/sketch/{}/curve/{id}", k.index()),
+                    ),
+                    _ => return Err(CamError::bad_call("expected a sketch or curve")),
+                };
+                let before = selected.len();
+                selected.extend(
+                    model
+                        .entities_of_kind(kind)
+                        .filter(|r| r.path.ends_with(&suffix))
+                        .cloned(),
+                );
+                if selected.len() == before {
+                    return Err(CamError::bad_call("missing sketch geometry"));
+                }
+                continue;
+            }
             let (owner, part, slot) = brep::boundary::reference(&wrapper)
                 .ok_or_else(|| CamError::bad_call("expected a face or edge"))?;
             let kind = if part == "face" {
@@ -229,6 +289,17 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
                     },
                 ),
                 method(
+                    "createNewSketchSelection",
+                    vec![],
+                    "cw.cam.SketchSelection",
+                    |o, _| {
+                        Ok(selection(
+                            o,
+                            detached(o)?.1.borrow_mut().create_new_sketch_selection(),
+                        ))
+                    },
+                ),
+                method(
                     "createNewPocketSelection",
                     vec![],
                     "cw.cam.PocketSelection",
@@ -284,6 +355,7 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
             )],
         ),
         class(POCKET, Some(SINGLE), vec![]),
+        class(SKETCH, Some(SINGLE), loop_members()),
         class(
             CHAIN,
             Some(SINGLE),
@@ -334,32 +406,33 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
                 ),
             ],
         ),
-        class(
-            FACE,
-            Some(SINGLE),
-            vec![prop_rw(
-                "loopType",
-                "int",
-                |o| {
-                    modify(curve(o)?, |s| {
-                        let Kind::FaceContour { loop_type, .. } = s.kind() else {
-                            unreachable!()
-                        };
-                        Ok(int_value(loop_type.value()))
-                    })
-                },
-                ParamType::Int,
-                |o, v| {
-                    modify(curve(o)?, |s| {
-                        let Kind::FaceContour { loop_type, .. } = s.kind_mut() else {
-                            unreachable!()
-                        };
-                        *loop_type = cw_cam::enums::LoopTypes::from_value(to_i32(&v))
-                            .ok_or_else(|| CamError::bad_call("invalid loop filter"))?;
-                        Ok(())
-                    })
-                },
-            )],
-        ),
+        class(FACE, Some(SINGLE), loop_members()),
     ]);
+}
+fn loop_members() -> Vec<MemberDef> {
+    vec![prop_rw(
+        "loopType",
+        "int",
+        |o| {
+            modify(curve(o)?, |s| match s.kind() {
+                Kind::Sketch { loop_type, .. } | Kind::FaceContour { loop_type, .. } => {
+                    Ok(int_value(loop_type.value()))
+                }
+                _ => Err(CamError::bad_call("expected a loop selection")),
+            })
+        },
+        ParamType::Int,
+        |o, v| {
+            modify(curve(o)?, |s| {
+                let (Kind::Sketch { loop_type, .. } | Kind::FaceContour { loop_type, .. }) =
+                    s.kind_mut()
+                else {
+                    return Err(CamError::bad_call("expected a loop selection"));
+                };
+                *loop_type = cw_cam::enums::LoopTypes::from_value(to_i32(&v))
+                    .ok_or_else(|| CamError::bad_call("invalid loop filter"))?;
+                Ok(())
+            })
+        },
+    )]
 }

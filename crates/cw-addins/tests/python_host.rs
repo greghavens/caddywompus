@@ -172,6 +172,21 @@ assert len(chain.inputGeometry)==4
 outline.applyCurveSelections(curves)
 cut=setup.operations.add(profile)
 assert cam.generateToolpath(cut).isGenerationCompleted and cut.isToolpathValid
+curves.clear()
+chain=curves.createNewChainSelection()
+chain.inputGeometry=[lines.item(i) for i in (2,0,1,3)]
+outline.applyCurveSelections(curves)
+assert outline.getCurveSelections().item(0).inputGeometry[0]==lines.item(2)
+lineCut=setup.operations.add(profile)
+assert cam.generateToolpath(lineCut).isGenerationCompleted and lineCut.isToolpathValid
+curves.clear()
+whole=curves.createNewSketchSelection()
+whole.inputGeometry=[sketch]
+whole.loopType=cw.cam.LoopTypes.OnlyOutsideLoops
+outline.applyCurveSelections(curves)
+assert outline.getCurveSelections().item(0).inputGeometry==[sketch]
+sketchCut=setup.operations.add(profile)
+assert cam.generateToolpath(sketchCut).isGenerationCompleted and sketchCut.isToolpathValid
 planes = root.constructionPlanes
 pi = planes.createInput()
 assert pi.setByOffset(root.xYConstructionPlane, cw.core.ValueInput.createByString('30 mm'))
