@@ -2764,6 +2764,94 @@ fn rebuild_topology(kept: &[ResultFace]) -> Result<Topology, BRepError> {
     Ok(topo)
 }
 
+/// For an axial drill entering prismatic stock the cylindrical shank
+/// determines the arrangement on every slab. Its blind cap becomes a
+/// conical wall if the entire tip fits in the last slab.
+fn drill_difference(target: &BRepBody, tool: &BRepBody) -> Option<crate::prism::Outcome> {
+    if tool.faces().len() != 3 || tool.edges().len() != 3 {
+        return None;
+    }
+    let mut radius = None;
+    let mut cone = None;
+    for id in tool.faces() {
+        match &tool.face(id)?.surface {
+            Surface::Cylinder(c) => radius = Some(c.radius()),
+            Surface::Cone(c) => cone = Some(c),
+            Surface::Plane(_) => {}
+            _ => return None,
+        }
+    }
+    let (radius, cone) = (radius?, cone?);
+    let mut rings = Vec::new();
+    let mut apex = None;
+    for id in tool.edges() {
+        let edge = tool.edge(id)?;
+        match &edge.curve {
+            Some(Curve3D::Circle(c)) if (c.radius() - radius).abs() <= KERNEL_POINT_TOL => {
+                rings.push(c.center())
+            }
+            None if edge.start == edge.end => apex = Some(tool.vertex(edge.start)?.point),
+            _ => return None,
+        }
+    }
+    let apex = apex?;
+    let [mut top, mut shoulder] = *rings.as_slice() else {
+        return None;
+    };
+    if (top - apex).length() < (shoulder - apex).length() {
+        std::mem::swap(&mut top, &mut shoulder);
+    }
+    let drill = (shoulder - top).normalized();
+    let height = (apex - shoulder).dot(drill);
+    if height <= KERNEL_POINT_TOL
+        || !points_equal(&(shoulder + drill * height), &apex)
+        || (height * (cone.half_angle().tan()).abs() - radius).abs() > KERNEL_POINT_TOL
+    {
+        return None;
+    }
+    let flat = build_cylinder_or_cone(top, radius, shoulder, radius).ok()?;
+    if !crate::prism::applies(target, &flat) {
+        return None;
+    }
+    let mut cut = crate::prism::boolean(target, &flat, crate::prism::Op::Subtract).ok()?;
+    // No material behind the cylindrical section means a clean through bore.
+    let mut clearance = f64::INFINITY;
+    for face in target.faces() {
+        if let Surface::Plane(plane) = &target.face(face)?.surface
+            && plane.normal().dot(drill).abs() > 1. - VECTOR_EQUALITY_TOL
+        {
+            let gap = (plane.origin() - shoulder).dot(drill);
+            if gap > KERNEL_POINT_TOL {
+                clearance = clearance.min(gap);
+            }
+        }
+    }
+    if !clearance.is_finite() {
+        return Some(cut);
+    }
+    if height >= clearance - KERNEL_POINT_TOL {
+        return None;
+    }
+    let topo = &mut cut.topology;
+    let slot=topo.parts().faces.iter().position(|face|{
+        if !matches!(face.surface,Surface::Plane(_)) || face.loops.len()!=1 {return false;}
+        let [co]=topo.loop_coedges(face.loops[0]) else{return false};
+        let Some(edge)=topo.coedge(*co).and_then(|c|topo.edge(c.edge)) else{return false};
+        matches!(&edge.curve,Some(Curve3D::Circle(c)) if points_equal(&c.center(),&shoulder) && (c.radius()-radius).abs() < KERNEL_POINT_TOL)
+    })?;
+    let id = FaceId::new(u32::try_from(slot).ok()?);
+    let side = Cone::create(shoulder, drill, radius, -radius.atan2(height)).ok()?;
+    topo.parts_mut().faces[slot].surface = Surface::Cone(side);
+    let pole = topo.add_vertex(apex);
+    let edge = topo.add_degenerate_edge(pole).ok()?;
+    let ring = topo.add_loop(id).ok()?;
+    topo.add_coedge(edge, ring, false).ok()?;
+    if !cut.reversed.contains(&id) {
+        cut.reversed.push(id);
+    }
+    Some(cut)
+}
+
 /// The engine for an operand pair: the prism engine when a face is a cylinder and both
 /// operands are prismatic along its axis, the planar engine otherwise.
 fn boolean_impl(
@@ -2771,6 +2859,11 @@ fn boolean_impl(
     tool: &BRepBody,
     op: BooleanOp,
 ) -> Result<crate::prism::Outcome, BRepError> {
+    if matches!(op, BooleanOp::Subtract)
+        && let Some(result) = drill_difference(target, tool)
+    {
+        return Ok(result);
+    }
     if crate::prism::applies(target, tool) {
         let op = match op {
             BooleanOp::Subtract => crate::prism::Op::Subtract,
