@@ -1505,7 +1505,7 @@ pub(crate) struct DrillLocations {
 }
 
 type DrillLookup<'a> = dyn Fn(u64, u64, &[usize]) -> Option<DrillLocations> + 'a;
-type PathLookup<'a> = dyn Fn(u64, &[(u64, usize)]) -> Option<Vec<PathSegment>> + 'a;
+pub(crate) type PathLookup<'a> = dyn Fn(u64, &[(u64, usize)]) -> Option<Vec<PathSegment>> + 'a;
 
 pub(crate) fn split_parts(
     target: &BRepBody,
