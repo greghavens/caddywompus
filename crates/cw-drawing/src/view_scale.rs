@@ -9,8 +9,10 @@
 //! text: feet and inches when it holds `'` or `"`, fractional when it holds `/`, decimal
 //! otherwise. [`read_distance`] is that reader.
 //!
-//! [`available_view_scales`] is the list the field offers: the named scales stored in the
-//! drawing template of each standard, in their stored order.
+//! [`available_view_scales`] is the stock list: the named scales stored in the drawing
+//! template of each standard, in their stored order. A drawing offers its own list
+//! ([`Drawing::view_scales`]): the stock list followed by the scales added to it, such as
+//! an automatic scale that is not in the stock list ([`automatic_scale_text`]).
 
 use crate::drawing::{Drawing, ViewId};
 use crate::enums::DrawingStandardTypes;
@@ -72,6 +74,47 @@ pub fn available_view_scales(standard: DrawingStandardTypes) -> &'static [&'stat
     }
 }
 
+/// The name of the automatic scale `value` (as [`crate::view::auto_scale`] picks it): its
+/// ratio among the scales the automatic scale snaps to (the longer list when `ansi_list`),
+/// else the value as C's `%f` writes it, with six decimals. Only an exact match counts.
+#[must_use]
+pub fn automatic_scale_text(value: f64, ansi_list: bool) -> String {
+    const ISO: [(f64, &str); 13] = [
+        (0.01, "1:100"),
+        (0.02, "1:50"),
+        (0.05, "1:20"),
+        (0.1, "1:10"),
+        (0.2, "1:5"),
+        (0.5, "1:2"),
+        (1.0, "1:1"),
+        (2.0, "2:1"),
+        (5.0, "5:1"),
+        (10.0, "10:1"),
+        (20.0, "20:1"),
+        (50.0, "50:1"),
+        (100.0, "100:1"),
+    ];
+    const ANSI: [(f64, &str); 8] = [
+        (0.025, "1:40"),
+        // 0.0333 in the reference table; crate::view::auto_scale snaps to the exact third of
+        // a tenth, which no table value other than 1:30 can be
+        (1.0 / 30.0, "1:30"),
+        (0.0625, "1:16"),
+        (0.125, "1:8"),
+        (0.25, "1:4"),
+        (4.0, "4:1"),
+        (8.0, "8:1"),
+        (16.0, "16:1"),
+    ];
+    let extra: &[(f64, &str)] = if ansi_list { &ANSI } else { &[] };
+    #[allow(clippy::float_cmp)] // the names are looked up by exact value
+    let named = ISO.iter().chain(extra).find(|(v, _)| *v == value);
+    match named {
+        Some((_, name)) => (*name).to_owned(),
+        None => format!("{value:.6}"),
+    }
+}
+
 /// Whether the scale menu draws a separator after an entry, when another entry follows:
 /// after `100:1` unless the annotations are formatted to ANSI, and always after the last
 /// architectural scale.
@@ -128,12 +171,12 @@ fn resolved_id(d: &Drawing, mut id: ViewId) -> DrawingResult<Option<u16>> {
 /// scale: its name in the list, or its value in drawing units, followed by
 /// `(`[`FROM_PARENT`]`)`. The drawing template's named scales follow in stored order.
 pub fn editor_scale_list(d: &Drawing, id: ViewId) -> DrawingResult<Vec<EditorScale>> {
-    let named = available_view_scales(d.standard());
+    let named = d.view_scales();
     let mut list = Vec::with_capacity(named.len() + 1);
     if let Some(parent) = d.view(id)?.parent() {
         let parent_id = resolved_id(d, parent)?;
         let name = match parent_id.and_then(|i| named.get(usize::from(i))) {
-            Some(name) => (*name).to_owned(),
+            Some((name, _)) => name.clone(),
             None => format_drawing_real(d.view(parent)?.effective_scale()),
         };
         list.push(EditorScale {
@@ -142,33 +185,27 @@ pub fn editor_scale_list(d: &Drawing, id: ViewId) -> DrawingResult<Vec<EditorSca
             id: parent_id.filter(|i| usize::from(*i) < named.len()),
         });
     }
-    for (i, name) in named.iter().enumerate() {
+    for (i, (name, value)) in named.into_iter().enumerate() {
         list.push(EditorScale {
-            name: (*name).to_owned(),
-            value: match parse_view_scale(name) {
-                Some(ScaleEntry::Explicit(v)) => v,
-                _ => continue,
-            },
+            name,
+            value,
             id: u16::try_from(i).ok(),
         });
     }
     Ok(list)
 }
 
-/// The scale list of the base view command, which has no parent: the drawing template's
-/// named scales in stored order.
+/// The scale list of the base view command, which has no parent: the drawing's named
+/// scales ([`Drawing::view_scales`]) in order.
 #[must_use]
-pub fn placement_scale_list(standard: DrawingStandardTypes) -> Vec<EditorScale> {
-    available_view_scales(standard)
-        .iter()
+pub fn placement_scale_list(d: &Drawing) -> Vec<EditorScale> {
+    d.view_scales()
+        .into_iter()
         .enumerate()
-        .filter_map(|(i, name)| match parse_view_scale(name) {
-            Some(ScaleEntry::Explicit(v)) => Some(EditorScale {
-                name: (*name).to_owned(),
-                value: v,
-                id: u16::try_from(i).ok(),
-            }),
-            _ => None,
+        .map(|(i, (name, value))| EditorScale {
+            name,
+            value,
+            id: u16::try_from(i).ok(),
         })
         .collect()
 }
@@ -176,9 +213,9 @@ pub fn placement_scale_list(standard: DrawingStandardTypes) -> Vec<EditorScale> 
 /// The text a scale field shows for a scale of a view's own: the name of the named scale it
 /// was set from, else its value in drawing units.
 #[must_use]
-pub fn own_scale_text(standard: DrawingStandardTypes, value: f64, named: Option<u16>) -> String {
-    match named.and_then(|i| available_view_scales(standard).get(usize::from(i))) {
-        Some(name) => (*name).to_owned(),
+pub fn own_scale_text(d: &Drawing, value: f64, named: Option<u16>) -> String {
+    match named.and_then(|i| d.view_scales().into_iter().nth(usize::from(i))) {
+        Some((name, _)) => name,
         None => format_drawing_real(value),
     }
 }
@@ -225,6 +262,39 @@ pub fn read_editor_scale(
 }
 
 impl Drawing {
+    /// The drawing's named scales, in order: its template's ([`available_view_scales`]),
+    /// then those added to the drawing, as names and scales. A view's named scale is an
+    /// index into this list.
+    #[must_use]
+    pub fn view_scales(&self) -> Vec<(String, f64)> {
+        available_view_scales(self.standard())
+            .iter()
+            .filter_map(|name| match parse_view_scale(name) {
+                Some(ScaleEntry::Explicit(v)) => Some(((*name).to_owned(), v)),
+                _ => None,
+            })
+            .chain(self.added_scales.iter().cloned())
+            .collect()
+    }
+
+    /// Adds a named scale to the drawing, as the base view command adds the name of an
+    /// automatic scale: nothing when a scale of that name (case aside) is in the list, or
+    /// when the name is not a scale above zero. Returns the index of the scale of that name.
+    pub fn add_view_scale(&mut self, name: &str) -> Option<u16> {
+        let scales = self.view_scales();
+        let lower = name.to_lowercase();
+        if let Some(i) = scales.iter().position(|(n, _)| n.to_lowercase() == lower) {
+            return u16::try_from(i).ok();
+        }
+        let value = match parse_view_scale(name) {
+            Some(ScaleEntry::Explicit(v)) if v > 0.0 => v,
+            _ => return None,
+        };
+        let id = u16::try_from(scales.len()).ok()?;
+        self.added_scales.push((name.to_owned(), value));
+        Some(id)
+    }
+
     /// Records the named scale a view's scale was set from, without changing the scale.
     pub fn set_view_named_scale(&mut self, id: ViewId, named: Option<u16>) -> DrawingResult<()> {
         self.view_mut(id)?.scale_id = named;
@@ -233,7 +303,8 @@ impl Drawing {
 
     /// Sets a view's scale as the view editor does. A value within 1e-6 of the current scale
     /// from the same named scale changes nothing (a view taking its parent's scale counts as
-    /// -1 with none). A value of 0 or more becomes the view's own scale, from `named`; a
+    /// -1, with the named scale its parent's resolved to when it began taking it). A value
+    /// of 0 or more becomes the view's own scale, from `named`; a
     /// negative (or NaN) value makes a view with a parent take its parent's scale. Returns
     /// whether the view changed; such a value on a view without a parent changes nothing.
     pub fn set_view_scale_from_editor(
@@ -243,7 +314,7 @@ impl Drawing {
         named: Option<u16>,
     ) -> DrawingResult<bool> {
         let (current, current_id) = if inherits(self, id)? {
-            (-1.0, None)
+            (-1.0, self.view(id)?.scale_id())
         } else {
             let v = self.view(id)?;
             (v.effective_scale(), v.scale_id())
@@ -257,12 +328,15 @@ impl Drawing {
             view.scale = value;
             view.scale_id = named;
         } else {
-            if self.view(id)?.parent().is_none() {
+            let Some(parent) = self.view(id)?.parent() else {
                 return Ok(false);
-            }
+            };
+            // the view keeps the named scale its parent's scale resolves to
+            let parent_id =
+                resolved_id(self, parent)?.filter(|i| usize::from(*i) < self.view_scales().len());
             let view = self.view_mut(id)?;
             view.scale = 0.0;
-            view.scale_id = None;
+            view.scale_id = parent_id;
         }
         self.regenerate_view(id)?;
         Ok(true)
@@ -740,6 +814,53 @@ fn scan_float(s: &[char]) -> Option<(f64, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_scales_are_named_from_the_table_or_as_c_writes_them() {
+        assert_eq!(automatic_scale_text(0.5, false), "1:2");
+        assert_eq!(automatic_scale_text(100.0, false), "100:1");
+        // the longer list's scales have names only on its sheets
+        assert_eq!(automatic_scale_text(0.25, true), "1:4");
+        assert_eq!(automatic_scale_text(0.25, false), "0.250000");
+        assert_eq!(automatic_scale_text(1.0 / 30.0, true), "1:30");
+        assert_eq!(automatic_scale_text(16.0, true), "16:1");
+        // below every scale of the table: six decimals
+        assert_eq!(automatic_scale_text(0.00115, false), "0.001150");
+        assert_eq!(automatic_scale_text(0.008, true), "0.008000");
+        // each name reads back as its scale
+        for v in [
+            0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0,
+        ] {
+            assert_eq!(explicit(&automatic_scale_text(v, false)), Some(v));
+        }
+    }
+
+    #[test]
+    fn a_scale_is_added_to_a_drawing_once_by_name() {
+        use crate::enums::DrawingUnitTypes;
+        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        let stock = ISO_TEMPLATE_SCALES.len();
+        assert_eq!(d.view_scales().len(), stock);
+        // a stock name, case aside: its index, nothing added
+        assert_eq!(d.add_view_scale("1:2"), Some(1));
+        assert_eq!(d.add_view_scale("100:1"), u16::try_from(stock - 1).ok());
+        assert_eq!(d.view_scales().len(), stock);
+        // a new name is appended with its scale
+        assert_eq!(d.add_view_scale("0.001150"), u16::try_from(stock).ok());
+        assert_eq!(d.view_scales()[stock], ("0.001150".to_owned(), 0.00115));
+        // a name of the same scale but other text is another scale
+        assert_eq!(d.add_view_scale("1:2.0"), u16::try_from(stock + 1).ok());
+        assert_eq!(d.add_view_scale("0.001150"), u16::try_from(stock).ok());
+        // text that is no scale is not added
+        assert_eq!(d.add_view_scale("nonsense"), None);
+        assert_eq!(d.add_view_scale("0"), None);
+        assert_eq!(d.view_scales().len(), stock + 2);
+        // the added scales are offered after the template's, and kept through a save
+        let back = Drawing::from_bytes(&d.to_bytes(crate::persistence::FileKind::Drawing).unwrap())
+            .unwrap()
+            .0;
+        assert_eq!(back.view_scales(), d.view_scales());
+    }
 
     fn explicit(text: &str) -> Option<f64> {
         match parse_view_scale(text)? {
