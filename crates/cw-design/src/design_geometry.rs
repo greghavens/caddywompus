@@ -2377,6 +2377,28 @@ mod imported_body_tests {
     use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
     use cw_math::{Point3, Vector3};
     #[test]
+    fn displaced_prismatic_edges_keep_exact_quarter_rounds_in_every_direction() -> DesignResult<()>
+    {
+        let mut d = Design::new_parametric();
+        let mut plane = SketchPlane::XY;
+        plane.origin = [33., 2., 0.];
+        d.add_primitive(PrimitiveShape::Box, plane, &["4 cm", "4 cm", "4 cm"], 3)?;
+        let bodies = d.solid_bodies();
+        let part = &bodies[0];
+        for i in 0..part.edges().len() {
+            let result = crate::geometry::blend_selected(part, &[vec![i]], &[0.5], false)
+                .expect("valid edge");
+            let expected = 63. + std::f64::consts::FRAC_PI_4;
+            let volume = result.volume(1e-7).unwrap();
+            assert!(
+                (volume - expected).abs() < 1e-6,
+                "edge {i}: {volume} vs {expected}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn boundary_edits_act_only_on_the_selected_body_and_replay_their_dimensions() -> DesignResult<()>
     {
         for chamfer in [false, true] {

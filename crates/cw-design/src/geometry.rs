@@ -2935,6 +2935,147 @@ pub(crate) fn edge_frame(body: &BRepBody, slot: usize) -> Option<BlendEdge> {
     })
 }
 
+/// Full-length parallel edges of an extrusion share one planar section.
+/// Build the trimmed section once, with tangent analytic arcs. This avoids
+/// resolving a tangency between a cutter and two coincident stock faces.
+fn prismatic_blend(
+    body: &BRepBody,
+    groups: &[Vec<usize>],
+    sizes: &[f64],
+    chamfer: bool,
+) -> Option<BRepBody> {
+    let topology = body.topology();
+    let first = edge_frame(body, *groups.first()?.first()?)?;
+    let direction = vec3(first.end) - vec3(first.start);
+    let height = direction.length();
+    let axis = direction.try_normalized()?;
+    let plane = SketchPlane::from_normal(first.start, [axis.x, axis.y, axis.z])?;
+    let edges = body.edges();
+    let mut ring = Vec::new();
+    let mut rails = Vec::new();
+    for id in edges.iter() {
+        let edge = topology.edge(*id)?;
+        if !matches!(edge.curve, Some(Curve3D::Line(_))) {
+            return None;
+        }
+        let (a, b) = (
+            topology.vertex(edge.start)?.point,
+            topology.vertex(edge.end)?.point,
+        );
+        let (mut a, mut b) = (vec3([a.x, a.y, a.z]), vec3([b.x, b.y, b.z]));
+        let z = |p: Vector3| (p - vec3(first.start)).dot(axis);
+        if z(a) > z(b) {
+            std::mem::swap(&mut a, &mut b);
+        }
+        if (z(a) - z(b)).abs() < 1e-8 {
+            if z(a).abs() > 1e-8 && (z(a) - height).abs() > 1e-8 {
+                return None;
+            }
+            continue;
+        }
+        if z(a).abs() > 1e-8 || (b - a - direction).length() > 1e-8 {
+            return None;
+        }
+        rails.push((a, *id));
+    }
+    let n = rails.len();
+    if n < 3 || edges.len() != 3 * n || body.faces().len() != n + 2 {
+        return None;
+    }
+    let cap = body.faces().into_iter().find(|&f| {
+        let Some(face) = topology.face(f) else {
+            return false;
+        };
+        let Surface::Plane(p) = &face.surface else {
+            return false;
+        };
+        p.normal().dot(axis).abs() > 1. - 1e-10 && p.distance_to(point3(first.start)) < 1e-8
+    })?;
+    let [lp] = topology.face(cap)?.loops.as_slice() else {
+        return None;
+    };
+    for &co in &topology.loop_(*lp)?.coedges {
+        let co = topology.coedge(co)?;
+        let edge = topology.edge(co.edge)?;
+        let pos = topology
+            .vertex(if co.forward { edge.start } else { edge.end })?
+            .point;
+        let p = vec3([pos.x, pos.y, pos.z]);
+        let j = rails.iter().position(|(q, _)| (*q - p).length() < 1e-8)?;
+        let (_, id) = rails.swap_remove(j);
+        ring.push((plane.to_sketch([pos.x, pos.y, pos.z]), id));
+    }
+    if !rails.is_empty() {
+        return None;
+    }
+    if signed_area(&ring.iter().map(|e| e.0).collect::<Vec<_>>()) < 0. {
+        ring.reverse();
+    }
+    let mut weights = vec![0.; n];
+    for (selection, &size) in groups.iter().zip(sizes) {
+        if selection.is_empty() || size <= 0. || !size.is_finite() {
+            return None;
+        }
+        for &slot in selection {
+            let seed = *edges.get(slot)?;
+            let i = ring.iter().position(|p| p.1 == seed)?;
+            weights[i] = size;
+        }
+    }
+    let mut section = Vec::new();
+    let mut trim = vec![0.; n];
+    let mut spans = vec![0.; n];
+    for i in 0..n {
+        let p = ring[i].0;
+        let delta = |j: usize| [ring[j].0[0] - p[0], ring[j].0[1] - p[1]];
+        let prev = delta((i + n - 1) % n);
+        let next = delta((i + 1) % n);
+        let before = prev[0].hypot(prev[1]);
+        let after = next[0].hypot(next[1]);
+        if before <= 1e-9 || after <= 1e-9 {
+            return None;
+        }
+        spans[i] = after;
+        let amount = weights[i];
+        if amount == 0. {
+            section.push(ProfileSpan::Line { start: p });
+            continue;
+        }
+        let [x, y] = [-prev[0] / before, -prev[1] / before];
+        let (u, v) = (next[0] / after, next[1] / after);
+        let turn = (x * v - y * u).atan2(x * u + y * v);
+        if turn <= 1e-9 {
+            return None;
+        }
+        let t = if chamfer {
+            amount
+        } else {
+            amount * (turn / 2.).tan()
+        };
+        trim[i] = t;
+        let start = [p[0] - t * x, p[1] - t * y];
+        section.push(if chamfer {
+            ProfileSpan::Line { start }
+        } else {
+            ProfileSpan::Arc {
+                center: [start[0] - amount * y, start[1] + amount * x],
+                normal_up: true,
+                reference: [y, -x],
+                radius: amount,
+                from: 0.,
+                to: turn,
+            }
+        });
+        section.push(ProfileSpan::Line {
+            start: [p[0] + u * t, p[1] + v * t],
+        });
+    }
+    if (0..n).any(|i| trim[i] + trim[(i + 1) % n] >= spans[i] - 1e-9) {
+        return None;
+    }
+    curved_prism(&plane, &section, 0., height)
+}
+
 /// Resolve every edge on the original solid before any cuts change its
 /// topology. Discard the staged solid if any member cannot be cut.
 pub(crate) fn blend_selected(
@@ -2947,6 +3088,9 @@ pub(crate) fn blend_selected(
         return None;
     }
     let manager = TemporaryBRepManager::get();
+    if let Some(result) = prismatic_blend(body, groups, dimensions, chamfer) {
+        return Some(result);
+    }
     let mut result = copy_body(body)?;
     for (selection, &size) in groups.iter().zip(dimensions) {
         if selection.is_empty() || !size.is_finite() || size <= 0. {
@@ -2967,7 +3111,9 @@ pub(crate) fn blend_selected(
             }
         }
     }
-    Some(result)
+    let before = body.volume(1e-6).ok()?;
+    let after = result.volume(1e-6).ok()?;
+    (after > 0. && after < before).then_some(result)
 }
 
 /// The material a blend of a convex edge removes: for a chamfer the wedge between the
