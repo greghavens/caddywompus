@@ -1359,10 +1359,6 @@ done";
         assert!(sims.last_error().get().is_none());
     }
 
-    /// The command line (ext §6.2): `/folder` with the fresh solve folder,
-    /// `/ind:` with the pipe's two file descriptors, the solve stage flags
-    /// and `/meshoutput:3` — and the six job XML files of §6.1 are in the
-    /// solve folder.
     #[test]
     fn external_mesh_preview_is_saved_with_the_document_after_job_removal() {
         let dir = fresh_solver_dir("preview");
@@ -1389,8 +1385,11 @@ done";
         let (mut sims, face) = sim_fixture();
         let pos = sims_with_solvable_study(&mut sims, face);
         sims.set_local_solver(LocalSolver::new(&path));
-        let task = Studies::model(0).generate_mesh(&mut sims, 0).unwrap();
-        assert!(task.is_complete());
+        let task = Studies::model(0)
+            .generate_mesh(&mut sims, 0)
+            .unwrap()
+            .expect("supported study");
+        assert!(task.is_complete() && task.is_succeeded());
         let saved = crate::persist::save_product(&sims).unwrap();
         let copy = crate::persist::load_product(&saved).unwrap();
         let db = copy.study_at(pos).mesh_db();
@@ -1402,6 +1401,10 @@ done";
         assert_eq!(view.boundary().len(), 1);
     }
 
+    /// The command line (ext §6.2): `/folder` with the fresh solve folder,
+    /// `/ind:` with the pipe's two file descriptors, the solve stage flags
+    /// and `/meshoutput:3` — and the six job XML files of §6.1 are in the
+    /// solve folder.
     #[test]
     fn solve_passes_the_command_line() {
         let dir = fresh_solver_dir("argv");
