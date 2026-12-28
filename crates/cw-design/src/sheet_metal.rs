@@ -372,6 +372,56 @@ impl Design {
 mod tests {
     use super::*;
     #[test]
+    fn edge_flange_replays_through_archive_and_flattening() -> DesignResult<()> {
+        use crate::document::{export_f3d_bytes, import_f3d_bytes};
+        let mut d = Design::new_parametric();
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        d.add_sketch_two_point_rectangle(k, [0., 0.], [10., 6.])?;
+        let base = d.add_base_flange(k, 0, "2.5 mm", "2.5 mm", SheetSide::Positive)?;
+        assert_eq!(d.sheet_metal_source(0)?, base);
+        let sheet = d.folded_sheet(d.entry_index(base)?)?.body()?;
+        let i = sheet
+            .edges()
+            .into_iter()
+            .position(|edge| {
+                sheet.edge_ends(edge).is_some_and(|(a, b)| {
+                    (a.y - 6.).abs() < 1e-7
+                        && (b.y - 6.).abs() < 1e-7
+                        && a.z.abs() < 1e-7
+                        && b.z.abs() < 1e-7
+                })
+            })
+            .unwrap();
+        let wall = d.add_edge_flange(base, &[i], "20 mm", "90 deg", false)?;
+        assert_eq!(d.sheet_metal_source(0)?, wall);
+        assert_eq!(d.solid_bodies().len(), 1);
+        assert!((d.solid_bodies()[0].bounding_box().min.z + 1.75).abs() < 1e-6);
+        let flat = d.flange_flat_pattern(wall, None)?;
+        assert_eq!(flat.bend_line_edges().len(), 2);
+        assert!((flat.flat_body().bounding_box().max.x - 10.).abs() < 1e-6);
+        let length = d.entry_parameters(wall)[0];
+        d.set_parameter_expression(length, "3 cm")?;
+        let after = d.flange_flat_pattern(wall, None)?;
+        assert!(
+            (after.flat_body().bounding_box().max.y - flat.flat_body().bounding_box().max.y - 1.)
+                .abs()
+                < 1e-6
+        );
+        let restored = import_f3d_bytes(&export_f3d_bytes(&d)?)?;
+        let rebuilt = restored.flange_flat_pattern(restored.sheet_metal_source(0)?, None)?;
+        assert_eq!(rebuilt.bend_line_edges().len(), 2);
+        assert_eq!(
+            rebuilt.flat_body().bounding_box(),
+            after.flat_body().bounding_box()
+        );
+        d.undo()?;
+        d.undo()?;
+        assert_eq!(d.sheet_metal_source(0)?, base);
+        assert_eq!(d.solid_bodies()[0].faces().len(), 6);
+        Ok(())
+    }
+
+    #[test]
     fn plate_rebuilds_with_thickness_and_undo() -> DesignResult<()> {
         let mut d = Design::new_parametric();
         let k = d.add_sketch_on_frame(None, SketchPlane::XY)?;
