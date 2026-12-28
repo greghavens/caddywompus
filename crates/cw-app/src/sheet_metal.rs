@@ -2,7 +2,7 @@
 use crate::{bodies::BodyMeshes, documents::DocId, shell::Shell};
 use cw_design::{
     Design, EntryKey,
-    sheet_metal::{ContourSize, HemSize, HemStyle, SheetSide},
+    sheet_metal::{BendMode, ContourSize, HemSize, HemStyle, SheetSide},
 };
 use cw_translators::formats::{
     flat_pattern::FlatPatternCurves,
@@ -16,9 +16,28 @@ const FLANGE: &str = "FusionSheetMetalFlangeCommand";
 const FLAT: &str = "FusionSheetMetalFlatPatternCmd";
 pub(crate) const FINISH: &str = "FusionSheetMetalExitFlatPatternCmd";
 
+const FOLD: &str = "SheetMetalFoldCmd";
+const JOG: &str = "FusionSheetMetalJogCommand";
+
+#[derive(Clone, Copy)]
+enum Operation {
+    Flange,
+    Hem(HemStyle),
+    Bend(BendMode),
+}
+impl Operation {
+    fn command(self) -> &'static str {
+        match self {
+            Self::Flange => FLANGE,
+            Self::Hem(_) => HEM,
+            Self::Bend(BendMode::Jog) => JOG,
+            Self::Bend(_) => FOLD,
+        }
+    }
+}
 pub(crate) struct Flange {
     document: DocId,
-    hem: Option<HemStyle>,
+    operation: Operation,
     gap: String,
     setback: String,
     tangent: bool,
@@ -91,7 +110,20 @@ impl Picks {
         } else {
             angle.to_owned()
         };
-        if let Some(style) = fields.hem {
+        if let Operation::Bend(mode) = fields.operation {
+            let ([(body, face)], [line]) = (self.faces.as_slice(), self.path.as_slice()) else {
+                return Err("Select a stationary face and one sketch line on it".into());
+            };
+            let source = d
+                .sheet_metal_source(*body)
+                .map_err(|e| e.message().to_owned())?;
+            let offset = (mode == BendMode::Jog).then(|| distance(&fields.height));
+            return d
+                .add_sheet_bend(source, *face, *line, &degrees, mode, offset.as_deref())
+                .map(|_| ())
+                .map_err(|e| e.message().to_owned());
+        }
+        if let Operation::Hem(style) = fields.operation {
             let [(body, edge)] = self.edges.as_slice() else {
                 return Err("Select one straight edge of a sheet".into());
             };
@@ -331,20 +363,25 @@ impl Shell {
             .map(|v| Rc::clone(&v.meshes))
     }
     pub(crate) fn run_sheet_command(&mut self, id: &str) -> bool {
-        if !matches!(id, FLANGE | HEM | FLAT | FINISH) {
+        if !matches!(id, FLANGE | HEM | FOLD | JOG | FLAT | FINISH) {
             return false;
         }
         let Some(doc) = self.app.documents.active() else {
             return true;
         };
         match id {
-            FLANGE | HEM => {
+            FLANGE | HEM | FOLD | JOG => {
                 if self.in_flat_pattern() {
                     return true;
                 }
                 self.sheet_dialog = Some(Flange {
                     document: doc.id(),
-                    hem: (id == HEM).then_some(HemStyle::Flat),
+                    operation: match id {
+                        HEM => Operation::Hem(HemStyle::Flat),
+                        FOLD => Operation::Bend(BendMode::Center),
+                        JOG => Operation::Bend(BendMode::Jog),
+                        _ => Operation::Flange,
+                    },
                     gap: "2 mm".into(),
                     setback: "0 mm".into(),
                     tangent: false,
@@ -396,7 +433,7 @@ impl Shell {
         let unit = crate::grid_dialogs::active_unit(self).unit().to_string();
         let mut accept = false;
         let mut cancel = false;
-        let id = if fields.hem.is_some() { HEM } else { FLANGE };
+        let id = fields.operation.command();
         let title = crate::labels::label(id);
         egui::Window::new(egui::RichText::new(title.to_uppercase()).size(11.))
             .id(egui::Id::unique(id))
@@ -409,7 +446,31 @@ impl Shell {
                     .num_columns(2)
                     .spacing([12., 6.])
                     .show(ui, |ui| {
-                        if let Some(style) = &mut fields.hem {
+                        if let Operation::Bend(mode) = &mut fields.operation {
+                            ui.label("Stationary face");
+                            ui.label(picks.faces.len().to_string());
+                            ui.end_row();
+                            ui.label("Bend line");
+                            ui.label(picks.path.len().to_string());
+                            ui.end_row();
+                            ui.label("Angle");
+                            ui.text_edit_singleline(&mut fields.angle);
+                            ui.end_row();
+                            if *mode == BendMode::Jog {
+                                ui.label("Offset");
+                                ui.text_edit_singleline(&mut fields.height);
+                            } else {
+                                ui.label("Line position");
+                                ui.horizontal(|ui| {
+                                    ui.selectable_value(mode, BendMode::Start, "Start");
+                                    ui.selectable_value(mode, BendMode::Center, "Center");
+                                    ui.selectable_value(mode, BendMode::End, "End");
+                                });
+                            }
+                            ui.end_row();
+                            return;
+                        }
+                        if let Operation::Hem(style) = &mut fields.operation {
                             ui.label("Edge");
                             ui.label(picks.edges.len().to_string());
                             ui.end_row();
@@ -513,6 +574,67 @@ mod tests {
     };
     use cw_design::geometry::SketchPlane;
     #[test]
+    fn face_and_live_sketch_line_drive_fold_and_jog_commands() {
+        for (command, expected) in [(FOLD, 2), (JOG, 4)] {
+            let mut ui = Shell::new(Application::start(None));
+            let doc = ui.app.documents.active_mut().unwrap();
+            let d = doc.design_mut();
+            let sketch = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+            d.add_sketch_two_point_rectangle(sketch, [0., 0.], [10., 6.])
+                .unwrap();
+            d.add_base_flange(sketch, 0, "2 mm", "2 mm", SheetSide::Negative)
+                .unwrap();
+            let marks = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+            d.add_sketch_line(marks, [4., -1., 0.], [4., 7., 0.])
+                .unwrap();
+            let line = crate::modeling::sketch_scene(d)
+                .into_iter()
+                .find(|p| matches!(p.source,crate::viewport::Source::Sketch(k) if k==marks))
+                .unwrap();
+            let face = ui
+                .body_meshes()
+                .faces
+                .iter()
+                .find(|f| {
+                    f.plane.is_some_and(|(p, _)| p.z.abs() < 1e-8)
+                        && f.triangles.iter().flatten().all(|p| p.z.abs() < 1e-8)
+                })
+                .unwrap()
+                .face;
+            let doc = ui.app.documents.active_mut().unwrap();
+            doc.selection
+                .add(Selection::new(line.entity.unwrap(), None));
+            assert!(ui.run_sheet_command(command));
+            let mut fields = ui.sheet_dialog.take().unwrap();
+            fields.height = "15".into();
+            fields.angle = "90".into();
+            assert_eq!(fields.operation.command(), command);
+            let picks = Picks::capture(&ui);
+            let doc = ui.app.documents.active_mut().unwrap();
+            assert!(picks.apply(doc.design_mut(), &fields, "mm").is_err());
+            doc.selection.add(Selection::new(
+                EntityRef::new("Faces", format!("face:0:{face}")),
+                None,
+            ));
+            let picks = Picks::capture(&ui);
+            let doc = ui.app.documents.active_mut().unwrap();
+            picks.apply(doc.design_mut(), &fields, "mm").unwrap();
+            let d = doc.design();
+            let key = d.sheet_metal_source(0).unwrap();
+            assert_eq!(
+                d.flange_flat_pattern(key, None)
+                    .unwrap()
+                    .bend_line_edges()
+                    .len(),
+                expected
+            );
+            if command == JOG {
+                assert!((d.solid_bodies()[0].bounding_box().max.z - 1.5).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
     fn selected_sketch_curve_chains_an_open_section() {
         let mut ui = Shell::new(Application::start(None));
         let doc = ui.app.documents.active_mut().unwrap();
@@ -581,7 +703,7 @@ mod tests {
         ));
         assert!(ui.run_sheet_command(HEM));
         let mut hem = ui.sheet_dialog.take().unwrap();
-        hem.hem = Some(HemStyle::Open);
+        hem.operation = Operation::Hem(HemStyle::Open);
         let picks = Picks::capture(&ui);
         let doc = ui.app.documents.active_mut().unwrap();
         picks.apply(doc.design_mut(), &hem, "mm").unwrap();
