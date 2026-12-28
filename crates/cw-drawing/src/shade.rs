@@ -18,7 +18,7 @@ pub const PIXELS_PER_MM: f64 = 8.0;
 /// The largest side of a shaded image (pixels); a larger view is drawn at a lower density.
 pub const MAX_PIXELS: f64 = 2048.0;
 
-/// The fewest pixels across an image's shorter side, whatever the view's size on paper.
+/// The fewest pixels across either side of an image, whatever the view's size on paper.
 const MIN_PIXELS: f64 = 16.0;
 
 /// The colour of a body without one of its own (linear RGB).
@@ -95,13 +95,14 @@ impl ShadedImage {
     /// as the view's lines are (named for CAD export by the view and part).
     #[must_use]
     pub(crate) fn pieces(&self, view: &crate::view::View) -> Vec<(String, ShadedImage)> {
-        if view.breaks.is_empty() {
+        let breaks = view.break_mapper();
+        if breaks.is_empty() {
             return vec![(file_name(&self.data), self.clone())];
         }
         let Some((w, h, rgba)) = decode(&self.data) else {
             return Vec::new();
         };
-        let horizontal = view.breaks_horizontal();
+        let horizontal = breaks.horizontal;
         // the image's span along the break axis, and millimetres per pixel along it
         let (start, len_mm, n) = if horizontal {
             (self.origin.x, self.u.length(), w)
@@ -112,7 +113,7 @@ impl ShadedImage {
         let mm = len_mm / n as f64;
         let end = start + len_mm;
         // the kept spans: the image's span less every window
-        let mut windows: Vec<(f64, f64)> = view.breaks.clone();
+        let mut windows: Vec<(f64, f64)> = breaks.windows.clone();
         windows.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut kept = Vec::new();
         let mut at = start;
@@ -164,7 +165,7 @@ impl ShadedImage {
                 file_name(&data),
                 ShadedImage {
                     data: Arc::new(data),
-                    origin: view.break_map(at),
+                    origin: breaks.map(at),
                     u,
                     v,
                 },
@@ -174,15 +175,21 @@ impl ShadedImage {
     }
 }
 
-/// The file a generated image is exported as, named by its content (64-bit FNV-1a), so
-/// exports of different drawings into one folder never share a name for different images.
+/// The folder, next to an exported CAD file, that generated images are written to. Images a
+/// user placed are written beside the CAD file under their own file names, which hold no
+/// folder, so the two never share a file.
+pub const IMAGE_FOLDER: &str = "shaded-views";
+
+/// The file a generated image is exported as: in [`IMAGE_FOLDER`], named by its content
+/// (64-bit FNV-1a). A file of that name always holds those bytes, so writing one never
+/// changes an image an earlier export of any drawing refers to.
 fn file_name(png: &[u8]) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for &b in png {
         h ^= u64::from(b);
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    format!("shaded-{h:016x}.png")
+    format!("{IMAGE_FOLDER}/{h:016x}.png")
 }
 
 /// Width, height and RGBA rows (top first) of a PNG [`encode_png`] wrote.
@@ -300,19 +307,19 @@ fn raster(triangles: &[Triangle]) -> Option<ShadedImage> {
     if !(w_mm.is_finite() && h_mm.is_finite()) || w_mm <= 0.0 || h_mm <= 0.0 {
         return None;
     }
-    // never fewer than MIN_PIXELS across the shorter side, so a small view still fills
-    let density = PIXELS_PER_MM
-        .max(MIN_PIXELS / w_mm.min(h_mm))
-        .min(MAX_PIXELS / w_mm.max(h_mm));
-    let w = (w_mm * density).ceil().max(1.0);
-    let h = (h_mm * density).ceil().max(1.0);
+    // pixels per mm along each axis: the usual density, never fewer than MIN_PIXELS
+    // across either side (so a small or thin view still fills) nor more than MAX_PIXELS
+    let along = |mm: f64| PIXELS_PER_MM.max(MIN_PIXELS / mm).min(MAX_PIXELS / mm);
+    let (dx, dy) = (along(w_mm), along(h_mm));
+    let w = (w_mm * dx).ceil().max(1.0);
+    let h = (h_mm * dy).ceil().max(1.0);
     // pixel counts are at most MAX_PIXELS, so they fit
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let (wp, hp) = (w as usize, h as usize);
     let mut depth = vec![f64::NEG_INFINITY; wp * hp];
     let mut rgba = vec![0u8; wp * hp * 4];
-    // pixel centres: column x covers lo.x + (x .. x+1) / density, row 0 is the top
-    let to_px = |p: Point2| ((p.x - lo.x) * density, (hi.y - p.y) * density);
+    // pixel centres: column x covers lo.x + (x .. x+1) / dx, row 0 is the top
+    let to_px = |p: Point2| ((p.x - lo.x) * dx, (hi.y - p.y) * dy);
     for t in triangles {
         let q = t.p.map(to_px);
         let area = edge(q[0], q[1], q[2]);
@@ -372,9 +379,9 @@ fn raster(triangles: &[Triangle]) -> Option<ShadedImage> {
     // the image's top row meets the extent's top, its left column the extent's left
     Some(ShadedImage {
         data: Arc::new(data),
-        origin: Point2::new(lo.x, hi.y - h / density),
-        u: Vector2::new(w / density, 0.0),
-        v: Vector2::new(0.0, h / density),
+        origin: Point2::new(lo.x, hi.y - h / dy),
+        u: Vector2::new(w / dx, 0.0),
+        v: Vector2::new(0.0, h / dy),
     })
 }
 
@@ -578,8 +585,8 @@ mod tests {
         let (x0, x1) = (full.origin().x, full.origin().x + full.size().0);
         let mut edges = vec![x0];
         for (a, b) in view.breaks() {
-            edges.push(*a);
-            edges.push(*b);
+            edges.push(a);
+            edges.push(b);
         }
         edges.push(x1);
         for ((o, u, w, _), span) in pieces.iter().zip(edges.chunks(2)) {
@@ -802,7 +809,7 @@ mod tests {
         assert_eq!(view.breaks().len(), before.len());
         let (lo, hi) = view.extent_mm().unwrap();
         for (a, b) in view.breaks() {
-            assert!(lo.x <= *a && *b <= hi.x, "{a} {b} {lo:?} {hi:?}");
+            assert!(lo.x <= a && b <= hi.x, "{a} {b} {lo:?} {hi:?}");
         }
         // and the axis is saved with the drawing
         let bytes = d.to_bytes(crate::persistence::FileKind::Drawing).unwrap();
@@ -878,24 +885,227 @@ mod tests {
         d.set_view_style(v, DrawingViewStyleTypes::ShadedVisibleEdges)
             .unwrap();
         let s = d.active_sheet();
-        let generated = file_name(d.view_shaded_image(v).unwrap().unwrap().data());
-        // a different PNG saved under the generated image's name, placed on the sheet
         let dir = std::env::temp_dir().join(format!("cw-shade-clash-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let placed = dir.join(&generated);
-        std::fs::write(&placed, encode_png(2, 2, &[9; 16])).unwrap();
+        let out = dir.join("out.dxf");
+        let o = crate::export::DrawingExportOptions::Dxf(
+            d.create_dxf_export_options(out.to_str()).unwrap(),
+        );
+        assert!(d.execute_export(Some(&o)).unwrap());
+        let shaded = d.view_shaded_image(v).unwrap().unwrap().data().to_vec();
+        let generated = file_name(&shaded);
+        assert!(generated.starts_with(&format!("{IMAGE_FOLDER}/")));
+        assert_eq!(std::fs::read(dir.join(&generated)).unwrap(), shaded);
+        // a different PNG under the generated file's own name, placed on the sheet
+        let base = std::path::Path::new(&generated).file_name().unwrap();
+        let elsewhere = dir.join("source");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let placed = elsewhere.join(base);
+        let other = encode_png(2, 2, &[9; 16]);
+        std::fs::write(&placed, &other).unwrap();
         let mut input = d.create_image_insert_input();
         input.set_image_file_path(placed.to_str());
         assert!(d.insert_image(s, Some(&input)).unwrap());
-        let pic = d.render_sheet(s).unwrap();
-        let files = crate::dxf::image_files(&pic);
+        let files = crate::dxf::image_files(&d.render_sheet(s).unwrap());
         assert_eq!(files.len(), 2);
-        let mine = files.iter().find(|f| f.2).unwrap();
-        let theirs = files.iter().find(|f| !f.2).unwrap();
-        assert_eq!(theirs.0, generated);
-        assert_ne!(mine.0, theirs.0);
-        assert_eq!(*mine.1, *d.view_shaded_image(v).unwrap().unwrap().data);
+        assert_ne!(files[0].0, files[1].0);
+        // exporting again writes each to its own file: the earlier export's image is kept
+        assert!(d.execute_export(Some(&o)).unwrap());
+        assert_eq!(std::fs::read(dir.join(&generated)).unwrap(), shaded);
+        assert_eq!(std::fs::read(dir.join(base)).unwrap(), other);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The paper windows of a view after breaking it (mm along X).
+    fn windows(d: &Drawing, v: ViewId) -> Vec<(f64, f64)> {
+        d.view(v).unwrap().breaks()
+    }
+
+    #[test]
+    fn lines_and_image_are_cut_along_the_same_axis_after_the_view_turns_tall() {
+        let (mut d, v, _) = shaded_bar();
+        let s = d.active_sheet();
+        assert!(d.auto_break(s, Some(&[Some(v)])).unwrap());
+        let mut m = StaticModel::new("Bar");
+        m.edit_bodies(vec![ModelBody::new(
+            "b",
+            "c",
+            crate::test_support::block(4.0, 40.0, 2.0),
+        )]);
+        d.reference.as_mut().unwrap().model = m.into_ref();
+        d.update_all_references().unwrap();
+        let view = d.view(v).unwrap();
+        let map = view.break_mapper();
+        assert!(map.horizontal && !map.is_empty());
+        // no drawn line crosses a gap: across X every line ends at a cut line
+        let pic = d.render_sheet(s).unwrap();
+        for (a, _) in &map.windows {
+            let gap_lo = map.map(Point2::new(*a, 0.0)).x;
+            let gap_hi = gap_lo + map.gap;
+            for p in pic.layers.iter().flat_map(|l| &l.primitives) {
+                if let Primitive::Shape { geometry, .. } = p
+                    && let Some((lo, hi)) = geometry.extent()
+                    && lo.y > view.extent_mm().unwrap().0.y - 1.0
+                {
+                    assert!(
+                        !(lo.x < gap_lo - 1e-6 && hi.x > gap_hi + 1e-6),
+                        "{lo:?} {hi:?} crosses {gap_lo}..{gap_hi}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_ending_inside_a_window_stops_at_the_cut() {
+        use crate::geometry2d::ViewGeometry;
+        let map = crate::view::BreakMap {
+            windows: vec![(5.0, 20.0)],
+            gap: 2.0,
+            horizontal: true,
+        };
+        let line = ViewGeometry::Line {
+            start: Point2::new(0.0, 1.0),
+            end: Point2::new(10.0, 1.0),
+        };
+        let pieces = crate::render::apply_breaks(&line, &map);
+        assert_eq!(
+            pieces,
+            vec![ViewGeometry::Line {
+                start: Point2::new(0.0, 1.0),
+                end: Point2::new(5.0, 1.0),
+            }]
+        );
+        // drawn, it ends at the cut line and never reaches into the gap
+        let end = map.map(Point2::new(5.0, 1.0));
+        assert!((end.x - 5.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn rescaling_a_sheet_moves_breaks_with_their_views_once() {
+        let (mut d, v, _) = shaded_bar();
+        let s = d.active_sheet();
+        assert!(d.auto_break(s, Some(&[Some(v)])).unwrap());
+        let centre = d.view(v).unwrap().center_mm();
+        let before = windows(&d, v);
+        d.rescale_sheet_views(s, 0.5).unwrap();
+        let after = windows(&d, v);
+        assert_eq!(before.len(), after.len());
+        for ((a0, b0), (a1, b1)) in before.iter().zip(&after) {
+            // halved about the view's centre, as its lines are
+            assert!(
+                (a1 - (centre.x + (a0 - centre.x) * 0.5)).abs() < 1e-6,
+                "{a0} {a1}"
+            );
+            assert!(
+                (b1 - (centre.x + (b0 - centre.x) * 0.5)).abs() < 1e-6,
+                "{b0} {b1}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_view_drawing_nothing_for_a_while_keeps_where_its_breaks_cut() {
+        let (mut d, v, _) = shaded_bar();
+        let s = d.active_sheet();
+        assert!(d.auto_break(s, Some(&[Some(v)])).unwrap());
+        let shares = d.view(v).unwrap().breaks.clone();
+        let before = windows(&d, v);
+        d.set_view_components(v, Some(vec!["gone".into()])).unwrap();
+        assert!(windows(&d, v).is_empty());
+        assert_eq!(d.view(v).unwrap().breaks, shares);
+        d.set_view_components(v, None).unwrap();
+        assert_eq!(windows(&d, v), before);
+    }
+
+    #[test]
+    fn breaks_saved_in_paper_millimetres_are_read_as_shares() {
+        let (mut d, v, _) = shaded_bar();
+        let s = d.active_sheet();
+        assert!(d.auto_break(s, Some(&[Some(v)])).unwrap());
+        let paper = windows(&d, v);
+        // as an older file holds them: paper windows, no shares and no axis
+        let view = d.view_mut(v).unwrap();
+        view.breaks.clear();
+        view.break_axis = None;
+        view.legacy_breaks.clone_from(&paper);
+        view.adopt_legacy_breaks();
+        assert!(view.legacy_breaks.is_empty() && view.break_axis == Some(true));
+        let read = windows(&d, v);
+        assert_eq!(read.len(), paper.len());
+        for ((a0, b0), (a1, b1)) in paper.iter().zip(&read) {
+            assert!((a0 - a1).abs() < 1e-9 && (b0 - b1).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn a_file_saved_with_paper_breaks_opens_with_the_same_cuts() {
+        let (mut d, v, _) = shaded_bar();
+        let s = d.active_sheet();
+        assert!(d.auto_break(s, Some(&[Some(v)])).unwrap());
+        let paper = windows(&d, v);
+        // the file as an earlier build wrote it: `breaks` in paper mm, no shares, no axis
+        let bytes = d.to_bytes(crate::persistence::FileKind::Drawing).unwrap();
+        let archive = cw_zip::ZipArchive::new(&bytes).unwrap();
+        let entry = archive
+            .by_name(crate::persistence::DOCUMENT_MEMBER)
+            .unwrap();
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&archive.read(entry).unwrap()).unwrap();
+        let mut found = 0;
+        for sheet in json["sheets"].as_array_mut().unwrap() {
+            for view in sheet["content"]["views"].as_array_mut().unwrap() {
+                let view = view.as_object_mut().unwrap();
+                if view
+                    .remove("break_shares")
+                    .is_some_and(|b| !b.as_array().unwrap().is_empty())
+                {
+                    found += 1;
+                    view.insert("breaks".into(), serde_json::json!(paper));
+                } else {
+                    view.insert("breaks".into(), serde_json::json!([]));
+                }
+                view.remove("break_axis");
+            }
+        }
+        assert_eq!(found, 1);
+        let text = serde_json::to_vec(&json).unwrap();
+        let mut builder = cw_zip::ArchiveBuilder::new();
+        builder
+            .add_file(crate::persistence::DOCUMENT_MEMBER, &text)
+            .unwrap();
+        let older = builder.to_vec(cw_zip::WriterOptions::default()).unwrap();
+        let back = Drawing::from_bytes(&older).unwrap().0;
+        let view = back.view(v).unwrap();
+        assert!(view.breaks_horizontal());
+        let read = view.breaks();
+        assert_eq!(read.len(), paper.len());
+        for ((a0, b0), (a1, b1)) in paper.iter().zip(&read) {
+            assert!((a0 - a1).abs() < 1e-9 && (b0 - b1).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn a_thin_view_still_has_a_filled_image() {
+        // a 5 m x 1 mm strip seen from the front at 1:20: 250 x 0.05 mm on paper
+        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        let mut body = ModelBody::new("b", "c", crate::test_support::block(500.0, 0.1, 1.0));
+        body.color = Some([1.0, 0.0, 0.0]);
+        d.set_model_reference(StaticModel::new("S").with_body(body).into_ref(), None);
+        let s = d.active_sheet();
+        let mut input = d.create_base_view_input();
+        input.placement_point = Some(DrawingPoint::create(Point2::new(200.0, 150.0)));
+        input
+            .view_parameters
+            .set_orientation(ViewOrientationTypes::Front)
+            .unwrap();
+        input.view_parameters.set_scale_value(0.05).unwrap();
+        let v = d.add_base_view(s, &input).unwrap();
+        d.set_view_style(v, DrawingViewStyleTypes::ShadedVisibleEdges)
+            .unwrap();
+        let (w, h, rgba) = decode(d.view_shaded_image(v).unwrap().unwrap().data());
+        assert!(w <= 2048 && h >= 16, "{w} x {h}");
+        assert!(rgba.chunks(4).any(|p| p == [255, 0, 0, 255]));
     }
 }
