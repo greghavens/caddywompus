@@ -79,8 +79,14 @@ impl Cutter {
         let side = |p: Vector3, q: Vector3| (q.x - p.x) * (y - p.y) - (q.y - p.y) * (x - p.x);
         let tests = [side(a, b), side(b, c), side(c, a)];
         if tests.iter().all(|d| *d >= 0.) || tests.iter().all(|d| *d <= 0.) {
-            let z = (n.dot(a) + self.radius * scale) / n.z;
-            best = best.max(if self.ball { z - self.radius } else { z });
+            // Barycentric height avoids cancellation on nearly vertical
+            // facets where the plane intercept is very far from the hit.
+            let z = (tests[1] * a.z + tests[2] * b.z + tests[0] * c.z) / tests.iter().sum::<f64>();
+            best = best.max(if self.ball {
+                z + self.radius * (n.z / scale - 1.)
+            } else {
+                z
+            });
         }
         best
     }
@@ -207,6 +213,9 @@ pub(crate) fn parallel(
     tolerance: f64,
 ) -> Result<Toolpath, Error> {
     validate(i)?;
+    if !i.plunge_feed.is_finite() || i.plunge_feed <= 0. {
+        return Err(Error::InvalidParameter("tool_feedPlunge"));
+    }
     if !tolerance.is_finite() || tolerance <= 0. {
         return Err(Error::InvalidParameter("tolerance"));
     }

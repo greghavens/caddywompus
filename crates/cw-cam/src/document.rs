@@ -2174,7 +2174,10 @@ impl CamDocument {
             source.to_toolpath().map_err(|e| e.message)
         } else if strategy.name == "parallel" {
             self.generation_input(id, strategy, model).and_then(|i| {
-                let setup = self.setup_by_operation_id(id).map_err(|e| e.message)?;
+                let setup = self
+                    .parent_setup(id)
+                    .map_err(|e| e.message)?
+                    .ok_or("missing setup")?;
                 let op = &self.objects[&id];
                 let ball = op
                     .tool
@@ -2183,16 +2186,17 @@ impl CamDocument {
                 let tolerance = op.parameters.float("tolerance", &[]).ok_or("tolerance")?;
                 let mut meshes = Vec::new();
                 for entity in &self.objects[&setup].models {
-                    let bodies = model.bodies_of(entity);
-                    for body in &bodies {
-                        let (mesh, _) =
-                            model.print_mesh(body).ok_or("missing machining geometry")?;
-                        meshes.push(mesh);
-                    }
+                    let mut bodies = model.bodies_of(entity);
                     if bodies.is_empty() {
+                        bodies.push(entity.clone());
+                    }
+                    for body in bodies {
                         let (mesh, _) = model
-                            .print_mesh(entity)
+                            .print_mesh(&body)
                             .ok_or("missing machining geometry")?;
+                        if mesh.faces.is_empty() {
+                            return Err("missing machining geometry".into());
+                        }
                         meshes.push(mesh);
                     }
                 }
@@ -2791,7 +2795,13 @@ mod tests {
     #[test]
     fn parallel_faces_the_whole_top_at_the_requested_spacing() {
         let (mut doc, model, setup) = doc_with_box();
-        let id = op(&mut doc, setup, "parallel", &model);
+        use crate::stock::{CutOptions, DexelStock};
+        let mut input = doc.create_operation_input("parallel").unwrap();
+        let mut tool = Tool::new("finish", ToolType::FlatEndMill);
+        tool.geometry.cutter_diameter = 1.;
+        tool.geometry.flute_length = 2.;
+        input.set_tool(tool);
+        let id = doc.add_operation(setup, input, &model).unwrap();
         doc.set_parameter_expression(id, "stepover", "8 mm")
             .unwrap();
         doc.generate_toolpath(&[id], &model).unwrap();
@@ -2809,6 +2819,16 @@ mod tests {
             last = m.target;
         }
         assert_eq!(passes, 9);
+        let stock = DexelStock::from_box([0.; 3], [10., 6., 2.1], 0.1);
+        let mut sim = doc
+            .stock_playback(setup, stock, CutOptions::default())
+            .unwrap();
+        assert_eq!(
+            sim.seek(sim.command_count(), true).unwrap(),
+            sim.command_count()
+        );
+        assert!((sim.current().volume() - 120.).abs() < 1e-8);
+        assert!(sim.steps().iter().all(|s| s.contacts.is_empty()));
     }
 
     #[test]
