@@ -3946,6 +3946,47 @@ ENDSEC;END-ISO-10303-21;";
     }
 
     #[test]
+    fn closed_polyline_trims_wrap_across_the_seam_in_either_direction() {
+        let input = br"ISO-10303-21;HEADER;FILE_SCHEMA(('AP242'));ENDSEC;DATA;
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=CARTESIAN_POINT('',(4.,0.,0.));
+#3=CARTESIAN_POINT('',(4.,2.,0.));
+#4=POLYLINE('',(#1,#2,#3,#1));
+#5=TRIMMED_CURVE('',#4,(PARAMETER_VALUE(2.5)),(PARAMETER_VALUE(0.5)),.T.,.PARAMETER.);
+#6=TRIMMED_CURVE('',#4,(PARAMETER_VALUE(0.5)),(PARAMETER_VALUE(2.5)),.F.,.PARAMETER.);
+#7=TRIMMED_CURVE('',#4,(#1),(#1),.F.,.CARTESIAN.);
+#8=TRIMMED_CURVE('',#4,(PARAMETER_VALUE(3.)),(PARAMETER_VALUE(0.)),.T.,.PARAMETER.);
+#9=POLYLINE('',(#1,#2,#3));
+#10=TRIMMED_CURVE('',#9,(#3),(#1),.T.,.CARTESIAN.);
+#11=TRIMMED_CURVE('',#4,(#3),(#2),.T.,.CARTESIAN.);
+ENDSEC;END-ISO-10303-21;";
+        let ex = super::super::p21::parse(input).unwrap();
+        let rd = Reader {
+            ex: &ex,
+            scale: 1.,
+            angle: 1.,
+        };
+        let points = |id| {
+            let Curve3D::Polyline(p) = rd.free_curve(id).unwrap() else {
+                panic!()
+            };
+            p.points().to_vec()
+        };
+        let (a, b, c) = (
+            rd.point(1).unwrap(),
+            rd.point(2).unwrap(),
+            rd.point(3).unwrap(),
+        );
+        let (before, after) = (Point3::new(2., 1., 0.), Point3::new(2., 0., 0.));
+        assert_eq!(points(5), [before, a, after]);
+        assert_eq!(points(6), [after, a, before]);
+        assert_eq!(points(7), [a, c, b, a]);
+        assert_eq!(points(8), [a, b, c, a]);
+        assert!(rd.free_curve(10).is_err());
+        assert_eq!(points(11), [c, a, b]);
+    }
+
+    #[test]
     fn wire_trims_bound_splines_and_follow_the_sense_of_the_segment() {
         let input = br"ISO-10303-21;HEADER;FILE_SCHEMA(('AP242'));ENDSEC;DATA;
 #1=CARTESIAN_POINT('',(0.,0.,0.));
