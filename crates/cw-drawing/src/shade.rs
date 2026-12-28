@@ -373,6 +373,39 @@ fn raster(triangles: &[Triangle]) -> Option<ShadedImage> {
                 rgba[k * 4..k * 4 + 4].copy_from_slice(&[color[0], color[1], color[2], 255]);
             }
         }
+        // a triangle less than a pixel thick can miss every pixel centre: it is also drawn
+        // along its edges, a pixel wide, so a thin face never vanishes
+        let longest = (0..3)
+            .map(|i| {
+                let (a, b) = (q[i], q[(i + 1) % 3]);
+                (b.0 - a.0).hypot(b.1 - a.1)
+            })
+            .fold(0.0, f64::max);
+        if area.abs() / longest < 1.0 {
+            for i in 0..3 {
+                let (a, b) = (q[i], q[(i + 1) % 3]);
+                let (za, zb) = (t.z[i], t.z[(i + 1) % 3]);
+                let steps = (b.0 - a.0).abs().max((b.1 - a.1).abs()).ceil().max(1.0);
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                for k in 0..=(steps as usize) {
+                    #[allow(clippy::cast_precision_loss)]
+                    let f = k as f64 / steps;
+                    let (x, y) = (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f);
+                    if !(x >= 0.0 && y >= 0.0 && x < w && y < h) {
+                        continue;
+                    }
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let idx = (y as usize) * wp + (x as usize);
+                    let z = za + (zb - za) * f;
+                    if z <= depth[idx] {
+                        continue;
+                    }
+                    depth[idx] = z;
+                    rgba[idx * 4..idx * 4 + 4]
+                        .copy_from_slice(&[color[0], color[1], color[2], 255]);
+                }
+            }
+        }
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let data = encode_png(wp as u32, hp as u32, &rgba);
@@ -1098,6 +1131,26 @@ mod tests {
         for ((a0, b0), (a1, b1)) in paper.iter().zip(&read) {
             assert!((a0 - a1).abs() < 1e-9 && (b0 - b1).abs() < 1e-9);
         }
+    }
+
+    #[test]
+    fn a_diagonal_face_thinner_than_a_pixel_still_shows() {
+        // the quad (0,0) (50,100) (50,100.05) (0,0.05) mm lies between pixel centres
+        let p = [
+            Point2::new(0.0, 0.0),
+            Point2::new(50.0, 100.0),
+            Point2::new(50.0, 100.05),
+            Point2::new(0.0, 0.05),
+        ];
+        let tri = |a: usize, b: usize, c: usize| Triangle {
+            p: [p[a], p[b], p[c]],
+            z: [0.0; 3],
+            rgb: [1.0, 0.0, 0.0],
+        };
+        let img = raster(&[tri(0, 1, 2), tri(0, 2, 3)]).unwrap();
+        let (_, _, rgba) = decode(img.data());
+        let red = rgba.chunks(4).filter(|p| *p == [255, 0, 0, 255]).count();
+        assert!(red >= 800, "{red} pixels");
     }
 
     #[test]
