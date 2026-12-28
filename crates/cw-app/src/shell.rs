@@ -167,6 +167,10 @@ fn ask_save(message: &str) -> SaveChoice {
     }
 }
 
+/// The question before a view is placed on a drawing whose design has changed.
+pub const GET_LATEST_FOR_PLACEMENT: &str =
+    "Version mismatch. Get Latest to proceed with view placement?";
+
 /// The desktop dialogs as the documents' prompter.
 #[derive(Debug, Default)]
 pub struct DesktopPrompter;
@@ -195,6 +199,15 @@ impl Prompter for DesktopPrompter {
             .set_buttons(rfd::MessageButtons::YesNo)
             .show()
             == rfd::MessageDialogResult::Yes
+    }
+
+    fn get_latest_for_view_placement(&mut self) -> bool {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Warning)
+            .set_description(GET_LATEST_FOR_PLACEMENT)
+            .set_buttons(rfd::MessageButtons::OkCancel)
+            .show()
+            == rfd::MessageDialogResult::Ok
     }
 
     fn close_conflicting_document(&mut self, name: &str) -> bool {
