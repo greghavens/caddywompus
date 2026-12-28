@@ -18,18 +18,23 @@ pub const IDS: [&str; 3] = [
     "InterferenceCheckCommand",
 ];
 
-/// An open inspect dialog.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+type Placements = Vec<Vec<[f64; 16]>>;
+type Overlaps = Vec<(usize, usize, f64)>;
+
+/// An interference computation belongs to one revision and one set of
+/// placements. Camera changes can reuse it without rerunning the booleans.
+#[derive(Clone, Debug)]
+pub struct InterferenceReport {
+    revision: u64,
+    placements: Placements,
+    overlaps: Overlaps,
+}
+
+#[derive(Clone, Debug)]
 pub enum InspectDialog {
-    /// Measure.
     Measure,
-    /// Center of Mass.
     CenterOfMass,
-    /// Interference, with whether it has been computed.
-    Interference {
-        /// Whether Compute was pressed.
-        computed: bool,
-    },
+    Interference(Option<InterferenceReport>),
 }
 
 impl Shell {
@@ -38,7 +43,7 @@ impl Shell {
         self.inspect_dialog = Some(match id {
             "MeasureCommand" => InspectDialog::Measure,
             "FusionCenterOfMassCommand" => InspectDialog::CenterOfMass,
-            "InterferenceCheckCommand" => InspectDialog::Interference { computed: false },
+            "InterferenceCheckCommand" => InspectDialog::Interference(None),
             _ => return false,
         });
         true
@@ -46,7 +51,7 @@ impl Shell {
 
     /// Draws the open inspect dialog in the command dialog palette.
     pub(crate) fn inspect_dialog_window(&mut self, ctx: &egui::Context, canvas: egui::Rect) {
-        let Some(mut dialog) = self.inspect_dialog else {
+        let Some(mut dialog) = self.inspect_dialog.take() else {
             return;
         };
         let unit = crate::grid_dialogs::active_unit(self).unit();
@@ -63,7 +68,6 @@ impl Shell {
                 short(p[2] * per_cm)
             )
         };
-        let meshes = self.body_meshes();
         let picked: Vec<_> = self
             .app
             .documents
@@ -79,11 +83,12 @@ impl Shell {
         let title = crate::labels::label(match dialog {
             InspectDialog::Measure => "MeasureCommand",
             InspectDialog::CenterOfMass => "FusionCenterOfMassCommand",
-            InspectDialog::Interference { .. } => "InterferenceCheckCommand",
+            InspectDialog::Interference(_) => "InterferenceCheckCommand",
         });
         let mut rows: Vec<(String, String)> = Vec::new();
-        match dialog {
+        match &mut dialog {
             InspectDialog::Measure => {
+                let meshes = self.body_meshes();
                 let items: Vec<Item> = picked
                     .iter()
                     .filter_map(|(id, point)| item(&meshes, id, *point))
@@ -114,9 +119,12 @@ impl Shell {
                     rows.push(("Center of Mass".to_owned(), point(c)));
                 }
             }
-            InspectDialog::Interference { computed } => {
-                if computed {
-                    for (a, b, v) in self.interferences() {
+            InspectDialog::Interference(report) => {
+                if report.as_ref().is_some_and(|r| !self.current(r)) {
+                    *report = None;
+                }
+                if let Some(r) = report {
+                    for &(a, b, v) in &r.overlaps {
                         rows.push((format!("Body {} / Body {}", a + 1, b + 1), volume(v)));
                     }
                     if rows.is_empty() {
@@ -153,7 +161,7 @@ impl Shell {
                 ui.separator();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     close |= ui.button("Close").clicked();
-                    if matches!(dialog, InspectDialog::Interference { .. }) {
+                    if matches!(dialog, InspectDialog::Interference(_)) {
                         compute |= ui.button("Compute").clicked();
                     }
                 });
@@ -163,12 +171,12 @@ impl Shell {
             return;
         }
         if compute {
-            dialog = InspectDialog::Interference { computed: true };
+            dialog = InspectDialog::Interference(self.interferences());
         }
         self.inspect_dialog = Some(dialog);
     }
 
-    fn inspection_placements(&mut self) -> Vec<Vec<[f64; 16]>> {
+    fn inspection_placements(&mut self) -> Placements {
         let paths: Vec<_> = self
             .selected_nodes()
             .into_iter()
@@ -240,17 +248,16 @@ impl Shell {
     }
 
     /// The volume each pair of visible instances shares, in cubic centimetres.
-    fn interferences(&mut self) -> Vec<(usize, usize, f64)> {
-        let places = self.inspection_placements();
-        let Some(doc) = self.app.documents.active() else {
-            return Vec::new();
-        };
+    fn interferences(&mut self) -> Option<InterferenceReport> {
+        let placements = self.inspection_placements();
+        let doc = self.app.documents.active()?;
+        let revision = doc.design().state_revision();
         let manager = TemporaryBRepManager::get();
         let solids = doc.design().solid_bodies();
         let mut bodies = Vec::new();
-        for (solid, poses) in solids.iter().zip(places) {
+        for (solid, poses) in solids.iter().zip(&placements) {
             for pose in poses {
-                let Ok(matrix) = Matrix4::from_array(&pose) else {
+                let Ok(matrix) = Matrix4::from_array(pose) else {
                     continue;
                 };
                 let Ok(mut placed) = manager.copy(BRepEntity::Body(solid)) else {
@@ -265,7 +272,19 @@ impl Shell {
                 }
             }
         }
-        overlaps(&bodies)
+        Some(InterferenceReport {
+            revision,
+            placements,
+            overlaps: overlaps(&bodies),
+        })
+    }
+
+    fn current(&mut self, report: &InterferenceReport) -> bool {
+        self.app
+            .documents
+            .active()
+            .is_some_and(|d| d.design().state_revision() == report.revision)
+            && self.inspection_placements() == report.placements
     }
 }
 fn overlaps(bodies: &[BRepBody]) -> Vec<(usize, usize, f64)> {
@@ -534,7 +553,9 @@ mod tests {
             .unwrap();
         let (volume, center) = ui.selection_properties(&[]);
         assert!((volume - 8.).abs() < 1e-8 && (center[0] - 10.5).abs() < 1e-8);
-        let overlap = ui.interferences();
+        let result = ui.interferences().unwrap();
+        assert!(ui.current(&result));
+        let overlap = &result.overlaps;
         assert_eq!(overlap.len(), 1);
         assert!((overlap[0].2 - 2.).abs() < 1e-7);
         let meshes = ui.body_meshes();
@@ -552,6 +573,7 @@ mod tests {
         ));
         let (volume, center) = ui.selection_properties(&[]);
         assert!((volume - 4.).abs() < 1e-7 && (center[0] - 11.).abs() < 1e-7);
-        assert!(ui.interferences().is_empty());
+        assert!(!ui.current(&result));
+        assert!(ui.interferences().unwrap().overlaps.is_empty());
     }
 }
