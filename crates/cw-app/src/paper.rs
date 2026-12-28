@@ -135,11 +135,22 @@ impl Measurement {
     }
     fn pick(&mut self, d: &Drawing, at: Point2, tolerance: f64) -> AppResult<bool> {
         let curve = pick(d, at, tolerance)?;
+        // the end nearest the click where the ends are drawn; an end cut away by a break is
+        // not drawn and cannot be taken
         let near = || -> AppResult<DrawingPoint> {
-            let a = d.curve_start_point(curve)?;
-            let b = d.curve_end_point(curve)?;
-            let dist = |p: DrawingPoint| (d.to_paper(p.coordinate()) - at).length();
-            Ok(if dist(a) <= dist(b) { a } else { b })
+            let breaks = d.view(curve.view)?.break_mapper();
+            let drawn = |p: DrawingPoint| {
+                let paper = d.to_paper(p.coordinate());
+                let x = breaks.along(paper);
+                let cut = breaks.windows.iter().any(|(a, b)| x > *a && x < *b);
+                (!cut).then(|| (breaks.map(paper) - at).length())
+            };
+            let ends = [d.curve_start_point(curve)?, d.curve_end_point(curve)?];
+            ends.into_iter()
+                .filter_map(|p| drawn(p).map(|dist| (dist, p)))
+                .min_by(|x, y| x.0.total_cmp(&y.0))
+                .map(|(_, p)| p)
+                .ok_or_else(|| AppError::bad_call("pick an edge near a visible end"))
         };
         let first = self.first.is_none();
         match self.kind {
@@ -2096,6 +2107,34 @@ mod tests {
             assert_eq!(picked.view, base);
         }
         assert!(beyond >= 2, "{beyond} lines past the gap");
+        // a linear dimension on an edge running across the cut: a click just inside each
+        // drawn end takes that end
+        let map = view.break_mapper();
+        let (left, right) = view
+            .curves()
+            .iter()
+            .filter(|c| c.is_visible())
+            .find_map(|c| {
+                let pieces = cw_drawing::render::drawn_pieces(c.geometry(), &map);
+                (pieces.len() == 2).then(|| {
+                    let (l, _) = pieces[0].extent().unwrap();
+                    let (_, r) = pieces[1].extent().unwrap();
+                    (l + cw_math::Vector2::new(0.3, 0.0), r - cw_math::Vector2::new(0.3, 0.0))
+                })
+            })
+            .expect("an edge across the cut");
+        let mut m = super::Measurement {
+            first: None,
+            second: None,
+            start: None,
+            end: None,
+            kind: super::MeasureKind::Linear,
+        };
+        assert!(!m.pick(&p.drawing, left, 0.5).unwrap());
+        assert!(!m.pick(&p.drawing, right, 0.5).unwrap());
+        let drawn = |q: cw_drawing::view::DrawingPoint| map.map(p.drawing.to_paper(q.coordinate()));
+        assert!((drawn(m.start.unwrap()) - left).length() < 0.5);
+        assert!((drawn(m.end.unwrap()) - right).length() < 0.5);
     }
 
     #[test]
