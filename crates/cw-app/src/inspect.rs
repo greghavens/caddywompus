@@ -4,8 +4,8 @@
 //! Interference (the volume each pair of bodies shares). They run in the command dialog
 //! palette and change nothing in the design.
 
-use cw_brep::{BooleanType, TemporaryBRepManager};
-use cw_math::{Point3, Vector3};
+use cw_brep::{BRepBody, BRepEntity, BooleanType, TemporaryBRepManager};
+use cw_math::{Matrix4, Point3, Vector3};
 use eframe::egui;
 
 use crate::bodies::BodyMeshes;
@@ -63,15 +63,15 @@ impl Shell {
                 short(p[2] * per_cm)
             )
         };
-        let meshes = self.raw_body_meshes();
-        let picked: Vec<String> = self
+        let meshes = self.body_meshes();
+        let picked: Vec<_> = self
             .app
             .documents
             .active()
             .map(|d| {
                 d.selection
                     .iter()
-                    .map(|s| s.entity.id().to_owned())
+                    .map(|s| (s.entity.id().to_owned(), s.point))
                     .collect()
             })
             .unwrap_or_default();
@@ -86,7 +86,7 @@ impl Shell {
             InspectDialog::Measure => {
                 let items: Vec<Item> = picked
                     .iter()
-                    .filter_map(|id| item(&meshes, id))
+                    .filter_map(|(id, point)| item(&meshes, id, *point))
                     .take(2)
                     .collect();
                 for (k, it) in items.iter().enumerate() {
@@ -108,14 +108,7 @@ impl Shell {
                 }
             }
             InspectDialog::CenterOfMass => {
-                let chosen: Vec<usize> = if bodies.is_empty() {
-                    let mut all: Vec<usize> = meshes.faces.iter().map(|f| f.body).collect();
-                    all.dedup();
-                    all
-                } else {
-                    bodies.clone()
-                };
-                let (v, c) = mass_properties(&meshes, &chosen);
+                let (v, c) = self.selection_properties(&bodies);
                 rows.push(("Volume".to_owned(), volume(v)));
                 if v > 0.0 {
                     rows.push(("Center of Mass".to_owned(), point(c)));
@@ -175,36 +168,133 @@ impl Shell {
         self.inspect_dialog = Some(dialog);
     }
 
-    /// The volume each pair of overlapping bodies shares (cm³), by body index.
-    fn interferences(&self) -> Vec<(usize, usize, f64)> {
+    fn inspection_placements(&mut self) -> Vec<Vec<[f64; 16]>> {
+        let paths: Vec<_> = self
+            .selected_nodes()
+            .into_iter()
+            .filter_map(|n| match n.kind {
+                crate::browser::NodeKind::Occurrence(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        let raw = self.raw_body_meshes();
+        self.visible_placements(&raw, &paths)
+    }
+
+    /// Evaluate each source solid once. Rigid occurrences keep their prototype's
+    /// volume and density, with the first moment transformed into assembly space.
+    fn selection_properties(&mut self, selected: &[usize]) -> (f64, [f64; 3]) {
+        let places = self.inspection_placements();
+        let Some(doc) = self.app.documents.active() else {
+            return (0., [0.; 3]);
+        };
+        let d = doc.design();
+        let keys = d.solid_body_keys();
+        let owners = d.solid_body_components();
+        let mut total = 0.;
+        let mut mass = 0.;
+        let mut first = Vector3::ZERO;
+        let mut densities = std::collections::BTreeMap::new();
+        for (i, (body, poses)) in d.solid_bodies().iter().zip(places).enumerate() {
+            if poses.is_empty() || (!selected.is_empty() && !selected.contains(&i)) {
+                continue;
+            }
+            let Ok(properties) = body.mass_properties(1e-6) else {
+                continue;
+            };
+            let volume = properties.volume.abs();
+            if volume <= 0. {
+                continue;
+            }
+            let material = keys
+                .get(&i)
+                .and_then(|k| d.body_material(*k).ok())
+                .filter(|s| !s.is_empty())
+                .or_else(|| d.component_material(owners[i]).ok())
+                .unwrap_or_default();
+            let density = *densities.entry(material.clone()).or_insert_with(|| {
+                crate::materials::simulation_material(&material)
+                    .map(|m| m.density())
+                    .filter(|v| v.is_finite() && *v > 0.)
+                    .unwrap_or(1.)
+            });
+            for pose in poses {
+                let Ok(matrix) = Matrix4::from_array(&pose) else {
+                    continue;
+                };
+                let center = matrix.transform_point(properties.centroid);
+                let weight = volume * density;
+                total += volume;
+                mass += weight;
+                first += (center - Point3::ORIGIN) * weight;
+            }
+        }
+        (
+            total,
+            if mass > 0. {
+                xyz(Point3::ORIGIN + first * (1. / mass))
+            } else {
+                [0.; 3]
+            },
+        )
+    }
+
+    /// The volume each pair of visible instances shares, in cubic centimetres.
+    fn interferences(&mut self) -> Vec<(usize, usize, f64)> {
+        let places = self.inspection_placements();
         let Some(doc) = self.app.documents.active() else {
             return Vec::new();
         };
-        let bodies = doc.design().solid_bodies();
-        let mut out = Vec::new();
-        for i in 0..bodies.len() {
-            for j in i + 1..bodies.len() {
-                let mut shared = bodies[i].clone();
-                if TemporaryBRepManager::get()
-                    .boolean_operation(
-                        Some(&mut shared),
-                        Some(&bodies[j]),
-                        BooleanType::Intersection.to_raw(),
-                    )
-                    .is_err()
-                    || shared.faces().is_empty()
-                {
+        let manager = TemporaryBRepManager::get();
+        let solids = doc.design().solid_bodies();
+        let mut bodies = Vec::new();
+        for (solid, poses) in solids.iter().zip(places) {
+            for pose in poses {
+                let Ok(matrix) = Matrix4::from_array(&pose) else {
                     continue;
-                }
-                let m = BodyMeshes::build(std::slice::from_ref(&shared));
-                let (v, _) = mass_properties(&m, &[0]);
-                if v > 1e-9 {
-                    out.push((i, j, v));
+                };
+                let Ok(mut placed) = manager.copy(BRepEntity::Body(solid)) else {
+                    continue;
+                };
+                if matrix == Matrix4::IDENTITY
+                    || manager
+                        .transform(Some(&mut placed), Some(matrix))
+                        .unwrap_or(false)
+                {
+                    bodies.push(placed);
                 }
             }
         }
-        out
+        overlaps(&bodies)
     }
+}
+fn overlaps(bodies: &[BRepBody]) -> Vec<(usize, usize, f64)> {
+    let bounds: Vec<_> = bodies.iter().map(BRepBody::bounding_box).collect();
+    let mut out = Vec::new();
+    for i in 0..bodies.len() {
+        for j in i + 1..bodies.len() {
+            if !bounds[i].intersects(&bounds[j]) {
+                continue;
+            }
+            let mut shared = bodies[i].clone();
+            if TemporaryBRepManager::get()
+                .boolean_operation(
+                    Some(&mut shared),
+                    Some(&bodies[j]),
+                    BooleanType::Intersection.to_raw(),
+                )
+                .is_err()
+                || shared.faces().is_empty()
+            {
+                continue;
+            }
+            let Ok(v) = shared.volume(1e-6) else { continue };
+            if v > 1e-9 {
+                out.push((i, j, v));
+            }
+        }
+    }
+    out
 }
 
 /// A measured entity's geometry.
@@ -214,25 +304,43 @@ enum Item {
     Vertex(Point3),
 }
 
-fn item(meshes: &BodyMeshes, id: &str) -> Option<Item> {
+fn item(meshes: &BodyMeshes, id: &str, pick: Option<[f64; 3]>) -> Option<Item> {
     let mut parts = id.split(':');
     let kind = parts.next()?;
     let b: usize = parts.next()?.parse().ok()?;
     let n: usize = parts.next()?.parse().ok()?;
-    match kind {
-        "edge" => (0..meshes.edges.len())
-            .find(|i| meshes.edge_bodies[*i] == b && meshes.edge_ids[*i] == n)
-            .map(|i| Item::Edge(meshes.edges[i].clone())),
+    let candidates: Vec<_> = match kind {
+        "edge" => meshes
+            .edges
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| meshes.edge_bodies[*i] == b && meshes.edge_ids[*i] == n)
+            .map(|(_, e)| Item::Edge(e.clone()))
+            .collect(),
         "face" => meshes
             .faces
             .iter()
-            .find(|f| f.body == b && f.face == n)
-            .map(|f| Item::Face(f.triangles.clone())),
-        "vertex" => (0..meshes.vertices.len())
-            .find(|i| meshes.vertex_bodies[*i] == b && meshes.vertex_ids[*i] == n)
-            .map(|i| Item::Vertex(meshes.vertices[i])),
-        _ => None,
+            .filter(|f| f.body == b && f.face == n)
+            .map(|f| Item::Face(f.triangles.clone()))
+            .collect(),
+        "vertex" => meshes
+            .vertices
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| meshes.vertex_bodies[*i] == b && meshes.vertex_ids[*i] == n)
+            .map(|(_, p)| Item::Vertex(*p))
+            .collect(),
+        _ => return None,
+    };
+    if let Some([x, y, z]) = pick
+        && candidates.len() > 1
+    {
+        let hit = Item::Vertex(Point3::new(x, y, z));
+        return candidates
+            .into_iter()
+            .min_by(|a, b| min_distance(a, &hit).total_cmp(&min_distance(b, &hit)));
     }
+    candidates.into_iter().next()
 }
 
 fn xyz(p: Point3) -> [f64; 3] {
@@ -311,28 +419,6 @@ fn min_distance(a: &Item, b: &Item) -> f64 {
     best
 }
 
-/// The volume (cm³) and centroid of bodies from their closed face meshes.
-fn mass_properties(meshes: &BodyMeshes, bodies: &[usize]) -> (f64, [f64; 3]) {
-    let (mut v, mut c) = (0.0, [0.0; 3]);
-    for face in meshes.faces.iter().filter(|f| bodies.contains(&f.body)) {
-        for t in &face.triangles {
-            let (a, b, d) = (t[0], t[1], t[2]);
-            // The signed volume of the tetrahedron from the origin.
-            let w = (a.x * (b.y * d.z - b.z * d.y) - a.y * (b.x * d.z - b.z * d.x)
-                + a.z * (b.x * d.y - b.y * d.x))
-                / 6.0;
-            v += w;
-            c[0] += w * (a.x + b.x + d.x) / 4.0;
-            c[1] += w * (a.y + b.y + d.y) / 4.0;
-            c[2] += w * (a.z + b.z + d.z) / 4.0;
-        }
-    }
-    if v.abs() > 1e-12 {
-        c = c.map(|k| k / v);
-    }
-    (v.abs(), c)
-}
-
 /// A value with at most three decimals and no trailing zeros.
 fn short(v: f64) -> String {
     let s = format!("{v:.3}");
@@ -341,5 +427,61 @@ fn short(v: f64) -> String {
         "0".to_owned()
     } else {
         s.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        app::Application,
+        selection::{EntityRef, Selection},
+    };
+    use cw_design::{
+        geometry::{BodyOperation, PrimitiveShape, SketchPlane},
+        types::translation,
+    };
+
+    #[test]
+    fn mass_measurement_and_interference_use_the_picked_occurrence_frame() {
+        let mut ui = Shell::new(Application::start(None));
+        let doc = ui.app.documents.active_mut().unwrap();
+        let d = doc.design_mut();
+        let root = d.root_component_key();
+        let a = d.add_new_component(root, translation(10., 0., 0.)).unwrap();
+        d.activate_occurrence(a).unwrap();
+        d.add_primitive(
+            PrimitiveShape::Box,
+            SketchPlane::XY,
+            &["2 cm", "2 cm", "1 cm"],
+            BodyOperation::NewBody.api_value(),
+        )
+        .unwrap();
+        d.activate_root_component().unwrap();
+        let c = d.occurrence_component(a).unwrap();
+        let b = d
+            .add_existing_component(root, c, translation(11., 0., 0.))
+            .unwrap();
+        let (volume, center) = ui.selection_properties(&[]);
+        assert!((volume - 8.).abs() < 1e-8 && (center[0] - 10.5).abs() < 1e-8);
+        let overlap = ui.interferences();
+        assert_eq!(overlap.len(), 1);
+        assert!((overlap[0].2 - 2.).abs() < 1e-7);
+        let meshes = ui.body_meshes();
+        let picked = xyz(meshes.vertices[1]);
+        let id = format!("vertex:0:{}", meshes.vertex_ids[1]);
+        let Item::Vertex(v) = item(&meshes, &id, Some(picked)).unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(xyz(v), picked);
+        let path = cw_design::OccurrencePath::from(b);
+        let doc = ui.app.documents.active_mut().unwrap();
+        doc.selection.add(Selection::new(
+            EntityRef::new("Occurrences", format!("{path:?}")),
+            None,
+        ));
+        let (volume, center) = ui.selection_properties(&[]);
+        assert!((volume - 4.).abs() < 1e-7 && (center[0] - 11.).abs() < 1e-7);
+        assert!(ui.interferences().is_empty());
     }
 }
