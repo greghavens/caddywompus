@@ -604,6 +604,7 @@ pub(crate) const FEATURE_CLASSES: [FeatureClass; FeatureClass::COUNT] = [
     FeatureClass::SheetMetalChamfer,
     FeatureClass::CornerClosure,
     FeatureClass::LoftedFlange,
+    FeatureClass::Rip,
 ];
 
 /// The class persisted under `index`, when the index names one.

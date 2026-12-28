@@ -120,6 +120,8 @@ pub enum FeatureClass {
     CornerClosure,
     /// A formed sheet between two section profiles.
     LoftedFlange,
+    /// Open a bent seam or separate a panel along a clearance slot.
+    Rip,
 }
 
 impl FeatureClass {
@@ -193,11 +195,12 @@ impl FeatureClass {
             Self::SheetMetalChamfer => 60,
             Self::CornerClosure => 61,
             Self::LoftedFlange => 62,
+            Self::Rip => 63,
         }
     }
 
     /// The number of classes (the size of the per-class counter array).
-    pub const COUNT: usize = 63;
+    pub const COUNT: usize = 64;
 
     /// The `classType()` string: exactly `cw::fusion::` followed by the class name
     /// (§1.10, U-GEN6 resolved).
@@ -267,6 +270,7 @@ impl FeatureClass {
             Self::SheetMetalChamfer => "cw::fusion::SheetMetalChamferFeature",
             Self::CornerClosure => "cw::fusion::CornerClosureFeature",
             Self::LoftedFlange => "cw::fusion::LoftedFlangeFeature",
+            Self::Rip => "cw::fusion::RipFeature",
         }
     }
 
@@ -372,6 +376,7 @@ impl FeatureClass {
             Self::SheetMetalChamfer => "FeatureSheetMetalChamfer",
             Self::CornerClosure => "FeatureCornerClosure",
             Self::LoftedFlange => "FeatureLoftedFlange",
+            Self::Rip => "FeatureRip",
         }
     }
 
@@ -445,6 +450,7 @@ impl FeatureClass {
             Self::SheetMetalChamfer => "SheetMetalChamfer",
             Self::CornerClosure => "CornerClosure",
             Self::LoftedFlange => "LoftedFlange",
+            Self::Rip => "Rip",
         }
     }
 
@@ -945,7 +951,7 @@ mod tests {
         assert!(FeatureClass::Shell.is_proxyable());
         // The table covers every modelled class: the eight exceptions are the
         // only non-proxyable classes among the modelled variants (dense
-        // indices 0..=62).
+        // indices 0..=63).
         assert_eq!(FeatureClass::Derive.index(), 22);
         assert_eq!(FeatureClass::Sweep.index(), 23);
         assert_eq!(FeatureClass::Pipe.index(), 24);
@@ -963,7 +969,8 @@ mod tests {
         assert_eq!(FeatureClass::SheetMetalChamfer.index(), 60);
         assert_eq!(FeatureClass::CornerClosure.index(), 61);
         assert_eq!(FeatureClass::LoftedFlange.index(), 62);
-        assert_eq!(FeatureClass::COUNT, 63);
+        assert_eq!(FeatureClass::Rip.index(), 63);
+        assert_eq!(FeatureClass::COUNT, 64);
     }
 
     #[test]

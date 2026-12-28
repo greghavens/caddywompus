@@ -1183,6 +1183,15 @@ pub enum FeatureGeometry {
         /// Material library template.
         rule: Option<String>,
     },
+    /// Remove a sheet wall or cut an opening along a bend or between points.
+    SheetRip {
+        /// Previous operation on the selected sheet.
+        source: u64,
+        /// Component-local body slot.
+        body: usize,
+        /// Folded selections in the parent body's local order.
+        cut: crate::sheet_metal::RipKind,
+    },
 }
 
 impl FeatureGeometry {
@@ -1195,7 +1204,8 @@ impl FeatureGeometry {
             | Self::Unfold { source, body, .. }
             | Self::Refold { source, body }
             | Self::SheetCorners { source, body, .. }
-            | Self::CornerClosure { source, body, .. } => Some((*source, *body)),
+            | Self::CornerClosure { source, body, .. }
+            | Self::SheetRip { source, body, .. } => Some((*source, *body)),
             _ => None,
         }
     }
@@ -1803,7 +1813,8 @@ pub(crate) fn build_bodies<'a>(
     drill_inputs: &DrillLookup<'_>,
     history: &mut BodyChanges,
 ) -> Vec<BRepBody> {
-    let mut sheets = std::collections::BTreeMap::<u64, (usize, crate::sheet_metal::Folded)>::new();
+    // A rip can leave several live panels with the same timeline id.
+    let mut sheets = Vec::<(u64, usize, crate::sheet_metal::Folded)>::new();
     let mut tools: Vec<(u64, Tool)> = Vec::new();
     for f in features {
         let changes = history.entry(f.index).or_default();
@@ -1823,7 +1834,7 @@ pub(crate) fn build_bodies<'a>(
                 let Some(shape) = sheet.shape() else { continue };
                 changes.push(BodyChange::Insert(slot));
                 bodies.push(shape);
-                sheets.insert(f.index, (slot, sheet));
+                sheets.push((f.index, slot, sheet));
             }
             step @ (FeatureGeometry::EdgeFlange { source, body, .. }
             | FeatureGeometry::Hem { source, body, .. }
@@ -1831,20 +1842,37 @@ pub(crate) fn build_bodies<'a>(
             | FeatureGeometry::Unfold { source, body, .. }
             | FeatureGeometry::Refold { source, body }
             | FeatureGeometry::SheetCorners { source, body, .. }
-            | FeatureGeometry::CornerClosure { source, body, .. }) => {
-                let Some((slot, mut sheet)) = sheets.remove(source) else {
+            | FeatureGeometry::CornerClosure { source, body, .. }
+            | FeatureGeometry::SheetRip { source, body, .. }) => {
+                let Some(pos) = sheets
+                    .iter()
+                    .position(|(id, slot, _)| *id == *source && slot == body)
+                else {
                     continue;
                 };
-                if slot != *body
-                    || slot >= bodies.len()
-                    || sheet.apply(step, &f.parameters, path_inputs).is_err()
-                {
+                let (_, slot, mut sheet) = sheets.swap_remove(pos);
+                let Ok(extra) = sheet.apply(step, &f.parameters, path_inputs) else {
                     continue;
-                }
-                let Some(shape) = sheet.shape() else { continue };
+                };
+                let Some(shape) = sheet.shape() else {
+                    continue;
+                };
+                let Some(parts) = extra
+                    .into_iter()
+                    .map(|part| Some((part.shape()?, part)))
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    continue;
+                };
                 bodies[slot] = shape;
                 changes.push(BodyChange::Modify(slot));
-                sheets.insert(f.index, (slot, sheet));
+                sheets.push((f.index, slot, sheet));
+                for (solid, panel) in parts {
+                    let next = bodies.len();
+                    changes.push(BodyChange::Insert(next));
+                    bodies.push(solid);
+                    sheets.push((f.index, next, panel));
+                }
             }
             FeatureGeometry::Form(stored) => {
                 if let Ok(collection) = crate::forms::load_form(f.index, stored)
@@ -2553,7 +2581,7 @@ pub(crate) fn build_bodies<'a>(
         // bend history. Never transfer a flange to a different solid.
         if !sheets.is_empty() {
             for change in changes.iter() {
-                sheets.retain(|id, (slot, _)| {
+                sheets.retain_mut(|(id, slot, _)| {
                     *id == f.index
                         || match *change {
                             BodyChange::Modify(at) => at != *slot,

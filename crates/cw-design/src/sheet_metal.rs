@@ -5,7 +5,7 @@ use crate::design::Design;
 use crate::error::{DesignError, DesignResult, api};
 use crate::geometry::{FeatureGeometry, SketchPlane, SketchProfile, profiles_of};
 use crate::geometry::{PathLookup, PathSegment};
-use crate::types::EntryKey;
+use crate::types::{BodyKey, EntryKey};
 use cw_brep::BRepBody;
 use cw_features::{
     Component, FeatureClass, ValueInput,
@@ -25,8 +25,10 @@ use cw_sheetmetal::{
     hem::HemFeatures,
     jog::Jog,
     lofted::LoftedFlangeFeatures,
+    rip::{RipFeatures, RipPointEntity},
     rules::SheetMetalRule,
     rules::SheetMetalRules,
+    timeline::Timeline,
     unfold::{RefoldFeatures, UnfoldFeatures},
 };
 use serde::{Deserialize, Serialize};
@@ -179,6 +181,39 @@ impl CornerTreatment {
     }
 }
 
+/// Persistent choice of one child of a sheet split. An entry alone selects
+/// the retained panel. Use `Design::sheet_target` for a body picked in the scene.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SheetTarget {
+    feature: EntryKey,
+    key: Option<BodyKey>,
+}
+impl From<EntryKey> for SheetTarget {
+    fn from(feature: EntryKey) -> Self {
+        Self { feature, key: None }
+    }
+}
+/// Position on an outline of the stationary skin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RipEnd {
+    /// A vertex on the perimeter.
+    Vertex(usize),
+    /// Offset from an edge's topological start.
+    Edge(usize),
+}
+
+/// Geometry selected for a rip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RipKind {
+    /// Remove a complete wall or bend.
+    Face(usize),
+    /// Open a clearance along a tangent bend edge.
+    Along(usize),
+    /// Cut a straight slot from one boundary point to another.
+    Between(RipEnd, RipEnd),
+}
+const OFFSET_ONE: &str = "OffsetOne";
+const OFFSET_TWO: &str = "OffsetTwo";
 const OFFSET: &str = "Offset";
 const GAP: &str = "Gap";
 const OVERLAP: &str = "Overlap";
@@ -327,28 +362,7 @@ impl Folded {
         path: &PathLookup<'_>,
     ) -> DesignResult<Self> {
         let rule = Self::with_rule(spec, values)?;
-        let mut features = FlangeFeatures::new();
-        features.set_active_rule(Some(rule.clone()));
-        let mut hems = HemFeatures::with_timeline(&features.timeline());
-        hems.set_active_rule(Some(rule.clone()));
-        let mut folds = FoldFeatures::with_timeline(&features.timeline());
-        folds.set_active_rule(Some(rule.clone()));
-        let mut closures = CornerClosureFeatures::with_timeline(&features.timeline());
-        closures.set_active_rule(Some(rule.clone()));
-        let mut lofts = LoftedFlangeFeatures::with_timeline(&features.timeline());
-        lofts.set_active_rule(Some(rule.clone()));
-        let mut sheet = Self {
-            lofts,
-            closures,
-            folds,
-            rounds: SheetMetalFilletFeatures::with_timeline(&features.timeline()),
-            bevels: SheetMetalChamferFeatures::with_timeline(&features.timeline()),
-            unfolds: UnfoldFeatures::with_timeline(&features.timeline()),
-            refolds: RefoldFeatures::with_timeline(&features.timeline()),
-            features,
-            hems,
-            rule,
-        };
+        let mut sheet = Self::new(rule, FlangeFeatures::new());
         let mut component = Component::new();
         let frame = |key| sketch_input(key).ok_or_else(|| bad("missing sheet profile sketch"));
         let profile = |i: usize, regions: Vec<SketchProfile>| {
@@ -462,18 +476,116 @@ impl Folded {
         sheet.body()?;
         Ok(sheet)
     }
+    fn new(rule: SheetMetalRule, mut features: FlangeFeatures) -> Self {
+        features.set_active_rule(Some(rule.clone()));
+        let mut hems = HemFeatures::with_timeline(&features.timeline());
+        hems.set_active_rule(Some(rule.clone()));
+        let mut folds = FoldFeatures::with_timeline(&features.timeline());
+        folds.set_active_rule(Some(rule.clone()));
+        let mut closures = CornerClosureFeatures::with_timeline(&features.timeline());
+        closures.set_active_rule(Some(rule.clone()));
+        let mut lofts = LoftedFlangeFeatures::with_timeline(&features.timeline());
+        lofts.set_active_rule(Some(rule.clone()));
+        Self {
+            lofts,
+            closures,
+            folds,
+            rounds: SheetMetalFilletFeatures::with_timeline(&features.timeline()),
+            bevels: SheetMetalChamferFeatures::with_timeline(&features.timeline()),
+            unfolds: UnfoldFeatures::with_timeline(&features.timeline()),
+            refolds: RefoldFeatures::with_timeline(&features.timeline()),
+            features,
+            hems,
+            rule,
+        }
+    }
+
+    fn rip(&mut self, cut: RipKind, params: &[(String, f64)]) -> DesignResult<Vec<Self>> {
+        let original = self.body()?;
+        let timeline = self.features.timeline();
+        let mut rips = RipFeatures::with_timeline(&timeline);
+        let mut input = rips.create_rip_feature_input();
+        let gap = || value(params, GAP).map(|v| Some(ValueInput::Real(v)));
+        let endpoint = |point: RipEnd, role: &str| -> DesignResult<_> {
+            match point {
+                RipEnd::Vertex(i) => {
+                    let vertex = original
+                        .vertices()
+                        .get(i)
+                        .copied()
+                        .ok_or_else(|| bad("missing rip vertex"))?;
+                    Ok((Some(RipPointEntity::Vertex(vertex)), None))
+                }
+                RipEnd::Edge(i) => {
+                    let edge = original
+                        .edges()
+                        .get(i)
+                        .copied()
+                        .ok_or_else(|| bad("missing rip edge"))?;
+                    Ok((
+                        Some(RipPointEntity::Edge(edge)),
+                        Some(ValueInput::Real(value(params, role)?)),
+                    ))
+                }
+            }
+        };
+        match cut {
+            RipKind::Face(face) => input.set_by_face(original.faces().get(face).copied()),
+            RipKind::Along(edge) => {
+                input.set_along_edge(original.edges().get(edge).copied(), gap()?)
+            }
+            RipKind::Between(a, b) => {
+                let (one, start) = endpoint(a, OFFSET_ONE)?;
+                let (two, end) = endpoint(b, OFFSET_TWO)?;
+                input.set_between_points(one, two, gap()?, start, end)
+            }
+        }
+        .map_err(bad)?;
+        rips.add(input).map_err(bad)?;
+        // The largest piece keeps the original identity. Other parts must be
+        // addressable independently, even after editing them in a different order.
+        let mut pieces = timeline.bodies();
+        let keeper = pieces
+            .iter()
+            .position(|b| b.key() == original.key())
+            .ok_or_else(|| bad("rip removed the whole sheet"))?;
+        pieces.remove(keeper);
+        pieces
+            .into_iter()
+            .map(|body| {
+                let detached = Timeline::from_sheet(body).map_err(bad)?;
+                Ok(Self::new(
+                    self.rule.clone(),
+                    FlangeFeatures::with_timeline(&detached),
+                ))
+            })
+            .collect()
+    }
     fn body(&self) -> DesignResult<SheetBody> {
         self.features
             .timeline()
             .bodies()
             .into_iter()
-            .next()
+            .min_by_key(SheetBody::key)
             .ok_or_else(|| bad("the sheet could not be formed"))
     }
     pub(crate) fn shape(&self) -> Option<BRepBody> {
         crate::geometry::copy_body(self.body().ok()?.brep())
     }
     pub(crate) fn apply(
+        &mut self,
+        spec: &FeatureGeometry,
+        params: &[(String, f64)],
+        path: &PathLookup<'_>,
+    ) -> DesignResult<Vec<Self>> {
+        if let FeatureGeometry::SheetRip { cut, .. } = spec {
+            return self.rip(*cut, params);
+        }
+        self.form(spec, params, path)?;
+        Ok(Vec::new())
+    }
+
+    fn form(
         &mut self,
         spec: &FeatureGeometry,
         params: &[(String, f64)],
@@ -855,7 +967,11 @@ impl Design {
         })
     }
 
+    #[cfg(test)]
     fn folded_sheet(&self, index: u64) -> DesignResult<Folded> {
+        self.folded_part(index, None)
+    }
+    fn folded_part(&self, index: u64, mut key: Option<BodyKey>) -> DesignResult<Folded> {
         let mut steps = Vec::new();
         let mut id = index;
         let mut seen = std::collections::BTreeSet::new();
@@ -874,19 +990,63 @@ impl Design {
                     | FeatureGeometry::LoftedFlange { .. }),
                 ) => break self.sheet_start(seed, &params)?,
                 Some(op) => {
-                    let (source, _) = op
+                    let (source, slot) = op
                         .sheet_input()
                         .ok_or_else(|| bad("missing sheet history"))?;
-                    steps.push((op, params));
+                    let part = key
+                        .filter(|k| k.source() == id)
+                        .map(|k| k.ordinal() as usize);
+                    steps.push((op, params, part));
+                    if matches!(
+                        self.state.feature_geometry.get(&source),
+                        Some(FeatureGeometry::SheetRip { .. })
+                    ) {
+                        let pos = self
+                            .state
+                            .entries
+                            .iter()
+                            .position(|e| e.index == id)
+                            .ok_or_else(|| bad("missing history step"))?;
+                        let record = self
+                            .state
+                            .history_bodies_before(pos)
+                            .into_iter()
+                            .filter(|b| b.component == self.state.active_component())
+                            .nth(slot)
+                            .ok_or_else(|| bad("missing sheet part"))?;
+                        key = Some(BodyKey {
+                            design: self.state.entry_key(id).design,
+                            source: record.source,
+                            ordinal: record.ordinal,
+                        });
+                    }
                     id = source;
                 }
                 _ => return Err(bad("expected a sheet metal feature")),
             }
         };
-        for (spec, values) in steps.into_iter().rev() {
-            sheet.apply(spec, &values, &|_, refs| self.state.path_segments(refs))?;
+        for (spec, values, part) in steps.into_iter().rev() {
+            let siblings = sheet.apply(spec, &values, &|_, refs| self.state.path_segments(refs))?;
+            if let Some(ordinal) = part {
+                sheet = siblings
+                    .into_iter()
+                    .nth(ordinal)
+                    .ok_or_else(|| bad("missing separated sheet"))?;
+            }
         }
         Ok(sheet)
+    }
+
+    /// Resolve the live history and part identity of a body in the model.
+    ///
+    /// # Errors
+    /// Missing sheet, stale topology, or an inactive component.
+    pub fn sheet_target(&self, body: usize) -> DesignResult<SheetTarget> {
+        let feature = self.sheet_metal_source(body)?;
+        Ok(SheetTarget {
+            feature,
+            key: self.solid_body_keys().get(&body).copied(),
+        })
     }
 
     /// The last flange that owns the selected body's bend history.
@@ -925,6 +1085,10 @@ impl Design {
                     .get(&entry.index)
                     .and_then(FeatureGeometry::sheet_input)
                     .is_some_and(|(parent, _)| parent == source)
+                    && self
+                        .state
+                        .modified_bodies(entry.index)
+                        .contains(&(key.source(), key.ordinal()))
                 {
                     source = entry.index;
                     continue;
@@ -957,17 +1121,68 @@ impl Design {
         })
     }
 
-    fn sheet_body_slot(&self, source: u64) -> DesignResult<usize> {
+    fn sheet_body_slot(&self, selection: SheetTarget) -> DesignResult<(u64, usize)> {
+        let source = self.entry_index(selection.feature)?;
         let body = self
             .solid_body_keys()
-            .keys()
-            .find(|&&b| {
-                self.sheet_metal_source(b)
-                    .is_ok_and(|e| self.entry_index(e).ok() == Some(source))
+            .into_iter()
+            .find(|(index, key)| {
+                selection.key.map_or_else(
+                    || {
+                        key.source() != source
+                            || !matches!(
+                                self.state.feature_geometry.get(&source),
+                                Some(FeatureGeometry::SheetRip { .. })
+                            )
+                    },
+                    |picked| picked == *key,
+                ) && self
+                    .sheet_metal_source(*index)
+                    .is_ok_and(|e| e == selection.feature)
             })
-            .copied()
-            .ok_or_else(|| bad("select the current flange"))?;
-        self.local_body(body)
+            .map(|v| v.0)
+            .ok_or_else(|| bad("select the current sheet"))?;
+        Ok((source, self.local_body(body)?))
+    }
+
+    /// Cut a face away, open a bend along its tangent or separate a sheet
+    /// between two boundary locations. All lengths accept expressions. Vertex
+    /// picks ignore the corresponding offset. A face rip uses no dimensions.
+    ///
+    /// # Errors
+    /// Missing sheet, invalid picks, bad gap, or an unformable cut.
+    pub fn add_sheet_rip(
+        &mut self,
+        source: impl Into<SheetTarget>,
+        cut: RipKind,
+        gap: &str,
+        offsets: [&str; 2],
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            let target = source.into();
+            let (source, body) = self.sheet_body_slot(target)?;
+            let spec = FeatureGeometry::SheetRip { source, body, cut };
+            let mut roles = vec![];
+            let mut inputs = vec![];
+            if !matches!(cut, RipKind::Face(_)) {
+                roles.push(GAP);
+                inputs.push(gap);
+            }
+            if let RipKind::Between(a, b) = cut {
+                for (point, role, offset) in
+                    [(a, OFFSET_ONE, offsets[0]), (b, OFFSET_TWO, offsets[1])]
+                {
+                    if matches!(point, RipEnd::Edge(_)) {
+                        roles.push(role);
+                        inputs.push(offset);
+                    }
+                }
+            }
+            let params = self.flange_inputs(&roles, &inputs)?;
+            self.folded_part(source, target.key)?.rip(cut, &params)?;
+            self.add_feature_with_geometry(FeatureClass::Rip, &roles, &inputs, spec)
+        })
     }
 
     /// Full-width edge flanges on the previous sheet feature, as one timeline edit.
@@ -977,7 +1192,7 @@ impl Design {
     /// A stale or suppressed seed, invalid geometry, dimensions or bend selection.
     pub fn add_edge_flange(
         &mut self,
-        source: EntryKey,
+        source: impl Into<SheetTarget>,
         edges: &[usize],
         height: &str,
         angle: &str,
@@ -985,9 +1200,9 @@ impl Design {
     ) -> DesignResult<EntryKey> {
         api(|| {
             self.timeline_check()?;
-            let source = self.entry_index(source)?;
-            let mut sheet = self.folded_sheet(source)?;
-            let body = self.sheet_body_slot(source)?;
+            let target = source.into();
+            let (source, body) = self.sheet_body_slot(target)?;
+            let mut sheet = self.folded_part(source, target.key)?;
             let inputs = [height, angle];
             let roles = [HEIGHT, ANGLE];
             sheet.bend(edges, flipped, &self.flange_inputs(&roles, &inputs)?)?;
@@ -1012,15 +1227,15 @@ impl Design {
     /// Unrelated edges, missing sheet, invalid clearance or overlap outside zero to one.
     pub fn add_corner_closure(
         &mut self,
-        source: EntryKey,
+        source: impl Into<SheetTarget>,
         edges: [usize; 2],
         gap: &str,
         overlap: Option<(&str, bool)>,
     ) -> DesignResult<EntryKey> {
         api(|| {
             self.timeline_check()?;
-            let source = self.entry_index(source)?;
-            let body = self.sheet_body_slot(source)?;
+            let target = source.into();
+            let (source, body) = self.sheet_body_slot(target)?;
             let spec = FeatureGeometry::CornerClosure {
                 source,
                 body,
@@ -1034,7 +1249,7 @@ impl Design {
                 inputs.push(fraction);
             }
             let values = self.flange_inputs(&roles, &inputs)?;
-            self.folded_sheet(source)?
+            self.folded_part(source, target.key)?
                 .apply(&spec, &values, &|_, refs| self.state.path_segments(refs))?;
             self.add_feature_with_geometry(FeatureClass::CornerClosure, &roles, &inputs, spec)
         })
@@ -1047,15 +1262,15 @@ impl Design {
     /// Unknown body, non-thickness edges, or a cut that crosses the next corner.
     pub fn add_sheet_corners(
         &mut self,
-        source: EntryKey,
+        source: impl Into<SheetTarget>,
         edges: &[usize],
         kind: CornerTreatment,
         size: &str,
     ) -> DesignResult<EntryKey> {
         api(|| {
             self.timeline_check()?;
-            let source = self.entry_index(source)?;
-            let body = self.sheet_body_slot(source)?;
+            let target = source.into();
+            let (source, body) = self.sheet_body_slot(target)?;
             let spec = FeatureGeometry::SheetCorners {
                 source,
                 body,
@@ -1064,7 +1279,7 @@ impl Design {
             };
             let roles = [kind.role()];
             let values = self.flange_inputs(&roles, &[size])?;
-            self.folded_sheet(source)?
+            self.folded_part(source, target.key)?
                 .apply(&spec, &values, &|_, refs| self.state.path_segments(refs))?;
             self.add_feature_with_geometry(kind.class(), &roles, &[size], spec)
         })
@@ -1077,7 +1292,7 @@ impl Design {
     /// Stale sheet, missing planar anchor, or an invalid bend selection.
     pub fn add_unfold(
         &mut self,
-        source: EntryKey,
+        source: impl Into<SheetTarget>,
         stationary: usize,
         bends: &[usize],
     ) -> DesignResult<EntryKey> {
@@ -1088,19 +1303,19 @@ impl Design {
     ///
     /// # Errors
     /// The sheet is unavailable or has no unpaired unfold.
-    pub fn add_refold(&mut self, source: EntryKey) -> DesignResult<EntryKey> {
+    pub fn add_refold(&mut self, source: impl Into<SheetTarget>) -> DesignResult<EntryKey> {
         self.change_bends(source, None)
     }
 
     fn change_bends(
         &mut self,
-        source: EntryKey,
+        source: impl Into<SheetTarget>,
         selection: Option<(usize, &[usize])>,
     ) -> DesignResult<EntryKey> {
         api(|| {
             self.timeline_check()?;
-            let source = self.entry_index(source)?;
-            let body = self.sheet_body_slot(source)?;
+            let target = source.into();
+            let (source, body) = self.sheet_body_slot(target)?;
             let (class, spec) = match selection {
                 Some((stationary, bends)) => (
                     FeatureClass::Unfold,
@@ -1116,7 +1331,7 @@ impl Design {
                     FeatureGeometry::Refold { source, body },
                 ),
             };
-            self.folded_sheet(source)?
+            self.folded_part(source, target.key)?
                 .apply(&spec, &[], &|_, refs| self.state.path_segments(refs))?;
             self.add_feature_with_geometry(class, &[], &[], spec)
         })
@@ -1129,7 +1344,7 @@ impl Design {
     /// Missing selections, off-face lines or bends that do not fit the sheet.
     pub fn add_sheet_bend(
         &mut self,
-        source: EntryKey,
+        source: impl Into<SheetTarget>,
         face: usize,
         line: (EntryKey, usize),
         angle: &str,
@@ -1138,8 +1353,8 @@ impl Design {
     ) -> DesignResult<EntryKey> {
         api(|| {
             self.timeline_check()?;
-            let source = self.entry_index(source)?;
-            let body = self.sheet_body_slot(source)?;
+            let target = source.into();
+            let (source, body) = self.sheet_body_slot(target)?;
             let sketch = self.section_sketch(line.0)?;
             let spec = FeatureGeometry::SheetBend {
                 source,
@@ -1157,7 +1372,7 @@ impl Design {
                 (_, Some(_)) => return Err(bad("only jogs take an offset")),
                 (_, None) => (FeatureClass::Fold, vec![ANGLE], vec![angle]),
             };
-            self.folded_sheet(source)?.apply(
+            self.folded_part(source, target.key)?.apply(
                 &spec,
                 &self.flange_inputs(&roles, &inputs)?,
                 &|_, refs| self.state.path_segments(refs),
@@ -1173,15 +1388,15 @@ impl Design {
     /// Missing sheet, stale edge or an invalid section. Failed edits leave no timeline entry.
     pub fn add_hem(
         &mut self,
-        source: EntryKey,
+        source: impl Into<SheetTarget>,
         edge: usize,
         dimensions: HemSize<'_>,
     ) -> DesignResult<EntryKey> {
         api(|| {
             self.timeline_check()?;
-            let source = self.entry_index(source)?;
-            let body = self.sheet_body_slot(source)?;
-            let mut folded = self.folded_sheet(source)?;
+            let target = source.into();
+            let (source, body) = self.sheet_body_slot(target)?;
+            let mut folded = self.folded_part(source, target.key)?;
             let spec = FeatureGeometry::Hem {
                 source,
                 body,
@@ -1230,10 +1445,14 @@ impl Design {
     /// Unavailable sheet, invalid face or a bend the kernel cannot unfold.
     pub fn flange_flat_pattern(
         &self,
-        key: EntryKey,
+        key: impl Into<SheetTarget>,
         face: Option<usize>,
     ) -> DesignResult<FlatPattern> {
-        api(|| self.folded_sheet(self.entry_index(key)?)?.unfold(face))
+        api(|| {
+            let target = key.into();
+            self.folded_part(self.entry_index(target.feature)?, target.key)?
+                .unfold(face)
+        })
     }
 }
 
@@ -1447,6 +1666,119 @@ mod tests {
                 original
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn rip_keeps_both_parts_editable_after_archive_and_tracks_operations_on_each_branch()
+    -> DesignResult<()> {
+        use crate::document::{export_f3d_bytes, import_f3d_bytes};
+        let mut d = Design::new_parametric();
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        d.add_sketch_two_point_rectangle(k, [0., 0.], [10., 6.])?;
+        let blank = d.add_base_flange(k, 0, "2 mm", "2 mm", SheetSide::Positive)?;
+        let plate = d.folded_sheet(d.entry_index(blank)?)?.body()?;
+        let ends = |y: f64| {
+            let (i, (start, _)) = plate
+                .edges()
+                .into_iter()
+                .enumerate()
+                .find_map(|(i, e)| {
+                    let (a, b) = plate.edge_ends(e)?;
+                    ((a.y - y).abs() < 1e-6
+                        && (b.y - y).abs() < 1e-6
+                        && (a.x - b.x).abs() > 9.9
+                        && a.z.abs() < 1e-7
+                        && b.z.abs() < 1e-7)
+                        .then_some((i, (a, b)))
+                })
+                .unwrap();
+            (RipEnd::Edge(i), if start.x < 5. { "4 cm" } else { "6 cm" })
+        };
+        let (near, one) = ends(0.);
+        let (far, two) = ends(6.);
+        let cut = RipKind::Between(near, far);
+        assert!(
+            d.add_sheet_rip(blank, RipKind::Between(near, near), "2 mm", [one, one])
+                .is_err()
+        );
+        let split = d.add_sheet_rip(blank, cut, "2 mm", [one, two])?;
+        let keys = d.solid_body_keys();
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys[&0].source(), d.entry_index(blank)?);
+        assert_eq!(keys[&1].source(), d.entry_index(split)?);
+        assert_eq!(d.sheet_metal_source(0)?, split);
+        assert_eq!(d.sheet_metal_source(1)?, split);
+        let primary = d.sheet_target(0)?;
+        let other = d.sheet_target(1)?;
+        let area = |body: usize| -> DesignResult<f64> {
+            Ok(d.flange_flat_pattern(d.sheet_target(body)?, None)?
+                .flat_body()
+                .volume(1e-7)
+                .unwrap()
+                / 0.2)
+        };
+        assert!((area(0)? - 35.4).abs() < 1e-5);
+        assert!((area(1)? - 23.4).abs() < 1e-5);
+        let outer = |d: &Design, slot: usize, x: f64| {
+            let choice = d.sheet_target(slot).unwrap();
+            let part = d
+                .folded_part(d.entry_index(choice.feature).unwrap(), choice.key)
+                .unwrap()
+                .body()
+                .unwrap();
+            part.edges()
+                .into_iter()
+                .position(|e| {
+                    let Some((a, b)) = part.edge_ends(e) else {
+                        return false;
+                    };
+                    (a.x - x).abs() < 1e-7
+                        && (b.x - x).abs() < 1e-7
+                        && a.z.abs() < 1e-7
+                        && b.z.abs() < 1e-7
+                        && (a.y - b.y).abs() > 5.
+                })
+                .unwrap()
+        };
+        let wall = d.add_edge_flange(other, &[outer(&d, 1, 0.)], "20 mm", "90 deg", false)?;
+        assert_eq!(d.sheet_metal_source(1)?, wall);
+        assert_eq!(d.sheet_metal_source(0)?, split);
+        assert!(d.solid_bodies()[1].bounding_box().min.z < -1.);
+        assert!(d.solid_bodies()[0].bounding_box().min.z.abs() < 1e-6);
+        let large = d.add_edge_flange(primary, &[outer(&d, 0, 10.)], "30 mm", "90 deg", false)?;
+        assert_eq!(d.solid_body_keys(), keys);
+        assert_eq!(d.sheet_metal_source(1)?, wall);
+        assert_eq!(d.sheet_metal_source(0)?, large);
+        let mut restored = import_f3d_bytes(&export_f3d_bytes(&d)?)?;
+        for slot in 0..2 {
+            let developed = restored.flange_flat_pattern(restored.sheet_target(slot)?, None)?;
+            assert_eq!(developed.bend_line_edges().len(), 2);
+            assert_eq!(
+                developed.flat_body().bounding_box(),
+                d.flange_flat_pattern(d.sheet_target(slot)?, None)?
+                    .flat_body()
+                    .bounding_box()
+            );
+        }
+        let right = restored.sheet_target(0)?;
+        let current = restored
+            .folded_part(restored.entry_index(right.feature)?, right.key)?
+            .body()?;
+        let anchor = current
+            .faces()
+            .into_iter()
+            .position(|face| Some(face) == current.largest_face())
+            .unwrap();
+        let after = restored.add_unfold(right, anchor, &[])?;
+        assert_eq!(restored.sheet_metal_source(0)?, after);
+        assert!(restored.solid_bodies()[1].bounding_box().min.z < -1.);
+        d.undo()?;
+        d.undo()?;
+        d.undo()?;
+        assert_eq!(d.solid_bodies().len(), 1);
+        d.redo()?;
+        assert_eq!(d.solid_body_keys(), keys);
         Ok(())
     }
 
