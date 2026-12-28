@@ -192,6 +192,7 @@ pub enum IdleTask {
 
 /// The script manager.
 pub struct ScriptManager {
+    sheet_library: std::cell::OnceCell<cw_design::sheet_rules::RuleLibraryStore>,
     paths: HostPaths,
     settings: ReaderSettings,
     records: BTreeMap<EntryPath, ScriptRecord>,
@@ -245,6 +246,7 @@ impl ScriptManager {
         let hub = EventHub::new();
         let stop_notifications = Rc::new(Cell::new(0));
         let mut manager = Self {
+            sheet_library: std::cell::OnceCell::new(),
             paths,
             settings,
             records: BTreeMap::new(),
@@ -307,8 +309,32 @@ impl ScriptManager {
         &self.paths
     }
 
+    /// Desktop commands and add-ins share the current local profile.
+    ///
+    /// # Errors
+    /// The profile directory or its rule file is unreadable.
+    pub fn sheet_library(&self) -> Result<cw_design::sheet_rules::SheetMetalRules, String> {
+        use cw_design::sheet_rules::{RuleLibraryStore, SheetMetalRules};
+        if let Some(store) = self.sheet_library.get() {
+            return Ok(SheetMetalRules::open_library(store));
+        }
+        let dir = &self.paths.user_data;
+        let store = if dir.as_os_str().is_empty() {
+            RuleLibraryStore::new()
+        } else {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            RuleLibraryStore::open(&dir.join("sheet-metal.rules")).map_err(|e| e.to_string())?
+        };
+        let rules = SheetMetalRules::open_library(&store);
+        let _ = self.sheet_library.set(store);
+        Ok(rules)
+    }
+
     /// Changes the folders (a new programs preference); the table is not rebuilt.
     pub fn set_paths(&mut self, paths: HostPaths) {
+        if paths.user_data != self.paths.user_data {
+            self.sheet_library.take();
+        }
         self.paths = paths;
     }
 

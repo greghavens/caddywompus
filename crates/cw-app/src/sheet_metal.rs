@@ -66,6 +66,7 @@ pub(crate) struct Flange {
     document: DocId,
     operation: Operation,
     presets: Vec<SheetDefaults>,
+    library: Option<cw_design::sheet_rules::SheetMetalRules>,
     selected_rule: String,
     gap: String,
     fraction: String,
@@ -167,7 +168,8 @@ impl Picks {
                 .as_deref()
                 != Some(&fields.selected_rule)
             {
-                d.set_component_sheet_metal_rule(component, &fields.selected_rule)
+                let library = fields.library.as_ref().ok_or("missing rule collection")?;
+                d.assign_sheet_preset(component, &fields.selected_rule, library)
                     .map_err(|e| e.message().to_owned())?;
             }
             return Ok(());
@@ -607,8 +609,35 @@ impl Shell {
                         return true;
                     }
                 };
+                let mut library = None;
                 let presets = if matches!(id, RULES | RULE_LIBRARY) {
-                    match Design::sheet_rule_library() {
+                    let source = match &self.services {
+                        None => cw_design::sheet_rules::SheetMetalRules::library(),
+                        Some(services) => match services.manager.borrow().sheet_library() {
+                            Ok(rules) => rules,
+                            Err(e) => {
+                                self.status = e;
+                                return true;
+                            }
+                        },
+                    };
+                    let presets = (|| {
+                        let mut choices = Design::sheet_presets(&source)?;
+                        if id == RULES {
+                            let set = doc.design().sheet_rules()?;
+                            for local in Design::sheet_presets(set.collection())? {
+                                if let Some(old) = choices.iter_mut().find(|p| p.name == local.name)
+                                {
+                                    *old = local;
+                                } else {
+                                    choices.push(local);
+                                }
+                            }
+                        }
+                        Ok::<_, cw_design::DesignError>(choices)
+                    })();
+                    library = Some(source);
+                    match presets {
                         Ok(rules) => rules,
                         Err(e) => {
                             self.status = e.message().to_owned();
@@ -620,6 +649,7 @@ impl Shell {
                 };
                 let length = |v: f64| format!("{v} cm");
                 self.sheet_dialog = Some(Flange {
+                    library,
                     presets,
                     selected_rule: defaults.name,
                     document: doc.id(),

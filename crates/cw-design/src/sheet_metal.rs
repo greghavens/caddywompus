@@ -898,7 +898,14 @@ impl Design {
     /// # Errors
     /// A library dimension could not be evaluated.
     pub fn sheet_rule_library() -> DesignResult<Vec<SheetDefaults>> {
-        let library = SheetMetalRules::library();
+        Self::sheet_presets(&SheetMetalRules::library())
+    }
+
+    /// Evaluate the available dimensions of a document or profile collection.
+    ///
+    /// # Errors
+    /// Invalid dimension in a rule.
+    pub fn sheet_presets(library: &SheetMetalRules) -> DesignResult<Vec<SheetDefaults>> {
         (0..library.count())
             .filter_map(|i| library.item(i))
             .map(|r| SheetDefaults::from_template(&r))

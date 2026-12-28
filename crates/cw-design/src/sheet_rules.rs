@@ -110,10 +110,33 @@ impl Design {
     }
 
     pub(crate) fn sheet_assignment(&self, c: u64, name: &str) -> DesignResult<Vec<Op>> {
+        self.assign_from(c, name, &SheetMetalRules::library())
+    }
+
+    /// Import the selected library rule once and assign the local copy.
+    ///
+    /// # Errors
+    /// Stale component, missing preset or failed document edit.
+    pub fn assign_sheet_preset(
+        &mut self,
+        component: crate::types::ComponentKey,
+        name: &str,
+        library: &SheetMetalRules,
+    ) -> DesignResult<()> {
+        api(|| {
+            let c = self.component_index(component)?;
+            if self.sheet_rules()?.find(name).is_none() && library.item_by_name(name).is_none() {
+                return Err(invalid("missing sheet metal rule"));
+            }
+            let ops = self.assign_from(c, name, library)?;
+            self.commit("sheet metal rule", true, ops)
+        })
+    }
+    fn assign_from(&self, c: u64, name: &str, library: &SheetMetalRules) -> DesignResult<Vec<Op>> {
         let mut ops = Vec::new();
         let mut set = self.sheet_rules()?;
         if set.collection.item_by_name(name).is_none()
-            && let Some(rule) = SheetMetalRules::library().item_by_name(name)
+            && let Some(rule) = library.item_by_name(name)
         {
             set.collection.add_by_copy(&rule, name).map_err(invalid)?;
             set.serials.push(self.state_revision());
