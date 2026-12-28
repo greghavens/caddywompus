@@ -332,6 +332,14 @@ impl OpenDocument {
         self.drawing.as_ref().map(|d| &d.drawing)
     }
 
+    /// Whether this tab holds a drawing with a view edit open (an edit session).
+    #[must_use]
+    pub fn drawing_edit_open(&self) -> bool {
+        self.drawing
+            .as_ref()
+            .is_some_and(|d| d.paper.edit.is_some())
+    }
+
     /// Whether this tab holds a drawing template.
     #[must_use]
     pub fn is_drawing_template(&self) -> bool {
