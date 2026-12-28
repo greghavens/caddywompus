@@ -95,17 +95,25 @@ fn pick(d: &Drawing, at: Point2, tolerance: f64) -> AppResult<CurveRef> {
     let mut best = None;
     let mut radius = tolerance;
     for view in d.sheet(d.active_sheet())?.content().views() {
+        // the view's breaks are worked out once; each curve is measured as it is drawn
+        let breaks = view.break_mapper();
         for curve in view.curves().iter().filter(|c| c.is_visible()) {
-            let g = curve.geometry();
-            if let Some(p) = g.point_at(g.nearest_parameter(at)) {
-                let distance = (view.break_map(p) - at).length();
-                if distance < radius {
-                    radius = distance;
-                    best = Some(CurveRef {
-                        view: view.id(),
-                        handle: curve.handle(),
-                    });
-                }
+            let distance = if breaks.is_empty() {
+                let g = curve.geometry();
+                g.point_at(g.nearest_parameter(at))
+                    .map_or(f64::INFINITY, |p| (p - at).length())
+            } else {
+                cw_drawing::render::drawn_pieces(curve.geometry(), &breaks)
+                    .iter()
+                    .map(|piece| piece.distance_to(at))
+                    .fold(f64::INFINITY, f64::min)
+            };
+            if distance < radius {
+                radius = distance;
+                best = Some(CurveRef {
+                    view: view.id(),
+                    handle: curve.handle(),
+                });
             }
         }
     }
@@ -1378,16 +1386,19 @@ impl Product {
                 if let Ok(view) = self.drawing.view(c.view)
                     && let Some(curve) = view.curves().iter().find(|v| v.handle() == c.handle)
                 {
-                    let line = curve
-                        .geometry()
-                        .samples(64)
-                        .into_iter()
-                        .map(|p| map.screen(view.break_map(p)))
-                        .collect();
-                    painter.add(egui::Shape::line(
-                        line,
-                        egui::Stroke::new(2., ui.visuals().selection.stroke.color),
-                    ));
+                    // the pieces the sheet draws, so nothing is lit across a break's gap
+                    let breaks = view.break_mapper();
+                    for piece in cw_drawing::render::drawn_pieces(curve.geometry(), &breaks) {
+                        let line = piece
+                            .samples(64)
+                            .into_iter()
+                            .map(|p| map.screen(p))
+                            .collect();
+                        painter.add(egui::Shape::line(
+                            line,
+                            egui::Stroke::new(2., ui.visuals().selection.stroke.color),
+                        ));
+                    }
                 }
             }
         }
@@ -2021,6 +2032,66 @@ mod tests {
             .drawing
             .as_mut()
             .unwrap()
+    }
+
+    #[test]
+    fn a_broken_view_s_curves_are_picked_where_they_are_drawn() {
+        use cw_drawing::enums::ViewTypes;
+        use cw_drawing::render::{Primitive, layers};
+        let mut app = crate::app::Application::start(None);
+        app.documents
+            .active_mut()
+            .unwrap()
+            .design_mut()
+            .add_primitive(
+                PrimitiveShape::Box,
+                SketchPlane::XY,
+                &["400 mm", "10 mm", "10 mm"],
+                3,
+            )
+            .unwrap();
+        app.drawing_from_design().unwrap();
+        let p = product(&mut app);
+        let base = view_of(p, ViewTypes::Base);
+        let sheet = p.drawing.active_sheet();
+        assert!(p.drawing.auto_break(sheet, Some(&[Some(base)])).unwrap());
+        let view = p.drawing.view(base).unwrap();
+        let (gap_lo, gap_hi) = {
+            let map = view.break_mapper();
+            assert!(map.horizontal && !map.is_empty());
+            let lo = map.map(Point2::new(map.windows[0].0, 0.0)).x;
+            (lo, lo + map.gap)
+        };
+        let (vlo, vhi) = view.extent_mm().unwrap();
+        let pic = p.drawing.render_sheet(sheet).unwrap();
+        let visible = pic.layers.iter().find(|l| l.name == layers::VISIBLE).unwrap();
+        let mut beyond = 0;
+        for prim in &visible.primitives {
+            let Primitive::Shape { geometry, .. } = prim else {
+                continue;
+            };
+            let Some((lo, hi)) = geometry.extent() else {
+                continue;
+            };
+            let mid = lo.midpoint(hi);
+            // the view's own straight lines along X, as drawn
+            if (hi.x - lo.x) < 1.0
+                || geometry.distance_to(mid) > 1e-9
+                || lo.y < vlo.y - 1e-6
+                || hi.y > vhi.y + 1e-6
+                || lo.x < vlo.x - 1e-6
+                || hi.x > vhi.x + 1e-6
+            {
+                continue;
+            }
+            if lo.x >= gap_hi - 1e-9 {
+                beyond += 1;
+            }
+            let picked = super::pick(&p.drawing, mid, 0.5)
+                .unwrap_or_else(|_| panic!("nothing picked at {mid:?} ({gap_lo}..{gap_hi})"));
+            assert_eq!(picked.view, base);
+        }
+        assert!(beyond >= 2, "{beyond} lines past the gap");
     }
 
     #[test]
