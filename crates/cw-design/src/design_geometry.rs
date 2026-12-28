@@ -315,24 +315,38 @@ impl Design {
                     .collect::<std::collections::BTreeSet<_>>()
                     .len()
                     != points.len()
-                || self.state.drill_locations(sketch, points).is_none()
             {
                 return Err(DesignError::bad_call(
                     "expected distinct points from this sketch",
                 ));
             }
-            if !self
-                .solid_body_components()
-                .contains(&self.active_component())
-            {
-                return Err(DesignError::bad_call("no body to drill"));
-            }
+            let positions = self
+                .state
+                .drill_locations(sketch, points)
+                .ok_or_else(|| DesignError::bad_call("missing hole centre"))?;
             let angle = self.evaluate_expression(tip, "rad")?;
-            if !exceeds(self.evaluate_expression(diameter, "cm")?, 1e-9)
+            let width = self.evaluate_expression(diameter, "cm")?;
+            let distance = depth
+                .map(|expr| self.evaluate_expression(expr, "cm"))
+                .transpose()?;
+            if !exceeds(width, 1e-9)
                 || !exceeds(angle, 1e-12)
                 || angle > std::f64::consts::PI + 1e-12
+                || distance.is_some_and(|t| !exceeds(t, 1e-9))
             {
                 return Err(DesignError::bad_call("invalid hole dimensions"));
+            }
+            let mut stock = self
+                .solid_bodies()
+                .iter()
+                .zip(self.solid_body_components())
+                .filter_map(|(b, c)| (c == self.active_component()).then_some(b))
+                .cloned()
+                .collect();
+            if !positions.can_cut(&mut stock, reverse, width, distance, angle) {
+                return Err(DesignError::bad_call(
+                    "a drill does not cut the selected component",
+                ));
             }
             let geo = FeatureGeometry::SketchHoles {
                 sketch,
@@ -341,9 +355,6 @@ impl Design {
                 through: depth.is_none(),
             };
             if let Some(distance) = depth {
-                if !exceeds(self.evaluate_expression(distance, "cm")?, 1e-9) {
-                    return Err(DesignError::bad_call("invalid hole depth"));
-                }
                 self.add_feature_with_geometry(
                     FeatureClass::Hole,
                     &["HoleDepth", "HoleDiameter", "TipAngle"],
@@ -1470,7 +1481,21 @@ mod loft_tests {
         d.add_extrude_simple(k, 0, "5 cm", 3)?;
         let a = d.add_sketch_point(k, [-1., 0., 0.])?;
         let b = d.add_sketch_point(k, [1., 0., 0.])?;
+        let missed = d.add_sketch_point(k, [7., 0., 0.])?;
         let before = d.timeline_count()?;
+        assert!(
+            d.add_sketch_holes(k, &[a, missed], "1 cm", None, "118 deg", true)
+                .is_err()
+        );
+        assert!(
+            d.add_sketch_holes(k, &[a, b], "1 cm", Some("1 cm"), "118 deg", false)
+                .is_err()
+        );
+        assert!(
+            d.solid_bodies()[0]
+                .volume(1e-7)
+                .is_ok_and(|v| (v - 120.).abs() < 1e-6)
+        );
         assert!(
             d.add_sketch_holes(k, &[a, a], "1 cm", None, "118 deg", true)
                 .is_err()

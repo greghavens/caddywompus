@@ -9,7 +9,7 @@
 //!
 //! The bodies are rebuilt from the live timeline in order: an extrude sweeps a profile
 //! along the sketch normal by its `AlongDistance` and adds, joins, cuts or intersects;
-//! a hole cuts a cylinder of `HoleDiameter` by `HoleDepth` into the body under its point;
+//! a blind drill cuts a cylinder followed by the conical point given by `TipAngle`;
 //! a circular pattern repeats the tool bodies of its features around an axis `countU`
 //! times over `TotalAngle`. The solid operations run in the B-Rep layer (`cw-brep`).
 
@@ -1240,6 +1240,7 @@ pub(crate) struct DrillLocations {
     pub normal: [f64; 3],
 }
 
+type DrillLookup<'a> = dyn Fn(u64, u64, &[usize]) -> Option<DrillLocations> + 'a;
 type PathLookup<'a> = dyn Fn(u64, &[(u64, usize)]) -> Option<Vec<PathSegment>> + 'a;
 
 /// Builds the solid bodies of the live timeline. A feature whose geometry does not build
@@ -1250,7 +1251,7 @@ pub(crate) fn build_bodies<'a>(
     imported: &std::collections::BTreeMap<u64, BRepBody>,
     sketch: &dyn Fn(u64) -> Option<(SketchPlane, Vec<SketchProfile>)>,
     path_inputs: &PathLookup<'_>,
-    drill_inputs: &dyn Fn(u64, u64, &[usize]) -> Option<DrillLocations>,
+    drill_inputs: &DrillLookup<'_>,
 ) -> Vec<BRepBody> {
     let mut tools: Vec<(u64, Tool)> = Vec::new();
     for f in features {
@@ -1305,28 +1306,21 @@ pub(crate) fn build_bodies<'a>(
                     continue;
                 };
                 let angle = role(&f.parameters, "TipAngle").unwrap_or(std::f64::consts::PI);
-                let direction = locations.normal.map(|c| if *reverse { c } else { -c });
-                let depth = role(&f.parameters, "HoleDepth");
-                let cutters = locations
-                    .centers
-                    .into_iter()
-                    .map(|p| {
-                        let (depth, tip) = if *through {
-                            (
-                                through_depth(&bodies, p, direction, diameter)?,
-                                std::f64::consts::PI,
-                            )
-                        } else {
-                            (depth?, angle)
+                if let Some(cutters) = locations.cut(
+                    &mut bodies,
+                    *reverse,
+                    diameter,
+                    if *through {
+                        None
+                    } else {
+                        let Some(depth) = role(&f.parameters, "HoleDepth") else {
+                            continue;
                         };
-                        make_drill(p, direction, diameter, depth, tip)
-                    })
-                    .collect::<Option<Vec<_>>>();
-                if let Some(cutters) = cutters {
-                    for tool in cutters {
-                        apply_tool(&mut bodies, &tool);
-                        tools.push((f.index, tool));
-                    }
+                        Some(depth)
+                    },
+                    angle,
+                ) {
+                    tools.extend(cutters.into_iter().map(|tool| (f.index, tool)));
                 }
             }
             FeatureGeometry::Hole { point, direction } => {
@@ -2480,6 +2474,73 @@ fn blend_tool(edge: &BlendEdge, size: f64, chamfer: bool) -> Option<BRepBody> {
 fn unit_v(v: Vector3) -> Option<Vector3> {
     let l = v.length();
     exceeds(l, 1e-12).then(|| v * (1.0 / l))
+}
+
+impl DrillLocations {
+    /// Stage the entire point set before replacing stock. A failed kernel cut
+    /// or a drill pointing away from the material cancels the group.
+    fn cut(
+        &self,
+        bodies: &mut Vec<BRepBody>,
+        reverse: bool,
+        diameter: f64,
+        depth: Option<f64>,
+        tip: f64,
+    ) -> Option<Vec<Tool>> {
+        let mut staged = bodies.clone();
+        let axis = self.normal.map(|c| if reverse { c } else { -c });
+        let mut tools = Vec::with_capacity(self.centers.len());
+        for &point in &self.centers {
+            let length = match depth {
+                Some(n) => n,
+                None => through_depth(bodies, point, axis, diameter)?,
+            };
+            let angle = if depth.is_some() {
+                tip
+            } else {
+                std::f64::consts::PI
+            };
+            let tool = make_drill(point, axis, diameter, length, angle)?;
+            let mut intersects = false;
+            for body in &mut staged {
+                if !boxes_meet(body, &tool.body) {
+                    continue;
+                }
+                let before = body.volume(1e-7).ok()?;
+                TemporaryBRepManager::get()
+                    .boolean_operation(
+                        Some(body),
+                        Some(&tool.body),
+                        BooleanType::Difference.to_raw(),
+                    )
+                    .ok()?;
+                let after = if body.faces().is_empty() {
+                    0.
+                } else {
+                    body.volume(1e-7).ok()?
+                };
+                intersects |= exceeds(before - after, 1e-12 * before.abs().max(1.));
+            }
+            if !intersects {
+                return None;
+            }
+            staged.retain(|b| !b.faces().is_empty());
+            tools.push(tool);
+        }
+        *bodies = staged;
+        Some(tools)
+    }
+
+    pub(crate) fn can_cut(
+        &self,
+        stock: &mut Vec<BRepBody>,
+        reverse: bool,
+        diameter: f64,
+        depth: Option<f64>,
+        tip: f64,
+    ) -> bool {
+        self.cut(stock, reverse, diameter, depth, tip).is_some()
+    }
 }
 
 /// Project the far support point of every stock box onto the drilling axis.
