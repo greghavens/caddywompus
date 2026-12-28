@@ -576,6 +576,86 @@ mod tests {
     }
 
     #[test]
+    fn scale_drags_split_their_undo_steps_at_saves_undos_and_other_views() {
+        let mut app = Application::start(None);
+        app.documents
+            .active_mut()
+            .unwrap()
+            .design_mut()
+            .add_primitive(
+                PrimitiveShape::Box,
+                SketchPlane::XY,
+                &["37 mm", "22 mm", "11 mm"],
+                3,
+            )
+            .unwrap();
+        app.drawing_from_design().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Scale.f2d");
+        let doc = app.documents.active_mut().unwrap();
+        let p = doc.drawing.as_mut().unwrap();
+        let sheet = p.drawing.active_sheet();
+        let a = p.drawing.view_item(sheet, 0).unwrap().unwrap();
+        let b = p.drawing.view_item(sheet, 1).unwrap().unwrap();
+        let (a0, b0) = (
+            p.drawing.view_scale(a).unwrap(),
+            p.drawing.view_scale(b).unwrap(),
+        );
+        let steps = p.undo.len();
+
+        // one gesture through zero (automatic scale) and back is one step
+        for s in [a0 * 2., 0., a0 * 1.5] {
+            p.scale_view(a, s, true).unwrap();
+        }
+        assert_eq!(p.undo.len(), steps + 1);
+        assert_eq!(p.drawing.view_scale(a).unwrap(), a0 * 1.5);
+
+        // moving on to another view while the pointer is held starts a new step
+        p.scale_view(b, b0 * 3., true).unwrap();
+        assert_eq!(p.undo.len(), steps + 2);
+
+        // saving closes the gesture: later frames are a separate, unsaved change
+        p.save(&file, true, None).unwrap();
+        p.scale_view(b, b0 * 3.5, true).unwrap();
+        assert_eq!(p.undo.len(), steps + 3);
+        assert_ne!(p.saved, Some(p.revision));
+
+        // undo closes it too, and the next frame drops the redo it made
+        assert!(p.history(true));
+        assert_eq!(p.drawing.view_scale(b).unwrap(), b0 * 3.);
+        p.scale_view(b, b0 * 4., true).unwrap();
+        assert_eq!(p.undo.len(), steps + 3);
+        assert!(p.redo.is_empty());
+
+        // a plain edit in between also ends the gesture
+        p.scale_view(b, b0 * 4.5, true).unwrap();
+        assert_eq!(p.undo.len(), steps + 3);
+        p.edit("Rename sheet", |d| d.set_sheet_name(sheet, "S"))
+            .unwrap();
+        p.scale_view(b, b0 * 5., true).unwrap();
+        assert_eq!(p.undo.len(), steps + 5);
+
+        // every step restores the state before its own gesture
+        for expected in [
+            (a0 * 1.5, b0 * 4.5),
+            (a0 * 1.5, b0 * 4.5),
+            (a0 * 1.5, b0 * 3.),
+            (a0 * 1.5, b0),
+            (a0, b0),
+        ] {
+            assert!(p.history(true));
+            assert_eq!(
+                (
+                    p.drawing.view_scale(a).unwrap(),
+                    p.drawing.view_scale(b).unwrap()
+                ),
+                expected
+            );
+        }
+        assert_eq!(p.undo.len(), steps);
+    }
+
+    #[test]
     fn presentation_tracks_the_exploded_occurrence_independently_of_the_playhead() {
         use cw_design::types::translation;
         use cw_render::{animation::AnimationManager, host::OccurrencePath};
