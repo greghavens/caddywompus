@@ -433,6 +433,67 @@ fn studies() -> ClassDef {
     ));
     class(STUDIES, Some(BASE), members)
 }
+const SOLVE: &str = "cw::sim::SolveFuture";
+const MESH: &str = "cw::sim::MeshFuture";
+
+struct Task(&'static str, RefCell<cw_simulation::StudyFuture>);
+impl ApiObject for Task {
+    fn object_type(&self) -> String {
+        self.0.into()
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+fn task(o: &ObjRef) -> BindingResult<&RefCell<cw_simulation::StudyFuture>> {
+    Ok(&downcast::<Task>(o, "study future")?.1)
+}
+fn task_class(kind: &'static str) -> ClassDef {
+    class(
+        kind,
+        Some(BASE),
+        vec![
+            prop("isComplete", "bool", |o| {
+                Ok(ApiValue::Bool(task(o)?.borrow().is_complete()))
+            }),
+            prop("isSucceeded", "bool", |o| {
+                Ok(ApiValue::Bool(task(o)?.borrow().is_succeeded()))
+            }),
+            prop("progressPercentage", "int", |o| {
+                Ok(int_value(task(o)?.borrow().progress_percentage()))
+            }),
+            prop("errors", "str", |o| {
+                Ok(ApiValue::Str(task(o)?.borrow().errors().into()))
+            }),
+            prop("warnings", "str", |o| {
+                Ok(ApiValue::Str(task(o)?.borrow().warnings().into()))
+            }),
+            prop("hasErrors", "bool", |o| {
+                Ok(ApiValue::Bool(task(o)?.borrow().has_errors()))
+            }),
+            prop("hasWarnings", "bool", |o| {
+                Ok(ApiValue::Bool(task(o)?.borrow().has_warnings()))
+            }),
+            method("cancel", vec![], "bool", |o, _| {
+                Ok(ApiValue::Bool(task(o)?.borrow_mut().cancel()))
+            }),
+        ],
+    )
+}
+fn run(o: &ObjRef, mode: &'static str) -> BindingResult<ApiValue> {
+    edit(o, |s, n| {
+        let pos = index(s, n.study_id())?;
+        let mut view = s.studies();
+        let task = if mode == MESH {
+            view.generate_mesh(s, pos)?
+        } else {
+            Some(view.solve(s, pos)?)
+        };
+        Ok(task.map_or(ApiValue::None, |f| {
+            ApiValue::Object(ObjRef::new(Task(mode, RefCell::new(f))))
+        }))
+    })
+}
 fn study_class() -> ClassDef {
     class(
         STUDY,
@@ -461,6 +522,10 @@ fn study_class() -> ClassDef {
             }),
             prop("resultState", "int", |o| {
                 study(o, |t| int_value(t.result_state().api_value()))
+            }),
+            method("solve", vec![], "cw.sim.SolveFuture", |o, _| run(o, SOLVE)),
+            method("generateMesh", vec![], "cw.sim.MeshFuture", |o, _| {
+                run(o, MESH)
             }),
             prop("precheckState", "int", |o| {
                 read(o, |s, n| {
@@ -643,6 +708,8 @@ pub(super) fn classes() -> Vec<ClassDef> {
             ],
         ),
         models(),
+        task_class(SOLVE),
+        task_class(MESH),
         model_class(),
         studies(),
         study_class(),

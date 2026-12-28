@@ -13,7 +13,7 @@ use std::borrow::Cow;
 #[derive(Default)]
 pub(crate) struct Product {
     pub(crate) studies: StudyProduct,
-    pub(crate) plot: Option<view::View>,
+    plot: Option<view::View>,
 }
 
 fn fail(err: impl std::fmt::Display) -> AppError {
@@ -21,6 +21,11 @@ fn fail(err: impl std::fmt::Display) -> AppError {
 }
 
 impl Product {
+    pub(crate) fn returned_from_host(&mut self) {
+        if std::mem::take(&mut self.studies.invalidate_plot) {
+            self.plot = None;
+        }
+    }
     fn refresh(&mut self, doc: &Document) -> AppResult<()> {
         if self
             .studies

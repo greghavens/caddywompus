@@ -477,9 +477,7 @@ pub fn lend_active<R>(
             &mut *h.manufacturing.borrow_mut(),
             &mut active.manufacturing,
         );
-        if std::mem::take(&mut active.simulation.studies.invalidate_plot) {
-            active.simulation.plot = None;
-        }
+        active.simulation.returned_from_host();
         h.machining_workspace.set(false);
     }
     match Arc::try_unwrap(shared) {
@@ -666,6 +664,106 @@ impl Drop for Services {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn script_studies_and_desktop_share_meshes_and_persisted_cases() {
+        use cw_addins::{
+            core_api::{application, clear_session},
+            dispatch::{ApiValue as V, ObjRef},
+        };
+        use cw_design::geometry::{PrimitiveShape, SketchPlane};
+        let dir = tempfile::tempdir().unwrap();
+        let manager = Rc::new(RefCell::new(ScriptManager::new(
+            HostPaths::under(dir.path()),
+            ReaderSettings::default(),
+            Default::default(),
+        )));
+        let session = HostSession::new(manager, "test");
+        let slot = Rc::clone(&session.document);
+        install_session(session);
+        let schema = core_schema();
+        let mut docs = Documents::new();
+        let mut design = Design::new_parametric();
+        design
+            .add_primitive(
+                PrimitiveShape::Box,
+                SketchPlane::XY,
+                &["4 cm", "2 cm", "1 cm"],
+                3,
+            )
+            .unwrap();
+        let first = docs.add(design);
+        let app = application();
+        let object = |v: V| v.as_object().unwrap().clone();
+        let get = |o: &ObjRef, key: &str| object(schema.get(o, key).unwrap());
+        let call = |o: &ObjRef, key: &str, args: &[V]| object(schema.call(o, key, args).unwrap());
+        let study = lend_active(&slot, &mut docs, |_| {
+            let doc = get(&app, "activeDocument");
+            let product = object(
+                schema
+                    .call_static("cw::sim::Simulations", "get", &[V::Object(doc)])
+                    .unwrap(),
+            );
+            let models = get(&product, "simulationModels");
+            assert_eq!(schema.get(&models, "count").unwrap(), V::Int(1));
+            let model = call(&models, "item", &[V::Int(0)]);
+            let scoped = get(&model, "studies");
+            let all = get(&product, "studies");
+            assert!(
+                schema
+                    .call(&all, "add", &[V::Int(1), V::Str("invalid".into())])
+                    .is_err()
+            );
+            let study = call(&scoped, "add", &[V::Int(1), V::Str("Load test".into())]);
+            assert_eq!(schema.get(&all, "count").unwrap(), V::Int(1));
+            assert_eq!(call(&all, "item", &[V::Int(0)]), study);
+            let cases = get(&study, "loadCases");
+            let case = call(&cases, "add", &[V::Str("Reverse".into())]);
+            assert_eq!(schema.call(&case, "activate", &[]).unwrap(), V::Bool(true));
+            assert_eq!(schema.get(&case, "isActive").unwrap(), V::Bool(true));
+            assert_eq!(schema.get(&cases, "count").unwrap(), V::Int(2));
+            let copy = call(&study, "clone", &[]);
+            assert_ne!(copy, study);
+            assert_eq!(schema.call(&copy, "deleteMe", &[]).unwrap(), V::Bool(true));
+            assert!(!copy.object().is_valid());
+            assert!(study.object().is_valid());
+            schema.call(&study, "activate", &[]).unwrap();
+            let mesh = call(&study, "generateMesh", &[]);
+            assert_eq!(schema.get(&mesh, "isComplete").unwrap(), V::Bool(true));
+            assert_eq!(
+                schema.get(&mesh, "isSucceeded").unwrap(),
+                V::Bool(true),
+                "{:?}",
+                schema.get(&mesh, "errors")
+            );
+            study
+        });
+        let active = docs.active_mut().unwrap();
+        assert!(active.is_modified());
+        let sims = active.simulations().unwrap();
+        let t = sims.studies().item(sims, 0).unwrap();
+        assert_eq!(t.name(), "Load test");
+        assert_eq!(t.load_cases().count(), 2);
+        assert_eq!(t.mesh_state().api_value(), 2);
+        docs.save_as(first, &dir.path().join("study.c3d"), "")
+            .unwrap();
+        let bytes = docs.active().unwrap().simulation_data().unwrap().unwrap();
+        let saved = cw_simulation::persist::load_product(&bytes).unwrap();
+        assert_eq!(
+            saved
+                .studies()
+                .item(&saved, 0)
+                .unwrap()
+                .load_cases()
+                .count(),
+            2
+        );
+        docs.add(Design::new_parametric());
+        lend_active(&slot, &mut docs, |_| assert!(!study.object().is_valid()));
+        docs.activate(first).unwrap();
+        lend_active(&slot, &mut docs, |_| assert!(study.object().is_valid()));
+        clear_session();
+    }
 
     #[test]
     fn scripted_machining_edits_share_the_active_browser_and_toolpaths() {
