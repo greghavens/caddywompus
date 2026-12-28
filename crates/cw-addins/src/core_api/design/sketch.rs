@@ -1,6 +1,7 @@
 //! Placed sketches, live curve and profile collections and simple extrusions.
 use super::*;
 mod blend;
+mod bosses;
 mod combine;
 mod constraints;
 mod dimensions;
@@ -48,6 +49,8 @@ pub(super) enum Item {
     Sweep(EntryKey),
     Lofts(ComponentKey),
     Loft(EntryKey),
+    Bosses(ComponentKey),
+    Boss(EntryKey, usize),
     Flanges(ComponentKey),
     Flange(EntryKey),
     Holes(ComponentKey),
@@ -101,9 +104,26 @@ const EXTRUDE: &str = "cw::fusion::ExtrudeFeature";
 impl Item {
     fn entry(self) -> Option<EntryKey> {
         match self {
-            Sketch(k) | Form(k) | Bevel(k) | Round(k) | Shell(k) | Move(k) | Mirror(k)
-            | Grid(k) | Radial(k) | Scale(k) | Split(k) | Combine(k) | Hole(k) | Flange(k)
-            | Revolve(k) | Extrude(k) | Pipe(k) | Sweep(k) | Loft(k) => Some(k),
+            Sketch(k)
+            | Form(k)
+            | Bevel(k)
+            | Round(k)
+            | Shell(k)
+            | Move(k)
+            | Mirror(k)
+            | Grid(k)
+            | Radial(k)
+            | Scale(k)
+            | Split(k)
+            | Combine(k)
+            | Hole(k)
+            | Flange(k)
+            | Boss(k, _)
+            | Revolve(k)
+            | Extrude(k)
+            | Pipe(k)
+            | Sweep(k)
+            | Loft(k) => Some(k),
             _ => None,
         }
     }
@@ -142,6 +162,8 @@ impl Item {
             Sweep(_) => paths::SWEEP,
             Lofts(_) => "cw::fusion::LoftFeatures",
             Loft(_) => loft::FEATURE,
+            Bosses(_) => bosses::COLLECTION,
+            Boss(..) => bosses::FEATURE,
             Flanges(_) => flanges::COLLECTION,
             Flange(_) => flanges::FEATURE,
             Holes(_) => holes::COLLECTION,
@@ -185,6 +207,7 @@ impl Item {
             | Pipes(k)
             | Sweeps(k)
             | Lofts(k)
+            | Bosses(k)
             | Flanges(k)
             | Holes(k)
             | Moves(k)
@@ -207,6 +230,7 @@ impl Item {
                 .is_ok_and(|list| list.iter().any(|q| q.0 == key)),
             Relation(k, r) => r.live(d, k),
             Point(k, id) => d.sketch_point(k, id).is_ok(),
+            Boss(k, index) => d.boss_parts(k).is_ok_and(|parts| index < parts.len()),
             Sketch(k)
             | Dimensions(k)
             | Constraints(k)
@@ -273,6 +297,15 @@ fn origin(o: &ObjRef, which: OriginItem) -> BindingResult<ApiValue> {
 }
 fn objects(d: &Design, s: Item) -> DesignResult<Vec<Item>> {
     Ok(match s {
+        Bosses(c) => {
+            let mut out = Vec::new();
+            for k in d.component_entries(c)? {
+                if d.entry_kind(k) == Some(EntryKind::Feature(cw_features::FeatureClass::Boss)) {
+                    out.extend(bosses::instances(d, k)?);
+                }
+            }
+            out
+        }
         Sketches(c) => d
             .component_entries(c)?
             .into_iter()
@@ -941,6 +974,7 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
             })
         },
     ));
+    classes.extend(bosses::classes());
     classes.extend(flanges::classes());
     classes.extend(holes::classes());
     classes.extend(combine::classes());
@@ -1067,6 +1101,12 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
                     on(o, |d, s| {
                         let Features(c) = s else { unreachable!() };
                         Ok(item(d, Lofts(c)))
+                    })
+                }),
+                prop("bossFeatures", "cw.fusion.BossFeatures", |o| {
+                    on(o, |d, s| {
+                        let Features(c) = s else { unreachable!() };
+                        Ok(item(d, Bosses(c)))
                     })
                 }),
                 prop("flangeFeatures", "cw.fusion.FlangeFeatures", |o| {
