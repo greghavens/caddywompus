@@ -479,9 +479,9 @@ fn attach_results(
     folder: &Path,
     mesh_only: bool,
 ) -> Result<(), SimError> {
-    if mesh_only {
-        sims.study_at_mut(pos).mesh_db_mut().pin_field_grid()?;
-    }
+    // A complete solve may fail part way through result attachment. Protect
+    // the previous fields until all of the replacement outputs are stored.
+    sims.study_at_mut(pos).mesh_db_mut().pin_field_grid()?;
     let mesh = read_if_present(&folder.join("0.msh"));
     let has_grid = mesh.is_some();
     if let Some(data) = mesh {

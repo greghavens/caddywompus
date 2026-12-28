@@ -208,9 +208,12 @@ impl View {
         }
         let db = study.mesh_db();
         let preview = wire && requested.is_empty();
+        if !preview && !solved {
+            return Err(fail("solve the study after editing its setup"));
+        }
         let blob = db.display_mesh(preview).map_err(fail)?;
         let mut view = Self::grid(&blob, wire)?;
-        if preview || !solved {
+        if preview {
             return Ok(view);
         }
         let choices = db

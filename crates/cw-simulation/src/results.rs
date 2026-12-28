@@ -904,7 +904,11 @@ impl MeshDb {
             && let Some(key) = self.optional_grid_blob(&self.field_key())?
         {
             let id = u32::from_le_bytes(key.as_slice().try_into().map_err(|_| missing())?);
-            return self.read_mesh_fragment_blob(id);
+            let bound = self.read_mesh_fragment_blob(id)?;
+            if bound.starts_with(&[0; 4]) {
+                return Err(missing());
+            }
+            return Ok(bound);
         }
         if let Some(bytes) = self.optional_grid_blob(&self.preview_key(true))? {
             if bytes.is_empty() || !mesh_only {
@@ -1691,6 +1695,9 @@ mod tests {
         db.reset_fields();
         db.make_scalar_field("temperature", vec![20., 10.]);
         assert_eq!(db.display_mesh(false).unwrap(), b"grid-B");
+        db.pin_field_grid().unwrap();
+        db.write_mesh_fragment_blob(next.id, &[0; 8]).unwrap();
+        assert!(db.display_mesh(false).is_err());
     }
     #[test]
     fn internal_blob_round_trip() {
