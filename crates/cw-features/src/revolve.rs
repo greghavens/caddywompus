@@ -1582,6 +1582,13 @@ fn build_swept(
                 if let Some(e) = ta {
                     face_loops.push(orient(vec![(e, false)]));
                 }
+                // A conical rim on the axis collapses to a single vertex.
+                // Close the side face with a pole loop at that vertex.
+                if matches!(surface, Surface::Cone(_)) && (ta.is_none() || tb.is_none()) {
+                    let apex = if ta.is_none() { a } else { bp };
+                    let v = b.vertex(rot(apex, from));
+                    face_loops.push(orient(vec![(b.degenerate_edge(v)?, ta.is_some())]));
+                }
                 // On a plane the larger circle bounds the face.
                 if matches!(surface, Surface::Plane(_)) && ra > rb && face_loops.len() == 2 {
                     face_loops.swap(0, 1);
