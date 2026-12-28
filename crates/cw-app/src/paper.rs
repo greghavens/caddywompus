@@ -493,25 +493,6 @@ impl Product {
             for id in self.drawing.sheet_ids() {
                 if let Ok(s) = self.drawing.sheet(id) {
                     let response = ui.selectable_label(id == current, s.name());
-                    if let Placement::Measure(measuring) = &state.mode {
-                        for c in [measuring.first, measuring.second].into_iter().flatten() {
-                            if let Ok(view) = self.drawing.view(c.view)
-                                && let Some(curve) =
-                                    view.curves().iter().find(|v| v.handle() == c.handle)
-                            {
-                                let line = curve
-                                    .geometry()
-                                    .samples(64)
-                                    .into_iter()
-                                    .map(|p| map.screen(view.break_map(p)))
-                                    .collect();
-                                painter.add(egui::Shape::line(
-                                    line,
-                                    egui::Stroke::new(2., ui.visuals().selection.stroke.color),
-                                ));
-                            }
-                        }
-                    }
                     if response.clicked() {
                         activate = Some(id);
                     }
@@ -670,6 +651,24 @@ impl Product {
                 egui::Stroke::new(1., ui.visuals().selection.stroke.color),
                 egui::StrokeKind::Outside,
             );
+        }
+        if let Placement::Measure(measuring) = &state.mode {
+            for c in [measuring.first, measuring.second].into_iter().flatten() {
+                if let Ok(view) = self.drawing.view(c.view)
+                    && let Some(curve) = view.curves().iter().find(|v| v.handle() == c.handle)
+                {
+                    let line = curve
+                        .geometry()
+                        .samples(64)
+                        .into_iter()
+                        .map(|p| map.screen(view.break_map(p)))
+                        .collect();
+                    painter.add(egui::Shape::line(
+                        line,
+                        egui::Stroke::new(2., ui.visuals().selection.stroke.color),
+                    ));
+                }
+            }
         }
         if response.clicked()
             && let Some(pos) = response
