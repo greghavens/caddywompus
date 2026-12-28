@@ -122,6 +122,8 @@ pub(crate) const IDS: &[&str] = &[
     "SimGravityActivateCommand",
     "SimGravityDeactivateCommand",
     "SimGravityCommand",
+    "SimLinearBodyLoadCommand",
+    "SimAngularBodyLoadCommand",
     "SimLoadsCommand",
     "SimThermalLoadsCmd",
     "SimFEACSPreSolveCheckCmd",
@@ -181,6 +183,7 @@ pub(crate) struct Setup {
     index: usize,
     values: [f64; 3],
     application_point: [f64; 3],
+    angular_accel: [f64; 3],
     translations: [bool; 3],
     rotations: [bool; 3],
     loaded_index: Option<usize>,
@@ -332,6 +335,41 @@ fn structural_load(
         load.set_remote_position(Some(at))?;
     }
     Ok(input)
+}
+
+fn angular(
+    sim: &mut Simulations,
+    targets: Vec<EntityRef>,
+    omega: Vector3,
+    alpha: Vector3,
+    point: Vector3,
+) -> Result<(), SimError> {
+    use cw_simulation::{enums::AngularGlobalDirectionModes, reference::EntityKind};
+    let (mut stock, mut references): (Vec<_>, Vec<_>) = targets
+        .into_iter()
+        .partition(|e| e.kind == EntityKind::Body);
+    if references.len() != 1 {
+        return Err(bad("select one location reference and the affected bodies"));
+    }
+    let reference = references.pop().expect("single location");
+    if stock.is_empty() {
+        stock.push(EntityRef::body(reference.body));
+    }
+    sim.edit_active_case(|case, reg| {
+        let loads = case.loads_mut();
+        let input = loads
+            .create_angular_global_load_input(
+                stock,
+                AngularGlobalDirectionModes::VectorAngularGlobalDirectionMode,
+                point,
+                Some(reference),
+                (alpha.length() > 0.).then_some(alpha),
+                (omega.length() > 0.).then_some(omega),
+            )
+            .ok_or_else(|| bad("set angular velocity or acceleration"))?;
+        loads.add(Some(&input), reg)?;
+        Ok(())
+    })
 }
 
 fn gravity(sim: &mut Simulations, enable: bool, accel: Option<Vector3>) -> Result<(), SimError> {
@@ -624,7 +662,24 @@ fn execute(
             "SimGravityActivateCommand" | "SimGravityDeactivateCommand" => {
                 gravity(sim, id == "SimGravityActivateCommand", None)?
             }
-            "SimGravityCommand" | "SimLoadsCommand" | "SimThermalLoadsCmd" => {
+            "SimAngularBodyLoadCommand" => {
+                let args = values()?;
+                let [x, y, z, a, b, c, u, v, w] = args.as_slice() else {
+                    return Err(bad("enter velocity, acceleration and axis location"));
+                };
+                let targets = entities(tables, &picked)?;
+                angular(
+                    sim,
+                    targets,
+                    Vector3::new(*x, *y, *z),
+                    Vector3::new(*a, *b, *c),
+                    Vector3::new(u * 0.1, v * 0.1, w * 0.1),
+                )?;
+            }
+            "SimGravityCommand"
+            | "SimLinearBodyLoadCommand"
+            | "SimLoadsCommand"
+            | "SimThermalLoadsCmd" => {
                 let nums = values()?;
                 let vector = |scale: f64| {
                     let [x, y, z] = nums.as_slice() else {
@@ -632,7 +687,24 @@ fn execute(
                     };
                     Ok(Vector3::new(x * scale, y * scale, z * scale))
                 };
-                if id == "SimGravityCommand" {
+                if id == "SimLinearBodyLoadCommand" {
+                    let acceleration = vector(100.)?;
+                    sim.edit_active_case(|case, reg| {
+                        let loads = case.loads_mut();
+                        if let Some(load) = loads
+                            .items_mut()
+                            .iter_mut()
+                            .find(|l| l.is_valid() && l.kind() == LoadTypes::LinearGlobalLoadType)
+                        {
+                            load.set_acceleration(acceleration)?;
+                            load.set_suppressed(false)?;
+                        } else {
+                            let input = loads.create_linear_global_load_input(acceleration);
+                            loads.add(input.as_ref(), reg)?;
+                        }
+                        Ok(())
+                    })?;
+                } else if id == "SimGravityCommand" {
                     gravity(sim, true, Some(vector(100.)?))?;
                 } else {
                     let refs = entities(tables, &picked)?;
@@ -887,6 +959,8 @@ impl Shell {
                     | "SimLoadsCommand"
                     | "SimThermalLoadsCmd"
                     | "SimGravityCommand"
+                    | "SimAngularBodyLoadCommand"
+                    | "SimLinearBodyLoadCommand"
                     | "SimOverrideMaterialCommand"
                     | "SimCasePropertiesCmd"
             )
@@ -897,6 +971,7 @@ impl Shell {
                 material: "model".into(),
                 loaded_index: None,
                 application_point: [0.; 3],
+                angular_accel: [0.; 3],
                 translations: [true; 3],
                 rotations: [true; 3],
                 transient: None,
@@ -930,6 +1005,7 @@ impl Shell {
                     "SimOverrideMaterialCommand"
                         | "SimLoadsCommand"
                         | "SimNewConstraintCmd"
+                        | "SimAngularBodyLoadCommand"
                         | "SimThermalLoadsCmd"
                 ) {
                     doc.selection.clear();
@@ -1043,6 +1119,13 @@ impl Shell {
                         ui.radio_value(&mut input.index, k, *title);
                     }
                     ui.radio_value(&mut input.index, TYPES.len(), TRANSIENT);
+                } else if cmd == "SimAngularBodyLoadCommand" {
+                    ui.label("Angular velocity");
+                    vector_rows(ui, &mut input.values, "rad/s");
+                    ui.label("Angular acceleration");
+                    vector_rows(ui, &mut input.angular_accel, "rad/s²");
+                    ui.label("Axis location");
+                    vector_rows(ui, &mut input.application_point, "mm");
                 } else if cmd == "SimNewConstraintCmd" {
                     support_setup(ui, input);
                 } else if cmd == "SimThermalLoadsCmd" {
@@ -1091,6 +1174,11 @@ impl Shell {
                     TYPES.get(input.index).map_or(TRANSIENT, |t| t.1).to_owned()
                 }
                 "SimNewConstraintCmd" => input.support_argument(),
+                "SimAngularBodyLoadCommand" => {
+                    let [a, b, c] = input.angular_accel;
+                    let [u, v, w] = input.application_point;
+                    format!("{x} {y} {z} {a} {b} {c} {u} {v} {w}")
+                }
                 "SimThermalLoadsCmd" if input.index == 1 => format!("convection {x} {y}"),
                 "SimThermalLoadsCmd" => format!("{} {x}", HEAT_LOADS[input.index].0),
                 "SimLoadsCommand" => {
@@ -1290,6 +1378,73 @@ mod tests {
             0.5
         );
         assert_eq!(kept.mesh_db().fields().len(), 6);
+    }
+
+    #[test]
+    fn global_accelerations_preserve_targets_and_convert_linear_units() {
+        use crate::{
+            app::Application,
+            selection::{EntityRef, Selection},
+            shell::Shell,
+        };
+        let mut shell = Shell::new(Application::start(None));
+        let doc = shell.app.documents.active_mut().unwrap();
+        doc.design_mut()
+            .add_primitive(
+                PrimitiveShape::Box,
+                SketchPlane::XY,
+                &["2 cm", "1 cm", "1 cm"],
+                3,
+            )
+            .unwrap();
+        execute(doc, "SimCreateSimCaseCommand", TYPES[0].1, None).unwrap();
+        execute(doc, "SimLinearBodyLoadCommand", "0 0 -2", None).unwrap();
+        execute(doc, "SimLinearBodyLoadCommand", "0 0 -3", None).unwrap();
+        let mesh = shell.body_meshes();
+        let pick = |min: bool| {
+            let face = mesh
+                .faces
+                .iter()
+                .filter_map(|f| f.plane.map(|(p, n)| (f.face, p, n)))
+                .find(|(_, _, n)| if min { n.x < -0.99 } else { n.x > 0.99 })
+                .unwrap();
+            Selection::new(
+                EntityRef::new("Faces", format!("face:0:{}", face.0)),
+                Some([face.1.x, face.1.y, face.1.z]),
+            )
+        };
+
+        let doc = shell.app.documents.active_mut().unwrap();
+        doc.selection.add(pick(true));
+        assert!(execute(doc, "SimAngularBodyLoadCommand", "0 0 0 0 0 0 0 0 0", None).is_err());
+        execute(
+            doc,
+            "SimAngularBodyLoadCommand",
+            "0 0 35 0 -4 0 10 0 5",
+            None,
+        )
+        .unwrap();
+        let study = study_of(doc.simulations().unwrap()).unwrap();
+        let case = study.load_cases().active_load_case().unwrap().unwrap();
+        let live = case.loads().items();
+        let linear: Vec<_> = live
+            .iter()
+            .filter(|l| l.kind() == LoadTypes::LinearGlobalLoadType)
+            .collect();
+        assert_eq!(linear.len(), 1);
+        assert_eq!(linear[0].acceleration(), Some(Vector3::new(0., 0., -300.)));
+        let spin = live
+            .iter()
+            .find(|l| l.kind() == LoadTypes::AngularGlobalLoadType)
+            .unwrap();
+        assert_eq!(spin.angular_acceleration(), Some(Vector3::new(0., -4., 0.)));
+        assert_eq!(spin.angular_velocity(), Some(Vector3::new(0., 0., 35.)));
+        assert_eq!(spin.axis_location(), Some(Vector3::new(1., 0., 0.5)));
+        assert_eq!(spin.entities().len(), 1);
+        assert_eq!(
+            spin.entities()[0].kind,
+            cw_simulation::reference::EntityKind::Body
+        );
     }
 
     #[test]
