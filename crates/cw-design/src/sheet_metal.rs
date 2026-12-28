@@ -14,10 +14,13 @@ use cw_features::{
 use cw_math::{Point3, Vector3};
 use cw_sheetmetal::{
     body::SheetBody,
+    enums::FoldBendLinePositionTypes,
     enums::{BendPositionTypes, FlangeOrientations},
     flanges::{FlangeFeatureInput, FlangeFeatures},
     flatpattern::{ComponentFlatPattern, FlatPattern},
+    fold::{FoldFeatures, FoldSketchLine},
     hem::HemFeatures,
+    jog::Jog,
     rules::SheetMetalRule,
     rules::SheetMetalRules,
 };
@@ -86,6 +89,19 @@ pub struct HemSize<'a> {
     /// Tangent-to-side bend position.
     pub tangent: bool,
 }
+/// Location of the sketch line on the developed bend, or a two-bend step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BendMode {
+    /// The line is the start of the bend.
+    Start,
+    /// The line bisects the allowance.
+    Center,
+    /// The line is the end of the bend.
+    End,
+    /// Two opposite bends with a straight web.
+    Jog,
+}
+const OFFSET: &str = "Offset";
 const GAP: &str = "Gap";
 const SETBACK: &str = "Setback";
 const GAUGE: &str = "Thickness";
@@ -155,6 +171,7 @@ fn contour_profile(plane: &SketchPlane, segments: &[PathSegment]) -> DesignResul
 pub(crate) struct Folded {
     features: FlangeFeatures,
     hems: HemFeatures,
+    rule: SheetMetalRule,
 }
 impl Folded {
     fn with_rule(values: &[(String, f64)]) -> DesignResult<SheetMetalRule> {
@@ -186,8 +203,12 @@ impl Folded {
         let mut features = FlangeFeatures::new();
         features.set_active_rule(Some(rule.clone()));
         let mut hems = HemFeatures::with_timeline(&features.timeline());
-        hems.set_active_rule(Some(rule));
-        let mut sheet = Self { features, hems };
+        hems.set_active_rule(Some(rule.clone()));
+        let mut sheet = Self {
+            features,
+            hems,
+            rule,
+        };
         let mut component = Component::new();
         let input = match spec {
             FeatureGeometry::BaseFlange { profile, side, .. } => {
@@ -259,8 +280,56 @@ impl Folded {
         &mut self,
         spec: &FeatureGeometry,
         params: &[(String, f64)],
+        path: &PathLookup<'_>,
     ) -> DesignResult<()> {
         match spec {
+            FeatureGeometry::SheetBend {
+                sketch,
+                line,
+                face,
+                mode,
+                ..
+            } => {
+                let segments =
+                    path(*sketch, &[(*sketch, *line)]).ok_or_else(|| bad("missing bend line"))?;
+                let [segment] = segments.as_slice() else {
+                    return Err(bad("select one bend line"));
+                };
+                if segment.line_axis().is_none() {
+                    return Err(bad("the bend line must be straight"));
+                }
+                let (start, end) = segment.endpoints();
+                let line = FoldSketchLine::new(start, end);
+                let face = self
+                    .body()?
+                    .faces()
+                    .get(*face)
+                    .copied()
+                    .ok_or_else(|| bad("missing stationary face"))?;
+                let angle = value(params, ANGLE)?;
+                let timeline = self.features.timeline();
+                let position = match mode {
+                    BendMode::Start => FoldBendLinePositionTypes::Start,
+                    BendMode::Center => FoldBendLinePositionTypes::Center,
+                    BendMode::End => FoldBendLinePositionTypes::End,
+                    BendMode::Jog => {
+                        let mut jog = Jog::new(face, line, self.rule.clone());
+                        jog.angle = angle;
+                        jog.offset = value(params, OFFSET)?;
+                        jog.add_to(&timeline).map_err(bad)?;
+                        return Ok(());
+                    }
+                };
+                let mut folds = FoldFeatures::with_timeline(&timeline);
+                folds.set_active_rule(Some(self.rule.clone()));
+                let input = folds.create_fold_feature_input(Some(face)).map_err(bad)?;
+                input
+                    .bend_lines()
+                    .add(Some(line), Some(ValueInput::Real(angle)), position, true)
+                    .map_err(bad)?;
+                folds.add(input).map_err(bad)?;
+                Ok(())
+            }
             FeatureGeometry::EdgeFlange { edges, flipped, .. } => {
                 self.bend(edges, *flipped, params)
             }
@@ -478,7 +547,8 @@ impl Design {
                 ) => break self.sheet_start(seed, &params)?,
                 Some(
                     op @ (FeatureGeometry::EdgeFlange { source, .. }
-                    | FeatureGeometry::Hem { source, .. }),
+                    | FeatureGeometry::Hem { source, .. }
+                    | FeatureGeometry::SheetBend { source, .. }),
                 ) => {
                     steps.push((op, params));
                     id = *source;
@@ -487,7 +557,7 @@ impl Design {
             }
         };
         for (spec, values) in steps.into_iter().rev() {
-            sheet.apply(spec, &values)?;
+            sheet.apply(spec, &values, &|_, refs| self.state.path_segments(refs))?;
         }
         Ok(sheet)
     }
@@ -524,7 +594,8 @@ impl Design {
                 }
                 if let Some(
                     FeatureGeometry::EdgeFlange { source: parent, .. }
-                    | FeatureGeometry::Hem { source: parent, .. },
+                    | FeatureGeometry::Hem { source: parent, .. }
+                    | FeatureGeometry::SheetBend { source: parent, .. },
                 ) = self.state.feature_geometry.get(&entry.index)
                     && *parent == source
                 {
@@ -547,6 +618,7 @@ impl Design {
                             | FeatureGeometry::ContourFlange { .. }
                             | FeatureGeometry::EdgeFlange { .. }
                             | FeatureGeometry::Hem { .. }
+                            | FeatureGeometry::SheetBend { .. }
                     )
                 )
             {
@@ -604,6 +676,50 @@ impl Design {
         })
     }
 
+    /// Fold a sheet along a straight sketch line on the stationary face.
+    /// A jog takes a signed panel offset in addition to its bend angle.
+    ///
+    /// # Errors
+    /// Missing selections, off-face lines or bends that do not fit the sheet.
+    pub fn add_sheet_bend(
+        &mut self,
+        source: EntryKey,
+        face: usize,
+        line: (EntryKey, usize),
+        angle: &str,
+        mode: BendMode,
+        offset: Option<&str>,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            let source = self.entry_index(source)?;
+            let body = self.sheet_body_slot(source)?;
+            let sketch = self.section_sketch(line.0)?;
+            let spec = FeatureGeometry::SheetBend {
+                source,
+                body,
+                face,
+                sketch,
+                line: line.1,
+                mode,
+            };
+            let (class, roles, inputs) = match (mode, offset) {
+                (BendMode::Jog, Some(height)) => {
+                    (FeatureClass::Jog, vec![ANGLE, OFFSET], vec![angle, height])
+                }
+                (BendMode::Jog, None) => return Err(bad("enter a jog offset")),
+                (_, Some(_)) => return Err(bad("only jogs take an offset")),
+                (_, None) => (FeatureClass::Fold, vec![ANGLE], vec![angle]),
+            };
+            self.folded_sheet(source)?.apply(
+                &spec,
+                &self.flange_inputs(&roles, &inputs)?,
+                &|_, refs| self.state.path_segments(refs),
+            )?;
+            self.add_feature_with_geometry(class, &roles, &inputs, spec)
+        })
+    }
+
     /// Roll a hem around a straight edge of the previous sheet feature.
     /// Only the dimensions that apply to the section are added to the timeline.
     ///
@@ -654,7 +770,9 @@ impl Design {
                 roles.push(SETBACK);
                 inputs.push(dimensions.setback)
             }
-            folded.apply(&spec, &self.flange_inputs(&roles, &inputs)?)?;
+            folded.apply(&spec, &self.flange_inputs(&roles, &inputs)?, &|_, refs| {
+                self.state.path_segments(refs)
+            })?;
             self.add_feature_with_geometry(FeatureClass::Hem, &roles, &inputs, spec)
         })
     }
@@ -801,6 +919,62 @@ mod tests {
         d.undo()?;
         assert_eq!(d.sheet_metal_source(0)?, base);
         assert_eq!(d.solid_bodies()[0].faces().len(), 6);
+        Ok(())
+    }
+
+    #[test]
+    fn folds_and_jogs_replay_the_sketch_line_and_signed_dimensions() -> DesignResult<()> {
+        use crate::document::{export_f3d_bytes, import_f3d_bytes};
+        for mode in [
+            BendMode::Start,
+            BendMode::Center,
+            BendMode::End,
+            BendMode::Jog,
+        ] {
+            let mut d = Design::new_parametric();
+            let k = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+            d.add_sketch_two_point_rectangle(k, [0., 0.], [10., 6.])?;
+            let plate = d.add_base_flange(k, 0, "2 mm", "2 mm", SheetSide::Negative)?;
+            let sheet = d.folded_sheet(d.entry_index(plate)?)?.body()?;
+            let top = sheet
+                .faces()
+                .into_iter()
+                .position(|f| sheet.face_normal(f).is_some_and(|v| v.z > 0.99))
+                .unwrap();
+            let marks = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+            let line = d.add_sketch_line(marks, [4., -1., 0.], [4., 7., 0.])?;
+            let offset = (mode == BendMode::Jog).then_some("12 mm");
+            assert!(
+                d.add_sheet_bend(plate, top, (marks, 100), "90 deg", mode, offset)
+                    .is_err()
+            );
+            assert_eq!(d.sheet_metal_source(0)?, plate);
+            let step = d.add_sheet_bend(plate, top, (marks, line), "90 deg", mode, offset)?;
+            assert_eq!(d.sheet_metal_source(0)?, step);
+            assert_eq!(d.feature_input_bodies(step)?.len(), 1);
+            let flat = d.flange_flat_pattern(step, None)?;
+            assert_eq!(
+                flat.bend_line_edges().len(),
+                if offset.is_some() { 4 } else { 2 }
+            );
+            let bounds = d.solid_bodies()[0].bounding_box();
+            assert!(bounds.max.z > 1.);
+            if offset.is_some() {
+                assert!((bounds.max.z - 1.2).abs() < 1e-6);
+            }
+            let restored = import_f3d_bytes(&export_f3d_bytes(&d)?)?;
+            assert_eq!(restored.solid_bodies()[0].bounding_box(), bounds);
+            let parameters = d.entry_parameters(step);
+            d.set_parameter_expression(parameters[0], "60 deg")?;
+            assert_ne!(d.solid_bodies()[0].bounding_box(), bounds);
+            d.undo()?;
+            assert_eq!(d.solid_bodies()[0].bounding_box(), bounds);
+            d.set_entry_suppressed(marks, true)?;
+            assert!(d.flange_flat_pattern(step, None).is_err());
+            assert_eq!(d.solid_bodies()[0].bounding_box().max.z, 0.);
+            d.undo()?;
+            assert_eq!(d.solid_bodies()[0].bounding_box(), bounds);
+        }
         Ok(())
     }
 

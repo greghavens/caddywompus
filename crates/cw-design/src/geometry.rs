@@ -1111,14 +1111,29 @@ pub enum FeatureGeometry {
         /// Start the roll tangent to the side face rather than at the edge.
         tangent: bool,
     },
+    /// Bend a flat wall along a live sketch line.
+    SheetBend {
+        /// Last sheet feature.
+        source: u64,
+        /// Component-local sheet slot.
+        body: usize,
+        /// Stationary skin on the folded sheet.
+        face: usize,
+        /// Driving sketch.
+        sketch: u64,
+        /// Line index in the sketch.
+        line: usize,
+        /// Bend placement or a two-bend offset.
+        mode: crate::sheet_metal::BendMode,
+    },
 }
 
 impl FeatureGeometry {
     pub(crate) fn section_sketches(&self) -> std::collections::BTreeSet<u64> {
         match self {
-            Self::BaseFlange { sketch, .. } | Self::ContourFlange { sketch, .. } => {
-                [*sketch].into_iter().collect()
-            }
+            Self::BaseFlange { sketch, .. }
+            | Self::ContourFlange { sketch, .. }
+            | Self::SheetBend { sketch, .. } => [*sketch].into_iter().collect(),
             Self::BodyPattern { guides, .. } => guides
                 .iter()
                 .filter_map(|g| match g {
@@ -1742,13 +1757,14 @@ pub(crate) fn build_bodies<'a>(
                 sheets.insert(f.index, (slot, sheet));
             }
             step @ (FeatureGeometry::EdgeFlange { source, body, .. }
-            | FeatureGeometry::Hem { source, body, .. }) => {
+            | FeatureGeometry::Hem { source, body, .. }
+            | FeatureGeometry::SheetBend { source, body, .. }) => {
                 let Some((slot, mut sheet)) = sheets.remove(source) else {
                     continue;
                 };
                 if slot != *body
                     || slot >= bodies.len()
-                    || sheet.apply(step, &f.parameters).is_err()
+                    || sheet.apply(step, &f.parameters, path_inputs).is_err()
                 {
                     continue;
                 }

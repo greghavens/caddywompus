@@ -104,6 +104,10 @@ pub enum FeatureClass {
     Flange,
     /// A folded sheet return.
     Hem,
+    /// A sketch-driven bend across a wall.
+    Fold,
+    /// A step between parallel walls.
+    Jog,
 }
 
 impl FeatureClass {
@@ -169,11 +173,13 @@ impl FeatureClass {
             Self::Shell => 52,
             Self::Flange => 53,
             Self::Hem => 54,
+            Self::Fold => 55,
+            Self::Jog => 56,
         }
     }
 
     /// The number of classes (the size of the per-class counter array).
-    pub const COUNT: usize = 55;
+    pub const COUNT: usize = 57;
 
     /// The `classType()` string: exactly `cw::fusion::` followed by the class name
     /// (§1.10, U-GEN6 resolved).
@@ -235,6 +241,8 @@ impl FeatureClass {
             Self::Shell => "cw::fusion::ShellFeature",
             Self::Flange => "cw::fusion::FlangeFeature",
             Self::Hem => "cw::fusion::HemFeature",
+            Self::Fold => "cw::fusion::FoldFeature",
+            Self::Jog => "cw::fusion::JogFeature",
         }
     }
 
@@ -332,6 +340,8 @@ impl FeatureClass {
             Self::Shell => "FeatureShell",
             Self::Flange => "FeatureFlange",
             Self::Hem => "FeatureHem",
+            Self::Fold => "FeatureFold",
+            Self::Jog => "FeatureJog",
         }
     }
 
@@ -397,6 +407,8 @@ impl FeatureClass {
             Self::Shell => "Shell",
             Self::Flange => "Flange",
             Self::Hem => "Hem",
+            Self::Fold => "Fold",
+            Self::Jog => "Jog",
         }
     }
 
@@ -897,7 +909,7 @@ mod tests {
         assert!(FeatureClass::Shell.is_proxyable());
         // The table covers every modelled class: the eight exceptions are the
         // only non-proxyable classes among the modelled variants (dense
-        // indices 0..=54).
+        // indices 0..=56).
         assert_eq!(FeatureClass::Derive.index(), 22);
         assert_eq!(FeatureClass::Sweep.index(), 23);
         assert_eq!(FeatureClass::Pipe.index(), 24);
@@ -907,7 +919,9 @@ mod tests {
         assert_eq!(FeatureClass::Shell.index(), 52);
         assert_eq!(FeatureClass::Flange.index(), 53);
         assert_eq!(FeatureClass::Hem.index(), 54);
-        assert_eq!(FeatureClass::COUNT, 55);
+        assert_eq!(FeatureClass::Fold.index(), 55);
+        assert_eq!(FeatureClass::Jog.index(), 56);
+        assert_eq!(FeatureClass::COUNT, 57);
     }
 
     #[test]
