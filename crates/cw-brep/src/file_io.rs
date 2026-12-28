@@ -222,7 +222,12 @@ fn bake(bodies: &[BRepBody]) -> Result<Vec<BRepBody>, BRepError> {
 /// # Errors
 /// A solid or occurrence cannot be encoded.
 pub fn geometry_revision(body: &BRepBody) -> Result<u64, BRepError> {
-    let data = encode_dated(std::slice::from_ref(body), Some(Format::Smb), "")?;
+    let data = encode_records(
+        std::slice::from_ref(body),
+        Some(Format::Smb),
+        "",
+        Purpose::Revision,
+    )?;
     Ok(data.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &v| {
         (h ^ u64::from(v)).wrapping_mul(0x100_0000_01b3)
     }))
@@ -237,9 +242,24 @@ fn encode_dated(
     format: Option<Format>,
     date: &str,
 ) -> Result<Vec<u8>, BRepError> {
+    encode_records(bodies, format, date, Purpose::File)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    File,
+    Revision,
+}
+
+fn encode_records(
+    bodies: &[BRepBody],
+    format: Option<Format>,
+    date: &str,
+    purpose: Purpose,
+) -> Result<Vec<u8>, BRepError> {
     let baked = bake(bodies)?;
     let format = format.ok_or_else(unreadable)?;
-    let records = encode_bodies(&baked, format)?;
+    let records = encode_bodies(&baked, format, purpose)?;
     let header = FileHeader {
         version: format.version(),
         top_level: (baked.len() + usize::from(format.is_newer())) as i64,
@@ -279,6 +299,7 @@ enum Entity {
 /// The record list: the header record (newer formats), the bodies, then every entity in
 /// the order it is first reached.
 struct Encoder<'a> {
+    purpose: Purpose,
     bodies: &'a [BRepBody],
     index: HashMap<Entity, i64>,
     queue: VecDeque<Entity>,
@@ -424,17 +445,29 @@ impl<'a> Encoder<'a> {
                     .edge(e)
                     .ok_or_else(missing)?
                     .clone();
-                // The layout has no field for a reversed edge, a curve sub-range or
-                // an edge without a curve.
-                if edge.reversed || edge.range.is_some() || edge.curve.is_none() {
-                    return Err(BRepError::internal(
-                        "file layout: unsupported edge sense, range or missing curve",
-                    ));
-                }
                 let start = self.ptr(Entity::Vertex(b, edge.start));
                 let end = self.ptr(Entity::Vertex(b, edge.end));
-                let curve = self.ptr(Entity::Curve(b, e));
-                ("edge", vec![start, end, curve])
+                if edge.reversed || edge.range.is_some() || edge.curve.is_none() {
+                    // The exchange layout cannot store these edges. Revision records are
+                    // internal only and must include the full trim and direction, even
+                    // when two different edges have exactly the same end points.
+                    if self.purpose == Purpose::File {
+                        return Err(BRepError::internal(
+                            "file layout: unsupported edge sense, range or missing curve",
+                        ));
+                    }
+                    let mut fields = vec![start, end, Field::Int(i64::from(edge.reversed))];
+                    if let Some(r) = edge.range {
+                        fields.extend(reals(&[r.start, r.end]));
+                    }
+                    if edge.curve.is_some() {
+                        fields.push(self.ptr(Entity::Curve(b, e)));
+                    }
+                    ("trimmed-edge", fields)
+                } else {
+                    let curve = self.ptr(Entity::Curve(b, e));
+                    ("edge", vec![start, end, curve])
+                }
             }
             Entity::Curve(b, e) => {
                 let edge = self.bodies[b].topology().edge(e).ok_or_else(missing)?;
@@ -458,8 +491,13 @@ impl<'a> Encoder<'a> {
 }
 
 /// The record list of `bodies` in the format's order.
-fn encode_bodies(bodies: &[BRepBody], format: Format) -> Result<Vec<Record>, BRepError> {
+fn encode_bodies(
+    bodies: &[BRepBody],
+    format: Format,
+    purpose: Purpose,
+) -> Result<Vec<Record>, BRepError> {
     let mut enc = Encoder {
+        purpose,
         bodies,
         index: HashMap::new(),
         queue: VecDeque::new(),
@@ -1607,6 +1645,38 @@ mod tests {
     /// A box round-trips through all four formats: the same topology in the same order,
     /// the same geometry and the same extent.
     #[test]
+    fn internal_edge_revisions_include_sense_bounds_and_collapsed_edges() {
+        let make = |reversed: bool, t: f64| {
+            let mut topo = Topology::new();
+            let a = Point3::ORIGIN;
+            let b = Point3::new(1., 0., 0.);
+            let first = topo.add_vertex(a);
+            let last = topo.add_vertex(b);
+            topo.add_edge_on_range(
+                segment(a, b),
+                first,
+                last,
+                cw_math::Interval::new(0., t),
+                reversed,
+            )
+            .unwrap();
+            BRepBody::from_built_topology(topo)
+        };
+        let trimmed = make(false, 0.5);
+        let sig = geometry_revision(&trimmed).unwrap();
+        assert_eq!(sig, geometry_revision(&make(false, 0.5)).unwrap());
+        assert_ne!(sig, geometry_revision(&make(true, 0.5)).unwrap());
+        assert_ne!(sig, geometry_revision(&make(false, 0.8)).unwrap());
+        assert!(bodies_to_bytes(&[trimmed]).is_err());
+        let mut zero = Topology::new();
+        let v = zero.add_vertex(Point3::ORIGIN);
+        zero.add_degenerate_edge(v).unwrap();
+        assert_ne!(
+            sig,
+            geometry_revision(&BRepBody::from_built_topology(zero)).unwrap()
+        );
+    }
+    #[test]
     fn round_trip_preserves_a_box() {
         let mgr = TemporaryBRepManager::get();
         for ext in ["sat", "smt", "sab", "smb"] {
@@ -1948,7 +2018,8 @@ mod tests {
     fn smb_rescales_to_the_model_unit() {
         let mgr = TemporaryBRepManager::get();
         let dir = scratch_dir("rescale");
-        let records = encode_bodies(&[box_body(10.0, 10.0, 10.0)], Format::Smb).expect("encodes");
+        let records = encode_bodies(&[box_body(10.0, 10.0, 10.0)], Format::Smb, Purpose::File)
+            .expect("encodes");
         let header = FileHeader {
             version: 23200,
             top_level: 2,
