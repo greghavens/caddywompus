@@ -139,6 +139,11 @@ impl Shell {
                 }
                 continue;
             }
+            if d.drawing_edit_open() {
+                // as the reference skips an asset in an edit session: the next backup after
+                // the edit ends holds the outcome, never an unaccepted preview
+                continue;
+            }
             if let Some(sheet) = d.drawing() {
                 // a template's backup stays a template
                 let (kind, ext) = if d.is_drawing_template() {
