@@ -2079,6 +2079,16 @@ mod tests {
             )
             .is_err()
         );
+        assert!(
+            d.add_edge_walls(
+                base,
+                &selected("51 mm"),
+                "2 cm",
+                "90 deg",
+                WallPlacement::default()
+            )
+            .is_err()
+        );
         let feature = d.add_edge_walls(
             base,
             &selected("40 mm"),
@@ -2088,7 +2098,7 @@ mod tests {
         )?;
         let before = d.solid_bodies()[0].volume(1e-7).unwrap();
         let width = d.entry_parameters(feature)[2];
-        d.set_parameter_expression(width, "6 cm")?;
+        d.set_parameter_expression(width, "45 mm")?;
         let after = d.solid_bodies()[0].volume(1e-7).unwrap();
         assert!(after > before, "{before} -> {after}");
         let reopened = import_f3d_bytes(&export_f3d_bytes(&d)?)?;
