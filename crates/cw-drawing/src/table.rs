@@ -1225,7 +1225,7 @@ impl Drawing {
     /// Adds a parts list (automatic creation) anchored at a sheet corner, 10 mm in from the
     /// paper edge. Every component is listed (the omit-by-keyword setting only decides which
     /// component sheets automatic creation makes); `visible_only` drops hidden components.
-    pub(crate) fn add_parts_list(
+    pub fn add_parts_list(
         &mut self,
         sheet: SheetId,
         corner: TableLocationTypes,

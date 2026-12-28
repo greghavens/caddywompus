@@ -1,6 +1,13 @@
 //! Paper-space interaction and rendering, using the same display list as export.
 pub(super) fn available(id: &str) -> bool {
-    crate::chrome::DRAWING_FROM.contains(&id)
+    measure(id).is_some()
+        || matches!(
+            id,
+            "FusionDrawingCreatePartsListCommand"
+                | "FusionDrawingPartsListTableCommand"
+                | "FusionDrawingExportPartsListCommand"
+        )
+        || crate::chrome::DRAWING_FROM.contains(&id)
         || matches!(
             id,
             "DrawingReloadDocumentCommand"
@@ -30,11 +37,140 @@ use cw_drawing::{
     export::DrawingExportOptions as Options,
     render::{Primitive, SheetPicture, TextAnchor},
     settings::Color,
-    view::DrawingPoint,
+    table::TableType,
+    view::{CurveRef, DrawingPoint},
 };
 use cw_math::Point2;
 use eframe::egui::{self, Color32, Pos2, Rect, Ui, Vec2};
 use std::path::Path;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum MeasureKind {
+    Linear,
+    Aligned,
+    Angle,
+    Diameter,
+    Radius,
+    Arc,
+    Mark,
+    Single,
+}
+
+fn measure(id: &str) -> Option<MeasureKind> {
+    let key = id.strip_prefix("FusionDrawing")?;
+    Some(match key {
+        "LinearDimensionCmd" => MeasureKind::Linear,
+        "AlignedDimensionCmd" => MeasureKind::Aligned,
+        "AngularDimensionCmd" => MeasureKind::Angle,
+        "DiameterDimensionCmd" => MeasureKind::Diameter,
+        "RadialDimensionCmd" => MeasureKind::Radius,
+        "ArcDimensionCmd" => MeasureKind::Arc,
+        "CentermarkCommand" => MeasureKind::Mark,
+        "SingleDimensionCmd" => MeasureKind::Single,
+        _ => return None,
+    })
+}
+
+#[derive(Default)]
+pub(crate) struct Measurement {
+    first: Option<CurveRef>,
+    second: Option<CurveRef>,
+    start: Option<DrawingPoint>,
+    end: Option<DrawingPoint>,
+    kind: Option<MeasureKind>,
+}
+
+fn pick(d: &Drawing, at: Point2, tolerance: f64) -> AppResult<CurveRef> {
+    let mut best = None;
+    let mut radius = tolerance;
+    for view in d.sheet(d.active_sheet())?.content().views() {
+        for curve in view.curves().iter().filter(|c| c.is_visible()) {
+            let g = curve.geometry();
+            if let Some(p) = g.point_at(g.nearest_parameter(at)) {
+                let distance = (view.break_map(p) - at).length();
+                if distance < radius {
+                    radius = distance;
+                    best = Some(CurveRef {
+                        view: view.id(),
+                        handle: curve.handle(),
+                    });
+                }
+            }
+        }
+    }
+    best.ok_or_else(|| AppError::bad_call("pick a visible edge"))
+}
+
+impl Measurement {
+    fn prompt(&self) -> &str {
+        if self.first.is_none() {
+            return "Select a view curve.";
+        }
+        match self.kind {
+            Some(MeasureKind::Angle) if self.second.is_none() => "Select the other line.",
+            Some(MeasureKind::Linear | MeasureKind::Aligned) if self.end.is_none() => {
+                "Select the second end point."
+            }
+            _ => "Place the dimension.",
+        }
+    }
+    fn pick(&mut self, d: &Drawing, at: Point2, tolerance: f64) -> AppResult<bool> {
+        let curve = pick(d, at, tolerance)?;
+        let near = || -> AppResult<DrawingPoint> {
+            let a = d.curve_start_point(curve)?;
+            let b = d.curve_end_point(curve)?;
+            let dist = |p: DrawingPoint| (d.to_paper(p.coordinate()) - at).length();
+            Ok(if dist(a) <= dist(b) { a } else { b })
+        };
+        let first = self.first.is_none();
+        match self.kind {
+            Some(MeasureKind::Mark) => {
+                self.first = Some(curve);
+                return Ok(true);
+            }
+            Some(MeasureKind::Angle) if !first => self.second = Some(curve),
+            Some(MeasureKind::Linear | MeasureKind::Aligned) => {
+                let point = near()?;
+                if first {
+                    self.start = Some(point);
+                } else {
+                    self.end = Some(point);
+                }
+            }
+            Some(MeasureKind::Single) => {
+                self.kind = Some(if d.curve_center_point(curve)?.is_some() {
+                    MeasureKind::Diameter
+                } else {
+                    self.start = Some(d.curve_start_point(curve)?);
+                    self.end = Some(d.curve_end_point(curve)?);
+                    MeasureKind::Aligned
+                });
+            }
+            _ => {}
+        }
+        if first {
+            self.first = Some(curve);
+        }
+        Ok(false)
+    }
+}
+
+fn csv(d: &Drawing, path: &Path) -> AppResult<()> {
+    let id = d
+        .table_item(d.active_sheet(), TableType::PartsList, 0)?
+        .ok_or_else(|| AppError::bad_call("insert a parts list first"))?;
+    let (_, rows) = d.table_cells(id)?;
+    let mut data = String::new();
+    for row in rows {
+        let fields: Vec<_> = row
+            .into_iter()
+            .map(|s| format!("\"{}\"", s.replace('"', "\"\"")))
+            .collect();
+        data.push_str(&fields.join(","));
+        data.push_str("\r\n");
+    }
+    std::fs::write(path, data).map_err(|e| AppError::failed(e.to_string()))
+}
 
 #[derive(Default)]
 pub(crate) enum Placement {
@@ -43,6 +179,7 @@ pub(crate) enum Placement {
     Base,
     Projected,
     Text(String),
+    Measure(Measurement),
 }
 pub(crate) struct Paper {
     zoom: f32,
@@ -51,6 +188,7 @@ pub(crate) struct Paper {
     mode: Placement,
     orientation: Look,
     scale: f64,
+    pick_mm: f64,
     style: Style,
     cache: Option<(SheetId, u64, SheetPicture)>,
     images: Vec<(std::sync::Arc<Vec<u8>>, egui::TextureHandle)>,
@@ -64,6 +202,7 @@ impl Default for Paper {
             mode: Placement::Select,
             orientation: Look::Front,
             scale: 0.,
+            pick_mm: 2.,
             style: Style::VisibleEdges,
             cache: None,
             images: Vec::new(),
@@ -252,8 +391,50 @@ impl Product {
     pub(super) fn place(&mut self, at: Point2) -> AppResult<()> {
         let sheet = self.drawing.active_sheet();
         let point = Some(DrawingPoint::create(self.drawing.from_paper(at)));
+        if let Placement::Measure(measuring) = &mut self.paper.mode {
+            let complete = measuring.first.is_some()
+                && match measuring.kind {
+                    Some(MeasureKind::Linear | MeasureKind::Aligned) => measuring.end.is_some(),
+                    Some(MeasureKind::Angle) => measuring.second.is_some(),
+                    _ => true,
+                };
+            if !complete && !measuring.pick(&self.drawing, at, self.paper.pick_mm)? {
+                return Ok(());
+            }
+            let Measurement {
+                first,
+                second,
+                start,
+                end,
+                kind,
+            } = *measuring;
+            self.edit("Dimension", |d| match kind {
+                Some(MeasureKind::Mark) => d.add_center_mark(
+                    sheet,
+                    first.ok_or_else(|| {
+                        cw_drawing::error::DrawingError::bad_call("pick a circle")
+                    })?,
+                ),
+                Some(MeasureKind::Linear | MeasureKind::Aligned) => d.add_linear_dimension(
+                    sheet,
+                    start.as_ref(),
+                    end.as_ref(),
+                    point.as_ref(),
+                    kind == Some(MeasureKind::Aligned),
+                ),
+                Some(MeasureKind::Angle) => {
+                    d.add_angular_dimension(sheet, first, second, point.as_ref())
+                }
+                Some(MeasureKind::Radius) => d.add_radial_dimension(sheet, first, point.as_ref()),
+                Some(MeasureKind::Arc) => d.add_arc_length_dimension(sheet, first, point.as_ref()),
+                _ => d.add_diameter_dimension(sheet, first, point.as_ref()),
+            })?;
+            self.paper.mode = Placement::Select;
+            return Ok(());
+        }
         let state = &self.paper;
         let created = match &state.mode {
+            Placement::Measure(_) => unreachable!(),
             Placement::Select => {
                 let views = self.drawing.sheet(sheet)?.content().views();
                 self.paper.selected = views
@@ -312,6 +493,25 @@ impl Product {
             for id in self.drawing.sheet_ids() {
                 if let Ok(s) = self.drawing.sheet(id) {
                     let response = ui.selectable_label(id == current, s.name());
+                    if let Placement::Measure(measuring) = &state.mode {
+                        for c in [measuring.first, measuring.second].into_iter().flatten() {
+                            if let Ok(view) = self.drawing.view(c.view)
+                                && let Some(curve) =
+                                    view.curves().iter().find(|v| v.handle() == c.handle)
+                            {
+                                let line = curve
+                                    .geometry()
+                                    .samples(64)
+                                    .into_iter()
+                                    .map(|p| map.screen(view.break_map(p)))
+                                    .collect();
+                                painter.add(egui::Shape::line(
+                                    line,
+                                    egui::Stroke::new(2., ui.visuals().selection.stroke.color),
+                                ));
+                            }
+                        }
+                    }
                     if response.clicked() {
                         activate = Some(id);
                     }
@@ -412,6 +612,9 @@ impl Product {
                     ui.text_edit_singleline(text);
                 });
             }
+            Placement::Measure(measuring) => {
+                ui.label(measuring.prompt());
+            }
             Placement::Select => {}
         }
         if self
@@ -448,6 +651,7 @@ impl Product {
             .min((rect.height() - 26.) / size.y)
             .max(0.01)
             * state.zoom;
+        state.pick_mm = f64::from(7. / scale);
         let page = Rect::from_center_size(rect.center() + state.pan, size * scale);
         let map = Map {
             origin: page.left_bottom(),
@@ -479,6 +683,12 @@ impl Product {
 }
 
 pub(super) fn export(d: &Drawing, path: &Path) -> AppResult<()> {
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("csv"))
+    {
+        return csv(d, path);
+    }
     let opts = match path
         .extension()
         .and_then(|s| s.to_str())
@@ -540,10 +750,12 @@ impl Shell {
                 self.report_result("Redo", result);
             }
             "FusionDrawingExportPDFCommand"
+            | "FusionDrawingExportPartsListCommand"
             | "FusionDrawingExportDXFCommand"
             | "ExportFusionDrawingDocumentCommand"
             | "ExportCommand" => {
                 let ext = match id {
+                    "FusionDrawingExportPartsListCommand" => "csv",
                     "FusionDrawingExportDXFCommand" => "dxf",
                     "ExportFusionDrawingDocumentCommand" => "dwg",
                     _ => "pdf",
@@ -607,6 +819,23 @@ impl Product {
                     return Some(Err(AppError::bad_call("create a base view first")));
                 }
                 self.paper.mode = Placement::Projected;
+            }
+            "FusionDrawingCreatePartsListCommand" | "FusionDrawingPartsListTableCommand" => {
+                return Some(self.edit("Parts list", |d| {
+                    d.add_parts_list(
+                        sheet,
+                        cw_drawing::enums::TableLocationTypes::TopRight,
+                        true,
+                        false,
+                    )
+                    .map(|_| ())
+                }));
+            }
+            _ if measure(id).is_some() => {
+                self.paper.mode = Placement::Measure(Measurement {
+                    kind: measure(id),
+                    ..Default::default()
+                })
             }
             "FusionDrawingMTextCommand" => self.paper.mode = Placement::Text(String::new()),
             "FusionDrawingAutoDimensionCommand" => {
@@ -676,6 +905,23 @@ mod tests {
         let sheet = p.drawing.active_sheet();
         assert!(p.paper.cache.is_some());
         let before = p.drawing.view_count(sheet).unwrap();
+        let view = p.drawing.view_item(sheet, 0).unwrap().unwrap();
+        let edge = p
+            .drawing
+            .view(view)
+            .unwrap()
+            .curves()
+            .iter()
+            .find(|c| c.is_visible())
+            .unwrap();
+        let mid = edge.geometry().point_at(0.5).unwrap();
+        let n = p.drawing.dimension_count(sheet).unwrap();
+        p.command("FusionDrawingSingleDimensionCmd")
+            .unwrap()
+            .unwrap();
+        p.place(mid).unwrap();
+        p.place(Point2::new(mid.x, mid.y + 15.)).unwrap();
+        assert_eq!(p.drawing.dimension_count(sheet).unwrap(), n + 1);
         p.command("FusionDrawingViewBaseCommand").unwrap().unwrap();
         p.place(Point2::new(90., 85.)).unwrap();
         p.command("FusionDrawingViewProjectCommand")
