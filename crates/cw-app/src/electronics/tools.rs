@@ -231,29 +231,48 @@ fn place(file: &mut EagleFile, page: usize, mode: &OptionsBar, at: Point) -> App
         } else {
             xy(Element::new("junction"), at)?
         };
-        let coord = (
-            mm_text_to_units(&fmt(start.0)?),
-            mm_text_to_units(&fmt(start.1)?),
-        );
-        let mut segment = net.elements_mut().find(|e| {
-            e.name == "segment"
-                && e.elements().any(|n| {
-                    let same = |x: &str, y: &str| {
-                        (
-                            n.attr(x).and_then(mm_text_to_units),
-                            n.attr(y).and_then(mm_text_to_units),
-                        ) == coord
-                    };
-                    n.name == "wire" && (same("x1", "y1") || same("x2", "y2"))
-                        || n.name == "junction" && same("x", "y")
-                })
-        });
-        if let Some(s) = segment.take() {
-            add(s, node);
-        } else if tool == Tool::Net {
-            add(net, Element::new("segment").with_child(node));
-        } else {
+        let coordinate = |v: Point| {
+            Ok::<_, AppError>((mm_text_to_units(&fmt(v.0)?), mm_text_to_units(&fmt(v.1)?)))
+        };
+        let endpoints = [coordinate(start)?, coordinate(at)?];
+        let at_point = |s: &Element| {
+            s.elements().any(|n| {
+                let same = |x: &str, y: &str| {
+                    let pair = (
+                        n.attr(x).and_then(mm_text_to_units),
+                        n.attr(y).and_then(mm_text_to_units),
+                    );
+                    endpoints.contains(&pair)
+                };
+                n.name == "wire" && (same("x1", "y1") || same("x2", "y2"))
+                    || n.name == "junction" && same("x", "y")
+            })
+        };
+        let mut hits = net
+            .children
+            .iter()
+            .enumerate()
+            .filter_map(|(index, n)| match n {
+                Node::Element(e) if e.name == "segment" && at_point(e) => Some(index),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if hits.is_empty() && tool == Tool::Port {
             return Err(AppError::bad_call("place the junction at a net endpoint"));
+        }
+        let first = hits
+            .first()
+            .copied()
+            .unwrap_or_else(|| append(net, "segment"));
+        let mut joined = Vec::new();
+        while let Some(index) = hits.pop().filter(|&index| index != first) {
+            if let Node::Element(s) = net.children.remove(index) {
+                joined.extend(s.children);
+            }
+        }
+        if let Node::Element(segment) = &mut net.children[first] {
+            segment.children.extend(joined);
+            add(segment, node);
         }
         return Ok(());
     }
@@ -345,7 +364,22 @@ impl Product {
         }
         let state = mode.clone();
         let sheet = self.sheet;
-        self.edit(state.tool.label(), |doc| place(doc, sheet, &state, snapped))?;
+        let mut contacts = Vec::new();
+        if matches!(state.tool, Tool::Net | Tool::Trace) {
+            self.ui.browser.refresh(&self.file, sheet, self.revision);
+            for point in state.begin.into_iter().chain([snapped]) {
+                if let Some(contact) = self.ui.browser.endpoint(point) {
+                    contacts.push(contact);
+                }
+            }
+        }
+        self.edit(state.tool.label(), |doc| {
+            place(doc, sheet, &state, snapped)?;
+            for contact in contacts {
+                contact.attach(doc, sheet, state.name.trim(), true)?;
+            }
+            Ok(())
+        })?;
         self.ui.params.begin = match state.tool {
             Tool::Line | Tool::Trace | Tool::Net => Some(snapped),
             _ => None,

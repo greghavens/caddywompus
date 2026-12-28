@@ -66,7 +66,8 @@ pub(super) struct Browser {
     open: bool,
 }
 
-struct Anchor {
+#[derive(Clone)]
+pub(super) struct Anchor {
     reference: String,
     terminal: String,
     gate: String,
@@ -326,6 +327,20 @@ impl Browser {
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .ok_or_else(|| AppError::bad_call("select a pad or pin"))?
             .1;
+        nearest.attach(f, index, self.net.trim(), false)
+    }
+    pub(super) fn endpoint(&self, cursor: Point) -> Option<Anchor> {
+        self.contacts.iter().find(|p| p.position == cursor).cloned()
+    }
+}
+impl Anchor {
+    pub(super) fn attach(
+        &self,
+        f: &mut EagleFile,
+        index: usize,
+        name: &str,
+        drawing: bool,
+    ) -> AppResult<String> {
         let board = f.board().is_some();
         let root = super::tools::target(f, index)?;
         let (folder, group, tag, key, pin) = if board {
@@ -335,22 +350,25 @@ impl Browser {
         };
         let tree = super::tools::container(root, folder)?;
         let mut reference = Element::new(tag)
-            .with_attr(key, &nearest.reference)
-            .with_attr(pin, &nearest.terminal);
+            .with_attr(key, &self.reference)
+            .with_attr(pin, &self.terminal);
         if !board {
-            reference = reference.with_attr("gate", &nearest.gate);
+            reference = reference.with_attr("gate", &self.gate);
         }
-        let name = self.net.trim();
+
         for wire in tree.children_named(group) {
             let matches = |r: &Element| {
                 r.name == tag
-                    && r.attr(key) == Some(&nearest.reference)
-                    && r.attr(pin) == Some(&nearest.terminal)
+                    && r.attr(key) == Some(&self.reference)
+                    && r.attr(pin) == Some(&self.terminal)
                     && r.attr("gate") == reference.attr("gate")
             };
             let used = wire
                 .elements()
                 .any(|e| matches(e) || e.name == "segment" && e.elements().any(matches));
+            if used && drawing && wire.attr("name") == Some(name) {
+                return Ok(String::new());
+            }
             if used {
                 return Err(AppError::bad_call(format!(
                     "already connected to {}",
@@ -362,7 +380,7 @@ impl Browser {
         if board {
             wire.children.insert(0, Node::Element(reference));
         } else {
-            let p = nearest.position;
+            let p = self.position;
             let (x, y) = (super::tools::fmt(p.0)?, super::tools::fmt(p.1)?);
             let touches = |node: &Element| {
                 node.elements().any(|w| {
@@ -380,10 +398,7 @@ impl Browser {
                 append(wire, Element::new("segment").with_child(reference));
             }
         }
-        Ok(format!(
-            "{}.{} · {name}",
-            nearest.reference, nearest.terminal
-        ))
+        Ok(format!("{}.{} · {name}", self.reference, self.terminal))
     }
 }
 
@@ -598,13 +613,43 @@ mod tests {
             part.clone_into(&mut bar.reference);
             doc.edit("Place", |f| bar.place(f, 0, at)).unwrap();
             bar.refresh(&doc.file, 0, doc.revision);
-            doc.edit("Join", |f| bar.connect(f, 0, at, 0.1)).unwrap();
         }
         doc.ui.params.name = "OUT".into();
         doc.switch_tool(super::super::tools::Tool::Net);
         doc.put((5.08, 10.16)).unwrap();
         doc.put((25.4, 10.16)).unwrap();
         assert!(doc.history(true));
+        assert!(
+            doc.file
+                .new_board_from_schematic()
+                .unwrap()
+                .board()
+                .unwrap()
+                .path(&["signals", "signal"])
+                .is_none()
+        );
+        assert!(doc.history(false));
+        let sheet = doc.file.pages()[0].element;
+        let net = sheet.path(&["nets", "net"]).unwrap();
+        assert_eq!(net.children_named("segment").count(), 1);
+        assert_eq!(
+            net.child("segment")
+                .unwrap()
+                .children_named("pinref")
+                .count(),
+            2
+        );
+        doc.ui.params.name = "BAD".into();
+        assert!(doc.put((30.48, 10.16)).is_err());
+        assert_eq!(
+            doc.file.pages()[0]
+                .element
+                .child("nets")
+                .unwrap()
+                .children_named("net")
+                .count(),
+            1
+        );
         let projected = doc.file.new_board_from_schematic().unwrap();
         let pads = anchors(&projected, 0).unwrap();
         assert_eq!(pads.len(), 2);
