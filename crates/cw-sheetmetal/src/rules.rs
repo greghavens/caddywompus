@@ -629,6 +629,40 @@ impl RuleLibraryStore {
 }
 
 impl SheetMetalRules {
+    /// Restore a document-owned rule collection without opening a user profile.
+    ///
+    /// # Errors
+    /// Invalid rule data or a library preference inside a design.
+    pub fn restore_design(name: &str, text: &str) -> Result<Self, SheetMetalError> {
+        let (rules, None) = parse_library(text) else {
+            return Err(SheetMetalError::Storage("invalid document rules".into()));
+        };
+        let collection = Self::design(name);
+        collection.shared.borrow_mut().rules = rules;
+        Ok(collection)
+    }
+
+    /// Capture all rule expressions, units, relief settings and unfold methods.
+    ///
+    /// # Errors
+    /// Profile libraries have their own storage. A line break in a field
+    /// cannot be represented in this record format.
+    pub fn design_record(&self) -> Result<String, SheetMetalError> {
+        let shared = self.shared.borrow();
+        if shared.file.is_some()
+            || shared.design_name.is_none()
+            || shared.rules.iter().any(|r| {
+                let data = r.borrow();
+                data.name.is_empty()
+                    || data.name.contains(['\r', '\n'])
+                    || data.values.iter().any(|expr| expr.contains(['\r', '\n']))
+            })
+        {
+            return Err(SheetMetalError::Storage("invalid document rule".into()));
+        }
+        Ok(library_text(&shared))
+    }
+
     /// An empty design collection named `design_name` (the name feeds `parentDesign`).
     #[must_use]
     pub fn design(design_name: &str) -> Self {
@@ -725,6 +759,7 @@ impl SheetMetalRules {
                 return Err(SheetMetalError::BadApi(NAME_TAKEN_MSG));
             }
             let mut copy = source.data.borrow().clone();
+            copy.users.clear();
             copy.name = name.to_owned();
             copy.change_version += 1;
             let data = Rc::new(RefCell::new(copy));
@@ -1325,7 +1360,7 @@ impl SheetMetalRuleValue {
 /// reads true and its `deleteMe` is refused; replacing the rule or dropping the binding
 /// releases it.
 #[derive(Debug, Default)]
-pub(crate) struct RuleBinding {
+pub struct RuleBinding {
     user: Rc<()>,
     rule: Option<SheetMetalRule>,
 }
@@ -1361,7 +1396,7 @@ impl RuleBinding {
     }
 
     /// Binds `rule` in place of the current one.
-    pub(crate) fn set(&mut self, rule: Option<SheetMetalRule>) {
+    pub fn set(&mut self, rule: Option<SheetMetalRule>) {
         if let Some(old) = self.rule.take() {
             old.data
                 .borrow_mut()
@@ -1676,6 +1711,29 @@ mod tests {
         // record-less rule; a record-less rule reads DEFAULT_K_FACTOR (§4.2 getter).
         let detached = SheetMetalRule::fail_safe();
         assert_eq!(detached.k_factor(), DEFAULT_K_FACTOR);
+    }
+
+    #[test]
+    fn document_rules_keep_expressions_and_independent_usage() {
+        let design = SheetMetalRules::design("Panel");
+        let rule = design
+            .add_by_copy(&SheetMetalRules::library().item(0).unwrap(), "Form")
+            .unwrap();
+        rule.bend_radius().set_expression("2 * Thickness").unwrap();
+        let mut user = RuleBinding::default();
+        user.set(Some(rule.clone()));
+        let other = design.add_by_copy(&rule, "Independent").unwrap();
+        assert!(!other.is_used().unwrap());
+        assert!(rule.delete_me().is_err());
+        let saved = design.design_record().unwrap();
+        let reopened = SheetMetalRules::restore_design("New", &saved).unwrap();
+        let first = reopened.item(0).unwrap();
+        assert_eq!(first.parent_design().as_deref(), Some("New"));
+        first.thickness().set_value(0.3).unwrap();
+        assert!((first.bend_radius().value().unwrap() - 0.6).abs() < 1e-8);
+        assert_ne!(first.thickness().value(), rule.thickness().value());
+        first.set_name("bad\nend").unwrap();
+        assert!(reopened.design_record().is_err());
     }
 
     #[test]
