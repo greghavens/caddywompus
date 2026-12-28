@@ -151,6 +151,12 @@ impl Recovery {
         bytes: &[u8],
     ) -> io::Result<()> {
         let archive = self.archive(key).with_extension(extension);
+        // a drawing saved as a template (or back) leaves no backup of its old kind
+        for other in ["f2d", "f2t"] {
+            if extension != other && (extension == "f2d" || extension == "f2t") {
+                let _ = std::fs::remove_file(archive.with_extension(other));
+            }
+        }
         let staged = archive.with_extension("part");
         std::fs::write(&staged, bytes)?;
         std::fs::rename(&staged, &archive)?;
@@ -179,7 +185,7 @@ impl Recovery {
         if self.backed_up.remove(key) {
             let archive = self.archive(key);
             let _ = std::fs::remove_file(archive.with_extension(RECORD_EXT));
-            for ext in ["f2d", "sch", "brd", "lbr"] {
+            for ext in ["f2d", "f2t", "sch", "brd", "lbr"] {
                 let _ = std::fs::remove_file(archive.with_extension(ext));
             }
             let _ = std::fs::remove_file(archive);
@@ -217,7 +223,8 @@ impl Recovery {
             };
             let mut any = false;
             for f in files.filter_map(Result::ok).map(|e| e.path()) {
-                if f.extension().is_none_or(|e| e != "f3d" && e != "f2d")
+                if f.extension()
+                    .is_none_or(|e| e != "f3d" && e != "f2d" && e != "f2t")
                     && crate::electronics::kind(&f).is_none()
                 {
                     continue;
@@ -282,5 +289,35 @@ impl Drop for Recovery {
     fn drop(&mut self) {
         drop(self.lock.take());
         let _ = std::fs::remove_dir_all(&self.session);
+    }
+}
+
+#[cfg(test)]
+mod template_backup_tests {
+    use super::*;
+
+    #[test]
+    fn a_template_keeps_one_backup_of_its_own_kind_and_is_recovered() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rec = Recovery::start(root.path()).unwrap();
+        // a drawing saved as a template: its backup changes kind, leaving one
+        rec.backup_bytes("k", "Format", None, "f2d", b"d").unwrap();
+        rec.backup_bytes("k", "Format", None, "f2t", b"t").unwrap();
+        let archive = rec.archive("k");
+        assert!(archive.with_extension("f2t").is_file());
+        assert!(!archive.with_extension("f2d").exists());
+        // the session ends without a clean exit
+        drop(rec.lock.take());
+        std::mem::forget(rec);
+        let next = Recovery::start(root.path()).unwrap();
+        let found = next.recovered();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].file.extension().unwrap(), "f2t");
+        // discarding removes it
+        let mut next = next;
+        next.backed_up.insert("k".to_owned());
+        next.session = archive.parent().unwrap().to_path_buf();
+        next.discard("k");
+        assert!(!archive.with_extension("f2t").exists());
     }
 }
