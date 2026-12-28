@@ -914,6 +914,20 @@ mod tests {
         assert!(d.execute_export(Some(&o)).unwrap());
         assert_eq!(std::fs::read(dir.join(&generated)).unwrap(), shaded);
         assert_eq!(std::fs::read(dir.join(base)).unwrap(), other);
+        // the image dictionary gives each definition its own key
+        let text = std::fs::read_to_string(&out).unwrap();
+        let dict = &text[text.find("ACAD_IMAGE_DICT").unwrap()..];
+        let dict = &dict[dict.find("AcDbDictionary").unwrap()..];
+        let dict = &dict[..dict.find("IMAGEDEF").unwrap()];
+        let lines: Vec<&str> = dict.lines().map(str::trim).collect();
+        let keys: Vec<&str> = lines
+            .windows(2)
+            .filter(|w| w[0] == "3")
+            .map(|w| w[1])
+            .filter(|k| !matches!(*k, "Model" | "Layout1"))
+            .collect();
+        let stem = std::path::Path::new(base).file_stem().unwrap().to_str().unwrap();
+        assert_eq!(keys, [stem.to_string(), format!("{stem}_1")]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
