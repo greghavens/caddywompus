@@ -118,15 +118,14 @@ fn properties(
             Some(m) => m.effective(registry, source.body),
             None => registry.design_material(source.body),
         };
-        let Some(material) = material else {
+        let Some(kg) = material
+            .map(|m| props.volume * m.density())
+            .filter(|kg| valid_mass(*kg))
+        else {
             // Density cancels in the centroid of one homogeneous solid.
             // Multiple solids require their relative densities.
             return bodies.iter().all(|b| b == source).then_some((0., center));
         };
-        let kg = props.volume * material.density();
-        if !valid_mass(kg) {
-            return None;
-        }
         mass += kg;
         moment += center * kg;
     }

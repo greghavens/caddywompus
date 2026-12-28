@@ -1316,7 +1316,7 @@ fn decode_contacts(
 }
 
 fn decode_point_mass(r: &mut Reader) -> Result<PointMass, SimError> {
-    Ok(PointMass {
+    let mass = PointMass {
         kind: r.enum_value("PointMassTypes", PointMassTypes::from_api)?,
         name: r.str()?,
         suppressed: r.boolean()?,
@@ -1335,7 +1335,15 @@ fn decode_point_mass(r: &mut Reader) -> Result<PointMass, SimError> {
             None
         },
         offset: r.vec3()?,
-    })
+    };
+    // Automatic masses can be pending a measurement on reattachment.
+    // A manual or explicitly overridden mass must already be usable.
+    if (mass.kind == PointMassTypes::ManualPointMassType || mass.is_mass_overridden)
+        && (!mass.mass.is_finite() || mass.mass <= 0.)
+    {
+        return Err(corrupt("invalid explicit point mass"));
+    }
+    Ok(mass)
 }
 
 fn decode_local_mesh_controls(
@@ -2016,6 +2024,11 @@ mod tests {
     #[test]
     fn corrupt_streams_fail_cleanly() {
         let bytes = save(&rich_document());
+        for invalid in [0., -1., f64::NAN, f64::INFINITY] {
+            let mut doc = rich_document();
+            doc.studies[0].point_masses.as_mut().unwrap().items[0].mass = invalid;
+            assert_eq!(load(&save(&doc)).unwrap_err().code(), ErrorCode::Unexpected);
+        }
 
         // Wrong magic.
         let mut bad = bytes.clone();

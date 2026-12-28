@@ -2692,6 +2692,13 @@ mod tests {
         let (node, kg) = b.case.masses[0];
         assert_eq!(kg, 5.);
         assert!((b.nodes[node][0] - 7.).abs() < 1e-10);
+        let mut incomplete = steel();
+        incomplete.density = 0.;
+        assert!(sims.registry_mut().set_design_material(source, incomplete));
+        let model = build_model(sims.study_at(pos), sims.registry()).unwrap();
+        let (kg, at) = model.automatic_masses[&0];
+        assert_eq!(kg, 5.);
+        assert!((at[0] - 7.).abs() < 1e-10);
         // The centroid of several bodies is underdetermined without
         // their relative densities, even when their total mass is known.
         let second = sims
