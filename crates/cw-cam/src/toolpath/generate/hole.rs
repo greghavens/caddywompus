@@ -61,6 +61,9 @@ pub(super) fn mill(i: &GenerationInput) -> Result<Toolpath, Error> {
         "thread" => kind::THREAD_MILLING,
         _ => return Err(Error::InvalidParameter("strategy")),
     };
+    if !i.plunge_feed.is_finite() || i.plunge_feed <= 0. {
+        return Err(Error::InvalidParameter("tool_feedPlunge"));
+    }
     if !i.stock_to_leave.is_finite() {
         return Err(Error::InvalidParameter("stockToLeave"));
     }
@@ -75,11 +78,11 @@ pub(super) fn mill(i: &GenerationInput) -> Result<Toolpath, Error> {
     for c in &i.contours {
         let ([x, y], radius) = circle(c).ok_or(Error::NoGeometry)?;
         let diameter = 2. * (radius - i.stock_to_leave);
-        if diameter - i.tool_diameter <= 1e-7 {
+        if !diameter.is_finite() || diameter - i.tool_diameter <= 1e-7 {
             return Err(Error::EmptyToolpath);
         }
         if kind == kind::CIRCULAR_POCKET_MILLING
-            && (diameter - i.tool_diameter) / i.stepover
+            && (2. + (diameter - i.tool_diameter) / i.stepover)
                 * ((i.top_height - i.bottom_height) / i.stepdown).ceil()
                 > 1_000_000.
         {

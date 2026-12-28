@@ -130,7 +130,13 @@ fn validate(i: &GenerationInput) -> Result<(), GenerationError> {
         return Err(GenerationError::InvalidParameter("stepover"));
     }
     if !i.stepdown.is_finite() || i.stepdown <= 0.0 {
-        return Err(GenerationError::InvalidParameter("maximumStepdown"));
+        return Err(GenerationError::InvalidParameter(
+            if i.strategy.name == "thread" {
+                "threadPitch"
+            } else {
+                "maximumStepdown"
+            },
+        ));
     }
     if !i.top_height.is_finite() || !i.bottom_height.is_finite() || i.bottom_height > i.top_height {
         return Err(GenerationError::InvalidParameter("bottomHeight"));

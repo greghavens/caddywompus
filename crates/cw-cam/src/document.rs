@@ -2785,6 +2785,7 @@ mod tests {
             .set_input_geometry(vec![edge])
             .unwrap();
         let id = doc.add_operation(setup, input, &model).unwrap();
+        // The milling setup has 1 mm of top stock above the 20 mm part.
         let mut mill = Tool::new("thread-mill", ToolType::ThreadMill);
         mill.geometry.cutter_diameter = 0.8;
         mill.geometry.thread_pitch = 0.125;
@@ -2810,7 +2811,7 @@ mod tests {
                 }
                 from = m.target;
             }
-            assert!((depth - 2.6).abs() < 1e-9);
+            assert!((depth - 2.1).abs() < 1e-9);
         }
     }
 
