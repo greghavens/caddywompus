@@ -829,7 +829,18 @@ impl Study {
             return Err(bad_api("this study type has no point masses"));
         };
         point_masses.add(Some(input), registry, &mut self.load_cases)?;
+        if let Some(m) = point_masses.items_mut().last_mut() {
+            m.refresh_with_materials(registry, Some(&self.material_assignments));
+        }
         Ok(())
+    }
+
+    pub(crate) fn refresh_point_masses(&mut self, registry: &EntityRegistry) {
+        if let Some(masses) = self.point_masses.as_mut() {
+            for m in masses.items_mut() {
+                m.refresh_with_materials(registry, Some(&self.material_assignments));
+            }
+        }
     }
 
     /// `localMeshControls` (§5.1): always non-null; creating local mesh

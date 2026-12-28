@@ -510,6 +510,19 @@ pub struct MaterialAssignments {
 }
 
 impl MaterialAssignments {
+    /// The same density and properties apply to solids and their automatic masses.
+    pub(crate) fn effective<'a>(
+        &'a self,
+        registry: &'a EntityRegistry,
+        body: u32,
+    ) -> Option<&'a Material> {
+        self.items
+            .iter()
+            .find(|a| a.body == body && !a.deleted)
+            .and_then(|a| a.override_material.as_ref())
+            .or_else(|| registry.design_material(body))
+    }
+
     /// A collection for a `study_type` study, seeded with one entry per alive
     /// body of `registry` (§13: "a new study has one entry per body").
     #[must_use]

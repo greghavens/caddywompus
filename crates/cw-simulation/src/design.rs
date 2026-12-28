@@ -186,11 +186,7 @@ impl Simulations {
         for s in &mut self.studies {
             if !s.is_deleted() {
                 s.material_assignments_mut().sync(&self.registry);
-                if let Some(masses) = s.point_masses_mut() {
-                    for mass in masses.items_mut() {
-                        mass.refresh(&self.registry);
-                    }
-                }
+                s.refresh_point_masses(&self.registry);
                 if changed {
                     invalidate(s);
                 }
@@ -315,6 +311,7 @@ impl Simulations {
         let result = edit(&mut settings, &mut materials, registry)?;
         study.commit_settings(&settings)?;
         *study.material_assignments_mut() = materials;
+        study.refresh_point_masses(registry);
         invalidate(study);
         Ok(result)
     }
@@ -391,6 +388,7 @@ impl Simulations {
             .study_context(id)
             .ok_or_else(|| bad("select a study"))?;
         let result = change(study, registry)?;
+        study.refresh_point_masses(registry);
         invalidate(study);
         Ok(result)
     }

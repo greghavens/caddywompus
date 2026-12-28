@@ -33,6 +33,7 @@ use crate::constraints::OwnerId;
 use crate::enums::{HealthStatuses, LoadTypes, PointMassPositionTypes, PointMassTypes, StudyTypes};
 use crate::error::{ErrorCode, SimError};
 use crate::loadcase::LoadCases;
+use crate::materials::MaterialAssignments;
 use crate::reference::{EntityKind, EntityRef, EntityRegistry, object_health};
 
 /// Builds a code-3 (bad API call) error.
@@ -90,42 +91,66 @@ pub struct PointMassInput {
     offset: Vector3,
 }
 
-fn properties(bodies: &[EntityRef], registry: &EntityRegistry) -> (f64, Vector3) {
+// A known center with unknown mass is distinct from a missing center.
+// An explicit mass can replace the first value, never the second.
+fn properties(
+    bodies: &[EntityRef],
+    registry: &EntityRegistry,
+    materials: Option<&MaterialAssignments>,
+) -> Option<(f64, Vector3)> {
     let mut seen = std::collections::BTreeSet::new();
     let mut mass = 0.;
     let mut moment = Vector3::ZERO;
     for source in bodies {
+        if source.kind != EntityKind::Body || !registry.contains(source) {
+            return None;
+        }
         if !seen.insert(source.body) {
             continue;
         }
-        let (Some(geometry), Some(material)) = (
-            registry.geometry(source.body),
-            registry.design_material(source.body),
-        ) else {
-            return (0., Vector3::ZERO);
+        let geometry = registry.geometry(source.body)?;
+        let props = geometry.brep.mass_properties(1e-6).ok()?;
+        let center = props.centroid - Point3::ORIGIN;
+        if !finite_vector(center) || !valid_mass(props.volume) {
+            return None;
+        }
+        let material = match materials {
+            Some(m) => m.effective(registry, source.body),
+            None => registry.design_material(source.body),
         };
-        let Ok(props) = geometry.brep.mass_properties(1e-6) else {
-            return (0., Vector3::ZERO);
+        let Some(material) = material else {
+            // Density cancels in the centroid of one homogeneous solid.
+            // Multiple solids require their relative densities.
+            return bodies.iter().all(|b| b == source).then_some((0., center));
         };
         let kg = props.volume * material.density();
         if !valid_mass(kg) {
-            return (0., Vector3::ZERO);
+            return None;
         }
         mass += kg;
-        moment += (props.centroid - Point3::ORIGIN) * kg;
+        moment += center * kg;
     }
-    if valid_mass(mass) {
-        (mass, moment * (1. / mass))
-    } else {
-        (0., Vector3::ZERO)
+    if !valid_mass(mass) {
+        return None;
     }
+    let center = moment * (1. / mass);
+    finite_vector(center).then_some((mass, center))
 }
 
 impl PointMassInput {
     /// Update the inferred mass after selecting a different set of sources.
     pub fn measure(&mut self, registry: &EntityRegistry) {
+        self.measure_with_materials(registry, None);
+    }
+
+    /// Measure a draft against its owner's current study overrides.
+    pub fn measure_with_materials(
+        &mut self,
+        registry: &EntityRegistry,
+        materials: Option<&MaterialAssignments>,
+    ) {
         if self.kind == PointMassTypes::AutomaticPointMassType && !self.is_mass_overridden {
-            self.mass = properties(&self.bodies, registry).0;
+            self.mass = properties(&self.bodies, registry, materials).map_or(0., |v| v.0);
             self.has_mass = valid_mass(self.mass);
         }
     }
@@ -293,7 +318,7 @@ pub struct PointMass {
     /// auto-calculated mass.
     pub(crate) mass: f64,
     /// Derived from the attached design and rebuilt on document attachment.
-    pub(crate) computed: (f64, Vector3),
+    pub(crate) computed: Option<(f64, Vector3)>,
     pub(crate) is_mass_overridden: bool,
     pub(crate) hide_source_bodies: bool,
     // Manual members.
@@ -429,15 +454,19 @@ impl PointMass {
         &self.bodies
     }
 
-    /// `bodies` set; no validation beyond the deleted object is documented
-    /// (the source-kind and ownership rules are `add` rules).
+    /// Replace the automatic source list. Only whole bodies can supply mass.
     pub fn set_bodies(&mut self, bodies: Vec<EntityRef>) -> Result<bool, SimError> {
         self.not_deleted()?;
+        if self.kind != PointMassTypes::AutomaticPointMassType
+            || bodies.iter().any(|b| *b != EntityRef::body(b.body))
+        {
+            return Err(bad_api("automatic point mass sources must be bodies"));
+        }
         let attachments = self.attachments().to_vec();
         self.entities = bodies.clone();
         self.entities.extend(attachments);
         self.bodies = bodies;
-        self.computed = (0., Vector3::ZERO);
+        self.computed = None;
         if !self.is_mass_overridden {
             self.mass = 0.;
         }
@@ -468,7 +497,32 @@ impl PointMass {
     /// Center of gravity of the source solids in model coordinates (cm).
     #[must_use]
     pub const fn location(&self) -> Vector3 {
-        self.computed.1
+        match self.computed {
+            Some((_, position)) => position,
+            None => Vector3::ZERO,
+        }
+    }
+
+    /// The measured location, absent if the sources cannot determine a centroid.
+    #[must_use]
+    pub fn measured_location(&self) -> Option<Vector3> {
+        self.computed.map(|v| v.1)
+    }
+
+    /// Re-evaluate at mesh construction so direct edits of study materials
+    /// cannot leave the solver with an obsolete mass or center of gravity.
+    pub(crate) fn solve_properties(
+        &self,
+        registry: &EntityRegistry,
+        materials: &MaterialAssignments,
+    ) -> Option<(f64, Vector3)> {
+        let (kg, at) = properties(&self.bodies, registry, Some(materials))?;
+        let kg = if self.is_mass_overridden {
+            self.mass
+        } else {
+            kg
+        };
+        valid_mass(kg).then_some((kg, at))
     }
 
     /// Geometry receiving the mass, excluding its source solids.
@@ -481,10 +535,18 @@ impl PointMass {
 
     /// Rebuild derived values when design geometry or material changes.
     pub fn refresh(&mut self, registry: &EntityRegistry) {
+        self.refresh_with_materials(registry, None);
+    }
+
+    pub(crate) fn refresh_with_materials(
+        &mut self,
+        registry: &EntityRegistry,
+        materials: Option<&MaterialAssignments>,
+    ) {
         if self.kind == PointMassTypes::AutomaticPointMassType && !self.deleted {
-            self.computed = properties(&self.bodies, registry);
+            self.computed = properties(&self.bodies, registry, materials);
             if !self.is_mass_overridden {
-                self.mass = self.computed.0;
+                self.mass = self.computed.map_or(0., |v| v.0);
             }
         }
     }
@@ -509,7 +571,7 @@ impl PointMass {
             return Ok(true);
         }
         // Restoring the auto-calculated mass.
-        self.mass = self.computed.0;
+        self.mass = self.computed.map_or(0., |v| v.0);
         self.is_mass_overridden = false;
         Ok(true)
     }
@@ -819,7 +881,7 @@ impl PointMasses {
         registry: &EntityRegistry,
     ) -> Result<(), SimError> {
         for e in entities {
-            if registry.model_of(e.body) != Some(self.model) {
+            if !registry.contains(e) || registry.model_of(e.body) != Some(self.model) {
                 return Err(bad_api(
                     "an entity does not belong to this simulation model",
                 ));
@@ -882,11 +944,11 @@ impl PointMasses {
                 "an overridden mass must be set, finite and greater than zero",
             ));
         }
-        let computed = properties(input.bodies(), registry);
+        let computed = properties(input.bodies(), registry, None);
         let mass = if input.is_mass_overridden() {
             input.mass()
         } else {
-            computed.0
+            computed.map_or(0., |v| v.0)
         };
         let mut entities = input.bodies().to_vec();
         entities.extend_from_slice(input.entities());
@@ -976,7 +1038,7 @@ impl PointMasses {
             entities: input.entities().to_vec(),
             bodies: Vec::new(),
             mass: input.mass(),
-            computed: (0., Vector3::ZERO),
+            computed: None,
             is_mass_overridden: false,
             hide_source_bodies: false,
             position_type: input.position_type(),

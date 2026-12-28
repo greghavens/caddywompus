@@ -79,8 +79,8 @@ use crate::document::Simulations;
 use crate::enums::{
     AngularGlobalDirectionModes, BoltPreloadTypes, ConnectorTypes, ConstraintTypes, ContactTypes,
     ElementOrderTypes, ElementSizeDeterminationTypes, HealthStatuses, LoadTypes,
-    LocalMeshSizeTypes, PointMassPositionTypes, RigidConnectorTypes, SafetyFactorTypes,
-    SolveDetailsMessageSeverities, StudyTypes, VectorDefinitionTypes,
+    LocalMeshSizeTypes, PointMassPositionTypes, PointMassTypes, RigidConnectorTypes,
+    SafetyFactorTypes, SolveDetailsMessageSeverities, StudyTypes, VectorDefinitionTypes,
 };
 use crate::fem::{self, BeamSection, Elastic, StaticCase, TetMesh};
 use crate::loadcase::LoadCase;
@@ -669,6 +669,8 @@ struct Part {
 
 /// The meshed bodies of a study.
 struct Model {
+    /// Measured once alongside the mesh and shared by the load cases.
+    automatic_masses: BTreeMap<usize, (f64, [f64; 3])>,
     /// All bodies' elements in one mesh, with global node indices.
     mesh: TetMesh,
     /// The mesh nodes (the solve appends coupling nodes after them).
@@ -692,22 +694,6 @@ impl Model {
     }
 }
 
-/// The material a body solves with: the study override, else the design
-/// material.
-fn body_material<'a>(
-    study: &'a Study,
-    registry: &'a EntityRegistry,
-    body: u32,
-) -> Option<&'a Material> {
-    study
-        .material_assignments()
-        .items()
-        .iter()
-        .find(|a| a.body == body && !a.deleted)
-        .and_then(|a| a.override_material.as_ref())
-        .or_else(|| registry.design_material(body))
-}
-
 /// The strength the safety factor of `body` divides by.
 fn body_strength(study: &Study, material: &Material, body: u32) -> f64 {
     let kind = study
@@ -729,13 +715,31 @@ fn body_strength(study: &Study, material: &Material, body: u32) -> f64 {
 fn build_model(study: &Study, registry: &EntityRegistry) -> Result<Model, String> {
     // An automatic point mass replaces its source solids. Only the selected
     // attachment geometry participates in the distributed coupling.
-    let sources: BTreeSet<_> = study
-        .point_masses()
-        .into_iter()
-        .flat_map(|p| p.items())
-        .filter(|m| m.is_valid() && !m.is_suppressed() && m.mass().is_ok_and(|kg| kg > 0.))
-        .flat_map(|m| m.bodies().iter().map(|e| e.body))
-        .collect();
+    let mut sources = BTreeSet::new();
+    let mut automatic_masses = BTreeMap::new();
+    if let Some(masses) = study.point_masses() {
+        for (slot, pm) in masses.items().iter().enumerate() {
+            if !pm.is_valid()
+                || pm.is_suppressed()
+                || pm.kind != PointMassTypes::AutomaticPointMassType
+            {
+                continue;
+            }
+            if !pm.attachments().iter().any(|e| registry.contains(e)) {
+                return Err(format!(
+                    "point mass {} has no remaining attachment",
+                    pm.name
+                ));
+            }
+            let (kg, at) = pm
+                .solve_properties(registry, study.material_assignments())
+                .ok_or_else(|| {
+                    format!("cannot determine mass or center of gravity for {}", pm.name)
+                })?;
+            sources.extend(pm.bodies().iter().map(|b| b.body));
+            automatic_masses.insert(slot, (kg, vec3(at)));
+        }
+    }
     let bodies: Vec<u32> = registry
         .bodies()
         .filter(|&b| {
@@ -816,7 +820,9 @@ fn build_model(study: &Study, registry: &EntityRegistry) -> Result<Model, String
     let mut expansion = Vec::new();
     let mut capacity = Vec::new();
     for &body in &bodies {
-        let material = body_material(study, registry, body)
+        let material = study
+            .material_assignments()
+            .effective(registry, body)
             .ok_or_else(|| format!("body {body} has no material"))?;
         if !material.is_valid_for_simulation() {
             return Err(format!(
@@ -923,6 +929,7 @@ fn build_model(study: &Study, registry: &EntityRegistry) -> Result<Model, String
     }
     let node_count = mesh.nodes.len();
     Ok(Model {
+        automatic_masses,
         mesh,
         node_count,
         parts,
@@ -1757,8 +1764,8 @@ fn apply_point_masses(
     let Some(masses) = study.point_masses() else {
         return Ok(());
     };
-    for pm in masses.items() {
-        if pm.deleted || pm.suppressed || !pm.is_valid() || pm.mass <= 0.0 {
+    for (slot, pm) in masses.items().iter().enumerate() {
+        if pm.deleted || pm.suppressed {
             continue;
         }
         let entities: Vec<EntityRef> = pm
@@ -1778,14 +1785,17 @@ fn apply_point_masses(
             (PointMassPositionTypes::AbsolutePointMassPositionType, _) => [0.0; 3],
             _ => centroid(b.model, &targets),
         };
-        let at = if pm.bodies().is_empty() {
-            add(base, vec3(pm.offset))
+        let (kg, at) = if pm.kind == PointMassTypes::AutomaticPointMassType {
+            *b.model
+                .automatic_masses
+                .get(&slot)
+                .ok_or("missing automatic point mass properties")?
         } else {
-            vec3(pm.location())
+            (pm.mass, add(base, vec3(pm.offset)))
         };
         let (m, _) = b.couple(&targets, at, false);
-        b.case.masses.push((m, pm.mass));
-        b.force(m, scale(acceleration, pm.mass));
+        b.case.masses.push((m, kg));
+        b.force(m, scale(acceleration, kg));
     }
     Ok(())
 }
