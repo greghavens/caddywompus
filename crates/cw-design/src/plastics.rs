@@ -421,7 +421,7 @@ impl Design {
         let sketch = self.section_sketch(owner)?;
         let bodies = participants
             .iter()
-            .map(|&i| self.plastic_target(i))
+            .map(|&i| self.local_body(i))
             .collect::<DesignResult<Vec<_>>>()?;
         if bodies
             .iter()
@@ -705,15 +705,6 @@ impl Design {
             .ok_or_else(|| DesignError::bad_call("missing sketch point"))?;
         Ok(locations)
     }
-    fn plastic_target(&self, body: usize) -> DesignResult<usize> {
-        let slot = self.local_body(body)?;
-        if self.solid_body_components()[body] != self.active_component() {
-            return Err(DesignError::bad_call(
-                "select a body in the active component",
-            ));
-        }
-        Ok(slot)
-    }
     fn plastic_values(&self, fields: &[&str], values: &[&str]) -> DesignResult<Vec<(String, f64)>> {
         fields
             .iter()
@@ -741,7 +732,7 @@ impl Design {
         api(|| {
             self.timeline_check()?;
             let sketch = self.section_sketch(owner)?;
-            let body = self.plastic_target(target)?;
+            let body = self.local_body(target)?;
             let source = self.sketch_shapes(owner)?;
             let region = source
                 .profiles
@@ -796,7 +787,7 @@ impl Design {
     ) -> DesignResult<EntryKey> {
         api(|| {
             self.timeline_check()?;
-            let body = self.plastic_target(target)?;
+            let body = self.local_body(target)?;
             let path = chain
                 .iter()
                 .map(|&(key, i)| Ok((self.section_sketch(key)?, i)))
@@ -1054,7 +1045,7 @@ impl Design {
         api(|| {
             self.timeline_check()?;
             let sketch = self.section_sketch(owner)?;
-            let body = self.plastic_target(target)?;
+            let body = self.local_body(target)?;
             let roles = style.roles();
             if expressions.len() != roles.len() {
                 return Err(DesignError::bad_call("incomplete snap fit dimensions"));

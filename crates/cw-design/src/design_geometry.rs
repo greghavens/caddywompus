@@ -638,11 +638,6 @@ impl Design {
                 }
                 let mut which = Vec::new();
                 for &(body, edge) in &group.slots {
-                    if owners.get(body) != Some(&self.active_component()) {
-                        return Err(DesignError::bad_call(
-                            "a selected body does not belong to the active component",
-                        ));
-                    }
                     which.push((self.local_body(body)?, edge));
                 }
                 groups_in.push(which);
@@ -728,13 +723,6 @@ impl Design {
         api(|| {
             self.timeline_check()?;
             let local = self.local_body(body)?;
-            let idx = self.active_component();
-            if self.solid_body_components()[body] != idx {
-                return Err(DesignError::bad_call(
-                    "the shell must be created in the solid's component",
-                ));
-            }
-
             let a = self.evaluate_expression(inside, "cm")?;
             let b = self.evaluate_expression(outside, "cm")?;
             if openings
@@ -860,12 +848,11 @@ impl Design {
         api(|| {
             self.timeline_check()?;
             let bodies = self.local_bodies(selected)?;
-            if self.solid_body_components()[selected[0]] != self.active_component()
-                || bodies
-                    .iter()
-                    .collect::<std::collections::BTreeSet<_>>()
-                    .len()
-                    != bodies.len()
+            if bodies
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                != bodies.len()
             {
                 return Err(DesignError::bad_call(
                     "select distinct bodies of the active component",
@@ -1064,9 +1051,8 @@ impl Design {
         normal: [f64; 3],
     ) -> DesignResult<Vec<usize>> {
         let slots = self.local_bodies(selected)?;
-        let (bodies, owners) = self.built_bodies();
-        if owners[selected[0]] != self.state.active_component()
-            || !origin.iter().chain(&normal).all(|x| x.is_finite())
+        let bodies = self.solid_bodies();
+        if !origin.iter().chain(&normal).all(|x| x.is_finite())
             || !exceeds(normal.iter().map(|c| c * c).sum::<f64>(), 1e-24)
         {
             return Err(DesignError::bad_call(
@@ -1499,35 +1485,25 @@ impl Design {
         })
     }
 
-    /// The body's index among its component's bodies, after checking it exists.
+    /// Resolve a selection to the slot the feature will replay in its component.
     pub(crate) fn local_body(&self, body: usize) -> DesignResult<usize> {
         let (_, owners) = self.built_bodies();
         let component = *owners
             .get(body)
             .ok_or_else(|| DesignError::bad_call("the body does not exist"))?;
+        if component != self.state.active_component() {
+            return Err(DesignError::bad_call(
+                "a selected body does not belong to the active component",
+            ));
+        }
         Ok(owners[..body].iter().filter(|c| **c == component).count())
     }
 
-    /// The local indexes of bodies of one component.
     fn local_bodies(&self, bodies: &[usize]) -> DesignResult<Vec<usize>> {
         if bodies.is_empty() {
             return Err(DesignError::bad_call("no bodies"));
         }
-        let (_, owners) = self.built_bodies();
-        let first = *owners
-            .get(bodies[0])
-            .ok_or_else(|| DesignError::bad_call("the body does not exist"))?;
-        bodies
-            .iter()
-            .map(|b| {
-                if owners.get(*b) != Some(&first) {
-                    return Err(DesignError::bad_call(
-                        "the bodies must belong to one component",
-                    ));
-                }
-                self.local_body(*b)
-            })
-            .collect()
+        bodies.iter().map(|&b| self.local_body(b)).collect()
     }
 
     /// Adds a shell of a body: the faces at the open points removed and the walls
@@ -2709,6 +2685,50 @@ mod imported_body_tests {
                 .iter()
                 .all(|b| (b.volume(1e-7).unwrap() - 12.).abs() < 1e-6)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn inactive_bodies_cannot_alias_active_component_slots() -> DesignResult<()> {
+        let mut d = Design::new_parametric();
+        let root = d.root_component_key();
+        let add_box = |d: &mut Design| {
+            d.add_primitive(
+                PrimitiveShape::Box,
+                SketchPlane::XY,
+                &["2 cm", "2 cm", "3 cm"],
+                3,
+            )
+        };
+        add_box(&mut d)?;
+        let child = d.add_new_component(root, crate::types::translation(0., 0., 0.))?;
+        d.activate_occurrence(child)?;
+        add_box(&mut d)?;
+        d.activate_root_component()?;
+        let target = d
+            .solid_body_components()
+            .iter()
+            .position(|c| *c != root)
+            .unwrap();
+        let history = d.history().len();
+        let matrix = crate::types::translation(1., 0., 0.);
+        assert!(d.add_move_bodies(&[target], matrix, true).is_err());
+        assert!(
+            d.translate_bodies(&[target], ["1 cm", "0 cm", "0 cm"], false)
+                .is_err()
+        );
+        let axis = RevolveAxisInput::Fixed([0.; 3], [0., 0., 1.]);
+        assert!(d.move_on_axis(&[target], axis, "30 deg", true).is_err());
+        assert!(d.add_scale_bodies(&[target], [0.; 3], "2").is_err());
+        assert!(d.add_shell(target, &[], "1 mm").is_err());
+        assert!(d.add_remove_bodies(&[target]).is_err());
+        assert_eq!(d.history().len(), history);
+        d.activate_occurrence(child)?;
+        d.add_scale_bodies(&[target], [0.; 3], "2")?;
+        for (i, body) in d.solid_bodies().iter().enumerate() {
+            let expected = if i == target { 96. } else { 12. };
+            assert!((body.volume(1e-6).unwrap() - expected).abs() < 1e-6);
+        }
         Ok(())
     }
 
