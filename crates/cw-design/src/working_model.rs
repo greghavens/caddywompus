@@ -597,7 +597,7 @@ mod tests {
     fn direct_source_shapes_keep_their_keys_when_a_local_cage_is_added() -> DesignResult<()> {
         use cw_math::{Point3, Vector3};
         let add_box = |d: &mut Design, width: f64| -> DesignResult<()> {
-            let owner = d.root_component_key();
+            let owner = d.active_component();
             let mut nets = d.component_forms(owner)?;
             let input = nets
                 .create_box_input(
@@ -636,6 +636,35 @@ mod tests {
         assert_eq!(model.solid_body_keys().len(), 2);
         assert!(model.undo()?);
         check(&model);
+
+        // Releasing a derived component must release its baked slots too.
+        let mut assembly = Design::new_direct();
+        let root = assembly.root_component_key();
+        let child = assembly.add_new_component(root, IDENTITY)?;
+        assembly.activate_occurrence(child)?;
+        add_box(&mut assembly, 1.)?;
+        assembly.activate_root_component()?;
+        for keep_root in [false, true] {
+            if keep_root {
+                add_box(&mut assembly, 2.)?;
+            }
+            let mut derived = assembly.create_working_model(root)?;
+            let owner = derived.root_component_key();
+            let occurrence = derived.component_occurrences(owner)?[0];
+            derived.delete_occurrence(occurrence)?;
+            derived.set_design_type(crate::DesignType::Parametric)?;
+            assert_eq!(
+                derived.component_bodies(owner)?.len(),
+                usize::from(keep_root)
+            );
+            assert_eq!(
+                derived.component_entries(owner)?.len(),
+                usize::from(keep_root)
+            );
+            assert!(derived.undo()?);
+            assert!(derived.undo()?);
+            assert_eq!(derived.solid_bodies().len(), 1 + usize::from(keep_root));
+        }
         Ok(())
     }
 

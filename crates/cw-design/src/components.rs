@@ -687,7 +687,18 @@ impl State {
         for h in held {
             self.remove_occurrence(h, events)?;
         }
-        self.direct_bodies.retain(|b| b.component != component);
+        self.direct_bodies.retain(|b| {
+            if b.component != component {
+                return true;
+            }
+            let key = (b.source, b.ordinal);
+            if self.frozen.remove(&key).is_some() {
+                self.baked_bodies = self.baked_bodies.saturating_sub(1);
+            }
+            self.frozen_forms.remove(&key);
+            self.body_bulbs.remove(&key);
+            false
+        });
         self.fixed_bodies.retain(|b| b.component != component);
         self.derived_bodies.retain(|b| b.component != component);
         self.derived_solids.remove(&component);
