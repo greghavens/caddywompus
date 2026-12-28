@@ -318,7 +318,7 @@ impl Drawing {
     }
 
     /// Sets a view's scale as the view editor does. A value within 1e-6 of the current scale
-    /// from the same named scale changes nothing (a view taking its parent's scale counts as
+    /// from the same named scale changes nothing (0, Automatic, only on an automatic view) (a view taking its parent's scale counts as
     /// -1, with the named scale its parent's resolved to when it began taking it). A value
     /// of 0 or more becomes the view's own scale, from `named`; a
     /// negative (or NaN) value makes a view with a parent take its parent's scale. Returns
@@ -335,8 +335,16 @@ impl Drawing {
             let v = self.view(id)?;
             (v.effective_scale(), v.scale_id())
         };
-        let d = current - value;
-        if d < 1e-6 && -1e-6 < d && current_id == named {
+        // Automatic (0, offered on a template's base view) is a setting, not a value: it is
+        // unchanged only on a view already automatic, never because a preview's scale lies
+        // near 0
+        let unchanged = if value == 0.0 {
+            self.view(id)?.scale_setting() <= 0.0 && !inherits(self, id)?
+        } else {
+            let d = current - value;
+            d < 1e-6 && -1e-6 < d
+        };
+        if unchanged && current_id == named {
             return Ok(false);
         }
         let named = named.filter(|i| usize::from(*i) < self.view_scales().len());
