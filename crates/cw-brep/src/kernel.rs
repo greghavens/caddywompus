@@ -2834,8 +2834,23 @@ fn drill_difference(target: &BRepBody, tool: &BRepBody) -> Option<crate::prism::
     if !clearance.is_finite() {
         return Some(cut);
     }
-    if height >= clearance - KERNEL_POINT_TOL {
-        return None;
+    if height > clearance + KERNEL_POINT_TOL {
+        // The point breaks out of the far plane before the full-diameter
+        // shoulder reaches it. Resolve the exit using the pilot cylinder and
+        // trim back its last circular rim to the cone's intersection.
+        let through = build_cylinder_or_cone(top, radius, apex, radius).ok()?;
+        cut = crate::prism::boolean(target, &through, crate::prism::Op::Subtract).ok()?;
+        let exit = shoulder + drill * clearance;
+        let opening = radius * (1. - clearance / height);
+        taper_cut(
+            &mut cut,
+            exit,
+            -drill,
+            radius,
+            opening,
+            2. * radius.atan2(height),
+        )?;
+        return Some(cut);
     }
     let side = Cone::create(shoulder, drill, radius, -radius.atan2(height)).ok()?;
     add_drill_point(&mut cut, shoulder, radius, apex, side)?;
@@ -2901,7 +2916,7 @@ fn profile_drill_wall(stock: &mut BRepBody, slot: usize, tool: &BRepBody) -> Opt
     let Surface::Cone(ref surface) = cap.surface else {
         return None;
     };
-    let cone = surface.clone();
+    let cone = *surface;
     let [a, b] = *cap.loops.as_slice() else {
         return None;
     };
@@ -3008,7 +3023,7 @@ fn next_drill(target: &BRepBody, tool: &BRepBody) -> Option<crate::prism::Outcom
             cone,
         } = e
         {
-            add_drill_point(&mut cut, *shoulder, *radius, *apex, cone.clone())?;
+            add_drill_point(&mut cut, *shoulder, *radius, *apex, *cone)?;
         }
     }
     for e in ends {
@@ -3020,20 +3035,32 @@ fn next_drill(target: &BRepBody, tool: &BRepBody) -> Option<crate::prism::Outcom
             angle,
         } = e
         {
-            let mut body = BRepBody::from_built_topology(cut.topology);
-            for id in cut.reversed {
-                body.mark_param_reversed(id);
-            }
-            let shaped = body.countersink(entry, direction, shaft, mouth, angle)?;
-            cut.reversed = shaped
-                .faces()
-                .into_iter()
-                .filter(|&id| shaped.is_param_reversed(id))
-                .collect();
-            cut.topology = shaped.topology().clone();
+            taper_cut(&mut cut, entry, direction, shaft, mouth, angle)?;
         }
     }
     Some(cut)
+}
+
+fn taper_cut(
+    cut: &mut crate::prism::Outcome,
+    entry: Point3,
+    direction: Vector3,
+    shaft: f64,
+    mouth: f64,
+    angle: f64,
+) -> Option<()> {
+    let mut body = BRepBody::from_built_topology(std::mem::take(&mut cut.topology));
+    for &face in &cut.reversed {
+        body.mark_param_reversed(face);
+    }
+    let result = body.taper_bore(entry, direction, shaft, mouth, angle)?;
+    cut.reversed = result
+        .faces()
+        .into_iter()
+        .filter(|&id| result.is_param_reversed(id))
+        .collect();
+    cut.topology = result.topology().clone();
+    Some(())
 }
 
 /// The engine for an operand pair: the prism engine when a face is a cylinder and both

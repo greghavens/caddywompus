@@ -18,7 +18,23 @@ impl BRepBody {
         outer_radius: f64,
         angle: f64,
     ) -> Option<Self> {
-        if !((outer_radius - bore_radius) > KERNEL_POINT_TOL
+        if outer_radius <= bore_radius {
+            return None;
+        }
+        self.taper_bore(entry, direction, bore_radius, outer_radius, angle)
+    }
+
+    /// Also allow a narrowing opening where the drill point breaks out.
+    pub(crate) fn taper_bore(
+        &self,
+        entry: Point3,
+        direction: Vector3,
+        bore_radius: f64,
+        outer_radius: f64,
+        angle: f64,
+    ) -> Option<Self> {
+        if !((outer_radius - bore_radius).abs() > KERNEL_POINT_TOL
+            && outer_radius > KERNEL_POINT_TOL
             && bore_radius > KERNEL_POINT_TOL
             && angle > KERNEL_POINT_TOL
             && angle < std::f64::consts::PI)
@@ -26,7 +42,7 @@ impl BRepBody {
             return None;
         }
         let d = direction.try_normalized()?;
-        let height = (outer_radius - bore_radius) / (0.5 * angle).tan();
+        let height = (outer_radius - bore_radius).abs() / (0.5 * angle).tan();
         let shoulder = entry + d * height;
         let mut topo = self.topology().clone();
         let (slot, ring, other) =
@@ -93,7 +109,8 @@ impl BRepBody {
         let face = &topo.parts().faces[slot];
         let shell = face.shell;
         let mut loops = face.loops.clone();
-        let cone = Cone::create(entry, d, outer_radius, -0.5 * angle).ok()?;
+        let slope = (bore_radius - outer_radius).atan2(height);
+        let cone = Cone::create(entry, d, outer_radius, slope).ok()?;
         let seat = topo.add_face(Surface::Cone(cone), shell).ok()?;
         topo.set_face_reversed(seat, true).ok()?;
         topo.parts_mut().loops[ring.index() as usize].face = seat;

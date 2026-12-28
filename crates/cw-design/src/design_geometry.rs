@@ -1694,6 +1694,24 @@ mod loft_tests {
     }
 
     #[test]
+    fn a_drill_breaking_out_at_the_tip_leaves_a_smaller_exit() -> DesignResult<()> {
+        let mut d = Design::new_parametric();
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        d.add_sketch_two_point_rectangle(k, [-2., -2.], [2., 2.])?;
+        d.add_extrude_simple(k, 0, "4 cm", 3)?;
+        let a = d.add_sketch_point(k, [0.; 3])?;
+        d.add_sketch_holes(k, &[a], "1 cm", Some("3.75 cm"), "90 deg", true)?;
+        let bodies = d.solid_bodies();
+        let body = &bodies[0];
+        assert!(body.validate().is_empty());
+        let v = body.volume(1e-7).unwrap();
+        let exact =
+            64. - std::f64::consts::PI * (3.75 * 0.25 + 0.25 * (0.25 + 0.125 + 0.0625) / 3.);
+        assert!((v - exact).abs() < 1e-6, "{v} vs {exact}");
+        Ok(())
+    }
+
+    #[test]
     fn a_blind_drill_includes_the_tip_beyond_the_specified_bore_depth() -> DesignResult<()> {
         let mut d = Design::new_parametric();
         let k = d.add_sketch_on_frame(None, SketchPlane::XY)?;
