@@ -32,6 +32,7 @@ impl InMemoryModel {
         let mut placements = BTreeMap::new();
         placements.insert(root, vec![("root".to_string(), Rigid::IDENTITY)]);
         let mut groups = BTreeMap::<Ref, ModelEntity>::new();
+        let mut ancestors = BTreeMap::new();
         for path in design.component_all_occurrences(root)? {
             let owner = design.occurrence_component(&path)?;
             let transform = placement(&design.occurrence_transform2(&path)?);
@@ -39,6 +40,7 @@ impl InMemoryModel {
             for n in path.indices() {
                 prefix.push_str(&format!("/{n}"));
             }
+            ancestors.insert(prefix.clone(), owner.index());
             placements
                 .entry(owner)
                 .or_default()
@@ -81,17 +83,13 @@ impl InMemoryModel {
                         .or_default()
                         .bodies
                         .push(r.clone());
-                    ancestor = parent;
-                }
-                if *owner != root {
+                    let component = ancestors[ancestor];
                     groups
-                        .entry(Ref::new(
-                            Kind::Component,
-                            format!("component/{}", owner.index()),
-                        ))
+                        .entry(Ref::new(Kind::Component, format!("component/{component}")))
                         .or_default()
                         .bodies
                         .push(r.clone());
+                    ancestor = parent;
                 }
                 groups
                     .entry(Ref::new(Kind::Component, "root"))
@@ -227,7 +225,7 @@ mod tests {
         let first = design.add_new_component(root, translation(4., 0., 0.))?;
         let owner = design.occurrence_component(first)?;
         let inner = design.add_new_component(owner, translation(0., 2., 0.))?;
-        design.activate_occurrence(inner)?;
+        design.activate_occurrence(design.create_occurrence_for_assembly_context(inner, first)?)?;
         let feature = design.add_primitive(
             PrimitiveShape::Box,
             SketchPlane::XY,
@@ -238,6 +236,15 @@ mod tests {
         let m = InMemoryModel::from_design(&design)?;
         let bodies: Vec<_> = m.entities_of_kind(Kind::BRepBody).collect();
         assert_eq!(bodies.len(), 2);
+        assert_eq!(m.bodies_of(&Ref::new(Kind::Component, "root")).len(), 2);
+        assert_eq!(
+            m.bodies_of(&Ref::new(
+                Kind::Component,
+                format!("component/{}", owner.index())
+            ))
+            .len(),
+            2
+        );
         let mut x = vec![];
         for body in &bodies {
             let bb = m.bounding_box(body).unwrap();
