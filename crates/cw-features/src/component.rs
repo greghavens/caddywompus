@@ -4236,17 +4236,20 @@ impl Component {
     ) -> Result<(), FeatureError> {
         let old = self
             .feature(id)
-            .ok_or(FeatureError::RequestFailed("missing feature".into()))?
+            .ok_or(FeatureError::RequestFailed("missing feature"))?
             .parameters()
             .to_vec();
-        if parameters
-            .iter()
-            .enumerate()
-            .any(|(i, p)| self.param(*p).is_none() || parameters[..i].contains(p))
-        {
-            return Err(FeatureError::RequestFailed(
-                "invalid feature parameters".into(),
-            ));
+        if parameters.iter().enumerate().any(|(i, p)| {
+            self.param(*p).is_none()
+                || parameters[..i].contains(p)
+                || (!old.contains(p)
+                    && self
+                        .features
+                        .iter()
+                        .flatten()
+                        .any(|f| f.parameters().contains(p)))
+        }) {
+            return Err(FeatureError::RequestFailed("invalid feature parameters"));
         }
         for p in old {
             if !parameters.contains(&p) {
