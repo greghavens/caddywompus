@@ -435,6 +435,96 @@ mod tests {
         );
     }
 
+    fn add_box(app: &mut Application, width: &str) {
+        app.documents
+            .active_mut()
+            .unwrap()
+            .design_mut()
+            .add_primitive(
+                PrimitiveShape::Box,
+                SketchPlane::XY,
+                &[width, "15 mm", "10 mm"],
+                3,
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn get_latest_follows_a_reopened_source_and_rejects_a_different_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Bracket.c3d");
+        let copy = dir.path().join("copy.c3d");
+        let mut app = Application::start(None);
+        let source = app.documents.active_id().unwrap();
+        add_box(&mut app, "20 mm");
+        app.save_as(source, &path, "").unwrap();
+        let drawing = app.drawing_from_design().unwrap();
+        app.close(source, &mut crate::shell::DesktopPrompter)
+            .unwrap();
+        std::fs::copy(&path, &copy).unwrap();
+        app.open(&copy).unwrap();
+        add_box(&mut app, "60 mm");
+        app.documents.activate(drawing).unwrap();
+        assert!(app.update_drawing().is_err());
+        assert!(
+            app.documents
+                .active()
+                .unwrap()
+                .drawing
+                .as_ref()
+                .unwrap()
+                .undo
+                .is_empty()
+        );
+        let reopened = app.open(&path).unwrap();
+        assert_ne!(source, reopened);
+        add_box(&mut app, "40 mm");
+        app.documents.activate(drawing).unwrap();
+        app.update_drawing().unwrap();
+        let product = app.documents.active().unwrap().drawing.as_ref().unwrap();
+        assert_eq!(product.source, Some(reopened));
+        assert_eq!(
+            product
+                .drawing
+                .model_reference()
+                .unwrap()
+                .model
+                .bodies(None)
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn saved_drawing_tracks_a_renamed_source_instead_of_an_unrelated_untitled_design() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Bracket.c3d");
+        let sheet = dir.path().join("Detail.f2d");
+        let mut app = Application::start(None);
+        let source = app.documents.active_id().unwrap();
+        add_box(&mut app, "20 mm");
+        let drawing = app.drawing_from_design().unwrap();
+        app.save_as(source, &path, "").unwrap();
+        app.save_as(drawing, &sheet, "").unwrap();
+        drop(app);
+
+        let mut app = Application::start(None);
+        add_box(&mut app, "80 mm");
+        let drawing = app.open(&sheet).unwrap();
+        assert!(app.update_drawing().is_err());
+        assert!(!app.documents.active().unwrap().is_modified());
+        let source = app.open(&path).unwrap();
+        add_box(&mut app, "30 mm");
+        app.documents.activate(drawing).unwrap();
+        app.update_drawing().unwrap();
+        let product = app.documents.active().unwrap().drawing.as_ref().unwrap();
+        assert_eq!(product.source, Some(source));
+        assert_eq!(
+            product.drawing.model_reference().unwrap().model.name(),
+            "Bracket"
+        );
+    }
+
     #[test]
     fn refresh_projects_source_changes_and_history_restores_the_old_snapshot() {
         let mut app = Application::start(None);
