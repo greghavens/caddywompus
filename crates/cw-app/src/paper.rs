@@ -629,6 +629,7 @@ fn paint(p: &egui::Painter, map: Map, pic: &SheetPicture, textures: &mut Images)
                 u,
                 v,
                 name,
+                ..
             } => {
                 let texture = if let Some((_, t)) = textures
                     .iter()
