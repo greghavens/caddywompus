@@ -285,6 +285,8 @@ pub struct CadImageDef {
     pub file_name: String,
     /// The width and height in pixels.
     pub size: [f64; 2],
+    /// Whether the image's transparent pixels are shown as transparent (display flag 8).
+    pub transparent: bool,
 }
 
 /// A paper-space layout: a sheet with its name, its paper size (in drawing units) and the
@@ -1080,10 +1082,12 @@ pub(crate) fn drawing_sample() -> CadDatabase {
         CadImageDef {
             file_name: "logo.png".into(),
             size: [4.0, 2.0],
+            transparent: false,
         },
         CadImageDef {
             file_name: "photos/logo.jpg".into(),
             size: [640.0, 480.0],
+            transparent: false,
         },
     ];
     let p = Point3::new;
