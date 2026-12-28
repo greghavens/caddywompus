@@ -523,6 +523,58 @@ pub(crate) enum ViewDirection {
     FlatPattern,
 }
 
+/// A view's breaks in paper terms: the windows (mm along the break axis) cut out of the
+/// view and the gap drawn in their place.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BreakMap {
+    /// The cut windows, paper mm along the break axis.
+    pub windows: Vec<(f64, f64)>,
+    /// The paper gap drawn in place of each window (mm).
+    pub gap: f64,
+    /// True when the windows run along the paper X axis.
+    pub horizontal: bool,
+}
+
+impl BreakMap {
+    /// True when nothing is cut.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.windows.is_empty()
+    }
+
+    /// The coordinate of a paper point along the break axis.
+    #[must_use]
+    pub fn along(&self, p: Point2) -> f64 {
+        if self.horizontal { p.x } else { p.y }
+    }
+
+    /// Where an unbroken paper point is drawn once the breaks are applied: the part beyond
+    /// each window moves back so that only the gap remains, a point inside a window is
+    /// squeezed into the gap. The cut comes out and the paper gap goes in, whatever their
+    /// sizes: a cut narrower than the gap moves the halves apart.
+    #[must_use]
+    pub fn map(&self, p: Point2) -> Point2 {
+        if self.windows.is_empty() {
+            return p;
+        }
+        let c = self.along(p);
+        let mut shift = 0.0;
+        for (a, b) in &self.windows {
+            let removed = b - a - self.gap;
+            if c >= *b {
+                shift += removed;
+            } else if c > *a {
+                shift += (c - a) * removed / (b - a);
+            }
+        }
+        if self.horizontal {
+            Point2::new(p.x - shift, p.y)
+        } else {
+            Point2::new(p.x, p.y - shift)
+        }
+    }
+}
+
 /// One drawing view.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct View {
@@ -559,8 +611,15 @@ pub struct View {
     /// Center lines of cylinders seen from the side (paper mm).
     #[serde(with = "crate::serde_util::vec_seg")]
     pub(crate) axis_lines: Vec<(Point2, Point2)>,
-    /// Break windows: (start, end) along the view's longer paper axis (paper mm).
+    /// Break windows: (start, end) as shares (0 to 1) of the view's extent along its break
+    /// axis, as the reference keeps a break's start and end percentages. Their paper
+    /// positions follow the view through moves, scale changes and redraws.
+    #[serde(default, rename = "break_shares")]
     pub(crate) breaks: Vec<(f64, f64)>,
+    /// Break windows in paper mm, as files from before shares were kept hold them; turned
+    /// into shares when the file is opened.
+    #[serde(default, rename = "breaks", skip_serializing)]
+    pub(crate) legacy_breaks: Vec<(f64, f64)>,
     /// Gap (paper mm) left between the two halves of each break.
     #[serde(default)]
     pub(crate) break_gap: f64,
@@ -684,10 +743,75 @@ impl View {
         &self.axis_lines
     }
 
-    /// Break windows along the longer axis (paper mm).
+    /// Break windows along the break axis (paper mm), from their shares of the view's
+    /// current extent; none while the view draws nothing.
     #[must_use]
-    pub fn breaks(&self) -> &[(f64, f64)] {
-        &self.breaks
+    pub fn breaks(&self) -> Vec<(f64, f64)> {
+        self.break_mapper().windows
+    }
+
+    /// The view's breaks in paper terms, worked out once to map many points.
+    #[must_use]
+    pub fn break_mapper(&self) -> BreakMap {
+        let horizontal = self.breaks_horizontal();
+        let windows = match self.extent_mm() {
+            Some((lo, hi)) if !self.breaks.is_empty() => {
+                let (a, b) = if horizontal {
+                    (lo.x, hi.x)
+                } else {
+                    (lo.y, hi.y)
+                };
+                self.breaks
+                    .iter()
+                    .map(|(s, e)| (a + s * (b - a), a + e * (b - a)))
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        BreakMap {
+            windows,
+            gap: self.break_gap,
+            horizontal,
+        }
+    }
+
+    /// Breaks the view at paper windows (mm) along an axis: kept as shares of its current
+    /// extent.
+    pub(crate) fn set_break_windows(&mut self, windows: &[(f64, f64)], horizontal: bool) {
+        self.break_axis = Some(horizontal);
+        self.breaks = match self.extent_mm() {
+            Some((lo, hi)) => {
+                let (a, b) = if horizontal {
+                    (lo.x, hi.x)
+                } else {
+                    (lo.y, hi.y)
+                };
+                if b > a {
+                    windows
+                        .iter()
+                        .map(|(s, e)| ((s - a) / (b - a), (e - a) / (b - a)))
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            }
+            None => Vec::new(),
+        };
+    }
+
+    /// Turns paper break windows read from an older file into shares, along the view's
+    /// longer side as such files broke it.
+    pub(crate) fn adopt_legacy_breaks(&mut self) {
+        if self.legacy_breaks.is_empty() {
+            return;
+        }
+        let windows = std::mem::take(&mut self.legacy_breaks);
+        if self.breaks.is_empty() {
+            let horizontal = self
+                .break_axis
+                .unwrap_or_else(|| self.longer_side_horizontal());
+            self.set_break_windows(&windows, horizontal);
+        }
     }
 
     /// The gap (paper mm) drawn between the two halves of each break.
@@ -711,32 +835,11 @@ impl View {
             .unwrap_or_else(|| self.longer_side_horizontal())
     }
 
-    /// Where an unbroken paper point of the view is drawn once its breaks are applied: the
-    /// part beyond each window moves back so that only the gap remains, a point inside a
-    /// window is squeezed into the gap.
+    /// Where an unbroken paper point of the view is drawn once its breaks are applied (see
+    /// [`BreakMap::map`]).
     #[must_use]
     pub fn break_map(&self, p: Point2) -> Point2 {
-        if self.breaks.is_empty() {
-            return p;
-        }
-        let horizontal = self.breaks_horizontal();
-        let c = if horizontal { p.x } else { p.y };
-        let mut shift = 0.0;
-        for (a, b) in &self.breaks {
-            // the cut comes out and the paper gap goes in, whatever their sizes: a cut
-            // narrower than the gap moves the halves apart
-            let removed = b - a - self.break_gap;
-            if c >= *b {
-                shift += removed;
-            } else if c > *a {
-                shift += (c - a) * removed / (b - a);
-            }
-        }
-        if horizontal {
-            Point2::new(p.x - shift, p.y)
-        } else {
-            Point2::new(p.x, p.y - shift)
-        }
+        self.break_mapper().map(p)
     }
 
     /// The view label text.
@@ -1131,6 +1234,7 @@ impl Drawing {
             anchor: Point2::ORIGIN,
             axis_lines: Vec::new(),
             breaks: Vec::new(),
+            legacy_breaks: Vec::new(),
             break_gap: 0.0,
             break_axis: None,
             components: None,
@@ -1176,6 +1280,7 @@ impl Drawing {
             anchor: Point2::ORIGIN,
             axis_lines: Vec::new(),
             breaks: Vec::new(),
+            legacy_breaks: Vec::new(),
             break_gap: 0.0,
             break_axis: None,
             components: None,
@@ -1292,6 +1397,7 @@ impl Drawing {
             anchor: Point2::ORIGIN,
             axis_lines: Vec::new(),
             breaks: Vec::new(),
+            legacy_breaks: Vec::new(),
             break_gap: 0.0,
             break_axis: None,
             components: None,
@@ -1369,6 +1475,7 @@ impl Drawing {
             anchor: Point2::ORIGIN,
             axis_lines: Vec::new(),
             breaks: Vec::new(),
+            legacy_breaks: Vec::new(),
             break_gap: 0.0,
             break_axis: None,
             components: None,
@@ -1416,6 +1523,7 @@ impl Drawing {
             anchor: Point2::ORIGIN,
             axis_lines: Vec::new(),
             breaks: Vec::new(),
+            legacy_breaks: Vec::new(),
             break_gap: 0.0,
             break_axis: None,
             components: component.map(|c| vec![c]),
@@ -1734,50 +1842,6 @@ impl Drawing {
     /// Recomputes a view's curves from the design, then its dependants (children that
     /// inherit, automatic center marks).
     pub(crate) fn regenerate_view(&mut self, id: ViewId) -> DrawingResult<()> {
-        // Break windows are kept as shares of the view's extent along its break axis, so a
-        // redraw at another scale or position cuts the same parts of the view.
-        let shares = {
-            let v = self.view(id)?;
-            match v.extent_mm() {
-                Some((lo, hi)) if !v.breaks.is_empty() => {
-                    let horizontal = v.breaks_horizontal();
-                    let (a, b) = if horizontal {
-                        (lo.x, hi.x)
-                    } else {
-                        (lo.y, hi.y)
-                    };
-                    (b > a).then(|| {
-                        (
-                            horizontal,
-                            v.breaks
-                                .iter()
-                                .map(|(s, e)| ((s - a) / (b - a), (e - a) / (b - a)))
-                                .collect::<Vec<_>>(),
-                        )
-                    })
-                }
-                _ => None,
-            }
-        };
-        self.regenerate_view_geometry(id)?;
-        if let Some((horizontal, shares)) = shares {
-            let v = self.view_mut(id)?;
-            if let Some((lo, hi)) = v.extent_mm() {
-                let (a, b) = if horizontal {
-                    (lo.x, hi.x)
-                } else {
-                    (lo.y, hi.y)
-                };
-                v.breaks = shares
-                    .into_iter()
-                    .map(|(s, e)| (a + s * (b - a), a + e * (b - a)))
-                    .collect();
-            }
-        }
-        Ok(())
-    }
-
-    fn regenerate_view_geometry(&mut self, id: ViewId) -> DrawingResult<()> {
         let view = self.view(id)?.clone();
         let sheet = self.view_sheet(id)?;
         let (paper, size, orientation) = {
