@@ -120,16 +120,21 @@ impl Shell {
         };
         let mut failed = Vec::new();
         for d in self.app.documents.iter().filter(|d| d.is_modified()) {
-            if !d.manufacturing_data().is_ok_and(|product| {
-                rec.backup_product(
-                    &backup_key(d.id()),
-                    d.name(),
-                    d.doc.path(),
-                    d.design(),
-                    product.as_deref(),
-                )
-                .is_ok()
-            }) {
+            if !d
+                .manufacturing_data()
+                .and_then(|m| d.simulation_data().map(|s| (m, s)))
+                .is_ok_and(|(product, studies)| {
+                    rec.backup_product(
+                        &backup_key(d.id()),
+                        d.name(),
+                        d.doc.path(),
+                        d.design(),
+                        product.as_deref(),
+                        studies.as_deref(),
+                    )
+                    .is_ok()
+                })
+            {
                 failed.push(d.name().to_owned());
             }
         }

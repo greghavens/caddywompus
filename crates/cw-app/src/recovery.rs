@@ -125,7 +125,7 @@ impl Recovery {
         original: Option<&Path>,
         design: &Design,
     ) -> io::Result<()> {
-        self.backup_product(key, name, original, design, None)
+        self.backup_product(key, name, original, design, None, None)
     }
 
     pub(crate) fn backup_product(
@@ -135,8 +135,9 @@ impl Recovery {
         original: Option<&Path>,
         design: &Design,
         manufacturing: Option<&[u8]>,
+        simulation: Option<&[u8]>,
     ) -> io::Result<()> {
-        let bytes = cw_design::document::export_document_bytes(design, manufacturing)
+        let bytes = cw_design::document::export_product_bytes(design, manufacturing, simulation)
             .map_err(|e| io::Error::other(e.to_string()))?;
         let archive = self.archive(key);
         let staged = archive.with_extension("f3d.part");

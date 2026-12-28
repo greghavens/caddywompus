@@ -2085,6 +2085,7 @@ dependencies = [
  "cw-math",
  "cw-platform",
  "cw-render",
+ "cw-simulation",
  "cw-textcmd",
  "cw-topology",
  "cw-units",

@@ -49,6 +49,7 @@ pub mod selection;
 pub mod services;
 pub mod shell;
 pub mod shortcuts;
+mod simulation;
 pub mod sketch_tools;
 pub mod snap;
 pub mod text_palette;

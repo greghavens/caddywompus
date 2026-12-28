@@ -122,6 +122,7 @@ pub struct OpenDocument {
     /// The design and its file.
     pub doc: Document,
     pub(crate) manufacturing: Manufacturing,
+    pub(crate) simulation: crate::simulation::Product,
     name: String,
     creation_id: String,
     /// The active workspace of this document.
@@ -176,6 +177,7 @@ impl OpenDocument {
             id,
             doc,
             manufacturing: Manufacturing::default(),
+            simulation: crate::simulation::Product::default(),
             name,
             creation_id,
             workspace: DEFAULT_WORKSPACE.to_owned(),
@@ -241,17 +243,17 @@ impl OpenDocument {
             .map_err(|e| AppError::internal(e.message))
     }
 
-    fn stage_manufacturing(&mut self) -> AppResult<()> {
+    fn stage_products(&mut self) -> AppResult<()> {
         if let Some(std::borrow::Cow::Owned(data)) = self.manufacturing_data()? {
             self.doc.set_manufacturing_data(Some(data));
         }
-        Ok(())
+        self.simulation.stage(&mut self.doc)
     }
 
-    /// Whether either product changed since the document was saved or opened.
+    /// Whether any product changed since the document was saved or opened.
     #[must_use]
     pub fn is_modified(&self) -> bool {
-        self.doc.is_dirty() || self.manufacturing.modified(&self.doc)
+        self.doc.is_dirty() || self.simulation.edited || self.manufacturing.modified(&self.doc)
     }
 
     /// Whether the document has a file.
@@ -631,7 +633,7 @@ impl Documents {
             let d = self
                 .get_mut(id)
                 .ok_or_else(|| AppError::deleted("the document is closed"))?;
-            d.stage_manufacturing()?;
+            d.stage_products()?;
             d.doc.save(description)?;
             d.recovered = false;
             self.notices.push(DocumentNotice::Saved(id));
@@ -660,7 +662,7 @@ impl Documents {
             let is_f3d = path
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("f3d"));
-            d.stage_manufacturing()?;
+            d.stage_products()?;
             if is_f3d {
                 d.doc.export_f3d(path)?;
                 self.notices.push(DocumentNotice::Saved(id));

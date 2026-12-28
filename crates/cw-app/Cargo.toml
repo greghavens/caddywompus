@@ -23,6 +23,7 @@ cw-geom = { path = "../cw-geom" }
 cw-materials = { path = "../cw-materials" }
 cw-math = { path = "../cw-math" }
 cw-render = { path = "../cw-render" }
+cw-simulation = { path = "../cw-simulation" }
 cw-topology = { path = "../cw-topology" }
 cw-units = { path = "../cw-units" }
 earcutr = "0.5.0"

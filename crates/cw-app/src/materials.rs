@@ -139,6 +139,51 @@ fn read() -> Libraries {
     out
 }
 
+/// Convert the assigned isotropic material from catalogue units to kg, cm and s.
+pub(crate) fn simulation_material(name: &str) -> Option<cw_simulation::Material> {
+    let meta = libraries().material(name)?;
+    let store = &cw_materials::native::native_catalog()
+        .ok()?
+        .store("advancedphysical")?
+        .store;
+    let links = &store
+        .asset(&meta.id)?
+        .property("physmat_aspects")?
+        .connection
+        .as_ref()?
+        .assets;
+    let physical = links
+        .iter()
+        .filter_map(|id| store.asset(id))
+        .find(|a| a.property("structural_Density").is_some())?;
+    let read = |key, code| match physical.property(key)?.value.as_ref()? {
+        StoreValue::Measured { unit, value } if *unit == code => Some(*value),
+        StoreValue::Number(v) if code == 4097 => Some(*v),
+        _ => None,
+    };
+    let mut m = cw_simulation::Material::new(
+        meta.name.clone(),
+        meta.category.clone(),
+        read("structural_Density", 69633)? * 1e-6,
+        read("structural_Young_modulus", 135176)? * 10.,
+        read("structural_Minimum_yield_stress", 135176).unwrap_or(0.) * 10.,
+        read("structural_Minimum_tensile_strength", 135176).unwrap_or(0.) * 10.,
+    );
+    if let Some(v) = read("structural_Poisson_ratio", 4097) {
+        m = m.with_poisson_ratio(v);
+    }
+    if let Some(k) = read("structural_Thermal_conductivity", 282625) {
+        m = m.with_thermal_conductivity(k * 100.);
+    }
+    if let Some(v) = read("structural_Thermal_expansion_coefficient", 274435) {
+        m = m.with_thermal_expansion(v * 1e-6);
+    }
+    if let Some(c) = read("structural_Specific_heat", 286721) {
+        m = m.with_specific_heat(c * 1e7);
+    }
+    m.is_valid_for_simulation().then_some(m)
+}
+
 /// The libraries, read once.
 #[must_use]
 pub fn libraries() -> &'static Libraries {
