@@ -2438,27 +2438,27 @@ pub(crate) fn build_bodies<'a>(
                 }
             }
         }
-    }
-    // Features that remove, split or reshape a blank terminate its
-    // bend history. Never transfer a flange to a different solid.
-    if !sheets.is_empty() {
-        for change in changes.iter() {
-            sheets.retain(|id, (slot, _)| {
-                *id == f.index
-                    || match *change {
-                        BodyChange::Modify(at) => at != *slot,
-                        BodyChange::Remove(at) if at == *slot => false,
-                        BodyChange::Remove(at) if at < *slot => {
-                            *slot -= 1;
-                            true
+        // Features that remove, split or reshape a blank terminate its
+        // bend history. Never transfer a flange to a different solid.
+        if !sheets.is_empty() {
+            for change in changes.iter() {
+                sheets.retain(|id, (slot, _)| {
+                    *id == f.index
+                        || match *change {
+                            BodyChange::Modify(at) => at != *slot,
+                            BodyChange::Remove(at) if at == *slot => false,
+                            BodyChange::Remove(at) if at < *slot => {
+                                *slot -= 1;
+                                true
+                            }
+                            BodyChange::Insert(at) | BodyChange::Instance(at, _) if at <= *slot => {
+                                *slot += 1;
+                                true
+                            }
+                            _ => true,
                         }
-                        BodyChange::Insert(at) | BodyChange::Instance(at, _) if at <= *slot => {
-                            *slot += 1;
-                            true
-                        }
-                        _ => true,
-                    }
-            });
+                });
+            }
         }
     }
     bodies
