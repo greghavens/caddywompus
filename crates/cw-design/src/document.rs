@@ -50,6 +50,7 @@ pub const JOURNAL_SECTION: &str = "design/journal";
 /// The section of the structural snapshot.
 pub const STATE_SECTION: &str = "design/state";
 const MANUFACTURING_SECTION: &str = "manufacturing/state";
+const SIMULATION_SECTION: &str = "simulation/state";
 /// The format tag.
 pub const FORMAT_TAG: &str = "caddywompus-design";
 /// The format version this build writes and reads.
@@ -221,6 +222,8 @@ struct ExportPayload {
     state: Snapshot,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     manufacturing: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    simulation: Option<Vec<u8>>,
 }
 
 fn json_error(what: &str, e: &serde_json::Error) -> DesignError {
@@ -287,6 +290,8 @@ pub struct Document {
     saved_history: Option<Vec<Transaction>>,
     manufacturing: Option<std::sync::Arc<[u8]>>,
     saved_manufacturing: Option<std::sync::Arc<[u8]>>,
+    simulation: Option<std::sync::Arc<[u8]>>,
+    saved_simulation: Option<std::sync::Arc<[u8]>>,
 }
 
 impl std::fmt::Debug for Document {
@@ -310,6 +315,8 @@ impl Document {
             saved_history: None,
             manufacturing: None,
             saved_manufacturing: None,
+            simulation: None,
+            saved_simulation: None,
         }
     }
 
@@ -342,11 +349,23 @@ impl Document {
         self.manufacturing = data.map(Into::into);
     }
 
+    /// Local simulation studies and results of the current revision.
+    #[must_use]
+    pub fn simulation_data(&self) -> Option<&[u8]> {
+        self.simulation.as_deref()
+    }
+
+    /// Stage the simulation product for the next design commit.
+    pub fn set_simulation_data(&mut self, data: Option<Vec<u8>>) {
+        self.simulation = data.map(Into::into);
+    }
+
     /// Whether the design changed since it was last saved or opened (an unsaved document
     /// is dirty once it has any history).
     #[must_use]
     pub fn is_dirty(&self) -> bool {
-        self.manufacturing != self.saved_manufacturing
+        self.simulation != self.saved_simulation
+            || self.manufacturing != self.saved_manufacturing
             || match &self.saved_history {
                 Some(h) => h.as_slice() != self.design.history(),
                 None => !self.design.history().is_empty(),
@@ -400,6 +419,12 @@ impl Document {
         )?;
         design.set_root_name_from(path);
         design.deliver(&[DesignEvent::DocumentOpened]);
+        let simulation = commit
+            .sections
+            .contains_key(SIMULATION_SECTION)
+            .then(|| read(SIMULATION_SECTION))
+            .transpose()?
+            .map(std::sync::Arc::<[u8]>::from);
         let manufacturing = commit
             .sections
             .contains_key(MANUFACTURING_SECTION)
@@ -412,6 +437,8 @@ impl Document {
             path: Some(path.to_path_buf()),
             container: Some(container),
             saved_history: saved,
+            saved_simulation: simulation.clone(),
+            simulation,
             saved_manufacturing: manufacturing.clone(),
             manufacturing,
         })
@@ -536,6 +563,11 @@ impl Document {
         c.set_section(JOURNAL_SECTION, &payload.journal)
             .map_err(fail)?;
         c.set_section(STATE_SECTION, &payload.state).map_err(fail)?;
+        if let Some(data) = &self.simulation {
+            c.set_section(SIMULATION_SECTION, data).map_err(fail)?;
+        } else {
+            c.remove_section(SIMULATION_SECTION);
+        }
         if let Some(data) = &self.manufacturing {
             c.set_section(MANUFACTURING_SECTION, data).map_err(fail)?;
         } else {
@@ -543,6 +575,7 @@ impl Document {
         }
         let commit = c.save(message).map_err(fail)?;
         self.saved_manufacturing = self.manufacturing.clone();
+        self.saved_simulation = self.simulation.clone();
         let version = c.versions().map_or(commit.ordinal, |v| v.len());
         self.saved_history = Some(self.design.history().to_vec());
         self.design
@@ -556,7 +589,11 @@ impl Document {
     /// Code 3 when the file cannot be written; code 2 when the archive would be malformed.
     pub fn export_f3d(&self, path: &Path) -> DesignResult<bool> {
         api(|| {
-            let bytes = export_document_bytes(&self.design, self.manufacturing_data())?;
+            let bytes = export_product_bytes(
+                &self.design,
+                self.manufacturing_data(),
+                self.simulation_data(),
+            )?;
             std::fs::write(path, bytes)
                 .map_err(|e| DesignError::bad_call(format!("cannot write the file: {e}")))?;
             Ok(true)
@@ -573,9 +610,10 @@ impl Document {
         api(|| {
             let bytes = std::fs::read(path)
                 .map_err(|e| DesignError::bad_call(format!("cannot read the file: {e}")))?;
-            let (design, product) = import_document_bytes(&bytes)?;
+            let (design, product, studies) = import_document_bytes(&bytes)?;
             let mut doc = Self::new(design);
             doc.set_manufacturing_data(product);
+            doc.set_simulation_data(studies);
             Ok(doc)
         })
     }
@@ -647,6 +685,18 @@ pub fn export_document_bytes(
     design: &Design,
     manufacturing: Option<&[u8]>,
 ) -> DesignResult<Vec<u8>> {
+    export_product_bytes(design, manufacturing, None)
+}
+
+/// Build a local archive including optional manufacturing and simulation products.
+///
+/// # Errors
+/// A design record or the resulting archive cannot be encoded.
+pub fn export_product_bytes(
+    design: &Design,
+    manufacturing: Option<&[u8]>,
+    simulation: Option<&[u8]>,
+) -> DesignResult<Vec<u8>> {
     let payload = ExportPayload {
         meta: Meta {
             format: FORMAT_TAG.into(),
@@ -657,6 +707,7 @@ pub fn export_document_bytes(
         journal: design.history().to_vec(),
         state: Snapshot::of(design),
         manufacturing: manufacturing.map(<[u8]>::to_vec),
+        simulation: simulation.map(<[u8]>::to_vec),
     };
     let json = serde_json::to_vec(&payload)
         .map_err(|e| DesignError::internal(format!("cannot encode the design: {e}")))?;
@@ -739,10 +790,11 @@ pub fn export_document_bytes(
 /// Code 3 when the bytes are not an archive with a design payload; code 2 when the
 /// payload does not reproduce its design.
 pub fn import_f3d_bytes(bytes: &[u8]) -> DesignResult<Design> {
-    import_document_bytes(bytes).map(|(d, _)| d)
+    import_document_bytes(bytes).map(|(d, _, _)| d)
 }
 
-fn import_document_bytes(bytes: &[u8]) -> DesignResult<(Design, Option<Vec<u8>>)> {
+type ImportedProducts = (Design, Option<Vec<u8>>, Option<Vec<u8>>);
+fn import_document_bytes(bytes: &[u8]) -> DesignResult<ImportedProducts> {
     let doc = F3dDocument::open(bytes)
         .map_err(|e| DesignError::bad_call(format!("not a design archive: {e}")))?;
     let active = doc
@@ -770,7 +822,11 @@ fn import_document_bytes(bytes: &[u8]) -> DesignResult<(Design, Option<Vec<u8>>)
         serde_json::to_vec(&payload.journal).map_err(|e| json_error("design history", &e))?;
     let state =
         serde_json::to_vec(&payload.state).map_err(|e| json_error("design snapshot", &e))?;
-    Ok((decode(&meta, &journal, &state)?, payload.manufacturing))
+    Ok((
+        decode(&meta, &journal, &state)?,
+        payload.manufacturing,
+        payload.simulation,
+    ))
 }
 
 #[cfg(test)]
