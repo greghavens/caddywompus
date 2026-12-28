@@ -4,8 +4,8 @@
 use cw_brep::{BRepBody, OrientedBoundingBox3D, TemporaryBRepManager};
 use cw_drawing::drawing::{Drawing, SheetInput};
 use cw_drawing::enums::{
-    DWGFormats, DrawingStandardTypes, DrawingUnitTypes, PDFSheetsExport, WeldDistanceTypes,
-    WeldSymbolTypes,
+    DWGFormats, DrawingStandardTypes, DrawingUnitTypes, DrawingViewStyleTypes, PDFSheetsExport,
+    WeldDistanceTypes, WeldSymbolTypes,
 };
 use cw_drawing::error::ErrorCode;
 use cw_drawing::export::DrawingExportOptions;
@@ -584,6 +584,15 @@ fn a_reopened_drawing_keeps_its_views_through_a_scale_edit() {
     let (cw2, ch2) = size(&back, child);
     assert!((cw2 - cw / 2.0).abs() < 1e-9 && (ch2 - ch / 2.0).abs() < 1e-9);
     assert_eq!(back.view_effective_scale(child).unwrap(), 0.5);
+    // the saved geometry holds only the edges its style showed: the style cannot change
+    let style = back.view_effective_style(v).unwrap();
+    let other = if style == DrawingViewStyleTypes::VisibleEdges {
+        DrawingViewStyleTypes::VisibleAndHiddenEdges
+    } else {
+        DrawingViewStyleTypes::VisibleEdges
+    };
+    assert!(back.set_view_style(v, other).is_err());
+    assert_eq!(back.view_effective_style(v).unwrap(), style);
 }
 
 #[test]
