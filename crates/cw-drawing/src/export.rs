@@ -530,16 +530,21 @@ impl Drawing {
                         line_type_scale: self.settings.line_width_settings.line_type_scale(),
                     },
                 );
-                // the images first: a generated image that cannot be written fails the
-                // export before an earlier DXF is replaced; a placed source that cannot be
-                // written is skipped
+                // the images and the DXF are staged together and replace earlier files only
+                // once all are staged: a generated image or the DXF that cannot be written
+                // fails the export with no earlier file changed; a placed source that cannot
+                // be written is skipped
                 let folder = o.filename.parent().unwrap_or_else(|| Path::new("."));
+                let mut files = StagedFiles::default();
                 for (name, data, generated) in crate::dxf::image_files(&pic) {
-                    if write_image_file(&folder.join(&name), &data).is_err() && generated {
+                    if files.stage(&folder.join(&name), &data).is_err() && generated {
                         return Err(failed());
                     }
                 }
-                write_file_whole(&o.filename, text.as_bytes()).map_err(|_| failed())?;
+                files
+                    .stage(&o.filename, text.as_bytes())
+                    .and_then(|()| files.commit())
+                    .map_err(|_| failed())?;
                 Ok(true)
             }
             DrawingExportOptions::Dwg(o) => {
@@ -553,40 +558,69 @@ impl Drawing {
     }
 }
 
-/// Writes bytes to a file whole or not at all: into a sibling temporary file first, then
-/// renamed over the target, so a failure leaves any earlier file as it was.
-///
-/// # Errors
-/// When the temporary file cannot be written or renamed.
-pub fn write_file_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let name = path
-        .file_name()
-        .map_or_else(Default::default, |n| n.to_os_string());
-    let mut tmp_name = std::ffi::OsString::from(".");
-    tmp_name.push(&name);
-    tmp_name.push(format!(".{}.tmp", std::process::id()));
-    let tmp = path.with_file_name(tmp_name);
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
+/// The files of one export, written together: each is first written to a short temporary
+/// file beside its target, and only when every file is staged are they renamed over their
+/// targets, in the order staged. A failure while staging leaves every earlier file as it
+/// was (the temporary files are removed), so an export that fails never changes what an
+/// earlier export refers to.
+#[derive(Debug, Default)]
+pub struct StagedFiles {
+    staged: Vec<(PathBuf, PathBuf)>,
 }
 
-/// Writes an image file a CAD export refers to, creating its folder. A file that already
-/// holds exactly these bytes is left untouched; any other is replaced whole (see
-/// [`write_file_whole`]), so a failure never leaves an earlier export's image empty or
-/// partial.
-///
-/// # Errors
-/// When the folder or the file cannot be written.
-pub fn write_image_file(file: &Path, data: &[u8]) -> std::io::Result<()> {
-    if std::fs::read(file).is_ok_and(|old| old == data) {
-        return Ok(());
-    }
-    if let Some(dir) = file.parent() {
+impl StagedFiles {
+    /// Stages the bytes of a file, creating its folder. A file that already holds exactly
+    /// these bytes is left alone.
+    ///
+    /// # Errors
+    /// When the target is a folder, or the folder or the temporary file cannot be written.
+    pub fn stage(&mut self, target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        if target.is_dir() {
+            return Err(std::io::Error::other("the target is a folder"));
+        }
+        if std::fs::read(target).is_ok_and(|old| old == bytes) {
+            return Ok(());
+        }
+        let dir = target.parent().unwrap_or_else(|| Path::new("."));
+        let dir = if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            dir
+        };
         std::fs::create_dir_all(dir)?;
+        // short whatever the target's name, so a target of the longest valid name works
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = dir.join(format!(".cw-export-{}-{n}.tmp", std::process::id()));
+        if let Err(e) = std::fs::write(&tmp, bytes) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+        self.staged.push((tmp, target.to_path_buf()));
+        Ok(())
     }
-    write_file_whole(file, data)
+
+    /// Renames every staged file over its target.
+    ///
+    /// # Errors
+    /// When a rename fails; the files not yet renamed are left as they were.
+    pub fn commit(mut self) -> std::io::Result<()> {
+        for (tmp, target) in std::mem::take(&mut self.staged) {
+            if let Err(e) = std::fs::rename(&tmp, &target) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for StagedFiles {
+    fn drop(&mut self) {
+        for (tmp, _) in &self.staged {
+            let _ = std::fs::remove_file(tmp);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -603,30 +637,54 @@ mod tests {
     }
 
     #[test]
-    fn an_image_file_with_the_same_bytes_is_left_untouched() {
+    fn a_staged_file_with_the_same_bytes_is_left_untouched() {
         use std::os::unix::fs::MetadataExt;
         let dir = scratch("same-image");
         let file = dir.join("img/a.png");
-        write_image_file(&file, b"one").unwrap();
+        let write = |bytes: &[u8]| {
+            let mut f = StagedFiles::default();
+            f.stage(&file, bytes).unwrap();
+            f.commit().unwrap();
+        };
+        write(b"one");
         let ino = std::fs::metadata(&file).unwrap().ino();
-        write_image_file(&file, b"one").unwrap();
+        write(b"one");
         assert_eq!(std::fs::metadata(&file).unwrap().ino(), ino);
-        write_image_file(&file, b"two").unwrap();
+        write(b"two");
         assert_eq!(std::fs::read(&file).unwrap(), b"two");
         assert_ne!(std::fs::metadata(&file).unwrap().ino(), ino);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn a_failed_whole_write_keeps_the_earlier_file() {
-        let dir = scratch("whole");
-        let file = dir.join("a.dxf");
-        std::fs::write(&file, b"earlier").unwrap();
-        // the temporary file's name is taken by a folder, so the write fails
-        std::fs::create_dir_all(dir.join(format!(".a.dxf.{}.tmp", std::process::id()))).unwrap();
-        assert!(write_file_whole(&file, b"later").is_err());
-        assert!(write_image_file(&file, b"later").is_err());
-        assert_eq!(std::fs::read(&file).unwrap(), b"earlier");
+    fn a_failed_export_changes_none_of_its_files() {
+        let dir = scratch("staged");
+        let image = dir.join("logo.png");
+        std::fs::write(&image, b"earlier logo").unwrap();
+        // the drawing file cannot be replaced: its name is taken by a folder
+        let cad = dir.join("out.dxf");
+        std::fs::create_dir_all(&cad).unwrap();
+        let mut f = StagedFiles::default();
+        f.stage(&image, b"later logo").unwrap();
+        assert!(f.stage(&cad, b"drawing").is_err());
+        drop(f);
+        assert_eq!(std::fs::read(&image).unwrap(), b"earlier logo");
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left.len(), 2, "{left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_of_the_longest_valid_name_is_staged() {
+        let dir = scratch("long");
+        let file = dir.join(format!("{}.dxf", "a".repeat(251)));
+        let mut f = StagedFiles::default();
+        f.stage(&file, b"drawing").unwrap();
+        f.commit().unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"drawing");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
