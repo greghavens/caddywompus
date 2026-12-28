@@ -86,7 +86,10 @@ impl Shell {
             .documents
             .iter()
             .filter(|d| d.is_modified())
-            .map(|d| backup_key(d.id()))
+            .flat_map(|d| {
+                let key = backup_key(d.id());
+                [format!("{key}-partial"), key]
+            })
             .collect();
         let stale: Vec<String> = rec
             .backed_up()
@@ -154,26 +157,33 @@ impl Shell {
                 .filter(|form| form.modified())
                 .map(|form| form.recovery_design(d.design()))
                 .transpose();
-            // A rejected cage must not overwrite a previously recoverable
-            // edit. On the first backup keep at least the committed products.
+            // Refresh committed edits independently while a cage is rejected.
+            // Only one of the recovery entries may target the original file.
             let key = backup_key(d.id());
-            if snapshot.is_err() && rec.has_backup(&key) {
-                failed.push(d.name().to_owned());
-                continue;
-            }
+            let partial = format!("{key}-partial");
+            let partial_name;
+            let (target, name, path, design) = match &snapshot {
+                Ok(form) => (
+                    &key,
+                    d.name(),
+                    d.path(),
+                    form.as_ref().unwrap_or_else(|| d.design()),
+                ),
+                Err(_) => {
+                    partial_name = format!("{} (without pending form)", d.name());
+                    let path = d.path().filter(|_| !rec.has_backup(&key));
+                    (&partial, partial_name.as_str(), path, d.design())
+                }
+            };
             if !d
                 .manufacturing_data()
                 .and_then(|m| d.simulation_data().map(|s| (m, s)))
                 .is_ok_and(|(product, studies)| {
                     rec.backup_product(
-                        &key,
-                        d.name(),
-                        d.path(),
-                        snapshot
-                            .as_ref()
-                            .ok()
-                            .and_then(Option::as_ref)
-                            .unwrap_or_else(|| d.design()),
+                        target,
+                        name,
+                        path,
+                        design,
                         product.as_deref(),
                         studies.as_deref(),
                     )
@@ -183,6 +193,8 @@ impl Shell {
                 failed.push(d.name().to_owned());
             } else if snapshot.is_err() {
                 incomplete.push(d.name().to_owned());
+            } else {
+                rec.discard(&partial);
             }
         }
         if !failed.is_empty() {

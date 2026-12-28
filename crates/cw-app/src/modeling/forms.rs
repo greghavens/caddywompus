@@ -768,8 +768,19 @@ mod tests {
             .unwrap()
             .path();
         let path = folder.join(format!("{}.f3d", crate::recovery_ui::backup_key(id)));
-        let initial = cw_design::Document::import_f3d(&path).unwrap();
+        let partial = folder.join(format!(
+            "{}-partial.f3d",
+            crate::recovery_ui::backup_key(id)
+        ));
+        let initial = cw_design::Document::import_f3d(&partial).unwrap();
         assert_eq!(initial.design().all_components().len(), 2);
+        let doc = shell.app.documents.active_mut().unwrap();
+        doc.design_mut()
+            .add_user_parameter("width", &cw_design::ValueInput::Real(3.), "cm", "")
+            .unwrap();
+        shell.backup_now();
+        let latest = cw_design::Document::import_f3d(&partial).unwrap();
+        assert_eq!(latest.design().user_parameters().len(), 1);
 
         shell
             .app
@@ -780,6 +791,7 @@ mod tests {
             .activate_occurrence(child)
             .unwrap();
         shell.backup_now();
+        assert!(!partial.exists());
         let saved = cw_design::Document::import_f3d(&path).unwrap();
         let d = saved.design();
         assert_ne!(d.active_component(), d.root_component_key());
@@ -796,6 +808,17 @@ mod tests {
             .unwrap();
         shell.backup_now();
         assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(partial.exists());
+        shell
+            .app
+            .documents
+            .active_mut()
+            .unwrap()
+            .design_mut()
+            .activate_occurrence(child)
+            .unwrap();
+        shell.backup_now();
+        assert!(!partial.exists());
     }
 
     #[test]
