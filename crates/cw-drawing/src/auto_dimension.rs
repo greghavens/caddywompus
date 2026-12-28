@@ -345,18 +345,10 @@ impl Drawing {
                 if let Some(image) = &mut v.shade {
                     *image = image.placed(&by);
                 }
+                // break windows are shares of the extent, so they move with it
                 for (a, b) in &mut v.axis_lines {
                     *a += delta;
                     *b += delta;
-                }
-                let along = if v.breaks_horizontal() {
-                    delta.x
-                } else {
-                    delta.y
-                };
-                for (a, b) in &mut v.breaks {
-                    *a += along;
-                    *b += along;
                 }
             }
         }
@@ -781,9 +773,8 @@ impl Drawing {
                 .collect();
             for target in std::iter::once(id).chain(children) {
                 let vm = self.view_mut(target)?;
-                vm.breaks = windows.clone();
+                vm.set_break_windows(&windows, horizontal);
                 vm.break_gap = gap;
-                vm.break_axis = Some(horizontal);
             }
         }
         Ok(true)
