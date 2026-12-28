@@ -588,6 +588,15 @@ impl Application {
         at: cw_math::Point2,
         prompter: &mut dyn crate::documents::Prompter,
     ) -> AppResult<bool> {
+        // a scale field that holds no scale places nothing, before any question
+        if self
+            .documents
+            .active()
+            .and_then(|d| d.drawing.as_deref())
+            .is_none_or(|p| !p.placement_ready())
+        {
+            return Ok(false);
+        }
         if !self.prepare_view_placement(prompter)? {
             return Ok(false);
         }
