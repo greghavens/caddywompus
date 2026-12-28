@@ -678,7 +678,8 @@ mod tests {
             ReaderSettings::default(),
             Default::default(),
         )));
-        let session = HostSession::new(manager, "test");
+        let mut session = HostSession::new(manager, "test");
+        session.simulation_material = crate::materials::simulation_material;
         let slot = Rc::clone(&session.document);
         install_session(session);
         let schema = core_schema();

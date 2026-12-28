@@ -487,7 +487,7 @@ fn run(o: &ObjRef, mode: &'static str) -> BindingResult<ApiValue> {
         let task = if mode == MESH {
             view.generate_mesh(s, pos)?
         } else {
-            Some(view.solve(s, pos)?)
+            Some(view.solve_locally(s, pos)?)
         };
         Ok(task.map_or(ApiValue::None, |f| {
             ApiValue::Object(ObjRef::new(Task(mode, RefCell::new(f))))
