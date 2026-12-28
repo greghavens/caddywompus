@@ -11,6 +11,19 @@ use cw_features::{
 };
 use cw_math::{Point3, Vector3};
 
+/// Authored references retained by the complete boss group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BossSelection {
+    /// Parting sketch.
+    pub sketch: EntryKey,
+    /// Ordered driving sketch points.
+    pub points: Vec<usize>,
+    /// Swap head and receiver.
+    pub reverse: bool,
+    /// Explicit participant selection, empty for automatic search.
+    pub participants: Vec<crate::types::BodyKey>,
+}
+
 /// One side of a connection on a single participant, resolved during rebuild.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BossPart {
@@ -53,6 +66,22 @@ pub struct BossWebs<'a> {
     pub sweep: &'a str,
 }
 
+/// Shared settings for the two sides of a boss connection.
+#[derive(Debug, Clone, Copy)]
+pub struct BossConnection<'a> {
+    /// Axial shift of the parting plane.
+    pub offset: &'a str,
+    /// Use the opposite sketch normal.
+    pub reverse: bool,
+    /// Head and receiving walls.
+    pub sides: [Option<BossWall<'a>>; 2],
+    /// Cylindrical recess before each conical seat. Without an explicit
+    /// recess, the angle and diameters determine the shoulder depth.
+    pub recesses: [Option<&'a str>; 2],
+    /// Eligible solid indices, or all component stock when empty.
+    pub participants: &'a [usize],
+}
+
 /// One side of a boss, with an optional axial bore, screw seat and ribs.
 #[derive(Debug, Clone, Copy)]
 pub struct BossWall<'a> {
@@ -87,6 +116,7 @@ impl<'a> BossWall<'a> {
         fields: &mut Vec<&'static str>,
         inputs: &mut Vec<&'a str>,
         side: usize,
+        recess: Option<&'a str>,
     ) -> DesignResult<()> {
         const NAMES: [[&str; 14]; 2] = [
             [
@@ -147,6 +177,9 @@ impl<'a> BossWall<'a> {
             }
             HoleEntry::Countersink { diameter, angle } => {
                 put(5, diameter);
+                if let Some(depth) = recess {
+                    put(6, depth);
+                }
                 put(7, angle);
             }
         }
@@ -196,8 +229,10 @@ fn wall(values: &[(String, f64)], prefix: &str, reference: Vector3) -> Option<Bo
     if let Some(major) = get("SeatDiameter") {
         side.countersink_angle = get("SeatAngle");
         let depth = match side.countersink_angle {
-            Some(angle) => (major - side.hole_diameter?) / (2. * (angle / 2.).tan()),
-            None => get("SeatDepth")?,
+            Some(angle) if get("SeatDepth").is_none() => {
+                (major - side.hole_diameter?) / (2. * (angle / 2.).tan())
+            }
+            _ => get("SeatDepth")?,
         };
         side.counterbore = Some((major, depth));
     }
@@ -268,7 +303,17 @@ impl Design {
         reverse: bool,
         sides: [Option<BossWall<'_>>; 2],
     ) -> DesignResult<EntryKey> {
-        self.add_boss_on(owner, points, offset, reverse, sides, &[])
+        self.add_boss_connection(
+            owner,
+            points,
+            BossConnection {
+                offset,
+                reverse,
+                sides,
+                recesses: [None; 2],
+                participants: &[],
+            },
+        )
     }
 
     /// Limit a boss connection to selected solid indices. An empty selection
@@ -276,16 +321,20 @@ impl Design {
     ///
     /// # Errors
     /// Repeated, missing or foreign bodies, invalid positions or dimensions.
-    pub fn add_boss_on(
+    pub fn add_boss_connection(
         &mut self,
         owner: EntryKey,
         points: &[usize],
-        offset: &str,
-        reverse: bool,
-        sides: [Option<BossWall<'_>>; 2],
-        participants: &[usize],
+        connection: BossConnection<'_>,
     ) -> DesignResult<EntryKey> {
         api(|| {
+            let BossConnection {
+                offset,
+                reverse,
+                sides,
+                participants,
+                recesses,
+            } = connection;
             self.timeline_check()?;
             let sketch = self.section_sketch(owner)?;
             let bodies = participants
@@ -308,7 +357,7 @@ impl Design {
             let mut expressions = vec![offset];
             for (i, side) in sides.into_iter().enumerate() {
                 if let Some(side) = side {
-                    side.parameters(&mut roles, &mut expressions, i)?;
+                    side.parameters(&mut roles, &mut expressions, i, recesses[i])?;
                 }
             }
             let parameters = self.plastic_values(&roles, &expressions)?;
@@ -348,6 +397,63 @@ impl Design {
             )
         })
     }
+    fn boss_stock(&self, id: u64) -> DesignResult<Vec<crate::types::BodyKey>> {
+        let pos = self
+            .state
+            .entries
+            .iter()
+            .position(|e| e.index == id)
+            .ok_or_else(|| DesignError::bad_call("missing boss"))?;
+        let component = self.state.entries[pos].component;
+        let stock = self.state.history_bodies_before(pos);
+        let keys = stock
+            .iter()
+            .filter(|b| b.component == component)
+            .map(|b| self.body_key(b.source, b.ordinal))
+            .collect::<Vec<_>>();
+        Ok(keys)
+    }
+
+    /// The original sketch positions, direction and explicit participants.
+    ///
+    /// # Errors
+    /// Missing feature or participant.
+    pub fn boss_selection(&self, key: EntryKey) -> DesignResult<BossSelection> {
+        api(|| {
+            let id = self.entry_index(key)?;
+            let (sketch, points, reverse, slots) = match self.state.feature_geometry.get(&id) {
+                Some(FeatureGeometry::Boss {
+                    sketch,
+                    points,
+                    reverse,
+                }) => (sketch, points, reverse, &[][..]),
+                Some(FeatureGeometry::SelectedBoss {
+                    sketch,
+                    points,
+                    reverse,
+                    bodies,
+                }) => (sketch, points, reverse, bodies.as_slice()),
+                _ => return Err(DesignError::bad_call("expected a boss")),
+            };
+            let stock = self.boss_stock(id)?;
+            let participants = slots
+                .iter()
+                .map(|&i| {
+                    stock
+                        .get(i)
+                        .copied()
+                        .ok_or_else(|| DesignError::bad_call("missing boss body"))
+                })
+                .collect::<DesignResult<_>>()?;
+            Ok(BossSelection {
+                sketch: self.state.entry_key(*sketch),
+                points: points.clone(),
+                reverse: *reverse,
+                participants,
+            })
+        })
+    }
+
     /// The sides of a boss connection grouped by their current mating bodies.
     ///
     /// # Errors
@@ -362,19 +468,7 @@ impl Design {
             else {
                 return Err(DesignError::bad_call("expected a boss"));
             };
-            let pos = self
-                .state
-                .entries
-                .iter()
-                .position(|e| e.index == id)
-                .ok_or_else(|| DesignError::bad_call("missing boss"))?;
-            let component = self.state.entries[pos].component;
-            let stock = self.state.history_bodies_before(pos);
-            let keys = stock
-                .iter()
-                .filter(|b| b.component == component)
-                .map(|b| self.body_key(b.source, b.ordinal))
-                .collect::<Vec<_>>();
+            let keys = self.boss_stock(id)?;
             let mut parts: Vec<BossPart> = Vec::new();
             let replay = self.state.built_solids();
             for edit in replay.changes.get(&id).into_iter().flatten() {
@@ -1140,12 +1234,25 @@ mod tests {
         let sketch = d.add_sketch_on_frame(None, SketchPlane::XY)?;
         let a = d.add_sketch_point(sketch, [0.; 3])?;
         let b = d.add_sketch_point(sketch, [2., 0., 0.])?;
-        let sides = [Some(BossWall::solid("10 mm")), None];
+        let selection = BossConnection {
+            sides: [Some(BossWall::solid("10 mm")), None],
+            offset: "0 cm",
+            reverse: false,
+            recesses: [None; 2],
+            participants: &[0],
+        };
         assert!(
-            d.add_boss_on(sketch, &[a], "0 cm", false, sides, &[0, 0])
-                .is_err()
+            d.add_boss_connection(
+                sketch,
+                &[a],
+                BossConnection {
+                    participants: &[0, 0],
+                    ..selection
+                }
+            )
+            .is_err()
         );
-        let boss = d.add_boss_on(sketch, &[a, b], "0 cm", false, sides, &[0])?;
+        let boss = d.add_boss_connection(sketch, &[a, b], selection)?;
         let keys = d.solid_body_keys();
         assert_eq!(d.feature_input_bodies(boss)?, [keys[&0]]);
         assert_eq!(
