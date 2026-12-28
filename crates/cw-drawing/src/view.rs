@@ -564,6 +564,10 @@ pub struct View {
     /// Gap (paper mm) left between the two halves of each break.
     #[serde(default)]
     pub(crate) break_gap: f64,
+    /// The paper axis the breaks run along, recorded when the view is broken (true: X).
+    /// Unset in files from before it was kept: the view's longer side.
+    #[serde(default)]
+    pub(crate) break_axis: Option<bool>,
     /// The design components the view shows (all visible bodies when unset).
     #[serde(default)]
     pub(crate) components: Option<Vec<String>>,
@@ -692,11 +696,19 @@ impl View {
         self.break_gap
     }
 
-    /// True when breaks run along the paper X axis (the view is at least as wide as tall).
+    /// True when the view is at least as wide as tall: the axis a new break runs along.
     #[must_use]
-    pub fn breaks_horizontal(&self) -> bool {
+    pub(crate) fn longer_side_horizontal(&self) -> bool {
         self.extent_mm()
             .is_none_or(|(lo, hi)| hi.x - lo.x >= hi.y - lo.y)
+    }
+
+    /// True when breaks run along the paper X axis: the axis recorded when the view was
+    /// broken, else whether the view is at least as wide as tall.
+    #[must_use]
+    pub fn breaks_horizontal(&self) -> bool {
+        self.break_axis
+            .unwrap_or_else(|| self.longer_side_horizontal())
     }
 
     /// Where an unbroken paper point of the view is drawn once its breaks are applied: the
@@ -711,7 +723,9 @@ impl View {
         let c = if horizontal { p.x } else { p.y };
         let mut shift = 0.0;
         for (a, b) in &self.breaks {
-            let removed = (b - a - self.break_gap).max(0.0);
+            // the cut comes out and the paper gap goes in, whatever their sizes: a cut
+            // narrower than the gap moves the halves apart
+            let removed = b - a - self.break_gap;
             if c >= *b {
                 shift += removed;
             } else if c > *a {
@@ -1118,6 +1132,7 @@ impl Drawing {
             axis_lines: Vec::new(),
             breaks: Vec::new(),
             break_gap: 0.0,
+            break_axis: None,
             components: None,
             source: None,
             label: String::new(),
@@ -1162,6 +1177,7 @@ impl Drawing {
             axis_lines: Vec::new(),
             breaks: Vec::new(),
             break_gap: 0.0,
+            break_axis: None,
             components: None,
             source: None,
             label: String::new(),
@@ -1277,6 +1293,7 @@ impl Drawing {
             axis_lines: Vec::new(),
             breaks: Vec::new(),
             break_gap: 0.0,
+            break_axis: None,
             components: None,
             source: None,
             label: String::new(),
@@ -1353,6 +1370,7 @@ impl Drawing {
             axis_lines: Vec::new(),
             breaks: Vec::new(),
             break_gap: 0.0,
+            break_axis: None,
             components: None,
             source: None,
             label: String::new(),
@@ -1399,6 +1417,7 @@ impl Drawing {
             axis_lines: Vec::new(),
             breaks: Vec::new(),
             break_gap: 0.0,
+            break_axis: None,
             components: component.map(|c| vec![c]),
             source: None,
             label: String::new(),
