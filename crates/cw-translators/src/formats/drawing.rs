@@ -365,6 +365,7 @@ mod tests {
                             u: Vector2::new(20.0, 0.0),
                             v: Vector2::new(0.0, 10.0),
                             name: "logo.png".to_string(),
+                            generated: false,
                         },
                         Primitive::Image {
                             data: std::sync::Arc::new(b"not an image".to_vec()),
@@ -372,6 +373,7 @@ mod tests {
                             u: Vector2::new(20.0, 0.0),
                             v: Vector2::new(0.0, 10.0),
                             name: "broken.png".to_string(),
+                            generated: false,
                         },
                     ],
                 },
