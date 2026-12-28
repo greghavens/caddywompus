@@ -303,7 +303,7 @@ mod tests {
             if !dir.is_dir() {
                 continue;
             }
-            let mut files = fs::read_dir(dir)
+            let mut files = fs::read_dir(&dir)
                 .unwrap()
                 .map(|e| e.unwrap().path())
                 .filter(|p| p.extension().is_some_and(|v| v == "msh_light"))
