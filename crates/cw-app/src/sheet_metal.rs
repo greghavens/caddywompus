@@ -2,7 +2,9 @@
 use crate::{bodies::BodyMeshes, documents::DocId, shell::Shell};
 use cw_design::{
     Design, EntryKey,
-    sheet_metal::{BendMode, ContourSize, CornerTreatment, HemSize, HemStyle, SheetSide},
+    sheet_metal::{
+        BendMode, ContourSize, CornerTreatment, HemSize, HemStyle, SheetDefaults, SheetSide,
+    },
 };
 use cw_translators::formats::{
     flat_pattern::FlatPatternCurves,
@@ -16,6 +18,8 @@ const FLANGE: &str = "FusionSheetMetalFlangeCommand";
 const FLAT: &str = "FusionSheetMetalFlatPatternCmd";
 pub(crate) const FINISH: &str = "FusionSheetMetalExitFlatPatternCmd";
 
+const RULES: &str = "FusionSheetMetalRulesCommand";
+const RULE_LIBRARY: &str = "FusionSheetMetalRulesLibraryCommand";
 const UNFOLD: &str = "FusionSheetmetalUnfoldCommand";
 const REFOLD: &str = "FusionSheetmetalRefoldCommand";
 const CLOSURE: &str = "FusionSheetMetalCornerCommand";
@@ -31,11 +35,14 @@ enum Operation {
     Bend(BendMode),
     Corners(CornerTreatment),
     Closure { overlap: bool },
+    Rules { library: bool },
 }
 impl Operation {
     fn command(self) -> &'static str {
         match self {
             Self::Flange => FLANGE,
+            Self::Rules { library: true } => RULE_LIBRARY,
+            Self::Rules { library: false } => RULES,
             Self::Closure { .. } => CLOSURE,
             Self::Hem(_) => HEM,
             Self::Bend(BendMode::Jog) => JOG,
@@ -48,6 +55,8 @@ impl Operation {
 pub(crate) struct Flange {
     document: DocId,
     operation: Operation,
+    presets: Vec<SheetDefaults>,
+    selected_rule: String,
     gap: String,
     fraction: String,
     setback: String,
@@ -104,6 +113,18 @@ impl Picks {
         picks
     }
     fn apply(&self, d: &mut Design, fields: &Flange, unit: &str) -> Result<(), String> {
+        if matches!(fields.operation, Operation::Rules { .. }) {
+            let component = d.active_component();
+            if d.component_sheet_metal_rule(component)
+                .map_err(|e| e.message().to_owned())?
+                .as_deref()
+                != Some(&fields.selected_rule)
+            {
+                d.set_component_sheet_metal_rule(component, &fields.selected_rule)
+                    .map_err(|e| e.message().to_owned())?;
+            }
+            return Ok(());
+        }
         let distance = |text: &str| {
             let text = text.trim();
             if text.parse::<f64>().is_ok() {
@@ -438,6 +459,8 @@ impl Shell {
                 | HEM
                 | FOLD
                 | JOG
+                | RULES
+                | RULE_LIBRARY
                 | SHEET_FILLET
                 | SHEET_CHAMFER
                 | CLOSURE
@@ -452,13 +475,38 @@ impl Shell {
             return true;
         };
         match id {
-            FLANGE | HEM | FOLD | JOG | SHEET_FILLET | SHEET_CHAMFER | CLOSURE => {
+            FLANGE | HEM | FOLD | JOG | RULES | RULE_LIBRARY | SHEET_FILLET | SHEET_CHAMFER
+            | CLOSURE => {
                 if self.in_flat_pattern() {
                     return true;
                 }
+                let defaults = match doc.design().sheet_defaults() {
+                    Ok(defaults) => defaults,
+                    Err(e) => {
+                        self.status = e.message().to_owned();
+                        return true;
+                    }
+                };
+                let presets = if matches!(id, RULES | RULE_LIBRARY) {
+                    match Design::sheet_rule_library() {
+                        Ok(rules) => rules,
+                        Err(e) => {
+                            self.status = e.message().to_owned();
+                            return true;
+                        }
+                    }
+                } else {
+                    Vec::new()
+                };
+                let length = |v: f64| format!("{v} cm");
                 self.sheet_dialog = Some(Flange {
+                    presets,
+                    selected_rule: defaults.name,
                     document: doc.id(),
                     operation: match id {
+                        RULES | RULE_LIBRARY => Operation::Rules {
+                            library: id == RULE_LIBRARY,
+                        },
                         HEM => Operation::Hem(HemStyle::Flat),
                         FOLD => Operation::Bend(BendMode::Center),
                         JOG => Operation::Bend(BendMode::Jog),
@@ -467,12 +515,20 @@ impl Shell {
                         CLOSURE => Operation::Closure { overlap: false },
                         _ => Operation::Flange,
                     },
-                    gap: if id == CLOSURE { "0.2 mm" } else { "2 mm" }.into(),
+                    gap: if id == CLOSURE {
+                        length(defaults.gap)
+                    } else {
+                        "2 mm".into()
+                    },
                     fraction: "0.5".into(),
                     setback: "0 mm".into(),
                     tangent: false,
-                    gauge: "1 mm".into(),
-                    radius: if id == HEM { "5 mm" } else { "1 mm" }.into(),
+                    gauge: length(defaults.thickness),
+                    radius: match id {
+                        HEM => "5 mm".into(),
+                        FLANGE => length(defaults.radius),
+                        _ => "1 mm".into(),
+                    },
                     side: SheetSide::Positive,
                     height: "20 mm".into(),
                     angle: if id == HEM { "180 deg" } else { "90 deg" }.into(),
@@ -548,6 +604,45 @@ impl Shell {
                     .num_columns(2)
                     .spacing([12., 6.])
                     .show(ui, |ui| {
+                        if let Operation::Rules { library } = fields.operation {
+                            ui.label("Rule");
+                            egui::ComboBox::from_id_salt(id)
+                                .selected_text(&fields.selected_rule)
+                                .show_ui(ui, |ui| {
+                                    for preset in &fields.presets {
+                                        ui.selectable_value(
+                                            &mut fields.selected_rule,
+                                            preset.name.clone(),
+                                            &preset.name,
+                                        );
+                                    }
+                                });
+                            ui.end_row();
+                            if let Some(rule) = fields
+                                .presets
+                                .iter()
+                                .find(|p| p.name == fields.selected_rule)
+                            {
+                                for (name, cm) in [
+                                    ("Thickness", rule.thickness),
+                                    ("Bend radius", rule.radius),
+                                    ("Gap", rule.gap),
+                                ] {
+                                    ui.label(name);
+                                    ui.label(format!("{} mm", cm * 10.));
+                                    ui.end_row();
+                                }
+                                ui.label("K factor");
+                                ui.label(rule.k_factor.to_string());
+                                ui.end_row();
+                            }
+                            if library {
+                                ui.label("Apply to");
+                                ui.label("Active component");
+                                ui.end_row();
+                            }
+                            return;
+                        }
                         if let Operation::Closure { overlap } = &mut fields.operation {
                             ui.label("Wall edges");
                             ui.label(format!("{} / 2", picks.edges.len()));
@@ -710,6 +805,43 @@ mod tests {
         selection::{EntityRef, Selection},
     };
     use cw_design::geometry::SketchPlane;
+    #[test]
+    fn rule_selection_drives_the_next_flange_and_undo_restores_the_component_default() {
+        let mut ui = Shell::new(Application::start(None));
+        for id in [RULES, RULE_LIBRARY] {
+            assert!(ui.run_sheet_command(id));
+            let mut rule = ui.sheet_dialog.take().unwrap();
+            let preset = rule.presets.last().unwrap().clone();
+            assert_eq!(rule.operation.command(), id);
+            rule.selected_rule = preset.name.clone();
+            let picks = Picks::capture(&ui);
+            let d = ui.app.documents.active_mut().unwrap().design_mut();
+            picks.apply(d, &rule, "mm").unwrap();
+            assert_eq!(
+                d.component_sheet_metal_rule(d.active_component())
+                    .unwrap()
+                    .as_deref(),
+                Some(preset.name.as_str())
+            );
+            assert!(ui.run_sheet_command(FLANGE));
+            let fields = ui.sheet_dialog.take().unwrap();
+            let d = ui.app.documents.active_mut().unwrap().design_mut();
+            assert!(
+                (d.evaluate_expression(&fields.gauge, "cm").unwrap() - preset.thickness).abs()
+                    < 1e-8
+            );
+            assert!(
+                (d.evaluate_expression(&fields.radius, "cm").unwrap() - preset.radius).abs() < 1e-8
+            );
+            d.undo().unwrap();
+            assert!(
+                d.component_sheet_metal_rule(d.active_component())
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+
     #[test]
     fn closure_routes_ordered_wall_picks_and_converts_only_the_gap() {
         let mut ui = Shell::new(Application::start(None));
