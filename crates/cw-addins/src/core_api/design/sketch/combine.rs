@@ -25,10 +25,10 @@ impl ApiObject for Request {
         self
     }
     fn is_valid(&self) -> bool {
-        access(None, |d| {
-            Ok(d.component_name(self.component).is_ok() && d.body_name(self.target.get()).is_ok())
-        })
-        .unwrap_or(false)
+        let Ok(keys) = operands(self.target.get(), &self.tools.borrow()) else {
+            return false;
+        };
+        access(None, |d| resolve(d, self.component, &keys)).is_ok()
     }
 }
 fn request(o: &ObjRef) -> BindingResult<&Request> {

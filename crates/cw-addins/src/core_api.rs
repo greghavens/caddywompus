@@ -693,7 +693,12 @@ fn base_class() -> ClassDef {
                 Ok(ApiValue::Str(object.object_type()))
             }),
             prop("isValid", "bool", |object| {
-                Ok(ApiValue::Bool(object.object().is_valid()))
+                let live = object.object().is_valid();
+                // Stale handles report false even when the lookup recorded a design error.
+                if !live {
+                    cw_features::error::clear_last_error();
+                }
+                Ok(ApiValue::Bool(live))
             }),
         ],
     )
