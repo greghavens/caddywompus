@@ -1,6 +1,9 @@
 //! Paper-space interaction and rendering, using the same display list as export.
 pub(super) fn available(id: &str) -> bool {
-    trace(id).is_some()
+    matches!(
+        id,
+        "FusionDrawingViewPerspectiveCommand" | "FusionDrawingViewAuxiliaryCommand"
+    ) || trace(id).is_some()
         || matches!(
             id,
             "FusionDrawingViewSketchCommand"
@@ -231,6 +234,8 @@ pub(crate) enum Placement {
     #[default]
     Select,
     Base,
+    Perspective,
+    Auxiliary(Option<CurveRef>),
     Projected,
     Text(String),
     Sketch(Trace, Vec<Point2>),
@@ -560,6 +565,33 @@ impl Product {
                     .map(|v| v.id());
                 return Ok(());
             }
+            Placement::Perspective => {
+                let mut input = self.drawing.create_perspective_view_input();
+                input.placement_point = point;
+                input.view_parameters.set_orientation(state.orientation)?;
+                input.view_parameters.set_scale_value(state.scale)?;
+                input.view_parameters.set_style(state.style)?;
+                self.edit("Perspective view", |d| {
+                    d.add_perspective_view(sheet, &input)
+                })?
+            }
+            Placement::Auxiliary(edge) => {
+                if let Some(edge) = *edge {
+                    let mut input = self.drawing.create_auxiliary_view_input(edge.view)?;
+                    self.drawing
+                        .set_auxiliary_orientation_edge(&mut input, edge)?;
+                    input.placement_point = point;
+                    self.edit("Auxiliary view", |d| d.add_auxiliary_view(sheet, &input))?
+                } else {
+                    let curve = pick(&self.drawing, at, state.pick_mm)?;
+                    let mut input = self.drawing.create_auxiliary_view_input(curve.view)?;
+                    self.drawing
+                        .set_auxiliary_orientation_edge(&mut input, curve)?;
+                    self.paper.mode = Placement::Auxiliary(Some(curve));
+                    self.paper.selected = Some(curve.view);
+                    return Ok(());
+                }
+            }
             Placement::Base => {
                 let mut input = self.drawing.create_base_view_input();
                 input.placement_point = point;
@@ -587,6 +619,47 @@ impl Product {
         };
         self.paper.selected = Some(created);
         self.paper.mode = Placement::Select;
+        Ok(())
+    }
+
+    fn view_controls(&mut self, ui: &mut Ui, id: ViewId) -> AppResult<()> {
+        let d = &self.drawing;
+        let mut hidden = d.view_effective_style(id)?.shows_hidden();
+        let mut scale = d.view_scale(id)?;
+        let old = scale;
+        let mut styled = false;
+        let mut rescale = false;
+        let mut move_it = false;
+        ui.horizontal(|ui| {
+            ui.label("Scale");
+            let control = ui.add(
+                egui::DragValue::new(&mut scale)
+                    .speed(0.01)
+                    .range(0.0..=100.)
+                    .update_while_editing(false),
+            );
+            rescale = control.changed();
+            if ui.button("Auto").clicked() {
+                scale = 0.;
+                rescale = true;
+            }
+            styled = ui.checkbox(&mut hidden, "Hidden edges").changed();
+            move_it = ui.button("Move").clicked();
+        });
+        if move_it {
+            self.paper.mode = Placement::Move(id);
+        }
+        if rescale && (old - scale).abs() > f64::EPSILON {
+            self.edit("View scale", |d| d.set_view_scale(id, scale))?;
+        }
+        if styled {
+            let value = if hidden {
+                Style::VisibleAndHiddenEdges
+            } else {
+                Style::VisibleEdges
+            };
+            self.edit("View style", |d| d.set_view_style(id, value))?;
+        }
         Ok(())
     }
 
@@ -650,7 +723,7 @@ impl Product {
             .selected
             .filter(|&v| self.drawing.view_sheet(v) == Ok(sheet));
         match &mut self.paper.mode {
-            Placement::Base => {
+            Placement::Base | Placement::Perspective => {
                 ui.horizontal(|ui| {
                     ui.label("Orientation");
                     egui::ComboBox::from_id_salt("view-orientation")
@@ -687,6 +760,13 @@ impl Product {
                             Style::VisibleEdges
                         };
                     }
+                });
+            }
+            Placement::Auxiliary(edge) => {
+                ui.label(if edge.is_none() {
+                    "Select a straight edge."
+                } else {
+                    "Place the auxiliary view."
                 });
             }
             Placement::Projected => {
@@ -734,7 +814,11 @@ impl Product {
                     }
                 });
             }
-            Placement::Select => {}
+            Placement::Select => {
+                if let Some(id) = self.paper.selected {
+                    self.view_controls(ui, id)?;
+                }
+            }
         }
         if self
             .paper
@@ -989,6 +1073,11 @@ impl Product {
                 };
                 self.paper.mode = Placement::Move(id);
             }
+            "FusionDrawingViewPerspectiveCommand" => {
+                self.paper.orientation = Look::IsoTopRight;
+                self.paper.mode = Placement::Perspective;
+            }
+            "FusionDrawingViewAuxiliaryCommand" => self.paper.mode = Placement::Auxiliary(None),
             "FusionDrawingViewBaseCommand" => self.paper.mode = Placement::Base,
             "FusionDrawingViewProjectCommand" => {
                 if self.paper.selected.is_none() {
@@ -1129,6 +1218,19 @@ mod tests {
             .find(|c| c.is_visible())
             .unwrap();
         let mid = edge.geometry().point_at(0.5).unwrap();
+        p.command("FusionDrawingViewAuxiliaryCommand")
+            .unwrap()
+            .unwrap();
+        p.place(mid).unwrap();
+        p.place(Point2::new(280., 180.)).unwrap();
+        assert_eq!(p.drawing.view_count(sheet).unwrap(), before + 1);
+        assert!(p.history(true));
+        p.command("FusionDrawingViewPerspectiveCommand")
+            .unwrap()
+            .unwrap();
+        p.place(Point2::new(250., 200.)).unwrap();
+        assert_eq!(p.drawing.view_count(sheet).unwrap(), before + 1);
+        assert!(p.history(true));
         let n = p.drawing.dimension_count(sheet).unwrap();
         p.command("FusionDrawingSingleDimensionCmd")
             .unwrap()
