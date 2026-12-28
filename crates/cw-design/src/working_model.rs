@@ -215,7 +215,7 @@ impl Design {
         {
             let index = entry.index;
             let geometry = if let Some(g) = state.feature_geometry.get(&index) {
-                g.clone()
+                state.resolve_plane_split(g).unwrap_or_else(|| g.clone())
             } else if let Some(p) = state.sketches.profile_inputs.get(&index) {
                 FeatureGeometry::Extrude {
                     sketch: p.sketch,

@@ -630,7 +630,7 @@ impl Design {
     /// undo step.
     ///
     /// # Errors
-    /// Code 3 in a direct design, for a body that does not exist or a zero normal.
+    /// Code 3 in a direct design, for an invalid selection or a plane missing the solid.
     pub fn add_split_body(
         &mut self,
         body: usize,
@@ -639,14 +639,7 @@ impl Design {
     ) -> DesignResult<EntryKey> {
         api(|| {
             self.timeline_check()?;
-            if !exceeds(normal.iter().map(|c| c * c).sum::<f64>(), 1e-24) {
-                return Err(DesignError::bad_call("the splitting plane has no normal"));
-            }
-            let (_, owners) = self.built_bodies();
-            let component = *owners
-                .get(body)
-                .ok_or_else(|| DesignError::bad_call("the body does not exist"))?;
-            let local = owners[..body].iter().filter(|c| **c == component).count();
+            let local = self.split_slots(&[body], origin, normal)?[0];
             self.add_feature_with_geometry(
                 FeatureClass::SplitBody,
                 &[],
@@ -657,6 +650,92 @@ impl Design {
                     normal,
                 },
             )
+        })
+    }
+
+    fn split_slots(
+        &self,
+        selected: &[usize],
+        origin: [f64; 3],
+        normal: [f64; 3],
+    ) -> DesignResult<Vec<usize>> {
+        let slots = self.local_bodies(selected)?;
+        let (bodies, owners) = self.built_bodies();
+        if owners[selected[0]] != self.state.active_component()
+            || !origin.iter().chain(&normal).all(|x| x.is_finite())
+            || !exceeds(normal.iter().map(|c| c * c).sum::<f64>(), 1e-24)
+        {
+            return Err(DesignError::bad_call(
+                "invalid component or splitting plane",
+            ));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for &index in selected {
+            if !seen.insert(index)
+                || crate::geometry::split_parts(&bodies[index], origin, normal).is_none()
+            {
+                return Err(DesignError::bad_call(
+                    "the plane must divide each selected body",
+                ));
+            }
+        }
+        Ok(slots)
+    }
+
+    /// Split selected solids in one timeline step with a live construction plane.
+    ///
+    /// # Errors
+    /// Invalid selections, a foreign plane or a plane missing a selected solid.
+    pub fn split_with_plane(
+        &mut self,
+        selected: &[usize],
+        plane: &crate::construction::ConstructionKey,
+        extend: bool,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            let frame = self.construction_plane_geometry(plane)?;
+            if plane.is_proxy() || self.construction_component(plane)? != self.active_component() {
+                return Err(DesignError::bad_call(
+                    "the plane must belong to the active component",
+                ));
+            }
+            let origin = frame.origin;
+            let normal = frame.normal();
+            let bodies = self.split_slots(selected, origin, normal)?;
+            self.add_feature_with_geometry(
+                FeatureClass::SplitBody,
+                &[],
+                &[],
+                FeatureGeometry::PlaneSplit {
+                    bodies,
+                    plane: plane.target,
+                    extend,
+                    origin,
+                    normal,
+                },
+            )
+        })
+    }
+
+    /// The construction plane and extension setting of a plane split.
+    ///
+    /// # Errors
+    /// Invalid feature or unavailable plane.
+    pub fn split_plane(
+        &self,
+        feature: EntryKey,
+    ) -> DesignResult<(crate::construction::ConstructionKey, bool)> {
+        api(|| {
+            let index = self.entry_index(feature)?;
+            let Some(FeatureGeometry::PlaneSplit { plane, extend, .. }) =
+                self.state.feature_geometry.get(&index)
+            else {
+                return Err(DesignError::bad_call("expected a construction plane split"));
+            };
+            let key = self.construction_key(crate::construction::ConstructionKind::Plane, *plane);
+            self.construction_plane_geometry(&key)?;
+            Ok((key, *extend))
         })
     }
 
@@ -1254,7 +1333,8 @@ impl Design {
                 }
                 Some(FeatureGeometry::SplitBody { body, .. }) => Ok(vec![get(body)?]),
                 Some(
-                    FeatureGeometry::MoveBodies { bodies, .. }
+                    FeatureGeometry::PlaneSplit { bodies, .. }
+                    | FeatureGeometry::MoveBodies { bodies, .. }
                     | FeatureGeometry::ScaleBodies { bodies, .. }
                     | FeatureGeometry::RemoveBodies { bodies },
                 ) => bodies.iter().map(get).collect(),
@@ -1493,6 +1573,24 @@ impl Design {
 }
 
 impl crate::state::State {
+    pub(crate) fn resolve_plane_split(
+        &self,
+        geometry: &FeatureGeometry,
+    ) -> Option<FeatureGeometry> {
+        let FeatureGeometry::PlaneSplit { plane, .. } = geometry else {
+            return None;
+        };
+        let crate::construction::compute::Shape::Plane(frame) = self.target_shape(*plane)? else {
+            return None;
+        };
+        let mut updated = geometry.clone();
+        if let FeatureGeometry::PlaneSplit { origin, normal, .. } = &mut updated {
+            *origin = frame.origin;
+            *normal = frame.normal();
+        }
+        Some(updated)
+    }
+
     pub(crate) fn built_solids(&self) -> BuiltSolids {
         let key = (self.uid, self.revision);
         if let Some(found) = BODIES.with(|cache| {
@@ -1520,15 +1618,20 @@ impl crate::state::State {
                 )
             })
             .collect();
+        let splits: BTreeMap<_, _> = self
+            .feature_geometry
+            .iter()
+            .filter_map(|(id, g)| self.resolve_plane_split(g).map(|split| (*id, split)))
+            .collect();
         let live: Vec<(u64, LiveFeature<'_>)> = self
             .entries
             .iter()
             .take(self.marker)
             .filter(|e| !e.suppressed)
             .filter_map(|e| {
-                let geometry = self
-                    .feature_geometry
+                let geometry = splits
                     .get(&e.index)
+                    .or_else(|| self.feature_geometry.get(&e.index))
                     .or_else(|| extrudes.get(&e.index))?;
                 Some((
                     e.component,
@@ -1655,6 +1758,38 @@ mod imported_body_tests {
     use super::*;
     use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
     use cw_math::{Point3, Vector3};
+    #[test]
+    fn planar_split_keeps_inputs_and_rejects_empty_parts_atomically() -> DesignResult<()> {
+        let mut d = Design::new_parametric();
+        let root = d.root_component_key();
+        for x in [0., 5.] {
+            let mut plane = SketchPlane::XY;
+            plane.origin = [x, 0., -1.];
+            d.add_primitive(PrimitiveShape::Box, plane, &["2 cm", "2 cm", "2 cm"], 3)?;
+        }
+        let before = d.component_bodies(root)?;
+        let count = d.timeline_count()?;
+        for z in [-3., -1., 1., 5.] {
+            assert!(d.add_split_body(0, [0., 0., z], [0., 0., 1.]).is_err());
+            assert_eq!(d.timeline_count()?, count);
+        }
+        let tool = d.origin_construction(root, crate::construction::OriginItem::XyPlane)?;
+        assert!(d.split_with_plane(&[0, 0], &tool, true).is_err());
+        let split = d.split_with_plane(&[1, 0], &tool, true)?;
+        assert_eq!(d.split_plane(split)?, (tool, true));
+        assert_eq!(d.feature_input_bodies(split)?, [before[1], before[0]]);
+        let keys = d.component_bodies(root)?;
+        assert_eq!(keys.len(), 4);
+        assert_eq!([keys[0], keys[2]], [before[0], before[1]]);
+        assert_eq!(d.feature_bodies(split)?, keys);
+        for body in d.solid_bodies().iter() {
+            assert!((body.volume(1e-6).unwrap() - 4.).abs() < 1e-6);
+        }
+        d.undo()?;
+        assert_eq!(d.component_bodies(root)?, before);
+        Ok(())
+    }
+
     #[test]
     fn profile_operations_track_survivors_and_do_not_create_phantom_bodies() -> DesignResult<()> {
         let mut d = Design::new_parametric();

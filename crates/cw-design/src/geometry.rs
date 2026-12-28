@@ -853,6 +853,19 @@ pub enum FeatureGeometry {
         /// Drill through all intersected material instead of using the depth parameter.
         through: bool,
     },
+    /// Split multiple bodies together with a referenced construction plane.
+    PlaneSplit {
+        /// Local slots in selection order.
+        bodies: Vec<usize>,
+        /// Model-local construction reference.
+        plane: crate::construction::entity::Target,
+        /// Whether the tool may be extended.
+        extend: bool,
+        /// Evaluated plane point, retained in derived geometry.
+        origin: [f64; 3],
+        /// Evaluated plane normal.
+        normal: [f64; 3],
+    },
 }
 
 impl FeatureGeometry {
@@ -1248,6 +1261,90 @@ pub(crate) struct DrillLocations {
 type DrillLookup<'a> = dyn Fn(u64, u64, &[usize]) -> Option<DrillLocations> + 'a;
 type PathLookup<'a> = dyn Fn(u64, &[(u64, usize)]) -> Option<Vec<PathSegment>> + 'a;
 
+pub(crate) fn split_parts(
+    target: &BRepBody,
+    origin: [f64; 3],
+    normal: [f64; 3],
+) -> Option<[BRepBody; 2]> {
+    let plane = SketchPlane::from_normal(origin, normal)?;
+    // A slab on the plane's positive side, wider and deeper than the body.
+    let bb = target.bounding_box();
+    let reach = 2.0
+        * ((bb.max.x - bb.min.x).powi(2)
+            + (bb.max.y - bb.min.y).powi(2)
+            + (bb.max.z - bb.min.z).powi(2))
+        .sqrt()
+        + 1.0;
+    let centre = vec3([
+        (bb.min.x + bb.max.x) / 2.0,
+        (bb.min.y + bb.max.y) / 2.0,
+        (bb.min.z + bb.max.z) / 2.0,
+    ]);
+    let n = vec3(plane.normal());
+    let (x, y) = (vec3(plane.x_axis), vec3(plane.y_axis));
+    let o = vec3(plane.origin);
+    // The plane point nearest the body's centre.
+    let foot = centre - n * (centre - o).dot(n);
+    let corners = [
+        foot - x * reach - y * reach,
+        foot + x * reach - y * reach,
+        foot + x * reach + y * reach,
+        foot - x * reach + y * reach,
+    ];
+    let Some(slab) = prism(&corners, n, 0.0, reach) else {
+        return None;
+    };
+    let manager = TemporaryBRepManager::get();
+    let (mut above, mut below) = (target.clone(), target.clone());
+    if manager
+        .boolean_operation(
+            Some(&mut above),
+            Some(&slab),
+            BooleanType::Intersection.to_raw(),
+        )
+        .is_err()
+        || manager
+            .boolean_operation(
+                Some(&mut below),
+                Some(&slab),
+                BooleanType::Difference.to_raw(),
+            )
+            .is_err()
+    {
+        return None;
+    }
+
+    if above.faces().is_empty() || below.faces().is_empty() {
+        return None;
+    }
+    Some([below, above])
+}
+
+fn split_selected(
+    bodies: &mut Vec<BRepBody>,
+    changes: &mut Vec<BodyChange>,
+    selected: &[usize],
+    origin: [f64; 3],
+    normal: [f64; 3],
+) {
+    let Some(parts) = selected
+        .iter()
+        .map(|&slot| Some((slot, split_parts(bodies.get(slot)?, origin, normal)?)))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return;
+    };
+    let mut prior = Vec::new();
+    for (slot, halves) in parts {
+        // Insert after the original while retaining selection order for body ordinals.
+        let at = slot + prior.iter().filter(|&&old| old < slot).count();
+        changes.push(BodyChange::Modify(at));
+        changes.push(BodyChange::Insert(at + 1));
+        bodies.splice(at..=at, halves);
+        prior.push(slot);
+    }
+}
+
 /// Component-local slots in the order the kernel changed them.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum BodyChange {
@@ -1595,68 +1692,15 @@ pub(crate) fn build_bodies<'a>(
                 origin,
                 normal,
             } => {
-                let Some(target) = bodies.get(*body).cloned() else {
-                    continue;
-                };
-                let Some(plane) = SketchPlane::from_normal(*origin, *normal) else {
-                    continue;
-                };
-                // A slab on the plane's positive side, wider and deeper than the body.
-                let bb = target.bounding_box();
-                let reach = 2.0
-                    * ((bb.max.x - bb.min.x).powi(2)
-                        + (bb.max.y - bb.min.y).powi(2)
-                        + (bb.max.z - bb.min.z).powi(2))
-                    .sqrt()
-                    + 1.0;
-                let centre = vec3([
-                    (bb.min.x + bb.max.x) / 2.0,
-                    (bb.min.y + bb.max.y) / 2.0,
-                    (bb.min.z + bb.max.z) / 2.0,
-                ]);
-                let n = vec3(plane.normal());
-                let (x, y) = (vec3(plane.x_axis), vec3(plane.y_axis));
-                let o = vec3(plane.origin);
-                // The plane point nearest the body's centre.
-                let foot = centre - n * (centre - o).dot(n);
-                let corners = [
-                    foot - x * reach - y * reach,
-                    foot + x * reach - y * reach,
-                    foot + x * reach + y * reach,
-                    foot - x * reach + y * reach,
-                ];
-                let Some(slab) = prism(&corners, n, 0.0, reach) else {
-                    continue;
-                };
-                let manager = TemporaryBRepManager::get();
-                let (mut above, mut below) = (target.clone(), target);
-                if manager
-                    .boolean_operation(
-                        Some(&mut above),
-                        Some(&slab),
-                        BooleanType::Intersection.to_raw(),
-                    )
-                    .is_err()
-                    || manager
-                        .boolean_operation(
-                            Some(&mut below),
-                            Some(&slab),
-                            BooleanType::Difference.to_raw(),
-                        )
-                        .is_err()
-                {
-                    continue;
-                }
-                let parts: Vec<BRepBody> = [below, above]
-                    .into_iter()
-                    .filter(|b| !b.faces().is_empty())
-                    .collect();
-                if parts.len() < 2 {
-                    continue;
-                }
-                changes.push(BodyChange::Modify(*body));
-                changes.push(BodyChange::Insert(*body + 1));
-                bodies.splice(*body..=*body, parts);
+                split_selected(&mut bodies, changes, &[*body], *origin, *normal);
+            }
+            FeatureGeometry::PlaneSplit {
+                bodies: selected,
+                origin,
+                normal,
+                ..
+            } => {
+                split_selected(&mut bodies, changes, selected, *origin, *normal);
             }
             FeatureGeometry::Mirror {
                 features: inputs,

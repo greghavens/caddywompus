@@ -1087,6 +1087,14 @@ impl State {
                 if matches!(geometry, crate::geometry::FeatureGeometry::ImportedBody(_)) {
                     self.held_bodies.insert(index, 1);
                 }
+                if let crate::geometry::FeatureGeometry::PlaneSplit {
+                    plane: crate::construction::entity::Target::User(id),
+                    ..
+                } = geometry
+                    && self.entry(*id).is_some()
+                {
+                    self.record_dependency(*id, index, crate::recompute::DEP_INPUT, &mut events)?;
+                }
                 for sketch in geometry.section_sketches() {
                     self.record_dependency(
                         sketch,
