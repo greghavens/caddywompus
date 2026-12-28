@@ -6,5 +6,5 @@ pub mod dxf;
 mod export;
 pub mod generate;
 pub mod model;
-mod shape;
 pub mod post;
+mod shape;
