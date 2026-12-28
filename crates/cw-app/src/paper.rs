@@ -1034,6 +1034,13 @@ impl Product {
         Ok(())
     }
 
+    /// Whether a sheet click would place a base or perspective view: one of those commands
+    /// is running and its scale field holds a scale.
+    pub(super) fn placement_ready(&self) -> bool {
+        matches!(self.paper.mode, Placement::Base | Placement::Perspective)
+            && !self.paper.place_field.error
+    }
+
     /// Shows the edited view in a style picked from its style list.
     pub(super) fn set_edited_style(&mut self, style: Style) -> AppResult<()> {
         let Some(edit) = self.paper.edit.as_mut() else {
@@ -2787,6 +2794,15 @@ mod tests {
         app.documents.activate(source).unwrap();
         assert!(app.documents.get_mut(source).unwrap().undo().unwrap());
         app.documents.activate(sheet).unwrap();
+        // a field that holds no scale places nothing and asks nothing
+        product(&mut app).type_placement_scale("0");
+        let before = product(&mut app).label(true);
+        let mut ask = Answer(0);
+        assert!(!app.place_view_at(Point2::new(60., 60.), &mut ask).unwrap());
+        assert_eq!(ask.0, 0);
+        assert_eq!(product(&mut app).label(true), before);
+        // a scale: the changed design is asked about, and Cancel places nothing
+        product(&mut app).type_placement_scale("1:1");
         let mut ask = Answer(0);
         assert!(!app.place_view_at(Point2::new(60., 60.), &mut ask).unwrap());
         assert_eq!(ask.0, 1);
@@ -2836,6 +2852,35 @@ mod tests {
         assert!(app.undo().unwrap());
         app.documents.activate(sheet).unwrap();
         app.sync_workspace();
+        let p = product(&mut app);
+        assert!(p.drawing.model_reference().is_some());
+        let base = view_of(p, cw_drawing::enums::ViewTypes::Base);
+        p.begin_view_edit(base).unwrap();
+        p.set_edited_style(Style::VisibleAndHiddenEdges).unwrap();
+        p.finish_view_edit();
+
+        // reopened at A while the design is at B; Get Latest reads B; the design goes back
+        // to A; undoing Get Latest brings back the drawing at A, bound to the open design
+        app.close(sheet, &mut Discard).unwrap();
+        app.documents
+            .get_mut(source)
+            .unwrap()
+            .design_mut()
+            .add_primitive(
+                PrimitiveShape::Box,
+                SketchPlane::XY,
+                &["5 mm", "5 mm", "50 mm"],
+                3,
+            )
+            .unwrap();
+        let sheet = app.open(&file).unwrap();
+        app.update_drawing().unwrap();
+        app.documents.activate(source).unwrap();
+        app.sync_workspace();
+        assert!(app.undo().unwrap());
+        app.documents.activate(sheet).unwrap();
+        app.sync_workspace();
+        assert!(app.undo().unwrap());
         let p = product(&mut app);
         assert!(p.drawing.model_reference().is_some());
         let base = view_of(p, cw_drawing::enums::ViewTypes::Base);
