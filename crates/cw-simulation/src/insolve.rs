@@ -2545,6 +2545,10 @@ fn attach(
             }
         }
     }
+    // A complete in-process run builds its own mesh even if the user
+    // skipped the separate mesh preview. Its fields index this fragment.
+    sims.study_at_mut(pos)
+        .set_mesh_state(crate::StudyMeshStates::UpToDateMeshState);
     Ok(())
 }
 
@@ -3494,6 +3498,10 @@ mod tests {
         assert!(Studies::model(0).solve(&mut sims, 0).is_err());
         let future = Studies::model(0).solve_locally(&mut sims, 0).unwrap();
         assert!(future.is_succeeded(), "{}", future.errors());
+        assert_eq!(
+            sims.study_at(pos).mesh_state(),
+            crate::StudyMeshStates::UpToDateMeshState
+        );
         let model = model_of(&sims, pos);
         let name = case_name(&sims, pos);
         let early = scalar(&sims, pos, &format!("{name} @ 50000 s: Temperature"));
