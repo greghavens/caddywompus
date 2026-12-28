@@ -17,7 +17,7 @@ use cw_brep::{BRepBody, BRepBodyDefinition, BRepEntity, BooleanType, TemporaryBR
 use cw_geom::{
     Arc3D, Curve3D, Cylinder, EllipticalArc3D, EllipticalCylinder, Line3D, Plane, Surface,
 };
-use cw_math::{CurveEvaluator, Matrix4, Point3, Vector3};
+use cw_math::{CurveEvaluator, Matrix4, Point3, SurfaceEvaluator, Vector3};
 use cw_sketch::{CurveGeometry, Sketch};
 use serde::{Deserialize, Serialize};
 
@@ -1047,6 +1047,24 @@ pub enum FeatureGeometry {
         /// Omitted elements, excluding the original.
         suppressed: Vec<usize>,
     },
+    /// Selected straight edges on one solid, resolved again at the input marker.
+    SolidBlend {
+        /// Component-local body slot.
+        body: usize,
+        /// Constant fillet or equal-distance chamfer.
+        chamfer: bool,
+        /// Body edge positions grouped by dimension.
+        groups: Vec<Vec<usize>>,
+    },
+    /// Hollow a body using the original face selection.
+    SolidShell {
+        /// Component-local body slot.
+        body: usize,
+        /// Face positions to open, empty for a closed hollow.
+        openings: Vec<usize>,
+        /// Include tangent faces of the selected openings.
+        chain: bool,
+    },
 }
 
 impl FeatureGeometry {
@@ -1773,6 +1791,39 @@ pub(crate) fn build_bodies<'a>(
                 };
                 apply_tool(&mut bodies, &tool, changes);
                 tools.push((f.index, tool));
+            }
+            FeatureGeometry::SolidBlend {
+                body,
+                chamfer,
+                groups,
+            } => {
+                let name = if *chamfer { "Distance" } else { "Radius" };
+                let dimensions: Vec<_> = f
+                    .parameters
+                    .iter()
+                    .filter_map(|(r, v)| (r == name).then_some(*v))
+                    .collect();
+                if let Some(stock) = bodies.get(*body)
+                    && let Some(finished) = blend_selected(stock, groups, &dimensions, *chamfer)
+                {
+                    bodies[*body] = finished;
+                    changes.push(BodyChange::Modify(*body));
+                }
+            }
+            FeatureGeometry::SolidShell {
+                body,
+                openings,
+                chain,
+            } => {
+                let inner = role(&f.parameters, "InsideThickness").unwrap_or(0.);
+                let outer = role(&f.parameters, "OutsideThickness").unwrap_or(0.);
+                if let Some(target) = bodies.get(*body)
+                    && let Some(shell) =
+                        crate::feature_bridge::shell_slots(target, openings, inner, outer, *chain)
+                {
+                    bodies[*body] = shell;
+                    changes.push(BodyChange::Modify(*body));
+                }
             }
             FeatureGeometry::EdgeBlend { chamfer, edges } => {
                 let value = if *chamfer {
@@ -2832,6 +2883,91 @@ fn primitive_body(shape: PrimitiveShape, plane: &SketchPlane, v: &[f64]) -> Opti
             manager.create_torus(point3v(o), n, major, minor).ok()
         }
     }
+}
+
+/// Resolve a straight boundary together with points on the material side
+/// of its two incident faces. Test trims near the midpoint so that a hole
+/// or a concave outline cannot put the chosen point on the wrong side.
+pub(crate) fn edge_frame(body: &BRepBody, slot: usize) -> Option<BlendEdge> {
+    let topo = body.topology();
+    let id = *body.edges().get(slot)?;
+    let edge = topo.edge(id)?;
+    if !matches!(edge.curve, Some(Curve3D::Line(_))) {
+        return None;
+    }
+    let a = topo.vertex(edge.start)?.point;
+    let b = topo.vertex(edge.end)?.point;
+    let dir = (b - a).try_normalized()?;
+    let middle = a + (b - a) * 0.5;
+    let faces = topo.edge_faces(id);
+    let [one, two] = faces.as_slice() else {
+        return None;
+    };
+    let side = |f| {
+        let Surface::Plane(plane) = &topo.face(f)?.surface else {
+            return None;
+        };
+        let eval = body.face_evaluator(f)?;
+        let n = if body.is_param_reversed(f) {
+            -plane.normal()
+        } else {
+            plane.normal()
+        };
+        let delta = dir.cross(n) * (a.distance_to(b).min(1.) * 1e-3);
+        for sign in [1., -1.] {
+            let probe = middle + delta * sign;
+            if eval
+                .parameter_at_point(probe)
+                .is_ok_and(|uv| eval.is_parameter_on_face(uv))
+            {
+                return Some(([n.x, n.y, n.z], [probe.x, probe.y, probe.z]));
+            }
+        }
+        None
+    };
+    let (n1, p1) = side(*one)?;
+    let (n2, p2) = side(*two)?;
+    Some(BlendEdge {
+        start: [a.x, a.y, a.z],
+        end: [b.x, b.y, b.z],
+        normals: [n1, n2],
+        inside: [p1, p2],
+    })
+}
+
+/// Resolve every edge on the original solid before any cuts change its
+/// topology. Discard the staged solid if any member cannot be cut.
+pub(crate) fn blend_selected(
+    body: &BRepBody,
+    groups: &[Vec<usize>],
+    dimensions: &[f64],
+    chamfer: bool,
+) -> Option<BRepBody> {
+    if groups.len() != dimensions.len() || groups.is_empty() {
+        return None;
+    }
+    let manager = TemporaryBRepManager::get();
+    let mut result = copy_body(body)?;
+    for (selection, &size) in groups.iter().zip(dimensions) {
+        if selection.is_empty() || !size.is_finite() || size <= 0. {
+            return None;
+        }
+        for &slot in selection {
+            let edge = edge_frame(body, slot)?;
+            let cutter = blend_tool(&edge, size, chamfer)?;
+            manager
+                .boolean_operation(
+                    Some(&mut result),
+                    Some(&cutter),
+                    BooleanType::Difference.to_raw(),
+                )
+                .ok()?;
+            if result.faces().is_empty() {
+                return None;
+            }
+        }
+    }
+    Some(result)
 }
 
 /// The material a blend of a convex edge removes: for a chamfer the wedge between the

@@ -305,6 +305,42 @@ pub(crate) fn shell_bodies(
     comp.register_body_geometry(id, copy_body(body)?);
     let g = comp.body_geometry(id)?;
     let faces: Vec<FaceId> = open.iter().filter_map(|p| face_at(g, *p)).collect();
+    if faces.len() != open.len() {
+        return None;
+    }
+    build_shell(&mut comp, id, faces, thickness, 0., true)
+}
+
+pub(crate) fn shell_slots(
+    body: &BRepBody,
+    open: &[usize],
+    inside: f64,
+    outside: f64,
+    chain: bool,
+) -> Option<BRepBody> {
+    if ![inside, outside].iter().all(|x| x.is_finite() && *x >= 0.) || inside + outside <= 0. {
+        return None;
+    }
+    let mut comp = Component::new();
+    let id = BodyId::new(1);
+    comp.register_body_geometry(id, copy_body(body)?);
+    let face_ids = comp.body_geometry(id)?.faces();
+    let faces = open
+        .iter()
+        .map(|&slot| face_ids.get(slot).copied())
+        .collect::<Option<Vec<_>>>()?;
+    let mut results = build_shell(&mut comp, id, faces, inside, outside, chain)?;
+    (results.len() == 1).then(|| results.remove(0))
+}
+
+fn build_shell(
+    comp: &mut Component,
+    id: BodyId,
+    faces: Vec<FaceId>,
+    inside: f64,
+    outside: f64,
+    chain: bool,
+) -> Option<Vec<BRepBody>> {
     let entities = if faces.is_empty() {
         vec![ShellInputEntity::Body(id)]
     } else {
@@ -313,12 +349,19 @@ pub(crate) fn shell_bodies(
             .map(|face| ShellInputEntity::Face { body: id, face })
             .collect()
     };
-    let mut input = ShellFeatures::create_input(Some(entities), true).ok()?;
-    input
-        .set_inside_thickness(Some(ValueInput::Real(thickness)))
-        .ok()?;
-    let fid = add_shell(&mut comp, &input).ok()?;
-    let out = compute_shell(&comp, fid).ok()?;
+    let mut input = ShellFeatures::create_input(Some(entities), chain).ok()?;
+    if inside > 0. {
+        input
+            .set_inside_thickness(Some(ValueInput::Real(inside)))
+            .ok()?;
+    }
+    if outside > 0. {
+        input
+            .set_outside_thickness(Some(ValueInput::Real(outside)))
+            .ok()?;
+    }
+    let fid = add_shell(comp, &input).ok()?;
+    let out = compute_shell(comp, fid).ok()?;
     Some(
         out.bodies
             .into_iter()

@@ -36,6 +36,16 @@ pub enum PatternInput {
     Line(EntryKey, usize),
 }
 
+/// One equal-distance chamfer or constant-radius fillet selection.
+pub struct EdgeGroup {
+    /// Positions in the input solid's edge collection.
+    pub slots: Vec<usize>,
+    /// Length expression for this set.
+    pub size: String,
+    /// Follow tangent neighbours.
+    pub tangent: bool,
+}
+
 /// Entrance of a sketch-positioned hole, with dimensions given as unit expressions.
 #[derive(Clone, Copy, Debug, Default)]
 pub enum HoleEntry<'a> {
@@ -587,6 +597,160 @@ impl Design {
                 ],
             )?;
             Ok(self.state.entry_key(feature))
+        })
+    }
+
+    /// Round or bevel selected edges of a single solid in one undo step.
+    ///
+    /// # Errors
+    /// Missing, repeated or unsupported edges, invalid sizes, or a failed cut.
+    pub fn blend_solid_edges(
+        &mut self,
+        body: usize,
+        groups: &[EdgeGroup],
+        chamfer: bool,
+        rolling: bool,
+    ) -> DesignResult<EntryKey> {
+        use crate::blends::{
+            BlendDef, BlendOp, ChamferDef, ChamferEdgeSetDef, FilletBody, FilletDef,
+            FilletEdgeSetDef, FilletEdgeSetKind,
+        };
+        api(|| {
+            self.timeline_check()?;
+            let local = self.local_body(body)?;
+            let mut slots = std::collections::BTreeSet::new();
+            let mut groups_in = Vec::new();
+            let mut sizes = Vec::new();
+            let mut expressions = Vec::new();
+            let mut bevels = Vec::new();
+            let mut rounds = Vec::new();
+            for group in groups {
+                if group.slots.is_empty() || group.slots.iter().any(|i| !slots.insert(*i)) {
+                    return Err(DesignError::bad_call("select distinct edges"));
+                }
+                groups_in.push(group.slots.clone());
+                sizes.push(self.evaluate_expression(&group.size, "cm")?);
+                let edges = group
+                    .slots
+                    .iter()
+                    .map(|slot| format!("edge:{body}:{slot}"))
+                    .collect();
+                if chamfer {
+                    bevels.push(ChamferEdgeSetDef {
+                        edges,
+                        is_tangent_chain: group.tangent,
+                    });
+                } else {
+                    expressions.push("1".to_owned());
+                    rounds.push(FilletEdgeSetDef {
+                        kind: FilletEdgeSetKind::ConstantRadius,
+                        edges,
+                        is_tangent_chain: group.tangent,
+                        continuity: 1,
+                        is_flipped: false,
+                        mid_count: 0,
+                    });
+                }
+                expressions.push(group.size.clone());
+            }
+            if self.solid_body_components()[body] != self.active_component()
+                || crate::geometry::blend_selected(
+                    &self.solid_bodies()[body],
+                    &groups_in,
+                    &sizes,
+                    chamfer,
+                )
+                .is_none()
+            {
+                return Err(DesignError::bad_call(
+                    "the selection cannot be blended at that size",
+                ));
+            }
+            let (class, definition, roles) = if chamfer {
+                (
+                    FeatureClass::Chamfer,
+                    BlendDef::Chamfer(ChamferDef { edge_sets: bevels }),
+                    vec!["Distance"; groups.len()],
+                )
+            } else {
+                let def = FilletDef {
+                    is_rolling_ball_corner: rolling,
+                    body: FilletBody::EdgeSets(rounds),
+                };
+                let roles = def.roles();
+                (FeatureClass::Fillet, BlendDef::Fillet(def), roles)
+            };
+            let feature = self.state.next_index;
+            self.commit(
+                &format!("create {}", class.default_name()),
+                true,
+                vec![
+                    Op::AddFeature {
+                        class: class.index(),
+                        roles: roles.into_iter().map(str::to_owned).collect(),
+                        expressions,
+                    },
+                    Op::Blend(BlendOp::Define {
+                        feature,
+                        def: definition,
+                    }),
+                    Op::AttachGeometry(FeatureGeometry::SolidBlend {
+                        body: local,
+                        groups: groups_in,
+                        chamfer,
+                    }),
+                ],
+            )?;
+            Ok(self.state.entry_key(feature))
+        })
+    }
+
+    /// Shell a solid from selected opening faces. An empty selection leaves a closed shell.
+    ///
+    /// # Errors
+    /// Foreign or missing body or face, invalid lengths, or a failed offset.
+    pub fn shell_solid_faces(
+        &mut self,
+        body: usize,
+        openings: &[usize],
+        inside: &str,
+        outside: &str,
+        chain: bool,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            let local = self.local_body(body)?;
+            let a = self.evaluate_expression(inside, "cm")?;
+            let b = self.evaluate_expression(outside, "cm")?;
+            if self.solid_body_components()[body] != self.active_component()
+                || openings
+                    .iter()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len()
+                    != openings.len()
+                || crate::feature_bridge::shell_slots(
+                    &self.solid_bodies()[body],
+                    openings,
+                    a,
+                    b,
+                    chain,
+                )
+                .is_none()
+            {
+                return Err(DesignError::bad_call(
+                    "these faces cannot be offset by the selected thickness",
+                ));
+            }
+            self.add_feature_with_geometry(
+                FeatureClass::Shell,
+                &["InsideThickness", "OutsideThickness"],
+                &[inside, outside],
+                FeatureGeometry::SolidShell {
+                    body: local,
+                    openings: openings.to_vec(),
+                    chain,
+                },
+            )
         })
     }
 
@@ -1718,7 +1882,12 @@ impl Design {
                 Some(FeatureGeometry::Combine { target, tools, .. }) => {
                     std::iter::once(target).chain(tools).map(get).collect()
                 }
-                Some(FeatureGeometry::SplitBody { body, .. }) => Ok(vec![get(body)?]),
+                Some(
+                    FeatureGeometry::SplitBody { body, .. }
+                    | FeatureGeometry::SolidBlend { body, .. }
+                    | FeatureGeometry::SolidShell { body, .. }
+                    | FeatureGeometry::Shell { body, .. },
+                ) => Ok(vec![get(body)?]),
                 Some(
                     FeatureGeometry::BodyPattern { bodies, .. }
                     | FeatureGeometry::TranslateBodies { bodies, .. }
@@ -2206,6 +2375,52 @@ mod imported_body_tests {
     use super::*;
     use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
     use cw_math::{Point3, Vector3};
+    #[test]
+    fn boundary_edits_act_only_on_the_selected_body_and_replay_their_dimensions() -> DesignResult<()>
+    {
+        for chamfer in [false, true] {
+            let mut d = Design::new_parametric();
+            for _ in 0..2 {
+                d.add_primitive(
+                    PrimitiveShape::Box,
+                    SketchPlane::XY,
+                    &["4 cm", "4 cm", "4 cm"],
+                    3,
+                )?;
+            }
+            let keys = d.component_bodies(d.root_component_key())?;
+            let group = EdgeGroup {
+                slots: vec![0],
+                size: "5 mm".into(),
+                tangent: false,
+            };
+            let blend = d.blend_solid_edges(1, &[group], chamfer, true)?;
+            assert_eq!(d.feature_bodies(blend)?, [keys[1]]);
+            let check = |d: &Design, v: f64| {
+                let parts = d.solid_bodies();
+                assert!((parts[0].volume(1e-7).unwrap() - 64.).abs() < 1e-6);
+                let actual = parts[1].volume(1e-7).unwrap();
+                assert!((actual - v).abs() < 1e-5, "{actual} vs {v}");
+            };
+            let reduction = if chamfer {
+                0.5
+            } else {
+                1. - std::f64::consts::FRAC_PI_4
+            };
+            check(&d, 64. - reduction);
+            d.set_parameter_expression(*d.entry_parameters(blend).last().unwrap(), "1 cm")?;
+            check(&d, 64. - 4. * reduction);
+            d.undo()?;
+            d.undo()?;
+            let shell = d.shell_solid_faces(1, &[0], "5 mm", "0 cm", false)?;
+            assert_eq!(d.feature_bodies(shell)?, [keys[1]]);
+            check(&d, 64. - 3. * 3. * 3.5);
+            d.set_parameter_expression(d.entry_parameters(shell)[0], "1 cm")?;
+            check(&d, 64. - 2. * 2. * 3.);
+        }
+        Ok(())
+    }
+
     #[test]
     fn circular_instances_follow_an_offset_line_and_its_undo() -> DesignResult<()> {
         let mut d = Design::new_parametric();
