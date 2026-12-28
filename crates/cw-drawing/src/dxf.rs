@@ -906,7 +906,16 @@ fn write_entity(w: &mut Writer, f: &Fixed, layer: &str, p: &Primitive, o: &DxfOp
             w.real(13, pw);
             w.real(23, ph);
             w.pair(340, def);
-            w.pair(70, 7);
+            // shown, shown unaligned, clipped; a generated shaded image is also transparent
+            // outside the bodies
+            w.pair(
+                70,
+                if crate::shade::is_generated_file_name(name) {
+                    15
+                } else {
+                    7
+                },
+            );
             w.pair(280, 0);
             w.pair(281, 50);
             w.pair(282, 50);
