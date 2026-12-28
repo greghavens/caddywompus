@@ -2,6 +2,7 @@
 
 mod hole;
 mod pocket;
+mod surface;
 use cw_math::BoundingBox3;
 
 use super::{Cycle, Move, MoveKind, Toolpath, movement};
