@@ -92,9 +92,8 @@ impl ShadedImage {
     /// as the view's lines are (named for CAD export by the view and part).
     #[must_use]
     pub(crate) fn pieces(&self, view: &crate::view::View) -> Vec<(String, ShadedImage)> {
-        let name = |k: usize| format!("shaded-view-{}-{k}.png", view.id.0);
         if view.breaks.is_empty() {
-            return vec![(name(0), self.clone())];
+            return vec![(file_name(&self.data), self.clone())];
         }
         let Some((w, h, rgba)) = decode(&self.data) else {
             return Vec::new();
@@ -124,12 +123,13 @@ impl ShadedImage {
             kept.push((at, end));
         }
         let mut out = Vec::new();
-        for (k, (a, b)) in kept.into_iter().filter(|(a, b)| b > a).enumerate() {
-            // pixels whose centres lie in the span
+        for (a, b) in kept.into_iter().filter(|(a, b)| b > a) {
+            // the pixels the span overlaps, drawn over exactly the span: the image ends at
+            // each cut line as the lines do
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let (i0, i1) = (
-                (((a - start) / mm) - 0.5).ceil().max(0.0) as usize,
-                ((((b - start) / mm) - 0.5).floor() as usize + 1).min(n),
+                ((a - start) / mm).floor().max(0.0) as usize,
+                (((b - start) / mm).ceil().max(0.0) as usize).min(n),
             );
             if i1 <= i0 {
                 continue;
@@ -144,10 +144,7 @@ impl ShadedImage {
                 let (r0, r1) = (h - i1, h - i0);
                 (w, r1 - r0, rgba[r0 * w * 4..r1 * w * 4].to_vec())
             };
-            #[allow(clippy::cast_precision_loss)]
-            let lo = start + i0 as f64 * mm;
-            #[allow(clippy::cast_precision_loss)]
-            let size = (i1 - i0) as f64 * mm;
+            let (lo, size) = (a, b - a);
             let at = if horizontal {
                 Point2::new(lo, self.origin.y)
             } else {
@@ -161,7 +158,7 @@ impl ShadedImage {
                 (self.u, Vector2::new(0.0, size))
             };
             out.push((
-                name(k),
+                file_name(&data),
                 ShadedImage {
                     data: Arc::new(data),
                     origin: view.break_map(at),
@@ -172,6 +169,29 @@ impl ShadedImage {
         }
         out
     }
+}
+
+/// The prefix of the file names generated shaded images are exported under.
+const FILE_PREFIX: &str = "shaded-";
+
+/// True for the export file name of a generated shaded image (as opposed to an image a
+/// user placed on a sheet).
+#[must_use]
+pub fn is_generated_file_name(name: &str) -> bool {
+    name.strip_prefix(FILE_PREFIX)
+        .and_then(|r| r.strip_suffix(".png"))
+        .is_some_and(|h| h.len() == 16 && h.bytes().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// The file a generated image is exported as, named by its content (64-bit FNV-1a), so
+/// exports of different drawings into one folder never share a name for different images.
+fn file_name(png: &[u8]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in png {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{FILE_PREFIX}{h:016x}.png")
 }
 
 /// Width, height and RGBA rows (top first) of a PNG [`encode_png`] wrote.
@@ -559,24 +579,117 @@ mod tests {
             .collect();
         // one piece on each side of every window
         assert_eq!(pieces.len(), view.breaks().len() + 1);
-        // the pieces cover the image less the windows, each within a pixel of it
-        let px = full.size().0 / f64::from(decode(full.data()).0 as u32);
-        let cut: f64 = view.breaks().iter().map(|(a, b)| b - a).sum();
-        let kept: f64 = pieces.iter().map(|p| p.1.length()).sum();
-        assert!((kept - (full.size().0 - cut)).abs() <= 2.0 * px * pieces.len() as f64);
-        // each piece lies inside the broken outline, as the lines are drawn
-        let (lo, hi) = d.view(v).unwrap().extent_mm().unwrap();
-        let (blo, bhi) = (view.break_map(lo), view.break_map(hi));
-        for (o, u, w, _) in &pieces {
-            assert!(o.x >= blo.x - px && o.x + u.x <= bhi.x + px, "{o:?} {u:?}");
+        // each piece covers exactly a stretch of the image between cut lines, moved as the
+        // lines are: it ends at the cut lines, never in a gap
+        let (x0, x1) = (full.origin().x, full.origin().x + full.size().0);
+        let mut edges = vec![x0];
+        for (a, b) in view.breaks() {
+            edges.push(*a);
+            edges.push(*b);
+        }
+        edges.push(x1);
+        for ((o, u, w, _), span) in pieces.iter().zip(edges.chunks(2)) {
+            let (a, b) = (span[0], span[1]);
+            let start = view.break_map(Point2::new(a, full.origin().y));
+            assert!((o.x - start.x).abs() < 1e-9, "{o:?} {a}");
+            assert!((u.x - (b - a)).abs() < 1e-9, "{u:?} {a} {b}");
             assert!((o.y - full.origin().y).abs() < 1e-9 && (w.y - full.size().1).abs() < 1e-9);
         }
-        // named, so both CAD exports write them
+        // named by their content, so both CAD exports write them, and a second drawing's
+        // different images never take the same names
         let files = crate::dxf::image_files(&pic);
         assert_eq!(files.len(), pieces.len());
         for (name, data) in &files {
-            assert!(name.ends_with(".png"));
+            assert!(is_generated_file_name(name));
+            assert_eq!(name, &file_name(data));
             assert!(crate::image::image_pixel_size(data).is_some());
+        }
+        let (other, ov) = drawing(Some([0.0, 0.0, 1.0]));
+        let mut other = other;
+        other
+            .set_view_style(ov, DrawingViewStyleTypes::ShadedVisibleEdges)
+            .unwrap();
+        assert_eq!(ov, v, "both drawings number their first view alike");
+        let theirs = crate::dxf::image_files(&other.render_sheet(other.active_sheet()).unwrap());
+        assert!(
+            theirs
+                .iter()
+                .all(|(n, _)| files.iter().all(|(m, _)| m != n))
+        );
+        // a DXF shows them with transparency on (display flags 15)
+        let text = crate::dxf::write_dxf(&pic, &crate::dxf::DxfOptions::default());
+        let image = text.split("100\nAcDbRasterImage\n").nth(1).unwrap();
+        let image = image.split("  0\n").next().unwrap();
+        assert!(image.contains(" 70\n15\n"), "{image}");
+    }
+
+    #[test]
+    fn an_export_that_cannot_write_its_shaded_image_fails() {
+        let (mut d, v) = drawing(None);
+        d.set_view_style(v, DrawingViewStyleTypes::ShadedVisibleEdges)
+            .unwrap();
+        let dir = std::env::temp_dir().join(format!("cw-shade-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("out.dxf");
+        let options = |d: &mut Drawing| {
+            crate::export::DrawingExportOptions::Dxf(
+                d.create_dxf_export_options(out.to_str()).unwrap(),
+            )
+        };
+        let o = options(&mut d);
+        assert!(d.execute_export(Some(&o)).unwrap());
+        let name = file_name(d.view_shaded_image(v).unwrap().unwrap().data());
+        assert!(dir.join(&name).is_file());
+        // a folder where the image goes: the image cannot be written, so the export fails
+        std::fs::remove_file(dir.join(&name)).unwrap();
+        std::fs::create_dir(dir.join(&name)).unwrap();
+        assert!(d.execute_export(Some(&o)).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn generated_names_are_told_apart_from_placed_images() {
+        assert!(is_generated_file_name("shaded-0123456789abcdef.png"));
+        assert!(!is_generated_file_name("shaded-logo.png"));
+        assert!(!is_generated_file_name("shaded-0123456789abcdef.jpg"));
+        assert!(!is_generated_file_name("logo.png"));
+    }
+
+    #[test]
+    fn breaks_cut_the_same_parts_of_a_view_at_another_scale() {
+        let (mut d, v, _) = shaded_bar();
+        let s = d.active_sheet();
+        assert!(d.auto_break(s, Some(&[Some(v)])).unwrap());
+        let shares = |d: &Drawing| {
+            let view = d.view(v).unwrap();
+            let (lo, hi) = view.extent_mm().unwrap();
+            view.breaks()
+                .iter()
+                .map(|(a, b)| ((a - lo.x) / (hi.x - lo.x), (b - lo.x) / (hi.x - lo.x)))
+                .collect::<Vec<_>>()
+        };
+        let before = shares(&d);
+        let gap = d.view(v).unwrap().break_gap();
+        // from the design, and from the geometry saved in the file
+        assert!(d.set_view_scale_from_editor(v, 0.05, None).unwrap());
+        let after = shares(&d);
+        assert_eq!(before.len(), after.len());
+        for (x, y) in before.iter().zip(&after) {
+            assert!(
+                (x.0 - y.0).abs() < 1e-9 && (x.1 - y.1).abs() < 1e-9,
+                "{x:?} {y:?}"
+            );
+        }
+        assert_eq!(d.view(v).unwrap().break_gap(), gap);
+        let bytes = d.to_bytes(crate::persistence::FileKind::Drawing).unwrap();
+        let mut back = Drawing::from_bytes(&bytes).unwrap().0;
+        assert!(back.set_view_scale_from_editor(v, 0.5, None).unwrap());
+        for (x, y) in before.iter().zip(&shares(&back)) {
+            assert!(
+                (x.0 - y.0).abs() < 1e-9 && (x.1 - y.1).abs() < 1e-9,
+                "{x:?} {y:?}"
+            );
         }
     }
 
