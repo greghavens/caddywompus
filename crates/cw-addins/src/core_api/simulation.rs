@@ -175,6 +175,7 @@ impl Node {
     }
     fn study_id(self) -> u64 {
         match self {
+            Boundary(b) => b.study,
             Trial(id) | Cases(id) | Case(id, _) => id,
             _ => unreachable!(),
         }

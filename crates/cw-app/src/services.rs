@@ -788,6 +788,17 @@ mod tests {
             let applied = call(&loads, "add", &[V::Object(request)]);
             schema.set(&applied, "pressure", V::Float(-1000.)).unwrap();
             assert_eq!(schema.get(&applied, "pressure").unwrap(), V::Float(-1000.));
+            let V::List(refs) = schema.get(&applied, "entities").unwrap() else {
+                panic!()
+            };
+            assert_eq!(refs.len(), 1);
+            assert_eq!(refs[0], V::Object(call(&faces, "item", &[V::Int(1)])));
+            assert!(
+                schema
+                    .set(&applied, "entities", V::List(Vec::new()))
+                    .is_err()
+            );
+            assert_eq!(schema.get(&applied, "entities").unwrap(), V::List(refs));
             let mesh = call(&study, "generateMesh", &[]);
             assert_eq!(schema.get(&mesh, "isComplete").unwrap(), V::Bool(true));
             assert_eq!(

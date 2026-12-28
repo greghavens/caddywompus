@@ -147,6 +147,36 @@ pub(super) fn simulation_pick(
     })
 }
 
+pub(super) fn scene_objects(
+    root: ComponentKey,
+    items: &[(usize, &str, usize)],
+) -> BindingResult<ApiValue> {
+    access(Some(root), |d| {
+        let keys = d.solid_body_keys();
+        let models = d.solid_bodies();
+        let mut resolved = Vec::new();
+        let missing = || cw_design::DesignError::bad_call("unavailable simulation selection");
+        for &(slot, kind, index) in items {
+            let owner = value(d, T::Body(*keys.get(&slot).ok_or_else(missing)?));
+            let b = models.get(slot).ok_or_else(missing)?;
+            let id = match kind {
+                "face" => b.faces().get(index).map(|v| v.index()),
+                "edge" => b.edges().get(index).map(|v| v.index()),
+                _ => {
+                    resolved.push(owner);
+                    continue;
+                }
+            }
+            .ok_or_else(missing)?;
+            resolved.push(brep::boundary::object(
+                owner.as_object().ok_or_else(missing)?,
+                kind == "face",
+                id,
+            ));
+        }
+        Ok(ApiValue::List(resolved))
+    })
+}
 pub(super) fn document_key(o: &ObjRef) -> BindingResult<ComponentKey> {
     let h = downcast::<Handle>(o, "Document")?;
     match h.1 {

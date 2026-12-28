@@ -187,7 +187,7 @@ const CONVECTION: &str = "cw::sim::ThermalConvectionLoad";
 
 struct Draft(cw_design::ComponentKey, Boundary, RefCell<Input>);
 enum Input {
-    Load(LoadInput),
+    Load(Box<LoadInput>),
     Constraint(ConstraintInput),
 }
 impl Input {
@@ -230,7 +230,9 @@ fn picks(v: &ApiValue) -> BindingResult<Vec<ObjRef>> {
     }
 }
 fn selection(o: &ObjRef, v: &ApiValue) -> BindingResult<Vec<EntityRef>> {
-    let h = handle(o)?;
+    selected_by(handle(o)?, v)
+}
+fn selected_by(h: &Handle, v: &ApiValue) -> BindingResult<Vec<EntityRef>> {
     let slots = picks(v)?
         .iter()
         .map(|obj| design::simulation_pick(h.0, obj))
@@ -490,7 +492,7 @@ fn load_methods() -> Vec<MemberDef> {
                 make(o, selection(o, &a[0])?, |c, v| {
                     c.loads()
                         .create_pressure_load_input(v, a[1].as_float())
-                        .map(Input::Load)
+                        .map(|v| Input::Load(Box::new(v)))
                 })
             },
         ),
@@ -502,7 +504,7 @@ fn load_methods() -> Vec<MemberDef> {
                 make(o, selection(o, &a[0])?, |c, v| {
                     c.loads()
                         .create_applied_temperature_load_input(v, a[1].as_float())
-                        .map(Input::Load)
+                        .map(|v| Input::Load(Box::new(v)))
                 })
             },
         ),
@@ -518,7 +520,7 @@ fn load_methods() -> Vec<MemberDef> {
                 make(o, selection(o, &a[0])?, |c, v| {
                     c.loads()
                         .create_thermal_convection_load_input(v, a[1].as_float(), a[2].as_float())
-                        .map(Input::Load)
+                        .map(|v| Input::Load(Box::new(v)))
                 })
             },
         ),
@@ -531,7 +533,9 @@ fn load_methods() -> Vec<MemberDef> {
             |o, a| {
                 let f = vector(&a[1])?;
                 make(o, selection(o, &a[0])?, |c, v| {
-                    c.loads().create_force_load_input(v, f).map(Input::Load)
+                    c.loads()
+                        .create_force_load_input(v, f)
+                        .map(|v| Input::Load(Box::new(v)))
                 })
             },
         ),
@@ -542,7 +546,9 @@ fn load_methods() -> Vec<MemberDef> {
             |o, a| {
                 let f = vector(&a[1])?;
                 make(o, selection(o, &a[0])?, |c, v| {
-                    c.loads().create_moment_load_input(v, f).map(Input::Load)
+                    c.loads()
+                        .create_moment_load_input(v, f)
+                        .map(|v| Input::Load(Box::new(v)))
                 })
             },
         ),
@@ -553,7 +559,9 @@ fn load_methods() -> Vec<MemberDef> {
             |o, a| {
                 let f = vector(&a[1])?;
                 make(o, selection(o, &a[0])?, |c, v| {
-                    c.loads().create_bearing_load_input(v, f).map(Input::Load)
+                    c.loads()
+                        .create_bearing_load_input(v, f)
+                        .map(|v| Input::Load(Box::new(v)))
                 })
             },
         ),
@@ -564,7 +572,9 @@ fn load_methods() -> Vec<MemberDef> {
             |o, a| {
                 let vector = arg::<Vector3>(&a[0])?;
                 make(o, vec![], |c, _| {
-                    c.loads().create_gravity_load_input(vector).map(Input::Load)
+                    c.loads()
+                        .create_gravity_load_input(vector)
+                        .map(|v| Input::Load(Box::new(v)))
                 })
             },
         ),
@@ -577,7 +587,7 @@ fn load_methods() -> Vec<MemberDef> {
                 make(o, vec![], |c, _| {
                     c.loads()
                         .create_linear_global_load_input(vector)
-                        .map(Input::Load)
+                        .map(|v| Input::Load(Box::new(v)))
                 })
             },
         ),
@@ -716,6 +726,8 @@ macro_rules! rw {
 }
 fn common() -> Vec<MemberDef> {
     vec![
+        assigned_entities(),
+        health(),
         rw!("name", "str", Str, Str, as_str, name, set_name),
         rw!(
             "isSuppressed",
@@ -760,9 +772,12 @@ fn input_class(kind: &'static str) -> ClassDef {
     class(
         kind,
         Some(BASE),
-        vec![prop("type", "int", |o| {
-            Ok(int_value(draft(o)?.2.borrow().kind()))
-        })],
+        vec![
+            draft_entities(),
+            prop("type", "int", |o| {
+                Ok(int_value(draft(o)?.2.borrow().kind()))
+            }),
+        ],
     )
 }
 pub(super) fn classes() -> Vec<ClassDef> {
@@ -824,19 +839,231 @@ pub(super) fn classes() -> Vec<ClassDef> {
             )],
         ),
     ];
-    for ty in [
-        FORCE,
-        MOMENT,
-        BEARING,
-        GRAVITY,
-        LINEAR,
-        TEMPERATURE,
-        CONVECTION,
-    ] {
-        all.push(class(ty, Some(LOAD), vec![]))
-    }
+    all.extend([
+        class(FORCE, Some(LOAD), vec![directed("force"), per_entity()]),
+        class(MOMENT, Some(LOAD), vec![directed("moment")]),
+        class(BEARING, Some(LOAD), vec![directed("force")]),
+        class(GRAVITY, Some(LOAD), vec![acceleration()]),
+        class(LINEAR, Some(LOAD), vec![acceleration()]),
+        class(
+            TEMPERATURE,
+            Some(LOAD),
+            vec![scalar!("temperature", temperature, set_temperature)],
+        ),
+        class(
+            CONVECTION,
+            Some(LOAD),
+            vec![
+                scalar!(
+                    "ambientTemperature",
+                    ambient_temperature,
+                    set_ambient_temperature
+                ),
+                scalar!(
+                    "convectionCoefficient",
+                    convection_coefficient,
+                    set_convection_coefficient
+                ),
+            ],
+        ),
+    ]);
     for ty in [PIN, SLIDE, PRESCRIBED, REMOTE] {
         all.push(class(ty, Some(CONSTRAINT), vec![]))
     }
     all
+}
+fn objects(h: &Handle, entities: &[EntityRef]) -> BindingResult<ApiValue> {
+    let slots = h.with_tables(false, |_, _, tables| {
+        entities
+            .iter()
+            .map(|r| {
+                let (slot, t) = tables
+                    .iter()
+                    .find(|(_, t)| t.body == r.body)
+                    .ok_or_else(stale)?;
+                if let Some(n) = t.faces.iter().position(|v| v == r) {
+                    return Ok((*slot, "face", n));
+                }
+                if let Some(n) = t.edges.iter().position(|v| v == r) {
+                    return Ok((*slot, "edge", n));
+                }
+                if *r == EntityRef::body(t.body) {
+                    return Ok((*slot, "body", 0));
+                }
+                Err(stale())
+            })
+            .collect::<SimResult<Vec<_>>>()
+    })?;
+    design::scene_objects(h.0, &slots)
+}
+fn draft_entities() -> MemberDef {
+    prop_rw(
+        "entities",
+        "list",
+        |o| {
+            let r = draft(o)?;
+            let current = r.2.borrow();
+            let values = match &*current {
+                Input::Load(x) => x.entities(),
+                Input::Constraint(x) => x.entities(),
+            };
+            objects(&Handle(r.0, Node::Boundary(r.1)), values)
+        },
+        ParamType::Any,
+        |o, v| {
+            let r = draft(o)?;
+            let ids = selected_by(&Handle(r.0, Node::Boundary(r.1)), &v)?;
+            match &mut *r.2.borrow_mut() {
+                Input::Load(x) => x.set_entities(ids),
+                Input::Constraint(x) => x.set_entities(ids),
+            }
+            Ok(())
+        },
+    )
+}
+fn assigned_entities() -> MemberDef {
+    prop_rw(
+        "entities",
+        "list",
+        |o| {
+            let refs = query(o, |c, b| {
+                let i = b.slot.ok_or_else(stale)?;
+                Ok(match b.group {
+                    Loads => c.loads().items()[i].entities(),
+                    Constraints => c.constraints().items()[i].entities(),
+                }
+                .to_vec())
+            })?;
+            objects(handle(o)?, &refs)
+        },
+        ParamType::Any,
+        |o, v| {
+            let refs = selection(o, &v)?;
+            let model = study(o, Study::model)?;
+            update(o, |c, b, reg| {
+                let i = b.slot.ok_or_else(stale)?;
+                match b.group {
+                    Loads => c.loads_mut().items_mut()[i].set_entities(refs, model, reg),
+                    Constraints => {
+                        c.constraints_mut().items_mut()[i].set_entities(refs, model, reg)
+                    }
+                }
+                .map(|_| ())
+            })
+        },
+    )
+}
+fn health() -> MemberDef {
+    prop("healthStatus", "int", |o| {
+        read(o, |s, node| {
+            let Node::Boundary(b) = node else {
+                unreachable!()
+            };
+            let c = b.resolve(s)?;
+            let i = b.slot.filter(|_| b.live(s)).ok_or_else(stale)?;
+            Ok(int_value(
+                match b.group {
+                    Loads => c.loads().items()[i].health_status(s.entities()),
+                    Constraints => c.constraints().items()[i].health_status(s.entities()),
+                }
+                .api_value(),
+            ))
+        })
+    })
+}
+macro_rules! scalar {
+    ($name:literal,$get:ident,$set:ident) => {
+        prop_rw(
+            $name,
+            "float",
+            |o| {
+                query(o, |c, b| {
+                    Ok(ApiValue::Float(
+                        c.loads().items()[b.slot.ok_or_else(stale)?]
+                            .$get()
+                            .ok_or_else(stale)?,
+                    ))
+                })
+            },
+            ParamType::Float,
+            |o, v| {
+                update(o, |c, b, _| {
+                    c.loads_mut().items_mut()[b.slot.ok_or_else(stale)?]
+                        .$set(v.as_float())
+                        .map(|_| ())
+                })
+            },
+        )
+    };
+}
+fn directed(name: &'static str) -> MemberDef {
+    prop_rw(
+        name,
+        "cw.sim.VectorDefinition",
+        |o| {
+            query(o, |c, b| {
+                Ok(c.loads().items()[b.slot.ok_or_else(stale)?]
+                    .definition()
+                    .cloned()
+                    .map_or(ApiValue::None, |d| ApiValue::Object(ObjRef::new(Vector(d)))))
+            })
+        },
+        object(VECTOR),
+        |o, v| {
+            let dir = vector(&v)?;
+            let model = study(o, Study::model)?;
+            update(o, |c, b, r| {
+                let load = &mut c.loads_mut().items_mut()[b.slot.ok_or_else(stale)?];
+                if b.class == MOMENT {
+                    load.set_moment(dir, model, r)
+                } else {
+                    load.set_force(dir, model, r)
+                }
+                .map(|_| ())
+            })
+        },
+    )
+}
+fn acceleration() -> MemberDef {
+    prop_rw(
+        "acceleration",
+        "cw.core.Vector3D",
+        |o| {
+            query(o, |c, b| {
+                Ok(c.loads().items()[b.slot.ok_or_else(stale)?]
+                    .acceleration()
+                    .map_or(ApiValue::None, wrap))
+            })
+        },
+        object(Vector3::CLASS),
+        |o, v| {
+            let a = arg::<Vector3>(&v)?;
+            update(o, |c, b, _| {
+                c.loads_mut().items_mut()[b.slot.ok_or_else(stale)?]
+                    .set_acceleration(a)
+                    .map(|_| ())
+            })
+        },
+    )
+}
+fn per_entity() -> MemberDef {
+    prop_rw(
+        "isLoadPerEntity",
+        "bool",
+        |o| {
+            query(o, |c, b| {
+                Ok(ApiValue::Bool(
+                    c.loads().items()[b.slot.ok_or_else(stale)?].is_load_per_entity(),
+                ))
+            })
+        },
+        ParamType::Bool,
+        |o, v| {
+            update(o, |c, b, _| {
+                c.loads_mut().items_mut()[b.slot.ok_or_else(stale)?]
+                    .set_is_load_per_entity(v.as_bool())
+                    .map(|_| ())
+            })
+        },
+    )
 }
