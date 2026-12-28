@@ -525,7 +525,7 @@ pub(crate) enum ViewDirection {
 
 /// A view's breaks in paper terms: the windows (mm along the break axis) cut out of the
 /// view and the gap drawn in their place.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct BreakMap {
     /// The cut windows, paper mm along the break axis.
     pub windows: Vec<(f64, f64)>,
