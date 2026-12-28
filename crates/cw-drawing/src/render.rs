@@ -241,8 +241,12 @@ pub enum Primitive {
         u: Vector2,
         /// Image y-axis on the sheet (full height, mm).
         v: Vector2,
-        /// The file name (no folder) the image was inserted from.
+        /// The file name (no folder) the image was inserted from, or that a generated
+        /// image is exported as.
         name: String,
+        /// Whether the drawing made the image (a shaded view's) rather than a user
+        /// placing it: shown with transparency, and needed by every export of the sheet.
+        generated: bool,
     },
 }
 
@@ -277,12 +281,14 @@ impl Primitive {
                 u,
                 v,
                 name,
+                generated,
             } => Primitive::Image {
                 data: data.clone(),
                 origin: f(*origin),
                 u: *u,
                 v: *v,
                 name: name.clone(),
+                generated: *generated,
             },
         }
     }
@@ -502,6 +508,45 @@ pub fn zone_letter(i: i32) -> String {
     s
 }
 
+/// Gives every generated image whose file name a placed image already uses, on any of the
+/// sheets, a free name, so an export of them never writes one file over the other.
+pub fn rename_clashing_generated_images(pics: &mut [SheetPicture]) {
+    let placed: Vec<String> = pics
+        .iter()
+        .flat_map(SheetPicture::primitives)
+        .filter_map(|p| match p {
+            Primitive::Image {
+                name,
+                generated: false,
+                ..
+            } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    if placed.is_empty() {
+        return;
+    }
+    let taken = |n: &str| placed.iter().any(|m| m == n);
+    for layer in pics.iter_mut().flat_map(|p| &mut p.layers) {
+        for p in &mut layer.primitives {
+            if let Primitive::Image {
+                name,
+                generated: true,
+                ..
+            } = p
+                && taken(name)
+            {
+                let stem = name.trim_end_matches(".png").to_owned();
+                let mut k = 1;
+                while taken(&format!("{stem}-{k}.png")) {
+                    k += 1;
+                }
+                *name = format!("{stem}-{k}.png");
+            }
+        }
+    }
+}
+
 impl Drawing {
     /// The display list of a sheet.
     pub fn render_sheet(&self, sheet: SheetId) -> DrawingResult<SheetPicture> {
@@ -522,6 +567,7 @@ impl Drawing {
         self.render_dimensions(sheet, &painter, &mut pic)?;
         self.render_tables(sheet, &painter, &mut pic)?;
         self.render_symbols(sheet, &painter, &mut pic)?;
+        rename_clashing_generated_images(std::slice::from_mut(&mut pic));
         Ok(pic)
     }
 
@@ -896,6 +942,18 @@ impl Drawing {
         let tangent = p.stroke(&vs.tangent_edge);
         let center = p.stroke(&vs.center_line_and_mark);
         let th = p.text_height();
+        // shaded images go on the Visible layer, so it comes before every other view layer:
+        // a later view's hidden and tangent lines are then drawn over its image
+        if s.content.views.iter().any(|v| {
+            v.shade.is_some()
+                && matches!(
+                    self.effective_style_of(v),
+                    crate::enums::DrawingViewStyleTypes::ShadedVisibleEdges
+                        | crate::enums::DrawingViewStyleTypes::ShadedAndHiddenEdges
+                )
+        }) {
+            pic.layer(layers::VISIBLE);
+        }
         for v in &s.content.views {
             let breaks = &v.breaks;
             let style = self.effective_style_of(v);
@@ -915,6 +973,7 @@ impl Drawing {
                         u: piece.u,
                         v: piece.v,
                         name,
+                        generated: true,
                     });
                 }
             }
