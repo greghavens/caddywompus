@@ -581,6 +581,105 @@ impl Design {
         })
     }
 
+    /// Make a pattern of finished solids using one timeline operation. Circular
+    /// arguments are quantity and angle. Rectangular arguments are the two
+    /// quantities followed by the two distances. A mirror needs no expressions.
+    ///
+    /// # Errors
+    /// Missing bodies, invalid expressions, singular directions, invalid element ids
+    /// or an array that exceeds the solid replay limit.
+    pub fn pattern_bodies(
+        &mut self,
+        selected: &[usize],
+        layout: crate::geometry::BodyPattern,
+        expressions: &[&str],
+        suppressed: &[usize],
+    ) -> DesignResult<EntryKey> {
+        use crate::geometry::BodyPattern;
+        api(|| {
+            self.timeline_check()?;
+            let bodies = self.local_bodies(selected)?;
+            if self.solid_body_components()[selected[0]] != self.active_component()
+                || bodies
+                    .iter()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len()
+                    != bodies.len()
+            {
+                return Err(DesignError::bad_call(
+                    "select distinct bodies of the active component",
+                ));
+            }
+            let (class, roles, units): (_, &[&str], &[&str]) = match &layout {
+                BodyPattern::Circular { .. } => (
+                    FeatureClass::CircularPattern,
+                    &["countU", "TotalAngle"],
+                    &["", "rad"],
+                ),
+                BodyPattern::Rectangular { .. } => (
+                    FeatureClass::RectangularPattern,
+                    &["countU", "countV", "distanceU", "distanceV"],
+                    &["", "", "cm", "cm"],
+                ),
+                BodyPattern::Reflection { .. } => (FeatureClass::Mirror, &[], &[]),
+            };
+            if roles.len() != expressions.len() {
+                return Err(DesignError::bad_call("wrong number of pattern parameters"));
+            }
+            let parameters = roles
+                .iter()
+                .zip(expressions)
+                .zip(units)
+                .map(|((&role, expr), unit)| {
+                    Ok((role.to_string(), self.evaluate_expression(expr, unit)?))
+                })
+                .collect::<DesignResult<Vec<_>>>()?;
+            let placements = layout
+                .placements(&parameters)
+                .ok_or_else(|| DesignError::bad_call("invalid pattern dimensions"))?;
+            if placements.len() < 2
+                || placements.len().saturating_mul(bodies.len()) > 10000
+                || suppressed.iter().any(|&i| i == 0 || i >= placements.len())
+                || placements
+                    .iter()
+                    .any(|m| m.as_array().iter().any(|v| !v.is_finite()))
+            {
+                return Err(DesignError::bad_call("invalid pattern selection or size"));
+            }
+            let mut suppressed = suppressed.to_vec();
+            suppressed.sort_unstable();
+            suppressed.dedup();
+            self.add_feature_with_geometry(
+                class,
+                roles,
+                expressions,
+                FeatureGeometry::BodyPattern {
+                    bodies,
+                    layout,
+                    suppressed,
+                },
+            )
+        })
+    }
+
+    /// The placement of every element including the seed and suppressed copies.
+    ///
+    /// # Errors
+    /// Invalid entry, instance count, or direction.
+    pub fn body_pattern_matrices(&self, feature: EntryKey) -> DesignResult<Vec<cw_math::Matrix4>> {
+        api(|| {
+            let id = self.entry_index(feature)?;
+            let Some(FeatureGeometry::BodyPattern { layout, .. }) =
+                self.state.feature_geometry.get(&id)
+            else {
+                return Err(DesignError::bad_call("expected a body pattern"));
+            };
+            layout
+                .placements(&self.state.entry_parameters(id))
+                .ok_or_else(|| DesignError::bad_call("invalid pattern dimensions"))
+        })
+    }
+
     /// Adds a circular pattern of feature entries around an axis: one undo step.
     ///
     /// # Errors
@@ -1494,7 +1593,8 @@ impl Design {
                 }
                 Some(FeatureGeometry::SplitBody { body, .. }) => Ok(vec![get(body)?]),
                 Some(
-                    FeatureGeometry::TranslateBodies { bodies, .. }
+                    FeatureGeometry::BodyPattern { bodies, .. }
+                    | FeatureGeometry::TranslateBodies { bodies, .. }
                     | FeatureGeometry::AxisMove { bodies, .. }
                     | FeatureGeometry::PlaneSplit { bodies, .. }
                     | FeatureGeometry::MoveBodies { bodies, .. }
@@ -1922,6 +2022,67 @@ mod imported_body_tests {
     use super::*;
     use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
     use cw_math::{Point3, Vector3};
+    #[test]
+    fn solid_patterns_duplicate_finished_seeds_and_respond_to_parameter_edits() -> DesignResult<()>
+    {
+        use crate::geometry::BodyPattern;
+        let mut d = Design::new_parametric();
+        let mut plane = SketchPlane::XY;
+        plane.origin[0] = 4.;
+        d.add_primitive(PrimitiveShape::Box, plane, &["2 cm", "2 cm", "3 cm"], 3)?;
+        let key = d.component_bodies(d.root_component_key())?[0];
+        let circle = d.pattern_bodies(
+            &[0],
+            BodyPattern::Circular {
+                origin: [0.; 3],
+                axis: [0., 0., 1.],
+                symmetric: false,
+            },
+            &["4", "360 deg"],
+            &[2],
+        )?;
+        assert_eq!(d.feature_input_bodies(circle)?, [key]);
+        assert_eq!(d.body_pattern_matrices(circle)?.len(), 4);
+        assert_eq!(d.feature_bodies(circle)?.len(), 2);
+        let grid = d.pattern_bodies(
+            &[0, 1],
+            BodyPattern::Rectangular {
+                directions: [[1., 0., 0.], [0., 0., 1.]],
+                spacing: false,
+                symmetric: [true, false],
+            },
+            &["3", "2", "8 cm", "10 cm"],
+            &[],
+        )?;
+        assert_eq!(d.feature_bodies(grid)?.len(), 10);
+        let bb = d.solid_bodies()[3].bounding_box();
+        assert!((bb.min.x + 5.).abs() < 1e-6);
+        d.set_parameter_expression(d.entry_parameters(grid)[0], "2")?;
+        assert_eq!(d.feature_bodies(grid)?.len(), 6);
+        let mirror = d.pattern_bodies(
+            &[0],
+            BodyPattern::Reflection {
+                origin: [0.; 3],
+                normal: [1., 0., 0.],
+                combine: false,
+            },
+            &[],
+            &[],
+        )?;
+        assert_eq!(d.feature_bodies(mirror)?.len(), 1);
+        let bytes = crate::document::export_f3d_bytes(&d)?;
+        let loaded = crate::document::import_f3d_bytes(&bytes)?;
+        let parts = loaded.solid_bodies();
+        assert_eq!(parts.len(), 10);
+        assert!((parts[9].bounding_box().min.x + 5.).abs() < 1e-6);
+        assert!(
+            parts
+                .iter()
+                .all(|b| (b.volume(1e-7).unwrap() - 12.).abs() < 1e-6)
+        );
+        Ok(())
+    }
+
     #[test]
     fn body_transforms_replay_lengths_angles_and_unitless_factors() -> DesignResult<()> {
         let mut d = Design::new_parametric();

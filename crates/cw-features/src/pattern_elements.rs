@@ -196,7 +196,8 @@ pub(crate) struct GridElements {
 }
 
 /// The step position of cell `i` along a direction of `count` cells.
-fn grid_position(i: u64, count: u64, symmetric: bool) -> i64 {
+#[must_use]
+pub fn grid_position(i: u64, count: u64, symmetric: bool) -> i64 {
     let i = i64::try_from(i).unwrap_or(i64::MAX);
     if symmetric {
         let below = i64::try_from(count.saturating_sub(1) / 2).unwrap_or(i64::MAX);

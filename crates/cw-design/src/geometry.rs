@@ -686,6 +686,137 @@ pub enum PathSection {
     Pipe(PipeSection, bool),
 }
 
+/// Placement of solid instances. The seed always has element id zero.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum BodyPattern {
+    /// Angular copies about an axis.
+    Circular {
+        /// Point on the axis, cm.
+        origin: [f64; 3],
+        /// Axis direction.
+        axis: [f64; 3],
+        /// Distribute copies about the seed.
+        symmetric: bool,
+    },
+    /// An array along one or two straight lines.
+    Rectangular {
+        /// Direction in each dimension.
+        directions: [[f64; 3]; 2],
+        /// Measure the gap between neighbours instead of the entire span.
+        spacing: bool,
+        /// Distribute each row or column about the source.
+        symmetric: [bool; 2],
+    },
+    /// Reflect a solid through a plane.
+    Reflection {
+        /// Point on the plane, cm.
+        origin: [f64; 3],
+        /// Normal to the plane.
+        normal: [f64; 3],
+        /// Fuse each result with its source.
+        combine: bool,
+    },
+}
+
+impl BodyPattern {
+    pub(crate) fn placements(&self, parameters: &[(String, f64)]) -> Option<Vec<Matrix4>> {
+        use cw_features::{
+            path_pattern::PatternDistanceType, rectangular_pattern::RectangularPatternState,
+        };
+        let count = |key| {
+            let n = role(parameters, key)?;
+            ((1.0..=10000.).contains(&n) && n.fract().abs() < 1e-9).then_some(n as u64)
+        };
+        let mut result = vec![Matrix4::IDENTITY];
+        match self {
+            Self::Circular {
+                origin,
+                axis,
+                symmetric,
+            } => {
+                let n = count("countU")?;
+                let angle = role(parameters, "TotalAngle")?;
+                let source = if *symmetric { n / 2 } else { 0 };
+                let step = cw_features::circular_pattern::element_step(angle, n as i64);
+                let direction = vec3(*axis).try_normalized()?;
+                for i in 0..n {
+                    if i != source {
+                        let delta = i as f64 - source as f64;
+                        result.push(Matrix4::rotation(step * delta, direction, point3(*origin)));
+                    }
+                }
+            }
+            Self::Rectangular {
+                directions,
+                spacing,
+                symmetric,
+            } => {
+                let u = count("countU")?;
+                let v = count("countV")?;
+                if u * v > 10000 {
+                    return None;
+                }
+                let ty = if *spacing {
+                    PatternDistanceType::SpacingPatternDistanceType
+                } else {
+                    PatternDistanceType::ExtentPatternDistanceType
+                };
+                let offsets = |i: usize, n: u64, name: &str| -> Option<Vec<Vector3>> {
+                    if n == 1 {
+                        return Some(vec![Vector3::new(0., 0., 0.)]);
+                    }
+                    let axis = vec3(directions[i]).try_normalized()?;
+                    let length = role(parameters, name)?;
+                    let step = if symmetric[i] {
+                        RectangularPatternState::symmetric_instance_spacing(length, n as i64, ty)
+                    } else {
+                        RectangularPatternState::instance_spacing(length, n as i64, ty)
+                    };
+                    Some(
+                        (0..n)
+                            .map(|slot| {
+                                let position = cw_features::pattern_elements::grid_position(
+                                    slot,
+                                    n,
+                                    symmetric[i],
+                                );
+                                axis * (step * position as f64)
+                            })
+                            .collect(),
+                    )
+                };
+                let row = offsets(0, u, "distanceU")?;
+                let column = offsets(1, v, "distanceV")?;
+                for y in column {
+                    for x in &row {
+                        let displacement = *x + y;
+                        if displacement.length() > 1e-12 {
+                            result.push(Matrix4::from_translation(displacement));
+                        }
+                    }
+                }
+                if result.len() != (u * v) as usize {
+                    return None;
+                }
+            }
+            Self::Reflection { origin, normal, .. } => {
+                let unit = vec3(*normal).try_normalized()?;
+                let n = [unit.x, unit.y, unit.z];
+                let h = 2. * vec3(*origin).dot(unit);
+                let mut reflection = Matrix4::IDENTITY.as_array();
+                for i in 0..3 {
+                    for j in 0..3 {
+                        reflection[4 * i + j] -= 2. * n[i] * n[j];
+                    }
+                    reflection[4 * i + 3] = h * n[i];
+                }
+                result.push(Matrix4::from_array(&reflection).ok()?);
+            }
+        }
+        Some(result)
+    }
+}
+
 /// The geometric inputs of a feature entry, besides its parameters.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FeatureGeometry {
@@ -894,6 +1025,15 @@ pub enum FeatureGeometry {
         sketch: u64,
         /// Stable point identifier.
         point: usize,
+    },
+    /// A pattern of finished solids, independent of the generating tools.
+    BodyPattern {
+        /// The seeds by their component-local slot before the operation.
+        bodies: Vec<usize>,
+        /// Copy transforms driven by the parameters.
+        layout: BodyPattern,
+        /// Omitted elements, excluding the original.
+        suppressed: Vec<usize>,
     },
 }
 
@@ -1350,6 +1490,70 @@ pub(crate) fn split_parts(
     Some([below, above])
 }
 
+fn repeat_solids(
+    bodies: &mut Vec<BRepBody>,
+    changes: &mut Vec<BodyChange>,
+    selected: &[usize],
+    layout: &BodyPattern,
+    instances: &[Matrix4],
+    suppressed: &[usize],
+) {
+    if instances.len().saturating_mul(selected.len()) > 10000
+        || selected.iter().any(|&slot| slot >= bodies.len())
+    {
+        return;
+    }
+    let mut copies = Vec::new();
+    let manager = TemporaryBRepManager::get();
+    for (id, matrix) in instances.iter().enumerate().skip(1) {
+        if suppressed.contains(&id) {
+            continue;
+        }
+        for &slot in selected {
+            let mut body = bodies[slot].clone();
+            if let BodyPattern::Reflection {
+                origin,
+                normal,
+                combine,
+            } = layout
+            {
+                if manager
+                    .mirror(&mut body, point3(*origin), vec3(*normal))
+                    .is_err()
+                {
+                    return;
+                }
+                if *combine {
+                    let mut joined = bodies[slot].clone();
+                    if manager
+                        .boolean_operation(
+                            Some(&mut joined),
+                            Some(&body),
+                            BooleanType::Union.to_raw(),
+                        )
+                        .is_err()
+                    {
+                        return;
+                    }
+                    body = joined;
+                }
+            } else if manager.transform(Some(&mut body), Some(*matrix)).is_err() {
+                return;
+            }
+            copies.push((slot, body));
+        }
+    }
+    for (slot, b) in copies {
+        if matches!(layout, BodyPattern::Reflection { combine: true, .. }) {
+            changes.push(BodyChange::Modify(slot));
+            bodies[slot] = b;
+        } else {
+            changes.push(BodyChange::Insert(bodies.len()));
+            bodies.push(b);
+        }
+    }
+}
+
 fn transform_slots(
     bodies: &mut Vec<BRepBody>,
     changes: &mut Vec<BodyChange>,
@@ -1690,6 +1894,15 @@ pub(crate) fn build_bodies<'a>(
                     changes
                         .extend((bodies.len()..bodies.len() + out.len()).map(BodyChange::Insert));
                     bodies.extend(out);
+                }
+            }
+            FeatureGeometry::BodyPattern {
+                bodies: which,
+                layout,
+                suppressed,
+            } => {
+                if let Some(instances) = layout.placements(&f.parameters) {
+                    repeat_solids(&mut bodies, changes, which, layout, &instances, suppressed);
                 }
             }
             FeatureGeometry::MoveBodies {

@@ -1288,7 +1288,8 @@ pub fn compute_circular_pattern(
 /// The angle between neighbouring elements: a full turn shares the angle
 /// among all `quantity` elements, any other angle spans from the first
 /// element to the last.
-fn element_step(total_angle: f64, quantity: i64) -> f64 {
+#[must_use]
+pub fn element_step(total_angle: f64, quantity: i64) -> f64 {
     #[allow(clippy::cast_precision_loss)]
     let n = quantity as f64;
     if (total_angle - std::f64::consts::TAU).abs() <= 1e-6 {
