@@ -3,6 +3,9 @@ mod attributes;
 mod brep;
 mod cam;
 mod occurrences;
+#[macro_use]
+mod rule_handles;
+mod plastic_rules;
 mod rules;
 mod sheet;
 pub(in crate::core_api) mod sketch;
@@ -488,6 +491,7 @@ pub(super) fn classes() -> Vec<ClassDef> {
     brep::install(&mut classes);
     sheet::install(&mut classes);
     rules::install(&mut classes);
+    plastic_rules::install(&mut classes);
     occurrences::install(&mut classes);
     attributes::install(&mut classes);
     cam::install(&mut classes);

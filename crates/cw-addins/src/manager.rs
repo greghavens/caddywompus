@@ -193,6 +193,7 @@ pub enum IdleTask {
 /// The script manager.
 pub struct ScriptManager {
     sheet_library: std::cell::OnceCell<cw_design::sheet_rules::RuleLibraryStore>,
+    plastic_store: std::cell::OnceCell<cw_design::plastic_rules::PlasticRuleLibraryStore>,
     paths: HostPaths,
     settings: ReaderSettings,
     records: BTreeMap<EntryPath, ScriptRecord>,
@@ -247,6 +248,7 @@ impl ScriptManager {
         let stop_notifications = Rc::new(Cell::new(0));
         let mut manager = Self {
             sheet_library: std::cell::OnceCell::new(),
+            plastic_store: std::cell::OnceCell::new(),
             paths,
             settings,
             records: BTreeMap::new(),
@@ -330,10 +332,35 @@ impl ScriptManager {
         Ok(rules)
     }
 
+    /// Open the profile's plastic definitions as viewed from a design.
+    ///
+    /// # Errors
+    /// The profile rule file could not be opened.
+    pub fn plastic_library(
+        &self,
+        name: &str,
+    ) -> Result<cw_design::plastic_rules::PlasticRules, String> {
+        use cw_design::plastic_rules::{PlasticRuleLibraryStore, PlasticRules};
+        if let Some(store) = self.plastic_store.get() {
+            return Ok(PlasticRules::library(store, name));
+        }
+        let dir = &self.paths.user_data;
+        let store = if dir.as_os_str().is_empty() {
+            PlasticRuleLibraryStore::new()
+        } else {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            PlasticRuleLibraryStore::open(&dir.join("plastic.rules")).map_err(|e| e.to_string())?
+        };
+        let book = PlasticRules::library(&store, name);
+        let _ = self.plastic_store.set(store);
+        Ok(book)
+    }
+
     /// Changes the folders (a new programs preference); the table is not rebuilt.
     pub fn set_paths(&mut self, paths: HostPaths) {
         if paths.user_data != self.paths.user_data {
             self.sheet_library.take();
+            self.plastic_store.take();
         }
         self.paths = paths;
     }
