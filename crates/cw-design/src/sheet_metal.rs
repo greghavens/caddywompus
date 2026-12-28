@@ -2790,6 +2790,31 @@ mod tests {
         d.set_parameter_expression(width, "45 mm")?;
         let after = d.solid_bodies()[0].volume(1e-7).unwrap();
         assert!(after > before, "{before} -> {after}");
+        let mut cut = BendRelief {
+            shape: ReliefForm::Round,
+            width: Some("1 mm"),
+            depth: Some("2.5 mm"),
+            remnant: Some("0.5 mm"),
+        };
+        d.set_flange_relief_override(feature, Some(cut))?;
+        let round = d.solid_bodies()[0].volume(1e-7).unwrap();
+        assert_eq!(d.entry_parameters(feature)[2], width);
+        assert_eq!(d.entry_parameters(feature).len(), 6);
+        let body = import_f3d_bytes(&export_f3d_bytes(&d)?)?;
+        assert!((body.solid_bodies()[0].volume(1e-7).unwrap() - round).abs() < 1e-6);
+        cut.shape = ReliefForm::Straight;
+        d.set_flange_relief_override(feature, Some(cut))?;
+        let square = d.solid_bodies()[0].volume(1e-7).unwrap();
+        assert!(square < round, "straight {square}, round {round}");
+        cut.shape = ReliefForm::Tear;
+        d.set_flange_relief_override(feature, Some(cut))?;
+        assert_eq!(d.entry_parameters(feature).len(), 3);
+        assert!(d.solid_bodies()[0].volume(1e-7).unwrap() > round);
+        d.set_flange_relief_override(feature, None)?;
+        assert!((d.solid_bodies()[0].volume(1e-7).unwrap() - after).abs() < 1e-6);
+        for _ in 0..4 {
+            d.undo()?;
+        }
         let reopened = import_f3d_bytes(&export_f3d_bytes(&d)?)?;
         let current = reopened.sheet_metal_source(0)?;
         assert_eq!(reopened.entry_parameters(current).len(), 3);
