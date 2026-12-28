@@ -2,7 +2,7 @@
 use crate::{documents::DocId, shell::Shell};
 use cw_design::{
     Design, EntryKey, HoleEntry,
-    plastic_rules::{PlasticRule,PlasticRules,PlasticRuleLibraryStore},
+    plastic_rules::{PlasticRule, PlasticRuleLibraryStore, PlasticRules},
     plastics::{BossWall, BossWebs, Landing, PilotEnd, Rim, SnapStyle},
 };
 use eframe::egui;
@@ -249,134 +249,252 @@ const REST: &str = "FusionRestCommand";
 const LIP: &str = "FusionLipCommand";
 const SNAP: &str = "FusionSnapFitCommand";
 
-const MANAGE:&str="FusionManagePlasticRuleCommand";
-const ASSIGN:&str="FusionAssignPlasticRuleCommand";
-#[derive(Clone,Copy,PartialEq,Eq)]
-enum RuleAction{Assign,Edit,CopyToDesign,CopyToProfile,Delete,SetDefault}
+const MANAGE: &str = "FusionManagePlasticRuleCommand";
+const ASSIGN: &str = "FusionAssignPlasticRuleCommand";
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RuleAction {
+    Assign,
+    Edit,
+    CopyToDesign,
+    CopyToProfile,
+    Delete,
+    SetDefault,
+}
 
-struct Choice{
-    name:String, rule:PlasticRule, id:Option<u64>,
+struct Choice {
+    name: String,
+    rule: PlasticRule,
+    id: Option<u64>,
 }
 struct Presets {
-    manage:bool, options:Vec<Choice>,at:usize, library:PlasticRules,action:RuleAction,
-    name:String,low:String,high:String,draft:String,
+    manage: bool,
+    options: Vec<Choice>,
+    at: usize,
+    library: PlasticRules,
+    action: RuleAction,
+    name: String,
+    low: String,
+    high: String,
+    draft: String,
 }
-fn mm(value:f64)->String{format!("{} mm",value*10.)}
-fn angle(radians:f64)->String{format!("{} deg",radians.to_degrees())}
-impl Presets{
-    fn open(d:&Design,library:PlasticRules,manage:bool)->Result<Self,String>{
-        let local=d.plastic_rules().map_err(|e|e.message().to_owned())?;
-        let active=d.active_plastic_rule(d.active_component()).map_err(|e|e.message().to_owned())?;
-        let mut options=Vec::new();
-        for i in 0..local.collection().count(){
-            if let Some(rule)=local.collection().item(i){
-                options.push(Choice{name:format!("Design · {}",rule.name()),id:local.serial(i),rule});
+fn mm(value: f64) -> String {
+    format!("{} mm", value * 10.)
+}
+fn angle(radians: f64) -> String {
+    format!("{} deg", radians.to_degrees())
+}
+impl Presets {
+    fn open(d: &Design, library: PlasticRules, manage: bool) -> Result<Self, String> {
+        let local = d.plastic_rules().map_err(|e| e.message().to_owned())?;
+        let active = d
+            .active_plastic_rule(d.active_component())
+            .map_err(|e| e.message().to_owned())?;
+        let mut options = Vec::new();
+        for i in 0..local.collection().count() {
+            if let Some(rule) = local.collection().item(i) {
+                options.push(Choice {
+                    name: format!("Design · {}", rule.name()),
+                    id: local.serial(i),
+                    rule,
+                });
             }
         }
-        for i in 0..library.count(){
-            if let Some(rule)=library.item(i){
-                options.push(Choice{name:format!("Library · {}",rule.name()),id:None,rule});
+        for i in 0..library.count() {
+            if let Some(rule) = library.item(i) {
+                options.push(Choice {
+                    name: format!("Library · {}", rule.name()),
+                    id: None,
+                    rule,
+                });
             }
         }
-        let at=options.iter().position(|c|c.id.is_some()&&c.id==active)
-            .or_else(||options.iter().position(|c|c.id.is_none()&&c.rule.is_default().unwrap_or(false)))
-            .or_else(||(!options.is_empty()).then_some(0))
+        let at = options
+            .iter()
+            .position(|c| c.id.is_some() && c.id == active)
+            .or_else(|| {
+                options
+                    .iter()
+                    .position(|c| c.id.is_none() && c.rule.is_default().unwrap_or(false))
+            })
+            .or_else(|| (!options.is_empty()).then_some(0))
             .ok_or("No plastic definitions available")?;
-        let mut dialog=Self{manage,options,library,at,action:RuleAction::Assign,name:String::new(),low:String::new(),high:String::new(),draft:String::new()};
+        let mut dialog = Self {
+            manage,
+            options,
+            library,
+            at,
+            action: RuleAction::Assign,
+            name: String::new(),
+            low: String::new(),
+            high: String::new(),
+            draft: String::new(),
+        };
         dialog.select(at);
         Ok(dialog)
     }
-    fn select(&mut self,index:usize){
-        self.at=index;
-        let item=&self.options[index];
-        self.name=item.rule.name();
-        self.low=mm(item.rule.minimum_thickness());
-        self.high=mm(item.rule.maximum_thickness());
-        self.draft=angle(item.rule.minimum_draft_angle());
-        self.action=if self.manage {if item.id.is_none(){RuleAction::CopyToDesign}else{RuleAction::Edit}}else{RuleAction::Assign};
+    fn select(&mut self, index: usize) {
+        self.at = index;
+        let item = &self.options[index];
+        self.name = item.rule.name();
+        self.low = mm(item.rule.minimum_thickness());
+        self.high = mm(item.rule.maximum_thickness());
+        self.draft = angle(item.rule.minimum_draft_angle());
+        self.action = if self.manage {
+            if item.id.is_none() {
+                RuleAction::CopyToDesign
+            } else {
+                RuleAction::Edit
+            }
+        } else {
+            RuleAction::Assign
+        };
     }
-    fn rows(&mut self,ui:&mut egui::Ui){
-        let mut at=self.at;
+    fn rows(&mut self, ui: &mut egui::Ui) {
+        let mut at = self.at;
         ui.label("Rule");
         egui::ComboBox::from_id_salt("plastic-rule")
-            .selected_text(&self.options[at].name).show_ui(ui,|ui|{
-            for (i,item) in self.options.iter().enumerate(){
-                ui.selectable_value(&mut at,i,&item.name);
-            }
-        });
-        ui.end_row();
-        if at!=self.at{self.select(at);}
-        let entry=&self.options[at];
-        let rule=&entry.rule;
-        if self.manage{
-            ui.label("Operation");
-            let op=|a|match a{
-                RuleAction::Edit=>"Edit",RuleAction::Delete=>"Delete",RuleAction::CopyToDesign=>"Copy to design",RuleAction::CopyToProfile=>"Copy to library",RuleAction::SetDefault=>"Set default",RuleAction::Assign=>"Assign"
-            };
-            egui::ComboBox::from_id_salt(MANAGE).selected_text(op(self.action)).show_ui(ui,|ui|{
-                for a in [RuleAction::Edit,RuleAction::CopyToDesign,RuleAction::CopyToProfile,RuleAction::SetDefault,RuleAction::Delete]{
-                    if a!=RuleAction::SetDefault||entry.id.is_none(){
-                        ui.selectable_value(&mut self.action,a,op(a));
-                    }
+            .selected_text(&self.options[at].name)
+            .show_ui(ui, |ui| {
+                for (i, item) in self.options.iter().enumerate() {
+                    ui.selectable_value(&mut at, i, &item.name);
                 }
             });
+        ui.end_row();
+        if at != self.at {
+            self.select(at);
+        }
+        let entry = &self.options[at];
+        let rule = &entry.rule;
+        if self.manage {
+            ui.label("Operation");
+            let op = |a| match a {
+                RuleAction::Edit => "Edit",
+                RuleAction::Delete => "Delete",
+                RuleAction::CopyToDesign => "Copy to design",
+                RuleAction::CopyToProfile => "Copy to library",
+                RuleAction::SetDefault => "Set default",
+                RuleAction::Assign => "Assign",
+            };
+            egui::ComboBox::from_id_salt(MANAGE)
+                .selected_text(op(self.action))
+                .show_ui(ui, |ui| {
+                    for a in [
+                        RuleAction::Edit,
+                        RuleAction::CopyToDesign,
+                        RuleAction::CopyToProfile,
+                        RuleAction::SetDefault,
+                        RuleAction::Delete,
+                    ] {
+                        if a != RuleAction::SetDefault || entry.id.is_none() {
+                            ui.selectable_value(&mut self.action, a, op(a));
+                        }
+                    }
+                });
             ui.end_row();
-            if matches!(self.action,RuleAction::Edit|RuleAction::CopyToDesign|RuleAction::CopyToProfile){
-                field(ui,"Name",&mut self.name);
+            if matches!(
+                self.action,
+                RuleAction::Edit | RuleAction::CopyToDesign | RuleAction::CopyToProfile
+            ) {
+                field(ui, "Name", &mut self.name);
             }
-            if self.action==RuleAction::Edit{
-                field(ui,"Minimum thickness",&mut self.low);
-                field(ui,"Maximum thickness",&mut self.high);
-                field(ui,"Minimum draft angle",&mut self.draft);
+            if self.action == RuleAction::Edit {
+                field(ui, "Minimum thickness", &mut self.low);
+                field(ui, "Maximum thickness", &mut self.high);
+                field(ui, "Minimum draft angle", &mut self.draft);
             }
         }
-        if let Some(material)=rule.material(){
-            ui.label("Material");ui.label(material.name);ui.end_row();
+        if let Some(material) = rule.material() {
+            ui.label("Material");
+            ui.label(material.name);
+            ui.end_row();
         }
-        for (label,v) in [("Thickness",rule.thickness()),("Draft angle",rule.draft_angle()),("Nominal radius",rule.nominal_radius()),("Clearance",rule.clearance())]{
-            ui.label(label);ui.label(v.expression());ui.end_row();
+        for (label, v) in [
+            ("Thickness", rule.thickness()),
+            ("Draft angle", rule.draft_angle()),
+            ("Nominal radius", rule.nominal_radius()),
+            ("Clearance", rule.clearance()),
+        ] {
+            ui.label(label);
+            ui.label(v.expression());
+            ui.end_row();
         }
     }
 
-    fn apply(&self,d:&mut Design,unit:&str)->Result<(),String>{
-        let component=d.active_component();
-        let record=&self.options[self.at];
-        let rule=&record.rule;
-        if !rule.is_valid(){return Err("Rule has been deleted".into());}
-        let error=|e:cw_design::DesignError|e.message().to_owned();
-        let kernel=|e:cw_design::plastic_rules::SheetMetalError|e.message();
-        if self.name.trim().is_empty() ||self.name.contains(['','
-']){return Err("Enter a rule name".into());}
-        match self.action{
-            RuleAction::Assign=>match record.id{
-                None=>d.import_plastic_preset(component,rule).map(drop).map_err(error),
-                Some(id)=>d.assign_plastic_rule(component,id).map_err(error)
+    fn apply(&self, d: &mut Design, unit: &str) -> Result<(), String> {
+        let component = d.active_component();
+        let record = &self.options[self.at];
+        let rule = &record.rule;
+        if !rule.is_valid() {
+            return Err("Rule has been deleted".into());
+        }
+        let error = |e: cw_design::DesignError| e.message().to_owned();
+        let kernel = |e: cw_design::plastic_rules::SheetMetalError| e.message();
+        if self.name.trim().is_empty() || self.name.contains(char::is_control) {
+            return Err("Enter a rule name".into());
+        }
+        match self.action {
+            RuleAction::Assign => match record.id {
+                None => d
+                    .import_plastic_preset(component, rule)
+                    .map(drop)
+                    .map_err(error),
+                Some(id) => d.assign_plastic_rule(component, id).map_err(error),
             },
-            RuleAction::CopyToDesign=>d.copy_plastic_rule(rule,&self.name).map(drop).map_err(error),
-            RuleAction::CopyToProfile=>self.library.add_by_copy(Some(rule),&self.name).map(drop).map_err(kernel),
-            RuleAction::SetDefault=>rule.set_is_default(true).map_err(kernel),
-            RuleAction::Delete=>match record.id{
-                Some(id)=>d.edit_plastic_rule(id,|r|r.delete_me().map(drop)).map_err(error),
-                None=>rule.delete_me().map(drop).map_err(kernel)
+            RuleAction::CopyToDesign => d
+                .copy_plastic_rule(rule, &self.name)
+                .map(drop)
+                .map_err(error),
+            RuleAction::CopyToProfile => self
+                .library
+                .add_by_copy(Some(rule), &self.name)
+                .map(drop)
+                .map_err(kernel),
+            RuleAction::SetDefault => rule.set_is_default(true).map_err(kernel),
+            RuleAction::Delete => match record.id {
+                Some(id) => d
+                    .edit_plastic_rule(id, |r| r.delete_me().map(drop))
+                    .map_err(error),
+                None => rule.delete_me().map(drop).map_err(kernel),
             },
-            RuleAction::Edit=>{
-                let low=d.evaluate_expression(&measure(&self.low,unit),"cm").map_err(error)?;
-                let high=d.evaluate_expression(&measure(&self.high,unit),"cm").map_err(error)?;
-                let draft=d.evaluate_expression(&measure(&self.draft,"deg"),"rad").map_err(error)?;
-                if !low.is_finite()|| !high.is_finite() ||low<=0.||high<=low||!draft.is_finite(){return Err("Enter an ordered positive thickness range and a valid draft".into());}
-                let update=|r:&PlasticRule|{
-                    if high<=r.minimum_thickness(){
+            RuleAction::Edit => {
+                let low = d
+                    .evaluate_expression(&measure(&self.low, unit), "cm")
+                    .map_err(error)?;
+                let high = d
+                    .evaluate_expression(&measure(&self.high, unit), "cm")
+                    .map_err(error)?;
+                let draft = d
+                    .evaluate_expression(&measure(&self.draft, "deg"), "rad")
+                    .map_err(error)?;
+                if !low.is_finite()
+                    || !high.is_finite()
+                    || low <= 0.
+                    || high <= low
+                    || !draft.is_finite()
+                {
+                    return Err(
+                        "Enter an ordered positive thickness range and a valid draft".into(),
+                    );
+                }
+                let update = |r: &PlasticRule| {
+                    if high <= r.minimum_thickness() {
                         r.set_minimum_thickness(low)?;
                         r.set_maximum_thickness(high)?;
-                    }else{
+                    } else {
                         r.set_maximum_thickness(high)?;
                         r.set_minimum_thickness(low)?;
                     }
                     r.set_minimum_draft_angle(draft)?;
-                    if self.name!=r.name(){r.set_name(&self.name)?;}
+                    if self.name != r.name() {
+                        r.set_name(&self.name)?;
+                    }
                     Ok(())
                 };
-                if let Some(id)=record.id{d.edit_plastic_rule(id,update).map_err(error)}else{update(rule).map_err(kernel)}
+                if let Some(id) = record.id {
+                    d.edit_plastic_rule(id, update).map_err(error)
+                } else {
+                    update(rule).map_err(kernel)
+                }
             }
         }
     }
@@ -477,37 +595,49 @@ fn flip_row(ui: &mut egui::Ui, flip: &mut bool) {
     ui.end_row();
 }
 impl Form {
-    fn seed(&mut self,r:&PlasticRule){
-        let thickness=mm(r.thickness().value());
-        let draft=angle(r.minimum_draft_angle().max(r.draft_angle().value()));
-        match self{
-            Self::Rest(v)=>{v[1]=thickness.clone();v[2]=thickness;v[3]=draft.clone();v[4]=draft;}
-            Self::Lip{values,..}=>{
-                values[1]=mm(r.nominal_radius().value());
-                values[2]=thickness;
-                values[3]=draft.clone();values[4]=draft;
-                values[5]=mm(r.clearance().value());
+    fn seed(&mut self, r: &PlasticRule) {
+        let thickness = mm(r.thickness().value());
+        let draft = angle(r.minimum_draft_angle().max(r.draft_angle().value()));
+        match self {
+            Self::Rest(v) => {
+                v[1] = thickness.clone();
+                v[2] = thickness;
+                v[3] = draft.clone();
+                v[4] = draft;
             }
-            Self::Boss(dialog)=>{
-                for side in &mut dialog.sides{
-                    side.width=mm(0.5*r.thickness().value());
+            Self::Lip { values, .. } => {
+                values[1] = mm(r.nominal_radius().value());
+                values[2] = thickness;
+                values[3] = draft.clone();
+                values[4] = draft;
+                values[5] = mm(r.clearance().value());
+            }
+            Self::Boss(dialog) => {
+                for side in &mut dialog.sides {
+                    side.width = mm(0.5 * r.thickness().value());
                 }
             }
-            Self::Snap{style,values,..}=>{
-                for (&key,v) in style.roles().iter().zip(values){
-                    match key{
-                        "WallThickness"=>v.clone_from(&thickness),
-                        "TipThickness"=>*v=mm(r.thickness().value()*0.75),
-                        _=>()
+            Self::Snap { style, values, .. } => {
+                for (&key, v) in style.roles().iter().zip(values) {
+                    match key {
+                        "WallThickness" => v.clone_from(&thickness),
+                        "TipThickness" => *v = mm(r.thickness().value() * 0.75),
+                        _ => (),
                     }
                 }
             }
-            Self::Rules(_)=>()
+            Self::Rules(_) => (),
         }
     }
     fn command(&self) -> &'static str {
         match self {
-            Self::Rules(settings)=>if settings.manage{MANAGE}else{ASSIGN},
+            Self::Rules(settings) => {
+                if settings.manage {
+                    MANAGE
+                } else {
+                    ASSIGN
+                }
+            }
             Self::Boss(_) => BOSS,
             Self::Rest(_) => REST,
             Self::Lip { .. } => LIP,
@@ -515,13 +645,15 @@ impl Form {
         }
     }
     fn rows(&mut self, ui: &mut egui::Ui, p: &Picks) {
-        if let Self::Rules(rules)=self{return rules.rows(ui);}
+        if let Self::Rules(rules) = self {
+            return rules.rows(ui);
+        }
         if let Self::Boss(form) = self {
             return form.rows(ui, p.sites.len());
         }
         selection_row(ui, "Target body", p.stock.len());
         match self {
-            Self::Rules(_)|Self::Boss(_) => unreachable!(),
+            Self::Rules(_) | Self::Boss(_) => unreachable!(),
             Self::Rest(values) => {
                 selection_row(ui, "Profile", p.profiles.len());
                 for (name, input) in [
@@ -612,7 +744,7 @@ impl Form {
     }
     fn apply(&mut self, d: &mut Design, p: &Picks, unit: &str) -> Result<(), String> {
         let result = match self {
-            Self::Rules(rules)=>return rules.apply(d,unit),
+            Self::Rules(rules) => return rules.apply(d, unit),
             Self::Boss(dialog) => return dialog.apply(d, &p.sites, unit),
             Self::Rest(fields) => {
                 let &[(owner, i)] = p.profiles.as_slice() else {
@@ -698,21 +830,31 @@ impl PlasticDialog {
 }
 impl Shell {
     pub(crate) fn run_plastic_command(&mut self, id: &str) -> bool {
-        if !matches!(id,MANAGE|ASSIGN|BOSS|REST|LIP|SNAP){return false;}
-        let Some(doc)=self.app.documents.active()else{return true;};
-        let d=doc.design();
+        if !matches!(id, MANAGE | ASSIGN | BOSS | REST | LIP | SNAP) {
+            return false;
+        }
+        let Some(doc) = self.app.documents.active() else {
+            return true;
+        };
+        let d = doc.design();
         let mut form = match id {
-            MANAGE|ASSIGN=>{
-                let library=match &self.services{
-                    Some(host)=>match host.manager.borrow().plastic_library(doc.name()){
-                        Ok(book)=>book,
-                        Err(e)=>{self.status=e;return true;}
+            MANAGE | ASSIGN => {
+                let library = match &self.services {
+                    Some(host) => match host.manager.borrow().plastic_library(doc.name()) {
+                        Ok(book) => book,
+                        Err(e) => {
+                            self.status = e;
+                            return true;
+                        }
                     },
-                    None=>PlasticRules::library(&PlasticRuleLibraryStore::new(),doc.name()),
+                    None => PlasticRules::library(&PlasticRuleLibraryStore::new(), doc.name()),
                 };
-                match Presets::open(d,library,id==MANAGE){
-                    Ok(p)=>Form::Rules(Box::new(p)),
-                    Err(e)=>{self.status=e;return true;}
+                match Presets::open(d, library, id == MANAGE) {
+                    Ok(p) => Form::Rules(Box::new(p)),
+                    Err(e) => {
+                        self.status = e;
+                        return true;
+                    }
                 }
             }
             BOSS => Form::Boss(Box::new(BossDialog {
@@ -736,7 +878,11 @@ impl Shell {
             },
             _ => return false,
         };
-        if !matches!(form,Form::Rules(_)) &&let Ok(Some(key))=d.active_plastic_rule(d.active_component())&&let Ok(book)=d.plastic_rules()&&let Some(definition)=book.get(key){
+        if !matches!(form, Form::Rules(_))
+            && let Ok(Some(key)) = d.active_plastic_rule(d.active_component())
+            && let Ok(book) = d.plastic_rules()
+            && let Some(definition) = book.get(key)
+        {
             form.seed(&definition);
         }
         if !self.in_flat_pattern()
@@ -803,36 +949,54 @@ mod tests {
     use cw_design::geometry::SketchPlane;
 
     #[test]
-    fn active_component_preset_seeds_new_landings_and_can_be_managed_by_identity(){
-        let mut shell=Shell::new(Application::start(None));
+    fn active_component_preset_seeds_new_landings_and_can_be_managed_by_identity() {
+        let mut shell = Shell::new(Application::start(None));
         assert!(shell.run_plastic_command(ASSIGN));
-        let mut panel=shell.plastic_dialog.take().unwrap();
-        let owner=shell.app.documents.active().unwrap().design().active_component();
-        let Form::Rules(presets)=&mut panel.form else{unreachable!()};
+        let mut panel = shell.plastic_dialog.take().unwrap();
+        let owner = shell
+            .app
+            .documents
+            .active()
+            .unwrap()
+            .design()
+            .active_component();
+        let Form::Rules(presets) = &mut panel.form else {
+            unreachable!()
+        };
         presets.select(1);
-        let expected=presets.options[1].rule.thickness().value();
-        assert!(expected>0.);
-        let picks=Picks::capture(&shell);
-        let d=shell.app.documents.active_mut().unwrap().design_mut();
-        panel.form.apply(d,&picks,"mm").unwrap();
-        let key=d.active_plastic_rule(owner).unwrap().unwrap();
+        let expected = presets.options[1].rule.thickness().value();
+        assert!(expected > 0.);
+        let picks = Picks::capture(&shell);
+        let d = shell.app.documents.active_mut().unwrap().design_mut();
+        panel.form.apply(d, &picks, "mm").unwrap();
+        let key = d.active_plastic_rule(owner).unwrap().unwrap();
         assert!(shell.run_plastic_command(REST));
-        let Form::Rest(values)=shell.plastic_dialog.take().unwrap().form else{unreachable!()};
-        let d=shell.app.documents.active().unwrap().design();
-        assert!((d.evaluate_expression(&values[2],"cm").unwrap()-expected).abs()<1e-7);
+        let Form::Rest(values) = shell.plastic_dialog.take().unwrap().form else {
+            unreachable!()
+        };
+        let d = shell.app.documents.active().unwrap().design();
+        assert!((d.evaluate_expression(&values[2], "cm").unwrap() - expected).abs() < 1e-7);
         assert!(shell.run_plastic_command(MANAGE));
-        let mut panel=shell.plastic_dialog.take().unwrap();
-        let Form::Rules(presets)=&mut panel.form else{unreachable!()};
-        assert_eq!(presets.options[presets.at].id,Some(key));
-        let d=shell.app.documents.active_mut().unwrap().design_mut();
-        presets.name="Housing".into();
-        presets.low="4 mm".into();
-        presets.high="3 mm".into();
-        assert!(presets.apply(d,"mm").is_err());
-        assert_ne!(d.component_plastic_rule(owner).unwrap().as_deref(),Some("Housing"));
-        presets.low="0.8 mm".into();
-        presets.apply(d,"mm").unwrap();
-        assert_eq!(d.component_plastic_rule(owner).unwrap().as_deref(),Some("Housing"));
+        let mut panel = shell.plastic_dialog.take().unwrap();
+        let Form::Rules(presets) = &mut panel.form else {
+            unreachable!()
+        };
+        assert_eq!(presets.options[presets.at].id, Some(key));
+        let d = shell.app.documents.active_mut().unwrap().design_mut();
+        presets.name = "Housing".into();
+        presets.low = "4 mm".into();
+        presets.high = "3 mm".into();
+        assert!(presets.apply(d, "mm").is_err());
+        assert_ne!(
+            d.component_plastic_rule(owner).unwrap().as_deref(),
+            Some("Housing")
+        );
+        presets.low = "0.8 mm".into();
+        presets.apply(d, "mm").unwrap();
+        assert_eq!(
+            d.component_plastic_rule(owner).unwrap().as_deref(),
+            Some("Housing")
+        );
         d.undo().unwrap();
         d.undo().unwrap();
         assert!(d.active_plastic_rule(owner).unwrap().is_none());
