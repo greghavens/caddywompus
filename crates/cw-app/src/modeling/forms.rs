@@ -12,6 +12,11 @@ pub(crate) const FINISH: &str = "TSplineBaseFeatureStop";
 const MOVE: &str = "TSplineEditCommand";
 const EXTRUDE: &str = "TSplineExtrudeCommand";
 const SUBDIVIDE: &str = "TSplineSubsetCmd";
+const INSERT_EDGE: &str = "TSplineInsertEdgeCommand";
+const INSERT_POINT: &str = "TSplineInsertPointCommand";
+const ADD_FACE: &str = "TSplineAppendFaceCommand";
+const FREEZE: &str = "TSplineFreezeCmd";
+const THAW: &str = "TSplineUnFreezeCmd";
 const CREASE: &str = "TSplineCreasedEdgeCommand";
 const UNCREASE: &str = "TSplineUnCreaseEdgeCmd";
 const BOX: &str = "TSplinePrimitiveBoxCommand";
@@ -21,7 +26,23 @@ const TORUS: &str = "TSplinePrimitiveTorusCommand";
 const BALL: &str = "TSplinePrimitiveQuadBallCommand";
 const SPHERE: &str = "TSplinePrimitiveSphereCommand";
 pub(crate) const IDS: &[&str] = &[
-    START, FINISH, MOVE, EXTRUDE, SUBDIVIDE, CREASE, UNCREASE, BOX, CYLINDER, PLANE, TORUS, BALL,
+    START,
+    FINISH,
+    MOVE,
+    EXTRUDE,
+    SUBDIVIDE,
+    INSERT_EDGE,
+    INSERT_POINT,
+    ADD_FACE,
+    FREEZE,
+    THAW,
+    CREASE,
+    UNCREASE,
+    BOX,
+    CYLINDER,
+    PLANE,
+    TORUS,
+    BALL,
     SPHERE,
 ];
 
@@ -46,6 +67,8 @@ struct Dialog {
     command: &'static str,
     values: Vec<f64>,
     counts: Vec<u32>,
+    fraction: f64,
+    exact: bool,
 }
 
 fn lengths(id: &str) -> &'static [&'static str] {
@@ -95,6 +118,8 @@ impl Dialog {
             command,
             values: vec![0.; lengths(command).len()],
             counts,
+            fraction: 0.5,
+            exact: false,
         }
     }
     fn shape(
@@ -306,25 +331,80 @@ impl Session {
                     .map_err(failed)?;
                 accepted(self.bodies.manager().subdivide(&input))
             }
-            CREASE | UNCREASE => {
+            INSERT_EDGE => {
                 let edges = self.selected(selection)?;
-                for e in &edges {
-                    if !matches!(e.target, cw_tspline::EntityTarget::Edge(_)) {
-                        return Err("Select cage edges".into());
-                    }
-                }
-                transactions = edges.len();
-                for e in edges {
-                    let cw_tspline::EntityTarget::Edge(edge) = e.target else {
-                        unreachable!()
+                let mut input =
+                    cw_tspline::FormInsertEdgeInput::new(edges, dialog.fraction).map_err(failed)?;
+                input.set_insertion_mode_value(i32::from(dialog.exact));
+                let (created, error) = self.bodies.manager().insert_edge(&input);
+                accepted((!created.is_empty(), error))
+            }
+            INSERT_POINT => {
+                let picks = self.selected(selection)?;
+                let mut input = cw_tspline::FormInsertPointInput::new();
+                input.set_insertion_mode_value(i32::from(dialog.exact));
+                let mut manager = self.bodies.manager();
+                for e in picks {
+                    let result = match e.target {
+                        cw_tspline::EntityTarget::Edge(_) => {
+                            input.add_edge_point_at_fraction(&manager, &e, dialog.fraction)
+                        }
+                        cw_tspline::EntityTarget::Vertex(_) => input.add_vertex(&manager, &e),
+                        _ => return Err("Select edges or vertices".into()),
                     };
-                    let b = self
+                    accepted(result)?;
+                }
+                let (created, error) = manager.insert_point(&input);
+                accepted((!created.is_empty(), error))
+            }
+            ADD_FACE => {
+                let corners = self
+                    .selected(selection)?
+                    .into_iter()
+                    .map(|e| match e.target {
+                        cw_tspline::EntityTarget::Vertex(id) => {
+                            Ok(cw_tspline::FaceCorner::Vertex(id))
+                        }
+                        _ => Err("Select cage vertices"),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let input = cw_tspline::FormAddFaceInput::new(corners).map_err(failed)?;
+                let (face, error) = self.bodies.manager().add_face(&input);
+                accepted((face.is_some(), error))
+            }
+            CREASE | UNCREASE | FREEZE | THAW => {
+                let picks = self.selected(selection)?;
+                let mut actions = Vec::new();
+                for e in picks {
+                    let i = self
                         .bodies
-                        .bodies_mut()
-                        .iter_mut()
-                        .find(|b| b.edge(edge).is_some())
-                        .ok_or("Select cage edges")?;
-                    accepted(b.set_edge_is_creased(edge, dialog.command == CREASE))?;
+                        .bodies()
+                        .iter()
+                        .position(|b| match e.target {
+                            cw_tspline::EntityTarget::Edge(edge) => b.edge(edge).is_some(),
+                            cw_tspline::EntityTarget::Face(face)
+                                if matches!(dialog.command, FREEZE | THAW) =>
+                            {
+                                b.face(face).is_some()
+                            }
+                            cw_tspline::EntityTarget::Vertex(v)
+                                if matches!(dialog.command, FREEZE | THAW) =>
+                            {
+                                b.vertex(v).is_some()
+                            }
+                            _ => false,
+                        })
+                        .ok_or("Invalid control cage selection")?;
+                    actions.push((i, e.target));
+                }
+                transactions = actions.len();
+                for (i, target) in actions {
+                    let b = &mut self.bodies.bodies_mut()[i];
+                    if matches!(dialog.command, FREEZE | THAW) {
+                        accepted(b.set_is_immobilized(target, dialog.command == FREEZE))?;
+                    } else if let cw_tspline::EntityTarget::Edge(edge) = target {
+                        accepted(b.set_edge_is_creased(edge, dialog.command == CREASE))?;
+                    }
                 }
                 Ok(())
             }
@@ -439,7 +519,7 @@ impl Shell {
         }
         let mut form = doc.form.take().ok_or("Create or edit a form first")?;
         let result = match command {
-            CREASE | UNCREASE => {
+            CREASE | UNCREASE | FREEZE | THAW | ADD_FACE => {
                 let r = form.apply(&Dialog::new(command), None, 1., &doc.selection);
                 if r.is_ok() {
                     doc.selection.clear();
@@ -497,7 +577,10 @@ impl Shell {
                 egui::Grid::new("form-fields")
                     .num_columns(2)
                     .show(ui, |ui| {
-                        if matches!(dialog.command, MOVE | EXTRUDE | SUBDIVIDE) {
+                        if matches!(
+                            dialog.command,
+                            MOVE | EXTRUDE | SUBDIVIDE | INSERT_EDGE | INSERT_POINT
+                        ) {
                             ui.label("Entities");
                             let n = self
                                 .app
@@ -518,6 +601,23 @@ impl Shell {
                             });
                         }
                         ui.end_row();
+                        if matches!(dialog.command, INSERT_EDGE | INSERT_POINT) {
+                            ui.label("Distance");
+                            let min = if dialog.command == INSERT_EDGE {
+                                -1.
+                            } else {
+                                0.
+                            };
+                            ui.add(
+                                egui::DragValue::new(&mut dialog.fraction)
+                                    .speed(0.01)
+                                    .range(min..=1.),
+                            );
+                            ui.end_row();
+                            ui.label("Exact");
+                            ui.checkbox(&mut dialog.exact, "");
+                            ui.end_row();
+                        }
                         for (label, x) in lengths(dialog.command).iter().zip(&mut dialog.values) {
                             ui.label(*label);
                             ui.add(
@@ -616,6 +716,10 @@ mod tests {
         let key = crate::timeline::bar(doc.design()).items.last().unwrap().key;
         assert_eq!(doc.design().form_bodies(key).unwrap().count(), 1);
         assert!(!doc.is_modified());
+        let saved = cw_design::Document::open(&path).unwrap();
+        let d = saved.design();
+        let key = crate::timeline::bar(d).items.last().unwrap().key;
+        assert_eq!(d.form_bodies(key).unwrap().count(), 1);
     }
     #[test]
     fn control_cage_edits_are_one_document_operation() {
