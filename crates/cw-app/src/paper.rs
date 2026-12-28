@@ -86,6 +86,8 @@ fn measure(id: &str) -> Option<MeasureKind> {
 pub(crate) struct Measurement {
     first: Option<CurveRef>,
     second: Option<CurveRef>,
+    /// Where the measured curves were picked on the sheet, in order.
+    picks: Vec<Point2>,
     start: Option<DrawingPoint>,
     end: Option<DrawingPoint>,
     kind: MeasureKind,
@@ -156,9 +158,13 @@ impl Measurement {
         match self.kind {
             MeasureKind::Mark => {
                 self.first = Some(curve);
+                self.picks = vec![at];
                 return Ok(true);
             }
-            MeasureKind::Angle if !first => self.second = Some(curve),
+            MeasureKind::Angle if !first => {
+                self.second = Some(curve);
+                self.picks.push(at);
+            }
             MeasureKind::Linear | MeasureKind::Aligned => {
                 let point = near()?;
                 if first {
@@ -180,6 +186,7 @@ impl Measurement {
         }
         if first {
             self.first = Some(curve);
+            self.picks = vec![at];
         }
         Ok(false)
     }
@@ -708,8 +715,11 @@ impl Product {
                 start,
                 end,
                 kind,
+                ..
             } = *measuring;
-            self.edit("Dimension", |d| match kind {
+            let picks = std::mem::take(&mut measuring.picks);
+            self.edit("Dimension", |d| {
+                let id = match kind {
                 MeasureKind::Mark => d.add_center_mark(
                     sheet,
                     first.ok_or_else(|| {
@@ -727,6 +737,15 @@ impl Product {
                 MeasureKind::Radius => d.add_radial_dimension(sheet, first, point.as_ref()),
                 MeasureKind::Arc => d.add_arc_length_dimension(sheet, first, point.as_ref()),
                 _ => d.add_diameter_dimension(sheet, first, point.as_ref()),
+                }?;
+                // the linear kinds measure picked points; the curve kinds keep their picks
+                if !matches!(
+                    kind,
+                    MeasureKind::Mark | MeasureKind::Linear | MeasureKind::Aligned
+                ) {
+                    d.set_dimension_picks(id, &picks)?;
+                }
+                Ok(id)
             })?;
             self.paper.mode = Placement::Select;
             return Ok(());
@@ -1694,6 +1713,7 @@ impl Product {
                     kind,
                     first: None,
                     second: None,
+                picks: Vec::new(),
                     start: None,
                     end: None,
                 });
@@ -2129,6 +2149,7 @@ mod tests {
         let mut m = super::Measurement {
             first: None,
             second: None,
+                picks: Vec::new(),
             start: None,
             end: None,
             kind: super::MeasureKind::Linear,
@@ -2155,6 +2176,7 @@ mod tests {
         p.paper.mode = Placement::Measure(super::Measurement {
             first: None,
             second: None,
+                picks: Vec::new(),
             start: None,
             end: None,
             kind: super::MeasureKind::Aligned,
@@ -2174,6 +2196,55 @@ mod tests {
                 if (start.x - place.x).abs() < 1e-6 && (end.x - place.x).abs() < 1e-6 && (start.y - end.y).abs() > 1.0)
         });
         assert!(on_place, "no dimension line at x {}", place.x);
+    }
+
+    #[test]
+    fn a_radius_dimension_keeps_where_its_circle_was_picked() {
+        use cw_drawing::geometry2d::ViewGeometry;
+        let mut app = crate::app::Application::start(None);
+        app.documents
+            .active_mut()
+            .unwrap()
+            .design_mut()
+            .add_primitive(
+                PrimitiveShape::Cylinder,
+                SketchPlane::XY,
+                &["60 mm", "10 mm"],
+                3,
+            )
+            .unwrap();
+        app.drawing_from_design().unwrap();
+        let p = product(&mut app);
+        let sheet = p.drawing.active_sheet();
+        // a point on a circle some view draws
+        let (center, radius) = p
+            .drawing
+            .sheet(sheet)
+            .unwrap()
+            .content()
+            .views()
+            .iter()
+            .flat_map(|v| v.curves().iter())
+            .find_map(|c| match c.geometry() {
+                ViewGeometry::Circle { center, radius } => Some((*center, *radius)),
+                _ => None,
+            })
+            .expect("a circle");
+        let on = center + cw_math::Vector2::new(radius, 0.0);
+        let before = p.drawing.sheet(sheet).unwrap().content().dimensions().len();
+        p.paper.mode = Placement::Measure(super::Measurement {
+            first: None,
+            second: None,
+            picks: Vec::new(),
+            start: None,
+            end: None,
+            kind: super::MeasureKind::Radius,
+        });
+        p.place(on).unwrap();
+        p.place(center + cw_math::Vector2::new(radius + 10.0, 0.0)).unwrap();
+        let dims = p.drawing.sheet(sheet).unwrap().content().dimensions();
+        assert_eq!(dims.len(), before + 1);
+        assert_eq!(dims[before].picks(), [on]);
     }
 
     #[test]
