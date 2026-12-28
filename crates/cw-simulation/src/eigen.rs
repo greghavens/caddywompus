@@ -155,7 +155,8 @@ fn lanczos(
     if width == 0 {
         return Ok((Vec::new(), Vec::new()));
     }
-    let limit = (4 * width).max(16).min(start[0].len());
+    let dimension = start[0].len();
+    let mut limit = (4 * width).max(16).min(dimension);
     let mut basis = Vec::with_capacity(limit);
     for v in start {
         extend_basis(&mut basis, solve(&apply_b(&v))?, apply_a);
@@ -211,6 +212,16 @@ fn lanczos(
             values.truncate(wanted);
             vectors.truncate(wanted);
             return Ok((values, vectors));
+        }
+        // When fewer positive modes have emerged than requested, a
+        // fixed-width restart can repeatedly discard directions needed
+        // to resolve the near-zero end of a tension-dominated spectrum.
+        // Increase the projection size without relaxing the residual test.
+        if wanted < count {
+            limit = limit
+                .saturating_mul(2)
+                .min(dimension)
+                .min((16 * width).max(64));
         }
         basis.clear();
         for x in vectors {
@@ -461,6 +472,21 @@ pub fn solve_buckling(
     if mesh.tets.is_empty() {
         return Err(FemError::EmptyMesh);
     }
+    if stress.len() != mesh.tets.len() {
+        return Err(FemError::BadStress(stress.len().min(mesh.tets.len())));
+    }
+    let points = if mesh.is_quadratic() {
+        crate::tet10::element_rule().len()
+    } else {
+        1
+    };
+    for (element, values) in stress.iter().enumerate() {
+        if (values.len() != 1 && values.len() != points)
+            || !values.iter().flatten().all(|v| v.is_finite())
+        {
+            return Err(FemError::BadStress(element));
+        }
+    }
     let assembly = fem::assemble(mesh, materials, &case.blocks)?;
     let ndof = 3 * mesh.nodes.len();
     let k_rows = assembly.rows;
@@ -547,6 +573,26 @@ mod tests {
             assert!(!tensile_stress(&scaled([1., 1., 1., -0.6, -0.6, -0.6])));
             assert!(!tensile_stress(&scaled([1., 1., -1e-12, 0., 0., 0.])));
         }
+    }
+
+    #[test]
+    fn incomplete_stress_is_not_a_tension_only_result() {
+        let mesh = box_mesh([1.; 3], [1; 3]);
+        let mut values = vec![vec![[0.; 6]]; mesh.tets.len()];
+        let invalid = |stress: &[Vec<[f64; 6]>]| {
+            assert!(matches!(
+                solve_buckling(&mesh, &[STEEL], &StaticCase::default(), stress, 2),
+                Err(FemError::BadStress(_))
+            ))
+        };
+        invalid(&[]);
+        invalid(&values[1..]);
+        values[1].clear();
+        invalid(&values);
+        values[1] = vec![[0.; 6]; 2];
+        invalid(&values);
+        values[1] = vec![[f64::NAN; 6]];
+        invalid(&values);
     }
 
     #[test]

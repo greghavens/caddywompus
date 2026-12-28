@@ -287,6 +287,8 @@ pub enum FemError {
     /// An element's material index is out of range or its material is not
     /// usable.
     BadMaterial(usize),
+    /// Missing or invalid integration-point stresses in a buckling analysis.
+    BadStress(usize),
     /// Nothing restrains the model: the stiffness is singular.
     Unrestrained,
     /// The iteration did not converge.
@@ -302,6 +304,7 @@ impl std::fmt::Display for FemError {
             Self::EmptyMesh => write!(f, "the mesh has no elements"),
             Self::DegenerateElement(e) => write!(f, "element {e} has no volume"),
             Self::BadMaterial(e) => write!(f, "element {e} has no usable material"),
+            Self::BadStress(e) => write!(f, "invalid prestress for element {e}"),
             Self::Unrestrained => write!(f, "the model is not restrained"),
             Self::NoConvergence => write!(f, "the solver did not converge"),
             Self::BadTimes => write!(f, "the output times are not positive and ascending"),
