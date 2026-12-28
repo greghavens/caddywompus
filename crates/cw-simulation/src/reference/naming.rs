@@ -239,7 +239,7 @@ impl Names {
         let mut entries: Vec<_> = absolute
             .into_iter()
             .zip(incidence)
-            .map(|((kind, absolute), (_, incidence))| Entry {
+            .map(|((kind, absolute), incidence)| Entry {
                 id: 0,
                 kind,
                 absolute,
