@@ -126,6 +126,12 @@ impl Playback {
             steps: Vec::new(),
         })
     }
+    /// Snapshot of the setup operations, in playback order.
+    #[must_use]
+    pub fn passes(&self) -> &[Pass] {
+        &self.passes
+    }
+
     /// Initial stock, before any machining.
     #[must_use]
     pub fn initial(&self) -> &DexelStock {

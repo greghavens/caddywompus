@@ -2762,18 +2762,69 @@ impl CamDocument {
         Ok(())
     }
 
-    fn generation_input(
-        &mut self,
-        id: ObjectId,
-        strategy: Strategy,
+    /// Uncut stock in the same setup frame and units as generation. Use
+    /// the selected stock geometry for a solid setup, including its voids.
+    ///
+    /// # Errors
+    /// Missing or unresolvable stock, invalid resolution or a degenerate box.
+    pub fn simulation_stock(
+        &self,
+        setup: ObjectId,
         model: &dyn DesignModel,
-    ) -> Result<GenerationInput, String> {
-        let setup = self
-            .parent_setup(id)
-            .ok()
-            .flatten()
-            .ok_or_else(|| "the operation is not in a setup".to_string())?;
-        let s = &self.objects[&setup];
+        resolution: u16,
+    ) -> CamResult<crate::stock::DexelStock> {
+        use crate::stock::DexelStock;
+        if !(1..=512).contains(&resolution) {
+            return Err(bad("stock resolution outside 1 to 512"));
+        }
+        let s = self.object(setup)?;
+        if s.kind != ObjectKind::Setup(OperationTypes::MillingOperation) {
+            return Err(bad("select a milling setup"));
+        }
+        let (_, bounds) = Self::machining_bounds(s, model).map_err(bad)?;
+        let min = bounds.min.as_array();
+        let max = bounds.max.as_array();
+        let span = std::array::from_fn::<_, 3, _>(|axis| max[axis] - min[axis]);
+        if span.iter().any(|&n| !n.is_finite() || n <= 0.) {
+            return Err(bad("invalid stock dimensions"));
+        }
+        let cell = span[0].max(span[1]) / f64::from(resolution);
+        if cell <= 0. {
+            return Err(bad("invalid stock precision"));
+        }
+        if s.stock_mode != SetupStockModes::SolidStock {
+            return Ok(DexelStock::from_box(min, max, cell));
+        }
+        let mut triangles = Vec::new();
+        for entity in &s.stock_solids {
+            let (mesh, _) = model
+                .print_mesh(entity)
+                .ok_or_else(|| bad("missing stock surface"))?;
+            if mesh.faces.is_empty() {
+                return Err(bad("stock solid has no surface"));
+            }
+            for face in &mesh.faces {
+                let mut tri = [[0.; 3]; 3];
+                for (out, index) in tri.iter_mut().zip(face) {
+                    *out = mesh
+                        .nodes
+                        .get(*index)
+                        .ok_or_else(|| bad("missing stock vertex"))?
+                        .as_array();
+                    if !out.iter().all(|x| x.is_finite()) {
+                        return Err(bad("invalid stock point"));
+                    }
+                }
+                triangles.push(tri);
+            }
+        }
+        Ok(DexelStock::from_mesh(&triangles, cell))
+    }
+
+    fn machining_bounds(
+        s: &CamObject,
+        model: &dyn DesignModel,
+    ) -> Result<(BoundingBox3, BoundingBox3), String> {
         let mut model_box: Option<BoundingBox3> = None;
         for m in &s.models {
             if let Some(b) = model.bounding_box(m) {
@@ -2806,6 +2857,23 @@ impl CamDocument {
                 Point3::new(mbox.max.x + side, mbox.max.y + side, mbox.max.z + top),
             )
         };
+        Ok((mbox, stock))
+    }
+
+    fn generation_input(
+        &mut self,
+        id: ObjectId,
+        strategy: Strategy,
+        model: &dyn DesignModel,
+    ) -> Result<GenerationInput, String> {
+        let setup = self
+            .parent_setup(id)
+            .ok()
+            .flatten()
+            .ok_or_else(|| "the operation is not in a setup".to_string())?;
+        let s = &self.objects[&setup];
+        let (mbox, stock) = Self::machining_bounds(s, model)?;
+        let sp = &s.parameters;
         let setup_table = sp.table().clone();
         let setup_models = s.models.clone();
         let parents = [&setup_table];
