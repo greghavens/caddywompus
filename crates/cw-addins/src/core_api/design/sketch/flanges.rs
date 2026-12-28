@@ -464,6 +464,7 @@ enum Width {
     Offsets(ValueInput, ValueInput),
 }
 struct Wall {
+    saved: Option<SavedWall>,
     parent: std::rc::Weak<EdgeList>,
     pick: RefCell<ObjRef>,
     width: RefCell<Width>,
@@ -483,6 +484,9 @@ impl ApiObject for Wall {
         self
     }
     fn is_valid(&self) -> bool {
+        if let Some(saved) = self.saved {
+            return saved.0.is_valid();
+        }
         !self.deleted.get()
             && self.parent.strong_count() != 0
             && self.pick.borrow().object().is_valid()
@@ -517,6 +521,7 @@ impl EdgeList {
             return Err(invalid());
         }
         let row = ObjRef::new(Wall {
+            saved: None,
             parent: Rc::downgrade(self),
             pick: RefCell::new(e),
             width: RefCell::new(mode),
@@ -605,12 +610,176 @@ fn edge_group() -> ClassDef {
 fn append(o: &ObjRef, args: &[ApiValue], width: Width) -> BindingResult<ApiValue> {
     edges(o)?.push(args[0].as_object().ok_or_else(invalid)?.clone(), width)
 }
+impl Width {
+    fn input(&self, second: bool) -> Option<&ValueInput> {
+        match (self, second) {
+            (Self::Symmetric(a) | Self::Two(a, _) | Self::Offsets(a, _), false) => Some(a),
+            (Self::Two(_, b) | Self::Offsets(_, b), true) => Some(b),
+            _ => None,
+        }
+    }
+    fn set(&mut self, second: bool, n: ValueInput) -> BindingResult<()> {
+        let slot = match (self, second) {
+            (Self::Symmetric(a) | Self::Two(a, _) | Self::Offsets(a, _), false) => a,
+            (Self::Two(_, b) | Self::Offsets(_, b), true) => b,
+            _ => return Err(invalid()),
+        };
+        *slot = n;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SavedWall(Definition, usize);
+impl SavedWall {
+    fn key(self, d: &Design, second: bool) -> DesignResult<ParamKey> {
+        let label = format!("Edge{}Distance{}", self.1 + 1, if second { 2 } else { 1 });
+        for k in d.entry_parameters(self.0.1) {
+            if d.parameter_role(k)?.as_deref() == Some(&label) {
+                return Ok(k);
+            }
+        }
+        Err(bad("missing wall parameter"))
+    }
+    fn read(self, d: &Design, second: bool) -> DesignResult<ValueInput> {
+        d.parameter_expression(self.key(d, second)?)
+            .map(ValueInput::Expression)
+    }
+}
+fn size_input(o: &ObjRef, second: bool) -> BindingResult<ApiValue> {
+    let r = wall(o)?;
+    if let Some(id) = r.saved {
+        return id.0.read(|d, _| id.read(d, second).map(|v| number(&v)));
+    }
+    Ok(r.width
+        .borrow()
+        .input(second)
+        .map_or(ApiValue::None, number))
+}
+fn size_edit(o: &ObjRef, v: &ApiValue, second: bool) -> BindingResult<()> {
+    let r = wall(o)?;
+    let expr = scalar(v)?;
+    if let Some(id) = r.saved {
+        return access(Some(id.0.0), |d| {
+            let k = id.key(d, second)?;
+            d.set_parameter_expression(k, &text(&expr)).map(drop)
+        });
+    }
+    r.width.borrow_mut().set(second, expr)
+}
+fn size_model(o: &ObjRef, second: bool) -> BindingResult<ApiValue> {
+    let Some(id) = wall(o)?.saved else {
+        return Ok(ApiValue::None);
+    };
+    id.0.read(|d, _| Ok(value(d, T::Parameter(id.key(d, second)?, false))))
+}
+fn width_fields(width: &'static str, actual: &'static str) -> Vec<MemberDef> {
+    vec![
+        prop_rw(
+            width,
+            NUMERIC,
+            |o| size_input(o, false),
+            object(VALUE),
+            |o, v| size_edit(o, &v, false),
+        ),
+        prop(actual, DISTANCE, |o| size_model(o, false)),
+    ]
+}
+fn pair_fields(offsets: bool) -> Vec<MemberDef> {
+    let strings = if offsets {
+        ["offsetOneValue", "offsetOne", "offsetTwoValue", "offsetTwo"]
+    } else {
+        [
+            "distanceOneValue",
+            "distanceOne",
+            "distanceTwoValue",
+            "distanceTwo",
+        ]
+    };
+    let mut fields = width_fields(strings[0], strings[1]);
+    fields.push(prop_rw(
+        strings[2],
+        NUMERIC,
+        |o| size_input(o, true),
+        object(VALUE),
+        |o, v| size_edit(o, &v, true),
+    ));
+    fields.push(prop(strings[3], DISTANCE, |o| size_model(o, true)));
+    fields
+}
+
+fn placed_edges(o: &ObjRef) -> BindingResult<ApiValue> {
+    use cw_design::sheet_metal::WidthMode;
+    let owner = *live(o)?;
+    owner.read(|d, s| {
+        let (ids, modes) = match s {
+            Spec::DetailedFlange { edges, modes, .. } => (edges, Some(modes)),
+            Spec::EdgeFlange { edges, .. } => (edges, None),
+            _ => return Err(bad("expected a bent edge")),
+        };
+        let participant = *d
+            .feature_input_bodies(owner.1)?
+            .first()
+            .ok_or_else(|| bad("missing folded participant"))?;
+        let (slot, _) = d
+            .solid_body_keys()
+            .into_iter()
+            .find(|(_, k)| *k == participant)
+            .ok_or_else(|| bad("folded participant is not active"))?;
+        let owner_ref = value(d, T::Body(participant));
+        let handle = owner_ref
+            .as_object()
+            .ok_or_else(|| bad("missing sheet body"))?;
+        let stock = d.solid_bodies();
+        let current = stock
+            .get(slot)
+            .ok_or_else(|| bad("missing sheet body"))?
+            .edges();
+        let rows = Rc::new(EdgeList::default());
+        for (i, &index) in ids.iter().enumerate() {
+            let saved = SavedWall(owner, i);
+            let width = match modes
+                .and_then(|v| v.get(i))
+                .copied()
+                .unwrap_or(WidthMode::Full)
+            {
+                WidthMode::Full => Width::Full,
+                WidthMode::Symmetric => Width::Symmetric(saved.read(d, false)?),
+                WidthMode::TwoSided => Width::Two(saved.read(d, false)?, saved.read(d, true)?),
+                WidthMode::Offsets => Width::Offsets(saved.read(d, false)?, saved.read(d, true)?),
+            };
+            let token = current
+                .get(index)
+                .ok_or_else(|| bad("missing sheet edge"))?
+                .index();
+            let edge = super::super::brep::boundary::object(handle, false, token);
+            let row = Wall {
+                parent: Rc::downgrade(&rows),
+                saved: Some(saved),
+                pick: RefCell::new(edge.as_object().ok_or_else(|| bad("missing edge"))?.clone()),
+                width: RefCell::new(width),
+                deleted: Cell::new(false),
+            };
+            rows.0.borrow_mut().push(ObjRef::new(row));
+        }
+        Ok(wrapped(Rows(rows)))
+    })
+}
+
+fn change_wall(o: &ObjRef, edit: impl FnOnce(&mut WallPlacement)) -> BindingResult<()> {
+    let mut pos = placement(o)?;
+    edit(&mut pos);
+    let key = live(o)?;
+    access(Some(key.0), |d| d.set_wall_placement(key.1, pos))
+}
 fn wall_class() -> ClassDef {
     class(
         WALL,
         Some(BASE),
         vec![
-            prop("isTemporary", "bool", |_| Ok(ApiValue::Bool(true))),
+            prop("isTemporary", "bool", |o| {
+                Ok(ApiValue::Bool(wall(o)?.saved.is_none()))
+            }),
             prop("widthType", "int", |o| {
                 Ok(ApiValue::Int(match &*wall(o)?.width.borrow() {
                     Width::Full => 0,
@@ -625,6 +794,9 @@ fn wall_class() -> ClassDef {
                 |o| Ok(ApiValue::Object(wall(o)?.pick.borrow().clone())),
                 object(EDGE),
                 |o, v| {
+                    if wall(o)?.saved.is_some() {
+                        return Err(error("set the edge on a new flange input"));
+                    }
                     wall(o)?
                         .pick
                         .replace(v.as_object().ok_or_else(invalid)?.clone());
@@ -633,6 +805,9 @@ fn wall_class() -> ClassDef {
             ),
             method("deleteMe", vec![], "bool", |o, _| {
                 let row = wall(o)?;
+                if row.saved.is_some() {
+                    return Err(error("cannot remove an edge of the finished feature here"));
+                }
                 let set = row.parent.upgrade().ok_or_else(invalid)?;
                 set.0.borrow_mut().retain(|e| !e.same(o));
                 Ok(ApiValue::Bool(!row.deleted.replace(true)))
@@ -830,22 +1005,35 @@ fn signed(side: SheetSide) -> ApiValue {
 }
 fn section_fields(contour: bool) -> Vec<MemberDef> {
     let mut members = vec![
-        prop("orientation", "int", |o| {
-            live(o)?.read(|_, s| match s {
-                Spec::BaseFlange { side, .. } | Spec::ContourFlange { side, .. } => {
-                    Ok(signed(*side))
-                }
-                _ => Err(bad("no sketch plane on this flange")),
-            })
-        }),
+        prop_rw(
+            "orientation",
+            "int",
+            |o| {
+                live(o)?.read(|_, s| match s {
+                    Spec::BaseFlange { side, .. } | Spec::ContourFlange { side, .. } => {
+                        Ok(signed(*side))
+                    }
+                    _ => Err(bad("no sketch plane on this flange")),
+                })
+            },
+            ParamType::Int,
+            |o, v| {
+                let side = match to_i32(&v) {
+                    0 => SheetSide::Positive,
+                    1 => SheetSide::Negative,
+                    2 => SheetSide::Centered,
+                    _ => return Err(invalid()),
+                };
+                let f = live(o)?;
+                access(Some(f.0), |d| d.set_flange_orientation(f.1, side))
+            },
+        ),
         prop("profiles", "cw.core.Base", |o| {
             let live_key = live(o)?.1;
             live(o)?.read(|d, s| {
                 let k = d.flange_sketch(live_key)?;
                 match s {
-                    Spec::BaseFlange {
-                        sketch, profile, ..
-                    } => Ok(item(d, Profile(k, *profile))),
+                    Spec::BaseFlange { profile, .. } => Ok(item(d, Profile(k, *profile))),
                     Spec::ContourFlange { chain, .. } => {
                         let chosen = chain
                             .iter()
@@ -904,18 +1092,35 @@ fn wall_fields() -> Vec<MemberDef> {
     vec![
         prop("angle", DISTANCE, |o| parameter(o, "BendAngle")),
         prop("distance", DISTANCE, |o| parameter(o, "Height")),
-        prop("heightDatumType", "int", |o| {
-            Ok(int_value(placement(o)?.datum))
-        }),
-        prop("bendPositionType", "int", |o| {
-            Ok(int_value(placement(o)?.bend))
-        }),
-        prop("isMiteredCorners", "bool", |o| {
-            Ok(ApiValue::Bool(placement(o)?.miter))
-        }),
-        prop("isFlipped", "bool", |o| {
-            Ok(ApiValue::Bool(placement(o)?.flipped))
-        }),
+        prop(
+            "edgeDefinitions",
+            "cw.fusion.FlangeEdgeDefinitions",
+            placed_edges,
+        ),
+        enum_field(
+            "heightDatumType",
+            |o| Ok(int_value(placement(o)?.datum)),
+            |o, v| change_wall(o, |p| p.datum = to_i32(&v)),
+        ),
+        enum_field(
+            "bendPositionType",
+            |o| Ok(int_value(placement(o)?.bend)),
+            |o, v| change_wall(o, |p| p.bend = to_i32(&v)),
+        ),
+        prop_rw(
+            "isMiteredCorners",
+            "bool",
+            |o| Ok(ApiValue::Bool(placement(o)?.miter)),
+            ParamType::Bool,
+            |o, v| change_wall(o, |p| p.miter = v.as_bool()),
+        ),
+        prop_rw(
+            "isFlipped",
+            "bool",
+            |o| Ok(ApiValue::Bool(placement(o)?.flipped)),
+            ParamType::Bool,
+            |o, v| change_wall(o, |p| p.flipped = v.as_bool()),
+        ),
         prop("extentType", "int", |_| Ok(ApiValue::Int(0))),
     ]
 }
@@ -941,9 +1146,9 @@ pub(super) fn classes() -> Vec<ClassDef> {
         edge_group(),
         wall_class(),
         class(FULL, Some(WALL), vec![]),
-        class(WIDTH, Some(WALL), vec![]),
-        class(SPLIT_WIDTH, Some(WALL), vec![]),
-        class(OFFSET, Some(WALL), vec![]),
+        class(WIDTH, Some(WALL), width_fields("widthValue", "width")),
+        class(SPLIT_WIDTH, Some(WALL), pair_fields(false)),
+        class(OFFSET, Some(WALL), pair_fields(true)),
         enumeration(
             "cw::fusion::FlangeOrientations",
             vec![
@@ -1104,7 +1309,21 @@ mod tests {
         );
         let narrow = handle(call(&defs, "addSymmetricEdge", &[edge, real(2.)]));
         assert_eq!(get(&narrow, "widthType").as_int(), 1);
+        schema.set(&narrow, "widthValue", real(1.5)).unwrap();
         let joined = add(wall_input);
+        let def = member(&joined, "definition");
+        let placed = member(&def, "edgeDefinitions");
+        let result = handle(call(&placed, "item", &[ApiValue::Int(0)]));
+        assert!(!get(&result, "isTemporary").as_bool());
+        let width = member(&result, "width");
+        assert!((get(&width, "value").as_float() - 1.5).abs() < 1e-8);
+        schema.set(&result, "widthValue", real(2.)).unwrap();
+        assert!((get(&width, "value").as_float() - 2.).abs() < 1e-8);
+        schema.set(&def, "isFlipped", ApiValue::Bool(true)).unwrap();
+        assert!(get(&def, "isFlipped").as_bool());
+        schema
+            .set(&def, "isFlipped", ApiValue::Bool(false))
+            .unwrap();
         assert_eq!(get(&joined, "definitionType").as_int(), 1);
         let angle = member(&member(&joined, "definition"), "angle");
         assert!((get(&angle, "value").as_float() - std::f64::consts::FRAC_PI_2).abs() < 1e-8);
