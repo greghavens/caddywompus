@@ -872,7 +872,11 @@ impl State {
                                 } else {
                                     ordinal
                                 };
-                                let pos = position(slot).unwrap_or(out.len());
+                                let pos = if matches!(edit, BodyChange::Instance(..)) {
+                                    out.len()
+                                } else {
+                                    position(slot).unwrap_or(out.len())
+                                };
                                 out.insert(
                                     pos,
                                     BodyRecord {

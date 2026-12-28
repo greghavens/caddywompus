@@ -215,7 +215,10 @@ impl Design {
         {
             let index = entry.index;
             let geometry = if let Some(g) = state.feature_geometry.get(&index) {
-                state.resolve_construction_inputs(g)?.into_owned()
+                state
+                    .resolve_construction_inputs(g)
+                    .ok_or_else(|| DesignError::bad_call("missing source construction geometry"))?
+                    .into_owned()
             } else if let Some(p) = state.sketches.profile_inputs.get(&index) {
                 FeatureGeometry::Extrude {
                     sketch: p.sketch,
