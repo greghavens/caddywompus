@@ -313,6 +313,23 @@ impl Product {
             .and_then(|parts| relative_path(parts, path, &key.creation_id));
         Some((key, self.drawing.model_source_name()?.to_owned()))
     }
+    /// Binds the drawing, its undo steps and an open view edit's snapshot to a design that
+    /// none of them holds yet.
+    pub(super) fn bind(&mut self, model: &ModelRef) {
+        let drawings = std::iter::once(&mut self.drawing)
+            .chain(
+                self.undo
+                    .iter_mut()
+                    .chain(&mut self.redo)
+                    .map(|s| &mut s.drawing),
+            )
+            .chain(self.paper.edit.as_mut().map(|e| &mut e.before));
+        for d in drawings {
+            if d.model_reference().is_none() {
+                d.rebind_model_reference(model.clone());
+            }
+        }
+    }
     pub(super) fn source_saved_as(&mut self, key: &ModelSourceKey, name: &str) {
         self.drawing.set_model_source(key, name);
         // Undo restores projected geometry but never the previous file name.
@@ -455,6 +472,8 @@ impl Application {
         {
             p.cancel_view_edit();
         }
+        // a reopened drawing is bound to its open design even when the design is unchanged
+        self.bind_open_sources();
         let product = self
             .documents
             .active()
@@ -481,6 +500,48 @@ impl Application {
         })?;
         target.source = Some(source);
         Ok(())
+    }
+
+    /// Binds every open drawing that holds no design (one reopened from its file) to its
+    /// source design when that design is open: references stay live, as they do in the
+    /// reference application. The drawing's geometry and revision are kept, so Get Latest
+    /// still reports whether the design changed; undo steps and an open view edit hold the
+    /// same binding.
+    pub(super) fn bind_open_sources(&mut self) {
+        let unbound: Vec<DocId> = self
+            .documents
+            .iter()
+            .filter(|d| {
+                d.drawing
+                    .as_ref()
+                    .is_some_and(|p| p.drawing.model_reference().is_none())
+            })
+            .map(OpenDocument::id)
+            .collect();
+        for id in unbound {
+            let Some(p) = self.documents.get(id).and_then(|d| d.drawing.as_deref()) else {
+                continue;
+            };
+            let Some(source) = p
+                .source
+                .filter(|s| self.documents.get(*s).is_some())
+                .or_else(|| resolve_source(&p.drawing, p.path.as_deref(), &self.documents))
+            else {
+                continue;
+            };
+            let Some(Ok(model)) = self
+                .documents
+                .get(source)
+                .map(|doc| snapshot(doc, p.drawing.presentation()))
+            else {
+                continue;
+            };
+            // only the views' design: the link itself is confirmed by Get Latest, so a
+            // moved copy's saved link is not retargeted to whichever design is open
+            if let Some(p) = self.documents.get_mut(id).and_then(|d| d.drawing.as_mut()) {
+                p.bind(&model);
+            }
+        }
     }
 
     /// Create a drawing of the active design at the current timeline position.
