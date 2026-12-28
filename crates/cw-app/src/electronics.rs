@@ -46,7 +46,10 @@ impl Product {
             kind,
             path: None,
             sheet: 0,
-            ui: Editor::default(),
+            ui: Editor {
+                params: tools::OptionsBar::new(kind),
+                ..Default::default()
+            },
             revision: 0,
             serial: 0,
             saved: None,
@@ -148,6 +151,7 @@ impl Product {
 }
 
 use crate::shell::Shell;
+mod tools;
 use cw_electronics::eagle::{
     Page,
     plot::{Plot, Point, Shape},
@@ -173,6 +177,7 @@ pub(super) struct Editor {
     layers: bool,
     pages: Vec<String>,
     status: String,
+    params: tools::OptionsBar,
 }
 impl Editor {
     fn reset(&mut self) {
@@ -357,7 +362,9 @@ impl Product {
         });
         if page != self.sheet {
             self.change_sheet(page);
+            self.ui.params.cancel();
         }
+        self.tools(ui)?;
         if self.ui.layers {
             egui::ScrollArea::vertical()
                 .max_height(125.)
@@ -390,11 +397,7 @@ impl Product {
         if let Some(plot) = self.ui.plot.as_ref() {
             paint(&painter, map, plot, &self.ui.hidden);
         }
-        if let Some(at) = response.hover_pos() {
-            let (x, y) = map.mm(at);
-            self.ui.status = format!("{x:.3}, {y:.3} mm");
-        }
-        Ok(())
+        self.pointer(map, &response, &painter)
     }
 }
 
