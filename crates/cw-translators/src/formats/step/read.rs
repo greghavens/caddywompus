@@ -1138,7 +1138,10 @@ impl Reader<'_> {
                     }
                 }
                 kind if MESH_ITEMS.contains(&kind) => {
-                    let part = self.triangulated(item, record, events)?;
+                    let mut part = self.triangulated(item, record, events)?;
+                    if part.positions.is_empty() {
+                        continue;
+                    }
                     if result.positions.len().saturating_add(part.positions.len())
                         > u32::MAX as usize
                     {
@@ -1147,6 +1150,13 @@ impl Reader<'_> {
                     if result.positions.is_empty() {
                         result = part;
                     } else {
+                        // append keeps only complete attributes. Fill gaps
+                        // only when some faces supply their own normals.
+                        if result.normals.is_empty() && !part.normals.is_empty() {
+                            result.normals = result.computed_normals();
+                        } else if !result.normals.is_empty() && part.normals.is_empty() {
+                            part.normals = part.computed_normals();
+                        }
                         result.append(&part);
                     }
                 }
@@ -1154,6 +1164,7 @@ impl Reader<'_> {
                 // surface types and malformed faces still fail the mesh.
                 other @ ("TESSELLATED_CURVE_SET"
                 | "TESSELLATED_POINT_SET"
+                | "TESSELLATED_WIRE"
                 | "TESSELLATED_EDGE"
                 | "TESSELLATED_CONNECTING_EDGE"
                 | "TESSELLATED_VERTEX") => {
