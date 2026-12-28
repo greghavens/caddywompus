@@ -1121,9 +1121,9 @@ impl Reader<'_> {
     /// A tessellated item as a triangle mesh.
     fn mesh(&self, id: u64, events: &mut EventManager) -> Result<AtfMesh> {
         let mut result = AtfMesh::default();
-        let mut todo = vec![(id, false)];
+        let mut todo = vec![id];
         let mut visited = std::collections::HashSet::new();
-        while let Some((item, in_set)) = todo.pop() {
+        while let Some(item) = todo.pop() {
             if !visited.insert(item) {
                 continue;
             }
@@ -1134,10 +1134,7 @@ impl Reader<'_> {
                         .as_list()
                         .ok_or_else(|| bad("tessellated items"))?;
                     for child in members.iter().rev() {
-                        todo.push((
-                            self.reference(child)?,
-                            record.name == "TESSELLATED_GEOMETRIC_SET",
-                        ));
+                        todo.push(self.reference(child)?);
                     }
                 }
                 kind if MESH_ITEMS.contains(&kind) => {
@@ -1153,9 +1150,13 @@ impl Reader<'_> {
                         result.append(&part);
                     }
                 }
-                // A geometric set may also hold curves or points. These
-                // have no triangles and do not invalidate adjacent surfaces.
-                other if in_set && other.starts_with("TESSELLATED_") => {
+                // Lower-dimensional members have no triangles. Unknown
+                // surface types and malformed faces still fail the mesh.
+                other @ ("TESSELLATED_CURVE_SET"
+                | "TESSELLATED_POINT_SET"
+                | "TESSELLATED_EDGE"
+                | "TESSELLATED_CONNECTING_EDGE"
+                | "TESSELLATED_VERTEX") => {
                     events.object(
                         Severity::Warning,
                         None,
@@ -1219,38 +1220,6 @@ impl Reader<'_> {
             m.positions
                 .push(Point3::new(x * self.scale, y * self.scale, z * self.scale));
         }
-        // The coordinate remap remains authoritative even when the optional
-        // shading vectors cannot form a complete per-vertex table.
-        let read_normals = |table: &Param| -> Result<Vec<Vector3>> {
-            let values = triples(table)?;
-            if !values.is_empty() && values.len() != 1 && values.len() != n {
-                return Err(bad("normal table size"));
-            }
-            let mut normals = Vec::with_capacity(values.len());
-            for [a, b, c] in values {
-                let normal = Vector3::new(a, b, c);
-                let length = normal.length();
-                if !length.is_finite() || length <= 1e-15 {
-                    return Err(bad("invalid mesh normal"));
-                }
-                normals.push(normal / length);
-            }
-            if normals.len() == 1 {
-                normals.resize(n, normals[0]);
-            }
-            Ok(normals)
-        };
-        let table = param(r, 3)?;
-        if !matches!(table, Param::Unset) {
-            match read_normals(table) {
-                Ok(normals) => m.normals = normals,
-                Err(e) => events.object(
-                    Severity::Warning,
-                    None,
-                    format!("item #{id}: skipped normals: {e}"),
-                ),
-            }
-        }
         let mut triangles = |column: usize, fan: bool| -> Result<()> {
             for row in param(r, column)?
                 .as_list()
@@ -1287,6 +1256,41 @@ impl Reader<'_> {
         triangles(5 + off, false)?;
         if r.name.starts_with("COMPLEX_") {
             triangles(6 + off, true)?;
+        }
+        // The coordinate remap remains authoritative even when the optional
+        // shading vectors cannot form a complete per-vertex table.
+        let read_normals = |table: &Param| -> Result<Vec<Vector3>> {
+            let values = triples(table)?;
+            if !values.is_empty() && values.len() != 1 && values.len() != n {
+                return Err(bad("normal table size"));
+            }
+            let mut normals = Vec::with_capacity(values.len());
+            for [a, b, c] in values {
+                let normal = Vector3::new(a, b, c);
+                let length = normal.length();
+                if !length.is_finite() || length <= 1e-15 {
+                    return Err(bad("invalid mesh normal"));
+                }
+                normals.push(normal / length);
+            }
+            if normals.len() == 1 {
+                normals.resize(n, normals[0]);
+            }
+            Ok(normals)
+        };
+        let table = param(r, 3)?;
+        if !matches!(table, Param::Unset) {
+            match read_normals(table) {
+                Ok(normals) => m.normals = normals,
+                Err(e) => {
+                    m.normals = m.computed_normals();
+                    events.object(
+                        Severity::Warning,
+                        None,
+                        format!("item #{id}: recomputed normals: {e}"),
+                    );
+                }
+            }
         }
         Ok(m)
     }
