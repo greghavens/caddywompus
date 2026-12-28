@@ -2225,8 +2225,8 @@ impl crate::state::State {
         }
     }
 
-    // Match by component-local slot, exactly as solid_body_keys does. Imported
-    // components already have a separate fixed layer and must not be baked twice.
+    // Match the final evaluated bodies to their surviving component-local
+    // records, including any edited or reordered working-model inputs.
     pub(crate) fn freeze_solids(
         &mut self,
         records: &[crate::state::BodyRecord],

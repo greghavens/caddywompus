@@ -796,7 +796,7 @@ impl State {
     pub fn bodies(&self) -> Vec<BodyRecord> {
         let mut out = self.history_bodies();
         for b in &self.fixed_bodies {
-            if self.component_live(b.component) {
+            if !self.derived_solids.contains_key(&b.component) && self.component_live(b.component) {
                 out.push(BodyRecord {
                     source: b.source,
                     ordinal: b.ordinal,
@@ -842,6 +842,18 @@ impl State {
                 }
             }
             return (out, touched);
+        }
+        // A working model starts with the derived bodies. Local changes use
+        // slots in that same list, including when a change consumes a source.
+        for b in &self.fixed_bodies {
+            if self.derived_solids.contains_key(&b.component) && self.component_live(b.component) {
+                out.push(BodyRecord {
+                    source: b.source,
+                    ordinal: b.ordinal,
+                    component: b.component,
+                    extent: b.extent,
+                });
+            }
         }
         let replay = self.built_solids();
         for e in self.entries.iter().take(limit.min(self.marker)) {
@@ -1913,6 +1925,9 @@ impl State {
                 // placement.
                 let (records, changed) = self.body_replay(self.marker, |_| true);
                 self.freeze_solids(&records, &changed);
+                self.fixed_bodies
+                    .retain(|b| !self.derived_solids.contains_key(&b.component));
+                self.derived_solids.clear();
                 self.baked_bodies = u32::try_from(records.len()).unwrap_or(u32::MAX);
                 for b in records {
                     self.direct_bodies.push(DirectBody {
@@ -1988,6 +2003,14 @@ impl State {
                 self.catch_up_counter();
             }
             DesignType::Parametric => {
+                // Models derived from a direct seed have no earlier bake.
+                if !self.derived_solids.is_empty() {
+                    let records = self.history_bodies();
+                    self.freeze_solids(&records, &BTreeSet::new());
+                    self.derived_solids.clear();
+                    self.baked_bodies = u32::try_from(records.len()).unwrap_or(u32::MAX);
+                    self.direct_features.clear();
+                }
                 let populated = self.baked_bodies > 0 || !self.direct_features.is_empty();
                 let held = self.baked_bodies
                     + u32::try_from(
@@ -2052,6 +2075,8 @@ impl State {
             }
         }
         self.design_type = target;
+        // The bake evaluated geometry before replacing the old body layers.
+        self.revision = next_revision();
         events.push(DesignEvent::DesignTypeChanged(target));
         Ok(())
     }
