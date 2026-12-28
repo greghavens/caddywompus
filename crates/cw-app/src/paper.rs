@@ -263,6 +263,9 @@ pub(crate) struct Paper {
     /// The scale those commands place views at, from a named scale or not; unset until the
     /// command works it out from the design.
     place_scale: Option<(f64, Option<u16>)>,
+    /// The name of the design's automatic scale, which the command adds to the drawing's
+    /// scale list (when no scale has that name) as it places a view.
+    place_auto: Option<String>,
 }
 
 /// A scale field: its text, and whether the text reads as no scale.
@@ -286,18 +289,26 @@ const EDIT_SCALE_MRU: &str = "FusionDrawingViewEditCommand.scale";
 /// The key the base view command's scale field keeps its recently used values under.
 const BASE_SCALE_MRU: &str = "FusionDrawingViewBaseCommand.scale";
 
+/// The entry of a scale field that leaves a view of a drawing template at the automatic
+/// scale.
+pub(crate) const AUTOMATIC: &str = "Automatic";
+
 /// The right-click menu of a scale field, `None` standing for a separator: the values used
-/// recently (oldest first), a separator, then the command's scale list, with a separator
-/// after `100:1` (unless the annotations are ANSI) and after the last architectural scale
-/// when another entry follows.
+/// recently (oldest first), a separator, then the command's entries: [`AUTOMATIC`] when
+/// `automatic`, then the scale list, with a separator after `100:1` (unless the annotations
+/// are ANSI) and after the last architectural scale when another entry follows.
 fn scale_field_menu(
     key: &str,
     list: &[cw_drawing::view_scale::EditorScale],
     ansi: bool,
+    automatic: bool,
 ) -> Vec<Option<String>> {
     let mut out: Vec<Option<String>> = crate::mru::recent(key).into_iter().map(Some).collect();
-    if !out.is_empty() && !list.is_empty() {
+    if !out.is_empty() && (automatic || !list.is_empty()) {
         out.push(None);
+    }
+    if automatic {
+        out.push(Some(AUTOMATIC.to_owned()));
     }
     let mut divider = false;
     for entry in list {
@@ -310,7 +321,9 @@ fn scale_field_menu(
     out
 }
 
-/// Whether a drawing's annotations are formatted to ANSI.
+/// Whether a drawing's annotations are formatted to ANSI. The scale menu reads the
+/// annotation format of the drawing's document options, which the drawing's annotation
+/// settings set: `ANSI` exactly for the ASME standard.
 fn ansi_annotations(d: &Drawing) -> bool {
     d.standard() == cw_drawing::enums::DrawingStandardTypes::Asme
 }
@@ -402,6 +415,7 @@ impl Default for Paper {
             preview: 0,
             place_field: ScaleField::default(),
             place_scale: None,
+            place_auto: None,
         }
     }
 }
@@ -657,8 +671,15 @@ impl Product {
         {
             self.start_placement_scale()?;
         }
+        if matches!(self.paper.mode, Placement::Base | Placement::Perspective)
+            && self.paper.place_field.error
+        {
+            // the scale field holds no scale: nothing is placed
+            return Ok(());
+        }
         let state = &self.paper;
         let (place_value, place_named) = state.place_scale.unwrap_or((1.0, None));
+        let place_auto = state.place_auto.clone();
         let created = match &state.mode {
             Placement::Measure(_) | Placement::Sketch(..) => unreachable!(),
             Placement::Move(view) => {
@@ -714,6 +735,9 @@ impl Product {
                 input.view_parameters.set_scale_value(place_value)?;
                 input.view_parameters.set_style(state.style)?;
                 self.edit("Perspective view", |d| {
+                    if let Some(name) = &place_auto {
+                        d.add_view_scale(name);
+                    }
                     let created = d.add_perspective_view(sheet, &input)?;
                     d.set_view_named_scale(created, place_named)?;
                     Ok(created)
@@ -743,6 +767,9 @@ impl Product {
                 input.view_parameters.set_scale_value(place_value)?;
                 input.view_parameters.set_style(state.style)?;
                 self.edit("Base view", |d| {
+                    if let Some(name) = &place_auto {
+                        d.add_view_scale(name);
+                    }
                     let created = d.add_base_view(sheet, &input)?;
                     d.set_view_named_scale(created, place_named)?;
                     Ok(created)
@@ -770,37 +797,76 @@ impl Product {
         Ok(())
     }
 
+    /// Whether the drawing is a drawing template.
+    pub(super) fn is_template(&self) -> bool {
+        self.path.as_deref().is_some_and(crate::drafting::template)
+    }
+
+    /// The base and perspective view commands' scale list: the drawing's named scales, then
+    /// the name of the design's automatic scale when the drawing has no scale of that name.
+    pub(super) fn placement_scales(&self) -> Vec<cw_drawing::view_scale::EditorScale> {
+        let mut list = cw_drawing::view_scale::placement_scale_list(&self.drawing);
+        if let Some(name) = &self.paper.place_auto {
+            let lower = name.to_lowercase();
+            if !list.iter().any(|e| e.name.to_lowercase() == lower)
+                && let Some(cw_drawing::view_scale::ScaleEntry::Explicit(value)) =
+                    cw_drawing::view_scale::parse_view_scale(name)
+            {
+                let id = u16::try_from(list.len()).ok();
+                list.push(cw_drawing::view_scale::EditorScale {
+                    name: name.clone(),
+                    value,
+                    id,
+                });
+            }
+        }
+        list
+    }
+
     /// Works out the scale the base and perspective view commands start at: the design's
-    /// automatic scale on the active sheet, from the first named scale of that value. The
-    /// field shows it, and keeps it among its recently used values.
+    /// automatic scale on the active sheet, by its name ([`Drawing::automatic_base_view_scale_name`]),
+    /// read back as the scale field reads text. The name joins the command's scale list when
+    /// no scale has it, and the field starts at the list's scale of that name.
     pub(super) fn start_placement_scale(&mut self) -> AppResult<()> {
         let sheet = self.drawing.active_sheet();
-        let value = self.drawing.automatic_base_view_scale(sheet)?;
-        let standard = self.drawing.standard();
-        let named = cw_drawing::view_scale::placement_scale_list(standard)
+        let name = self.drawing.automatic_base_view_scale_name(sheet)?;
+        self.paper.place_auto = Some(name.clone());
+        let lower = name.to_lowercase();
+        let entry = self
+            .placement_scales()
             .into_iter()
-            .find(|e| e.value == value)
-            .and_then(|e| e.id);
-        let text = cw_drawing::view_scale::own_scale_text(standard, value, named);
-        crate::mru::push(BASE_SCALE_MRU, &text);
-        self.paper.place_field = ScaleField { text, error: false };
-        self.paper.place_scale = Some((value, named));
+            .find(|e| e.name.to_lowercase() == lower);
+        let (text, scale) = match entry {
+            Some(e) => (e.name, Some((e.value, e.id))),
+            // a name that reads as no scale leaves the command at 1:1
+            None => (name, None),
+        };
+        self.paper.place_field = ScaleField {
+            error: scale.is_none(),
+            text,
+        };
+        self.paper.place_scale = Some(scale.unwrap_or((1.0, None)));
         Ok(())
     }
 
-    /// Reads text typed or picked in the base view command's scale field: an entry of the
-    /// scale list by its name, else a scale read as the view editor reads it. Text that is
-    /// no scale of the view's own marks the field and keeps the scale.
+    /// Reads text typed or picked in the base view command's scale field: [`AUTOMATIC`] in a
+    /// drawing template, an entry of the scale list by its name, else a scale read as the
+    /// view editor reads it. Text that is no scale of the view's own marks the field and
+    /// keeps the scale.
     pub(super) fn type_placement_scale(&mut self, text: &str) {
-        use cw_drawing::view_scale::{ScaleEntry, parse_view_scale, placement_scale_list};
-        let read = placement_scale_list(self.drawing.standard())
-            .into_iter()
-            .find(|e| e.name == text)
-            .map(|e| (e.value, e.id))
-            .or_else(|| match parse_view_scale(text) {
-                Some(ScaleEntry::Explicit(v)) if v.is_finite() => Some((v, None)),
-                _ => None,
-            });
+        use cw_drawing::view_scale::{ScaleEntry, parse_view_scale};
+        let read = if self.is_template() && text == AUTOMATIC {
+            Some((0.0, None))
+        } else {
+            self.placement_scales()
+                .into_iter()
+                .find(|e| e.name == text)
+                .map(|e| (e.value, e.id))
+                .or_else(|| match parse_view_scale(text) {
+                    Some(ScaleEntry::Explicit(v)) if v.is_finite() => Some((v, None)),
+                    _ => None,
+                })
+        };
         let field = &mut self.paper.place_field;
         field.text = text.to_owned();
         field.error = read.is_none();
@@ -809,13 +875,29 @@ impl Product {
         }
     }
 
+    /// Whether the view editor offers [`AUTOMATIC`] for a view: a base view of a drawing
+    /// template.
+    pub(super) fn edit_offers_automatic(&self, id: ViewId) -> bool {
+        self.is_template()
+            && self.drawing.view(id).is_ok_and(|v| {
+                v.parent().is_none() && v.view_type() == cw_drawing::enums::ViewTypes::Base
+            })
+    }
+
     /// Opens the view editor on a view (ending any edit in progress). The scale field shows
     /// the view's scale, and keeps it among its recently used values unless it is the
     /// parent's.
     pub(super) fn begin_view_edit(&mut self, id: ViewId) -> AppResult<()> {
         self.cancel_view_edit();
-        let text = cw_drawing::view_scale::view_scale_text(&self.drawing, id)?;
-        if !text.contains('(') {
+        let text =
+            if self.edit_offers_automatic(id) && self.drawing.view(id)?.scale_setting() <= 0.0 {
+                AUTOMATIC.to_owned()
+            } else {
+                cw_drawing::view_scale::view_scale_text(&self.drawing, id)?
+            };
+        // the field keeps its text among its recently used values only while the view's
+        // scale reads as unset: the parent's entry
+        if text.contains('(') {
             crate::mru::push(EDIT_SCALE_MRU, &text);
         }
         self.paper.mode = Placement::Select;
@@ -856,8 +938,12 @@ impl Product {
         };
         edit.scale.text = text.to_owned();
         let id = edit.view;
-        let read = cw_drawing::view_scale::read_editor_scale(&self.drawing, id, text)?
-            .filter(|(v, _)| !v.is_infinite());
+        let read = if text == AUTOMATIC && self.edit_offers_automatic(id) {
+            Some((0.0, None))
+        } else {
+            cw_drawing::view_scale::read_editor_scale(&self.drawing, id, text)?
+                .filter(|(v, _)| !v.is_infinite())
+        };
         let edit = self.paper.edit.as_mut().expect("view edit");
         edit.scale.error = read.is_none();
         if let Some((value, named)) = read
@@ -907,7 +993,12 @@ impl Product {
             return Ok(None);
         }
         let list = cw_drawing::view_scale::editor_scale_list(&self.drawing, id)?;
-        let menu = scale_field_menu(EDIT_SCALE_MRU, &list, ansi_annotations(&self.drawing));
+        let menu = scale_field_menu(
+            EDIT_SCALE_MRU,
+            &list,
+            ansi_annotations(&self.drawing),
+            self.edit_offers_automatic(id),
+        );
         let mut hidden = self.drawing.view_effective_style(id)?.shows_hidden();
         let mut field = self.paper.edit.as_ref().expect("view edit").scale.clone();
         let (mut typed, mut styled, mut ok, mut cancel) = (None, false, false, false);
@@ -916,7 +1007,10 @@ impl Product {
             let (text, rect) = scale_field_ui(ui, ("view scale", id), &mut field, &menu);
             typed = text;
             styled = ui.checkbox(&mut hidden, "Hidden edges").changed();
-            ok = ui.button("OK").clicked();
+            // text that reads as no scale holds the editor open
+            ok = ui
+                .add_enabled(!field.error, egui::Button::new("OK"))
+                .clicked();
             cancel = ui.button("Cancel").clicked();
             rect
         });
@@ -927,9 +1021,10 @@ impl Product {
         if styled {
             self.set_edited_hidden_edges(hidden)?;
         }
+        let invalid = self.paper.edit.as_ref().is_some_and(|e| e.scale.error);
         if cancel {
             self.cancel_view_edit();
-        } else if ok {
+        } else if ok && !invalid {
             self.finish_view_edit();
         }
         Ok(Some(row.inner))
@@ -1003,8 +1098,13 @@ impl Product {
                 if self.paper.place_scale.is_none() {
                     self.start_placement_scale()?;
                 }
-                let list = cw_drawing::view_scale::placement_scale_list(self.drawing.standard());
-                let menu = scale_field_menu(BASE_SCALE_MRU, &list, ansi_annotations(&self.drawing));
+                let list = self.placement_scales();
+                let menu = scale_field_menu(
+                    BASE_SCALE_MRU,
+                    &list,
+                    ansi_annotations(&self.drawing),
+                    self.is_template(),
+                );
                 let mut typed = None;
                 ui.horizontal(|ui| {
                     ui.label("Orientation");
@@ -1268,6 +1368,23 @@ impl Shell {
         }
         if !self.in_drawing() {
             return false;
+        }
+        if matches!(
+            id,
+            "DrawingReloadDocumentCommand"
+                | "FusionDrawingExportPDFCommand"
+                | "FusionDrawingExportPartsListCommand"
+                | "FusionDrawingExportDXFCommand"
+                | "ExportFusionDrawingDocumentCommand"
+                | "ExportCommand"
+        ) && let Some(p) = self
+            .app
+            .documents
+            .active_mut()
+            .and_then(|d| d.drawing.as_deref_mut())
+        {
+            // another command ends a view edit in progress, discarding it
+            p.cancel_view_edit();
         }
         match id {
             "DrawingReloadDocumentCommand" => {
@@ -1917,11 +2034,14 @@ mod tests {
     #[test]
     fn the_scale_menu_lists_recent_values_then_the_scale_list() {
         use cw_drawing::enums::DrawingStandardTypes;
+        use cw_drawing::enums::DrawingUnitTypes;
         use cw_drawing::view_scale::{available_view_scales, placement_scale_list};
         let key = "test.scale.menu";
         crate::mru::clear(key);
-        let iso = placement_scale_list(DrawingStandardTypes::Iso);
-        let menu = scale_field_menu(key, &iso, false);
+        let iso_drawing = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        let asme_drawing = Drawing::new(DrawingStandardTypes::Asme, DrawingUnitTypes::Inch);
+        let iso = placement_scale_list(&iso_drawing);
+        let menu = scale_field_menu(key, &iso, false, false);
         // no recent values: the list; 100:1 is last, so no separator follows it
         assert_eq!(
             available_view_scales(DrawingStandardTypes::Iso).last(),
@@ -1930,17 +2050,30 @@ mod tests {
         assert_eq!(menu.len(), iso.len());
         assert!(menu.iter().all(Option::is_some));
         // ASME without ANSI annotations: after 100:1, before the architectural scales
-        let asme = placement_scale_list(DrawingStandardTypes::Asme);
-        let menu = scale_field_menu(key, &asme, false);
+        let asme = placement_scale_list(&asme_drawing);
+        let menu = scale_field_menu(key, &asme, false, false);
         assert_eq!(menu[17], None);
         assert_eq!(menu.len(), asme.len() + 1);
         crate::mru::push(key, "0.3");
         crate::mru::push(key, "1:2");
-        let menu = scale_field_menu(key, &iso, false);
+        let menu = scale_field_menu(key, &iso, false, false);
         assert_eq!(menu[..3], [Some("0.3".into()), Some("1:2".into()), None]);
+        // a drawing template's command: Automatic heads the command's entries, with no
+        // separator before the scale list
+        let menu = scale_field_menu(key, &iso, false, true);
+        assert_eq!(
+            menu[..5],
+            [
+                Some("0.3".into()),
+                Some("1:2".into()),
+                None,
+                Some(AUTOMATIC.into()),
+                Some("1:1".into())
+            ]
+        );
         // ASME with ANSI annotations: only after the architectural unity scale
         crate::mru::clear(key);
-        let menu = scale_field_menu(key, &asme, true);
+        let menu = scale_field_menu(key, &asme, true, false);
         let unity = asme
             .iter()
             .position(|e| e.name == "1'-0\" = 1'-0\"")
@@ -1978,6 +2111,125 @@ mod tests {
         assert_eq!(p.drawing.view(placed).unwrap().view_type(), ViewTypes::Base);
         assert_eq!(p.drawing.view_scale(placed).unwrap(), 0.2);
         assert_eq!(view_scale_text(&p.drawing, placed).unwrap(), "1:5");
+    }
+
+    #[test]
+    fn placement_refuses_text_that_is_no_scale() {
+        let mut app = box_drawing();
+        let p = product(&mut app);
+        let sheet = p.drawing.active_sheet();
+        let views = p.drawing.view_count(sheet).unwrap();
+        let steps = p.undo_depth();
+        p.command("FusionDrawingViewBaseCommand").unwrap().unwrap();
+        p.type_placement_scale("1:5");
+        p.type_placement_scale("0");
+        assert!(p.paper.place_field.error);
+        // the field shows no scale: a click places nothing, at the last scale or any other
+        p.place(Point2::new(60., 60.)).unwrap();
+        assert_eq!(p.drawing.view_count(sheet).unwrap(), views);
+        assert_eq!(p.undo_depth(), steps);
+        p.type_placement_scale("1:4");
+        p.place(Point2::new(60., 60.)).unwrap();
+        assert_eq!(p.drawing.view_count(sheet).unwrap(), views + 1);
+    }
+
+    #[test]
+    fn the_automatic_scales_name_joins_the_drawings_scales_when_a_view_is_placed() {
+        let mut app = box_drawing();
+        let p = product(&mut app);
+        let sheet = p.drawing.active_sheet();
+        let stock = p.drawing.view_scales().len();
+        p.command("FusionDrawingViewBaseCommand").unwrap().unwrap();
+        let name = p.drawing.automatic_base_view_scale_name(sheet).unwrap();
+        assert_eq!(p.paper.place_field.text, name);
+        // a stock name is already a scale of the drawing: the list is unchanged
+        assert_eq!(p.placement_scales().len(), stock);
+        // a name no scale has (a scale below every automatic one) joins the list...
+        p.paper.place_auto = Some("0.001150".into());
+        let list = p.placement_scales();
+        assert_eq!(list.len(), stock + 1);
+        assert_eq!(list[stock].name, "0.001150");
+        assert_eq!(list[stock].value, 0.00115);
+        // ...and the drawing's, with the view placed from it, in the same undo step
+        p.type_placement_scale("0.001150");
+        assert_eq!(
+            p.paper.place_scale,
+            Some((0.00115, u16::try_from(stock).ok()))
+        );
+        let steps = p.undo_depth();
+        p.place(Point2::new(60., 60.)).unwrap();
+        let placed = p.paper.selected.unwrap();
+        assert_eq!(p.undo_depth(), steps + 1);
+        assert_eq!(p.drawing.view_scales().len(), stock + 1);
+        assert_eq!(
+            cw_drawing::view_scale::view_scale_text(&p.drawing, placed).unwrap(),
+            "0.001150"
+        );
+        // the same name, case aside, is not added twice
+        p.paper.place_auto = Some("0.001150".into());
+        assert_eq!(p.placement_scales().len(), stock + 1);
+    }
+
+    #[test]
+    fn drawing_templates_offer_the_automatic_scale() {
+        use cw_drawing::enums::ViewTypes;
+        let mut app = box_drawing();
+        let p = product(&mut app);
+        let base = view_of(p, ViewTypes::Base);
+        let child = p
+            .drawing
+            .sheet(p.drawing.active_sheet())
+            .unwrap()
+            .content()
+            .views()
+            .iter()
+            .find(|v| v.parent() == Some(base))
+            .map(|v| v.id());
+        // a drawing: Automatic is no scale
+        assert!(!p.edit_offers_automatic(base));
+        p.command("FusionDrawingViewBaseCommand").unwrap().unwrap();
+        p.type_placement_scale(AUTOMATIC);
+        assert!(p.paper.place_field.error);
+        // a template: Automatic places the view at the automatic scale
+        p.path = Some(std::path::PathBuf::from("format.f2t"));
+        p.type_placement_scale(AUTOMATIC);
+        assert!(!p.paper.place_field.error);
+        assert_eq!(p.paper.place_scale, Some((0.0, None)));
+        p.place(Point2::new(60., 60.)).unwrap();
+        let placed = p.paper.selected.unwrap();
+        assert_eq!(p.drawing.view(placed).unwrap().scale_setting(), 0.0);
+        // the view editor offers it for a base view, and shows it for one at that scale
+        assert!(p.edit_offers_automatic(placed));
+        p.begin_view_edit(placed).unwrap();
+        assert_eq!(p.paper.edit.as_ref().unwrap().scale.text, AUTOMATIC);
+        p.cancel_view_edit();
+        edit_scale(p, base, AUTOMATIC);
+        assert_eq!(p.drawing.view(base).unwrap().scale_setting(), 0.0);
+        // not for a dependent view
+        if let Some(child) = child {
+            assert!(!p.edit_offers_automatic(child));
+        }
+    }
+
+    #[test]
+    fn the_view_editor_keeps_only_the_parents_entry_among_recent_values() {
+        use cw_drawing::enums::ViewTypes;
+        let mut app = box_drawing();
+        let p = product(&mut app);
+        let base = view_of(p, ViewTypes::Base);
+        let child = view_of(p, ViewTypes::Projected);
+        edit_scale(p, base, "1:16");
+        crate::mru::clear(EDIT_SCALE_MRU);
+        // a scale of the view's own is not kept
+        p.begin_view_edit(base).unwrap();
+        p.cancel_view_edit();
+        assert!(!crate::mru::recent(EDIT_SCALE_MRU).contains(&"1:16".to_owned()));
+        // the parent's entry is
+        p.begin_view_edit(child).unwrap();
+        let text = p.paper.edit.as_ref().unwrap().scale.text.clone();
+        p.cancel_view_edit();
+        assert_eq!(text, "1:16 (From parent)");
+        assert!(crate::mru::recent(EDIT_SCALE_MRU).contains(&text));
     }
 
     #[test]
