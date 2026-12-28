@@ -1258,7 +1258,10 @@ impl CamDocument {
             return Err(bad(format!("'{strategy}' is not an operation strategy")));
         }
         let mut defs = operation_parameter_defs();
-        if s.name == "parallel" {
+        if matches!(
+            s.name,
+            "parallel" | "contour3d" | "pocket_clearing" | "adaptive"
+        ) {
             defs.push(ParameterDef::length("tolerance", "Tolerance", "0.01"));
         }
         if s.name == "thread" {
@@ -2203,7 +2206,10 @@ impl CamDocument {
         let mut face_path = None;
         let result = if let Some(source) = &o.imported_cld {
             source.to_toolpath().map_err(|e| e.message)
-        } else if strategy.name == "parallel" {
+        } else if matches!(
+            strategy.name,
+            "parallel" | "contour3d" | "pocket_clearing" | "adaptive"
+        ) {
             self.generation_input(id, strategy, model).and_then(|i| {
                 let setup = self
                     .parent_setup(id)
@@ -2214,7 +2220,7 @@ impl CamDocument {
                     .tool
                     .as_ref()
                     .is_some_and(|tool| tool.tool_type == crate::tool::ToolType::BallEndMill);
-                let tolerance = op.parameters.float("tolerance", &[]).ok_or("tolerance")?;
+                let tolerance = op.parameters.float("tolerance", &[]).unwrap_or(0.001);
                 let mut meshes = Vec::new();
                 for entity in &self.objects[&setup].models {
                     let mut bodies = model.bodies_of(entity);
@@ -2231,8 +2237,12 @@ impl CamDocument {
                         meshes.push(mesh);
                     }
                 }
-                crate::toolpath::generate::surface::parallel(&i, &meshes, ball, tolerance)
-                    .map_err(|e| e.to_string())
+                if strategy.name == "parallel" {
+                    crate::toolpath::generate::surface::parallel(&i, &meshes, ball, tolerance)
+                } else {
+                    crate::toolpath::generate::waterline::generate(&i, &meshes, tolerance)
+                }
+                .map_err(|e| e.to_string())
             })
         } else if strategy.name == "face" {
             self.generation_input(id, strategy, model).and_then(|i| {

@@ -3,6 +3,7 @@
 mod hole;
 mod pocket;
 pub(crate) mod surface;
+pub(crate) mod waterline;
 use cw_math::BoundingBox3;
 
 use super::{Cycle, Move, MoveKind, Toolpath, movement};
