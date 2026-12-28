@@ -1217,7 +1217,7 @@ impl Shell {
             .as_ref()
             .is_some_and(crate::plastics::PlasticDialog::uses_positions)
         {
-            for (_, _, marker) in crate::modeling::boss_locations(doc.design()) {
+            for (_, _, marker) in crate::modeling::plastic_positions(doc.design()) {
                 origins.push(None);
                 prims.push(marker);
             }

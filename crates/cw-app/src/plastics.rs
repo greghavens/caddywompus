@@ -618,6 +618,41 @@ mod tests {
     use cw_design::geometry::SketchPlane;
 
     #[test]
+    fn commands_apply_to_selected_profile_path_and_position() {
+        let mut shell = Shell::new(Application::start(None));
+        let d = shell.app.documents.active_mut().unwrap().design_mut();
+        let mut plane = SketchPlane::XY;
+        plane.origin[2] = -1.;
+        let wall = d.add_sketch_on_frame(None, plane).unwrap();
+        d.add_sketch_two_point_rectangle(wall, [-5., -3.], [5., 3.])
+            .unwrap();
+        d.add_extrude_simple(wall, 0, "1 cm", 3).unwrap();
+        let sketch = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        d.add_sketch_two_point_rectangle(sketch, [-2., -2.], [2., 2.])
+            .unwrap();
+        let path = d
+            .add_sketch_line(sketch, [-2., -2.5, 0.], [2., -2.5, 0.])
+            .unwrap();
+        let p = d.add_sketch_point(sketch, [1., 1., 0.]).unwrap();
+        let before = d.timeline_count().unwrap();
+        for id in [REST, LIP, SNAP] {
+            assert!(shell.run_plastic_command(id));
+            let mut cmd = shell.plastic_dialog.take().unwrap();
+            assert_eq!(cmd.form.command(), id);
+            let mut picks = Picks::capture(&shell);
+            let d = shell.app.documents.active_mut().unwrap().design_mut();
+            assert!(cmd.form.apply(d, &picks, "mm").is_err());
+            picks.profiles = vec![(sketch, 0)];
+            picks.path = vec![(sketch, path)];
+            picks.sites = vec![(sketch, p)];
+            cmd.form.apply(d, &picks, "mm").unwrap();
+            assert_eq!(d.timeline_count().unwrap(), before + 1);
+            assert!(d.solid_bodies()[0].volume(1e-7).unwrap() > 60.);
+            d.undo().unwrap();
+        }
+    }
+
+    #[test]
     fn command_consumes_selected_sketch_points_with_active_lengths() {
         let mut shell = Shell::new(Application::start(None));
         assert!(shell.run_plastic_command(BOSS));
