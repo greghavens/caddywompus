@@ -333,7 +333,8 @@ pub(crate) struct State {
     pub op_digest: u64,
     /// The number of operations applied.
     pub op_count: u64,
-    /// The geometric inputs of feature entries, by entry index.
+    /// Base body slots and their source geometry in working models.
+    pub derived_bodies: Vec<DirectBody>,
     pub derived_solids: BTreeMap<u64, crate::geometry::DerivedSolids>,
     /// Local feature inputs.
     pub feature_geometry: BTreeMap<u64, crate::geometry::FeatureGeometry>,
@@ -534,6 +535,7 @@ impl State {
             root_name: UNSAVED_ROOT_NAME.to_owned(),
             op_digest: 0,
             op_count: 0,
+            derived_bodies: Vec::new(),
             derived_solids: BTreeMap::new(),
             feature_geometry: BTreeMap::new(),
             revision: next_revision(),
@@ -796,7 +798,7 @@ impl State {
     pub fn bodies(&self) -> Vec<BodyRecord> {
         let mut out = self.history_bodies();
         for b in &self.fixed_bodies {
-            if !self.derived_solids.contains_key(&b.component) && self.component_live(b.component) {
+            if self.component_live(b.component) {
                 out.push(BodyRecord {
                     source: b.source,
                     ordinal: b.ordinal,
@@ -845,8 +847,8 @@ impl State {
         }
         // A working model starts with the derived bodies. Local changes use
         // slots in that same list, including when a change consumes a source.
-        for b in &self.fixed_bodies {
-            if self.derived_solids.contains_key(&b.component) && self.component_live(b.component) {
+        for b in &self.derived_bodies {
+            if self.component_live(b.component) {
                 out.push(BodyRecord {
                     source: b.source,
                     ordinal: b.ordinal,
@@ -1925,8 +1927,7 @@ impl State {
                 // placement.
                 let (records, changed) = self.body_replay(self.marker, |_| true);
                 self.freeze_solids(&records, &changed);
-                self.fixed_bodies
-                    .retain(|b| !self.derived_solids.contains_key(&b.component));
+                self.derived_bodies.clear();
                 self.derived_solids.clear();
                 self.baked_bodies = u32::try_from(records.len()).unwrap_or(u32::MAX);
                 for b in records {
@@ -2003,14 +2004,6 @@ impl State {
                 self.catch_up_counter();
             }
             DesignType::Parametric => {
-                // Models derived from a direct seed have no earlier bake.
-                if !self.derived_solids.is_empty() {
-                    let records = self.history_bodies();
-                    self.freeze_solids(&records, &BTreeSet::new());
-                    self.derived_solids.clear();
-                    self.baked_bodies = u32::try_from(records.len()).unwrap_or(u32::MAX);
-                    self.direct_features.clear();
-                }
                 let populated = self.baked_bodies > 0 || !self.direct_features.is_empty();
                 let held = self.baked_bodies
                     + u32::try_from(

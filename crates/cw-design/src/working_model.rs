@@ -594,6 +594,52 @@ mod tests {
     }
 
     #[test]
+    fn direct_source_shapes_keep_their_keys_when_a_local_cage_is_added() -> DesignResult<()> {
+        use cw_math::{Point3, Vector3};
+        let add_box = |d: &mut Design, width: f64| -> DesignResult<()> {
+            let owner = d.root_component_key();
+            let mut nets = d.component_forms(owner)?;
+            let input = nets
+                .create_box_input(
+                    Some(Point3::ORIGIN),
+                    Some(Vector3::X),
+                    Some(Vector3::Y),
+                    width,
+                    2.,
+                    3.,
+                )
+                .unwrap();
+            nets.add_by_shape_input(Some(&cw_tspline::ShapeInput::Box(input)))
+                .unwrap();
+            let body = nets.bodies_mut().last_mut().unwrap();
+            for edge in body.cage().edges().map(|e| e.id()).collect::<Vec<_>>() {
+                assert!(body.set_edge_is_creased(edge, true).0);
+            }
+            d.update_component_forms(owner, &nets)?;
+            Ok(())
+        };
+        let mut source = Design::new_direct();
+        add_box(&mut source, 1.)?;
+        let mut model = source.create_working_model(source.root_component_key())?;
+        let original = model.solid_body_keys()[&0];
+        add_box(&mut model, 2.)?;
+        assert_eq!(model.solid_body_keys()[&0], original);
+        let check = |d: &Design| {
+            let solids = d.solid_bodies();
+            assert_eq!(solids.len(), 2);
+            assert!((solids[0].volume(1e-6).unwrap() - 6.).abs() < 1e-5);
+            assert!((solids[1].volume(1e-6).unwrap() - 12.).abs() < 1e-5);
+        };
+        check(&model);
+        model.set_design_type(crate::DesignType::Parametric)?;
+        check(&model);
+        assert_eq!(model.solid_body_keys().len(), 2);
+        assert!(model.undo()?);
+        check(&model);
+        Ok(())
+    }
+
+    #[test]
     fn derived_and_local_solids_keep_their_slots_across_history_conversion() -> DesignResult<()> {
         use crate::DesignType;
         let mut source = Design::new_parametric();

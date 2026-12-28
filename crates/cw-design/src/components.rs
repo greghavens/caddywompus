@@ -689,6 +689,8 @@ impl State {
         }
         self.direct_bodies.retain(|b| b.component != component);
         self.fixed_bodies.retain(|b| b.component != component);
+        self.derived_bodies.retain(|b| b.component != component);
+        self.derived_solids.remove(&component);
         self.components.remove(&component);
         events.push(DesignEvent::ComponentDeleted {
             component: ComponentKey {
@@ -871,6 +873,8 @@ impl State {
             .components
             .get(&component)
             .is_some_and(|c| c.kind.is_read_only());
+        let mut copied_bodies = Vec::new();
+        let mut derived = None;
         for e in &tree.entries {
             match e {
                 CopiedEntry::Feature {
@@ -896,9 +900,7 @@ impl State {
                         self.apply_sketch_dimension(sketch, kind, expr, events)?;
                     }
                 }
-                CopiedEntry::Solids(solids) => {
-                    self.derived_solids.insert(component, solids.clone());
-                }
+                CopiedEntry::Solids(solids) => derived = Some(solids),
                 CopiedEntry::Body(extent) => {
                     let source = self.alloc();
                     let body = DirectBody {
@@ -910,14 +912,32 @@ impl State {
                             max: [e[3], e[4], e[5]],
                         }),
                     };
-                    if read_only || self.parametric() {
-                        self.fixed_bodies.push(body);
-                    } else {
-                        self.direct_bodies.push(body);
-                    }
+                    copied_bodies.push(body);
                 }
                 _ => {}
             }
+        }
+        if let Some(solids) = derived {
+            if self.parametric() {
+                self.derived_solids.insert(component, solids.clone());
+                self.derived_bodies.extend(copied_bodies);
+            } else {
+                // Direct designs have no timeline for replaying a derived
+                // layer. Keep each shape with its key from the outset.
+                let shapes = solids.build();
+                if shapes.len() != copied_bodies.len() {
+                    return Err(DesignError::internal("derived body count changed"));
+                }
+                for (record, shape) in copied_bodies.into_iter().zip(shapes) {
+                    self.frozen.insert((record.source, record.ordinal), shape);
+                    self.direct_bodies.push(record);
+                    self.baked_bodies += 1;
+                }
+            }
+        } else if read_only || self.parametric() {
+            self.fixed_bodies.extend(copied_bodies);
+        } else {
+            self.direct_bodies.extend(copied_bodies);
         }
         for child in &tree.children {
             match child {
