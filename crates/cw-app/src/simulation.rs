@@ -167,6 +167,8 @@ use cw_simulation::{
 use eframe::egui;
 
 pub(crate) const IDS: &[&str] = &[
+    "SimCasePropertiesCmd",
+    "SimOverrideMaterialCommand",
     "SimCreateSimCaseCommand",
     "SimCopyStudyCommand",
     "SimNewConstraintCmd",
@@ -206,6 +208,7 @@ pub(crate) struct Setup {
     command: &'static str,
     index: usize,
     values: [f64; 3],
+    material: String,
 }
 
 fn bad(message: &str) -> SimError {
@@ -401,6 +404,99 @@ fn execute(doc: &mut OpenDocument, id: &str, arg: &str) -> AppResult<String> {
                     .ok_or_else(|| bad("select a study type"))?;
                 return sim.add_design_study(kind).map(|s| s.name());
             }
+            "SimCasePropertiesCmd" => {
+                use cw_simulation::ElementSizeDeterminationTypes as Mode;
+                let index = active(sim)?;
+                let (selection, setting) = arg
+                    .split_once(' ')
+                    .ok_or_else(|| bad("choose the study and element size"))?;
+                let target = selection
+                    .parse::<usize>()
+                    .map_err(|_| bad("invalid study"))?;
+                let settings = studies.item(sim, target)?.settings();
+                let mut next = settings.clone();
+                let m = next.mesh_settings_mut()?;
+                let (mode, size) = setting
+                    .split_once(' ')
+                    .ok_or_else(|| bad("invalid mesh sizing mode"))?;
+                let number = size
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|x| x.is_finite())
+                    .ok_or_else(|| bad("invalid element size"))?;
+                match mode {
+                    "mm" => {
+                        m.set_element_size_determination_type(
+                            Mode::AbsoluteElementSizeDeterminationType,
+                        )?;
+                        m.set_absolute_element_size(number * 0.1)?;
+                    }
+                    "%" => {
+                        m.set_element_size_determination_type(
+                            Mode::SizeByModelElementSizeDeterminationType,
+                        )?;
+                        m.set_model_based_element_size(number * 0.01)?;
+                    }
+                    _ => return Err(bad("invalid mesh size unit")),
+                }
+                studies.activate(sim, target)?;
+                let mesh = settings.mesh_settings()?;
+                let v = next.mesh_settings()?;
+                if mesh.element_size_determination_type() != v.element_size_determination_type()
+                    || mesh.model_based_element_size() != v.model_based_element_size()
+                    || mesh.absolute_element_size() != v.absolute_element_size()
+                {
+                    if let Err(e) = sim.edit_active_setup(|config, _, _| {
+                        *config = next;
+                        Ok(())
+                    }) {
+                        studies.activate(sim, index)?;
+                        return Err(e);
+                    }
+                }
+            }
+            "SimOverrideMaterialCommand" => {
+                let targets = picked
+                    .iter()
+                    .filter_map(|s| crate::select_tools::body_of(s))
+                    .collect::<std::collections::BTreeSet<_>>();
+                if targets.is_empty() {
+                    return Err(bad("select one or more study bodies"));
+                }
+                let chosen = if arg == "model" {
+                    None
+                } else {
+                    Some(
+                        crate::materials::simulation_material(arg)
+                            .ok_or_else(|| bad("choose a valid simulation material"))?,
+                    )
+                };
+                sim.edit_active_setup(|_, assignments, reg| {
+                    assignments.sync(reg);
+                    for n in targets {
+                        let mut slots = tables.iter().filter(|(index, _)| *index == n);
+                        let body = slots
+                            .next()
+                            .ok_or_else(|| bad("the selected body is no longer present"))?
+                            .1
+                            .body;
+                        if slots.next().is_some() {
+                            return Err(bad("select one occurrence of the component"));
+                        }
+                        let slot = assignments
+                            .items_mut()
+                            .iter_mut()
+                            .find(|a| a.is_valid() && a.body() == body)
+                            .ok_or_else(|| bad("no material assignment for this body"))?;
+                        if let Some(m) = chosen.as_ref() {
+                            slot.assign_material(Some(m))?;
+                        } else {
+                            slot.revert_to_model_material()?;
+                        }
+                    }
+                    Ok(())
+                })?;
+            }
             "SimCopyStudyCommand" => {
                 let index = active(sim)?;
                 let copy = Studies::clone(&mut studies, sim, index)?.id();
@@ -506,12 +602,22 @@ impl Shell {
                     | "SimLoadsCommand"
                     | "SimThermalLoadsCmd"
                     | "SimGravityCommand"
+                    | "SimOverrideMaterialCommand"
+                    | "SimCasePropertiesCmd"
             )
         {
             self.study_input = Some(Setup {
                 doc: doc.id(),
                 command,
-                index: 0,
+                material: "model".into(),
+                index: if id == "SimCasePropertiesCmd" {
+                    doc.simulations()
+                        .ok()
+                        .and_then(Simulations::active_index)
+                        .unwrap_or(0)
+                } else {
+                    0
+                },
                 values: if command == "SimGravityCommand" {
                     [0., 0., -9.80665]
                 } else {
@@ -531,7 +637,10 @@ impl Shell {
                 }
                 if matches!(
                     id,
-                    "SimLoadsCommand" | "SimNewConstraintCmd" | "SimThermalLoadsCmd"
+                    "SimOverrideMaterialCommand"
+                        | "SimLoadsCommand"
+                        | "SimNewConstraintCmd"
+                        | "SimThermalLoadsCmd"
                 ) {
                     doc.selection.clear();
                 }
@@ -550,12 +659,77 @@ impl Shell {
         }
         let (mut apply, mut cancel, mut open) = (false, false, true);
         let cmd = input.command;
+        let current = if cmd == "SimCasePropertiesCmd" {
+            self.app
+                .documents
+                .active_mut()
+                .and_then(|d| d.simulations().ok())
+        } else {
+            None
+        };
         egui::Window::new(crate::labels::label(cmd))
             .open(&mut open)
             .resizable(false)
             .collapsible(false)
             .show(ctx, |ui| {
-                if cmd == "SimCreateSimCaseCommand" {
+                if cmd == "SimOverrideMaterialCommand" {
+                    egui::ComboBox::from_id_salt(cmd)
+                        .selected_text(if input.material == "model" {
+                            "Model material"
+                        } else {
+                            &input.material
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut input.material,
+                                "model".into(),
+                                "Model material",
+                            );
+                            for m in &crate::materials::libraries().materials {
+                                ui.selectable_value(&mut input.material, m.name.clone(), &m.name);
+                            }
+                        });
+                } else if cmd == "SimCasePropertiesCmd" {
+                    if let Some(sim) = current {
+                        let view = sim.studies();
+                        for i in 0..view.count(sim) {
+                            if let Ok(s) = view.item(sim, i) {
+                                ui.radio_value(&mut input.index, i, s.name());
+                            }
+                        }
+                        if let Ok(s) = view.item(sim, input.index) {
+                            let setup = s.settings();
+                            if let Ok(mesh) = setup.mesh_settings() {
+                                use cw_simulation::ElementSizeDeterminationTypes as Mode;
+                                if input.values[2] != input.index as f64 + 1. {
+                                    input.values = [
+                                        mesh.absolute_element_size() * 10.,
+                                        mesh.model_based_element_size() * 100.,
+                                        input.index as f64 + 1.,
+                                    ];
+                                    input.material = if mesh.element_size_determination_type()
+                                        == Mode::AbsoluteElementSizeDeterminationType
+                                    {
+                                        "mm"
+                                    } else {
+                                        "%"
+                                    }
+                                    .to_owned();
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.radio_value(&mut input.material, "%".into(), "Model based");
+                                    ui.radio_value(&mut input.material, "mm".into(), "Absolute");
+                                });
+                                let k = usize::from(input.material == "%");
+                                ui.add(
+                                    egui::DragValue::new(&mut input.values[k])
+                                        .speed(0.1)
+                                        .suffix(format!(" {}", input.material)),
+                                );
+                            }
+                        }
+                    }
+                } else if cmd == "SimCreateSimCaseCommand" {
                     for (k, (_, title)) in TYPES.iter().enumerate() {
                         ui.radio_value(&mut input.index, k, *title);
                     }
@@ -596,6 +770,13 @@ impl Shell {
         if apply {
             let [x, y, z] = input.values;
             let arg = match cmd {
+                "SimOverrideMaterialCommand" => input.material.clone(),
+                "SimCasePropertiesCmd" => format!(
+                    "{} {} {}",
+                    input.index,
+                    input.material,
+                    input.values[usize::from(input.material == "%")]
+                ),
                 "SimCreateSimCaseCommand" => TYPES[input.index].1.to_string(),
                 "SimThermalLoadsCmd" => x.to_string(),
                 "SimLoadsCommand" if input.index == 1 => x.to_string(),
@@ -651,6 +832,44 @@ mod tests {
                 .is_some(),
             "{}",
             shell.status()
+        );
+        shell.run_command(
+            "SimCasePropertiesCmd",
+            "0 mm 5",
+            &mut crate::shell::DesktopPrompter,
+        );
+        let state = shell
+            .app
+            .documents
+            .active_mut()
+            .unwrap()
+            .simulations()
+            .unwrap();
+        let config = study_of(state).unwrap().settings();
+        assert_eq!(config.mesh_settings().unwrap().absolute_element_size(), 0.5);
+        let doc = shell.app.documents.active_mut().unwrap();
+        doc.selection.add(Selection::new(
+            EntityRef::new("SolidBodies", crate::select_tools::body_id(0)),
+            None,
+        ));
+        shell.run_command(
+            "SimOverrideMaterialCommand",
+            "Aluminum",
+            &mut crate::shell::DesktopPrompter,
+        );
+        let state = shell
+            .app
+            .documents
+            .active_mut()
+            .unwrap()
+            .simulations()
+            .unwrap();
+        assert_eq!(
+            study_of(state).unwrap().material_assignments().items()[0]
+                .material()
+                .unwrap()
+                .name(),
+            "Aluminum"
         );
         let mesh = shell.body_meshes();
         let pick = |min: bool| {
