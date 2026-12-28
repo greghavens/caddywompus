@@ -921,6 +921,7 @@ enum ToolSource {
         direction: [f64; 3],
         diameter: f64,
         depth: f64,
+        tip: f64,
     },
     /// A primitive.
     Primitive {
@@ -954,7 +955,11 @@ impl ToolSource {
                 direction,
                 diameter,
                 depth,
-            } => Some((hole_body(*point, *direction, *diameter, *depth)?, None)),
+                tip,
+            } => Some((
+                hole_body(*point, *direction, *diameter, *depth, *tip)?,
+                None,
+            )),
             Self::Primitive {
                 shape,
                 plane,
@@ -1023,11 +1028,13 @@ impl ToolSource {
                 direction,
                 diameter,
                 depth,
+                tip,
             } => Self::Hole {
                 point: point(*p),
                 direction: vector(*direction),
                 diameter: *diameter,
                 depth: *depth,
+                tip: *tip,
             },
             Self::Primitive {
                 shape,
@@ -1269,7 +1276,8 @@ pub(crate) fn build_bodies<'a>(
                 ) else {
                     continue;
                 };
-                let Some(body) = hole_body(*point, *direction, diameter, depth) else {
+                let tip = role(&f.parameters, "TipAngle").unwrap_or(std::f64::consts::PI);
+                let Some(body) = hole_body(*point, *direction, diameter, depth, tip) else {
                     continue;
                 };
                 let tool = Tool {
@@ -1281,6 +1289,7 @@ pub(crate) fn build_bodies<'a>(
                         direction: *direction,
                         diameter,
                         depth,
+                        tip,
                     }),
                 };
                 apply_tool(&mut bodies, &tool);
@@ -2415,8 +2424,14 @@ fn unit_v(v: Vector3) -> Option<Vector3> {
     exceeds(l, 1e-12).then(|| v * (1.0 / l))
 }
 
-/// The cylinder a simple hole removes.
-fn hole_body(point: [f64; 3], direction: [f64; 3], diameter: f64, depth: f64) -> Option<BRepBody> {
+/// Revolve a single closed tool profile so the bore and drill tip share a circular edge.
+fn hole_body(
+    point: [f64; 3],
+    direction: [f64; 3],
+    diameter: f64,
+    depth: f64,
+    tip: f64,
+) -> Option<BRepBody> {
     let d = vec3(direction);
     let len = d.length();
     if !exceeds(len, 1e-12) || !exceeds(diameter, 1e-9) || !exceeds(depth, 1e-9) {
@@ -2426,14 +2441,32 @@ fn hole_body(point: [f64; 3], direction: [f64; 3], diameter: f64, depth: f64) ->
     let p = vec3(point);
     // The bore starts a little above the face so the cut opens it cleanly.
     let pad = depth * 1e-3 + 1e-4;
-    TemporaryBRepManager::get()
-        .create_cylinder_or_cone(
-            point3v(p - d * pad),
-            diameter / 2.0,
-            point3v(p + d * depth),
-            diameter / 2.0,
-        )
-        .ok()
+    let radius = diameter / 2.;
+    if tip >= std::f64::consts::PI {
+        return TemporaryBRepManager::get()
+            .create_cylinder_or_cone(point3v(p - d * pad), radius, point3v(p + d * depth), radius)
+            .ok();
+    }
+    if !exceeds(tip, 1e-12) {
+        return None;
+    }
+    let height = radius / (tip * 0.5).tan();
+    let axis = [d.x, d.y, d.z];
+    let plane = SketchPlane {
+        origin: point,
+        x_axis: SketchPlane::from_normal(point, axis)?.x_axis,
+        y_axis: axis,
+    };
+    let section = SketchProfile {
+        outer: ProfileLoop::Polygon(vec![
+            [0., -pad],
+            [radius, -pad],
+            [radius, depth],
+            [0., depth + height],
+        ]),
+        voids: vec![],
+    };
+    crate::feature_bridge::revolve_body(&plane, &section, point, axis, std::f64::consts::TAU, None)
 }
 
 /// A copy of a body (the kernel's own copy, so the result is temporary).

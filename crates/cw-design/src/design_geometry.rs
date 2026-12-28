@@ -1362,6 +1362,26 @@ mod loft_tests {
     use super::*;
 
     #[test]
+    fn a_blind_drill_includes_the_tip_beyond_the_specified_bore_depth() -> DesignResult<()> {
+        let mut d = Design::new_parametric();
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        d.add_sketch_two_point_rectangle(k, [-2., -2.], [2., 2.])?;
+        d.add_extrude_simple(k, 0, "5 cm", 3)?;
+        let h = d.add_hole([0., 0., 5.], [0., 0., -1.], "10 mm", "20 mm")?;
+        for degrees in [118., 90., 180.] {
+            d.set_parameter_expression(d.entry_parameters(h)[2], &format!("{degrees} deg"))?;
+            let height = 0.5 / (degrees * f64::to_radians(0.5)).tan();
+            let expected = 80.0 - std::f64::consts::PI * 0.25 * (2.0 + height / 3.);
+            let volume = d.solid_bodies()[0].volume(1e-7).unwrap();
+            assert!(
+                (volume - expected).abs() < 1e-6,
+                "{degrees}: {volume} vs {expected}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn revolve_tracks_a_separate_sketch_axis_and_both_angles() -> DesignResult<()> {
         use std::f64::consts::PI;
         let mut d = Design::new_parametric();
