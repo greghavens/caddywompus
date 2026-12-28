@@ -305,6 +305,9 @@ impl Design {
         if !live {
             return None;
         }
+        if let Some(shape) = self.state().frozen.get(&(body.source, body.ordinal)) {
+            return Some(shape.clone());
+        }
         if let Some(b) = self.state().direct_breps.get(&body.source) {
             return Some(b.0.clone());
         }

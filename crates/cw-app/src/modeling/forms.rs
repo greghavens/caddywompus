@@ -439,7 +439,10 @@ impl Session {
         if self.owner != d.active_component() {
             return Err("Activate the component being edited".into());
         }
-        if let Some(key) = self.feature {
+        if self.bodies.owner() == BodiesOwner::Component {
+            d.update_component_forms(self.owner, &self.bodies)
+                .map(|_| ())
+        } else if let Some(key) = self.feature {
             d.update_form(key, &self.bodies).map(|_| ())
         } else if self.bodies.count() > 0 {
             d.add_form(&self.bodies).map(|_| ())
@@ -466,9 +469,6 @@ impl Shell {
             return Ok(());
         }
         let d = doc.design();
-        if d.design_type() == cw_design::DesignType::Direct {
-            return Err("Create a form in a parametric design".into());
-        }
         let feature = selected.into_iter().find(|&key| {
             matches!(
                 d.entry_kind(key),
@@ -478,6 +478,9 @@ impl Shell {
             )
         });
         let bodies = match feature {
+            None if d.design_type() == cw_design::DesignType::Direct => d
+                .component_forms(d.active_component())
+                .map_err(|e| e.message().to_owned())?,
             Some(k) => d.form_bodies(k).map_err(|e| e.message().to_owned())?,
             None => TsplineBodies::new(
                 cw_tspline::Design::new(false),
@@ -667,6 +670,51 @@ impl Shell {
 mod tests {
     use super::*;
     use crate::app::Application;
+    #[test]
+    fn direct_forms_reopen_in_the_active_component() {
+        let mut shell = Shell::new(Application::start(None));
+        let doc = shell.app.documents.active_mut().unwrap();
+        doc.design_mut()
+            .set_design_type(cw_design::DesignType::Direct)
+            .unwrap();
+        shell.form_command(START).unwrap();
+        let doc = shell.app.documents.active_mut().unwrap();
+        let mut input = Dialog::new(PLANE);
+        input.values.fill(2.);
+        input.counts.fill(1);
+        doc.form
+            .as_mut()
+            .unwrap()
+            .apply(&input, Some(SketchPlane::XY), 1., &doc.selection)
+            .unwrap();
+        shell.form_command(FINISH).unwrap();
+        assert_eq!(
+            shell
+                .app
+                .documents
+                .active()
+                .unwrap()
+                .design()
+                .solid_bodies()
+                .len(),
+            1
+        );
+        shell.form_command(START).unwrap();
+        let doc = shell.app.documents.active().unwrap();
+        assert_eq!(doc.form.as_ref().unwrap().bodies.count(), 1);
+        shell.form_command(FINISH).unwrap();
+        assert!(shell.app.undo().unwrap());
+        assert!(
+            shell
+                .app
+                .documents
+                .active()
+                .unwrap()
+                .design()
+                .solid_bodies()
+                .is_empty()
+        );
+    }
     fn app() -> Shell {
         let mut s = Shell::new(Application::start(None));
         assert!(s.run_form_command(START));

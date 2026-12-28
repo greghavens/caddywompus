@@ -254,6 +254,42 @@ mod tests {
     use super::*;
     use cw_math::{Matrix4, Point3, Vector3};
     #[test]
+    fn a_base_feature_retains_a_solid_after_history_is_baked() -> DesignResult<()> {
+        use crate::geometry::{PrimitiveShape, SketchPlane};
+        use crate::types::DesignType;
+        let mut d = Design::new_parametric();
+        let root = d.root_component_key();
+        d.add_primitive(
+            PrimitiveShape::Box,
+            SketchPlane::XY,
+            &["4 cm", "3 cm", "2 cm"],
+            3,
+        )?;
+        d.add_primitive(
+            PrimitiveShape::Box,
+            SketchPlane::XY,
+            &["1 cm", "1 cm", "4 cm"],
+            1,
+        )?;
+        let expected = d.solid_bodies()[0].volume(1e-6).unwrap();
+        assert!((expected - 22.).abs() < 1e-5);
+        for _ in 0..2 {
+            d.set_design_type(DesignType::Direct)?;
+            assert_eq!(d.component_bodies(root)?.len(), 1);
+            assert_eq!(d.component_forms(root)?.count(), 0);
+            let body = d.component_bodies(root)?[0];
+            assert!((d.computed_brep(body).unwrap().volume(1e-6).unwrap() - expected).abs() < 1e-5);
+            d.set_design_type(DesignType::Parametric)?;
+            assert_eq!(d.component_bodies(root)?.len(), 1);
+            assert_eq!(d.solid_bodies().len(), 1);
+            assert!((d.solid_bodies()[0].volume(1e-6).unwrap() - expected).abs() < 1e-5);
+            d.set_marker_position(0)?;
+            assert!(d.solid_bodies().is_empty());
+            d.set_marker_position(1)?;
+        }
+        Ok(())
+    }
+    #[test]
     fn form_edits_rebuild_native_geometry_and_round_trip_the_cage() -> DesignResult<()> {
         let mut d = Design::new_parametric();
         let root = d.root_component_key();
