@@ -239,9 +239,7 @@ fn affine_revolution(surface: &Surface, matrix: &Matrix4) -> Result<Surface, BRe
         rational,
     )
     .map_err(|_| BRepError::internal("invalid rational revolution"))?;
-    patch
-        .transform_by(matrix)
-        .map_err(|_| BRepError::internal("invalid revolution transform"))?;
+    patch.transform_affine(matrix);
     Ok(Surface::Nurbs(patch))
 }
 
@@ -359,6 +357,9 @@ pub fn transform_body(body: &mut BRepBody, matrix: &Matrix4) -> Result<(), BRepE
         .map(|a| axes.iter().map(|b| a.dot(*b).abs()).sum::<f64>())
         .fold(0.0, f64::max)
         .sqrt();
+    if !matrix.as_array().iter().all(|c| c.is_finite()) || !stretch.is_finite() {
+        return Err(BRepError::internal("invalid body transform"));
+    }
     let scaled = |r: f64| {
         if (stretch - 1.).abs() <= 8. * f64::EPSILON {
             r
@@ -380,9 +381,7 @@ pub fn transform_body(body: &mut BRepBody, matrix: &Matrix4) -> Result<(), BRepE
     let mut remapped = HashSet::new();
     for (slot, face) in parts.faces.iter_mut().enumerate() {
         if let Surface::Nurbs(surface) = &mut face.surface {
-            surface
-                .transform_by(matrix)
-                .map_err(|_| BRepError::internal("invalid surface transform"))?;
+            surface.transform_affine(matrix);
         } else if face.surface.transform_proper(matrix).is_err() {
             face.surface = match affine_ruled(&face.surface, matrix)? {
                 Some(surface) => surface,

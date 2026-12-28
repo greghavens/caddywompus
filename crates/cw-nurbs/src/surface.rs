@@ -1159,7 +1159,24 @@ impl NurbsSurface {
         if self.empty {
             return Ok(());
         }
-        let pts = self.transform_points(m);
+        self.replace_positions(self.transform_points(m));
+        Ok(())
+    }
+
+    /// Apply a modelling-space affine map to the entire control net, keeping
+    /// the knots and rational weights. Reflections preserve outward normals.
+    pub fn transform_affine(&mut self, m: &Matrix4) {
+        if self.empty {
+            return;
+        }
+        let points = self.points.iter().map(|p| m.transform_point(*p)).collect();
+        if m.determinant() < 0. {
+            self.normal_flip = !self.normal_flip;
+        }
+        self.replace_positions(points);
+    }
+
+    fn replace_positions(&mut self, pts: Vec<Point3>) {
         let weights = self.weights.clone();
         let flip = self.normal_flip;
         *self = Self::build(
@@ -1170,7 +1187,6 @@ impl NurbsSurface {
             [&self.u.ev_knots, &self.v.ev_knots],
         );
         self.normal_flip = flip;
-        Ok(())
     }
 
     /// The control points mapped as described on [`transform_by`](Self::transform_by).
