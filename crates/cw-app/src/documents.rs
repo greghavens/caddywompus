@@ -246,6 +246,13 @@ impl OpenDocument {
     }
 
     fn stage_products(&mut self) -> AppResult<()> {
+        if let Some(form) = self.form.take() {
+            if let Err(e) = form.finish(self.design_mut()) {
+                self.form = Some(form);
+                return Err(AppError::bad_call(e));
+            }
+            self.selection.clear();
+        }
         if let Some(std::borrow::Cow::Owned(data)) = self.manufacturing_data()? {
             self.doc.set_manufacturing_data(Some(data));
         }
@@ -255,7 +262,10 @@ impl OpenDocument {
     /// Whether any product changed since the document was saved or opened.
     #[must_use]
     pub fn is_modified(&self) -> bool {
-        self.doc.is_dirty() || self.simulation.edited || self.manufacturing.modified(&self.doc)
+        self.form.as_ref().is_some_and(|s| s.modified())
+            || self.doc.is_dirty()
+            || self.simulation.edited
+            || self.manufacturing.modified(&self.doc)
     }
 
     /// Whether the document has a file.
@@ -288,6 +298,9 @@ impl OpenDocument {
     /// The label of the step undo would take.
     #[must_use]
     pub fn undo_label(&self) -> Option<String> {
+        if let Some(form) = &self.form {
+            return form.history_label(true);
+        }
         let top = self.undoable_len();
         if top == 0 {
             return None;
@@ -301,6 +314,9 @@ impl OpenDocument {
     /// The label of the step redo would take.
     #[must_use]
     pub fn redo_label(&self) -> Option<String> {
+        if let Some(form) = &self.form {
+            return form.history_label(false);
+        }
         self.redo_steps.last().map(|s| s.label.clone())
     }
 
@@ -310,6 +326,10 @@ impl OpenDocument {
     /// The design's failure when the remaining history does not replay.
     pub fn undo(&mut self) -> AppResult<bool> {
         api(|| {
+            if let Some(form) = &mut self.form {
+                self.selection.clear();
+                return Ok(form.history(true));
+            }
             let top = self.undoable_len();
             if top == 0 {
                 return Ok(false);
@@ -344,6 +364,10 @@ impl OpenDocument {
     /// The design's failure when a transaction no longer applies.
     pub fn redo(&mut self) -> AppResult<bool> {
         api(|| {
+            if let Some(form) = &mut self.form {
+                self.selection.clear();
+                return Ok(form.history(false));
+            }
             let Some(step) = self.redo_steps.pop() else {
                 return Ok(false);
             };

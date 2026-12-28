@@ -225,6 +225,10 @@ impl TsplineBody {
         self.texture_mapping = state.texture_mapping;
     }
 
+    pub(crate) fn discard_redo(&mut self) {
+        self.redo.clear();
+    }
+
     /// Records the current state under a transaction before a change. A body
     /// records once per transaction.
     pub(crate) fn record(&mut self, transaction: u64) {

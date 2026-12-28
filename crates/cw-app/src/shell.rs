@@ -668,12 +668,6 @@ impl Shell {
                     self.request_close(doc);
                 }
             }
-            "UndoCommand" | "RedoCommand" if self.editing_form() => {
-                let doc = self.app.documents.active_mut().unwrap();
-                let form = doc.form.as_mut().unwrap();
-                form.history(id == "UndoCommand");
-                doc.selection.clear();
-            }
             "UndoCommand" => {
                 let r = self.app.undo();
                 if self.report("Undo", r) == Some(false) {

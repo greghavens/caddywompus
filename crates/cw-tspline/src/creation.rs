@@ -2272,6 +2272,30 @@ impl TsplineBodies {
         Manager::over_collection(owner, direct, self)
     }
 
+    /// Detach the last created body, retaining its identity and undo history.
+    pub fn pop_body(&mut self) -> Option<TsplineBody> {
+        self.bodies.pop()
+    }
+
+    /// Restore a detached body to its original collection.
+    ///
+    /// # Errors
+    /// A body from another collection would have a different owner.
+    pub fn restore_body(&mut self, body: TsplineBody) -> Result<(), TsplineError> {
+        if !Arc::ptr_eq(body.context(), &self.context) {
+            return Err(TsplineError::validation("body"));
+        }
+        self.bodies.push(body);
+        Ok(())
+    }
+
+    /// Discard the abandoned branch of a multi-body edit.
+    pub fn discard_redo(&mut self) {
+        for body in &mut self.bodies {
+            body.discard_redo();
+        }
+    }
+
     /// Undoes the latest undoable change made to the collection's bodies (one
     /// manager call or one body edit is one step); false when there is none.
     pub fn undo(&mut self) -> bool {

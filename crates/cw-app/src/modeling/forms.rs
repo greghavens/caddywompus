@@ -30,6 +30,16 @@ pub(crate) struct Session {
     owner: cw_design::ComponentKey,
     bodies: TsplineBodies,
     dialog: Option<Dialog>,
+    undo: Vec<Change>,
+    redo: Vec<Change>,
+}
+
+// The kernel groups manager calls across bodies. A desktop command can
+// also append a primitive or group several single-edge transactions.
+struct Change {
+    command: &'static str,
+    transactions: usize,
+    detached: Option<Box<cw_tspline::TsplineBody>>,
 }
 
 struct Dialog {
@@ -200,12 +210,43 @@ pub(crate) fn scene(session: &Session) -> Vec<Primitive> {
 }
 
 impl Session {
-    pub(crate) fn history(&mut self, undo: bool) {
-        if undo {
-            self.bodies.undo();
+    pub(crate) fn modified(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub(crate) fn history_label(&self, undo: bool) -> Option<String> {
+        let list = if undo { &self.undo } else { &self.redo };
+        list.last()
+            .map(|change| crate::labels::label(change.command))
+    }
+    pub(crate) fn history(&mut self, undo: bool) -> bool {
+        let (from, to) = if undo {
+            (&mut self.undo, &mut self.redo)
         } else {
-            self.bodies.redo();
+            (&mut self.redo, &mut self.undo)
+        };
+        let Some(mut change) = from.pop() else {
+            return false;
+        };
+        if change.transactions == 0 {
+            if undo {
+                change.detached = self.bodies.pop_body().map(Box::new);
+            } else if let Some(b) = change.detached.take() {
+                self.bodies
+                    .restore_body(*b)
+                    .expect("body belongs to this form session");
+            }
+        } else {
+            for _ in 0..change.transactions {
+                if undo {
+                    self.bodies.undo();
+                } else {
+                    self.bodies.redo();
+                }
+            }
         }
+        to.push(change);
+        true
     }
     fn selected(&self, sel: &crate::selection::Selections) -> Result<Vec<Entity>, String> {
         let mut entities = Vec::new();
@@ -248,6 +289,7 @@ impl Session {
         unit: f64,
         selection: &crate::selection::Selections,
     ) -> Result<(), String> {
+        let mut transactions = 1;
         match dialog.command {
             MOVE | EXTRUDE => {
                 let entities = self.selected(selection)?;
@@ -271,6 +313,7 @@ impl Session {
                         return Err("Select cage edges".into());
                     }
                 }
+                transactions = edges.len();
                 for e in edges {
                     let cw_tspline::EntityTarget::Edge(edge) = e.target else {
                         unreachable!()
@@ -286,6 +329,7 @@ impl Session {
                 Ok(())
             }
             _ => {
+                transactions = 0;
                 let shape = dialog.shape(
                     &self.bodies,
                     plane.ok_or("Select a plane or planar face")?,
@@ -296,9 +340,19 @@ impl Session {
                     .map_err(failed)?;
                 Ok(())
             }
+        }?;
+        if !self.redo.is_empty() {
+            self.redo.clear();
+            self.bodies.discard_redo();
         }
+        self.undo.push(Change {
+            command: dialog.command,
+            transactions,
+            detached: None,
+        });
+        Ok(())
     }
-    fn finish(&self, d: &mut cw_design::Design) -> Result<(), String> {
+    pub(crate) fn finish(&self, d: &mut cw_design::Design) -> Result<(), String> {
         if self.owner != d.active_component() {
             return Err("Activate the component being edited".into());
         }
@@ -329,6 +383,9 @@ impl Shell {
             return Ok(());
         }
         let d = doc.design();
+        if d.design_type() == cw_design::DesignType::Direct {
+            return Err("Create a form in a parametric design".into());
+        }
         let feature = selected.into_iter().find(|&key| {
             matches!(
                 d.entry_kind(key),
@@ -349,6 +406,8 @@ impl Shell {
             owner: d.active_component(),
             bodies,
             dialog: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
         });
         doc.selection.clear();
         self.tab
@@ -575,6 +634,23 @@ mod tests {
         assert_ne!(scene(form)[0].shape, net[0].shape);
         form.history(true);
         assert_eq!(scene(form)[0].shape, net[0].shape);
+        assert!(form.history(true));
+        assert!(
+            form.bodies.bodies()[0]
+                .cage()
+                .edges()
+                .all(|e| !e.is_creased())
+        );
+        assert!(form.history(true));
+        assert_eq!(form.bodies.count(), 0);
+        assert!(form.history(false));
+        assert!(form.history(false));
+        assert!(
+            form.bodies.bodies()[0]
+                .cage()
+                .edges()
+                .all(|e| e.is_creased())
+        );
         assert!(doc.design().solid_bodies().is_empty());
         shell.form_command(FINISH).unwrap();
         assert!(!shell.editing_form());
