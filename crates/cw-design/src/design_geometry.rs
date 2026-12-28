@@ -27,6 +27,15 @@ pub enum RevolveAxisInput {
     Line(EntryKey, usize),
 }
 
+/// One reference for positioning a solid array or mirror.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PatternInput {
+    /// An origin axis or construction plane in the feature component.
+    Construction(crate::construction::ConstructionKey),
+    /// A placed straight line as sketch and curve creation index.
+    Line(EntryKey, usize),
+}
+
 /// Entrance of a sketch-positioned hole, with dimensions given as unit expressions.
 #[derive(Clone, Copy, Debug, Default)]
 pub enum HoleEntry<'a> {
@@ -581,6 +590,65 @@ impl Design {
         })
     }
 
+    /// Resolve a sketch line or construction entity in the active component
+    /// to a persistent pattern input.
+    ///
+    /// # Errors
+    /// Foreign, invalid, or unresolved entity.
+    pub fn pattern_guide(
+        &self,
+        source: PatternInput,
+    ) -> DesignResult<crate::geometry::PatternGuide> {
+        use crate::geometry::PatternGuide;
+        api(|| match source {
+            PatternInput::Line(sketch, i) => {
+                self.sketch_line_axis(sketch, i)?;
+                Ok(PatternGuide::Line(self.section_sketch(sketch)?, i))
+            }
+            PatternInput::Construction(key) => {
+                if key.is_proxy() || self.construction_component(&key)? != self.active_component() {
+                    return Err(DesignError::bad_call(
+                        "expected construction geometry of this component",
+                    ));
+                }
+                Ok(PatternGuide::Construction(key.target))
+            }
+        })
+    }
+
+    /// Read a pattern's driving entity in the current design session.
+    ///
+    /// # Errors
+    /// A stale feature or a missing sketch or construction entity.
+    pub fn pattern_input(&self, key: EntryKey, i: usize) -> DesignResult<Option<PatternInput>> {
+        use crate::construction::ConstructionKind;
+        use crate::geometry::{BodyPattern, PatternGuide};
+        api(|| {
+            let entry = self.entry_index(key)?;
+            let Some(FeatureGeometry::BodyPattern { guides, layout, .. }) =
+                self.state.feature_geometry.get(&entry)
+            else {
+                return Ok(None);
+            };
+            let Some(guide) = guides.get(i) else {
+                return Ok(None);
+            };
+            Ok(Some(match guide {
+                PatternGuide::Construction(target) => {
+                    let kind = if matches!(layout, BodyPattern::Reflection { .. }) {
+                        ConstructionKind::Plane
+                    } else {
+                        ConstructionKind::Axis
+                    };
+                    PatternInput::Construction(self.construction_key(kind, *target))
+                }
+                PatternGuide::Line(sketch, line) => {
+                    PatternInput::Line(self.state.entry_key(*sketch), *line)
+                }
+            }))
+        })
+    }
+
     /// Make a pattern of finished solids using one timeline operation. Circular
     /// arguments are quantity and angle. Rectangular arguments are the two
     /// quantities followed by the two distances. A mirror needs no expressions.
@@ -594,6 +662,21 @@ impl Design {
         layout: crate::geometry::BodyPattern,
         expressions: &[&str],
         suppressed: &[usize],
+    ) -> DesignResult<EntryKey> {
+        self.pattern_bodies_with_guides(selected, layout, expressions, suppressed, &[])
+    }
+
+    /// Add a solid pattern with associative sketch or construction directions.
+    ///
+    /// # Errors
+    /// As for [`Self::pattern_bodies`], or an invalid guide for this pattern.
+    pub fn pattern_bodies_with_guides(
+        &mut self,
+        selected: &[usize],
+        layout: crate::geometry::BodyPattern,
+        expressions: &[&str],
+        suppressed: &[usize],
+        guides: &[PatternInput],
     ) -> DesignResult<EntryKey> {
         use crate::geometry::BodyPattern;
         api(|| {
@@ -634,6 +717,15 @@ impl Design {
                     Ok((role.to_string(), self.evaluate_expression(expr, unit)?))
                 })
                 .collect::<DesignResult<Vec<_>>>()?;
+            let guides = guides
+                .iter()
+                .cloned()
+                .map(|input| self.pattern_guide(input))
+                .collect::<DesignResult<Vec<_>>>()?;
+            let layout = self
+                .state
+                .pattern_layout(&layout, &guides)
+                .ok_or_else(|| DesignError::bad_call("invalid pattern guide"))?;
             let placements = layout
                 .placements(&parameters)
                 .ok_or_else(|| DesignError::bad_call("invalid pattern dimensions"))?;
@@ -656,6 +748,7 @@ impl Design {
                 FeatureGeometry::BodyPattern {
                     bodies,
                     layout,
+                    guides,
                     suppressed,
                 },
             )
@@ -669,13 +762,14 @@ impl Design {
     pub fn body_pattern_matrices(&self, feature: EntryKey) -> DesignResult<Vec<cw_math::Matrix4>> {
         api(|| {
             let id = self.entry_index(feature)?;
-            let Some(FeatureGeometry::BodyPattern { layout, .. }) =
+            let Some(FeatureGeometry::BodyPattern { layout, guides, .. }) =
                 self.state.feature_geometry.get(&id)
             else {
                 return Err(DesignError::bad_call("expected a body pattern"));
             };
-            layout
-                .placements(&self.state.entry_parameters(id))
+            self.state
+                .pattern_layout(layout, guides)
+                .and_then(|layout| layout.placements(&self.state.entry_parameters(id)))
                 .ok_or_else(|| DesignError::bad_call("invalid pattern dimensions"))
         })
     }
@@ -1870,10 +1964,63 @@ impl Design {
 }
 
 impl crate::state::State {
-    pub(crate) fn resolve_plane_split(
+    fn pattern_layout(
+        &self,
+        layout: &crate::geometry::BodyPattern,
+        guides: &[crate::geometry::PatternGuide],
+    ) -> Option<crate::geometry::BodyPattern> {
+        use crate::construction::compute::Shape;
+        use crate::geometry::{BodyPattern, PatternGuide};
+        let mut current = layout.clone();
+        for (i, guide) in guides.iter().enumerate() {
+            let (point, unit) = match guide {
+                PatternGuide::Line(k, j) => {
+                    self.path_segments(&[(*k, *j)])?.first()?.line_axis()?
+                }
+                PatternGuide::Construction(target) => match self.target_shape(*target)? {
+                    Shape::Plane(frame) if matches!(layout, BodyPattern::Reflection { .. }) => {
+                        (frame.origin, frame.normal())
+                    }
+                    Shape::Axis(line) if !matches!(layout, BodyPattern::Reflection { .. }) => {
+                        (line.origin, line.direction)
+                    }
+                    _ => return None,
+                },
+            };
+            match &mut current {
+                BodyPattern::Circular { origin, axis, .. } if i == 0 => {
+                    *origin = point;
+                    *axis = unit;
+                }
+                BodyPattern::Rectangular { directions, .. } => *directions.get_mut(i)? = unit,
+                BodyPattern::Reflection { origin, normal, .. }
+                    if i == 0 && matches!(guide, PatternGuide::Construction(_)) =>
+                {
+                    *origin = point;
+                    *normal = unit;
+                }
+                _ => return None,
+            }
+        }
+        Some(current)
+    }
+
+    pub(crate) fn resolve_construction_inputs(
         &self,
         geometry: &FeatureGeometry,
     ) -> Option<FeatureGeometry> {
+        if let FeatureGeometry::BodyPattern { guides, layout, .. } = geometry
+            && !guides.is_empty()
+        {
+            let mut updated = geometry.clone();
+            if let FeatureGeometry::BodyPattern {
+                layout: computed, ..
+            } = &mut updated
+            {
+                *computed = self.pattern_layout(layout, guides)?;
+            }
+            return Some(updated);
+        }
         let FeatureGeometry::PlaneSplit { plane, .. } = geometry else {
             return None;
         };
@@ -1915,10 +2062,13 @@ impl crate::state::State {
                 )
             })
             .collect();
-        let splits: BTreeMap<_, _> = self
+        let resolved: BTreeMap<_, _> = self
             .feature_geometry
             .iter()
-            .filter_map(|(id, g)| self.resolve_plane_split(g).map(|split| (*id, split)))
+            .filter_map(|(id, g)| {
+                self.resolve_construction_inputs(g)
+                    .map(|split| (*id, split))
+            })
             .collect();
         let live: Vec<(u64, LiveFeature<'_>)> = self
             .entries
@@ -1926,7 +2076,7 @@ impl crate::state::State {
             .take(self.marker)
             .filter(|e| !e.suppressed)
             .filter_map(|e| {
-                let geometry = splits
+                let geometry = resolved
                     .get(&e.index)
                     .or_else(|| self.feature_geometry.get(&e.index))
                     .or_else(|| extrudes.get(&e.index))?;

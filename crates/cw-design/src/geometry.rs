@@ -686,6 +686,15 @@ pub enum PathSection {
     Pipe(PipeSection, bool),
 }
 
+/// Document-local links supplying live pattern directions and mirror planes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PatternGuide {
+    /// A coordinate axis or a created construction entity.
+    Construction(crate::construction::entity::Target),
+    /// A sketch line by entry and creation index.
+    Line(u64, usize),
+}
+
 /// Placement of solid instances. The seed always has element id zero.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum BodyPattern {
@@ -1032,6 +1041,9 @@ pub enum FeatureGeometry {
         bodies: Vec<usize>,
         /// Copy transforms driven by the parameters.
         layout: BodyPattern,
+        /// One link per selected direction or the mirror plane.
+        #[serde(default)]
+        guides: Vec<PatternGuide>,
         /// Omitted elements, excluding the original.
         suppressed: Vec<usize>,
     },
@@ -1040,6 +1052,16 @@ pub enum FeatureGeometry {
 impl FeatureGeometry {
     pub(crate) fn section_sketches(&self) -> std::collections::BTreeSet<u64> {
         match self {
+            Self::BodyPattern { guides, .. } => guides
+                .iter()
+                .filter_map(|g| match g {
+                    PatternGuide::Line(k, _) => Some(*k),
+                    PatternGuide::Construction(crate::construction::entity::Target::User(k)) => {
+                        Some(*k)
+                    }
+                    _ => None,
+                })
+                .collect(),
             Self::AxisMove { line, .. } => line.iter().map(|q| q.0).collect(),
             Self::ScaleAtPoint { sketch, .. } | Self::SketchHoles { sketch, .. } => {
                 [*sketch].into_iter().collect()
