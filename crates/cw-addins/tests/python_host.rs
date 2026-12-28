@@ -72,7 +72,7 @@ fn python_programs_run_against_the_class_table() {
         &format!(
             r#"
 import json, sys, os
-import cw, cw.core, cw.fusion
+import cw, cw.core, cw.fusion, cw.cam
 REC = {{}}
 REC['name'] = __name__
 REC['path'] = __path__
@@ -120,6 +120,22 @@ lines = sketch.sketchCurves.sketchLines
 lines.addTwoPointRectangle(cw.core.Point3D.create(),cw.core.Point3D.create(2,3,0))
 extrude = root.features.extrudeFeatures.addSimple(sketch.profiles.item(0),cw.core.ValueInput.createByReal(4),cw.fusion.FeatureOperations.NewBodyFeatureOperation)
 REC['solid'] = [lines.count,sketch.profiles.count,extrude.bodies.count,extrude.bodies.item(0).volume]
+cam = cw.cam.CAM.cast(app.activeDocument.products.itemByProductType("CAMProductType"))
+assert cam and cam.productType=="CAMProductType" and cam.setups.count == 0
+setupIn = cam.setups.createInput(cw.cam.OperationTypes.MillingOperation)
+setupIn.name = "Stock"
+setupIn.models = [extrude.bodies.item(0)]
+assert len(setupIn.models)==1
+setup = cam.setups.add(setupIn)
+assert cam.setups.itemByName("Stock") == setup
+operationIn = setup.operations.createInput("face")
+operationIn.displayName = "Mill top"
+job = setup.operations.add(operationIn)
+assert job.strategy=="face" and cam.allOperations.count==1
+result = cam.generateToolpath(job)
+assert result.isGenerationCompleted and result.numberOfOperations==1 and job.isToolpathValid
+assert cam.clearToolpath(setup) and not job.hasToolpath
+assert cam.generateAllToolpaths(False).numberOfCompleted == 1 and job.hasToolpath
 planes = root.constructionPlanes
 pi = planes.createInput()
 assert pi.setByOffset(root.xYConstructionPlane, cw.core.ValueInput.createByString('30 mm'))

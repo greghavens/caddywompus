@@ -113,6 +113,16 @@ export function run(context) {
     lines.addTwoPointRectangle(core.Point3D.create(),core.Point3D.create(2,3,0));
     const extrude = root.features.extrudeFeatures.addSimple(sketch.profiles.item(0),core.ValueInput.createByString('40 mm'),cw.fusion.FeatureOperations.NewBodyFeatureOperation);
     record.solid = [lines.count,sketch.profiles.count,extrude.bodies.count,extrude.bodies.item(0).volume];
+    const cam = cw.cam.CAM.cast(app.activeDocument.products.itemByProductType('CAMProductType'));
+    const config = cam.setups.createInput(cw.cam.OperationTypes.MillingOperation);
+    config.models = [root];
+    const setup = cam.setups.add(config);
+    const pass = setup.operations.add(setup.operations.createInput('face'));
+    const future = cam.generateToolpath(pass);
+    if (!future.isGenerationCompleted || future.numberOfOperations!==1 || !pass.isToolpathValid ||
+        !cam.clearToolpath(pass) || pass.hasToolpath || !pass.deleteMe() || pass.isValid) {
+        throw new Error('machining product');
+    }
     const planes = root.constructionPlanes;
     const planeInput = planes.createInput();
     planeInput.setByOffset(root.xYConstructionPlane, core.ValueInput.createByReal(3));
