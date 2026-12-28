@@ -116,7 +116,7 @@ fn parse(bytes: &[u8]) -> AppResult<(Vec<Point3>, Vec<Cell>)> {
     if start != connectivity.len() || cells.is_empty() {
         return Err(fail("no local tetrahedral mesh"));
     }
-    Ok((points, cells.into_iter().zip(parents).collect()))
+    Ok((points, cells))
 }
 
 fn exterior(cells: &[Cell]) -> Vec<Face> {
@@ -169,10 +169,7 @@ impl View {
             .mesh_fragments()
             .last()
             .ok_or_else(|| fail("generate the study mesh"))?;
-        let xml = db
-            .clone()
-            .read_mesh_fragment_blob(fragment.id)
-            .map_err(fail)?;
+        let xml = db.read_mesh_fragment_blob(fragment.id).map_err(fail)?;
         let (points, cells) = parse(&xml)?;
         let skin = exterior(&cells);
         let mut view = Self {
@@ -304,5 +301,28 @@ impl View {
                 Color32::BLACK,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn surface_cancels_common_faces_and_maps_quadratic_triangles_to_the_parent() {
+        let corners = [([0, 1, 2, 3], 0), ([2, 1, 0, 4], 1)];
+        let boundary = exterior(&corners);
+        assert_eq!(boundary.len(), 6);
+        assert!(boundary.iter().all(|f| f.ids != [0, 1, 2]));
+        let data = br#"<Piece><Points><DataArray>0 0 0 1 0 0 0 1 0 0 0 1
+        0.5 0 0 0.5 0.5 0 0 0.5 0 0 0 0.5 0.5 0 0.5 0 0.5 0.5</DataArray></Points>
+        <Cells><DataArray Name="connectivity">0 1 2 3 4 5 6 7 8 9</DataArray>
+        <DataArray Name="offsets">10</DataArray></Cells></Piece>"#;
+        let (nodes, tets) = parse(data).unwrap();
+        assert_eq!(nodes.len(), 10);
+        let boundary = exterior(&tets);
+        assert_eq!(boundary.len(), 16);
+        assert!(boundary.iter().all(|f| f.element == 0));
+        assert!(parse(&data[..data.len() - 4]).is_err());
     }
 }

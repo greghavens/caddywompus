@@ -392,6 +392,7 @@ impl BlobStore {
         match self {
             Self::Internal { stream, index } => {
                 let offset = stream.size();
+                let mut stream = stream.clone();
                 stream.seek(offset)?;
                 stream.write(data)?;
                 match index.iter_mut().find(|(n, _, _)| n == name) {
@@ -410,7 +411,7 @@ impl BlobStore {
         }
     }
 
-    fn read_blob(&mut self, name: &str) -> io::Result<Vec<u8>> {
+    fn read_blob(&self, name: &str) -> io::Result<Vec<u8>> {
         match self {
             Self::Internal { stream, index } => {
                 let (offset, len) = index
@@ -966,7 +967,7 @@ impl MeshDb {
     /// [`MESH_FRAGMENT_BLOB_FILE_DOESNT_EXIST`] (code 3) when the blob is
     /// missing; [`FAIL_UNABLE_TO_READ_MESH_FRAGMENT_BLOB_DATA`] (code 5) when the
     /// read fails.
-    pub fn read_mesh_fragment_blob(&mut self, id: u32) -> Result<Vec<u8>, SimError> {
+    pub fn read_mesh_fragment_blob(&self, id: u32) -> Result<Vec<u8>, SimError> {
         let name = format!("{id}{MESH_FRAGMENT_BLOB_EXTENSION}");
         self.blobs
             .read_blob(&name)
@@ -991,7 +992,7 @@ impl MeshDb {
     /// [`VALUES_FRAGMENT_BLOB_FILE_DOESNT_EXIST`] (code 3) when the blob is
     /// missing; [`FAIL_UNABLE_TO_READ_VALUES_FRAGMENT_BLOB_DATA`] (code 5) when the
     /// read fails.
-    pub fn read_values_fragment_blob(&mut self, id: u32) -> Result<Vec<u8>, SimError> {
+    pub fn read_values_fragment_blob(&self, id: u32) -> Result<Vec<u8>, SimError> {
         let name = format!("{id}{VALUES_FRAGMENT_BLOB_EXTENSION}");
         self.blobs
             .read_blob(&name)

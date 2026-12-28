@@ -739,6 +739,41 @@ mod tests {
                 assert!(!study.mesh_db().fields().is_empty(), "{}", shell.status());
             }
         }
+        let product = &shell.app.documents.active().unwrap().simulation;
+        let view = product.plot.as_ref().unwrap();
+        assert!(!view.colors.is_empty());
+        assert!(view.colors.iter().any(|x| *x != view.colors[0]));
+        let saved =
+            crate::simulation::persist::save_product(product.state.as_deref().unwrap()).unwrap();
+        let opened = crate::simulation::persist::load_product(&saved).unwrap();
+        let restored =
+            super::view::View::read(study_of(&opened).unwrap(), false, "Displacement").unwrap();
+        assert_eq!(restored.colors.len(), view.colors.len());
+        shell.run_command("SimToggleMeshCmd", "", &mut crate::shell::DesktopPrompter);
+        assert!(
+            shell
+                .app
+                .documents
+                .active()
+                .unwrap()
+                .simulation
+                .plot
+                .as_ref()
+                .unwrap()
+                .wire
+        );
+        shell.run_command("FinishResultsCmd", "", &mut crate::shell::DesktopPrompter);
+        assert!(
+            shell
+                .app
+                .documents
+                .active()
+                .unwrap()
+                .simulation
+                .plot
+                .is_none()
+        );
+        shell.run_command("SimResultsCmd", "", &mut crate::shell::DesktopPrompter);
         assert!(
             shell.status().contains("Displacement"),
             "{}",
