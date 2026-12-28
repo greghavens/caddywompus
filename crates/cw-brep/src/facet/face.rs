@@ -96,7 +96,10 @@ fn refinement(s: &FaceSettings, planar: bool) -> Refinement {
 }
 
 /// The points of every edge of the body, from its start vertex to its end vertex.
-fn edge_points(
+///
+/// # Errors
+/// Returns an error for incomplete topology or a curve that cannot be sampled.
+pub fn edge_points(
     body: &BRepBody,
     s: &FaceSettings,
 ) -> Result<HashMap<EdgeId, Vec<EdgePoint>>, FaceFacetError> {

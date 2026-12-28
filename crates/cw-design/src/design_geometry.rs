@@ -1320,6 +1320,13 @@ impl Design {
         })
     }
 
+    /// In-process identity of the current design state. Geometry consumers
+    /// can discard cached selections and meshes after an edit or history change.
+    #[must_use]
+    pub const fn state_revision(&self) -> u64 {
+        self.state.revision
+    }
+
     /// The solid bodies the live timeline builds, in build order. Each component's
     /// features build its own bodies (the features of one component never combine with
     /// another's), the components in the order their first feature appears.
