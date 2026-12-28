@@ -2659,6 +2659,12 @@ impl CamDocument {
         Some(&o.supports)
     }
 
+    /// Saved layer generation settings, including after reopening a setup.
+    #[must_use]
+    pub fn build_settings(&self, id: ObjectId) -> Option<BuildSettings> {
+        self.objects.get(&id)?.build_settings
+    }
+
     /// Set the slicing and exposure settings for an additive build.
     pub fn set_build_settings(&mut self, id: ObjectId, settings: BuildSettings) -> CamResult<()> {
         let o = self.object_mut(id)?;

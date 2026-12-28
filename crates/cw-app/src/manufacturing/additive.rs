@@ -121,17 +121,26 @@ impl Action {
                 });
             }
         };
-        let mut request = cam.create_operation_input(key).map_err(|e| e.message)?;
-        request.display_name = name.trim().to_owned();
-        let id = cam
-            .add_operation(root, request, model)
-            .map_err(|e| e.message)?;
+        let previous = build_operation(cam, root);
+        let reuse = previous.filter(|_| build.is_some() && name.trim().is_empty());
+        let id = if let Some(id) = reuse {
+            id
+        } else {
+            let mut request = cam.create_operation_input(key).map_err(|e| e.message)?;
+            request.display_name = name.trim().to_owned();
+            cam.add_operation(root, request, model)
+                .map_err(|e| e.message)?
+        };
+        let saved = cam.build_settings(id);
         let generated = (|| {
             if let Some(settings) = build {
                 cam.set_build_settings(id, settings)
                     .map_err(|e| e.message)?;
             }
             if let Some(settings) = support {
+                if let Some(anchor) = previous {
+                    cam.move_before(id, anchor).map_err(|e| e.message)?;
+                }
                 cam.set_support_settings(id, settings)
                     .map_err(|e| e.message)?;
             }
@@ -152,7 +161,11 @@ impl Action {
             Ok(format!("{} · {triangles} triangles", object.name))
         })();
         if generated.is_err() {
-            cam.delete(id).map_err(|e| e.message)?;
+            if let Some(old) = saved {
+                cam.set_build_settings(id, old).map_err(|e| e.message)?;
+            } else {
+                cam.delete(id).map_err(|e| e.message)?;
+            }
         }
         generated
     }
@@ -218,12 +231,20 @@ impl Action {
     }
 }
 
-fn current(cam: &CamDocument, root: ObjectId) -> Result<&Build, String> {
+fn build_operation(cam: &CamDocument, root: ObjectId) -> Option<ObjectId> {
     cam.all_operations(Some(root))
         .into_iter()
         .rev()
         .filter(|&id| !cam.is_effectively_suppressed(id))
-        .find_map(|id| cam.additive_build(id))
+        .find(|&id| cam.build_settings(id).is_some())
+}
+pub(super) fn settings(cam: &CamDocument, root: ObjectId) -> Option<BuildSettings> {
+    cam.build_settings(build_operation(cam, root)?)
+}
+
+fn current(cam: &CamDocument, root: ObjectId) -> Result<&Build, String> {
+    build_operation(cam, root)
+        .and_then(|id| cam.additive_build(id))
         .ok_or_else(|| "generate the additive setup first".to_owned())
 }
 fn limits(stack: &Build) -> Option<(i32, i32)> {

@@ -243,7 +243,7 @@ impl Dialog {
     fn start(doc: &mut OpenDocument, id: &str) -> Result<Self, String> {
         let (cam, _) = doc.manufacturing().map_err(|e| e.message().to_string())?;
         let print = additive::Action::start(id);
-        let request = match id {
+        let mut request = match id {
             SETUP => Request::Setup {
                 stock: [1., 1., 0.],
                 platform: None,
@@ -279,6 +279,11 @@ impl Dialog {
         } else {
             container(cam)
         };
+        if let Request::Print(additive::Action::Slices(settings)) = &mut request
+            && let Some(prior) = target.and_then(|r| additive::settings(cam, r))
+        {
+            *settings = prior;
+        }
         if !matches!(request, Request::Setup { .. }) && target.is_none() {
             return Err("create a milling setup first".into());
         }
@@ -803,6 +808,11 @@ mod tests {
         apply(doc, "IronStrategy_areabar_additive_support");
         apply(doc, GENERATE);
         assert!(apply(doc, additive::STATISTICS).contains("layers"));
+        let cam = doc.manufacturing().unwrap().0;
+        let ops = cam.all_operations(Some(root));
+        assert_eq!(ops.len(), 2);
+        assert_eq!(ops[1], id);
+        assert_eq!(cam.additive_build(id).unwrap().0[0].1.layers.len(), 20);
     }
     #[test]
     fn desktop_stock_playback_rewinds_the_generated_setup_and_rejects_stale_motion() {
