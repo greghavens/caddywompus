@@ -1,11 +1,13 @@
 //! Associative sheet-metal designs. Timeline entries store sketch and edge
 //! selections plus model parameters. The folded and flat solids share one
 //! sheet-metal history rebuilt from these inputs.
+use crate::assets::{AssetOp, SheetPattern};
 use crate::design::Design;
 use crate::error::{DesignError, DesignResult, api};
 use crate::geometry::{FeatureGeometry, SketchPlane, SketchProfile, profiles_of};
 use crate::geometry::{PathLookup, PathSegment};
-use crate::types::{BodyKey, EntryKey};
+use crate::journal::Op;
+use crate::types::{BodyKey, ComponentKey, EntryKey};
 use cw_brep::BRepBody;
 use cw_features::{
     Component, FeatureClass, ValueInput,
@@ -1022,7 +1024,7 @@ impl Design {
             .state
             .history_bodies_before(pos)
             .into_iter()
-            .filter(|b| b.component == self.state.active_component())
+            .filter(|b| b.component == self.state.entries[pos].component)
             .nth(slot)
             .ok_or_else(|| bad("missing sheet panel"))?;
         Ok(BodyKey {
@@ -1118,65 +1120,66 @@ impl Design {
                 .get(&body)
                 .ok_or_else(|| bad("select a sheet body"))?;
             let component = self.solid_body_components()[body];
-            if component != self.active_component() {
-                return Err(bad("activate the sheet's component"));
+            self.sheet_history(key, self.component_index(component)?)
+        })
+    }
+
+    fn sheet_history(&self, key: BodyKey, owner: u64) -> DesignResult<EntryKey> {
+        let mut source = key.source();
+        let mut found = false;
+        for entry in self
+            .state
+            .entries
+            .iter()
+            .take(self.state.marker)
+            .filter(|e| !e.suppressed && e.component == owner)
+        {
+            if entry.index == source {
+                found = true;
+                continue;
             }
-            let mut source = key.source();
-            let mut found = false;
-            for entry in self
+            if !found {
+                continue;
+            }
+            if self
                 .state
-                .entries
-                .iter()
-                .take(self.state.marker)
-                .filter(|e| !e.suppressed && e.component == self.state.active_component())
-            {
-                if entry.index == source {
-                    found = true;
-                    continue;
-                }
-                if !found {
-                    continue;
-                }
-                if self
-                    .state
-                    .feature_geometry
-                    .get(&entry.index)
-                    .and_then(FeatureGeometry::sheet_input)
-                    .is_some_and(|(parent, _)| parent == source)
-                    && self
-                        .state
-                        .modified_bodies(entry.index)
-                        .contains(&(key.source(), key.ordinal()))
-                {
-                    source = entry.index;
-                    continue;
-                }
-                if self
+                .feature_geometry
+                .get(&entry.index)
+                .and_then(FeatureGeometry::sheet_input)
+                .is_some_and(|(parent, _)| parent == source)
+                && self
                     .state
                     .modified_bodies(entry.index)
                     .contains(&(key.source(), key.ordinal()))
-                {
-                    return Err(bad("sheet topology has been changed by a solid operation"));
-                }
-            }
-            if !found
-                || !self
-                    .state
-                    .feature_geometry
-                    .get(&source)
-                    .is_some_and(|spec| {
-                        matches!(
-                            spec,
-                            FeatureGeometry::BaseFlange { .. }
-                                | FeatureGeometry::ContourFlange { .. }
-                                | FeatureGeometry::LoftedFlange { .. }
-                        ) || spec.sheet_input().is_some()
-                    })
             {
-                return Err(bad("select a sheet-metal body"));
+                source = entry.index;
+                continue;
             }
-            Ok(self.state.entry_key(source))
-        })
+            if self
+                .state
+                .modified_bodies(entry.index)
+                .contains(&(key.source(), key.ordinal()))
+            {
+                return Err(bad("sheet topology has been changed by a solid operation"));
+            }
+        }
+        if !found
+            || !self
+                .state
+                .feature_geometry
+                .get(&source)
+                .is_some_and(|spec| {
+                    matches!(
+                        spec,
+                        FeatureGeometry::BaseFlange { .. }
+                            | FeatureGeometry::ContourFlange { .. }
+                            | FeatureGeometry::LoftedFlange { .. }
+                    ) || spec.sheet_input().is_some()
+                })
+        {
+            return Err(bad("select a sheet-metal body"));
+        }
+        Ok(self.state.entry_key(source))
     }
 
     fn sheet_body_slot(&self, selection: SheetTarget) -> DesignResult<(u64, usize)> {
@@ -1531,6 +1534,131 @@ impl Design {
         })
     }
 
+    /// Whether the body still has a live sheet history. A direct solid edit
+    /// that invalidated its panels also invalidates the sheet classification.
+    ///
+    /// # Errors
+    /// The body belongs to another design or is no longer present.
+    pub fn body_is_sheet_metal(&self, body: BodyKey) -> DesignResult<bool> {
+        api(|| {
+            let body_record = self
+                .state
+                .bodies()
+                .into_iter()
+                .find(|b| self.body_key(b.source, b.ordinal) == body)
+                .ok_or_else(|| bad("missing body"))?;
+            Ok(self.sheet_history(body, body_record.component).is_ok())
+        })
+    }
+
+    /// Resolve the saved panel and anchor of a component's flat pattern.
+    ///
+    /// # Errors
+    /// Stale component, removed panel or missing sheet history.
+    pub fn flat_pattern_selection(
+        &self,
+        component: ComponentKey,
+    ) -> DesignResult<Option<(usize, SheetTarget, Option<usize>)>> {
+        api(|| {
+            let owner = self.component_index(component)?;
+            let Some(selection) = self.state.assets.patterns.get(&owner) else {
+                return Ok(None);
+            };
+            let key = self.body_key(selection.source, selection.ordinal);
+            let body = self
+                .solid_body_keys()
+                .into_iter()
+                .find_map(|(i, id)| (id == key).then_some(i))
+                .ok_or_else(|| bad("missing folded sheet"))?;
+            if self.solid_body_components().get(body) != Some(&component) {
+                return Err(bad("the sheet has moved to another component"));
+            }
+            let feature = self.sheet_history(key, owner)?;
+            Ok(Some((
+                body,
+                SheetTarget {
+                    feature,
+                    key: Some(key),
+                },
+                selection.anchor,
+            )))
+        })
+    }
+
+    /// Rebuild the component's flat pattern at the current marker. A component
+    /// without a saved pattern returns None.
+    ///
+    /// # Errors
+    /// Missing component or an invalidated sheet, bend or anchor.
+    pub fn component_flat_pattern(
+        &self,
+        component: ComponentKey,
+    ) -> DesignResult<Option<FlatPattern>> {
+        api(|| {
+            self.flat_pattern_selection(component)?
+                .map(|(_, sheet, face)| self.flange_flat_pattern(sheet, face))
+                .transpose()
+        })
+    }
+
+    /// Save the development of a sheet in its owning component. Pass a planar
+    /// face index, or None to use the largest wall during each rebuild.
+    ///
+    /// # Errors
+    /// Stale or non-sheet body, unusable anchor, failed unfolding or a component
+    /// that already owns a pattern.
+    pub fn create_flat_pattern(
+        &mut self,
+        body: BodyKey,
+        stationary: Option<usize>,
+    ) -> DesignResult<FlatPattern> {
+        api(|| {
+            let row = self
+                .state
+                .bodies()
+                .into_iter()
+                .find(|b| self.body_key(b.source, b.ordinal) == body)
+                .ok_or_else(|| bad("missing sheet body"))?;
+            if self.state.assets.patterns.contains_key(&row.component) {
+                return Err(bad("the component already has a flat pattern"));
+            }
+            let source = self.sheet_history(body, row.component)?;
+            let pattern = self
+                .folded_part(self.entry_index(source)?, Some(body))?
+                .unfold(stationary)?;
+            let stored = SheetPattern {
+                source: body.source(),
+                ordinal: body.ordinal(),
+                anchor: stationary,
+            };
+            self.commit(
+                "create flat pattern",
+                true,
+                vec![Op::Asset(AssetOp::FlatPattern(row.component, Some(stored)))],
+            )?;
+            Ok(pattern)
+        })
+    }
+
+    /// Delete the development, keeping the folded history intact.
+    ///
+    /// # Errors
+    /// Stale component or an unavailable design.
+    pub fn delete_flat_pattern(&mut self, component: ComponentKey) -> DesignResult<bool> {
+        api(|| {
+            let owner = self.component_index(component)?;
+            if !self.state.assets.patterns.contains_key(&owner) {
+                return Ok(false);
+            }
+            self.commit(
+                "delete flat pattern",
+                true,
+                vec![Op::Asset(AssetOp::FlatPattern(owner, None))],
+            )?;
+            Ok(true)
+        })
+    }
+
     /// Unfold an entry's sheet using a stationary face, or its largest wall.
     /// The returned pattern owns its geometry and bend-line information.
     ///
@@ -1759,6 +1887,77 @@ mod tests {
                 original
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn stored_development_owns_a_specific_rip_part_and_refreshes_on_recompute() -> DesignResult<()>
+    {
+        use crate::document::{export_f3d_bytes, import_f3d_bytes};
+        let mut d = Design::new_parametric();
+        let comp = d.active_component();
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        d.add_sketch_two_point_rectangle(k, [0., 0.], [10., 6.])?;
+        let first = d.add_base_flange(k, 0, "2 mm", "2 mm", SheetSide::Positive)?;
+        let plate = d.folded_sheet(d.entry_index(first)?)?.body()?;
+        let pick = |x: f64, y: f64| {
+            plate
+                .vertices()
+                .into_iter()
+                .position(|v| {
+                    plate.vertex_point(v).is_some_and(|p| {
+                        (p.x - x).abs() < 1e-8 && (p.y - y).abs() < 1e-8 && p.z.abs() < 1e-8
+                    })
+                })
+                .unwrap()
+        };
+        let a = pick(0., 0.);
+        let b = pick(10., 6.);
+        let cut = d.add_sheet_rip(
+            first,
+            RipKind::Between(RipEnd::Vertex(a), RipEnd::Vertex(b)),
+            "1 mm",
+            ["", ""],
+        )?;
+        let panels = d.solid_body_keys();
+        assert!(d.body_is_sheet_metal(panels[&1])?);
+        assert!(d.create_flat_pattern(panels[&1], Some(usize::MAX)).is_err());
+        assert!(d.component_flat_pattern(comp)?.is_none());
+        let pattern = d.create_flat_pattern(panels[&1], None)?;
+        assert!(d.delete_flat_pattern(comp)?);
+        assert!(d.component_flat_pattern(comp)?.is_none());
+        d.undo()?;
+        assert!(d.create_flat_pattern(panels[&0], None).is_err());
+        assert_eq!(d.flat_pattern_selection(comp)?.unwrap().0, 1);
+        let initial = pattern.flat_body().volume(1e-6).unwrap();
+        d.set_parameter_expression(d.entry_parameters(cut)[0], "3 mm")?;
+        let area = d
+            .component_flat_pattern(comp)?
+            .unwrap()
+            .flat_body()
+            .volume(1e-6)
+            .unwrap();
+        assert!(area < initial - 0.01);
+        let mut reopened = import_f3d_bytes(&export_f3d_bytes(&d)?)?;
+        let comp = reopened.active_component();
+        assert_eq!(reopened.flat_pattern_selection(comp)?.unwrap().0, 1);
+        assert_eq!(
+            reopened
+                .component_flat_pattern(comp)?
+                .unwrap()
+                .flat_body()
+                .volume(1e-6)
+                .unwrap(),
+            area
+        );
+        assert!(reopened.delete_flat_pattern(comp)?);
+        assert!(!reopened.delete_flat_pattern(comp)?);
+        assert!(reopened.component_flat_pattern(comp)?.is_none());
+        assert_eq!(reopened.solid_bodies().len(), 2);
+        reopened.undo()?;
+        assert!(reopened.component_flat_pattern(comp)?.is_some());
+        reopened.redo()?;
+        assert!(reopened.component_flat_pattern(comp)?.is_none());
         Ok(())
     }
 

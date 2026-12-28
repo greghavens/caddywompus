@@ -32,6 +32,15 @@ pub enum AppearanceOwner {
     Body(u64, u32),
 }
 
+/// A component owns one development of a live folded panel. These are stable
+/// part coordinates, independent of the evaluated position in the solids list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SheetPattern {
+    pub(crate) source: u64,
+    pub(crate) ordinal: u32,
+    pub(crate) anchor: Option<usize>,
+}
+
 /// The assignments of a design.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct AssetStore {
@@ -45,6 +54,7 @@ pub(crate) struct AssetStore {
     pub sheet_metal: BTreeMap<u64, String>,
     /// Plastic rules of components.
     pub plastic: BTreeMap<u64, String>,
+    pub patterns: BTreeMap<u64, SheetPattern>,
     /// The materials registered in the design, in registration order.
     pub materials: Vec<String>,
 }
@@ -62,6 +72,8 @@ pub enum AssetOp {
     SheetMetalRule(u64, String),
     /// Sets a component's plastic rule.
     PlasticRule(u64, String),
+    /// Develop a sheet about a stationary face, or remove its pattern.
+    FlatPattern(u64, Option<SheetPattern>),
 }
 
 impl State {
@@ -99,6 +111,13 @@ impl State {
             },
             AssetOp::SheetMetalRule(c, r) => {
                 self.assets.sheet_metal.insert(*c, r.clone());
+            }
+            AssetOp::FlatPattern(c, selection) => {
+                if let Some(sheet) = selection {
+                    self.assets.patterns.insert(*c, *sheet);
+                } else {
+                    self.assets.patterns.remove(c);
+                }
             }
             AssetOp::PlasticRule(c, r) => {
                 self.assets.plastic.insert(*c, r.clone());
