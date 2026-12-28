@@ -4040,6 +4040,37 @@ ENDSEC;END-ISO-10303-21;";
     }
 
     #[test]
+    fn mixed_tessellated_sets_keep_their_triangles_once() {
+        let bytes=br"ISO-10303-21;
+HEADER;FILE_DESCRIPTION((''),'2;1');FILE_NAME('','',(''),(''),'','','');FILE_SCHEMA(('AP242'));ENDSEC;DATA;
+#1=COORDINATES_LIST('',3,((0.,0.,0.),(1.,0.,0.),(0.,1.,0.)));
+#2=TRIANGULATED_SURFACE_SET('',#1,3,$,(),((1,2,3)));
+#3=TESSELLATED_CURVE_SET('edge',#1,((1,2)));
+#4=TESSELLATED_GEOMETRIC_SET('patch',(#3,#2));
+ENDSEC;END-ISO-10303-21;";
+        let mut events = EventManager::default();
+        let u = read(bytes, "Mixed", &mut events).unwrap();
+        let mut count = 0;
+        for occurrence in u.occurrences() {
+            let node = u.node(occurrence.node);
+            if let AtfData::PolygonMesh(mesh) = &node.data {
+                assert_eq!(node.name, "patch");
+                assert_eq!(mesh.triangles, [[0, 1, 2]]);
+                count += 1;
+            }
+        }
+        assert_eq!(count, 1);
+        assert!(
+            events
+                .events()
+                .iter()
+                .any(|e| e.severity == Severity::Warning
+                    && e.message.contains("#3")
+                    && e.message.contains("TESSELLATED_CURVE_SET"))
+        );
+    }
+
+    #[test]
     fn tessellated_faces_keep_sharp_normals_and_shell_order() {
         let bytes=br"ISO-10303-21;
 HEADER;FILE_DESCRIPTION((''),'2;1');FILE_NAME('','',(''),(''),'','','');FILE_SCHEMA(('AP242'));ENDSEC;DATA;
