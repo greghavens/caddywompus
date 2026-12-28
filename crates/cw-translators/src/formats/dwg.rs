@@ -2467,13 +2467,15 @@ fn emit_entity(p: &Plan, out: &mut Vec<Rec>, e: &CadEntity, h: &EntH, space: Spa
             v,
         } => {
             let size = p.db.images[*definition].size;
+            let transparent = p.db.images[*definition].transparent;
             let mut s = begin(ty::IMAGE);
             s.d.bl(0); // class version
             s.d.bd3(p3(*origin));
             s.d.bd3(v3(*u));
             s.d.bd3(v3(*v));
             s.d.rd2(size[0], size[1]);
-            s.d.bs(7); // shown, shown unaligned, clipped
+            // shown, shown unaligned, clipped, and transparency on when the image asks
+            s.d.bs(if transparent { 15 } else { 7 });
             s.d.bit(false); // clipping off
             s.d.rc(50); // brightness
             s.d.rc(50); // contrast
@@ -5528,6 +5530,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_transparent_image_is_written_with_transparency_on() {
+        let opaque = drawing_sample();
+        let mut clear = opaque.clone();
+        clear.images[1].transparent = true;
+        for v in ALL {
+            let (a, _) = write_indexed(&opaque, v, stamp()).unwrap();
+            let (b, index) = write_indexed(&clear, v, stamp()).unwrap();
+            let _ = check_file(&b, v, &index);
+            // only the image's display flags change: 7, then 15
+            assert_ne!(a, b, "{v:?}");
+        }
+        let (a, _) = write_indexed(&opaque, CadVersion::R2018, stamp()).unwrap();
+        let (b, _) = write_indexed(&opaque, CadVersion::R2018, stamp()).unwrap();
+        assert_eq!(a, b, "the writer is deterministic for a fixed stamp");
     }
 
     #[test]
