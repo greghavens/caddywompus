@@ -800,6 +800,42 @@ mod tests {
             schema.set(&b, "entities", selected(0)).unwrap();
             assert_eq!(schema.get(&b, "entities").unwrap(), selected(0));
             schema.set(&b, "meshSize", V::Float(0.4)).unwrap();
+            let masses = get(&study, "pointMasses");
+            let auto = call(
+                &masses,
+                "createAutomaticPointMassInput",
+                &[V::List(vec![V::Object(solid.clone())]), selected(0)],
+            );
+            assert!(schema.get(&auto, "mass").unwrap().as_float() > 0.);
+            let temp = call(&masses, "add", &[V::Object(auto)]);
+            let kg = schema.get(&temp, "mass").unwrap();
+            schema.set(&temp, "mass", V::Float(2.)).unwrap();
+            assert_eq!(
+                schema.get(&temp, "isMassOverridden").unwrap(),
+                V::Bool(true)
+            );
+            schema
+                .set(&temp, "isMassOverridden", V::Bool(false))
+                .unwrap();
+            assert_eq!(schema.get(&temp, "mass").unwrap(), kg);
+            assert_eq!(schema.call(&temp, "deleteMe", &[]).unwrap(), V::Bool(true));
+            let request = call(
+                &masses,
+                "createManualPointMassInput",
+                &[selected(2), V::Float(0.125)],
+            );
+            let reference = call(&faces, "item", &[V::Int(1)]);
+            schema
+                .set(&request, "reference", V::Object(reference.clone()))
+                .unwrap();
+            let m = call(&masses, "add", &[V::Object(request)]);
+            assert_eq!(get(&m, "reference"), reference);
+            schema.set(&m, "entities", selected(1)).unwrap();
+            schema.set(&m, "name", V::Str("Tip".into())).unwrap();
+            assert_eq!(call(&masses, "itemByName", &[V::Str("Tip".into())]), m);
+            assert_eq!(call(&masses, "item", &[V::Int(0)]), m);
+            assert!(schema.set(&m, "mass", V::Float(-2.)).is_err());
+            assert_eq!(schema.get(&m, "mass").unwrap(), V::Float(0.125));
             let fixed = call(&supports, "createFixedConstraintInput", &[selected(0)]);
             let fixed = call(&supports, "add", &[V::Object(fixed)]);
             schema.set(&fixed, "name", V::Str("Base".into())).unwrap();
@@ -937,6 +973,14 @@ mod tests {
             .item(&saved, 0)
             .unwrap()
             .local_mesh_controls();
+        let masses = saved
+            .studies()
+            .item(&saved, 0)
+            .unwrap()
+            .point_masses()
+            .unwrap();
+        assert_eq!(masses.count(), 1);
+        assert_eq!(masses.item(0).unwrap().mass().unwrap(), 0.125);
         assert_eq!(controls.count(), 1);
         assert_eq!(controls.item(0).unwrap().mesh_size(), 0.4);
         lend_active(&slot, &mut docs, |_| {

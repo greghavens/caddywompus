@@ -441,6 +441,27 @@ impl PointMass {
         Ok(true)
     }
 
+    /// Change the receiving geometry while retaining automatic source solids.
+    ///
+    /// # Errors
+    /// Deleted point mass, empty attachments or a selection of whole bodies.
+    pub fn set_entities(&mut self, entities: Vec<EntityRef>) -> Result<bool, SimError> {
+        self.not_deleted()?;
+        if entities.is_empty()
+            || entities.iter().any(|e| {
+                !matches!(
+                    e.kind,
+                    EntityKind::Face | EntityKind::Edge | EntityKind::Vertex
+                )
+            })
+        {
+            return Err(bad_api("select attachment faces, edges or vertices"));
+        }
+        self.entities = self.bodies.clone();
+        self.entities.extend(entities);
+        Ok(true)
+    }
+
     /// Center of gravity of the source solids in model coordinates (cm).
     #[must_use]
     pub const fn location(&self) -> Vector3 {

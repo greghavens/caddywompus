@@ -311,6 +311,8 @@ pub(super) fn classes() -> Vec<ClassDef> {
         sim_enum!(ElementSizeDeterminationTypes),
         sim_enum!(HealthStatuses),
         sim_enum!(LocalMeshSizeTypes),
+        sim_enum!(PointMassTypes),
+        sim_enum!(PointMassPositionTypes),
         sim_enum!(LocalMeshControlTypes),
         sim_enum!(SimulationUnitSystems),
         sim_enum!(ForceUnits),
