@@ -29,7 +29,7 @@ use std::path::Path;
 use cw_drawing::drawing::Drawing;
 use cw_drawing::enums::DWGFormats;
 use cw_drawing::error::{DrawingError, DrawingResult};
-use cw_drawing::export::{DwgExportOptions, DwgWriter};
+use cw_drawing::export::{DwgExportOptions, DwgWriter, write_file_whole, write_image_file};
 
 use super::cad::{
     CadColor, CadDatabase, CadEntity, CadImageDef, CadKind, CadLayer, CadLayout, CadLinetype,
@@ -371,22 +371,6 @@ fn drawing_failed(what: impl std::fmt::Display) -> DrawingError {
     DrawingError::bad_call(format!("the export failed: {what}"))
 }
 
-/// Writes bytes to a file whole or not at all: into a sibling temporary file first, then
-/// renamed over the target.
-fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let name = path
-        .file_name()
-        .map_or_else(Default::default, |n| n.to_os_string());
-    let mut tmp_name = std::ffi::OsString::from(".");
-    tmp_name.push(&name);
-    tmp_name.push(format!(".{}.tmp", std::process::id()));
-    let tmp = path.with_file_name(tmp_name);
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
-}
-
 impl DwgWriter for DrawingDwgWriter {
     fn write_dwg(&self, drawing: &Drawing, options: &DwgExportOptions) -> DrawingResult<()> {
         let line_type_scale = drawing
@@ -428,19 +412,14 @@ impl DwgWriter for DrawingDwgWriter {
             .unwrap_or_else(|| Path::new("."));
         for pic in &pictures {
             for (name, data, generated) in image_files(pic) {
-                let file = folder.join(&name);
-                let written = file
-                    .parent()
-                    .map_or(Ok(()), std::fs::create_dir_all)
-                    .and_then(|()| std::fs::write(&file, data.as_slice()));
-                if written.is_err() && generated {
+                if write_image_file(&folder.join(&name), &data).is_err() && generated {
                     return Err(drawing_failed(std::io::Error::other(
                         "a shaded view image could not be written",
                     )));
                 }
             }
         }
-        write_whole(options.filename(), &bytes).map_err(drawing_failed)?;
+        write_file_whole(options.filename(), &bytes).map_err(drawing_failed)?;
         Ok(())
     }
 }
