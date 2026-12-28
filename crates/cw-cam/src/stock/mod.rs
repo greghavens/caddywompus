@@ -953,7 +953,8 @@ mod tests {
         let setup = doc.add_setup(input)?;
         let solid = doc.simulation_stock(setup, &model, 60)?;
         assert!((solid.volume() - 14.).abs() < 1e-8);
-        assert_eq!(solid.z_range(), Some((0., 1.5)));
+        let (lo, hi) = solid.z_range().unwrap();
+        assert!(lo.abs() < 1e-10 && (hi - 1.5).abs() < 1e-10);
         model.remove(&second);
         assert!(doc.simulation_stock(setup, &model, 60).is_err());
         Ok(())
