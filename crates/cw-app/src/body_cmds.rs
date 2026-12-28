@@ -248,15 +248,17 @@ impl Shell {
             .unwrap_or([0.0; 3])
     }
 
-    /// The model points of the selected body faces.
-    fn picked_face_points(&self) -> Vec<[f64; 3]> {
+    /// Body slot and face slot, including browser selections without a pick point.
+    fn opening_faces(&self) -> Vec<(usize, usize)> {
         let Some(doc) = self.app.documents.active() else {
             return Vec::new();
         };
         doc.selection
             .iter()
-            .filter(|s| s.entity.id().starts_with("face:"))
-            .filter_map(|s| s.point)
+            .filter_map(|sel| {
+                let (owner, face) = sel.entity.id().strip_prefix("face:")?.split_once(':')?;
+                Some((owner.parse().ok()?, face.parse().ok()?))
+            })
             .collect()
     }
 
@@ -283,7 +285,7 @@ impl Shell {
         };
         let profiles = self.selected_profiles().len();
         let bodies = self.selected_bodies().len();
-        let faces = self.picked_face_points().len();
+        let faces = self.opening_faces().len();
         let axis = self.picked_axis().is_some();
         let picked = |n: usize| {
             if n == 0 {
@@ -499,7 +501,7 @@ impl Shell {
         let path = self.selected_sketch_path();
         let profiles = self.selected_profiles();
         let bodies = self.selected_bodies();
-        let faces = self.picked_face_points();
+        let faces = self.opening_faces();
         let axis = self.picked_axis();
         let point = self.picked_point();
         let doc = self
@@ -565,11 +567,12 @@ impl Shell {
                 Ok(())
             }
             BodyDialog::Shell { thickness } => {
-                let body = *bodies
-                    .first()
-                    .ok_or_else(|| "Select a face or body".to_owned())?;
+                let [body] = bodies.as_slice() else {
+                    return Err("Select one body or its opening faces".to_owned());
+                };
+                let slots = faces.iter().map(|&(_, face)| face).collect::<Vec<_>>();
                 design
-                    .add_shell(body, &faces, &with_unit(thickness))
+                    .shell_solid_faces(*body, &slots, &with_unit(thickness), "0 cm", true)
                     .map(drop)
                     .map_err(message)
             }
@@ -637,6 +640,30 @@ mod tests {
     use super::*;
     use crate::{app::Application, selection::Selection, viewport::Source};
     use cw_design::geometry::SketchPlane;
+    #[test]
+    fn shell_uses_selected_face_slots_with_no_mouse_position() {
+        let mut ui = Shell::new(Application::start(None));
+        let doc = ui.app.documents.active_mut().unwrap();
+        doc.design_mut()
+            .add_primitive(
+                cw_design::geometry::PrimitiveShape::Box,
+                SketchPlane::XY,
+                &["4 cm", "4 cm", "4 cm"],
+                3,
+            )
+            .unwrap();
+        doc.selection.add(Selection::new(
+            crate::selection::EntityRef::new("Faces", "face:0:0"),
+            None,
+        ));
+        ui.apply_body_dialog(&BodyDialog::Shell {
+            thickness: "5 mm".into(),
+        })
+        .unwrap();
+        let shapes = ui.app.documents.active().unwrap().design().solid_bodies();
+        assert!((shapes[0].volume(1e-6).unwrap() - 32.5).abs() < 1e-5);
+    }
+
     #[test]
     fn revolve_keeps_the_axis_selected_in_the_canvas() {
         let mut shell = Shell::new(Application::start(None));

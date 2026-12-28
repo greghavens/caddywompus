@@ -727,14 +727,20 @@ impl Design {
         api(|| {
             self.timeline_check()?;
             let local = self.local_body(body)?;
+            let idx = self.active_component();
+            if self.solid_body_components()[body] != idx {
+                return Err(DesignError::bad_call(
+                    "the shell must be created in the solid's component",
+                ));
+            }
+
             let a = self.evaluate_expression(inside, "cm")?;
             let b = self.evaluate_expression(outside, "cm")?;
-            if self.solid_body_components()[body] != self.active_component()
-                || openings
-                    .iter()
-                    .collect::<std::collections::BTreeSet<_>>()
-                    .len()
-                    != openings.len()
+            if openings
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                != openings.len()
                 || crate::feature_bridge::shell_slots(
                     &self.solid_bodies()[body],
                     openings,
