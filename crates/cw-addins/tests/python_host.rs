@@ -618,9 +618,9 @@ for bevel in (True, False):
     size=cutback.edgeSets.item(0).distance if bevel else cutback.edgeSets.item(0).radius
     assert abs(size.value-0.5)<1e-6
     reduction=0.5 if bevel else 1-math.pi/4
-    assert abs(blank.volume-(64-reduction))<1e-5
+    assert abs(blank.volume-(64-reduction))<1e-5, (bevel,blank.volume,64-reduction,size.expression)
     size.expression="1 cm"
-    assert abs(blank.volume-(64-4*reduction))<1e-5
+    assert abs(blank.volume-(64-4*reduction))<1e-5, (bevel,blank.volume,64-4*reduction,size.expression)
     assert abs(cube.volume-52)<1e-5
 design.activateRootComponent()
 REC['app_repr'] = repr(app)
