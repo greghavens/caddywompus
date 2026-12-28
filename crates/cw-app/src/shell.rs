@@ -228,6 +228,13 @@ impl Prompter for DesktopPrompter {
             == rfd::MessageDialogResult::Yes
     }
 
+    fn electronics_path(&mut self, name: &str, ext: &str) -> Option<PathBuf> {
+        rfd::FileDialog::new()
+            .set_file_name(format!("{name}.{ext}"))
+            .add_filter("Electronics", &[ext])
+            .save_file()
+            .map(|p| p.with_extension(ext))
+    }
     fn drawing_path(&mut self, name: &str) -> Option<PathBuf> {
         rfd::FileDialog::new()
             .set_file_name(format!("{name}.f2d"))
@@ -582,7 +589,8 @@ impl Shell {
         if let Some((_, target)) = ALIASES.iter().find(|(a, _)| *a == id) {
             return self.is_available(target);
         }
-        crate::paper::available(id)
+        crate::electronics::available(id)
+            || crate::paper::available(id)
             || crate::manufacturing::available(id)
             || crate::simulation::IDS.contains(&id)
             || SHELL_COMMANDS.contains(&id)
@@ -628,7 +636,7 @@ impl Shell {
             self.run_command(target, argument, prompter);
             return;
         }
-        if self.run_drawing(id, argument) {
+        if self.run_electronics(id, argument) || self.run_drawing(id, argument) {
             return;
         }
         match id {
@@ -638,7 +646,10 @@ impl Shell {
             "OpenCommand" | "OpenDocumentCommand" => {
                 if let Some(path) = rfd::FileDialog::new()
                     .set_title("Open")
-                    .add_filter("Designs and drawings", &["c3d", "f3d", "f2d", "f2t"])
+                    .add_filter(
+                        "Designs, drawings and electronics",
+                        &["c3d", "f3d", "f2d", "f2t", "sch", "brd", "lbr"],
+                    )
                     .pick_file()
                 {
                     self.open_file(&path, prompter);
@@ -652,17 +663,11 @@ impl Shell {
             }
             "PLM360SaveAsCommand" => {
                 if let Some(doc) = self.app.documents.active_id() {
-                    let name = self
+                    let output = self
                         .app
                         .documents
                         .get(doc)
-                        .map(|d| d.name().to_owned())
-                        .unwrap_or_default();
-                    let output = if self.in_drawing() {
-                        prompter.drawing_path(&name)
-                    } else {
-                        prompter.save_path(&name)
-                    };
+                        .and_then(|d| d.suggested_path(prompter));
                     if let Some(path) = output {
                         let r = self.app.save_as(doc, &path, "");
                         self.report("Save As", r);
@@ -1039,7 +1044,8 @@ impl Shell {
             .frame(no_frame)
             .show_separator_line(false)
             .show(ui, |ui| self.command_toolbar(ui));
-        let timeline = !self.in_drawing()
+        let timeline = !self.in_electronics()
+            && !self.in_drawing()
             && self.chrome.timeline_window
             && self
                 .app
@@ -1062,7 +1068,9 @@ impl Shell {
         self.text_commands_panel(ui);
         let canvas = egui::CentralPanel::no_frame()
             .show(ui, |ui| {
-                if self.in_drawing() {
+                if self.in_electronics() {
+                    self.electronics_canvas(ui)
+                } else if self.in_drawing() {
                     self.drawing_canvas(ui)
                 } else {
                     self.canvas(ui)

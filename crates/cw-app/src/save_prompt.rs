@@ -38,6 +38,12 @@ impl Prompter for Answered {
         self.0
     }
 
+    fn drawing_path(&mut self, name: &str) -> Option<PathBuf> {
+        DesktopPrompter.drawing_path(name)
+    }
+    fn electronics_path(&mut self, name: &str, extension: &str) -> Option<PathBuf> {
+        DesktopPrompter.electronics_path(name, extension)
+    }
     fn save_path(&mut self, suggested_name: &str) -> Option<PathBuf> {
         DesktopPrompter.save_path(suggested_name)
     }
