@@ -2080,6 +2080,7 @@ dependencies = [
  "cw-cam",
  "cw-compute",
  "cw-design",
+ "cw-drawing",
  "cw-expr",
  "cw-features",
  "cw-geom",

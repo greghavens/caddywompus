@@ -343,7 +343,7 @@ impl Application {
             // version there; a file that is gone or already open leaves it unsaved.
             if let Some(path) = entry.original.as_deref()
                 && path.is_file()
-                && !self.documents.iter().any(|d| d.doc.path() == Some(path))
+                && !self.documents.iter().any(|d| d.path() == Some(path))
                 && let Ok(mut on_file) = cw_design::Document::open(path)
             {
                 std::mem::swap(on_file.design_mut(), doc.design_mut());
@@ -361,7 +361,7 @@ impl Application {
 
     fn remember(&mut self, id: DocId) {
         if let Some(d) = self.documents.get(id)
-            && let Some(path) = d.doc.path()
+            && let Some(path) = d.path()
         {
             let (cid, name, path) = (
                 d.creation_id().to_owned(),
@@ -394,6 +394,9 @@ impl Application {
             let name = d.name().to_owned();
             let path = match d.recovered_from.clone() {
                 Some(original) => original,
+                None if d.drawing.is_some() => prompter
+                    .drawing_path(&name)
+                    .ok_or_else(|| AppError::bad_call("the save was cancelled"))?,
                 None => prompter
                     .save_path(&name)
                     .ok_or_else(|| AppError::bad_call("the save was cancelled"))?,

@@ -86,6 +86,10 @@ pub trait Prompter {
     fn save_changes(&mut self, name: &str) -> SaveChoice;
     /// The file for a first save; `None` when the dialog is cancelled.
     fn save_path(&mut self, suggested_name: &str) -> Option<PathBuf>;
+    /// Destination of an unsaved drawing.
+    fn drawing_path(&mut self, name: &str) -> Option<PathBuf> {
+        self.save_path(name)
+    }
     /// The save prompt for a modified recovered document (not saving deletes its recovery
     /// copy).
     fn save_recovered_changes(&mut self, name: &str) -> SaveChoice {
@@ -121,6 +125,7 @@ pub struct OpenDocument {
     id: DocId,
     /// The design and its file.
     pub doc: Document,
+    pub(crate) drawing: Option<Box<crate::drafting::Product>>,
     pub(crate) manufacturing: Manufacturing,
     pub(crate) simulation: crate::simulation::Product,
     name: String,
@@ -156,7 +161,7 @@ impl std::fmt::Debug for OpenDocument {
         f.debug_struct("OpenDocument")
             .field("id", &self.id)
             .field("name", &self.name)
-            .field("path", &self.doc.path())
+            .field("path", &self.path())
             .finish_non_exhaustive()
     }
 }
@@ -177,6 +182,7 @@ impl OpenDocument {
         Self {
             id,
             doc,
+            drawing: None,
             manufacturing: Manufacturing::default(),
             simulation: crate::simulation::Product::default(),
             name,
@@ -269,6 +275,9 @@ impl OpenDocument {
     /// Whether any product changed since the document was saved or opened.
     #[must_use]
     pub fn is_modified(&self) -> bool {
+        if let Some(p) = &self.drawing {
+            return p.modified();
+        }
         self.form.as_ref().is_some_and(|s| s.modified())
             || self.doc.is_dirty()
             || self.simulation.studies.edited
@@ -278,7 +287,21 @@ impl OpenDocument {
     /// Whether the document has a file.
     #[must_use]
     pub fn is_saved(&self) -> bool {
-        self.doc.path().is_some()
+        self.path().is_some()
+    }
+
+    /// The native path of the active product.
+    #[must_use]
+    pub fn path(&self) -> Option<&Path> {
+        self.drawing
+            .as_ref()
+            .map_or_else(|| self.doc.path(), |d| d.path.as_deref())
+    }
+
+    /// The paper-space document, when this tab holds a drawing.
+    #[must_use]
+    pub fn drawing(&self) -> Option<&cw_drawing::drawing::Drawing> {
+        self.drawing.as_ref().map(|d| &d.drawing)
     }
 
     /// `Document.name` setter: only while never saved.
@@ -305,6 +328,9 @@ impl OpenDocument {
     /// The label of the step undo would take.
     #[must_use]
     pub fn undo_label(&self) -> Option<String> {
+        if let Some(p) = &self.drawing {
+            return p.label(true);
+        }
         if let Some(form) = &self.form {
             return form.history_label(true);
         }
@@ -321,6 +347,9 @@ impl OpenDocument {
     /// The label of the step redo would take.
     #[must_use]
     pub fn redo_label(&self) -> Option<String> {
+        if let Some(p) = &self.drawing {
+            return p.label(false);
+        }
         if let Some(form) = &self.form {
             return form.history_label(false);
         }
@@ -333,6 +362,9 @@ impl OpenDocument {
     /// The design's failure when the remaining history does not replay.
     pub fn undo(&mut self) -> AppResult<bool> {
         api(|| {
+            if let Some(p) = &mut self.drawing {
+                return Ok(p.history(true));
+            }
             if let Some(form) = &mut self.form {
                 self.selection.clear();
                 return Ok(form.history(true));
@@ -371,6 +403,9 @@ impl OpenDocument {
     /// The design's failure when a transaction no longer applies.
     pub fn redo(&mut self) -> AppResult<bool> {
         api(|| {
+            if let Some(p) = &mut self.drawing {
+                return Ok(p.history(false));
+            }
             if let Some(form) = &mut self.form {
                 self.selection.clear();
                 return Ok(form.history(false));
@@ -566,6 +601,23 @@ impl Documents {
         id
     }
 
+    pub(crate) fn add_drawing(&mut self, product: crate::drafting::Product, name: &str) -> DocId {
+        let opened = product.path.is_some();
+        let id = self.push(Document::new(Design::new_parametric()));
+        let doc = self.get_mut(id).expect("new drawing tab");
+        name.clone_into(&mut doc.name);
+        crate::chrome::DRAWING_WORKSPACE.clone_into(&mut doc.workspace);
+        doc.drawing = Some(Box::new(product));
+        if !opened {
+            self.notices.push(DocumentNotice::Created(id));
+        }
+        self.switch_to(Some(id));
+        if opened {
+            self.notices.push(DocumentNotice::Opened(id));
+        }
+        id
+    }
+
     /// A document opened from a recovery backup: unsaved, named as it was, made active.
     pub fn add_recovered(&mut self, doc: Document, name: &str) -> DocId {
         let id = self.push(doc);
@@ -609,7 +661,7 @@ impl Documents {
                     "the file does not exist",
                 ));
             }
-            if let Some(d) = self.docs.iter().find(|d| d.doc.path() == Some(path)) {
+            if let Some(d) = self.docs.iter().find(|d| d.path() == Some(path)) {
                 let id = d.id;
                 self.switch_to(Some(id));
                 return Ok((id, false));
@@ -618,6 +670,23 @@ impl Documents {
                 .push(DocumentNotice::Opening(path.to_path_buf()));
             self.notices
                 .push(DocumentNotice::Opening(path.to_path_buf()));
+            if crate::drafting::native(path) {
+                let (drawing, kind) = cw_drawing::drawing::Drawing::open(path)?;
+                let source = drawing.stored_model().and_then(|(name, _, _)| {
+                    let mut docs = self
+                        .iter()
+                        .filter(|doc| doc.drawing.is_none() && doc.name() == name);
+                    let first = docs.next()?.id();
+                    docs.next().is_none().then_some(first)
+                });
+                let file =
+                    (kind == cw_drawing::persistence::FileKind::Drawing).then(|| path.to_owned());
+                let id = self.add_drawing(
+                    crate::drafting::Product::new(drawing, source, file),
+                    &file_name(path),
+                );
+                return Ok((id, true));
+            }
             let is_f3d = path
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("f3d"));
@@ -666,8 +735,16 @@ impl Documents {
             let d = self
                 .get_mut(id)
                 .ok_or_else(|| AppError::deleted("the document is closed"))?;
-            d.stage_products()?;
-            d.doc.save(description)?;
+            if let Some(p) = &mut d.drawing {
+                let path = p
+                    .path
+                    .clone()
+                    .ok_or_else(|| AppError::bad_call("save the drawing as a file first"))?;
+                p.save(&path, false)?;
+            } else {
+                d.stage_products()?;
+                d.doc.save(description)?;
+            }
             d.recovered = false;
             self.notices.push(DocumentNotice::Saved(id));
             Ok(true)
@@ -695,6 +772,16 @@ impl Documents {
             let is_f3d = path
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("f3d"));
+            if let Some(p) = &mut d.drawing {
+                p.save(path, true)?;
+                d.name = file_name(path);
+                d.recovered = false;
+                self.notices.push(DocumentNotice::Saved(id));
+                return Ok(true);
+            }
+            if crate::drafting::native(path) {
+                return Err(AppError::bad_call("choose a design file extension"));
+            }
             d.stage_products()?;
             if is_f3d {
                 d.doc.export_f3d(path)?;
@@ -749,7 +836,12 @@ impl Documents {
                         if self.get(id).is_some_and(OpenDocument::is_saved) {
                             self.save(id, "")?;
                         } else {
-                            let Some(path) = prompter.save_path(&name) else {
+                            let dest = if self.get(id).is_some_and(|d| d.drawing.is_some()) {
+                                prompter.drawing_path(&name)
+                            } else {
+                                prompter.save_path(&name)
+                            };
+                            let Some(path) = dest else {
                                 return Err(AppError::bad_call("the user cancelled the close"));
                             };
                             self.save_as(id, &path, "")?;
