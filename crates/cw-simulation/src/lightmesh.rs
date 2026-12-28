@@ -92,6 +92,61 @@ impl Preview {
         surface
     }
 
+    /// Transfer a complete quadratic solid to a single-material local analysis.
+    /// Preserve node order for loading conditions and result mapping, including
+    /// the high-order nodes. Each shared edge must have one consistent midpoint.
+    ///
+    /// # Errors
+    /// An incomplete or inconsistent grid, invalid vertex, or flat cell.
+    pub fn into_volume(self) -> Result<crate::fem::TetMesh, SimError> {
+        let mut mesh = crate::fem::TetMesh {
+            nodes: self.points,
+            ..Default::default()
+        };
+        let mut edges = std::collections::BTreeMap::new();
+        let mut used = vec![false; mesh.nodes.len()];
+        let mut corners = std::collections::BTreeSet::new();
+        if self.solids.is_empty() || !self.triangles.is_empty() {
+            return Err(invalid());
+        }
+        for [a, b, c, d, ab, bc, ca, ad, bd, cd] in self.solids {
+            let corners4 = [a, b, c, d];
+            let mids = [ab, bc, ca, ad, bd, cd];
+            for (k, &v) in corners4.iter().chain(&mids).enumerate() {
+                let Some(seen) = used.get_mut(v) else {
+                    return Err(invalid());
+                };
+                if k < 4 {
+                    corners.insert(v);
+                }
+                *seen = true;
+            }
+            for ((x, y), m) in crate::tet10::EDGES.into_iter().zip(mids) {
+                let i = corners4[x];
+                let j = corners4[y];
+                let pair = (i.min(j), i.max(j));
+                if let Some(previous) = edges.insert(pair, m)
+                    && previous != m
+                {
+                    return Err(invalid());
+                }
+            }
+            mesh.tets.push(corners4);
+            mesh.mids.push(mids);
+            mesh.material.push(0);
+            if !mesh.volume(mesh.tets.len() - 1).is_finite()
+                || mesh.volume(mesh.tets.len() - 1) == 0.
+            {
+                return Err(invalid());
+            }
+        }
+        if used.contains(&false) || edges.values().any(|m| corners.contains(m)) {
+            return Err(invalid());
+        }
+        crate::fem::orient(&mut mesh);
+        Ok(mesh)
+    }
+
     /// Decode a single light volume or boundary grid. Counts are checked
     /// against the remaining file before allocating node or element buffers.
     ///
@@ -274,8 +329,7 @@ mod tests {
 
     #[test]
     fn multiple_mesh_parts_are_ordered_by_index_and_keep_duplicate_interface_nodes() {
-        let d = std::env::temp_dir().join(format!("cw-preview-test-{}", std::process::id()));
-        fs::create_dir(&d).unwrap();
+        let d = crate::testdir::TestDir::new("preview-test");
         for (k, z) in [(10, 0.), (2, 1.), (19, 1.)] {
             fs::write(d.join(body_mesh_file(k)), surface(z)).unwrap();
         }
@@ -290,7 +344,6 @@ mod tests {
         assert!(read_output(&d).is_none());
         fs::write(d.join("0.msh_light"), surface(3.)).unwrap();
         assert_eq!(read_output(&d).unwrap(), surface(3.));
-        fs::remove_dir_all(d).unwrap();
     }
     #[test]
     fn recorded_quadratic_previews_pair_by_their_complete_boundary() {
@@ -335,6 +388,27 @@ mod tests {
             assert!(
                 actual == expected,
                 "boundary node mismatch at {}",
+                dir.display()
+            );
+            let boundary = volume.boundary();
+            let mesh = volume.into_volume().unwrap();
+            let mut case = crate::heat::ThermalCase::default();
+            let temperature = |[x, y, z]: [f64; 3]| 3. * x - 4. * y + 2. * z;
+            for (face, _) in boundary {
+                for k in face {
+                    case.fixed.insert(k, temperature(mesh.nodes[k]));
+                }
+            }
+            let result = crate::heat::solve_thermal(&mesh, &[2.], &case).unwrap();
+            let worst = result
+                .temperature
+                .iter()
+                .zip(&mesh.nodes)
+                .map(|(&t, &point)| (t - temperature(point)).abs())
+                .fold(0., f64::max);
+            assert!(
+                worst < 1e-5,
+                "linear thermal patch deviation {worst} at {}",
                 dir.display()
             );
             pairs += 1;

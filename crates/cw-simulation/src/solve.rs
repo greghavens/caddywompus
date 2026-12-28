@@ -1364,6 +1364,45 @@ done";
     /// and `/meshoutput:3` — and the six job XML files of §6.1 are in the
     /// solve folder.
     #[test]
+    fn external_mesh_preview_is_saved_with_the_document_after_job_removal() {
+        let dir = fresh_solver_dir("preview");
+        let mut payload = vec![0; 4];
+        payload.extend_from_slice(&6_u32.to_le_bytes());
+        for v in [
+            0_f32, 0., 0., 1., 0., 0., 0., 1., 0., 0.5, 0., 0., 0.5, 0.5, 0., 0., 0.5, 0.,
+        ] {
+            payload.extend_from_slice(&v.to_le_bytes());
+        }
+        payload.extend_from_slice(&0x0401_u16.to_le_bytes());
+        for i in [1_u32, 0, 1, 2, 3, 4, 5] {
+            payload.extend_from_slice(&i.to_le_bytes());
+        }
+        std::fs::write(dir.join("skin.bin"), payload).unwrap();
+        let path = write_solver_script(
+            &dir,
+            "preview.sh",
+            &format!(
+                "#!/bin/sh\n{FIND_FOLDER}\ncp \"{}/skin.bin\" \"$folder/bodymesh1.msh_light\"\n",
+                dir.display()
+            ),
+        );
+        let (mut sims, face) = sim_fixture();
+        let pos = sims_with_solvable_study(&mut sims, face);
+        sims.set_local_solver(LocalSolver::new(&path));
+        let task = Studies::model(0).generate_mesh(&mut sims, 0).unwrap();
+        assert!(task.is_complete());
+        let saved = crate::persist::save_product(&sims).unwrap();
+        let copy = crate::persist::load_product(&saved).unwrap();
+        let db = copy.study_at(pos).mesh_db();
+        let blob = db
+            .read_mesh_fragment_blob(db.mesh_fragments().last().unwrap().id)
+            .unwrap();
+        let view = crate::lightmesh::Preview::parse(&blob).unwrap();
+        assert_eq!(view.points[1], [100., 0., 0.]);
+        assert_eq!(view.boundary().len(), 1);
+    }
+
+    #[test]
     fn solve_passes_the_command_line() {
         let dir = fresh_solver_dir("argv");
         let script = write_solver_script(
