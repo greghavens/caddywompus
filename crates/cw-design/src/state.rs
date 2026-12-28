@@ -809,7 +809,20 @@ impl State {
     }
 
     pub(crate) fn history_bodies_before(&self, limit: usize) -> Vec<BodyRecord> {
-        use crate::geometry::FeatureGeometry as G;
+        self.body_replay(limit, None).0
+    }
+
+    pub(crate) fn modified_bodies(&self, feature: u64) -> std::collections::BTreeSet<(u64, u32)> {
+        self.body_replay(self.marker, Some(feature)).1
+    }
+
+    fn body_replay(
+        &self,
+        limit: usize,
+        feature: Option<u64>,
+    ) -> (Vec<BodyRecord>, std::collections::BTreeSet<(u64, u32)>) {
+        use crate::geometry::{BodyChange, FeatureGeometry as G};
+        let mut touched = std::collections::BTreeSet::new();
         let mut out = Vec::new();
         if !self.parametric() {
             for b in &self.direct_bodies {
@@ -822,8 +835,9 @@ impl State {
                     });
                 }
             }
-            return out;
+            return (out, touched);
         }
+        let replay = self.built_solids();
         for e in self.entries.iter().take(limit.min(self.marker)) {
             if e.suppressed {
                 continue;
@@ -839,33 +853,44 @@ impl State {
                     keep_tools: false,
                     ..
                 }) => out.retain(|body| !tools.contains(&body.source)),
-                Some(
-                    G::Combine {
-                        tools,
-                        keep_tools: false,
-                        ..
-                    }
-                    | G::RemoveBodies { bodies: tools },
-                ) => {
-                    let mut slot = 0;
-                    out.retain(|b| {
-                        if !local(b) {
-                            return true;
+                Some(G::ImportedBody(_)) | None
+                    if !self.sketches.profile_inputs.contains_key(&e.index) => {}
+                _ if let Some(changes) = replay.changes.get(&e.index) => {
+                    let mut ordinal = 0;
+                    for edit in changes {
+                        let position = |slot: usize| {
+                            out.iter()
+                                .enumerate()
+                                .filter(|(_, b)| local(b))
+                                .nth(slot)
+                                .map(|(pos, _)| pos)
+                        };
+                        match *edit {
+                            BodyChange::Insert(slot) => {
+                                let pos = position(slot).unwrap_or(out.len());
+                                out.insert(
+                                    pos,
+                                    BodyRecord {
+                                        source: e.index,
+                                        ordinal,
+                                        component: e.component,
+                                        extent: r.extents.get(ordinal as usize).copied(),
+                                    },
+                                );
+                                ordinal += 1;
+                            }
+                            BodyChange::Remove(slot) => {
+                                if let Some(pos) = position(slot) {
+                                    out.remove(pos);
+                                }
+                            }
+                            BodyChange::Modify(slot) if feature == Some(e.index) => {
+                                if let Some(pos) = position(slot) {
+                                    touched.insert((out[pos].source, out[pos].ordinal));
+                                }
+                            }
+                            BodyChange::Modify(_) => {}
                         }
-                        let keep = !tools.contains(&slot);
-                        slot += 1;
-                        keep
-                    });
-                }
-                Some(G::SplitBody { body, .. }) => {
-                    if let Some((pos, record)) =
-                        out.iter().enumerate().filter(|(_, b)| local(b)).nth(*body)
-                    {
-                        let mut copy = *record;
-                        copy.source = e.index;
-                        copy.ordinal = 0;
-                        copy.extent = None;
-                        out.insert(pos + 1, copy);
                     }
                     continue;
                 }
@@ -888,7 +913,7 @@ impl State {
                 });
             }
         }
-        out
+        (out, touched)
     }
 
     /// Whether a body is shown in its component: its own light bulb, the light bulb of

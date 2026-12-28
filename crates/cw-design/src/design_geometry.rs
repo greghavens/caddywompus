@@ -66,7 +66,13 @@ pub struct SketchDrill<'a> {
 
 /// Built bodies of one design state: the design uid, the state revision, the bodies and
 /// the component index each body belongs to.
-type CachedBodies = (u64, u64, std::rc::Rc<Vec<BRepBody>>, std::rc::Rc<Vec<u64>>);
+#[derive(Clone)]
+pub(crate) struct BuiltSolids {
+    bodies: std::rc::Rc<Vec<BRepBody>>,
+    owners: std::rc::Rc<Vec<u64>>,
+    pub changes: std::rc::Rc<crate::geometry::BodyChanges>,
+}
+type CachedBodies = (u64, u64, BuiltSolids);
 
 thread_local! {
     /// The bodies last built.
@@ -1481,19 +1487,25 @@ impl Design {
     }
 
     fn built_bodies(&self) -> (std::rc::Rc<Vec<BRepBody>>, std::rc::Rc<Vec<u64>>) {
-        let key = (self.state.uid, self.state.revision);
+        let built = self.state.built_solids();
+        (built.bodies, built.owners)
+    }
+}
+
+impl crate::state::State {
+    pub(crate) fn built_solids(&self) -> BuiltSolids {
+        let key = (self.uid, self.revision);
         if let Some(found) = BODIES.with(|cache| {
             cache
                 .borrow()
                 .iter()
-                .find(|(u, r, _, _)| (*u, *r) == key)
-                .map(|(_, _, b, o)| (b.clone(), o.clone()))
+                .find(|(u, r, _)| (*u, *r) == key)
+                .map(|(_, _, built)| built.clone())
         }) {
             return found;
         }
         // A profile extrude's geometry comes from its profile input.
         let extrudes: BTreeMap<u64, FeatureGeometry> = self
-            .state
             .sketches
             .profile_inputs
             .iter()
@@ -1509,14 +1521,12 @@ impl Design {
             })
             .collect();
         let live: Vec<(u64, LiveFeature<'_>)> = self
-            .state
             .entries
             .iter()
-            .take(self.state.marker)
+            .take(self.marker)
             .filter(|e| !e.suppressed)
             .filter_map(|e| {
                 let geometry = self
-                    .state
                     .feature_geometry
                     .get(&e.index)
                     .or_else(|| extrudes.get(&e.index))?;
@@ -1525,12 +1535,12 @@ impl Design {
                     LiveFeature {
                         index: e.index,
                         geometry,
-                        parameters: self.state.entry_parameters(e.index),
+                        parameters: self.entry_parameters(e.index),
                     },
                 ))
             })
             .collect();
-        let state = &self.state;
+        let state = self;
         let lookup = |index: u64| -> Option<(SketchPlane, Vec<SketchProfile>)> {
             if state.is_rolled_back(index) || state.entry(index)?.suppressed {
                 return None;
@@ -1551,6 +1561,7 @@ impl Design {
                 components.push(*c);
             }
         }
+        let mut changes = crate::geometry::BodyChanges::new();
         let mut all = Vec::new();
         let mut owners = Vec::new();
         for c in components {
@@ -1571,25 +1582,31 @@ impl Design {
                 &lookup,
                 &|_, refs| state.path_segments(refs),
                 &|_, k, points| state.drill_locations(k, points),
+                &mut changes,
             ) {
                 all.push(b);
                 owners.push(c);
             }
         }
-        let bodies = std::rc::Rc::new(all);
-        let owners = std::rc::Rc::new(owners);
+        let built = BuiltSolids {
+            bodies: all.into(),
+            owners: owners.into(),
+            changes: changes.into(),
+        };
         BODIES.with(|cache| {
             let mut cache = cache.borrow_mut();
-            cache.retain(|(u, _, _, _)| *u != key.0);
-            cache.push((key.0, key.1, bodies.clone(), owners.clone()));
+            cache.retain(|(u, _, _)| *u != key.0);
+            cache.push((key.0, key.1, built.clone()));
             // Only the designs drawn recently stay cached.
             if cache.len() > 8 {
                 cache.remove(0);
             }
         });
-        (bodies, owners)
+        built
     }
+}
 
+impl Design {
     /// The geometric inputs of a feature entry, when it has them.
     ///
     /// # Errors
@@ -1638,6 +1655,36 @@ mod imported_body_tests {
     use super::*;
     use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
     use cw_math::{Point3, Vector3};
+    #[test]
+    fn profile_operations_track_survivors_and_do_not_create_phantom_bodies() -> DesignResult<()> {
+        let mut d = Design::new_parametric();
+        let root = d.root_component_key();
+        let make = |d: &mut Design, x, op| {
+            let mut plane = SketchPlane::XY;
+            plane.origin[0] = x;
+            d.add_primitive(PrimitiveShape::Box, plane, &["2 cm", "2 cm", "2 cm"], op)
+        };
+        let first = make(&mut d, 0., 3)?;
+        let second = make(&mut d, 10., 3)?;
+        let original = d.component_bodies(root)?;
+        let cut = make(&mut d, 1., 1)?;
+        assert_eq!(d.component_bodies(root)?, original);
+        assert_eq!(d.feature_bodies(cut)?, [original[0]]);
+        let detached = make(&mut d, 20., 0)?;
+        assert_eq!(d.feature_bodies(detached)?.len(), 1);
+        let trim = make(&mut d, 10.5, 2)?;
+        assert_eq!(d.component_bodies(root)?, [original[1]]);
+        assert_eq!(d.feature_bodies(trim)?, [original[1]]);
+        assert_eq!(d.feature_bodies(second)?, [original[1]]);
+        assert!(d.feature_bodies(first)?.is_empty());
+        assert!(d.feature_bodies(cut)?.is_empty());
+        assert_eq!(d.solid_body_keys().get(&0), Some(&original[1]));
+        d.undo()?;
+        assert_eq!(d.solid_body_keys().get(&1), Some(&original[1]));
+        assert_eq!(d.feature_bodies(cut)?, [original[0]]);
+        Ok(())
+    }
+
     #[test]
     fn combining_consumes_tools_and_retains_target_identity_across_replay() -> DesignResult<()> {
         let mut d = Design::new_parametric();

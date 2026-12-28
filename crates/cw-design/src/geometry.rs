@@ -1224,6 +1224,7 @@ impl DerivedSolids {
                 &|i| layer.sketches.get(&i).cloned(),
                 &|index, _| layer.paths.get(&index).cloned(),
                 &|index, _, _| layer.drills.get(&index).cloned(),
+                &mut BodyChanges::new(),
             );
             if let Some(indices) = &layer.selected {
                 bodies = bodies
@@ -1247,6 +1248,16 @@ pub(crate) struct DrillLocations {
 type DrillLookup<'a> = dyn Fn(u64, u64, &[usize]) -> Option<DrillLocations> + 'a;
 type PathLookup<'a> = dyn Fn(u64, &[(u64, usize)]) -> Option<Vec<PathSegment>> + 'a;
 
+/// Component-local slots in the order the kernel changed them.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum BodyChange {
+    Insert(usize),
+    Remove(usize),
+    Modify(usize),
+}
+
+pub(crate) type BodyChanges = std::collections::BTreeMap<u64, Vec<BodyChange>>;
+
 /// Builds the solid bodies of the live timeline. A feature whose geometry does not build
 /// (a profile that no longer exists, a solid operation the kernel refuses) is skipped.
 pub(crate) fn build_bodies<'a>(
@@ -1256,12 +1267,15 @@ pub(crate) fn build_bodies<'a>(
     sketch: &dyn Fn(u64) -> Option<(SketchPlane, Vec<SketchProfile>)>,
     path_inputs: &PathLookup<'_>,
     drill_inputs: &DrillLookup<'_>,
+    history: &mut BodyChanges,
 ) -> Vec<BRepBody> {
     let mut tools: Vec<(u64, Tool)> = Vec::new();
     for f in features {
+        let changes = history.entry(f.index).or_default();
         match f.geometry {
             FeatureGeometry::ImportedBody(_) => {
                 if let Some(body) = imported.get(&f.index) {
+                    changes.push(BodyChange::Insert(bodies.len()));
                     bodies.push(body.clone());
                 }
             }
@@ -1294,7 +1308,7 @@ pub(crate) fn build_bodies<'a>(
                         distance,
                     }),
                 };
-                apply_tool(&mut bodies, &tool);
+                apply_tool(&mut bodies, &tool, changes);
                 tools.push((f.index, tool));
             }
             FeatureGeometry::SketchHoles {
@@ -1318,7 +1332,7 @@ pub(crate) fn build_bodies<'a>(
                             .zip(role(&f.parameters, "CSAngle"))
                             .map(|(d, a)| DrillSeat::Conical(d, a))
                     });
-                if let Some(cutters) = locations.cut(
+                if let Some((cutters, edits)) = locations.cut(
                     &mut bodies,
                     *reverse,
                     diameter,
@@ -1333,6 +1347,7 @@ pub(crate) fn build_bodies<'a>(
                     angle,
                     seat,
                 ) {
+                    changes.extend(edits);
                     tools.extend(cutters.into_iter().map(|tool| (f.index, tool)));
                 }
             }
@@ -1347,7 +1362,7 @@ pub(crate) fn build_bodies<'a>(
                 let Some(tool) = make_drill(*point, *direction, diameter, depth, tip) else {
                     continue;
                 };
-                apply_tool(&mut bodies, &tool);
+                apply_tool(&mut bodies, &tool, changes);
                 tools.push((f.index, tool));
             }
             FeatureGeometry::Primitive {
@@ -1376,7 +1391,7 @@ pub(crate) fn build_bodies<'a>(
                         values,
                     }),
                 };
-                apply_tool(&mut bodies, &tool);
+                apply_tool(&mut bodies, &tool, changes);
                 tools.push((f.index, tool));
             }
             FeatureGeometry::EdgeBlend { chamfer, edges } => {
@@ -1402,7 +1417,7 @@ pub(crate) fn build_bodies<'a>(
                             chamfer: *chamfer,
                         }),
                     };
-                    apply_tool(&mut bodies, &tool);
+                    apply_tool(&mut bodies, &tool, changes);
                     tools.push((f.index, tool));
                 }
             }
@@ -1436,7 +1451,7 @@ pub(crate) fn build_bodies<'a>(
                     operation: *operation,
                     source: None,
                 };
-                apply_tool(&mut bodies, &tool);
+                apply_tool(&mut bodies, &tool, changes);
                 tools.push((f.index, tool));
             }
             FeatureGeometry::Loft {
@@ -1462,7 +1477,7 @@ pub(crate) fn build_bodies<'a>(
                     operation: *operation,
                     source: None,
                 };
-                apply_tool(&mut bodies, &tool);
+                apply_tool(&mut bodies, &tool, changes);
                 tools.push((f.index, tool));
             }
             FeatureGeometry::Revolve {
@@ -1504,7 +1519,7 @@ pub(crate) fn build_bodies<'a>(
                     operation: *operation,
                     source: None,
                 };
-                apply_tool(&mut bodies, &tool);
+                apply_tool(&mut bodies, &tool, changes);
                 tools.push((f.index, tool));
             }
             FeatureGeometry::Shell { body, open } => {
@@ -1518,7 +1533,10 @@ pub(crate) fn build_bodies<'a>(
                     && !out.is_empty()
                 {
                     let first = out.remove(0);
+                    changes.push(BodyChange::Modify(*body));
                     bodies[*body] = first;
+                    changes
+                        .extend((bodies.len()..bodies.len() + out.len()).map(BodyChange::Insert));
                     bodies.extend(out);
                 }
             }
@@ -1535,8 +1553,10 @@ pub(crate) fn build_bodies<'a>(
                         continue;
                     };
                     if *copy {
+                        changes.push(BodyChange::Insert(bodies.len()));
                         bodies.push(moved);
                     } else {
+                        changes.push(BodyChange::Modify(*b));
                         bodies[*b] = moved;
                     }
                 }
@@ -1554,6 +1574,7 @@ pub(crate) fn build_bodies<'a>(
                         .get(*b)
                         .and_then(|body| crate::feature_bridge::transformed(body, &m))
                     {
+                        changes.push(BodyChange::Modify(*b));
                         bodies[*b] = scaled;
                     }
                 }
@@ -1564,6 +1585,7 @@ pub(crate) fn build_bodies<'a>(
                 gone.dedup();
                 for b in gone.into_iter().rev() {
                     if b < bodies.len() {
+                        changes.push(BodyChange::Remove(b));
                         bodies.remove(b);
                     }
                 }
@@ -1632,6 +1654,8 @@ pub(crate) fn build_bodies<'a>(
                 if parts.len() < 2 {
                     continue;
                 }
+                changes.push(BodyChange::Modify(*body));
+                changes.push(BodyChange::Insert(*body + 1));
                 bodies.splice(*body..=*body, parts);
             }
             FeatureGeometry::Mirror {
@@ -1686,7 +1710,7 @@ pub(crate) fn build_bodies<'a>(
                         operation: source.operation,
                         source: Some(image),
                     };
-                    apply_tool(&mut bodies, &tool);
+                    apply_tool(&mut bodies, &tool, changes);
                     added.push(tool);
                 }
                 for tool in added {
@@ -1724,6 +1748,7 @@ pub(crate) fn build_bodies<'a>(
                 if !ok {
                     continue;
                 }
+                changes.push(BodyChange::Modify(*target));
                 bodies[*target] = result;
                 if !keep_tools {
                     let mut gone: Vec<usize> = with.clone();
@@ -1731,11 +1756,17 @@ pub(crate) fn build_bodies<'a>(
                     gone.dedup();
                     for t in gone.into_iter().rev() {
                         if t < bodies.len() {
+                            changes.push(BodyChange::Remove(t));
                             bodies.remove(t);
                         }
                     }
                 }
-                bodies.retain(|b| !b.faces().is_empty());
+                for slot in (0..bodies.len()).rev() {
+                    if bodies[slot].faces().is_empty() {
+                        changes.push(BodyChange::Remove(slot));
+                        bodies.remove(slot);
+                    }
+                }
             }
             FeatureGeometry::RectangularPattern {
                 features: inputs,
@@ -1805,7 +1836,7 @@ pub(crate) fn build_bodies<'a>(
                                     )
                                 }),
                             };
-                            apply_tool(&mut bodies, &tool);
+                            apply_tool(&mut bodies, &tool, changes);
                             added.push(tool);
                         }
                     }
@@ -1881,7 +1912,7 @@ pub(crate) fn build_bodies<'a>(
                                 s.mapped(&pt, &vc, false)
                             }),
                         };
-                        apply_tool(&mut bodies, &tool);
+                        apply_tool(&mut bodies, &tool, changes);
                         added.push(tool);
                     }
                 }
@@ -1905,10 +1936,11 @@ fn role(parameters: &[(String, f64)], role: &str) -> Option<f64> {
 
 /// Combines a tool with the bodies: a new body is added; join, cut and intersect act on
 /// every body whose box meets the tool's (a join that meets none adds the tool).
-fn apply_tool(bodies: &mut Vec<BRepBody>, tool: &Tool) {
+fn apply_tool(bodies: &mut Vec<BRepBody>, tool: &Tool, changes: &mut Vec<BodyChange>) {
     let manager = TemporaryBRepManager::get();
     let kind = match tool.operation {
         BodyOperation::NewBody => {
+            changes.push(BodyChange::Insert(bodies.len()));
             bodies.push(tool.body.clone());
             return;
         }
@@ -1921,6 +1953,7 @@ fn apply_tool(bodies: &mut Vec<BRepBody>, tool: &Tool) {
     while k < bodies.len() {
         if !boxes_meet(&bodies[k], &tool.body) {
             if tool.operation == BodyOperation::Intersect {
+                changes.push(BodyChange::Remove(k));
                 bodies.remove(k);
                 continue;
             }
@@ -1951,14 +1984,17 @@ fn apply_tool(bodies: &mut Vec<BRepBody>, tool: &Tool) {
         }
         if done {
             if target.faces().is_empty() {
+                changes.push(BodyChange::Remove(k));
                 bodies.remove(k);
                 continue;
             }
+            changes.push(BodyChange::Modify(k));
             bodies[k] = target;
         }
         k += 1;
     }
     if tool.operation == BodyOperation::Join && !touched {
+        changes.push(BodyChange::Insert(bodies.len()));
         bodies.push(tool.body.clone());
     }
     // Joined bodies that now overlap merge into one.
@@ -1975,7 +2011,9 @@ fn apply_tool(bodies: &mut Vec<BRepBody>, tool: &Tool) {
                         .is_ok()
                         && target.shells().len() == 1
                     {
+                        changes.push(BodyChange::Modify(i));
                         bodies[i] = target;
+                        changes.push(BodyChange::Remove(j));
                         bodies.remove(j);
                         continue;
                     }
@@ -2507,7 +2545,8 @@ impl DrillLocations {
         depth: Option<f64>,
         tip: f64,
         seat: Option<DrillSeat>,
-    ) -> Option<Vec<Tool>> {
+    ) -> Option<(Vec<Tool>, Vec<BodyChange>)> {
+        let mut edits = Vec::new();
         let mut staged = bodies.clone();
         let axis = self.normal.map(|c| if reverse { c } else { -c });
         let mut tools = Vec::with_capacity(self.centers.len());
@@ -2528,7 +2567,7 @@ impl DrillLocations {
                     return None;
                 }
                 let tool = make_drill(point, axis, outer, h, std::f64::consts::PI)?;
-                apply_drill(&mut staged, &tool, point, axis, outer)?;
+                apply_drill(&mut staged, &mut edits, &tool, point, axis, outer)?;
                 tools.push(tool);
             }
             let mut tool = make_drill(point, axis, diameter, length, angle)?;
@@ -2538,11 +2577,11 @@ impl DrillLocations {
                 };
                 *sink = Some((outer, included));
             }
-            apply_drill(&mut staged, &tool, point, axis, diameter)?;
+            apply_drill(&mut staged, &mut edits, &tool, point, axis, diameter)?;
             tools.push(tool);
         }
         *bodies = staged;
-        Some(tools)
+        Some((tools, edits))
     }
 
     pub(crate) fn can_cut(
@@ -2583,13 +2622,14 @@ fn finish_drill(body: &mut BRepBody, tool: &Tool) -> Option<()> {
 
 fn apply_drill(
     staged: &mut Vec<BRepBody>,
+    edits: &mut Vec<BodyChange>,
     tool: &Tool,
     point: [f64; 3],
     axis: [f64; 3],
     diameter: f64,
 ) -> Option<()> {
     let mut intersects = false;
-    for body in &mut *staged {
+    for (slot, body) in staged.iter_mut().enumerate() {
         // Entry clearance is outside the intended cutting interval.
         // A face normal pointing away must not shave the surface.
         if !boxes_meet(body, &tool.body)
@@ -2611,12 +2651,20 @@ fn apply_drill(
         } else {
             body.volume(1e-7).ok()?
         };
-        intersects |= exceeds(before - after, 1e-12 * before.abs().max(1.));
+        if exceeds(before - after, 1e-12 * before.abs().max(1.)) {
+            edits.push(BodyChange::Modify(slot));
+            intersects = true;
+        }
     }
     if !intersects {
         return None;
     }
-    staged.retain(|b| !b.faces().is_empty());
+    for slot in (0..staged.len()).rev() {
+        if staged[slot].faces().is_empty() {
+            edits.push(BodyChange::Remove(slot));
+            staged.remove(slot);
+        }
+    }
     Some(())
 }
 
