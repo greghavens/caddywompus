@@ -299,6 +299,10 @@ mod tests {
             d.set_design_type(DesignType::Direct)?;
             assert_eq!(d.component_bodies(root)?.len(), 1);
             assert_eq!(d.component_forms(root)?.count(), 0);
+            let working = d.create_working_model(root)?;
+            let parts = working.solid_bodies();
+            assert_eq!(parts.len(), 1);
+            assert!((parts[0].volume(1e-6).unwrap() - expected).abs() < 1e-5);
             let body = d.component_bodies(root)?[0];
             assert!((d.computed_brep(body).unwrap().volume(1e-6).unwrap() - expected).abs() < 1e-5);
             d.set_design_type(DesignType::Parametric)?;
@@ -308,6 +312,8 @@ mod tests {
             d.set_marker_position(0)?;
             assert!(d.solid_bodies().is_empty());
             d.set_marker_position(1)?;
+            let working = d.create_working_model(root)?;
+            assert_eq!(working.solid_bodies().len(), 1);
         }
         Ok(())
     }

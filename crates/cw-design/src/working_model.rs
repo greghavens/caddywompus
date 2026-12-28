@@ -203,6 +203,20 @@ impl Design {
             .get(&component)
             .cloned()
             .unwrap_or_default();
+        // A converted direct model has no source features to replay. Capture its
+        // base bodies before the local operations that consume their slots.
+        if let Some(base) = state.frozen_solids().remove(&component) {
+            let mut frozen = SolidLayer::default();
+            for (i, body) in base.iter().enumerate() {
+                let id = u64::try_from(i).map_err(|_| DesignError::bad_call("too many bodies"))?;
+                let data = cw_brep::bodies_to_bytes(std::slice::from_ref(body))
+                    .map_err(|e| DesignError::bad_call(e.to_string()))?;
+                frozen
+                    .features
+                    .push((id, FeatureGeometry::ImportedBody(data), Vec::new()));
+            }
+            solids.layers.insert(0, frozen);
+        }
         let mut layer = SolidLayer {
             selected: selected.map(<[usize]>::to_vec),
             ..SolidLayer::default()
