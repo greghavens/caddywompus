@@ -752,7 +752,7 @@ impl BodyPattern {
                 symmetric,
             } => {
                 let u = count("countU")?;
-                let v = count("countV")?;
+                let v = count("CountV")?;
                 if u * v > 10000 {
                     return None;
                 }
@@ -785,8 +785,8 @@ impl BodyPattern {
                             .collect(),
                     )
                 };
-                let row = offsets(0, u, "distanceU")?;
-                let column = offsets(1, v, "distanceV")?;
+                let row = offsets(0, u, "uSpaceDistance")?;
+                let column = offsets(1, v, "vSpaceDistance")?;
                 for y in column {
                     for x in &row {
                         let displacement = *x + y;
@@ -2139,12 +2139,17 @@ pub(crate) fn build_bodies<'a>(
                         .map(f64::round)
                         .filter(|c| *c >= 1.0 && *c <= 10_000.0)
                 };
-                let (Some(nu), Some(du)) = (count("countU"), role(&f.parameters, "distanceU"))
-                else {
+                let (Some(nu), Some(du)) = (
+                    count("countU"),
+                    role(&f.parameters, "uSpaceDistance")
+                        .or_else(|| role(&f.parameters, "distanceU")),
+                ) else {
                     continue;
                 };
-                let nv = count("countV").unwrap_or(1.0);
-                let dv = role(&f.parameters, "distanceV").unwrap_or(0.0);
+                let nv = count("CountV").or_else(|| count("countV")).unwrap_or(1.0);
+                let dv = role(&f.parameters, "vSpaceDistance")
+                    .or_else(|| role(&f.parameters, "distanceV"))
+                    .unwrap_or(0.0);
                 let unit = |v: [f64; 3]| {
                     let v = vec3(v);
                     let l = v.length();

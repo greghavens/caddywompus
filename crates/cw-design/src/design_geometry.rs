@@ -618,7 +618,7 @@ impl Design {
                 ),
                 BodyPattern::Rectangular { .. } => (
                     FeatureClass::RectangularPattern,
-                    &["countU", "countV", "distanceU", "distanceV"],
+                    &["countU", "CountV", "uSpaceDistance", "vSpaceDistance"],
                     &["", "", "cm", "cm"],
                 ),
                 BodyPattern::Reflection { .. } => (FeatureClass::Mirror, &[], &[]),
@@ -1752,7 +1752,7 @@ impl Design {
             }
             self.add_feature_with_geometry(
                 FeatureClass::RectangularPattern,
-                &["countU", "countV", "distanceU", "distanceV"],
+                &["countU", "CountV", "uSpaceDistance", "vSpaceDistance"],
                 &[quantity_one, quantity_two, distance_one, distance_two],
                 FeatureGeometry::RectangularPattern {
                     features: indexes,
