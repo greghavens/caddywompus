@@ -50,6 +50,7 @@ pub(super) fn property() -> MemberDef {
 }
 
 struct Request {
+    points: RefCell<Points>,
     kind: &'static str,
     picks: RefCell<Vec<ApiValue>>,
     edit: RefCell<EditFormInput>,
@@ -93,6 +94,7 @@ fn list(v: &ApiValue) -> BindingResult<Vec<ApiValue>> {
 }
 fn make(kind: &'static str, a: &[ApiValue]) -> BindingResult<ApiValue> {
     let mut r = Request {
+        points: RefCell::default(),
         kind,
         picks: RefCell::new(Vec::new()),
         edit: RefCell::default(),
@@ -195,6 +197,7 @@ fn command(o: &ObjRef, args: &[ApiValue]) -> BindingResult<ApiValue> {
                 input.faces = resolve_many(key, b, &picks)?;
                 ok(b.manager().subdivide(&input))
             }
+            INSERT_POINT => insert_points(key, b, &r.points.borrow()),
             INSERT_EDGE => {
                 let mut input = r.edge.borrow().clone();
                 input.edges = resolve_many(key, b, &picks)?;
@@ -285,6 +288,7 @@ fn manager() -> ClassDef {
     for (name, kind, output) in [
         ("editForm", EDIT, "bool"),
         ("subdivide", SUBDIVIDE, "bool"),
+        ("insertPoint", INSERT_POINT, "list"),
         ("insertEdge", INSERT_EDGE, "list"),
         ("addFace", FACE, "cw.fusion.TSplineFace"),
     ] {
@@ -491,6 +495,7 @@ macro_rules! split_count {
 pub(super) fn classes() -> Vec<ClassDef> {
     vec![
         manager(),
+        points(),
         edit(),
         class(
             SUBDIVIDE,
@@ -598,4 +603,136 @@ pub(super) fn classes() -> Vec<ClassDef> {
             ],
         ),
     ]
+}
+enum Location {
+    Vertex(ApiValue),
+    Fraction(ApiValue, f64),
+    Point(ApiValue, Point3),
+}
+#[derive(Default)]
+struct Points {
+    locations: Vec<Location>,
+    parallel: Option<ApiValue>,
+    mode: cw_tspline::FormInsertionMode,
+    is_object_snap: bool,
+    offset: f64,
+}
+fn insert_points(key: Reference, b: &mut TsplineBodies, points: &Points) -> DesignResult<ApiValue> {
+    let mut input = cw_tspline::FormInsertPointInput::new();
+    input.set_insertion_mode(points.mode);
+    input.is_object_snap = points.is_object_snap;
+    input.offset = points.offset;
+    for loc in &points.locations {
+        let result = match loc {
+            Location::Vertex(v) => {
+                let e = resolve(key, b, v)?;
+                input.add_vertex(&b.manager(), &e)
+            }
+            Location::Fraction(v, t) => {
+                let e = resolve(key, b, v)?;
+                input.add_edge_point_at_fraction(&b.manager(), &e, *t)
+            }
+            Location::Point(v, p) => {
+                let e = resolve(key, b, v)?;
+                input.add_edge_point(&b.manager(), &e, *p)
+            }
+        };
+        set_result(result)?;
+    }
+    if let Some(edge) = &points.parallel {
+        let e = resolve(key, b, edge)?;
+        set_result(input.set_parallel_edge(&b.manager(), &e))?;
+    }
+    let (created, err) = b.manager().insert_point(&input);
+    if let Some(e) = err {
+        return Err(convert(e));
+    }
+    wrap_all(key, b, created)
+}
+fn points() -> ClassDef {
+    let edge = || Param::new("edge", object("cw::fusion::TSplineEdge"));
+    class(
+        INSERT_POINT,
+        Some(BASE),
+        vec![
+            static_fn("create", vec![], "cw.fusion.FormInsertPointInput", |a| {
+                make(INSERT_POINT, a)
+            }),
+            prop_rw(
+                "parallelEdge",
+                "cw.fusion.TSplineEdge",
+                |o| {
+                    Ok(request(o)?
+                        .points
+                        .borrow()
+                        .parallel
+                        .clone()
+                        .unwrap_or(ApiValue::None))
+                },
+                object("cw::fusion::TSplineEdge"),
+                |o, v| {
+                    request(o)?.points.borrow_mut().parallel = Some(v);
+                    Ok(())
+                },
+            ),
+            prop_rw(
+                "insertionMode",
+                "int",
+                |o| Ok(ApiValue::Int(request(o)?.points.borrow().mode.raw().into())),
+                ParamType::Int,
+                |o, v| {
+                    request(o)?.points.borrow_mut().mode =
+                        cw_tspline::FormInsertionMode::try_from_raw(to_i32(&v))
+                            .ok_or_else(error)?;
+                    Ok(())
+                },
+            ),
+            boolean!(points, "isObjectSnap", is_object_snap),
+            number!(points, "offset", offset),
+            method(
+                "addVertex",
+                vec![Param::new("vertex", object("cw::fusion::TSplineVertex"))],
+                "bool",
+                |o, a| {
+                    request(o)?
+                        .points
+                        .borrow_mut()
+                        .locations
+                        .push(Location::Vertex(a[0].clone()));
+                    Ok(ApiValue::Bool(true))
+                },
+            ),
+            method(
+                "addEdgePointAtFraction",
+                vec![edge(), Param::new("parameterFraction", ParamType::Float)],
+                "bool",
+                |o, a| {
+                    let t = a[1].as_float();
+                    if !(1e-6..0.999999).contains(&t) || t <= 1e-6 {
+                        return Err(error());
+                    }
+                    request(o)?
+                        .points
+                        .borrow_mut()
+                        .locations
+                        .push(Location::Fraction(a[0].clone(), t));
+                    Ok(ApiValue::Bool(true))
+                },
+            ),
+            method(
+                "addEdgePoint",
+                vec![edge(), Param::new("pointOnEdge", object(Point3::CLASS))],
+                "bool",
+                |o, a| {
+                    let p = arg::<Point3>(&a[1])?;
+                    request(o)?
+                        .points
+                        .borrow_mut()
+                        .locations
+                        .push(Location::Point(a[0].clone(), p));
+                    Ok(ApiValue::Bool(true))
+                },
+            ),
+        ],
+    )
 }

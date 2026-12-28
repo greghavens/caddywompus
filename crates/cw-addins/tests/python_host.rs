@@ -649,10 +649,35 @@ assert corner.move(V(-1,0,0))
 for i in range(net.edges.count):
     net.edges.item(i).isCreased=True
 assert edge.isCreased
+manager=form.tSplineManager
+assert manager.parent==form and manager.hasConsistentOrientation([face])
+matrix=cw.core.Matrix3D.create()
+matrix.translation=V(0,0,1)
+op=cw.fusion.EditFormInput.create([corner],matrix)
+assert op.entities[0]==corner and not op.isExtrude and not op.isSoftModification
+assert op.setSoftModificationDistance(0.5) and op.isSoftModification
+op.isSoftModification=False
+z=corner.geometry.z
+assert manager.editForm(op) and abs(corner.geometry.z-z-1)<1e-6
+matrix.translation=V(0,0,-1)
+op.transform=matrix
+assert manager.editForm(op) and abs(corner.geometry.z-z)<1e-6
 assert form.finishEdit()
 assert net.bRepBody==form.bodies.item(0) and abs(net.bRepBody.volume-24)<1e-6
 assert form.startEdit()
 assert net.move(V(2,0,0)) and form.finishEdit()
+scratch=forms.add()
+assert scratch.startEdit()
+m=scratch.tSplineManager
+corners=[P(0,0,0),P(2,0,0),P(2,2,0),P(0,2,0)]
+fc=m.addFace(cw.fusion.FormAddFaceInput.create(corners))
+assert fc.sideCount==4 and fc.parentBody==scratch.tSplineBodies.item(0)
+q=cw.fusion.FormSubdivideInput.create([fc],2,2)
+assert q.widthFaceCount==2 and q.faces[0]==fc
+q.lengthFaceCount=3
+assert m.subdivide(q)
+assert scratch.tSplineBodies.item(0).faces.count==6
+assert scratch.finishEdit()
 assert abs(corner.geometry.x-x-2)<1e-6
 design.activateRootComponent()
 REC['app_repr'] = repr(app)
@@ -755,7 +780,7 @@ def stop(context):
         let bytes = cw_design::document::export_f3d_bytes(d).unwrap();
         let loaded = cw_design::document::import_f3d_bytes(&bytes).unwrap();
         let bodies = loaded.solid_bodies();
-        assert_eq!(bodies.len(), 16);
+        assert_eq!(bodies.len(), 17);
         assert!((bodies[15].volume(1e-7).unwrap() - 24.).abs() < 1e-5);
         assert!((bodies[13].volume(1e-7).unwrap() - 62.).abs() < 1e-5);
         assert!((bodies[14].volume(1e-7).unwrap() - 60. - std::f64::consts::PI).abs() < 1e-5);
