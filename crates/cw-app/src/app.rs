@@ -396,7 +396,7 @@ impl Application {
                 && !self.documents.iter().any(|d| d.path() == Some(path))
                 && let Ok(mut on_file) = cw_design::Document::open(path)
             {
-                std::mem::swap(on_file.design_mut(), doc.design_mut());
+                on_file.restore_contents(doc);
                 doc = on_file;
             }
             let reopened = doc.path().is_some();

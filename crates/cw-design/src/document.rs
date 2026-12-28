@@ -326,6 +326,14 @@ impl Document {
         &self.design
     }
 
+    /// Restore the live products of a recovered revision. Keep this file's
+    /// lock and last saved revision so the next save appends to its history.
+    pub fn restore_contents(&mut self, recovered: Self) {
+        self.design = recovered.design;
+        self.manufacturing = recovered.manufacturing;
+        self.simulation = recovered.simulation;
+    }
+
     /// The design, for editing.
     pub const fn design_mut(&mut self) -> &mut Design {
         &mut self.design

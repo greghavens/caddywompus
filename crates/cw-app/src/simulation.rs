@@ -1669,6 +1669,67 @@ mod tests {
         assert!(study_of(s).unwrap().mesh_db().fields().is_empty());
     }
     #[test]
+    fn recovery_appends_cam_and_study_edits_to_the_original_file() {
+        use cw_cam::enums::OperationTypes;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("part.c3d");
+        let mut app = crate::app::Application::start(None);
+        let doc = app.documents.active_mut().unwrap();
+        let id = doc.id();
+        doc.design_mut()
+            .add_primitive(
+                PrimitiveShape::Box,
+                SketchPlane::XY,
+                &["2 cm", "1 cm", "1 cm"],
+                3,
+            )
+            .unwrap();
+        app.save_as(id, &path, "blank").unwrap();
+        let doc = app.documents.active_mut().unwrap();
+        let (cam, _) = doc.manufacturing().unwrap();
+        let input = cam.create_setup_input(OperationTypes::MillingOperation);
+        let setup = cam.add_setup(input).unwrap();
+        doc.edit_simulations(|s, _| {
+            s.add_design_study(StudyTypes::LinearStaticStressStudyType)?;
+            Ok(())
+        })
+        .unwrap();
+        let archive = cw_design::document::export_product_bytes(
+            doc.design(),
+            doc.manufacturing_data().unwrap().as_deref(),
+            doc.simulation_data().unwrap().as_deref(),
+        )
+        .unwrap();
+        let entry = crate::recovery::RecoveryEntry {
+            file: temp.path().join("backup.f3d"),
+            name: "part".into(),
+            original: Some(path.clone()),
+            saved: std::time::SystemTime::now(),
+        };
+        std::fs::write(&entry.file, archive).unwrap();
+        drop(app);
+
+        let mut reopened = crate::app::Application::start(None);
+        let id = reopened.recover(&entry).unwrap();
+        let doc = reopened.documents.get_mut(id).unwrap();
+        assert_eq!(doc.path(), Some(path.as_path()));
+        assert!(doc.is_modified());
+        assert_eq!(doc.manufacturing().unwrap().0.setups(), [setup]);
+        assert_eq!(doc.simulations().unwrap().active_index(), Some(0));
+        reopened.documents.save(id, "recovered").unwrap();
+        drop(reopened);
+
+        let restored = Document::open(&path).unwrap();
+        assert_eq!(restored.versions().unwrap().len(), 2);
+        assert!(restored.manufacturing_data().is_some());
+        assert!(restored.simulation_data().is_some());
+        drop(restored);
+        let original = Document::open_version(&path, 1).unwrap();
+        assert!(original.manufacturing_data().is_none());
+        assert!(original.simulation_data().is_none());
+    }
+
+    #[test]
     fn studies_follow_document_revisions_and_recovery_archives() {
         let temp = tempfile::tempdir().unwrap();
         let mut design = Design::new_parametric();
