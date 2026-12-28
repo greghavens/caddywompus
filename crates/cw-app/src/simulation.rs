@@ -1794,13 +1794,24 @@ mod tests {
             doc.design_mut().undo().unwrap();
             assert!(doc.simulations().unwrap().study_by_id(key).is_some());
             drop(docs);
-            let reopened = Document::open(&path).unwrap();
+            let mut session = Documents::new();
+            session.open(&path).unwrap();
+            let reopened = session.active_mut().unwrap();
             assert_eq!(reopened.design().solid_bodies().len(), 2);
-            assert_eq!(reopened.simulation_data(), Some(expected.as_slice()));
-            drop(reopened);
+            assert_eq!(
+                reopened.simulation_data().unwrap().as_deref(),
+                Some(expected.as_slice())
+            );
+            assert!(reopened.simulations().is_err());
+            assert!(reopened.simulation.studies.revision.is_none());
+            assert!(reopened.simulation.studies.tables.is_empty());
+            drop(session);
             let prior = Document::open_version(&path, 1).unwrap();
             assert_eq!(prior.design().solid_bodies().len(), 1);
             assert_eq!(prior.simulation_data() != Some(expected.as_slice()), edited);
+            let mut original = Product::default();
+            original.refresh(&prior).unwrap();
+            assert!(original.studies.state.unwrap().study_by_id(key).is_some());
         }
     }
 
