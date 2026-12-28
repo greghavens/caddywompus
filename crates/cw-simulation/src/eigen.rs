@@ -420,6 +420,28 @@ pub struct BucklingResult {
     pub shapes: Vec<Vec<[f64; 3]>>,
 }
 
+/// With tensile or zero principal stresses at every integration point,
+/// each weighted gradient product in the geometric stiffness is positive
+/// semidefinite. Its negative has no positive buckling eigenvalue.
+/// Normal stress signs alone are insufficient in the presence of shear.
+fn tensile_stress(s: &[f64; 6]) -> bool {
+    if !s.iter().all(|v| v.is_finite()) || s[..3].iter().any(|&v| v < 0.) {
+        return false;
+    }
+    if s[3..].iter().all(|&v| v == 0.) {
+        return true;
+    }
+    // Test all principal minors, scaling before taking products.
+    let scale = s.iter().map(|v| v.abs()).fold(0.0, f64::max);
+    let [xx, yy, zz, xy, yz, zx] = s.map(|v| v / scale);
+    let minors = [xx * yy - xy * xy, yy * zz - yz * yz, zz * xx - zx * zx];
+    if minors.iter().any(|&v| v < 0.) {
+        return false;
+    }
+    let det = xx * minors[1] + xy * (yz * zx - xy * zz) + zx * (xy * yz - zx * yy);
+    det >= 0.
+}
+
 /// The lowest `count` positive buckling load multipliers of the static
 /// stress state `stress` (per element: one stress per integration point, or
 /// one for the whole element; see [`crate::fem::StaticResult::point_stress`])
@@ -444,20 +466,25 @@ pub fn solve_buckling(
     let k_rows = assembly.rows;
     let system = ConstrainedSystem::new(k_rows.clone(), case, mesh.nodes.len());
     let prescribed = |i: usize| system.is_prescribed(i);
-    let g_rows = geometric_rows(mesh, stress, &prescribed)?;
     let active = (0..ndof).filter(|&i| !prescribed(i)).count();
     let count = count.min(active);
-    if count == 0 {
+    let free = |i: usize| !system.is_prescribed(i);
+    if count == 0 || stress.iter().flatten().all(tensile_stress) {
+        // Check that the constrained elastic system still admits a solve.
+        // Do not iterate toward a near-zero, non-positive Ritz value.
+        if count != 0 {
+            system.solve(&start_block(ndof, 1, &free)[0], true)?;
+        }
         return Ok(BucklingResult {
             load_factors: Vec::new(),
             shapes: Vec::new(),
         });
     }
+    let g_rows = geometric_rows(mesh, stress, &prescribed)?;
     let q = block_size(count, active);
     let solve = |b: &[f64]| system.solve(b, true).map(|r| r.0);
     let apply_a = |x: &[f64]| mul_rows(&k_rows, x);
     let apply_b = |x: &[f64]| mul_rows(&g_rows, x).iter().map(|v| -v).collect();
-    let free = |i: usize| !system.is_prescribed(i);
     let (mu, vectors) = lanczos(
         count,
         start_block(ndof, q, &free),
@@ -508,6 +535,18 @@ mod tests {
         }
         let trace: f64 = values.iter().sum();
         assert!((trace - 8.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn positive_normal_stress_does_not_hide_a_compressive_shear_mode() {
+        for unit in [1e-150, 1., 1e150] {
+            let scaled = |s: [f64; 6]| s.map(|x| x * unit);
+            assert!(tensile_stress(&scaled([1., 1., 1., 1., 1., 1.])));
+            assert!(!tensile_stress(&scaled([1., 1., 1., 1.01, 0., 0.])));
+            // All 2x2 principal minors are positive, yet the determinant is negative.
+            assert!(!tensile_stress(&scaled([1., 1., 1., -0.6, -0.6, -0.6])));
+            assert!(!tensile_stress(&scaled([1., 1., -1e-12, 0., 0., 0.])));
+        }
     }
 
     #[test]
