@@ -59,6 +59,20 @@ pub(crate) fn mark_ends(center: Point2, radius: f64, extension: f64) -> Option<[
     ])
 }
 
+/// The centre and radius a center mark on a curve takes: an arc's or circle's own, or for
+/// an arc-like spline its centre and the distance from there to its start.
+fn mark_circle(geometry: &ViewGeometry) -> Option<(Point2, f64)> {
+    let center = match geometry {
+        ViewGeometry::Spline { center, .. } => *center,
+        g => g.center(),
+    }?;
+    let radius = geometry
+        .radius()
+        .or_else(|| geometry.start_point().map(|p| p.distance_to(center)))
+        .unwrap_or(0.0);
+    Some((center, radius))
+}
+
 impl Drawing {
     /// Where a center mark on `curve` is drawn (its centre, break-mapped) and its radius, for
     /// the first center mark on that curve.
@@ -191,16 +205,7 @@ impl Drawing {
         ) {
             return Err(circular());
         }
-        let center = match &record.geometry {
-            ViewGeometry::Spline { center, .. } => *center,
-            g => g.center(),
-        }
-        .ok_or_else(circular)?;
-        let radius = record
-            .geometry
-            .radius()
-            .or_else(|| record.geometry.start_point().map(|p| p.distance_to(center)))
-            .unwrap_or(0.0);
+        let (center, radius) = mark_circle(&record.geometry).ok_or_else(circular)?;
         self.sheet(sheet)?;
         if self.view_sheet(curve.view)? != sheet {
             return Err(circular());
@@ -282,8 +287,8 @@ impl Drawing {
             .curves
             .iter()
             .filter_map(|c| {
-                let center = c.geometry.center()?;
-                Some((c.handle, center, c.geometry.radius().unwrap_or(0.0)))
+                let (center, radius) = mark_circle(&c.geometry)?;
+                Some((c.handle, center, radius))
             })
             .collect();
         let ids: Vec<EntityId> = keep.iter().map(|_| EntityId(self.next())).collect();
@@ -457,6 +462,54 @@ mod tests {
         let mut back = Drawing::from_bytes(&bytes).unwrap().0;
         assert!(back.set_view_scale_from_editor(v, 0.5, None).unwrap());
         check(&back);
+    }
+
+    #[test]
+    fn a_hand_placed_mark_on_an_arc_like_spline_keeps_its_radius_when_drawn_again() {
+        let (mut d, v) = drawing_with_cylinder();
+        let sheet = d.active_sheet();
+        let circle = *d
+            .view_curves(v)
+            .unwrap()
+            .iter()
+            .find(|c| d.curve_type(**c).unwrap() == ViewCurveTypes::Circle)
+            .unwrap();
+        // the same circle as an arc-like spline through four of its points
+        let center = Point2::new(30.0, 40.0);
+        let spline = |r: f64| ViewGeometry::Spline {
+            points: (0..4)
+                .map(|i| {
+                    let a = f64::from(i) * std::f64::consts::FRAC_PI_2;
+                    Point2::new(center.x + r * a.cos(), center.y + r * a.sin())
+                })
+                .collect(),
+            center: Some(center),
+        };
+        let set = |d: &mut Drawing, g: ViewGeometry| {
+            d.view_mut(v)
+                .unwrap()
+                .curves
+                .iter_mut()
+                .find(|c| c.handle == circle.handle)
+                .unwrap()
+                .geometry = g;
+        };
+        set(&mut d, spline(2.5));
+        let m = d.add_center_mark(sheet, circle).unwrap();
+        // drawn again at twice the size
+        set(&mut d, spline(5.0));
+        d.refresh_automatic_center_marks(v).unwrap();
+        let mark = d
+            .sheet(sheet)
+            .unwrap()
+            .content
+            .center_marks
+            .iter()
+            .find(|x| x.id == m)
+            .cloned()
+            .unwrap();
+        assert!(mark.center.distance_to(center) < 1e-12);
+        assert!((mark.radius - 5.0).abs() < 1e-12);
     }
 
     #[test]
