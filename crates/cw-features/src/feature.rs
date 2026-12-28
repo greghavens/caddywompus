@@ -130,6 +130,8 @@ pub enum FeatureClass {
     Rest,
     /// A raised rim or recessed mating groove.
     Lip,
+    /// A cantilever, clip or receiver in a plastic housing.
+    SnapFit,
 }
 
 impl FeatureClass {
@@ -208,11 +210,12 @@ impl FeatureClass {
             Self::Boss => 65,
             Self::Rest => 66,
             Self::Lip => 67,
+            Self::SnapFit => 68,
         }
     }
 
     /// The number of classes (the size of the per-class counter array).
-    pub const COUNT: usize = 68;
+    pub const COUNT: usize = 69;
 
     /// The `classType()` string: exactly `cw::fusion::` followed by the class name
     /// (§1.10, U-GEN6 resolved).
@@ -287,6 +290,7 @@ impl FeatureClass {
             Self::Boss => "cw::fusion::BossFeature",
             Self::Rest => "cw::fusion::RestFeature",
             Self::Lip => "cw::fusion::LipFeature",
+            Self::SnapFit => "cw::fusion::SnapFitFeature",
         }
     }
 
@@ -397,6 +401,7 @@ impl FeatureClass {
             Self::Boss => "FeatureBoss",
             Self::Rest => "FeatureRest",
             Self::Lip => "FeatureLip",
+            Self::SnapFit => "FeatureSnapFit",
         }
     }
 
@@ -475,6 +480,7 @@ impl FeatureClass {
             Self::Boss => "Boss",
             Self::Rest => "Rest",
             Self::Lip => "Lip",
+            Self::SnapFit => "SnapFit",
         }
     }
 
@@ -975,7 +981,7 @@ mod tests {
         assert!(FeatureClass::Shell.is_proxyable());
         // The table covers every modelled class: the eight exceptions are the
         // only non-proxyable classes among the modelled variants (dense
-        // indices 0..=67).
+        // indices 0..=68).
         assert_eq!(FeatureClass::Derive.index(), 22);
         assert_eq!(FeatureClass::Sweep.index(), 23);
         assert_eq!(FeatureClass::Pipe.index(), 24);
@@ -998,7 +1004,8 @@ mod tests {
         assert_eq!(FeatureClass::Boss.index(), 65);
         assert_eq!(FeatureClass::Rest.index(), 66);
         assert_eq!(FeatureClass::Lip.index(), 67);
-        assert_eq!(FeatureClass::COUNT, 68);
+        assert_eq!(FeatureClass::SnapFit.index(), 68);
+        assert_eq!(FeatureClass::COUNT, 69);
     }
 
     #[test]

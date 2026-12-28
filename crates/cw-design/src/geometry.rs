@@ -1234,6 +1234,19 @@ pub enum FeatureGeometry {
         /// Reverse the pull direction.
         reverse: bool,
     },
+    /// Locate snaps by sketch points in part coordinates.
+    SnapFit {
+        /// Local participant slot.
+        body: usize,
+        /// Live sketch owning the positions.
+        sketch: u64,
+        /// Point ids, in pick order.
+        points: Vec<usize>,
+        /// Cross section and boolean operation.
+        style: crate::plastics::SnapStyle,
+        /// Flip the beam axis.
+        reverse: bool,
+    },
 }
 
 impl FeatureGeometry {
@@ -1273,6 +1286,7 @@ impl FeatureGeometry {
             Self::Lip { path, .. } => path.iter().map(|i| i.0).collect(),
             Self::Rest { sketch, .. }
             | Self::ScaleAtPoint { sketch, .. }
+            | Self::SnapFit { sketch, .. }
             | Self::Boss { sketch, .. }
             | Self::SketchHoles { sketch, .. } => [*sketch].into_iter().collect(),
             Self::Revolve { sketch, line, .. } => {
@@ -2023,6 +2037,21 @@ pub(crate) fn build_bodies<'a>(
                         crate::plastics::bosses(&positions, *reverse, &f.parameters, &mut bodies)
                 {
                     changes.extend(ids.into_iter().map(BodyChange::Modify));
+                }
+            }
+            FeatureGeometry::SnapFit {
+                body,
+                sketch,
+                points,
+                style,
+                reverse,
+            } => {
+                if let Some(locations) = drill_inputs(f.index, *sketch, points)
+                    && let Some(stock) = bodies.get(*body)
+                    && let Some(shape) = style.form(stock, &locations, *reverse, &f.parameters)
+                {
+                    bodies[*body] = shape;
+                    changes.push(BodyChange::Modify(*body));
                 }
             }
             FeatureGeometry::Rest {

@@ -1925,7 +1925,8 @@ impl Design {
                     std::iter::once(target).chain(tools).map(get).collect()
                 }
                 Some(
-                    FeatureGeometry::Rest { body, .. }
+                    FeatureGeometry::SnapFit { body, .. }
+                    | FeatureGeometry::Rest { body, .. }
                     | FeatureGeometry::Lip { body, .. }
                     | FeatureGeometry::SplitBody { body, .. }
                     | FeatureGeometry::SolidShell { body, .. }

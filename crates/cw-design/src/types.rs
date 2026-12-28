@@ -609,6 +609,7 @@ pub(crate) const FEATURE_CLASSES: [FeatureClass; FeatureClass::COUNT] = [
     FeatureClass::Boss,
     FeatureClass::Rest,
     FeatureClass::Lip,
+    FeatureClass::SnapFit,
 ];
 
 /// The class persisted under `index`, when the index names one.

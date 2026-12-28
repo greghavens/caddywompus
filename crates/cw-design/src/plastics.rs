@@ -251,22 +251,10 @@ impl Design {
         api(|| {
             self.timeline_check()?;
             let sketch = self.section_sketch(owner)?;
-            if points.is_empty()
-                || points
-                    .iter()
-                    .collect::<std::collections::BTreeSet<_>>()
-                    .len()
-                    != points.len()
-                || sides.iter().all(Option::is_none)
-            {
-                return Err(DesignError::bad_call(
-                    "select distinct boss locations and a side",
-                ));
+            let locations = self.plastic_points(sketch, points)?;
+            if sides.iter().all(Option::is_none) {
+                return Err(DesignError::bad_call("select at least one boss side"));
             }
-            let locations = self
-                .state
-                .drill_locations(sketch, points)
-                .ok_or_else(|| DesignError::bad_call("missing boss position"))?;
             let mut roles = vec!["BossOffset"];
             let mut expressions = vec![offset];
             for (i, side) in sides.into_iter().enumerate() {
@@ -410,6 +398,24 @@ pub(crate) fn rim(
     lip.apply(body, &points, pull).ok()
 }
 impl Design {
+    fn plastic_points(&self, sketch: u64, points: &[usize]) -> DesignResult<DrillLocations> {
+        if points.is_empty()
+            || points
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                != points.len()
+        {
+            return Err(DesignError::bad_call(
+                "select distinct positions in one sketch",
+            ));
+        }
+        let locations = self
+            .state
+            .drill_locations(sketch, points)
+            .ok_or_else(|| DesignError::bad_call("missing sketch point"))?;
+        Ok(locations)
+    }
     fn plastic_target(&self, body: usize) -> DesignResult<usize> {
         let slot = self.local_body(body)?;
         if self.solid_body_components()[body] != self.active_component() {
@@ -556,6 +562,234 @@ impl Design {
     }
 }
 
+/// Beam, windowed clip, catch or a matching clearance cut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SnapStyle {
+    /// Cantilever beam with a ramp and retaining face.
+    Cantilever,
+    /// Windowed beam.
+    Clip,
+    /// Hook with optional centre reinforcement.
+    Catch,
+    /// Receiver in a wall perpendicular to the beam.
+    Across,
+    /// Receiver in a wall parallel to the beam.
+    Along,
+}
+impl SnapStyle {
+    /// The parameter roles of this feature, in input order. Rotation is
+    /// measured from sketch X about the selected pull axis.
+    #[must_use]
+    pub const fn roles(self) -> &'static [&'static str] {
+        match self {
+            Self::Cantilever => &[
+                "SnapRotation",
+                "BeamLength",
+                "WallWidth",
+                "TipWidth",
+                "WallThickness",
+                "TipThickness",
+                "HookLength",
+                "HookDepth",
+                "HookTip",
+                "RetentionAngle",
+                "InsertionAngle",
+            ],
+            Self::Clip => &[
+                "SnapRotation",
+                "ClipLength",
+                "ClipWidth",
+                "WallThickness",
+                "TopThickness",
+                "WindowLength",
+                "SideRail",
+                "TopRail",
+            ],
+            Self::Catch => &[
+                "SnapRotation",
+                "CatchDepth",
+                "CatchTip",
+                "CatchAngle",
+                "CatchWidth",
+                "RibThickness",
+            ],
+            Self::Across => &[
+                "SnapRotation",
+                "GrooveLength",
+                "GrooveWidth",
+                "HookClearance",
+                "RampSize",
+                "RampAngle",
+                "HookDepth",
+            ],
+            Self::Along => &[
+                "SnapRotation",
+                "BeamLength",
+                "TipThickness",
+                "HookLength",
+                "HookDepth",
+                "GrooveDepth",
+                "GrooveWidth",
+                "BackClearance",
+                "LengthClearance",
+            ],
+        }
+    }
+
+    fn tool(
+        self,
+        frame: cw_features::snap_fit::SnapFrame,
+        p: &[(String, f64)],
+    ) -> Option<cw_brep::BRepBody> {
+        use cw_features::snap_fit::{Beam, Catch, Clip, Hook, ParallelGroove, PerpendicularGroove};
+        let get = |name: &str| p.iter().find(|(r, _)| r == name).map(|(_, v)| *v);
+        match self {
+            Self::Cantilever => {
+                let beam = Beam {
+                    length: get("BeamLength")?,
+                    wall_width: get("WallWidth")?,
+                    end_width: get("TipWidth")?,
+                    wall_thickness: get("WallThickness")?,
+                    end_thickness: get("TipThickness")?,
+                };
+                let hook = Hook {
+                    length: get("HookLength")?,
+                    undercut: get("HookDepth")?,
+                    tip: get("HookTip")?,
+                    retention_angle: get("RetentionAngle")?,
+                    insertion_angle: get("InsertionAngle")?,
+                };
+                beam.tool(frame, hook)
+            }
+            Self::Clip => Clip {
+                length: get("ClipLength")?,
+                width: get("ClipWidth")?,
+                wall_thickness: get("WallThickness")?,
+                top_thickness: get("TopThickness")?,
+                window_length: get("WindowLength")?,
+                side_rail: get("SideRail")?,
+                top_rail: get("TopRail")?,
+            }
+            .tool(frame),
+            Self::Catch => {
+                let rib = get("RibThickness")?;
+                Catch {
+                    depth: get("CatchDepth")?,
+                    tip: get("CatchTip")?,
+                    angle: get("CatchAngle")?,
+                    width: get("CatchWidth")?,
+                    rib_thickness: (rib != 0.).then_some(rib),
+                }
+                .tool(frame)
+            }
+            Self::Across => PerpendicularGroove {
+                length: get("GrooveLength")?,
+                width: get("GrooveWidth")?,
+                hook_clearance: get("HookClearance")?,
+                ramp_size: get("RampSize")?,
+                ramp_angle: get("RampAngle")?,
+            }
+            .tool(frame, get("HookDepth")?),
+            Self::Along => {
+                let tip = get("TipThickness")?;
+                let slot = ParallelGroove {
+                    depth: get("GrooveDepth")?,
+                    width: get("GrooveWidth")?,
+                    back_clearance: get("BackClearance")?,
+                    length_clearance: get("LengthClearance")?,
+                };
+                let beam = Beam {
+                    length: get("BeamLength")?,
+                    wall_width: slot.width,
+                    end_width: slot.width,
+                    wall_thickness: tip,
+                    end_thickness: tip,
+                };
+                let hook = Hook {
+                    length: get("HookLength")?,
+                    undercut: get("HookDepth")?,
+                    tip: 0.,
+                    retention_angle: 0.,
+                    insertion_angle: 0.,
+                };
+                slot.tool(frame, beam, hook)
+            }
+        }
+        .ok()
+    }
+    pub(crate) fn form(
+        self,
+        stock: &cw_brep::BRepBody,
+        sites: &DrillLocations,
+        reverse: bool,
+        parameters: &[(String, f64)],
+    ) -> Option<cw_brep::BRepBody> {
+        use cw_features::snap_fit::{SnapFrame, apply};
+        let mut normal = Vector3::from(sites.normal);
+        if reverse {
+            normal = -normal;
+        }
+        let reference = Vector3::from(sites.x_axis);
+        let (sin, cos) = parameters
+            .iter()
+            .find(|(r, _)| r == "SnapRotation")?
+            .1
+            .sin_cos();
+        let hook = reference * cos + normal.cross(reference) * sin;
+        let cut = matches!(self, Self::Along | Self::Across);
+        let mut current = stock.clone();
+        for p in &sites.centers {
+            let frame = SnapFrame::new(Point3::from(*p), normal, hook).ok()?;
+            let tool = self.tool(frame, parameters)?;
+            current = apply(&current, &tool, cut).ok()?;
+        }
+        Some(current)
+    }
+}
+
+impl Design {
+    /// Place a group of snaps on a participant at live sketch points. Supply
+    /// one dimensional expression for each entry of [`SnapStyle::roles`].
+    ///
+    /// # Errors
+    /// Missing, repeated or invalid positions and tools that miss the stock.
+    pub fn add_snap_fit(
+        &mut self,
+        target: usize,
+        owner: EntryKey,
+        points: &[usize],
+        style: SnapStyle,
+        reverse: bool,
+        expressions: &[&str],
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            let sketch = self.section_sketch(owner)?;
+            let body = self.plastic_target(target)?;
+            let roles = style.roles();
+            if expressions.len() != roles.len() {
+                return Err(DesignError::bad_call("incomplete snap fit dimensions"));
+            }
+            let locations = self.plastic_points(sketch, points)?;
+            let params = self.plastic_values(roles, expressions)?;
+            style
+                .form(&self.solid_bodies()[target], &locations, reverse, &params)
+                .ok_or_else(|| DesignError::bad_call("invalid snap fit or participant"))?;
+            self.add_feature_with_geometry(
+                FeatureClass::SnapFit,
+                roles,
+                expressions,
+                FeatureGeometry::SnapFit {
+                    body,
+                    sketch,
+                    points: points.to_owned(),
+                    style,
+                    reverse,
+                },
+            )
+        })
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -574,6 +808,79 @@ mod tests {
         d.solid_bodies()[slot].volume(1e-7).unwrap()
     }
 
+    #[test]
+    fn rotated_multiple_cantilevers_have_one_history_step_and_one_participant() -> DesignResult<()>
+    {
+        let mut d = Design::new_parametric();
+        plate(&mut d, -1.)?;
+        let sk = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        let a = d.add_sketch_point(sk, [-2., 0., 0.])?;
+        let b = d.add_sketch_point(sk, [2., 0., 0.])?;
+        let miss = d.add_sketch_point(sk, [8., 0., 0.])?;
+        let dims = [
+            "90 deg", "30 mm", "1 cm", "1 cm", "5 mm", "3 mm", "6 mm", "2 mm", "2 mm", "90 deg",
+            "45 deg",
+        ];
+        let mark = d.timeline_count()?;
+        for ids in [[a, miss], [a, a]] {
+            assert!(
+                d.add_snap_fit(0, sk, &ids, SnapStyle::Cantilever, false, &dims)
+                    .is_err()
+            );
+        }
+        assert_eq!(mark, d.timeline_count()?);
+        let key = d.add_snap_fit(0, sk, &[a, b], SnapStyle::Cantilever, false, &dims)?;
+        assert_eq!(d.feature_input_bodies(key)?, [d.solid_body_keys()[&0]]);
+        assert!((volume(&d, 0) - 62.84).abs() < 1e-6);
+        d.set_parameter_expression(d.entry_parameters(key)[1], "4 cm")?;
+        let restored = import_f3d_bytes(&export_f3d_bytes(&d)?)?;
+        assert!((volume(&restored, 0) - 63.64).abs() < 1e-6);
+        d.undo()?;
+        assert!((volume(&d, 0) - 62.84).abs() < 1e-6);
+        d.undo()?;
+        assert!((volume(&d, 0) - 60.).abs() < 1e-6);
+        Ok(())
+    }
+
+    #[test]
+    fn windows_catches_and_receivers_modify_only_the_selected_body() -> DesignResult<()> {
+        let mut d = Design::new_parametric();
+        plate(&mut d, 4.)?;
+        plate(&mut d, -1.)?;
+        let sk = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        let p = d.add_sketch_point(sk, [0.; 3])?;
+        for (style, values, increment) in [
+            (
+                SnapStyle::Clip,
+                &[
+                    "0 deg", "30 mm", "20 mm", "4 mm", "2 mm", "10 mm", "2.5 mm", "10 mm",
+                ][..],
+                1.35,
+            ),
+            (
+                SnapStyle::Catch,
+                &["0 deg", "5 mm", "1 mm", "45 deg", "10 mm", "1 mm"][..],
+                0.2,
+            ),
+            (
+                SnapStyle::Along,
+                &[
+                    "0 deg", "3 mm", "3 mm", "2 mm", "2 mm", "1 mm", "12 mm", "1 mm", "1 mm",
+                ][..],
+                -0.0192,
+            ),
+        ] {
+            d.add_snap_fit(1, sk, &[p], style, style == SnapStyle::Along, values)?;
+            assert!(
+                (volume(&d, 1) - 60. - increment).abs() < 1e-6,
+                "{style:?}: {}",
+                volume(&d, 1)
+            );
+            assert!((volume(&d, 0) - 60.).abs() < 1e-6);
+            d.undo()?;
+        }
+        Ok(())
+    }
     #[test]
     fn raised_platform_keeps_a_pocket_below_the_landing() -> DesignResult<()> {
         let mut d = Design::new_parametric();
