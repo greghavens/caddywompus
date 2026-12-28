@@ -436,21 +436,42 @@ pub struct BucklingResult {
 /// semidefinite. Its negative has no positive buckling eigenvalue.
 /// Normal stress signs alone are insufficient in the presence of shear.
 fn tensile_stress(s: &[f64; 6]) -> bool {
-    if !s.iter().all(|v| v.is_finite()) || s[..3].iter().any(|&v| v < 0.) {
+    if !s.iter().all(|v| v.is_finite()) {
         return false;
     }
-    if s[3..].iter().all(|&v| v == 0.) {
+    let scale = s.iter().map(|v| v.abs()).fold(0.0, f64::max);
+    if scale == 0. {
         return true;
     }
-    // Test all principal minors, scaling before taking products.
-    let scale = s.iter().map(|v| v.abs()).fold(0.0, f64::max);
     let [xx, yy, zz, xy, yz, zx] = s.map(|v| v / scale);
-    let minors = [xx * yy - xy * xy, yy * zz - yz * yz, zz * xx - zx * zx];
-    if minors.iter().any(|&v| v < 0.) {
+    // Use the same relative round-off band as the reciprocal eigenvalues.
+    // Keep it local so a high tensile stress elsewhere cannot hide a
+    // small but real compressive field. A rank-one tensor after rotation
+    // can acquire small negative eigenvalues from rounding alone.
+    let tol = 64. * f64::EPSILON;
+    if xx < -tol || yy < -tol || zz < -tol {
         return false;
     }
-    let det = xx * minors[1] + xy * (yz * zx - xy * zz) + zx * (xy * yz - zx * yy);
-    det >= 0.
+    if xy == 0. && yz == 0. && zx == 0. {
+        return true;
+    }
+    // Eliminate the largest diagonal first. Testing the 2x2 Schur
+    // complement avoids cancellation in a near-zero 3x3 determinant.
+    let (a, b, c, d, e, f) = if xx >= yy && xx >= zz {
+        (xx, yy, zz, xy, zx, yz)
+    } else if yy >= zz {
+        (yy, xx, zz, xy, yz, zx)
+    } else {
+        (zz, xx, yy, zx, yz, xy)
+    };
+    let pivot = a + tol;
+    if pivot <= 0. {
+        return false;
+    }
+    let u = b + tol - d * d / pivot;
+    let v = c + tol - e * e / pivot;
+    let w = f - d * e / pivot;
+    u >= 0. && v >= 0. && u * v >= w * w
 }
 
 /// The lowest `count` positive buckling load multipliers of the static
@@ -568,6 +589,18 @@ mod tests {
         for unit in [1e-150, 1., 1e150] {
             let scaled = |s: [f64; 6]| s.map(|x| x * unit);
             assert!(tensile_stress(&scaled([1., 1., 1., 1., 1., 1.])));
+            assert!(tensile_stress(&scaled([1., -1e-16, 0., 1e-12, 0., 0.])));
+            assert!(!tensile_stress(&scaled([0., 0., -1e-16, 0., 0., 0.])));
+            for [x, y, z] in [[1., 2., 3.], [2., 3., 1.], [3., 1., 2.]] {
+                assert!(tensile_stress(&scaled([
+                    x * x,
+                    y * y,
+                    z * z,
+                    x * y,
+                    y * z,
+                    z * x
+                ])));
+            }
             assert!(!tensile_stress(&scaled([1., 1., 1., 1.01, 0., 0.])));
             // All 2x2 principal minors are positive, yet the determinant is negative.
             assert!(!tensile_stress(&scaled([1., 1., 1., -0.6, -0.6, -0.6])));
