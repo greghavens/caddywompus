@@ -79,6 +79,7 @@ pub const FEATURE_CLASSES: [FeatureClass; FeatureClass::COUNT] = [
     FeatureClass::SheetMetalFillet,
     FeatureClass::SheetMetalChamfer,
     FeatureClass::CornerClosure,
+    FeatureClass::LoftedFlange,
 ];
 
 /// The core classes the host implements: (class, base, settable properties).

@@ -1172,6 +1172,17 @@ pub enum FeatureGeometry {
         /// Overlap direction, absent for a symmetric gap.
         overlap: Option<bool>,
     },
+    /// Material formed between two sketch planes.
+    LoftedFlange {
+        /// Start and finish sections in selection order.
+        sections: [(u64, crate::sheet_metal::SheetSection); 2],
+        /// Brake facet control or a smooth die.
+        forming: crate::sheet_metal::LoftForm,
+        /// Direction of material from the reference surfaces.
+        side: crate::sheet_metal::SheetSide,
+        /// Material library template.
+        rule: Option<String>,
+    },
 }
 
 impl FeatureGeometry {
@@ -1191,6 +1202,7 @@ impl FeatureGeometry {
 
     pub(crate) fn section_sketches(&self) -> std::collections::BTreeSet<u64> {
         match self {
+            Self::LoftedFlange { sections, .. } => sections.iter().map(|s| s.0).collect(),
             Self::BaseFlange { sketch, .. }
             | Self::ContourFlange { sketch, .. }
             | Self::SheetBend { sketch, .. } => [*sketch].into_iter().collect(),
@@ -1796,15 +1808,12 @@ pub(crate) fn build_bodies<'a>(
     for f in features {
         let changes = history.entry(f.index).or_default();
         match f.geometry {
-            FeatureGeometry::BaseFlange { sketch: s, .. }
-            | FeatureGeometry::ContourFlange { sketch: s, .. } => {
-                let Some((plane, profiles)) = sketch(*s) else {
-                    continue;
-                };
+            FeatureGeometry::BaseFlange { .. }
+            | FeatureGeometry::ContourFlange { .. }
+            | FeatureGeometry::LoftedFlange { .. } => {
                 let Ok(sheet) = crate::sheet_metal::Folded::start(
                     f.geometry,
-                    &plane,
-                    &profiles,
+                    sketch,
                     &f.parameters,
                     path_inputs,
                 ) else {

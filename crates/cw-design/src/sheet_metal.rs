@@ -16,6 +16,7 @@ use cw_sheetmetal::{
     body::SheetBody,
     corner::CornerClosureFeatures,
     enums::FoldBendLinePositionTypes,
+    enums::LoftedFlangeFormingTypes,
     enums::{BendPositionTypes, FlangeOrientations},
     fillet_chamfer::{SheetMetalChamferFeatures, SheetMetalFilletFeatures},
     flanges::{FlangeFeatureInput, FlangeFeatures},
@@ -23,11 +24,62 @@ use cw_sheetmetal::{
     fold::{FoldFeatures, FoldSketchLine},
     hem::HemFeatures,
     jog::Jog,
+    lofted::LoftedFlangeFeatures,
     rules::SheetMetalRule,
     rules::SheetMetalRules,
     unfold::{RefoldFeatures, UnfoldFeatures},
 };
 use serde::{Deserialize, Serialize};
+
+/// A region or open section in a sketch. Curve positions follow path order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SheetSection {
+    /// A closed sketch region.
+    Profile(usize),
+    /// A chain of straight sketch segments.
+    Chain(Vec<usize>),
+}
+
+/// Method of forming the walls between two profiles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LoftForm {
+    /// Smooth forming with a die.
+    Die,
+    /// Control each curved section by a number of facets.
+    Count,
+    /// Maximum departure of a chord from its curve.
+    Chord,
+    /// Maximum angle subtended by a facet.
+    Angle,
+    /// Maximum distance along a facet.
+    Distance,
+}
+impl LoftForm {
+    fn role(self) -> Option<&'static str> {
+        match self {
+            Self::Die => None,
+            Self::Count => Some("FacetCount"),
+            Self::Chord => Some("ChordTolerance"),
+            Self::Angle => Some("FacetAngle"),
+            Self::Distance => Some("FacetDistance"),
+        }
+    }
+}
+
+/// Dimensions and forming control of a lofted flange.
+#[derive(Clone, Copy, Debug)]
+pub struct LoftedSize<'a> {
+    /// Gauge expression.
+    pub thickness: &'a str,
+    /// Internal radius expression.
+    pub radius: &'a str,
+    /// Which side of the reference profiles to thicken.
+    pub side: SheetSide,
+    /// Forming process and facet control.
+    pub forming: LoftForm,
+    /// Expression for the selected facet control, unused for a die.
+    pub limit: &'a str,
+}
 
 /// The placement of a base flange relative to its profile plane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -233,6 +285,7 @@ pub(crate) struct Folded {
     features: FlangeFeatures,
     hems: HemFeatures,
     folds: FoldFeatures,
+    lofts: LoftedFlangeFeatures,
     rounds: SheetMetalFilletFeatures,
     bevels: SheetMetalChamferFeatures,
     closures: CornerClosureFeatures,
@@ -250,7 +303,8 @@ impl Folded {
             return Err(bad("invalid sheet thickness or bend radius"));
         }
         let (FeatureGeometry::BaseFlange { rule, .. }
-        | FeatureGeometry::ContourFlange { rule, .. }) = spec
+        | FeatureGeometry::ContourFlange { rule, .. }
+        | FeatureGeometry::LoftedFlange { rule, .. }) = spec
         else {
             return Err(bad("missing sheet profile"));
         };
@@ -268,8 +322,7 @@ impl Folded {
 
     pub(crate) fn start(
         spec: &FeatureGeometry,
-        plane: &SketchPlane,
-        profiles: &[SketchProfile],
+        sketch_input: &dyn Fn(u64) -> Option<(SketchPlane, Vec<SketchProfile>)>,
         values: &[(String, f64)],
         path: &PathLookup<'_>,
     ) -> DesignResult<Self> {
@@ -282,7 +335,10 @@ impl Folded {
         folds.set_active_rule(Some(rule.clone()));
         let mut closures = CornerClosureFeatures::with_timeline(&features.timeline());
         closures.set_active_rule(Some(rule.clone()));
+        let mut lofts = LoftedFlangeFeatures::with_timeline(&features.timeline());
+        lofts.set_active_rule(Some(rule.clone()));
         let mut sheet = Self {
+            lofts,
             closures,
             folds,
             rounds: SheetMetalFilletFeatures::with_timeline(&features.timeline()),
@@ -294,13 +350,71 @@ impl Folded {
             rule,
         };
         let mut component = Component::new();
+        let frame = |key| sketch_input(key).ok_or_else(|| bad("missing sheet profile sketch"));
+        let profile = |i: usize, regions: Vec<SketchProfile>| {
+            regions
+                .into_iter()
+                .nth(i)
+                .ok_or_else(|| bad("missing sheet profile"))
+        };
+        let chain = |key: u64, indices: &[usize]| {
+            let (plane, _) = frame(key)?;
+            let refs = indices.iter().map(|&i| (key, i)).collect::<Vec<_>>();
+            let segments = path(key, &refs).ok_or_else(|| bad("missing contour curve"))?;
+            contour_profile(&plane, &segments)
+        };
         let input = match spec {
-            FeatureGeometry::BaseFlange { profile, side, .. } => {
-                let region = profiles
-                    .get(*profile)
-                    .ok_or_else(|| bad("missing sheet profile"))?;
+            FeatureGeometry::LoftedFlange {
+                sections,
+                forming,
+                side,
+                ..
+            } => {
+                let mut resolve = |(key, section): &(u64, SheetSection)| {
+                    let shape = match section {
+                        SheetSection::Chain(indices) => chain(*key, indices)?,
+                        SheetSection::Profile(i) => {
+                            let (plane, regions) = frame(*key)?;
+                            let region = profile(*i, regions)?;
+                            if !region.voids.is_empty() {
+                                return Err(bad("select a single boundary for each loft section"));
+                            }
+                            crate::feature_bridge::profile_geometry(&plane, &region.outer)
+                        }
+                    };
+                    Ok(component.add_profile(shape))
+                };
+                let a = resolve(&sections[0])?;
+                let b = resolve(&sections[1])?;
+                let mut loft = sheet.lofts.create_input(&component, a, b).map_err(bad)?;
+                loft.set_orientation(side.orientation());
+                if let Some(role) = forming.role() {
+                    let control = Some(ValueInput::Real(value(values, role)?));
+                    match forming {
+                        LoftForm::Count => loft.set_facet_control_by_facet_number(control),
+                        LoftForm::Angle => loft.set_facet_control_by_facet_angle(control),
+                        LoftForm::Distance => loft.set_facet_control_by_facet_distance(control),
+                        LoftForm::Chord => loft.set_facet_control_by_chord_tolerance(control),
+                        LoftForm::Die => unreachable!(),
+                    }
+                    .map_err(bad)?;
+                } else {
+                    loft.set_forming_type(LoftedFlangeFormingTypes::DieForm);
+                }
+                sheet.lofts.add(loft).map_err(bad)?;
+                sheet.body()?;
+                return Ok(sheet);
+            }
+            FeatureGeometry::BaseFlange {
+                sketch,
+                profile: index,
+                side,
+                ..
+            } => {
+                let (plane, regions) = frame(*sketch)?;
+                let region = profile(*index, regions)?;
                 let section = component.add_profile(crate::feature_bridge::profile_geometry(
-                    plane,
+                    &plane,
                     &region.outer,
                 ));
                 let mut input = sheet
@@ -312,7 +426,7 @@ impl Folded {
                     .iter()
                     .map(|boundary| {
                         component
-                            .add_profile(crate::feature_bridge::profile_geometry(plane, boundary))
+                            .add_profile(crate::feature_bridge::profile_geometry(&plane, boundary))
                     })
                     .collect();
                 input.set_inner_loops(&component, &holes).map_err(bad)?;
@@ -321,14 +435,12 @@ impl Folded {
             }
             FeatureGeometry::ContourFlange {
                 sketch,
-                chain,
+                chain: indices,
                 symmetric,
                 side,
                 ..
             } => {
-                let refs: Vec<_> = chain.iter().map(|i| (*sketch, *i)).collect();
-                let segments = path(*sketch, &refs).ok_or_else(|| bad("missing contour curve"))?;
-                let contour = contour_profile(plane, &segments)?;
+                let contour = chain(*sketch, indices)?;
                 let section = component.add_profile(contour);
                 let span = value(values, HEIGHT)?;
                 if span.abs() < 1e-9 {
@@ -631,28 +743,56 @@ impl Design {
         spec: &FeatureGeometry,
         params: &[(String, f64)],
     ) -> DesignResult<Folded> {
-        let (FeatureGeometry::BaseFlange { sketch, .. }
-        | FeatureGeometry::ContourFlange { sketch, .. }) = spec
-        else {
-            return Err(bad("missing first flange"));
-        };
         let state = &self.state;
-        let g = state
-            .sketches
-            .sketches
-            .get(sketch)
-            .filter(|_| {
-                !state.is_rolled_back(*sketch)
-                    && state.entry(*sketch).is_some_and(|e| !e.suppressed)
-            })
-            .ok_or_else(|| bad("missing sheet profile sketch"))?;
         Folded::start(
             spec,
-            &g.frame.into(),
-            &profiles_of(&g.sketch),
+            &|key| {
+                if state.is_rolled_back(key) || state.entry(key)?.suppressed {
+                    return None;
+                }
+                let g = state.sketches.sketches.get(&key)?;
+                Some((g.frame.into(), profiles_of(&g.sketch)))
+            },
             params,
             &|_, refs| state.path_segments(refs),
         )
+    }
+
+    /// Build a wall between two regions or two open paths. Facet limits can
+    /// refer to user parameters and are recomputed along with both sections.
+    ///
+    /// # Errors
+    /// Missing or incompatible sections, invalid material dimensions or an
+    /// outline that cannot be formed with the requested bends.
+    pub fn add_lofted_flange(
+        &mut self,
+        sections: [(EntryKey, SheetSection); 2],
+        size: LoftedSize<'_>,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            let [(a, first), (b, last)] = sections;
+            let refs = [
+                (self.section_sketch(a)?, first),
+                (self.section_sketch(b)?, last),
+            ];
+            let defaults = self.sheet_defaults()?;
+            let factor = defaults.k_factor.to_string();
+            let mut roles = vec![GAUGE, RADIUS, K_FACTOR];
+            let mut inputs = vec![size.thickness, size.radius, &factor];
+            if let Some(role) = size.forming.role() {
+                roles.push(role);
+                inputs.push(size.limit);
+            }
+            let spec = FeatureGeometry::LoftedFlange {
+                sections: refs,
+                forming: size.forming,
+                side: size.side,
+                rule: Some(defaults.name),
+            };
+            self.sheet_start(&spec, &self.flange_inputs(&roles, &inputs)?)?;
+            self.add_feature_with_geometry(FeatureClass::LoftedFlange, &roles, &inputs, spec)
+        })
     }
 
     /// Form one open profile with the selected rule and extrusion distance.
@@ -730,7 +870,8 @@ impl Design {
             match self.state.feature_geometry.get(&id) {
                 Some(
                     seed @ (FeatureGeometry::BaseFlange { .. }
-                    | FeatureGeometry::ContourFlange { .. }),
+                    | FeatureGeometry::ContourFlange { .. }
+                    | FeatureGeometry::LoftedFlange { .. }),
                 ) => break self.sheet_start(seed, &params)?,
                 Some(op) => {
                     let (source, _) = op
@@ -806,6 +947,7 @@ impl Design {
                             spec,
                             FeatureGeometry::BaseFlange { .. }
                                 | FeatureGeometry::ContourFlange { .. }
+                                | FeatureGeometry::LoftedFlange { .. }
                         ) || spec.sheet_input().is_some()
                     })
             {
@@ -1591,6 +1733,66 @@ mod tests {
         let restored = import_f3d_bytes(&export_f3d_bytes(&d)?)?;
         assert_eq!(size(&restored)?, size(&d)?);
         assert_eq!(restored.sheet_defaults()?.name, library[0].name);
+        Ok(())
+    }
+
+    #[test]
+    fn lofted_flanges_preserve_section_order_facet_edits_and_die_form() -> DesignResult<()> {
+        use crate::document::{export_f3d_bytes, import_f3d_bytes};
+        let mut d = Design::new_parametric();
+        let a = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        d.add_sketch_circle(a, [0.; 3], 2.)?;
+        let b = d.add_sketch_on_frame(
+            None,
+            SketchPlane {
+                origin: [0., 0., 5.],
+                ..SketchPlane::XY
+            },
+        )?;
+        d.add_sketch_circle(b, [0.; 3], 1.)?;
+        let profiles = [(a, SheetSection::Profile(0)), (b, SheetSection::Profile(0))];
+        let size = LoftedSize {
+            thickness: "1 mm",
+            radius: "1 mm",
+            side: SheetSide::Positive,
+            forming: LoftForm::Count,
+            limit: "8",
+        };
+        assert!(
+            d.add_lofted_flange(
+                profiles.clone(),
+                LoftedSize {
+                    limit: "-1",
+                    ..size
+                }
+            )
+            .is_err()
+        );
+        let k = d.add_lofted_flange(profiles.clone(), size)?;
+        assert_eq!(d.sheet_metal_source(0)?, k);
+        assert_eq!(d.solid_bodies()[0].faces().len(), 64);
+        let facets = d.entry_parameters(k)[3];
+        assert!(d.parameter_unit(facets)?.is_empty());
+        d.set_parameter_expression(facets, "12")?;
+        assert_eq!(d.solid_bodies()[0].faces().len(), 96);
+        let restored = import_f3d_bytes(&export_f3d_bytes(&d)?)?;
+        assert_eq!(restored.solid_bodies()[0].faces().len(), 96);
+        d.undo()?;
+        d.undo()?;
+        let die = d.add_lofted_flange(
+            profiles,
+            LoftedSize {
+                forming: LoftForm::Die,
+                limit: "",
+                ..size
+            },
+        )?;
+        assert_eq!(d.entry_parameters(die).len(), 3);
+        assert_eq!(d.solid_bodies()[0].faces().len(), 4);
+        d.set_entry_suppressed(b, true)?;
+        assert!(d.solid_bodies().is_empty());
+        d.undo()?;
+        assert_eq!(d.solid_bodies().len(), 1);
         Ok(())
     }
 

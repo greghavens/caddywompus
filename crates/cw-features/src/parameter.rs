@@ -238,11 +238,12 @@ pub fn role_units(role: &str) -> &'static str {
         | "DraftAngle"
         | "rDraftAngle"
         | "BendAngle"
-        | "TwistAngle" => "rad",
+        | "TwistAngle"
+        | "FacetAngle" => "rad",
         // Unitless counts, weights and scale factors.
         "countU" | "CountV" | "TangencyWeight" | "Start Weight" | "End Weight" | "MidParams"
         | "Revolutions" | "DistanceOne" | "DistanceTwo" => "",
-        "KFactor" | "Overlap" | "ScaleFactor" | "ScaleX" | "ScaleY" | "ScaleZ" => "",
+        "FacetCount" | "KFactor" | "Overlap" | "ScaleFactor" | "ScaleX" | "ScaleY" | "ScaleZ" => "",
         // Everything else in the §24.6 list is a length (cm internally), including the
         // chamfer labels that contain a space exactly as §24.6 shows them.
         _ => "cm",
