@@ -1118,7 +1118,8 @@ impl State {
             } => {
                 if !matches!(
                     spec,
-                    FeatureGeometry::Boss { .. } | FeatureGeometry::SelectedBoss { .. }
+                    crate::geometry::FeatureGeometry::Boss { .. }
+                        | crate::geometry::FeatureGeometry::SelectedBoss { .. }
                 ) {
                     return Err(DesignError::bad_call("expected boss geometry"));
                 }

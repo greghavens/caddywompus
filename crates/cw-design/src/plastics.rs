@@ -1277,6 +1277,63 @@ mod tests {
     }
 
     #[test]
+    fn boss_revision_retains_the_entry_and_shared_dimensions() -> DesignResult<()> {
+        let mut d = Design::new_parametric();
+        plate(&mut d, 2.)?;
+        plate(&mut d, -3.)?;
+        let sketch = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        let pt = d.add_sketch_point(sketch, [0.; 3])?;
+        let wall = BossWall::solid("10 mm");
+        let boss = d.add_boss(sketch, &[pt], "0 cm", false, [Some(wall), None])?;
+        let diameter = d.entry_parameters(boss)[1];
+        let changed = BossConnection {
+            offset: "0 cm",
+            reverse: true,
+            participants: &[],
+            sides: [
+                Some(BossWall {
+                    hole: Some("3 mm"),
+                    ..BossWall::solid("12 mm")
+                }),
+                Some(wall),
+            ],
+            recesses: [None; 2],
+        };
+        assert!(d.edit_boss(boss, sketch, &[pt], changed).is_err());
+        d.roll_to(boss, true)?;
+        assert!(
+            d.edit_boss(
+                boss,
+                sketch,
+                &[pt],
+                BossConnection {
+                    offset: "5 cm",
+                    ..changed
+                }
+            )
+            .is_err()
+        );
+        d.edit_boss(boss, sketch, &[pt], changed)?;
+        assert_eq!(d.entry_parameters(boss)[1], diameter);
+        assert!((d.parameter_value(diameter)? - 1.2).abs() < 1e-9);
+        d.move_to_end()?;
+        assert_eq!(d.boss_parts(boss)?.len(), 2);
+        let copy = import_f3d_bytes(&export_f3d_bytes(&d)?)?;
+        for i in 0..2 {
+            assert!((volume(&copy, i) - volume(&d, i)).abs() < 1e-6);
+        }
+        d.undo()?;
+        d.undo()?;
+        assert!(!d.boss_selection(boss)?.reverse);
+        assert_eq!(d.entry_parameters(boss).len(), 3);
+        assert!((d.parameter_value(diameter)? - 1.).abs() < 1e-9);
+        d.redo()?;
+        d.redo()?;
+        assert_eq!(d.boss_parts(boss)?.len(), 2);
+        Ok(())
+    }
+
+    #[test]
     fn boss_selection_replays_only_the_chosen_mating_body() -> DesignResult<()> {
         let mut d = Design::new_parametric();
         plate(&mut d, 4.)?;
