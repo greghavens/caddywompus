@@ -2138,6 +2138,39 @@ mod tests {
         let drawn = |q: cw_drawing::view::DrawingPoint| map.map(p.drawing.to_paper(q.coordinate()));
         assert!((drawn(m.start.unwrap()) - left).length() < 0.5);
         assert!((drawn(m.end.unwrap()) - right).length() < 0.5);
+        // an aligned dimension on the bar's right end edge, placed in the drawn right half:
+        // its dimension line is drawn where it was placed
+        let (top, bottom) = view
+            .curves()
+            .iter()
+            .filter(|c| c.is_visible())
+            .filter_map(|c| {
+                let pieces = cw_drawing::render::drawn_pieces(c.geometry(), &map);
+                let (lo, hi) = pieces.first()?.extent()?;
+                (pieces.len() == 1 && hi.x - lo.x < 1e-9 && hi.y - lo.y > 1.0)
+                    .then_some((hi, lo))
+            })
+            .max_by(|a, b| a.0.x.total_cmp(&b.0.x))
+            .unwrap();
+        let place = Point2::new(top.x - 5.0, 0.5 * (top.y + bottom.y));
+        p.paper.mode = Placement::Measure(super::Measurement {
+            first: None,
+            second: None,
+            start: None,
+            end: None,
+            kind: super::MeasureKind::Aligned,
+        });
+        p.place(top - cw_math::Vector2::new(0.0, 0.3)).unwrap();
+        p.place(bottom + cw_math::Vector2::new(0.0, 0.3)).unwrap();
+        p.place(place).unwrap();
+        assert!(matches!(p.paper.mode, Placement::Select));
+        let pic = p.drawing.render_sheet(sheet).unwrap();
+        let dims = pic.layers.iter().find(|l| l.name == layers::DIMENSIONS).unwrap();
+        let on_place = dims.primitives.iter().any(|prim| {
+            matches!(prim, Primitive::Shape { geometry: cw_drawing::geometry2d::ViewGeometry::Line { start, end }, .. }
+                if (start.x - place.x).abs() < 1e-6 && (end.x - place.x).abs() < 1e-6 && (start.y - end.y).abs() > 1.0)
+        });
+        assert!(on_place, "no dimension line at x {}", place.x);
     }
 
     #[test]
