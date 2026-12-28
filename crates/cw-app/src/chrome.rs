@@ -533,6 +533,17 @@ impl Shell {
                     self.run_command(&id, &arg, &mut DesktopPrompter);
                 }
                 Act::Workspace(ws) => {
+                    if self.in_drawing() && ws != DRAWING_WORKSPACE {
+                        if let Some(source) = self
+                            .app
+                            .documents
+                            .active()
+                            .and_then(|d| d.drawing.as_ref()?.source)
+                            && self.app.documents.activate(source).is_ok()
+                        {
+                            self.app.sync_workspace();
+                        }
+                    }
                     if ws == "GenerativeEnvironment" {
                         self.status = format!("{} needs the vendor's cloud service", label(&ws));
                         continue;

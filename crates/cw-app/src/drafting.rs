@@ -90,11 +90,12 @@ fn snapshot(doc: &OpenDocument) -> AppResult<ModelRef> {
 }
 
 pub(super) struct Product {
+    pub paper: crate::paper::Paper,
     pub drawing: Drawing,
     pub source: Option<DocId>,
     pub path: Option<PathBuf>,
     serial: u64,
-    revision: u64,
+    pub(super) revision: u64,
     saved: Option<u64>,
     undo: Vec<Step>,
     redo: Vec<Step>,
@@ -111,6 +112,7 @@ impl Product {
             source,
             saved: path.as_ref().map(|_| 0),
             path,
+            paper: crate::paper::Paper::default(),
             serial: 0,
             revision: 0,
             undo: Vec::new(),

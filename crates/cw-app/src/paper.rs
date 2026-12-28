@@ -1,0 +1,625 @@
+//! Paper-space interaction and rendering, using the same display list as export.
+pub(super) fn available(id: &str) -> bool {
+    crate::chrome::DRAWING_FROM.contains(&id)
+        || matches!(
+            id,
+            "DrawingReloadDocumentCommand"
+                | "DrawingUndoCommand"
+                | "DrawingRedoCommand"
+                | "FusionDrawingUndoCommand"
+                | "FusionDrawingRedoCommand"
+                | "FusionDrawingExportPDFCommand"
+                | "FusionDrawingExportDXFCommand"
+                | "ExportFusionDrawingDocumentCommand"
+                | "FusionDrawingFitCmd"
+                | "FusionDrawingViewBaseCommand"
+                | "FusionDrawingViewProjectCommand"
+                | "FusionDrawingMTextCommand"
+                | "FusionDrawingAutoDimensionCommand"
+                | "FusionDrawingTidyUpCommand"
+        )
+}
+use crate::{
+    drafting::Product,
+    error::{AppError, AppResult},
+    shell::Shell,
+};
+use cw_drawing::{
+    drawing::{Drawing, SheetId, SheetInput, ViewId},
+    enums::{DrawingViewStyleTypes as Style, ViewOrientationTypes as Look},
+    export::DrawingExportOptions as Options,
+    render::{Primitive, SheetPicture, TextAnchor},
+    settings::Color,
+    view::DrawingPoint,
+};
+use cw_math::Point2;
+use eframe::egui::{self, Color32, Pos2, Rect, Ui, Vec2};
+use std::path::Path;
+
+#[derive(Default)]
+pub(crate) enum Placement {
+    #[default]
+    Select,
+    Base,
+    Projected,
+    Text(String),
+}
+pub(crate) struct Paper {
+    zoom: f32,
+    pan: Vec2,
+    pub selected: Option<ViewId>,
+    mode: Placement,
+    orientation: Look,
+    scale: f64,
+    style: Style,
+    cache: Option<(SheetId, u64, SheetPicture)>,
+    images: Vec<(std::sync::Arc<Vec<u8>>, egui::TextureHandle)>,
+}
+impl Default for Paper {
+    fn default() -> Self {
+        Self {
+            zoom: 1.,
+            pan: Vec2::ZERO,
+            selected: None,
+            mode: Placement::Select,
+            orientation: Look::Front,
+            scale: 0.,
+            style: Style::VisibleEdges,
+            cache: None,
+            images: Vec::new(),
+        }
+    }
+}
+
+fn rgb(c: Color) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
+}
+
+#[derive(Clone, Copy)]
+struct Map {
+    origin: Pos2,
+    scale: f32,
+}
+impl Map {
+    fn screen(self, p: Point2) -> Pos2 {
+        self.origin + egui::vec2(p.x as f32, -p.y as f32) * self.scale
+    }
+    fn paper(self, at: Pos2) -> Point2 {
+        let delta = (at - self.origin) / self.scale;
+        Point2::new(f64::from(delta.x), -f64::from(delta.y))
+    }
+}
+
+type Images = Vec<(std::sync::Arc<Vec<u8>>, egui::TextureHandle)>;
+fn paint(p: &egui::Painter, map: Map, pic: &SheetPicture, textures: &mut Images) {
+    for shape in pic.primitives() {
+        match shape {
+            Primitive::Shape { geometry, stroke } => {
+                let points: Vec<_> = geometry
+                    .samples(64)
+                    .into_iter()
+                    .map(|q| map.screen(q))
+                    .collect();
+                let color = rgb(stroke.color);
+                let width = (stroke.width as f32 * map.scale).max(0.65);
+                let pen = egui::Stroke::new(width, color);
+                let dashes = stroke.dashes();
+                if dashes.len() < 2 {
+                    p.add(egui::Shape::line(points, pen));
+                } else {
+                    let pattern: Vec<_> = dashes
+                        .iter()
+                        .map(|x| (x.abs() as f32 * map.scale).max(0.6))
+                        .collect();
+                    let mut at = 0;
+                    let mut left = pattern[0];
+                    for pair in points.windows(2) {
+                        let edge = pair[1] - pair[0];
+                        let length = edge.length();
+                        if !length.is_finite() || length <= 0. {
+                            continue;
+                        }
+                        let mut start = 0.;
+                        while start < length {
+                            let end = (start + left).min(length);
+                            if end <= start {
+                                break;
+                            }
+                            if at % 2 == 0 {
+                                p.line_segment(
+                                    [start, end].map(|s| pair[0] + edge * (s / length)),
+                                    pen,
+                                );
+                            }
+                            left -= end - start;
+                            if left <= 0.0001 {
+                                at = (at + 1) % pattern.len();
+                                left = pattern[at];
+                            }
+                            start = end;
+                        }
+                    }
+                }
+            }
+            Primitive::Fill { points, color } => {
+                if points.len() >= 3 {
+                    p.add(egui::Shape::convex_polygon(
+                        points.iter().map(|&q| map.screen(q)).collect(),
+                        rgb(*color),
+                        egui::Stroke::NONE,
+                    ));
+                }
+            }
+            Primitive::Text {
+                position,
+                angle,
+                height,
+                text,
+                anchor,
+                color,
+                underline,
+                italic,
+                bold,
+                ..
+            } => {
+                let size = *height as f32 * map.scale;
+                if size < 0.65 || size > 4096. {
+                    continue;
+                }
+                let ink = rgb(*color);
+                let galley =
+                    p.layout_no_wrap(text.clone(), egui::FontId::proportional(size * 1.35), ink);
+                let width = galley.size().x;
+                let x = match anchor {
+                    TextAnchor::Left => 0.,
+                    TextAnchor::Center => width / 2.,
+                    TextAnchor::Right => width,
+                };
+                let rotation = egui::emath::Rot2::from_angle(-*angle as f32);
+                let baseline = map.screen(*position) - rotation * egui::vec2(x, 0.);
+                let mut label = egui::epaint::TextShape::new(
+                    baseline - rotation * egui::vec2(0., size * 1.07),
+                    galley,
+                    ink,
+                )
+                .with_angle(-*angle as f32);
+                label.italics = *italic;
+                if *bold {
+                    let mut extra = label.clone();
+                    extra.pos += rotation * egui::vec2(size * 0.035, 0.);
+                    p.add(extra);
+                }
+                p.add(label);
+                if *underline {
+                    p.line_segment(
+                        [0., width].map(|x| baseline + rotation * egui::vec2(x, size * 0.12)),
+                        egui::Stroke::new(0.7, ink),
+                    );
+                }
+            }
+            Primitive::Image {
+                data,
+                origin,
+                u,
+                v,
+                name,
+            } => {
+                let texture = if let Some((_, t)) = textures
+                    .iter()
+                    .find(|(bytes, _)| std::sync::Arc::ptr_eq(bytes, data))
+                {
+                    t.id()
+                } else {
+                    let Ok(r) = cw_translators::formats::raster::decode(data) else {
+                        continue;
+                    };
+                    let pixels = egui::ColorImage::from_rgba_unmultiplied(
+                        [r.width as usize, r.height as usize],
+                        &r.rgba,
+                    );
+                    let handle = p.ctx().load_texture(name, pixels, Default::default());
+                    let id = handle.id();
+                    textures.push((data.clone(), handle));
+                    id
+                };
+                let mut mesh = egui::Mesh::with_texture(texture);
+                for (point, uv) in [
+                    (*origin, [0., 1.]),
+                    (*origin + *u, [1., 1.]),
+                    (*origin + *u + *v, [1., 0.]),
+                    (*origin + *v, [0., 0.]),
+                ] {
+                    mesh.vertices.push(egui::epaint::Vertex {
+                        pos: map.screen(point),
+                        uv: uv.into(),
+                        color: Color32::WHITE,
+                    });
+                }
+                mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+                p.add(egui::Shape::mesh(mesh));
+            }
+        }
+    }
+}
+
+impl Product {
+    pub(super) fn place(&mut self, at: Point2) -> AppResult<()> {
+        let sheet = self.drawing.active_sheet();
+        let point = Some(DrawingPoint::create(self.drawing.from_paper(at)));
+        let state = &self.paper;
+        let created = match &state.mode {
+            Placement::Select => {
+                let views = self.drawing.sheet(sheet)?.content().views();
+                self.paper.selected = views
+                    .iter()
+                    .filter(|v| {
+                        v.extent_mm().is_some_and(|(a, b)| {
+                            at.x >= a.x - 2.
+                                && at.x <= b.x + 2.
+                                && at.y >= a.y - 2.
+                                && at.y <= b.y + 2.
+                        })
+                    })
+                    .min_by(|a, b| {
+                        (a.center_mm() - at)
+                            .length()
+                            .total_cmp(&(b.center_mm() - at).length())
+                    })
+                    .map(|v| v.id());
+                return Ok(());
+            }
+            Placement::Base => {
+                let mut input = self.drawing.create_base_view_input();
+                input.placement_point = point;
+                input.view_parameters.set_orientation(state.orientation)?;
+                input.view_parameters.set_scale_value(state.scale)?;
+                input.view_parameters.set_style(state.style)?;
+                self.edit("Base view", |d| d.add_base_view(sheet, &input))?
+            }
+            Placement::Projected => {
+                let parent = state
+                    .selected
+                    .ok_or_else(|| AppError::bad_call("select a parent view"))?;
+                let mut input = self.drawing.create_projected_view_input(parent)?;
+                input.placement_point = point;
+                self.edit("Projected view", |d| d.add_projected_view(sheet, &input))?
+            }
+            Placement::Text(text) => {
+                let mut input = self.drawing.create_text_input();
+                input.placement_point = point;
+                input.text_value.append_text(text);
+                self.edit("Text", |d| d.add_text(sheet, &input))?;
+                self.paper.mode = Placement::Select;
+                return Ok(());
+            }
+        };
+        self.paper.selected = Some(created);
+        self.paper.mode = Placement::Select;
+        Ok(())
+    }
+
+    fn sheets(&mut self, ui: &mut Ui) -> AppResult<()> {
+        let current = self.drawing.active_sheet();
+        let mut activate = None;
+        let mut action = None;
+        ui.horizontal_wrapped(|ui| {
+            for id in self.drawing.sheet_ids() {
+                if let Ok(s) = self.drawing.sheet(id) {
+                    let response = ui.selectable_label(id == current, s.name());
+                    if response.clicked() {
+                        activate = Some(id);
+                    }
+                    response.context_menu(|ui| {
+                        for label in ["Duplicate sheet", "Delete sheet"] {
+                            if ui.button(label).clicked() {
+                                action = Some((id, label));
+                                ui.close();
+                            }
+                        }
+                    });
+                }
+            }
+            if ui.button("+").on_hover_text("New sheet").clicked() {
+                action = Some((current, "New sheet"));
+            }
+        });
+        if let Some((id, label)) = action {
+            self.edit(label, |d| {
+                match label {
+                    "New sheet" => {
+                        let added = d.add_sheet(&SheetInput::default())?;
+                        d.activate_sheet(added)?;
+                    }
+                    "Duplicate sheet" => {
+                        let copy = d.copy_sheet(id, "", false)?;
+                        d.activate_sheet(copy)?;
+                    }
+                    _ => {
+                        d.delete_sheet(id)?;
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        if let Some(id) = activate {
+            self.drawing.activate_sheet(id)?;
+        }
+        if current != self.drawing.active_sheet() {
+            self.paper = Paper::default();
+        }
+        Ok(())
+    }
+
+    pub(super) fn show(&mut self, ui: &mut Ui) -> AppResult<()> {
+        self.sheets(ui)?;
+        let sheet = self.drawing.active_sheet();
+        self.paper.selected = self
+            .paper
+            .selected
+            .filter(|&v| self.drawing.view_sheet(v) == Ok(sheet));
+        match &mut self.paper.mode {
+            Placement::Base => {
+                ui.horizontal(|ui| {
+                    ui.label("Orientation");
+                    egui::ComboBox::from_id_salt("view-orientation")
+                        .selected_text(format!("{:?}", self.paper.orientation))
+                        .show_ui(ui, |ui| {
+                            for view in [
+                                Look::Front,
+                                Look::Top,
+                                Look::Right,
+                                Look::Back,
+                                Look::Left,
+                                Look::Bottom,
+                                Look::IsoTopRight,
+                                Look::IsoTopLeft,
+                            ] {
+                                ui.selectable_value(
+                                    &mut self.paper.orientation,
+                                    view,
+                                    format!("{view:?}"),
+                                );
+                            }
+                        });
+                    ui.label("Scale");
+                    ui.add(
+                        egui::DragValue::new(&mut self.paper.scale)
+                            .speed(0.01)
+                            .range(0.0..=100.),
+                    );
+                    let mut hidden = self.paper.style == Style::VisibleAndHiddenEdges;
+                    if ui.checkbox(&mut hidden, "Hidden edges").changed() {
+                        self.paper.style = if hidden {
+                            Style::VisibleAndHiddenEdges
+                        } else {
+                            Style::VisibleEdges
+                        };
+                    }
+                });
+            }
+            Placement::Projected => {
+                ui.label("Pick the location of the projected view.");
+            }
+            Placement::Text(text) => {
+                ui.horizontal(|ui| {
+                    ui.label("Text");
+                    ui.text_edit_singleline(text);
+                });
+            }
+            Placement::Select => {}
+        }
+        if self
+            .paper
+            .cache
+            .as_ref()
+            .is_none_or(|(id, rev, _)| *id != sheet || *rev != self.revision)
+        {
+            self.paper.cache = Some((sheet, self.revision, self.drawing.render_sheet(sheet)?));
+            self.paper.images.clear();
+        }
+        let (response, painter) =
+            ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
+        let rect = response.rect;
+        let state = &mut self.paper;
+        if response.double_clicked() {
+            state.zoom = 1.;
+            state.pan = Vec2::ZERO;
+        }
+        if response.dragged() {
+            state.pan += response.drag_delta();
+        }
+        if let Some(cursor) = response.hover_pos() {
+            let delta = ui.input(|i| i.smooth_scroll_delta.y);
+            if delta != 0. {
+                let next = (state.zoom * (delta * 0.002).exp()).clamp(0.15, 40.);
+                state.pan += (cursor - rect.center() - state.pan) * (1. - next / state.zoom);
+                state.zoom = next;
+            }
+        }
+        let (_, _, pic) = state.cache.as_ref().expect("sheet");
+        let size = egui::vec2(pic.width as f32, pic.height as f32);
+        let scale = ((rect.width() - 26.) / size.x)
+            .min((rect.height() - 26.) / size.y)
+            .max(0.01)
+            * state.zoom;
+        let page = Rect::from_center_size(rect.center() + state.pan, size * scale);
+        let map = Map {
+            origin: page.left_bottom(),
+            scale,
+        };
+        painter.rect_filled(page, 0., Color32::WHITE);
+        paint(&painter, map, pic, &mut state.images);
+        if let Some(id) = state.selected
+            && let Ok(view) = self.drawing.view(id)
+            && let Some((lo, hi)) = view.extent_mm()
+        {
+            let bounds = Rect::from_two_pos(map.screen(lo), map.screen(hi)).expand(3.);
+            painter.rect_stroke(
+                bounds,
+                0.,
+                egui::Stroke::new(1., ui.visuals().selection.stroke.color),
+                egui::StrokeKind::Outside,
+            );
+        }
+        if response.clicked()
+            && let Some(pos) = response
+                .interact_pointer_pos()
+                .filter(|p| page.contains(*p))
+        {
+            self.place(map.paper(pos))?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn export(d: &Drawing, path: &Path) -> AppResult<()> {
+    let opts = match path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "pdf" => Options::Pdf(d.create_pdf_export_options(path.to_str())?),
+        "dxf" => Options::Dxf(d.create_dxf_export_options(path.to_str())?),
+        "dwg" => Options::Dwg(d.create_dwg_export_options(path.to_str())?),
+        _ => return Err(AppError::bad_call("choose PDF, DXF or DWG")),
+    };
+    d.execute_export_with(
+        Some(&opts),
+        Some(&cw_translators::formats::drawing_cad::DrawingDwgWriter),
+    )?;
+    Ok(())
+}
+impl Shell {
+    pub(crate) fn in_drawing(&self) -> bool {
+        self.app
+            .documents
+            .active()
+            .is_some_and(|d| d.drawing.is_some())
+    }
+
+    pub(crate) fn drawing_canvas(&mut self, ui: &mut Ui) {
+        if let Some(p) = self
+            .app
+            .documents
+            .active_mut()
+            .and_then(|d| d.drawing.as_deref_mut())
+            && let Err(error) = p.show(ui)
+        {
+            self.status = error.message().to_string();
+        }
+    }
+
+    pub(crate) fn run_drawing(&mut self, id: &str, arg: &str) -> bool {
+        if crate::chrome::DRAWING_FROM.contains(&id) {
+            let answer = self.app.drawing_from_design();
+            self.report_result("Drawing", answer);
+            return true;
+        }
+        if !self.in_drawing() {
+            return false;
+        }
+        match id {
+            "DrawingReloadDocumentCommand" => {
+                let r = self.app.update_drawing();
+                self.report_result("Get latest", r);
+            }
+            "FusionDrawingUndoCommand" | "DrawingUndoCommand" => {
+                let result = self.app.undo();
+                self.report_result("Undo", result);
+            }
+            "FusionDrawingRedoCommand" | "DrawingRedoCommand" => {
+                let result = self.app.redo();
+                self.report_result("Redo", result);
+            }
+            "FusionDrawingExportPDFCommand"
+            | "FusionDrawingExportDXFCommand"
+            | "ExportFusionDrawingDocumentCommand"
+            | "ExportCommand" => {
+                let ext = match id {
+                    "FusionDrawingExportDXFCommand" => "dxf",
+                    "ExportFusionDrawingDocumentCommand" => "dwg",
+                    _ => "pdf",
+                };
+                if let Some(doc) = self.app.documents.active()
+                    && let Some(drawing) = doc.drawing()
+                {
+                    let target = if arg.is_empty() {
+                        rfd::FileDialog::new()
+                            .set_file_name(format!("{}.{ext}", doc.name()))
+                            .add_filter(ext, &[ext])
+                            .save_file()
+                    } else {
+                        Some(arg.into())
+                    };
+                    if let Some(path) = target {
+                        let path = if path.extension().is_none() {
+                            path.with_extension(ext)
+                        } else {
+                            path
+                        };
+                        let outcome = export(drawing, &path);
+                        if self.report_result("Export", outcome).is_some() {
+                            self.status = format!("Exported {}", path.display());
+                        }
+                    }
+                }
+            }
+            _ => {
+                let Some(p) = self
+                    .app
+                    .documents
+                    .active_mut()
+                    .and_then(|d| d.drawing.as_deref_mut())
+                else {
+                    return false;
+                };
+                let Some(result) = p.command(id) else {
+                    return false;
+                };
+                self.report_result("Drawing", result);
+            }
+        }
+        true
+    }
+}
+impl Product {
+    fn command(&mut self, id: &str) -> Option<AppResult<()>> {
+        let sheet = self.drawing.active_sheet();
+        match id {
+            "FusionDrawingFitCmd" => {
+                self.paper.zoom = 1.;
+                self.paper.pan = Vec2::ZERO;
+            }
+            "FusionDrawingViewBaseCommand" => self.paper.mode = Placement::Base,
+            "FusionDrawingViewProjectCommand" => {
+                if self.paper.selected.is_none() {
+                    self.paper.selected = self.drawing.view_item(sheet, 0).ok().flatten();
+                }
+                if self.paper.selected.is_none() {
+                    return Some(Err(AppError::bad_call("create a base view first")));
+                }
+                self.paper.mode = Placement::Projected;
+            }
+            "FusionDrawingMTextCommand" => self.paper.mode = Placement::Text(String::new()),
+            "FusionDrawingAutoDimensionCommand" => {
+                let view = self.paper.selected;
+                return Some(self.edit("Auto dimension", |d| {
+                    let mut input = d.create_auto_dimension_input(sheet)?;
+                    input.set_view(view)?;
+                    d.auto_dimension(sheet, Some(&input)).map(|_| ())
+                }));
+            }
+            "FusionDrawingTidyUpCommand" => {
+                return Some(self.edit("Tidy up", |d| d.tidy_up(sheet).map(|_| ())));
+            }
+            "CancelCommand" => {
+                self.paper.mode = Placement::Select;
+                self.paper.selected = None;
+            }
+            _ => return None,
+        }
+        Some(Ok(()))
+    }
+}
