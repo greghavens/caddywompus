@@ -436,20 +436,15 @@ impl Session {
         if !self.modified() {
             return Ok(());
         }
-        if self.owner != d.active_component() {
-            return Err("Activate the component being edited".into());
-        }
-        if self.bodies.owner() == BodiesOwner::Component {
-            d.update_component_forms(self.owner, &self.bodies)
-                .map(|_| ())
-        } else if let Some(key) = self.feature {
-            d.update_form(key, &self.bodies).map(|_| ())
-        } else if self.bodies.count() > 0 {
-            d.add_form(&self.bodies).map(|_| ())
-        } else {
-            return Ok(());
-        }
-        .map_err(|e| e.message().to_owned())
+        d.finish_form_edit(self.owner, self.feature, &self.bodies)
+            .map_err(|e| e.message().to_owned())
+    }
+
+    pub(crate) fn recovery_design(
+        &self,
+        design: &cw_design::Design,
+    ) -> cw_design::DesignResult<cw_design::Design> {
+        design.snapshot_with_form(self.owner, self.feature, &self.bodies)
     }
 }
 impl Shell {
@@ -757,6 +752,23 @@ mod tests {
         assert!(doc.redo().unwrap());
         let id = doc.id();
         let tmp = tempfile::tempdir().unwrap();
+        shell.start_recovery(Some(crate::recovery::Recovery::start(tmp.path()).unwrap()));
+        shell.backup_now();
+        let live = shell.app.documents.active().unwrap();
+        assert!(live.form.as_ref().unwrap().modified());
+        assert!(crate::timeline::bar(live.design()).items.is_empty());
+        let session = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let backup = session.join(format!("{}.f3d", crate::recovery_ui::backup_key(id)));
+        let recovered = cw_design::Document::import_f3d(&backup).unwrap();
+        let d = recovered.design();
+        let key = crate::timeline::bar(d).items.last().unwrap().key;
+        assert_eq!(d.form_bodies(key).unwrap().count(), 1);
+
         let path = tmp.path().join("plane.cw");
         shell.app.documents.save_as(id, &path, "").unwrap();
         let doc = shell.app.documents.active().unwrap();

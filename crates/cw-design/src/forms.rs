@@ -203,6 +203,49 @@ impl Design {
         })
     }
 
+    /// Apply the active component's pending control nets as one edit.
+    ///
+    /// # Errors
+    /// The target component changed, the feature is stale or the nets are invalid.
+    pub fn finish_form_edit(
+        &mut self,
+        owner: ComponentKey,
+        feature: Option<EntryKey>,
+        forms: &TsplineBodies,
+    ) -> DesignResult<()> {
+        if owner != self.active_component() {
+            return Err(DesignError::bad_call("Activate the component being edited"));
+        }
+        if forms.owner() == BodiesOwner::Component {
+            self.update_component_forms(owner, forms)?;
+        } else if let Some(key) = feature {
+            self.update_form(key, forms)?;
+        } else if forms.count() > 0 {
+            self.add_form(forms)?;
+        }
+        Ok(())
+    }
+
+    /// Build a recovery revision without closing the live form editor.
+    ///
+    /// # Errors
+    /// History cannot be replayed or the pending edit cannot be applied.
+    pub fn snapshot_with_form(
+        &self,
+        owner: ComponentKey,
+        feature: Option<EntryKey>,
+        forms: &TsplineBodies,
+    ) -> DesignResult<Self> {
+        let component = self.component_index(owner)?;
+        let entry = feature.map(|key| self.entry_index(key)).transpose()?;
+        let mut copy = Self::from_history(*self.seed(), self.history().to_vec())?;
+        copy.set_root_id(self.root_id());
+        // Keys belong to one live design. Rebind their journal indices after replay.
+        let target = entry.map(|index| copy.state.entry_key(index));
+        copy.finish_form_edit(copy.component_key(component), target, forms)?;
+        Ok(copy)
+    }
+
     /// Place a form at the timeline marker. The collection may be empty when
     /// entering the editor for the first time.
     ///

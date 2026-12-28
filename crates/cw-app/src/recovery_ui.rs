@@ -147,6 +147,16 @@ impl Shell {
                 }
                 continue;
             }
+            let snapshot = d
+                .form
+                .as_ref()
+                .filter(|form| form.modified())
+                .map(|form| form.recovery_design(d.design()))
+                .transpose();
+            let Ok(snapshot) = snapshot else {
+                failed.push(d.name().to_owned());
+                continue;
+            };
             if !d
                 .manufacturing_data()
                 .and_then(|m| d.simulation_data().map(|s| (m, s)))
@@ -155,7 +165,7 @@ impl Shell {
                         &backup_key(d.id()),
                         d.name(),
                         d.path(),
-                        d.design(),
+                        snapshot.as_ref().unwrap_or_else(|| d.design()),
                         product.as_deref(),
                         studies.as_deref(),
                     )
