@@ -151,6 +151,38 @@ pub struct HemSize<'a> {
     /// Tangent-to-side bend position.
     pub tangent: bool,
 }
+impl<'a> HemSize<'a> {
+    fn parameters(self) -> (Vec<&'static str>, Vec<&'a str>) {
+        let mut roles = vec![];
+        let mut inputs = vec![];
+        let shape = self.style;
+        if shape != HemStyle::Rolled {
+            roles.push(HEIGHT);
+            inputs.push(self.length)
+        }
+        if !matches!(shape, HemStyle::Flat | HemStyle::Rolled) {
+            roles.push(GAP);
+            inputs.push(self.gap)
+        }
+        if matches!(
+            shape,
+            HemStyle::Rolled | HemStyle::Rope | HemStyle::Teardrop
+        ) {
+            roles.push(RADIUS);
+            inputs.push(self.radius)
+        }
+        if shape == HemStyle::Rolled {
+            roles.push(ANGLE);
+            inputs.push(self.angle)
+        }
+        if shape == HemStyle::Double {
+            roles.push(SETBACK);
+            inputs.push(self.setback)
+        }
+        (roles, inputs)
+    }
+}
+
 /// Location of the sketch line on the developed bend, or a two-bend step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BendMode {
@@ -1946,36 +1978,157 @@ impl Design {
                 flipped: dimensions.flipped,
                 tangent: dimensions.tangent,
             };
-            let mut roles = vec![];
-            let mut inputs = vec![];
-            let shape = dimensions.style;
-            if shape != HemStyle::Rolled {
-                roles.push(HEIGHT);
-                inputs.push(dimensions.length)
-            }
-            if !matches!(shape, HemStyle::Flat | HemStyle::Rolled) {
-                roles.push(GAP);
-                inputs.push(dimensions.gap)
-            }
-            if matches!(
-                shape,
-                HemStyle::Rolled | HemStyle::Rope | HemStyle::Teardrop
-            ) {
-                roles.push(RADIUS);
-                inputs.push(dimensions.radius)
-            }
-            if shape == HemStyle::Rolled {
-                roles.push(ANGLE);
-                inputs.push(dimensions.angle)
-            }
-            if shape == HemStyle::Double {
-                roles.push(SETBACK);
-                inputs.push(dimensions.setback)
-            }
+            let (roles, inputs) = dimensions.parameters();
             folded.apply(&spec, &self.flange_inputs(&roles, &inputs)?, &|_, refs| {
                 self.state.path_segments(refs)
             })?;
             self.add_feature_with_geometry(FeatureClass::Hem, &roles, &inputs, spec)
+        })
+    }
+
+    /// Rebuild a hem against its original stock. The driving handles of
+    /// dimensions common to both cross sections stay attached.
+    ///
+    /// # Errors
+    /// Roll back before the hem. Invalid edges or dimensions reject the edit.
+    pub fn redefine_hem(
+        &mut self,
+        key: EntryKey,
+        edge: usize,
+        dimensions: HemSize<'_>,
+    ) -> DesignResult<()> {
+        api(|| {
+            self.edit_gate(key)?;
+            let entry = self.entry_index(key)?;
+            let Some(FeatureGeometry::Hem { source, body, .. }) = self.feature_geometry(key)?
+            else {
+                return Err(bad("expected a hem"));
+            };
+            let stock = self.sheet_part_before(entry, body)?;
+            let spec = FeatureGeometry::Hem {
+                source,
+                body,
+                edge,
+                style: dimensions.style,
+                flipped: dimensions.flipped,
+                tangent: dimensions.tangent,
+            };
+            let (roles, inputs) = dimensions.parameters();
+            self.folded_part(source, Some(stock))?.apply(
+                &spec,
+                &self.flange_inputs(&roles, &inputs)?,
+                &|_, refs| self.state.path_segments(refs),
+            )?;
+            let fields = roles
+                .into_iter()
+                .zip(inputs)
+                .map(|(name, text)| (name.to_owned(), text.to_owned()))
+                .collect();
+            self.commit(
+                "redefine hem",
+                true,
+                vec![crate::journal::Op::SetSheetOperation {
+                    entry,
+                    spec,
+                    dimensions: Some(fields),
+                }],
+            )
+        })
+    }
+
+    /// Change the fixed panel and bend selection of an unfold. An empty
+    /// list opens every bend.
+    ///
+    /// # Errors
+    /// Requires the original folded stock and a valid face selection.
+    pub fn edit_unfold(
+        &mut self,
+        key: EntryKey,
+        stationary: usize,
+        bends: &[usize],
+    ) -> DesignResult<()> {
+        api(|| {
+            self.edit_gate(key)?;
+            let entry = self.entry_index(key)?;
+            let Some(FeatureGeometry::Unfold { source, body, .. }) = self.feature_geometry(key)?
+            else {
+                return Err(bad("expected an unfold"));
+            };
+            let stock = self.sheet_part_before(entry, body)?;
+            let spec = FeatureGeometry::Unfold {
+                source,
+                body,
+                stationary,
+                bends: bends.to_vec(),
+            };
+            self.folded_part(source, Some(stock))?
+                .apply(&spec, &[], &|_, refs| self.state.path_segments(refs))?;
+            self.commit(
+                "edit unfolded bends",
+                true,
+                vec![crate::journal::Op::SetSheetOperation {
+                    entry,
+                    spec,
+                    dimensions: None,
+                }],
+            )
+        })
+    }
+
+    /// Original panel identity of a sheet operation, including a child of a rip.
+    ///
+    /// # Errors
+    /// The feature has no upstream panel.
+    pub fn sheet_input_body(&self, key: EntryKey) -> DesignResult<BodyKey> {
+        api(|| {
+            let entry = self.entry_index(key)?;
+            let (_, body) = self
+                .feature_geometry(key)?
+                .and_then(|g| g.sheet_input())
+                .ok_or_else(|| bad("expected a sheet operation"))?;
+            self.sheet_part_before(entry, body)
+        })
+    }
+
+    /// Resolve unfold and refold partners in timeline order, including features
+    /// rolled back for editing. Separate parts keep independent stacks.
+    ///
+    /// # Errors
+    /// Missing stock or an unpaired refold.
+    pub fn bend_partner(&self, key: EntryKey) -> DesignResult<Option<EntryKey>> {
+        api(|| {
+            let id = self.entry_index(key)?;
+            let stock = self.sheet_input_body(key)?;
+            let mut pending = Vec::new();
+            for entry in &self.state.entries {
+                if entry.suppressed {
+                    continue;
+                }
+                let Some(
+                    op @ (FeatureGeometry::Unfold { body, .. }
+                    | FeatureGeometry::Refold { body, .. }),
+                ) = self.state.feature_geometry.get(&entry.index)
+                else {
+                    continue;
+                };
+                if self.sheet_part_before(entry.index, *body)? != stock {
+                    continue;
+                }
+                if matches!(op, FeatureGeometry::Unfold { .. }) {
+                    pending.push(entry.index);
+                } else {
+                    let origin = pending
+                        .pop()
+                        .ok_or_else(|| bad("refold has no matching unfold"))?;
+                    if entry.index == id {
+                        return Ok(Some(self.state.entry_key(origin)));
+                    }
+                    if origin == id {
+                        return Ok(Some(self.state.entry_key(entry.index)));
+                    }
+                }
+            }
+            Ok(None)
         })
     }
 

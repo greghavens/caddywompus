@@ -1123,7 +1123,39 @@ impl State {
                 ) {
                     return Err(DesignError::bad_call("expected boss geometry"));
                 }
-                self.revise_feature_parameters(*entry, dimensions, &mut events)?;
+                self.revise_feature_parameters(
+                    *entry,
+                    FeatureClass::Boss,
+                    dimensions,
+                    &mut events,
+                )?;
+                self.feature_geometry.insert(*entry, spec.clone());
+            }
+            Op::SetSheetOperation {
+                entry,
+                spec,
+                dimensions,
+            } => {
+                use crate::geometry::FeatureGeometry as G;
+                let Some(old) = self.feature_geometry.get(entry) else {
+                    return Err(DesignError::bad_call("missing sheet operation"));
+                };
+                if old.sheet_input() != spec.sheet_input() {
+                    return Err(DesignError::bad_call("sheet owner changed"));
+                }
+                match (old, spec, dimensions) {
+                    (G::Hem { .. }, G::Hem { .. }, Some(fields)) => self
+                        .revise_feature_parameters(
+                            *entry,
+                            FeatureClass::Hem,
+                            fields,
+                            &mut events,
+                        )?,
+                    (G::Unfold { .. }, G::Unfold { .. }, None) => {
+                        self.edited.insert(Node::Entry(*entry));
+                    }
+                    _ => return Err(DesignError::bad_call("invalid sheet definition")),
+                }
                 self.feature_geometry.insert(*entry, spec.clone());
             }
             Op::SetFlange { entry, spec } => {
@@ -1729,16 +1761,16 @@ impl State {
     fn revise_feature_parameters(
         &mut self,
         entry: u64,
+        expected: FeatureClass,
         dimensions: &[(String, String)],
         events: &mut Vec<DesignEvent>,
     ) -> DesignResult<()> {
-        let Some(EntryData::Feature {
-            fid,
-            class: FeatureClass::Boss,
-        }) = self.entry(entry).map(|e| &e.data)
-        else {
-            return Err(DesignError::bad_call("missing boss"));
+        let Some(EntryData::Feature { fid, class }) = self.entry(entry).map(|e| &e.data) else {
+            return Err(DesignError::bad_call("missing feature"));
         };
+        if *class != expected {
+            return Err(DesignError::bad_call("wrong feature class"));
+        }
         let fid = *fid;
         let mut prior = std::collections::BTreeMap::new();
         for index in self.params.owned_by(entry) {

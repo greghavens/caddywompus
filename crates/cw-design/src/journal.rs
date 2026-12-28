@@ -473,6 +473,15 @@ pub enum Op {
         /// Ordered role and expression pairs.
         dimensions: Vec<(String, String)>,
     },
+    /// Change a return or a bend selection without replacing the feature.
+    SetSheetOperation {
+        /// Edited timeline feature.
+        entry: u64,
+        /// Definition on the same sheet stock.
+        spec: crate::geometry::FeatureGeometry,
+        /// Replacement roles on a hem, absent for a bend selection.
+        dimensions: Option<Vec<(String, String)>>,
+    },
 }
 
 /// Serializes an `f32` as its bit pattern.
