@@ -1,7 +1,7 @@
 //! Flange feature inputs, document-backed definitions and their model parameters.
 use super::*;
 use cw_design::geometry::FeatureGeometry as Spec;
-use cw_design::sheet_metal::{ContourSize, EdgeSpan, SheetSide, WallPlacement};
+use cw_design::sheet_metal::{ContourSize, EdgeSpan, SheetSection, SheetSide, WallPlacement};
 use std::cell::Cell;
 pub(super) const COLLECTION: &str = "cw::fusion::FlangeFeatures";
 pub(super) const FEATURE: &str = "cw::fusion::FlangeFeature";
@@ -234,30 +234,32 @@ fn add(o: &ObjRef, args: &[ApiValue]) -> BindingResult<ApiValue> {
             let defaults = d.sheet_defaults()?;
             let gauge = format!("{} cm", defaults.thickness);
             let radius = format!("{} cm", defaults.radius);
-            match profile.ok_or_else(|| bad("missing flange section"))? {
-                Section::Region(k, i) => d.add_base_flange(k, i, &gauge, &radius, side)?,
-                Section::Chain(k, ids) => {
-                    if r.direction.get() == 1 && second.is_none() {
-                        return Err(bad("missing second distance"));
-                    }
-                    d.add_contour_span(
-                        k,
-                        &ids,
-                        ContourSize {
-                            thickness: &gauge,
-                            radius: &radius,
-                            height: height()?,
-                            symmetric: r.direction.get() == 2,
-                            side,
-                        },
-                        if r.direction.get() == 1 {
-                            second.as_deref()
-                        } else {
-                            None
-                        },
-                    )?
-                }
+            let (k, section) = match profile.ok_or_else(|| bad("missing flange section"))? {
+                Section::Region(k, i) => (k, SheetSection::Profile(i)),
+                Section::Chain(k, ids) => (k, SheetSection::Chain(ids)),
+            };
+            let two = r.direction.get() == 1;
+            if two && second.is_none() {
+                return Err(bad("missing second distance"));
             }
+            let distance = if r.kind == Kind::Contour {
+                height()?
+            } else {
+                ""
+            };
+            d.form_flange(
+                k,
+                section,
+                ContourSize {
+                    thickness: &gauge,
+                    radius: &radius,
+                    height: distance,
+                    symmetric: r.direction.get() == 2,
+                    side,
+                },
+                if two { second.as_deref() } else { None },
+                r.operation.get() == 4,
+            )?
         };
         Ok(item(d, Flange(entry)))
     })
@@ -837,23 +839,14 @@ fn section_fields(contour: bool) -> Vec<MemberDef> {
             })
         }),
         prop("profiles", "cw.core.Base", |o| {
+            let live_key = live(o)?.1;
             live(o)?.read(|d, s| {
-                let lookup = |id| -> DesignResult<_> {
-                    for i in 0..d.timeline_count()? {
-                        if let Some(k) = d.timeline_item(i)?
-                            && k.index() == id
-                        {
-                            return Ok(k);
-                        }
-                    }
-                    Err(bad("missing flange sketch"))
-                };
+                let k = d.flange_sketch(live_key)?;
                 match s {
                     Spec::BaseFlange {
                         sketch, profile, ..
-                    } => Ok(item(d, Profile(lookup(*sketch)?, *profile))),
-                    Spec::ContourFlange { sketch, chain, .. } => {
-                        let k = lookup(*sketch)?;
+                    } => Ok(item(d, Profile(k, *profile))),
+                    Spec::ContourFlange { chain, .. } => {
                         let chosen = chain
                             .iter()
                             .map(|&i| {

@@ -1125,30 +1125,13 @@ impl Design {
         size: ContourSize<'_>,
         opposite: Option<&str>,
     ) -> DesignResult<EntryKey> {
-        api(|| {
-            self.timeline_check()?;
-            let sketch = self.section_sketch(sketch)?;
-            let defaults = self.sheet_defaults()?;
-            let factor = defaults.k_factor.to_string();
-            let mut roles = vec![GAUGE, RADIUS, HEIGHT, K_FACTOR];
-            let mut inputs = vec![size.thickness, size.radius, size.height, &factor];
-            if let Some(h) = opposite {
-                if size.symmetric {
-                    return Err(bad("select symmetric or two independent extents"));
-                }
-                roles.push(HEIGHT_TWO);
-                inputs.push(h);
-            }
-            let spec = FeatureGeometry::ContourFlange {
-                sketch,
-                chain: chain.to_vec(),
-                symmetric: size.symmetric,
-                side: size.side,
-                rule: Some(defaults.name),
-            };
-            self.sheet_start(&spec, &self.flange_inputs(&roles, &inputs)?)?;
-            self.add_feature_with_geometry(FeatureClass::Flange, &roles, &inputs, spec)
-        })
+        self.form_flange(
+            sketch,
+            SheetSection::Chain(chain.to_vec()),
+            size,
+            opposite,
+            false,
+        )
     }
 
     /// Add a sheet body from a closed sketch profile. Bare lengths use the design unit.
@@ -1163,21 +1146,128 @@ impl Design {
         bend_radius: &str,
         side: SheetSide,
     ) -> DesignResult<EntryKey> {
+        self.form_flange(
+            sketch,
+            SheetSection::Profile(profile),
+            ContourSize {
+                thickness,
+                radius: bend_radius,
+                height: "",
+                symmetric: false,
+                side,
+            },
+            None,
+            false,
+        )
+    }
+
+    /// Create a base or contour in the active component or in a new local
+    /// sheet-metal occurrence. The original sketch stays in its component.
+    /// A closed region only needs thickness, radius and orientation.
+    ///
+    /// # Errors
+    /// Missing inputs, unusable section or material, or an invalid component
+    /// insertion. A failed creation rolls back the whole occurrence.
+    pub fn form_flange(
+        &mut self,
+        owner: EntryKey,
+        section: SheetSection,
+        size: ContourSize<'_>,
+        opposite: Option<&str>,
+        new_component: bool,
+    ) -> DesignResult<EntryKey> {
         api(|| {
             self.timeline_check()?;
-            let sketch = self.section_sketch(sketch)?;
+            let sketch = self.section_sketch(owner)?;
             let defaults = self.sheet_defaults()?;
             let factor = defaults.k_factor.to_string();
-            let inputs = [thickness, bend_radius, &factor];
-            let roles = [GAUGE, RADIUS, K_FACTOR];
-            let spec = FeatureGeometry::BaseFlange {
-                sketch,
-                profile,
-                side,
-                rule: Some(defaults.name),
+            let mut inputs = vec![size.thickness, size.radius];
+            let mut roles = vec![GAUGE, RADIUS];
+            let spec = match section {
+                SheetSection::Profile(profile) => FeatureGeometry::BaseFlange {
+                    sketch,
+                    profile,
+                    side: size.side,
+                    rule: Some(defaults.name),
+                },
+                SheetSection::Chain(chain) => {
+                    inputs.push(size.height);
+                    roles.push(HEIGHT);
+                    FeatureGeometry::ContourFlange {
+                        sketch,
+                        chain,
+                        symmetric: size.symmetric,
+                        side: size.side,
+                        rule: Some(defaults.name),
+                    }
+                }
             };
+            roles.push(K_FACTOR);
+            inputs.push(&factor);
+            if let Some(length) = opposite {
+                if size.symmetric || !matches!(spec, FeatureGeometry::ContourFlange { .. }) {
+                    return Err(bad("select an open contour and two independent extents"));
+                }
+                roles.push(HEIGHT_TWO);
+                inputs.push(length);
+            }
             self.sheet_start(&spec, &self.flange_inputs(&roles, &inputs)?)?;
-            self.add_feature_with_geometry(FeatureClass::Flange, &roles, &inputs, spec)
+            if !new_component {
+                return self.add_feature_with_geometry(FeatureClass::Flange, &roles, &inputs, spec);
+            }
+            let edit = self.active_occurrence();
+            self.begin_transaction("create sheet component");
+            let made = (|| {
+                let child = self.add_new_sheet_metal_component(
+                    self.active_component(),
+                    crate::types::IDENTITY,
+                )?;
+                self.activate_occurrence(child)?;
+                if self
+                    .component_sheet_metal_rule(self.active_component())?
+                    .is_none()
+                    && let Some(name) = rule_name(&spec)
+                {
+                    self.set_component_sheet_metal_rule(self.active_component(), name)?;
+                }
+                let result =
+                    self.add_feature_with_geometry(FeatureClass::Flange, &roles, &inputs, spec)?;
+                match edit {
+                    Some(previous) => self.activate_occurrence(previous)?,
+                    None => self.activate_root_component()?,
+                };
+                Ok(result)
+            })();
+            if made.is_ok() {
+                self.commit_transaction();
+            } else {
+                self.abort_transaction()?;
+            }
+            made
+        })
+    }
+
+    /// Resolve a serial stored in a definition to its current entry even when
+    /// the timeline group containing it is collapsed.
+    ///
+    /// # Errors
+    /// A deleted or suppressed upstream selection.
+    pub fn flange_sketch(&self, feature: EntryKey) -> DesignResult<EntryKey> {
+        api(|| {
+            let spec = self
+                .feature_geometry(feature)?
+                .ok_or_else(|| bad("missing sheet geometry"))?;
+            let (FeatureGeometry::BaseFlange { sketch, .. }
+            | FeatureGeometry::ContourFlange { sketch, .. }) = spec
+            else {
+                return Err(bad("not a sketch flange"));
+            };
+            if self.state.is_rolled_back(sketch)
+                || self.state.entry(sketch).is_none_or(|e| e.suppressed)
+            {
+                return Err(bad("missing sketch"));
+            }
+            Ok(self.state.entry_key(sketch))
         })
     }
 
@@ -2016,6 +2106,34 @@ mod tests {
         let h = d.entry_parameters(f)[2];
         d.set_parameter_expression(h, "3 cm")?;
         assert!((d.solid_bodies()[0].bounding_box().max.z - 3.).abs() < 1e-7);
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_sheet_component_uses_the_original_sketch_and_one_undo_step() -> DesignResult<()> {
+        let mut d = Design::new_parametric();
+        let owner = d.active_component();
+        let sketch = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        d.add_sketch_two_point_rectangle(sketch, [0., 0.], [10., 6.])?;
+        let dimensions = ContourSize {
+            thickness: "2 mm",
+            radius: "1 mm",
+            height: "",
+            symmetric: false,
+            side: SheetSide::Positive,
+        };
+        let k = d.form_flange(sketch, SheetSection::Profile(0), dimensions, None, true)?;
+        assert_eq!(d.active_component(), owner);
+        let c = d.solid_body_components()[0];
+        assert_ne!(c, owner);
+        assert!(d.component_entries(c)?.contains(&k));
+        assert_eq!(d.flange_sketch(k)?, sketch);
+        assert!((d.solid_bodies()[0].volume(1e-7).unwrap() - 12.).abs() < 1e-6);
+        d.undo()?;
+        assert_eq!(d.all_components(), [owner]);
+        assert!(d.solid_bodies().is_empty());
+        d.redo()?;
+        assert_eq!(d.solid_body_components(), [c]);
         Ok(())
     }
 
