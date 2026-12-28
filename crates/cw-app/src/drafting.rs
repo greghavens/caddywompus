@@ -334,8 +334,10 @@ impl Product {
         let Some(mut step) = from.pop() else {
             return false;
         };
+        let sheet = self.drawing.active_sheet();
         std::mem::swap(&mut self.drawing, &mut step.drawing);
         std::mem::swap(&mut self.revision, &mut step.revision);
+        self.paper.after_history(&self.drawing, sheet);
         to.push(step);
         true
     }

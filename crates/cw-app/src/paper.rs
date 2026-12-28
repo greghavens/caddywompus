@@ -256,6 +256,37 @@ pub(crate) struct Paper {
     cache: Option<(SheetId, u64, SheetPicture)>,
     images: Vec<(std::sync::Arc<Vec<u8>>, egui::TextureHandle)>,
 }
+impl Paper {
+    pub(super) fn after_history(&mut self, drawing: &Drawing, previous: SheetId) {
+        let sheet = drawing.active_sheet();
+        if sheet != previous {
+            *self = Self::default();
+            return;
+        }
+        // Picks and partial line chains refer to the outgoing geometry.
+        // Keep independent input, viewport settings and surviving owners.
+        if matches!(
+            self.mode,
+            Placement::Sketch(..)
+                | Placement::Move(_)
+                | Placement::Measure(_)
+                | Placement::Auxiliary(_)
+                | Placement::Projected
+        ) {
+            self.mode = Placement::Select;
+        }
+        self.selected = self
+            .selected
+            .filter(|&id| drawing.view_sheet(id).ok() == Some(sheet));
+        if self
+            .sketch
+            .as_deref()
+            .is_some_and(|name| !matches!(drawing.sketch_by_name(sheet, name), Ok(Some(_))))
+        {
+            self.sketch = None;
+        }
+    }
+}
 impl Default for Paper {
     fn default() -> Self {
         Self {
