@@ -331,6 +331,8 @@ impl Product {
         self.undo.len()
     }
     pub fn history(&mut self, undo: bool) -> bool {
+        // Undo and Redo end a view edit in progress, discarding it.
+        self.cancel_view_edit();
         let (from, to) = if undo {
             (&mut self.undo, &mut self.redo)
         } else {
@@ -345,6 +347,18 @@ impl Product {
         self.paper.after_history(&self.drawing, sheet);
         to.push(step);
         true
+    }
+    /// Records a change already made to the drawing as one undo step, `before` being the
+    /// drawing as it was.
+    pub(super) fn record_step(&mut self, label: &str, before: Drawing) {
+        self.undo.push(Step {
+            name: label.to_owned(),
+            revision: self.revision,
+            drawing: before,
+        });
+        self.redo.clear();
+        self.serial += 1;
+        self.revision = self.serial;
     }
     pub fn edit<T>(
         &mut self,
@@ -369,6 +383,8 @@ impl Product {
         new: bool,
         link: Option<(ModelSourceKey, String)>,
     ) -> AppResult<()> {
+        // Saving ends a view edit in progress, discarding it.
+        self.cancel_view_edit();
         if !native(path) {
             return Err(AppError::bad_call(
                 "save the drawing as an .f2d or .f2t file",

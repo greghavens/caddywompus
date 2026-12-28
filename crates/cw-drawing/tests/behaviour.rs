@@ -523,3 +523,33 @@ fn dimensions_follow_a_design_update() {
     d.update_all_references().unwrap();
     assert!(values(&d).iter().any(|x| (x - 120.0).abs() < 1e-6));
 }
+
+#[test]
+fn the_view_editor_keeps_named_scales_through_a_save() {
+    let (mut d, _, v) = with_view(1.0);
+    // the ISO list's 1:2 is its second named scale
+    assert!(d.set_view_scale_from_editor(v, 0.5, Some(1)).unwrap());
+    // the same value from the same named scale is no change, from another one is
+    assert!(
+        !d.set_view_scale_from_editor(v, 0.5 + 5e-7, Some(1))
+            .unwrap()
+    );
+    assert!(d.set_view_scale_from_editor(v, 0.5, None).unwrap());
+    assert!(d.set_view_scale_from_editor(v, 0.5, Some(1)).unwrap());
+    // a base view has no parent to follow
+    assert!(!d.set_view_scale_from_editor(v, -1.0, None).unwrap());
+    assert_eq!(
+        cw_drawing::view_scale::view_scale_text(&d, v).unwrap(),
+        "1:2"
+    );
+    let dir = scratch("named-scale");
+    let file = dir.join("named.f2d");
+    d.save(&file).unwrap();
+    let (back, _) = Drawing::open(&file).unwrap();
+    assert_eq!(back.view(v).unwrap().scale_id(), Some(1));
+    assert_eq!(
+        cw_drawing::view_scale::view_scale_text(&back, v).unwrap(),
+        "1:2"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -537,6 +537,11 @@ pub struct View {
     pub(crate) center: Point2,
     pub(crate) scale: f64,
     pub(crate) effective_scale: f64,
+    /// The named scale the view editor set the scale from: an index into the drawing
+    /// template's scale list ([`crate::view_scale::available_view_scales`]). Unset for a
+    /// typed scale, a scale set any other way and a view that takes its parent's scale.
+    #[serde(default)]
+    pub(crate) scale_id: Option<u16>,
     pub(crate) style: DrawingViewStyleTypes,
     pub(crate) tangent: TangentEdgeDisplayTypes,
     pub(crate) interference: bool,
@@ -606,6 +611,13 @@ impl View {
     #[must_use]
     pub fn scale_setting(&self) -> f64 {
         self.scale
+    }
+
+    /// The named scale the scale setting was picked from in the view editor, as an index into
+    /// the drawing template's scale list.
+    #[must_use]
+    pub fn scale_id(&self) -> Option<u16> {
+        self.scale_id
     }
 
     /// The scale in use (the automatic or inherited value when the setting is 0).
@@ -1050,6 +1062,7 @@ impl Drawing {
             center: self.to_paper(at),
             scale: p.scale,
             effective_scale: p.scale,
+            scale_id: None,
             style,
             tangent: p.tangent,
             interference: p.is_show_interference_edges,
@@ -1091,6 +1104,7 @@ impl Drawing {
             center: self.to_paper(at),
             scale: p.scale,
             effective_scale: p.scale,
+            scale_id: None,
             style: p.style,
             tangent: p.tangent,
             interference: p.is_show_interference_edges,
@@ -1203,6 +1217,7 @@ impl Drawing {
             center,
             scale: 0.0,
             effective_scale: parent.effective_scale,
+            scale_id: None,
             style: DrawingViewStyleTypes::FromParent,
             tangent: parent.tangent,
             interference: parent.interference,
@@ -1276,6 +1291,7 @@ impl Drawing {
             } else {
                 parent.effective_scale
             },
+            scale_id: None,
             style,
             tangent: p.tangent,
             interference: p.is_show_interference_edges,
@@ -1319,6 +1335,7 @@ impl Drawing {
             center: center_mm,
             scale,
             effective_scale: scale,
+            scale_id: None,
             style: prefs.style(),
             tangent: prefs.tangent_edges_type(),
             interference: false,
@@ -1490,6 +1507,21 @@ impl Drawing {
     pub fn view_effective_style(&self, id: ViewId) -> DrawingResult<DrawingViewStyleTypes> {
         let v = self.view(id)?;
         Ok(self.effective_style(v))
+    }
+
+    /// The scale a new base view of the whole design gets on a sheet when it is placed at the
+    /// automatic scale.
+    pub fn automatic_base_view_scale(&self, sheet: SheetId) -> DrawingResult<f64> {
+        let s = self.sheet(sheet)?;
+        let bodies: Vec<(BRepBody, Matrix4)> = self
+            .model_bodies()
+            .into_iter()
+            .map(|b| (b.body, b.transform))
+            .collect();
+        let diag = bodies_extent(&bodies).map_or(0.0, |(a, b)| a.distance_to(b));
+        let reach = auto_scale_reach(s.size, s.orientation, s.paper_mm)
+            * AutoScaleSource::Design.reach_factor();
+        Ok(auto_scale(diag, reach, auto_scale_uses_ansi_list(s.size)))
     }
 
     pub(crate) fn view_bodies(&self, view: &View) -> Vec<(BRepBody, Matrix4)> {
@@ -1786,9 +1818,12 @@ impl Drawing {
     }
 
     /// Sets a view's scale (0 = automatic, or the parent's for projected/auxiliary views).
+    /// The scale is set as a value of its own, not one of the named scales.
     pub fn set_view_scale(&mut self, id: ViewId, scale: f64) -> DrawingResult<()> {
         check_scale(scale)?;
-        self.view_mut(id)?.scale = scale;
+        let view = self.view_mut(id)?;
+        view.scale = scale;
+        view.scale_id = None;
         self.regenerate_view(id)
     }
 

@@ -12,7 +12,9 @@
 //! [`available_view_scales`] is the list the field offers: the named scales stored in the
 //! drawing template of each standard, in their stored order.
 
+use crate::drawing::{Drawing, ViewId};
 use crate::enums::DrawingStandardTypes;
+use crate::error::DrawingResult;
 
 /// The suffix, in parentheses, that marks the parent's scale on a dependent view.
 pub const FROM_PARENT: &str = "From parent";
@@ -70,14 +72,200 @@ pub fn available_view_scales(standard: DrawingStandardTypes) -> &'static [&'stat
     }
 }
 
-/// The entry after which the scale menu draws a separator: `100:1`, or with ANSI annotation
-/// formatting the last architectural scale.
+/// Whether the scale menu draws a separator after an entry, when another entry follows:
+/// after `100:1` unless the annotations are formatted to ANSI, and always after the last
+/// architectural scale.
 #[must_use]
-pub fn scale_menu_separator_after(ansi_annotations: bool) -> &'static str {
-    if ansi_annotations {
-        "1'-0\" = 1'-0\""
+pub fn scale_menu_divider_after(name: &str, ansi_annotations: bool) -> bool {
+    (name == "100:1" && !ansi_annotations) || name == "1'-0\" = 1'-0\""
+}
+
+/// One entry of the view editor's scale list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EditorScale {
+    /// The text the entry shows and is picked by.
+    pub name: String,
+    /// The scale, or -1 for the parent's.
+    pub value: f64,
+    /// The named scale the entry stands for: an index into
+    /// [`available_view_scales`].
+    pub id: Option<u16>,
+}
+
+/// A value as the drawing writes a real number in its own units: decimal with four places,
+/// trailing zeros and a bare point dropped, as the drawing templates set the linear units,
+/// their precision and the zero suppression.
+#[must_use]
+pub fn format_drawing_real(value: f64) -> String {
+    let text = format!("{value:.4}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text == "-0" {
+        "0".to_owned()
     } else {
-        "100:1"
+        text.to_owned()
+    }
+}
+
+/// Whether a view takes its parent's scale: a view with a parent whose setting is 0.
+fn inherits(d: &Drawing, id: ViewId) -> DrawingResult<bool> {
+    let v = d.view(id)?;
+    Ok(v.parent().is_some() && v.scale_setting() <= 0.0)
+}
+
+/// The named scale a view's scale came from, following the parents a view takes its scale
+/// from.
+fn resolved_id(d: &Drawing, mut id: ViewId) -> DrawingResult<Option<u16>> {
+    while inherits(d, id)? {
+        match d.view(id)?.parent() {
+            Some(p) => id = p,
+            None => return Ok(None),
+        }
+    }
+    Ok(d.view(id)?.scale_id())
+}
+
+/// The view editor's scale list for a view. A view with a parent starts with the parent's
+/// scale: its name in the list, or its value in drawing units, followed by
+/// `(`[`FROM_PARENT`]`)`. The drawing template's named scales follow in stored order.
+pub fn editor_scale_list(d: &Drawing, id: ViewId) -> DrawingResult<Vec<EditorScale>> {
+    let named = available_view_scales(d.standard());
+    let mut list = Vec::with_capacity(named.len() + 1);
+    if let Some(parent) = d.view(id)?.parent() {
+        let parent_id = resolved_id(d, parent)?;
+        let name = match parent_id.and_then(|i| named.get(usize::from(i))) {
+            Some(name) => (*name).to_owned(),
+            None => format_drawing_real(d.view(parent)?.effective_scale()),
+        };
+        list.push(EditorScale {
+            name: format!("{name} ({FROM_PARENT})"),
+            value: -1.0,
+            id: parent_id.filter(|i| usize::from(*i) < named.len()),
+        });
+    }
+    for (i, name) in named.iter().enumerate() {
+        list.push(EditorScale {
+            name: (*name).to_owned(),
+            value: match parse_view_scale(name) {
+                Some(ScaleEntry::Explicit(v)) => v,
+                _ => continue,
+            },
+            id: u16::try_from(i).ok(),
+        });
+    }
+    Ok(list)
+}
+
+/// The scale list of the base view command, which has no parent: the drawing template's
+/// named scales in stored order.
+#[must_use]
+pub fn placement_scale_list(standard: DrawingStandardTypes) -> Vec<EditorScale> {
+    available_view_scales(standard)
+        .iter()
+        .enumerate()
+        .filter_map(|(i, name)| match parse_view_scale(name) {
+            Some(ScaleEntry::Explicit(v)) => Some(EditorScale {
+                name: (*name).to_owned(),
+                value: v,
+                id: u16::try_from(i).ok(),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The text a scale field shows for a scale of a view's own: the name of the named scale it
+/// was set from, else its value in drawing units.
+#[must_use]
+pub fn own_scale_text(standard: DrawingStandardTypes, value: f64, named: Option<u16>) -> String {
+    match named.and_then(|i| available_view_scales(standard).get(usize::from(i))) {
+        Some(name) => (*name).to_owned(),
+        None => format_drawing_real(value),
+    }
+}
+
+/// The text the editor's scale field shows for a view: the parent's entry when the view
+/// takes its parent's scale, the name of the named scale it was set from, or else its value
+/// in drawing units.
+pub fn view_scale_text(d: &Drawing, id: ViewId) -> DrawingResult<String> {
+    let list = editor_scale_list(d, id)?;
+    if inherits(d, id)?
+        && let Some(first) = list.first().filter(|e| e.value < 0.0)
+    {
+        return Ok(first.name.clone());
+    }
+    let view = d.view(id)?;
+    if let Some(entry) = view
+        .scale_id()
+        .and_then(|i| list.iter().find(|e| e.value >= 0.0 && e.id == Some(i)))
+    {
+        return Ok(entry.name.clone());
+    }
+    Ok(format_drawing_real(view.effective_scale()))
+}
+
+/// The scale the editor reads from accepted text: an entry of the list whose name is exactly
+/// the text, else the text read by [`parse_view_scale`]; a scale for the parent's is
+/// negative. `None` when the text is not a scale.
+pub fn read_editor_scale(
+    d: &Drawing,
+    id: ViewId,
+    text: &str,
+) -> DrawingResult<Option<(f64, Option<u16>)>> {
+    if let Some(entry) = editor_scale_list(d, id)?
+        .into_iter()
+        .find(|e| e.name == text)
+    {
+        return Ok(Some((entry.value, entry.id)));
+    }
+    Ok(match parse_view_scale(text) {
+        Some(ScaleEntry::Explicit(v)) => Some((v, None)),
+        Some(ScaleEntry::FromParent(v)) => Some((-v, None)),
+        None => None,
+    })
+}
+
+impl Drawing {
+    /// Records the named scale a view's scale was set from, without changing the scale.
+    pub fn set_view_named_scale(&mut self, id: ViewId, named: Option<u16>) -> DrawingResult<()> {
+        self.view_mut(id)?.scale_id = named;
+        Ok(())
+    }
+
+    /// Sets a view's scale as the view editor does. A value within 1e-6 of the current scale
+    /// from the same named scale changes nothing (a view taking its parent's scale counts as
+    /// -1 with none). A value of 0 or more becomes the view's own scale, from `named`; a
+    /// negative (or NaN) value makes a view with a parent take its parent's scale. Returns
+    /// whether the view changed; such a value on a view without a parent changes nothing.
+    pub fn set_view_scale_from_editor(
+        &mut self,
+        id: ViewId,
+        value: f64,
+        named: Option<u16>,
+    ) -> DrawingResult<bool> {
+        let (current, current_id) = if inherits(self, id)? {
+            (-1.0, None)
+        } else {
+            let v = self.view(id)?;
+            (v.effective_scale(), v.scale_id())
+        };
+        let d = current - value;
+        if d < 1e-6 && -1e-6 < d && current_id == named {
+            return Ok(false);
+        }
+        if value >= 0.0 {
+            let view = self.view_mut(id)?;
+            view.scale = value;
+            view.scale_id = named;
+        } else {
+            if self.view(id)?.parent().is_none() {
+                return Ok(false);
+            }
+            let view = self.view_mut(id)?;
+            view.scale = 0.0;
+            view.scale_id = None;
+        }
+        self.regenerate_view(id)?;
+        Ok(true)
     }
 }
 
@@ -308,8 +496,8 @@ fn scan_real(s: &[char], trailing: bool) -> Option<(f64, usize)> {
     let (value, used) = match result {
         Some(r) => r,
         None => {
-            let (v, n) = scan_float(&s[digits..])?;
-            if n < s.len() - digits && !trailing {
+            let (v, n, more) = scan_cad_float(&s[digits..])?;
+            if more && !trailing {
                 return None;
             }
             (v, n + usize::from(sign != '\0'))
@@ -318,9 +506,126 @@ fn scan_real(s: &[char], trailing: bool) -> Option<(f64, usize)> {
     Some((if sign == '-' { -value } else { value }, used))
 }
 
-/// A floating point number as a C `%le` conversion reads it: leading white space, a sign,
-/// then decimal digits with an optional point and exponent, a hexadecimal number, or an
-/// infinity or NaN. Returns it with the characters used.
+/// A floating point number as the CAD library's own `%le%n%c` scan reads it, with the
+/// characters it used and whether a character follows them. Leading white space is skipped,
+/// one sign must be followed by a digit or a point, and at least one digit must follow.
+/// Digits build the value one at a time (accumulation stops once it passes 1.797e307, leaving
+/// the remaining digits unread); a single point starts the fraction. An `e` or `E` is taken
+/// even with no digits after it; its sign is optional and its digits are read while the
+/// exponent is at most 9, so at most two significant digits. The value is then scaled by ten
+/// to the combined exponent, multiplying or dividing by 10, 100, 10^4, ... for each set bit.
+/// There are no infinities, NaNs or hexadecimal numbers. The field is 65535 characters wide.
+fn scan_cad_float(s: &[char]) -> Option<(f64, usize, bool)> {
+    // the end of the text, and a NUL in it, read as the end of input
+    let at = |i: usize| s.get(i).copied().filter(|&c| c != '\0');
+    let digit = |c: Option<char>| c.and_then(|c| c.to_digit(10));
+    let mut i = 0;
+    while at(i).is_some_and(char::is_whitespace) {
+        i += 1;
+    }
+    let mut width: u32 = 0xffff;
+    let mut negative = false;
+    if let Some(c @ ('+' | '-')) = at(i) {
+        negative = c == '-';
+        i += 1;
+        if digit(at(i)).is_none() && at(i) != Some('.') {
+            return None;
+        }
+        width -= 1;
+        if width == 0 {
+            return None;
+        }
+    }
+    let mut value = 0.0f64;
+    let mut any = false;
+    let mut point = false;
+    let mut count: i32 = 0;
+    // what the exponent may still use: the width left at a stop, or all of it when the
+    // width ran out
+    let left = loop {
+        width = width.wrapping_sub(1);
+        match at(i) {
+            c if digit(c).is_some() => {
+                if value > 1.797_693_134_862_315_8e307 {
+                    break width;
+                }
+                value = value * 10.0 + f64::from(digit(c).unwrap_or(0));
+                any = true;
+            }
+            Some('.') if !point => {
+                point = true;
+                count = 0;
+            }
+            _ => break width,
+        }
+        i += 1;
+        count -= 1;
+        if width == 0 {
+            break u32::MAX;
+        }
+    };
+    let mut exponent = if point { count + 1 } else { 0 };
+    if negative {
+        value = -value;
+    }
+    let mut scale = true;
+    if at(i).is_some_and(|c| c.eq_ignore_ascii_case(&'e')) && left != 0 {
+        i += 1;
+        let mut rest = left.wrapping_sub(1);
+        if rest == 0 {
+            scale = false;
+        } else {
+            let mut down = false;
+            match at(i) {
+                Some('-') => {
+                    down = true;
+                    i += 1;
+                    rest = left.wrapping_sub(2);
+                }
+                Some('+') => {
+                    i += 1;
+                    rest = left.wrapping_sub(2);
+                }
+                _ => {}
+            }
+            let mut e: i64 = 0;
+            while rest != 0 {
+                let Some(d) = digit(at(i)) else { break };
+                if e > 9 {
+                    break;
+                }
+                e = e * 10 + i64::from(d);
+                i += 1;
+                rest -= 1;
+            }
+            let e = e as i32;
+            exponent = if down { exponent - e } else { exponent + e };
+        }
+    }
+    if scale {
+        let mut bits = exponent.unsigned_abs();
+        let mut power = 10.0f64;
+        while bits != 0 {
+            if bits & 1 != 0 {
+                if exponent < 0 {
+                    value /= power;
+                } else {
+                    value *= power;
+                }
+            }
+            power *= power;
+            bits >>= 1;
+        }
+    }
+    if !any {
+        return None;
+    }
+    Some((value, i, at(i).is_some()))
+}
+
+/// A floating point number as the C runtime's `%lf` conversion reads it: leading white space,
+/// a sign, then decimal digits with an optional point and exponent, a hexadecimal number, or
+/// an infinity or NaN. Returns it with the characters used.
 fn scan_float(s: &[char]) -> Option<(f64, usize)> {
     let at = |i: usize| s.get(i).copied().unwrap_or('\0');
     let mut p = 0;
@@ -444,6 +749,27 @@ mod tests {
     }
 
     #[test]
+    fn drawing_reals_have_four_places_without_trailing_zeros() {
+        // decimal units, four places, trailing zeros (and a bare point) suppressed
+        assert_eq!(format_drawing_real(0.3), "0.3");
+        assert_eq!(format_drawing_real(1.0 / 3.0), "0.3333");
+        assert_eq!(format_drawing_real(2.0 / 3.0), "0.6667");
+        assert_eq!(format_drawing_real(1.0), "1");
+        assert_eq!(format_drawing_real(12.5), "12.5");
+        assert_eq!(format_drawing_real(0.00004), "0");
+    }
+
+    #[test]
+    fn the_menu_divides_after_100_to_1_unless_ansi_and_after_unity() {
+        assert!(scale_menu_divider_after("100:1", false));
+        assert!(!scale_menu_divider_after("100:1", true));
+        for ansi in [false, true] {
+            assert!(scale_menu_divider_after("1'-0\" = 1'-0\"", ansi));
+            assert!(!scale_menu_divider_after("1:1", ansi));
+        }
+    }
+
+    #[test]
     fn ratios_fractions_and_numbers() {
         assert_eq!(explicit("1:2"), Some(0.5));
         assert_eq!(explicit("  4:1  "), Some(4.0));
@@ -502,6 +828,49 @@ mod tests {
             assert!(explicit(name).is_some_and(|v| v > 0.0), "{name}");
         }
         assert!(ASME_TEMPLATE_SCALES.starts_with(&ISO_TEMPLATE_SCALES));
+    }
+
+    #[test]
+    fn ratio_operands_use_the_cad_scanner() {
+        use DistanceStyle::Decimal;
+        // digits accumulate one at a time, then scale by powers of ten
+        for (text, bits) in [
+            ("1.23456789012345678", 0x3FF3_C0CA_428C_59FC_u64),
+            ("9.007199254740993", 0x4022_03AF_9EE7_5615),
+            ("0.1", 0x3FB9_9999_9999_999A),
+            ("123.456e-7", 0x3EE9_E3FE_580F_5494),
+        ] {
+            assert_eq!(
+                read_distance(text, Decimal).map(f64::to_bits),
+                Some(bits),
+                "{text}"
+            );
+        }
+        // an exponent keeps reading only while it is at most 9: "308" stops after "30"
+        assert_eq!(read_distance("1.7976931348623157e308", Decimal), None);
+        assert_eq!(
+            scan_cad_float(&"1.7976931348623157e308".chars().collect::<Vec<_>>())
+                .map(|(v, n, more)| (v.to_bits(), n, more)),
+            Some((0x4636_B0A8_E891_FFFE, 21, true))
+        );
+        assert_eq!(read_distance("1e05", Decimal), Some(1e5));
+        // a bare `e` is taken with no digits after it
+        assert_eq!(read_distance("1e", Decimal), Some(1.0));
+        assert_eq!(read_distance("2E+", Decimal), Some(2.0));
+        assert_eq!(explicit("1e:2"), Some(0.5));
+        // no infinities, NaNs or hexadecimal numbers in a ratio
+        for text in ["inf", "nan", "infinity", "0x1p1", "1.2.3", "e5", ".", "+"] {
+            assert_eq!(read_distance(text, Decimal), None, "{text:?}");
+        }
+        for text in ["0x1p1:1", "nan:1", "inf:1", "1:nan", "nan:1 (From parent)"] {
+            assert_eq!(parse_view_scale(text), None, "{text:?}");
+        }
+        assert_eq!(read_distance(" .5", Decimal), Some(0.5));
+        // the sign is taken before the scan, which then skips white space
+        assert_eq!(read_distance("- 1", Decimal), Some(-1.0));
+        // a bare number still reads as the runtime's `%lf` does
+        assert_eq!(explicit("0x1p1"), Some(2.0));
+        assert!(explicit("nan").is_some_and(f64::is_nan));
     }
 
     #[test]

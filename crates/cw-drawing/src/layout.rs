@@ -1416,7 +1416,9 @@ impl Drawing {
             }
         }
         for (id, scale) in roots {
-            self.view_mut(id)?.scale = scale;
+            let view = self.view_mut(id)?;
+            view.scale = scale;
+            view.scale_id = None;
             self.regenerate_view(id)?;
         }
         self.refresh_dimension_values();

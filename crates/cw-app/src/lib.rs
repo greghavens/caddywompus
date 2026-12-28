@@ -38,6 +38,7 @@ pub mod mcp_prefs;
 mod mcp_view;
 pub mod menu_commands;
 pub mod modeling;
+mod mru;
 mod paper;
 mod params_dialog;
 mod plastics;
