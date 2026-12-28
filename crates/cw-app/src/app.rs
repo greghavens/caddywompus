@@ -342,6 +342,7 @@ impl Application {
     pub fn open(&mut self, path: &Path) -> AppResult<DocId> {
         api(|| {
             let (id, _) = self.documents.open(path)?;
+            self.bind_open_sources();
             self.remember(id);
             self.sync_workspace();
             Ok(id)
