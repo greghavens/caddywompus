@@ -8,6 +8,7 @@ type Key = u32;
 pub(super) const CLASS: &str = "cw::cam::CadContours2dParameterValue";
 const SET: &str = "cw::cam::CurveSelections";
 const SINGLE: &str = "cw::cam::CurveSelection";
+const RECOGNITION: &str = "cw::cam::PocketRecognitionSelection";
 const SILHOUETTE: &str = "cw::cam::SilhouetteSelection";
 const SKETCH: &str = "cw::cam::SketchSelection";
 const FACE: &str = "cw::cam::FaceContourSelection";
@@ -35,7 +36,7 @@ fn selection(list: &ObjRef, c: &CurveSelection) -> ApiValue {
         Kind::Silhouette { .. } => SILHOUETTE,
         Kind::Sketch { .. } => SKETCH,
         Kind::Chain(_) => CHAIN,
-        _ => SINGLE,
+        Kind::PocketRecognition(_) => RECOGNITION,
     };
     ApiValue::Object(ObjRef::new(Curve {
         list: list.clone(),
@@ -307,6 +308,20 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
                     },
                 ),
                 method(
+                    "createNewPocketRecognitionSelection",
+                    vec![],
+                    "cw.cam.PocketRecognitionSelection",
+                    |o, _| {
+                        Ok(selection(
+                            o,
+                            detached(o)?
+                                .1
+                                .borrow_mut()
+                                .create_new_pocket_recognition_selection(),
+                        ))
+                    },
+                ),
+                method(
                     "createNewSilhouetteSelection",
                     vec![],
                     "cw.cam.SilhouetteSelection",
@@ -387,39 +402,11 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
             )],
         ),
         class(POCKET, Some(SINGLE), vec![]),
+        class(RECOGNITION, Some(SINGLE), recognition_members()),
         class(SKETCH, Some(SINGLE), loop_members()),
         class(SILHOUETTE, Some(SINGLE), {
             let mut props = loop_members();
-            props.push(prop_rw(
-                "isSetupModelSelected",
-                "bool",
-                |o| {
-                    modify(curve(o)?, |s| {
-                        let Kind::Silhouette {
-                            is_setup_model_selected,
-                            ..
-                        } = s.kind()
-                        else {
-                            return Err(CamError::bad_call("expected a silhouette"));
-                        };
-                        Ok(ApiValue::Bool(*is_setup_model_selected))
-                    })
-                },
-                ParamType::Bool,
-                |o, v| {
-                    modify(curve(o)?, |s| {
-                        let Kind::Silhouette {
-                            is_setup_model_selected,
-                            ..
-                        } = s.kind_mut()
-                        else {
-                            return Err(CamError::bad_call("expected a silhouette"));
-                        };
-                        *is_setup_model_selected = v.as_bool();
-                        Ok(())
-                    })
-                },
-            ));
+            props.push(setup_model());
             props.push(prop_rw(
                 "silhouetteTolerance",
                 "float",
@@ -536,4 +523,102 @@ fn loop_members() -> Vec<MemberDef> {
             })
         },
     )]
+}
+
+fn setup_model() -> MemberDef {
+    prop_rw(
+        "isSetupModelSelected",
+        "bool",
+        |o| {
+            modify(curve(o)?, |s| {
+                let (Kind::Silhouette {
+                    is_setup_model_selected,
+                    ..
+                }
+                | Kind::PocketRecognition(cw_cam::selection::PocketRecognitionSettings {
+                    is_setup_model_selected,
+                    ..
+                })) = s.kind()
+                else {
+                    return Err(CamError::bad_call("expected a model selection"));
+                };
+                Ok(ApiValue::Bool(*is_setup_model_selected))
+            })
+        },
+        ParamType::Bool,
+        |o, v| {
+            modify(curve(o)?, |s| {
+                let (Kind::Silhouette {
+                    is_setup_model_selected,
+                    ..
+                }
+                | Kind::PocketRecognition(cw_cam::selection::PocketRecognitionSettings {
+                    is_setup_model_selected,
+                    ..
+                })) = s.kind_mut()
+                else {
+                    return Err(CamError::bad_call("expected a model selection"));
+                };
+                *is_setup_model_selected = v.as_bool();
+                Ok(())
+            })
+        },
+    )
+}
+fn recognition_members() -> Vec<MemberDef> {
+    use cw_cam::selection::PocketRecognitionSettings as Settings;
+    fn settings(s: &mut CurveSelection) -> CamResult<&mut Settings> {
+        let Kind::PocketRecognition(cfg) = s.kind_mut() else {
+            return Err(CamError::bad_call("expected pocket recognition"));
+        };
+        Ok(cfg)
+    }
+    let mut props = vec![
+        setup_model(),
+        prop_rw(
+            "areHolesIncluded",
+            "bool",
+            |o| {
+                modify(curve(o)?, |s| {
+                    Ok(ApiValue::Bool(settings(s)?.are_holes_included))
+                })
+            },
+            ParamType::Bool,
+            |o, v| {
+                modify(curve(o)?, |s| {
+                    settings(s)?.are_holes_included = v.as_bool();
+                    Ok(())
+                })
+            },
+        ),
+    ];
+    let fields: [(&str, fn(&mut Settings) -> &mut f64); 5] = [
+        ("minimumHoleDiameter", |s| &mut s.minimum_hole_diameter),
+        ("minimumPocketDepth", |s| &mut s.minimum_pocket_depth),
+        ("maximumPocketDepth", |s| &mut s.maximum_pocket_depth),
+        ("minimumCornerRadius", |s| &mut s.minimum_corner_radius),
+        ("maximumCornerRadius", |s| &mut s.maximum_corner_radius),
+    ];
+    for (name, accessor) in fields {
+        props.push(prop_rw(
+            name,
+            "float",
+            move |o| modify(curve(o)?, |s| Ok(ApiValue::Float(*accessor(settings(s)?)))),
+            ParamType::Float,
+            move |o, v| {
+                modify(curve(o)?, |s| {
+                    let m = v.as_float();
+                    if m < 0. || m.is_nan() {
+                        return Err(CamError::bad_call("expected a nonnegative length"));
+                    }
+                    if name == "minimumHoleDiameter" {
+                        return s.set_minimum_hole_diameter(m);
+                    }
+                    *accessor(settings(s)?) = m;
+                    Ok(())
+                })
+            },
+        ));
+    }
+    props
 }

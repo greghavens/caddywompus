@@ -203,6 +203,16 @@ shadow.isSetupModelSelected=True
 outline.applyCurveSelections(curves)
 auto=setup.operations.add(profile)
 assert cam.generateToolpath(auto).isGenerationCompleted and auto.isToolpathValid
+work.clear()
+find=work.createNewPocketRecognitionSelection()
+find.isSetupModelSelected=True
+find.minimumPocketDepth=.1
+find.maximumPocketDepth=1.
+find.areHolesIncluded=True
+find.minimumHoleDiameter=.3
+path.applyCurveSelections(work)
+rule=path.getCurveSelections().item(0)
+assert rule.isSetupModelSelected and rule.areHolesIncluded and rule.minimumPocketDepth==.1 and rule.minimumHoleDiameter==.3
 planes = root.constructionPlanes
 pi = planes.createInput()
 assert pi.setByOffset(root.xYConstructionPlane, cw.core.ValueInput.createByString('30 mm'))
