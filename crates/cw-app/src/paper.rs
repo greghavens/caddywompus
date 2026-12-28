@@ -656,13 +656,14 @@ mod tests {
         shell.run_command(from, "", &mut prompt);
         assert!(shell.in_drawing());
         let context = egui::Context::default();
-        let output = context.run_ui(
+        let mut output = context.run_ui(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1280., 800.))),
                 ..Default::default()
             },
             |ui| shell.draw(ui),
         );
+        output.textures_delta.clear();
         assert!(output.shapes.len() > 80);
         let p = shell
             .app
