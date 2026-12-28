@@ -3,6 +3,7 @@
 use super::*;
 use cw_tspline::{BodiesOwner, FormFeatureHandle, TsplineBodies, TsplineBody, TsplineError};
 
+mod entities;
 mod inputs;
 
 pub(super) const FORM_LIST: &str = "cw::fusion::FormFeatures";
@@ -14,7 +15,6 @@ pub(in crate::core_api) struct PendingForm {
     owner: EntryKey,
     bodies: TsplineBodies,
 }
-type Pending = Rc<RefCell<Option<PendingForm>>>;
 
 fn convert(e: TsplineError) -> cw_design::DesignError {
     cw_design::DesignError::bad_call(e.message().to_owned())
@@ -246,7 +246,7 @@ pub(super) fn classes() -> Vec<ClassDef> {
     let mut features = collection_members("cw.fusion.FormFeature");
     features.push(method("add", vec![], "cw.fusion.FormFeature", add));
     let (members, mut classes) = collection();
-    let attrs = vec![
+    let mut attrs = vec![
         prop_rw(
             "name",
             "str",
@@ -298,6 +298,8 @@ pub(super) fn classes() -> Vec<ClassDef> {
         }),
     ];
 
+    classes.extend(entities::classes());
+    attrs.extend(entities::body_members());
     classes.extend([
         class(FORM_LIST, Some(BASE), features),
         class(
