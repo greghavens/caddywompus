@@ -438,8 +438,13 @@ impl Tool {
     /// Adds a preset at the end, initialized from the tool's values (the first preset's
     /// feeds when present).
     pub fn add_preset(&mut self) -> &mut ToolPreset {
-        self.next_preset += 1;
-        let id = format!("{}-preset-{}", self.guid, self.next_preset);
+        let id = loop {
+            self.next_preset = self.next_preset.wrapping_add(1);
+            let id = format!("{}-preset-{}", self.guid, self.next_preset);
+            if self.preset_by_id(&id).is_none() {
+                break id;
+            }
+        };
         let mut p = ToolPreset::from_tool(id, &format!("Preset {}", self.next_preset));
         if let Some(first) = self.presets.first() {
             p.spindle_speed = first.spindle_speed;
@@ -954,6 +959,16 @@ impl ToolLibrary {
         self.tools.iter().find(|t| t.guid == guid)
     }
 
+    pub(crate) fn replace_matching(&mut self, tool: Tool) -> CamResult<()> {
+        let slot = self
+            .tools
+            .iter_mut()
+            .find(|t| t.guid == tool.guid && !tool.guid.is_empty())
+            .ok_or_else(|| CamError::bad_call("the tool is not in this library"))?;
+        *slot = tool;
+        Ok(())
+    }
+
     /// Replaces the tool with the same guid.
     ///
     /// # Errors
@@ -964,13 +979,7 @@ impl ToolLibrary {
                 "the library was not loaded from a location and cannot be updated",
             ));
         }
-        let slot = self
-            .tools
-            .iter_mut()
-            .find(|t| t.guid == tool.guid)
-            .ok_or_else(|| CamError::bad_call("the tool is not in this library"))?;
-        *slot = tool;
-        Ok(())
+        self.replace_matching(tool)
     }
 
     /// Query: tools whose numeric criteria lie within bounds. A criterion key ending in

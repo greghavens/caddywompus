@@ -280,6 +280,11 @@ impl OperationInput {
         Ok(())
     }
 
+    /// Clear the tool used to calculate remaining material.
+    pub fn clear_reference_tool(&mut self) {
+        self.reference_tool = None;
+    }
+
     /// Removes the tool and its preset.
     pub fn clear_tool(&mut self) {
         self.tool = None;
@@ -1371,7 +1376,7 @@ impl CamDocument {
             input.strategy.name,
             input.parameters,
         );
-        if let Some(t) = &input.tool {
+        for t in input.tool.iter().chain(input.reference_tool.iter()) {
             self.remember_tool(t);
         }
         {
@@ -1437,6 +1442,9 @@ impl CamDocument {
     /// Code 3 without a tool, or for an id that is not one of its presets.
     pub fn set_tool_preset_id(&mut self, id: ObjectId, preset: &str) -> CamResult<()> {
         self.require_operation(id)?;
+        if self.is_effectively_protected(id) {
+            return Err(bad("the operation is protected"));
+        }
         let o = self.object_mut(id)?;
         let tool = o
             .tool
@@ -1457,6 +1465,9 @@ impl CamDocument {
     /// Code 3 when `id` is not an operation.
     pub fn clear_tool(&mut self, id: ObjectId) -> CamResult<bool> {
         self.require_operation(id)?;
+        if self.is_effectively_protected(id) {
+            return Err(bad("the operation is protected"));
+        }
         let o = self.object_mut(id)?;
         o.tool = None;
         o.tool_preset_id = None;
@@ -1470,6 +1481,9 @@ impl CamDocument {
     /// Code 3 when the strategy does not support one.
     pub fn set_reference_tool(&mut self, id: ObjectId, tool: Tool) -> CamResult<()> {
         self.require_operation(id)?;
+        if self.is_effectively_protected(id) {
+            return Err(bad("the operation is protected"));
+        }
         let s = Strategy::from_name(&self.object(id)?.strategy)?;
         if !s.supports_reference_tool() {
             return Err(bad("the strategy does not support a reference tool"));
@@ -1478,6 +1492,78 @@ impl CamDocument {
         let o = self.object_mut(id)?;
         o.reference_tool = Some(tool);
         o.valid = false;
+        Ok(())
+    }
+
+    /// Clear the reference tool and invalidate the rest machining path.
+    ///
+    /// # Errors
+    /// The operation must exist and be editable.
+    pub fn clear_reference_tool(&mut self, id: ObjectId) -> CamResult<bool> {
+        self.require_operation(id)?;
+        if self.is_effectively_protected(id) {
+            return Err(bad("the operation is protected"));
+        }
+        let op = self.object_mut(id)?;
+        if op.reference_tool.take().is_some() {
+            op.valid = false;
+        }
+        Ok(true)
+    }
+
+    /// Apply an edited document cutter to every operation using its identifier.
+    ///
+    /// # Errors
+    /// Unknown tool, protected use, or a missing selected preset when updating feeds.
+    pub fn update_tool(&mut self, tool: Tool, feeds: bool) -> CamResult<()> {
+        let matches = |t: &Tool| t.guid == tool.guid;
+        let mut uses = Vec::new();
+        for id in self.all_operations(None) {
+            let op = self.object(id)?;
+            let cutter = op.tool.as_ref().is_some_and(matches);
+            let reference = op.reference_tool.as_ref().is_some_and(matches);
+            if !cutter && !reference {
+                continue;
+            }
+            if self.is_effectively_protected(id) {
+                return Err(bad("the operation is protected"));
+            }
+            if cutter
+                && feeds
+                && op
+                    .tool_preset_id
+                    .as_deref()
+                    .is_some_and(|p| tool.preset_by_id(p).is_none())
+            {
+                return Err(bad("missing selected tool preset"));
+            }
+            uses.push((id, cutter, reference));
+        }
+        self.tool_library.replace_matching(tool.clone())?;
+        for (id, cutter, reference) in uses {
+            let op = self.objects.get_mut(&id).expect("checked operation");
+            if cutter {
+                if !feeds
+                    && op
+                        .tool_preset_id
+                        .as_deref()
+                        .is_some_and(|p| tool.preset_by_id(p).is_none())
+                {
+                    op.tool_preset_id = None;
+                }
+                let preset = if feeds {
+                    op.tool_preset_id.as_deref()
+                } else {
+                    Some("")
+                };
+                apply_tool_parameters(&mut op.parameters, &tool, preset);
+                op.tool = Some(tool.clone());
+            }
+            if reference {
+                op.reference_tool = Some(tool.clone());
+            }
+            op.valid = false;
+        }
         Ok(())
     }
 
@@ -3426,6 +3512,53 @@ mod tests {
         doc.delete(folder).unwrap();
         assert!(doc.object(f).is_err());
         assert_eq!(doc.object(nc).unwrap().nc_operations, [c]);
+    }
+
+    #[test]
+    fn document_tool_update_preserves_custom_feeds_until_requested_and_checks_every_use() {
+        let (mut doc, model, setup) = doc_with_box();
+        let mut tool = Tool::new("cutter", ToolType::FlatEndMill);
+        let a = op(&mut doc, setup, "face", &model);
+        let b = op(&mut doc, setup, "face", &model);
+        for id in [a, b] {
+            doc.set_tool(id, tool.clone()).unwrap();
+        }
+        doc.set_parameter_expression(a, "tool_feedCutting", "750")
+            .unwrap();
+        tool.geometry.cutter_diameter = 0.8;
+        tool.preset_mut(0).unwrap().cutting_feed = 1280.;
+        doc.update_tool(tool.clone(), false).unwrap();
+        assert_eq!(
+            doc.object(a)
+                .unwrap()
+                .parameters
+                .float("tool_diameter", &[]),
+            Some(0.8)
+        );
+        assert_eq!(
+            doc.object(a)
+                .unwrap()
+                .parameters
+                .item_by_name("tool_feedCutting")
+                .unwrap()
+                .expression(),
+            "750"
+        );
+        doc.update_tool(tool.clone(), true).unwrap();
+        assert_eq!(
+            doc.object(a)
+                .unwrap()
+                .parameters
+                .item_by_name("tool_feedCutting")
+                .unwrap()
+                .expression(),
+            "1280"
+        );
+        doc.set_protected(b, true).unwrap();
+        let before = doc.to_native().unwrap();
+        tool.geometry.cutter_diameter = 1.;
+        assert!(doc.update_tool(tool, true).is_err());
+        assert_eq!(doc.to_native().unwrap(), before);
     }
 
     #[test]
