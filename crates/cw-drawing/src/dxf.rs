@@ -680,11 +680,15 @@ pub fn write_dxf(pic: &SheetPicture, options: &DxfOptions) -> String {
         w.pair(330, &fixed.root_dict);
         w.pair(100, "AcDbDictionary");
         w.pair(281, 1);
-        for (name, h, _) in &fixed.image_defs {
-            let stem = std::path::Path::new(name)
-                .file_stem()
-                .map_or_else(|| name.clone(), |s| s.to_string_lossy().into_owned());
-            w.pair(3, stem);
+        let keys = crate::image::image_dictionary_keys(
+            &fixed
+                .image_defs
+                .iter()
+                .map(|(n, _, _)| n.as_str())
+                .collect::<Vec<_>>(),
+        );
+        for ((_, h, _), key) in fixed.image_defs.iter().zip(keys) {
+            w.pair(3, key);
             w.pair(350, h);
         }
         for (name, h, (pw, ph)) in &fixed.image_defs {
