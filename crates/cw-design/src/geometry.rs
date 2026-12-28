@@ -2469,6 +2469,16 @@ fn hole_body(
     crate::feature_bridge::revolve_body(&plane, &section, point, axis, std::f64::consts::TAU, None)
 }
 
+#[test]
+fn drill_tool_volume_includes_the_point_and_entry_overlap() {
+    let a = 118_f64.to_radians();
+    let tool = hole_body([0., 0., 5.], [0., 0., -1.], 1., 2., a).expect("drill tool");
+    assert!(tool.validate().is_empty(), "{:?}", tool.validate());
+    let expected = std::f64::consts::PI * 0.25 * (2.0021 + 0.5 / (a * 0.5).tan() / 3.);
+    let v = tool.volume(1e-7).unwrap();
+    assert!((v - expected).abs() < 1e-7, "{v} vs {expected}");
+}
+
 /// A copy of a body (the kernel's own copy, so the result is temporary).
 #[must_use]
 pub fn copy_body(body: &BRepBody) -> Option<BRepBody> {
