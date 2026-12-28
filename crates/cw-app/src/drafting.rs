@@ -126,6 +126,41 @@ fn snapshot(doc: &OpenDocument, frame: &[PresentationPose]) -> AppResult<ModelRe
     Ok(model.into_ref())
 }
 
+// Copies keep their creation ID. Disambiguate native files without
+// embedding the user's directory names in a shared drawing.
+pub(super) fn source_key(doc: &OpenDocument) -> String {
+    let id = doc.creation_id();
+    let Some(path) = doc.path() else {
+        return id.to_owned();
+    };
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    format!("{id}/{}", blake3::hash(path.as_os_str().as_encoded_bytes()))
+}
+
+pub(super) fn resolve_source(
+    drawing: &Drawing,
+    docs: &crate::documents::Documents,
+) -> Option<DocId> {
+    let mut candidates = docs.iter().filter(|doc| {
+        if doc.drawing.is_some() || doc.electronics.is_some() {
+            return false;
+        }
+        if let Some(key) = drawing.model_source_key() {
+            // A drawing saved before its design's first save only has the ID.
+            return !key.is_empty() && (key == doc.creation_id() || key == source_key(doc));
+        }
+        // Older files have only a display name. An unsaved tab is never
+        // evidence of a link, even if it is the only tab with that name.
+        doc.is_saved()
+            && doc.name() != crate::documents::DEFAULT_DOCUMENT_NAME
+            && drawing
+                .stored_model()
+                .is_some_and(|(name, _, _)| doc.name() == name)
+    });
+    let first = candidates.next()?.id();
+    candidates.next().is_none().then_some(first)
+}
+
 pub(super) struct Product {
     pub paper: crate::paper::Paper,
     pub drawing: Drawing,
@@ -155,6 +190,14 @@ impl Product {
             undo: Vec::new(),
             redo: Vec::new(),
         }
+    }
+    pub(super) fn source_saved_as(&mut self, key: &str, name: &str) {
+        self.drawing.set_model_source(key, name);
+        // Undo restores projected geometry but never the previous file name.
+        for step in self.undo.iter_mut().chain(&mut self.redo) {
+            step.drawing.set_model_source(key, name);
+        }
+        self.saved = None;
     }
     pub fn modified(&self) -> bool {
         Some(self.revision) != self.saved
@@ -249,31 +292,25 @@ impl Application {
             .ok_or_else(|| AppError::bad_call("open a drawing first"))?;
         let source = product
             .source
-            .or_else(|| {
-                let name = &product.drawing.stored_model()?.0;
-                let mut candidates = self
-                    .documents
-                    .iter()
-                    .filter(|d| d.drawing.is_none() && d.name() == name);
-                let id = candidates.next()?.id();
-                candidates.next().is_none().then_some(id)
-            })
+            .filter(|id| self.documents.get(*id).is_some())
+            .or_else(|| resolve_source(&product.drawing, &self.documents))
             .ok_or_else(|| AppError::bad_call("open the source design first"))?;
-        let doc = self
-            .documents
-            .get(source)
-            .ok_or_else(|| AppError::bad_call("the source design is closed"))?;
+        let doc = self.documents.get(source).expect("open source");
+        let key = source_key(doc);
+        let name = doc.name().to_owned();
         let model = snapshot(doc, product.drawing.presentation())?;
         let target = self
             .documents
             .active_mut()
             .and_then(|d| d.drawing.as_mut())
             .ok_or_else(|| AppError::bad_call("open the drawing first"))?;
-        target.source = Some(source);
         target.edit("Get latest", |drawing| {
             drawing.rebind_model_reference(model);
+            drawing.set_model_source(&key, &name);
             drawing.update_all_references()
-        })
+        })?;
+        target.source = Some(source);
+        Ok(())
     }
 
     /// Create a drawing of the active design at the current timeline position.
@@ -305,6 +342,7 @@ impl Application {
         let mut drawing = manager
             .create_drawing(Some(&input), &|_: &DataFile| Some(model.clone()))?
             .drawing;
+        drawing.set_model_source(&source_key(doc), doc.name());
         drawing.set_presentation(frame);
         drawing.set_name(&name);
         let drawing = self
@@ -486,7 +524,7 @@ mod tests {
         assert_ne!(source, reopened);
         app.documents.activate(drawing).unwrap();
         let error = app.update_drawing().unwrap_err();
-        assert!(error.message.contains("already shows the current design"));
+        assert!(error.message().contains("already shows the current design"));
         app.documents.activate(reopened).unwrap();
         add_box(&mut app, "40 mm");
         app.documents.activate(drawing).unwrap();

@@ -737,13 +737,9 @@ impl Documents {
             }
             if crate::drafting::native(path) {
                 let (drawing, kind) = cw_drawing::drawing::Drawing::open(path)?;
-                let source = drawing.stored_model().and_then(|(name, _, _)| {
-                    let mut docs = self.iter().filter(|doc| {
-                        doc.drawing.is_none() && doc.electronics.is_none() && doc.name() == name
-                    });
-                    let first = docs.next()?.id();
-                    docs.next().is_none().then_some(first)
-                });
+                let source = drawing
+                    .model_source_key()
+                    .and_then(|_| crate::drafting::resolve_source(&drawing, self));
                 let file =
                     (kind == cw_drawing::persistence::FileKind::Drawing).then(|| path.to_owned());
                 let id = self.add_drawing(
@@ -868,6 +864,13 @@ impl Documents {
             d.doc.save_as(path, description)?;
             d.name = file_name(path);
             d.recovered = false;
+            let key = crate::drafting::source_key(d);
+            let name = d.name.clone();
+            for product in self.docs.iter_mut().filter_map(|tab| tab.drawing.as_mut()) {
+                if product.source == Some(id) {
+                    product.source_saved_as(&key, &name);
+                }
+            }
             self.notices.push(DocumentNotice::Saved(id));
             Ok(true)
         })
