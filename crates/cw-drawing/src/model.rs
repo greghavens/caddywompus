@@ -271,6 +271,13 @@ impl StaticModel {
         self
     }
 
+    /// Stamp a snapshot with the revision of the source design.
+    #[must_use]
+    pub fn with_revision(mut self, revision: u64) -> Self {
+        self.revision = revision;
+        self
+    }
+
     /// Replaces the bodies and advances the revision (a design edit).
     pub fn edit_bodies(&mut self, bodies: Vec<ModelBody>) {
         self.bodies = bodies;

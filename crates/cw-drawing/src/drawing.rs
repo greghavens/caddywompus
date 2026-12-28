@@ -289,7 +289,7 @@ pub struct ModelReference {
 }
 
 /// A drawing document.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Drawing {
     pub(crate) name: String,
     pub(crate) settings: DocumentSettings,

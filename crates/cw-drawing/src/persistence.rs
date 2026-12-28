@@ -87,11 +87,23 @@ impl Drawing {
             created: self.created,
             modified: self.modified,
             automation: self.automation.clone(),
-            model: self.reference.as_ref().map(|r| ModelInfo {
-                name: r.model.name(),
-                configuration: r.configuration.clone(),
-                revision: r.revision,
-            }),
+            model: self
+                .reference
+                .as_ref()
+                .map(|r| ModelInfo {
+                    name: r.model.name(),
+                    configuration: r.configuration.clone(),
+                    revision: r.revision,
+                })
+                .or_else(|| {
+                    self.stored_model
+                        .as_ref()
+                        .map(|(name, configuration, revision)| ModelInfo {
+                            name: name.clone(),
+                            configuration: configuration.clone(),
+                            revision: *revision,
+                        })
+                }),
             next_id: self.next_id,
         };
         let json = serde_json::to_vec_pretty(&file).map_err(|_| io_error("written"))?;
@@ -194,6 +206,25 @@ mod tests {
     use super::*;
     use crate::drawing::SheetInput;
     use crate::enums::{DrawingStandardTypes, DrawingUnitTypes, SheetSizes};
+
+    #[test]
+    fn resaving_with_a_closed_design_keeps_the_reference() {
+        let mut drawing = Drawing::new(DrawingStandardTypes::Asme, DrawingUnitTypes::Inch);
+        let source = crate::model::StaticModel::new("Bracket").into_ref();
+        drawing.set_model_reference(source, Some("Heavy".into()));
+        let mut expected = None;
+        for _ in 0..2 {
+            let bytes = drawing.to_bytes(FileKind::Drawing).unwrap();
+            drawing = Drawing::from_bytes(&bytes).unwrap().0;
+            let info = drawing.stored_model().unwrap();
+            assert_eq!(info.0, "Bracket");
+            assert_eq!(info.1.as_deref(), Some("Heavy"));
+            if let Some(revision) = expected {
+                assert_eq!(info.2, revision);
+            }
+            expected = Some(info.2);
+        }
+    }
 
     #[test]
     fn round_trip_keeps_sheets_settings_and_title_blocks() {
