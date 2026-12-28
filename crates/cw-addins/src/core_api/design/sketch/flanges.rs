@@ -1012,3 +1012,134 @@ pub(super) fn classes() -> Vec<ClassDef> {
         ),
     ]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{manifest::ReaderSettings, paths::HostPaths};
+    use cw_design::geometry::SketchPlane;
+    use std::sync::{Arc, Mutex};
+    fn handle(v: ApiValue) -> ObjRef {
+        v.as_object().expect("flange handle").clone()
+    }
+    fn real(v: f64) -> ApiValue {
+        number(&ValueInput::Real(v))
+    }
+    #[test]
+    #[allow(clippy::arc_with_non_send_sync)]
+    fn a_live_flange_collection_builds_base_contour_and_wall_in_one_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = Rc::new(RefCell::new(ScriptManager::new(
+            HostPaths::under(dir.path()),
+            ReaderSettings::default(),
+            Default::default(),
+        )));
+        let session = HostSession::new(manager, "1");
+        let mut d = Design::new_parametric();
+        let c = d.active_component();
+        let sketch = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        d.add_sketch_two_point_rectangle(sketch, [0., 0.], [10., 6.])
+            .unwrap();
+        let section = item(&d, Profile(sketch, 0));
+        let open = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        let segment = d
+            .add_sketch_line(open, [15., 0., 0.], [20., 0., 0.])
+            .unwrap();
+        let chain = create_curve(&d, open, segment).unwrap();
+        let component = handle(value(&d, T::Component(c)));
+        let doc = Arc::new(Mutex::new(cw_design::Document::new(d)));
+        *session.document.borrow_mut() = Some(doc.clone());
+        install_session(session);
+        let schema = core_schema();
+        let get = |o: &ObjRef, k: &str| schema.get(o, k).unwrap();
+        let member = |o: &ObjRef, k: &str| handle(get(o, k));
+        let list = member(&member(&component, "features"), "flangeFeatures");
+        let call = |o: &ObjRef, k: &str, a: &[ApiValue]| schema.call(o, k, a).unwrap();
+        let add = |v: ApiValue| handle(call(&list, "add", &[v]));
+        let base = call(
+            &list,
+            "createBaseFlangeInput",
+            std::slice::from_ref(&section),
+        );
+        let base_input = handle(base.clone());
+        assert_eq!(get(&base_input, "operation").as_int(), 3);
+        assert!(
+            schema
+                .set(&base_input, "operation", ApiValue::Int(1))
+                .is_err()
+        );
+        let seed = add(base);
+        assert_eq!(get(&seed, "definitionType").as_int(), 2);
+        let def = member(&seed, "definition");
+        assert_eq!(get(&def, "orientation").as_int(), 0);
+        assert!(handle(section).same(&member(&def, "profiles")));
+        let body = handle(call(&member(&seed, "bodies"), "item", &[ApiValue::Int(0)]));
+        let index = {
+            let mut guard = doc.lock().unwrap();
+            let design = guard.design_mut();
+            let bodies = design.solid_bodies();
+            let b = &bodies[0];
+            b.edges()
+                .into_iter()
+                .position(|e| {
+                    let ends = b.edge(e).unwrap();
+                    let first = b.vertex(ends.start).unwrap().point;
+                    let last = b.vertex(ends.end).unwrap().point;
+                    (first.x - last.x).abs() > 9.9
+                        && (first.y - 6.).abs() < 1e-7
+                        && first.z.abs() < 1e-7
+                })
+                .unwrap()
+        };
+        let edge = call(
+            &member(&body, "edges"),
+            "item",
+            &[ApiValue::Int(i64::try_from(index).unwrap())],
+        );
+        let wall_input = call(&list, "createEdgeFlangeInput", &[edge.clone(), real(2.)]);
+        let walls = handle(wall_input.clone());
+        let defs = member(&walls, "edgeDefinitions");
+        assert_eq!(get(&defs, "count").as_int(), 1);
+        let first = handle(call(&defs, "item", &[ApiValue::Int(0)]));
+        assert_eq!(get(&first, "widthType").as_int(), 0);
+        call(&first, "deleteMe", &[]);
+        assert!(!first.object().is_valid());
+        assert!(
+            schema
+                .call(&list, "add", std::slice::from_ref(&wall_input))
+                .is_err()
+        );
+        let narrow = handle(call(&defs, "addSymmetricEdge", &[edge, real(2.)]));
+        assert_eq!(get(&narrow, "widthType").as_int(), 1);
+        let joined = add(wall_input);
+        assert_eq!(get(&joined, "definitionType").as_int(), 1);
+        let angle = member(&member(&joined, "definition"), "angle");
+        assert!((get(&angle, "value").as_float() - std::f64::consts::FRAC_PI_2).abs() < 1e-8);
+        let outline = call(&list, "createContourFlangeInput", &[chain, real(2.)]);
+        let input = handle(outline.clone());
+        assert!(call(&input, "setTwoSidesDirection", &[real(1.), real(3.)]).as_bool());
+        let contour = add(outline);
+        let details = member(&contour, "definition");
+        assert_eq!(get(&details, "direction").as_int(), 1);
+        assert!((get(&member(&details, "distanceTwo"), "value").as_float() - 3.).abs() < 1e-7);
+        assert_eq!(get(&list, "count").as_int(), 3);
+        schema
+            .set(&contour, "name", ApiValue::Str("Channel".into()))
+            .unwrap();
+        assert!(contour.same(&handle(call(
+            &list,
+            "itemByName",
+            &[ApiValue::Str("Channel".into())]
+        ))));
+        let mut state = doc.lock().unwrap();
+        let model = state.design_mut();
+        assert_eq!(model.solid_bodies().len(), 2);
+        assert!(model.solid_bodies()[0].bounding_box().min.z < 0.);
+        model.undo().unwrap();
+        model.undo().unwrap();
+        drop(state);
+        assert!(!details.object().is_valid());
+        assert_eq!(get(&list, "count").as_int(), 2);
+        clear_session();
+    }
+}

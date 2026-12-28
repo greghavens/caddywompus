@@ -146,7 +146,7 @@ pub(super) fn segments(o: &ObjRef) -> BindingResult<Option<Vec<(EntryKey, usize)
     if path.1.is_some() {
         return Err(invalid());
     }
-    access(Some(path.0.document), |d| path.0.indices(d).map(Some))
+    access(Some(path.0.design), |d| path.0.indices(d).map(Some))
 }
 pub(super) fn scalar(v: &ApiValue) -> BindingResult<ValueInput> {
     let n = downcast::<Input>(v.as_object().ok_or_else(invalid)?, "ValueInput")?;
