@@ -171,6 +171,15 @@ pub struct Container {
     staged_refs: BTreeSet<String>,
 }
 
+impl Drop for Container {
+    fn drop(&mut self) {
+        // Closing just this descriptor need not release the writer lock. On
+        // Unix a concurrent fork can keep the open file description alive
+        // until exec. End our ownership explicitly while the handle is valid.
+        let _ = self.lock.unlock();
+    }
+}
+
 impl Container {
     /// Open the `.c3d` file at `path`, taking the writer lock and verifying the header and
     /// the whole commit chain.
@@ -189,20 +198,19 @@ impl Container {
     /// their bounds, or a chain that violates append order.
     pub fn open(path: impl AsRef<Path>) -> Result<Container> {
         let path = path.as_ref().to_path_buf();
-        let mut lock = OpenOptions::new().read(true).write(true).open(&path)?;
+        let lock = OpenOptions::new().read(true).write(true).open(&path)?;
         lock.try_lock_exclusive_or_locked()?;
-        let mut bytes = Vec::new();
-        lock.rewind_and_read_to_end(&mut bytes)?;
         let mut c = Container {
             path,
             lock,
-            bytes,
+            bytes: Vec::new(),
             index: BTreeMap::new(),
             commit_offsets: Vec::new(),
             head: None,
             staged: BTreeMap::new(),
             staged_refs: BTreeSet::new(),
         };
+        c.lock.rewind_and_read_to_end(&mut c.bytes)?;
         let header = layout::parse_header_core(&c.bytes)?;
         let hint = header.latest_commit;
         let fresh = hint == 0 && c.bytes.len() == HEADER_SIZE;
