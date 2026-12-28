@@ -11,7 +11,15 @@ use std::sync::Mutex;
 /// The most values an input keeps.
 pub const MRU_LIMIT: usize = 5;
 
+#[cfg(not(test))]
 static STORE: Mutex<Option<BTreeMap<String, Vec<String>>>> = Mutex::new(None);
+
+// Each test runs on a thread of its own: a store per thread keeps tests from evicting one
+// another's values.
+#[cfg(test)]
+thread_local! {
+    static STORE: Mutex<Option<BTreeMap<String, Vec<String>>>> = const { Mutex::new(None) };
+}
 
 fn file() -> Option<std::path::PathBuf> {
     if cfg!(test) {
@@ -21,16 +29,22 @@ fn file() -> Option<std::path::PathBuf> {
 }
 
 fn with<T>(f: impl FnOnce(&mut BTreeMap<String, Vec<String>>) -> T) -> T {
-    let mut guard = STORE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let store = guard.get_or_insert_with(|| {
-        file()
-            .and_then(|p| std::fs::read(p).ok())
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
-    });
-    f(store)
+    let run = |store: &Mutex<Option<BTreeMap<String, Vec<String>>>>| {
+        let mut guard = store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let store = guard.get_or_insert_with(|| {
+            file()
+                .and_then(|p| std::fs::read(p).ok())
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default()
+        });
+        f(store)
+    };
+    #[cfg(not(test))]
+    return run(&STORE);
+    #[cfg(test)]
+    return STORE.with(run);
 }
 
 /// The values an input keeps, oldest first.
