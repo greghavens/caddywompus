@@ -1096,6 +1096,21 @@ pub enum FeatureGeometry {
         /// Reverse the bend.
         flipped: bool,
     },
+    /// A finished return at an exposed edge of an earlier sheet operation.
+    Hem {
+        /// Upstream sheet feature.
+        source: u64,
+        /// Component-local body slot.
+        body: usize,
+        /// Edge index on the folded body.
+        edge: usize,
+        /// Cross section of the return.
+        style: crate::sheet_metal::HemStyle,
+        /// Reverse the return relative to the reference face.
+        flipped: bool,
+        /// Start the roll tangent to the side face rather than at the edge.
+        tangent: bool,
+    },
 }
 
 impl FeatureGeometry {
@@ -1726,18 +1741,14 @@ pub(crate) fn build_bodies<'a>(
                 bodies.push(shape);
                 sheets.insert(f.index, (slot, sheet));
             }
-            FeatureGeometry::EdgeFlange {
-                source,
-                body,
-                edges,
-                flipped,
-            } => {
+            step @ (FeatureGeometry::EdgeFlange { source, body, .. }
+            | FeatureGeometry::Hem { source, body, .. }) => {
                 let Some((slot, mut sheet)) = sheets.remove(source) else {
                     continue;
                 };
                 if slot != *body
                     || slot >= bodies.len()
-                    || sheet.bend(edges, *flipped, &f.parameters).is_err()
+                    || sheet.apply(step, &f.parameters).is_err()
                 {
                     continue;
                 }

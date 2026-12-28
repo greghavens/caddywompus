@@ -1905,6 +1905,7 @@ impl Design {
                 }
                 Some(
                     FeatureGeometry::EdgeFlange { body, .. }
+                    | FeatureGeometry::Hem { body, .. }
                     | FeatureGeometry::SplitBody { body, .. }
                     | FeatureGeometry::SolidShell { body, .. }
                     | FeatureGeometry::Shell { body, .. },

@@ -102,6 +102,8 @@ pub enum FeatureClass {
     Shell,
     /// A sheet-metal base, contour, or edge flange.
     Flange,
+    /// A folded sheet return.
+    Hem,
 }
 
 impl FeatureClass {
@@ -166,11 +168,12 @@ impl FeatureClass {
             Self::Rib => 51,
             Self::Shell => 52,
             Self::Flange => 53,
+            Self::Hem => 54,
         }
     }
 
     /// The number of classes (the size of the per-class counter array).
-    pub const COUNT: usize = 54;
+    pub const COUNT: usize = 55;
 
     /// The `classType()` string: exactly `cw::fusion::` followed by the class name
     /// (§1.10, U-GEN6 resolved).
@@ -231,6 +234,7 @@ impl FeatureClass {
             Self::Rib => "cw::fusion::RibFeature",
             Self::Shell => "cw::fusion::ShellFeature",
             Self::Flange => "cw::fusion::FlangeFeature",
+            Self::Hem => "cw::fusion::HemFeature",
         }
     }
 
@@ -327,6 +331,7 @@ impl FeatureClass {
             Self::Rib => "FeatureRib",
             Self::Shell => "FeatureShell",
             Self::Flange => "FeatureFlange",
+            Self::Hem => "FeatureHem",
         }
     }
 
@@ -391,6 +396,7 @@ impl FeatureClass {
             Self::Rib => "Rib",
             Self::Shell => "Shell",
             Self::Flange => "Flange",
+            Self::Hem => "Hem",
         }
     }
 
@@ -891,7 +897,7 @@ mod tests {
         assert!(FeatureClass::Shell.is_proxyable());
         // The table covers every modelled class: the eight exceptions are the
         // only non-proxyable classes among the modelled variants (dense
-        // indices 0..=53).
+        // indices 0..=54).
         assert_eq!(FeatureClass::Derive.index(), 22);
         assert_eq!(FeatureClass::Sweep.index(), 23);
         assert_eq!(FeatureClass::Pipe.index(), 24);
@@ -900,7 +906,8 @@ mod tests {
         assert_eq!(FeatureClass::RuledSurface.index(), 49);
         assert_eq!(FeatureClass::Shell.index(), 52);
         assert_eq!(FeatureClass::Flange.index(), 53);
-        assert_eq!(FeatureClass::COUNT, 54);
+        assert_eq!(FeatureClass::Hem.index(), 54);
+        assert_eq!(FeatureClass::COUNT, 55);
     }
 
     #[test]

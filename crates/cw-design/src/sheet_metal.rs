@@ -14,9 +14,11 @@ use cw_features::{
 use cw_math::{Point3, Vector3};
 use cw_sheetmetal::{
     body::SheetBody,
-    enums::FlangeOrientations,
+    enums::{BendPositionTypes, FlangeOrientations},
     flanges::{FlangeFeatureInput, FlangeFeatures},
     flatpattern::{ComponentFlatPattern, FlatPattern},
+    hem::HemFeatures,
+    rules::SheetMetalRule,
     rules::SheetMetalRules,
 };
 use serde::{Deserialize, Serialize};
@@ -47,6 +49,45 @@ pub struct ContourSize<'a> {
     pub side: SheetSide,
 }
 
+/// Sheet returns, sharing a single history class and operation input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HemStyle {
+    /// A closed return with a narrow clearance.
+    Flat,
+    /// A return with an explicit clearance.
+    Open,
+    /// A circular curl.
+    Rolled,
+    /// A return tangent to its curl.
+    Teardrop,
+    /// A curled bead with a defined clearance.
+    Rope,
+    /// A two-fold return.
+    Double,
+}
+
+/// Editable expression inputs for a hem.
+#[derive(Clone, Copy, Debug)]
+pub struct HemSize<'a> {
+    /// Cross section.
+    pub style: HemStyle,
+    /// Straight leg length.
+    pub length: &'a str,
+    /// Gap between the sheet and its return.
+    pub gap: &'a str,
+    /// Inside roll radius.
+    pub radius: &'a str,
+    /// Included roll angle.
+    pub angle: &'a str,
+    /// Return setback for a double hem.
+    pub setback: &'a str,
+    /// Reverse bend sense.
+    pub flipped: bool,
+    /// Tangent-to-side bend position.
+    pub tangent: bool,
+}
+const GAP: &str = "Gap";
+const SETBACK: &str = "Setback";
 const GAUGE: &str = "Thickness";
 const RADIUS: &str = "BendRadius";
 const HEIGHT: &str = "Height";
@@ -113,9 +154,10 @@ fn contour_profile(plane: &SketchPlane, segments: &[PathSegment]) -> DesignResul
 /// One independent sheet, including its material rule and the live bend graph.
 pub(crate) struct Folded {
     features: FlangeFeatures,
+    hems: HemFeatures,
 }
 impl Folded {
-    fn with_rule(values: &[(String, f64)]) -> DesignResult<FlangeFeatures> {
+    fn with_rule(values: &[(String, f64)]) -> DesignResult<SheetMetalRule> {
         let thickness = value(values, GAUGE)?;
         let radius = value(values, RADIUS)?;
         if thickness <= 0. || radius < 0. {
@@ -130,9 +172,7 @@ impl Folded {
         let rule = rules.add_by_copy(&template, "Sheet").map_err(bad)?;
         rule.thickness().set_value(thickness).map_err(bad)?;
         rule.bend_radius().set_value(radius).map_err(bad)?;
-        let mut features = FlangeFeatures::new();
-        features.set_active_rule(Some(rule));
-        Ok(features)
+        Ok(rule)
     }
 
     pub(crate) fn start(
@@ -142,9 +182,12 @@ impl Folded {
         values: &[(String, f64)],
         path: &PathLookup<'_>,
     ) -> DesignResult<Self> {
-        let mut sheet = Self {
-            features: Self::with_rule(values)?,
-        };
+        let rule = Self::with_rule(values)?;
+        let mut features = FlangeFeatures::new();
+        features.set_active_rule(Some(rule.clone()));
+        let mut hems = HemFeatures::with_timeline(&features.timeline());
+        hems.set_active_rule(Some(rule));
+        let mut sheet = Self { features, hems };
         let mut component = Component::new();
         let input = match spec {
             FeatureGeometry::BaseFlange { profile, side, .. } => {
@@ -206,7 +249,72 @@ impl Folded {
     pub(crate) fn shape(&self) -> Option<BRepBody> {
         crate::geometry::copy_body(self.body().ok()?.brep())
     }
-    pub(crate) fn bend(
+    pub(crate) fn apply(
+        &mut self,
+        spec: &FeatureGeometry,
+        params: &[(String, f64)],
+    ) -> DesignResult<()> {
+        match spec {
+            FeatureGeometry::EdgeFlange { edges, flipped, .. } => {
+                self.bend(edges, *flipped, params)
+            }
+            FeatureGeometry::Hem {
+                edge,
+                style,
+                flipped,
+                tangent,
+                ..
+            } => self.hem(*edge, *style, *flipped, *tangent, params),
+            _ => Err(bad("expected a sheet metal operation")),
+        }
+    }
+
+    fn hem(
+        &mut self,
+        edge: usize,
+        style: HemStyle,
+        flipped: bool,
+        tangent: bool,
+        values: &[(String, f64)],
+    ) -> DesignResult<()> {
+        let e = Some(
+            *self
+                .body()?
+                .edges()
+                .get(edge)
+                .ok_or_else(|| bad("missing hem edge"))?,
+        );
+        let anchor = if tangent {
+            BendPositionTypes::TangentToSide
+        } else {
+            BendPositionTypes::StartEdge
+        };
+        let get = |k| value(values, k).map(|x| Some(ValueInput::Real(x)));
+        let mut input = self.hems.create_hem_feature_input();
+        let valid = match style {
+            HemStyle::Flat => input.set_flat_hem(e, get(HEIGHT)?, flipped, anchor),
+            HemStyle::Open => input.set_open_hem(e, get(HEIGHT)?, get(GAP)?, flipped, anchor),
+            HemStyle::Rolled => input.set_rolled_hem(e, get(RADIUS)?, get(ANGLE)?, flipped, anchor),
+            HemStyle::Teardrop => {
+                input.set_teardrop_hem(e, get(RADIUS)?, get(HEIGHT)?, get(GAP)?, flipped, anchor)
+            }
+            HemStyle::Rope => {
+                input.set_rope_hem(e, get(HEIGHT)?, get(GAP)?, get(RADIUS)?, flipped, anchor)
+            }
+            HemStyle::Double => {
+                input.set_double_hem(e, get(GAP)?, get(HEIGHT)?, get(SETBACK)?, flipped, anchor)
+            }
+        }
+        .map_err(bad)?;
+        if !valid {
+            return Err(bad("invalid hem definition"));
+        }
+        self.hems.add(input).map_err(bad)?;
+        self.body()?;
+        Ok(())
+    }
+
+    fn bend(
         &mut self,
         edges: &[usize],
         flipped: bool,
@@ -362,20 +470,18 @@ impl Design {
                     seed @ (FeatureGeometry::BaseFlange { .. }
                     | FeatureGeometry::ContourFlange { .. }),
                 ) => break self.sheet_start(seed, &params)?,
-                Some(FeatureGeometry::EdgeFlange {
-                    source,
-                    edges,
-                    flipped,
-                    ..
-                }) => {
-                    steps.push((edges, *flipped, params));
+                Some(
+                    op @ (FeatureGeometry::EdgeFlange { source, .. }
+                    | FeatureGeometry::Hem { source, .. }),
+                ) => {
+                    steps.push((op, params));
                     id = *source;
                 }
                 _ => return Err(bad("expected a sheet metal feature")),
             }
         };
-        for (edges, flipped, values) in steps.into_iter().rev() {
-            sheet.bend(edges, flipped, &values)?;
+        for (spec, values) in steps.into_iter().rev() {
+            sheet.apply(spec, &values)?;
         }
         Ok(sheet)
     }
@@ -410,8 +516,10 @@ impl Design {
                 if !found {
                     continue;
                 }
-                if let Some(FeatureGeometry::EdgeFlange { source: parent, .. }) =
-                    self.state.feature_geometry.get(&entry.index)
+                if let Some(
+                    FeatureGeometry::EdgeFlange { source: parent, .. }
+                    | FeatureGeometry::Hem { source: parent, .. },
+                ) = self.state.feature_geometry.get(&entry.index)
                     && *parent == source
                 {
                     source = entry.index;
@@ -432,6 +540,7 @@ impl Design {
                         FeatureGeometry::BaseFlange { .. }
                             | FeatureGeometry::ContourFlange { .. }
                             | FeatureGeometry::EdgeFlange { .. }
+                            | FeatureGeometry::Hem { .. }
                     )
                 )
             {
@@ -489,6 +598,61 @@ impl Design {
         })
     }
 
+    /// Roll a hem around a straight edge of the previous sheet feature.
+    /// Only the dimensions that apply to the section are added to the timeline.
+    ///
+    /// # Errors
+    /// Missing sheet, stale edge or an invalid section. Failed edits leave no timeline entry.
+    pub fn add_hem(
+        &mut self,
+        source: EntryKey,
+        edge: usize,
+        dimensions: HemSize<'_>,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            let source = self.entry_index(source)?;
+            let body = self.sheet_body_slot(source)?;
+            let mut folded = self.folded_sheet(source)?;
+            let spec = FeatureGeometry::Hem {
+                source,
+                body,
+                edge,
+                style: dimensions.style,
+                flipped: dimensions.flipped,
+                tangent: dimensions.tangent,
+            };
+            let mut roles = vec![];
+            let mut inputs = vec![];
+            let shape = dimensions.style;
+            if shape != HemStyle::Rolled {
+                roles.push(HEIGHT);
+                inputs.push(dimensions.length)
+            }
+            if !matches!(shape, HemStyle::Flat | HemStyle::Rolled) {
+                roles.push(GAP);
+                inputs.push(dimensions.gap)
+            }
+            if matches!(
+                shape,
+                HemStyle::Rolled | HemStyle::Rope | HemStyle::Teardrop
+            ) {
+                roles.push(RADIUS);
+                inputs.push(dimensions.radius)
+            }
+            if shape == HemStyle::Rolled {
+                roles.push(ANGLE);
+                inputs.push(dimensions.angle)
+            }
+            if shape == HemStyle::Double {
+                roles.push(SETBACK);
+                inputs.push(dimensions.setback)
+            }
+            folded.apply(&spec, &self.flange_inputs(&roles, &inputs)?)?;
+            self.add_feature_with_geometry(FeatureClass::Hem, &roles, &inputs, spec)
+        })
+    }
+
     /// Unfold an entry's sheet using a stationary face, or its largest wall.
     /// The returned pattern owns its geometry and bend-line information.
     ///
@@ -506,6 +670,56 @@ impl Design {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn all_return_sections_keep_one_body_and_a_live_feature_chain() -> DesignResult<()> {
+        for style in [
+            HemStyle::Flat,
+            HemStyle::Open,
+            HemStyle::Rolled,
+            HemStyle::Teardrop,
+            HemStyle::Rope,
+            HemStyle::Double,
+        ] {
+            let mut d = Design::new_parametric();
+            let k = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+            d.add_sketch_two_point_rectangle(k, [0., 0.], [10., 6.])?;
+            let base = d.add_base_flange(k, 0, "2.5 mm", "2.5 mm", SheetSide::Positive)?;
+            let sheet = d.folded_sheet(d.entry_index(base)?)?.body()?;
+            let edge = sheet
+                .edges()
+                .into_iter()
+                .position(|edge| {
+                    sheet.edge_ends(edge).is_some_and(|(a, b)| {
+                        (a.y - 6.).abs() < 1e-7
+                            && (b.y - 6.).abs() < 1e-7
+                            && a.z.abs() < 1e-7
+                            && b.z.abs() < 1e-7
+                    })
+                })
+                .unwrap();
+            let inputs = HemSize {
+                style,
+                length: "2 cm",
+                radius: "5 mm",
+                angle: "180 deg",
+                gap: "2 mm",
+                setback: "0 mm",
+                flipped: false,
+                tangent: false,
+            };
+            assert!(d.add_hem(base, usize::MAX, inputs).is_err());
+            let hem = d.add_hem(base, edge, inputs)?;
+            assert_eq!(d.sheet_metal_source(0)?, hem);
+            assert_eq!(d.solid_bodies().len(), 1);
+            let shape = d.solid_bodies()[0].bounding_box();
+            assert!(shape.min.z < -0.24, "{style:?}: {shape:?}");
+            assert!(d.add_hem(base, edge, inputs).is_err());
+            d.undo()?;
+            assert_eq!(d.sheet_metal_source(0)?, base);
+        }
+        Ok(())
+    }
+
     #[test]
     fn open_chain_tracks_height_from_mixed_line_directions() -> DesignResult<()> {
         let mut d = Design::new_parametric();
