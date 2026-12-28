@@ -237,6 +237,7 @@ pub fn role_units(role: &str) -> &'static str {
         | "ruledAngle"
         | "DraftAngle"
         | "rDraftAngle"
+        | "BendAngle"
         | "TwistAngle" => "rad",
         // Unitless counts, weights and scale factors.
         "countU" | "CountV" | "TangencyWeight" | "Start Weight" | "End Weight" | "MidParams"

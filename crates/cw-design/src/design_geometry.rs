@@ -1142,7 +1142,7 @@ impl Design {
         })
     }
 
-    fn section_sketch(&self, key: EntryKey) -> DesignResult<u64> {
+    pub(crate) fn section_sketch(&self, key: EntryKey) -> DesignResult<u64> {
         let index = self.entry_index(key)?;
         if self.state.is_rolled_back(index)
             || self
@@ -1499,7 +1499,7 @@ impl Design {
     }
 
     /// The body's index among its component's bodies, after checking it exists.
-    fn local_body(&self, body: usize) -> DesignResult<usize> {
+    pub(crate) fn local_body(&self, body: usize) -> DesignResult<usize> {
         let (_, owners) = self.built_bodies();
         let component = *owners
             .get(body)
@@ -1904,7 +1904,8 @@ impl Design {
                     std::iter::once(target).chain(tools).map(get).collect()
                 }
                 Some(
-                    FeatureGeometry::SplitBody { body, .. }
+                    FeatureGeometry::EdgeFlange { body, .. }
+                    | FeatureGeometry::SplitBody { body, .. }
                     | FeatureGeometry::SolidShell { body, .. }
                     | FeatureGeometry::Shell { body, .. },
                 ) => Ok(vec![get(body)?]),

@@ -1065,11 +1065,32 @@ pub enum FeatureGeometry {
     },
     /// Editable T-spline bodies of a single timeline form.
     Form(Vec<crate::forms::FormBodyData>),
+    /// A ruled sheet placed on a closed sketch region.
+    BaseFlange {
+        /// Driving sketch history id.
+        sketch: u64,
+        /// Closed region ordinal.
+        profile: usize,
+        /// Positive, negative or centred relative to the sketch normal.
+        side: crate::sheet_metal::SheetSide,
+    },
+    /// Full-width bends from exposed edges of a preceding sheet feature.
+    EdgeFlange {
+        /// The sheet feature immediately upstream of this operation.
+        source: u64,
+        /// Component-local body slot.
+        body: usize,
+        /// Input edge positions in creation order.
+        edges: Vec<usize>,
+        /// Reverse the bend.
+        flipped: bool,
+    },
 }
 
 impl FeatureGeometry {
     pub(crate) fn section_sketches(&self) -> std::collections::BTreeSet<u64> {
         match self {
+            Self::BaseFlange { sketch, .. } => [*sketch].into_iter().collect(),
             Self::BodyPattern { guides, .. } => guides
                 .iter()
                 .filter_map(|g| match g {
@@ -1667,10 +1688,53 @@ pub(crate) fn build_bodies<'a>(
     drill_inputs: &DrillLookup<'_>,
     history: &mut BodyChanges,
 ) -> Vec<BRepBody> {
+    let mut sheets = std::collections::BTreeMap::<u64, (usize, crate::sheet_metal::Folded)>::new();
     let mut tools: Vec<(u64, Tool)> = Vec::new();
     for f in features {
         let changes = history.entry(f.index).or_default();
         match f.geometry {
+            FeatureGeometry::BaseFlange {
+                sketch: s,
+                profile,
+                side,
+            } => {
+                let Some((plane, profiles)) = sketch(*s) else {
+                    continue;
+                };
+                let Some(region) = profiles.get(*profile) else {
+                    continue;
+                };
+                let Ok(sheet) =
+                    crate::sheet_metal::Folded::base(&plane, region, *side, &f.parameters)
+                else {
+                    continue;
+                };
+                let slot = bodies.len();
+                let Some(shape) = sheet.shape() else { continue };
+                changes.push(BodyChange::Insert(slot));
+                bodies.push(shape);
+                sheets.insert(f.index, (slot, sheet));
+            }
+            FeatureGeometry::EdgeFlange {
+                source,
+                body,
+                edges,
+                flipped,
+            } => {
+                let Some((slot, mut sheet)) = sheets.remove(source) else {
+                    continue;
+                };
+                if slot != *body
+                    || slot >= bodies.len()
+                    || sheet.bend(edges, *flipped, &f.parameters).is_err()
+                {
+                    continue;
+                }
+                let Some(shape) = sheet.shape() else { continue };
+                bodies[slot] = shape;
+                changes.push(BodyChange::Modify(slot));
+                sheets.insert(f.index, (slot, sheet));
+            }
             FeatureGeometry::Form(stored) => {
                 if let Ok(collection) = crate::forms::load_form(f.index, stored)
                     && let Some(solids) = collection
@@ -2373,6 +2437,28 @@ pub(crate) fn build_bodies<'a>(
                     tools.push((f.index, tool));
                 }
             }
+        }
+    }
+    // Features that remove, split or reshape a blank terminate its
+    // bend history. Never transfer a flange to a different solid.
+    if !sheets.is_empty() {
+        for change in changes.iter() {
+            sheets.retain(|id, (slot, _)| {
+                *id == f.index
+                    || match *change {
+                        BodyChange::Modify(at) => at != *slot,
+                        BodyChange::Remove(at) if at == *slot => false,
+                        BodyChange::Remove(at) if at < *slot => {
+                            *slot -= 1;
+                            true
+                        }
+                        BodyChange::Insert(at) | BodyChange::Instance(at, _) if at <= *slot => {
+                            *slot += 1;
+                            true
+                        }
+                        _ => true,
+                    }
+            });
         }
     }
     bodies

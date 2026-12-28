@@ -80,7 +80,7 @@ pub(crate) fn face_at(body: &BRepBody, p: [f64; 3]) -> Option<FaceId> {
 }
 
 /// A sketch profile loop as the feature layer's profile geometry, in model space.
-fn profile_geometry(plane: &SketchPlane, profile: &ProfileLoop) -> ProfileGeometry {
+pub(crate) fn profile_geometry(plane: &SketchPlane, profile: &ProfileLoop) -> ProfileGeometry {
     let shape = match profile {
         ProfileLoop::Polygon(points) => ProfileShape::Polygon {
             points: points.iter().map(|q| point(plane.to_world(*q))).collect(),
