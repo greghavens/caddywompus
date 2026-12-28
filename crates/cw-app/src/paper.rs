@@ -2119,7 +2119,10 @@ mod tests {
                 (pieces.len() == 2).then(|| {
                     let (l, _) = pieces[0].extent().unwrap();
                     let (_, r) = pieces[1].extent().unwrap();
-                    (l + cw_math::Vector2::new(0.3, 0.0), r - cw_math::Vector2::new(0.3, 0.0))
+                    (
+                        l + cw_math::Vector2::new(0.3, 0.0),
+                        r - cw_math::Vector2::new(0.3, 0.0),
+                    )
                 })
             })
             .expect("an edge across the cut");
