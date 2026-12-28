@@ -934,6 +934,7 @@ enum ToolSource {
         diameter: f64,
         depth: f64,
         tip: f64,
+        sink: Option<(f64, f64)>,
     },
     /// A primitive.
     Primitive {
@@ -968,6 +969,7 @@ impl ToolSource {
                 diameter,
                 depth,
                 tip,
+                ..
             } => Some((
                 hole_body(*point, *direction, *diameter, *depth, *tip)?,
                 None,
@@ -1041,12 +1043,14 @@ impl ToolSource {
                 diameter,
                 depth,
                 tip,
+                sink,
             } => Self::Hole {
                 point: point(*p),
                 direction: vector(*direction),
                 diameter: *diameter,
                 depth: *depth,
                 tip: *tip,
+                sink: *sink,
             },
             Self::Primitive {
                 shape,
@@ -1306,7 +1310,14 @@ pub(crate) fn build_bodies<'a>(
                     continue;
                 };
                 let angle = role(&f.parameters, "TipAngle").unwrap_or(std::f64::consts::PI);
-                let seat = role(&f.parameters, "CBDiameter").zip(role(&f.parameters, "CBDepth"));
+                let seat = role(&f.parameters, "CBDiameter")
+                    .zip(role(&f.parameters, "CBDepth"))
+                    .map(|(d, h)| DrillSeat::Flat(d, h))
+                    .or_else(|| {
+                        role(&f.parameters, "CSDiameter")
+                            .zip(role(&f.parameters, "CSAngle"))
+                            .map(|(d, a)| DrillSeat::Conical(d, a))
+                    });
                 if let Some(cutters) = locations.cut(
                     &mut bodies,
                     *reverse,
@@ -1932,6 +1943,7 @@ fn apply_tool(bodies: &mut Vec<BRepBody>, tool: &Tool) {
             if manager
                 .boolean_operation(Some(&mut target), Some(candidate), kind.to_raw())
                 .is_ok()
+                && finish_drill(&mut target, tool).is_some()
             {
                 done = true;
                 break;
@@ -2478,6 +2490,12 @@ fn unit_v(v: Vector3) -> Option<Vector3> {
     exceeds(l, 1e-12).then(|| v * (1.0 / l))
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum DrillSeat {
+    Flat(f64, f64),
+    Conical(f64, f64),
+}
+
 impl DrillLocations {
     /// Stage the entire point set before replacing stock. A failed kernel cut
     /// or a drill pointing away from the material cancels the group.
@@ -2488,7 +2506,7 @@ impl DrillLocations {
         diameter: f64,
         depth: Option<f64>,
         tip: f64,
-        seat: Option<(f64, f64)>,
+        seat: Option<DrillSeat>,
     ) -> Option<Vec<Tool>> {
         let mut staged = bodies.clone();
         let axis = self.normal.map(|c| if reverse { c } else { -c });
@@ -2505,7 +2523,7 @@ impl DrillLocations {
             };
             // Make the wider seat before drilling the shaft. The floor
             // of the seat becomes an annulus when the smaller tool passes.
-            if let Some((outer, h)) = seat {
+            if let Some(DrillSeat::Flat(outer, h)) = seat {
                 if !exceeds(outer, diameter) || !exceeds(length, h) {
                     return None;
                 }
@@ -2513,7 +2531,13 @@ impl DrillLocations {
                 apply_drill(&mut staged, &tool, point, axis, outer)?;
                 tools.push(tool);
             }
-            let tool = make_drill(point, axis, diameter, length, angle)?;
+            let mut tool = make_drill(point, axis, diameter, length, angle)?;
+            if let Some(DrillSeat::Conical(outer, included)) = seat {
+                let Some(ToolSource::Hole { sink, .. }) = &mut tool.source else {
+                    unreachable!()
+                };
+                *sink = Some((outer, included));
+            }
             apply_drill(&mut staged, &tool, point, axis, diameter)?;
             tools.push(tool);
         }
@@ -2528,11 +2552,33 @@ impl DrillLocations {
         diameter: f64,
         depth: Option<f64>,
         tip: f64,
-        seat: Option<(f64, f64)>,
+        seat: Option<DrillSeat>,
     ) -> bool {
         self.cut(stock, reverse, diameter, depth, tip, seat)
             .is_some()
     }
+}
+
+/// The seat widens the top rim of the finished bore, so no internal
+/// planar seam remains between the conical entry and the shank.
+fn finish_drill(body: &mut BRepBody, tool: &Tool) -> Option<()> {
+    if let Some(ToolSource::Hole {
+        point,
+        direction,
+        diameter,
+        sink: Some((outer, angle)),
+        ..
+    }) = &tool.source
+    {
+        *body = body.countersink(
+            point3(*point),
+            vec3(*direction),
+            0.5 * diameter,
+            0.5 * outer,
+            *angle,
+        )?;
+    }
+    Some(())
 }
 
 fn apply_drill(
@@ -2559,6 +2605,7 @@ fn apply_drill(
                 BooleanType::Difference.to_raw(),
             )
             .ok()?;
+        finish_drill(body, tool)?;
         let after = if body.faces().is_empty() {
             0.
         } else {
@@ -2618,6 +2665,7 @@ fn make_drill(
             diameter,
             depth,
             tip,
+            sink: None,
         }),
     })
 }
