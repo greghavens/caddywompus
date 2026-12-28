@@ -69,6 +69,8 @@ struct DrawingFile {
     automation: crate::preferences::AutomationPreferences,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     presentation: Vec<crate::model::PresentationPose>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    added_scales: Vec<(String, f64)>,
     model: Option<ModelInfo>,
     next_id: u64,
 }
@@ -96,6 +98,7 @@ impl Drawing {
             modified: self.modified,
             automation: self.automation.clone(),
             presentation: self.presentation.clone(),
+            added_scales: self.added_scales.clone(),
             model: self
                 .reference
                 .as_ref()
@@ -155,6 +158,7 @@ impl Drawing {
         d.automation = file.automation;
         d.next_id = file.next_id;
         d.presentation = file.presentation;
+        d.added_scales = file.added_scales;
         if let Some(m) = file.model {
             d.model_link = m.source_key.map(|key| (key, m.name.clone()));
             d.stored_model = Some((m.name, m.configuration, m.revision));
