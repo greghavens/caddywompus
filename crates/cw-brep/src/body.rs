@@ -14,6 +14,7 @@
 //! faces stop resolving. Operations that rebuild the whole topology (a boolean) start a new
 //! handle space.
 
+mod drill;
 mod merge;
 
 use cw_math::{BoundingBox3, Matrix4};
