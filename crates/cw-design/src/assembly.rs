@@ -424,13 +424,36 @@ impl Design {
     pub fn feature_bodies(&self, feature: EntryKey) -> DesignResult<Vec<BodyKey>> {
         api(|| {
             let index = self.entry_index(feature)?;
-            Ok(self
+            let mut out: Vec<_> = self
                 .state
                 .bodies()
                 .into_iter()
                 .filter(|b| b.source == index)
                 .map(|b| self.body_key(b.source, b.ordinal))
-                .collect())
+                .collect();
+            if matches!(
+                self.state.feature_geometry.get(&index),
+                Some(
+                    crate::geometry::FeatureGeometry::Combine { .. }
+                        | crate::geometry::FeatureGeometry::SplitBody { .. }
+                        | crate::geometry::FeatureGeometry::ScaleBodies { .. }
+                        | crate::geometry::FeatureGeometry::MoveBodies { copy: false, .. }
+                )
+            ) && self.state.entry(index).is_some_and(|e| !e.suppressed)
+                && !self.state.is_rolled_back(index)
+            {
+                let mut targets = self.feature_input_bodies(feature)?;
+                if matches!(
+                    self.state.feature_geometry.get(&index),
+                    Some(crate::geometry::FeatureGeometry::Combine { .. })
+                ) {
+                    targets.truncate(1);
+                }
+                targets.retain(|&body| self.body_name(body).is_ok());
+                targets.append(&mut out);
+                return Ok(targets);
+            }
+            Ok(out)
         })
     }
 

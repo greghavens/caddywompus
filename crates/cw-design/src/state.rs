@@ -805,6 +805,11 @@ impl State {
     /// The bodies of the timeline (parametric) or of the direct features, without the
     /// bodies that have no history.
     fn history_bodies(&self) -> Vec<BodyRecord> {
+        self.history_bodies_before(self.marker)
+    }
+
+    pub(crate) fn history_bodies_before(&self, limit: usize) -> Vec<BodyRecord> {
+        use crate::geometry::FeatureGeometry as G;
         let mut out = Vec::new();
         if !self.parametric() {
             for b in &self.direct_bodies {
@@ -819,20 +824,52 @@ impl State {
             }
             return out;
         }
-        for e in self.entries.iter().take(self.marker) {
+        for e in self.entries.iter().take(limit.min(self.marker)) {
             if e.suppressed {
                 continue;
             }
             let Some(r) = self.results.get(&e.index) else {
                 continue;
             };
-            if let Some(crate::geometry::FeatureGeometry::ImportedCombine {
-                tools,
-                keep_tools: false,
-                ..
-            }) = self.feature_geometry.get(&e.index)
-            {
-                out.retain(|body| !tools.contains(&body.source));
+            let geometry = self.feature_geometry.get(&e.index);
+            let local = |b: &BodyRecord| b.component == e.component;
+            match geometry {
+                Some(G::ImportedCombine {
+                    tools,
+                    keep_tools: false,
+                    ..
+                }) => out.retain(|body| !tools.contains(&body.source)),
+                Some(
+                    G::Combine {
+                        tools,
+                        keep_tools: false,
+                        ..
+                    }
+                    | G::RemoveBodies { bodies: tools },
+                ) => {
+                    let mut slot = 0;
+                    out.retain(|b| {
+                        if !local(b) {
+                            return true;
+                        }
+                        let keep = !tools.contains(&slot);
+                        slot += 1;
+                        keep
+                    });
+                }
+                Some(G::SplitBody { body, .. }) => {
+                    if let Some((pos, record)) =
+                        out.iter().enumerate().filter(|(_, b)| local(b)).nth(*body)
+                    {
+                        let mut copy = *record;
+                        copy.source = e.index;
+                        copy.ordinal = 0;
+                        copy.extent = None;
+                        out.insert(pos + 1, copy);
+                    }
+                    continue;
+                }
+                _ => {}
             }
             let held = self.held_owners.get(&e.index);
             for k in 0..r.bodies {
@@ -995,6 +1032,24 @@ impl State {
                     },
                     &mut events,
                 )?;
+            }
+            Op::EditCombine {
+                entry,
+                operation,
+                keep_tools,
+            } => {
+                let Some(crate::geometry::FeatureGeometry::Combine {
+                    operation: kind,
+                    keep_tools: keep,
+                    ..
+                }) = self.feature_geometry.get_mut(entry)
+                else {
+                    return Err(DesignError::bad_call(
+                        "the combine feature no longer exists",
+                    ));
+                };
+                *kind = *operation;
+                *keep = *keep_tools;
             }
             Op::AttachGeometry(geometry) => {
                 let index = self

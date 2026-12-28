@@ -1213,6 +1213,90 @@ impl Design {
         )
     }
 
+    /// Resolve component-local input indices immediately before a body operation.
+    /// Consumed tools can be retrieved even after the marker advances past the cut.
+    ///
+    /// # Errors
+    /// A stale entry, an unavailable input, or a feature without indexed body inputs.
+    pub fn feature_input_bodies(
+        &self,
+        feature: EntryKey,
+    ) -> DesignResult<Vec<crate::types::BodyKey>> {
+        api(|| {
+            let id = self.entry_index(feature)?;
+            let pos = self
+                .state
+                .entries
+                .iter()
+                .position(|e| e.index == id)
+                .ok_or_else(|| DesignError::bad_call("missing feature"))?;
+            let owner = self.state.entries[pos].component;
+            let at = self.state.history_bodies_before(pos);
+            let keys: Vec<_> = at
+                .iter()
+                .filter(|b| b.component == owner)
+                .map(|b| self.body_key(b.source, b.ordinal))
+                .collect();
+            let get = |idx: &usize| {
+                keys.get(*idx)
+                    .copied()
+                    .ok_or_else(|| DesignError::bad_call("missing input body"))
+            };
+            match self.state.feature_geometry.get(&id) {
+                Some(FeatureGeometry::Combine { target, tools, .. }) => {
+                    std::iter::once(target).chain(tools).map(get).collect()
+                }
+                Some(FeatureGeometry::SplitBody { body, .. }) => Ok(vec![get(body)?]),
+                Some(
+                    FeatureGeometry::MoveBodies { bodies, .. }
+                    | FeatureGeometry::ScaleBodies { bodies, .. }
+                    | FeatureGeometry::RemoveBodies { bodies },
+                ) => bodies.iter().map(get).collect(),
+                _ => Err(DesignError::bad_call("a body operation is required")),
+            }
+        })
+    }
+
+    /// Edit a combine in place and rebuild downstream solids as one undo step.
+    ///
+    /// # Errors
+    /// A stale feature, a non-boolean operation, or an unavailable operand.
+    pub fn edit_combine(
+        &mut self,
+        feature: EntryKey,
+        operation: BodyOperation,
+        keep_tools: bool,
+    ) -> DesignResult<bool> {
+        api(|| {
+            self.timeline_check()?;
+            let entry = self.entry_index(feature)?;
+            let Some(FeatureGeometry::Combine {
+                operation: prior,
+                keep_tools: kept,
+                ..
+            }) = self.state.feature_geometry.get(&entry)
+            else {
+                return Err(DesignError::bad_call("a combine feature is required"));
+            };
+            if operation == BodyOperation::NewBody {
+                return Err(DesignError::bad_call("expected join, cut or intersect"));
+            }
+            self.feature_input_bodies(feature)?;
+            if *prior != operation || *kept != keep_tools {
+                self.commit(
+                    "edit combine",
+                    true,
+                    vec![Op::EditCombine {
+                        entry,
+                        operation,
+                        keep_tools,
+                    }],
+                )?;
+            }
+            Ok(true)
+        })
+    }
+
     /// Adds a combine of bodies by their indexes in [`Self::solid_bodies`] (all of one
     /// component): `operation` the API value (join 0, cut 1, intersect 2); one undo
     /// step.
@@ -1229,8 +1313,16 @@ impl Design {
     ) -> DesignResult<EntryKey> {
         api(|| {
             self.timeline_check()?;
-            if tools.is_empty() {
-                return Err(DesignError::bad_call("a combine needs tool bodies"));
+            if tools.is_empty()
+                || tools
+                    .iter()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len()
+                    != tools.len()
+            {
+                return Err(DesignError::bad_call(
+                    "a combine needs distinct tool bodies",
+                ));
             }
             let (_, owners) = self.built_bodies();
             let owner = |i: usize| {
@@ -1546,6 +1638,34 @@ mod imported_body_tests {
     use super::*;
     use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
     use cw_math::{Point3, Vector3};
+    #[test]
+    fn combining_consumes_tools_and_retains_target_identity_across_replay() -> DesignResult<()> {
+        let mut d = Design::new_parametric();
+        let root = d.root_component_key();
+        for sizes in [
+            ["1 cm", "1 cm", "1 cm"],
+            ["3 cm", "2 cm", "2 cm"],
+            ["1 cm", "2 cm", "2 cm"],
+        ] {
+            d.add_primitive(PrimitiveShape::Box, SketchPlane::XY, &sizes, 3)?;
+        }
+        let before = d.component_bodies(root)?;
+        assert!(d.add_combine(1, &[0, 0], 1, false).is_err());
+        let cut = d.add_combine(1, &[0], 1, false)?;
+        assert_eq!(d.component_bodies(root)?, [before[1], before[2]]);
+        assert_eq!(d.feature_input_bodies(cut)?, [before[1], before[0]]);
+        assert_eq!(d.feature_bodies(cut)?, [before[1]]);
+        assert_eq!(d.solid_body_keys().get(&0), Some(&before[1]));
+        assert!(d.body_name(before[0]).is_err());
+        d.edit_combine(cut, BodyOperation::Intersect, true)?;
+        assert_eq!(d.component_bodies(root)?, before);
+        assert!(d.undo()?);
+        assert_eq!(d.solid_bodies().len(), 2);
+        assert!(d.undo()?);
+        assert_eq!(d.component_bodies(root)?, before);
+        Ok(())
+    }
+
     #[test]
     fn imported_body_follows_marker_and_archive() {
         let mut design = Design::new_parametric();

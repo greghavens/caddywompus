@@ -427,6 +427,15 @@ pub enum Op {
     Blend(crate::blends::BlendOp),
     /// A selection-set operation.
     SelectionSet(crate::selection_sets::SelectionSetOp),
+    /// Change the boolean or tool retention of an existing combine entry.
+    EditCombine {
+        /// Stable timeline identity.
+        entry: u64,
+        /// Boolean operation.
+        operation: crate::geometry::BodyOperation,
+        /// Retain tool solids after the operation.
+        keep_tools: bool,
+    },
 }
 
 /// Serializes an `f32` as its bit pattern.
