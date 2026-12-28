@@ -530,17 +530,16 @@ impl Drawing {
                         line_type_scale: self.settings.line_width_settings.line_type_scale(),
                     },
                 );
-                std::fs::write(&o.filename, text).map_err(|_| failed())?;
+                // the images first: a generated image that cannot be written fails the
+                // export before an earlier DXF is replaced; a placed source that cannot be
+                // written is skipped
                 let folder = o.filename.parent().unwrap_or_else(|| Path::new("."));
-                for (name, data) in crate::dxf::image_files(&pic) {
-                    // A source that cannot be written is skipped; a generated shaded image
-                    // the export needs fails it.
-                    if std::fs::write(folder.join(&name), data.as_slice()).is_err()
-                        && crate::shade::is_generated_file_name(&name)
-                    {
+                for (name, data, generated) in crate::dxf::image_files(&pic) {
+                    if std::fs::write(folder.join(&name), data.as_slice()).is_err() && generated {
                         return Err(failed());
                     }
                 }
+                std::fs::write(&o.filename, text).map_err(|_| failed())?;
                 Ok(true)
             }
             DrawingExportOptions::Dwg(o) => {
