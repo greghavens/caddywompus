@@ -1158,10 +1158,7 @@ pub(crate) fn dimension_shapes(
             aligned,
             horizontal,
         } => {
-            let (Some(p), Some(q)) = (
-                attachment(start),
-                attachment(end),
-            ) else {
+            let (Some(p), Some(q)) = (attachment(start), attachment(end)) else {
                 return out;
             };
             let dir = if *aligned {
@@ -1198,8 +1195,7 @@ pub(crate) fn dimension_shapes(
             label(&mut out, end, along);
         }
         DimensionKind::Angular { first, second } => {
-            let (Some(g1), Some(g2)) = (geometry(*first), geometry(*second))
-            else {
+            let (Some(g1), Some(g2)) = (geometry(*first), geometry(*second)) else {
                 return out;
             };
             let (Some((a1, u1)), Some((a2, u2))) = (line_of(&g1), line_of(&g2)) else {
@@ -1353,8 +1349,7 @@ pub(crate) fn dimension_shapes(
             }
         }
         DimensionKind::CurveMinMax { first, second } => {
-            let (Some(a), Some(b)) = (geometry(*first), geometry(*second))
-            else {
+            let (Some(a), Some(b)) = (geometry(*first), geometry(*second)) else {
                 return out;
             };
             let Some((p, q)) = min_max_points(&a, &b) else {
