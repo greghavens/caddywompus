@@ -1173,3 +1173,26 @@ impl<'a> FileView<'a> {
         read_section_from(self.data, commit, id)
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    #[test]
+    fn dropping_writer_unlocks_while_an_inherited_descriptor_survives() {
+        // A child between fork and exec still holds a duplicate of the
+        // parent's open file description, even with close-on-exec enabled.
+        let path = std::env::temp_dir().join(format!(
+            "cw-container-inherit-{}-{}.c3d",
+            std::process::id(),
+            now_ms()
+        ));
+        let doc = Container::create(&path).unwrap();
+        let inherited = doc.lock.try_clone().unwrap();
+        assert!(matches!(Container::open(&path), Err(Error::Locked)));
+        drop(doc);
+        let result = Container::open(&path);
+        drop(inherited);
+        std::fs::remove_file(&path).unwrap();
+        assert!(result.is_ok(), "{result:?}");
+    }
+}
