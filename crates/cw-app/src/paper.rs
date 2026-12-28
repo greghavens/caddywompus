@@ -1136,6 +1136,48 @@ mod tests {
     use super::*;
     use cw_design::geometry::{PrimitiveShape, SketchPlane};
     #[test]
+    fn undoing_the_first_line_releases_the_removed_sketch_and_pending_points() {
+        use cw_drawing::enums::{DrawingStandardTypes, DrawingUnitTypes};
+        let mut product = Product::new(
+            Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter),
+            None,
+            None,
+        );
+        let sheet = product.drawing.active_sheet();
+        let line = |p: &mut Product| {
+            p.command("FusionDrawingLineCommand").unwrap().unwrap();
+            p.place(Point2::new(11., 17.)).unwrap();
+            p.place(Point2::new(43., 23.)).unwrap();
+        };
+        product.paper.zoom = 2.;
+        line(&mut product);
+        assert!(product.paper.sketch.is_some());
+        assert!(product.history(true));
+        assert_eq!(product.drawing.sketch_count(sheet).unwrap(), 0);
+        line(&mut product);
+        assert_eq!(
+            product.drawing.sketches(sheet).unwrap()[0].entities().len(),
+            1
+        );
+        assert!(product.history(true));
+        assert!(matches!(product.paper.mode, Placement::Select));
+        assert!(product.paper.sketch.is_none());
+        product
+            .command("FusionDrawingLineCommand")
+            .unwrap()
+            .unwrap();
+        product.place(Point2::new(9., 14.)).unwrap();
+        assert!(product.history(false));
+        assert!(matches!(product.paper.mode, Placement::Select));
+        assert!(product.paper.sketch.is_none());
+        assert_eq!(product.paper.zoom, 2.);
+        assert_eq!(
+            product.drawing.sketches(sheet).unwrap()[0].entities().len(),
+            1
+        );
+    }
+
+    #[test]
     fn from_design_enters_paper_space_and_saves_the_edited_sheet_in_all_print_formats() {
         let mut shell = Shell::new(crate::app::Application::start(None));
         shell
