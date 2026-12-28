@@ -1352,6 +1352,27 @@ mod tests {
         drop(state);
         assert!(!details.object().is_valid());
         assert_eq!(get(&list, "count").as_int(), 2);
+        let new_input = call(&list, "createBaseFlangeInput", &[get(&def, "profiles")]);
+        schema
+            .set(&handle(new_input.clone()), "operation", ApiValue::Int(4))
+            .unwrap();
+        let child = add(new_input);
+        let view = member(&child, "definition");
+        schema.set(&view, "orientation", ApiValue::Int(2)).unwrap();
+        assert_eq!(get(&view, "orientation").as_int(), 2);
+        assert!(schema.set(&view, "orientation", ApiValue::Int(4)).is_err());
+        assert!(get(&view, "profiles").as_object().is_some());
+        let mut state = doc.lock().unwrap();
+        let model = state.design_mut();
+        let owners = model.solid_body_components();
+        assert_eq!(owners.len(), 2);
+        assert_ne!(owners[0], owners[1]);
+        assert_eq!(model.active_component(), c);
+        model.undo().unwrap();
+        model.undo().unwrap();
+        drop(state);
+        assert!(!view.object().is_valid());
+        assert!(def.object().is_valid());
         clear_session();
     }
 }
