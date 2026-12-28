@@ -576,6 +576,32 @@ impl Application {
         Ok(true)
     }
 
+    /// A sheet click of the base or perspective view command on the active drawing: when
+    /// the design has changed since the drawing read it (also since the command started),
+    /// asks whether to Get Latest first; Cancel places nothing and the command stays.
+    /// Returns whether a view was placed.
+    ///
+    /// # Errors
+    /// Get Latest's or the placement's error.
+    pub fn place_view_at(
+        &mut self,
+        at: cw_math::Point2,
+        prompter: &mut dyn crate::documents::Prompter,
+    ) -> AppResult<bool> {
+        if !self.prepare_view_placement(prompter)? {
+            return Ok(false);
+        }
+        let Some(p) = self
+            .documents
+            .active_mut()
+            .and_then(|d| d.drawing.as_deref_mut())
+        else {
+            return Ok(false);
+        };
+        p.place(at)?;
+        Ok(true)
+    }
+
     /// Whether the active drawing's design is open at another revision than the one its
     /// views show.
     fn placement_design_changed(&self) -> bool {
