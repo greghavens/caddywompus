@@ -298,15 +298,17 @@ impl Shell {
         let Some(id) = self.app.documents.active_id() else {
             return;
         };
-        let Some(doc) = self.app.documents.active() else {
-            return;
-        };
-        let picked: Vec<String> = doc
-            .selection
-            .iter()
-            .filter(|s| s.entity.matches_filter("Bodies") || s.entity.matches_filter("Occurrences"))
-            .map(|s| s.entity.id().to_owned())
+        let picked: Vec<_> = self
+            .selected_nodes()
+            .into_iter()
+            .filter_map(|node| {
+                matches!(node.kind, NodeKind::Body(_) | NodeKind::Occurrence(_))
+                    .then_some(node.kind)
+            })
             .collect();
+        if picked.is_empty() {
+            return;
+        }
         if on {
             self.isolated.insert(id, picked);
         } else if let Some(list) = self.isolated.get_mut(&id) {
@@ -326,11 +328,7 @@ impl Shell {
         let Some(list) = self.isolated.get(&id) else {
             return (false, false);
         };
-        let picked = self.app.documents.active().is_some_and(|d| {
-            d.selection
-                .iter()
-                .any(|s| list.iter().any(|i| i == s.entity.id()))
-        });
+        let picked = self.selected_nodes().iter().any(|n| list.contains(&n.kind));
         (!list.is_empty(), picked)
     }
 
@@ -411,5 +409,95 @@ impl Shell {
                 self.component_rename = Some((component, name));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        app::Application,
+        select_tools::body_selection,
+        selection::{EntityRef, Selection},
+        shell::Shell,
+    };
+    use cw_design::{
+        Design,
+        geometry::{BodyOperation, PrimitiveShape, SketchPlane},
+        types::{Entity, translation},
+    };
+
+    fn block(design: &mut Design) {
+        design
+            .add_primitive(
+                PrimitiveShape::Box,
+                SketchPlane::XY,
+                &["2 cm", "2 cm", "1 cm"],
+                BodyOperation::NewBody.api_value(),
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn visibility_and_isolation_filter_both_draw_and_hit_geometry() {
+        let mut ui = Shell::new(Application::start(None));
+        let doc = ui.app.documents.active_mut().unwrap();
+        let d = doc.design_mut();
+        block(d);
+        let root = d.root_component_key();
+        let a = d.add_new_component(root, translation(5., 0., 0.)).unwrap();
+        d.activate_occurrence(a).unwrap();
+        block(d);
+        d.activate_root_component().unwrap();
+        let comp = d.occurrence_component(a).unwrap();
+        let b = d
+            .add_existing_component(root, comp, translation(0., 9., 0.))
+            .unwrap();
+        let body = d.component_bodies(comp).unwrap()[0];
+        let keys = d.solid_body_keys();
+        let child = keys
+            .iter()
+            .find_map(|(&index, &key)| (key == body).then_some(index))
+            .unwrap();
+        let base = 1 - child;
+        d.set_occurrence_light_bulb(a, false).unwrap();
+        let selected = Selection::new(EntityRef::new("Occurrences", format!("{b:?}")), None);
+        doc.selection.add(selected);
+        let visible = ui.body_meshes();
+        assert_eq!(visible.faces.len(), 12);
+        assert!(visible.vertices.iter().all(|p| p.x < 2.));
+        ui.isolate(true);
+        let placed = ui.body_meshes();
+        assert_eq!(placed.faces.len(), 6);
+        assert!(placed.vertices.iter().all(|p| p.y > 7.));
+        assert!(placed.edge_bodies.iter().all(|i| *i == child));
+        ui.isolate(false);
+        assert_eq!(ui.body_meshes().faces.len(), 12);
+        let doc = ui.app.documents.active_mut().unwrap();
+        doc.selection.clear();
+        doc.selection.add(body_selection(base));
+        ui.isolate(true);
+        let just_root = ui.body_meshes();
+        assert_eq!(just_root.faces.len(), 6);
+        assert!(just_root.vertex_bodies.iter().all(|i| *i == base));
+        ui.isolate(false);
+        let d = ui.app.documents.active_mut().unwrap().design_mut();
+        d.set_light_bulb_on(&[Entity::Body(body)], false).unwrap();
+        assert_eq!(ui.body_meshes().faces.len(), 6);
+        assert_eq!(ui.raw_body_meshes().faces.len(), 12);
+        let d = ui.app.documents.active_mut().unwrap().design_mut();
+        d.set_light_bulb_on(&[Entity::Body(body)], true).unwrap();
+        d.set_occurrence_light_bulb(a, true).unwrap();
+        assert_eq!(ui.body_meshes().faces.len(), 18);
+        let d = ui.app.documents.active_mut().unwrap().design_mut();
+        d.set_occurrence_isolated(a, true).unwrap();
+        assert_eq!(ui.body_meshes().faces.len(), 6);
+        ui.app
+            .documents
+            .active_mut()
+            .unwrap()
+            .design_mut()
+            .set_occurrence_isolated(a, false)
+            .unwrap();
+        assert_eq!(ui.body_meshes().faces.len(), 18);
     }
 }

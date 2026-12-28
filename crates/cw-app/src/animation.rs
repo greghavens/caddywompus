@@ -289,38 +289,83 @@ impl Shell {
     /// component, moved and hidden by the active storyboard at its playhead in the
     /// Animation workspace.
     pub(crate) fn body_placements(&mut self, raw: &BodyMeshes) -> Vec<Vec<[f64; 16]>> {
-        let animating = self.in_animation();
         let Some(doc) = self.app.documents.active() else {
             return Vec::new();
         };
-        let id = doc.id();
+        let keys = doc.design().solid_body_keys();
+        let isolated = self.isolated.get(&doc.id());
+        let includes = |body: usize, path: &[u64]| {
+            isolated.is_none_or(|items| {
+                items.iter().any(|node| match node {
+                    NodeKind::Body(k) => keys.get(&body) == Some(k),
+                    NodeKind::Occurrence(parent) => path.starts_with(parent.indices()),
+                    _ => false,
+                })
+            })
+        };
         let design = doc.design();
         let root = design.root_component_key();
         let owners = design.solid_body_components();
-        let view = DesignView::of(design, raw);
-        let sb = animating
-            .then(|| self.animations.get(&id))
+        let sb = self
+            .in_animation()
+            .then(|| self.animations.get(&doc.id()))
             .flatten()
             .map(|a| a.manager.active_storyboard());
+        let playback = sb.map(|sb| (sb, DesignView::of(design, raw)));
         let paths = design.component_all_occurrences(root).unwrap_or_default();
+        let isolated_path = paths
+            .iter()
+            .find(|p| design.occurrence_is_isolated(*p).unwrap_or(false));
+        let mut instances: HashMap<_, Vec<_>> = HashMap::new();
+        for p in &paths {
+            if isolated_path.is_some_and(|prefix| !p.indices().starts_with(prefix.indices())) {
+                continue;
+            }
+            let Ok(owner) = design.occurrence_component(p) else {
+                continue;
+            };
+            let transform = if let Some((sb, view)) = &playback {
+                let path = OccurrencePath(p.indices().to_vec());
+                if !sb.visibility_at(view, &path, sb.playhead()) {
+                    continue;
+                }
+                sb.transform_at(view, &path, sb.playhead()).as_array()
+            } else {
+                if !design.occurrence_is_visible(p).unwrap_or(false) {
+                    continue;
+                }
+                let Ok(t) = design.occurrence_transform2(p) else {
+                    continue;
+                };
+                t
+            };
+            instances
+                .entry(owner)
+                .or_default()
+                .push((p.indices(), transform));
+        }
         owners
             .iter()
-            .map(|owner| {
-                if *owner == root {
-                    return vec![Matrix4::IDENTITY.as_array()];
+            .enumerate()
+            .map(|(i, owner)| {
+                if let Some(key) = keys.get(&i)
+                    && !design.body_shown_in_component(*key).unwrap_or(false)
+                {
+                    return Vec::new();
                 }
-                paths
-                    .iter()
-                    .filter(|p| design.occurrence_component(*p).ok() == Some(*owner))
-                    .filter_map(|p| {
-                        let path = OccurrencePath(p.indices().to_vec());
-                        match sb {
-                            Some(sb) => sb
-                                .visibility_at(&view, &path, sb.playhead())
-                                .then(|| sb.transform_at(&view, &path, sb.playhead()).as_array()),
-                            None => Some(view.original_transform(&path).as_array()),
-                        }
-                    })
+                if *owner == root {
+                    return if isolated_path.is_none() && includes(i, &[]) {
+                        vec![Matrix4::IDENTITY.as_array()]
+                    } else {
+                        Vec::new()
+                    };
+                }
+                instances
+                    .get(owner)
+                    .into_iter()
+                    .flatten()
+                    .filter(|(p, _)| includes(i, p))
+                    .map(|(_, matrix)| *matrix)
                     .collect()
             })
             .collect()

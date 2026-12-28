@@ -1700,7 +1700,7 @@ impl Shell {
             .map(|s| s.entity.id().to_owned())
             .collect();
         let browser_entities = crate::shell::BrowserEntities::new(doc.design());
-        let isolated_ids = self.isolated.get(&doc_id).cloned().unwrap_or_default();
+        let isolated = self.isolated.get(&doc_id).cloned().unwrap_or_default();
         let mut base_ctx = design_context(doc.design(), MenuSource::Browser);
         (base_ctx.anything_isolated, _) = self.isolation_state();
         let mut toggle: Option<String> = None;
@@ -1848,9 +1848,7 @@ impl Shell {
                 pick = Some(Selection::new(e, None));
             }
             let mut node_ctx = browser_context(&base_ctx, &node.kind, entity.as_ref());
-            node_ctx.isolated_picked = entity
-                .as_ref()
-                .is_some_and(|e| isolated_ids.iter().any(|i| i == e.id()));
+            node_ctx.isolated_picked = isolated.contains(&node.kind);
             r.context_menu(|ui| {
                 for (gi, group) in context_groups(&node_ctx).into_iter().enumerate() {
                     if gi > 0 {
