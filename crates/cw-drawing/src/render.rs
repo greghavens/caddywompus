@@ -898,7 +898,23 @@ impl Drawing {
         let th = p.text_height();
         for v in &s.content.views {
             let breaks = &v.breaks;
-            let shows_hidden = self.effective_style_of(v).shows_hidden();
+            let style = self.effective_style_of(v);
+            let shows_hidden = style.shows_hidden();
+            // a shaded view's image lies under its lines
+            if matches!(
+                style,
+                crate::enums::DrawingViewStyleTypes::ShadedVisibleEdges
+                    | crate::enums::DrawingViewStyleTypes::ShadedAndHiddenEdges
+            ) && let Some(image) = &v.shade
+            {
+                pic.layer(layers::VISIBLE).push(Primitive::Image {
+                    data: image.data.clone(),
+                    origin: image.origin,
+                    u: image.u,
+                    v: image.v,
+                    name: String::new(),
+                });
+            }
             for c in &v.curves {
                 if !c.visible && !shows_hidden {
                     continue;
