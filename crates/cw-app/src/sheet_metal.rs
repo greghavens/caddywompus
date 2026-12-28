@@ -1033,7 +1033,29 @@ mod tests {
         doc.selection.clear();
         assert!(ui.run_sheet_command(FLAT));
         assert!(ui.in_flat_pattern(), "{}", ui.status);
-        assert!(ui.body_meshes().vertices.iter().any(|p| p.y > 10.));
+        // The stationary panel can orient the blank toward negative Y.
+        // Compare its span, independent of the position of the drawing origin.
+        let mesh = ui.body_meshes();
+        let (low, high) = mesh
+            .vertices
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), p| {
+                (low.min(p.y), high.max(p.y))
+            });
+        let factor = ui
+            .app
+            .documents
+            .active()
+            .unwrap()
+            .design()
+            .sheet_defaults()
+            .unwrap()
+            .k_factor;
+        let expected = 6.75 + 4.5 + std::f64::consts::FRAC_PI_2 * (0.25 + 0.25 * factor);
+        assert!(
+            (high - low - expected).abs() < 1e-5,
+            "{low}..{high}, expected {expected}"
+        );
     }
 
     #[test]
