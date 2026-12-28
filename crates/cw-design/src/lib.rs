@@ -40,6 +40,7 @@ pub mod recipe;
 pub mod recompute;
 pub mod selection_sets;
 pub mod sheet_metal;
+pub mod sheet_rules;
 pub mod sketch_edits;
 pub mod sketch_geometry;
 pub(crate) mod state;

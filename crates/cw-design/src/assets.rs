@@ -53,6 +53,8 @@ pub(crate) struct AssetStore {
     pub appearance: BTreeMap<AppearanceOwner, String>,
     /// Sheet-metal rules of components.
     pub sheet_metal: BTreeMap<u64, String>,
+    pub sheet_rules: Option<String>,
+    pub rule_ids: Vec<u64>,
     /// Plastic rules of components.
     pub plastic: BTreeMap<u64, String>,
     pub patterns: BTreeMap<u64, SheetPattern>,
@@ -75,6 +77,12 @@ pub enum AssetOp {
     PlasticRule(u64, String),
     /// Develop a sheet about a stationary face, or remove its pattern.
     FlatPattern(u64, Option<SheetPattern>),
+    /// Rule definitions in creation order with their stable script handles.
+    SheetRules {
+        serials: Vec<u64>,
+        record: String,
+        renamed: Option<(String, String)>,
+    },
 }
 
 impl State {
@@ -112,6 +120,37 @@ impl State {
             },
             AssetOp::SheetMetalRule(c, r) => {
                 self.assets.sheet_metal.insert(*c, r.clone());
+            }
+            AssetOp::SheetRules {
+                serials,
+                record,
+                renamed,
+            } => {
+                self.assets.sheet_rules = Some(record.clone());
+                self.assets.rule_ids.clone_from(serials);
+                if let Some((old, new)) = renamed {
+                    for name in self.assets.sheet_metal.values_mut() {
+                        if name == old {
+                            name.clone_from(new);
+                        }
+                    }
+                    use crate::geometry::FeatureGeometry;
+                    for spec in self.feature_geometry.values_mut() {
+                        if let (FeatureGeometry::BaseFlange {
+                            rule: Some(name), ..
+                        }
+                        | FeatureGeometry::ContourFlange {
+                            rule: Some(name), ..
+                        }
+                        | FeatureGeometry::LoftedFlange {
+                            rule: Some(name), ..
+                        }) = spec
+                            && name == old
+                        {
+                            name.clone_from(new);
+                        }
+                    }
+                }
             }
             AssetOp::FlatPattern(c, selection) => {
                 if let Some(sheet) = selection {
@@ -356,11 +395,7 @@ impl Design {
             if rule.is_empty() {
                 return Err(DesignError::bad_call("the rule is not valid"));
             }
-            self.commit(
-                "sheet metal rule",
-                true,
-                vec![Op::Asset(AssetOp::SheetMetalRule(c, rule.to_owned()))],
-            )?;
+            self.commit("sheet metal rule", true, self.sheet_assignment(c, rule)?)?;
             Ok(true)
         })
     }

@@ -302,7 +302,15 @@ pub struct SheetDefaults {
     pub gap: f64,
 }
 impl SheetDefaults {
-    fn from_template(rule: &SheetMetalRule) -> DesignResult<Self> {
+    pub(crate) fn change(&self, updated: &Self, role: &str) -> Option<(f64, f64)> {
+        match role {
+            GAUGE => Some((self.thickness, updated.thickness)),
+            RADIUS => Some((self.radius, updated.radius)),
+            K_FACTOR => Some((self.k_factor, updated.k_factor)),
+            _ => None,
+        }
+    }
+    pub(crate) fn from_template(rule: &SheetMetalRule) -> DesignResult<Self> {
         Ok(Self {
             name: rule.name(),
             thickness: rule.thickness().value().map_err(bad)?,
@@ -310,6 +318,14 @@ impl SheetDefaults {
             k_factor: rule.k_factor(),
             gap: rule.gap().value().map_err(bad)?,
         })
+    }
+}
+pub(crate) fn rule_name(spec: &FeatureGeometry) -> Option<&str> {
+    match spec {
+        FeatureGeometry::BaseFlange { rule, .. }
+        | FeatureGeometry::ContourFlange { rule, .. }
+        | FeatureGeometry::LoftedFlange { rule, .. } => rule.as_deref(),
+        _ => None,
     }
 }
 fn template(name: Option<&str>) -> DesignResult<SheetMetalRule> {
@@ -880,6 +896,11 @@ impl Design {
     /// Unavailable component or missing material rules.
     pub fn sheet_defaults(&self) -> DesignResult<SheetDefaults> {
         let name = self.component_sheet_metal_rule(self.active_component())?;
+        if let Some(label) = &name
+            && let Some((_, rule)) = self.sheet_rules()?.find(label)
+        {
+            return SheetDefaults::from_template(&rule);
+        }
         SheetDefaults::from_template(&template(name.as_deref())?)
     }
 

@@ -2463,18 +2463,16 @@ impl Design {
         expressions: &[&str],
         geometry: FeatureGeometry,
     ) -> DesignResult<EntryKey> {
-        self.commit(
-            &format!("create {}", class.default_name()),
-            true,
-            vec![
-                Op::AddFeature {
-                    class: class.index(),
-                    roles: roles.iter().map(|r| (*r).to_owned()).collect(),
-                    expressions: expressions.iter().map(|e| (*e).to_owned()).collect(),
-                },
-                Op::AttachGeometry(geometry),
-            ],
-        )?;
+        let mut ops = self.sheet_seed_ops(&geometry)?;
+        ops.extend([
+            Op::AddFeature {
+                class: class.index(),
+                roles: roles.iter().map(|r| (*r).to_owned()).collect(),
+                expressions: expressions.iter().map(|e| (*e).to_owned()).collect(),
+            },
+            Op::AttachGeometry(geometry),
+        ]);
+        self.commit(&format!("create {}", class.default_name()), true, ops)?;
         let index = self
             .state
             .marker
