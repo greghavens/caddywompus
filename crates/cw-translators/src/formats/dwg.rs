@@ -5552,7 +5552,7 @@ mod tests {
     #[test]
     fn dwg_drawing_sample_reads_back_for_every_release() {
         let db = drawing_sample();
-        assert_eq!(db.image_names(), ["logo", "logo2"]);
+        assert_eq!(db.image_names(), ["logo", "logo_1"]);
         for v in ALL {
             let (file, index) = write_indexed(&db, v, stamp()).unwrap();
             let _ = check_file(&file, v, &index);
