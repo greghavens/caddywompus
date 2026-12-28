@@ -9,6 +9,7 @@ rust-version.workspace = true
 links = "cw_app_python"
 
 [dependencies]
+blake3 = "1"
 cw-addins = { path = "../cw-addins" }
 cw-platform = { path = "../cw-platform" }
 cw-textcmd = { path = "../cw-textcmd" }

@@ -47,7 +47,13 @@ fn snapshot(doc: &OpenDocument, frame: &[PresentationPose]) -> AppResult<ModelRe
     }
     let design = doc.design();
     let root = design.root_component_key();
-    let mut model = StaticModel::new(doc.name()).with_revision(design.state_revision());
+    // Drawings outlive the process. The in-memory geometry cache revision
+    // can repeat in a later session and changes on an unchanged replay.
+    let mut digest = blake3::Hasher::new();
+    serde_json::to_writer(&mut digest, &(design.seed(), design.history()))
+        .map_err(|e| AppError::failed(e.to_string()))?;
+    let revision = u64::from_le_bytes(digest.finalize().as_bytes()[..8].try_into().unwrap());
+    let mut model = StaticModel::new(doc.name()).with_revision(revision);
     let poses: std::collections::HashMap<_, _> =
         frame.iter().map(|p| (p.path.as_slice(), p)).collect();
     let mut placed = vec![(root, Matrix4::IDENTITY, true)];
@@ -478,6 +484,10 @@ mod tests {
         );
         let reopened = app.open(&path).unwrap();
         assert_ne!(source, reopened);
+        app.documents.activate(drawing).unwrap();
+        let error = app.update_drawing().unwrap_err();
+        assert!(error.message.contains("already shows the current design"));
+        app.documents.activate(reopened).unwrap();
         add_box(&mut app, "40 mm");
         app.documents.activate(drawing).unwrap();
         app.update_drawing().unwrap();
