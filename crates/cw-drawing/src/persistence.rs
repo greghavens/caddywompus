@@ -148,6 +148,9 @@ impl Drawing {
         d.name = file.name;
         d.settings = file.settings;
         d.sheets = file.sheets;
+        for v in d.sheets.iter_mut().flat_map(|s| s.content.views.iter_mut()) {
+            v.adopt_legacy_breaks();
+        }
         // no design is bound yet: each view keeps its geometry as opened to draw again from
         for v in d.sheets.iter_mut().flat_map(|s| s.content.views.iter_mut()) {
             v.opened = Some(Box::new(crate::view::OpenedGeometry::of(v)));
