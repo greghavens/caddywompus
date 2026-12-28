@@ -461,7 +461,6 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
 mod tests {
     use super::*;
     use crate::{manifest::ReaderSettings, paths::HostPaths};
-    use cw_design::{geometry::SketchPlane, sheet_metal::SheetSide};
     use std::{
         cell::RefCell,
         sync::{Arc, Mutex},
@@ -480,8 +479,9 @@ mod tests {
             ReaderSettings::default(),
             Default::default(),
         )));
+        let path = manager.borrow().paths().user_data.join("sheet-metal.rules");
         let session = HostSession::new(manager, "1");
-        let mut d = Design::new_parametric();
+        let d = Design::new_parametric();
         let design = handle(value(&d, T::Design));
         let component = handle(value(&d, T::Component(d.active_component())));
         let doc = Arc::new(Mutex::new(cw_design::Document::new(d)));
@@ -563,6 +563,12 @@ mod tests {
         assert_eq!(get(&local, "count").as_int(), 2);
         schema.call(&preset, "deleteMe", &[]).unwrap();
         assert!(!preset.object().is_valid());
+        let saved = cw_design::sheet_rules::RuleLibraryStore::open(&path).unwrap();
+        assert!(
+            Rules::open_library(&saved)
+                .item_by_name("Sheet stock")
+                .is_none()
+        );
         assert!(rule.object().is_valid());
         clear_session();
         assert!(!gauge.object().is_valid());
