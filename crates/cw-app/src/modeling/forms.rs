@@ -761,25 +761,24 @@ mod tests {
         shell.start_recovery(Some(crate::recovery::Recovery::start(tmp.path()).unwrap()));
         shell.backup_now();
         assert!(shell.status.contains("pending form"));
-        let folder = std::fs::read_dir(tmp.path())
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path();
-        let path = folder.join(format!("{}.f3d", crate::recovery_ui::backup_key(id)));
-        let partial = folder.join(format!(
-            "{}-partial.f3d",
-            crate::recovery_ui::backup_key(id)
-        ));
-        let initial = cw_design::Document::import_f3d(&partial).unwrap();
+        let main = crate::recovery_ui::backup_key(id);
+        let pending = format!("{main}-partial");
+        let file = |shell: &Shell, key: &str| {
+            shell
+                .recovery
+                .as_ref()
+                .unwrap()
+                .backup_file(key)
+                .map(std::path::Path::to_path_buf)
+        };
+        let initial = cw_design::Document::import_f3d(&file(&shell, &pending).unwrap()).unwrap();
         assert_eq!(initial.design().all_components().len(), 2);
         let doc = shell.app.documents.active_mut().unwrap();
         doc.design_mut()
             .add_user_parameter("width", &cw_design::ValueInput::Real(3.), "cm", "")
             .unwrap();
         shell.backup_now();
-        let latest = cw_design::Document::import_f3d(&partial).unwrap();
+        let latest = cw_design::Document::import_f3d(&file(&shell, &pending).unwrap()).unwrap();
         assert_eq!(latest.design().user_parameters().len(), 1);
 
         shell
@@ -791,7 +790,8 @@ mod tests {
             .activate_occurrence(child)
             .unwrap();
         shell.backup_now();
-        assert!(!partial.exists());
+        assert!(file(&shell, &pending).is_none());
+        let path = file(&shell, &main).unwrap();
         let saved = cw_design::Document::import_f3d(&path).unwrap();
         let d = saved.design();
         assert_ne!(d.active_component(), d.root_component_key());
@@ -807,8 +807,8 @@ mod tests {
             .activate_root_component()
             .unwrap();
         shell.backup_now();
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-        assert!(partial.exists());
+        assert_eq!(std::fs::read(file(&shell, &main).unwrap()).unwrap(), before);
+        assert!(file(&shell, &pending).is_some_and(|p| p.is_file()));
         shell
             .app
             .documents
@@ -818,7 +818,7 @@ mod tests {
             .activate_occurrence(child)
             .unwrap();
         shell.backup_now();
-        assert!(!partial.exists());
+        assert!(file(&shell, &pending).is_none());
     }
 
     #[test]
@@ -844,13 +844,13 @@ mod tests {
         let live = shell.app.documents.active().unwrap();
         assert!(live.form.as_ref().unwrap().modified());
         assert!(crate::timeline::bar(live.design()).items.is_empty());
-        let session = std::fs::read_dir(tmp.path())
+        let backup = shell
+            .recovery
+            .as_ref()
             .unwrap()
-            .next()
+            .backup_file(&crate::recovery_ui::backup_key(id))
             .unwrap()
-            .unwrap()
-            .path();
-        let backup = session.join(format!("{}.f3d", crate::recovery_ui::backup_key(id)));
+            .to_path_buf();
         let recovered = cw_design::Document::import_f3d(&backup).unwrap();
         let d = recovered.design();
         let key = crate::timeline::bar(d).items.last().unwrap().key;
