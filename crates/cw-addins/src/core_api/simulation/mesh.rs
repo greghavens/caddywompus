@@ -198,13 +198,13 @@ fn common() -> Vec<MemberDef> {
         }),
     ]
 }
-fn sizing(draft: bool) -> Vec<MemberDef> {
+fn sizing<const DRAFT: bool>() -> Vec<MemberDef> {
     vec![
         prop_rw(
             "entities",
             "list",
-            move |o| {
-                if draft {
+            |o| {
+                if DRAFT {
                     let r = input(o)?;
                     conditions::objects(&r.0, r.1.borrow().entities())
                 } else {
@@ -212,8 +212,8 @@ fn sizing(draft: bool) -> Vec<MemberDef> {
                 }
             },
             ParamType::Any,
-            move |o, v| {
-                if draft {
+            |o, v| {
+                if DRAFT {
                     let r = input(o)?;
                     let refs = conditions::selected_by(&r.0, &v)?;
                     r.1.borrow_mut()
@@ -226,8 +226,8 @@ fn sizing(draft: bool) -> Vec<MemberDef> {
                 }
             },
         ),
-        prop("meshSizeType", "int", move |o| {
-            if draft {
+        prop("meshSizeType", "int", |o| {
+            if DRAFT {
                 Ok(int_value(input(o)?.1.borrow().mesh_size_type().api_value()))
             } else {
                 query(o, |c| int_value(c.mesh_size_type().api_value()))
@@ -236,17 +236,17 @@ fn sizing(draft: bool) -> Vec<MemberDef> {
         prop_rw(
             "meshSize",
             "float",
-            move |o| {
-                if draft {
+            |o| {
+                if DRAFT {
                     Ok(ApiValue::Float(input(o)?.1.borrow().mesh_size()))
                 } else {
                     query(o, |c| ApiValue::Float(c.mesh_size()))
                 }
             },
             ParamType::Float,
-            move |o, v| {
+            |o, v| {
                 let size = v.as_float();
-                if draft {
+                if DRAFT {
                     input(o)?
                         .1
                         .borrow_mut()
@@ -267,7 +267,7 @@ pub(super) fn classes() -> Vec<ClassDef> {
     vec![
         collection_class(),
         class(CONTROL_BASE, Some(BASE), common()),
-        class(CONTROL, Some(CONTROL_BASE), sizing(false)),
+        class(CONTROL, Some(CONTROL_BASE), sizing::<false>()),
         class(
             INPUT_BASE,
             Some(BASE),
@@ -277,6 +277,6 @@ pub(super) fn classes() -> Vec<ClassDef> {
                 ))
             })],
         ),
-        class(INPUT, Some(INPUT_BASE), sizing(true)),
+        class(INPUT, Some(INPUT_BASE), sizing::<true>()),
     ]
 }
