@@ -5,6 +5,7 @@
 //! value hands out a detached copy, and edits are invisible to the operation until the copy is
 //! applied back. Index errors and removal of a non-member are code 3.
 
+mod silhouette;
 use cw_math::{Point3, Vector3};
 
 use crate::enums::{
@@ -348,6 +349,10 @@ impl CurveSelection {
     /// Resolves the selection to contours against the design. Missing entities set the error
     /// diagnostic and contribute nothing.
     pub fn resolve(&mut self, model: &dyn DesignModel) -> Vec<Contour> {
+        self.resolve_in_setup(model, &[])
+    }
+
+    fn resolve_in_setup(&mut self, model: &dyn DesignModel, setup: &[EntityRef]) -> Vec<Contour> {
         self.diagnostics = Diagnostics::default();
         let missing: Vec<&EntityRef> = self
             .input_geometry
@@ -415,8 +420,29 @@ impl CurveSelection {
                 .flat_map(|e| model.planar_loops(e).unwrap_or_default())
                 .map(|l| loop_to_contour(&l))
                 .collect(),
-            CurveSelectionKind::Silhouette { loop_type, .. }
-            | CurveSelectionKind::Sketch { loop_type, .. } => present
+            CurveSelectionKind::Silhouette {
+                loop_type,
+                is_setup_model_selected,
+                silhouette_tolerance,
+                ..
+            } => {
+                let mut targets = present;
+                if *is_setup_model_selected {
+                    targets.extend(setup);
+                }
+                match silhouette::project(model, targets, *silhouette_tolerance) {
+                    Some(rings) => filter_loops(rings, *loop_type)
+                        .iter()
+                        .map(loop_to_contour)
+                        .collect(),
+                    None => {
+                        self.diagnostics.error =
+                            "the selected bodies have no usable projection".into();
+                        Vec::new()
+                    }
+                }
+            }
+            CurveSelectionKind::Sketch { loop_type, .. } => present
                 .iter()
                 .flat_map(|e| filter_loops(model.planar_loops(e).unwrap_or_default(), *loop_type))
                 .map(|l| loop_to_contour(&l))
@@ -571,9 +597,16 @@ impl CurveSelections {
 
     /// Resolves every selection (in order) to contours.
     pub fn resolve(&mut self, model: &dyn DesignModel) -> Vec<Contour> {
+        self.resolve_in_setup(model, &[])
+    }
+    pub(crate) fn resolve_in_setup(
+        &mut self,
+        model: &dyn DesignModel,
+        setup: &[EntityRef],
+    ) -> Vec<Contour> {
         self.items
             .iter_mut()
-            .flat_map(|s| s.resolve(model))
+            .flat_map(|s| s.resolve_in_setup(model, setup))
             .collect()
     }
 }

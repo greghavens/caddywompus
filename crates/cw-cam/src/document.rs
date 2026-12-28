@@ -2576,11 +2576,12 @@ impl CamDocument {
             )
         };
         let setup_table = sp.table().clone();
+        let setup_models = s.models.clone();
         let parents = [&setup_table];
         let o = self.objects.get_mut(&id).expect("op");
         let contours = match o.parameters.geometry_mut("contours") {
             Ok(GeometryValue::Contours(c)) => {
-                let resolved = c.resolve(model);
+                let resolved = c.resolve_in_setup(model, &setup_models);
                 if let Some(missing) = c.items().iter().find(|s| s.diagnostics.has_error()) {
                     return Err(missing.diagnostics.error.clone());
                 }
