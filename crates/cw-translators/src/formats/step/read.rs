@@ -335,7 +335,7 @@ impl<'a> Reader<'a> {
                 if normal.length() < 1e-12 {
                     return Err(bad("parallel sweep and profile"));
                 }
-                return Plane::create_by_normal(o, normal)
+                return Plane::create(o, normal)
                     .map(Surface::Plane)
                     .map_err(|e| bad(format!("linear sweep: {e}")));
             }
@@ -345,7 +345,7 @@ impl<'a> Reader<'a> {
                 // first, so a profile directed outwards faces down.
                 let radial = (o - origin) - axis * projection(o);
                 let n = if radial.dot(d) >= 0. { -axis } else { axis };
-                return Plane::create_by_normal(o, n)
+                return Plane::create(o, n)
                     .map(Surface::Plane)
                     .map_err(|e| bad(format!("radial sweep: {e}")));
             }
