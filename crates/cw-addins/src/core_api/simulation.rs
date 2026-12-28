@@ -120,6 +120,7 @@ impl Product {
 use super::*;
 mod conditions;
 mod settings;
+mod units;
 use cw_simulation::{ErrorCode, SimError, SimulationModel, Studies, Study, StudyTypes};
 
 const PRODUCT: &str = "cw::sim::Simulations";
@@ -152,6 +153,7 @@ fn wrap_error(e: SimError) -> BindingError {
 enum Node {
     Root,
     Models,
+    UnitsManager,
     Model(u32),
     List(Option<u32>),
     Trial(u64),
@@ -165,6 +167,7 @@ impl Node {
         match self {
             Root => PRODUCT,
             Models => MODELS,
+            UnitsManager => units::MANAGER,
             Model(_) => MODEL,
             List(_) => STUDIES,
             Trial(_) => STUDY,
@@ -700,25 +703,24 @@ fn case_class() -> ClassDef {
 pub(super) fn classes() -> Vec<ClassDef> {
     let mut all = settings::classes();
     all.extend(conditions::classes());
-    all.extend([
-        class(
-            PRODUCT,
-            Some(BASE),
-            vec![
-                static_fn(
-                    "get",
-                    vec![Param::new("document", object("cw::core::Document"))],
-                    "cw.sim.Simulations",
-                    get,
-                ),
-                prop("simulationModels", "cw.sim.SimulationModels", |o| {
-                    Ok(value(handle(o)?.0, Models))
-                }),
-                prop("studies", "cw.sim.Studies", |o| {
-                    Ok(value(handle(o)?.0, List(None)))
-                }),
-            ],
+    all.extend(units::classes());
+    let mut product = units::product();
+    product.extend([
+        static_fn(
+            "get",
+            vec![Param::new("document", object("cw::core::Document"))],
+            "cw.sim.Simulations",
+            get,
         ),
+        prop("simulationModels", "cw.sim.SimulationModels", |o| {
+            Ok(value(handle(o)?.0, Models))
+        }),
+        prop("studies", "cw.sim.Studies", |o| {
+            Ok(value(handle(o)?.0, List(None)))
+        }),
+    ]);
+    all.extend([
+        class(PRODUCT, Some(BASE), product),
         models(),
         task_class(SOLVE),
         task_class(MESH),

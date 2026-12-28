@@ -72,7 +72,7 @@ fn python_programs_run_against_the_class_table() {
         &format!(
             r#"
 import json, sys, os
-import cw, cw.core, cw.fusion, cw.cam
+import cw, cw.core, cw.fusion, cw.cam,cw.sim
 REC = {{}}
 REC['name'] = __name__
 REC['path'] = __path__
@@ -689,6 +689,23 @@ assert made[0].parentBody.faces.count==2
 assert scratch.finishEdit()
 assert abs(corner.geometry.x-x-2)<1e-6
 design.activateRootComponent()
+sim=cw.sim.Simulations.get(app.activeDocument)
+assert sim==cw.sim.Simulations.get(app.activeDocument)
+units=sim.simulationUnitsManager
+assert units.getForceUnitString(cw.sim.ForceUnits.NewtonForceUnit)=="N"
+assert abs(units.evaluateExpression("1 in + 10 mm","cm")-3.54)<1e-8
+assert not units.isValidExpression("1 kg + 5 s","N")
+draft=sim.simulationDefaultUnits
+draft.forceUnit=cw.sim.ForceUnits.PoundForceUnit
+assert units.getForceUnitString(0)=="N"
+sim.simulationDefaultUnits=draft
+assert units.getForceUnitString(0)=="lbforce"
+models=sim.simulationModels
+assert models.count>0 and sim.studies.count==0
+thermal=models.item(0).studies.add(cw.sim.StudyTypes.ThermalStudyType,"Heat transfer")
+assert thermal.activate() and thermal.isActive and sim.studies.itemByName("Heat transfer")==thermal
+assert thermal.loadCases.count==1
+assert thermal.deleteMe() and not thermal.isValid and sim.studies.count==0
 REC['app_repr'] = repr(app)
 REC['object_type'] = app.objectType
 REC['class_type'] = cw.core.ObjectCollection.classType()
