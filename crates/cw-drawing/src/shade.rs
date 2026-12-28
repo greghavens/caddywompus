@@ -87,6 +87,116 @@ impl ShadedImage {
     }
 }
 
+impl ShadedImage {
+    /// The image as drawn on a broken view: the parts outside its break windows, each moved
+    /// as the view's lines are (named for CAD export by the view and part).
+    #[must_use]
+    pub(crate) fn pieces(&self, view: &crate::view::View) -> Vec<(String, ShadedImage)> {
+        let name = |k: usize| format!("shaded-view-{}-{k}.png", view.id.0);
+        if view.breaks.is_empty() {
+            return vec![(name(0), self.clone())];
+        }
+        let Some((w, h, rgba)) = decode(&self.data) else {
+            return Vec::new();
+        };
+        let horizontal = view.breaks_horizontal();
+        // the image's span along the break axis, and millimetres per pixel along it
+        let (start, len_mm, n) = if horizontal {
+            (self.origin.x, self.u.length(), w)
+        } else {
+            (self.origin.y, self.v.length(), h)
+        };
+        #[allow(clippy::cast_precision_loss)]
+        let mm = len_mm / n as f64;
+        let end = start + len_mm;
+        // the kept spans: the image's span less every window
+        let mut windows: Vec<(f64, f64)> = view.breaks.clone();
+        windows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut kept = Vec::new();
+        let mut at = start;
+        for (a, b) in windows {
+            if a > at {
+                kept.push((at, a.min(end)));
+            }
+            at = at.max(b);
+        }
+        if at < end {
+            kept.push((at, end));
+        }
+        let mut out = Vec::new();
+        for (k, (a, b)) in kept.into_iter().filter(|(a, b)| b > a).enumerate() {
+            // pixels whose centres lie in the span
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let (i0, i1) = (
+                (((a - start) / mm) - 0.5).ceil().max(0.0) as usize,
+                ((((b - start) / mm) - 0.5).floor() as usize + 1).min(n),
+            );
+            if i1 <= i0 {
+                continue;
+            }
+            let (cw, ch, crop) = if horizontal {
+                let crop: Vec<u8> = (0..h)
+                    .flat_map(|y| rgba[(y * w + i0) * 4..(y * w + i1) * 4].to_vec())
+                    .collect();
+                (i1 - i0, h, crop)
+            } else {
+                // rows run top first: the span's lowest pixel is the image's last row
+                let (r0, r1) = (h - i1, h - i0);
+                (w, r1 - r0, rgba[r0 * w * 4..r1 * w * 4].to_vec())
+            };
+            #[allow(clippy::cast_precision_loss)]
+            let lo = start + i0 as f64 * mm;
+            #[allow(clippy::cast_precision_loss)]
+            let size = (i1 - i0) as f64 * mm;
+            let at = if horizontal {
+                Point2::new(lo, self.origin.y)
+            } else {
+                Point2::new(self.origin.x, lo)
+            };
+            #[allow(clippy::cast_possible_truncation)]
+            let data = encode_png(cw as u32, ch as u32, &crop);
+            let (u, v) = if horizontal {
+                (Vector2::new(size, 0.0), self.v)
+            } else {
+                (self.u, Vector2::new(0.0, size))
+            };
+            out.push((
+                name(k),
+                ShadedImage {
+                    data: Arc::new(data),
+                    origin: view.break_map(at),
+                    u,
+                    v,
+                },
+            ));
+        }
+        out
+    }
+}
+
+/// Width, height and RGBA rows (top first) of a PNG [`encode_png`] wrote.
+fn decode(png: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
+    use std::io::Read;
+    let w = u32::from_be_bytes(png.get(16..20)?.try_into().ok()?) as usize;
+    let h = u32::from_be_bytes(png.get(20..24)?.try_into().ok()?) as usize;
+    let len = u32::from_be_bytes(png.get(33..37)?.try_into().ok()?) as usize;
+    if png.get(37..41)? != b"IDAT" {
+        return None;
+    }
+    let mut raw = Vec::new();
+    flate2::read::ZlibDecoder::new(png.get(41..41 + len)?)
+        .read_to_end(&mut raw)
+        .ok()?;
+    if raw.len() != h * (w * 4 + 1) {
+        return None;
+    }
+    let rgba = raw
+        .chunks(w * 4 + 1)
+        .flat_map(|row| row[1..].to_vec())
+        .collect();
+    Some((w, h, rgba))
+}
+
 /// A projected triangle: its sheet points (mm), their depths, and its colour.
 struct Triangle {
     p: [Point2; 3],
@@ -128,13 +238,23 @@ pub fn shade(
                 let lit = AMBIENT + (1.0 - AMBIENT) * (n.dot(frame.z) / len).abs();
                 triangles.push(Triangle {
                     p: [a, b, c].map(|q| placement.map(projector.project(q))),
-                    z: [a, b, c].map(|q| projector.depth(q)),
+                    z: [a, b, c].map(|q| nearness(projector, q)),
                     rgb: rgb.map(|c| f64::from(c) * lit),
                 });
             }
         }
     }
     raster(&triangles)
+}
+
+/// A value that grows toward the viewer and varies linearly across a projected triangle:
+/// the depth in a parallel projection, the reciprocal of the distance from the eye along
+/// the view direction in a perspective one.
+fn nearness(projector: &Projector, p: Point3) -> f64 {
+    match projector {
+        Projector::Orthographic(f) => f.depth(p),
+        Projector::Perspective { frame, eye, .. } => 1.0 / (-(p - *eye).dot(frame.z)).max(1e-9),
+    }
 }
 
 /// Facet settings for a body's shaded image: a chord tolerance of a thousandth of its size.
@@ -302,8 +422,6 @@ fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Read;
-
     use super::*;
     use crate::drawing::{Drawing, ViewId};
     use crate::enums::{
@@ -313,21 +431,8 @@ mod tests {
     use crate::render::Primitive;
     use crate::view::DrawingPoint;
 
-    /// Width, height and RGBA rows of a PNG this module wrote.
     fn decode(png: &[u8]) -> (usize, usize, Vec<u8>) {
-        let w = u32::from_be_bytes(png[16..20].try_into().unwrap()) as usize;
-        let h = u32::from_be_bytes(png[20..24].try_into().unwrap()) as usize;
-        let len = u32::from_be_bytes(png[33..37].try_into().unwrap()) as usize;
-        assert_eq!(&png[37..41], b"IDAT");
-        let mut raw = Vec::new();
-        flate2::read::ZlibDecoder::new(&png[41..41 + len])
-            .read_to_end(&mut raw)
-            .unwrap();
-        let rgba = raw
-            .chunks(w * 4 + 1)
-            .flat_map(|row| row[1..].to_vec())
-            .collect();
-        (w, h, rgba)
+        super::decode(png).unwrap()
     }
 
     fn drawing(color: Option<[f32; 3]>) -> (Drawing, ViewId) {
@@ -413,5 +518,146 @@ mod tests {
         assert!((w - 2.0 * w0).abs() < 1e-9 && (h - 2.0 * h0).abs() < 1e-9);
         assert!(back.set_view_scale_from_editor(v, 1.0, None).unwrap());
         assert_eq!(back.view_shaded_image(v).unwrap(), Some(&moved));
+    }
+
+    fn shaded_bar() -> (Drawing, ViewId, crate::model::ModelRef) {
+        let model = StaticModel::new("Bar")
+            .with_body(ModelBody::new(
+                "b",
+                "c",
+                crate::test_support::block(40.0, 4.0, 2.0),
+            ))
+            .into_ref();
+        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        d.set_model_reference(model.clone(), None);
+        let s = d.active_sheet();
+        let mut input = d.create_base_view_input();
+        input.placement_point = Some(DrawingPoint::create(Point2::new(200.0, 160.0)));
+        input.view_parameters.set_scale_value(0.5).unwrap();
+        let v = d.add_base_view(s, &input).unwrap();
+        d.set_view_style(v, DrawingViewStyleTypes::ShadedVisibleEdges)
+            .unwrap();
+        (d, v, model)
+    }
+
+    #[test]
+    fn a_broken_view_draws_its_image_cut_and_moved_like_its_lines_and_exports_it() {
+        let (mut d, v, _) = shaded_bar();
+        let s = d.active_sheet();
+        let full = d.view_shaded_image(v).unwrap().unwrap().clone();
+        assert!(d.auto_break(s, Some(&[Some(v)])).unwrap());
+        let view = d.view(v).unwrap().clone();
+        let pic = d.render_sheet(s).unwrap();
+        let pieces: Vec<_> = pic
+            .primitives()
+            .filter_map(|p| match p {
+                Primitive::Image {
+                    origin, u, v, name, ..
+                } => Some((*origin, *u, *v, name.clone())),
+                _ => None,
+            })
+            .collect();
+        // one piece on each side of every window
+        assert_eq!(pieces.len(), view.breaks().len() + 1);
+        // the pieces cover the image less the windows, each within a pixel of it
+        let px = full.size().0 / f64::from(decode(full.data()).0 as u32);
+        let cut: f64 = view.breaks().iter().map(|(a, b)| b - a).sum();
+        let kept: f64 = pieces.iter().map(|p| p.1.length()).sum();
+        assert!((kept - (full.size().0 - cut)).abs() <= 2.0 * px * pieces.len() as f64);
+        // each piece lies inside the broken outline, as the lines are drawn
+        let (lo, hi) = d.view(v).unwrap().extent_mm().unwrap();
+        let (blo, bhi) = (view.break_map(lo), view.break_map(hi));
+        for (o, u, w, _) in &pieces {
+            assert!(o.x >= blo.x - px && o.x + u.x <= bhi.x + px, "{o:?} {u:?}");
+            assert!((o.y - full.origin().y).abs() < 1e-9 && (w.y - full.size().1).abs() < 1e-9);
+        }
+        // named, so both CAD exports write them
+        let files = crate::dxf::image_files(&pic);
+        assert_eq!(files.len(), pieces.len());
+        for (name, data) in &files {
+            assert!(name.ends_with(".png"));
+            assert!(crate::image::image_pixel_size(data).is_some());
+        }
+    }
+
+    #[test]
+    fn an_unbroken_shaded_view_is_exported_as_one_image() {
+        let (d, _) = {
+            let (mut d, v) = drawing(None);
+            d.set_view_style(v, DrawingViewStyleTypes::ShadedVisibleEdges)
+                .unwrap();
+            (d, v)
+        };
+        let pic = d.render_sheet(d.active_sheet()).unwrap();
+        assert_eq!(crate::dxf::image_files(&pic).len(), 1);
+    }
+
+    #[test]
+    fn a_view_left_with_nothing_to_project_loses_its_image() {
+        let (mut d, v, _) = shaded_bar();
+        assert!(d.view_shaded_image(v).unwrap().is_some());
+        d.set_view_components(v, Some(vec!["gone".into()])).unwrap();
+        assert!(d.view_shaded_image(v).unwrap().is_none());
+        assert_eq!(images(&d), 0);
+    }
+
+    #[test]
+    fn perspective_depth_follows_the_nearer_point_across_the_screen() {
+        // A triangle seen in perspective: at a screen point between its corners, the
+        // interpolated value must be that of the 3D point drawn there.
+        let frame =
+            crate::projection::ViewFrame::for_orientation(ViewOrientationTypes::Front).unwrap();
+        let lo = Point3::new(-5.0, -5.0, -20.0);
+        let hi = Point3::new(5.0, 5.0, 5.0);
+        let p = Projector::perspective(
+            frame,
+            (lo, hi),
+            crate::enums::PerspectiveLensLengthTypes::Lens50mm,
+        );
+        let corners = [
+            Point3::new(-4.0, -4.0, 4.0),
+            Point3::new(4.0, -4.0, -18.0),
+            Point3::new(0.0, 4.0, -18.0),
+        ];
+        let screen = corners.map(|c| p.project(c));
+        let near = corners.map(|c| nearness(&p, c));
+        // a point on the triangle, and the screen weights of where it is drawn
+        // q = c0/2 + c1/4 + c2/4: on the triangle, nearer than the far edge's midpoint
+        let q = Point3::new(-1.0, -2.0, -7.0);
+        let s = p.project(q);
+        let area = |a: Point2, b: Point2, c: Point2| (b - a).cross(c - a);
+        let whole = area(screen[0], screen[1], screen[2]);
+        let w = [
+            area(s, screen[1], screen[2]) / whole,
+            area(screen[0], s, screen[2]) / whole,
+            area(screen[0], screen[1], s) / whole,
+        ];
+        let interpolated = w[0] * near[0] + w[1] * near[1] + w[2] * near[2];
+        assert!((interpolated - nearness(&p, q)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_shaded_view_saved_without_its_image_gets_it_back_from_the_same_design() {
+        let (mut d, v, model) = shaded_bar();
+        let image = d.view_shaded_image(v).unwrap().unwrap().clone();
+        // as an earlier build saved it: the style, no image
+        d.view_mut(v).unwrap().shade = None;
+        let bytes = d.to_bytes(crate::persistence::FileKind::Drawing).unwrap();
+        let mut back = Drawing::from_bytes(&bytes).unwrap().0;
+        assert!(back.view_shaded_image(v).unwrap().is_none());
+        back.rebind_model_reference(model.clone());
+        assert_eq!(back.view_shaded_image(v).unwrap(), Some(&image));
+        // a design changed since the save leaves it for Get Latest
+        let mut later = Drawing::from_bytes(&bytes).unwrap().0;
+        let changed = StaticModel::new("Bar")
+            .with_body(ModelBody::new(
+                "b",
+                "c",
+                crate::test_support::block(40.0, 4.0, 2.0),
+            ))
+            .with_revision(model.revision() + 1)
+            .into_ref();
+        later.rebind_model_reference(changed);
+        assert!(later.view_shaded_image(v).unwrap().is_none());
     }
 }
