@@ -620,6 +620,47 @@ fn a_reopened_drawing_keeps_its_views_through_a_scale_edit() {
 }
 
 #[test]
+fn a_reopened_view_is_drawn_again_from_its_geometry_as_opened() {
+    let (mut d, _, v) = with_view(1.0);
+    let dir = scratch("tiny-preview");
+    let file = dir.join("tiny.f2d");
+    d.save(&file).unwrap();
+    let (mut back, _) = Drawing::open(&file).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    let opened = back.view(v).unwrap().curves().to_vec();
+    // a preview so small its coordinates round onto the view's center, then 1:1 again
+    assert!(back.set_view_scale_from_editor(v, 1e-20, None).unwrap());
+    assert!(back.set_view_scale_from_editor(v, 1.0, None).unwrap());
+    assert_eq!(back.view(v).unwrap().curves(), opened.as_slice());
+    assert!(back.set_view_scale_from_editor(v, 0.5, None).unwrap());
+    assert!(back.set_view_scale_from_editor(v, 1.0, None).unwrap());
+    assert_eq!(back.view(v).unwrap().curves(), opened.as_slice());
+}
+
+#[test]
+fn a_scale_that_is_no_number_is_never_stored() {
+    let (mut d, _, v) = with_view(1.0);
+    for model in [None, Some(StaticModel::new("empty").into_ref())] {
+        if let Some(m) = model {
+            // a design with no bodies draws nothing, so no geometry check is reached
+            d.set_model_reference(m, None);
+        }
+        let setting = d.view(v).unwrap().scale_setting();
+        assert!(
+            d.set_view_scale_from_editor(v, f64::INFINITY, None)
+                .is_err()
+        );
+        assert!(d.set_view_scale(v, f64::INFINITY).is_err());
+        assert_eq!(d.view(v).unwrap().scale_setting(), setting);
+        let dir = scratch("no-number");
+        let file = dir.join("scale.f2d");
+        d.save(&file).unwrap();
+        assert!(Drawing::open(&file).is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
 fn a_scale_too_large_to_draw_leaves_the_drawing_as_it_was() {
     let (mut d, s, v) = with_view(1.0);
     let mut input = d.create_projected_view_input(v).unwrap();
