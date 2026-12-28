@@ -806,7 +806,16 @@ impl Shell {
         let Some(doc) = self.app.documents.active() else {
             return;
         };
-        if undo {
+        if let Some(form) = &doc.form {
+            if let Some(label) = form.history_label(undo)
+                && ui.button(label).clicked()
+            {
+                acts.push(Act::Run(
+                    if undo { "UndoCommand" } else { "RedoCommand" }.to_owned(),
+                    String::new(),
+                ));
+            }
+        } else if undo {
             let labels = doc.design().undo_labels();
             for (n, l) in labels.iter().rev().enumerate() {
                 if ui.button(l).clicked() {

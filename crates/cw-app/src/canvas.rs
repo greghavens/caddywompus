@@ -1189,12 +1189,14 @@ impl Shell {
             }
             prims.push(p);
         }
+        let form_start = prims.len();
         if let Some(form) = doc.form.as_ref() {
             for p in crate::modeling::forms::scene(form) {
                 origins.push(None);
                 prims.push(p);
             }
         }
+        let form_end = prims.len();
         for p in crate::modeling::sketch_scene(doc.design()) {
             origins.push(None);
             prims.push(p);
@@ -1203,6 +1205,9 @@ impl Shell {
         let priority = self.priority;
         let drag_mode = self.drag_mode;
         let pick_at = |px: [f64; 2]| -> Option<Selection> {
+            if let Some(p) = viewport::pick(&prims[form_start..form_end], &camera, rect, px) {
+                return p.entity.clone().map(|e| Selection::new(e, None));
+            }
             let prim = viewport::pick(&prims, &camera, rect, px);
             if let Some(p) = prim
                 && !matches!(p.shape, Shape::Polygon(_))

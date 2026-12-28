@@ -245,14 +245,21 @@ impl OpenDocument {
             .map_err(|e| AppError::internal(e.message))
     }
 
-    fn stage_products(&mut self) -> AppResult<()> {
+    pub(crate) fn finish_form(&mut self) -> Result<(), String> {
         if let Some(form) = self.form.take() {
+            let mark = self.mark();
             if let Err(e) = form.finish(self.design_mut()) {
                 self.form = Some(form);
-                return Err(AppError::bad_call(e));
+                return Err(e);
             }
+            self.commit_since(mark, &crate::labels::label(crate::modeling::forms::FINISH));
             self.selection.clear();
         }
+        Ok(())
+    }
+
+    fn stage_products(&mut self) -> AppResult<()> {
+        self.finish_form().map_err(AppError::bad_call)?;
         if let Some(std::borrow::Cow::Owned(data)) = self.manufacturing_data()? {
             self.doc.set_manufacturing_data(Some(data));
         }

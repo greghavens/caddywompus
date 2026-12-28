@@ -353,6 +353,9 @@ impl Session {
         Ok(())
     }
     pub(crate) fn finish(&self, d: &mut cw_design::Design) -> Result<(), String> {
+        if !self.modified() {
+            return Ok(());
+        }
         if self.owner != d.active_component() {
             return Err("Activate the component being edited".into());
         }
@@ -431,15 +434,11 @@ impl Shell {
             return Ok(());
         }
         let doc = self.app.documents.active_mut().ok_or("Open a design")?;
+        if command == FINISH {
+            return doc.finish_form();
+        }
         let mut form = doc.form.take().ok_or("Create or edit a form first")?;
         let result = match command {
-            FINISH => match form.finish(doc.design_mut()) {
-                Ok(()) => {
-                    doc.selection.clear();
-                    return Ok(());
-                }
-                Err(e) => Err(e),
-            },
             CREASE | UNCREASE => {
                 let r = form.apply(&Dialog::new(command), None, 1., &doc.selection);
                 if r.is_ok() {
@@ -591,6 +590,32 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{command}: {e}"));
             assert_eq!(session.bodies.count(), scene_count + 1);
         }
+    }
+    #[test]
+    fn saving_a_pending_form_archives_the_edited_control_net() {
+        let mut shell = app();
+        let doc = shell.app.documents.active_mut().unwrap();
+        let mut dialog = Dialog::new(PLANE);
+        dialog.values = vec![10., 12.];
+        dialog.counts.fill(1);
+        doc.form
+            .as_mut()
+            .unwrap()
+            .apply(&dialog, Some(SketchPlane::XY), 0.1, &doc.selection)
+            .unwrap();
+        assert!(doc.is_modified());
+        assert!(doc.undo().unwrap());
+        assert_eq!(doc.form.as_ref().unwrap().bodies.count(), 0);
+        assert!(doc.redo().unwrap());
+        let id = doc.id();
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("plane.cw");
+        shell.app.documents.save_as(id, &path, "").unwrap();
+        let doc = shell.app.documents.active().unwrap();
+        assert!(doc.form.is_none());
+        let key = crate::timeline::bar(doc.design()).items.last().unwrap().key;
+        assert_eq!(doc.design().form_bodies(key).unwrap().count(), 1);
+        assert!(!doc.is_modified());
     }
     #[test]
     fn control_cage_edits_are_one_document_operation() {
