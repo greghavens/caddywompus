@@ -1086,13 +1086,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_file_saved_with_paper_breaks_opens_with_the_same_cuts() {
-        let (mut d, v, _) = shaded_bar();
-        let s = d.active_sheet();
-        assert!(d.auto_break(s, Some(&[Some(v)])).unwrap());
-        let paper = windows(&d, v);
-        // the file as an earlier build wrote it: `breaks` in paper mm, no shares, no axis
+    /// The file of `d` as an earlier build wrote it: each broken view's `breaks` in paper
+    /// mm (`paper`), no shares and no axis.
+    fn older_file(d: &Drawing, paper: &[(f64, f64)]) -> Vec<u8> {
         let bytes = d.to_bytes(crate::persistence::FileKind::Drawing).unwrap();
         let archive = cw_zip::ZipArchive::new(&bytes).unwrap();
         let entry = archive
@@ -1122,10 +1118,44 @@ mod tests {
         builder
             .add_file(crate::persistence::DOCUMENT_MEMBER, &text)
             .unwrap();
-        let older = builder.to_vec(cw_zip::WriterOptions::default()).unwrap();
-        let back = Drawing::from_bytes(&older).unwrap().0;
+        builder.to_vec(cw_zip::WriterOptions::default()).unwrap()
+    }
+
+    #[test]
+    fn a_file_saved_with_paper_breaks_opens_with_the_same_cuts() {
+        let (mut d, v, _) = shaded_bar();
+        let s = d.active_sheet();
+        assert!(d.auto_break(s, Some(&[Some(v)])).unwrap());
+        let paper = windows(&d, v);
+        let back = Drawing::from_bytes(&older_file(&d, &paper)).unwrap().0;
         let view = back.view(v).unwrap();
         assert!(view.breaks_horizontal());
+        let read = view.breaks();
+        assert_eq!(read.len(), paper.len());
+        for ((a0, b0), (a1, b1)) in paper.iter().zip(&read) {
+            assert!((a0 - a1).abs() < 1e-9 && (b0 - b1).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn an_older_file_saved_while_its_view_drew_nothing_keeps_its_breaks() {
+        let (mut d, v, model) = shaded_bar();
+        let s = d.active_sheet();
+        assert!(d.auto_break(s, Some(&[Some(v)])).unwrap());
+        let paper = windows(&d, v);
+        d.set_view_components(v, Some(vec!["gone".into()])).unwrap();
+        assert!(d.view(v).unwrap().extent_mm().is_none());
+        let opened = Drawing::from_bytes(&older_file(&d, &paper)).unwrap().0;
+        // saved again before the view draws: the paper windows stay in the file
+        let again = opened
+            .to_bytes(crate::persistence::FileKind::Drawing)
+            .unwrap();
+        let mut back = Drawing::from_bytes(&again).unwrap().0;
+        assert_eq!(back.view(v).unwrap().legacy_breaks, paper);
+        back.rebind_model_reference(model);
+        back.set_view_components(v, None).unwrap();
+        let view = back.view(v).unwrap();
+        assert!(view.legacy_breaks.is_empty());
         let read = view.breaks();
         assert_eq!(read.len(), paper.len());
         for ((a0, b0), (a1, b1)) in paper.iter().zip(&read) {
