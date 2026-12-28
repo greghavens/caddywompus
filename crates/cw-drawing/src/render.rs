@@ -907,13 +907,16 @@ impl Drawing {
                     | crate::enums::DrawingViewStyleTypes::ShadedAndHiddenEdges
             ) && let Some(image) = &v.shade
             {
-                pic.layer(layers::VISIBLE).push(Primitive::Image {
-                    data: image.data.clone(),
-                    origin: image.origin,
-                    u: image.u,
-                    v: image.v,
-                    name: String::new(),
-                });
+                // cut and moved with the view's breaks, as its lines are
+                for (name, piece) in image.pieces(v) {
+                    pic.layer(layers::VISIBLE).push(Primitive::Image {
+                        data: piece.data,
+                        origin: piece.origin,
+                        u: piece.u,
+                        v: piece.v,
+                        name,
+                    });
+                }
             }
             for c in &v.curves {
                 if !c.visible && !shows_hidden {
