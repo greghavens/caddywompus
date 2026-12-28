@@ -1034,7 +1034,9 @@ impl Shell {
             .frame(no_frame)
             .show_separator_line(false)
             .show(ui, |ui| self.app_bar(ui));
-        let toolbar_height = if self.chrome.toolbar {
+        let toolbar_height = if self.in_electronics() {
+            size::SWITCHER_HEIGHT + 8.
+        } else if self.chrome.toolbar {
             size::TOOLBAR
         } else {
             size::SWITCHER_HEIGHT + 22.0
@@ -1043,7 +1045,13 @@ impl Shell {
             .exact_size(toolbar_height)
             .frame(no_frame)
             .show_separator_line(false)
-            .show(ui, |ui| self.command_toolbar(ui));
+            .show(ui, |ui| {
+                if self.in_electronics() {
+                    self.electronics_bar(ui)
+                } else {
+                    self.command_toolbar(ui)
+                }
+            });
         let timeline = !self.in_electronics()
             && !self.in_drawing()
             && self.chrome.timeline_window

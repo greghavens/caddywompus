@@ -151,6 +151,7 @@ impl Product {
 }
 
 use crate::shell::Shell;
+mod jobs;
 mod parts;
 mod tools;
 use cw_electronics::eagle::{
@@ -178,12 +179,15 @@ pub(super) struct Editor {
     layers: bool,
     pages: Vec<String>,
     status: String,
+    notice: String,
+    frame: Option<(Point, Point)>,
     params: tools::OptionsBar,
     browser: parts::Browser,
 }
 impl Editor {
     fn reset(&mut self) {
         self.plot = None;
+        self.notice.clear();
         self.browser.reset();
         self.pages.clear();
     }
@@ -204,7 +208,9 @@ impl Map {
     }
     fn view(ui: &Ui, response: &egui::Response, editor: &mut Editor) -> Self {
         let rect = response.rect;
-        let (mut a, mut b) = Page::bounds(editor.plot.as_ref().expect("page"));
+        let (mut a, mut b) = *editor
+            .frame
+            .get_or_insert_with(|| Page::bounds(editor.plot.as_ref().expect("page")));
         if (a.0 - b.0).abs().max((a.1 - b.1).abs()) < 0.01 {
             a = (-10., -10.);
             b = (100., 75.);
@@ -335,6 +341,7 @@ impl Product {
         self.sheet = n;
         self.ui.reset();
         self.ui.zoom = 0.;
+        self.ui.frame = None;
         self.load_page();
     }
     fn pdf(&self, dest: &Path) -> AppResult<()> {
@@ -349,6 +356,7 @@ impl Product {
     fn show(&mut self, ui: &mut Ui) -> AppResult<()> {
         self.load_page();
         let mut page = self.sheet;
+        self.exports(ui)?;
         ui.horizontal_wrapped(|ui| {
             let title = self.ui.pages.get(page).map_or("Library", String::as_str);
             egui::ComboBox::from_id_salt("electronics-page")
@@ -361,6 +369,7 @@ impl Product {
             ui.toggle_value(&mut self.ui.layers, "Layers");
             if ui.button("Fit").clicked() {
                 self.ui.zoom = 0.;
+                self.ui.frame = None;
             }
         });
         if page != self.sheet {
@@ -412,6 +421,23 @@ impl Shell {
             .active()
             .is_some_and(|d| d.electronics.is_some())
     }
+    pub(crate) fn electronics_bar(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            for id in [
+                SCHEMATIC,
+                PCB,
+                NEW_LIBRARY,
+                "UndoCommand",
+                "RedoCommand",
+                "SaveDocumentCommand",
+                "OpenDocumentCommand",
+            ] {
+                if ui.button(crate::labels::label(id)).clicked() {
+                    self.run_command(id, "", &mut crate::shell::DesktopPrompter);
+                }
+            }
+        });
+    }
     pub(crate) fn electronics_canvas(&mut self, ui: &mut Ui) {
         if let Some(product) = self
             .app
@@ -441,12 +467,18 @@ impl Shell {
                     return true;
                 }
                 let base = doc.name().to_owned();
+                let counterpart = doc.path().map(|p| p.with_extension(extension(kind)));
                 let sibling = self
                     .app
                     .documents
                     .iter()
                     .find(|d| {
-                        d.name() == base && d.electronics.as_ref().is_some_and(|e| e.kind == kind)
+                        d.electronics.as_ref().is_some_and(|e| e.kind == kind)
+                            && match (d.path(), counterpart.as_deref()) {
+                                (Some(a), Some(b)) => a == b,
+                                (None, None) => d.name() == base,
+                                _ => false,
+                            }
                     })
                     .map(|d| d.id());
                 if let Some(found) = sibling {
