@@ -125,6 +125,7 @@ struct Draft {
     distance: RefCell<Option<ValueInput>>,
     second: RefCell<Option<ValueInput>>,
     angle: RefCell<Option<ValueInput>>,
+    radius: Rc<RefCell<DraftRadius>>,
     placement: Cell<WallPlacement>,
     edges: Rc<EdgeList>,
 }
@@ -172,6 +173,7 @@ fn create(o: &ObjRef, args: &[ApiValue], kind: Kind) -> BindingResult<ApiValue> 
             distance: RefCell::new(distance),
             second: RefCell::new(None),
             angle: RefCell::new(None),
+            radius: Rc::default(),
             placement: Cell::new(WallPlacement::default()),
             edges,
         }))
@@ -180,6 +182,11 @@ fn create(o: &ObjRef, args: &[ApiValue], kind: Kind) -> BindingResult<ApiValue> 
 
 fn add(o: &ObjRef, args: &[ApiValue]) -> BindingResult<ApiValue> {
     let r = draft(args[0].as_object().ok_or_else(invalid)?)?;
+    let radius = r.radius.borrow();
+    let local = radius.value.as_ref().filter(|_| radius.active).map(text);
+    let overrides = cw_design::sheet_metal::FlangeOverrides {
+        bend_radius: local.as_deref(),
+    };
     let profile = if r.kind == Kind::Edge {
         None
     } else {
@@ -223,12 +230,13 @@ fn add(o: &ObjRef, args: &[ApiValue]) -> BindingResult<ApiValue> {
                 .iter()
                 .map(|w| (w.slot, w.span()))
                 .collect::<Vec<_>>();
-            d.add_edge_walls(
+            d.add_edge_walls_with_overrides(
                 d.sheet_target(body)?,
                 &refs,
                 height()?,
                 &angle,
                 r.placement.get(),
+                overrides,
             )?
         } else {
             let defaults = d.sheet_defaults()?;
@@ -247,7 +255,7 @@ fn add(o: &ObjRef, args: &[ApiValue]) -> BindingResult<ApiValue> {
             } else {
                 ""
             };
-            d.form_flange(
+            d.form_flange_with_overrides(
                 k,
                 section,
                 ContourSize {
@@ -259,6 +267,7 @@ fn add(o: &ObjRef, args: &[ApiValue]) -> BindingResult<ApiValue> {
                 },
                 if two { second.as_deref() } else { None },
                 r.operation.get() == 4,
+                overrides,
             )?
         };
         Ok(item(d, Flange(entry)))
@@ -300,7 +309,9 @@ fn live(o: &ObjRef) -> BindingResult<&Definition> {
     downcast::<Definition>(o, "flange definition")
 }
 fn parameter(o: &ObjRef, role: &str) -> BindingResult<ApiValue> {
-    let definition = live(o)?;
+    model_parameter(live(o)?, role)
+}
+fn model_parameter(definition: &Definition, role: &str) -> BindingResult<ApiValue> {
     definition.read(|d, _| {
         for p in d.entry_parameters(definition.1) {
             if d.parameter_role(p)?.as_deref() == Some(role) {
@@ -360,6 +371,7 @@ fn profile_fields(contour: bool) -> Vec<MemberDef> {
     ];
     if kind == Kind::Contour {
         fields.extend([
+            radius_member(),
             prop("direction", "int", |o| {
                 Ok(int_value(draft(o)?.direction.get()))
             }),
@@ -815,8 +827,129 @@ fn wall_class() -> ClassDef {
         ],
     )
 }
+#[derive(Default)]
+struct DraftRadius {
+    active: bool,
+    value: Option<ValueInput>,
+}
+enum Radius {
+    Draft(Rc<RefCell<DraftRadius>>),
+    Live(Definition),
+}
+const OVERRIDE: &str = "cw::fusion::BendRadiusOverride";
+const LOCAL: &str = "BendRadiusOverride";
+impl ApiObject for Radius {
+    fn object_type(&self) -> String {
+        OVERRIDE.into()
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn is_valid(&self) -> bool {
+        match self {
+            Self::Draft(_) => true,
+            Self::Live(r) => r.is_valid(),
+        }
+    }
+    fn same_object(&self, other: &dyn ApiObject) -> bool {
+        match (self, other.as_any().downcast_ref::<Self>()) {
+            (Self::Draft(a), Some(Self::Draft(b))) => Rc::ptr_eq(a, b),
+            (Self::Live(a), Some(Self::Live(b))) => a == b,
+            _ => false,
+        }
+    }
+}
+fn radius(o: &ObjRef) -> BindingResult<&Radius> {
+    downcast::<Radius>(o, "bend radius override")
+}
+fn radius_member() -> MemberDef {
+    prop("bendRadiusOverride", "cw.fusion.BendRadiusOverride", |o| {
+        if let Some(input) = o.downcast::<Draft>() {
+            Ok(wrapped(Radius::Draft(input.radius.clone())))
+        } else {
+            Ok(wrapped(Radius::Live(*live(o)?)))
+        }
+    })
+}
+impl Radius {
+    fn model(&self) -> BindingResult<ApiValue> {
+        let Self::Live(r) = self else {
+            return Ok(ApiValue::None);
+        };
+        model_parameter(r, LOCAL)
+    }
+    fn change(&self, v: Option<ValueInput>) -> BindingResult<()> {
+        match self {
+            Self::Draft(state) => {
+                let mut current = state.borrow_mut();
+                current.active = v.is_some();
+                if v.is_some() {
+                    current.value = v;
+                }
+                Ok(())
+            }
+            Self::Live(def) => access(Some(def.0), |d| {
+                d.edit_gate(def.1)?;
+                d.set_flange_radius_override(def.1, v.as_ref().map(text).as_deref())
+            }),
+        }
+    }
+}
+fn radius_class() -> ClassDef {
+    class(
+        OVERRIDE,
+        Some(BASE),
+        vec![
+            prop("isTemporary", "bool", |o| {
+                Ok(ApiValue::Bool(matches!(radius(o)?, Radius::Draft(_))))
+            }),
+            prop("isOverridden", "bool", |o| {
+                Ok(ApiValue::Bool(match radius(o)? {
+                    Radius::Draft(local) => local.borrow().active,
+                    r => r.model()?.as_object().is_some(),
+                }))
+            }),
+            prop_rw(
+                "bendRadiusValue",
+                NUMERIC,
+                |o| {
+                    Ok(match radius(o)? {
+                        Radius::Draft(local) => {
+                            local.borrow().value.as_ref().map_or(ApiValue::None, number)
+                        }
+                        Radius::Live(_) => ApiValue::None,
+                    })
+                },
+                object(VALUE),
+                |o, v| {
+                    let input = radius(o)?;
+                    if matches!(input, Radius::Live(_)) {
+                        return Err(error("edit the model parameter of a placed bend"));
+                    }
+                    input.change(Some(scalar(&v)?))
+                },
+            ),
+            prop("bendRadius", DISTANCE, |o| radius(o)?.model()),
+            method(
+                "setOverride",
+                vec![Param::new("bendRadius", object(VALUE))],
+                "bool",
+                |o, a| {
+                    radius(o)?.change(Some(scalar(&a[0])?))?;
+                    Ok(ApiValue::Bool(true))
+                },
+            ),
+            method("clearOverride", vec![], "bool", |o, _| {
+                radius(o)?.change(None)?;
+                Ok(ApiValue::Bool(true))
+            }),
+        ],
+    )
+}
+
 fn edge_fields() -> Vec<MemberDef> {
     vec![
+        radius_member(),
         prop("edgeDefinitions", "cw.fusion.FlangeEdgeDefinitions", |o| {
             Ok(wrapped(Rows(draft(o)?.edges.clone())))
         }),
@@ -1055,6 +1188,7 @@ fn section_fields(contour: bool) -> Vec<MemberDef> {
     ];
     if contour {
         members.extend([
+            radius_member(),
             prop("direction", "int", |o| {
                 let r = live(o)?;
                 r.read(|d, s| {
@@ -1090,6 +1224,7 @@ fn placement(o: &ObjRef) -> BindingResult<WallPlacement> {
 }
 fn wall_fields() -> Vec<MemberDef> {
     vec![
+        radius_member(),
         prop("angle", DISTANCE, |o| parameter(o, "BendAngle")),
         prop("distance", DISTANCE, |o| parameter(o, "Height")),
         prop(
@@ -1135,6 +1270,7 @@ pub(super) fn classes() -> Vec<ClassDef> {
     vec![
         collection_class(),
         feature_class(),
+        radius_class(),
         class(INPUT, Some(BASE), vec![]),
         class(DEFINITION, Some(BASE), vec![]),
         class(BASE_INPUT, Some(INPUT), profile_fields(false)),
@@ -1296,6 +1432,14 @@ mod tests {
         );
         let wall_input = call(&list, "createEdgeFlangeInput", &[edge.clone(), real(2.)]);
         let walls = handle(wall_input.clone());
+        let local = member(&walls, "bendRadiusOverride");
+        assert!(get(&local, "isTemporary").as_bool());
+        schema.set(&local, "bendRadiusValue", real(0.3)).unwrap();
+        assert!(get(&local, "isOverridden").as_bool());
+        assert!(call(&local, "clearOverride", &[]).as_bool());
+        assert!(!get(&local, "isOverridden").as_bool());
+        assert!(get(&local, "bendRadiusValue").as_object().is_some());
+        assert!(call(&local, "setOverride", &[real(0.15)]).as_bool());
         let defs = member(&walls, "edgeDefinitions");
         assert_eq!(get(&defs, "count").as_int(), 1);
         let first = handle(call(&defs, "item", &[ApiValue::Int(0)]));
@@ -1312,6 +1456,21 @@ mod tests {
         schema.set(&narrow, "widthValue", real(1.5)).unwrap();
         let joined = add(wall_input);
         let def = member(&joined, "definition");
+        let actual = member(&def, "bendRadiusOverride");
+        assert!(!get(&actual, "isTemporary").as_bool());
+        assert!(get(&actual, "isOverridden").as_bool());
+        let bend = member(&actual, "bendRadius");
+        assert!((get(&bend, "value").as_float() - 0.15).abs() < 1e-8);
+        assert!(schema.set(&actual, "bendRadiusValue", real(0.4)).is_err());
+        assert!(schema.call(&actual, "clearOverride", &[]).is_err());
+        let key = live(&def).unwrap().1;
+        doc.lock().unwrap().design_mut().roll_to(key, true).unwrap();
+        assert!(call(&actual, "clearOverride", &[]).as_bool());
+        assert!(!get(&actual, "isOverridden").as_bool());
+        assert!(get(&actual, "bendRadius").as_object().is_none());
+        assert!(call(&actual, "setOverride", &[real(0.25)]).as_bool());
+        doc.lock().unwrap().design_mut().move_to_end().unwrap();
+        assert!((get(&member(&actual, "bendRadius"), "value").as_float() - 0.25).abs() < 1e-8);
         let placed = member(&def, "edgeDefinitions");
         let result = handle(call(&placed, "item", &[ApiValue::Int(0)]));
         assert!(!get(&result, "isTemporary").as_bool());
