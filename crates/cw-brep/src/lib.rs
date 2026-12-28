@@ -46,6 +46,6 @@ pub use conventions::{
 };
 pub use error::{BRepError, GenericErrorCode};
 pub use face_eval::FaceEvaluator;
-pub use file_io::{bodies_from_bytes, bodies_to_bytes};
+pub use file_io::{bodies_from_bytes, bodies_to_bytes, geometry_revision};
 pub use manager::{ImprintOutput, TemporaryBRepManager};
 pub use mass::{MassProperties, PrincipalMoments, principal_moments_of_inertia};

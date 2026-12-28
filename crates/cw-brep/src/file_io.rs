@@ -216,7 +216,27 @@ fn bake(bodies: &[BRepBody]) -> Result<Vec<BRepBody>, BRepError> {
 
 /// The file bytes for `bodies` in `format`; a missing format fails as an unreadable
 /// file name does, after the body checks.
+/// A local change detector over the ordered geometric and topological records.
+/// Excludes the save timestamp so reopening the same part keeps study results.
+///
+/// # Errors
+/// A solid or occurrence cannot be encoded.
+pub fn geometry_revision(body: &BRepBody) -> Result<u64, BRepError> {
+    let data = encode_dated(std::slice::from_ref(body), Some(Format::Smb), "")?;
+    Ok(data.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &v| {
+        (h ^ u64::from(v)).wrapping_mul(0x100_0000_01b3)
+    }))
+}
+
 fn encode_file(bodies: &[BRepBody], format: Option<Format>) -> Result<Vec<u8>, BRepError> {
+    encode_dated(bodies, format, &save_date())
+}
+
+fn encode_dated(
+    bodies: &[BRepBody],
+    format: Option<Format>,
+    date: &str,
+) -> Result<Vec<u8>, BRepError> {
     let baked = bake(bodies)?;
     let format = format.ok_or_else(unreadable)?;
     let records = encode_bodies(&baked, format)?;
@@ -226,9 +246,8 @@ fn encode_file(bodies: &[BRepBody], format: Option<Format>) -> Result<Vec<u8>, B
         flags: format.flags(),
         units: UNITS_MM,
     };
-    let date = save_date();
     let bytes = if format.is_binary() {
-        binary_bytes(&header, &date, &records, format)?
+        binary_bytes(&header, date, &records, format)?
     } else {
         text_bytes(&header, &date, &records, format).into_bytes()
     };
