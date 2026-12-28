@@ -64,6 +64,11 @@ impl InMemoryModel {
             for (prefix, transform) in instances {
                 let path = format!("{prefix}/body/{source}");
                 let r = model.add_placed_body(&path, body, *transform);
+                model
+                    .solid_instances
+                    .entry(index)
+                    .or_default()
+                    .push(r.clone());
                 let local = body.bounding_box();
                 let corners = std::array::from_fn::<_, 8, _>(|idx| {
                     Point3::from(transform.apply(std::array::from_fn(|axis| {
@@ -124,6 +129,28 @@ impl InMemoryModel {
         model.entities.extend(groups);
         model.revision = design.state_revision();
         Ok(model)
+    }
+
+    /// Placed manufacturing bodies corresponding to one slot in the evaluated
+    /// design. Shared components can produce several candidates.
+    #[must_use]
+    pub fn solid_instances(&self, slot: usize) -> &[Ref] {
+        self.solid_instances.get(&slot).map_or(&[], Vec::as_slice)
+    }
+
+    /// Resolve one viewport face or edge on a placed setup body.
+    #[must_use]
+    pub fn solid_boundary(&self, body: &Ref, kind: Kind, index: usize) -> Option<Ref> {
+        if body.kind != Kind::BRepBody || !self.entities.contains_key(body) {
+            return None;
+        }
+        let label = match kind {
+            Kind::BRepFace => "face",
+            Kind::BRepEdge => "edge",
+            _ => return None,
+        };
+        let key = Ref::new(kind, format!("{}/{label}/{index}", body.path));
+        self.entities.contains_key(&key).then_some(key)
     }
 
     /// References available for setup models and geometry selections.
@@ -410,6 +437,28 @@ mod tests {
             2
         );
         let mut x = vec![];
+        let occurrences = m.solid_instances(0);
+        assert_eq!(occurrences.len(), 2);
+        let first = m.entities_of_kind(Kind::BRepFace).next().unwrap();
+        let face = first
+            .path
+            .rsplit('/')
+            .next()
+            .unwrap()
+            .parse::<usize>()
+            .unwrap();
+        let one = m
+            .solid_boundary(&occurrences[0], Kind::BRepFace, face)
+            .unwrap();
+        let two = m
+            .solid_boundary(&occurrences[1], Kind::BRepFace, face)
+            .unwrap();
+        assert_ne!(one, two);
+        assert!(
+            m.solid_boundary(&occurrences[0], Kind::BRepFace, usize::MAX)
+                .is_none()
+        );
+        assert!(m.solid_instances(1).is_empty());
         for body in &bodies {
             let bb = m.bounding_box(body).unwrap();
             x.push(bb.min.x);

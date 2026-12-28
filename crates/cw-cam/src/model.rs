@@ -137,6 +137,9 @@ pub struct ModelEntity {
 #[derive(Clone, Debug, Default)]
 pub struct InMemoryModel {
     entities: BTreeMap<EntityRef, ModelEntity>,
+    // Viewport slot to every placed copy. Document operations retain the
+    // persistent entity reference, never this revision-local slot.
+    solid_instances: BTreeMap<usize, Vec<EntityRef>>,
     revision: u64,
     meshes: BTreeMap<EntityRef, (Mesh, Rigid)>,
 }
