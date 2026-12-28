@@ -3,6 +3,7 @@ mod attributes;
 mod brep;
 mod cam;
 mod occurrences;
+mod rules;
 mod sheet;
 pub(in crate::core_api) mod sketch;
 use super::*;
@@ -486,6 +487,7 @@ pub(super) fn classes() -> Vec<ClassDef> {
     sketch::install(&mut classes);
     brep::install(&mut classes);
     sheet::install(&mut classes);
+    rules::install(&mut classes);
     occurrences::install(&mut classes);
     attributes::install(&mut classes);
     cam::install(&mut classes);

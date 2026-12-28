@@ -629,6 +629,12 @@ impl RuleLibraryStore {
 }
 
 impl SheetMetalRules {
+    /// Whether two handles refer to the same live collection.
+    #[must_use]
+    pub fn same_collection(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.shared, &other.shared)
+    }
+
     /// Restore a document-owned rule collection without opening a user profile.
     ///
     /// # Errors
@@ -832,6 +838,17 @@ pub struct SheetMetalRule {
 }
 
 impl SheetMetalRule {
+    /// Handles to a renamed definition keep referring to the same data.
+    #[must_use]
+    pub fn same_rule(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.data, &other.data)
+    }
+    /// Deleted handles remain invalid even if a new rule reuses the name.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        !self.data.borrow().deleted
+    }
+
     /// The API boundary of a rule member: a rule deleted from its collection fails with
     /// the deleted-object error before the member runs, so a stale handle cannot edit the
     /// detached rule; after a member that succeeds, a library kept in a profile file is
