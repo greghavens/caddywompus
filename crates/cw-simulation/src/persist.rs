@@ -452,6 +452,7 @@ pub fn save(sims: &Simulations) -> Vec<u8> {
     w.u32(sims.registry.names.len() as u32);
     for (body, names) in &sims.registry.names {
         w.u32(*body);
+        w.u64(names.geometry);
         w.u64(names.next);
         w.u32(names.entries.len() as u32);
         for e in &names.entries {
@@ -907,6 +908,7 @@ pub fn load(bytes: &[u8]) -> Result<Simulations, SimError> {
             use crate::reference::naming::{Entry, Names};
             for _ in 0..r.u32()? {
                 let body = r.u32()?;
+                let geometry = r.u64()?;
                 let next = r.u64()?;
                 if !ids.remove(&body) || next == 0 {
                     return Err(corrupt("invalid selection table"));
@@ -926,7 +928,14 @@ pub fn load(bytes: &[u8]) -> Result<Simulations, SimError> {
                         relative: r.u64()?,
                     });
                 }
-                sims.registry.names.insert(body, Names { next, entries });
+                sims.registry.names.insert(
+                    body,
+                    Names {
+                        geometry,
+                        next,
+                        entries,
+                    },
+                );
             }
         }
     }

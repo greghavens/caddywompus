@@ -47,6 +47,7 @@ impl Simulations {
         let mut registry = EntityRegistry::new();
         registry.bindings = self.registry.bindings.clone();
         registry.names = self.registry.names.clone();
+        registry.retired = self.registry.retired.clone();
         let mut next = self
             .registry
             .bodies
@@ -76,8 +77,28 @@ impl Simulations {
             registry.bodies.insert(id);
             registry.models.insert(id, 0);
             let old = registry.names.get(&id);
-            let names = Names::rebuild(&s.body, old, revised)
+            let geometry =
+                cw_brep::geometry_revision(&s.body).map_err(|_| bad("invalid simulation solid"))?;
+            let mut names = Names::rebuild(&s.body, geometry, old, revised)
                 .ok_or_else(|| bad("no remaining simulation entity ids"))?;
+            if let Some(prior) = registry.retired.remove(&(id, geometry))
+                && prior.len() == names.entries.len()
+            {
+                for (entry, &saved) in names.entries.iter_mut().zip(prior.iter()) {
+                    entry.id = saved;
+                }
+            }
+            if let Some(old) = old
+                && old.geometry != geometry
+            {
+                let live: BTreeSet<_> = names.entries.iter().map(|e| e.id).collect();
+                if old.entries.iter().any(|e| !live.contains(&e.id)) {
+                    registry.retired.insert(
+                        (id, old.geometry),
+                        old.entries.iter().map(|e| e.id).collect(),
+                    );
+                }
+            }
             changed |= old.is_some_and(|v| *v != names);
             registry.next_entity.insert(id, names.next);
             registry.names.insert(id, names);

@@ -291,6 +291,9 @@ pub struct EntityRegistry {
     pub(crate) bindings: BTreeMap<String, (u32, u64)>,
     /// Last selection identities, retained through deletion for undo.
     pub(crate) names: BTreeMap<u32, naming::Names>,
+    /// Live undo history for exact source geometry that lost a selection.
+    /// Undo history is session-local, like the design history stack.
+    pub(crate) retired: BTreeMap<(u32, u64), Arc<[u64]>>,
     /// The alive bodies.
     pub(crate) bodies: BTreeSet<u32>,
     /// The bodies that were alive and have been deleted (§12: a reference to a
@@ -353,7 +356,10 @@ impl EntityRegistry {
 
     /// Adds a body to the given simulation model and returns its id.
     pub fn add_body_in_model(&mut self, model: u32) -> u32 {
-        let id = self.bodies.iter().last().map_or(0, |b| b + 1);
+        let mut id = self.bodies.iter().last().map_or(0, |b| b + 1);
+        while self.bindings.values().any(|&(reserved, _)| reserved == id) {
+            id += 1;
+        }
         self.bodies.insert(id);
         // A reused id is alive again: it is no longer a deleted body (the
         // references to the old body resolve to the new one, the same
@@ -699,7 +705,11 @@ impl EntityRegistry {
             return None;
         }
         let id = *self.next_entity.get(&body)?;
-        self.next_entity.insert(body, id.checked_add(1)?);
+        let next = id.checked_add(1)?;
+        self.next_entity.insert(body, next);
+        if let Some(names) = self.names.get_mut(&body) {
+            names.next = next;
+        }
         self.entities.insert((body, id), kind);
         Some(EntityRef::entity(body, id, kind))
     }

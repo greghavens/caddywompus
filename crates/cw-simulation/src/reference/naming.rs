@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Names {
+    pub geometry: u64,
     pub next: u64,
     pub entries: Vec<Entry>,
 }
@@ -37,11 +38,25 @@ fn coordinate(x: f64) -> u64 {
     ((x * 1e8).round() + 0.).to_bits()
 }
 
-fn signatures(body: &BRepBody, origin: Point3) -> Vec<(EntityKind, u64)> {
-    let point =
-        |p: Point3| digest([p.x - origin.x, p.y - origin.y, p.z - origin.z].map(coordinate));
+fn signatures(body: &BRepBody, normalized: bool) -> Vec<(EntityKind, u64)> {
+    let bounds = body.bounding_box();
+    let axis = |x: f64, lo: f64, hi: f64| {
+        coordinate(if normalized && hi > lo {
+            (x - lo) / (hi - lo)
+        } else {
+            x
+        })
+    };
+    let point = |p: Point3| {
+        digest([
+            axis(p.x, bounds.min.x, bounds.max.x),
+            axis(p.y, bounds.min.y, bounds.max.y),
+            axis(p.z, bounds.min.z, bounds.max.z),
+        ])
+    };
     let parts = body.topology().parts();
     let vertices: Vec<_> = parts.vertices.iter().map(|v| point(v.point)).collect();
+    let mut directions = Vec::new();
     let edges: Vec<_> = parts
         .edges
         .iter()
@@ -50,6 +65,7 @@ fn signatures(body: &BRepBody, origin: Point3) -> Vec<(EntityKind, u64)> {
                 vertices[e.start.index() as usize],
                 vertices[e.end.index() as usize],
             ];
+            let start = endpoints[0];
             endpoints.sort_unstable();
             let mut samples = Vec::new();
             if let (Some(curve), Some(range)) = (&e.curve, e.parameter_range()) {
@@ -59,6 +75,12 @@ fn signatures(body: &BRepBody, origin: Point3) -> Vec<(EntityKind, u64)> {
                     }
                 }
             }
+            // The start vertex distinguishes the two senses of an open
+            // edge. Closed trims need a sample along the directed arc.
+            if e.reversed {
+                samples.reverse();
+            }
+            directions.push((start, samples.first().copied(), samples.last().copied()));
             samples.sort_unstable();
             let kind = e
                 .curve
@@ -67,27 +89,53 @@ fn signatures(body: &BRepBody, origin: Point3) -> Vec<(EntityKind, u64)> {
             digest([kind].into_iter().chain(endpoints).chain(samples))
         })
         .collect();
-    let faces = body.faces().into_iter().map(|handle| {
+
+    let mut adjacent = vec![Vec::new(); edges.len()];
+    let mut faces = Vec::new();
+    for handle in body.faces() {
         let face = body.face(handle).expect("live face handle");
-        let slot = body.face_slot(handle).expect("live face slot");
-        let mut boundary: Vec<_> = body
-            .topology()
-            .face_edges(slot)
-            .into_iter()
-            .map(|e| edges[e.index() as usize])
-            .collect();
-        boundary.sort_unstable();
         let surface = &face.surface;
-        let mut data = vec![
+        let mut boundary = Vec::new();
+        let mut neighbours = vec![
             surface.surface_type() as u64,
             u64::from(face.reversed),
-            boundary.len() as u64,
+            u64::from(body.is_param_reversed(handle)),
         ];
+        if let cw_geom::Surface::Plane(p) = surface {
+            let n = p.normal();
+            neighbours.extend([n.x, n.y, n.z].map(coordinate));
+        }
+        let side = digest(neighbours);
+        for &l in &face.loops {
+            let mut trim = Vec::new();
+            for &c in body.topology().loop_coedges(l) {
+                let co = &parts.coedges[c.index() as usize];
+                let idx = co.edge.index() as usize;
+                let e = &parts.edges[idx];
+                adjacent[idx].push(side);
+                let (start, a, b) = directions[idx];
+                let from = if co.forward {
+                    start
+                } else {
+                    vertices[e.end.index() as usize]
+                };
+                let sample = if co.forward { a } else { b };
+                trim.push(digest([edges[idx], from, sample.unwrap_or(from)]));
+            }
+            // Drilling a new interior loop preserves the surrounding planar face.
+            if matches!(surface, cw_geom::Surface::Plane(_))
+                && face.loops.len() > 1
+                && cw_topology::loops::loop_type(body.topology(), l) == cw_topology::LoopType::Hole
+            {
+                continue;
+            }
+            trim.sort_unstable();
+            boundary.push(digest(trim));
+        }
+        boundary.sort_unstable();
+        let mut data = vec![side, boundary.len() as u64];
         data.extend(boundary);
-        if let cw_geom::Surface::Plane(plane) = surface {
-            let n = plane.normal();
-            data.extend([n.x, n.y, n.z].map(coordinate));
-        } else {
+        if !matches!(surface, cw_geom::Surface::Plane(_)) {
             // Full spheres and tori have no boundary. Curved faces can
             // also share the same trim while differing in their interior.
             let at = |r: cw_math::Interval, t| {
@@ -104,22 +152,36 @@ fn signatures(body: &BRepBody, origin: Point3) -> Vec<(EntityKind, u64)> {
                 }
             }
         }
-        (EntityKind::Face, digest(data))
-    });
+
+        faces.push((EntityKind::Face, digest(data)));
+    }
+    // A coincident edge or vertex on the opposite side of a resized
+    // solid does not inherit the original support.
+    let mut vertex_sides = vec![Vec::new(); vertices.len()];
+    for ((hash, e), mut sides) in edges.into_iter().zip(&parts.edges).zip(adjacent) {
+        sides.sort_unstable();
+        let side = digest(sides);
+        for v in [e.start, e.end] {
+            vertex_sides[v.index() as usize].push(side);
+        }
+        faces.push((EntityKind::Edge, digest([hash, side])));
+    }
+    for (hash, mut sides) in vertices.into_iter().zip(vertex_sides) {
+        sides.sort_unstable();
+        faces.push((EntityKind::Vertex, digest([hash, digest(sides)])));
+    }
     faces
-        .chain(edges.iter().copied().map(|h| (EntityKind::Edge, h)))
-        .chain(vertices.into_iter().map(|h| (EntityKind::Vertex, h)))
-        .collect()
 }
 
 impl Names {
     pub fn rebuild(
         body: &BRepBody,
+        geometry: u64,
         previous: Option<&Self>,
         revision_changed: bool,
     ) -> Option<Self> {
-        let absolute = signatures(body, Point3::new(0., 0., 0.));
-        let relative = signatures(body, body.bounding_box().min);
+        let absolute = signatures(body, false);
+        let relative = signatures(body, true);
         let mut entries: Vec<_> = absolute
             .into_iter()
             .zip(relative)
@@ -137,7 +199,7 @@ impl Names {
         let mut next = if revision_changed { 1u64 << 32 } else { 1 };
         if let Some(old) = previous {
             next = old.next;
-            if !revision_changed
+            if geometry == old.geometry
                 && old.entries.len() == entries.len()
                 && old.entries.iter().zip(&entries).all(|(a, b)| {
                     (a.kind, a.absolute, a.relative) == (b.kind, b.absolute, b.relative)
@@ -146,7 +208,7 @@ impl Names {
                 return Some(old.clone());
             }
 
-            // A relative match is safe only when the entire solid translates
+            // A relative match is safe only when the entire solid resizes or translates
             // together. A cut moving the minimum corner must not shift a support.
             let relative_keys = |items: &[Entry]| {
                 let mut keys: Vec<_> = items.iter().map(|e| (e.kind, e.relative)).collect();
@@ -180,6 +242,10 @@ impl Names {
                 next = next.checked_add(1)?;
             }
         }
-        Some(Self { next, entries })
+        Some(Self {
+            geometry,
+            next,
+            entries,
+        })
     }
 }
