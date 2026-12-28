@@ -1381,6 +1381,10 @@ pub struct DocumentSettings {
     pub(crate) standard: DrawingStandardTypes,
     pub(crate) units: DrawingUnitTypes,
     pub(crate) projection_direction: String,
+    /// The document's annotation format option, when one has been set on the document.
+    /// `None` reads the value the drawing standard gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) annotation_format: Option<String>,
     pub delimiter: DelimiterTypes,
     pub line_width_settings: LineWidthSettings,
     pub view_settings: ViewSettings,
@@ -1408,6 +1412,7 @@ impl DocumentSettings {
             standard,
             units,
             projection_direction: projection.to_string(),
+            annotation_format: None,
             delimiter: DelimiterTypes::Decimal,
             line_width_settings: LineWidthSettings::default(),
             view_settings: ViewSettings::new(standard),
@@ -1455,14 +1460,24 @@ impl DocumentSettings {
         self.standard
     }
 
-    /// The annotation format of the document's options, as the drawing's annotation
-    /// standard sets it: `ANSI` for the ASME standard, `ISO` for the ISO standard.
+    /// The annotation format of the document's options. A document preference can set it
+    /// to any text; until one does, the drawing's annotation standard gives it: `ANSI` for
+    /// the ASME standard, `ISO` for the ISO standard.
     #[must_use]
-    pub fn annotation_format(&self) -> &'static str {
-        match self.drawing_standards_settings.standard {
-            DrawingStandardTypes::Asme => "ANSI",
-            DrawingStandardTypes::Iso => "ISO",
+    pub fn annotation_format(&self) -> &str {
+        match &self.annotation_format {
+            Some(text) => text,
+            None => match self.drawing_standards_settings.standard {
+                DrawingStandardTypes::Asme => "ANSI",
+                DrawingStandardTypes::Iso => "ISO",
+            },
         }
+    }
+
+    /// Sets the document's annotation format option, as the document preference command
+    /// does. The text is stored as given; the scale menu compares it with `ANSI` exactly.
+    pub fn set_annotation_format(&mut self, text: impl Into<String>) {
+        self.annotation_format = Some(text.into());
     }
 
     /// The drawing units chosen at creation.
