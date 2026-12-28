@@ -1,5 +1,6 @@
 //! Simplified toolpath generators, one per strategy family.
 
+mod hole;
 mod pocket;
 use cw_math::BoundingBox3;
 
@@ -16,7 +17,7 @@ pub struct GenerationInput {
     pub tool_diameter: f64,
     /// Stepover (radial).
     pub stepover: f64,
-    /// Maximum stepdown.
+    /// Maximum stepdown, or the axial pitch per revolution for bore and thread milling.
     pub stepdown: f64,
     /// Clearance height (absolute Z).
     pub clearance_height: f64,
@@ -122,22 +123,26 @@ impl Builder {
 }
 
 fn validate(i: &GenerationInput) -> Result<(), GenerationError> {
-    if i.tool_diameter.is_nan() || i.tool_diameter <= 0.0 {
+    if !i.tool_diameter.is_finite() || i.tool_diameter <= 0.0 {
         return Err(GenerationError::NoTool);
     }
-    if i.stepover.is_nan() || i.stepover <= 0.0 {
+    if !i.stepover.is_finite() || i.stepover <= 0.0 {
         return Err(GenerationError::InvalidParameter("stepover"));
     }
-    if i.stepdown.is_nan() || i.stepdown <= 0.0 {
+    if !i.stepdown.is_finite() || i.stepdown <= 0.0 {
         return Err(GenerationError::InvalidParameter("maximumStepdown"));
     }
-    if i.bottom_height > i.top_height {
+    if !i.top_height.is_finite() || !i.bottom_height.is_finite() || i.bottom_height > i.top_height {
         return Err(GenerationError::InvalidParameter("bottomHeight"));
     }
-    if i.retract_height < i.top_height || i.clearance_height < i.retract_height {
+    if !i.retract_height.is_finite()
+        || !i.clearance_height.is_finite()
+        || i.retract_height < i.top_height
+        || i.clearance_height < i.retract_height
+    {
         return Err(GenerationError::InvalidParameter("retractHeight"));
     }
-    if i.cutting_feed.is_nan() || i.cutting_feed <= 0.0 {
+    if !i.cutting_feed.is_finite() || i.cutting_feed <= 0.0 {
         return Err(GenerationError::InvalidParameter("tool_feedCutting"));
     }
     Ok(())
@@ -493,7 +498,7 @@ fn centroid(p: &[[f64; 2]]) -> [f64; 2] {
 /// drilling), written as a cycle record and expanded into moves the way the NC library expands
 /// it. The expansion runs in millimetres, the record unit.
 fn drill(i: &GenerationInput) -> Result<Toolpath, GenerationError> {
-    use super::cycle::{self, CycleOutput};
+    use super::cycle;
     if i.contours.is_empty() {
         return Err(GenerationError::NoGeometry);
     }
@@ -509,7 +514,7 @@ fn drill(i: &GenerationInput) -> Result<Toolpath, GenerationError> {
         if pts.is_empty() {
             continue;
         }
-        let at = centroid(&pts);
+        let at = hole::circle(c).map_or_else(|| centroid(&pts), |(center, _)| center);
         tp.cycles.push(Cycle {
             position: [at[0], at[1], i.top_height],
             depth,
@@ -545,10 +550,22 @@ fn drill(i: &GenerationInput) -> Result<Toolpath, GenerationError> {
         },
         points,
     );
-    let mut e = cycle::Expander::new();
-    e.current = Some(tp.start.map(|v| v * 10.0));
-    e.expand(&record)
-        .map_err(|_| GenerationError::InvalidParameter("peck"))?;
+    expand_cycle(i, &mut tp, &record, "peck")?;
+    Ok(tp)
+}
+
+fn expand_cycle(
+    i: &GenerationInput,
+    tp: &mut Toolpath,
+    record: &super::cycle::Cycle,
+    parameter: &'static str,
+) -> Result<(), GenerationError> {
+    use super::cycle::{CycleOutput, Expander};
+    let mut e = Expander::new();
+    let start = tp.moves.last().map_or(tp.start, |m| m.target);
+    e.current = Some(start.map(|v| v * 10.0));
+    e.expand(record)
+        .map_err(|_| GenerationError::InvalidParameter(parameter))?;
     let cm = |p: [f64; 3]| p.map(|v| v / 10.0);
     for o in e.output {
         let (kind, target, feed, flags) = match o {
@@ -559,6 +576,23 @@ fn drill(i: &GenerationInput) -> Result<Toolpath, GenerationError> {
                 feed,
                 flags,
             } => (MoveKind::Linear, target, feed, flags),
+            CycleOutput::Arc {
+                center,
+                end,
+                normal,
+                feed,
+                flags,
+                clockwise,
+                ..
+            } => (
+                MoveKind::Arc {
+                    center: cm(center),
+                    clockwise: clockwise ^ (normal[2] < 0.),
+                },
+                end,
+                feed,
+                flags,
+            ),
             _ => continue,
         };
         tp.moves.push(Move {
@@ -569,7 +603,7 @@ fn drill(i: &GenerationInput) -> Result<Toolpath, GenerationError> {
             movement: crate::sim::MotionSettings::movement_of(flags),
         });
     }
-    Ok(tp)
+    Ok(())
 }
 
 fn rect(bx: &BoundingBox3) -> Vec<[f64; 2]> {
@@ -688,7 +722,8 @@ pub fn generate(i: &GenerationInput) -> Result<Toolpath, GenerationError> {
         Family::Profile2D => contour2d(i, false),
         Family::Jet => contour2d(i, true),
         Family::Clearing2D => pocket::generate(i),
-        Family::Hole => drill(i),
+        Family::Hole if i.strategy.name == "drill" => drill(i),
+        Family::Hole => hole::mill(i),
         Family::Roughing3D => z_level(i, true),
         Family::Finishing3D | Family::MultiAxis => z_level(i, false),
         Family::Turning => turning(i),
@@ -897,6 +932,102 @@ mod tests {
             previous = m.target;
         }
         assert_eq!(cut, [true, true]);
+    }
+
+    fn wall(cx: f64, cy: f64, r: f64) -> Contour {
+        let mut points: Vec<_> = [0., 0.2, 0.3, 0.8, 1.6, 2.3, 3.4, 4.6, 5.6]
+            .into_iter()
+            .map(|a: f64| Point3::new(cx + r * a.cos(), cy + r * a.sin(), 0.))
+            .collect();
+        points.push(points[0]);
+        Contour {
+            points,
+            closed: true,
+        }
+    }
+
+    #[test]
+    fn bore_compensation_and_thread_pitch() {
+        for name in ["bore", "thread"] {
+            let mut i = input(name);
+            i.contours = vec![wall(3., 2., 1.5)];
+            i.stock_to_leave = 0.1;
+            i.stepdown = 0.3;
+            let tp = generate(&i).unwrap();
+            assert!(tp.cycles.is_empty());
+            let mut prev = tp.start;
+            let mut turns = 0.;
+            let mut finish = 0;
+            for m in &tp.moves {
+                if let MoveKind::Arc { center, clockwise } = m.kind {
+                    let dz = m.target[2] - prev[2];
+                    if dz.abs() > 1e-10 {
+                        assert_eq!(name == "thread", dz > 0.);
+                        assert_eq!(&center[..2], &[3., 2.]);
+                        assert!(!clockwise);
+                        let arc = super::super::move_length(prev, m);
+                        let revolutions =
+                            (arc * arc - dz * dz).sqrt() / (std::f64::consts::TAU * 0.9);
+                        assert!((dz.abs() / revolutions - i.stepdown).abs() < 1e-9);
+                        turns += revolutions;
+                    } else if prev == m.target && m.target[2] == -1. {
+                        finish += 1;
+                    }
+                }
+                prev = m.target;
+            }
+            assert!((turns - 1. / 0.3).abs() < 1e-9);
+            assert_eq!(finish, usize::from(name == "bore"));
+            assert_eq!(prev[2], i.clearance_height);
+        }
+    }
+
+    #[test]
+    fn circular_milling_resolves_each_wall_and_leaves_clearance() {
+        let mut i = input("circular");
+        i.contours = vec![wall(2., 2., 1.), wall(7., 2., 1.5)];
+        i.contours[1].points.reverse();
+        let tp = generate(&i).unwrap();
+        assert!(tp.cycles.is_empty());
+        let mut previous = tp.start;
+        let mut finishes = vec![];
+        for m in &tp.moves {
+            if let MoveKind::Arc { center, .. } = m.kind
+                && previous == m.target
+            {
+                finishes.push((
+                    center[0],
+                    m.target[2],
+                    (previous[0] - center[0]).hypot(previous[1] - center[1]),
+                ));
+            }
+            if (previous[0] - m.target[0]).abs() > 3. {
+                assert_eq!(
+                    (previous[2], m.target[2]),
+                    (i.clearance_height, i.clearance_height)
+                );
+            }
+            previous = m.target;
+        }
+        assert_eq!(finishes.len(), 4);
+        for ((x, z, r), expected) in finishes.into_iter().zip([
+            (2., -0.5, 0.5),
+            (2., -1., 0.5),
+            (7., -0.5, 1.),
+            (7., -1., 1.),
+        ]) {
+            assert!(
+                (x - expected.0).abs() + (z - expected.1).abs() + (r - expected.2).abs() < 1e-9
+            );
+        }
+        i.strategy = Strategy::from_name("drill").unwrap();
+        let drill = generate(&i).unwrap();
+        assert!((drill.cycles[1].position[0] - 7.).abs() < 1e-10);
+        i.strategy = Strategy::from_name("bore").unwrap();
+        i.tool_diameter = 2.1;
+        assert_eq!(generate(&i), Err(GenerationError::EmptyToolpath));
+        i.contours[0].points[2].x += 0.1;
+        assert_eq!(generate(&i), Err(GenerationError::NoGeometry));
     }
 
     #[test]

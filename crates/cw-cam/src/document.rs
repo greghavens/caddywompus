@@ -415,6 +415,9 @@ fn apply_tool_parameters(p: &mut CamParameters, tool: &Tool, preset_id: Option<&
     if p.item_by_name("tool_cornerRadius").is_some() {
         let _ = p.set_expression("tool_cornerRadius", &mm(tool.geometry.corner_radius), ctx);
     }
+    if p.item_by_name("threadPitch").is_some() {
+        let _ = p.set_expression("threadPitch", &mm(tool.geometry.thread_pitch), ctx);
+    }
     let preset = match preset_id {
         Some(id) => tool.preset_by_id(id),
         None => tool.default_preset(),
@@ -1240,6 +1243,9 @@ impl CamDocument {
             return Err(bad(format!("'{strategy}' is not an operation strategy")));
         }
         let mut defs = operation_parameter_defs();
+        if s.name == "thread" {
+            defs.push(ParameterDef::length("threadPitch", "Thread pitch", "0"));
+        }
         if s.name == "face" {
             for d in &mut defs {
                 match d.name.as_str(){
@@ -2525,7 +2531,9 @@ impl CamDocument {
             strategy,
             tool_diameter,
             stepover: f("stepover"),
-            stepdown: if face && !p.boolean("useMultipleDepths", &parents).unwrap_or(false) {
+            stepdown: if strategy.name == "thread" {
+                f("threadPitch")
+            } else if face && !p.boolean("useMultipleDepths", &parents).unwrap_or(false) {
                 (top_height - bottom_height).max(1e-9)
             } else {
                 f("maximumStepdown")
