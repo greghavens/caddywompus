@@ -11,7 +11,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::datafile::DataFile;
-use crate::drawing::{Drawing, ModelReference, Sheet, SheetId};
+use crate::drawing::{Drawing, ModelReference, ModelSourceKey, Sheet, SheetId};
 use crate::error::{DrawingError, DrawingResult};
 use crate::model::ModelRef;
 use crate::settings::DocumentSettings;
@@ -37,7 +37,7 @@ pub enum FileKind {
 struct ModelInfo {
     name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    source_key: Option<String>,
+    source_key: Option<ModelSourceKey>,
     configuration: Option<String>,
     revision: u64,
 }
@@ -100,7 +100,7 @@ impl Drawing {
                         .model_link
                         .as_ref()
                         .map_or_else(|| r.model.name(), |(_, name)| name.clone()),
-                    source_key: self.model_source_key().map(str::to_owned),
+                    source_key: self.model_source_key().cloned(),
                     configuration: r.configuration.clone(),
                     revision: r.revision,
                 })
@@ -109,7 +109,7 @@ impl Drawing {
                         .as_ref()
                         .map(|(name, configuration, revision)| ModelInfo {
                             name: name.clone(),
-                            source_key: self.model_source_key().map(str::to_owned),
+                            source_key: self.model_source_key().cloned(),
                             configuration: configuration.clone(),
                             revision: *revision,
                         })
@@ -182,13 +182,13 @@ impl Drawing {
 
     /// The local host's persistent identifier for the referenced model.
     #[must_use]
-    pub fn model_source_key(&self) -> Option<&str> {
-        self.model_link.as_ref().map(|(key, _)| key.as_str())
+    pub fn model_source_key(&self) -> Option<&ModelSourceKey> {
+        self.model_link.as_ref().map(|(key, _)| key)
     }
 
     /// Record the source after creation or Save As without changing view geometry
     /// or advancing the revision that was last projected.
-    pub fn set_model_source(&mut self, key: &str, name: &str) {
+    pub fn set_model_source(&mut self, key: &ModelSourceKey, name: &str) {
         self.model_link = Some((key.to_owned(), name.to_owned()));
         if let Some((stored, _, _)) = &mut self.stored_model {
             name.clone_into(stored);

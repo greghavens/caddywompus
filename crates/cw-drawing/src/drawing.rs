@@ -288,6 +288,18 @@ pub struct ModelReference {
     pub(crate) revision: u64,
 }
 
+/// A host document identity and opaque location components. A design
+/// copy keeps its creation ID, so the ID alone cannot distinguish files.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ModelSourceKey {
+    /// Persistent design ID, also available before the first save.
+    pub creation_id: String,
+    /// Source location when the link was written.
+    pub design: Option<Vec<String>>,
+    /// Parent directory of the drawing when the link was written.
+    pub folder: Option<Vec<String>>,
+}
+
 /// A drawing document.
 #[derive(Clone, Debug)]
 pub struct Drawing {
@@ -303,7 +315,7 @@ pub struct Drawing {
     /// Design name, configuration and revision recorded in an opened file.
     pub(crate) stored_model: Option<(String, Option<String>, u64)>,
     /// Persistent source key and display name, independent of the projected snapshot.
-    pub(crate) model_link: Option<(String, String)>,
+    pub(crate) model_link: Option<(ModelSourceKey, String)>,
     /// Sketch symbol definitions.
     pub(crate) sketch_symbols: Vec<crate::sketch::SketchSymbol>,
     /// Counter behind default sketch names; it only grows, so numbers are never reused.

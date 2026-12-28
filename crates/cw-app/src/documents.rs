@@ -784,7 +784,16 @@ impl Documents {
                     "the document was never saved; save it as a file first",
                 ));
             }
-            if !d.is_modified() {
+            let drawing_link = d
+                .drawing
+                .as_ref()
+                .and_then(|p| p.save_link(self, d.path()?));
+            let changed_link = d
+                .drawing
+                .as_ref()
+                .zip(drawing_link.as_ref())
+                .is_some_and(|(p, (key, _))| p.drawing.model_source_key() != Some(key));
+            if !d.is_modified() && !changed_link {
                 return Ok(true);
             }
             if self.fire_saving(id) {
@@ -803,7 +812,7 @@ impl Documents {
                     .path
                     .clone()
                     .ok_or_else(|| AppError::bad_call("save the drawing as a file first"))?;
-                p.save(&path, false, None)?;
+                p.save(&path, false, drawing_link)?;
             } else {
                 d.stage_products()?;
                 d.doc.save(description)?;
@@ -834,14 +843,7 @@ impl Documents {
             let drawing_link = self
                 .get(id)
                 .and_then(|d| d.drawing.as_ref())
-                .and_then(|p| p.linked_source(self))
-                .and_then(|source| self.get(source))
-                .map(|source| {
-                    (
-                        crate::drafting::source_key(source, Some(path)),
-                        source.name().to_owned(),
-                    )
-                });
+                .and_then(|p| p.save_link(self, path));
             let linked: Vec<_> = self
                 .iter()
                 .filter_map(|tab| {

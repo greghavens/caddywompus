@@ -7,7 +7,7 @@ use crate::{
 use cw_drawing::{
     creation::DrawingManager,
     datafile::DataFile,
-    drawing::Drawing,
+    drawing::{Drawing, ModelSourceKey},
     error::DrawingResult,
     model::{ModelBody, ModelComponent, ModelRef, PresentationPose, StaticModel},
 };
@@ -126,53 +126,50 @@ fn snapshot(doc: &OpenDocument, frame: &[PresentationPose]) -> AppResult<ModelRe
     Ok(model.into_ref())
 }
 
-// Copies keep their creation ID. Disambiguate native files without
-// embedding the user's directory names in a shared drawing.
-pub(super) fn source_key(doc: &OpenDocument, sheet: Option<&Path>) -> String {
-    let id = doc.creation_id();
-    let Some(path) = doc.path() else {
-        return id.to_owned();
-    };
-    let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
-    let hash = |path: &Path| blake3::hash(path.as_os_str().as_encoded_bytes());
-    let absolute = hash(&path);
-    // A project folder can move as a unit. The destination file might
-    // not exist yet, so canonicalize only the drawing's parent.
-    let Some(base) = sheet.and_then(Path::parent).and_then(|p| {
-        if p.as_os_str().is_empty() {
-            std::env::current_dir().ok()
-        } else {
-            p.canonicalize().ok()
-        }
-    }) else {
-        return format!("{id}/{absolute}");
-    };
-    let shared = base
-        .components()
-        .zip(path.components())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let mut relative: PathBuf = base.components().skip(shared).map(|_| "..").collect();
-    relative.extend(path.components().skip(shared));
-    format!("{id}/{absolute}/{}", hash(&relative))
+// Hash individual components so a drawing can be moved or saved in
+// another directory even with the source closed. No path from the
+// drawing is ever passed to the filesystem.
+fn location(path: &Path) -> Vec<String> {
+    let absolute = path
+        .canonicalize()
+        .or_else(|_| std::path::absolute(path))
+        .unwrap_or_else(|_| path.to_owned());
+    absolute
+        .iter()
+        .map(|part| blake3::hash(part.as_encoded_bytes()).to_hex().to_string())
+        .collect()
 }
 
-fn matches_key(key: &str, doc: &OpenDocument, sheet: Option<&Path>) -> bool {
-    let mut fields = key.split('/');
-    if doc.creation_id().is_empty() || fields.next() != Some(doc.creation_id()) {
-        return false;
+fn sheet_folder(sheet: Option<&Path>) -> Option<Vec<String>> {
+    sheet?.parent().map(|dir| {
+        location(if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            dir
+        })
+    })
+}
+
+pub(super) fn source_key(doc: &OpenDocument, sheet: Option<&Path>) -> ModelSourceKey {
+    ModelSourceKey {
+        creation_id: doc.creation_id().to_owned(),
+        design: doc.path().map(location),
+        folder: sheet_folder(sheet),
     }
-    // A drawing saved before its design's first save only has the ID.
-    let Some(absolute) = fields.next() else {
-        return true;
-    };
-    let current = source_key(doc, sheet);
-    let mut paths = current.split('/').skip(1);
-    let exact = paths.next() == Some(absolute);
-    let relative = fields
-        .next()
-        .is_some_and(|value| paths.next() == Some(value));
-    fields.next().is_none() && (exact || relative)
+}
+
+// Apply the saved relative path to the drawing's current directory.
+fn project_location(key: &ModelSourceKey, sheet: Option<&Path>) -> Option<Vec<String>> {
+    let (source, folder) = (key.design.as_ref()?, key.folder.as_ref()?);
+    let common = source
+        .iter()
+        .zip(folder)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut target = sheet_folder(sheet)?;
+    target.truncate(target.len().checked_sub(folder.len() - common)?);
+    target.extend_from_slice(&source[common..]);
+    Some(target)
 }
 
 fn resolve_source(
@@ -180,23 +177,51 @@ fn resolve_source(
     sheet: Option<&Path>,
     docs: &crate::documents::Documents,
 ) -> Option<DocId> {
-    let mut candidates = docs.iter().filter(|doc| {
-        if doc.drawing.is_some() || doc.electronics.is_some() {
-            return false;
+    let key = drawing.model_source_key();
+    let local = key.and_then(|k| project_location(k, sheet));
+    let mut best = None;
+    let mut rank = 0;
+    for doc in docs
+        .iter()
+        .filter(|d| d.drawing.is_none() && d.electronics.is_none())
+    {
+        let priority = if let Some(k) = key {
+            if k.creation_id.is_empty() || k.creation_id != doc.creation_id() {
+                continue;
+            }
+            if let Some(saved) = &k.design {
+                let Some(current) = doc.path().map(location) else {
+                    continue;
+                };
+                if local.as_ref() == Some(&current) {
+                    2
+                } else if saved == &current {
+                    1
+                } else {
+                    continue;
+                }
+            } else {
+                1
+            }
+        } else {
+            // Legacy files only have a display name. Exclude unsaved tabs
+            // and accept only an unambiguous, non-default name.
+            if !doc.is_saved()
+                || doc.name() == crate::documents::DEFAULT_DOCUMENT_NAME
+                || doc.name() != drawing.stored_model()?.0
+            {
+                continue;
+            }
+            1
+        };
+        if priority > rank {
+            rank = priority;
+            best = Some(doc.id());
+        } else if priority == rank {
+            best = None;
         }
-        if let Some(key) = drawing.model_source_key() {
-            return matches_key(key, doc, sheet);
-        }
-        // Older files have only a display name. An unsaved tab is never
-        // evidence of a link, even if it is the only tab with that name.
-        doc.is_saved()
-            && doc.name() != crate::documents::DEFAULT_DOCUMENT_NAME
-            && drawing
-                .stored_model()
-                .is_some_and(|(name, _, _)| doc.name() == name)
-    });
-    let first = candidates.next()?.id();
-    candidates.next().is_none().then_some(first)
+    }
+    best
 }
 
 pub(super) struct Product {
@@ -237,7 +262,27 @@ impl Product {
                 resolve_source(&self.drawing, self.path.as_deref(), docs)
             })
     }
-    pub(super) fn source_saved_as(&mut self, key: &str, name: &str) {
+    pub(super) fn save_link(
+        &self,
+        docs: &crate::documents::Documents,
+        path: &Path,
+    ) -> Option<(ModelSourceKey, String)> {
+        if let Some(source) = self.linked_source(docs).and_then(|id| docs.get(id)) {
+            return Some((source_key(source, Some(path)), source.name().to_owned()));
+        }
+        let mut key = self.drawing.model_source_key()?.clone();
+        if let Some(local) = project_location(&key, self.path.as_deref()) {
+            key.design = Some(local);
+        }
+        key.folder = sheet_folder(Some(path));
+        let name = self
+            .drawing
+            .stored_model()
+            .map(|m| m.0.clone())
+            .or_else(|| self.drawing.model_reference().map(|r| r.model.name()))?;
+        Some((key, name))
+    }
+    pub(super) fn source_saved_as(&mut self, key: &ModelSourceKey, name: &str) {
         self.drawing.set_model_source(key, name);
         // Undo restores projected geometry but never the previous file name.
         for step in self.undo.iter_mut().chain(&mut self.redo) {
@@ -288,7 +333,7 @@ impl Product {
         &mut self,
         path: &Path,
         new: bool,
-        link: Option<(String, String)>,
+        link: Option<(ModelSourceKey, String)>,
     ) -> AppResult<()> {
         if !native(path) {
             return Err(AppError::bad_call(
