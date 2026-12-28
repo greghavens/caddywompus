@@ -590,6 +590,20 @@ fn new_temporary(dir: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
     }
 }
 
+/// A new symbolic link beside `dir`'s other files pointing at `to`, under a name no file
+/// already has.
+fn new_link(dir: &Path, to: &Path) -> std::io::Result<PathBuf> {
+    loop {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = dir.join(format!(".cw-export-{}-{n}.tmp", std::process::id()));
+        match std::os::unix::fs::symlink(to, &path) {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// The folder of a file path ("." when it has none).
 fn folder_of(target: &Path) -> &Path {
     match target.parent() {
@@ -633,14 +647,22 @@ impl StagedFiles {
         // each existing target copied aside first (None: the target did not exist)
         let mut aside: Vec<Option<PathBuf>> = Vec::with_capacity(self.staged.len());
         for (_, target) in &self.staged {
-            if target.exists() {
-                let (copy, file) = new_temporary(folder_of(target))?;
-                drop(file);
-                self.backups.push(copy.clone());
-                std::fs::copy(target, &copy)?;
-                aside.push(Some(copy));
-            } else {
-                aside.push(None);
+            match std::fs::symlink_metadata(target) {
+                // a link is set aside as a link to the same place, so putting it back
+                // restores the link and not a copy of what it points to
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    let copy = new_link(folder_of(target), &std::fs::read_link(target)?)?;
+                    self.backups.push(copy.clone());
+                    aside.push(Some(copy));
+                }
+                Ok(_) => {
+                    let (copy, file) = new_temporary(folder_of(target))?;
+                    drop(file);
+                    self.backups.push(copy.clone());
+                    std::fs::copy(target, &copy)?;
+                    aside.push(Some(copy));
+                }
+                Err(_) => aside.push(None),
             }
         }
         for i in 0..self.staged.len() {
@@ -766,6 +788,35 @@ mod tests {
             .collect();
         left.sort();
         assert_eq!(left, ["logo.png", "out.dxf"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_export_puts_back_an_image_link_as_a_link() {
+        let dir = scratch("link");
+        let elsewhere = dir.join("library");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let real = elsewhere.join("logo.png");
+        std::fs::write(&real, b"linked logo").unwrap();
+        let image = dir.join("logo.png");
+        std::os::unix::fs::symlink(&real, &image).unwrap();
+        let cad = dir.join("out.dxf");
+        std::fs::write(&cad, b"earlier drawing").unwrap();
+        let mut f = StagedFiles::default();
+        f.stage(&image, b"later logo").unwrap();
+        f.stage(&cad, b"later drawing").unwrap();
+        std::fs::remove_file(&f.staged[1].0).unwrap();
+        assert!(f.commit().is_err());
+        assert!(std::fs::symlink_metadata(&image).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_link(&image).unwrap(), real);
+        assert_eq!(std::fs::read(&real).unwrap(), b"linked logo");
+        assert_eq!(std::fs::read(&cad).unwrap(), b"earlier drawing");
+        let mut left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["library", "logo.png", "out.dxf"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
