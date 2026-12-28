@@ -1144,6 +1144,17 @@ pub enum FeatureGeometry {
         /// Component-local body slot.
         body: usize,
     },
+    /// A set of thickness edges with an equal corner treatment.
+    SheetCorners {
+        /// Previous sheet operation.
+        source: u64,
+        /// Component-local body slot.
+        body: usize,
+        /// Thickness edges on the folded sheet.
+        edges: Vec<usize>,
+        /// Round or clip the selected corners.
+        kind: crate::sheet_metal::CornerTreatment,
+    },
 }
 
 impl FeatureGeometry {
@@ -1154,7 +1165,8 @@ impl FeatureGeometry {
             | Self::Hem { source, body, .. }
             | Self::SheetBend { source, body, .. }
             | Self::Unfold { source, body, .. }
-            | Self::Refold { source, body } => Some((*source, *body)),
+            | Self::Refold { source, body }
+            | Self::SheetCorners { source, body, .. } => Some((*source, *body)),
             _ => None,
         }
     }
@@ -1790,7 +1802,8 @@ pub(crate) fn build_bodies<'a>(
             | FeatureGeometry::Hem { source, body, .. }
             | FeatureGeometry::SheetBend { source, body, .. }
             | FeatureGeometry::Unfold { source, body, .. }
-            | FeatureGeometry::Refold { source, body }) => {
+            | FeatureGeometry::Refold { source, body }
+            | FeatureGeometry::SheetCorners { source, body, .. }) => {
                 let Some((slot, mut sheet)) = sheets.remove(source) else {
                     continue;
                 };

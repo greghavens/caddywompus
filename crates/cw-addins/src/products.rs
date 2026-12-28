@@ -76,6 +76,8 @@ pub const FEATURE_CLASSES: [FeatureClass; FeatureClass::COUNT] = [
     FeatureClass::Jog,
     FeatureClass::Unfold,
     FeatureClass::Refold,
+    FeatureClass::SheetMetalFillet,
+    FeatureClass::SheetMetalChamfer,
 ];
 
 /// The core classes the host implements: (class, base, settable properties).

@@ -16,6 +16,7 @@ use cw_sheetmetal::{
     body::SheetBody,
     enums::FoldBendLinePositionTypes,
     enums::{BendPositionTypes, FlangeOrientations},
+    fillet_chamfer::{SheetMetalChamferFeatures, SheetMetalFilletFeatures},
     flanges::{FlangeFeatureInput, FlangeFeatures},
     flatpattern::{ComponentFlatPattern, FlatPattern},
     fold::{FoldFeatures, FoldSketchLine},
@@ -102,6 +103,29 @@ pub enum BendMode {
     /// Two opposite bends with a straight web.
     Jog,
 }
+/// Corner treatment of the edges that span the sheet thickness.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CornerTreatment {
+    /// A circular arc tangent to the two surrounding edges.
+    Fillet,
+    /// A straight cut at equal distances from the corner.
+    Chamfer,
+}
+impl CornerTreatment {
+    fn role(self) -> &'static str {
+        match self {
+            Self::Fillet => "Radius",
+            Self::Chamfer => "Distance",
+        }
+    }
+    fn class(self) -> FeatureClass {
+        match self {
+            Self::Fillet => FeatureClass::SheetMetalFillet,
+            Self::Chamfer => FeatureClass::SheetMetalChamfer,
+        }
+    }
+}
+
 const OFFSET: &str = "Offset";
 const GAP: &str = "Gap";
 const SETBACK: &str = "Setback";
@@ -173,6 +197,8 @@ pub(crate) struct Folded {
     features: FlangeFeatures,
     hems: HemFeatures,
     folds: FoldFeatures,
+    rounds: SheetMetalFilletFeatures,
+    bevels: SheetMetalChamferFeatures,
     rule: SheetMetalRule,
     // Replay steps hold weak references to the unfold records. Keep both
     // collections alive after pairing, including across later recomputes.
@@ -214,6 +240,8 @@ impl Folded {
         folds.set_active_rule(Some(rule.clone()));
         let mut sheet = Self {
             folds,
+            rounds: SheetMetalFilletFeatures::with_timeline(&features.timeline()),
+            bevels: SheetMetalChamferFeatures::with_timeline(&features.timeline()),
             unfolds: UnfoldFeatures::with_timeline(&features.timeline()),
             refolds: RefoldFeatures::with_timeline(&features.timeline()),
             features,
@@ -294,6 +322,23 @@ impl Folded {
         path: &PathLookup<'_>,
     ) -> DesignResult<()> {
         match spec {
+            FeatureGeometry::SheetCorners { edges, kind, .. } => {
+                let chosen = self.pick_edges(edges)?;
+                let size = ValueInput::Real(value(params, kind.role())?);
+                match kind {
+                    CornerTreatment::Fillet => {
+                        let input = self.rounds.create_input();
+                        input.edge_set_inputs().add(chosen, size);
+                        self.rounds.add(&input).map_err(bad)?;
+                    }
+                    CornerTreatment::Chamfer => {
+                        let input = self.bevels.create_input();
+                        input.edge_set_inputs().add(chosen, size);
+                        self.bevels.add(&input).map_err(bad)?;
+                    }
+                }
+                Ok(())
+            }
             FeatureGeometry::Unfold {
                 stationary, bends, ..
             } => {
@@ -435,23 +480,26 @@ impl Folded {
         Ok(())
     }
 
+    fn pick_edges(&self, edges: &[usize]) -> DesignResult<Vec<cw_sheetmetal::body::EdgeRef>> {
+        let body = self.body()?;
+        let available = body.edges();
+        edges
+            .iter()
+            .map(|&i| {
+                available
+                    .get(i)
+                    .copied()
+                    .ok_or_else(|| bad("the sheet edge no longer exists"))
+            })
+            .collect()
+    }
     fn bend(
         &mut self,
         edges: &[usize],
         flipped: bool,
         values: &[(String, f64)],
     ) -> DesignResult<()> {
-        let body = self.body()?;
-        let available = body.edges();
-        let picked = edges
-            .iter()
-            .map(|&i| {
-                available
-                    .get(i)
-                    .copied()
-                    .ok_or_else(|| bad("the flange edge no longer exists"))
-            })
-            .collect::<DesignResult<Vec<_>>>()?;
+        let picked = self.pick_edges(edges)?;
         let height = value(values, HEIGHT)?;
         let angle = value(values, ANGLE)?;
         if height <= 0. || picked.is_empty() {
@@ -719,6 +767,36 @@ impl Design {
                     flipped,
                 },
             )
+        })
+    }
+
+    /// Round or bevel the selected corners through the sheet thickness. The
+    /// size is a radius for fillets and an equal setback for chamfers.
+    ///
+    /// # Errors
+    /// Unknown body, non-thickness edges, or a cut that crosses the next corner.
+    pub fn add_sheet_corners(
+        &mut self,
+        source: EntryKey,
+        edges: &[usize],
+        kind: CornerTreatment,
+        size: &str,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            let source = self.entry_index(source)?;
+            let body = self.sheet_body_slot(source)?;
+            let spec = FeatureGeometry::SheetCorners {
+                source,
+                body,
+                edges: edges.to_vec(),
+                kind,
+            };
+            let roles = [kind.role()];
+            let values = self.flange_inputs(&roles, &[size])?;
+            self.folded_sheet(source)?
+                .apply(&spec, &values, &|_, refs| self.state.path_segments(refs))?;
+            self.add_feature_with_geometry(kind.class(), &roles, &[size], spec)
         })
     }
 
@@ -1017,6 +1095,70 @@ mod tests {
         d.undo()?;
         assert_eq!(d.sheet_metal_source(0)?, base);
         assert_eq!(d.solid_bodies()[0].faces().len(), 6);
+        Ok(())
+    }
+
+    #[test]
+    fn corner_treatments_keep_the_bend_graph_and_trim_the_developed_outline() -> DesignResult<()> {
+        use crate::document::{export_f3d_bytes, import_f3d_bytes};
+        use std::f64::consts::FRAC_PI_4;
+        for (kind, factor) in [
+            (CornerTreatment::Fillet, 1. - FRAC_PI_4),
+            (CornerTreatment::Chamfer, 0.5),
+        ] {
+            let mut d = Design::new_parametric();
+            let k = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+            d.add_sketch_two_point_rectangle(k, [0., 0.], [10., 6.])?;
+            let base = d.add_base_flange(k, 0, "2 mm", "2 mm", SheetSide::Positive)?;
+            let sheet = d.folded_sheet(d.entry_index(base)?)?.body()?;
+            let corners: Vec<_> = sheet
+                .edges()
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, e)| {
+                    let (a, b) = sheet.edge_ends(e)?;
+                    ((a.z - b.z).abs() > 0.19 && a.x.abs() < 1e-8).then_some(i)
+                })
+                .collect();
+            assert_eq!(corners.len(), 2);
+            assert!(d.add_sheet_corners(base, &[], kind, "5 mm").is_err());
+            assert!(
+                d.add_sheet_corners(base, &[usize::MAX], kind, "5 mm")
+                    .is_err()
+            );
+            let cut = d.add_sheet_corners(base, &corners, kind, "5 mm")?;
+            let expected = (60. - 2. * factor * 0.25) * 0.2;
+            let blank = d.flange_flat_pattern(cut, None)?;
+            assert!((blank.flat_body().volume(1e-6).unwrap() - expected).abs() < 1e-5);
+            let parameter = d.entry_parameters(cut)[0];
+            d.set_parameter_expression(parameter, "10 mm")?;
+            let volume = (60. - 2. * factor) * 0.2;
+            assert!((d.solid_bodies()[0].volume(1e-6).unwrap() - volume).abs() < 1e-5);
+            let sheet = d.folded_sheet(d.entry_index(cut)?)?.body()?;
+            let free = sheet
+                .edges()
+                .into_iter()
+                .position(|e| {
+                    sheet.edge_ends(e).is_some_and(|(a, b)| {
+                        (a.x - 10.).abs() < 1e-6
+                            && (b.x - 10.).abs() < 1e-6
+                            && (a.y - b.y).abs() > 5.9
+                            && a.z.abs() < 1e-6
+                            && b.z.abs() < 1e-6
+                    })
+                })
+                .unwrap();
+            let end = d.add_edge_flange(cut, &[free], "20 mm", "90 deg", false)?;
+            let restored = import_f3d_bytes(&export_f3d_bytes(&d)?)?;
+            let flat = restored.flange_flat_pattern(restored.sheet_metal_source(0)?, None)?;
+            assert_eq!(flat.bend_line_edges().len(), 2);
+            assert_eq!(
+                flat.flat_body().bounding_box(),
+                d.flange_flat_pattern(end, None)?.flat_body().bounding_box()
+            );
+            d.undo()?;
+            assert_eq!(d.sheet_metal_source(0)?, cut);
+        }
         Ok(())
     }
 
