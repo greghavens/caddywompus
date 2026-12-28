@@ -129,7 +129,7 @@ pub fn auto_scale(diag_cm: f64, reach: f64, ansi: bool) -> f64 {
     let mut s = reach / diag_cm;
     if (0.007..=130.0).contains(&s) {
         s = if s < 1.0 {
-            (s * 100.0 - 1e-9).ceil() / 100.0
+            (s * 100.0).ceil() / 100.0
         } else {
             s.trunc()
         };
@@ -1918,6 +1918,12 @@ impl Drawing {
         {
             check_status(EngineStatus::InvalidInput, "view style update")?;
         }
+        if self.reference.is_none() && self.view(id)?.style != style {
+            // the saved geometry holds only the edges its style showed
+            return Err(DrawingError::bad_call(
+                "the drawing's design is not loaded: the view style cannot change",
+            ));
+        }
         self.view_mut(id)?.style = style;
         self.regenerate_view(id)
     }
@@ -2327,6 +2333,9 @@ mod tests {
         assert_eq!(auto_scale(1.0, 9.28, true), 8.0);
         assert_eq!(auto_scale(3.0, 9.28, true), 2.0);
         assert_eq!(auto_scale(10_000.0, 11.5, false), 0.00115);
+        // a ratio is rounded up to the next hundredth with no allowance: a hair above 0.04
+        // rounds to 0.05
+        assert_eq!(auto_scale(1.0, 0.040_000_000_005, false), 0.05);
         assert_eq!(auto_scale(30_000.0, 11.5, false), 0.000383);
         assert_eq!(auto_scale(0.0, 11.5, false), 1.0);
         assert_eq!(auto_scale(10.0, 0.0, false), 1.0);
