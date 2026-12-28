@@ -36,7 +36,11 @@ pub enum FileKind {
 #[derive(Debug, Serialize, Deserialize)]
 struct ModelInfo {
     name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "source_identity",
+        skip_serializing_if = "Option::is_none"
+    )]
     source_key: Option<ModelSourceKey>,
     configuration: Option<String>,
     revision: u64,
@@ -184,6 +188,12 @@ impl Drawing {
     #[must_use]
     pub fn model_source_key(&self) -> Option<&ModelSourceKey> {
         self.model_link.as_ref().map(|(key, _)| key)
+    }
+
+    /// The latest source label, including a rename since projection.
+    #[must_use]
+    pub fn model_source_name(&self) -> Option<&str> {
+        self.model_link.as_ref().map(|(_, name)| name.as_str())
     }
 
     /// Record the source after creation or Save As without changing view geometry

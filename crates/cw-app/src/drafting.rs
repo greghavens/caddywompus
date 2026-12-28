@@ -126,49 +126,69 @@ fn snapshot(doc: &OpenDocument, frame: &[PresentationPose]) -> AppResult<ModelRe
     Ok(model.into_ref())
 }
 
-// Hash individual components so a drawing can be moved or saved in
-// another directory even with the source closed. No path from the
-// drawing is ever passed to the filesystem.
-fn location(path: &Path) -> Vec<String> {
+// Only open document paths reach the filesystem. A drawing stores a
+// fingerprint for the complete path and opaque relative components.
+fn location(path: &Path, id: &str) -> Vec<String> {
     let absolute = path
         .canonicalize()
         .or_else(|_| std::path::absolute(path))
         .unwrap_or_else(|_| path.to_owned());
+    let mut seed = blake3::Hasher::new();
+    seed.update(id.as_bytes());
     absolute
         .iter()
-        .map(|part| blake3::hash(part.as_encoded_bytes()).to_hex().to_string())
+        .map(|part| {
+            seed.clone()
+                .update(part.as_encoded_bytes())
+                .finalize()
+                .to_hex()
+                .to_string()
+        })
         .collect()
 }
 
-fn sheet_folder(sheet: Option<&Path>) -> Option<Vec<String>> {
-    sheet?.parent().map(|dir| {
-        location(if dir.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            dir
-        })
+fn path_fingerprint(parts: &[String]) -> String {
+    blake3::hash(parts.concat().as_bytes()).to_hex().to_string()
+}
+
+fn sheet_folder(sheet: &Path, id: &str) -> Option<Vec<String>> {
+    sheet.parent().map(|dir| {
+        location(
+            if dir.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                dir
+            },
+            id,
+        )
     })
 }
 
+fn relative_path(source: &[String], sheet: &Path, id: &str) -> Option<(usize, Vec<String>)> {
+    let folder = sheet_folder(sheet, id)?;
+    let common = source
+        .iter()
+        .zip(&folder)
+        .take_while(|(a, b)| a == b)
+        .count();
+    Some((folder.len() - common, source[common..].to_vec()))
+}
+
 pub(super) fn source_key(doc: &OpenDocument, sheet: Option<&Path>) -> ModelSourceKey {
+    let id = doc.creation_id();
+    let design = doc.path().map(|p| location(p, id));
     ModelSourceKey {
-        creation_id: doc.creation_id().to_owned(),
-        design: doc.path().map(location),
-        folder: sheet_folder(sheet),
+        creation_id: id.to_owned(),
+        design: design.as_deref().map(path_fingerprint),
+        relative: sheet.and_then(|p| relative_path(design.as_deref()?, p, id)),
     }
 }
 
-// Apply the saved relative path to the drawing's current directory.
 fn project_location(key: &ModelSourceKey, sheet: Option<&Path>) -> Option<Vec<String>> {
-    let (source, folder) = (key.design.as_ref()?, key.folder.as_ref()?);
-    let common = source
-        .iter()
-        .zip(folder)
-        .take_while(|(a, b)| a == b)
-        .count();
-    let mut target = sheet_folder(sheet)?;
-    target.truncate(target.len().checked_sub(folder.len() - common)?);
-    target.extend_from_slice(&source[common..]);
+    let (up, tail) = key.relative.as_ref()?;
+    let mut target = sheet_folder(sheet?, &key.creation_id)?;
+    target.truncate(target.len().checked_sub(*up)?);
+    target.extend_from_slice(tail);
     Some(target)
 }
 
@@ -190,12 +210,12 @@ fn resolve_source(
                 continue;
             }
             if let Some(saved) = &k.design {
-                let Some(current) = doc.path().map(location) else {
+                let Some(current) = doc.path().map(|path| location(path, doc.creation_id())) else {
                     continue;
                 };
                 if local.as_ref() == Some(&current) {
                     2
-                } else if saved == &current {
+                } else if *saved == path_fingerprint(&current) {
                     1
                 } else {
                     continue;
@@ -267,20 +287,26 @@ impl Product {
         docs: &crate::documents::Documents,
         path: &Path,
     ) -> Option<(ModelSourceKey, String)> {
-        if let Some(source) = self.linked_source(docs).and_then(|id| docs.get(id)) {
-            return Some((source_key(source, Some(path)), source.name().to_owned()));
-        }
         let mut key = self.drawing.model_source_key()?.clone();
-        if let Some(local) = project_location(&key, self.path.as_deref()) {
-            key.design = Some(local);
+        let local = project_location(&key, self.path.as_deref());
+        if let Some(source) = self.linked_source(docs).and_then(|id| docs.get(id)) {
+            let actual = source_key(source, Some(path));
+            // An open original is a useful fallback for a moved sheet. Its
+            // presence alone must not permanently retarget a project copy.
+            if self.source == Some(source.id())
+                || local
+                    .as_deref()
+                    .is_none_or(|p| actual.design == Some(path_fingerprint(p)))
+            {
+                return Some((actual, source.name().to_owned()));
+            }
         }
-        key.folder = sheet_folder(Some(path));
-        let name = self
-            .drawing
-            .stored_model()
-            .map(|m| m.0.clone())
-            .or_else(|| self.drawing.model_reference().map(|r| r.model.name()))?;
-        Some((key, name))
+        // Rebase the candidate, never overwrite the confirmed absolute
+        // location with a guess made while the model was closed.
+        if let Some(local) = local {
+            key.relative = relative_path(&local, path, &key.creation_id);
+        }
+        Some((key, self.drawing.model_source_name()?.to_owned()))
     }
     pub(super) fn source_saved_as(&mut self, key: &ModelSourceKey, name: &str) {
         self.drawing.set_model_source(key, name);

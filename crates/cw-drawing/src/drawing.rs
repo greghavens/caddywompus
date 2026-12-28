@@ -294,10 +294,10 @@ pub struct ModelReference {
 pub struct ModelSourceKey {
     /// Persistent design ID, also available before the first save.
     pub creation_id: String,
-    /// Source location when the link was written.
-    pub design: Option<Vec<String>>,
-    /// Parent directory of the drawing when the link was written.
-    pub folder: Option<Vec<String>>,
+    /// Fingerprint of the last confirmed absolute source path.
+    pub design: Option<String>,
+    /// Parent levels followed by opaque project-relative path components.
+    pub relative: Option<(usize, Vec<String>)>,
 }
 
 /// A drawing document.
