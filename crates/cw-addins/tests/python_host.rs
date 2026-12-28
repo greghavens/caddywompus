@@ -452,6 +452,32 @@ circle.isConstruction = True
 REC['inside'] = [design.activeOccurrence.isActive, inside.sketches.count, root.sketches.count, drawing.profiles.count]
 circle.isConstruction = False
 REC['inside'].append(drawing.profiles.count)
+create=inside.features.extrudeFeatures
+part=create.addSimple(drawing.profiles.item(0),cw.core.ValueInput.createByReal(2),newBody).bodies.item(0)
+drill=inside.sketches.add(inside.xYConstructionPlane)
+drill.sketchCurves.sketchCircles.addByCenterRadius(cw.core.Point3D.create(),0.5)
+tool=create.addSimple(drill.profiles.item(0),cw.core.ValueInput.createByReal(3),newBody).bodies.item(0)
+items=cw.core.ObjectCollection.create()
+items.add(tool)
+combines=inside.features.combineFeatures
+assert combines.count==0
+request=combines.createInput(part,items)
+assert request.targetBody==part and request.toolBodies.item(0)==tool
+request.operation=cw.fusion.FeatureOperations.CutFeatureOperation
+request.isKeepToolBodies=True
+cut=combines.add(request)
+assert cut.targetBody==part and cut.toolBodies.item(0)==tool and cut.bodies.item(0)==part
+assert cut.operation==request.operation and cut.isKeepToolBodies
+assert abs(part.volume-1.5*math.pi)<1e-5
+cut.name="Bore"
+assert combines.count==1 and combines.item(0)==cut and combines.itemByName("Bore")==cut
+cut.isKeepToolBodies=False
+assert inside.bRepBodies.count==1 and not tool.isValid and not request.isValid
+assert cut.bodies.count==1 and abs(cut.bodies.item(0).volume-1.5*math.pi)<1e-5
+cut.operation=cw.fusion.FeatureOperations.IntersectFeatureOperation
+assert abs(part.volume-0.5*math.pi)<1e-5
+cut.isKeepToolBodies=True
+assert inside.bRepBodies.count==2 and tool.isValid
 design.activateRootComponent()
 REC['app_repr'] = repr(app)
 REC['object_type'] = app.objectType

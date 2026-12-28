@@ -1,5 +1,6 @@
 //! Placed sketches, live curve and profile collections and simple extrusions.
 use super::*;
+mod combine;
 mod constraints;
 mod dimensions;
 mod holes;
@@ -41,6 +42,8 @@ pub(super) enum Item {
     Loft(EntryKey),
     Holes(ComponentKey),
     Hole(EntryKey),
+    Combines(ComponentKey),
+    Combine(EntryKey),
     Revolves(ComponentKey),
     Revolve(EntryKey),
     Extrudes(ComponentKey),
@@ -102,6 +105,8 @@ impl Item {
             Loft(_) => loft::FEATURE,
             Holes(_) => holes::COLLECTION,
             Hole(_) => holes::FEATURE,
+            Combines(_) => combine::COMBINES,
+            Combine(_) => combine::COMBINE,
             Revolves(_) => revolve::COLLECTION,
             Revolve(_) => revolve::FEATURE,
             Extrudes(_) => "cw::fusion::ExtrudeFeatures",
@@ -120,6 +125,7 @@ impl Item {
             | Sweeps(k)
             | Lofts(k)
             | Holes(k)
+            | Combines(k)
             | Revolves(k)
             | Extrudes(k) => d.component_name(k).is_ok(),
             Curve(k, id, _) => curve(d, k, id).is_ok(),
@@ -136,6 +142,7 @@ impl Item {
             | Curves(k, _)
             | Profiles(k)
             | Hole(k)
+            | Combine(k)
             | Revolve(k)
             | Extrude(k)
             | Pipe(k)
@@ -189,8 +196,9 @@ fn objects(d: &Design, s: Item) -> DesignResult<Vec<Item>> {
             .filter(|&k| matches!(d.entry_kind(k), Some(EntryKind::Sketch)))
             .map(Sketch)
             .collect(),
-        Holes(c) | Revolves(c) | Extrudes(c) | Lofts(c) | Pipes(c) | Sweeps(c) => {
+        Combines(c) | Holes(c) | Revolves(c) | Extrudes(c) | Lofts(c) | Pipes(c) | Sweeps(c) => {
             let (class, wrap): (cw_features::FeatureClass, fn(EntryKey) -> Item) = match s {
+                Combines(_) => (cw_features::FeatureClass::Combine, Combine),
                 Holes(_) => (cw_features::FeatureClass::Hole, Hole),
                 Revolves(_) => (cw_features::FeatureClass::Revolve, Revolve),
                 Pipes(_) => (cw_features::FeatureClass::Pipe, Pipe),
@@ -708,8 +716,8 @@ fn entry_name() -> MemberDef {
         "str",
         |o| {
             on(o, |d, s| {
-                let (Sketch(k) | Hole(k) | Revolve(k) | Extrude(k) | Pipe(k) | Sweep(k) | Loft(k)) =
-                    s
+                let (Sketch(k) | Combine(k) | Hole(k) | Revolve(k) | Extrude(k) | Pipe(k)
+                | Sweep(k) | Loft(k)) = s
                 else {
                     unreachable!()
                 };
@@ -719,8 +727,8 @@ fn entry_name() -> MemberDef {
         ParamType::Str,
         |o, v| {
             on(o, |d, s| {
-                let (Sketch(k) | Hole(k) | Revolve(k) | Extrude(k) | Pipe(k) | Sweep(k) | Loft(k)) =
-                    s
+                let (Sketch(k) | Combine(k) | Hole(k) | Revolve(k) | Extrude(k) | Pipe(k)
+                | Sweep(k) | Loft(k)) = s
                 else {
                     unreachable!()
                 };
@@ -816,6 +824,7 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
         },
     ));
     classes.extend(holes::classes());
+    classes.extend(combine::classes());
     classes.extend(revolve::classes());
     classes.extend(paths::classes());
     classes.extend(loft::classes());
@@ -938,6 +947,12 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
                     on(o, |d, s| {
                         let Features(c) = s else { unreachable!() };
                         Ok(item(d, Holes(c)))
+                    })
+                }),
+                prop("combineFeatures", "cw.fusion.CombineFeatures", |o| {
+                    on(o, |d, s| {
+                        let Features(c) = s else { unreachable!() };
+                        Ok(item(d, Combines(c)))
                     })
                 }),
                 prop("revolveFeatures", "cw.fusion.RevolveFeatures", |o| {
