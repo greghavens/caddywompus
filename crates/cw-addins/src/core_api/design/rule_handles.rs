@@ -95,7 +95,9 @@ macro_rules! rule_handles {
             fn same_object(&self, other: &dyn ApiObject) -> bool {
                 match (self, other.as_any().downcast_ref::<Self>()) {
                     (Self::Local(a, x), Some(Self::Local(b, y))) => a == b && x == y,
-                    (Self::Preset(_, a), Some(Self::Preset(_, b))) => a.same_rule(b),
+                    (Self::Preset(left, a), Some(Self::Preset(right, b))) => {
+                        left.same_collection(right) && a.same_rule(b)
+                    }
                     _ => false,
                 }
             }
