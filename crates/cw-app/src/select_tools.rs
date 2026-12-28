@@ -222,12 +222,14 @@ impl Shell {
         let Some(doc) = self.app.documents.active() else {
             return;
         };
-        let prims = viewport::construction_scene(doc.design());
+        let browser_entities = crate::shell::BrowserEntities::new(doc.design());
         let items: Vec<(String, EntityRef)> = tree
             .walk()
             .into_iter()
             .filter_map(|(_, n)| {
-                crate::shell::node_entity(&n.kind, &prims).map(|e| (n.label.clone(), e))
+                browser_entities
+                    .resolve(&n.kind)
+                    .map(|e| (n.label.clone(), e))
             })
             .collect();
         let needle = filter.to_lowercase();

@@ -894,31 +894,50 @@ pub fn timeline_entity_id(key: cw_design::EntryKey) -> String {
     format!("{key:?}")
 }
 
-pub(crate) fn node_entity(
-    kind: &NodeKind,
-    prims: &[Primitive],
-) -> Option<crate::selection::EntityRef> {
-    match kind {
-        NodeKind::Construction(k) => prims
-            .iter()
-            .find(|p| p.source == Source::Construction(k.clone()))
-            .and_then(|p| p.entity.clone())
-            .or_else(|| {
-                Some(crate::selection::EntityRef::new(
-                    construction_category(k),
-                    format!("{k:?}"),
-                ))
-            }),
-        NodeKind::Sketch(e) => Some(crate::selection::EntityRef::new(
-            "Sketches",
-            timeline_entity_id(*e),
-        )),
-        NodeKind::Body(b) => Some(crate::selection::EntityRef::new("Bodies", format!("{b:?}"))),
-        NodeKind::Occurrence(p) => Some(crate::selection::EntityRef::new(
-            "Occurrences",
-            format!("{p:?}"),
-        )),
-        _ => None,
+/// Map tree nodes to the same selection entities as the viewport. Some
+/// history bodies have no corresponding visible solid (for example a sheet).
+pub(crate) struct BrowserEntities {
+    construction: Vec<Primitive>,
+    solid_slots: BTreeMap<cw_design::BodyKey, usize>,
+}
+impl BrowserEntities {
+    pub(crate) fn new(design: &cw_design::Design) -> Self {
+        Self {
+            construction: viewport::construction_scene(design),
+            solid_slots: design
+                .solid_body_keys()
+                .into_iter()
+                .map(|(i, k)| (k, i))
+                .collect(),
+        }
+    }
+    pub(crate) fn resolve(&self, kind: &NodeKind) -> Option<crate::selection::EntityRef> {
+        match kind {
+            NodeKind::Construction(k) => self
+                .construction
+                .iter()
+                .find(|p| p.source == Source::Construction(k.clone()))
+                .and_then(|p| p.entity.clone())
+                .or_else(|| {
+                    Some(crate::selection::EntityRef::new(
+                        construction_category(k),
+                        format!("{k:?}"),
+                    ))
+                }),
+            NodeKind::Sketch(e) => Some(crate::selection::EntityRef::new(
+                "Sketches",
+                timeline_entity_id(*e),
+            )),
+            NodeKind::Body(b) => Some(self.solid_slots.get(b).map_or_else(
+                || crate::selection::EntityRef::new("Bodies", format!("{b:?}")),
+                |&i| crate::select_tools::body_selection(i).entity,
+            )),
+            NodeKind::Occurrence(p) => Some(crate::selection::EntityRef::new(
+                "Occurrences",
+                format!("{p:?}"),
+            )),
+            _ => None,
+        }
     }
 }
 

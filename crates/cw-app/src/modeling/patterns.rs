@@ -233,6 +233,26 @@ mod tests {
         ui
     }
     #[test]
+    fn browser_body_is_the_same_seed_as_a_viewport_pick() {
+        let mut ui = setup();
+        let doc = ui.app.documents.active_mut().unwrap();
+        let key = doc.design().solid_body_keys()[&0];
+        let browser = crate::shell::BrowserEntities::new(doc.design());
+        let entity = browser
+            .resolve(&crate::browser::NodeKind::Body(key))
+            .unwrap();
+        assert_eq!(entity.id(), body_selection(0).entity.id());
+        doc.selection.clear();
+        doc.selection.add(Pick::new(entity, None));
+        assert_eq!(Selection::capture(&ui).bodies, vec![0]);
+        assert!(
+            ui.selected_nodes()
+                .iter()
+                .any(|node| node.kind == crate::browser::NodeKind::Body(key))
+        );
+    }
+
+    #[test]
     fn picked_solid_uses_sketch_directions_in_pick_order() {
         let mut ui = setup();
         let picks = Selection::capture(&ui);

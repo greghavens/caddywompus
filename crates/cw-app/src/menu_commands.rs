@@ -79,11 +79,12 @@ impl Shell {
             .iter()
             .map(|s| s.entity.id().to_owned())
             .collect();
-        let prims = viewport::construction_scene(doc.design());
+        let browser_entities = crate::shell::BrowserEntities::new(doc.design());
         tree.walk()
             .into_iter()
             .filter(|(_, n)| {
-                crate::shell::node_entity(&n.kind, &prims)
+                browser_entities
+                    .resolve(&n.kind)
                     .is_some_and(|e| picked.iter().any(|p| p == e.id()))
             })
             .map(|(_, n)| n.clone())

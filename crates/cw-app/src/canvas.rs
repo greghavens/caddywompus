@@ -1699,7 +1699,7 @@ impl Shell {
             .iter()
             .map(|s| s.entity.id().to_owned())
             .collect();
-        let prims = viewport::construction_scene(doc.design());
+        let browser_entities = crate::shell::BrowserEntities::new(doc.design());
         let isolated_ids = self.isolated.get(&doc_id).cloned().unwrap_or_default();
         let mut base_ctx = design_context(doc.design(), MenuSource::Browser);
         (base_ctx.anything_isolated, _) = self.isolation_state();
@@ -1725,7 +1725,7 @@ impl Shell {
             if row.bottom() < body.top() || row.top() > body.bottom() {
                 continue;
             }
-            let entity = crate::shell::node_entity(&node.kind, &prims);
+            let entity = browser_entities.resolve(&node.kind);
             let is_sel = entity
                 .as_ref()
                 .is_some_and(|e| selected.iter().any(|s| s == e.id()));

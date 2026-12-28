@@ -1939,7 +1939,7 @@ impl Shell {
             FeatureDialog::Mirror
             | FeatureDialog::RectangularPattern { .. }
             | FeatureDialog::CircularPattern { .. } => pattern
-                .apply(design, &dialog, selected_plane, placement, &with_unit)
+                .apply(design, &dialog, selected_plane, placement, with_unit)
                 .map(|_| ()),
             FeatureDialog::Primitive {
                 shape,
