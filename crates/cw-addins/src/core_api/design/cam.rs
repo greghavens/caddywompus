@@ -1,5 +1,6 @@
 //! Scripting objects for the manufacturing product of the active document.
 mod params;
+mod tools;
 use super::*;
 use crate::dispatch::VectorValue;
 use cw_cam::{
@@ -755,4 +756,5 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
             ],
         ),
     ]);
+    tools::install(classes);
 }

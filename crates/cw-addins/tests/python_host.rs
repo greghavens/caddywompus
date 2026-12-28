@@ -149,6 +149,24 @@ setup = cam.setups.add(setupIn)
 assert cam.setups.itemByName("Stock") == setup
 operationIn = setup.operations.createInput("face")
 operationIn.displayName = "Mill top"
+cutter=cw.cam.Tool.createFromJson('{"guid":"t1","type":"flat end mill","unit":"millimeters","geometry":{"DC":8},"start-values":{"presets":[{"guid":"a","name":"Aluminum","n":5000,"v_f":1000,"v_f_plunge":333}]}}')
+assert abs(cutter.parameters.itemByName("tool_diameter").value.value-.8)<1e-8
+cutter.parameters.itemByName("tool_diameter").expression="6 mm"
+extra=cutter.presets.add()
+extra.name="Steel"
+extra.id="b"
+extra.parameters.itemByName("tool_spindleSpeed").expression="8200"
+assert len(cutter.presets.itemsByName("St*"))==1
+library=cw.cam.ToolLibrary.createEmpty()
+assert library.add(cutter) and library.count==1
+cutter=cw.cam.ToolLibrary.createFromJson(library.toJson()).item(0)
+assert cutter.presets.count==2 and cutter.presets.item(1).name=="Steel"
+assert library.remove(0) and library.count==0
+operationIn.tool=cutter
+assert operationIn.toolPreset.id=="a"
+operationIn.toolPreset=cutter.presets.item(1)
+assert operationIn.toolPreset.id=="b"
+assert operationIn.parameters.itemByName("tool_spindleSpeed").value.value==8200
 step = operationIn.parameters.itemByName("stepover")
 step.expression = "3 mm"
 assert abs(step.value.value-.3)<1e-9
@@ -156,6 +174,16 @@ job = setup.operations.add(operationIn)
 assert job.strategy=="face" and cam.allOperations.count==1
 result = cam.generateToolpath(job)
 assert result.isGenerationCompleted and result.numberOfOperations==1 and job.isToolpathValid
+assert job.toolPreset.id=="b"
+shelf=cam.documentToolLibrary
+assert shelf.count==1 and len(shelf.operationsByTool(job.tool))==1
+assert len(shelf.toolsBySetupOrFolder(setup))==1
+edited=shelf.item(0)
+edited.presets.item(1).parameters.itemByName("tool_spindleSpeed").expression="6100"
+assert shelf.update(edited,True)
+assert not job.isToolpathValid
+assert job.parameters.itemByName("tool_spindleSpeed").value.value==6100
+assert cam.generateToolpath(job).isGenerationCompleted and job.isToolpathValid
 assert cam.clearToolpath(setup) and not job.hasToolpath
 applied = job.parameters.itemByName("stepover")
 assert abs(applied.value.value-0.3)<1e-9

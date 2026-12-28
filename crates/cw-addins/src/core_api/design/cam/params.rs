@@ -52,6 +52,9 @@ pub(super) fn member() -> MemberDef {
 
 fn read<R>(o: &ObjRef, f: impl FnOnce(&CamParameters, &str) -> CamResult<R>) -> BindingResult<R> {
     let v = view(o)?;
+    if let Some(params) = tools::parameters(&v.owner) {
+        return f(&params.borrow(), &v.name).map_err(failure);
+    }
     if let Some(h) = v.owner.downcast::<Draft<OperationInput>>() {
         return f(&h.1.borrow().parameters, &v.name).map_err(failure);
     }
@@ -94,6 +97,11 @@ fn change(o: &ObjRef, edit: Edit<'_>) -> BindingResult<()> {
     let v = view(o)?;
     if !v.is_valid() {
         return Err(invalid());
+    }
+    if let Some(params) = tools::parameters(&v.owner) {
+        return edit
+            .apply(&mut params.borrow_mut(), &v.name)
+            .map_err(failure);
     }
     if let Some(h) = v.owner.downcast::<Draft<OperationInput>>() {
         return edit
