@@ -166,6 +166,85 @@ pub fn copy_edge_entity(body: &BRepBody, edge: EdgeId) -> Result<BRepBody, BRepE
     Ok(finish(out))
 }
 
+/// Exact tensor-product images of a sphere or a ring torus. Each quadrant
+/// is a rational quadratic with the tangent intersection as middle pole.
+fn affine_revolution(surface: &Surface, matrix: &Matrix4) -> Result<Surface, BRepError> {
+    use cw_nurbs::{NurbsSurface, NurbsSurfaceProperties as Flags};
+    let (centre, axis, x, major, minor) = match surface {
+        Surface::Sphere(s) => (
+            s.origin(),
+            s.pole(),
+            s.reference_direction(),
+            0.,
+            s.radius(),
+        ),
+        Surface::Torus(t) => (
+            t.origin(),
+            t.axis(),
+            t.reference_direction(),
+            t.major_radius(),
+            t.minor_radius(),
+        ),
+        _ => return Err(BRepError::internal("invalid surface transform")),
+    };
+    let ring = [
+        (1., 0.),
+        (1., 1.),
+        (0., 1.),
+        (-1., 1.),
+        (-1., 0.),
+        (-1., -1.),
+        (0., -1.),
+        (1., -1.),
+        (1., 0.),
+    ];
+    let knots = [0., 0., 0., 1., 1., 2., 2., 3., 3., 4., 4., 4.];
+
+    let half = [(0., -1.), (1., -1.), (1., 0.), (1., 1.), (0., 1.)];
+    let meridian = if major == 0. { &half[..] } else { &ring[..] };
+    let half_knots = [0., 0., 0., 1., 1., 2., 2., 2.];
+    let v_knots = if major == 0. {
+        &half_knots[..]
+    } else {
+        &knots[..]
+    };
+    let weight = |i: usize| {
+        if i % 2 == 0 {
+            1.
+        } else {
+            std::f64::consts::FRAC_1_SQRT_2
+        }
+    };
+    let y = axis.cross(x);
+    let mut poles = Vec::with_capacity(ring.len() * meridian.len());
+    let mut weights = Vec::with_capacity(poles.capacity());
+    for (i, &(a, b)) in ring.iter().enumerate() {
+        let radial = x * a + y * b;
+        for (j, &(r, z)) in meridian.iter().enumerate() {
+            poles.push(centre + radial * (major + r * minor) + axis * (minor * z));
+            weights.push(weight(i) * weight(j));
+        }
+    }
+    let rational = Flags::OPEN | Flags::RATIONAL;
+    let mut patch = NurbsSurface::create(
+        2,
+        2,
+        ring.len(),
+        meridian.len(),
+        &poles,
+        &knots,
+        v_knots,
+        &weights,
+        rational,
+        rational,
+    )
+    .map_err(|_| BRepError::internal("invalid rational revolution"))?;
+    patch
+        .transform_by(matrix)
+        .map_err(|_| BRepError::internal("invalid revolution transform"))?;
+    Ok(Surface::Nurbs(patch))
+}
+
 /// Transform the generators of a ruled quadric. The projection along the
 /// transformed axis describes the same infinite cylinder even for a shear.
 /// Diagonalising the radial Gram matrix gives the new principal radii.
@@ -305,12 +384,10 @@ pub fn transform_body(body: &mut BRepBody, matrix: &Matrix4) -> Result<(), BRepE
                 .transform_by(matrix)
                 .map_err(|_| BRepError::internal("invalid surface transform"))?;
         } else if face.surface.transform_proper(matrix).is_err() {
-            let Some(surface) = affine_ruled(&face.surface, matrix)? else {
-                return Err(BRepError::internal(
-                    "surface cannot be represented by the body transform",
-                ));
+            face.surface = match affine_ruled(&face.surface, matrix)? {
+                Some(surface) => surface,
+                None => affine_revolution(&face.surface, matrix)?,
             };
-            face.surface = surface;
             remapped.insert(slot);
         }
     }

@@ -992,6 +992,38 @@ mod tests {
     }
 
     #[test]
+    fn affine_scale_maps_complete_spheres_and_tori_to_exact_rational_surfaces() {
+        let manager = TemporaryBRepManager::get();
+        let centre = Point3::new(1., 2., -1.);
+        for (mut body, half) in [
+            (manager.create_sphere(centre, 2.).unwrap(), [2., 2., 2.]),
+            (
+                manager.create_torus(centre, Vector3::Z, 3., 1.).unwrap(),
+                [4., 4., 1.],
+            ),
+        ] {
+            let v = body.volume(1e-6).unwrap();
+            let m = Matrix4::from_rows([
+                [2., 0., 0., 1.],
+                [0., 3., 0., 1.],
+                [0., 0., 4., 1.],
+                [0., 0., 0., 1.],
+            ]);
+            manager.transform(Some(&mut body), Some(m)).unwrap();
+            let bb = body.bounding_box();
+            assert!((bb.min.x - (3. - 2. * half[0])).abs() < 1e-6, "{bb:?}");
+            assert!((bb.max.y - (7. + 3. * half[1])).abs() < 1e-6, "{bb:?}");
+            assert!((bb.max.z - (-3. + 4. * half[2])).abs() < 1e-6, "{bb:?}");
+            let actual = body.volume(1e-6).unwrap();
+            assert!(
+                (actual - v * 24.).abs() < 1e-5 * v,
+                "expected {}, got {actual}",
+                v * 24.
+            );
+        }
+    }
+
+    #[test]
     fn affine_scale_changes_the_side_surface_and_volume_of_round_stock() {
         let manager = TemporaryBRepManager::get();
         for end in [1., 2.] {
