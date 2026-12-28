@@ -2503,7 +2503,11 @@ impl DrillLocations {
             let tool = make_drill(point, axis, diameter, length, angle)?;
             let mut intersects = false;
             for body in &mut staged {
-                if !boxes_meet(body, &tool.body) {
+                // Entry clearance is outside the intended cutting interval.
+                // A face normal pointing away must not shave the surface.
+                if !boxes_meet(body, &tool.body)
+                    || through_depth(std::slice::from_ref(body), point, axis, diameter).is_none()
+                {
                     continue;
                 }
                 let before = body.volume(1e-7).ok()?;
