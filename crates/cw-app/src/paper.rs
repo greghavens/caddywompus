@@ -653,7 +653,7 @@ impl Product {
         Ok(())
     }
 
-    fn view_controls(&mut self, ui: &mut Ui, id: ViewId) -> AppResult<()> {
+    fn view_controls(&mut self, ui: &mut Ui, id: ViewId) -> AppResult<Rect> {
         let d = &self.drawing;
         let mut hidden = d.view_effective_style(id)?.shows_hidden();
         let mut scale = d.view_scale(id)?;
@@ -662,7 +662,7 @@ impl Product {
         let mut rescale = false;
         let mut dragging = false;
         let mut move_it = false;
-        ui.horizontal(|ui| {
+        let row = ui.horizontal(|ui| {
             ui.label("Scale");
             let control = ui.add(
                 egui::DragValue::new(&mut scale)
@@ -681,6 +681,7 @@ impl Product {
             }
             styled = ui.checkbox(&mut hidden, "Hidden edges").changed();
             move_it = ui.button("Move").clicked();
+            control.rect
         });
         if move_it {
             self.paper.mode = Placement::Move(id);
@@ -696,7 +697,7 @@ impl Product {
             };
             self.edit("View style", |d| d.set_view_style(id, value))?;
         }
-        Ok(())
+        Ok(row.inner)
     }
 
     fn sheets(&mut self, ui: &mut Ui) -> AppResult<()> {
@@ -1289,15 +1290,58 @@ mod tests {
         let view = p.drawing.view_item(sheet, 0).unwrap().unwrap();
         let original = p.drawing.view_scale(view).unwrap();
         let before_drag = p.revision;
-        for value in [0.4, 0.5, 0.6] {
-            p.scale_view(view, value, true).unwrap();
-            assert_eq!(p.drawing.view_scale(view).unwrap(), value);
-        }
+        let controls = egui::Context::default();
+        let drag = |p: &mut Product| {
+            let frame = |p: &mut Product, events| {
+                let mut center = Pos2::ZERO;
+                let _ = controls.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(700., 80.))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        center = p.view_controls(ui, view).unwrap().center();
+                    },
+                );
+                center
+            };
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: egui::Modifiers::default(),
+            };
+            let start = frame(p, vec![]);
+            frame(
+                p,
+                vec![egui::Event::PointerMoved(start), button(start, true)],
+            );
+            let mut previous = p.drawing.view_scale(view).unwrap();
+            for offset in [18., 35., 50.] {
+                frame(
+                    p,
+                    vec![egui::Event::PointerMoved(start + egui::vec2(offset, 0.))],
+                );
+                let next = p.drawing.view_scale(view).unwrap();
+                assert!(next > previous);
+                previous = next;
+            }
+            frame(p, vec![button(start + egui::vec2(50., 0.), false)]);
+            previous
+        };
+        let first = drag(p);
+        let second = drag(p);
+        assert!(p.history(true));
+        assert_eq!(p.drawing.view_scale(view).unwrap(), first);
         assert!(p.history(true));
         assert_eq!(p.revision, before_drag);
         assert_eq!(p.drawing.view_scale(view).unwrap(), original);
         assert!(p.history(false));
-        assert_eq!(p.drawing.view_scale(view).unwrap(), 0.6);
+        assert_eq!(p.drawing.view_scale(view).unwrap(), first);
+        assert!(p.history(false));
+        assert_eq!(p.drawing.view_scale(view).unwrap(), second);
+        assert!(p.history(true));
         assert!(p.history(true));
         let edge = p
             .drawing
