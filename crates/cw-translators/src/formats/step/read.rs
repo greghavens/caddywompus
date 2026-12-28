@@ -205,6 +205,49 @@ impl<'a> Reader<'a> {
         Ok(out)
     }
 
+    /// STEP's named knot families carry no explicit values. Uniform
+    /// profiles are unclamped. Quasi-uniform profiles have repeated ends.
+    fn spline_axis(
+        kind: &Record,
+        first: usize,
+        axis: usize,
+        n: usize,
+        degree: usize,
+    ) -> Result<Vec<f64>> {
+        if degree == 0 || degree >= n {
+            return Err(bad("degree outside control net"));
+        }
+        let size = n + degree + 1;
+        let clamped = match kind.name.as_str() {
+            "BEZIER_CURVE" | "BEZIER_SURFACE" => {
+                if n != degree + 1 {
+                    return Err(bad("Bezier control point count"));
+                }
+                true
+            }
+            "QUASI_UNIFORM_CURVE" | "QUASI_UNIFORM_SURFACE" => true,
+            "UNIFORM_CURVE" | "UNIFORM_SURFACE" => false,
+            _ => {
+                let offset = usize::from(kind.name == "B_SPLINE_SURFACE_WITH_KNOTS");
+                return Self::knots(
+                    param(kind, first + axis)?,
+                    param(kind, first + axis + 1 + offset)?,
+                    n,
+                    degree,
+                );
+            }
+        };
+        Ok((0..size)
+            .map(|j| {
+                if clamped {
+                    j.saturating_sub(degree).min(n - degree) as f64
+                } else {
+                    j as f64
+                }
+            })
+            .collect())
+    }
+
     fn curve(&self, mut id: u64) -> Result<Curve3D> {
         // Unwrap aliases iteratively. A self-referential entity must not
         // recurse until the stack runs out.
@@ -227,29 +270,41 @@ impl<'a> Reader<'a> {
         }
         let geom = |e: cw_geom::GeomError| bad(format!("curve #{id}: {e}"));
         let recs = self.rec(id)?;
-        if let Some(b) = recs.iter().find(|r| r.name == "B_SPLINE_CURVE_WITH_KNOTS") {
-            // Simple instance (all parameters) or the complex rational form.
-            let (deg, pts, mults, knots, weights) = if recs.len() == 1 {
-                (param(b, 1)?, param(b, 2)?, param(b, 6)?, param(b, 7)?, None)
+        if let Some(b) = recs.iter().find(|r| {
+            matches!(
+                r.name.as_str(),
+                "B_SPLINE_CURVE_WITH_KNOTS"
+                    | "BEZIER_CURVE"
+                    | "UNIFORM_CURVE"
+                    | "QUASI_UNIFORM_CURVE"
+            )
+        }) {
+            let (base, offset, first) = if recs.len() == 1 {
+                (b, 1, 6)
             } else {
-                let bc = self.by_name(id, "B_SPLINE_CURVE")?;
-                let w = self
-                    .ex
-                    .record(id, "RATIONAL_B_SPLINE_CURVE")
-                    .and_then(|r| r.params.first());
-                (param(bc, 0)?, param(bc, 1)?, param(b, 0)?, param(b, 1)?, w)
+                (self.by_name(id, "B_SPLINE_CURVE")?, 0, 0)
             };
-            let p = deg.as_i64().ok_or_else(|| bad("curve degree"))? as usize;
+            let p = param(base, offset)?
+                .as_i64()
+                .and_then(|d| usize::try_from(d).ok())
+                .ok_or_else(|| bad("curve degree"))?;
+            let pts = param(base, offset + 1)?;
+            let weights = self
+                .ex
+                .record(id, "RATIONAL_B_SPLINE_CURVE")
+                .map(|r| param(r, 0))
+                .transpose()?;
             let cps: Vec<Point3> = pts
                 .as_list()
                 .ok_or_else(|| bad("control points"))?
                 .iter()
                 .map(|q| self.point(self.reference(q)?))
                 .collect::<Result<_>>()?;
-            let k = Self::knots(mults, knots, cps.len(), p)?;
+            let k = Self::spline_axis(b, first, 0, cps.len(), p)?;
             let nerr = |e: cw_nurbs::NurbsError| bad(format!("curve #{id}: {e}"));
-            let n = match weights.and_then(Param::as_list) {
-                Some(w) => {
+            let n = match weights {
+                Some(raw) => {
+                    let w = raw.as_list().ok_or_else(|| bad("curve weights"))?;
                     let w: Vec<f64> = w.iter().map(Self::real).collect::<Result<_>>()?;
                     NurbsCurve3::create_rational(&cps, p, &k, &w, false).map_err(nerr)?
                 }
@@ -393,40 +448,33 @@ impl<'a> Reader<'a> {
     fn surface(&self, id: u64, bounds: &[Point3]) -> Result<Surface> {
         let geom = |e: cw_geom::GeomError| bad(format!("surface #{id}: {e}"));
         let recs = self.rec(id)?;
-        if let Some(b) = recs
-            .iter()
-            .find(|r| r.name == "B_SPLINE_SURFACE_WITH_KNOTS")
-        {
-            let (du, dv, grid, mu, mv, ku, kv, weights) = if recs.len() == 1 {
-                (
-                    param(b, 1)?,
-                    param(b, 2)?,
-                    param(b, 3)?,
-                    param(b, 8)?,
-                    param(b, 9)?,
-                    param(b, 10)?,
-                    param(b, 11)?,
-                    None,
-                )
+        if let Some(b) = recs.iter().find(|r| {
+            matches!(
+                r.name.as_str(),
+                "B_SPLINE_SURFACE_WITH_KNOTS"
+                    | "BEZIER_SURFACE"
+                    | "QUASI_UNIFORM_SURFACE"
+                    | "UNIFORM_SURFACE"
+            )
+        }) {
+            let (base, offset, first) = if recs.len() == 1 {
+                (b, 1, 8)
             } else {
-                let bs = self.by_name(id, "B_SPLINE_SURFACE")?;
-                let w = self
-                    .ex
-                    .record(id, "RATIONAL_B_SPLINE_SURFACE")
-                    .and_then(|r| r.params.first());
-                (
-                    param(bs, 0)?,
-                    param(bs, 1)?,
-                    param(bs, 2)?,
-                    param(b, 0)?,
-                    param(b, 1)?,
-                    param(b, 2)?,
-                    param(b, 3)?,
-                    w,
-                )
+                (self.by_name(id, "B_SPLINE_SURFACE")?, 0, 0)
             };
-            let du = du.as_i64().ok_or_else(|| bad("degree"))? as usize;
-            let dv = dv.as_i64().ok_or_else(|| bad("degree"))? as usize;
+            let degree = |i| {
+                param(base, i)?
+                    .as_i64()
+                    .and_then(|v| usize::try_from(v).ok())
+                    .ok_or_else(|| bad("surface degree"))
+            };
+            let (du, dv) = (degree(offset)?, degree(offset + 1)?);
+            let grid = param(base, offset + 2)?;
+            let weights = self
+                .ex
+                .record(id, "RATIONAL_B_SPLINE_SURFACE")
+                .map(|r| param(r, 0))
+                .transpose()?;
             let rows = grid.as_list().ok_or_else(|| bad("control grid"))?;
             let mut pts = Vec::new();
             let mut cv = 0;
@@ -441,8 +489,8 @@ impl<'a> Reader<'a> {
                 }
             }
             let cu = rows.len();
-            let ku = Self::knots(mu, ku, cu, du)?;
-            let kv = Self::knots(mv, kv, cv, dv)?;
+            let ku = Self::spline_axis(b, first, 0, cu, du)?;
+            let kv = Self::spline_axis(b, first, 1, cv, dv)?;
             let mut w = Vec::new();
             if let Some(grid) = weights {
                 let rows = grid
@@ -1632,7 +1680,10 @@ const VALIDATION_ITEMS: [(&str, &str, &str, ValidationSlot); 12] = [
 ];
 
 /// Curve entities a geometric validation property may measure.
-const VALIDATION_CURVES: [&str; 13] = [
+const VALIDATION_CURVES: [&str; 16] = [
+    "BEZIER_CURVE",
+    "UNIFORM_CURVE",
+    "QUASI_UNIFORM_CURVE",
     "CURVE",
     "GEOMETRIC_CURVE_SET",
     "EDGE_BASED_WIREFRAME_MODEL",
@@ -3838,6 +3889,42 @@ ENDSEC;END-ISO-10303-21;";
         assert!(start.y > 0.9999 && end.x > 0.9999 && mid.x > 0.7 && mid.y > 0.7);
         let [a, _, b] = ends(15);
         assert_eq!((a.x, b.x), (6., 3.));
+    }
+
+    #[test]
+    fn implicit_splines_keep_their_weights_and_distinct_knot_families() {
+        use cw_math::Point2;
+        let data=br"ISO-10303-21;HEADER;FILE_SCHEMA(('AP242'));ENDSEC;DATA;
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=CARTESIAN_POINT('',(1.,2.,0.));
+#3=CARTESIAN_POINT('',(2.,0.,0.));
+#4=CARTESIAN_POINT('',(3.,0.,0.));
+#5=BEZIER_CURVE('',2,(#1,#2,#3),.UNSPECIFIED.,.F.,.F.);
+#6=QUASI_UNIFORM_CURVE('',2,(#1,#2,#3,#4),.UNSPECIFIED.,.F.,.F.);
+#7=UNIFORM_CURVE('',2,(#1,#2,#3,#4),.UNSPECIFIED.,.F.,.F.);
+#8=(BEZIER_CURVE()BOUNDED_CURVE()B_SPLINE_CURVE(2,(#1,#2,#3),.UNSPECIFIED.,.F.,.F.)CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE((1.,0.5,1.))REPRESENTATION_ITEM(''));
+#9=BEZIER_SURFACE('',1,1,((#1,#2),(#3,#4)),.UNSPECIFIED.,.F.,.F.,.F.);
+#10=BEZIER_CURVE('',1,(#1,#2,#3),.UNSPECIFIED.,.F.,.F.);
+ENDSEC;END-ISO-10303-21;";
+        let ex = super::super::p21::parse(data).unwrap();
+        let rd = Reader {
+            ex: &ex,
+            scale: 1.,
+            angle: 1.,
+        };
+        let at = |i, u| rd.free_curve(i).unwrap().evaluate(u, 0).unwrap().point;
+        assert_eq!(at(5, 0.5), Point3::new(1., 1., 0.));
+        assert!((at(8, 0.5).y - 2. / 3.).abs() < 1e-10);
+        assert_eq!(at(6, 0.), rd.point(1).unwrap());
+        assert_eq!(at(6, 2.), rd.point(4).unwrap());
+        assert_eq!(at(7, 2.), Point3::new(0.5, 1., 0.));
+        assert_eq!(at(7, 4.), Point3::new(2.5, 0., 0.));
+        let patch = rd.surface(9, &[]).unwrap();
+        assert_eq!(
+            patch.point_at(Point2::new(0.5, 0.5)).unwrap(),
+            Point3::new(1.5, 0.5, 0.)
+        );
+        assert!(rd.curve(10).is_err());
     }
 
     #[test]
