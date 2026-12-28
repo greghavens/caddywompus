@@ -2225,6 +2225,80 @@ impl crate::state::State {
         }
     }
 
+    // Match by component-local slot, exactly as solid_body_keys does. Imported
+    // components already have a separate fixed layer and must not be baked twice.
+    pub(crate) fn freeze_solids(
+        &mut self,
+        records: &[crate::state::BodyRecord],
+        changed: &std::collections::BTreeSet<(u64, u32)>,
+    ) {
+        let built = self.built_solids();
+        let mut history = BTreeMap::<u64, Vec<_>>::new();
+        for r in records {
+            history
+                .entry(r.component)
+                .or_default()
+                .push((r.source, r.ordinal));
+        }
+        let mut frozen = BTreeMap::new();
+        let mut forms = BTreeMap::new();
+        for (component, keys) in history {
+            let geometry = built
+                .bodies
+                .iter()
+                .zip(built.owners.iter())
+                .filter(|(_, owner)| **owner == component)
+                .map(|(b, _)| b);
+            for (key, body) in keys.into_iter().zip(geometry) {
+                frozen.insert(key, body.clone());
+                if changed.contains(&key) {
+                    continue;
+                }
+                let cage = match self.feature_geometry.get(&key.0) {
+                    Some(FeatureGeometry::Form(stored)) => stored.get(key.1 as usize),
+                    _ => self.frozen_forms.get(&key),
+                };
+                if let Some(net) = cage {
+                    forms.insert(key, net.clone());
+                }
+            }
+        }
+        self.frozen = frozen;
+        self.frozen_forms = forms;
+    }
+
+    pub(crate) fn frozen_solids(&self) -> BTreeMap<u64, Vec<BRepBody>> {
+        let mut result = BTreeMap::<u64, Vec<_>>::new();
+        let mut append = |key, owner| {
+            if let Some(shape) = self.frozen.get(&key)
+                && self.component_live(owner)
+            {
+                result.entry(owner).or_default().push(shape.clone());
+            }
+        };
+        if self.parametric() {
+            for e in self
+                .entries
+                .iter()
+                .take(self.marker)
+                .filter(|e| !e.suppressed)
+            {
+                if let Some(records) = self.held_owners.get(&e.index) {
+                    for (i, (owner, _)) in records.iter().enumerate() {
+                        if let Ok(n) = u32::try_from(i) {
+                            append((e.index, n), *owner);
+                        }
+                    }
+                }
+            }
+        } else {
+            for d in &self.direct_bodies {
+                append((d.source, d.ordinal), d.component);
+            }
+        }
+        result
+    }
+
     pub(crate) fn built_solids(&self) -> BuiltSolids {
         let key = (self.uid, self.revision);
         if let Some(found) = BODIES.with(|cache| {
@@ -2296,6 +2370,12 @@ impl crate::state::State {
             .copied()
             .filter(|c| state.component_live(*c))
             .collect();
+        let mut frozen = self.frozen_solids();
+        for c in frozen.keys() {
+            if !components.contains(c) {
+                components.push(*c)
+            }
+        }
         for (c, _) in &live {
             if !components.contains(c) {
                 components.push(*c);
@@ -2310,11 +2390,14 @@ impl crate::state::State {
                 .filter(|(owner, _)| *owner == c)
                 .map(|(_, f)| f.clone())
                 .collect();
-            let base = state
-                .derived_solids
-                .get(&c)
-                .map(|s| s.build())
-                .unwrap_or_default();
+            let mut base = frozen.remove(&c).unwrap_or_default();
+            base.extend(
+                state
+                    .derived_solids
+                    .get(&c)
+                    .map(|s| s.build())
+                    .unwrap_or_default(),
+            );
             for b in build_bodies(
                 base,
                 &features,

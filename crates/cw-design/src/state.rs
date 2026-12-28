@@ -284,6 +284,10 @@ pub(crate) struct State {
     /// The bodies of a direct design, in creation order: one per body-adding direct
     /// feature, and the bodies a deleted history left behind.
     pub direct_bodies: Vec<DirectBody>,
+    /// Shapes detached from the timeline, keyed by their live body handles.
+    pub frozen: BTreeMap<(u64, u32), cw_brep::BRepBody>,
+    /// Control nets whose solids have not been modified downstream.
+    pub frozen_forms: BTreeMap<(u64, u32), crate::forms::FormBodyData>,
     /// The owning component and size of each body a base feature holds, by entry index.
     pub held_owners: HashMap<u64, Vec<(u64, Option<BodyExtent>)>>,
     /// Body light bulbs that are off or were set, by (source, ordinal); a body without
@@ -504,6 +508,8 @@ impl State {
             direct_features: Vec::new(),
             baked_bodies: 0,
             direct_bodies: Vec::new(),
+            frozen: BTreeMap::new(),
+            frozen_forms: BTreeMap::new(),
             held_owners: HashMap::new(),
             body_bulbs: BTreeMap::new(),
             held_bodies: HashMap::new(),
@@ -809,17 +815,17 @@ impl State {
     }
 
     pub(crate) fn history_bodies_before(&self, limit: usize) -> Vec<BodyRecord> {
-        self.body_replay(limit, None).0
+        self.body_replay(limit, |_| false).0
     }
 
     pub(crate) fn modified_bodies(&self, feature: u64) -> std::collections::BTreeSet<(u64, u32)> {
-        self.body_replay(self.marker, Some(feature)).1
+        self.body_replay(self.marker, |id| id == feature).1
     }
 
     fn body_replay(
         &self,
         limit: usize,
-        feature: Option<u64>,
+        track: impl Fn(u64) -> bool,
     ) -> (Vec<BodyRecord>, std::collections::BTreeSet<(u64, u32)>) {
         use crate::geometry::{BodyChange, FeatureGeometry as G};
         let mut touched = std::collections::BTreeSet::new();
@@ -893,7 +899,7 @@ impl State {
                                     out.remove(pos);
                                 }
                             }
-                            BodyChange::Modify(slot) if feature == Some(e.index) => {
+                            BodyChange::Modify(slot) if track(e.index) => {
                                 if let Some(pos) = position(slot) {
                                     touched.insert((out[pos].source, out[pos].ordinal));
                                 }
@@ -1075,6 +1081,10 @@ impl State {
                 };
                 suppressed.clone_from(elements);
             }
+            Op::SetDirectForms {
+                component,
+                contents,
+            } => self.apply_direct_forms(*component, contents)?,
             Op::ChangeForm { entry, contents } => {
                 let Some(crate::geometry::FeatureGeometry::Form(records)) =
                     self.feature_geometry.get_mut(entry)
@@ -1751,15 +1761,10 @@ impl State {
                 // The timeline and all history are deleted; the bodies the history
                 // produced stay as direct bodies, occurrences keep their current
                 // placement.
-                let bodies: u32 = self
-                    .entries
-                    .iter()
-                    .enumerate()
-                    .filter(|(pos, e)| *pos < self.marker && !e.suppressed)
-                    .filter_map(|(_, e)| self.results.get(&e.index).map(|r| r.bodies))
-                    .sum();
-                self.baked_bodies += bodies;
-                for b in self.history_bodies() {
+                let (records, changed) = self.body_replay(self.marker, |_| true);
+                self.freeze_solids(&records, &changed);
+                self.baked_bodies = u32::try_from(records.len()).unwrap_or(u32::MAX);
+                for b in records {
                     self.direct_bodies.push(DirectBody {
                         source: b.source,
                         ordinal: b.ordinal,
@@ -1874,6 +1879,21 @@ impl State {
                             bulbs.insert((entry, k), *on);
                         }
                     }
+                    let mut frozen = BTreeMap::new();
+                    let mut forms = BTreeMap::new();
+                    for (ordinal, body) in old.iter().enumerate() {
+                        let slot = u32::try_from(ordinal)
+                            .map_err(|_| DesignError::bad_call("too many direct bodies"))?;
+                        let key = (body.source, body.ordinal);
+                        if let Some(shape) = self.frozen.remove(&key) {
+                            frozen.insert((entry, slot), shape);
+                        }
+                        if let Some(net) = self.frozen_forms.remove(&key) {
+                            forms.insert((entry, slot), net);
+                        }
+                    }
+                    self.frozen = frozen;
+                    self.frozen_forms = forms;
                     self.body_bulbs = bulbs;
                     self.held_owners
                         .insert(entry, old.iter().map(|b| (b.component, b.extent)).collect());
@@ -2229,6 +2249,10 @@ impl State {
             .retain(|d| d.supplier != index && d.consumer != index);
         self.results.remove(&index);
         self.held_bodies.remove(&index);
+        if self.held_owners.remove(&index).is_some() {
+            self.frozen.retain(|(id, _), _| *id != index);
+            self.frozen_forms.retain(|(id, _), _| *id != index);
+        }
         self.edited.remove(&Node::Entry(index));
         events.push(DesignEvent::EntryDeleted {
             entry: self.entry_key(index),

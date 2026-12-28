@@ -5,7 +5,7 @@ use crate::design::Design;
 use crate::error::{DesignError, DesignResult, api};
 use crate::geometry::FeatureGeometry;
 use crate::journal::Op;
-use crate::types::EntryKey;
+use crate::types::{ComponentKey, EntryKey};
 use cw_features::FeatureClass;
 use cw_tspline::{BodiesOwner, FormFeatureHandle, TsplineBodies};
 use serde::{Deserialize, Serialize};
@@ -20,13 +20,20 @@ pub struct FormBodyData {
 }
 
 pub(crate) fn load_form(id: u64, stored: &[FormBodyData]) -> DesignResult<TsplineBodies> {
-    let handle = FormFeatureHandle::new(
-        u32::try_from(id).map_err(|_| DesignError::bad_call("form index out of range"))?,
-    );
-    let mut collection = TsplineBodies::new(
-        cw_tspline::Design::new(false),
-        BodiesOwner::FormFeature(handle),
-    );
+    load_collection(Some(id), stored)
+}
+fn load_collection(id: Option<u64>, stored: &[FormBodyData]) -> DesignResult<TsplineBodies> {
+    let mut collection = if let Some(id) = id {
+        let handle = FormFeatureHandle::new(
+            u32::try_from(id).map_err(|_| DesignError::bad_call("form index out of range"))?,
+        );
+        TsplineBodies::new(
+            cw_tspline::Design::new(false),
+            BodiesOwner::FormFeature(handle),
+        )
+    } else {
+        TsplineBodies::new(cw_tspline::Design::new(true), BodiesOwner::Component)
+    };
     for record in stored {
         collection
             .add_by_tsm_description(Some(&record.text))
@@ -68,7 +75,112 @@ fn prepare(id: u64, collection: &TsplineBodies) -> DesignResult<Vec<FormBodyData
     Ok(stored)
 }
 
+impl crate::state::State {
+    fn direct_nets(&self, c: u64) -> Vec<FormBodyData> {
+        self.direct_bodies
+            .iter()
+            .filter(|b| b.component == c)
+            .filter_map(|b| self.frozen_forms.get(&(b.source, b.ordinal)).cloned())
+            .collect()
+    }
+    pub(crate) fn apply_direct_forms(
+        &mut self,
+        c: u64,
+        stored: &[FormBodyData],
+    ) -> DesignResult<()> {
+        if self.parametric() || !self.component_live(c) {
+            return Err(DesignError::bad_call("expected a direct component"));
+        }
+        let nets = load_collection(None, stored)?;
+        let mut shapes = nets
+            .bodies()
+            .iter()
+            .map(|b| {
+                b.cage()
+                    .limit_brep()
+                    .map_err(|e| DesignError::bad_call(e.message()))
+            })
+            .collect::<DesignResult<Vec<_>>>()?
+            .into_iter()
+            .zip(stored);
+        self.direct_bodies.retain(|r| {
+            let key = (r.source, r.ordinal);
+            if r.component != c || !self.frozen_forms.contains_key(&key) {
+                return true;
+            }
+            if let Some((solid, definition)) = shapes.next() {
+                self.frozen.insert(key, solid);
+                self.frozen_forms.insert(key, definition.clone());
+                true
+            } else {
+                self.baked_bodies = self.baked_bodies.saturating_sub(1);
+                self.frozen.remove(&key);
+                self.frozen_forms.remove(&key);
+                self.body_bulbs.remove(&key);
+                false
+            }
+        });
+        for (solid, definition) in shapes {
+            let source = self.alloc();
+            self.frozen.insert((source, 0), solid);
+            self.frozen_forms.insert((source, 0), definition.clone());
+            self.direct_bodies.push(crate::state::DirectBody {
+                source,
+                ordinal: 0,
+                component: c,
+                extent: None,
+            });
+            self.baked_bodies += 1;
+        }
+        Ok(())
+    }
+}
 impl Design {
+    /// Direct control cages belonging to a component. The collection is read-only in history mode.
+    ///
+    /// # Errors
+    /// Unknown component or unreadable control net.
+    pub fn component_forms(&self, component: ComponentKey) -> DesignResult<TsplineBodies> {
+        api(|| {
+            let c = self.component_index(component)?;
+            if self.state.parametric() {
+                return Ok(TsplineBodies::new(
+                    cw_tspline::Design::new(false),
+                    BodiesOwner::Component,
+                ));
+            }
+            load_collection(None, &self.state.direct_nets(c))
+        })
+    }
+    /// Replace the direct component control nets in one undoable change.
+    ///
+    /// # Errors
+    /// Unknown component, parametric design or invalid control net.
+    pub fn update_component_forms(
+        &mut self,
+        component: ComponentKey,
+        forms: &TsplineBodies,
+    ) -> DesignResult<bool> {
+        api(|| {
+            let c = self.component_index(component)?;
+            if self.state.parametric() {
+                return Err(DesignError::bad_call("expected a direct design"));
+            }
+            let contents = prepare(0, forms)?;
+            if self.state.direct_nets(c) != contents {
+                self.commit(
+                    "edit form",
+                    true,
+                    vec![Op::SetDirectForms {
+                        component: c,
+                        contents,
+                    }],
+                )?;
+            }
+            Ok(true)
+        })
+    }
+
     /// Place a form at the timeline marker. The collection may be empty when
     /// entering the editor for the first time.
     ///
@@ -195,6 +307,25 @@ mod tests {
             "Housing"
         );
         check(&restored, before + 3.);
+        use crate::types::DesignType;
+        d.set_design_type(DesignType::Direct)?;
+        check(&d, before + 3.);
+        let mut nets = d.component_forms(root)?;
+        assert_eq!(nets.count(), 1);
+        let keys = d.component_bodies(root)?;
+        assert!(nets.bodies_mut()[0].transform(&matrix).0);
+        d.update_component_forms(root, &nets)?;
+        check(&d, before + 6.);
+        assert_eq!(d.component_bodies(root)?, keys);
+        d.undo()?;
+        check(&d, before + 3.);
+        d.redo()?;
+        d.set_design_type(DesignType::Parametric)?;
+        check(&d, before + 6.);
+        assert_eq!(d.component_bodies(root)?.len(), 1);
+        let reopened = crate::document::import_f3d_bytes(&crate::document::export_f3d_bytes(&d)?)?;
+        check(&reopened, before + 6.);
+
         Ok(())
     }
 }

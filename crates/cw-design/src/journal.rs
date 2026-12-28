@@ -450,6 +450,13 @@ pub enum Op {
         /// New cage definitions in collection order.
         contents: Vec<crate::forms::FormBodyData>,
     },
+    /// Replace the editable direct control nets of one component.
+    SetDirectForms {
+        /// Owner component identity.
+        component: u64,
+        /// Stored cages in component order.
+        contents: Vec<crate::forms::FormBodyData>,
+    },
 }
 
 /// Serializes an `f32` as its bit pattern.
