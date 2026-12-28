@@ -186,22 +186,25 @@ pub fn editor_scale_list(d: &Drawing, id: ViewId) -> DrawingResult<Vec<EditorSca
         });
     }
     for (i, (name, value)) in named.into_iter().enumerate() {
-        list.push(EditorScale {
-            name,
-            value,
-            id: u16::try_from(i).ok(),
-        });
+        if Drawing::listed_scale_name(&name) {
+            list.push(EditorScale {
+                name,
+                value,
+                id: u16::try_from(i).ok(),
+            });
+        }
     }
     Ok(list)
 }
 
 /// The scale list of the base view command, which has no parent: the drawing's named
-/// scales ([`Drawing::view_scales`]) in order.
+/// scales ([`Drawing::view_scales`]) in order, an external reference's left out.
 #[must_use]
 pub fn placement_scale_list(d: &Drawing) -> Vec<EditorScale> {
     d.view_scales()
         .into_iter()
         .enumerate()
+        .filter(|(_, (name, _))| Drawing::listed_scale_name(name))
         .map(|(i, (name, value))| EditorScale {
             name,
             value,
@@ -277,9 +280,11 @@ impl Drawing {
             .collect()
     }
 
-    /// Whether a scale name is one the drawing lists: not one of an external reference's
-    /// scales, whose names end in `_XREF`.
-    fn listed_scale_name(name: &str) -> bool {
+    /// Whether a scale name is one the drawing's scale menus list: not one of an external
+    /// reference's scales, whose names end in `_XREF` (a file may hold some; they keep
+    /// their place in [`view_scales`](Self::view_scales), so stored scale indices hold).
+    #[must_use]
+    pub fn listed_scale_name(name: &str) -> bool {
         !name.ends_with("_XREF")
     }
 
@@ -335,6 +340,15 @@ impl Drawing {
             return Ok(false);
         }
         let named = named.filter(|i| usize::from(*i) < self.view_scales().len());
+        self.or_restored(|d| d.apply_editor_scale(id, value, named))
+    }
+
+    fn apply_editor_scale(
+        &mut self,
+        id: ViewId,
+        value: f64,
+        named: Option<u16>,
+    ) -> DrawingResult<bool> {
         if value >= 0.0 {
             let view = self.view_mut(id)?;
             view.scale = value;
@@ -845,6 +859,25 @@ mod tests {
         ] {
             assert_eq!(explicit(&automatic_scale_text(v, false)), Some(v));
         }
+    }
+
+    #[test]
+    fn an_external_references_scale_held_by_a_file_is_listed_nowhere_but_keeps_its_place() {
+        use crate::enums::DrawingUnitTypes;
+        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        let stock = ISO_TEMPLATE_SCALES.len();
+        // as an older file can hold one
+        d.added_scales.push(("1:3_XREF".to_owned(), 1.0 / 3.0));
+        assert_eq!(d.add_view_scale("0.001150"), u16::try_from(stock + 1).ok());
+        let names = |l: Vec<EditorScale>| l.into_iter().map(|e| (e.name, e.id)).collect::<Vec<_>>();
+        let placement = names(placement_scale_list(&d));
+        assert!(placement.iter().all(|(n, _)| !n.ends_with("_XREF")));
+        // the entry after it keeps its own index
+        assert_eq!(
+            placement.last(),
+            Some(&("0.001150".to_owned(), u16::try_from(stock + 1).ok()))
+        );
+        assert_eq!(d.view_scales().len(), stock + 2);
     }
 
     #[test]
