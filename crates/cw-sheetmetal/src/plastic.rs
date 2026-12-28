@@ -433,6 +433,47 @@ pub struct PlasticRules {
 }
 
 impl PlasticRules {
+    /// Reopen an embedded collection under the current document name.
+    ///
+    /// # Errors
+    /// Damaged definitions or a profile preference in a design.
+    pub fn restore_design(name: &str, text: &str) -> Result<Self, SheetMetalError> {
+        let Some((rules, None)) = parse_library(text) else {
+            return Err(SheetMetalError::Storage(
+                "invalid plastic rule record".into(),
+            ));
+        };
+        let set = Self::design(name);
+        set.shared.borrow_mut().rules = rules;
+        Ok(set)
+    }
+    /// Serialize just the document definitions. Live bindings are rebuilt from component ids.
+    ///
+    /// # Errors
+    /// A library or a text field containing a record separator.
+    pub fn design_record(&self) -> Result<String, SheetMetalError> {
+        let book = self.shared.borrow();
+        if book.mode != PlasticCollectionMode::Design
+            || book.rules.iter().any(|item| {
+                let rule = item.borrow();
+                rule.name.contains(['\r', '\n'])
+                    || rule.material.as_ref().is_some_and(|m| {
+                        m.name.contains(['\r', '\n']) || m.id.contains(['\r', '\n', '\t'])
+                    })
+            })
+        {
+            return Err(SheetMetalError::Storage(
+                "invalid plastic rule definition".into(),
+            ));
+        }
+        Ok(library_text(&book))
+    }
+    /// Whether both handles belong to the same local store.
+    #[must_use]
+    pub fn same_collection(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.shared, &other.shared)
+    }
+
     /// An empty design collection of the design named `design_name`.
     #[must_use]
     pub fn design(design_name: &str) -> Self {
@@ -558,6 +599,17 @@ pub struct PlasticRule {
 }
 
 impl PlasticRule {
+    /// Compare by definition, independent of the displayed name.
+    #[must_use]
+    pub fn same_rule(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.data, &other.data)
+    }
+    /// Deleted handles cannot be reassigned.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        !self.data.borrow().deleted
+    }
+
     /// The member boundary: a deleted rule fails first; after a member that succeeds, a
     /// library kept in a profile file is written back when it changed.
     fn api<R>(

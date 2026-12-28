@@ -57,6 +57,9 @@ pub(crate) struct AssetStore {
     pub rule_ids: Vec<u64>,
     /// Plastic rules of components.
     pub plastic: BTreeMap<u64, String>,
+    pub plastic_ids: Vec<u64>,
+    pub plastic_rules: Option<String>,
+    pub plastic_assignments: BTreeMap<u64, u64>,
     pub patterns: BTreeMap<u64, SheetPattern>,
     /// The materials registered in the design, in registration order.
     pub materials: Vec<String>,
@@ -83,6 +86,14 @@ pub enum AssetOp {
         record: String,
         renamed: Option<(String, String)>,
     },
+    /// Stored plastic definitions and an optional change to a bound label.
+    PlasticRules {
+        serials: Vec<u64>,
+        record: String,
+        renamed: Option<(u64, String)>,
+    },
+    /// Link a specific document definition to an owner, even if names coincide.
+    PlasticAssignment(u64, u64, String),
 }
 
 impl State {
@@ -159,7 +170,27 @@ impl State {
                     self.assets.patterns.remove(c);
                 }
             }
+            AssetOp::PlasticRules {
+                serials,
+                record,
+                renamed,
+            } => {
+                self.assets.plastic_rules = Some(record.clone());
+                self.assets.plastic_ids.clone_from(serials);
+                if let Some((serial, new)) = renamed {
+                    for (&component, bound) in &self.assets.plastic_assignments {
+                        if bound == serial {
+                            self.assets.plastic.insert(component, new.clone());
+                        }
+                    }
+                }
+            }
+            AssetOp::PlasticAssignment(c, id, name) => {
+                self.assets.plastic_assignments.insert(*c, *id);
+                self.assets.plastic.insert(*c, name.clone());
+            }
             AssetOp::PlasticRule(c, r) => {
+                self.assets.plastic_assignments.remove(c);
                 self.assets.plastic.insert(*c, r.clone());
             }
         }
@@ -424,6 +455,12 @@ impl Design {
             let c = self.component_index(component)?;
             if rule.is_empty() {
                 return Err(DesignError::bad_call("the rule is not valid"));
+            }
+            if self.state.assets.plastic_rules.is_some()
+                && let Some((id, _)) = self.plastic_rules()?.find(rule)
+            {
+                self.assign_plastic_rule(component, id)?;
+                return Ok(true);
             }
             self.commit(
                 "plastic rule",

@@ -34,6 +34,7 @@ pub mod journal;
 pub mod matrix;
 pub mod occurrences;
 pub(crate) mod params;
+pub mod plastic_rules;
 pub mod plastics;
 pub mod preferences;
 pub mod properties;
