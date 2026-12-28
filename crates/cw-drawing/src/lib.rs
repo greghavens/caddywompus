@@ -62,6 +62,7 @@ pub mod projection;
 pub mod render;
 pub mod serde_util;
 pub mod settings;
+pub mod shade;
 pub mod sketch;
 pub mod stl_sort;
 pub mod structuring_element;
