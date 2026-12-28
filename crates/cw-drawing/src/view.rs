@@ -1715,6 +1715,50 @@ impl Drawing {
     /// Recomputes a view's curves from the design, then its dependants (children that
     /// inherit, automatic center marks).
     pub(crate) fn regenerate_view(&mut self, id: ViewId) -> DrawingResult<()> {
+        // Break windows are kept as shares of the view's extent along its break axis, so a
+        // redraw at another scale or position cuts the same parts of the view.
+        let shares = {
+            let v = self.view(id)?;
+            match v.extent_mm() {
+                Some((lo, hi)) if !v.breaks.is_empty() => {
+                    let horizontal = v.breaks_horizontal();
+                    let (a, b) = if horizontal {
+                        (lo.x, hi.x)
+                    } else {
+                        (lo.y, hi.y)
+                    };
+                    (b > a).then(|| {
+                        (
+                            horizontal,
+                            v.breaks
+                                .iter()
+                                .map(|(s, e)| ((s - a) / (b - a), (e - a) / (b - a)))
+                                .collect::<Vec<_>>(),
+                        )
+                    })
+                }
+                _ => None,
+            }
+        };
+        self.regenerate_view_geometry(id)?;
+        if let Some((horizontal, shares)) = shares {
+            let v = self.view_mut(id)?;
+            if let Some((lo, hi)) = v.extent_mm() {
+                let (a, b) = if horizontal {
+                    (lo.x, hi.x)
+                } else {
+                    (lo.y, hi.y)
+                };
+                v.breaks = shares
+                    .into_iter()
+                    .map(|(s, e)| (a + s * (b - a), a + e * (b - a)))
+                    .collect();
+            }
+        }
+        Ok(())
+    }
+
+    fn regenerate_view_geometry(&mut self, id: ViewId) -> DrawingResult<()> {
         let view = self.view(id)?.clone();
         let sheet = self.view_sheet(id)?;
         let (paper, size, orientation) = {
