@@ -345,6 +345,9 @@ impl Product {
                 d.rebind_model_reference(model.clone());
             }
         }
+        // binding can restore views' shaded images without a new revision, so the sheet
+        // picture is drawn again
+        self.paper.redraw();
     }
     pub(super) fn source_saved_as(&mut self, key: &ModelSourceKey, name: &str) {
         self.drawing.set_model_source(key, name);
