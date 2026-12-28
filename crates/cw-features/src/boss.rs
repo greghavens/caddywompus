@@ -300,7 +300,10 @@ impl BossFeatureInput {
         for (id, center, dir, outer, inner, run, tip) in tapers {
             taper(&mut results[id], center, dir, outer, inner, run, tip)?;
         }
-        if results.iter().any(|shape| !shape.validate().is_empty()) {
+        if features
+            .iter()
+            .any(|part| !results[part.participant].validate().is_empty())
+        {
             return Err(Invalid("boss topology is invalid"));
         }
         participants.swap_with_slice(&mut results);
@@ -357,7 +360,7 @@ impl BossSide {
                     .ok_or(Invalid("missing cylindrical wall"))?;
                 let z = (probe - p).dot(d);
                 if z >= start - EPS && z <= end + EPS {
-                    changes.push((face, Surface::Cone(cone.clone())));
+                    changes.push((face, Surface::Cone(cone)));
                     seen = true;
                 }
             }
