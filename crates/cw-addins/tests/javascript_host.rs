@@ -118,10 +118,10 @@ export function run(context) {
     if (us.getForceUnitString(cw.sim.ForceUnits.NewtonForceUnit)!=="N" || Math.abs(us.convert(25.4,"mm","in")-1)>1e-6) throw Error("simulation unit conversion");
     const sm=sim.simulationModels.item(0);
     const stress=sm.studies.add(cw.sim.StudyTypes.LinearStaticStressStudyType,"Beam");
-    const setup=stress.settings;
-    setup.meshSettings.elementSizeDeterminationType=2;
-    setup.meshSettings.absoluteElementSize=0.5;
-    stress.settings=setup;
+    const meshSetup=stress.settings;
+    meshSetup.meshSettings.elementSizeDeterminationType=2;
+    meshSetup.meshSettings.absoluteElementSize=0.5;
+    stress.settings=meshSetup;
     const fixtures=stress.loadCases.item(0).constraints;
     const input=fixtures.createFixedConstraintInput([extrude.bodies.item(0).faces.item(0)]);
     const fixture=fixtures.add(input);
