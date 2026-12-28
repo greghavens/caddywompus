@@ -44,7 +44,7 @@ impl<'a> Layout<'a> {
         design: &'a Element,
         scope: &'a Element,
         variant: Option<&str>,
-        ports: &HashMap<&str, (&str, &str)>,
+        ports: &HashMap<&str, (String, String)>,
     ) -> Result<(), EcadError> {
         for item in scope
             .child("parts")
@@ -72,7 +72,7 @@ impl<'a> Layout<'a> {
             }
             self.parts.children.push(Node::Element(part));
         }
-        let mut links = HashMap::<&str, HashMap<&str, (&str, &str)>>::new();
+        let mut links = HashMap::<&str, HashMap<&str, (String, String)>>::new();
         for net in sheets(scope)
             .filter_map(|s| s.child("nets"))
             .flat_map(|n| n.children_named("net"))
@@ -81,7 +81,7 @@ impl<'a> Layout<'a> {
             let local = self.qualify(key);
             let (name, class) = ports
                 .get(key)
-                .copied()
+                .map(|(n, c)| (n.as_str(), c.as_str()))
                 .unwrap_or((&local, net.attr("class").unwrap_or("0")));
             let mut segment = Element::new("segment");
             for reference in net.children_named("segment").flat_map(Element::elements) {
@@ -97,7 +97,7 @@ impl<'a> Layout<'a> {
                         if let Some((prev, _)) = links
                             .entry(instance)
                             .or_default()
-                            .insert(port, (name, class))
+                            .insert(port, (name.to_owned(), class.to_owned()))
                         {
                             if prev != name {
                                 return Err(bad(format!(
