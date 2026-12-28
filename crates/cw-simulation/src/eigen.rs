@@ -511,6 +511,25 @@ mod tests {
     }
 
     #[test]
+    fn tension_only_bar_has_no_positive_buckling_factors() {
+        let mesh = box_mesh([6., 1., 1.], [6, 1, 1]);
+        let mut case = StaticCase::default();
+        for (node, p) in mesh.nodes.iter().enumerate() {
+            if p[0] == 0. {
+                for axis in 0..3 {
+                    case.fixed.insert((node, axis), 0.);
+                }
+            }
+        }
+        // More active freedoms than the restarted subspace. A tensile
+        // geometric stiffness cannot drive a positive buckling mode.
+        let stress = vec![vec![[1.0e5, 0., 0., 0., 0., 0.]]; mesh.tets.len()];
+        let result = solve_buckling(&mesh, &[STEEL], &case, &stress, 2).unwrap();
+        assert!(result.load_factors.is_empty());
+        assert!(result.shapes.is_empty());
+    }
+
+    #[test]
     fn buckling_retains_small_positive_modes_under_dominant_tension() {
         let diagonal = [-60.0, -50.0, -40.0, -30.0, -20.0, -10.0, 2.0, 2.0, 0.5, 0.0];
         let apply_b = |x: &[f64]| x.iter().zip(diagonal).map(|(xi, d)| d * xi).collect();
