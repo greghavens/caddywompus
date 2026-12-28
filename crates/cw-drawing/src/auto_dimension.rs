@@ -304,7 +304,13 @@ impl Drawing {
 
     /// Moves a view and everything placed relative to it (its dependent views, dimensions and
     /// center marks) by a paper offset.
-    pub(crate) fn move_view_by(&mut self, view: ViewId, delta: Vector2) -> DrawingResult<()> {
+    ///
+    /// # Errors
+    /// Unknown view or non-finite paper displacement.
+    pub fn move_view_by(&mut self, view: ViewId, delta: Vector2) -> DrawingResult<()> {
+        if !delta.x.is_finite() || !delta.y.is_finite() {
+            return Err(DrawingError::bad_call("invalid view offset"));
+        }
         let sheet = self.view_sheet(view)?;
         let mut ids = vec![view];
         let mut i = 0;

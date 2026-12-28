@@ -1,6 +1,15 @@
 //! Paper-space interaction and rendering, using the same display list as export.
 pub(super) fn available(id: &str) -> bool {
-    measure(id).is_some()
+    trace(id).is_some()
+        || matches!(
+            id,
+            "FusionDrawingViewSketchCommand"
+                | "FusionDrawingViewSketchCloseCommand"
+                | "FusionDrawingSketchCloseCommand"
+                | "FusionDrawingMoveCmd"
+                | "FusionDrawingRevisionTableCommand"
+        )
+        || measure(id).is_some()
         || matches!(
             id,
             "FusionDrawingCreatePartsListCommand"
@@ -171,6 +180,52 @@ fn csv(d: &Drawing, path: &Path) -> AppResult<()> {
     std::fs::write(path, data).map_err(|e| AppError::failed(e.to_string()))
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Trace {
+    Line,
+    Rectangle,
+    Arc,
+    Circle,
+    Ellipse,
+}
+fn trace(id: &str) -> Option<Trace> {
+    Some(match id.strip_prefix("FusionDrawing")? {
+        "LineCommand" => Trace::Line,
+        "RectangleCommand" => Trace::Rectangle,
+        "ArcCommand" => Trace::Arc,
+        "CircleCommand" => Trace::Circle,
+        "EllipseCommand" => Trace::Ellipse,
+        _ => return None,
+    })
+}
+
+impl Trace {
+    fn insert(
+        self,
+        d: &mut Drawing,
+        sheet: SheetId,
+        existing: Option<String>,
+        points: &[Point2],
+    ) -> cw_drawing::error::DrawingResult<String> {
+        let name = if let Some(name) = existing {
+            name
+        } else {
+            d.add_sketch(sheet, "")?
+        };
+        let owner = cw_drawing::sketch::SketchOwner::Sketch(sheet, name.clone());
+        match self {
+            Self::Line => d.add_sketch_lines(&owner, points)?,
+            Self::Rectangle => d.add_sketch_rectangle(&owner, points[0], points[1])?,
+            Self::Circle => {
+                d.add_sketch_circle(&owner, points[0], (points[1] - points[0]).length())?
+            }
+            Self::Arc => d.add_sketch_arc(&owner, points[0], points[1], points[2])?,
+            Self::Ellipse => d.add_sketch_ellipse(&owner, points[0], points[1], points[2])?,
+        }
+        Ok(name)
+    }
+}
+
 #[derive(Default)]
 pub(crate) enum Placement {
     #[default]
@@ -178,6 +233,9 @@ pub(crate) enum Placement {
     Base,
     Projected,
     Text(String),
+    Sketch(Trace, Vec<Point2>),
+    Move(ViewId),
+    Revision(cw_drawing::table::RevisionTableRow),
     Measure(Measurement),
 }
 pub(crate) struct Paper {
@@ -188,6 +246,7 @@ pub(crate) struct Paper {
     orientation: Look,
     scale: f64,
     pick_mm: f64,
+    sketch: Option<String>,
     style: Style,
     cache: Option<(SheetId, u64, SheetPicture)>,
     images: Vec<(std::sync::Arc<Vec<u8>>, egui::TextureHandle)>,
@@ -202,6 +261,7 @@ impl Default for Paper {
             orientation: Look::Front,
             scale: 0.,
             pick_mm: 2.,
+            sketch: None,
             style: Style::VisibleEdges,
             cache: None,
             images: Vec::new(),
@@ -429,9 +489,57 @@ impl Product {
             self.paper.mode = Placement::Select;
             return Ok(());
         }
+        if let Placement::Sketch(kind, points) = &mut self.paper.mode {
+            let target = self.drawing.from_paper(at);
+            let count = if matches!(kind, Trace::Arc | Trace::Ellipse) {
+                3
+            } else {
+                2
+            };
+            if points.len() + 1 < count {
+                points.push(target);
+                return Ok(());
+            }
+            let mut vertices = points.clone();
+            vertices.push(target);
+            let existing = self.paper.sketch.clone();
+            let shape = *kind;
+            let name = self.edit("Drawing sketch", |d| {
+                shape.insert(d, sheet, existing, &vertices)
+            })?;
+            self.paper.sketch = Some(name);
+            self.paper.mode = if shape == Trace::Line {
+                Placement::Sketch(shape, vec![target])
+            } else {
+                Placement::Select
+            };
+            return Ok(());
+        }
         let state = &self.paper;
         let created = match &state.mode {
-            Placement::Measure(_) => unreachable!(),
+            Placement::Measure(_) | Placement::Sketch(..) => unreachable!(),
+            Placement::Move(view) => {
+                let id = *view;
+                let delta = at - self.drawing.view(id)?.center_mm();
+                self.edit("Move view", |d| d.move_view_by(id, delta))?;
+                id
+            }
+            Placement::Revision(row) => {
+                let row = row.clone();
+                self.edit("Revision history", |d| {
+                    if let Some(id) = d.revision_table(sheet)? {
+                        d.add_revision(id, Some(&row))?;
+                    } else {
+                        let mut input = d.create_revision_table_input();
+                        input.set_placement_point(point)?;
+                        input.set_revision_table_rows(&[Some(row)])?;
+                        d.add_revision_table(sheet, Some(&input))?;
+                    }
+                    Ok(())
+                })?;
+                self.paper.mode = Placement::Select;
+                return Ok(());
+            }
             Placement::Select => {
                 let views = self.drawing.sheet(sheet)?.content().views();
                 self.paper.selected = views
@@ -593,6 +701,39 @@ impl Product {
             Placement::Measure(measuring) => {
                 ui.label(measuring.prompt());
             }
+            Placement::Sketch(kind, points) => {
+                let next = match (kind, points.len()) {
+                    (Trace::Line, _) => "Next point",
+                    (Trace::Rectangle, 0) => "First corner",
+                    (Trace::Rectangle, _) => "Opposite corner",
+                    (Trace::Circle | Trace::Ellipse, 0) => "Center",
+                    (Trace::Circle, _) => "Radius point",
+                    (Trace::Ellipse, 1) => "Major axis point",
+                    (Trace::Ellipse, _) => "Minor axis point",
+                    (_, 0) => "Start point",
+                    (_, 1) => "Point on arc",
+                    _ => "End point",
+                };
+                ui.label(next);
+            }
+            Placement::Move(_) => {
+                ui.label("Place the view center.");
+            }
+            Placement::Revision(row) => {
+                ui.horizontal_wrapped(|ui| {
+                    for (name, field) in [
+                        ("Revision", &mut row.rev),
+                        ("Zone", &mut row.zone),
+                        ("Sheet", &mut row.sht),
+                        ("Description", &mut row.description),
+                        ("Date", &mut row.date),
+                        ("Approved", &mut row.approved),
+                    ] {
+                        ui.label(name);
+                        ui.add(egui::TextEdit::singleline(field).desired_width(102.));
+                    }
+                });
+            }
             Placement::Select => {}
         }
         if self
@@ -665,6 +806,21 @@ impl Product {
                         egui::Stroke::new(2., ui.visuals().selection.stroke.color),
                     ));
                 }
+            }
+        }
+        if let Placement::Sketch(_, points) = &state.mode {
+            let mut trace: Vec<_> = points
+                .iter()
+                .map(|&p| map.screen(self.drawing.to_paper(p)))
+                .collect();
+            if let Some(cursor) = response.hover_pos() {
+                trace.push(cursor);
+            }
+            if trace.len() > 1 {
+                painter.add(egui::Shape::line(
+                    trace,
+                    egui::Stroke::new(1., ui.visuals().selection.stroke.color),
+                ));
             }
         }
         if response.clicked()
@@ -806,6 +962,24 @@ impl Product {
                 self.paper.zoom = 1.;
                 self.paper.pan = Vec2::ZERO;
             }
+            _ if trace(id).is_some() => self.paper.mode = Placement::Sketch(trace(id)?, Vec::new()),
+            "FusionDrawingViewSketchCommand" => {
+                self.paper.sketch = None;
+                self.paper.mode = Placement::Sketch(Trace::Line, Vec::new());
+            }
+            "FusionDrawingViewSketchCloseCommand" | "FusionDrawingSketchCloseCommand" => {
+                self.paper.sketch = None;
+                self.paper.mode = Placement::Select;
+            }
+            "FusionDrawingRevisionTableCommand" => {
+                self.paper.mode = Placement::Revision(cw_drawing::table::RevisionTableRow::create())
+            }
+            "FusionDrawingMoveCmd" => {
+                let Some(id) = self.paper.selected else {
+                    return Some(Err(AppError::bad_call("select a drawing view first")));
+                };
+                self.paper.mode = Placement::Move(id);
+            }
             "FusionDrawingViewBaseCommand" => self.paper.mode = Placement::Base,
             "FusionDrawingViewProjectCommand" => {
                 if self.paper.selected.is_none() {
@@ -905,6 +1079,37 @@ mod tests {
         let sheet = p.drawing.active_sheet();
         assert!(p.paper.cache.is_some());
         let before = p.drawing.view_count(sheet).unwrap();
+        for (shape, count) in [
+            ("Rectangle", 2),
+            ("Circle", 2),
+            ("Line", 2),
+            ("Arc", 3),
+            ("Ellipse", 3),
+        ] {
+            p.command(&format!("FusionDrawing{shape}Command"))
+                .unwrap()
+                .unwrap();
+            for q in [
+                Point2::new(10., 15.),
+                Point2::new(25., 32.),
+                Point2::new(35., 24.),
+            ]
+            .into_iter()
+            .take(count)
+            {
+                p.place(q).unwrap();
+            }
+        }
+        assert_eq!(p.drawing.sketch_count(sheet).unwrap(), 1);
+        assert_eq!(p.drawing.sketches(sheet).unwrap()[0].entities().len(), 5);
+        p.command("FusionDrawingViewSketchCloseCommand")
+            .unwrap()
+            .unwrap();
+        p.command("FusionDrawingRevisionTableCommand")
+            .unwrap()
+            .unwrap();
+        p.place(Point2::new(340., 256.)).unwrap();
+        assert!(p.drawing.revision_table(sheet).unwrap().is_some());
         let view = p.drawing.view_item(sheet, 0).unwrap().unwrap();
         let edge = p
             .drawing
@@ -922,6 +1127,12 @@ mod tests {
         p.place(mid).unwrap();
         p.place(Point2::new(mid.x, mid.y + 15.)).unwrap();
         assert_eq!(p.drawing.dimension_count(sheet).unwrap(), n + 1);
+        let center = p.drawing.view(view).unwrap().center_mm();
+        p.paper.selected = Some(view);
+        p.command("FusionDrawingMoveCmd").unwrap().unwrap();
+        let dest = Point2::new(center.x + 10., center.y + 10.);
+        p.place(dest).unwrap();
+        assert_eq!(p.drawing.view(view).unwrap().center_mm(), dest);
         p.command("FusionDrawingViewBaseCommand").unwrap().unwrap();
         p.place(Point2::new(90., 85.)).unwrap();
         p.command("FusionDrawingViewProjectCommand")
