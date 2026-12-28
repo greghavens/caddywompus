@@ -293,13 +293,17 @@ impl Application {
         id
     }
 
-    /// Activates the workspace the active document uses.
+    /// Activates the workspace the active document uses, and binds reopened drawings to
+    /// open designs back at the revision they show.
     pub fn sync_workspace(&mut self) {
         let ws = self
             .documents
             .active()
             .map_or_else(|| DEFAULT_WORKSPACE.to_owned(), |d| d.workspace.clone());
         let _ = self.layout.activate_workspace(&ws, &|_| true);
+        // a reopened drawing whose design is now back at the revision it shows is bound to
+        // it, whichever document became active
+        self.bind_open_sources();
     }
 
     /// Switches the active document's workspace.
