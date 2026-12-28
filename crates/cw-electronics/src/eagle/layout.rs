@@ -1,5 +1,6 @@
 //! Physical component and pin mapping when starting a board from a schematic.
 mod hierarchy;
+mod update;
 use super::{
     DrawingKind, EagleFile,
     number::{mm_text_to_units, units_to_mm_text},
