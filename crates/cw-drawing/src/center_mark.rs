@@ -68,7 +68,12 @@ fn mark_circle(geometry: &ViewGeometry) -> Option<(Point2, f64)> {
     }?;
     let radius = geometry
         .radius()
-        .or_else(|| geometry.start_point().map(|p| p.distance_to(center)))
+        // as a hypotenuse, so finite coordinates give a finite radius
+        .or_else(|| {
+            geometry
+                .start_point()
+                .map(|p| (p.x - center.x).hypot(p.y - center.y))
+        })
         .unwrap_or(0.0);
     Some((center, radius))
 }
@@ -300,6 +305,12 @@ impl Drawing {
         {
             if let Some((_, center, radius)) = attached.iter().find(|(h, ..)| *h == m.curve.handle)
             {
+                // a mark a file could not hold fails the redraw, which is then undone
+                if !(center.x.is_finite() && center.y.is_finite() && radius.is_finite()) {
+                    return Err(DrawingError::bad_call(
+                        "the view's scale makes its geometry too large to draw",
+                    ));
+                }
                 m.center = *center;
                 m.radius = *radius;
             }
@@ -510,6 +521,30 @@ mod tests {
             .unwrap();
         assert!(mark.center.distance_to(center) < 1e-12);
         assert!((mark.radius - 5.0).abs() < 1e-12);
+
+        // a spline so large its squared radius overflows still gives its finite radius
+        set(&mut d, spline(1e160));
+        d.refresh_automatic_center_marks(v).unwrap();
+        let radius = |d: &Drawing| {
+            d.sheet(sheet)
+                .unwrap()
+                .content
+                .center_marks
+                .iter()
+                .find(|x| x.id == m)
+                .unwrap()
+                .radius
+        };
+        assert!((radius(&d) / 1e160 - 1.0).abs() < 1e-12);
+        // and a mark that could not be saved fails the redraw
+        set(
+            &mut d,
+            ViewGeometry::Spline {
+                points: vec![Point2::new(f64::MAX, 0.0), Point2::new(-f64::MAX, 0.0)],
+                center: Some(Point2::new(f64::INFINITY, 0.0)),
+            },
+        );
+        assert!(d.refresh_automatic_center_marks(v).is_err());
     }
 
     #[test]
