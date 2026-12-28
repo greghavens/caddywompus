@@ -81,7 +81,7 @@ impl Simulations {
                 cw_brep::geometry_revision(&s.body).map_err(|_| bad("invalid simulation solid"))?;
             let mut names = Names::rebuild(&s.body, geometry, old, revised)
                 .ok_or_else(|| bad("no remaining simulation entity ids"))?;
-            if let Some(prior) = registry.retired.remove(&(id, geometry))
+            if let Some(prior) = registry.retired.remove(&(id, names.undo_key()))
                 && prior.len() == names.entries.len()
             {
                 for (entry, &saved) in names.entries.iter_mut().zip(prior.iter()) {
@@ -89,12 +89,14 @@ impl Simulations {
                 }
             }
             if let Some(old) = old
-                && old.geometry != geometry
+                && old.undo_key() != names.undo_key()
             {
                 let live: BTreeSet<_> = names.entries.iter().map(|e| e.id).collect();
-                if old.entries.iter().any(|e| !live.contains(&e.id)) {
+                if live.len() != old.entries.len()
+                    || old.entries.iter().any(|e| !live.contains(&e.id))
+                {
                     registry.retired.insert(
-                        (id, old.geometry),
+                        (id, old.undo_key()),
                         old.entries.iter().map(|e| e.id).collect(),
                     );
                 }

@@ -174,6 +174,18 @@ fn signatures(body: &BRepBody, normalized: bool) -> Vec<(EntityKind, u64)> {
 }
 
 impl Names {
+    /// The serializer and the selection table can visit the same faces in
+    /// different orders. Undo must agree on both before reusing IDs by slot.
+    pub fn undo_key(&self) -> u64 {
+        digest(
+            std::iter::once(self.geometry).chain(
+                self.entries
+                    .iter()
+                    .flat_map(|e| [e.kind as u64, e.absolute, e.relative]),
+            ),
+        )
+    }
+
     pub fn rebuild(
         body: &BRepBody,
         geometry: u64,
