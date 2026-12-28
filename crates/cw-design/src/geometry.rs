@@ -1205,6 +1205,15 @@ pub enum FeatureGeometry {
         /// Edge index on each wall in pick order.
         edges: [usize; 2],
     },
+    /// Paired supports facing the nearest stock on the chosen sides.
+    Boss {
+        /// Parting sketch.
+        sketch: u64,
+        /// Live point entity ids.
+        points: Vec<usize>,
+        /// Swap the screw head and receiving sides.
+        reverse: bool,
+    },
 }
 
 impl FeatureGeometry {
@@ -1241,9 +1250,9 @@ impl FeatureGeometry {
                 })
                 .collect(),
             Self::AxisMove { line, .. } => line.iter().map(|q| q.0).collect(),
-            Self::ScaleAtPoint { sketch, .. } | Self::SketchHoles { sketch, .. } => {
-                [*sketch].into_iter().collect()
-            }
+            Self::ScaleAtPoint { sketch, .. }
+            | Self::Boss { sketch, .. }
+            | Self::SketchHoles { sketch, .. } => [*sketch].into_iter().collect(),
             Self::Revolve { sketch, line, .. } => {
                 std::iter::once(*sketch).chain(line.map(|q| q.0)).collect()
             }
@@ -1630,6 +1639,8 @@ impl DerivedSolids {
 pub(crate) struct DrillLocations {
     pub centers: Vec<[f64; 3]>,
     pub normal: [f64; 3],
+    #[serde(default)]
+    pub x_axis: [f64; 3],
 }
 
 type DrillLookup<'a> = dyn Fn(u64, u64, &[usize]) -> Option<DrillLocations> + 'a;
@@ -1979,6 +1990,18 @@ pub(crate) fn build_bodies<'a>(
                 };
                 apply_tool(&mut bodies, &tool, changes);
                 tools.push((f.index, tool));
+            }
+            FeatureGeometry::Boss {
+                sketch,
+                points,
+                reverse,
+            } => {
+                if let Some(positions) = drill_inputs(f.index, *sketch, points)
+                    && let Some(ids) =
+                        crate::plastics::bosses(&positions, *reverse, &f.parameters, &mut bodies)
+                {
+                    changes.extend(ids.into_iter().map(BodyChange::Modify));
+                }
             }
             FeatureGeometry::SketchHoles {
                 sketch,

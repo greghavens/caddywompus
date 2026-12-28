@@ -239,7 +239,14 @@ pub fn role_units(role: &str) -> &'static str {
         | "rDraftAngle"
         | "BendAngle"
         | "TwistAngle"
-        | "FacetAngle" => "rad",
+        | "FacetAngle"
+        | "Boss1SeatAngle"
+        | "Boss2SeatAngle"
+        | "Boss1RibRotation"
+        | "Boss2RibRotation"
+        | "Boss1RibAngle"
+        | "Boss2RibAngle" => "rad",
+        "Boss1RibCount" | "Boss2RibCount" => "",
         // Unitless counts, weights and scale factors.
         "countU" | "CountV" | "TangencyWeight" | "Start Weight" | "End Weight" | "MidParams"
         | "Revolutions" | "DistanceOne" | "DistanceTwo" => "",

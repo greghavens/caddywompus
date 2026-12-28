@@ -123,6 +123,7 @@ impl crate::state::State {
         Some(crate::geometry::DrillLocations {
             centers,
             normal: plane.normal(),
+            x_axis: plane.x_axis,
         })
     }
 
@@ -1905,6 +1906,13 @@ impl Design {
                 return Ok(vec![get(&body)?]);
             }
             match self.state.feature_geometry.get(&id) {
+                Some(FeatureGeometry::Boss { .. }) => {
+                    let modified = self.state.modified_bodies(id);
+                    Ok(keys
+                        .into_iter()
+                        .filter(|key| modified.contains(&(key.source(), key.ordinal())))
+                        .collect())
+                }
                 Some(FeatureGeometry::SolidBlend { groups, .. }) => groups
                     .iter()
                     .flatten()

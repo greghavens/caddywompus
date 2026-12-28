@@ -124,6 +124,8 @@ pub enum FeatureClass {
     Rip,
     /// Bend between two separate sheet bodies.
     JoinBend,
+    /// A plastic fastener support located by sketch points.
+    Boss,
 }
 
 impl FeatureClass {
@@ -199,11 +201,12 @@ impl FeatureClass {
             Self::LoftedFlange => 62,
             Self::Rip => 63,
             Self::JoinBend => 64,
+            Self::Boss => 65,
         }
     }
 
     /// The number of classes (the size of the per-class counter array).
-    pub const COUNT: usize = 65;
+    pub const COUNT: usize = 66;
 
     /// The `classType()` string: exactly `cw::fusion::` followed by the class name
     /// (§1.10, U-GEN6 resolved).
@@ -275,6 +278,7 @@ impl FeatureClass {
             Self::LoftedFlange => "cw::fusion::LoftedFlangeFeature",
             Self::Rip => "cw::fusion::RipFeature",
             Self::JoinBend => "cw::fusion::JoinBendFeature",
+            Self::Boss => "cw::fusion::BossFeature",
         }
     }
 
@@ -382,6 +386,7 @@ impl FeatureClass {
             Self::LoftedFlange => "FeatureLoftedFlange",
             Self::Rip => "FeatureRip",
             Self::JoinBend => "FeatureJoinBend",
+            Self::Boss => "FeatureBoss",
         }
     }
 
@@ -457,6 +462,7 @@ impl FeatureClass {
             Self::LoftedFlange => "LoftedFlange",
             Self::Rip => "Rip",
             Self::JoinBend => "JoinBend",
+            Self::Boss => "Boss",
         }
     }
 
@@ -957,7 +963,7 @@ mod tests {
         assert!(FeatureClass::Shell.is_proxyable());
         // The table covers every modelled class: the eight exceptions are the
         // only non-proxyable classes among the modelled variants (dense
-        // indices 0..=64).
+        // indices 0..=65).
         assert_eq!(FeatureClass::Derive.index(), 22);
         assert_eq!(FeatureClass::Sweep.index(), 23);
         assert_eq!(FeatureClass::Pipe.index(), 24);
@@ -977,7 +983,8 @@ mod tests {
         assert_eq!(FeatureClass::LoftedFlange.index(), 62);
         assert_eq!(FeatureClass::Rip.index(), 63);
         assert_eq!(FeatureClass::JoinBend.index(), 64);
-        assert_eq!(FeatureClass::COUNT, 65);
+        assert_eq!(FeatureClass::Boss.index(), 65);
+        assert_eq!(FeatureClass::COUNT, 66);
     }
 
     #[test]
