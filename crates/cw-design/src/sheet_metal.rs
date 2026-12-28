@@ -172,6 +172,7 @@ fn contour_profile(plane: &SketchPlane, segments: &[PathSegment]) -> DesignResul
 pub(crate) struct Folded {
     features: FlangeFeatures,
     hems: HemFeatures,
+    folds: FoldFeatures,
     rule: SheetMetalRule,
     // Replay steps hold weak references to the unfold records. Keep both
     // collections alive after pairing, including across later recomputes.
@@ -209,7 +210,10 @@ impl Folded {
         features.set_active_rule(Some(rule.clone()));
         let mut hems = HemFeatures::with_timeline(&features.timeline());
         hems.set_active_rule(Some(rule.clone()));
+        let mut folds = FoldFeatures::with_timeline(&features.timeline());
+        folds.set_active_rule(Some(rule.clone()));
         let mut sheet = Self {
+            folds,
             unfolds: UnfoldFeatures::with_timeline(&features.timeline()),
             refolds: RefoldFeatures::with_timeline(&features.timeline()),
             features,
@@ -361,14 +365,15 @@ impl Folded {
                         return Ok(());
                     }
                 };
-                let mut folds = FoldFeatures::with_timeline(&timeline);
-                folds.set_active_rule(Some(self.rule.clone()));
-                let input = folds.create_fold_feature_input(Some(face)).map_err(bad)?;
+                let input = self
+                    .folds
+                    .create_fold_feature_input(Some(face))
+                    .map_err(bad)?;
                 input
                     .bend_lines()
                     .add(Some(line), Some(ValueInput::Real(angle)), position, true)
                     .map_err(bad)?;
-                folds.add(input).map_err(bad)?;
+                self.folds.add(input).map_err(bad)?;
                 Ok(())
             }
             FeatureGeometry::EdgeFlange { edges, flipped, .. } => {
