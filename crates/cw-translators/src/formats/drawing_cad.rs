@@ -173,7 +173,7 @@ fn tables_and_entities(
     // Image definitions: each distinct file once, when its size can be read.
     let mut def_names: Vec<String> = Vec::new();
     for pic in pics {
-        for (name, data) in image_files(pic) {
+        for (name, data, generated) in image_files(pic) {
             if def_names.contains(&name) {
                 continue;
             }
@@ -182,7 +182,7 @@ fn tables_and_entities(
                     file_name: name.clone(),
                     size: [f64::from(w), f64::from(h)],
                     // a generated shaded image is clear outside the bodies
-                    transparent: cw_drawing::shade::is_generated_file_name(&name),
+                    transparent: generated,
                 });
                 def_names.push(name);
             }
@@ -403,10 +403,13 @@ impl DwgWriter for DrawingDwgWriter {
             DWGFormats::AutoCad => {
                 // The whole drawing: every sheet a layout, opening on the active one.
                 let ids = drawing.sheet_ids();
-                let pics = ids
+                let mut pics = ids
                     .iter()
                     .map(|&s| drawing.render_sheet(s))
                     .collect::<DrawingResult<Vec<_>>>()?;
+                // one folder of images for every sheet: a generated image never takes a
+                // placed image's name from another sheet
+                cw_drawing::render::rename_clashing_generated_images(&mut pics);
                 let active = ids
                     .iter()
                     .position(|&s| s == drawing.active_sheet())
@@ -418,26 +421,24 @@ impl DwgWriter for DrawingDwgWriter {
             }
         };
         let bytes = write_dwg(&db, DRAWING_DWG_VERSION).map_err(drawing_failed)?;
-        write_whole(options.filename(), &bytes).map_err(drawing_failed)?;
-        // Image files go next to the drawing, replacing files of the same name; a source
-        // that cannot be written is skipped, as the DXF export does.
+        // Image files go next to the drawing first, replacing files of the same name: a
+        // generated shaded image that cannot be written fails the export before an earlier
+        // drawing file is replaced; a placed source that cannot be written is skipped, as
+        // the DXF export does.
         let folder = options
             .filename()
             .parent()
             .unwrap_or_else(|| Path::new("."));
         for pic in &pictures {
-            for (name, data) in image_files(pic) {
-                // a generated shaded image the drawing needs fails the export when it
-                // cannot be written
-                if std::fs::write(folder.join(&name), data.as_slice()).is_err()
-                    && cw_drawing::shade::is_generated_file_name(&name)
-                {
+            for (name, data, generated) in image_files(pic) {
+                if std::fs::write(folder.join(&name), data.as_slice()).is_err() && generated {
                     return Err(drawing_failed(std::io::Error::other(
                         "a shaded view image could not be written",
                     )));
                 }
             }
         }
+        write_whole(options.filename(), &bytes).map_err(drawing_failed)?;
         Ok(())
     }
 }
@@ -537,6 +538,7 @@ mod tests {
                             u: Vector2::new(40.0, 0.0),
                             v: Vector2::new(0.0, 20.0),
                             name: "logo.png".into(),
+                            generated: false,
                         },
                     ],
                 },
@@ -641,6 +643,7 @@ mod tests {
             u: Vector2::new(40.0, 0.0),
             v: Vector2::new(0.0, 20.0),
             name: "shaded-0123456789abcdef.png".into(),
+            generated: true,
         });
         let db = sheet_database(&pic, DxfUnits::Millimeters, 1.0);
         let flags: Vec<(&str, bool)> = db
@@ -652,6 +655,66 @@ mod tests {
             flags,
             [("shaded-0123456789abcdef.png", true), ("logo.png", false)]
         );
+    }
+
+    #[test]
+    fn a_dwg_export_that_cannot_write_its_shaded_image_fails_and_keeps_the_earlier_file() {
+        use cw_drawing::enums::{DrawingViewStyleTypes, ViewOrientationTypes};
+        use cw_drawing::model::{ModelBody, StaticModel};
+        let obb = cw_brep::OrientedBoundingBox3D::create(
+            Point3::new(5.0, 3.0, 1.0),
+            Vector3::X,
+            Vector3::Y,
+            10.0,
+            6.0,
+            2.0,
+        )
+        .unwrap();
+        let body = cw_brep::TemporaryBRepManager::get()
+            .create_box(&obb)
+            .unwrap();
+        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        d.set_model_reference(
+            StaticModel::new("P")
+                .with_body(ModelBody::new("b", "c", body))
+                .into_ref(),
+            None,
+        );
+        let s = d.active_sheet();
+        let mut input = d.create_base_view_input();
+        input.placement_point = Some(cw_drawing::view::DrawingPoint::create(Point2::new(
+            150.0, 120.0,
+        )));
+        input
+            .view_parameters
+            .set_orientation(ViewOrientationTypes::Front)
+            .unwrap();
+        input.view_parameters.set_scale_value(1.0).unwrap();
+        let v = d.add_base_view(s, &input).unwrap();
+        d.set_view_style(v, DrawingViewStyleTypes::ShadedVisibleEdges)
+            .unwrap();
+        let dir = std::env::temp_dir().join(format!("cw-dwg-shade-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("out.dwg");
+        let o = d.create_dwg_export_options(path.to_str()).unwrap();
+        let export = |d: &Drawing| {
+            d.execute_export_with(
+                Some(&cw_drawing::export::DrawingExportOptions::Dwg(o.clone())),
+                Some(&DrawingDwgWriter),
+            )
+        };
+        assert!(export(&d).unwrap());
+        let pic = d.render_sheet(s).unwrap();
+        let (name, _, generated) = image_files(&pic).into_iter().next().unwrap();
+        assert!(generated && dir.join(&name).is_file());
+        // a folder where the image goes, and an earlier file at the drawing's name
+        std::fs::remove_file(dir.join(&name)).unwrap();
+        std::fs::create_dir(dir.join(&name)).unwrap();
+        std::fs::write(&path, b"earlier").unwrap();
+        assert!(export(&d).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"earlier");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
