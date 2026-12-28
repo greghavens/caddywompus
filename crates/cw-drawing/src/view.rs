@@ -578,6 +578,9 @@ pub struct View {
     /// Not saved; the projected geometry replaces it once the design is read.
     #[serde(skip)]
     pub(crate) opened: Option<Box<OpenedGeometry>>,
+    /// The shaded image of a view in a shaded style, drawn under its lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) shade: Option<crate::shade::ShadedImage>,
 }
 
 /// A reopened view's geometry as opened (see [`View::opened`]): the shapes by handle, at
@@ -587,6 +590,7 @@ pub(crate) struct OpenedGeometry {
     curves: Vec<(u64, ViewGeometry)>,
     edges: Vec<(u64, ViewGeometry, crate::projection::EdgeCurve3)>,
     axis_lines: Vec<(Point2, Point2)>,
+    shade: Option<crate::shade::ShadedImage>,
     scale: f64,
     center: Point2,
 }
@@ -606,6 +610,7 @@ impl OpenedGeometry {
                 .map(|e| (e.handle, e.geometry.clone(), e.curve.clone()))
                 .collect(),
             axis_lines: view.axis_lines.clone(),
+            shade: view.shade.clone(),
             scale: view.effective_scale,
             center: view.center,
         }
@@ -1117,6 +1122,7 @@ impl Drawing {
             source: None,
             label: String::new(),
             opened: None,
+            shade: None,
         };
         self.insert_view(sheet, view, "base view creation")
     }
@@ -1160,6 +1166,7 @@ impl Drawing {
             source: None,
             label: String::new(),
             opened: None,
+            shade: None,
         };
         self.insert_view(sheet, view, "perspective view creation")
     }
@@ -1274,6 +1281,7 @@ impl Drawing {
             source: None,
             label: String::new(),
             opened: None,
+            shade: None,
         };
         self.insert_view(sheet, view, "projected view creation")
     }
@@ -1349,6 +1357,7 @@ impl Drawing {
             source: None,
             label: String::new(),
             opened: None,
+            shade: None,
         };
         self.insert_view(sheet, view, "auxiliary view creation")
     }
@@ -1394,6 +1403,7 @@ impl Drawing {
             source: None,
             label: String::new(),
             opened: None,
+            shade: None,
         };
         self.insert_view(sheet, view, "flat pattern view creation")
     }
@@ -1594,6 +1604,31 @@ impl Drawing {
             .collect()
     }
 
+    /// The display colours of the bodies [`Self::view_bodies`] gives, in the same order.
+    pub(crate) fn view_body_colors(&self, view: &View) -> Vec<Option<[f32; 3]>> {
+        let root = self.root_of(view);
+        if root.kind == ViewTypes::FlatPattern {
+            return self
+                .view_flat_pattern(view)
+                .map(|f| vec![f.body.color])
+                .unwrap_or_default();
+        }
+        let components = root.components.clone();
+        self.model_bodies()
+            .into_iter()
+            .filter(|b| components.as_ref().is_none_or(|c| c.contains(&b.component)))
+            .map(|b| b.color)
+            .collect()
+    }
+
+    /// The shaded image a view in a shaded style draws under its lines.
+    pub fn view_shaded_image(
+        &self,
+        id: ViewId,
+    ) -> DrawingResult<Option<&crate::shade::ShadedImage>> {
+        Ok(self.view(id)?.shade.as_ref())
+    }
+
     /// Restricts a view (and the views projected from it) to some design components, then
     /// recomputes it. A root view records the kind of design it now shows.
     pub(crate) fn set_view_components(
@@ -1776,6 +1811,18 @@ impl Drawing {
         if !geometry_is_finite(&curves, &edges, &axis_lines) || !effective.is_finite() {
             return Err(too_large());
         }
+        let shade = if matches!(
+            style,
+            DrawingViewStyleTypes::ShadedVisibleEdges | DrawingViewStyleTypes::ShadedAndHiddenEdges
+        ) {
+            let colors = self.view_body_colors(&view);
+            crate::shade::shade(&bodies, &colors, &projector, &placement)
+        } else {
+            None
+        };
+        if shade.as_ref().is_some_and(|i| !i.is_finite()) {
+            return Err(too_large());
+        }
         {
             let v = self.view_mut(id)?;
             v.frame = frame;
@@ -1784,6 +1831,7 @@ impl Drawing {
             v.curves = curves;
             v.edges = edges;
             v.axis_lines = axis_lines;
+            v.shade = shade;
             v.opened = None;
         }
         self.refresh_automatic_center_marks(id)?;
@@ -1866,7 +1914,10 @@ impl Drawing {
             .iter()
             .map(|(a, b)| (placement.map(*a), placement.map(*b)))
             .collect();
-        if !geometry_is_finite(&curves, &edges, &axis_lines) {
+        let shade = opened.shade.as_ref().map(|i| i.placed(&placement));
+        if !geometry_is_finite(&curves, &edges, &axis_lines)
+            || shade.as_ref().is_some_and(|i| !i.is_finite())
+        {
             return Err(too_large());
         }
         {
@@ -1874,6 +1925,7 @@ impl Drawing {
             v.curves = curves;
             v.edges = edges;
             v.axis_lines = axis_lines;
+            v.shade = shade;
             v.effective_scale = effective;
             v.opened.get_or_insert_with(|| Box::new(opened));
         }
