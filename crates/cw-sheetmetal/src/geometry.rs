@@ -77,6 +77,7 @@ fn profile_outline(frame: &Frame, profile: &ProfileGeometry) -> Result<Vec<Seg>,
 pub(crate) fn base_flange_body(
     key: BodyKey,
     profile: &ProfileGeometry,
+    inner: &[ProfileGeometry],
     orientation: FlangeOrientations,
     thickness: f64,
 ) -> Result<SheetBody, SheetMetalError> {
@@ -90,7 +91,24 @@ pub(crate) fn base_flange_body(
         }
     };
     let outline = profile_outline(&frame, profile)?;
-    Ok(SheetBody::from_panel(key, thickness, outline, frame))
+    let mut body = SheetBody::from_panel(key, thickness, outline, frame);
+    let Piece::Panel(panel) = &mut body.pieces[0] else {
+        unreachable!()
+    };
+    for boundary in inner {
+        let hole = profile_outline(&frame, boundary)?;
+        if loop_area(&hole).abs() < EPS || hole.iter().any(|seg| !panel.contains(seg.start())) {
+            return Err(SheetMetalError::Compute(
+                "invalid inner boundary on base flange",
+            ));
+        }
+        panel.loops.push(if loop_area(&hole) > 0.0 {
+            reverse_loop(&hole)
+        } else {
+            hole
+        });
+    }
+    Ok(body)
 }
 
 /// The sheet of a contour flange (§6.4): the open polyline `profile` swept along its
@@ -2750,7 +2768,7 @@ mod tests {
 
     fn plate() -> SheetBody {
         let mut body =
-            base_flange_body(key(), &rectangle(), FlangeOrientations::SideOne, 0.25).unwrap();
+            base_flange_body(key(), &rectangle(), &[], FlangeOrientations::SideOne, 0.25).unwrap();
         body.build().unwrap();
         body
     }
@@ -2947,7 +2965,7 @@ mod tests {
     #[test]
     fn the_measured_rectangle_gives_a_quarter_centimetre_plate() {
         let mut body =
-            base_flange_body(key(), &rectangle(), FlangeOrientations::SideOne, 0.25).unwrap();
+            base_flange_body(key(), &rectangle(), &[], FlangeOrientations::SideOne, 0.25).unwrap();
         body.build().unwrap();
         let bb = body.bounding_box();
         assert_eq!(
@@ -2959,12 +2977,12 @@ mod tests {
     #[test]
     fn side_two_and_centered_move_the_thickness() {
         let mut two =
-            base_flange_body(key(), &rectangle(), FlangeOrientations::SideTwo, 0.25).unwrap();
+            base_flange_body(key(), &rectangle(), &[], FlangeOrientations::SideTwo, 0.25).unwrap();
         two.build().unwrap();
         assert_eq!(two.bounding_box().min.z, -0.25);
         assert_eq!(two.bounding_box().max.z, 0.0);
         let mut centered =
-            base_flange_body(key(), &rectangle(), FlangeOrientations::Centered, 0.25).unwrap();
+            base_flange_body(key(), &rectangle(), &[], FlangeOrientations::Centered, 0.25).unwrap();
         centered.build().unwrap();
         assert_eq!(centered.bounding_box().min.z, -0.125);
         assert_eq!(centered.bounding_box().max.z, 0.125);
@@ -2981,7 +2999,7 @@ mod tests {
             },
         };
         let mut body =
-            base_flange_body(key(), &profile, FlangeOrientations::SideOne, 0.25).unwrap();
+            base_flange_body(key(), &profile, &[], FlangeOrientations::SideOne, 0.25).unwrap();
         body.build().unwrap();
         let bb = body.bounding_box();
         assert!((bb.max.x - 17.0).abs() < 1e-12 && (bb.min.y - 1.0).abs() < 1e-12);

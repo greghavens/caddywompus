@@ -219,6 +219,7 @@ fn length_of(
 /// Defaults on the new input (§6.1): `orientation` = SideOne, `operation` = NewBody.
 #[derive(Clone, Debug)]
 pub struct BaseFlangeInput {
+    inner: Vec<ProfileGeometry>,
     profiles: Vec<ProfileId>,
     geometry: Vec<ProfileGeometry>,
     orientation: FlangeOrientations,
@@ -237,6 +238,7 @@ impl BaseFlangeInput {
         Ok(Self {
             profiles,
             geometry,
+            inner: Vec::new(),
             orientation: FlangeOrientations::SideOne,
             operation: FeatureOperations::NewBody,
         })
@@ -262,6 +264,41 @@ impl BaseFlangeInput {
         api(|| {
             self.geometry = check_profiles(component, &profiles, true)?;
             self.profiles = profiles;
+            self.inner.clear();
+            Ok(true)
+        })
+    }
+
+    /// Attach the inner boundaries of a single resolved sketch region. Replacing
+    /// the outer selection with `set_profiles` clears these boundaries.
+    ///
+    /// # Errors
+    /// Fails for multiple outer regions or for open, missing or off-plane loops.
+    pub fn set_inner_loops(
+        &mut self,
+        component: &Component,
+        loops: &[ProfileId],
+    ) -> Result<bool, SheetMetalError> {
+        api(|| {
+            if loops.is_empty() {
+                self.inner.clear();
+                return Ok(true);
+            }
+            let [outer] = self.geometry.as_slice() else {
+                return Err(SheetMetalError::BadApi("select one region for inner loops"));
+            };
+            let inner = check_profiles(component, loops, true)?;
+            let normal = outer.normal.normalized();
+            for hole in &inner {
+                if normal.cross(hole.normal.normalized()).length() > 1e-9
+                    || (hole.origin - outer.origin).dot(normal).abs() > 1e-7
+                {
+                    return Err(SheetMetalError::BadApi(
+                        "inner loops must lie in the profile plane",
+                    ));
+                }
+            }
+            self.inner = inner;
             Ok(true)
         })
     }
@@ -2002,8 +2039,13 @@ impl ComputeStep for FlangeStep {
             FlangeFeatureInput::Base(base) => {
                 for profile in &base.geometry {
                     let key = bodies.new_key();
-                    let body =
-                        geometry::base_flange_body(key, profile, base.orientation, thickness)?;
+                    let body = geometry::base_flange_body(
+                        key,
+                        profile,
+                        &base.inner,
+                        base.orientation,
+                        thickness,
+                    )?;
                     bodies.insert(body)?;
                 }
                 Ok(())

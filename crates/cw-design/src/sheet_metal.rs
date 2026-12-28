@@ -194,9 +194,6 @@ impl Folded {
                 let region = profiles
                     .get(*profile)
                     .ok_or_else(|| bad("missing sheet profile"))?;
-                if !region.voids.is_empty() {
-                    return Err(bad("select a closed profile without inner loops"));
-                }
                 let section = component.add_profile(crate::feature_bridge::profile_geometry(
                     plane,
                     &region.outer,
@@ -205,6 +202,15 @@ impl Folded {
                     .features
                     .create_base_flange_input(&component, vec![section])
                     .map_err(bad)?;
+                let holes: Vec<_> = region
+                    .voids
+                    .iter()
+                    .map(|boundary| {
+                        component
+                            .add_profile(crate::feature_bridge::profile_geometry(plane, boundary))
+                    })
+                    .collect();
+                input.set_inner_loops(&component, &holes).map_err(bad)?;
                 input.set_orientation(side.orientation());
                 FlangeFeatureInput::Base(input)
             }
@@ -795,6 +801,51 @@ mod tests {
         d.undo()?;
         assert_eq!(d.sheet_metal_source(0)?, base);
         assert_eq!(d.solid_bodies()[0].faces().len(), 6);
+        Ok(())
+    }
+
+    #[test]
+    fn inner_loops_survive_bending_flattening_and_archive() -> DesignResult<()> {
+        use crate::document::{export_f3d_bytes, import_f3d_bytes};
+        let mut d = Design::new_parametric();
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        d.add_sketch_two_point_rectangle(k, [0., 0.], [10., 6.])?;
+        d.add_sketch_circle(k, [2., 3., 0.], 1.)?;
+        d.add_sketch_two_point_rectangle(k, [6., 1.], [8., 2.])?;
+        let region = (0..d.sketch_profile_count(k)?)
+            .find(|&i| d.sketch_profile_area(k, i).unwrap() > 50.)
+            .unwrap();
+        let base = d.add_base_flange(k, region, "2 mm", "2 mm", SheetSide::Negative)?;
+        let expected = (58. - std::f64::consts::PI) * 0.2;
+        assert!((d.solid_bodies()[0].volume(1e-6).unwrap() - expected).abs() < 1e-5);
+        let flat = d.flange_flat_pattern(base, None)?;
+        assert!((flat.flat_body().volume(1e-6).unwrap() - expected).abs() < 1e-5);
+        let sheet = d.folded_sheet(d.entry_index(base)?)?.body()?;
+        let edge = sheet
+            .edges()
+            .into_iter()
+            .position(|e| {
+                sheet.edge_ends(e).is_some_and(|(a, b)| {
+                    (a.y - 6.).abs() < 1e-7
+                        && (b.y - 6.).abs() < 1e-7
+                        && a.z.abs() < 1e-7
+                        && b.z.abs() < 1e-7
+                })
+            })
+            .unwrap();
+        let wall = d.add_edge_flange(base, &[edge], "20 mm", "90 deg", false)?;
+        let after = d.flange_flat_pattern(wall, None)?;
+        let restored = import_f3d_bytes(&export_f3d_bytes(&d)?)?;
+        let rebuilt = restored.flange_flat_pattern(restored.sheet_metal_source(0)?, None)?;
+        assert_eq!(
+            rebuilt.flat_body_edges().len(),
+            after.flat_body_edges().len()
+        );
+        assert_eq!(rebuilt.bend_line_edges().len(), 2);
+        assert_eq!(
+            rebuilt.flat_body_edges().len(),
+            flat.flat_body_edges().len() + 6
+        );
         Ok(())
     }
 
