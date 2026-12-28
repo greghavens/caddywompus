@@ -69,6 +69,14 @@ const LINES: &str = "cw::fusion::SketchLines";
 const CIRCLES: &str = "cw::fusion::SketchCircles";
 const EXTRUDE: &str = "cw::fusion::ExtrudeFeature";
 impl Item {
+    fn entry(self) -> Option<EntryKey> {
+        match self {
+            Sketch(k) | Combine(k) | Hole(k) | Revolve(k) | Extrude(k) | Pipe(k) | Sweep(k)
+            | Loft(k) => Some(k),
+            _ => None,
+        }
+    }
+
     pub(super) fn class(self) -> &'static str {
         match self {
             Axis(..) => revolve::AXIS,
@@ -243,7 +251,7 @@ fn objects(d: &Design, s: Item) -> DesignResult<Vec<Item>> {
     })
 }
 fn collection_members(ty: &'static str) -> Vec<MemberDef> {
-    vec![
+    let mut members = vec![
         prop("count", "int", |o| {
             on(o, |d, s| Ok(ApiValue::Int(objects(d, s)?.len() as i64)))
         }),
@@ -260,7 +268,27 @@ fn collection_members(ty: &'static str) -> Vec<MemberDef> {
                 })
             },
         ),
-    ]
+    ];
+    if ty.ends_with("Feature") || ty.ends_with(".Sketch") {
+        members.push(method(
+            "itemByName",
+            vec![Param::new("name", ParamType::Str)],
+            ty,
+            |o, a| {
+                on(o, |d, collection| {
+                    for instance in objects(d, collection)? {
+                        if let Some(k) = instance.entry()
+                            && d.entry_name(k)? == a[0].as_str()
+                        {
+                            return Ok(item(d, instance));
+                        }
+                    }
+                    Ok(ApiValue::None)
+                })
+            },
+        ));
+    }
+    members
 }
 fn create_curve(d: &Design, k: EntryKey, index: usize) -> DesignResult<ApiValue> {
     let (id, _, kind, _) = d
@@ -716,22 +744,14 @@ fn entry_name() -> MemberDef {
         "str",
         |o| {
             on(o, |d, s| {
-                let (Sketch(k) | Combine(k) | Hole(k) | Revolve(k) | Extrude(k) | Pipe(k)
-                | Sweep(k) | Loft(k)) = s
-                else {
-                    unreachable!()
-                };
+                let k = s.entry().expect("named timeline item");
                 d.entry_name(k).map(ApiValue::Str)
             })
         },
         ParamType::Str,
         |o, v| {
             on(o, |d, s| {
-                let (Sketch(k) | Combine(k) | Hole(k) | Revolve(k) | Extrude(k) | Pipe(k)
-                | Sweep(k) | Loft(k)) = s
-                else {
-                    unreachable!()
-                };
+                let k = s.entry().expect("named timeline item");
                 d.set_entry_name(k, v.as_str()).map(drop)
             })
         },
