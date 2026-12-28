@@ -139,6 +139,13 @@ pub fn lumps(body: &BRepBody) -> Vec<BRepBody> {
         .collect()
 }
 
+/// The planar Boolean builder can package disconnected outer shells in one
+/// lump. An additive feature must actually join the selected stock.
+pub(crate) fn attached(stock: &BRepBody, result: &BRepBody) -> bool {
+    let groups = |body: &BRepBody| connected_face_groups(body, &body.faces()).len();
+    groups(result) <= groups(stock)
+}
+
 /// The faces of `body` (handles) grouped into edge-connected components, in
 /// order of their first face.
 #[must_use]

@@ -319,6 +319,7 @@ pub fn apply(body: &BRepBody, tool: &BRepBody, cut: bool) -> Result<BRepBody, Fe
     let result = combine(body, tool, op)?;
     let change = measure(&result)?.volume - measure(body)?.volume;
     if !is_solid_body(&result)
+        || (!cut && !crate::body_ops::attached(body, &result))
         || result.topology().parts().lumps.len() != body.topology().parts().lumps.len()
         || (if cut { -change } else { change }) <= kernel::resabs().powi(3)
     {

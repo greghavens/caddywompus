@@ -172,6 +172,7 @@ impl Lip {
         };
         let result = boolean(body, &tool, op)?.ok_or(Fail("lip removed the part"))?;
         if !is_solid_body(&result)
+            || (!self.groove && !crate::body_ops::attached(body, &result))
             || result.topology().parts().lumps.len() != body.topology().parts().lumps.len()
         {
             return Err(Fail("lip must meet the part"));

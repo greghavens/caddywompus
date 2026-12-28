@@ -867,10 +867,22 @@ mod tests {
                 &[
                     "0 deg", "3 mm", "3 mm", "2 mm", "2 mm", "1 mm", "12 mm", "1 mm", "1 mm",
                 ][..],
-                -0.0192,
+                -0.192,
+            ),
+            (
+                SnapStyle::Across,
+                &["0 deg", "5 mm", "1 cm", "1 mm", "0 mm", "0 deg", "4 mm"][..],
+                -0.25,
             ),
         ] {
-            d.add_snap_fit(1, sk, &[p], style, style == SnapStyle::Along, values)?;
+            d.add_snap_fit(
+                1,
+                sk,
+                &[p],
+                style,
+                matches!(style, SnapStyle::Along | SnapStyle::Across),
+                values,
+            )?;
             assert!(
                 (volume(&d, 1) - 60. - increment).abs() < 1e-6,
                 "{style:?}: {}",

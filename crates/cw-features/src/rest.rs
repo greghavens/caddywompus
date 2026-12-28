@@ -118,6 +118,7 @@ impl Rest {
         let tool = self.tool(profile, normal)?;
         let part = combine(target, &tool, CsgOp::Union)?;
         if !is_solid_body(&part)
+            || !crate::body_ops::attached(target, &part)
             || part.topology().parts().lumps.len() != target.topology().parts().lumps.len()
             || measure(&part)?.volume <= measure(target)?.volume
         {
