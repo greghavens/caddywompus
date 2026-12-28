@@ -63,16 +63,21 @@ impl Default for DxfOptions {
 }
 
 /// The image files a display list references: each distinct file name once, with the bytes
-/// to write next to the DXF.
+/// to write next to the DXF and whether the drawing generated the image.
 #[must_use]
-pub fn image_files(pic: &SheetPicture) -> Vec<(String, std::sync::Arc<Vec<u8>>)> {
-    let mut out: Vec<(String, std::sync::Arc<Vec<u8>>)> = Vec::new();
+pub fn image_files(pic: &SheetPicture) -> Vec<(String, std::sync::Arc<Vec<u8>>, bool)> {
+    let mut out: Vec<(String, std::sync::Arc<Vec<u8>>, bool)> = Vec::new();
     for p in pic.primitives() {
-        if let Primitive::Image { data, name, .. } = p
+        if let Primitive::Image {
+            data,
+            name,
+            generated,
+            ..
+        } = p
             && !name.is_empty()
-            && !out.iter().any(|(n, _)| n == name)
+            && !out.iter().any(|(n, _, _)| n == name)
         {
-            out.push((name.clone(), data.clone()));
+            out.push((name.clone(), data.clone(), *generated));
         }
     }
     out
@@ -262,7 +267,7 @@ pub fn write_dxf(pic: &SheetPicture, options: &DxfOptions) -> String {
         raster_vars: w.handle(),
         image_defs: Vec::new(),
     };
-    for (name, data) in image_files(pic) {
+    for (name, data, _) in image_files(pic) {
         if let Some(size) = crate::image::image_pixel_size(&data) {
             let h = w.handle();
             fixed.image_defs.push((name, h, size));
@@ -881,7 +886,12 @@ fn write_entity(w: &mut Writer, f: &Fixed, layer: &str, p: &Primitive, o: &DxfOp
             w.pair(100, "AcDbText");
         }
         Primitive::Image {
-            origin, u, v, name, ..
+            origin,
+            u,
+            v,
+            name,
+            generated,
+            ..
         } => {
             let Some((_, def, (pw, ph))) = f.image_defs.iter().find(|(n, _, _)| n == name) else {
                 return;
@@ -908,14 +918,7 @@ fn write_entity(w: &mut Writer, f: &Fixed, layer: &str, p: &Primitive, o: &DxfOp
             w.pair(340, def);
             // shown, shown unaligned, clipped; a generated shaded image is also transparent
             // outside the bodies
-            w.pair(
-                70,
-                if crate::shade::is_generated_file_name(name) {
-                    15
-                } else {
-                    7
-                },
-            );
+            w.pair(70, if *generated { 15 } else { 7 });
             w.pair(280, 0);
             w.pair(281, 50);
             w.pair(282, 50);
@@ -1049,6 +1052,7 @@ mod tests {
                 u: cw_math::Vector2::new(20.0, 0.0),
                 v: cw_math::Vector2::new(0.0, 10.0),
                 name: "logo.png".into(),
+                generated: false,
             });
         }
         let files = image_files(&p);
