@@ -1306,6 +1306,7 @@ pub(crate) fn build_bodies<'a>(
                     continue;
                 };
                 let angle = role(&f.parameters, "TipAngle").unwrap_or(std::f64::consts::PI);
+                let seat = role(&f.parameters, "CBDiameter").zip(role(&f.parameters, "CBDepth"));
                 if let Some(cutters) = locations.cut(
                     &mut bodies,
                     *reverse,
@@ -1319,6 +1320,7 @@ pub(crate) fn build_bodies<'a>(
                         Some(depth)
                     },
                     angle,
+                    seat,
                 ) {
                     tools.extend(cutters.into_iter().map(|tool| (f.index, tool)));
                 }
@@ -2486,6 +2488,7 @@ impl DrillLocations {
         diameter: f64,
         depth: Option<f64>,
         tip: f64,
+        seat: Option<(f64, f64)>,
     ) -> Option<Vec<Tool>> {
         let mut staged = bodies.clone();
         let axis = self.normal.map(|c| if reverse { c } else { -c });
@@ -2500,35 +2503,18 @@ impl DrillLocations {
             } else {
                 std::f64::consts::PI
             };
-            let tool = make_drill(point, axis, diameter, length, angle)?;
-            let mut intersects = false;
-            for body in &mut staged {
-                // Entry clearance is outside the intended cutting interval.
-                // A face normal pointing away must not shave the surface.
-                if !boxes_meet(body, &tool.body)
-                    || through_depth(std::slice::from_ref(body), point, axis, diameter).is_none()
-                {
-                    continue;
+            // Make the wider seat before drilling the shaft. The floor
+            // of the seat becomes an annulus when the smaller tool passes.
+            if let Some((outer, h)) = seat {
+                if !exceeds(outer, diameter) || !exceeds(length, h) {
+                    return None;
                 }
-                let before = body.volume(1e-7).ok()?;
-                TemporaryBRepManager::get()
-                    .boolean_operation(
-                        Some(body),
-                        Some(&tool.body),
-                        BooleanType::Difference.to_raw(),
-                    )
-                    .ok()?;
-                let after = if body.faces().is_empty() {
-                    0.
-                } else {
-                    body.volume(1e-7).ok()?
-                };
-                intersects |= exceeds(before - after, 1e-12 * before.abs().max(1.));
+                let tool = make_drill(point, axis, outer, h, std::f64::consts::PI)?;
+                apply_drill(&mut staged, &tool, point, axis, outer)?;
+                tools.push(tool);
             }
-            if !intersects {
-                return None;
-            }
-            staged.retain(|b| !b.faces().is_empty());
+            let tool = make_drill(point, axis, diameter, length, angle)?;
+            apply_drill(&mut staged, &tool, point, axis, diameter)?;
             tools.push(tool);
         }
         *bodies = staged;
@@ -2542,9 +2528,49 @@ impl DrillLocations {
         diameter: f64,
         depth: Option<f64>,
         tip: f64,
+        seat: Option<(f64, f64)>,
     ) -> bool {
-        self.cut(stock, reverse, diameter, depth, tip).is_some()
+        self.cut(stock, reverse, diameter, depth, tip, seat)
+            .is_some()
     }
+}
+
+fn apply_drill(
+    staged: &mut Vec<BRepBody>,
+    tool: &Tool,
+    point: [f64; 3],
+    axis: [f64; 3],
+    diameter: f64,
+) -> Option<()> {
+    let mut intersects = false;
+    for body in &mut *staged {
+        // Entry clearance is outside the intended cutting interval.
+        // A face normal pointing away must not shave the surface.
+        if !boxes_meet(body, &tool.body)
+            || through_depth(std::slice::from_ref(body), point, axis, diameter).is_none()
+        {
+            continue;
+        }
+        let before = body.volume(1e-7).ok()?;
+        TemporaryBRepManager::get()
+            .boolean_operation(
+                Some(body),
+                Some(&tool.body),
+                BooleanType::Difference.to_raw(),
+            )
+            .ok()?;
+        let after = if body.faces().is_empty() {
+            0.
+        } else {
+            body.volume(1e-7).ok()?
+        };
+        intersects |= exceeds(before - after, 1e-12 * before.abs().max(1.));
+    }
+    if !intersects {
+        return None;
+    }
+    staged.retain(|b| !b.faces().is_empty());
+    Some(())
 }
 
 /// Project the far support point of every stock box onto the drilling axis.

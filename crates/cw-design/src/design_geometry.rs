@@ -27,6 +27,36 @@ pub enum RevolveAxisInput {
     Line(EntryKey, usize),
 }
 
+/// Entrance of a sketch-positioned hole, with dimensions given as unit expressions.
+#[derive(Clone, Copy, Debug, Default)]
+pub enum HoleEntry<'a> {
+    /// Plain bore.
+    #[default]
+    Simple,
+    /// Flat-bottomed enlarged seat.
+    Counterbore {
+        /// Outside diameter.
+        diameter: &'a str,
+        /// Axial height of the enlargement.
+        depth: &'a str,
+    },
+}
+
+/// Dimensions of a group of holes in one sketch.
+#[derive(Clone, Copy, Debug)]
+pub struct SketchDrill<'a> {
+    /// Shank diameter.
+    pub diameter: &'a str,
+    /// Depth before the point, or through all.
+    pub depth: Option<&'a str>,
+    /// Included tip angle.
+    pub tip: &'a str,
+    /// Drill along the sketch normal when true.
+    pub reverse: bool,
+    /// Entrance shape.
+    pub entry: HoleEntry<'a>,
+}
+
 /// Built bodies of one design state: the design uid, the state revision, the bodies and
 /// the component index each body belongs to.
 type CachedBodies = (u64, u64, std::rc::Rc<Vec<BRepBody>>, std::rc::Rc<Vec<u64>>);
@@ -306,6 +336,36 @@ impl Design {
         tip: &str,
         reverse: bool,
     ) -> DesignResult<EntryKey> {
+        self.add_drill_group(
+            owner,
+            points,
+            SketchDrill {
+                diameter,
+                depth,
+                tip,
+                reverse,
+                entry: HoleEntry::Simple,
+            },
+        )
+    }
+
+    /// A pattern of bores with one parameter set, one timeline step and optional seats.
+    ///
+    /// # Errors
+    /// Rejects a stale sketch, an invalid cutter or a position that misses the stock.
+    pub fn add_drill_group(
+        &mut self,
+        owner: EntryKey,
+        points: &[usize],
+        drill: SketchDrill<'_>,
+    ) -> DesignResult<EntryKey> {
+        let SketchDrill {
+            diameter,
+            depth,
+            tip,
+            reverse,
+            entry,
+        } = drill;
         api(|| {
             self.timeline_check()?;
             let sketch = self.section_sketch(owner)?;
@@ -336,6 +396,30 @@ impl Design {
             {
                 return Err(DesignError::bad_call("invalid hole dimensions"));
             }
+            let mut roles = Vec::new();
+            let mut values = Vec::new();
+            if let Some(length) = depth {
+                roles.push("HoleDepth");
+                values.push(length);
+            }
+            roles.extend(["HoleDiameter", "TipAngle"]);
+            values.extend([diameter, tip]);
+            let seat = match entry {
+                HoleEntry::Simple => None,
+                HoleEntry::Counterbore { diameter, depth } => {
+                    let outer = self.evaluate_expression(diameter, "cm")?;
+                    let amount = self.evaluate_expression(depth, "cm")?;
+                    if !exceeds(outer, width)
+                        || !exceeds(amount, 1e-9)
+                        || distance.is_some_and(|l| !exceeds(l, amount))
+                    {
+                        return Err(DesignError::bad_call("invalid counterbore dimensions"));
+                    }
+                    roles.extend(["CBDepth", "CBDiameter"]);
+                    values.extend([depth, diameter]);
+                    Some((outer, amount))
+                }
+            };
             let mut stock = self
                 .solid_bodies()
                 .iter()
@@ -343,7 +427,7 @@ impl Design {
                 .filter_map(|(b, c)| (c == self.active_component()).then_some(b))
                 .cloned()
                 .collect();
-            if !positions.can_cut(&mut stock, reverse, width, distance, angle) {
+            if !positions.can_cut(&mut stock, reverse, width, distance, angle, seat) {
                 return Err(DesignError::bad_call(
                     "a drill does not cut the selected component",
                 ));
@@ -354,21 +438,7 @@ impl Design {
                 reverse,
                 through: depth.is_none(),
             };
-            if let Some(distance) = depth {
-                self.add_feature_with_geometry(
-                    FeatureClass::Hole,
-                    &["HoleDepth", "HoleDiameter", "TipAngle"],
-                    &[distance, diameter, tip],
-                    geo,
-                )
-            } else {
-                self.add_feature_with_geometry(
-                    FeatureClass::Hole,
-                    &["HoleDiameter", "TipAngle"],
-                    &[diameter, tip],
-                    geo,
-                )
-            }
+            self.add_feature_with_geometry(FeatureClass::Hole, &roles, &values, geo)
         })
     }
 
@@ -1472,6 +1542,45 @@ mod imported_body_tests {
 #[cfg(test)]
 mod loft_tests {
     use super::*;
+
+    #[test]
+    fn counterbore_seat_has_independent_parameters_and_one_undo_step() -> DesignResult<()> {
+        let mut d = Design::new_parametric();
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        d.add_sketch_two_point_rectangle(k, [-2., -2.], [2., 2.])?;
+        d.add_extrude_simple(k, 0, "4 cm", 3)?;
+        let a = d.add_sketch_point(k, [0.; 3])?;
+        let make = |diameter| SketchDrill {
+            diameter: "1 cm",
+            depth: None,
+            tip: "118 deg",
+            reverse: true,
+            entry: HoleEntry::Counterbore {
+                diameter,
+                depth: "1 cm",
+            },
+        };
+        let before = d.timeline_count()?;
+        assert!(d.add_drill_group(k, &[a], make("8 mm")).is_err());
+        let key = d.add_drill_group(k, &[a], make("20 mm"))?;
+        assert_eq!(d.timeline_count()?, before + 1);
+        let measure = |d: &Design, v: f64| {
+            let bodies = d.solid_bodies();
+            assert!(bodies[0].validate().is_empty());
+            let value = bodies[0].volume(1e-8).unwrap();
+            assert!(
+                (value - (64. - std::f64::consts::PI * v)).abs() < 1e-6,
+                "{value}"
+            );
+        };
+        measure(&d, 1.75);
+        d.set_parameter_expression(d.entry_parameters(key)[2], "2 cm")?;
+        measure(&d, 2.5);
+        assert!(d.undo()?);
+        assert!(d.undo()?);
+        measure(&d, 0.);
+        Ok(())
+    }
 
     #[test]
     fn sketch_point_bores_share_diameter_undo_and_archive() -> DesignResult<()> {
