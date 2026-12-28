@@ -23,6 +23,7 @@ use cw_sheetmetal::{
     jog::Jog,
     rules::SheetMetalRule,
     rules::SheetMetalRules,
+    unfold::{RefoldFeatures, UnfoldFeature, UnfoldFeatures},
 };
 use serde::{Deserialize, Serialize};
 
@@ -172,6 +173,7 @@ pub(crate) struct Folded {
     features: FlangeFeatures,
     hems: HemFeatures,
     rule: SheetMetalRule,
+    open: Vec<UnfoldFeature>,
 }
 impl Folded {
     fn with_rule(values: &[(String, f64)]) -> DesignResult<SheetMetalRule> {
@@ -208,6 +210,7 @@ impl Folded {
             features,
             hems,
             rule,
+            open: Vec::new(),
         };
         let mut component = Component::new();
         let input = match spec {
@@ -283,6 +286,39 @@ impl Folded {
         path: &PathLookup<'_>,
     ) -> DesignResult<()> {
         match spec {
+            FeatureGeometry::Unfold {
+                stationary, bends, ..
+            } => {
+                let faces = self.body()?.faces();
+                let pick = |index: &usize| {
+                    faces
+                        .get(*index)
+                        .copied()
+                        .ok_or_else(|| bad("missing sheet face"))
+                };
+                let mut unfolds = UnfoldFeatures::with_timeline(&self.features.timeline());
+                let mut input = unfolds.create_input(Some(pick(stationary)?)).map_err(bad)?;
+                if bends.is_empty() {
+                    input.set_is_unfold_all_bends(true);
+                } else {
+                    input
+                        .set_bend_faces(bends.iter().map(pick).collect::<DesignResult<_>>()?)
+                        .map_err(bad)?;
+                }
+                self.open.push(unfolds.add(input).map_err(bad)?);
+                Ok(())
+            }
+            FeatureGeometry::Refold { .. } => {
+                let previous = self
+                    .open
+                    .last()
+                    .ok_or_else(|| bad("no open unfold on this sheet"))?;
+                let mut refolds = RefoldFeatures::with_timeline(&self.features.timeline());
+                let input = refolds.create_input(Some(previous)).map_err(bad)?;
+                refolds.add(input).map_err(bad)?;
+                self.open.pop();
+                Ok(())
+            }
             FeatureGeometry::SheetBend {
                 sketch,
                 line,
@@ -545,13 +581,12 @@ impl Design {
                     seed @ (FeatureGeometry::BaseFlange { .. }
                     | FeatureGeometry::ContourFlange { .. }),
                 ) => break self.sheet_start(seed, &params)?,
-                Some(
-                    op @ (FeatureGeometry::EdgeFlange { source, .. }
-                    | FeatureGeometry::Hem { source, .. }
-                    | FeatureGeometry::SheetBend { source, .. }),
-                ) => {
+                Some(op) => {
+                    let (source, _) = op
+                        .sheet_input()
+                        .ok_or_else(|| bad("missing sheet history"))?;
                     steps.push((op, params));
-                    id = *source;
+                    id = source;
                 }
                 _ => return Err(bad("expected a sheet metal feature")),
             }
@@ -592,12 +627,12 @@ impl Design {
                 if !found {
                     continue;
                 }
-                if let Some(
-                    FeatureGeometry::EdgeFlange { source: parent, .. }
-                    | FeatureGeometry::Hem { source: parent, .. }
-                    | FeatureGeometry::SheetBend { source: parent, .. },
-                ) = self.state.feature_geometry.get(&entry.index)
-                    && *parent == source
+                if self
+                    .state
+                    .feature_geometry
+                    .get(&entry.index)
+                    .and_then(FeatureGeometry::sheet_input)
+                    .is_some_and(|(parent, _)| parent == source)
                 {
                     source = entry.index;
                     continue;
@@ -611,16 +646,17 @@ impl Design {
                 }
             }
             if !found
-                || !matches!(
-                    self.state.feature_geometry.get(&source),
-                    Some(
-                        FeatureGeometry::BaseFlange { .. }
-                            | FeatureGeometry::ContourFlange { .. }
-                            | FeatureGeometry::EdgeFlange { .. }
-                            | FeatureGeometry::Hem { .. }
-                            | FeatureGeometry::SheetBend { .. }
-                    )
-                )
+                || !self
+                    .state
+                    .feature_geometry
+                    .get(&source)
+                    .is_some_and(|spec| {
+                        matches!(
+                            spec,
+                            FeatureGeometry::BaseFlange { .. }
+                                | FeatureGeometry::ContourFlange { .. }
+                        ) || spec.sheet_input().is_some()
+                    })
             {
                 return Err(bad("select a sheet-metal body"));
             }
@@ -673,6 +709,58 @@ impl Design {
                     flipped,
                 },
             )
+        })
+    }
+
+    /// Develop selected bend walls, or all bends for an empty selection.
+    /// The stationary face stays in model coordinates.
+    ///
+    /// # Errors
+    /// Stale sheet, missing planar anchor, or an invalid bend selection.
+    pub fn add_unfold(
+        &mut self,
+        source: EntryKey,
+        stationary: usize,
+        bends: &[usize],
+    ) -> DesignResult<EntryKey> {
+        self.change_bends(source, Some((stationary, bends)))
+    }
+
+    /// Restore the most recent open unfold on a sheet.
+    ///
+    /// # Errors
+    /// The sheet is unavailable or has no unpaired unfold.
+    pub fn add_refold(&mut self, source: EntryKey) -> DesignResult<EntryKey> {
+        self.change_bends(source, None)
+    }
+
+    fn change_bends(
+        &mut self,
+        source: EntryKey,
+        selection: Option<(usize, &[usize])>,
+    ) -> DesignResult<EntryKey> {
+        api(|| {
+            self.timeline_check()?;
+            let source = self.entry_index(source)?;
+            let body = self.sheet_body_slot(source)?;
+            let (class, spec) = match selection {
+                Some((stationary, bends)) => (
+                    FeatureClass::Unfold,
+                    FeatureGeometry::Unfold {
+                        source,
+                        body,
+                        stationary,
+                        bends: bends.to_vec(),
+                    },
+                ),
+                None => (
+                    FeatureClass::Refold,
+                    FeatureGeometry::Refold { source, body },
+                ),
+            };
+            self.folded_sheet(source)?
+                .apply(&spec, &[], &|_, refs| self.state.path_segments(refs))?;
+            self.add_feature_with_geometry(class, &[], &[], spec)
         })
     }
 
@@ -919,6 +1007,73 @@ mod tests {
         d.undo()?;
         assert_eq!(d.sheet_metal_source(0)?, base);
         assert_eq!(d.solid_bodies()[0].faces().len(), 6);
+        Ok(())
+    }
+
+    #[test]
+    fn selective_and_complete_unfolds_pair_with_refolds_through_history() -> DesignResult<()> {
+        use crate::document::{export_f3d_bytes, import_f3d_bytes};
+        use cw_sheetmetal::body::FaceKind;
+        let mut d = Design::new_parametric();
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        d.add_sketch_two_point_rectangle(k, [0., 0.], [10., 6.])?;
+        let plate = d.add_base_flange(k, 0, "2 mm", "2 mm", SheetSide::Positive)?;
+        let sheet = d.folded_sheet(d.entry_index(plate)?)?.body()?;
+        let edges: Vec<_> = sheet
+            .edges()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, e)| {
+                let (a, b) = sheet.edge_ends(e)?;
+                ((a.x - b.x).abs() > 9.9 && a.z.abs() < 1e-7 && b.z.abs() < 1e-7).then_some(i)
+            })
+            .collect();
+        assert_eq!(edges.len(), 2);
+        assert!(d.add_unfold(plate, 0, &[]).is_err());
+        let walls = d.add_edge_flange(plate, &edges, "20 mm", "90 deg", false)?;
+        let before = d.solid_bodies()[0].bounding_box();
+        let sheet = d.folded_sheet(d.entry_index(walls)?)?.body()?;
+        let anchor = sheet
+            .faces()
+            .iter()
+            .position(|&f| Some(f) == sheet.largest_face())
+            .unwrap();
+        let bend = sheet
+            .faces()
+            .iter()
+            .position(|&f| sheet.face_kind(f) == Some(FaceKind::BendInner))
+            .unwrap();
+        assert!(d.add_unfold(walls, bend, &[]).is_err());
+        assert!(d.add_unfold(walls, anchor, &[anchor]).is_err());
+        let half = d.add_unfold(walls, anchor, &[bend])?;
+        let middle = d.solid_bodies()[0].bounding_box();
+        assert!(middle.max.y - middle.min.y > before.max.y - before.min.y + 1.);
+        assert!(middle.min.z < -1.);
+        assert_eq!(d.sheet_metal_source(0)?, half);
+        let refold = d.add_refold(half)?;
+        assert_eq!(d.solid_bodies()[0].bounding_box(), before);
+        assert!(d.add_refold(refold).is_err());
+        assert!(d.add_unfold(walls, anchor, &[]).is_err());
+        let opened = d.add_unfold(refold, anchor, &[])?;
+        let flat = d.solid_bodies()[0].bounding_box();
+        assert!((flat.max.z - flat.min.z - 0.2).abs() < 1e-6);
+        assert!(flat.max.y - flat.min.y > middle.max.y - middle.min.y + 1.);
+        assert_eq!(d.sheet_metal_source(0)?, opened);
+        let mut restored = import_f3d_bytes(&export_f3d_bytes(&d)?)?;
+        assert_eq!(restored.solid_bodies()[0].bounding_box(), flat);
+        let end = restored.add_refold(restored.sheet_metal_source(0)?)?;
+        assert_eq!(restored.solid_bodies()[0].bounding_box(), before);
+        assert_eq!(
+            restored
+                .flange_flat_pattern(end, None)?
+                .bend_line_edges()
+                .len(),
+            4
+        );
+        restored.undo()?;
+        assert_eq!(restored.solid_bodies()[0].bounding_box(), flat);
+        restored.redo()?;
+        assert_eq!(restored.solid_bodies()[0].bounding_box(), before);
         Ok(())
     }
 

@@ -108,6 +108,10 @@ pub enum FeatureClass {
     Fold,
     /// A step between parallel walls.
     Jog,
+    /// Develop one or more bends around a stationary face.
+    Unfold,
+    /// Restore the bends of a prior unfold.
+    Refold,
 }
 
 impl FeatureClass {
@@ -175,11 +179,13 @@ impl FeatureClass {
             Self::Hem => 54,
             Self::Fold => 55,
             Self::Jog => 56,
+            Self::Unfold => 57,
+            Self::Refold => 58,
         }
     }
 
     /// The number of classes (the size of the per-class counter array).
-    pub const COUNT: usize = 57;
+    pub const COUNT: usize = 59;
 
     /// The `classType()` string: exactly `cw::fusion::` followed by the class name
     /// (§1.10, U-GEN6 resolved).
@@ -243,6 +249,8 @@ impl FeatureClass {
             Self::Hem => "cw::fusion::HemFeature",
             Self::Fold => "cw::fusion::FoldFeature",
             Self::Jog => "cw::fusion::JogFeature",
+            Self::Unfold => "cw::fusion::UnfoldFeature",
+            Self::Refold => "cw::fusion::RefoldFeature",
         }
     }
 
@@ -342,6 +350,8 @@ impl FeatureClass {
             Self::Hem => "FeatureHem",
             Self::Fold => "FeatureFold",
             Self::Jog => "FeatureJog",
+            Self::Unfold => "FeatureUnfold",
+            Self::Refold => "FeatureRefold",
         }
     }
 
@@ -409,6 +419,8 @@ impl FeatureClass {
             Self::Hem => "Hem",
             Self::Fold => "Fold",
             Self::Jog => "Jog",
+            Self::Unfold => "Unfold",
+            Self::Refold => "Refold",
         }
     }
 
@@ -909,7 +921,7 @@ mod tests {
         assert!(FeatureClass::Shell.is_proxyable());
         // The table covers every modelled class: the eight exceptions are the
         // only non-proxyable classes among the modelled variants (dense
-        // indices 0..=56).
+        // indices 0..=58).
         assert_eq!(FeatureClass::Derive.index(), 22);
         assert_eq!(FeatureClass::Sweep.index(), 23);
         assert_eq!(FeatureClass::Pipe.index(), 24);
@@ -921,7 +933,9 @@ mod tests {
         assert_eq!(FeatureClass::Hem.index(), 54);
         assert_eq!(FeatureClass::Fold.index(), 55);
         assert_eq!(FeatureClass::Jog.index(), 56);
-        assert_eq!(FeatureClass::COUNT, 57);
+        assert_eq!(FeatureClass::Unfold.index(), 57);
+        assert_eq!(FeatureClass::Refold.index(), 58);
+        assert_eq!(FeatureClass::COUNT, 59);
     }
 
     #[test]

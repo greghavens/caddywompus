@@ -1126,9 +1126,39 @@ pub enum FeatureGeometry {
         /// Bend placement or a two-bend offset.
         mode: crate::sheet_metal::BendMode,
     },
+    /// A selection of bends developed about a stationary face.
+    Unfold {
+        /// Upstream sheet feature.
+        source: u64,
+        /// Component-local body slot.
+        body: usize,
+        /// Stationary planar face.
+        stationary: usize,
+        /// Cylindrical faces, empty to develop every bend.
+        bends: Vec<usize>,
+    },
+    /// Restore the last unpaired set of bends on this sheet.
+    Refold {
+        /// Upstream sheet feature.
+        source: u64,
+        /// Component-local body slot.
+        body: usize,
+    },
 }
 
 impl FeatureGeometry {
+    /// Upstream timeline key and component-local slot of a sheet operation.
+    pub(crate) fn sheet_input(&self) -> Option<(u64, usize)> {
+        match self {
+            Self::EdgeFlange { source, body, .. }
+            | Self::Hem { source, body, .. }
+            | Self::SheetBend { source, body, .. }
+            | Self::Unfold { source, body, .. }
+            | Self::Refold { source, body } => Some((*source, *body)),
+            _ => None,
+        }
+    }
+
     pub(crate) fn section_sketches(&self) -> std::collections::BTreeSet<u64> {
         match self {
             Self::BaseFlange { sketch, .. }
@@ -1758,7 +1788,9 @@ pub(crate) fn build_bodies<'a>(
             }
             step @ (FeatureGeometry::EdgeFlange { source, body, .. }
             | FeatureGeometry::Hem { source, body, .. }
-            | FeatureGeometry::SheetBend { source, body, .. }) => {
+            | FeatureGeometry::SheetBend { source, body, .. }
+            | FeatureGeometry::Unfold { source, body, .. }
+            | FeatureGeometry::Refold { source, body }) => {
                 let Some((slot, mut sheet)) = sheets.remove(source) else {
                     continue;
                 };

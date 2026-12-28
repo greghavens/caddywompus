@@ -1891,6 +1891,14 @@ impl Design {
                     .copied()
                     .ok_or_else(|| DesignError::bad_call("missing input body"))
             };
+            if let Some((_, body)) = self
+                .state
+                .feature_geometry
+                .get(&id)
+                .and_then(FeatureGeometry::sheet_input)
+            {
+                return Ok(vec![get(&body)?]);
+            }
             match self.state.feature_geometry.get(&id) {
                 Some(FeatureGeometry::SolidBlend { groups, .. }) => groups
                     .iter()
@@ -1904,10 +1912,7 @@ impl Design {
                     std::iter::once(target).chain(tools).map(get).collect()
                 }
                 Some(
-                    FeatureGeometry::EdgeFlange { body, .. }
-                    | FeatureGeometry::Hem { body, .. }
-                    | FeatureGeometry::SheetBend { body, .. }
-                    | FeatureGeometry::SplitBody { body, .. }
+                    FeatureGeometry::SplitBody { body, .. }
                     | FeatureGeometry::SolidShell { body, .. }
                     | FeatureGeometry::Shell { body, .. },
                 ) => Ok(vec![get(body)?]),

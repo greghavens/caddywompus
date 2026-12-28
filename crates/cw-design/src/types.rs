@@ -598,6 +598,8 @@ pub(crate) const FEATURE_CLASSES: [FeatureClass; FeatureClass::COUNT] = [
     FeatureClass::Hem,
     FeatureClass::Fold,
     FeatureClass::Jog,
+    FeatureClass::Unfold,
+    FeatureClass::Refold,
 ];
 
 /// The class persisted under `index`, when the index names one.
