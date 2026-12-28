@@ -55,8 +55,15 @@ impl Product {
         Ok(Some(Cow::Owned(persist::save_product(sim).map_err(fail)?)))
     }
     pub(crate) fn stage(&mut self, doc: &mut Document) -> AppResult<()> {
-        if self.studies.state.is_some() {
-            self.refresh(doc)?;
+        if self.studies.state.is_some() && self.refresh(doc).is_err() {
+            // Reattachment is transactional. Keep the last complete study
+            // with its original geometry revisions, including pending edits.
+            // Saving the CAD model can proceed, but a study command must
+            // retry attachment before it can expose selections or results.
+            self.studies.revision = None;
+            self.studies.tables.clear();
+            self.studies.displayed = None;
+            self.plot = None;
         }
         if let Some(Cow::Owned(data)) = self.data(doc)? {
             doc.set_simulation_data(Some(data));
