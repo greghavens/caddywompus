@@ -555,6 +555,14 @@ impl Documents {
     }
 
     /// The document with `id`, for editing.
+    /// Saving ends a drawing's view edit in progress, discarding it, before anything is
+    /// read for the save.
+    fn end_view_edit(&mut self, id: DocId) {
+        if let Some(p) = self.get_mut(id).and_then(|d| d.drawing.as_deref_mut()) {
+            p.cancel_view_edit();
+        }
+    }
+
     pub fn get_mut(&mut self, id: DocId) -> Option<&mut OpenDocument> {
         self.docs.iter_mut().find(|d| d.id == id)
     }
@@ -776,6 +784,7 @@ impl Documents {
     /// by `documentSaving`; the design layer's error when writing fails.
     pub fn save(&mut self, id: DocId, description: &str) -> AppResult<bool> {
         api(|| {
+            self.end_view_edit(id);
             let d = self
                 .get(id)
                 .ok_or_else(|| AppError::deleted("the document is closed"))?;
@@ -832,6 +841,7 @@ impl Documents {
     /// design layer's error when writing fails (code 3 when the file exists).
     pub fn save_as(&mut self, id: DocId, path: &Path, description: &str) -> AppResult<bool> {
         api(|| {
+            self.end_view_edit(id);
             if self.get(id).is_none() {
                 return Err(AppError::deleted("the document is closed"));
             }
