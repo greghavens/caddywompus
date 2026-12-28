@@ -15,6 +15,18 @@ use std::sync::Arc;
 use cw_brep::BRepBody;
 use cw_math::Matrix4;
 
+/// A storyboard placement at the instant a drawing was created.
+/// Apply the offset in world coordinates after the design placement.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct PresentationPose {
+    /// Occurrence identifiers from the root down.
+    pub path: Vec<u64>,
+    /// Row-major offset with translations in cm.
+    pub offset: [f64; 16],
+    /// Visibility recorded at the playhead.
+    pub visible: bool,
+}
+
 /// One body of the design as a drawing sees it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelBody {

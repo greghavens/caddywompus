@@ -881,7 +881,16 @@ impl Shell {
 
     pub(crate) fn run_drawing(&mut self, id: &str, arg: &str) -> bool {
         if crate::chrome::DRAWING_FROM.contains(&id) {
-            let answer = self.app.drawing_from_design();
+            let frame = (id == crate::chrome::DRAWING_FROM[1])
+                .then(|| {
+                    self.app
+                        .documents
+                        .active_id()
+                        .and_then(|key| self.animations.get(&key))
+                })
+                .flatten()
+                .map(|a| a.manager.active_storyboard());
+            let answer = self.app.present_design(frame);
             self.report_result("Drawing", answer);
             return true;
         }

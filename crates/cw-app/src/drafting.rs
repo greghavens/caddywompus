@@ -9,7 +9,7 @@ use cw_drawing::{
     datafile::DataFile,
     drawing::Drawing,
     error::DrawingResult,
-    model::{ModelBody, ModelComponent, ModelRef, StaticModel},
+    model::{ModelBody, ModelComponent, ModelRef, PresentationPose, StaticModel},
 };
 use cw_math::Matrix4;
 use std::path::{Path, PathBuf};
@@ -20,20 +20,49 @@ impl From<cw_drawing::error::DrawingError> for AppError {
     }
 }
 
-fn snapshot(doc: &OpenDocument) -> AppResult<ModelRef> {
+fn capture(
+    doc: &OpenDocument,
+    board: &cw_render::animation::Storyboard,
+) -> AppResult<Vec<PresentationPose>> {
+    let design = doc.design();
+    let view = crate::animation::DesignView::of(design, &crate::bodies::BodyMeshes::default());
+    let now = board.playhead();
+    Ok(design
+        .component_all_occurrences(design.root_component_key())?
+        .into_iter()
+        .map(|path| {
+            let key = cw_render::host::OccurrencePath(path.indices().to_vec());
+            PresentationPose {
+                offset: board.animation_transform(&key, now).as_array(),
+                visible: board.visibility_at(&view, &key, now),
+                path: key.0,
+            }
+        })
+        .collect())
+}
+
+fn snapshot(doc: &OpenDocument, frame: &[PresentationPose]) -> AppResult<ModelRef> {
     if doc.drawing.is_some() {
         return Err(AppError::bad_call("select a source design"));
     }
     let design = doc.design();
     let root = design.root_component_key();
     let mut model = StaticModel::new(doc.name()).with_revision(design.state_revision());
+    let poses: std::collections::HashMap<_, _> =
+        frame.iter().map(|p| (p.path.as_slice(), p)).collect();
     let mut placed = vec![(root, Matrix4::IDENTITY, true)];
     let mut rows: Vec<ModelComponent> = Vec::new();
     for path in design.component_all_occurrences(root)? {
         let component = design.occurrence_component(&path)?;
         let transform = Matrix4::from_array(&design.occurrence_transform2(&path)?)
             .map_err(|_| AppError::failed("invalid occurrence placement"))?;
-        let visible = design.occurrence_is_visible(&path)?;
+        let (transform, visible) = if let Some(entry) = poses.get(path.indices().as_slice()) {
+            let delta = Matrix4::from_array(&entry.offset)
+                .map_err(|_| AppError::failed("invalid storyboard transform"))?;
+            (delta * transform, entry.visible)
+        } else {
+            (transform, design.occurrence_is_visible(&path)?)
+        };
         placed.push((component, transform, visible));
         let name = design.component_name(component)?;
         if let Some(row) = rows.iter_mut().find(|r| r.name == name) {
@@ -44,6 +73,8 @@ fn snapshot(doc: &OpenDocument) -> AppResult<ModelRef> {
                 name,
                 occurrence: design.occurrence_full_path_name(&path)?,
                 quantity: 1,
+                part_number: design.component_part_number(component)?,
+                description: design.component_description(component)?,
                 level: u32::try_from(path.indices().len()).unwrap_or(u32::MAX),
                 visible,
                 ..Default::default()
@@ -67,7 +98,7 @@ fn snapshot(doc: &OpenDocument) -> AppResult<ModelRef> {
             .transpose()?
             .unwrap_or_else(|| format!("Body {}", i + 1));
         let visible = key
-            .map(|b| design.body_is_visible(b))
+            .map(|b| design.body_shown_in_component(b))
             .transpose()?
             .unwrap_or(true);
         for &(id, placement, shown) in &placed {
@@ -226,7 +257,7 @@ impl Application {
             .documents
             .get(source)
             .ok_or_else(|| AppError::bad_call("the source design is closed"))?;
-        let model = snapshot(doc)?;
+        let model = snapshot(doc, product.drawing.presentation())?;
         let target = self
             .documents
             .active_mut()
@@ -244,12 +275,23 @@ impl Application {
     /// # Errors
     /// No model, invalid geometry or failed projection.
     pub fn drawing_from_design(&mut self) -> AppResult<DocId> {
+        self.present_design(None)
+    }
+
+    pub(super) fn present_design(
+        &mut self,
+        story: Option<&cw_render::animation::Storyboard>,
+    ) -> AppResult<DocId> {
         let doc = self
             .documents
             .active()
             .ok_or_else(|| AppError::bad_call("open a design first"))?;
         let id = doc.id();
-        let model = snapshot(doc)?;
+        let frame = story
+            .map(|s| capture(doc, s))
+            .transpose()?
+            .unwrap_or_default();
+        let model = snapshot(doc, &frame)?;
         let name = format!("{} Drawing", doc.name());
         let manager = DrawingManager::get();
         let data = DataFile::new(format!("{}.f3d", doc.name()));
@@ -257,6 +299,7 @@ impl Application {
         let mut drawing = manager
             .create_drawing(Some(&input), &|_: &DataFile| Some(model.clone()))?
             .drawing;
+        drawing.set_presentation(frame);
         drawing.set_name(&name);
         let drawing = self
             .documents
@@ -332,6 +375,63 @@ mod tests {
         let tab = second.documents.get(recovered).unwrap();
         assert!(tab.recovered && tab.is_modified() && !tab.is_saved());
         assert_eq!(tab.drawing().unwrap().sheet(paper).unwrap().name(), "Side");
+    }
+
+    #[test]
+    fn presentation_tracks_the_exploded_occurrence_independently_of_the_playhead() {
+        use cw_design::types::translation;
+        use cw_render::{animation::AnimationManager, host::OccurrencePath};
+        let mut app = Application::start(None);
+        let doc = app.documents.active_mut().unwrap();
+        let design = doc.design_mut();
+        let root = design.root_component_key();
+        let occurrence = design
+            .add_new_component(root, translation(3., 2., 0.))
+            .unwrap();
+        design.activate_occurrence(occurrence).unwrap();
+        design
+            .add_primitive(
+                PrimitiveShape::Box,
+                SketchPlane::XY,
+                &["37 mm", "15 mm", "9 mm"],
+                3,
+            )
+            .unwrap();
+        design.activate_root_component().unwrap();
+        let path = OccurrencePath(occurrence.indices().to_vec());
+        let mut manager = AnimationManager::new();
+        let id = manager.active_storyboard().id().to_owned();
+        let view = crate::animation::DesignView::of(design, &crate::bodies::BodyMeshes::default());
+        manager
+            .move_component(
+                &id,
+                &view,
+                Some(&path),
+                cw_math::Vector3::new(8., 0., 0.),
+                0.,
+                2.,
+                false,
+            )
+            .unwrap();
+        manager.set_playhead(&id, 1.).unwrap();
+        let story = manager.active_storyboard();
+        let expected = story.transform_at(&view, &path, story.playhead());
+        app.present_design(Some(story)).unwrap();
+        manager.set_playhead(&id, 0.).unwrap();
+        let sheet = app.documents.active().unwrap().drawing().unwrap();
+        assert_eq!(
+            sheet.model_reference().unwrap().model.bodies(None)[0].transform,
+            expected
+        );
+        let bytes = sheet
+            .to_bytes(cw_drawing::persistence::FileKind::Drawing)
+            .unwrap();
+        let restored = Drawing::from_bytes(&bytes).unwrap().0;
+        assert_eq!(restored.presentation(), sheet.presentation());
+        assert_ne!(
+            expected,
+            manager.active_storyboard().transform_at(&view, &path, 0.)
+        );
     }
 
     #[test]

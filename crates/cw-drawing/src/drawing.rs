@@ -297,6 +297,7 @@ pub struct Drawing {
     pub(crate) active: SheetId,
     pub(crate) title_blocks: Vec<crate::title_block::TitleBlockDefinition>,
     pub(crate) reference: Option<ModelReference>,
+    pub(crate) presentation: Vec<crate::model::PresentationPose>,
     pub(crate) export_restricted: bool,
     pub(crate) next_id: u64,
     /// Design name, configuration and revision recorded in an opened file.
@@ -356,6 +357,7 @@ impl Drawing {
             active: SheetId(0),
             title_blocks,
             reference: None,
+            presentation: Vec::new(),
             export_restricted: false,
             next_id: 1,
             stored_model: None,
@@ -476,6 +478,16 @@ impl Drawing {
         });
     }
 
+    /// Presentation placements recorded for the associated assembly.
+    #[must_use]
+    pub fn presentation(&self) -> &[crate::model::PresentationPose] {
+        &self.presentation
+    }
+
+    /// Record the occurrence offsets used to generate the drawing from animation.
+    pub fn set_presentation(&mut self, frame: Vec<crate::model::PresentationPose>) {
+        self.presentation = frame;
+    }
     /// The active model reference.
     #[must_use]
     pub fn model_reference(&self) -> Option<&ModelReference> {

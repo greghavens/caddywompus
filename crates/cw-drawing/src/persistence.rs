@@ -61,6 +61,8 @@ struct DrawingFile {
     modified: Option<i64>,
     #[serde(default)]
     automation: crate::preferences::AutomationPreferences,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    presentation: Vec<crate::model::PresentationPose>,
     model: Option<ModelInfo>,
     next_id: u64,
 }
@@ -87,6 +89,7 @@ impl Drawing {
             created: self.created,
             modified: self.modified,
             automation: self.automation.clone(),
+            presentation: self.presentation.clone(),
             model: self
                 .reference
                 .as_ref()
@@ -140,6 +143,7 @@ impl Drawing {
         d.modified = file.modified;
         d.automation = file.automation;
         d.next_id = file.next_id;
+        d.presentation = file.presentation;
         d.stored_model = file.model.map(|m| (m.name, m.configuration, m.revision));
         if d.sheets.is_empty() || d.sheet(d.active).is_err() {
             return Err(io_error("read"));
