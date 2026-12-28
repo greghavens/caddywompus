@@ -56,7 +56,7 @@ fn snapshot(doc: &OpenDocument, frame: &[PresentationPose]) -> AppResult<ModelRe
         let component = design.occurrence_component(&path)?;
         let transform = Matrix4::from_array(&design.occurrence_transform2(&path)?)
             .map_err(|_| AppError::failed("invalid occurrence placement"))?;
-        let (transform, visible) = if let Some(entry) = poses.get(path.indices().as_slice()) {
+        let (transform, visible) = if let Some(entry) = poses.get(path.indices()) {
             let delta = Matrix4::from_array(&entry.offset)
                 .map_err(|_| AppError::failed("invalid storyboard transform"))?;
             (delta * transform, entry.visible)
@@ -398,7 +398,8 @@ mod tests {
             )
             .unwrap();
         design.activate_root_component().unwrap();
-        let path = OccurrencePath(occurrence.indices().to_vec());
+        let placed = design.component_all_occurrences(root).unwrap();
+        let path = OccurrencePath(placed[0].indices().to_vec());
         let mut manager = AnimationManager::new();
         let id = manager.active_storyboard().id().to_owned();
         let view = crate::animation::DesignView::of(design, &crate::bodies::BodyMeshes::default());
