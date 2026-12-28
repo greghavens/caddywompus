@@ -104,6 +104,9 @@ impl OpenDocument {
 
 use crate::shell::Shell;
 use cw_math::Vector3;
+use cw_simulation::transient::{
+    CASE_NAME as TRANSIENT, OutputIntervalType, ThermalTransientGeneralSettings as TimeSettings,
+};
 use cw_simulation::{
     ErrorCode, LoadTypes, SimError, Studies, StudyTypes, loads::VectorDefinition,
     reference::EntityRef, results::FieldValues,
@@ -153,6 +156,7 @@ pub(crate) struct Setup {
     index: usize,
     values: [f64; 3],
     loaded_index: Option<usize>,
+    transient: Option<TimeSettings>,
     material: String,
 }
 
@@ -289,7 +293,12 @@ impl Product {
     }
 }
 
-fn execute(doc: &mut OpenDocument, id: &str, arg: &str) -> AppResult<String> {
+fn execute(
+    doc: &mut OpenDocument,
+    id: &str,
+    arg: &str,
+    time: Option<&TimeSettings>,
+) -> AppResult<String> {
     let picked: Vec<_> = doc
         .selection
         .iter()
@@ -344,6 +353,9 @@ fn execute(doc: &mut OpenDocument, id: &str, arg: &str) -> AppResult<String> {
         let mut studies = sim.studies();
         match id {
             "SimCreateSimCaseCommand" => {
+                if arg.eq_ignore_ascii_case(TRANSIENT) {
+                    return sim.add_design_thermal_transient().map(|s| s.name());
+                }
                 let kind = TYPES
                     .iter()
                     .find(|(_, name)| name.eq_ignore_ascii_case(arg))
@@ -360,7 +372,10 @@ fn execute(doc: &mut OpenDocument, id: &str, arg: &str) -> AppResult<String> {
                 let target = selection
                     .parse::<usize>()
                     .map_err(|_| bad("invalid study"))?;
-                let settings = studies.item(sim, target)?.settings();
+                let study = studies.item(sim, target)?;
+                let target_id = study.id();
+                let old_time = study.thermal_transient_settings().cloned();
+                let settings = study.settings();
                 let mut next = settings.clone();
                 let m = next.mesh_settings_mut()?;
                 let (mode, size) = setting
@@ -386,19 +401,23 @@ fn execute(doc: &mut OpenDocument, id: &str, arg: &str) -> AppResult<String> {
                     }
                     _ => return Err(bad("invalid mesh size unit")),
                 }
-                studies.activate(sim, target)?;
                 let mesh = settings.mesh_settings()?;
                 let v = next.mesh_settings()?;
                 let changed = mesh.element_size_determination_type()
                     != v.element_size_determination_type()
                     || mesh.model_based_element_size() != v.model_based_element_size()
                     || mesh.absolute_element_size() != v.absolute_element_size();
-                if changed
-                    && let Err(err) = sim.edit_active_setup(|config, _, _| {
-                        *config = next;
-                        Ok(())
-                    })
+                studies.activate(sim, target)?;
+                let result = if let Some(schedule) =
+                    time.filter(|&t| Some(t) != old_time.as_ref() || changed)
                 {
+                    sim.commit_transient_setup(target_id, &next, schedule)
+                } else if changed {
+                    sim.commit_setup(target_id, &next)
+                } else {
+                    Ok(())
+                };
+                if let Err(err) = result {
                     studies.activate(sim, index)?;
                     return Err(err);
                 }
@@ -535,8 +554,72 @@ fn execute(doc: &mut OpenDocument, id: &str, arg: &str) -> AppResult<String> {
     })
 }
 
+fn time_setup(ui: &mut egui::Ui, t: &mut TimeSettings) {
+    let mut initial = t.initial_temperature() - 273.15;
+    let mut end = t.end_time();
+    let mut mode = t.output_interval_type();
+    let mut interval = t.output_interval();
+    let mut count = t.output_count();
+    let mut custom = t.heat_conductance().is_some();
+    let mut conductance = t.heat_conductance().unwrap_or(0.);
+    egui::Grid::new("transient-thermal-setup").show(ui, |ui| {
+        ui.label("Initial temperature");
+        if ui
+            .add(egui::DragValue::new(&mut initial).speed(0.1).suffix(" °C"))
+            .changed()
+        {
+            t.set_initial_temperature(initial + 273.15);
+        }
+        ui.end_row();
+        ui.label("End time");
+        if ui
+            .add(egui::DragValue::new(&mut end).speed(0.1).suffix(" s"))
+            .changed()
+        {
+            t.set_end_time(end);
+        }
+        ui.end_row();
+        ui.label("Outputs");
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut mode, OutputIntervalType::ActualTime, "Interval");
+            ui.radio_value(&mut mode, OutputIntervalType::TotalNumber, "Count");
+        });
+        t.set_output_interval_type(mode);
+        ui.end_row();
+        match mode {
+            OutputIntervalType::ActualTime => {
+                ui.label("Output interval");
+                if ui
+                    .add(egui::DragValue::new(&mut interval).speed(0.1).suffix(" s"))
+                    .changed()
+                {
+                    t.set_output_interval(interval);
+                }
+            }
+            OutputIntervalType::TotalNumber => {
+                ui.label("Output count");
+                if ui.add(egui::DragValue::new(&mut count)).changed() {
+                    t.set_output_count(count);
+                }
+            }
+        }
+        ui.end_row();
+        ui.checkbox(&mut custom, "Contact conductance");
+        ui.add_enabled(
+            custom,
+            egui::DragValue::new(&mut conductance).suffix(" W/(m²·K)"),
+        );
+        t.set_heat_conductance(custom.then_some(conductance));
+        ui.end_row();
+    });
+}
+
 impl Shell {
     pub(crate) fn run_simulation(&mut self, id: &str, arg: &str) -> bool {
+        self.apply_simulation(id, arg, None)
+    }
+
+    fn apply_simulation(&mut self, id: &str, arg: &str, time: Option<&TimeSettings>) -> bool {
         let Some(&command) = IDS.iter().find(|&&c| c == id) else {
             return false;
         };
@@ -559,6 +642,7 @@ impl Shell {
                 command,
                 material: "model".into(),
                 loaded_index: None,
+                transient: None,
                 index: if id == "SimCasePropertiesCmd" {
                     doc.simulations()
                         .ok()
@@ -575,7 +659,7 @@ impl Shell {
             });
             return true;
         }
-        match execute(doc, id, arg) {
+        match execute(doc, id, arg, time) {
             Err(e) => self.status = format!("{}: {}", crate::labels::label(id), e.message()),
             Ok(msg) => {
                 self.status = msg;
@@ -652,6 +736,7 @@ impl Shell {
                                 use cw_simulation::ElementSizeDeterminationTypes as Mode;
                                 if input.loaded_index != Some(input.index) {
                                     input.loaded_index = Some(input.index);
+                                    input.transient = s.thermal_transient_settings().cloned();
                                     input.values = [
                                         mesh.absolute_element_size() * 10.,
                                         mesh.model_based_element_size() * 100.,
@@ -676,6 +761,9 @@ impl Shell {
                                         .speed(0.1)
                                         .suffix(format!(" {}", input.material)),
                                 );
+                                if let Some(t) = &mut input.transient {
+                                    time_setup(ui, t);
+                                }
                             }
                         }
                     }
@@ -683,6 +771,7 @@ impl Shell {
                     for (k, (_, title)) in TYPES.iter().enumerate() {
                         ui.radio_value(&mut input.index, k, *title);
                     }
+                    ui.radio_value(&mut input.index, TYPES.len(), TRANSIENT);
                 } else {
                     let units = match cmd {
                         "SimGravityCommand" => "m/s²",
@@ -711,7 +800,11 @@ impl Shell {
                     }
                 }
                 ui.horizontal(|ui| {
-                    apply = ui.button("OK").clicked();
+                    let valid = input
+                        .transient
+                        .as_ref()
+                        .is_none_or(|t| t.out_of_range().is_empty());
+                    apply = ui.add_enabled(valid, egui::Button::new("OK")).clicked();
                     if ui.button("Cancel").clicked() {
                         cancel = true;
                     }
@@ -727,13 +820,16 @@ impl Shell {
                     input.material,
                     input.values[usize::from(input.material == "%")]
                 ),
-                "SimCreateSimCaseCommand" => TYPES[input.index].1.to_string(),
+                "SimCreateSimCaseCommand" => {
+                    TYPES.get(input.index).map_or(TRANSIENT, |t| t.1).to_owned()
+                }
                 "SimThermalLoadsCmd" => x.to_string(),
                 "SimLoadsCommand" if input.index == 1 => x.to_string(),
                 _ => format!("{x} {y} {z}"),
             };
+            let time = input.transient.take();
             self.study_input = None;
-            self.run_simulation(cmd, &arg);
+            self.apply_simulation(cmd, &arg, time.as_ref());
         } else if cancel || !open {
             self.study_input = None;
         }
