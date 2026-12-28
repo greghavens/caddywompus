@@ -1288,7 +1288,11 @@ mod tests {
                 panic!("{piece:?}");
             };
             assert!(center.is_none() && points.len() >= 2);
-            assert!(points.iter().all(|p| p.x <= 32.0 + 1e-9 || p.x >= 61.0 - 1e-9));
+            assert!(
+                points
+                    .iter()
+                    .all(|p| p.x <= 32.0 + 1e-9 || p.x >= 61.0 - 1e-9)
+            );
         }
         // the DXF keeps them as splines when asked to
         let mut pic = SheetPicture {
@@ -1299,7 +1303,12 @@ mod tests {
         };
         let stroke = Stroke {
             width: 0.35,
-            color: Color { r: 0, g: 0, b: 0, a: 255 },
+            color: Color {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 255,
+            },
             line_type: LineTypes::Continuous,
             dash_scale: 1.0,
         };
