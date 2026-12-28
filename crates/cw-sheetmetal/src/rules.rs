@@ -634,7 +634,7 @@ impl SheetMetalRules {
     /// # Errors
     /// Invalid rule data or a library preference inside a design.
     pub fn restore_design(name: &str, text: &str) -> Result<Self, SheetMetalError> {
-        let (rules, None) = parse_library(text) else {
+        let Some((rules, None)) = parse_library(text) else {
             return Err(SheetMetalError::Storage("invalid document rules".into()));
         };
         let collection = Self::design(name);
