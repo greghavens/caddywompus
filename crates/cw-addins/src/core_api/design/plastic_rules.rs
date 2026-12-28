@@ -10,7 +10,7 @@ const DIM: &str = "cw::fusion::PlasticRuleValue";
 const MATERIAL: &str = "cw::core::Material";
 
 rule_handles!(
-    PlasticRuleSet,
+    cw_design::plastic_rules::PlasticRuleSet,
     plastic_rules,
     edit_plastic_rule,
     copy_plastic_rule,
@@ -246,4 +246,112 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
         dimension_class(),
         material_class(),
     ]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{manifest::ReaderSettings, paths::HostPaths};
+    use std::{
+        cell::RefCell,
+        sync::{Arc, Mutex},
+    };
+
+    fn handle(v: ApiValue) -> ObjRef {
+        v.as_object().expect("API handle").clone()
+    }
+
+    #[test]
+    #[allow(clippy::arc_with_non_send_sync)]
+    fn local_plastic_rules_follow_active_component_and_keep_native_read_only_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = Rc::new(RefCell::new(ScriptManager::new(
+            HostPaths::under(dir.path()),
+            ReaderSettings::default(),
+            Default::default(),
+        )));
+        let path = manager.borrow().paths().user_data.join("plastic.rules");
+        let session = HostSession::new(manager, "1");
+        let d = Design::new_parametric();
+        let design = handle(value(&d, T::Design));
+        let component = handle(value(&d, T::Component(d.active_component())));
+        let doc = Arc::new(Mutex::new(cw_design::Document::new(d)));
+        *session.document.borrow_mut() = Some(doc.clone());
+        install_session(session);
+        let schema = core_schema();
+        let get = |o: &ObjRef, name: &str| schema.get(o, name).unwrap();
+        let member = |o: &ObjRef, name: &str| handle(get(o, name));
+        let library = member(&design, "libraryPlasticRules");
+        let local = member(&design, "designPlasticRules");
+        assert_eq!(get(&local, "count").as_int(), 0);
+        let first = handle(schema.call(&library, "item", &[ApiValue::Int(0)]).unwrap());
+        let copy = |set: &ObjRef, source: &ObjRef, name: &str| {
+            handle(
+                schema
+                    .call(
+                        set,
+                        "addByCopy",
+                        &[
+                            ApiValue::Object(source.clone()),
+                            ApiValue::Str(name.to_owned()),
+                        ],
+                    )
+                    .unwrap(),
+            )
+        };
+        let preset = copy(&library, &first, "Thin wall");
+        let rule = copy(&local, &preset, "Shell");
+        let duplicate = copy(&local, &preset, "Shell");
+        let second = handle(schema.call(&local, "item", &[ApiValue::Int(1)]).unwrap());
+        assert!(second.same(&duplicate));
+        assert!(!rule.same(&duplicate));
+        let gauge = member(&rule, "thickness");
+        let original = get(&gauge, "value").as_float();
+        assert!(schema.set(&gauge, "value", ApiValue::Float(0.9)).is_err());
+        assert_eq!(get(&gauge, "value").as_float(), original);
+        assert!(
+            schema
+                .call(&local, "itemByName", &[ApiValue::Str("Unknown".into())])
+                .is_err()
+        );
+        assert!(design.same(&member(&rule, "parentDesign")));
+        for key in [
+            "thicknessVariation",
+            "draftAngle",
+            "nominalRadius",
+            "knifeEdgeThreshold",
+            "revealHeight",
+            "clearance",
+        ] {
+            assert!(!get(&member(&rule, key), "expression").as_str().is_empty());
+        }
+        schema
+            .set(
+                &component,
+                "activePlasticRule",
+                ApiValue::Object(duplicate.clone()),
+            )
+            .unwrap();
+        assert!(duplicate.same(&member(&component, "activePlasticRule")));
+        assert!(!get(&rule, "isUsed").as_bool());
+        assert!(get(&duplicate, "isUsed").as_bool());
+        schema
+            .set(&duplicate, "name", ApiValue::Str("Housing".into()))
+            .unwrap();
+        assert!(schema.call(&duplicate, "deleteMe", &[]).is_err());
+        schema.call(&rule, "deleteMe", &[]).unwrap();
+        assert!(duplicate.same(&member(&component, "activePlasticRule")));
+        assert!(!gauge.object().is_valid());
+        doc.lock().unwrap().design_mut().undo().unwrap();
+        assert!(gauge.object().is_valid());
+        schema
+            .set(&preset, "minimumDraftAngle", ApiValue::Float(0.07))
+            .unwrap();
+        let store = cw_design::plastic_rules::PlasticRuleLibraryStore::open(&path).unwrap();
+        let saved = Rules::library(&store, "Test")
+            .item_by_name("Thin wall")
+            .unwrap();
+        assert_eq!(saved.minimum_draft_angle(), 0.07);
+        clear_session();
+    }
 }
