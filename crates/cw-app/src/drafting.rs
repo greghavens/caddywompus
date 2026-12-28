@@ -92,6 +92,21 @@ fn snapshot(doc: &OpenDocument, frame: &[PresentationPose]) -> AppResult<ModelRe
     }
     let keys = design.solid_body_keys();
     let owners = design.solid_body_components();
+    // shaded views show each body as the canvas does: its own appearance, else the root
+    // component's appearance or material
+    let root_color = {
+        let material = design.component_material(root).unwrap_or_default();
+        let appearance = design
+            .appearance(&cw_design::assets::AppearanceOwner::Root)
+            .ok()
+            .flatten();
+        crate::materials::libraries().body_color(&material, appearance.as_deref())
+    };
+    let overrides: std::collections::BTreeMap<_, _> = design
+        .solid_body_appearances()
+        .into_iter()
+        .filter_map(|(i, name)| Some((i, crate::materials::recipe_color(name)?.0)))
+        .collect();
     let mut any = false;
     for (i, body) in design.solid_bodies().iter().enumerate() {
         let Some(&owner) = owners.get(i) else {
@@ -114,6 +129,7 @@ fn snapshot(doc: &OpenDocument, frame: &[PresentationPose]) -> AppResult<ModelRe
             let mut source = ModelBody::new(&name, &component, body.clone());
             source.transform = placement;
             source.visible = visible && shown;
+            source.color = overrides.get(&i).copied().or(root_color);
             any |= source.visible;
             model = model.with_body(source);
         }
