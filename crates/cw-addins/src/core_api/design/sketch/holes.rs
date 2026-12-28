@@ -15,6 +15,7 @@ struct Request {
     owner: ComponentKey,
     placement: RefCell<Option<(EntryKey, Vec<usize>)>>,
     diameter: RefCell<ValueInput>,
+    counterbore: Option<(ValueInput, ValueInput)>,
     tip: RefCell<ValueInput>,
     default_direction: Cell<bool>,
     extent: RefCell<Option<Limit>>,
@@ -89,13 +90,29 @@ fn add(o: &ObjRef, a: &[ApiValue]) -> BindingResult<ApiValue> {
             Some(Limit::Distance(text)) => Some(text.as_str()),
             None => return Err(cw_design::DesignError::bad_call("missing drill depth")),
         };
-        let feature = d.add_sketch_holes(
+        let width = paths::text_value(&spec.diameter.borrow(), "cm");
+        let tip = paths::text_value(&spec.tip.borrow(), "rad");
+        let seat = spec.counterbore.as_ref().map(|(diameter, amount)| {
+            (
+                paths::text_value(diameter, "cm"),
+                paths::text_value(amount, "cm"),
+            )
+        });
+        let entry = seat
+            .as_ref()
+            .map_or(cw_design::HoleEntry::Simple, |(diameter, depth)| {
+                cw_design::HoleEntry::Counterbore { diameter, depth }
+            });
+        let feature = d.add_drill_group(
             *k,
             ids,
-            &paths::text_value(&spec.diameter.borrow(), "cm"),
-            depth,
-            &paths::text_value(&spec.tip.borrow(), "rad"),
-            !spec.default_direction.get(),
+            cw_design::SketchDrill {
+                diameter: &width,
+                depth,
+                tip: &tip,
+                reverse: !spec.default_direction.get(),
+                entry,
+            },
         )?;
         Ok(item(d, Hole(feature)))
     })
@@ -112,6 +129,28 @@ fn parameter(o: &ObjRef, role: &str) -> BindingResult<ApiValue> {
     })
 }
 
+fn create(o: &ObjRef, a: &[ApiValue]) -> BindingResult<ApiValue> {
+    let diameter = paths::scalar(&a[0])?;
+    let counterbore = match a {
+        [_] => None,
+        [_, diameter, depth] => Some((paths::scalar(diameter)?, paths::scalar(depth)?)),
+        _ => unreachable!(),
+    };
+    on(o, |d, s| {
+        let Holes(owner) = s else { unreachable!() };
+        Ok(ApiValue::Object(ObjRef::new(Request {
+            document: d.root_component_key(),
+            owner,
+            placement: RefCell::new(None),
+            diameter: RefCell::new(diameter),
+            counterbore,
+            tip: RefCell::new(ValueInput::Real(118_f64.to_radians())),
+            default_direction: Cell::new(true),
+            extent: RefCell::new(None),
+        })))
+    })
+}
+
 pub(super) fn classes() -> Vec<ClassDef> {
     let mut collection = collection_members("cw.fusion.HoleFeature");
     collection.extend([
@@ -119,21 +158,17 @@ pub(super) fn classes() -> Vec<ClassDef> {
             "createSimpleInput",
             vec![Param::new("holeDiameter", object(VALUE))],
             "cw.fusion.HoleFeatureInput",
-            |o, a| {
-                let diameter = paths::scalar(&a[0])?;
-                on(o, |d, s| {
-                    let Holes(owner) = s else { unreachable!() };
-                    Ok(ApiValue::Object(ObjRef::new(Request {
-                        document: d.root_component_key(),
-                        owner,
-                        placement: RefCell::new(None),
-                        diameter: RefCell::new(diameter),
-                        tip: RefCell::new(ValueInput::Real(118_f64.to_radians())),
-                        default_direction: Cell::new(true),
-                        extent: RefCell::new(None),
-                    })))
-                })
-            },
+            create,
+        ),
+        method(
+            "createCounterboreInput",
+            vec![
+                Param::new("holeDiameter", object(VALUE)),
+                Param::new("counterboreDiameter", object(VALUE)),
+                Param::new("counterboreDepth", object(VALUE)),
+            ],
+            "cw.fusion.HoleFeatureInput",
+            create,
         ),
         method(
             "add",
@@ -232,6 +267,12 @@ pub(super) fn classes() -> Vec<ClassDef> {
                 entry_name(),
                 prop("holeDiameter", "cw.fusion.ModelParameter", |o| {
                     parameter(o, "HoleDiameter")
+                }),
+                prop("counterboreDiameter", "cw.fusion.ModelParameter", |o| {
+                    parameter(o, "CBDiameter")
+                }),
+                prop("counterboreDepth", "cw.fusion.ModelParameter", |o| {
+                    parameter(o, "CBDepth")
                 }),
                 prop("holeDepth", "cw.fusion.ModelParameter", |o| {
                     parameter(o, "HoleDepth")

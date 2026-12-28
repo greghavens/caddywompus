@@ -249,13 +249,15 @@ centers = cw.core.ObjectCollection.create()
 centers.add(plate.sketchPoints.add(pt(32,2,0)))
 centers.add(plate.sketchPoints.add(pt(34,2,0)))
 holes = root.features.holeFeatures
-cut = holes.createSimpleInput(cw.core.ValueInput.createByString('10 mm'))
+cut = holes.createCounterboreInput(cw.core.ValueInput.createByString('10 mm'),
+    cw.core.ValueInput.createByReal(1.6),cw.core.ValueInput.createByReal(1))
 assert cut.setPositionBySketchPoints(centers)
 assert cut.setAllExtent(1) and not cut.isDefaultDirection
 group = holes.add(cut)
 assert group.holeDepth is None and abs(group.holeDiameter.value-1)<1e-8
+assert abs(group.counterboreDepth.value - 1) < 1e-9 and abs(group.counterboreDiameter.value - 1.6) < 1e-9
 group.holeDiameter.expression = '12 mm'
-assert abs(stock.bodies.item(0).volume - (120 - 3.6 * math.pi)) < 1e-6
+assert abs(stock.bodies.item(0).volume - (120 - 4.16 * math.pi)) < 1e-6
 single = holes.createSimpleInput(cw.core.ValueInput.createByReal(1))
 location = cw.core.ObjectCollection.create()
 location.add(plate.sketchPoints.add(pt(33,1,0)))
@@ -265,7 +267,7 @@ single.tipAngle=cw.core.ValueInput.createByString('90 deg')
 assert single.setDistanceExtent(cw.core.ValueInput.createByString('2 cm'))
 drill = holes.add(single)
 assert holes.count == 2 and abs(drill.holeDepth.value-2)<1e-8
-assert abs(stock.bodies.item(0).volume - (120 - (3.6+0.25*(2+1/6))*math.pi)) < 1e-6
+assert abs(stock.bodies.item(0).volume - (120 - (4.16+0.25*(2+1/6))*math.pi)) < 1e-6
 parent.activate()
 inside = parent.component
 drawing = inside.sketches.add(inside.xYConstructionPlane)
@@ -378,7 +380,7 @@ def stop(context):
         assert_eq!(bodies.len(), 8);
         assert!(
             (bodies[7].volume(1e-7).unwrap()
-                - (120. - (3.6 + 0.25 * (2. + 1. / 6.)) * std::f64::consts::PI))
+                - (120. - (4.16 + 0.25 * (2. + 1. / 6.)) * std::f64::consts::PI))
                 .abs()
                 < 1e-6
         );
