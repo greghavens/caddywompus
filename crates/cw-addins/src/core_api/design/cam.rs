@@ -1,5 +1,4 @@
 //! Scripting objects for the manufacturing product of the active document.
-mod holes;
 mod params;
 use super::*;
 use crate::dispatch::VectorValue;
@@ -472,6 +471,7 @@ macro_rules! enum_api {
         })
     };
 }
+mod holes;
 pub(super) fn install(classes: &mut Vec<ClassDef>) {
     use cw_cam::params::FloatParameterValueTypes;
     enum_api!(
