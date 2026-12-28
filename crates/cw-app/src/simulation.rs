@@ -55,7 +55,11 @@ impl Product {
         Ok(Some(Cow::Owned(persist::save_product(sim).map_err(fail)?)))
     }
     pub(crate) fn stage(&mut self, doc: &mut Document) -> AppResult<()> {
-        if self.studies.state.is_some() && self.refresh(doc).is_err() {
+        if self.studies.state.is_some()
+            && let Err(error) = self.refresh(doc)
+        {
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr(), "{error}");
             // Reattachment is transactional. Keep the last complete study
             // with its original geometry revisions, including pending edits.
             // Saving the CAD model can proceed, but a study command must
@@ -1785,19 +1789,18 @@ mod tests {
             add_box(doc.design_mut());
             assert!(doc.simulations().is_err());
             docs.save(id, "added solid").unwrap();
-            let reopened = Document::open(&path).unwrap();
-            assert_eq!(reopened.design().solid_bodies().len(), 2);
-            assert_eq!(reopened.simulation_data(), Some(expected.as_slice()));
-            let prior = Document::open_version(&path, 1).unwrap();
-            assert_eq!(prior.design().solid_bodies().len(), 1);
-            assert_eq!(
-                prior.simulation_data() != reopened.simulation_data(),
-                edited
-            );
             let doc = docs.active_mut().unwrap();
             assert!(doc.simulations().is_err());
             doc.design_mut().undo().unwrap();
             assert!(doc.simulations().unwrap().study_by_id(key).is_some());
+            drop(docs);
+            let reopened = Document::open(&path).unwrap();
+            assert_eq!(reopened.design().solid_bodies().len(), 2);
+            assert_eq!(reopened.simulation_data(), Some(expected.as_slice()));
+            drop(reopened);
+            let prior = Document::open_version(&path, 1).unwrap();
+            assert_eq!(prior.design().solid_bodies().len(), 1);
+            assert_eq!(prior.simulation_data() != Some(expected.as_slice()), edited);
         }
     }
 
