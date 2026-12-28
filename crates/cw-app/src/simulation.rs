@@ -150,6 +150,13 @@ const TYPES: [(StudyTypes, &str); 5] = [
     ),
 ];
 
+const SUPPORTS: [(&str, &str); 5] = [
+    ("fixed", "Fixed"),
+    ("pin", "Pin"),
+    ("frictionless", "Frictionless"),
+    ("displacement", "Prescribed displacement"),
+    ("remote", "Remote"),
+];
 const STRUCTURAL_LOADS: [(&str, &str, &str); 6] = [
     ("force", "Force", "N"),
     ("pressure", "Pressure", "MPa"),
@@ -174,6 +181,8 @@ pub(crate) struct Setup {
     index: usize,
     values: [f64; 3],
     application_point: [f64; 3],
+    translations: [bool; 3],
+    rotations: [bool; 3],
     loaded_index: Option<usize>,
     transient: Option<TimeSettings>,
     material: String,
@@ -248,6 +257,45 @@ fn entities(
         return Err(bad("select geometry on a solid"));
     }
     Ok(selected)
+}
+
+fn flags([x, y, z]: [f64; 3]) -> Result<cw_simulation::AxisMaskDefinition, SimError> {
+    if [x, y, z].iter().any(|&v| v != 0. && v != 1.) {
+        return Err(bad("choose constrained axes"));
+    }
+    Ok(cw_simulation::AxisMaskDefinition::create(
+        x != 0.,
+        y != 0.,
+        z != 0.,
+    ))
+}
+
+fn support(
+    cs: &cw_simulation::constraints::Constraints,
+    picks: Vec<EntityRef>,
+    kind: &str,
+    args: &[f64],
+) -> Result<cw_simulation::constraints::ConstraintInput, SimError> {
+    let mm = |x: f64, y: f64, z: f64| Vector3::new(x * 0.1, y * 0.1, z * 0.1);
+    Ok(match (kind, args) {
+        ("" | "fixed", []) => cs.create_fixed_constraint_input(picks, None),
+        ("pin", []) => cs.create_pin_constraint_input(picks, None),
+        ("fixed", [x, y, z]) => cs.create_fixed_constraint_input(picks, Some(flags([*x, *y, *z])?)),
+        ("pin", [x, y, z]) => cs.create_pin_constraint_input(picks, Some(flags([*x, *y, *z])?)),
+        ("frictionless", []) => cs.create_frictionless_constraint_input(picks),
+        ("displacement", [a, b, c, x, y, z]) => cs.create_prescribed_displacement_constraint_input(
+            picks,
+            Some(flags([*a, *b, *c])?),
+            Some(mm(*x, *y, *z)),
+        ),
+        ("remote", [a, b, c, u, v, w, x, y, z]) => cs.create_remote_constraint_input(
+            picks,
+            Some(flags([*a, *b, *c])?),
+            Some(flags([*u, *v, *w])?),
+            Some(mm(*x, *y, *z)),
+        ),
+        _ => return Err(bad("invalid constraint type, axes or position")),
+    })
 }
 
 // The solver uses kg, cm and s. Convert only at the desktop boundary.
@@ -411,17 +459,21 @@ fn execute(
         show_study(doc, false, arg)?;
         return Ok(result);
     }
-    let (load_kind, arguments) = if matches!(id, "SimThermalLoadsCmd" | "SimLoadsCommand") {
-        arg.split_once(' ')
-            .filter(|(key, _)| key.chars().all(char::is_alphabetic))
-            .unwrap_or((
-                if id == "SimThermalLoadsCmd" {
-                    "temperature"
-                } else {
-                    ""
-                },
-                arg,
-            ))
+    let (load_kind, arguments) = if matches!(
+        id,
+        "SimThermalLoadsCmd" | "SimLoadsCommand" | "SimNewConstraintCmd"
+    ) {
+        let trimmed = arg.trim();
+        let (key, rest) = trimmed
+            .split_once(char::is_whitespace)
+            .unwrap_or((trimmed, ""));
+        if !key.is_empty() && key.chars().all(char::is_alphabetic) {
+            (key, rest)
+        } else if id == "SimThermalLoadsCmd" {
+            ("temperature", trimmed)
+        } else {
+            ("", trimmed)
+        }
     } else {
         ("", arg)
     };
@@ -564,7 +616,7 @@ fn execute(
                 let selected = entities(tables, &picked)?;
                 sim.edit_active_case(|case, reg| {
                     let cs = case.constraints_mut();
-                    let input = cs.create_fixed_constraint_input(selected, None);
+                    let input = support(cs, selected, load_kind, &values()?)?;
                     cs.add(Some(&input), reg)?;
                     Ok(())
                 })?;
@@ -660,6 +712,69 @@ fn execute(
     })
 }
 
+impl Setup {
+    fn support_argument(&self) -> String {
+        let encode =
+            |[a, b, c]: [bool; 3]| format!("{} {} {}", u8::from(a), u8::from(b), u8::from(c));
+        let kind = SUPPORTS[self.index].0;
+        let axes = encode(self.translations);
+        let [x, y, z] = self.values;
+        match kind {
+            "frictionless" => kind.to_owned(),
+            "displacement" => format!("{kind} {axes} {x} {y} {z}"),
+            "remote" => format!("{kind} {axes} {} {x} {y} {z}", encode(self.rotations)),
+            _ => format!("{kind} {axes}"),
+        }
+    }
+    fn support_valid(&self) -> bool {
+        let kind = SUPPORTS[self.index].0;
+        kind == "frictionless"
+            || self.translations.contains(&true)
+            || (kind == "remote" && self.rotations.contains(&true))
+    }
+}
+fn support_setup(ui: &mut egui::Ui, input: &mut Setup) {
+    egui::ComboBox::from_id_salt(input.command)
+        .selected_text(SUPPORTS[input.index].1)
+        .show_ui(ui, |ui| {
+            for (i, (_, label)) in SUPPORTS.iter().enumerate() {
+                ui.selectable_value(&mut input.index, i, *label);
+            }
+        });
+    let kind = SUPPORTS[input.index].0;
+    if kind == "frictionless" {
+        return;
+    }
+    let labels = if kind == "pin" {
+        ["Radial", "Axial", "Tangential"]
+    } else {
+        ["X", "Y", "Z"]
+    };
+    if kind == "remote" {
+        ui.label("Translations");
+    }
+    ui.horizontal(|ui| {
+        for (label, axis) in labels.into_iter().zip(&mut input.translations) {
+            ui.checkbox(axis, label);
+        }
+    });
+    if kind == "remote" {
+        ui.label("Rotations");
+        ui.horizontal(|ui| {
+            for (label, axis) in ["X", "Y", "Z"].into_iter().zip(&mut input.rotations) {
+                ui.checkbox(axis, label);
+            }
+        });
+        ui.label("Remote point");
+        vector_rows(ui, &mut input.values, "mm");
+    } else if kind == "displacement" {
+        for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
+            if input.translations[i] {
+                component_row(ui, axis, &mut input.values[i], "mm");
+            }
+        }
+    }
+}
 fn load_selector(
     ui: &mut egui::Ui,
     cmd: &str,
@@ -768,6 +883,7 @@ impl Shell {
             && matches!(
                 id,
                 "SimCreateSimCaseCommand"
+                    | "SimNewConstraintCmd"
                     | "SimLoadsCommand"
                     | "SimThermalLoadsCmd"
                     | "SimGravityCommand"
@@ -781,6 +897,8 @@ impl Shell {
                 material: "model".into(),
                 loaded_index: None,
                 application_point: [0.; 3],
+                translations: [true; 3],
+                rotations: [true; 3],
                 transient: None,
                 index: if id == "SimCasePropertiesCmd" {
                     doc.simulations()
@@ -925,6 +1043,8 @@ impl Shell {
                         ui.radio_value(&mut input.index, k, *title);
                     }
                     ui.radio_value(&mut input.index, TYPES.len(), TRANSIENT);
+                } else if cmd == "SimNewConstraintCmd" {
+                    support_setup(ui, input);
                 } else if cmd == "SimThermalLoadsCmd" {
                     let (key, units) = load_selector(ui, cmd, &mut input.index, &HEAT_LOADS);
                     component_row(ui, "", &mut input.values[0], units);
@@ -946,10 +1066,11 @@ impl Shell {
                     vector_rows(ui, &mut input.values, "m/s²");
                 }
                 ui.horizontal(|ui| {
-                    let valid = input
-                        .transient
-                        .as_ref()
-                        .is_none_or(|t| t.out_of_range().is_empty());
+                    let valid = (cmd != "SimNewConstraintCmd" || input.support_valid())
+                        && input
+                            .transient
+                            .as_ref()
+                            .is_none_or(|t| t.out_of_range().is_empty());
                     apply = ui.add_enabled(valid, egui::Button::new("OK")).clicked();
                     if ui.button("Cancel").clicked() {
                         cancel = true;
@@ -969,6 +1090,7 @@ impl Shell {
                 "SimCreateSimCaseCommand" => {
                     TYPES.get(input.index).map_or(TRANSIENT, |t| t.1).to_owned()
                 }
+                "SimNewConstraintCmd" => input.support_argument(),
                 "SimThermalLoadsCmd" if input.index == 1 => format!("convection {x} {y}"),
                 "SimThermalLoadsCmd" => format!("{} {x}", HEAT_LOADS[input.index].0),
                 "SimLoadsCommand" => {
@@ -1002,6 +1124,34 @@ mod tests {
         geometry::{PrimitiveShape, SketchPlane},
     };
     use cw_simulation::StudyTypes;
+
+    #[test]
+    fn constraint_inputs_keep_pin_axes_and_transform_remote_and_driven_positions() {
+        use cw_simulation::{
+            AxisMaskDefinition,
+            constraints::{Constraints, OwnerId},
+        };
+        let cs = Constraints::new(OwnerId(0), 0);
+        let mask = AxisMaskDefinition::create(true, false, true);
+        let pin = support(&cs, vec![], "pin", &[1., 0., 1.]).unwrap();
+        assert_eq!(pin.translations(), Some(mask));
+        let driven = support(&cs, vec![], "displacement", &[1., 0., 1., 10., -5., 30.]).unwrap();
+        assert_eq!(driven.displacement(), Some(Vector3::new(1., -0.5, 3.)));
+        let coupling = support(
+            &cs,
+            vec![],
+            "remote",
+            &[1., 0., 1., 0., 1., 0., 0., 20., -10.],
+        )
+        .unwrap();
+        assert_eq!(coupling.translations(), Some(mask));
+        assert_eq!(
+            coupling.rotations(),
+            Some(AxisMaskDefinition::create(false, true, false))
+        );
+        assert_eq!(coupling.remote_position(), Some(Vector3::new(0., 2., -1.)));
+        assert!(support(&cs, vec![], "pin", &[1., 2., 3.]).is_err());
+    }
 
     #[test]
     fn structural_targets_receive_converted_vectors_and_remote_points() {
@@ -1236,6 +1386,13 @@ mod tests {
         shell.run_command(
             "SimNewConstraintCmd",
             "",
+            &mut crate::shell::DesktopPrompter,
+        );
+        let pending = shell.study_input.take().expect("support input");
+        assert_eq!(pending.support_argument(), "fixed 1 1 1");
+        shell.run_command(
+            "SimNewConstraintCmd",
+            &pending.support_argument(),
             &mut crate::shell::DesktopPrompter,
         );
         assert!(
