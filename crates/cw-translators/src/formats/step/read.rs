@@ -745,43 +745,173 @@ impl Reader<'_> {
 
     /// A free (wireframe) curve: trimmed curves are bounded by their trims.
     fn free_curve(&self, id: u64) -> Result<Curve3D> {
-        let r = self.simple(id)?;
+        let [r] = self.rec(id)? else {
+            return self.curve(id);
+        };
         if r.name != "TRIMMED_CURVE" {
             return self.curve(id);
         }
         let basis_id = self.reference(param(r, 1)?)?;
         let basis = self.curve(basis_id)?;
-        let trim = |p: &Param| -> Result<Point3> {
+        let mode = param(r, 5)?.as_enum();
+        let trim = |p: &Param| -> Result<(Point3, Option<f64>)> {
             let list = p.as_list().ok_or_else(|| bad("curve trim"))?;
-            // A Cartesian trim point wins over a parameter value.
-            for t in list {
-                if let Some(pid) = t.as_ref() {
-                    return self.point(pid);
-                }
+            let vertex = list.iter().find_map(Param::as_ref);
+            let number = list.iter().find_map(Param::as_f64);
+            if mode != Some("PARAMETER")
+                && let Some(pt) = vertex
+            {
+                return Ok((self.point(pt)?, None));
             }
-            for t in list {
-                if let Some(v) = t.as_f64() {
-                    return self.basis_point(basis_id, &basis, v);
-                }
+            if let Some(t) = number {
+                return Ok((self.basis_point(basis_id, &basis, t)?, Some(t)));
             }
-            Err(bad("curve trim"))
+            Ok((self.point(vertex.ok_or_else(|| bad("curve trim"))?)?, None))
         };
-        let (mut a, mut b) = (trim(param(r, 2)?)?, trim(param(r, 3)?)?);
-        if param(r, 4)?.as_bool() == Some(false) {
-            std::mem::swap(&mut a, &mut b);
-        }
-        match basis {
-            Curve3D::InfiniteLine(_) | Curve3D::Circle(_) | Curve3D::Ellipse(_) => {
-                trim_curve(&basis, a, b, a.distance_to(b) <= 1e-12)
+        let (a, ta) = trim(param(r, 2)?)?;
+        let (b, tb) = trim(param(r, 3)?)?;
+        let forward = param(r, 4)?.as_bool().ok_or_else(|| bad("curve sense"))?;
+        let err = |e: cw_geom::GeomError| bad(format!("trimmed curve #{id}: {e}"));
+        match &basis {
+            Curve3D::InfiniteLine(_) => trim_curve(&basis, a, b, false),
+            Curve3D::Circle(_) | Curve3D::Ellipse(_) => {
+                // For opposite sense the first trim is still the start
+                // point. Reverse the local frame so arcs cross the correct seam.
+                let (x, y) = if forward { (a, b) } else { (b, a) };
+                let result = trim_curve(&basis, x, y, a.distance_to(b) <= 1e-12)?;
+                if forward {
+                    return Ok(result);
+                }
+                Ok(match result {
+                    Curve3D::Arc(c) => Curve3D::Arc(
+                        cw_geom::Arc3D::create_by_center(
+                            c.center(),
+                            -c.normal(),
+                            c.reference_vector(),
+                            c.radius(),
+                            -c.end_angle(),
+                            -c.start_angle(),
+                        )
+                        .map_err(err)?,
+                    ),
+                    Curve3D::EllipticalArc(c) => Curve3D::EllipticalArc(
+                        cw_geom::EllipticalArc3D::create(
+                            c.center(),
+                            -c.normal(),
+                            c.major_axis(),
+                            c.major_radius(),
+                            c.minor_radius(),
+                            -c.end_angle(),
+                            -c.start_angle(),
+                        )
+                        .map_err(err)?,
+                    ),
+                    Curve3D::Circle(c) => Curve3D::Circle(
+                        Circle3D::create_with_reference(
+                            c.center(),
+                            -c.normal(),
+                            a - c.center(),
+                            c.radius(),
+                        )
+                        .map_err(err)?,
+                    ),
+                    _ => return Err(bad("trimmed conic")),
+                })
             }
-            other => Ok(other),
+            Curve3D::Nurbs(n) => {
+                let parameter = |t: Option<f64>, pt| {
+                    t.map_or_else(
+                        || basis.parameter_at_point(pt).map_err(|_| bad("spline trim")),
+                        Ok,
+                    )
+                };
+                let (u, v) = (parameter(ta, a)?, parameter(tb, b)?);
+                let range = n.parameter_range();
+                if !range.contains(u) || !range.contains(v) {
+                    return Err(bad("trim outside spline"));
+                }
+                let (start, end) = if forward { (u, v) } else { (v, u) };
+                let mut part = if end > start {
+                    n.extract(start, end)
+                        .map_err(|e| bad(format!("spline trim: {e}")))?
+                } else {
+                    let (first, last) = n.end_points();
+                    if first.distance_to(last) > 1e-9 {
+                        return Err(bad("inconsistent spline trim direction"));
+                    }
+                    let (p, q) = if forward { (a, b) } else { (b, a) };
+                    let Curve3D::Nurbs(segment) =
+                        trim_curve(&basis, p, q, p.distance_to(q) < 1e-12)?
+                    else {
+                        return Err(bad("spline trim"));
+                    };
+                    segment
+                };
+                if !forward {
+                    part.reverse();
+                }
+                Ok(Curve3D::Nurbs(part))
+            }
+            Curve3D::Polyline(poly) => {
+                let points = poly.points();
+                let locate = |t: Option<f64>, pt: Point3| -> Result<f64> {
+                    if let Some(u) = t {
+                        return Ok(u);
+                    }
+                    for (i, pair) in points.windows(2).enumerate() {
+                        let (d, r) = (pair[1] - pair[0], pt - pair[0]);
+                        let u = (r.dot(d) / d.dot(d)).clamp(0., 1.);
+                        if pt.distance_to(pair[0] + d * u) < 1e-8 {
+                            return Ok(i as f64 + u);
+                        }
+                    }
+                    Err(bad("point off polyline"))
+                };
+                let (u, v) = (locate(ta, a)?, locate(tb, b)?);
+                let (start, end, p, q) = if forward { (u, v, a, b) } else { (v, u, b, a) };
+                if start >= end {
+                    return Err(bad("inconsistent polyline trim direction"));
+                }
+                let mut out = vec![p];
+                for (i, &pt) in points.iter().enumerate() {
+                    if (i as f64) > start && (i as f64) < end {
+                        out.push(pt);
+                    }
+                }
+                out.push(q);
+                if !forward {
+                    out.reverse();
+                }
+                Ok(Curve3D::Polyline(Polyline3D::create(out).map_err(err)?))
+            }
+            _ => Err(TranslatorError::unsupported(format!(
+                "trimmed basis #{basis_id}"
+            ))),
         }
     }
 
     /// The point at a STEP parameter value of a basis curve: a line's parameter runs
     /// along its vector, a conic's is an angle in the file's angle unit.
     fn basis_point(&self, id: u64, basis: &Curve3D, t: f64) -> Result<Point3> {
-        let r = self.simple(id)?;
+        if !t.is_finite() {
+            return Err(bad("nonfinite curve parameter"));
+        }
+        if let Curve3D::Polyline(poly) = basis {
+            // The file numbers segments in unit intervals. Native polyline
+            // parameters measure cumulative distance instead.
+            let points = poly.points();
+            if t < 0. || t > (points.len() - 1) as f64 {
+                return Err(bad("polyline trim range"));
+            }
+            let i = (t.floor() as usize).min(points.len() - 2);
+            return Ok(points[i] + (points[i + 1] - points[i]) * (t - i as f64));
+        }
+        let [r] = self.rec(id)? else {
+            return basis
+                .evaluate(t, 0)
+                .map(|e| e.point)
+                .map_err(|_| bad("spline parameter"));
+        };
         match r.name.as_str() {
             "LINE" => {
                 let o = self.point(self.reference(param(r, 1)?)?)?;
@@ -3239,6 +3369,7 @@ END-ISO-10303-21;
                 Point3::new(0.0, 1.0, 0.0),
                 Point3::new(0.0, 0.0, 1.0),
             ],
+            normals: vec![Vector3::new(0., 0., 1.); 4],
             triangles: vec![[0, 2, 1], [0, 1, 3], [1, 2, 3], [0, 3, 2]],
             ..AtfMesh::default()
         }
@@ -3418,6 +3549,7 @@ END-ISO-10303-21;
             panic!()
         };
         assert_eq!(m.triangles.len(), 4);
+        assert_eq!(m.normals, tetra().normals);
         assert!((mesh_volume(m) - 1.0 / 6.0).abs() < 1e-9);
         assert!(tet.style.is_some());
         let set = |name: &str| -> Vec<&AtfData> {
@@ -3477,6 +3609,57 @@ END-ISO-10303-21;
         assert!(!text.contains("INVISIBILITY"));
         assert_eq!(text.matches("MANIFOLD_SOLID_BREP(").count(), 1);
         assert_eq!(ev.events().len(), 1);
+    }
+
+    #[test]
+    fn wire_trims_bound_splines_and_follow_the_sense_of_the_segment() {
+        let input = br"ISO-10303-21;HEADER;FILE_SCHEMA(('AP242'));ENDSEC;DATA;
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=CARTESIAN_POINT('',(40.,0.,0.));
+#3=CARTESIAN_POINT('',(40.,20.,0.));
+#4=POLYLINE('',(#1,#2,#3));
+#5=TRIMMED_CURVE('',#4,(PARAMETER_VALUE(1.5)),(PARAMETER_VALUE(0.25)),.F.,.PARAMETER.);
+#6=B_SPLINE_CURVE_WITH_KNOTS('',2,(#1,#2,#3),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.);
+#7=TRIMMED_CURVE('',#6,(PARAMETER_VALUE(0.75)),(PARAMETER_VALUE(0.25)),.F.,.PARAMETER.);
+#8=DIRECTION('',(0.,0.,1.));
+#9=DIRECTION('',(1.,0.,0.));
+#10=AXIS2_PLACEMENT_3D('',#1,#8,#9);
+#11=CIRCLE('',#10,10.);
+#12=TRIMMED_CURVE('',#11,(PARAMETER_VALUE(90.)),(PARAMETER_VALUE(0.)),.F.,.PARAMETER.);
+#13=VECTOR('',#9,30.);
+#14=LINE('',#1,#13);
+#15=TRIMMED_CURVE('',#14,(#1,PARAMETER_VALUE(2.)),(#3,PARAMETER_VALUE(1.)),.F.,.PARAMETER.);
+ENDSEC;END-ISO-10303-21;";
+        let ex = super::super::p21::parse(input).unwrap();
+        let rd = Reader {
+            ex: &ex,
+            scale: 0.1,
+            angle: std::f64::consts::PI / 180.,
+        };
+        let Curve3D::Polyline(poly) = rd.free_curve(5).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            poly.points(),
+            &[
+                Point3::new(4., 1., 0.),
+                Point3::new(4., 0., 0.),
+                Point3::new(1., 0., 0.)
+            ]
+        );
+        let ends = |id| {
+            let c = rd.free_curve(id).unwrap();
+            let r = c.parameter_range();
+            [r.start, r.mid(), r.end].map(|u| c.evaluate(u, 0).unwrap().point)
+        };
+        let base = rd.curve(6).unwrap();
+        for (pt, u) in ends(7).iter().zip([0.75, 0.5, 0.25]) {
+            assert!(pt.distance_to(base.evaluate(u, 0).unwrap().point) < 1e-9);
+        }
+        let [start, mid, end] = ends(12);
+        assert!(start.y > 0.9999 && end.x > 0.9999 && mid.x > 0.7 && mid.y > 0.7);
+        let [a, _, b] = ends(15);
+        assert_eq!((a.x, b.x), (6., 3.));
     }
 
     #[test]
