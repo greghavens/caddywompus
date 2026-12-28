@@ -150,6 +150,15 @@ const TYPES: [(StudyTypes, &str); 5] = [
     ),
 ];
 
+const STRUCTURAL_LOADS: [(&str, &str, &str); 6] = [
+    ("force", "Force", "N"),
+    ("pressure", "Pressure", "MPa"),
+    ("moment", "Moment", "N·m"),
+    ("bearing", "Bearing", "N"),
+    ("remoteForce", "Remote force", "N"),
+    ("remoteMoment", "Remote moment", "N·m"),
+];
+
 const HEAT_LOADS: [(&str, &str, &str); 6] = [
     ("temperature", "Temperature", "°C"),
     ("convection", "Convection", "W/(m²·K)"),
@@ -164,6 +173,7 @@ pub(crate) struct Setup {
     command: &'static str,
     index: usize,
     values: [f64; 3],
+    application_point: [f64; 3],
     loaded_index: Option<usize>,
     transient: Option<TimeSettings>,
     material: String,
@@ -238,6 +248,42 @@ fn entities(
         return Err(bad("select geometry on a solid"));
     }
     Ok(selected)
+}
+
+// The solver uses kg, cm and s. Convert only at the desktop boundary.
+// A remote load adds a point in millimetres to the same vector definition.
+fn structural_load(
+    loads: &cw_simulation::loads::Loads,
+    refs: Vec<EntityRef>,
+    kind: &str,
+    args: &[f64],
+) -> Result<Option<cw_simulation::loads::LoadInput>, SimError> {
+    let scale = match kind {
+        "moment" | "remoteMoment" => 1e4,
+        "" | "force" | "remoteForce" | "bearing" => 100.,
+        _ => return Err(bad("invalid structural load type")),
+    };
+    let (vector, point) = match (kind, args) {
+        ("remoteForce" | "remoteMoment", [x, y, z, u, v, w]) => {
+            ([*x, *y, *z], Some(Vector3::new(u * 0.1, v * 0.1, w * 0.1)))
+        }
+        ("remoteForce" | "remoteMoment", _) => return Err(bad("enter the remote position")),
+        (_, [x, y, z]) => ([*x, *y, *z], None),
+        _ => return Err(bad("enter three components")),
+    };
+    let [x, y, z] = vector;
+    let direction =
+        VectorDefinition::create_by_vector(Vector3::new(x * scale, y * scale, z * scale))
+            .ok_or_else(|| bad("invalid load vector"))?;
+    let mut input = match kind {
+        "moment" | "remoteMoment" => loads.create_moment_load_input(refs, direction),
+        "bearing" => loads.create_bearing_load_input(refs, direction),
+        _ => loads.create_force_load_input(refs, direction),
+    };
+    if let (Some(load), Some(at)) = (&mut input, point) {
+        load.set_remote_position(Some(at))?;
+    }
+    Ok(input)
 }
 
 fn gravity(sim: &mut Simulations, enable: bool, accel: Option<Vector3>) -> Result<(), SimError> {
@@ -365,10 +411,17 @@ fn execute(
         show_study(doc, false, arg)?;
         return Ok(result);
     }
-    let (load_kind, arguments) = if id == "SimThermalLoadsCmd" {
+    let (load_kind, arguments) = if matches!(id, "SimThermalLoadsCmd" | "SimLoadsCommand") {
         arg.split_once(' ')
             .filter(|(key, _)| key.chars().all(char::is_alphabetic))
-            .unwrap_or(("temperature", arg))
+            .unwrap_or((
+                if id == "SimThermalLoadsCmd" {
+                    "temperature"
+                } else {
+                    ""
+                },
+                arg,
+            ))
     } else {
         ("", arg)
     };
@@ -558,14 +611,12 @@ fn execute(
                             ("SimThermalLoadsCmd", "temperature", [c]) => {
                                 loads.create_applied_temperature_load_input(refs, c + 273.15)
                             }
-                            ("SimLoadsCommand", _, [p]) => {
-                                loads.create_pressure_load_input(refs, p * 10000.)
+                            ("SimLoadsCommand", "" | "pressure", [p]) => {
+                                loads.create_pressure_load_input(refs, p * 1e4)
                             }
-                            ("SimLoadsCommand", _, [_, _, _]) => loads.create_force_load_input(
-                                refs,
-                                VectorDefinition::create_by_vector(vector(100.)?)
-                                    .ok_or_else(|| bad("invalid force"))?,
-                            ),
+                            ("SimLoadsCommand", kind, numbers) => {
+                                structural_load(loads, refs, kind, numbers)?
+                            }
                             _ => None,
                         }
                         .ok_or_else(|| bad("invalid load or target geometry"))?;
@@ -609,6 +660,38 @@ fn execute(
     })
 }
 
+fn load_selector(
+    ui: &mut egui::Ui,
+    cmd: &str,
+    index: &mut usize,
+    choices: &[(&'static str, &'static str, &'static str)],
+) -> (&'static str, &'static str) {
+    egui::ComboBox::from_id_salt(cmd)
+        .selected_text(choices[*index].1)
+        .show_ui(ui, |ui| {
+            for (i, (_, title, _)) in choices.iter().enumerate() {
+                ui.selectable_value(index, i, *title);
+            }
+        });
+    (choices[*index].0, choices[*index].2)
+}
+fn component_row(ui: &mut egui::Ui, label: &str, value: &mut f64, unit: &str) {
+    ui.horizontal(|ui| {
+        if !label.is_empty() {
+            ui.label(label);
+        }
+        ui.add(
+            egui::DragValue::new(value)
+                .speed(0.1)
+                .suffix(format!(" {unit}")),
+        );
+    });
+}
+fn vector_rows(ui: &mut egui::Ui, components: &mut [f64; 3], units: &str) {
+    for (axis, component) in ["X", "Y", "Z"].into_iter().zip(components) {
+        component_row(ui, axis, component, units);
+    }
+}
 fn time_setup(ui: &mut egui::Ui, t: &mut TimeSettings) {
     let mut initial = t.initial_temperature() - 273.15;
     let mut end = t.end_time();
@@ -697,6 +780,7 @@ impl Shell {
                 command,
                 material: "model".into(),
                 loaded_index: None,
+                application_point: [0.; 3],
                 transient: None,
                 index: if id == "SimCasePropertiesCmd" {
                     doc.simulations()
@@ -842,53 +926,24 @@ impl Shell {
                     }
                     ui.radio_value(&mut input.index, TYPES.len(), TRANSIENT);
                 } else if cmd == "SimThermalLoadsCmd" {
-                    egui::ComboBox::from_id_salt(cmd)
-                        .selected_text(HEAT_LOADS[input.index].1)
-                        .show_ui(ui, |ui| {
-                            for (i, (_, name, _)) in HEAT_LOADS.iter().enumerate() {
-                                ui.selectable_value(&mut input.index, i, *name);
-                            }
-                        });
-                    ui.add(
-                        egui::DragValue::new(&mut input.values[0])
-                            .speed(0.1)
-                            .suffix(format!(" {}", HEAT_LOADS[input.index].2)),
-                    );
-                    if input.index == 1 {
-                        ui.horizontal(|ui| {
-                            ui.label("Ambient temperature");
-                            ui.add(
-                                egui::DragValue::new(&mut input.values[1])
-                                    .speed(0.1)
-                                    .suffix(" °C"),
-                            );
-                        });
+                    let (key, units) = load_selector(ui, cmd, &mut input.index, &HEAT_LOADS);
+                    component_row(ui, "", &mut input.values[0], units);
+                    if key == "convection" {
+                        component_row(ui, "Ambient temperature", &mut input.values[1], "°C");
+                    }
+                } else if cmd == "SimLoadsCommand" {
+                    let (kind, units) = load_selector(ui, cmd, &mut input.index, &STRUCTURAL_LOADS);
+                    if kind == "pressure" {
+                        component_row(ui, "", &mut input.values[0], units);
+                    } else {
+                        vector_rows(ui, &mut input.values, units);
+                        if matches!(kind, "remoteForce" | "remoteMoment") {
+                            ui.label("Application point");
+                            vector_rows(ui, &mut input.application_point, "mm");
+                        }
                     }
                 } else {
-                    let units = match cmd {
-                        "SimGravityCommand" => "m/s²",
-                        _ => {
-                            ui.horizontal(|ui| {
-                                ui.radio_value(&mut input.index, 0, "Force");
-                                ui.radio_value(&mut input.index, 1, "Pressure");
-                            });
-                            if input.index == 0 { "N" } else { "MPa" }
-                        }
-                    };
-                    let vector = cmd == "SimGravityCommand"
-                        || (cmd == "SimLoadsCommand" && input.index == 0);
-                    for i in 0..if vector { 3 } else { 1 } {
-                        ui.horizontal(|ui| {
-                            if vector {
-                                ui.label(["X", "Y", "Z"][i]);
-                            }
-                            ui.add(
-                                egui::DragValue::new(&mut input.values[i])
-                                    .speed(0.1)
-                                    .suffix(format!(" {units}")),
-                            );
-                        });
-                    }
+                    vector_rows(ui, &mut input.values, "m/s²");
                 }
                 ui.horizontal(|ui| {
                     let valid = input
@@ -916,7 +971,17 @@ impl Shell {
                 }
                 "SimThermalLoadsCmd" if input.index == 1 => format!("convection {x} {y}"),
                 "SimThermalLoadsCmd" => format!("{} {x}", HEAT_LOADS[input.index].0),
-                "SimLoadsCommand" if input.index == 1 => x.to_string(),
+                "SimLoadsCommand" => {
+                    let kind = STRUCTURAL_LOADS[input.index].0;
+                    match kind {
+                        "pressure" => x.to_string(),
+                        "remoteForce" | "remoteMoment" => {
+                            let [u, v, w] = input.application_point;
+                            format!("{kind} {x} {y} {z} {u} {v} {w}")
+                        }
+                        _ => format!("{kind} {x} {y} {z}"),
+                    }
+                }
                 _ => format!("{x} {y} {z}"),
             };
             let time = input.transient.take();
@@ -937,6 +1002,43 @@ mod tests {
         geometry::{PrimitiveShape, SketchPlane},
     };
     use cw_simulation::StudyTypes;
+
+    #[test]
+    fn structural_targets_receive_converted_vectors_and_remote_points() {
+        use cw_simulation::constraints::OwnerId;
+        let loads = cw_simulation::loads::Loads::new(
+            OwnerId(2),
+            0,
+            StudyTypes::LinearStaticStressStudyType,
+        );
+        let moment = structural_load(
+            &loads,
+            vec![],
+            "remoteMoment",
+            &[1., -2., 3., 10., 20., -30.],
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(moment.remote_position(), Some(Vector3::new(1., 2., -3.)));
+        assert_eq!(
+            moment.vector_definition().unwrap().vector(),
+            Some(Vector3::new(10000., -20000., 30000.))
+        );
+        let force = structural_load(&loads, vec![], "force", &[1., -2., 3.])
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            force.vector_definition().unwrap().vector(),
+            Some(Vector3::new(100., -200., 300.))
+        );
+        assert!(structural_load(&loads, vec![], "remoteForce", &[1., 0., 0.]).is_err());
+        assert!(structural_load(&loads, vec![], "moment", &[1., 2.]).is_err());
+        assert!(
+            structural_load(&loads, vec![EntityRef::body(0)], "bearing", &[1., 0., 0.])
+                .unwrap()
+                .is_none()
+        );
+    }
 
     #[test]
     fn transient_study_heats_a_selected_body_and_reports_the_requested_times() {
