@@ -22,6 +22,8 @@ pub(super) struct View {
     pub(super) colors: Vec<Color32>,
     nodal: bool,
     legend: Option<String>,
+    field: Option<u32>,
+    elements: usize,
     pub(super) wire: bool,
 }
 
@@ -180,6 +182,8 @@ impl View {
             colors: vec![],
             nodal: true,
             legend: None,
+            field: None,
+            elements: cells.last().map_or(0, |(_, i)| i + 1),
             wire,
         };
         if study.result_state() != cw_simulation::StudyResultStates::UpToDateResultState {
@@ -189,7 +193,9 @@ impl View {
             .fields()
             .iter()
             .filter(|field| !matches!(field.values, FieldValues::Tensor2(_)));
-        let field = if requested.is_empty() {
+        let field = if requested.is_empty() && study.is_thermal_transient() {
+            choices.clone().rfind(|f| f.name.ends_with(": Temperature"))
+        } else if requested.is_empty() {
             choices
                 .clone()
                 .find(|f| matches!(&f.values,FieldValues::Scalar(v) if v.len()==view.points.len()))
@@ -213,6 +219,11 @@ impl View {
                 Err(fail("select an available result field"))
             };
         };
+        view.select(field)?;
+        Ok(view)
+    }
+
+    fn select(&mut self, field: &cw_simulation::results::Field) -> AppResult<()> {
         let values: Vec<f64> = match &field.values {
             FieldValues::Scalar(v) => v.clone(),
             FieldValues::Displacement(v) | FieldValues::Vector(v) => {
@@ -220,8 +231,8 @@ impl View {
             }
             FieldValues::Tensor2(_) => unreachable!(),
         };
-        view.nodal = values.len() == view.points.len();
-        if !view.nodal && cells.last().is_none_or(|p| values.len() != p.1 + 1) {
+        let nodal = values.len() == self.points.len();
+        if !nodal && values.len() != self.elements {
             return Err(fail("field and mesh have different sizes"));
         }
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -234,9 +245,47 @@ impl View {
         if !lo.is_finite() {
             return Err(fail("no finite field values"));
         }
-        view.colors = values.into_iter().map(|v| color(v, lo, hi)).collect();
-        view.legend = Some(format!("{}  {lo:.4e} … {hi:.4e}", field.name));
-        Ok(view)
+        self.nodal = nodal;
+        self.colors = values.into_iter().map(|v| color(v, lo, hi)).collect();
+        self.legend = Some(format!("{}  {lo:.4e} … {hi:.4e}", field.name));
+        self.field = Some(field.id);
+        Ok(())
+    }
+
+    pub(super) fn result_window(
+        &mut self,
+        ctx: &egui::Context,
+        study: &cw_simulation::Study,
+    ) -> AppResult<()> {
+        let Some(id) = self.field else { return Ok(()) };
+        let fields = study.mesh_db().fields();
+        let Some(current) = fields.iter().find(|f| f.id == id) else {
+            return Ok(());
+        };
+        if fields.len() < 2 {
+            return Ok(());
+        }
+        let mut next = current;
+        egui::Window::new("Study results")
+            .resizable(false)
+            .default_width(240.)
+            .show(ctx, |ui| {
+                egui::ComboBox::from_id_salt("study-fields")
+                    .selected_text(&current.name)
+                    .show_ui(ui, |ui| {
+                        for field in fields {
+                            if !matches!(field.values, FieldValues::Tensor2(_))
+                                && ui.selectable_label(field.id == id, &field.name).clicked()
+                            {
+                                next = field;
+                            }
+                        }
+                    });
+            });
+        if next.id != id {
+            self.select(next)?;
+        }
+        Ok(())
     }
 
     #[allow(clippy::cast_possible_truncation)]

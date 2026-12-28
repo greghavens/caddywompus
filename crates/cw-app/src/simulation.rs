@@ -738,6 +738,20 @@ impl Shell {
     }
 
     pub(crate) fn study_window(&mut self, ctx: &egui::Context) {
+        if self.study_input.is_none()
+            && let Some(doc) = self.app.documents.active_mut()
+            && let Some(id) = doc.simulation.studies.displayed
+            && let Some(plot) = doc.simulation.plot.as_mut()
+            && let Some(study) = doc
+                .simulation
+                .studies
+                .state
+                .as_deref()
+                .and_then(|s| s.study_by_id(id))
+            && let Err(err) = plot.result_window(ctx, study)
+        {
+            self.status = err.message().into();
+        }
         let Some(input) = self.study_input.as_mut() else {
             return;
         };
@@ -1000,6 +1014,12 @@ mod tests {
         assert!(samples[0].name.contains("@ 2 s"));
         assert!(samples[1].name.contains("@ 4 s"));
         let field = samples[1].name.clone();
+        let previous = samples[0].name.clone();
+        let latest = view::View::read(study, false, "").unwrap();
+        let explicit = view::View::read(study, false, &field).unwrap();
+        let early = view::View::read(study, false, &previous).unwrap();
+        assert_eq!(latest.colors, explicit.colors);
+        assert_ne!(latest.colors, early.colors);
         show_study(doc, false, &field).unwrap();
         assert!(
             doc.simulation
