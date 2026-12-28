@@ -2779,7 +2779,7 @@ pub(crate) mod tests {
         for needle in [
             "ACAD_IMAGE_DICT",
             "ACAD_IMAGE_VARS",
-            "logo2",
+            "logo_1",
             "photos/logo.jpg",
         ] {
             assert!(text.contains(needle), "{needle}");
