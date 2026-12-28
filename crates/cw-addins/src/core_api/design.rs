@@ -1,6 +1,7 @@
 //! Script handles retain design keys, never a borrowed document or a lock.
 mod attributes;
 mod brep;
+mod cam;
 mod occurrences;
 mod sketch;
 use super::*;
@@ -15,6 +16,7 @@ enum Target {
     Attributes(attributes::Owner),
     Attribute(cw_design::attributes::AttributeKey),
     Document,
+    Manufacture(cam::Item),
     Design,
     Components,
     Component(ComponentKey),
@@ -34,6 +36,7 @@ impl Target {
             T::Attributes(_) => "cw::core::Attributes",
             T::Attribute(_) => "cw::core::Attribute",
             T::Document => "cw::core::Document",
+            T::Manufacture(t) => t.class(),
             T::Design => "cw::fusion::Design",
             T::Components => "cw::fusion::Components",
             T::Component(_) => "cw::fusion::Component",
@@ -61,6 +64,9 @@ impl ApiObject for Handle {
         other.as_any().downcast_ref::<Self>() == Some(self)
     }
     fn is_valid(&self) -> bool {
+        if let T::Manufacture(t) = self.1 {
+            return cam::live(self.0, t);
+        }
         access(Some(self.0), |d| {
             Ok(match self.1 {
                 T::Sketch(item) => item.live(d),
@@ -114,7 +120,14 @@ pub(super) fn active(document: bool) -> BindingResult<ApiValue> {
         return Ok(ApiValue::None);
     }
     access(None, |d| {
-        Ok(value(d, if document { T::Document } else { T::Design }))
+        let target = if document {
+            T::Document
+        } else if session().is_some_and(|s| s.manufacturing_workspace.get()) {
+            T::Manufacture(cam::Item::Product)
+        } else {
+            T::Design
+        };
+        Ok(value(d, target))
     })
 }
 
@@ -244,23 +257,45 @@ pub(super) fn classes() -> Vec<ClassDef> {
         class(
             "cw::core::Product",
             Some(BASE),
-            vec![prop("parentDocument", "cw.core.Document", |o| {
-                with(o, |d, _| Ok(value(d, T::Document)))
-            })],
+            vec![
+                prop("productType", "str", |o| {
+                    with(o, |_, t| {
+                        Ok(ApiValue::Str(
+                            if matches!(t, T::Manufacture(_)) {
+                                "CAMProductType"
+                            } else {
+                                "DesignProductType"
+                            }
+                            .into(),
+                        ))
+                    })
+                }),
+                prop("parentDocument", "cw.core.Document", |o| {
+                    with(o, |d, _| Ok(value(d, T::Document)))
+                }),
+            ],
         ),
         class(
             T::Document.class(),
             Some(BASE),
-            vec![prop("isModified", "bool", |o| {
-                let handle = downcast::<Handle>(o, "Document")?;
-                let slot = require_session()?.document;
-                let doc = slot.borrow().clone().ok_or_else(invalid)?;
-                let guard = doc.try_lock().map_err(|_| invalid())?;
-                if guard.design().root_component_key() != handle.0 {
-                    return Err(invalid());
-                }
-                Ok(ApiValue::Bool(guard.is_dirty()))
-            })],
+            vec![
+                prop("products", "cw.core.Products", |o| {
+                    with(o, |d, _| Ok(value(d, T::Manufacture(cam::Item::Products))))
+                }),
+                prop("isModified", "bool", |o| {
+                    let handle = downcast::<Handle>(o, "Document")?;
+                    let slot = require_session()?.document;
+                    let doc = slot.borrow().clone().ok_or_else(invalid)?;
+                    let guard = doc.try_lock().map_err(|_| invalid())?;
+                    if guard.design().root_component_key() != handle.0 {
+                        return Err(invalid());
+                    }
+                    Ok(ApiValue::Bool(
+                        guard.is_dirty()
+                            || require_session()?.manufacturing.borrow().modified(&guard),
+                    ))
+                }),
+            ],
         ),
         ClassDef {
             class_type: "cw::fusion::DesignTypes",
@@ -376,6 +411,7 @@ pub(super) fn classes() -> Vec<ClassDef> {
     brep::install(&mut classes);
     occurrences::install(&mut classes);
     attributes::install(&mut classes);
+    cam::install(&mut classes);
     classes.extend(parameters());
     classes
 }

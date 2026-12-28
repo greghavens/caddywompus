@@ -43,6 +43,20 @@ impl ApiObject for Instance {
         .unwrap_or(false)
     }
 }
+pub(super) fn machining_path(o: &ObjRef, root: ComponentKey) -> Option<String> {
+    let Instance(owner, P::Item(path)) = o.downcast::<Instance>()? else {
+        return None;
+    };
+    if *owner != root {
+        return None;
+    }
+    let mut result = String::from("root");
+    for index in path.indices() {
+        result.push_str(&format!("/{index}"));
+    }
+    Some(result)
+}
+
 fn instance(d: &Design, p: P) -> ApiValue {
     ApiValue::Object(ObjRef::new(Instance(d.root_component_key(), p)))
 }

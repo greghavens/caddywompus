@@ -8,7 +8,7 @@ use cw_design::{DesignError, DesignResult, Document};
 use std::borrow::Cow;
 
 /// The editable CAM product and the last resolved design geometry.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Manufacturing {
     current: Option<Box<(CamDocument, InMemoryModel)>>,
 }
