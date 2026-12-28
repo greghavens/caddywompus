@@ -502,10 +502,15 @@ impl Application {
     /// Code 3 with no active document; the design's failure otherwise.
     pub fn undo(&mut self) -> AppResult<bool> {
         api(|| {
-            self.documents
+            let done = self
+                .documents
                 .active_mut()
                 .ok_or_else(|| AppError::bad_call("no document is open"))?
-                .undo()
+                .undo()?;
+            // a drawing step that brings back a reopened state is bound again when its
+            // design is open at the revision it shows
+            self.bind_open_sources();
+            Ok(done)
         })
     }
 
@@ -515,10 +520,15 @@ impl Application {
     /// Code 3 with no active document; the design's failure otherwise.
     pub fn redo(&mut self) -> AppResult<bool> {
         api(|| {
-            self.documents
+            let done = self
+                .documents
                 .active_mut()
                 .ok_or_else(|| AppError::bad_call("no document is open"))?
-                .redo()
+                .redo()?;
+            // a drawing step that brings back a reopened state is bound again when its
+            // design is open at the revision it shows
+            self.bind_open_sources();
+            Ok(done)
         })
     }
 
