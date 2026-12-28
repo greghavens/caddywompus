@@ -516,6 +516,83 @@ mod tests {
     }
 
     #[test]
+    fn resize_drill_and_undo_preserve_the_sides_of_the_block() {
+        let mut sim = Simulations::new();
+        let first = sim
+            .attach_design(vec![block("part", 0.)])
+            .unwrap()
+            .remove(0);
+        let mgr = TemporaryBRepManager::get();
+        let mut resized = block("part", 3.);
+        // The new minimum x coincides with the old maximum x.
+        let bounds = OrientedBoundingBox3D::create(
+            Point3::new(3., 0., 0.),
+            Vector3::X,
+            Vector3::Y,
+            4.,
+            1.,
+            1.,
+        )
+        .unwrap();
+        resized.body = mgr.create_box(&bounds).unwrap();
+        let bigger = sim.attach_design(vec![resized]).unwrap().remove(0);
+        assert_eq!(bigger.faces, first.faces);
+        assert_eq!(bigger.edges, first.edges);
+        assert_eq!(bigger.vertices, first.vertices);
+
+        let mut drilled = block("part", 0.);
+        let tool = mgr
+            .create_cylinder_or_cone(Point3::new(0., 0., -2.), 0.2, Point3::new(0., 0., 2.), 0.2)
+            .unwrap();
+        mgr.boolean_operation(Some(&mut drilled.body), Some(&tool), 0)
+            .unwrap();
+        drilled.revision = 123;
+        sim.attach_design(vec![block("part", 0.)]).unwrap();
+        let cut = sim.attach_design(vec![drilled]).unwrap().remove(0);
+        assert_eq!(cut.faces.len(), 7);
+        assert!(first.faces.iter().all(|f| cut.faces.contains(f)), "{cut:?}");
+
+        let spare = sim
+            .registry
+            .add_entity(first.body, crate::reference::EntityKind::Face)
+            .unwrap();
+        let mut other = block("part", 0.);
+        other.body = mgr.create_sphere(Point3::new(0., 0., 0.), 1.).unwrap();
+        other.revision = 99;
+        let sphere = sim.attach_design(vec![other]).unwrap().remove(0);
+        assert_ne!(spare, sphere.faces[0]);
+        let undone = sim
+            .attach_design(vec![block("part", 0.)])
+            .unwrap()
+            .remove(0);
+        assert_eq!(undone.faces, first.faces);
+        assert_eq!(undone.edges, first.edges);
+        assert_eq!(undone.vertices, first.vertices);
+    }
+
+    #[test]
+    fn legacy_sequential_ids_only_survive_a_matching_revision() {
+        let mut sim = Simulations::new();
+        let first = sim
+            .attach_design(vec![block("part", 0.)])
+            .unwrap()
+            .remove(0);
+        sim.registry.names.clear();
+        let mut bytes = crate::persist::save(&sim);
+        // v4 has no selection-table count following its single binding.
+        bytes[5..9].copy_from_slice(&4u32.to_le_bytes());
+        let end = 9 + 4 + 4 + 4 + 4 + 8 + 4 + 4 + "part".len() + 4 + 8;
+        bytes.drain(end..end + 4);
+        let mut same = crate::persist::load(&bytes).unwrap();
+        let loaded = same.attach_design(vec![block("part", 0.)]).unwrap();
+        assert_eq!(loaded[0].faces, first.faces);
+        let mut changed = crate::persist::load(&bytes).unwrap();
+        let moved = changed.attach_design(vec![block("part", 2.)]).unwrap();
+        assert!(!changed.registry.contains(&first.faces[0]));
+        assert!(moved[0].faces[0].entity > u64::from(u32::MAX));
+    }
+
+    #[test]
     fn body_order_deletion_and_undo_keep_the_original_selection() {
         let mut sim = Simulations::new();
         let initial = sim
