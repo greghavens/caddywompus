@@ -1444,17 +1444,25 @@ impl Shell {
                     .or_else(|| body_color.map(|rgb| (rgb, 255)))
             }
         };
-        crate::modeling::paint_bodies(
-            &painter,
-            &meshes,
-            &camera,
-            rect,
-            origin,
-            &selected,
-            hovered.as_deref(),
-            model_edge,
-            &color,
-        );
+        let study_view = self.app.layout.active_workspace() == Some("SimulationEnvironment")
+            && self
+                .app
+                .documents
+                .active()
+                .is_some_and(|d| d.simulation.paint(&d.doc, &painter, &camera, rect, origin));
+        if !study_view {
+            crate::modeling::paint_bodies(
+                &painter,
+                &meshes,
+                &camera,
+                rect,
+                origin,
+                &selected,
+                hovered.as_deref(),
+                model_edge,
+                &color,
+            );
+        }
         if let Some(doc) = self.app.documents.active() {
             doc.paint_graphics(&painter, &camera, rect, origin, model_edge);
         }

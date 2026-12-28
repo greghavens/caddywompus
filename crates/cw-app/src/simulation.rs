@@ -1,5 +1,6 @@
 //! The study product belongs to one open document. Geometry is evaluated
 //! only when a simulation command needs it.
+mod view;
 use crate::{
     documents::OpenDocument,
     error::{AppError, AppResult},
@@ -13,6 +14,7 @@ use std::{borrow::Cow, collections::BTreeMap};
 #[derive(Default)]
 pub(crate) struct Product {
     state: Option<Box<Simulations>>,
+    plot: Option<view::View>,
     revision: Option<u64>,
     pub(crate) tables: Vec<(usize, BrepEntities)>,
     pub(crate) edited: bool,
@@ -96,6 +98,7 @@ impl Product {
         }
         let sim = self.state.as_mut().expect("loaded");
         let tables = sim.attach_design(solids).map_err(fail)?;
+        self.plot = None;
         self.tables = indices.into_iter().zip(tables).collect();
         self.revision = Some(rev);
         Ok(())
@@ -145,7 +148,8 @@ impl OpenDocument {
         let product = &mut self.simulation;
         let sims = product.state.as_deref_mut().expect("loaded");
         let result = edit(sims, &product.tables);
-        product.edited = true;
+        product.edited |= result.is_ok();
+        product.plot = None;
         result.map_err(fail)
     }
 
@@ -176,6 +180,8 @@ pub(crate) const IDS: &[&str] = &[
     "SimSolveCmd",
     "SimSolveDetailsCmd",
     "SimSolveLogCmd",
+    "SimToggleMeshCmd",
+    "FinishResultsCmd",
     "SimResultsCmd",
     "SimLSSResultsCmd",
     "SimModalResultsCmd",
@@ -306,6 +312,34 @@ fn report(study: &cw_simulation::Study) -> String {
     parts.join(" · ")
 }
 
+fn show_study(doc: &mut OpenDocument, wire: bool, field: &str) -> AppResult<()> {
+    let study = study_of(doc.simulations()?).map_err(fail)?;
+    if !wire && study.mesh_db().fields().is_empty() {
+        return Err(fail("solve the study to obtain results"));
+    }
+    let plot = view::View::read(study, wire, field)?;
+    doc.simulation.plot = Some(plot);
+    Ok(())
+}
+impl Product {
+    pub(crate) fn paint(
+        &self,
+        doc: &Document,
+        painter: &egui::Painter,
+        camera: &crate::camera::Camera,
+        rect: crate::viewport::ViewRect,
+        origin: egui::Pos2,
+    ) -> bool {
+        if let Some(plot) = &self.plot
+            && self.revision == Some(doc.design().state_revision())
+        {
+            plot.paint(painter, camera, rect, origin);
+            return true;
+        }
+        false
+    }
+}
+
 fn execute(doc: &mut OpenDocument, id: &str, arg: &str) -> AppResult<String> {
     let picked: Vec<_> = doc
         .selection
@@ -326,12 +360,25 @@ fn execute(doc: &mut OpenDocument, id: &str, arg: &str) -> AppResult<String> {
             },
         ));
     }
-    if id.ends_with("ResultsCmd") {
-        let study = study_of(doc.simulations()?).map_err(fail)?;
-        if study.mesh_db().fields().is_empty() {
-            return Err(fail("solve the study to obtain results"));
+    if id == "FinishResultsCmd" {
+        doc.simulation.plot = None;
+        return Ok(label);
+    }
+    if id == "SimToggleMeshCmd" {
+        if let Some(v) = doc.simulation.plot.as_mut() {
+            v.wire = !v.wire;
+            if !v.wire && v.colors.is_empty() {
+                doc.simulation.plot = None;
+            }
+        } else {
+            show_study(doc, true, "")?;
         }
-        return Ok(report(study));
+        return Ok(label);
+    }
+    if id.ends_with("ResultsCmd") {
+        let result = report(study_of(doc.simulations()?).map_err(fail)?);
+        show_study(doc, false, arg)?;
+        return Ok(result);
     }
     let values = || {
         arg.split_whitespace()
@@ -477,6 +524,11 @@ impl Shell {
             Err(e) => self.status = format!("{}: {}", crate::labels::label(id), e.message()),
             Ok(msg) => {
                 self.status = msg;
+                if matches!(id, "SimSolveCmd" | "SimFEACSMeshSolveCmd")
+                    && let Err(err) = show_study(doc, id != "SimSolveCmd", "")
+                {
+                    self.status = err.message().into();
+                }
                 if matches!(
                     id,
                     "SimLoadsCommand" | "SimNewConstraintCmd" | "SimThermalLoadsCmd"
