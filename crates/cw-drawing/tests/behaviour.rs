@@ -635,6 +635,17 @@ fn a_reopened_view_is_drawn_again_from_its_geometry_as_opened() {
     assert!(back.set_view_scale_from_editor(v, 0.5, None).unwrap());
     assert!(back.set_view_scale_from_editor(v, 1.0, None).unwrap());
     assert_eq!(back.view(v).unwrap().curves(), opened.as_slice());
+    // a view moved between scale changes stays where it was moved
+    let extent = |d: &Drawing| d.view(v).unwrap().extent_mm().unwrap();
+    let (lo, hi) = extent(&back);
+    let center = back.view(v).unwrap().center_mm();
+    assert!(back.set_view_scale_from_editor(v, 0.5, None).unwrap());
+    let delta = cw_math::Vector2::new(40.0, -25.0);
+    back.move_view_by(v, delta).unwrap();
+    assert!(back.set_view_scale_from_editor(v, 1.0, None).unwrap());
+    let (lo2, hi2) = extent(&back);
+    assert!(((lo2 - lo) - delta).length() < 1e-9 && ((hi2 - hi) - delta).length() < 1e-9);
+    assert!((back.view(v).unwrap().center_mm() - (center + delta)).length() < 1e-9);
 }
 
 #[test]
