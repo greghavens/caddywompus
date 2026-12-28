@@ -528,7 +528,7 @@ macro_rules! split_count {
     };
 }
 
-fn enum_class(class_type: &'static str, values: Vec<(&'static str, i32)>) -> ClassDef {
+fn enum_class(class_type: &'static str, values: Vec<(&'static str, i64)>) -> ClassDef {
     ClassDef {
         class_type,
         base: None,
