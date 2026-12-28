@@ -14,6 +14,7 @@ cw-design = { path = "../cw-design" }
 cw-brep = { path = "../cw-brep" }
 cw-math = { path = "../cw-math" }
 cw-sketch = { path = "../cw-sketch" }
+cw-tspline = { path = "../cw-tspline" }
 cw-features = { path = "../cw-features" }
 cw-textcmd = { path = "../cw-textcmd" }
 encoding_rs = "0.8.44"

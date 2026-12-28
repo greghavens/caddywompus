@@ -4,6 +4,7 @@ mod blend;
 mod combine;
 mod constraints;
 mod dimensions;
+pub(in crate::core_api) mod forms;
 mod holes;
 mod loft;
 mod motion;
@@ -64,6 +65,8 @@ pub(super) enum Item {
     Round(EntryKey),
     Bevels(ComponentKey),
     Bevel(EntryKey),
+    Forms(ComponentKey),
+    Form(EntryKey),
     Splits(ComponentKey),
     Split(EntryKey),
     Combines(ComponentKey),
@@ -95,9 +98,9 @@ const EXTRUDE: &str = "cw::fusion::ExtrudeFeature";
 impl Item {
     fn entry(self) -> Option<EntryKey> {
         match self {
-            Sketch(k) | Bevel(k) | Round(k) | Shell(k) | Move(k) | Mirror(k) | Grid(k)
-            | Radial(k) | Scale(k) | Split(k) | Combine(k) | Hole(k) | Revolve(k) | Extrude(k)
-            | Pipe(k) | Sweep(k) | Loft(k) => Some(k),
+            Sketch(k) | Form(k) | Bevel(k) | Round(k) | Shell(k) | Move(k) | Mirror(k)
+            | Grid(k) | Radial(k) | Scale(k) | Split(k) | Combine(k) | Hole(k) | Revolve(k)
+            | Extrude(k) | Pipe(k) | Sweep(k) | Loft(k) => Some(k),
             _ => None,
         }
     }
@@ -154,6 +157,8 @@ impl Item {
             Round(_) => blend::ROUND,
             Bevels(_) => blend::BEVEL_LIST,
             Bevel(_) => blend::BEVEL,
+            Forms(_) => forms::FORM_LIST,
+            Form(_) => forms::FORM,
             Splits(_) => split::LIST,
             Split(_) => split::FEATURE,
             Combines(_) => combine::COMBINES,
@@ -184,6 +189,7 @@ impl Item {
             | Shells(k)
             | Rounds(k)
             | Bevels(k)
+            | Forms(k)
             | Splits(k)
             | Combines(k)
             | Revolves(k)
@@ -210,6 +216,7 @@ impl Item {
             | Shell(k)
             | Round(k)
             | Bevel(k)
+            | Form(k)
             | Split(k)
             | Combine(k)
             | Revolve(k)
@@ -266,8 +273,8 @@ fn objects(d: &Design, s: Item) -> DesignResult<Vec<Item>> {
             .map(Sketch)
             .collect(),
         Radials(c) | Grids(c) | Mirrors(c) | Moves(c) | Scales(c) | Shells(c) | Rounds(c)
-        | Bevels(c) | Splits(c) | Combines(c) | Holes(c) | Revolves(c) | Extrudes(c) | Lofts(c)
-        | Pipes(c) | Sweeps(c) => {
+        | Bevels(c) | Forms(c) | Splits(c) | Combines(c) | Holes(c) | Revolves(c) | Extrudes(c)
+        | Lofts(c) | Pipes(c) | Sweeps(c) => {
             let (class, wrap): (cw_features::FeatureClass, fn(EntryKey) -> Item) = match s {
                 Moves(_) => (cw_features::FeatureClass::Move, Move),
                 Scales(_) => (cw_features::FeatureClass::Scale, Scale),
@@ -277,6 +284,7 @@ fn objects(d: &Design, s: Item) -> DesignResult<Vec<Item>> {
                 Shells(_) => (cw_features::FeatureClass::Shell, Shell),
                 Rounds(_) => (cw_features::FeatureClass::Fillet, Round),
                 Bevels(_) => (cw_features::FeatureClass::Chamfer, Bevel),
+                Forms(_) => (cw_features::FeatureClass::Form, Form),
                 Splits(_) => (cw_features::FeatureClass::SplitBody, Split),
                 Combines(_) => (cw_features::FeatureClass::Combine, Combine),
                 Holes(_) => (cw_features::FeatureClass::Hole, Hole),
@@ -918,6 +926,7 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
     classes.extend(holes::classes());
     classes.extend(combine::classes());
     classes.extend(split::classes());
+    classes.extend(forms::classes());
     classes.extend(blend::classes());
     classes.extend(shell::classes());
     classes.extend(patterns::classes());
@@ -1101,6 +1110,12 @@ pub(super) fn install(classes: &mut Vec<ClassDef>) {
                     on(o, |d, s| {
                         let Features(c) = s else { unreachable!() };
                         Ok(item(d, Bevels(c)))
+                    })
+                }),
+                prop("formFeatures", "cw.fusion.FormFeatures", |o| {
+                    on(o, |d, s| {
+                        let Features(c) = s else { unreachable!() };
+                        Ok(item(d, Forms(c)))
                     })
                 }),
                 prop("splitBodyFeatures", "cw.fusion.SplitBodyFeatures", |o| {

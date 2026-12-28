@@ -3,7 +3,7 @@ mod attributes;
 mod brep;
 mod cam;
 mod occurrences;
-mod sketch;
+pub(in crate::core_api) mod sketch;
 use super::*;
 use cw_design::{
     Design, DesignResult,

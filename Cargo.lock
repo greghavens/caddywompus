@@ -2030,6 +2030,7 @@ dependencies = [
  "cw-math",
  "cw-sketch",
  "cw-textcmd",
+ "cw-tspline",
  "encoding_rs",
  "fancy-regex",
  "icu_collator",

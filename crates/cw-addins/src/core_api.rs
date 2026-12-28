@@ -43,6 +43,8 @@ pub type IdleTurn = Rc<dyn Fn()>;
 /// What the API objects of the host reach in the running application.
 #[derive(Clone)]
 pub struct HostSession {
+    /// The cage draft shared by form handles during an edit.
+    form: Rc<RefCell<Option<design::sketch::forms::PendingForm>>>,
     /// The desktop lends its active document during a script call.
     pub document: ActiveDocument,
     /// Manufacturing state loaned alongside the active design during a host call.
@@ -84,6 +86,7 @@ impl HostSession {
             .into_owned();
         Self {
             document: Rc::default(),
+            form: Rc::default(),
             manufacturing: Rc::default(),
             machining_workspace: Rc::default(),
             manager,
