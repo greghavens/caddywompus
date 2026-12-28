@@ -587,13 +587,24 @@ impl Out<'_> {
             m.positions.len(),
             pts.join(",")
         ));
+        let normals = if m.normals.len() == m.positions.len()
+            && m.normals.iter().all(|n| n.length() > 1e-15)
+        {
+            m.normals
+                .iter()
+                .map(|n| reals(&[n.x, n.y, n.z]))
+                .collect::<Vec<_>>()
+                .join(",")
+        } else {
+            String::new()
+        };
         let strips: Vec<String> = m
             .triangles
             .iter()
             .map(|t| format!("({},{},{})", t[0] + 1, t[1] + 1, t[2] + 1))
             .collect();
         Some(self.w.add(format!(
-            "COMPLEX_TRIANGULATED_SURFACE_SET({},{},{},(),(),({}),())",
+            "COMPLEX_TRIANGULATED_SURFACE_SET({},{},{},({normals}),(),({}),())",
             string(name),
             r(coords),
             m.positions.len(),

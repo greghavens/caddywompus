@@ -774,117 +774,154 @@ impl Reader<'_> {
 
     /// A tessellated item as a triangle mesh.
     fn mesh(&self, id: u64) -> Result<AtfMesh> {
-        let mut m = AtfMesh::default();
-        let recs = self.rec(id)?;
-        let r = recs.first().ok_or_else(|| bad("empty instance"))?;
-        match r.name.as_str() {
-            "TESSELLATED_SOLID" | "TESSELLATED_SHELL" => {
-                for it in param(r, 1)?
-                    .as_list()
-                    .ok_or_else(|| bad("tessellated items"))?
-                {
-                    let part = self.mesh(self.reference(it)?)?;
-                    m.append(&part);
+        let mut result = AtfMesh::default();
+        let mut todo = vec![id];
+        let mut visited = std::collections::HashSet::new();
+        while let Some(item) = todo.pop() {
+            if !visited.insert(item) {
+                continue;
+            }
+            let record = self.simple(item)?;
+            match record.name.as_str() {
+                "TESSELLATED_SOLID" | "TESSELLATED_SHELL" | "TESSELLATED_GEOMETRIC_SET" => {
+                    let members = param(record, 1)?
+                        .as_list()
+                        .ok_or_else(|| bad("tessellated items"))?;
+                    for child in members.iter().rev() {
+                        todo.push(self.reference(child)?);
+                    }
+                }
+                kind if MESH_ITEMS.contains(&kind) => {
+                    let part = self.triangulated(record)?;
+                    if result.positions.len().saturating_add(part.positions.len())
+                        > u32::MAX as usize
+                    {
+                        return Err(bad("too many mesh coordinates"));
+                    }
+                    if result.positions.is_empty() {
+                        result = part;
+                    } else {
+                        result.append(&part);
+                    }
+                }
+                other => {
+                    return Err(TranslatorError::unsupported(format!(
+                        "tessellated item {other}"
+                    )));
                 }
             }
-            "COMPLEX_TRIANGULATED_SURFACE_SET"
-            | "TRIANGULATED_SURFACE_SET"
-            | "TRIANGULATED_FACE"
-            | "COMPLEX_TRIANGULATED_FACE" => {
-                let coords = self.by_name(self.reference(param(r, 1)?)?, "COORDINATES_LIST")?;
-                let s = self.scale;
-                m.positions = param(coords, 2)?
-                    .as_list()
-                    .ok_or_else(|| bad("coordinates"))?
-                    .iter()
-                    .map(|p| {
-                        let c: Vec<f64> = p
-                            .as_list()
-                            .map(|l| l.iter().filter_map(Param::as_f64).collect())
-                            .unwrap_or_default();
-                        match c.as_slice() {
-                            [x, y, z] => Ok(Point3::new(x * s, y * s, z * s)),
-                            _ => Err(bad("coordinate triple")),
-                        }
-                    })
-                    .collect::<Result<_>>()?;
-                // Face forms carry the geometric link before the index list.
-                let face = r.name.ends_with("_FACE");
-                let off = usize::from(face);
-                let pnindex: Vec<i64> = param(r, 4 + off)?
-                    .as_list()
-                    .map(|l| l.iter().filter_map(Param::as_i64).collect())
-                    .unwrap_or_default();
-                let n = m.positions.len();
-                let ix = |k: i64| -> Result<u32> {
-                    let k = usize::try_from(k - 1).map_err(|_| bad("mesh index"))?;
-                    let k = if pnindex.is_empty() {
-                        k
-                    } else {
-                        usize::try_from(pnindex.get(k).copied().unwrap_or(0) - 1)
-                            .map_err(|_| bad("mesh index"))?
+        }
+        Ok(result)
+    }
+
+    fn triangulated(&self, r: &Record) -> Result<AtfMesh> {
+        let coords = self.by_name(self.reference(param(r, 1)?)?, "COORDINATES_LIST")?;
+        let triples = |p: &Param| -> Result<Vec<[f64; 3]>> {
+            p.as_list()
+                .ok_or_else(|| bad("mesh vectors"))?
+                .iter()
+                .map(|v| {
+                    let Some([a, b, c]) = v.as_list() else {
+                        return Err(bad("mesh vector triple"));
                     };
+                    Ok([Self::real(a)?, Self::real(b)?, Self::real(c)?])
+                })
+                .collect()
+        };
+        let points = triples(param(coords, 2)?)?;
+        let normals = match param(r, 3)? {
+            Param::Unset => vec![],
+            table => triples(table)?,
+        };
+        let off = usize::from(r.name.ends_with("_FACE"));
+        let index = |p: &Param| -> Result<usize> {
+            p.as_i64()
+                .and_then(|n| usize::try_from(n).ok())
+                .and_then(|n| n.checked_sub(1))
+                .ok_or_else(|| bad("mesh indices start at one"))
+        };
+        // A point-normal pair has its own index. Two normals may share one
+        // position at a sharp edge. Preserve both by expanding the lookup
+        // once, before decoding strips, fans or individual triangles.
+        let remap = match param(r, 4 + off)? {
+            Param::Unset => &[][..],
+            v => v.as_list().ok_or_else(|| bad("point and normal index"))?,
+        };
+        let n = if remap.is_empty() {
+            points.len()
+        } else {
+            remap.len()
+        };
+        if !normals.is_empty() && normals.len() != n && normals.len() != 1 {
+            return Err(bad("normal table size"));
+        }
+        let mut m = AtfMesh::default();
+        for i in 0..n {
+            let at = if remap.is_empty() {
+                i
+            } else {
+                index(&remap[i])?
+            };
+            let [x, y, z] = *points
+                .get(at)
+                .ok_or_else(|| bad("coordinate index out of range"))?;
+            m.positions
+                .push(Point3::new(x * self.scale, y * self.scale, z * self.scale));
+            if let Some(&[a, b, c]) = normals.get(i).or_else(|| normals.first()) {
+                let normal = Vector3::new(a, b, c);
+                if normal.length() <= 1e-15 {
+                    return Err(bad("zero mesh normal"));
+                }
+                m.normals.push(normal.normalized());
+            }
+        }
+        let mut triangles = |column: usize, fan: bool| -> Result<()> {
+            for row in param(r, column)?
+                .as_list()
+                .ok_or_else(|| bad("triangle array"))?
+            {
+                let poly = row.as_list().ok_or_else(|| bad("triangle indices"))?;
+                if poly.len() < 3 || (!r.name.starts_with("COMPLEX_") && poly.len() != 3) {
+                    return Err(bad("triangle size"));
+                }
+                let corner = |p: &Param| -> Result<u32> {
+                    let k = index(p)?;
                     if k >= n {
                         return Err(bad("mesh index out of range"));
                     }
                     u32::try_from(k).map_err(|_| bad("mesh index"))
                 };
-                let lists = |p: &Param| -> Vec<Vec<i64>> {
-                    p.as_list()
-                        .map(|l| {
-                            l.iter()
-                                .map(|x| {
-                                    x.as_list()
-                                        .map(|v| v.iter().filter_map(Param::as_i64).collect())
-                                        .unwrap_or_default()
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default()
-                };
-                let mut push = |a: i64, b: i64, c: i64| -> Result<()> {
+                let first = corner(&poly[0])?;
+                let (mut a, mut b) = (first, corner(&poly[1])?);
+                for (i, p) in poly[2..].iter().enumerate() {
+                    let c = corner(p)?;
                     if a != b && b != c && a != c {
-                        m.triangles.push([ix(a)?, ix(b)?, ix(c)?]);
+                        m.triangles.push(if !fan && i % 2 == 1 {
+                            [b, a, c]
+                        } else {
+                            [a, b, c]
+                        });
                     }
-                    Ok(())
-                };
-                if r.name.starts_with("COMPLEX_") {
-                    for strip in lists(param(r, 5 + off)?) {
-                        for k in 2..strip.len() {
-                            if k % 2 == 0 {
-                                push(strip[k - 2], strip[k - 1], strip[k])?;
-                            } else {
-                                push(strip[k - 1], strip[k - 2], strip[k])?;
-                            }
-                        }
-                    }
-                    for fan in lists(param(r, 6 + off)?) {
-                        for k in 2..fan.len() {
-                            push(fan[0], fan[k - 1], fan[k])?;
-                        }
-                    }
-                } else {
-                    for t in lists(param(r, 5 + off)?) {
-                        if let [a, b, c] = t[..] {
-                            push(a, b, c)?;
-                        }
-                    }
+                    a = if fan { first } else { b };
+                    b = c;
                 }
             }
-            other => {
-                return Err(TranslatorError::unsupported(format!(
-                    "tessellated item {other}"
-                )));
-            }
+            Ok(())
+        };
+        triangles(5 + off, false)?;
+        if r.name.starts_with("COMPLEX_") {
+            triangles(6 + off, true)?;
         }
         Ok(m)
     }
 }
 
-/// The kinds of tessellated representation item read as meshes.
-const MESH_ITEMS: [&str; 4] = [
+const MESH_ITEMS: [&str; 7] = [
     "TESSELLATED_SOLID",
     "TESSELLATED_SHELL",
+    "TESSELLATED_GEOMETRIC_SET",
+    "TRIANGULATED_FACE",
+    "COMPLEX_TRIANGULATED_FACE",
     "COMPLEX_TRIANGULATED_SURFACE_SET",
     "TRIANGULATED_SURFACE_SET",
 ];
@@ -2800,11 +2837,27 @@ pub fn read_with_options(
         }
     }
     if *st.bodies == 0 && products.is_empty() {
-        // Files without product structure: every body, mesh and set item in the file.
+        // A shell and its parent solid represent the same triangles. Only
+        // outermost containers and unowned items belong in the loose list.
+        let owned = ex
+            .order
+            .iter()
+            .filter_map(|&id| ex.get(id)?.first())
+            .filter(|r| {
+                matches!(
+                    r.name.as_str(),
+                    "TESSELLATED_SOLID" | "TESSELLATED_SHELL" | "TESSELLATED_GEOMETRIC_SET"
+                )
+            })
+            .filter_map(|r| r.params.get(1)?.as_list())
+            .flatten()
+            .filter_map(Param::as_ref)
+            .collect::<std::collections::HashSet<_>>();
         let loose: Vec<u64> = ex
             .order
             .iter()
             .copied()
+            .filter(|id| !owned.contains(id))
             .filter(|&i| {
                 ex.get(i).is_some_and(|v| {
                     v.iter().any(|r| {
@@ -3388,6 +3441,71 @@ END-ISO-10303-21;
         assert!(!text.contains("INVISIBILITY"));
         assert_eq!(text.matches("MANIFOLD_SOLID_BREP(").count(), 1);
         assert_eq!(ev.events().len(), 1);
+    }
+
+    #[test]
+    fn tessellated_faces_keep_sharp_normals_and_shell_order() {
+        let bytes=br"ISO-10303-21;
+HEADER;FILE_DESCRIPTION((''),'2;1');FILE_NAME('','',(''),(''),'','','');FILE_SCHEMA(('AP242'));ENDSEC;DATA;
+#1=COORDINATES_LIST('',4,((0.,0.,0.),(1.,0.,0.),(0.,1.,0.),(0.,0.,1.)));
+#2=TRIANGULATED_FACE('elbow',#1,6,((0.,0.,1.),(0.,0.,1.),(0.,0.,1.),(0.,1.,0.),(0.,1.,0.),(0.,1.,0.)),$,(1,2,3,1,4,2),((1,2,3),(4,5,6)));
+#3=COMPLEX_TRIANGULATED_FACE('',#1,4,((0.,0.,1.)),$,(),((1,2,3,4)),((1,3,4)));
+#4=TESSELLATED_SHELL('pair',(#2,#3),$);
+#5=TESSELLATED_SOLID('part',(#4),$);
+ENDSEC;END-ISO-10303-21;";
+        let mut events = EventManager::default();
+        let u = read(bytes, "Bent", &mut events).unwrap();
+        let parts = u
+            .occurrences()
+            .iter()
+            .filter_map(|o| match &u.node(o.node).data {
+                AtfData::PolygonMesh(m) => Some(m),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(parts.len(), 1);
+        let m = parts[0];
+        assert_eq!(
+            m.triangles,
+            [[0, 1, 2], [3, 4, 5], [6, 7, 8], [8, 7, 9], [6, 8, 9]]
+        );
+        assert_eq!(m.positions[0], m.positions[3]);
+        assert_eq!(m.normals.len(), m.positions.len());
+        assert_eq!(m.normals[0], Vector3::new(0., 0., 1.));
+        assert_eq!(m.normals[3], Vector3::new(0., 1., 0.));
+        let exchange = super::super::p21::parse(bytes).unwrap();
+        let rd = Reader {
+            ex: &exchange,
+            scale: 1.,
+            angle: 1.,
+        };
+        assert_eq!(rd.mesh(2).unwrap().triangles.len(), 2);
+        // A cycle in a container must never overflow the reader's stack.
+        let cycle = String::from_utf8_lossy(bytes).replace("(#4),$", "(#5,#4),$");
+        let ex = super::super::p21::parse(cycle.as_bytes()).unwrap();
+        assert_eq!(
+            Reader {
+                ex: &ex,
+                scale: 1.,
+                angle: 1.
+            }
+            .mesh(5)
+            .unwrap()
+            .triangles,
+            m.triangles
+        );
+        let bad_index =
+            String::from_utf8_lossy(bytes).replace("(4,5,6)", "(4,5,-9223372036854775808)");
+        let ex = super::super::p21::parse(bad_index.as_bytes()).unwrap();
+        assert!(
+            Reader {
+                ex: &ex,
+                scale: 1.,
+                angle: 1.
+            }
+            .mesh(5)
+            .is_err()
+        );
     }
 
     #[test]
