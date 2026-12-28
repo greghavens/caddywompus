@@ -94,6 +94,12 @@ pub trait Prompter {
     fn electronics_path(&mut self, name: &str, extension: &str) -> Option<PathBuf> {
         self.save_path(name).map(|p| p.with_extension(extension))
     }
+    /// Asked as a base or perspective view is about to be placed while the drawing's design
+    /// has changed since the drawing read it: OK (true) runs Get Latest and places the
+    /// view; Cancel places nothing.
+    fn get_latest_for_view_placement(&mut self) -> bool {
+        false
+    }
     /// The save prompt for a modified recovered document (not saving deletes its recovery
     /// copy).
     fn save_recovered_changes(&mut self, name: &str) -> SaveChoice {
