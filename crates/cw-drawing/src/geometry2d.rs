@@ -498,6 +498,43 @@ impl ViewGeometry {
         }
     }
 
+    /// Whether every number describing the shape is finite (a shape that can be saved and
+    /// read back).
+    #[must_use]
+    pub fn is_finite(&self) -> bool {
+        let p = |q: &Point2| q.x.is_finite() && q.y.is_finite();
+        match self {
+            ViewGeometry::Line { start, end } => p(start) && p(end),
+            ViewGeometry::Arc {
+                center,
+                radius,
+                start_angle,
+                end_angle,
+            } => {
+                p(center) && radius.is_finite() && start_angle.is_finite() && end_angle.is_finite()
+            }
+            ViewGeometry::Circle { center, radius } => p(center) && radius.is_finite(),
+            ViewGeometry::Ellipse {
+                center,
+                major,
+                ratio,
+                start,
+                end,
+            } => {
+                p(center)
+                    && major.x.is_finite()
+                    && major.y.is_finite()
+                    && ratio.is_finite()
+                    && start.is_finite()
+                    && end.is_finite()
+            }
+            ViewGeometry::Spline { points, center } => {
+                points.iter().all(p) && center.as_ref().is_none_or(p)
+            }
+            ViewGeometry::Polyline { points } => points.iter().all(p),
+        }
+    }
+
     /// The axis-aligned extent `(min, max)` of the shape.
     #[must_use]
     pub fn extent(&self) -> Option<(Point2, Point2)> {
