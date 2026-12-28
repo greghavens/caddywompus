@@ -279,7 +279,7 @@ pub(crate) struct ScaleField {
 /// the edit makes all of them one undo step, cancelling it restores `before`.
 pub(crate) struct ViewEdit {
     pub view: ViewId,
-    before: Drawing,
+    pub(super) before: Drawing,
     changed: bool,
     pub scale: ScaleField,
 }
@@ -406,7 +406,10 @@ impl Paper {
     fn read_place_text(&self, drawing: &Drawing, text: &str) -> (f64, Option<u16>) {
         use cw_drawing::view_scale::{ScaleEntry, parse_view_scale};
         let scales = drawing.view_scales();
-        if let Some(i) = scales.iter().position(|(n, _)| n == text) {
+        if let Some(i) = scales
+            .iter()
+            .position(|(n, _)| n == text && Drawing::listed_scale_name(n))
+        {
             return (scales[i].1, u16::try_from(i).ok());
         }
         let value = match parse_view_scale(text) {
@@ -830,7 +833,7 @@ impl Product {
 
     /// Whether the drawing is a drawing template.
     pub(super) fn is_template(&self) -> bool {
-        self.path.as_deref().is_some_and(crate::drafting::template)
+        self.template
     }
 
     /// The base and perspective view commands' scale list: the drawing's named scales, then
@@ -977,11 +980,17 @@ impl Product {
             cw_drawing::view_scale::read_editor_scale(&self.drawing, id, text)?
                 .filter(|(v, _)| !v.is_infinite())
         };
+        let applied = match read {
+            // a scale too large to draw leaves the view as it was and marks the field
+            Some((value, named)) => self
+                .drawing
+                .set_view_scale_from_editor(id, value, named)
+                .ok(),
+            None => None,
+        };
         let edit = self.paper.edit.as_mut().expect("view edit");
-        edit.scale.error = read.is_none();
-        if let Some((value, named)) = read
-            && self.drawing.set_view_scale_from_editor(id, value, named)?
-        {
+        edit.scale.error = applied.is_none();
+        if applied == Some(true) {
             edit.changed = true;
             self.paper.preview += 1;
         }
@@ -2224,7 +2233,7 @@ mod tests {
         p.type_placement_scale(AUTOMATIC);
         assert!(p.paper.place_field.error);
         // a template: Automatic places the view at the automatic scale
-        p.path = Some(std::path::PathBuf::from("format.f2t"));
+        p.template = true;
         p.type_placement_scale(AUTOMATIC);
         assert!(!p.paper.place_field.error);
         assert_eq!(p.paper.place_scale, Some((0.0, None)));
@@ -2274,15 +2283,111 @@ mod tests {
         let original = p.drawing.view_scale(base).unwrap();
         p.begin_view_edit(base).unwrap();
         p.type_view_scale("1:16").unwrap();
+        // the design changes, so Get Latest has something to read
+        let source = p.source.unwrap();
+        app.documents
+            .get_mut(source)
+            .unwrap()
+            .design_mut()
+            .add_primitive(
+                PrimitiveShape::Box,
+                SketchPlane::XY,
+                &["5 mm", "5 mm", "50 mm"],
+                3,
+            )
+            .unwrap();
         // called directly, not from the toolbar
-        let _ = app.update_drawing();
+        app.update_drawing().unwrap();
         let p = product(&mut app);
         assert!(p.paper.edit.is_none());
         assert_eq!(p.drawing.view_scale(base).unwrap(), original);
         // the step Get Latest recorded holds the drawing without the preview
-        if p.history(true) {
-            assert_eq!(p.drawing.view_scale(base).unwrap(), original);
+        assert_eq!(p.label(true).as_deref(), Some("Get latest"));
+        assert!(p.history(true));
+        assert_eq!(p.drawing.view_scale(base).unwrap(), original);
+        assert!(p.label(true).is_none());
+    }
+
+    #[test]
+    fn saving_the_design_as_during_a_view_edit_keeps_the_new_link_either_way() {
+        use cw_drawing::enums::ViewTypes;
+        let dir = tempfile::tempdir().unwrap();
+        for keep in [false, true] {
+            let mut app = crate::app::Application::start(None);
+            let source = app.documents.active_id().unwrap();
+            app.documents
+                .active_mut()
+                .unwrap()
+                .design_mut()
+                .add_primitive(
+                    PrimitiveShape::Box,
+                    SketchPlane::XY,
+                    &["37 mm", "22 mm", "11 mm"],
+                    3,
+                )
+                .unwrap();
+            let sheet = app.drawing_from_design().unwrap();
+            let p = product(&mut app);
+            let base = view_of(p, ViewTypes::Base);
+            p.begin_view_edit(base).unwrap();
+            p.type_view_scale("1:16").unwrap();
+            let name = format!("Renamed{keep}");
+            app.save_as(source, &dir.path().join(format!("{name}.c3d")), "")
+                .unwrap();
+            app.documents.activate(sheet).unwrap();
+            let p = product(&mut app);
+            if keep {
+                p.finish_view_edit();
+                assert_eq!(p.drawing.model_source_name(), Some(name.as_str()));
+                // undo returns to the drawing as it was before the edit: with the new link
+                assert!(p.history(true));
+            } else {
+                p.cancel_view_edit();
+            }
+            assert_eq!(p.drawing.model_source_name(), Some(name.as_str()));
         }
+    }
+
+    #[test]
+    fn a_template_opened_from_its_file_offers_automatic_and_stays_a_template() {
+        use cw_drawing::enums::ViewTypes;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("format.f2t");
+        let mut app = box_drawing();
+        let sheet = app.documents.active_id().unwrap();
+        app.save_as(sheet, &file, "").unwrap();
+        app.close(sheet, &mut crate::shell::DesktopPrompter)
+            .unwrap();
+        app.open(&file).unwrap();
+        let p = product(&mut app);
+        assert!(p.is_template());
+        let base = view_of(p, ViewTypes::Base);
+        assert!(p.edit_offers_automatic(base));
+        p.command("FusionDrawingViewBaseCommand").unwrap().unwrap();
+        p.type_placement_scale(AUTOMATIC);
+        assert!(!p.paper.place_field.error);
+        // saved as a drawing it is a template no longer
+        let id = app.documents.active_id().unwrap();
+        app.save_as(id, &dir.path().join("sheet.f2d"), "").unwrap();
+        assert!(!product(&mut app).is_template());
+    }
+
+    #[test]
+    fn a_scale_too_large_to_draw_marks_the_field_and_leaves_the_view() {
+        use cw_drawing::enums::ViewTypes;
+        let mut app = box_drawing();
+        let p = product(&mut app);
+        let base = view_of(p, ViewTypes::Base);
+        let original = p.drawing.view_effective_scale(base).unwrap();
+        p.begin_view_edit(base).unwrap();
+        p.type_view_scale("1e308").unwrap();
+        let edit = p.paper.edit.as_ref().unwrap();
+        assert!(edit.scale.error);
+        assert_eq!(p.drawing.view_effective_scale(base).unwrap(), original);
+        // a scale that can be drawn clears the mark
+        p.type_view_scale("1:2").unwrap();
+        assert!(!p.paper.edit.as_ref().unwrap().scale.error);
+        p.cancel_view_edit();
     }
 
     #[test]
