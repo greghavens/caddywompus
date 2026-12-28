@@ -142,8 +142,17 @@ pub fn lumps(body: &BRepBody) -> Vec<BRepBody> {
 /// The planar Boolean builder can package disconnected outer shells in one
 /// lump. An additive feature must actually join the selected stock.
 pub(crate) fn attached(stock: &BRepBody, result: &BRepBody) -> bool {
-    let groups = |body: &BRepBody| connected_face_groups(body, &body.faces()).len();
-    groups(result) <= groups(stock)
+    // The underside of a hollow landing can seal a pocket. Its inner
+    // boundary is an additional shell but still belongs to this solid.
+    let exteriors = |body: &BRepBody| {
+        body.topology()
+            .parts()
+            .shells
+            .iter()
+            .filter(|s| s.closed && !s.void)
+            .count()
+    };
+    exteriors(result) <= exteriors(stock)
 }
 
 /// The faces of `body` (handles) grouped into edge-connected components, in

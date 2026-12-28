@@ -919,6 +919,9 @@ mod tests {
             )
             .is_err()
         );
+        let outside = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        d.add_sketch_two_point_rectangle(outside, [10., -2.], [14., 2.])?;
+        assert!(d.add_rest(0, outside, 0, sizes).is_err());
         let id = d.add_rest(0, k, 0, sizes)?;
         assert_eq!(d.feature_input_bodies(id)?, [d.solid_body_keys()[&0]]);
         assert!((volume(&d, 0) - 78.5).abs() < 1e-6);
