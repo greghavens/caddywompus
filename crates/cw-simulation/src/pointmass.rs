@@ -890,6 +890,31 @@ impl PointMasses {
         Ok(())
     }
 
+    /// Check source bodies before replacing a committed automatic mass.
+    ///
+    /// # Errors
+    /// Empty selection, a stale or non-body selection, or a different model.
+    pub fn validate_sources(
+        &self,
+        bodies: &[EntityRef],
+        registry: &EntityRegistry,
+    ) -> Result<(), SimError> {
+        if bodies.is_empty() {
+            return Err(bad_api(
+                "the automatic point mass requires at least one source body",
+            ));
+        }
+        for b in bodies {
+            if b.kind != EntityKind::Body {
+                return Err(bad_api(
+                    "the automatic point mass sources must be bodies or components",
+                ));
+            }
+        }
+        self.check_resolution(bodies, registry)?;
+        Ok(())
+    }
+
     /// The automatic add: the source bodies must be bodies (or components —
     /// the port has none) and non-empty; the entity list must not contain
     /// bodies ("passing a body as an entity fails"); an overridden mass must
@@ -908,19 +933,7 @@ impl PointMasses {
                 "automatic point masses are not supported on this study type",
             ));
         }
-        if input.bodies().is_empty() {
-            return Err(bad_api(
-                "the automatic point mass requires at least one source body",
-            ));
-        }
-        for b in input.bodies() {
-            if b.kind != EntityKind::Body {
-                return Err(bad_api(
-                    "the automatic point mass sources must be bodies or components",
-                ));
-            }
-        }
-        self.check_resolution(input.bodies(), registry)?;
+        self.validate_sources(input.bodies(), registry)?;
         // The factory requires the entity list to be non-empty (port fixture:
         // add enforces it too).
         if input.entities().is_empty() {

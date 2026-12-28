@@ -93,9 +93,15 @@ fn create<const AUTO: bool>(o: &ObjRef, a: &[ApiValue]) -> BindingResult<ApiValu
         Vec::new()
     };
     read(o, |s, n| {
-        let masses = set(s.study_by_id(n.study_id()).ok_or_else(stale)?)?;
+        let study = s.study_by_id(n.study_id()).ok_or_else(stale)?;
+        let masses = set(study)?;
         let spec = if AUTO {
-            masses.automatic_input(first, attachments, s.entities())
+            masses
+                .create_automatic_point_mass_input(first, attachments)
+                .map(|mut input| {
+                    input.measure_with_materials(s.entities(), Some(study.material_assignments()));
+                    input
+                })
         } else {
             masses.create_manual_point_mass_input(first, a[1].as_float())
         };
@@ -269,7 +275,7 @@ fn entities<const DRAFT: bool, const BODIES: bool>() -> MemberDef {
                 if BODIES { r.bodies() } else { r.entities() }.to_vec()
             } else {
                 query(o, |m| {
-                    if BODIES { m.bodies() } else { m.entities() }.to_vec()
+                    if BODIES { m.bodies() } else { m.attachments() }.to_vec()
                 })?
             };
             conditions::objects(owner::<DRAFT>(o)?, &refs)
@@ -281,26 +287,30 @@ fn entities<const DRAFT: bool, const BODIES: bool>() -> MemberDef {
             if DRAFT {
                 let mut r = request(o)?.1.borrow_mut();
                 if BODIES {
-                    r.set_bodies(refs);
-                    h.access(None, |s, _| {
-                        r.measure(s.entities());
+                    h.access(None, |s, n| {
+                        let study = s.study_by_id(n.study_id()).ok_or_else(stale)?;
+                        set(study)?.validate_sources(&refs, s.entities())?;
+                        r.set_bodies(refs);
+                        r.measure_with_materials(s.entities(), Some(study.material_assignments()));
                         Ok(())
                     })?;
                 } else {
                     r.set_entities(refs)
                 }
                 Ok(())
-            } else {
-                change(o, Change::Inputs, |m, reg| {
-                    if BODIES {
-                        m.set_bodies(refs)?;
-                        m.refresh(reg);
-                        Ok(true)
-                    } else {
-                        m.set_entities(refs)
-                    }
+            } else if BODIES {
+                let i = slot(o)?;
+                change_study(o, Change::Inputs, |study, reg, _| {
+                    set(study)?.validate_sources(&refs, reg)?;
+                    study
+                        .point_masses_mut()
+                        .and_then(|m| m.items_mut().get_mut(i))
+                        .ok_or_else(stale)?
+                        .set_bodies(refs)?;
+                    Ok(())
                 })
-                .map(|_| ())
+            } else {
+                change(o, Change::Inputs, |m, _| m.set_entities(refs)).map(|_| ())
             }
         },
     )
@@ -311,7 +321,13 @@ fn mass<const DRAFT: bool>() -> MemberDef {
         "float",
         |o| {
             if DRAFT {
-                Ok(ApiValue::Float(request(o)?.1.borrow().mass()))
+                let r = request(o)?;
+                r.0.access(None, |s, n| {
+                    let study = s.study_by_id(n.study_id()).ok_or_else(stale)?;
+                    let mut input = r.1.borrow_mut();
+                    input.measure_with_materials(s.entities(), Some(study.material_assignments()));
+                    Ok(ApiValue::Float(input.mass()))
+                })
             } else {
                 query(o, PointMass::mass)?
                     .map(ApiValue::Float)
@@ -347,9 +363,13 @@ fn auto<const DRAFT: bool>() -> Vec<MemberDef> {
                 if DRAFT {
                     let r = request(o)?;
                     let mut spec = r.1.borrow_mut();
-                    spec.set_is_mass_overridden(v.as_bool());
-                    r.0.access(None, |s, _| {
-                        spec.measure(s.entities());
+                    r.0.access(None, |s, n| {
+                        let study = s.study_by_id(n.study_id()).ok_or_else(stale)?;
+                        spec.set_is_mass_overridden(v.as_bool());
+                        spec.measure_with_materials(
+                            s.entities(),
+                            Some(study.material_assignments()),
+                        );
                         Ok(())
                     })
                 } else {
@@ -391,7 +411,9 @@ fn auto<const DRAFT: bool>() -> Vec<MemberDef> {
         members.extend([entities::<true, false>(), mass::<true>()])
     } else {
         members.push(prop("location", "cw.core.Point3D", |o| {
-            query(o, |m| wrap(Point3::ORIGIN + m.location()))
+            query(o, PointMass::measured_location)?
+                .map(|pos| wrap(Point3::ORIGIN + pos))
+                .ok_or_else(invalid)
         }))
     }
     members
