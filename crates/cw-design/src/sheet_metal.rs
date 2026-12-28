@@ -2674,6 +2674,46 @@ mod tests {
     }
 
     #[test]
+    fn document_rules_follow_renames_replay_and_undo() -> DesignResult<()> {
+        use crate::document::{export_f3d_bytes, import_f3d_bytes};
+        let mut d = Design::new_parametric();
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+        d.add_sketch_two_point_rectangle(k, [0., 0.], [10., 6.])?;
+        let source = SheetMetalRules::library().item(0).unwrap();
+        let id = d.copy_sheet_rule(&source, "Custom")?;
+        d.edit_sheet_rule(id, |r| {
+            r.thickness().set_expression("2 mm")?;
+            r.bend_radius().set_expression("2 * Thickness")
+        })?;
+        d.set_component_sheet_metal_rule(d.active_component(), "Custom")?;
+        let base = d.add_base_flange(k, 0, "2 mm", "4 mm", SheetSide::Positive)?;
+        let params = d.entry_parameters(base);
+        d.set_parameter_expression(params[2], "0.32")?;
+        assert!(d.edit_sheet_rule(id, SheetMetalRule::delete_me).is_err());
+        d.edit_sheet_rule(id, |r| {
+            r.set_name("Panel")?;
+            r.set_k_factor(0.55)?;
+            r.thickness().set_expression("3 mm")
+        })?;
+        assert!((d.solid_bodies()[0].volume(1e-7).unwrap() - 18.).abs() < 1e-7);
+        assert!((d.parameter_value(params[1])? - 0.6).abs() < 1e-8);
+        assert_eq!(d.parameter_value(params[2])?, 0.32);
+        assert_eq!(d.sheet_defaults()?.name, "Panel");
+        d.undo()?;
+        assert_eq!(d.sheet_defaults()?.name, "Custom");
+        assert!((d.solid_bodies()[0].volume(1e-7).unwrap() - 12.).abs() < 1e-7);
+        d.redo()?;
+        let mut restored = import_f3d_bytes(&export_f3d_bytes(&d)?)?;
+        let set = restored.sheet_rules()?;
+        let (key, rule) = set.find("Panel").unwrap();
+        assert!(rule.is_used().unwrap());
+        assert_eq!(rule.bend_radius().expression(), "2 * Thickness");
+        restored.edit_sheet_rule(key, |r| r.thickness().set_value(0.4))?;
+        assert!((restored.solid_bodies()[0].volume(1e-7).unwrap() - 24.).abs() < 1e-7);
+        Ok(())
+    }
+
+    #[test]
     fn plate_rebuilds_with_thickness_and_undo() -> DesignResult<()> {
         let mut d = Design::new_parametric();
         let k = d.add_sketch_on_frame(None, SketchPlane::XY)?;

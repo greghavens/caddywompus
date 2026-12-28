@@ -19,6 +19,7 @@ fn invalid(e: impl std::fmt::Display) -> DesignError {
 }
 
 /// Point-in-time view of the rules stored in a design.
+#[derive(Debug)]
 pub struct SheetRuleSet {
     collection: SheetMetalRules,
     serials: Vec<u64>,

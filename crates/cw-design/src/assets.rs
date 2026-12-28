@@ -136,7 +136,7 @@ impl State {
                     }
                     use crate::geometry::FeatureGeometry;
                     for spec in self.feature_geometry.values_mut() {
-                        if let (FeatureGeometry::BaseFlange {
+                        if let FeatureGeometry::BaseFlange {
                             rule: Some(name), ..
                         }
                         | FeatureGeometry::ContourFlange {
@@ -144,7 +144,7 @@ impl State {
                         }
                         | FeatureGeometry::LoftedFlange {
                             rule: Some(name), ..
-                        }) = spec
+                        } = spec
                             && name == old
                         {
                             name.clone_from(new);
