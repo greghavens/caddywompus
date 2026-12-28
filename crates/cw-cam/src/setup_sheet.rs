@@ -147,23 +147,7 @@ impl CamDocument {
         Ok(writer.into_bytes())
     }
 
-    /// Expand the selection in order, suppress duplicates and post its valid paths.
-    ///
-    /// # Errors
-    /// Invalid inputs, inaccessible output directory, or a host error.
-    pub fn generate_setup_sheet(
-        &self,
-        ids: &[ObjectId],
-        format: SetupSheetFormats,
-        folder: &Path,
-        open_document: bool,
-        host: &mut dyn SetupSheetHost,
-    ) -> CamResult<bool> {
-        if ids.is_empty() || !folder.is_dir() {
-            return Err(CamError::bad_call(
-                "missing CAM objects or invalid setup sheet directory",
-            ));
-        }
+    fn sheet_operations(&self, ids: &[ObjectId]) -> CamResult<Vec<ObjectId>> {
         let mut ops = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
         for &id in ids {
@@ -181,6 +165,158 @@ impl CamDocument {
                 }
             }
         }
+        Ok(ops)
+    }
+
+    /// Resolve the complete active toolpath selection before writing a job.
+    ///
+    /// # Errors
+    /// A missing path, a stale operation, or a selection with nothing to machine.
+    pub fn output_operations(&self, id: ObjectId) -> CamResult<Vec<ObjectId>> {
+        let object = self.object(id)?;
+        let selected = self.expand(&[id]);
+        for &op in &selected {
+            if !self.is_effectively_suppressed(op)
+                && (!self.is_toolpath_valid(op) || self.toolpath(op).is_none())
+            {
+                return Err(CamError::bad_call(format!(
+                    "generate {}",
+                    self.object(op)?.name
+                )));
+            }
+        }
+        let ops = self.sheet_operations(&[id])?;
+        if ops.is_empty() {
+            return Err(CamError::bad_call(format!(
+                "{} contains no active paths",
+                object.name
+            )));
+        }
+        Ok(ops)
+    }
+
+    /// Write a self-contained printable sheet in the selected machining order.
+    ///
+    /// # Errors
+    /// An ungenerated selection or missing setup.
+    pub fn setup_sheet_html(&self, id: ObjectId) -> CamResult<String> {
+        use std::fmt::Write;
+        let ops = self.output_operations(id)?;
+        let html = |s: &str| {
+            s.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+        };
+        let title = html(&self.object(id)?.name);
+        let mut out =
+            format!("<!doctype html><meta charset=utf-8><title>{title}</title><h1>{title}</h1>");
+        let mut last = None;
+        for op in ops {
+            let setup = self
+                .parent_setup(op)?
+                .ok_or_else(|| CamError::bad_call("operation has no setup"))?;
+            if last != Some(setup) {
+                if last.is_some() {
+                    out.push_str("</tbody></table>");
+                }
+                let root = self.object(setup)?;
+                let program = root
+                    .parameters
+                    .text("job_programName", &[])
+                    .unwrap_or_default();
+                let comment = root
+                    .parameters
+                    .text("job_programComment", &[])
+                    .unwrap_or_default();
+                let _ = write!(
+                    out,
+                    "<h2>{} · {}</h2><p>{}</p>",
+                    html(&root.name),
+                    html(&program),
+                    html(&comment)
+                );
+                out.push_str("<table><thead><tr><th>Operation</th><th>Tool</th><th>Diameter (mm)</th><th>Speed (rpm)</th><th>Feed distance (mm)</th><th>Rapid distance (mm)</th><th>Time (min)</th></tr></thead><tbody>");
+                last = Some(setup);
+            }
+            let item = self.object(op)?;
+            let (tool, diameter) = item.tool.as_ref().map_or_else(
+                || (String::new(), String::new()),
+                |t| {
+                    (
+                        format!("T{} {}", t.number, html(&t.description)),
+                        format!("{:.3}", 10. * t.geometry.cutter_diameter),
+                    )
+                },
+            );
+            let report = self.machining_time(&[op], 1., 30000., 15.)?;
+            let rpm = self.toolpath(op).expect("checked path").spindle_speed;
+            let _ = write!(
+                out,
+                "<tr><td>{}<br>{}</td><td>{tool}</td><td>{diameter}</td><td>{rpm:.0}</td><td>{:.2}</td><td>{:.2}</td><td>{:.2}</td></tr>",
+                html(&item.name),
+                html(&item.notes),
+                10. * report.feed_distance,
+                10. * report.rapid_distance,
+                report.machining_time / 60.
+            );
+        }
+        let report = self.machining_time(&[id], 1., 30000., 15.)?;
+        let _ = write!(
+            out,
+            "</tbody></table><p>{:.2} min · {} tool changes</p>",
+            report.machining_time / 60.,
+            report.tool_change_count
+        );
+        Ok(out)
+    }
+
+    /// Compact NC stream for the local post, in NC program order.
+    ///
+    /// # Errors
+    /// Incomplete motion, missing tooling, or motion the compact writer cannot represent.
+    pub fn nc_program_input_bytes(&self, id: ObjectId) -> CamResult<Vec<u8>> {
+        if self.object(id)?.kind != ObjectKind::NcProgram {
+            return Err(CamError::bad_call("select an NC program"));
+        }
+        let ops = self.output_operations(id)?;
+        for &op in &ops {
+            let item = self.object(op)?;
+            let path = self.toolpath(op).expect("checked path");
+            if self.instances_of(op) != 1 || path.moves.iter().any(|m| m.tool_axis != [0., 0., 1.])
+            {
+                return Err(CamError::bad_call(format!(
+                    "{} requires transformed motion",
+                    item.name
+                )));
+            }
+            if item.tool.is_none() || path.moves.is_empty() {
+                return Err(CamError::bad_call(format!(
+                    "{} needs a tool and motion",
+                    item.name
+                )));
+            }
+        }
+        self.sheet_input(&ops)
+    }
+
+    /// Expand the selection in order, suppress duplicates and post its valid paths.
+    ///
+    /// # Errors
+    /// Invalid inputs, inaccessible output directory, or a host error.
+    pub fn generate_setup_sheet(
+        &self,
+        ids: &[ObjectId],
+        format: SetupSheetFormats,
+        folder: &Path,
+        open_document: bool,
+        host: &mut dyn SetupSheetHost,
+    ) -> CamResult<bool> {
+        if ids.is_empty() || !folder.is_dir() {
+            return Err(CamError::bad_call(
+                "missing CAM objects or invalid setup sheet directory",
+            ));
+        }
+        let ops = self.sheet_operations(ids)?;
         let Some(&first) = ops.first() else {
             return Ok(false);
         };
@@ -391,6 +527,16 @@ test -f "$1" && test -s "$2" && cp "$2" "$3"
                 .iter()
                 .any(|r| matches!(r,Record::Tool(t) if t.core.cutter_diameter==12.5))
         );
+        doc.set_name(op, "Face <outside> & top").unwrap();
+        let mut program = doc.create_nc_program_input();
+        program.operations = vec![setup, op];
+        let program = doc.add_nc_program(program).unwrap();
+        let html = doc.setup_sheet_html(program).unwrap();
+        assert!(html.contains("Face &lt;outside&gt; &amp; top"));
+        assert!(html.contains("12.500"));
+        assert_eq!(html.matches("<tr><td>").count(), 1);
+        let stream = doc.nc_program_input_bytes(program).unwrap();
+        assert!(crate::nci::read(&stream).unwrap().iter().any(|r|matches!(r,Record::ParamStr{name,value,..} if name=="operation-comment" && value=="Face <outside> & top")));
         let path = doc.toolpath(op).unwrap();
         assert!(
             records.iter().any(
