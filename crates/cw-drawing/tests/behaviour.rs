@@ -553,3 +553,59 @@ fn the_view_editor_keeps_named_scales_through_a_save() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_reopened_drawing_keeps_its_views_through_a_scale_edit() {
+    let (mut d, s, v) = with_view(1.0);
+    let mut input = d.create_projected_view_input(v).unwrap();
+    input.placement_point = Some(DrawingPoint::create(Point2::new(320.0, 150.0)));
+    let child = d.add_projected_view(s, &input).unwrap();
+    let dir = scratch("reopened-edit");
+    let file = dir.join("reopened.f2d");
+    d.save(&file).unwrap();
+    let (mut back, _) = Drawing::open(&file).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    let size = |d: &Drawing, id| {
+        let (a, b) = d.view(id).unwrap().extent_mm().unwrap();
+        (b.x - a.x, b.y - a.y)
+    };
+    let (w, h) = size(&back, v);
+    let (cw, ch) = size(&back, child);
+    let count = back.view(v).unwrap().curves().len();
+    let center = back.view(v).unwrap().center_mm();
+    // the design is not loaded: the saved geometry is drawn at the new scale
+    assert!(back.set_view_scale_from_editor(v, 0.5, Some(1)).unwrap());
+    assert_eq!(back.view(v).unwrap().curves().len(), count);
+    let (w2, h2) = size(&back, v);
+    assert!((w2 - w / 2.0).abs() < 1e-9 && (h2 - h / 2.0).abs() < 1e-9);
+    assert!((back.view(v).unwrap().center_mm() - center).length() < 1e-9);
+    assert_eq!(back.view_effective_scale(v).unwrap(), 0.5);
+    // the projected view inherits the new scale
+    let (cw2, ch2) = size(&back, child);
+    assert!((cw2 - cw / 2.0).abs() < 1e-9 && (ch2 - ch / 2.0).abs() < 1e-9);
+    assert_eq!(back.view_effective_scale(child).unwrap(), 0.5);
+}
+
+#[test]
+fn choosing_the_parents_named_scale_again_changes_nothing() {
+    let (mut d, s, v) = with_view(1.0);
+    let mut input = d.create_projected_view_input(v).unwrap();
+    input.placement_point = Some(DrawingPoint::create(Point2::new(320.0, 150.0)));
+    let child = d.add_projected_view(s, &input).unwrap();
+    // the parent at the ISO list's 1:2, the child at a scale of its own
+    assert!(d.set_view_scale_from_editor(v, 0.5, Some(1)).unwrap());
+    assert!(d.set_view_scale_from_editor(child, 0.25, None).unwrap());
+    let parent_entry = |d: &Drawing| {
+        cw_drawing::view_scale::read_editor_scale(d, child, "1:2 (From parent)")
+            .unwrap()
+            .unwrap()
+    };
+    let (value, named) = parent_entry(&d);
+    assert_eq!((value, named), (-1.0, Some(1)));
+    assert!(d.set_view_scale_from_editor(child, value, named).unwrap());
+    assert_eq!(d.view(child).unwrap().scale_id(), Some(1));
+    assert_eq!(d.view_effective_scale(child).unwrap(), 0.5);
+    // the same entry again is no change
+    let (value, named) = parent_entry(&d);
+    assert!(!d.set_view_scale_from_editor(child, value, named).unwrap());
+}
