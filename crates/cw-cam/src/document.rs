@@ -2120,9 +2120,7 @@ impl CamDocument {
     /// # Errors
     /// Code 3 for an unknown operation id.
     pub fn add_nc_program(&mut self, mut input: NcProgramInput) -> CamResult<ObjectId> {
-        for o in &input.operations {
-            self.object(*o)?;
-        }
+        self.check_nc_selection(&input.operations)?;
         let setups: Vec<Option<ObjectId>> = input
             .operations
             .iter()
@@ -2152,6 +2150,28 @@ impl CamDocument {
         self.objects.get_mut(&id).expect("new").nc_operations = input.operations;
         self.nc_programs.push(id);
         Ok(id)
+    }
+
+    fn check_nc_selection(&self, ids: &[ObjectId]) -> CamResult<()> {
+        for &id in ids {
+            if self.object(id)?.kind == ObjectKind::NcProgram {
+                return Err(bad("an NC program cannot contain another program"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Replace the ordered source selection without changing the program parameters.
+    ///
+    /// # Errors
+    /// Unknown selections, nested programs or a protected program.
+    pub fn set_nc_program_operations(&mut self, id: ObjectId, ids: Vec<ObjectId>) -> CamResult<()> {
+        if self.object(id)?.kind != ObjectKind::NcProgram || self.is_effectively_protected(id) {
+            return Err(bad("expected an editable NC program"));
+        }
+        self.check_nc_selection(&ids)?;
+        self.object_mut(id)?.nc_operations = ids;
+        Ok(())
     }
 
     /// The first NC program with that name in order.
@@ -2205,7 +2225,17 @@ impl CamDocument {
         let mut out = Vec::new();
         for &i in ids {
             let mut ops = Vec::new();
-            self.collect_ops(i, &mut ops);
+            if let Some(program) = self
+                .objects
+                .get(&i)
+                .filter(|o| o.kind == ObjectKind::NcProgram)
+            {
+                for &root in &program.nc_operations {
+                    self.collect_ops(root, &mut ops);
+                }
+            } else {
+                self.collect_ops(i, &mut ops);
+            }
             for o in ops {
                 if !out.contains(&o) {
                     out.push(o);
@@ -3645,6 +3675,13 @@ mod tests {
         doc.set_parameter_expression(nc, "nc_program_orderByTool", "true")
             .unwrap();
         assert_eq!(doc.nc_program_filtered_operations(nc).unwrap(), [a, c, b]);
+        doc.set_nc_program_operations(nc, vec![c, a, c]).unwrap();
+        assert!(doc.set_nc_program_operations(nc, vec![b, nc]).is_err());
+        assert_eq!(doc.expand(&[nc, a]), [c, a]);
+        assert_eq!(doc.nc_program_filtered_operations(nc).unwrap(), [c, a]);
+        let restored = CamDocument::from_native(&doc.to_native().unwrap()).unwrap();
+        assert_eq!(restored.object(nc).unwrap().nc_operations, [c, a, c]);
+        assert_eq!(restored.expand(&[nc]), [c, a]);
         let second = doc.add_nc_program(doc.create_nc_program_input()).unwrap();
         doc.set_name(second, "NCProgram1").unwrap();
         assert_eq!(doc.nc_program_by_name("NCProgram1"), Some(nc));
