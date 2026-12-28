@@ -2386,18 +2386,20 @@ mod tests {
         p.begin_view_edit(base).unwrap();
         p.type_view_scale("1:16").unwrap();
         shell.backup_now();
-        let folder = std::fs::read_dir(tmp.path())
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path();
-        let file = folder.join(format!("{}.f2d", crate::recovery_ui::backup_key(id)));
+        let key = crate::recovery_ui::backup_key(id);
+        let file = |shell: &crate::shell::Shell| {
+            shell
+                .recovery
+                .as_ref()
+                .unwrap()
+                .backup_file(&key)
+                .map(std::path::Path::to_path_buf)
+        };
         // the preview is never backed up
-        assert!(!file.exists());
+        assert!(file(&shell).is_none());
         product(&mut shell.app).cancel_view_edit();
         shell.backup_now();
-        let (back, _) = Drawing::open(&file).unwrap();
+        let (back, _) = Drawing::open(&file(&shell).unwrap()).unwrap();
         assert_eq!(back.view_scale(base).unwrap(), 0.25);
     }
 
@@ -2486,6 +2488,54 @@ mod tests {
         );
         // Get Latest finds nothing new and the binding holds
         assert!(app.update_drawing().is_err());
+        assert!(product(&mut app).drawing.model_reference().is_some());
+        let id = app.documents.active_id().unwrap();
+        app.documents.save(id, "").unwrap();
+
+        // a recovered copy of the drawing is bound the same way
+        let backup = crate::recovery::RecoveryEntry {
+            file: file.clone(),
+            name: "Part".into(),
+            original: None,
+            saved: std::time::SystemTime::now(),
+        };
+        let recovered = app.recover(&backup).unwrap();
+        app.documents.activate(recovered).unwrap();
+        assert!(product(&mut app).drawing.model_reference().is_some());
+
+        // a design changed since the drawing was saved waits for Get Latest
+        struct Discard;
+        impl crate::documents::Prompter for Discard {
+            fn save_changes(&mut self, _: &str) -> crate::documents::SaveChoice {
+                crate::documents::SaveChoice::DontSave
+            }
+            fn save_recovered_changes(&mut self, _: &str) -> crate::documents::SaveChoice {
+                crate::documents::SaveChoice::DontSave
+            }
+            fn save_path(&mut self, _: &str) -> Option<std::path::PathBuf> {
+                None
+            }
+        }
+        app.close(id, &mut Discard).unwrap();
+        app.close(recovered, &mut Discard).unwrap();
+        app.documents
+            .get_mut(source)
+            .unwrap()
+            .design_mut()
+            .add_primitive(
+                PrimitiveShape::Box,
+                SketchPlane::XY,
+                &["5 mm", "5 mm", "50 mm"],
+                3,
+            )
+            .unwrap();
+        app.open(&file).unwrap();
+        let p = product(&mut app);
+        assert!(p.drawing.model_reference().is_none());
+        p.begin_view_edit(base).unwrap();
+        assert!(p.set_edited_hidden_edges(false).is_err());
+        p.cancel_view_edit();
+        app.update_drawing().unwrap();
         assert!(product(&mut app).drawing.model_reference().is_some());
     }
 
