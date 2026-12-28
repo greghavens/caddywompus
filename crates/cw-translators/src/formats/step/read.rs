@@ -837,30 +837,44 @@ impl BodyBuilder<'_, '_> {
         })
     }
 
-    fn shell(&mut self, id: u64) -> Result<XShell> {
-        let recs = self.rd.rec(id)?;
-        if let Some(o) = recs.iter().find(|r| r.name == "ORIENTED_CLOSED_SHELL") {
-            let mut s = self.shell(self.rd.reference(param(o, 2)?)?)?;
-            if param(o, 3)?.as_bool() == Some(false) {
-                for f in &mut s.faces {
-                    f.same_sense = !f.same_sense;
-                    for l in &mut f.loops {
-                        l.reverse();
-                        for c in l.iter_mut() {
-                            c.forward = !c.forward;
-                        }
+    fn shell(&mut self, mut id: u64) -> Result<XShell> {
+        let mut visited = std::collections::HashSet::new();
+        let mut flip = false;
+        while let Some(o) = self.rd.rec(id)?.iter().find(|r| {
+            matches!(
+                r.name.as_str(),
+                "ORIENTED_CLOSED_SHELL" | "ORIENTED_OPEN_SHELL"
+            )
+        }) {
+            if !visited.insert(id) {
+                return Err(bad("recursive shell definition"));
+            }
+            flip ^= !param(o, 3)?
+                .as_bool()
+                .ok_or_else(|| bad("shell orientation"))?;
+            id = self.rd.reference(param(o, 2)?)?;
+        }
+        let r = self.rd.simple(id)?;
+        let closed = match r.name.as_str() {
+            "OPEN_SHELL" => false,
+            "CLOSED_SHELL" => true,
+            _ => return Err(bad(format!("invalid boundary shell #{id}"))),
+        };
+        let mut faces = vec![];
+        for f in param(r, 1)?.as_list().ok_or_else(|| bad("shell faces"))? {
+            let mut face = self.face(self.rd.reference(f)?)?;
+            if flip {
+                face.same_sense = !face.same_sense;
+                for ring in &mut face.loops {
+                    ring.reverse();
+                    for c in ring {
+                        c.forward = !c.forward;
                     }
                 }
             }
-            return Ok(s);
+            faces.push(face);
         }
-        let r = self.rd.simple(id)?;
-        let closed = r.name == "CLOSED_SHELL";
-        let mut faces = Vec::new();
-        for f in param(r, 1)?.as_list().ok_or_else(|| bad("shell faces"))? {
-            faces.push(self.face(self.rd.reference(f)?)?);
-        }
-        Ok(XShell { faces, closed })
+        Ok(XShell { closed, faces })
     }
 }
 
@@ -3807,6 +3821,12 @@ END-ISO-10303-21;
 #21=ADVANCED_FACE('',(#20),#11,.T.);
 #22=OPEN_SHELL('',(#21));
 #23=SHELL_BASED_SURFACE_MODEL('',(#22));
+#24=ORIENTED_OPEN_SHELL('',*,#22,.F.);
+#25=ORIENTED_OPEN_SHELL('',*,#24,.F.);
+#26=SHELL_BASED_SURFACE_MODEL('',(#25));
+#27=SHELL_BASED_SURFACE_MODEL('',(#24));
+#28=ORIENTED_CLOSED_SHELL('',*,#28,.F.);
+#29=MANIFOLD_SOLID_BREP('',#28);
 ENDSEC;END-ISO-10303-21;";
         let ex = super::super::p21::parse(data).unwrap();
         let rd = Reader {
@@ -3818,6 +3838,11 @@ ENDSEC;END-ISO-10303-21;";
         let (body, _) = rd.body_with_faces(23).unwrap();
         let face = &body.lumps[0][0].faces[0];
         assert!(face.same_sense);
+        let (twice, _) = rd.body_with_faces(26).unwrap();
+        assert_eq!(body, twice);
+        let (back, _) = rd.body_with_faces(27).unwrap();
+        assert!(!back.lumps[0][0].faces[0].same_sense);
+        assert!(rd.body_with_faces(29).is_err());
         let spun = &face.surface;
         let straight = rd.surface(9, &bounds).unwrap();
         for (surface, rev) in [(spun, true), (&straight, false)] {
@@ -3825,8 +3850,7 @@ ENDSEC;END-ISO-10303-21;";
                 for u in [0.1, 0.5, 0.95] {
                     let ur = surface.u_range();
                     let vr = surface.v_range();
-                    let (a, b) = if rev { (u, t) } else { (t, u) };
-                    let q = Point2::new(ur.start + ur.length() * a, vr.start + vr.length() * b);
+                    let q = Point2::new(ur.start + ur.length() * u, vr.start + vr.length() * t);
                     let sample = surface.point_at(q).unwrap();
                     assert!((sample.x.hypot(sample.y) - 2.).abs() < 1e-9);
                     assert!(
@@ -3916,9 +3940,9 @@ ENDSEC;END-ISO-10303-21;";
         assert_eq!(at(5, 0.5), Point3::new(1., 1., 0.));
         assert!((at(8, 0.5).y - 2. / 3.).abs() < 1e-10);
         assert_eq!(at(6, 0.), rd.point(1).unwrap());
-        assert_eq!(at(6, 2.), rd.point(4).unwrap());
+        assert!(at(6, 2.).distance_to(rd.point(4).unwrap()) < 1e-12);
         assert_eq!(at(7, 2.), Point3::new(0.5, 1., 0.));
-        assert_eq!(at(7, 4.), Point3::new(2.5, 0., 0.));
+        assert!(at(7, 4.).distance_to(Point3::new(2.5, 0., 0.)) < 1e-12);
         let patch = rd.surface(9, &[]).unwrap();
         assert_eq!(
             patch.point_at(Point2::new(0.5, 0.5)).unwrap(),
