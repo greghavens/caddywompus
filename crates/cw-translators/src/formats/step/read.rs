@@ -3854,7 +3854,7 @@ ENDSEC;END-ISO-10303-21;";
                     let sample = surface.point_at(q).unwrap();
                     assert!((sample.x.hypot(sample.y) - 2.).abs() < 1e-9);
                     assert!(
-                        (sample.z - (-2. + 6. * if rev { t } else { u })).abs() < 1e-8,
+                        (sample.z - (-2. + 6. * t)).abs() < 1e-8,
                         "sweep {rev} at {q:?}: {sample:?}"
                     );
                     let n = surface.normal_at_parameter(q).unwrap();
@@ -3862,6 +3862,31 @@ ENDSEC;END-ISO-10303-21;";
                 }
             }
         }
+    }
+
+    #[test]
+    fn trimmed_advanced_extrusions_resolve_their_step_vector_and_source_plane() {
+        let data = br"ISO-10303-21;HEADER;FILE_SCHEMA(('AP242'));ENDSEC;DATA;
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=DIRECTION('',(0.,0.,1.));
+#3=DIRECTION('',(1.,0.,0.));
+#4=VECTOR('',#2,1.);
+#5=VECTOR('',#3,2.);
+#6=LINE('',#1,#5);
+#7=SURFACE_OF_LINEAR_EXTRUSION('',#6,#4);
+#8=SURFACE_OF_LINEAR_EXTRUSION('',#6,#5);
+ENDSEC;END-ISO-10303-21;";
+        let ex = super::super::p21::parse(data).unwrap();
+        let rd = Reader {
+            ex: &ex,
+            scale: 0.1,
+            angle: 1.,
+        };
+        let Surface::Plane(plane) = rd.surface(7, &[]).unwrap() else {
+            panic!()
+        };
+        assert!(plane.normal().y < -0.999);
+        assert!(rd.surface(8, &[]).is_err());
     }
 
     #[test]
