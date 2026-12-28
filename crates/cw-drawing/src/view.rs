@@ -1563,6 +1563,7 @@ impl Drawing {
             let v = self.view(id)?;
             (v.kind, v.parent.is_none())
         };
+        self.require_design(self.view(id)?.components != components, "view's components")?;
         let source = root.then(|| self.design_kind_of(kind, components.as_deref()));
         let v = self.view_mut(id)?;
         v.components = components;
@@ -1726,6 +1727,9 @@ impl Drawing {
         } else {
             Vec::new()
         };
+        if !geometry_is_finite(&curves, &edges, &axis_lines) || !effective.is_finite() {
+            return Err(too_large());
+        }
         {
             let v = self.view_mut(id)?;
             v.frame = frame;
@@ -1746,6 +1750,18 @@ impl Drawing {
             .collect();
         for c in children {
             self.regenerate_view(c)?;
+        }
+        Ok(())
+    }
+
+    /// Refuses a change that only the design can draw (orientation, style, tangent edges,
+    /// components, center lines, lens) while the drawing's design is not loaded: the saved
+    /// geometry can be rescaled, never re-projected. A setting set to its own value passes.
+    fn require_design(&self, changed: bool, what: &str) -> DrawingResult<()> {
+        if changed && self.reference.is_none() {
+            return Err(DrawingError::bad_call(format!(
+                "the drawing's design is not loaded: the {what} cannot change"
+            )));
         }
         Ok(())
     }
@@ -1772,19 +1788,30 @@ impl Drawing {
                 origin: view.center,
                 k: factor,
             };
-            let v = self.view_mut(id)?;
-            for c in &mut v.curves {
+            let mut curves = view.curves.clone();
+            let mut edges = view.edges.clone();
+            let mut axis_lines = view.axis_lines.clone();
+            for c in &mut curves {
                 c.geometry = c.geometry.placed(&placement);
             }
-            for e in &mut v.edges {
+            for e in &mut edges {
                 e.geometry = e.geometry.placed(&placement);
                 e.curve = e.curve.placed(&placement);
             }
-            for (a, b) in &mut v.axis_lines {
+            for (a, b) in &mut axis_lines {
                 *a = placement.map(*a);
                 *b = placement.map(*b);
             }
+            if !geometry_is_finite(&curves, &edges, &axis_lines) {
+                return Err(too_large());
+            }
+            let v = self.view_mut(id)?;
+            v.curves = curves;
+            v.edges = edges;
+            v.axis_lines = axis_lines;
             v.effective_scale = effective;
+        } else if !factor.is_finite() {
+            return Err(too_large());
         }
         self.refresh_automatic_center_marks(id)?;
         let children: Vec<ViewId> = self
@@ -1835,6 +1862,10 @@ impl Drawing {
             crate::error::status_error(EngineStatus::InvalidInput, "view orientation update")
                 .unwrap_or_else(rejected_value)
         })?;
+        self.require_design(
+            self.view(id)?.orientation != orientation,
+            "view orientation",
+        )?;
         {
             let v = self.view_mut(id)?;
             v.orientation = orientation;
@@ -1885,10 +1916,22 @@ impl Drawing {
     /// The scale is set as a value of its own, not one of the named scales.
     pub fn set_view_scale(&mut self, id: ViewId, scale: f64) -> DrawingResult<()> {
         check_scale(scale)?;
-        let view = self.view_mut(id)?;
-        view.scale = scale;
-        view.scale_id = None;
-        self.regenerate_view(id)
+        self.or_restored(|d| {
+            let view = d.view_mut(id)?;
+            view.scale = scale;
+            view.scale_id = None;
+            d.regenerate_view(id)
+        })
+    }
+
+    /// Runs a change, putting the drawing back as it was when the change fails part way
+    /// (a scale too large to draw fails only once some views are redrawn).
+    pub(crate) fn or_restored<T>(
+        &mut self,
+        change: impl FnOnce(&mut Self) -> DrawingResult<T>,
+    ) -> DrawingResult<T> {
+        let saved = self.clone();
+        change(self).inspect_err(|_| *self = saved)
     }
 
     /// The display style (from-parent as set; see [`view_effective_style`](Self::view_effective_style)).
@@ -1918,12 +1961,8 @@ impl Drawing {
         {
             check_status(EngineStatus::InvalidInput, "view style update")?;
         }
-        if self.reference.is_none() && self.view(id)?.style != style {
-            // the saved geometry holds only the edges its style showed
-            return Err(DrawingError::bad_call(
-                "the drawing's design is not loaded: the view style cannot change",
-            ));
-        }
+        // the saved geometry holds only the edges its style showed
+        self.require_design(self.view(id)?.style != style, "view style")?;
         self.view_mut(id)?.style = style;
         self.regenerate_view(id)
     }
@@ -1944,6 +1983,7 @@ impl Drawing {
                 "the unknown tangent edge display cannot be set",
             ));
         }
+        self.require_design(self.view(id)?.tangent != value, "tangent edge display")?;
         self.view_mut(id)?.tangent = value;
         self.regenerate_view(id)
     }
@@ -2011,6 +2051,10 @@ impl Drawing {
         options: CenterLineOptions,
     ) -> DrawingResult<()> {
         self.require_center_options(id)?;
+        self.require_design(
+            self.view(id)?.center_lines != options,
+            "center line options",
+        )?;
         self.view_mut(id)?.center_lines = options;
         self.regenerate_view(id)
     }
@@ -2033,6 +2077,7 @@ impl Drawing {
         lens: PerspectiveLensLengthTypes,
     ) -> DrawingResult<()> {
         self.view_lens_length(id)?;
+        self.require_design(self.view(id)?.lens != lens, "lens length")?;
         self.view_mut(id)?.lens = lens;
         self.regenerate_view(id)
     }
@@ -2250,6 +2295,26 @@ fn axis_lines(
         }
     }
     out
+}
+
+/// Whether a view's drawn geometry holds only finite numbers, so it can be saved and read
+/// back.
+fn geometry_is_finite(
+    curves: &[ViewCurveRecord],
+    edges: &[ProjectedEdge],
+    axis_lines: &[(Point2, Point2)],
+) -> bool {
+    let p = |q: &Point2| q.x.is_finite() && q.y.is_finite();
+    curves.iter().all(|c| c.geometry.is_finite())
+        && edges
+            .iter()
+            .all(|e| e.geometry.is_finite() && e.curve.is_finite())
+        && axis_lines.iter().all(|(a, b)| p(a) && p(b))
+}
+
+/// The error of a view whose scale makes its geometry too large to hold.
+fn too_large() -> DrawingError {
+    DrawingError::bad_call("the view's scale makes its geometry too large to draw")
 }
 
 #[cfg(test)]
