@@ -1,4 +1,5 @@
 //! Physical component and pin mapping when starting a board from a schematic.
+mod hierarchy;
 use super::{
     DrawingKind, EagleFile,
     number::{mm_text_to_units, units_to_mm_text},
@@ -89,13 +90,19 @@ fn place_parts<'a>(
             y += height + 3.;
             height = 0.;
         }
-        let element = Element::new("element")
+        let mut element = Element::new("element")
             .with_attr("name", name)
             .with_attr("library", library)
             .with_attr("package", package)
             .with_attr("value", item.attr("value").unwrap_or_default())
             .with_attr("x", distance(x + 5. - a.0)?)
             .with_attr("y", distance(y + 5. - a.1)?);
+        for child in item.children_named("variant") {
+            element = element.with_child(child.clone());
+        }
+        if let Some(populate) = item.attr("populate") {
+            element.set_attr("populate", populate);
+        }
         x += size.0 + 3.;
         height = height.max(size.1);
         parts = parts.with_child(element);
@@ -121,14 +128,6 @@ fn signals<'a>(
         .into_iter()
         .flat_map(|s| s.children_named("sheet"))
     {
-        if sheet
-            .child("moduleinsts")
-            .is_some_and(|m| m.elements().next().is_some())
-        {
-            return Err(bad(
-                "resolve hierarchical module instances before creating the board",
-            ));
-        }
         for net in sheet
             .child("nets")
             .into_iter()
@@ -203,6 +202,8 @@ impl EagleFile {
     /// Missing symbols or package links, conflicting assignments or invalid drawing type.
     pub fn new_board_from_schematic(&self) -> Result<Self, EcadError> {
         let design = self.schematic().ok_or_else(|| bad("select a schematic"))?;
+        let design = hierarchy::flatten(design)?;
+        let design = design.as_ref();
         let mut result = Self::blank(DrawingKind::Board);
         let board = result
             .drawing_mut()
