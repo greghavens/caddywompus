@@ -28,6 +28,23 @@ struct Presets(ObjRef);
 struct Library(RefCell<ToolLibrary>);
 struct Document(ObjRef);
 
+macro_rules! cam_object {
+    ($kind:ty, $name:ident) => {
+        impl ApiObject for $kind {
+            fn object_type(&self) -> String {
+                $name.into()
+            }
+            fn as_any(&self) -> &dyn Any {
+                self
+            }
+        }
+    };
+}
+cam_object!(Cutter, TOOL);
+cam_object!(Presets, PRESETS);
+cam_object!(Library, LIB);
+cam_object!(Document, DOC);
+
 impl ApiObject for Preset {
     fn object_type(&self) -> String {
         PRESET.into()
