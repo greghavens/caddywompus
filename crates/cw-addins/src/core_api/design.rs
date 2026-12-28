@@ -122,7 +122,7 @@ pub(super) fn active(document: bool) -> BindingResult<ApiValue> {
     access(None, |d| {
         let target = if document {
             T::Document
-        } else if session().is_some_and(|s| s.manufacturing_workspace.get()) {
+        } else if session().is_some_and(|s| s.machining_workspace.get()) {
             T::Manufacture(cam::Item::Product)
         } else {
             T::Design

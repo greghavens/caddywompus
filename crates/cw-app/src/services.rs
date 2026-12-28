@@ -656,6 +656,102 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scripted_machining_edits_share_the_active_browser_and_toolpaths() {
+        use cw_addins::{
+            core_api::{application, clear_session},
+            dispatch::{ApiValue as V, ObjRef},
+        };
+        use cw_design::geometry::{PrimitiveShape, SketchPlane};
+        let dir = tempfile::tempdir().unwrap();
+        let manager = Rc::new(RefCell::new(ScriptManager::new(
+            HostPaths::under(dir.path()),
+            ReaderSettings::default(),
+            Default::default(),
+        )));
+        let session = HostSession::new(manager, "test");
+        let slot = Rc::clone(&session.document);
+        install_session(session);
+        let schema = core_schema();
+        let mut docs = Documents::new();
+        let mut design = Design::new_parametric();
+        design
+            .add_primitive(
+                PrimitiveShape::Box,
+                SketchPlane::XY,
+                &["4 cm", "2 cm", "1 cm"],
+                3,
+            )
+            .unwrap();
+        let first = docs.add(design);
+        let app = application();
+        let object = |v: V| v.as_object().unwrap().clone();
+        let get = |o: &ObjRef, key: &str| object(schema.get(o, key).unwrap());
+        let call = |o: &ObjRef, key: &str, args: &[V]| object(schema.call(o, key, args).unwrap());
+        let operation = lend_active(&slot, &mut docs, |_| {
+            let doc = get(&app, "activeDocument");
+            let products = get(&doc, "products");
+            let cam = call(
+                &products,
+                "itemByProductType",
+                &[V::Str("CAMProductType".into())],
+            );
+            let design = get(&app, "activeProduct");
+            let root = get(&design, "rootComponent");
+            let setups = get(&cam, "setups");
+            let input = call(&setups, "createInput", &[V::Int(0)]);
+            schema
+                .set(&input, "models", V::List(vec![V::Object(root)]))
+                .unwrap();
+            schema.set(&input, "name", V::Str("Plate".into())).unwrap();
+            let setup = call(&setups, "add", &[V::Object(input)]);
+            assert_eq!(schema.get(&setups, "count").unwrap(), V::Int(1));
+            let ops = get(&setup, "operations");
+            let op = call(&ops, "createInput", &[V::Str("face".into())]);
+            let id = call(&ops, "add", &[V::Object(op)]);
+            assert_eq!(schema.get(&doc, "isModified").unwrap(), V::Bool(true));
+            let f = call(&cam, "generateToolpath", &[V::Object(id.clone())]);
+            assert_eq!(
+                schema.get(&f, "isGenerationCompleted").unwrap(),
+                V::Bool(true)
+            );
+            assert_eq!(schema.get(&f, "numberOfCompleted").unwrap(), V::Int(1));
+            assert_eq!(schema.get(&id, "isToolpathValid").unwrap(), V::Bool(true));
+            id
+        });
+        let cam = docs.active_mut().unwrap().manufacturing().unwrap().0;
+        assert_eq!(cam.setups().len(), 1);
+        assert!(cam.is_toolpath_valid(cam.all_operations(None)[0]));
+        docs.set_workspace(first, "CAMEnvironment");
+        lend_active(&slot, &mut docs, |_| {
+            let cam = get(&app, "activeProduct");
+            assert_eq!(cam.object_type(), "cw::cam::CAM");
+            let setups = get(&cam, "setups");
+            assert_eq!(schema.get(&setups, "count").unwrap(), V::Int(1));
+            let setup = call(&setups, "item", &[V::Int(0)]);
+            let ops = get(&setup, "operations");
+            assert_eq!(call(&ops, "item", &[V::Int(0)]), operation);
+            assert_eq!(
+                schema.get(&operation, "isToolpathValid").unwrap(),
+                V::Bool(true)
+            );
+        });
+        docs.add(Design::new_parametric());
+        lend_active(&slot, &mut docs, |_| {
+            assert!(!operation.object().is_valid())
+        });
+        docs.activate(first).unwrap();
+        lend_active(&slot, &mut docs, |_| {
+            assert!(operation.object().is_valid());
+            assert_eq!(
+                schema.call(&operation, "deleteMe", &[]).unwrap(),
+                V::Bool(true)
+            );
+            assert!(!operation.object().is_valid());
+        });
+        clear_session();
+    }
+
+    #[test]
     fn script_objects_follow_the_lent_design_without_crossing_documents() {
         use cw_addins::{
             core_api::{application, clear_session},
