@@ -1769,21 +1769,21 @@ impl Shell {
             if edges.is_empty() {
                 return Err("Select edges".to_owned());
             }
-            let bodies = design.solid_bodies();
-            let inputs: Vec<cw_design::geometry::BlendEdge> = edges
+            let slots = edges
                 .iter()
-                .filter_map(|id| {
-                    let mut parts = id.strip_prefix("edge:")?.split(':');
-                    let b: usize = parts.next()?.parse().ok()?;
-                    let e: usize = parts.next()?.parse().ok()?;
-                    crate::bodies::blend_edge(bodies.get(b)?, e)
+                .map(|id| {
+                    let (body, edge) = id.strip_prefix("edge:")?.split_once(':')?;
+                    Some((body.parse::<usize>().ok()?, edge.parse::<usize>().ok()?))
                 })
-                .collect();
-            if inputs.is_empty() {
-                return Err("Select straight edges between flat faces".to_owned());
-            }
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| "Select straight edges between flat faces".to_owned())?;
+            let input = cw_design::EdgeGroup {
+                slots,
+                size: size.to_owned(),
+                tangent: true,
+            };
             design
-                .add_edge_blend(chamfer, inputs, edges.clone(), size)
+                .blend_solid_edges(&[input], chamfer, true)
                 .map(|_| ())
                 .map_err(|e| e.message().to_owned())
         };

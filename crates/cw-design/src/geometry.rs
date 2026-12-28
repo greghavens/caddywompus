@@ -1049,12 +1049,10 @@ pub enum FeatureGeometry {
     },
     /// Selected straight edges on one solid, resolved again at the input marker.
     SolidBlend {
-        /// Component-local body slot.
-        body: usize,
-        /// Constant fillet or equal-distance chamfer.
+        /// Constant radius or equal-distance bevel.
         chamfer: bool,
-        /// Body edge positions grouped by dimension.
-        groups: Vec<Vec<usize>>,
+        /// Each size drives a set of (local solid slot, edge slot) pairs.
+        groups: Vec<Vec<(usize, usize)>>,
     },
     /// Hollow a body using the original face selection.
     SolidShell {
@@ -1792,22 +1790,18 @@ pub(crate) fn build_bodies<'a>(
                 apply_tool(&mut bodies, &tool, changes);
                 tools.push((f.index, tool));
             }
-            FeatureGeometry::SolidBlend {
-                body,
-                chamfer,
-                groups,
-            } => {
+            FeatureGeometry::SolidBlend { chamfer, groups } => {
                 let name = if *chamfer { "Distance" } else { "Radius" };
                 let dimensions: Vec<_> = f
                     .parameters
                     .iter()
                     .filter_map(|(r, v)| (r == name).then_some(*v))
                     .collect();
-                if let Some(stock) = bodies.get(*body)
-                    && let Some(finished) = blend_selected(stock, groups, &dimensions, *chamfer)
-                {
-                    bodies[*body] = finished;
-                    changes.push(BodyChange::Modify(*body));
+                if let Some(edits) = stage_blends(&bodies, groups, &dimensions, *chamfer) {
+                    for (slot, solid) in edits {
+                        bodies[slot] = solid;
+                        changes.push(BodyChange::Modify(slot));
+                    }
                 }
             }
             FeatureGeometry::SolidShell {
@@ -3074,6 +3068,44 @@ fn prismatic_blend(
         return None;
     }
     curved_prism(&plane, &section, 0., height)
+}
+
+/// Partition selected slots before cutting so the tools never cut overlapping
+/// neighbours. Commit the new shapes together only after all cuts succeed.
+pub(crate) fn stage_blends(
+    bodies: &[BRepBody],
+    groups: &[Vec<(usize, usize)>],
+    dimensions: &[f64],
+    chamfer: bool,
+) -> Option<Vec<(usize, BRepBody)>> {
+    use std::collections::BTreeMap;
+    if groups.is_empty() || groups.len() != dimensions.len() {
+        return None;
+    }
+    let mut inputs = BTreeMap::<usize, BTreeMap<usize, Vec<usize>>>::new();
+    for (i, group) in groups.iter().enumerate() {
+        for &(solid, edge) in group {
+            inputs
+                .entry(solid)
+                .or_default()
+                .entry(i)
+                .or_default()
+                .push(edge);
+        }
+    }
+    inputs
+        .into_iter()
+        .map(|(slot, sets)| {
+            let (lengths, selected): (Vec<_>, Vec<_>) = sets
+                .into_iter()
+                .map(|(idx, edges)| (dimensions[idx], edges))
+                .unzip();
+            Some((
+                slot,
+                blend_selected(bodies.get(slot)?, &selected, &lengths, chamfer)?,
+            ))
+        })
+        .collect()
 }
 
 /// Resolve every edge on the original solid before any cuts change its

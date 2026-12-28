@@ -39,8 +39,8 @@ pub enum PatternInput {
 /// One equal-distance chamfer or constant-radius fillet selection.
 #[derive(Clone, Debug)]
 pub struct EdgeGroup {
-    /// Positions in the input solid's edge collection.
-    pub slots: Vec<usize>,
+    /// Pairs of design solid position and edge position in the input solid.
+    pub slots: Vec<(usize, usize)>,
     /// Length expression for this set.
     pub size: String,
     /// Follow tangent neighbours.
@@ -601,13 +601,12 @@ impl Design {
         })
     }
 
-    /// Round or bevel selected edges of a single solid in one undo step.
+    /// Round or bevel selected edges across solids in one undo step.
     ///
     /// # Errors
     /// Missing, repeated or unsupported edges, invalid sizes, or a failed cut.
     pub fn blend_solid_edges(
         &mut self,
-        body: usize,
         groups: &[EdgeGroup],
         chamfer: bool,
         rolling: bool,
@@ -618,7 +617,14 @@ impl Design {
         };
         api(|| {
             self.timeline_check()?;
-            let local = self.local_body(body)?;
+            let solids = self.solid_bodies();
+            let owners = self.solid_body_components();
+            let owned: Vec<_> = solids
+                .iter()
+                .zip(&owners)
+                .filter(|(_, owner)| **owner == self.active_component())
+                .map(|(b, _)| b.clone())
+                .collect();
             let mut slots = std::collections::BTreeSet::new();
             let mut groups_in = Vec::new();
             let mut sizes = Vec::new();
@@ -629,12 +635,21 @@ impl Design {
                 if group.slots.is_empty() || group.slots.iter().any(|i| !slots.insert(*i)) {
                     return Err(DesignError::bad_call("select distinct edges"));
                 }
-                groups_in.push(group.slots.clone());
+                let mut which = Vec::new();
+                for &(body, edge) in &group.slots {
+                    if owners.get(body) != Some(&self.active_component()) {
+                        return Err(DesignError::bad_call(
+                            "a selected body does not belong to the active component",
+                        ));
+                    }
+                    which.push((self.local_body(body)?, edge));
+                }
+                groups_in.push(which);
                 sizes.push(self.evaluate_expression(&group.size, "cm")?);
                 let edges = group
                     .slots
                     .iter()
-                    .map(|slot| format!("edge:{body}:{slot}"))
+                    .map(|(body, slot)| format!("edge:{body}:{slot}"))
                     .collect();
                 if chamfer {
                     bevels.push(ChamferEdgeSetDef {
@@ -654,15 +669,7 @@ impl Design {
                 }
                 expressions.push(group.size.clone());
             }
-            if self.solid_body_components()[body] != self.active_component()
-                || crate::geometry::blend_selected(
-                    &self.solid_bodies()[body],
-                    &groups_in,
-                    &sizes,
-                    chamfer,
-                )
-                .is_none()
-            {
+            if crate::geometry::stage_blends(&owned, &groups_in, &sizes, chamfer).is_none() {
                 return Err(DesignError::bad_call(
                     "the selection cannot be blended at that size",
                 ));
@@ -696,7 +703,6 @@ impl Design {
                         def: definition,
                     }),
                     Op::AttachGeometry(FeatureGeometry::SolidBlend {
-                        body: local,
                         groups: groups_in,
                         chamfer,
                     }),
@@ -1880,12 +1886,19 @@ impl Design {
                     .ok_or_else(|| DesignError::bad_call("missing input body"))
             };
             match self.state.feature_geometry.get(&id) {
+                Some(FeatureGeometry::SolidBlend { groups, .. }) => groups
+                    .iter()
+                    .flatten()
+                    .map(|e| e.0)
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .iter()
+                    .map(get)
+                    .collect(),
                 Some(FeatureGeometry::Combine { target, tools, .. }) => {
                     std::iter::once(target).chain(tools).map(get).collect()
                 }
                 Some(
                     FeatureGeometry::SplitBody { body, .. }
-                    | FeatureGeometry::SolidBlend { body, .. }
                     | FeatureGeometry::SolidShell { body, .. }
                     | FeatureGeometry::Shell { body, .. },
                 ) => Ok(vec![get(body)?]),
@@ -2377,6 +2390,46 @@ mod imported_body_tests {
     use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
     use cw_math::{Point3, Vector3};
     #[test]
+    fn a_multi_stock_chamfer_accepts_disjoint_dimensions_and_rejects_a_bad_group_before_commit()
+    -> DesignResult<()> {
+        let mut d = Design::new_parametric();
+        for _ in 0..2 {
+            d.add_primitive(
+                PrimitiveShape::Box,
+                SketchPlane::XY,
+                &["4 cm", "4 cm", "4 cm"],
+                3,
+            )?;
+        }
+        let edges = |body, slot, dim: &str| EdgeGroup {
+            slots: vec![(body, slot)],
+            size: dim.into(),
+            tangent: false,
+        };
+        let count = d.timeline_count()?;
+        assert!(
+            d.blend_solid_edges(&[edges(1, 0, "5 mm"), edges(0, 80, "4 mm")], true, true)
+                .is_err()
+        );
+        assert_eq!(d.timeline_count()?, count);
+        let key = d.blend_solid_edges(&[edges(1, 0, "5 mm"), edges(0, 0, "1 cm")], true, true)?;
+        assert_eq!(d.feature_bodies(key)?.len(), 2);
+        assert_eq!(d.feature_input_bodies(key)?.len(), 2);
+        let check = |d: &Design, values: [f64; 2]| {
+            for (body, expected) in d.solid_bodies().iter().zip(values) {
+                assert!((body.volume(1e-7).unwrap() - expected).abs() < 1e-6);
+            }
+        };
+        check(&d, [62., 63.5]);
+        d.set_parameter_expression(d.entry_parameters(key)[1], "1.5 cm")?;
+        check(&d, [59.5, 63.5]);
+        d.undo()?;
+        d.undo()?;
+        check(&d, [64., 64.]);
+        Ok(())
+    }
+
+    #[test]
     fn displaced_prismatic_edges_keep_exact_quarter_rounds_in_every_direction() -> DesignResult<()>
     {
         let mut d = Design::new_parametric();
@@ -2413,11 +2466,11 @@ mod imported_body_tests {
             }
             let keys = d.component_bodies(d.root_component_key())?;
             let group = EdgeGroup {
-                slots: vec![0],
+                slots: vec![(1, 0)],
                 size: "5 mm".into(),
                 tangent: false,
             };
-            let blend = d.blend_solid_edges(1, &[group], chamfer, true)?;
+            let blend = d.blend_solid_edges(&[group], chamfer, true)?;
             assert_eq!(d.feature_bodies(blend)?, [keys[1]]);
             let check = |d: &Design, v: f64| {
                 let parts = d.solid_bodies();

@@ -208,27 +208,19 @@ fn submit(o: &ObjRef, a: &[ApiValue]) -> BindingResult<ApiValue> {
         if component != req.owner || bevel != req.bevel {
             return Err(cw_design::DesignError::bad_call("foreign blend input"));
         }
-        let Some((body, ..)) = sets.first() else {
-            return Err(cw_design::DesignError::bad_call(
-                "the input needs an edge set",
-            ));
-        };
-        let slot = combine::resolve(d, component, &[*body])?[0];
         let solids = d.solid_bodies();
         let native = solids[slot].edges();
         let mut selections = Vec::new();
         for (owner, ids, size, chain) in &sets {
-            if owner != body {
-                return Err(cw_design::DesignError::bad_call(
-                    "select edges of the same body",
-                ));
-            }
+            let slot = combine::resolve(d, component, &[*owner])?[0];
+            let native = solids[slot].edges();
             let slots = ids
                 .iter()
                 .map(|&id| {
                     native
                         .iter()
                         .position(|edge| edge.index() == id)
+                        .map(|position| (slot, position))
                         .ok_or_else(|| cw_design::DesignError::bad_call("stale edge"))
                 })
                 .collect::<DesignResult<Vec<_>>>()?;
@@ -238,7 +230,7 @@ fn submit(o: &ObjRef, a: &[ApiValue]) -> BindingResult<ApiValue> {
                 tangent: *chain,
             });
         }
-        let k = d.blend_solid_edges(slot, &selections, bevel, req.rolling.get())?;
+        let k = d.blend_solid_edges(&selections, bevel, req.rolling.get())?;
         Ok(item(d, if bevel { Bevel(k) } else { Round(k) }))
     })
 }
