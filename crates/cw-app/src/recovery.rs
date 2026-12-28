@@ -10,7 +10,7 @@
 //! Documents, and the Recovered Documents dialog on startup when the
 //! `isShowRecoverDocumentsOnStartup` preference is on).
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -24,7 +24,10 @@ pub const RECOVERY_DIR: &str = "CrashRecovery";
 /// The lock file of a session folder.
 const LOCK_FILE: &str = "session.lock";
 
-/// The extension of a backup's record (the design itself is an `.f3d` beside it).
+/// The extension of a backup's record: the document's name, its own file and the file name
+/// of the archive beside it that holds it. Each backup is written to an archive of a new
+/// name before the record is replaced, so a record always names a whole archive of the
+/// document it describes, whatever the moment a session stops.
 const RECORD_EXT: &str = "rec";
 
 /// The date format of the Recovered Date column (`hh:mm AP, MMMM d, yyyy`).
@@ -51,7 +54,14 @@ impl RecoveryEntry {
     }
 
     fn record(&self) -> PathBuf {
-        self.file.with_extension(RECORD_EXT)
+        // `<key>~<n>.<ext>` beside `<key>.rec`; older sessions wrote `<key>.<ext>`
+        let stem = self
+            .file
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let key = stem.split('~').next().unwrap_or_default();
+        self.file.with_file_name(format!("{key}.{RECORD_EXT}"))
     }
 }
 
@@ -74,7 +84,10 @@ pub struct Recovery {
     root: PathBuf,
     session: PathBuf,
     lock: Option<File>,
-    backed_up: BTreeSet<String>,
+    /// The archive holding each backed-up document's latest backup.
+    backed_up: BTreeMap<String, PathBuf>,
+    /// The number the next archive's name takes.
+    generation: u64,
 }
 
 fn session_name() -> String {
@@ -99,7 +112,8 @@ impl Recovery {
             root: root.to_path_buf(),
             session,
             lock: Some(lock),
-            backed_up: BTreeSet::new(),
+            backed_up: BTreeMap::new(),
+            generation: 0,
         })
     }
 
@@ -150,45 +164,54 @@ impl Recovery {
         extension: &str,
         bytes: &[u8],
     ) -> io::Result<()> {
-        let archive = self.archive(key).with_extension(extension);
+        // a new archive, then the record naming it, then the old archive removed: a record
+        // never names an archive of another kind, file or moment
+        self.generation += 1;
+        let archive = self
+            .session
+            .join(format!("{key}~{}.{extension}", self.generation));
         let staged = archive.with_extension("part");
         std::fs::write(&staged, bytes)?;
         std::fs::rename(&staged, &archive)?;
-        // a drawing saved as a template (or back) leaves no backup of its old kind, removed
-        // only once the new one is in place
-        for other in ["f2d", "f2t"] {
-            if extension != other && (extension == "f2d" || extension == "f2t") {
-                let _ = std::fs::remove_file(archive.with_extension(other));
-            }
-        }
         let original = original.map_or_else(String::new, |p| p.to_string_lossy().into_owned());
-        std::fs::write(
-            archive.with_extension(RECORD_EXT),
-            format!("{name}\n{original}\n"),
-        )?;
-        self.backed_up.insert(key.to_owned());
+        let file = archive
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let record = self.archive(key).with_extension(RECORD_EXT);
+        let staged = record.with_extension("rec-part");
+        std::fs::write(&staged, format!("{name}\n{original}\n{file}\n"))?;
+        std::fs::rename(&staged, &record)?;
+        if let Some(old) = self.backed_up.insert(key.to_owned(), archive.clone())
+            && old != archive
+        {
+            let _ = std::fs::remove_file(old);
+        }
         Ok(())
+    }
+
+    /// The archive holding a document's latest backup in this session.
+    #[must_use]
+    #[cfg(test)]
+    pub(crate) fn backup_file(&self, key: &str) -> Option<&Path> {
+        self.backed_up.get(key).map(PathBuf::as_path)
     }
 
     /// Whether this session holds a backup of `key`.
     #[must_use]
     pub fn has_backup(&self, key: &str) -> bool {
-        self.backed_up.contains(key)
+        self.backed_up.contains_key(key)
     }
 
     /// The keys this session holds backups of.
     pub fn backed_up(&self) -> impl Iterator<Item = &str> {
-        self.backed_up.iter().map(String::as_str)
+        self.backed_up.keys().map(String::as_str)
     }
 
     /// Removes the backup of one document (saved or closed).
     pub fn discard(&mut self, key: &str) {
-        if self.backed_up.remove(key) {
-            let archive = self.archive(key);
-            let _ = std::fs::remove_file(archive.with_extension(RECORD_EXT));
-            for ext in ["f2d", "f2t", "sch", "brd", "lbr"] {
-                let _ = std::fs::remove_file(archive.with_extension(ext));
-            }
+        if let Some(archive) = self.backed_up.remove(key) {
+            let _ = std::fs::remove_file(self.archive(key).with_extension(RECORD_EXT));
             let _ = std::fs::remove_file(archive);
         }
     }
@@ -223,19 +246,32 @@ impl Recovery {
                 continue;
             };
             let mut any = false;
-            for f in files.filter_map(Result::ok).map(|e| e.path()) {
-                if f.extension()
-                    .is_none_or(|e| e != "f3d" && e != "f2d" && e != "f2t")
-                    && crate::electronics::kind(&f).is_none()
-                {
+            for record in files.filter_map(Result::ok).map(|e| e.path()) {
+                if record.extension().is_none_or(|e| e != RECORD_EXT) {
                     continue;
                 }
-                let Ok(text) = std::fs::read_to_string(f.with_extension(RECORD_EXT)) else {
+                let Ok(text) = std::fs::read_to_string(&record) else {
                     continue;
                 };
                 let mut lines = text.lines();
                 let name = lines.next().unwrap_or_default().to_owned();
                 let original = lines.next().filter(|l| !l.is_empty()).map(PathBuf::from);
+                // the archive the record names; an older session's record has none and
+                // sits beside an archive of its own stem
+                let f = match lines.next().filter(|l| !l.is_empty()) {
+                    Some(file) => dir.join(file),
+                    None => match ["f3d", "f2d", "f2t", "sch", "brd", "lbr"]
+                        .iter()
+                        .map(|e| record.with_extension(e))
+                        .find(|p| p.is_file())
+                    {
+                        Some(p) => p,
+                        None => continue,
+                    },
+                };
+                if !f.is_file() {
+                    continue;
+                }
                 let saved = std::fs::metadata(&f)
                     .and_then(|m| m.modified())
                     .unwrap_or(SystemTime::UNIX_EPOCH);
@@ -304,9 +340,14 @@ mod template_backup_tests {
         // a drawing saved as a template: its backup changes kind, leaving one
         rec.backup_bytes("k", "Format", None, "f2d", b"d").unwrap();
         rec.backup_bytes("k", "Format", None, "f2t", b"t").unwrap();
-        let archive = rec.archive("k");
-        assert!(archive.with_extension("f2t").is_file());
-        assert!(!archive.with_extension("f2d").exists());
+        let archive = rec.backup_file("k").unwrap().to_path_buf();
+        assert_eq!(archive.extension().unwrap(), "f2t");
+        let kept: Vec<_> = std::fs::read_dir(archive.parent().unwrap())
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|e| e == "f2d" || e == "f2t"))
+            .collect();
+        assert_eq!(kept, vec![archive.clone()]);
         // the session ends without a clean exit
         drop(rec.lock.take());
         std::mem::forget(rec);
@@ -314,11 +355,17 @@ mod template_backup_tests {
         let found = next.recovered();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].file.extension().unwrap(), "f2t");
+        // a stop after a newer archive is written but before its record leaves the record
+        // naming the archive it describes
+        std::fs::write(archive.with_file_name("k~99.f2d"), b"newer").unwrap();
+        let found = next.recovered();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].file, archive);
         // discarding removes it
         let mut next = next;
-        next.backed_up.insert("k".to_owned());
+        next.backed_up.insert("k".to_owned(), archive.clone());
         next.session = archive.parent().unwrap().to_path_buf();
         next.discard("k");
-        assert!(!archive.with_extension("f2t").exists());
+        assert!(!archive.exists());
     }
 }
