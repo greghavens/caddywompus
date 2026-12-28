@@ -779,12 +779,25 @@ mod tests {
         add_box(&mut app, "20 mm");
         let drawing = app.drawing_from_design().unwrap();
         app.save_as(source, &path, "").unwrap();
+        app.close(source, &mut crate::shell::DesktopPrompter)
+            .unwrap();
         app.save_as(drawing, &sheet, "").unwrap();
         drop(app);
 
         let mut app = Application::start(None);
         add_box(&mut app, "80 mm");
         let drawing = app.open(&sheet).unwrap();
+        assert_eq!(
+            app.documents
+                .active()
+                .unwrap()
+                .drawing()
+                .unwrap()
+                .stored_model()
+                .unwrap()
+                .0,
+            "Bracket"
+        );
         assert!(app.update_drawing().is_err());
         assert!(!app.documents.active().unwrap().is_modified());
         let source = app.open(&path).unwrap();
