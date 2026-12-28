@@ -285,6 +285,8 @@ fn is_planar(pts: &[[f64; 3]]) -> bool {
 /// simulation model) and faces record their surface kind (§7.1).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct EntityRegistry {
+    /// Persistent design key to reserved body number and last geometry revision.
+    pub(crate) bindings: BTreeMap<String, (u32, u64)>,
     /// The alive bodies.
     pub(crate) bodies: BTreeSet<u32>,
     /// The bodies that were alive and have been deleted (§12: a reference to a
@@ -564,6 +566,10 @@ impl EntityRegistry {
     /// geometry.
     pub fn add_brep_body(&mut self, model: u32, brep: BRepBody) -> BrepEntities {
         let body = self.add_body_in_model(model);
+        self.attach_brep(body, brep)
+    }
+
+    pub(crate) fn attach_brep(&mut self, body: u32, brep: BRepBody) -> BrepEntities {
         let mut add = |kind: EntityKind| {
             self.add_entity(body, kind)
                 .expect("a body just added accepts entities")

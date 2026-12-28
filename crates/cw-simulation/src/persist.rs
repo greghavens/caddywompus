@@ -76,7 +76,8 @@ const MAGIC: [u8; 5] = *b"CWSIM";
 /// material's Poisson's ratio, thermal conductivity and thermal expansion;
 /// version 3 adds its specific heat and each study's transient thermal
 /// settings.
-const FORMAT_VERSION: u32 = 3;
+/// Version 4 keeps stable solid identities across timeline edits and reopening.
+const FORMAT_VERSION: u32 = 4;
 /// The oldest format version the reader accepts; a version-1 override
 /// material gets the default Poisson's ratio, conductivity and expansion.
 const OLDEST_FORMAT_VERSION: u32 = 1;
@@ -402,6 +403,13 @@ pub fn save(sims: &Simulations) -> Vec<u8> {
     for (body, model) in &sims.registry.models {
         w.u32(*body);
         w.u32(*model);
+    }
+
+    w.u32(sims.registry.bindings.len() as u32);
+    for (key, &(body, revision)) in &sims.registry.bindings {
+        w.str(key);
+        w.u32(body);
+        w.u64(revision);
     }
 
     // The studies, in creation order; deleted studies stay in place.
@@ -828,6 +836,23 @@ pub fn load(bytes: &[u8]) -> Result<Simulations, SimError> {
         let body = r.u32()?;
         let model = r.u32()?;
         sims.registry.models.insert(body, model);
+    }
+
+    if version >= 4 {
+        let mut ids = std::collections::BTreeSet::new();
+        for _ in 0..r.u32()? {
+            let key = r.str()?;
+            let id = r.u32()?;
+            let revision = r.u64()?;
+            if key.is_empty()
+                || !ids.insert(id)
+                || !(sims.registry.bodies.contains(&id)
+                    || sims.registry.deleted_bodies.contains(&id))
+                || sims.registry.bindings.insert(key, (id, revision)).is_some()
+            {
+                return Err(corrupt("invalid design body identity"));
+            }
+        }
     }
 
     // The studies.

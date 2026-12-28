@@ -29,6 +29,7 @@ pub mod config;
 pub mod connectors;
 pub mod constraints;
 pub mod contacts;
+pub mod design;
 pub mod document;
 pub mod edgemesh;
 pub mod eigen;
