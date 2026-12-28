@@ -160,7 +160,7 @@ impl Preview {
         let coords = bytes(&mut src, n.checked_mul(12).ok_or_else(invalid)?)?;
         let mut grid = Self::default();
         grid.points.try_reserve(n).map_err(|_| invalid())?;
-        for record in coords.chunks_exact(12) {
+        for record in coords.as_chunks::<12>().0 {
             let [x, y, z] = record.as_chunks::<4>().0 else {
                 return Err(invalid());
             };
