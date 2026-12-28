@@ -36,19 +36,24 @@ fn slot(o: &ObjRef) -> BindingResult<usize> {
 }
 fn change(
     o: &ObjRef,
+    kind: Change,
     f: impl FnOnce(&mut LocalMeshControl) -> SimResult<bool>,
 ) -> BindingResult<bool> {
     let i = slot(o)?;
-    edit(o, |s, n| {
-        s.edit_inputs(n.study_id(), |t, _| {
-            let c = t
-                .local_mesh_controls_mut()
-                .items_mut()
-                .get_mut(i)
-                .filter(|c| c.is_valid())
-                .ok_or_else(stale)?;
-            f(c)
-        })
+    change_study(o, kind, |t, _, _| {
+        let c = t
+            .local_mesh_controls_mut()
+            .items_mut()
+            .get_mut(i)
+            .filter(|c| c.is_valid())
+            .ok_or_else(stale)?;
+        if !f(c)? {
+            return Err(SimError::new(
+                ErrorCode::BadApiCall,
+                "invalid mesh control value",
+            ));
+        }
+        Ok(true)
     })
 }
 
@@ -177,14 +182,14 @@ fn common() -> Vec<MemberDef> {
             "str",
             |o| query(o, |c| c.name().map(|v| ApiValue::Str(v.into())))?.map_err(wrap_error),
             ParamType::Str,
-            |o, v| change(o, |c| c.set_name(v.as_str())).map(|_| ()),
+            |o, v| change(o, Change::Presentation, |c| c.set_name(v.as_str())).map(|_| ()),
         ),
         prop_rw(
             "isSuppressed",
             "bool",
             |o| query(o, |c| ApiValue::Bool(c.is_suppressed())),
             ParamType::Bool,
-            |o, v| change(o, |c| c.set_suppressed(v.as_bool())).map(|_| ()),
+            |o, v| change(o, Change::Inputs, |c| c.set_suppressed(v.as_bool())).map(|_| ()),
         ),
         prop("healthStatus", "int", |o| {
             let i = slot(o)?;
@@ -194,7 +199,7 @@ fn common() -> Vec<MemberDef> {
             })
         }),
         method("deleteMe", vec![], "bool", |o, _| {
-            change(o, LocalMeshControl::delete_me).map(ApiValue::Bool)
+            change(o, Change::Inputs, LocalMeshControl::delete_me).map(ApiValue::Bool)
         }),
     ]
 }
@@ -222,7 +227,7 @@ fn sizing<const DRAFT: bool>() -> Vec<MemberDef> {
                         .and_then(accepted)
                 } else {
                     let refs = conditions::selection(o, &v)?;
-                    change(o, |c| c.set_entities(refs)).and_then(accepted)
+                    change(o, Change::Inputs, |c| c.set_entities(refs)).and_then(accepted)
                 }
             },
         ),
@@ -254,7 +259,7 @@ fn sizing<const DRAFT: bool>() -> Vec<MemberDef> {
                         .map_err(wrap_error)
                         .and_then(accepted)
                 } else {
-                    change(o, |c| c.set_mesh_size(size)).and_then(accepted)
+                    change(o, Change::Inputs, |c| c.set_mesh_size(size)).and_then(accepted)
                 }
             },
         ),

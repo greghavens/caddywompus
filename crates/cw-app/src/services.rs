@@ -887,6 +887,16 @@ mod tests {
                 schema.get(&job, "errors")
             );
             assert_eq!(schema.get(&study, "resultState").unwrap(), V::Int(2));
+            schema.set(&fixed, "name", V::Str("Foot".into())).unwrap();
+            schema.set(&loads, "isVisible", V::Bool(false)).unwrap();
+            schema.set(&applied, "isVisible", V::Bool(false)).unwrap();
+            schema
+                .set(&b, "name", V::Str("Loaded face".into()))
+                .unwrap();
+            schema.set(&m, "name", V::Str("Payload".into())).unwrap();
+            assert!(schema.set(&case, "isSuppressed", V::Bool(true)).is_err());
+            assert_eq!(schema.get(&study, "resultState").unwrap(), V::Int(2));
+            assert_eq!(schema.get(&study, "meshState").unwrap(), V::Int(2));
             let heat = call(&scoped, "add", &[V::Int(4), V::Str("Heat flow".into())]);
             let settings = get(&heat, "settings");
             let mesh = get(&settings, "meshSettings");
@@ -950,6 +960,12 @@ mod tests {
         });
         assert!(docs.active().unwrap().simulation.has_plot());
         lend_active(&slot, &mut docs, |_| {
+            let cases = get(&study, "loadCases");
+            let second = call(&cases, "item", &[V::Int(1)]);
+            schema.set(&second, "isVisible", V::Bool(false)).unwrap();
+        });
+        assert!(docs.active().unwrap().simulation.has_plot());
+        lend_active(&slot, &mut docs, |_| {
             assert_eq!(
                 schema.call(&study, "exitResults", &[]).unwrap(),
                 V::Bool(true)
@@ -987,6 +1003,13 @@ mod tests {
             let b = call(&get(&study, "localMeshControls"), "item", &[V::Int(0)]);
             assert!(schema.set(&b, "meshSize", V::Float(-1.)).is_err());
             assert_eq!(schema.get(&study, "resultState").unwrap(), V::Int(2));
+            let cases = get(&study, "loadCases");
+            let original = call(&cases, "item", &[V::Int(0)]);
+            schema
+                .set(&original, "isSuppressed", V::Bool(false))
+                .unwrap();
+            assert_eq!(schema.get(&study, "resultState").unwrap(), V::Int(3));
+            assert!(schema.call(&study, "showResults", &[]).is_err());
             schema.set(&b, "isSuppressed", V::Bool(true)).unwrap();
             assert_eq!(schema.get(&study, "resultState").unwrap(), V::Int(3));
         });

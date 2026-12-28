@@ -126,6 +126,25 @@ fn update<R>(
         s.edit_case(b.study, b.case, |c, r| f(c, b, r))
     })
 }
+fn presentation<R>(
+    o: &ObjRef,
+    f: impl FnOnce(&mut LoadCase, Boundary, &EntityRegistry) -> SimResult<R>,
+) -> BindingResult<R> {
+    let b = bound(o)?;
+    handle(o)?.access(Some(Change::Presentation), |s, _| {
+        if !b.live(s) {
+            return Err(stale());
+        }
+        let (study, registry) = s.study_context(b.study).ok_or_else(stale)?;
+        let case = study
+            .load_cases_mut()
+            .items_mut()
+            .iter_mut()
+            .find(|c| c.id() == b.case && c.is_valid())
+            .ok_or_else(stale)?;
+        f(case, b, registry)
+    })
+}
 fn items(c: &LoadCase, b: Boundary) -> Vec<Boundary> {
     match b.group {
         Loads => c
@@ -241,7 +260,7 @@ pub(super) fn selected_by(h: &Handle, v: &ApiValue) -> BindingResult<Vec<EntityR
         .iter()
         .map(|obj| design::simulation_pick(h.0, obj))
         .collect::<BindingResult<Vec<_>>>()?;
-    h.with_tables(false, |_, _, tables| {
+    h.with_tables(None, |_, _, tables| {
         slots
             .into_iter()
             .map(|(slot, category, i)| {
@@ -781,7 +800,7 @@ fn controls(group: Group) -> ClassDef {
             },
             ParamType::Bool,
             |o, v| {
-                update(o, |c, b, _| {
+                presentation(o, |c, b, _| {
                     match b.group {
                         Loads => c.loads_mut().set_visible(v.as_bool()),
                         Constraints => c.constraints_mut().set_visible(v.as_bool()),
@@ -794,7 +813,7 @@ fn controls(group: Group) -> ClassDef {
     class(ty, Some(BASE), fields)
 }
 macro_rules! rw {
-    ($key:literal,$ty:literal,$param:ident,$variant:ident,$extract:ident,$getter:ident,$set:ident) => {
+    ($change:ident,$key:literal,$ty:literal,$param:ident,$variant:ident,$extract:ident,$getter:ident,$set:ident) => {
         prop_rw(
             $key,
             $ty,
@@ -809,7 +828,7 @@ macro_rules! rw {
             },
             ParamType::$param,
             |o, v| {
-                update(o, |c, b, _| {
+                $change(o, |c, b, _| {
                     let i = b.slot.ok_or_else(stale)?;
                     match b.group {
                         Loads => c.loads_mut().items_mut()[i].$set(v.$extract()),
@@ -825,8 +844,18 @@ fn common() -> Vec<MemberDef> {
     vec![
         assigned_entities(),
         health(),
-        rw!("name", "str", Str, Str, as_str, name, set_name),
         rw!(
+            presentation,
+            "name",
+            "str",
+            Str,
+            Str,
+            as_str,
+            name,
+            set_name
+        ),
+        rw!(
+            update,
             "isSuppressed",
             "bool",
             Bool,
@@ -836,6 +865,7 @@ fn common() -> Vec<MemberDef> {
             set_suppressed
         ),
         rw!(
+            presentation,
             "isVisible",
             "bool",
             Bool,
@@ -1069,7 +1099,7 @@ pub(super) fn classes() -> Vec<ClassDef> {
     all
 }
 pub(super) fn objects(h: &Handle, entities: &[EntityRef]) -> BindingResult<ApiValue> {
-    let slots = h.with_tables(false, |_, _, tables| {
+    let slots = h.with_tables(None, |_, _, tables| {
         entities
             .iter()
             .map(|r| {

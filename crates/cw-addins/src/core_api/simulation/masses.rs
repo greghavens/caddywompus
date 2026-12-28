@@ -50,24 +50,23 @@ fn query<R>(o: &ObjRef, f: impl FnOnce(&PointMass) -> R) -> BindingResult<R> {
 }
 fn change(
     o: &ObjRef,
+    kind: Change,
     f: impl FnOnce(&mut PointMass, &EntityRegistry) -> SimResult<bool>,
 ) -> BindingResult<bool> {
     let i = slot(o)?;
-    edit(o, |s, n| {
-        s.edit_inputs(n.study_id(), |t, reg| {
-            let m = t
-                .point_masses_mut()
-                .and_then(|set| set.items_mut().get_mut(i))
-                .filter(|m| m.is_valid())
-                .ok_or_else(stale)?;
-            if !f(m, reg)? {
-                return Err(SimError::new(
-                    ErrorCode::BadApiCall,
-                    "invalid point mass value",
-                ));
-            }
-            Ok(true)
-        })
+    change_study(o, kind, |t, reg, _| {
+        let m = t
+            .point_masses_mut()
+            .and_then(|set| set.items_mut().get_mut(i))
+            .filter(|m| m.is_valid())
+            .ok_or_else(stale)?;
+        if !f(m, reg)? {
+            return Err(SimError::new(
+                ErrorCode::BadApiCall,
+                "invalid point mass value",
+            ));
+        }
+        Ok(true)
     })
 }
 struct Request(Handle, RefCell<PointMassInput>);
@@ -165,8 +164,7 @@ fn collection_class() -> ClassDef {
                 },
                 ParamType::Bool,
                 |o, v| {
-                    edit(o, |s, n| {
-                        let (t, _) = s.study_context(n.study_id()).ok_or_else(stale)?;
+                    change_study(o, Change::Presentation, |t, _, _| {
                         t.point_masses_mut()
                             .ok_or_else(stale)?
                             .set_visible(v.as_bool())
@@ -227,33 +225,21 @@ fn common() -> Vec<MemberDef> {
             "str",
             |o| query(o, |m| m.name().map(|n| ApiValue::Str(n.into())))?.map_err(wrap_error),
             ParamType::Str,
-            |o, v| change(o, |m, _| m.set_name(v.as_str())).map(|_| ()),
+            |o, v| change(o, Change::Presentation, |m, _| m.set_name(v.as_str())).map(|_| ()),
         ),
         prop_rw(
             "isVisible",
             "bool",
             |o| query(o, |m| ApiValue::Bool(m.is_visible())),
             ParamType::Bool,
-            |o, v| {
-                edit(o, |s, n| {
-                    let Mass(id, i, _) = n else {
-                        return Err(stale());
-                    };
-                    let (t, _) = s.study_context(id).ok_or_else(stale)?;
-                    t.point_masses_mut()
-                        .and_then(|m| m.items_mut().get_mut(i))
-                        .ok_or_else(stale)?
-                        .set_visible(v.as_bool())
-                        .map(|_| ())
-                })
-            },
+            |o, v| change(o, Change::Presentation, |m, _| m.set_visible(v.as_bool())).map(|_| ()),
         ),
         prop_rw(
             "isSuppressed",
             "bool",
             |o| query(o, |m| ApiValue::Bool(m.is_suppressed())),
             ParamType::Bool,
-            |o, v| change(o, |m, _| m.set_suppressed(v.as_bool())).map(|_| ()),
+            |o, v| change(o, Change::Inputs, |m, _| m.set_suppressed(v.as_bool())).map(|_| ()),
         ),
         prop("healthStatus", "int", |o| {
             let i = slot(o)?;
@@ -263,7 +249,7 @@ fn common() -> Vec<MemberDef> {
             })
         }),
         method("deleteMe", vec![], "bool", |o, _| {
-            change(o, |m, _| m.delete_me()).map(ApiValue::Bool)
+            change(o, Change::Inputs, |m, _| m.delete_me()).map(ApiValue::Bool)
         }),
         entities::<false, false>(),
         mass::<false>(),
@@ -296,7 +282,7 @@ fn entities<const DRAFT: bool, const BODIES: bool>() -> MemberDef {
                 let mut r = request(o)?.1.borrow_mut();
                 if BODIES {
                     r.set_bodies(refs);
-                    h.access(false, |s, _| {
+                    h.access(None, |s, _| {
                         r.measure(s.entities());
                         Ok(())
                     })?;
@@ -305,7 +291,7 @@ fn entities<const DRAFT: bool, const BODIES: bool>() -> MemberDef {
                 }
                 Ok(())
             } else {
-                change(o, |m, reg| {
+                change(o, Change::Inputs, |m, reg| {
                     if BODIES {
                         m.set_bodies(refs)?;
                         m.refresh(reg);
@@ -338,7 +324,7 @@ fn mass<const DRAFT: bool>() -> MemberDef {
                 request(o)?.1.borrow_mut().set_mass(v.as_float());
                 Ok(())
             } else {
-                change(o, |m, _| m.set_mass(v.as_float())).map(|_| ())
+                change(o, Change::Inputs, |m, _| m.set_mass(v.as_float())).map(|_| ())
             }
         },
     )
@@ -362,12 +348,15 @@ fn auto<const DRAFT: bool>() -> Vec<MemberDef> {
                     let r = request(o)?;
                     let mut spec = r.1.borrow_mut();
                     spec.set_is_mass_overridden(v.as_bool());
-                    r.0.access(false, |s, _| {
+                    r.0.access(None, |s, _| {
                         spec.measure(s.entities());
                         Ok(())
                     })
                 } else {
-                    change(o, |m, _| m.set_is_mass_overridden(v.as_bool())).map(|_| ())
+                    change(o, Change::Inputs, |m, _| {
+                        m.set_is_mass_overridden(v.as_bool())
+                    })
+                    .map(|_| ())
                 }
             },
         ),
@@ -390,7 +379,10 @@ fn auto<const DRAFT: bool>() -> Vec<MemberDef> {
                         .set_hide_source_bodies(v.as_bool());
                     Ok(())
                 } else {
-                    change(o, |m, _| m.set_hide_source_bodies(v.as_bool())).map(|_| ())
+                    change(o, Change::Presentation, |m, _| {
+                        m.set_hide_source_bodies(v.as_bool())
+                    })
+                    .map(|_| ())
                 }
             },
         ),
@@ -425,7 +417,7 @@ fn manual<const DRAFT: bool>() -> Vec<MemberDef> {
                     request(o)?.1.borrow_mut().set_position_type(ty);
                     Ok(())
                 } else {
-                    change(o, |m, _| m.set_position_type(ty)).map(|_| ())
+                    change(o, Change::Inputs, |m, _| m.set_position_type(ty)).map(|_| ())
                 }
             },
         ),
@@ -461,7 +453,7 @@ fn manual<const DRAFT: bool>() -> Vec<MemberDef> {
                     request(o)?.1.borrow_mut().set_reference(r);
                     Ok(())
                 } else {
-                    change(o, |m, _| m.set_reference(r)).map(|_| ())
+                    change(o, Change::Inputs, |m, _| m.set_reference(r)).map(|_| ())
                 }
             },
         ),
@@ -482,7 +474,7 @@ fn manual<const DRAFT: bool>() -> Vec<MemberDef> {
                     request(o)?.1.borrow_mut().set_offset(offset);
                     Ok(())
                 } else {
-                    change(o, |m, _| m.set_offset(offset)).map(|_| ())
+                    change(o, Change::Inputs, |m, _| m.set_offset(offset)).map(|_| ())
                 }
             },
         ),

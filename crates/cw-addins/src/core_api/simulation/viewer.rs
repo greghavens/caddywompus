@@ -35,7 +35,7 @@ pub(super) fn cost_class() -> ClassDef {
 fn show(o: &ObjRef, on: bool) -> BindingResult<ApiValue> {
     let h = handle(o)?;
     let id = h.1.study_id();
-    h.access(false, |s, _| {
+    h.access(None, |s, _| {
         let t = s.study_by_id(id).ok_or_else(stale)?;
         if on {
             if t.mesh_db().fields().is_empty() || t.mesh_db().mesh_fragments().is_empty() {

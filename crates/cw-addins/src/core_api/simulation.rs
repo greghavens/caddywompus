@@ -257,21 +257,27 @@ impl ApiObject for Handle {
         other.as_any().downcast_ref::<Self>() == Some(self)
     }
     fn is_valid(&self) -> bool {
-        self.access(false, |s, node| Ok(node.live(s)))
+        self.access(None, |s, node| Ok(node.live(s)))
             .unwrap_or(false)
     }
 }
+#[derive(Clone, Copy)]
+enum Change {
+    Presentation,
+    Inputs,
+}
+
 impl Handle {
     fn access<R>(
         &self,
-        write: bool,
+        change: Option<Change>,
         work: impl FnOnce(&mut Simulations, Node) -> SimResult<R>,
     ) -> BindingResult<R> {
-        self.with_tables(write, |s, n, _| work(s, n))
+        self.with_tables(change, |s, n, _| work(s, n))
     }
     fn with_tables<R>(
         &self,
-        write: bool,
+        change: Option<Change>,
         work: impl FnOnce(&mut Simulations, Node, &[(usize, BrepEntities)]) -> SimResult<R>,
     ) -> BindingResult<R> {
         let session = require_session()?;
@@ -291,8 +297,8 @@ impl Handle {
         let Product { state, tables, .. } = &mut *product;
         let sims = state.as_deref_mut().ok_or_else(invalid)?;
         let output = work(sims, self.1, tables).map_err(wrap_error)?;
-        if write {
-            product.edited = true;
+        product.edited |= change.is_some();
+        if matches!(change, Some(Change::Inputs)) {
             product.invalidate_plot = true;
             product.displayed = None;
         }
@@ -306,11 +312,30 @@ fn value(root: cw_design::ComponentKey, node: Node) -> ApiValue {
     ApiValue::Object(ObjRef::new(Handle(root, node)))
 }
 fn read<R>(o: &ObjRef, f: impl FnOnce(&mut Simulations, Node) -> SimResult<R>) -> BindingResult<R> {
-    handle(o)?.access(false, f)
+    handle(o)?.access(None, f)
 }
 fn edit<R>(o: &ObjRef, f: impl FnOnce(&mut Simulations, Node) -> SimResult<R>) -> BindingResult<R> {
-    handle(o)?.access(true, f)
+    handle(o)?.access(Some(Change::Inputs), f)
 }
+// A rename or visibility edit belongs to the saved document but leaves
+// the mesh, results and displayed plot valid.
+fn change_study<R>(
+    o: &ObjRef,
+    kind: Change,
+    work: impl FnOnce(&mut Study, &cw_simulation::EntityRegistry, Node) -> SimResult<R>,
+) -> BindingResult<R> {
+    handle(o)?.access(Some(kind), |s, node| {
+        let id = node.study_id();
+        match kind {
+            Change::Inputs => s.edit_inputs(id, |t, r| work(t, r, node)),
+            Change::Presentation => {
+                let (t, r) = s.study_context(id).ok_or_else(stale)?;
+                work(t, r, node)
+            }
+        }
+    })
+}
+
 fn study<R>(o: &ObjRef, f: impl FnOnce(&Study) -> R) -> BindingResult<R> {
     read(o, |s, n| {
         s.study_by_id(n.study_id()).map(f).ok_or_else(stale)
@@ -320,7 +345,7 @@ fn get(args: &[ApiValue]) -> BindingResult<ApiValue> {
     let doc = args[0].as_object().ok_or_else(invalid)?;
     let root = design::document_key(doc)?;
     let obj = Handle(root, Root);
-    obj.access(false, |_, _| Ok(()))?;
+    obj.access(None, |_, _| Ok(()))?;
     Ok(ApiValue::Object(ObjRef::new(obj)))
 }
 fn collection(ty: &'static str) -> Vec<MemberDef> {
@@ -547,7 +572,7 @@ fn study_class() -> ClassDef {
             |o| study(o, |t| ApiValue::Str(t.name())),
             ParamType::Str,
             |o, v| {
-                edit(o, |s, n| {
+                handle(o)?.access(Some(Change::Presentation), |s, n| {
                     let i = index(s, n.study_id())?;
                     s.studies().rename(s, i, v.as_str()).map(|_| ())
                 })
@@ -611,9 +636,8 @@ fn cases() -> ClassDef {
         "cw.sim.LoadCase",
         |o, a| {
             let root = handle(o)?.0;
-            edit(o, |s, n| {
+            change_study(o, Change::Inputs, |t, registry, n| {
                 let id = n.study_id();
-                let (t, registry) = s.study_context(id).ok_or_else(stale)?;
                 let new = t.load_cases_mut().add(a[0].as_str(), registry)?;
                 Ok(value(root, Case(id, new.id())))
             })
@@ -636,6 +660,7 @@ fn case(
 }
 fn change_case<R>(
     o: &ObjRef,
+    kind: Change,
     work: impl FnOnce(
         &mut cw_simulation::LoadCases,
         usize,
@@ -643,9 +668,8 @@ fn change_case<R>(
         &cw_simulation::EntityRegistry,
     ) -> SimResult<R>,
 ) -> BindingResult<R> {
-    edit(o, |s, n| {
-        let Case(id, n) = n else { unreachable!() };
-        let (t, reg) = s.study_context(id).ok_or_else(stale)?;
+    change_study(o, kind, |t, reg, node| {
+        let Case(_, n) = node else { unreachable!() };
         let i = case_index(t, n)?;
         let raw = t
             .load_cases()
@@ -673,7 +697,7 @@ fn case_class() -> ClassDef {
             |o| case(o, |c| ApiValue::Str(c.name().to_owned())),
             ParamType::Str,
             |o, v| {
-                change_case(o, |c, _, i, _| {
+                change_case(o, Change::Presentation, |c, _, i, _| {
                     c.items_mut()[i].set_name(v.as_str()).map(|_| ())
                 })
             },
@@ -683,7 +707,11 @@ fn case_class() -> ClassDef {
             "bool",
             |o| case(o, |c| ApiValue::Bool(c.is_suppressed())),
             ParamType::Bool,
-            |o, v| change_case(o, |c, i, _, _| c.set_suppressed(i, v.as_bool()).map(|_| ())),
+            |o, v| {
+                change_case(o, Change::Inputs, |c, i, _, _| {
+                    c.set_suppressed(i, v.as_bool()).map(|_| ())
+                })
+            },
         ),
         prop_rw(
             "isVisible",
@@ -691,7 +719,7 @@ fn case_class() -> ClassDef {
             |o| case(o, |c| ApiValue::Bool(c.is_visible())),
             ParamType::Bool,
             |o, v| {
-                change_case(o, |c, _, i, _| {
+                change_case(o, Change::Presentation, |c, _, i, _| {
                     c.items_mut()[i].set_visible(v.as_bool()).map(|_| ())
                 })
             },
@@ -704,7 +732,7 @@ fn case_class() -> ClassDef {
             })
         }),
         method("activate", vec![], "bool", |o, _| {
-            change_case(o, |c, _, i, _| {
+            change_case(o, Change::Presentation, |c, _, i, _| {
                 let mut active = *c.active_state();
                 let ok = c.items_mut()[i].activate(&mut active)?;
                 *c.active_state_mut() = active;
@@ -713,7 +741,7 @@ fn case_class() -> ClassDef {
         }),
         method("clone", vec![], "cw.sim.LoadCase", |o, _| {
             let h = handle(o)?;
-            change_case(o, |c, _, i, _| {
+            change_case(o, Change::Inputs, |c, _, i, _| {
                 Ok(value(
                     h.0,
                     Case(h.1.study_id(), cw_simulation::LoadCases::clone(c, i)?.id()),
@@ -721,7 +749,9 @@ fn case_class() -> ClassDef {
             })
         }),
         method("deleteMe", vec![], "bool", |o, _| {
-            change_case(o, |c, i, _, r| c.delete_me(i, r).map(ApiValue::Bool))
+            change_case(o, Change::Inputs, |c, i, _, r| {
+                c.delete_me(i, r).map(ApiValue::Bool)
+            })
         }),
     ]);
     class(CASE, Some(BASE), members)
