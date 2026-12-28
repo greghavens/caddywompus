@@ -4112,6 +4112,28 @@ ENDSEC;END-ISO-10303-21;";
         assert_eq!(m.normals.len(), m.positions.len());
         assert_eq!(m.normals[0], Vector3::new(0., 0., 1.));
         assert_eq!(m.normals[3], Vector3::new(0., 1., 0.));
+        // Broken optional shading data must not lose the adjoining face
+        // or change the shared point/normal index map.
+        for table in ["((0.,0.,0.))", "((0.,0.,1.),(0.,1.,0.))", "((0.,1.))"] {
+            let broken =
+                String::from_utf8_lossy(bytes).replace("4,((0.,0.,1.)),$", &format!("4,{table},$"));
+            let mut log = EventManager::default();
+            let imported = read(broken.as_bytes(), "Bent", &mut log).unwrap();
+            let mesh = imported
+                .occurrences()
+                .iter()
+                .find_map(|o| match &imported.node(o.node).data {
+                    AtfData::PolygonMesh(mesh) => Some(mesh),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(mesh.positions, m.positions);
+            assert_eq!(mesh.triangles, m.triangles);
+            assert!(mesh.normals.is_empty());
+            assert!(log.events().iter().any(|e| e.severity == Severity::Warning
+                && e.message.contains("#3")
+                && e.message.contains("normal")));
+        }
         let exchange = super::super::p21::parse(bytes).unwrap();
         let rd = Reader {
             ex: &exchange,
