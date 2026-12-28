@@ -1260,7 +1260,15 @@ impl CamDocument {
         let mut defs = operation_parameter_defs();
         if matches!(
             s.name,
-            "parallel" | "spiral" | "radial" | "contour3d" | "pocket_clearing" | "adaptive"
+            "parallel"
+                | "spiral"
+                | "radial"
+                | "contour3d"
+                | "pocket_clearing"
+                | "adaptive"
+                | "turning_profile"
+                | "turning_profile_finishing"
+                | "turning_profile_roughing"
         ) {
             defs.push(ParameterDef::length("tolerance", "Tolerance", "0.01"));
         }
@@ -2208,7 +2216,15 @@ impl CamDocument {
             source.to_toolpath().map_err(|e| e.message)
         } else if matches!(
             strategy.name,
-            "parallel" | "spiral" | "radial" | "contour3d" | "pocket_clearing" | "adaptive"
+            "parallel"
+                | "spiral"
+                | "radial"
+                | "contour3d"
+                | "pocket_clearing"
+                | "adaptive"
+                | "turning_profile"
+                | "turning_profile_finishing"
+                | "turning_profile_roughing"
         ) {
             self.generation_input(id, strategy, model).and_then(|i| {
                 let setup = self
@@ -2237,7 +2253,9 @@ impl CamDocument {
                         meshes.push(mesh);
                     }
                 }
-                if matches!(strategy.name, "parallel" | "radial" | "spiral") {
+                if strategy.is_turning() {
+                    crate::toolpath::generate::turning::generate(&i, &meshes, tolerance)
+                } else if matches!(strategy.name, "parallel" | "radial" | "spiral") {
                     crate::toolpath::generate::surface::parallel(&i, &meshes, ball, tolerance)
                 } else {
                     crate::toolpath::generate::waterline::generate(&i, &meshes, tolerance)
@@ -2870,6 +2888,59 @@ mod tests {
     ) -> ObjectId {
         let input = doc.create_operation_input(strategy).unwrap();
         doc.add_operation(container, input, model).unwrap()
+    }
+
+    #[test]
+    fn turning_uses_the_spun_section_of_every_body_and_feeds_the_shoulder() {
+        let mut model = InMemoryModel::new();
+        let rear = model.add_box_body(
+            "rear",
+            Point3::new(-1.2, -1.6, -3.),
+            Point3::new(1.2, 1.6, -1.),
+        );
+        let nose = model.add_box_body(
+            "nose",
+            Point3::new(-0.6, -0.8, -1.),
+            Point3::new(0.6, 0.8, 0.),
+        );
+        let mut doc = CamDocument::new();
+        let mut input = doc.create_setup_input(OperationTypes::TurningOperation);
+        input.models = vec![rear, nose];
+        let setup = doc.add_setup(input).unwrap();
+        doc.set_parameter_expression(setup, "job_stockOffsetSides", "9 mm")
+            .unwrap();
+        let ids = [
+            "turning_profile",
+            "turning_profile_finishing",
+            "turning_profile_roughing",
+        ]
+        .map(|s| op(&mut doc, setup, s, &model));
+        let mut doc = CamDocument::from_native(&doc.to_native().unwrap()).unwrap();
+        doc.generate_toolpath(&ids, &model).unwrap();
+        for id in ids {
+            let path = doc
+                .toolpath(id)
+                .unwrap_or_else(|| panic!("{}", doc.object(id).unwrap().error));
+            let mut previous = path.start;
+            let mut shoulder = false;
+            for m in &path.moves {
+                let [x, y, z] = m.target;
+                assert_eq!(y, 0.);
+                if z < -1. {
+                    assert!(x >= 2. - 1e-8);
+                }
+                if (z + 1.).abs() < 1e-8
+                    && (x - 2.).abs() < 1e-8
+                    && (previous[0] - 1.).abs() < 1e-8
+                    && (previous[2] + 1.).abs() < 1e-8
+                {
+                    assert!(m.feed > 0.);
+                    shoulder = true;
+                }
+                previous = m.target;
+            }
+            assert!(shoulder);
+        }
     }
 
     #[test]
