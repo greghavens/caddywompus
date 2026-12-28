@@ -5,6 +5,7 @@ use crate::design_geometry::HoleEntry;
 use crate::error::{DesignError, DesignResult, api};
 use crate::geometry::{DrillLocations, FeatureGeometry};
 use crate::types::EntryKey;
+pub use cw_features::boss::BossDraft;
 use cw_features::{
     FeatureClass,
     boss::{BossFeature, BossFeatureInput, BossRibs, BossSide, HoleExtent},
@@ -97,6 +98,8 @@ pub struct BossWall<'a> {
     pub seat: HoleEntry<'a>,
     /// Reinforcement pattern.
     pub ribs: Option<BossWebs<'a>>,
+    /// Angular expressions for the outside wall, drilled pilot and major opening.
+    pub draft: BossDraft<Option<&'a str>>,
 }
 impl<'a> BossWall<'a> {
     /// A straight solid cylinder with its end on the parting plane.
@@ -108,6 +111,7 @@ impl<'a> BossWall<'a> {
             hole: None,
             end: PilotEnd::Through,
             seat: HoleEntry::Simple,
+            draft: BossDraft::default(),
             ribs: None,
         }
     }
@@ -118,7 +122,7 @@ impl<'a> BossWall<'a> {
         side: usize,
         recess: Option<&'a str>,
     ) -> DesignResult<()> {
-        const NAMES: [[&str; 14]; 2] = [
+        const NAMES: [[&str; 17]; 2] = [
             [
                 "Boss1Diameter",
                 "Boss1Clearance",
@@ -134,6 +138,9 @@ impl<'a> BossWall<'a> {
                 "Boss1RibOffset",
                 "Boss1RibRotation",
                 "Boss1RibAngle",
+                "Boss1DraftAngle",
+                "Boss1HoleDraftAngle",
+                "Boss1SeatDraftAngle",
             ],
             [
                 "Boss2Diameter",
@@ -150,6 +157,9 @@ impl<'a> BossWall<'a> {
                 "Boss2RibOffset",
                 "Boss2RibRotation",
                 "Boss2RibAngle",
+                "Boss2DraftAngle",
+                "Boss2HoleDraftAngle",
+                "Boss2SeatDraftAngle",
             ],
         ];
         let mut put = |i: usize, v: &'a str| {
@@ -158,6 +168,19 @@ impl<'a> BossWall<'a> {
         };
         put(0, self.diameter);
         put(1, self.clearance);
+        if let Some(v) = self.draft.shank {
+            put(14, v);
+        }
+        if let Some(v) = self.draft.pilot
+            && self.hole.is_some()
+        {
+            put(15, v);
+        }
+        if let Some(v) = self.draft.seat
+            && !matches!(self.seat, HoleEntry::Simple)
+        {
+            put(16, v);
+        }
         if let Some(d) = self.hole {
             put(2, d);
         } else if !matches!(self.seat, HoleEntry::Simple) || !matches!(self.end, PilotEnd::Through)
@@ -218,6 +241,11 @@ fn wall(values: &[(String, f64)], prefix: &str, reference: Vector3) -> Option<Bo
     };
     let mut side = BossSide::blank(get("Diameter")?);
     side.clearance = get("Clearance")?;
+    side.draft = BossDraft {
+        shank: get("DraftAngle").unwrap_or_default(),
+        pilot: get("HoleDraftAngle").unwrap_or_default(),
+        seat: get("SeatDraftAngle").unwrap_or_default(),
+    };
     side.hole_diameter = get("HoleDiameter");
     side.extent = if let Some(d) = get("Depth") {
         HoleExtent::BlindDepth(d)

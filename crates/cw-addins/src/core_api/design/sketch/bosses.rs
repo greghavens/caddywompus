@@ -169,7 +169,8 @@ impl Dimensions {
             .map(|(name, input)| {
                 let key = name.as_str();
                 let unit = match key {
-                    "RibAngle" | "RibRotation" | "SeatAngle" => "rad",
+                    "DraftAngle" | "HoleDraftAngle" | "SeatDraftAngle" | "RibAngle"
+                    | "RibRotation" | "SeatAngle" => "rad",
                     "RibCount" => "",
                     _ => "cm",
                 };
@@ -213,6 +214,11 @@ impl Dimensions {
         };
         Ok(BossWall {
             diameter: require("Diameter")?,
+            draft: cw_design::plastics::BossDraft {
+                shank: get("DraftAngle"),
+                pilot: get("HoleDraftAngle"),
+                seat: get("SeatDraftAngle"),
+            },
             clearance: get("Clearance").unwrap_or("0 cm"),
             hole: get("HoleDiameter"),
             end,
@@ -549,6 +555,9 @@ fn side_class() -> ClassDef {
                 },
             ),
             dimension!("diameter", "Diameter"),
+            dimension!("draftAngle", "DraftAngle"),
+            dimension!("holeDraftAngle", "HoleDraftAngle"),
+            dimension!("holeMajorDraftAngle", "SeatDraftAngle"),
             dimension!("holeDiameter", "HoleDiameter"),
             dimension!("holeMajorDiameter", "SeatDiameter"),
             dimension!("holeMajorDepth", "SeatDepth"),
@@ -646,6 +655,9 @@ fn feature_class() -> ClassDef {
             model!("offset", "Offset"),
             model!("offsetClearance", "Clearance"),
             model!("diameter", "Diameter"),
+            model!("draftAngle", "DraftAngle"),
+            model!("holeDraftAngle", "HoleDraftAngle"),
+            model!("holeMajorDraftAngle", "SeatDraftAngle"),
             model!("holeDiameter", "HoleDiameter"),
             model!("holeMajorDiameter", "SeatDiameter"),
             model!("holeMajorDepth", "SeatDepth"),
@@ -804,6 +816,14 @@ mod tests {
         schema
             .set(&handle(side2.clone()), "holeDepth", real(0.25))
             .unwrap();
+        let first = handle(side1.clone());
+        for (key, n) in [
+            ("draftAngle", 0.05),
+            ("holeDraftAngle", 0.01),
+            ("holeMajorDraftAngle", 0.03),
+        ] {
+            schema.set(&first, key, real(n)).unwrap();
+        }
         schema.set(&input, "side1", side1).unwrap();
         schema.set(&input, "side2", side2).unwrap();
         schema
@@ -822,6 +842,13 @@ mod tests {
         let positions = member(&member(&head, "positionDefinition"), "sketchPoints");
         assert_eq!(get(&positions, "count").as_int(), 2);
         assert_eq!(get(&member(&head, "bodies"), "count").as_int(), 1);
+        for (key, n) in [
+            ("draftAngle", 0.05),
+            ("holeDraftAngle", 0.01),
+            ("holeMajorDraftAngle", 0.03),
+        ] {
+            assert!((get(&member(&head, key), "value").as_float() - n).abs() < 1e-8);
+        }
         let revision = call(&head, "createInput", &[]);
         let revised = handle(revision.clone());
         let new_top = member(&revised, "side1");

@@ -181,6 +181,7 @@ impl Side {
             (PilotEnd::Through, HoleEntry::Simple)
         };
         Some(BossWall {
+            draft: Default::default(),
             diameter: &self.diameter,
             clearance: &self.clearance,
             hole: self.drill.then_some(self.bore.as_str()),
