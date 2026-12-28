@@ -195,44 +195,144 @@ impl Surface {
         Ok(())
     }
 
-    fn pass(
+    fn flush(
         &self,
-        faces: &[&Patch],
-        start: Point3,
-        end: Point3,
+        path: &mut Vec<Contact>,
         i: &GenerationInput,
         b: &mut Builder,
     ) -> Result<(), Error> {
-        let length = start.distance_to(end);
-        if length <= 1e-12 {
+        let Some(first) = path.first() else {
             return Ok(());
+        };
+        b.reposition(
+            [first.point.x, first.point.y],
+            i.clearance_height,
+            i.retract_height,
+        );
+        // Both ends receive the chord correction. Shared vertices take the
+        // larger correction, so joining adjacent chords cannot lower either.
+        for (k, c) in path.iter().enumerate() {
+            let mut p = c.point;
+            p.z += c.lift.max(path.get(k + 1).map_or(0., |n| n.lift));
+            let (feed, m) = if p.x == b.pos[0] && p.y == b.pos[1] && p.z < b.pos[2] {
+                (i.plunge_feed, movement::PLUNGE)
+            } else {
+                (i.cutting_feed, movement::CUTTING)
+            };
+            b.feed(p.as_array(), feed, m);
         }
-        let direction = (end - start) * (1. / length);
-        for (a, c) in spans(faces, start, direction, length) {
-            let from = self.height(faces, start + direction * a);
-            let to = self.height(faces, start + direction * c);
-            let mut path = vec![Contact {
-                point: from,
-                lift: 0.,
-            }];
-            self.path(faces, from, to, &mut path, 0)?;
-            b.reposition([from.x, from.y], i.clearance_height, i.retract_height);
-            // Both ends receive the chord correction. Shared vertices take the
-            // larger correction, so joining adjacent chords cannot lower either.
-            for (k, c) in path.iter().enumerate() {
-                let mut p = c.point;
-                p.z += c.lift.max(path.get(k + 1).map_or(0., |n| n.lift));
-                let (feed, m) = if p.x == b.pos[0] && p.y == b.pos[1] && p.z < b.pos[2] {
-                    (i.plunge_feed, movement::PLUNGE)
-                } else {
-                    (i.cutting_feed, movement::CUTTING)
-                };
-                b.feed(p.as_array(), feed, m);
+
+        b.rapid([b.pos[0], b.pos[1], i.clearance_height]);
+        path.clear();
+        if b.tp.moves.len() > 2_000_000 {
+            return Err(Error::InvalidParameter("stepover"));
+        }
+        Ok(())
+    }
+
+    /// Evaluate successive chords of a planar tool-centre path. End a
+    /// cutting run whenever there is a gap in the projected model.
+    fn trace(
+        &self,
+        faces: &[&Patch],
+        points: impl IntoIterator<Item = Point3>,
+        i: &GenerationInput,
+        b: &mut Builder,
+    ) -> Result<(), Error> {
+        let mut path = Vec::<Contact>::new();
+        let mut points = points.into_iter();
+        let Some(mut start) = points.next() else {
+            return Ok(());
+        };
+        for end in points {
+            let length = start.distance_to(end);
+            if length <= 1e-12 {
+                continue;
             }
-            b.rapid([to.x, to.y, i.clearance_height]);
-            if b.tp.moves.len() > 2_000_000 {
-                return Err(Error::InvalidParameter("stepover"));
+            let direction = (end - start) * (1. / length);
+            for (a, c) in spans(faces, start, direction, length) {
+                let from = self.height(
+                    faces,
+                    if a <= 1e-12 {
+                        start
+                    } else {
+                        start + direction * a
+                    },
+                );
+                let to = self.height(
+                    faces,
+                    if c >= length - 1e-12 {
+                        end
+                    } else {
+                        start + direction * c
+                    },
+                );
+                if path.last().is_some_and(|last| last.point != from) {
+                    self.flush(&mut path, i, b)?;
+                }
+                if path.is_empty() {
+                    path.push(Contact {
+                        point: from,
+                        lift: 0.,
+                    });
+                }
+                self.path(faces, from, to, &mut path, 0)?;
             }
+            start = end;
+        }
+        self.flush(&mut path, i, b)
+    }
+
+    fn polar(
+        &self,
+        faces: &[Patch],
+        bounds: BoundingBox3,
+        i: &GenerationInput,
+        b: &mut Builder,
+    ) -> Result<(), Error> {
+        use std::f64::consts::{PI, TAU};
+        let centre = Point3::new(
+            bounds.min.x + bounds.size().x * 0.5,
+            bounds.min.y + bounds.size().y * 0.5,
+            0.,
+        );
+        let r = bounds.size().x.hypot(bounds.size().y) * 0.5;
+        let turns = r / i.stepover;
+        if turns > 30_000. || r <= 0. {
+            return Err(Error::InvalidParameter("stepover"));
+        }
+        let active: Vec<_> = faces.iter().collect();
+        if i.strategy.name == "radial" {
+            // One diameter cuts two opposite rays. Set angular spacing
+            // at the outer extent to bound the largest gap on the surface.
+            let count = (PI * turns).ceil().max(2.) as usize;
+            for k in 0..count {
+                let (sin, cos) = (k as f64 * PI / count as f64).sin_cos();
+                let d = Vector3::new(r * cos, r * sin, 0.);
+                let mut line = [centre - d, centre + d];
+                if k % 2 == 1 {
+                    line.reverse();
+                }
+                self.trace(&active, line, i, b)?;
+            }
+        } else {
+            // Archimedean spiral. For a pitch per radian h, the second
+            // derivative of the XY position has magnitude hypot(r,2h).
+            // The chord interpolation error is at most max|p''| * dt²/8.
+            let h = i.stepover / TAU;
+            let angle = (8. * self.tolerance / r.hypot(2. * h)).sqrt().min(PI / 8.);
+            let total = TAU * (turns + 1.);
+            let count = (total / angle).ceil();
+            if !count.is_finite() || count > 1_000_000. {
+                return Err(Error::InvalidParameter("tolerance"));
+            }
+            let count = count as usize;
+            let path = (0..=count).map(|k| {
+                let t = total * (k as f64 / count as f64);
+                let (sin, cos) = t.sin_cos();
+                centre + Vector3::new(cos, sin, 0.) * (h * t)
+            });
+            self.trace(&active, path, i, b)?;
         }
         Ok(())
     }
@@ -349,24 +449,28 @@ pub(crate) fn parallel(
         i.tool_axis,
         i.spindle_speed,
     );
-    triangles.sort_unstable_by(|a, b| a.bounds.min.y.total_cmp(&b.bounds.min.y));
-    let mut pending = triangles.iter().peekable();
-    let mut active = Vec::<&Patch>::new();
-    for row in 0..=rows {
-        let y = bounds.min.y + bounds.size().y * (row as f64 / rows as f64);
-        active.retain(|t| t.bounds.max.y >= y - cutter.radius);
-        while pending
-            .peek()
-            .is_some_and(|t| t.bounds.min.y <= y + cutter.radius)
-        {
-            active.push(pending.next().expect("peeked"));
+    if matches!(i.strategy.name, "radial" | "spiral") {
+        surface.polar(&triangles, bounds, i, &mut b)?;
+    } else {
+        triangles.sort_unstable_by(|a, b| a.bounds.min.y.total_cmp(&b.bounds.min.y));
+        let mut pending = triangles.iter().peekable();
+        let mut active = Vec::<&Patch>::new();
+        for row in 0..=rows {
+            let y = bounds.min.y + bounds.size().y * (row as f64 / rows as f64);
+            active.retain(|t| t.bounds.max.y >= y - cutter.radius);
+            while pending
+                .peek()
+                .is_some_and(|t| t.bounds.min.y <= y + cutter.radius)
+            {
+                active.push(pending.next().expect("peeked"));
+            }
+            let mut start = Point3::new(bounds.min.x, y, 0.);
+            let mut end = Point3::new(bounds.max.x, y, 0.);
+            if row % 2 == 1 {
+                std::mem::swap(&mut start, &mut end);
+            }
+            surface.trace(&active, [start, end], i, &mut b)?;
         }
-        let mut start = Point3::new(bounds.min.x, y, 0.);
-        let mut end = Point3::new(bounds.max.x, y, 0.);
-        if row % 2 == 1 {
-            std::mem::swap(&mut start, &mut end);
-        }
-        surface.pass(&active, start, end, i, &mut b)?;
     }
     if b.tp.moves.is_empty() {
         return Err(Error::EmptyToolpath);
@@ -377,6 +481,53 @@ pub(crate) fn parallel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn radial_spans_and_spiral_chords_stay_on_the_actual_ramp() {
+        use crate::toolpath::{MoveKind, movement};
+        let plane = Mesh {
+            nodes: vec![
+                Point3::new(1., 0., 0.),
+                Point3::new(5., 0., 2.),
+                Point3::new(1., 4., 0.),
+                Point3::new(5., 4., 2.),
+            ],
+            faces: vec![[0, 1, 2], [1, 3, 2]],
+        };
+        for strategy in ["radial", "spiral"] {
+            let mut input = super::super::tests::input(strategy);
+            input.top_height = 2.;
+            input.retract_height = 3.;
+            input.stepover = 0.4;
+            input.tool_diameter = 0.4;
+            let tp = parallel(&input, std::slice::from_ref(&plane), false, 0.002).unwrap();
+            let mut last = tp.start;
+            let mut diagonal = 0;
+            let mut plunges = 0;
+            for m in &tp.moves {
+                let [x, y, z] = m.target;
+                if m.movement == movement::PLUNGE {
+                    plunges += 1;
+                }
+                if m.kind == MoveKind::Linear {
+                    assert!(
+                        (1. - 1e-8..=5. + 1e-8).contains(&x) && (-1e-8..=4. + 1e-8).contains(&y)
+                    );
+                    assert!(z >= 0.5 * (x - 1.) - 1e-8);
+                    if (x - last[0]).abs() > 1e-5 && (y - last[1]).abs() > 1e-5 {
+                        diagonal += 1;
+                    }
+                }
+                last = m.target;
+            }
+            assert!(diagonal > 10);
+            if strategy == "radial" {
+                assert_eq!(plunges, 23);
+            } else {
+                assert!(plunges < 20);
+            }
+        }
+    }
 
     #[test]
     fn disconnected_parts_are_linked_at_clearance() {

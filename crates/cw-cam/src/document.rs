@@ -1260,7 +1260,7 @@ impl CamDocument {
         let mut defs = operation_parameter_defs();
         if matches!(
             s.name,
-            "parallel" | "contour3d" | "pocket_clearing" | "adaptive"
+            "parallel" | "spiral" | "radial" | "contour3d" | "pocket_clearing" | "adaptive"
         ) {
             defs.push(ParameterDef::length("tolerance", "Tolerance", "0.01"));
         }
@@ -2208,7 +2208,7 @@ impl CamDocument {
             source.to_toolpath().map_err(|e| e.message)
         } else if matches!(
             strategy.name,
-            "parallel" | "contour3d" | "pocket_clearing" | "adaptive"
+            "parallel" | "spiral" | "radial" | "contour3d" | "pocket_clearing" | "adaptive"
         ) {
             self.generation_input(id, strategy, model).and_then(|i| {
                 let setup = self
@@ -2237,7 +2237,7 @@ impl CamDocument {
                         meshes.push(mesh);
                     }
                 }
-                if strategy.name == "parallel" {
+                if matches!(strategy.name, "parallel" | "radial" | "spiral") {
                     crate::toolpath::generate::surface::parallel(&i, &meshes, ball, tolerance)
                 } else {
                     crate::toolpath::generate::waterline::generate(&i, &meshes, tolerance)
@@ -2870,6 +2870,36 @@ mod tests {
     ) -> ObjectId {
         let input = doc.create_operation_input(strategy).unwrap();
         doc.add_operation(container, input, model).unwrap()
+    }
+
+    #[test]
+    fn placed_model_strategies_regenerate_against_the_setup_after_native_reload() {
+        let (mut doc, model, setup) = doc_with_box();
+        let mut ids = vec![];
+        for name in [
+            "contour3d",
+            "pocket_clearing",
+            "adaptive",
+            "spiral",
+            "radial",
+        ] {
+            ids.push(op(&mut doc, setup, name, &model));
+        }
+        let mut doc = CamDocument::from_native(&doc.to_native().unwrap()).unwrap();
+        doc.generate_toolpath(&ids, &model).unwrap();
+        for id in ids {
+            let operation = doc.object(id).unwrap();
+            let path = doc
+                .toolpath(id)
+                .unwrap_or_else(|| panic!("{}: {}", operation.strategy, operation.error));
+            assert!(!path.moves.is_empty() && doc.is_toolpath_valid(id));
+            if matches!(operation.strategy.as_str(), "spiral" | "radial") {
+                assert!(path.moves.iter().all(|m| m.target[2] >= 2. - 1e-8));
+            }
+            doc.set_parameter_expression(id, "tolerance", "0.02 mm")
+                .unwrap();
+            assert!(!doc.is_toolpath_valid(id));
+        }
     }
 
     #[test]
