@@ -387,6 +387,8 @@ impl Application {
                 if let Some(tab) = self.documents.get_mut(id) {
                     tab.recovered = true;
                 }
+                // bound to its design when that is open, as on Open
+                self.bind_open_sources();
                 self.sync_workspace();
                 return Ok(id);
             }
