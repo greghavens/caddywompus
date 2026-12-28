@@ -329,7 +329,7 @@ fn style_dropdown(
 
 /// The key every view command's scale field keeps its recently used values under: the
 /// base, perspective and edit commands share one list.
-const SCALE_MRU: &str = "FusionDrawingViewCommand";
+const SCALE_MRU: &str = "DrawingViewScale";
 
 /// The entry of a scale field that leaves a view of a drawing template at the automatic
 /// scale.
@@ -2064,7 +2064,11 @@ mod tests {
         };
         let (vlo, vhi) = view.extent_mm().unwrap();
         let pic = p.drawing.render_sheet(sheet).unwrap();
-        let visible = pic.layers.iter().find(|l| l.name == layers::VISIBLE).unwrap();
+        let visible = pic
+            .layers
+            .iter()
+            .find(|l| l.name == layers::VISIBLE)
+            .unwrap();
         let mut beyond = 0;
         for prim in &visible.primitives {
             let Primitive::Shape { geometry, .. } = prim else {
