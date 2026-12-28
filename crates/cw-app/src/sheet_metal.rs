@@ -2,7 +2,7 @@
 use crate::{bodies::BodyMeshes, documents::DocId, shell::Shell};
 use cw_design::{
     Design, EntryKey,
-    sheet_metal::{BendMode, ContourSize, HemSize, HemStyle, SheetSide},
+    sheet_metal::{BendMode, ContourSize, CornerTreatment, HemSize, HemStyle, SheetSide},
 };
 use cw_translators::formats::{
     flat_pattern::FlatPatternCurves,
@@ -18,6 +18,8 @@ pub(crate) const FINISH: &str = "FusionSheetMetalExitFlatPatternCmd";
 
 const UNFOLD: &str = "FusionSheetmetalUnfoldCommand";
 const REFOLD: &str = "FusionSheetmetalRefoldCommand";
+const SHEET_FILLET: &str = "FusionSheetMetalFilletCommand";
+const SHEET_CHAMFER: &str = "FusionSheetMetalChamferCommand";
 const FOLD: &str = "SheetMetalFoldCmd";
 const JOG: &str = "FusionSheetMetalJogCommand";
 
@@ -26,6 +28,7 @@ enum Operation {
     Flange,
     Hem(HemStyle),
     Bend(BendMode),
+    Corners(CornerTreatment),
 }
 impl Operation {
     fn command(self) -> &'static str {
@@ -34,6 +37,8 @@ impl Operation {
             Self::Hem(_) => HEM,
             Self::Bend(BendMode::Jog) => JOG,
             Self::Bend(_) => FOLD,
+            Self::Corners(CornerTreatment::Fillet) => SHEET_FILLET,
+            Self::Corners(CornerTreatment::Chamfer) => SHEET_CHAMFER,
         }
     }
 }
@@ -112,6 +117,17 @@ impl Picks {
         } else {
             angle.to_owned()
         };
+        if let Operation::Corners(kind) = fields.operation {
+            if self.edges.is_empty() || !self.faces.is_empty() || !self.profiles.is_empty() {
+                return Err("Select thickness edges on one sheet".into());
+            }
+            let (_, source) = self.sheet(d)?;
+            let edges: Vec<_> = self.edges.iter().map(|&(_, edge)| edge).collect();
+            return d
+                .add_sheet_corners(source, &edges, kind, &distance(&fields.radius))
+                .map(|_| ())
+                .map_err(|e| e.message().to_owned());
+        }
         if let Operation::Bend(mode) = fields.operation {
             let ([(body, face)], [line]) = (self.faces.as_slice(), self.path.as_slice()) else {
                 return Err("Select a stationary face and one sketch line on it".into());
@@ -403,7 +419,16 @@ impl Shell {
     pub(crate) fn run_sheet_command(&mut self, id: &str) -> bool {
         if !matches!(
             id,
-            FLANGE | HEM | FOLD | JOG | FLAT | FINISH | UNFOLD | REFOLD
+            FLANGE
+                | HEM
+                | FOLD
+                | JOG
+                | SHEET_FILLET
+                | SHEET_CHAMFER
+                | FLAT
+                | FINISH
+                | UNFOLD
+                | REFOLD
         ) {
             return false;
         }
@@ -411,7 +436,7 @@ impl Shell {
             return true;
         };
         match id {
-            FLANGE | HEM | FOLD | JOG => {
+            FLANGE | HEM | FOLD | JOG | SHEET_FILLET | SHEET_CHAMFER => {
                 if self.in_flat_pattern() {
                     return true;
                 }
@@ -421,6 +446,8 @@ impl Shell {
                         HEM => Operation::Hem(HemStyle::Flat),
                         FOLD => Operation::Bend(BendMode::Center),
                         JOG => Operation::Bend(BendMode::Jog),
+                        SHEET_FILLET => Operation::Corners(CornerTreatment::Fillet),
+                        SHEET_CHAMFER => Operation::Corners(CornerTreatment::Chamfer),
                         _ => Operation::Flange,
                     },
                     gap: "2 mm".into(),
@@ -503,6 +530,18 @@ impl Shell {
                     .num_columns(2)
                     .spacing([12., 6.])
                     .show(ui, |ui| {
+                        if let Operation::Corners(kind) = fields.operation {
+                            ui.label("Thickness edges");
+                            ui.label(picks.edges.len().to_string());
+                            ui.end_row();
+                            ui.label(match kind {
+                                CornerTreatment::Fillet => "Radius",
+                                CornerTreatment::Chamfer => "Distance",
+                            });
+                            ui.text_edit_singleline(&mut fields.radius);
+                            ui.end_row();
+                            return;
+                        }
                         if let Operation::Bend(mode) = &mut fields.operation {
                             ui.label("Stationary face");
                             ui.label(picks.faces.len().to_string());
@@ -630,6 +669,46 @@ mod tests {
         selection::{EntityRef, Selection},
     };
     use cw_design::geometry::SketchPlane;
+    #[test]
+    fn corner_commands_use_mesh_edge_ids_and_active_length_units() {
+        let mut ui = Shell::new(Application::start(None));
+        let doc = ui.app.documents.active_mut().unwrap();
+        let d = doc.design_mut();
+        let sketch = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        d.add_sketch_two_point_rectangle(sketch, [0., 0.], [10., 6.])
+            .unwrap();
+        d.add_base_flange(sketch, 0, "2 mm", "2 mm", SheetSide::Positive)
+            .unwrap();
+        let plate = ui.body_meshes();
+        let doc = ui.app.documents.active_mut().unwrap();
+        for (points, edge) in plate.edges.iter().zip(&plate.edge_ids) {
+            if points.iter().all(|p| p.y.abs() < 1e-7)
+                && (points[0].z - points.last().unwrap().z).abs() > 0.19
+            {
+                doc.selection.add(Selection::new(
+                    EntityRef::new("Edges", format!("edge:0:{edge}")),
+                    None,
+                ));
+            }
+        }
+        for (id, area) in [
+            (SHEET_FILLET, 1. - std::f64::consts::FRAC_PI_4),
+            (SHEET_CHAMFER, 0.5),
+        ] {
+            assert!(ui.run_sheet_command(id));
+            let mut fields = ui.sheet_dialog.take().unwrap();
+            assert_eq!(fields.operation.command(), id);
+            fields.radius = "10".into();
+            let picks = Picks::capture(&ui);
+            assert_eq!(picks.edges.len(), 2);
+            let d = ui.app.documents.active_mut().unwrap().design_mut();
+            picks.apply(d, &fields, "mm").unwrap();
+            let volume = d.solid_bodies()[0].volume(1e-6).unwrap();
+            assert!((volume - (60. - 2. * area) * 0.2).abs() < 1e-5);
+            d.undo().unwrap();
+        }
+    }
+
     #[test]
     fn develop_selected_bend_in_history_without_entering_the_flat_view() {
         let mut ui = Shell::new(Application::start(None));
