@@ -7,6 +7,7 @@ pub mod bvh;
 pub mod denoise;
 pub mod emitter;
 pub mod env;
+pub(crate) mod ies;
 pub mod integrator;
 pub mod material;
 pub mod prism;

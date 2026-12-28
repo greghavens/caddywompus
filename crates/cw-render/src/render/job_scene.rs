@@ -305,17 +305,26 @@ fn photometric(r: &super::LightRecord, color: V3) -> crate::ApiResult<Light> {
         _ => return Err(crate::ApiError::bad_call("invalid lamp geometry")),
     };
     let [inner, outer] = r.spot_cone.map(|angle| (angle * 0.5).cos());
+    let mut web_angle = 0.;
+    let profile = if p.distribution == 3 {
+        let blob = p
+            .ies
+            .as_ref()
+            .ok_or_else(|| crate::ApiError::bad_call("missing photometric web"))?;
+        let table = super::trace::ies::Web::parse(&blob.data)?;
+        web_angle = table.solid_angle;
+        Some(Pattern::Web(Arc::new(table)))
+    } else {
+        None
+    };
     let angle = match p.distribution {
         0 if matches!(surface, Some(Shape::Disc(_) | Shape::Rectangle(..))) => 2. * PI,
         0 if matches!(surface, Some(Shape::Cylinder(..))) => PI * PI,
         0 => 4. * PI,
         1 => PI,
         2 => PI * (2. - f64::from(inner) - f64::from(outer)),
-        _ => {
-            return Err(crate::ApiError::not_implemented(
-                "photometric web distribution",
-            ));
-        }
+        3 => web_angle,
+        _ => return Err(crate::ApiError::bad_call("invalid light distribution")),
     };
     let candela = match Unit::from_value(p.intensity_unit) {
         Some(Unit::Candela) => p.intensity,
@@ -332,7 +341,8 @@ fn photometric(r: &super::LightRecord, color: V3) -> crate::ApiResult<Light> {
     let intensity = color * V3::new(p.filter.r, p.filter.g, p.filter.b) * scale;
     let position = v3(r.position);
     let direction = v3v(r.direction).normalize();
-    if let Some(shape) = surface {
+    if surface.is_some() || profile.is_some() {
+        let shape = surface.unwrap_or(Shape::Point);
         let normal = if direction == V3::ZERO {
             V3::new(0., 0., -1.)
         } else {
@@ -342,6 +352,7 @@ fn photometric(r: &super::LightRecord, color: V3) -> crate::ApiResult<Light> {
         let pattern = match p.distribution {
             1 => Pattern::Diffuse,
             2 => Pattern::Cone(inner, outer),
+            3 => profile.ok_or_else(|| crate::ApiError::bad_call("invalid distribution"))?,
             _ => Pattern::Uniform,
         };
         return Ok(Light::Extended(Emitter {
@@ -376,7 +387,7 @@ fn photometric(r: &super::LightRecord, color: V3) -> crate::ApiResult<Light> {
 /// The active point, spot and distant lights in a design's scene.
 ///
 /// # Errors
-/// Invalid light records and unsupported web distributions.
+/// Invalid lamp parameters or missing or malformed photometry.
 pub fn scene_lights(lights: &super::Lights) -> crate::ApiResult<Vec<Light>> {
     use crate::enums::LightType;
     if !lights.is_light_bulb_on() {
@@ -435,15 +446,37 @@ mod tests {
         ] {
             lights.set_intensity_unit(id, unit).unwrap();
             lights.set_intensity(id, value).unwrap();
-            let l = scene_lights(&lights).unwrap()[0];
+            let l = &scene_lights(&lights).unwrap()[0];
             let (_, _, energy) = l.sample(V3::new(0., 0., 100.)).unwrap();
             assert!((energy.x - 15.).abs() < 1e-5);
         }
         lights.set_distribution(id, 1).unwrap();
-        let l = scene_lights(&lights).unwrap()[0];
+        let l = &scene_lights(&lights).unwrap()[0];
         assert!(l.sample(V3::new(0., 0., -100.)).is_none());
         let (_, _, energy) = l.sample(V3::new(80., 0., 60.)).unwrap();
         assert!((energy.x - 36.).abs() < 1e-4);
+    }
+
+    #[test]
+    fn embedded_ies_distributes_flux_in_the_lamp_frame() {
+        use crate::enums::{PhotometricColorMode, PhotometricIntensityUnit as Unit};
+        let mut lights = Lights::new(true);
+        let key = lights
+            .add_photometric_light(Point3::ORIGIN, Vector3::X)
+            .unwrap();
+        lights
+            .set_color_mode(key, PhotometricColorMode::Rgb)
+            .unwrap();
+        lights.set_intensity_unit(key, Unit::Lumen).unwrap();
+        lights.set_intensity(key, 20. * PI).unwrap();
+        let profile = "IESNA:LM-63-2002\nTILT=NONE\n1 200 1 2 1 1 2 0 0 0\n1 1 6\n0 90 0 30 30";
+        lights.set_ies_profile_data(key, Some(profile)).unwrap();
+        let l = &scene_lights(&lights).unwrap()[0];
+        let (_, _, e) = l.sample(V3::new(100., 0., 0.)).unwrap();
+        assert!((e.x - 10.).abs() < 1e-5);
+        assert!(l.sample(V3::new(-100., 0., 0.)).is_none());
+        lights.set_ies_profile_data(key, Some("invalid")).unwrap();
+        assert!(scene_lights(&lights).is_err());
     }
 
     #[test]
@@ -465,7 +498,7 @@ mod tests {
         let mut rng = Rng::new(1, 4);
         for shape in 1..=5 {
             lamps.set_shape(key, shape).unwrap();
-            let Light::Extended(source) = scene_lights(&lamps).unwrap()[0] else {
+            let Light::Extended(source) = &scene_lights(&lamps).unwrap()[0] else {
                 panic!()
             };
             let dir = if shape == 5 {

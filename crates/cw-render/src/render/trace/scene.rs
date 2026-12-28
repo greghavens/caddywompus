@@ -309,7 +309,7 @@ pub enum Background {
 }
 
 /// A light source (radiometric, in the renderer's radiance units).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Light {
     /// Finite length or area source.
     Extended(super::emitter::Emitter),
@@ -363,7 +363,9 @@ pub(super) fn spot_weight(c: f32, cos_inner: f32, cos_outer: f32) -> f32 {
 }
 impl Light {
     pub(super) fn direct_sample(&self, p: V3, rng: &mut super::rng::Rng) -> Option<(V3, f32, V3)> {
-        if let Self::Extended(lamp) = self {
+        if let Self::Extended(lamp) = self
+            && lamp.shape != super::emitter::Shape::Point
+        {
             lamp.sample(p, rng.next_2d())
         } else {
             self.sample(p)
@@ -375,7 +377,7 @@ impl Light {
     #[must_use]
     pub fn sample(&self, p: V3) -> Option<(V3, f32, V3)> {
         match *self {
-            Self::Extended(lamp) => lamp.sample(p, (0.5, 0.5)),
+            Self::Extended(ref lamp) => lamp.sample(p, (0.5, 0.5)),
             Self::Point {
                 position,
                 intensity,

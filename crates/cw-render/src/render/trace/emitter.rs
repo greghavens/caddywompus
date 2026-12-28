@@ -9,20 +9,22 @@ use std::f32::consts::{PI, TAU};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Shape {
+    Point,
     Line(f32),
     Disc(f32),
     Rectangle(f32, f32),
     Sphere(f32),
     Cylinder(f32, f32),
 }
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Pattern {
     Uniform,
     Diffuse,
     Cone(f32, f32),
+    Web(std::sync::Arc<super::ies::Web>),
 }
 /// A finite photometric source, positioned in world space.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Emitter {
     pub(crate) origin: V3,
     pub(crate) frame: Frame,
@@ -36,6 +38,7 @@ impl Emitter {
         let (sn, cs) = (u * TAU).sin_cos();
         let in_plane = |r: f32| V3::new(cs * r, sn * r, 0.);
         let sample = match self.shape {
+            Shape::Point => V3::ZERO,
             Shape::Line(length) => V3::new(0., (v - 0.5) * length, 0.),
             Shape::Disc(radius) => in_plane(v.sqrt() * radius),
             Shape::Rectangle(w, h) => V3::new((u - 0.5) * w, (v - 0.5) * h, 0.),
@@ -56,6 +59,7 @@ impl Emitter {
     fn weight(&self, point: V3, emitted: V3) -> f32 {
         let cos = self.frame.n.dot(emitted);
         let angular = match self.pattern {
+            Pattern::Web(ref profile) => profile.lookup(self.frame.to_local(emitted)),
             Pattern::Uniform => 1.,
             Pattern::Diffuse => cos.max(0.),
             Pattern::Cone(inside, outside) => super::scene::spot_weight(cos, inside, outside),
@@ -124,7 +128,7 @@ impl Emitter {
                 }
                 (t, area)
             }
-            Shape::Line(_) => return None,
+            Shape::Point | Shape::Line(_) => return None,
         };
         if !(t > 0. && t.is_finite() && area > 0.) {
             return None;
