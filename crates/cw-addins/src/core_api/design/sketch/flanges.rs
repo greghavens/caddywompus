@@ -1268,9 +1268,9 @@ mod tests {
         );
         let seed = add(base);
         assert_eq!(get(&seed, "definitionType").as_int(), 2);
-        let def = member(&seed, "definition");
-        assert_eq!(get(&def, "orientation").as_int(), 0);
-        assert!(handle(section).same(&member(&def, "profiles")));
+        let base_def = member(&seed, "definition");
+        assert_eq!(get(&base_def, "orientation").as_int(), 0);
+        assert!(handle(section).same(&member(&base_def, "profiles")));
         let body = handle(call(&member(&seed, "bodies"), "item", &[ApiValue::Int(0)]));
         let index = {
             let mut guard = doc.lock().unwrap();
@@ -1352,7 +1352,11 @@ mod tests {
         drop(state);
         assert!(!details.object().is_valid());
         assert_eq!(get(&list, "count").as_int(), 2);
-        let new_input = call(&list, "createBaseFlangeInput", &[get(&def, "profiles")]);
+        let new_input = call(
+            &list,
+            "createBaseFlangeInput",
+            &[get(&base_def, "profiles")],
+        );
         schema
             .set(&handle(new_input.clone()), "operation", ApiValue::Int(4))
             .unwrap();
@@ -1372,7 +1376,7 @@ mod tests {
         model.undo().unwrap();
         drop(state);
         assert!(!view.object().is_valid());
-        assert!(def.object().is_valid());
+        assert!(base_def.object().is_valid());
         clear_session();
     }
 }
