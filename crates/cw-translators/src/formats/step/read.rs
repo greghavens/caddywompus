@@ -3779,7 +3779,7 @@ ENDSEC;END-ISO-10303-21;";
                     let sample = surface.point_at(q).unwrap();
                     assert!((sample.x.hypot(sample.y) - 2.).abs() < 1e-9);
                     assert!(
-                        (sample.z - (-2. + 6. * t)).abs() < 1e-8,
+                        (sample.z - (-2. + 6. * if rev { t } else { u })).abs() < 1e-8,
                         "sweep {rev} at {q:?}: {sample:?}"
                     );
                     let n = surface.normal_at_parameter(q).unwrap();
