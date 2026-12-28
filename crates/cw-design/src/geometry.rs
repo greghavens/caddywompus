@@ -1261,6 +1261,17 @@ pub enum FeatureGeometry {
         /// Bend position, reference faces and direction.
         placement: crate::sheet_metal::WallPlacement,
     },
+    /// Boss with a restricted search for mating walls.
+    SelectedBoss {
+        /// Parting sketch.
+        sketch: u64,
+        /// Live sketch points.
+        points: Vec<usize>,
+        /// Swap the fastener and receiver sides.
+        reverse: bool,
+        /// Eligible component-local stock slots, in selection order.
+        bodies: Vec<usize>,
+    },
 }
 
 impl FeatureGeometry {
@@ -1303,6 +1314,7 @@ impl FeatureGeometry {
             | Self::ScaleAtPoint { sketch, .. }
             | Self::SnapFit { sketch, .. }
             | Self::Boss { sketch, .. }
+            | Self::SelectedBoss { sketch, .. }
             | Self::SketchHoles { sketch, .. } => [*sketch].into_iter().collect(),
             Self::Revolve { sketch, line, .. } => {
                 std::iter::once(*sketch).chain(line.map(|q| q.0)).collect()
@@ -1876,6 +1888,8 @@ pub(crate) enum BodyChange {
     Insert(usize),
     Remove(usize),
     Modify(usize),
+    /// Body slot, side and index into the input sketch point list.
+    BossPoint(usize, bool, usize),
 }
 
 pub(crate) type BodyChanges = std::collections::BTreeMap<u64, Vec<BodyChange>>;
@@ -2047,12 +2061,38 @@ pub(crate) fn build_bodies<'a>(
                 sketch,
                 points,
                 reverse,
+            }
+            | FeatureGeometry::SelectedBoss {
+                sketch,
+                points,
+                reverse,
+                ..
             } => {
-                if let Some(positions) = drill_inputs(f.index, *sketch, points)
-                    && let Some(ids) =
-                        crate::plastics::bosses(&positions, *reverse, &f.parameters, &mut bodies)
+                let candidates = match f.geometry {
+                    FeatureGeometry::SelectedBoss { bodies, .. } => Some(bodies.as_slice()),
+                    _ => None,
+                };
+                if let Some(locations) = drill_inputs(f.index, *sketch, points)
+                    && let Some(parts) = crate::plastics::bosses(
+                        &locations,
+                        *reverse,
+                        &f.parameters,
+                        &mut bodies,
+                        candidates,
+                    )
                 {
-                    changes.extend(ids.into_iter().map(BodyChange::Modify));
+                    let mut touched = std::collections::BTreeSet::new();
+                    for part in parts {
+                        touched.insert(part.participant);
+                        for index in part.positions {
+                            changes.push(BodyChange::BossPoint(
+                                part.participant,
+                                part.is_geometry_opposite,
+                                index,
+                            ));
+                        }
+                    }
+                    changes.extend(touched.into_iter().map(BodyChange::Modify));
                 }
             }
             FeatureGeometry::SnapFit {

@@ -268,6 +268,7 @@ impl Design {
                 }
                 FeatureGeometry::SnapFit { sketch, points, .. }
                 | FeatureGeometry::Boss { sketch, points, .. }
+                | FeatureGeometry::SelectedBoss { sketch, points, .. }
                 | FeatureGeometry::SketchHoles { sketch, points, .. } => {
                     if let Some(data) = state.drill_locations(*sketch, points) {
                         layer.drills.insert(index, data);

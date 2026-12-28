@@ -904,7 +904,7 @@ impl State {
                                     touched.insert((out[pos].source, out[pos].ordinal));
                                 }
                             }
-                            BodyChange::Modify(_) => {}
+                            BodyChange::Modify(_) | BodyChange::BossPoint(..) => {}
                         }
                     }
                     continue;

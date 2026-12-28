@@ -1906,7 +1906,7 @@ impl Design {
                 return Ok(vec![get(&body)?]);
             }
             match self.state.feature_geometry.get(&id) {
-                Some(FeatureGeometry::Boss { .. }) => {
+                Some(FeatureGeometry::Boss { .. } | FeatureGeometry::SelectedBoss { .. }) => {
                     let modified = self.state.modified_bodies(id);
                     Ok(keys
                         .into_iter()
