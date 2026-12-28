@@ -3772,14 +3772,16 @@ ENDSEC;END-ISO-10303-21;";
         for (surface, rev) in [(spun, true), (&straight, false)] {
             for t in [0., 0.25, 0.5, 0.75, 1.] {
                 for u in [0.1, 0.5, 0.95] {
-                    let q = if rev {
-                        Point2::new(u, t)
-                    } else {
-                        Point2::new(t, u)
-                    };
+                    let ur = surface.u_range();
+                    let vr = surface.v_range();
+                    let (a, b) = if rev { (u, t) } else { (t, u) };
+                    let q = Point2::new(ur.start + ur.length() * a, vr.start + vr.length() * b);
                     let sample = surface.point_at(q).unwrap();
                     assert!((sample.x.hypot(sample.y) - 2.).abs() < 1e-9);
-                    assert!((sample.z - (-2. + 6. * t)).abs() < 1e-8);
+                    assert!(
+                        (sample.z - (-2. + 6. * t)).abs() < 1e-8,
+                        "sweep {rev} at {q:?}: {sample:?}"
+                    );
                     let n = surface.normal_at_parameter(q).unwrap();
                     assert!(n.x * sample.x + n.y * sample.y > 1.999);
                 }
