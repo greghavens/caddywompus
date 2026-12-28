@@ -11,6 +11,7 @@ const EDGE: &str = "cw::fusion::BRepEdge";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Part {
     Faces,
+    SideFaces,
     Edges(Option<u32>),
     Face(u32),
     Edge(u32),
@@ -21,7 +22,7 @@ use Part as P;
 impl ApiObject for Member {
     fn object_type(&self) -> String {
         match self.1 {
-            P::Faces => FACES,
+            P::Faces | P::SideFaces => FACES,
             P::Edges(_) => EDGES,
             P::Face(_) => FACE,
             P::Edge(_) => EDGE,
@@ -38,7 +39,7 @@ impl ApiObject for Member {
         self.0.object().is_valid()
             && inspect(&self.0, |b| {
                 Ok(match self.1 {
-                    P::Faces | P::Edges(None) => true,
+                    P::Faces | P::SideFaces | P::Edges(None) => true,
                     P::Face(i) | P::Edges(Some(i)) => b.faces().iter().any(|f| f.index() == i),
                     P::Edge(i) => b.edges().iter().any(|e| e.index() == i),
                 })
@@ -66,7 +67,7 @@ pub(in crate::core_api::design) fn object(owner: &ObjRef, face: bool, index: u32
 }
 fn contents(b: &BRepBody, part: Part) -> BindingResult<Vec<Part>> {
     match part {
-        P::Faces => Ok(b
+        P::Faces | P::SideFaces => Ok(b
             .faces()
             .into_iter()
             .map(|id| P::Face(id.index()))
@@ -93,8 +94,21 @@ fn contents(b: &BRepBody, part: Part) -> BindingResult<Vec<Part>> {
     }
 }
 
+pub(in crate::core_api::design) fn side_faces(body: &ObjRef) -> ApiValue {
+    child(body, P::SideFaces)
+}
+
 fn list(o: &ObjRef) -> BindingResult<Vec<Part>> {
     let m = member(o)?;
+    if matches!(m.1, P::SideFaces) {
+        let view = downcast::<super::super::sheet::SheetView>(&m.0, "flat body")?;
+        return Ok(view
+            .pattern()?
+            .side_faces()
+            .into_iter()
+            .map(|f| P::Face(f.index()))
+            .collect());
+    }
     inspect(&m.0, |b| contents(b, m.1))
 }
 

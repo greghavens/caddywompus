@@ -14,6 +14,8 @@ use cw_features::{
     extrude::{ProfileGeometry, ProfileShape},
 };
 use cw_math::{Point3, Vector3};
+/// Developed geometry, including bend and extent lines.
+pub use cw_sheetmetal::flatpattern::FlatPattern;
 use cw_sheetmetal::{
     body::SheetBody,
     corner::CornerClosureFeatures,
@@ -22,7 +24,7 @@ use cw_sheetmetal::{
     enums::{BendPositionTypes, FlangeOrientations},
     fillet_chamfer::{SheetMetalChamferFeatures, SheetMetalFilletFeatures},
     flanges::{FlangeFeatureInput, FlangeFeatures},
-    flatpattern::{ComponentFlatPattern, FlatPattern},
+    flatpattern::ComponentFlatPattern,
     fold::{FoldFeatures, FoldSketchLine},
     hem::HemFeatures,
     jog::Jog,
@@ -1551,6 +1553,22 @@ impl Design {
         })
     }
 
+    /// Identity of the current pattern, stable across dimension edits and
+    /// different after deletion and creation of a replacement.
+    ///
+    /// # Errors
+    /// The component is missing or belongs to another document.
+    pub fn flat_pattern_serial(&self, component: ComponentKey) -> DesignResult<Option<u64>> {
+        api(|| {
+            Ok(self
+                .state
+                .assets
+                .patterns
+                .get(&self.component_index(component)?)
+                .map(|s| s.serial))
+        })
+    }
+
     /// Resolve the saved panel and anchor of a component's flat pattern.
     ///
     /// # Errors
@@ -1627,6 +1645,7 @@ impl Design {
                 .folded_part(self.entry_index(source)?, Some(body))?
                 .unfold(stationary)?;
             let stored = SheetPattern {
+                serial: self.state_revision(),
                 source: body.source(),
                 ordinal: body.ordinal(),
                 anchor: stationary,

@@ -3,6 +3,7 @@ mod attributes;
 mod brep;
 mod cam;
 mod occurrences;
+mod sheet;
 pub(in crate::core_api) mod sketch;
 use super::*;
 use cw_design::{
@@ -230,6 +231,9 @@ fn name(d: &Design, t: Target) -> DesignResult<String> {
     }
 }
 fn get_name(o: &ObjRef) -> BindingResult<ApiValue> {
+    if let Some(view) = o.downcast::<sheet::SheetView>() {
+        return view.name();
+    }
     with(o, |d, t| name(d, t).map(ApiValue::Str))
 }
 fn writable_name() -> MemberDef {
@@ -468,6 +472,9 @@ pub(super) fn classes() -> Vec<ClassDef> {
             vec![
                 prop("name", "str", get_name),
                 prop("isVisible", "bool", |o| {
+                    if let Some(view) = o.downcast::<sheet::SheetView>() {
+                        return Ok(ApiValue::Bool(view.is_valid()));
+                    }
                     with(o, |d, t| {
                         let T::Body(k) = t else { unreachable!() };
                         d.body_is_visible(k).map(ApiValue::Bool)
@@ -478,6 +485,7 @@ pub(super) fn classes() -> Vec<ClassDef> {
     ];
     sketch::install(&mut classes);
     brep::install(&mut classes);
+    sheet::install(&mut classes);
     occurrences::install(&mut classes);
     attributes::install(&mut classes);
     cam::install(&mut classes);

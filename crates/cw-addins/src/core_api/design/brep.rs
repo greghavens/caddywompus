@@ -59,6 +59,9 @@ pub(super) fn inspect<R>(
                 .map_err(|_| BindingError::Runtime("body is being modified".into()))?;
         return f(&borrowed);
     }
+    if let Some(view) = o.downcast::<super::sheet::SheetView>() {
+        return view.inspect(f);
+    }
     let (bodies, index) = with(o, |d, t| {
         let T::Body(key) = t else {
             return Err(cw_design::DesignError::bad_call("expected a solid body"));

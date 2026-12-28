@@ -36,6 +36,7 @@ pub enum AppearanceOwner {
 /// part coordinates, independent of the evaluated position in the solids list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SheetPattern {
+    pub(crate) serial: u64,
     pub(crate) source: u64,
     pub(crate) ordinal: u32,
     pub(crate) anchor: Option<usize>,
