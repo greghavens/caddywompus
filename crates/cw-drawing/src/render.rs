@@ -594,17 +594,11 @@ impl Drawing {
             .dimensions
             .iter()
             .flat_map(|d| {
-                let shapes = crate::dimension::dimension_shapes(self, d, &style, p);
-                match self.view(d.view) {
-                    Ok(v) if !v.breaks.is_empty() => {
-                        let breaks = v.break_mapper();
-                        shapes
-                            .iter()
-                            .map(|x| x.mapped(&|q| breaks.map(q)))
-                            .collect()
-                    }
-                    _ => shapes,
-                }
+                let breaks = self
+                    .view(d.view)
+                    .map(crate::view::View::break_mapper)
+                    .unwrap_or_default();
+                crate::dimension::dimension_shapes(self, d, &style, p, &breaks)
             })
             .collect();
         if !out.is_empty() {
