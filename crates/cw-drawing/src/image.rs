@@ -176,6 +176,7 @@ impl Drawing {
                 u: i.u,
                 v: i.v,
                 name: i.file_name.clone(),
+                generated: false,
             })
             .collect();
         if !out.is_empty() {
