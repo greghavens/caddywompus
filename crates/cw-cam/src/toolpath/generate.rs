@@ -963,7 +963,7 @@ mod tests {
                     let dz = m.target[2] - prev[2];
                     if dz.abs() > 1e-10 {
                         assert_eq!(name == "thread", dz > 0.);
-                        assert_eq!(&center[..2], &[3., 2.]);
+                        assert!((center[0] - 3.).hypot(center[1] - 2.) < 1e-10);
                         assert!(!clockwise);
                         let arc = super::super::move_length(prev, m);
                         let revolutions =

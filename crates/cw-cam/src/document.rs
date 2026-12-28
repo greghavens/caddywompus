@@ -2759,6 +2759,62 @@ mod tests {
     }
 
     #[test]
+    fn thread_tool_pitch_controls_axial_travel_per_turn() {
+        use crate::model::{EntityKind, ModelEntity};
+        use crate::toolpath::MoveKind;
+        let (mut doc, mut model, setup) = doc_with_box();
+        let edge = EntityRef::new(EntityKind::BRepEdge, "wall");
+        let curve = (0..16)
+            .map(|n| {
+                let a = std::f64::consts::TAU * f64::from(n) / 16.;
+                Point3::new(3. + a.cos(), 2. + a.sin(), 2.)
+            })
+            .collect();
+        model.insert(
+            edge.clone(),
+            ModelEntity {
+                curve,
+                ..ModelEntity::default()
+            },
+        );
+        let mut input = doc.create_operation_input("thread").unwrap();
+        let GeometryValue::Contours(c) = input.parameters.geometry_mut("contours").unwrap() else {
+            panic!()
+        };
+        c.create_new_chain_selection()
+            .set_input_geometry(vec![edge])
+            .unwrap();
+        let id = doc.add_operation(setup, input, &model).unwrap();
+        let mut mill = Tool::new("thread-mill", ToolType::ThreadMill);
+        mill.geometry.cutter_diameter = 0.8;
+        mill.geometry.thread_pitch = 0.125;
+        doc.set_tool(id, mill).unwrap();
+        for pitch in [0.125, 0.25] {
+            if pitch == 0.25 {
+                doc.set_parameter_expression(id, "threadPitch", "2.5 mm")
+                    .unwrap();
+                assert!(!doc.is_toolpath_valid(id));
+            }
+            doc.generate_toolpath(&[id], &model).unwrap();
+            let tp = doc.toolpath(id).unwrap();
+            let mut from = tp.start;
+            let mut depth = 0.;
+            for m in &tp.moves {
+                if let MoveKind::Arc { center, .. } = m.kind {
+                    let dz = m.target[2] - from[2];
+                    let length = crate::toolpath::move_length(from, m);
+                    let turns = (length * length - dz * dz).sqrt() / (std::f64::consts::TAU * 0.6);
+                    assert!((dz - turns * pitch).abs() < 1e-10);
+                    assert!((center[0] - 3.).abs() < 1e-10);
+                    depth += dz;
+                }
+                from = m.target;
+            }
+            assert!((depth - 2.6).abs() < 1e-9);
+        }
+    }
+
+    #[test]
     fn facing_targets_model_top_and_links_each_level() {
         use crate::params::ParameterValue;
         use crate::toolpath::{MoveKind, movement};
