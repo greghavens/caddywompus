@@ -570,6 +570,48 @@ mod tests {
         ("pads".into(), lib.clone())
     }
     #[test]
+    fn placed_gate_connections_become_board_contacts_and_duplicate_pins_are_refused() {
+        let mut doc = Product::new(DrawingKind::Schematic);
+        let mut bar = Browser {
+            external: Some(sample()),
+            net: "OUT".into(),
+            ..Default::default()
+        };
+        for (part, at) in [("P1", (5.08, 10.16)), ("P2", (25.4, 10.16))] {
+            bar.refresh(&doc.file, 0, doc.revision);
+            part.clone_into(&mut bar.reference);
+            doc.edit("Place", |f| bar.place(f, 0, at)).unwrap();
+            bar.refresh(&doc.file, 0, doc.revision);
+            doc.edit("Join", |f| bar.connect(f, 0, at, 0.1)).unwrap();
+        }
+        let projected = doc.file.new_board_from_schematic().unwrap();
+        let pads = anchors(&projected, 0).unwrap();
+        assert_eq!(pads.len(), 2);
+        assert_ne!(pads[0].position, pads[1].position);
+        let wire = projected
+            .board()
+            .unwrap()
+            .path(&["signals", "signal"])
+            .unwrap();
+        assert_eq!(wire.attr("name"), Some("OUT"));
+        assert_eq!(wire.children_named("contactref").count(), 2);
+        assert!(
+            wire.children_named("contactref")
+                .all(|pin| pin.attr("pad") == Some("1"))
+        );
+        let root = doc
+            .file
+            .drawing_mut()
+            .unwrap()
+            .path_mut(&["schematic", "sheets", "sheet", "nets"])
+            .unwrap();
+        let mut copy = root.child("net").unwrap().clone();
+        copy.set_attr("name", "GND");
+        append(root, copy);
+        assert!(doc.file.new_board_from_schematic().is_err());
+    }
+
+    #[test]
     fn placed_contacts_drive_real_routing_and_undo() {
         let mut product = Product::new(DrawingKind::Board);
         let mut bar = Browser {

@@ -460,9 +460,22 @@ impl Shell {
                     let answer = self.app.open(&file);
                     self.report_result(label, answer);
                 } else {
-                    self.app
-                        .documents
-                        .add_electronics(Product::new(kind), &base);
+                    let mut tab = Product::new(kind);
+                    if kind == DrawingKind::Board
+                        && let Some(source) = doc
+                            .electronics
+                            .as_ref()
+                            .filter(|e| e.kind == DrawingKind::Schematic)
+                    {
+                        match source.file.new_board_from_schematic() {
+                            Ok(f) => tab.file = f,
+                            Err(e) => {
+                                self.status = e.to_string();
+                                return true;
+                            }
+                        }
+                    }
+                    self.app.documents.add_electronics(tab, &base);
                 }
             } else {
                 self.app

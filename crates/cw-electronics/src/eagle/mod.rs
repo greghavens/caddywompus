@@ -15,6 +15,7 @@ mod pages;
 pub mod pdf;
 pub mod route;
 pub use pages::Page;
+mod layout;
 pub mod plot;
 pub mod xml;
 
