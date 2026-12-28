@@ -4080,7 +4080,9 @@ HEADER;FILE_DESCRIPTION((''),'2;1');FILE_NAME('','',(''),(''),'','','');FILE_SCH
 #1=COORDINATES_LIST('',3,((0.,0.,0.),(1.,0.,0.),(0.,1.,0.)));
 #2=TRIANGULATED_SURFACE_SET('',#1,3,$,(),((1,2,3)));
 #3=TESSELLATED_CURVE_SET('edge',#1,((1,2)));
-#4=TESSELLATED_GEOMETRIC_SET('patch',(#3,#2));
+#4=TESSELLATED_GEOMETRIC_SET('patch',(#3,#2,#5));
+#5=TESSELLATED_WIRE('',(#6),$);
+#6=TESSELLATED_EDGE('',#1,$,(1,2));
 ENDSEC;END-ISO-10303-21;";
         let mut events = EventManager::default();
         let u = read(bytes, "Mixed", &mut events).unwrap();
@@ -4089,11 +4091,18 @@ ENDSEC;END-ISO-10303-21;";
             let node = u.node(occurrence.node);
             if let AtfData::PolygonMesh(mesh) = &node.data {
                 assert_eq!(node.name, "patch");
+                assert!(mesh.normals.is_empty());
                 assert_eq!(mesh.triangles, [[0, 1, 2]]);
                 count += 1;
             }
         }
         assert_eq!(count, 1);
+        assert!(
+            events
+                .events()
+                .iter()
+                .any(|e| e.severity == Severity::Warning && e.message.contains("TESSELLATED_WIRE"))
+        );
         assert!(
             events
                 .events()
@@ -4109,7 +4118,7 @@ ENDSEC;END-ISO-10303-21;";
         let bytes=br"ISO-10303-21;
 HEADER;FILE_DESCRIPTION((''),'2;1');FILE_NAME('','',(''),(''),'','','');FILE_SCHEMA(('AP242'));ENDSEC;DATA;
 #1=COORDINATES_LIST('',4,((0.,0.,0.),(1.,0.,0.),(0.,1.,0.),(0.,0.,1.)));
-#2=TRIANGULATED_FACE('elbow',#1,6,((0.,0.,1.),(0.,0.,1.),(0.,0.,1.),(0.,1.,0.),(0.,1.,0.),(0.,1.,0.)),$,(1,2,3,1,4,2),((1,2,3),(4,5,6)));
+#2=TRIANGULATED_FACE('elbow',#1,6,((0.,0.,1.),(0.,0.,1.),(0.,0.,1.),(0.,1.,0.),(0.,1.,0.),(1.,0.,0.)),$,(1,2,3,1,4,2),((1,2,3),(4,5,6)));
 #3=COMPLEX_TRIANGULATED_FACE('',#1,4,((0.,0.,1.)),$,(),((1,2,3,4)),((1,3,4)));
 #4=TESSELLATED_SHELL('pair',(#2,#6,#3),$);
 #5=TESSELLATED_SOLID('part',(#4,#7),$);
@@ -4144,9 +4153,16 @@ ENDSEC;END-ISO-10303-21;";
         assert_eq!(m.normals.len(), m.positions.len());
         assert_eq!(m.normals[0], Vector3::new(0., 0., 1.));
         assert_eq!(m.normals[3], Vector3::new(0., 1., 0.));
-        // Broken optional shading data must not lose the adjoining face
+        assert_ne!(m.normals[5], m.computed_normals()[5]);
+        // Missing or broken shading data must not lose the adjoining face
         // or change the shared point/normal index map.
-        for table in ["((0.,0.,0.))", "((0.,0.,1.),(0.,1.,0.))", "((0.,1.))"] {
+        for table in [
+            "$",
+            "()",
+            "((0.,0.,0.))",
+            "((0.,0.,1.),(0.,1.,0.))",
+            "((0.,1.))",
+        ] {
             let broken =
                 String::from_utf8_lossy(bytes).replace("4,((0.,0.,1.)),$", &format!("4,{table},$"));
             let mut log = EventManager::default();
@@ -4175,9 +4191,12 @@ ENDSEC;END-ISO-10303-21;";
             .unwrap();
             assert_eq!(reordered.normals.len(), reordered.positions.len());
             assert_eq!(&reordered.normals[4..], &m.normals[..6]);
-            assert!(log.events().iter().any(|e| e.severity == Severity::Warning
-                && e.message.contains("#3")
-                && e.message.contains("normal")));
+            assert_eq!(
+                log.events().iter().any(|e| e.severity == Severity::Warning
+                    && e.message.contains("#3")
+                    && e.message.contains("normal")),
+                !matches!(table, "$" | "()")
+            );
         }
         let exchange = super::super::p21::parse(bytes).unwrap();
         let rd = Reader {
