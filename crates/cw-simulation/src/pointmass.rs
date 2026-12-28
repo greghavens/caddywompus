@@ -112,7 +112,7 @@ fn properties(bodies: &[EntityRef], registry: &EntityRegistry) -> (f64, Vector3)
             return (0., Vector3::ZERO);
         }
         mass += kg;
-        moment = moment + (props.centroid - Point3::ORIGIN) * kg;
+        moment += (props.centroid - Point3::ORIGIN) * kg;
     }
     if valid_mass(mass) {
         (mass, moment * (1. / mass))
@@ -438,6 +438,9 @@ impl PointMass {
         self.entities.extend(attachments);
         self.bodies = bodies;
         self.computed = (0., Vector3::ZERO);
+        if !self.is_mass_overridden {
+            self.mass = 0.;
+        }
         Ok(true)
     }
 
@@ -793,6 +796,19 @@ impl PointMasses {
                 "the input's class is unknown; only automatic and manual point masses are supported",
             )),
         }
+    }
+
+    /// Geometry-backed request with a mass estimate from the active document.
+    #[must_use]
+    pub fn automatic_input(
+        &self,
+        bodies: Vec<EntityRef>,
+        entities: Vec<EntityRef>,
+        registry: &EntityRegistry,
+    ) -> Option<PointMassInput> {
+        let mut input = self.create_automatic_point_mass_input(bodies, entities)?;
+        input.measure(registry);
+        Some(input)
     }
 
     /// The entity-list rule shared by both kinds: every entity must resolve in

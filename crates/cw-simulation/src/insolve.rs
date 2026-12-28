@@ -2640,6 +2640,59 @@ mod tests {
     }
 
     #[test]
+    fn automatic_mass_replaces_only_the_source_and_couples_at_its_center() {
+        use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
+        use cw_math::{Point3, Vector3};
+        let mut sims = Simulations::new();
+        let (base, faces) = add_box(&mut sims, [0.; 3], [1.; 3]);
+        let bounds = OrientedBoundingBox3D::create(
+            Point3::new(3., 0.5, 0.5),
+            Vector3::X,
+            Vector3::Y,
+            1.,
+            1.,
+            1.,
+        )
+        .unwrap();
+        let body = TemporaryBRepManager::get().create_box(&bounds).unwrap();
+        let source = sims.registry_mut().add_brep_body(0, body).body;
+        assert!(sims.registry_mut().set_design_material(source, steel()));
+        let pos = static_study(&mut sims);
+        let id = sims.study_at(pos).id();
+        sims.edit_inputs(id, |t, r| {
+            let spec = t
+                .point_masses()
+                .unwrap()
+                .automatic_input(vec![EntityRef::body(source)], vec![faces[1]], r)
+                .unwrap();
+            t.add_point_mass(&spec, r)
+        })
+        .unwrap();
+        let t = sims.study_at(pos);
+        let model = build_model(t, sims.registry()).unwrap();
+        assert_eq!(model.parts.len(), 1);
+        assert!(model.part(base).is_some());
+        let mut b = Builder::new(&model);
+        apply_point_masses(&mut b, t, sims.registry(), [0., 0., -981.]).unwrap();
+        assert_eq!(b.case.masses.len(), 1);
+        let (node, kg) = b.case.masses[0];
+        assert!((kg - steel().density()).abs() < 1e-10);
+        assert!((b.nodes[node][0] - 3.).abs() < 1e-10);
+        assert!((b.nodes[node][1] - 0.5).abs() < 1e-10);
+        sims.edit_inputs(id, |t, _| {
+            t.point_masses_mut().unwrap().items_mut()[0].set_suppressed(true)
+        })
+        .unwrap();
+        assert_eq!(
+            build_model(sims.study_at(pos), sims.registry())
+                .unwrap()
+                .parts
+                .len(),
+            2
+        );
+    }
+
+    #[test]
     fn registered_cad_block_and_plate_mesh_without_an_input_triangulation() {
         use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
         use cw_math::{Point3, Vector3};

@@ -3,8 +3,7 @@ use super::*;
 use crate::core_api::geometry::{Geometry, arg, wrap};
 use cw_math::{Point3, Vector3};
 use cw_simulation::{
-    EntityRef, EntityRegistry, PointMass, PointMassInput, PointMassPositionTypes, PointMassTypes,
-    PointMasses,
+    EntityRegistry, PointMass, PointMassInput, PointMassPositionTypes, PointMassTypes, PointMasses,
 };
 pub(super) const SET: &str = "cw::sim::PointMasses";
 const MASS: &str = "cw::sim::PointMass";
@@ -97,12 +96,11 @@ fn create<const AUTO: bool>(o: &ObjRef, a: &[ApiValue]) -> BindingResult<ApiValu
     read(o, |s, n| {
         let masses = set(s.study_by_id(n.study_id()).ok_or_else(stale)?)?;
         let spec = if AUTO {
-            masses.create_automatic_point_mass_input(first, attachments)
+            masses.automatic_input(first, attachments, s.entities())
         } else {
             masses.create_manual_point_mass_input(first, a[1].as_float())
         };
-        Ok(spec.map_or(ApiValue::None, |mut spec| {
-            spec.measure(s.entities());
+        Ok(spec.map_or(ApiValue::None, |spec| {
             ApiValue::Object(ObjRef::new(Request(Handle(h.0, h.1), RefCell::new(spec))))
         }))
     })
