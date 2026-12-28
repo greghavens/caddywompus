@@ -209,7 +209,6 @@ fn submit(o: &ObjRef, a: &[ApiValue]) -> BindingResult<ApiValue> {
             return Err(cw_design::DesignError::bad_call("foreign blend input"));
         }
         let solids = d.solid_bodies();
-        let native = solids[slot].edges();
         let mut selections = Vec::new();
         for (owner, ids, size, chain) in &sets {
             let slot = combine::resolve(d, component, &[*owner])?[0];
