@@ -2804,7 +2804,7 @@ fn drill_difference(target: &BRepBody, tool: &BRepBody) -> Option<crate::prism::
     let drill = (shoulder - top).normalized();
     let height = (apex - shoulder).dot(drill);
     if height <= KERNEL_POINT_TOL
-        || !points_equal(&(shoulder + drill * height), &apex)
+        || !points_equal(shoulder + drill * height, apex)
         || (height * (cone.half_angle().tan()).abs() - radius).abs() > KERNEL_POINT_TOL
     {
         return None;
@@ -2837,7 +2837,7 @@ fn drill_difference(target: &BRepBody, tool: &BRepBody) -> Option<crate::prism::
         if !matches!(face.surface,Surface::Plane(_)) || face.loops.len()!=1 {return false;}
         let [co]=topo.loop_coedges(face.loops[0]) else{return false};
         let Some(edge)=topo.coedge(*co).and_then(|c|topo.edge(c.edge)) else{return false};
-        matches!(&edge.curve,Some(Curve3D::Circle(c)) if points_equal(&c.center(),&shoulder) && (c.radius()-radius).abs() < KERNEL_POINT_TOL)
+        matches!(&edge.curve,Some(Curve3D::Circle(c)) if points_equal(c.center(),shoulder) && (c.radius()-radius).abs() < KERNEL_POINT_TOL)
     })?;
     let id = FaceId::new(u32::try_from(slot).ok()?);
     let side = Cone::create(shoulder, drill, radius, -radius.atan2(height)).ok()?;
