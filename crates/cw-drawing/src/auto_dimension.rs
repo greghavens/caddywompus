@@ -333,6 +333,15 @@ impl Drawing {
                 for c in &mut v.curves {
                     c.geometry = c.geometry.translated(delta);
                 }
+                let by = crate::geometry2d::Placement {
+                    anchor: Point2::ORIGIN,
+                    origin: Point2::ORIGIN + delta,
+                    k: 1.0,
+                };
+                for e in &mut v.edges {
+                    e.geometry = e.geometry.translated(delta);
+                    e.curve = e.curve.placed(&by);
+                }
                 for (a, b) in &mut v.axis_lines {
                     *a += delta;
                     *b += delta;
@@ -970,6 +979,26 @@ mod tests {
         let f = d.sheet_frame(s).unwrap();
         let (vlo, vhi) = d.view(v).unwrap().extent_mm().unwrap();
         assert!(vlo.x > f.frame_lo.x && vhi.x < f.frame_hi.x);
+    }
+
+    #[test]
+    fn moving_a_view_moves_its_projected_edges_with_its_curves() {
+        let (mut d, _, v) = drawing(10.0, 6.0, 1.0);
+        let before = d.view(v).unwrap().edges.clone();
+        assert!(!before.is_empty());
+        let delta = Vector2::new(12.5, -7.0);
+        d.move_view_by(v, delta).unwrap();
+        let after = &d.view(v).unwrap().edges;
+        assert_eq!(after.len(), before.len());
+        for (a, b) in before.iter().zip(after) {
+            assert_eq!(b.geometry, a.geometry.translated(delta));
+            let by = crate::geometry2d::Placement {
+                anchor: Point2::ORIGIN,
+                origin: Point2::ORIGIN + delta,
+                k: 1.0,
+            };
+            assert_eq!(b.curve, a.curve.placed(&by));
+        }
     }
 
     #[test]
