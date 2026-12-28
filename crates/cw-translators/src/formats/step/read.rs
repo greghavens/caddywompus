@@ -297,7 +297,100 @@ impl<'a> Reader<'a> {
         })
     }
 
-    fn surface(&self, id: u64) -> Result<Surface> {
+    /// A linear sweep's vector defines its direction and parameter scale.
+    /// The trimming wires can extend to either side, beyond one vector length.
+    fn swept(&self, r: &Record, bounds: &[Point3]) -> Result<Surface> {
+        use crate::formats::{construct, exchange::transpose};
+        use std::f64::consts::TAU;
+        let mut curve = self.free_curve(self.reference(param(r, 1)?)?)?;
+        let axis_id = self.reference(param(r, 2)?)?;
+        let extrusion = r.name == "SURFACE_OF_LINEAR_EXTRUSION";
+        let (origin, axis, span) = if extrusion {
+            let vector = self.by_name(axis_id, "VECTOR")?;
+            let dir = self.direction(self.reference(param(vector, 1)?)?)?;
+            let length = Self::real(param(vector, 2)?)? * self.scale;
+            if !length.is_finite() || length <= 0. {
+                return Err(bad("invalid extrusion vector"));
+            }
+            (Point3::new(0., 0., 0.), dir, length)
+        } else {
+            let place = self.by_name(axis_id, "AXIS1_PLACEMENT")?;
+            (
+                self.point(self.reference(param(place, 1)?)?)?,
+                self.opt_direction(place.params.get(2), Vector3::new(0., 0., 1.))?,
+                0.,
+            )
+        };
+        let projection = |p: Point3| (p - origin).dot(axis);
+        let (lo, hi) = bounds
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &p| {
+                (a.min(projection(p)), b.max(projection(p)))
+            });
+        if let Curve3D::InfiniteLine(line) = curve {
+            let d = line.direction();
+            let o = line.origin();
+            if extrusion {
+                let normal = d.cross(axis);
+                if normal.length() < 1e-12 {
+                    return Err(bad("parallel sweep and profile"));
+                }
+                return Plane::create_by_normal(o, normal)
+                    .map(Surface::Plane)
+                    .map_err(|e| bad(format!("linear sweep: {e}")));
+            }
+            let slope = d.dot(axis);
+            if slope.abs() < 1e-12 {
+                // A radial line sweeps a plane. The angular parameter runs
+                // first, so a profile directed outwards faces down.
+                let radial = (o - origin) - axis * projection(o);
+                let n = if radial.dot(d) >= 0. { -axis } else { axis };
+                return Plane::create_by_normal(o, n)
+                    .map(Surface::Plane)
+                    .map_err(|e| bad(format!("radial sweep: {e}")));
+            }
+            if !lo.is_finite() || hi <= lo {
+                return Err(bad("unbounded revolution"));
+            }
+            let a = (lo - projection(o)) / slope;
+            let b = (hi - projection(o)) / slope;
+            curve = Curve3D::Line(
+                Line3D::create(o + d * a.min(b), o + d * a.max(b))
+                    .map_err(|e| bad(format!("swept line: {e}")))?,
+            );
+        }
+        let profile = curve
+            .as_nurbs_curve()
+            .map_err(|e| bad(format!("swept curve: {e}")))?;
+        if !extrusion {
+            // STEP uses azimuth first. The shared constructor runs along
+            // the profile first, so exchange the parameters and the normal.
+            return Ok(Surface::Nurbs(transpose(&construct::revolve(
+                &profile, origin, axis, 0., TAU,
+            )?)?));
+        }
+        let (points, weights) = construct::parts(&profile);
+        let mut low = 0_f64;
+        let mut high = span;
+        if lo.is_finite() {
+            for &pt in &points {
+                low = low.min(lo - projection(pt));
+                high = high.max(hi - projection(pt));
+            }
+        }
+        let base = if low < 0. {
+            let bottom = points.iter().map(|&p| p + axis * low).collect::<Vec<_>>();
+            construct::curve(&bottom, &weights, profile.degree(), profile.knots())?
+        } else {
+            profile
+        };
+        Ok(Surface::Nurbs(construct::extrude(
+            &base,
+            axis * (high - low),
+        )?))
+    }
+
+    fn surface(&self, id: u64, bounds: &[Point3]) -> Result<Surface> {
         let geom = |e: cw_geom::GeomError| bad(format!("surface #{id}: {e}"));
         let recs = self.rec(id)?;
         if let Some(b) = recs
@@ -381,6 +474,7 @@ impl<'a> Reader<'a> {
             _ => return Err(bad(format!("unsupported complex surface #{id}"))),
         };
         Ok(match r.name.as_str() {
+            "SURFACE_OF_LINEAR_EXTRUSION" | "SURFACE_OF_REVOLUTION" => self.swept(r, bounds)?,
             "PLANE" => {
                 let f = self.placement(self.reference(param(r, 1)?)?)?;
                 Surface::Plane(Plane::create_using_directions(f.o, f.x, f.y()).map_err(geom)?)
@@ -587,10 +681,12 @@ impl BodyBuilder<'_, '_> {
             .find(|r| matches!(r.name.as_str(), "ADVANCED_FACE" | "FACE_SURFACE" | "FACE"))
             .ok_or_else(|| bad(format!("#{id} is not a face")))?;
         let bounds = param(r, 1)?.as_list().ok_or_else(|| bad("face bounds"))?;
-        let surface = match r.params.get(2).and_then(Param::as_ref) {
-            Some(s) => self.rd.surface(s)?,
-            None => return Err(bad(format!("face #{id} has no surface"))),
-        };
+        let surf_id = r
+            .params
+            .get(2)
+            .and_then(Param::as_ref)
+            .ok_or_else(|| bad(format!("face #{id} has no surface")))?;
+        let surface_kind = self.rd.ex.name(surf_id).unwrap_or_default();
         let same_sense = r.params.get(3).and_then(Param::as_bool).unwrap_or(true);
         let mut loops: Vec<(bool, Vec<XCoedge>)> = Vec::new();
         for b in bounds {
@@ -616,7 +712,10 @@ impl BodyBuilder<'_, '_> {
                     cs
                 }
                 "VERTEX_LOOP" => {
-                    if matches!(surface, Surface::Sphere(_) | Surface::Torus(_)) {
+                    if matches!(
+                        surface_kind,
+                        "SPHERICAL_SURFACE" | "TOROIDAL_SURFACE" | "DEGENERATE_TOROIDAL_SURFACE"
+                    ) {
                         // A whole sphere or torus: no loop at all.
                         continue;
                     }
@@ -661,7 +760,26 @@ impl BodyBuilder<'_, '_> {
             .flatten()
             .map(|c| self.x.vertices[self.x.edges[c.edge].start])
             .next();
-        let surf_id = r.params.get(2).and_then(Param::as_ref).unwrap_or_default();
+        let mut limits = Vec::new();
+        if matches!(
+            surface_kind,
+            "SURFACE_OF_REVOLUTION" | "SURFACE_OF_LINEAR_EXTRUSION"
+        ) {
+            for co in loops.iter().flatten() {
+                let edge = &self.x.edges[co.edge];
+                limits.extend([self.x.vertices[edge.start], self.x.vertices[edge.end]]);
+                let domain = edge.curve.parameter_range();
+                for k in 1..16 {
+                    if let Ok(value) = edge
+                        .curve
+                        .evaluate(domain.start + domain.length() * f64::from(k) / 16., 0)
+                    {
+                        limits.push(value.point);
+                    }
+                }
+            }
+        }
+        let surface = self.rd.surface(surf_id, &limits)?;
         let flip = self.rd.normal_disagrees(surf_id, &surface, probe)?;
         self.faces.push(id);
         Ok(XFace {
@@ -3609,6 +3727,64 @@ END-ISO-10303-21;
         assert!(!text.contains("INVISIBILITY"));
         assert_eq!(text.matches("MANIFOLD_SOLID_BREP(").count(), 1);
         assert_eq!(ev.events().len(), 1);
+    }
+
+    #[test]
+    fn rational_sweeps_cover_trimmed_extents_and_preserve_the_surface_sense() {
+        use cw_math::Point2;
+        let data = br"ISO-10303-21;HEADER;FILE_SCHEMA(('AP242'));ENDSEC;DATA;
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=CARTESIAN_POINT('',(20.,0.,0.));
+#3=DIRECTION('',(0.,0.,1.));
+#4=DIRECTION('',(1.,0.,0.));
+#5=AXIS1_PLACEMENT('',#1,#3);
+#6=VECTOR('',#3,1.);
+#7=AXIS2_PLACEMENT_3D('',#1,#3,#4);
+#8=CIRCLE('',#7,20.);
+#9=SURFACE_OF_LINEAR_EXTRUSION('',#8,#6);
+#10=LINE('',#2,#6);
+#11=SURFACE_OF_REVOLUTION('',#10,#5);
+#12=CARTESIAN_POINT('',(20.,0.,-20.));
+#13=CARTESIAN_POINT('',(20.,0.,40.));
+#14=VERTEX_POINT('',#12);
+#15=VERTEX_POINT('',#13);
+#16=EDGE_CURVE('',#14,#15,#10,.T.);
+#17=ORIENTED_EDGE('',*,*,#16,.T.);
+#18=ORIENTED_EDGE('',*,*,#16,.F.);
+#19=EDGE_LOOP('',(#17,#18));
+#20=FACE_OUTER_BOUND('',#19,.T.);
+#21=ADVANCED_FACE('',(#20),#11,.T.);
+#22=OPEN_SHELL('',(#21));
+#23=SHELL_BASED_SURFACE_MODEL('',(#22));
+ENDSEC;END-ISO-10303-21;";
+        let ex = super::super::p21::parse(data).unwrap();
+        let rd = Reader {
+            ex: &ex,
+            scale: 0.1,
+            angle: 1.,
+        };
+        let bounds = [rd.point(12).unwrap(), rd.point(13).unwrap()];
+        let (body, _) = rd.body_with_faces(23).unwrap();
+        let face = &body.lumps[0][0].faces[0];
+        assert!(face.same_sense);
+        let spun = &face.surface;
+        let straight = rd.surface(9, &bounds).unwrap();
+        for (surface, rev) in [(spun, true), (&straight, false)] {
+            for t in [0., 0.25, 0.5, 0.75, 1.] {
+                for u in [0.1, 0.5, 0.95] {
+                    let q = if rev {
+                        Point2::new(u, t)
+                    } else {
+                        Point2::new(t, u)
+                    };
+                    let sample = surface.point_at(q).unwrap();
+                    assert!((sample.x.hypot(sample.y) - 2.).abs() < 1e-9);
+                    assert!((sample.z - (-2. + 6. * t)).abs() < 1e-8);
+                    let n = surface.normal_at_parameter(q).unwrap();
+                    assert!(n.x * sample.x + n.y * sample.y > 1.999);
+                }
+            }
+        }
     }
 
     #[test]
