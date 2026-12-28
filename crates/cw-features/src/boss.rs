@@ -97,11 +97,24 @@ impl BossRibs {
     }
 }
 
+/// Independent signed draft angles measured from the boss axis. A positive
+/// angle adds stock toward the participant, both inside and outside the wall.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct BossDraft<T = f64> {
+    /// Outside wall.
+    pub shank: T,
+    /// Pilot bore.
+    pub pilot: T,
+    /// Major opening above the shoulder.
+    pub seat: T,
+}
+
 /// A round shank and its optional axial opening. Dimensions are in centimetres.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BossSide {
     pub diameter: f64,
     pub clearance: f64,
+    pub draft: BossDraft,
     pub ribs: Option<BossRibs>,
     pub hole_diameter: Option<f64>,
     pub counterbore: Option<(f64, f64)>,
@@ -116,6 +129,7 @@ impl BossSide {
         Self {
             diameter,
             clearance: 0.,
+            draft: BossDraft::default(),
             ribs: None,
             hole_diameter: None,
             counterbore: None,
@@ -204,6 +218,7 @@ impl BossFeatureInput {
         }
         let axis = self.normal.normalized() * if self.is_default_direction { 1. } else { -1. };
         let mut tapers = Vec::new();
+        let mut drafts = Vec::new();
         let mut results = participants.to_vec();
         let mut features: Vec<BossFeature> = Vec::new();
         for (opposite, side) in [(false, self.side1), (true, self.side2)] {
@@ -230,6 +245,9 @@ impl BossFeatureInput {
                     .ok_or(Invalid("no participant along the boss axis"))?;
                 let body = &mut results[target];
                 side.build(body, origin, dir, near, far)?;
+                if side.draft != BossDraft::default() {
+                    drafts.push((target, origin, dir, near, far, side));
+                }
                 if let Some(angle) = side.countersink_angle {
                     let (major, height) = side
                         .counterbore
@@ -238,7 +256,13 @@ impl BossFeatureInput {
                     if !angle.is_finite() || angle <= EPS || angle >= std::f64::consts::PI - EPS {
                         return Err(Invalid("invalid countersink angle"));
                     }
-                    let run = (major - hole) * 0.5 / (angle * 0.5).tan();
+                    let slope = (angle * 0.5).tan();
+                    let shoulder = major * 0.5 - height * side.draft.seat.tan();
+                    let pilot = hole * 0.5 - height * side.draft.pilot.tan();
+                    let run = (shoulder - pilot) / (slope - side.draft.pilot.tan());
+                    if shoulder <= pilot + EPS {
+                        return Err(Invalid("draft consumes the countersink shoulder"));
+                    }
                     if !run.is_finite() || run <= EPS || height + run >= side.depth(far) - EPS {
                         return Err(Invalid("countersink exceeds bore depth"));
                     }
@@ -272,12 +296,95 @@ impl BossFeatureInput {
         for (id, center, dir, outer, inner, run) in tapers {
             taper(&mut results[id], center, dir, outer, inner, run)?;
         }
+        for (id, p, d, near, far, side) in drafts {
+            side.apply_draft(&mut results[id], p, d, near, far)?;
+        }
         participants.swap_with_slice(&mut results);
         Ok(features)
     }
 }
 
 impl BossSide {
+    fn apply_draft(
+        self,
+        body: &mut BRepBody,
+        p: Point3,
+        d: Vector3,
+        near: f64,
+        far: f64,
+    ) -> Result<(), FeatureError> {
+        use cw_geom::{Cone, Surface};
+        let mut changes = Vec::new();
+        let outside = self.diameter / 2.;
+        let mut wall = |radius: f64,
+                        angle: f64,
+                        start: f64,
+                        end: f64,
+                        inside: bool|
+         -> Result<(), FeatureError> {
+            if !angle.is_finite() || angle.abs() >= std::f64::consts::FRAC_PI_2 - EPS {
+                return Err(Invalid("invalid boss draft angle"));
+            }
+            let slope = if inside { -angle.tan() } else { angle.tan() };
+            if [start, end].into_iter().any(|z| {
+                let r = radius + z * slope;
+                r <= EPS || inside && r >= outside + self.draft.shank.tan() * z.min(near) - EPS
+            }) {
+                return Err(Invalid("draft closes or breaks through the boss"));
+            }
+            if slope.abs() < EPS {
+                return Ok(());
+            }
+            let mut seen = false;
+            let cone = Cone::create(p, if slope > 0. { d } else { -d }, radius, angle.abs())
+                .map_err(|_| Invalid("invalid boss cone"))?;
+            for face in body.faces() {
+                let Some(Surface::Cylinder(c)) = body.face(face).map(|f| &f.surface) else {
+                    continue;
+                };
+                let (axis, normal, r) = c.get_data();
+                if (r - radius).abs() > EPS
+                    || normal.cross(d).length() > EPS
+                    || (axis - p).cross(d).length() > EPS
+                {
+                    continue;
+                }
+                let probe = crate::tweak::face_probe(body, face)
+                    .ok_or(Invalid("missing cylindrical wall"))?;
+                let z = (probe - p).dot(d);
+                if z >= start - EPS && z <= end + EPS {
+                    changes.push((face, Surface::Cone(cone.clone())));
+                    seen = true;
+                }
+            }
+            if !seen {
+                return Err(Invalid("draft needs an unbroken boss wall"));
+            }
+            Ok(())
+        };
+        if near > EPS {
+            wall(outside, self.draft.shank, 0., near, false)?;
+        }
+        if let Some(bore) = self.hole_diameter {
+            let depth = self.depth(far);
+            let mut begin = 0.;
+            if let Some((major, h)) = self.counterbore {
+                wall(major / 2., self.draft.seat, 0., h, true)?;
+                if major / 2. - h * self.draft.seat.tan()
+                    <= bore / 2. - h * self.draft.pilot.tan() + EPS
+                {
+                    return Err(Invalid("draft removes the shoulder"));
+                }
+                begin = h;
+            }
+            wall(bore / 2., self.draft.pilot, begin, depth, true)?;
+        }
+        if !changes.is_empty() {
+            *body = crate::tweak::tweak_faces(body, &changes)
+                .map_err(|_| Invalid("draft would change the boss topology"))?;
+        }
+        Ok(())
+    }
     fn depth(self, far: f64) -> f64 {
         match self.extent {
             HoleExtent::Through => far,
@@ -499,6 +606,43 @@ mod tests {
         });
         input.add_to(&mut bodies).unwrap();
         assert!((volume(&bodies[0]) - 60. - PI * (0.5 - 0.04 * 2.5 - 0.12 * 0.25)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn drafted_shank_and_pilot_use_the_sketch_end_as_neutral_plane() {
+        let mut bodies = [plate(2.5)];
+        let mut input = BossFeatureInput::new(vec![Point3::ORIGIN], Vector3::Z);
+        let mut side = BossSide::simple(1., 0.4);
+        side.draft = BossDraft {
+            shank: 0.05,
+            pilot: 0.02,
+            seat: 0.,
+        };
+        input.side1 = Some(side);
+        input.add_to(&mut bodies).unwrap();
+        let frustum = |r: f64, k: f64, h: f64| PI * h * (r * r + r * k * h + (k * h).powi(2) / 3.);
+        let expected = 60. + frustum(0.5, 0.05_f64.tan(), 2.) - frustum(0.2, -0.02_f64.tan(), 3.);
+        assert!(
+            (volume(&bodies[0]) - expected).abs() < 1e-6,
+            "{} vs {expected}",
+            volume(&bodies[0])
+        );
+        assert_eq!(
+            bodies[0]
+                .faces()
+                .into_iter()
+                .filter(|&f| matches!(
+                    bodies[0].face(f).unwrap().surface,
+                    cw_geom::Surface::Cone(_)
+                ))
+                .count(),
+            2
+        );
+        side.draft.pilot = 0.2;
+        input.side1 = Some(side);
+        let mut rejected = [plate(2.5)];
+        assert!(input.add_to(&mut rejected).is_err());
+        assert!((volume(&rejected[0]) - 60.).abs() < 1e-6);
     }
 
     #[test]
