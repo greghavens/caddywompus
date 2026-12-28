@@ -1455,6 +1455,16 @@ impl DocumentSettings {
         self.standard
     }
 
+    /// The annotation format of the document's options, as the drawing's annotation
+    /// standard sets it: `ANSI` for the ASME standard, `ISO` for the ISO standard.
+    #[must_use]
+    pub fn annotation_format(&self) -> &'static str {
+        match self.drawing_standards_settings.standard {
+            DrawingStandardTypes::Asme => "ANSI",
+            DrawingStandardTypes::Iso => "ISO",
+        }
+    }
+
     /// The drawing units chosen at creation.
     #[must_use]
     pub fn units(&self) -> DrawingUnitTypes {
