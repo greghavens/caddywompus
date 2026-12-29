@@ -24,6 +24,7 @@ pub mod native_cad;
 pub mod obj;
 pub mod pc3;
 pub mod pdf;
+pub(crate) mod periodic_fit;
 pub mod preview;
 pub mod raster;
 pub mod sat;
