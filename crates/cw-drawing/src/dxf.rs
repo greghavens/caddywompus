@@ -604,9 +604,11 @@ pub fn escape_text(value: &str) -> std::borrow::Cow<'_, str> {
     out.into()
 }
 
+pub use crate::mif::convert_from_mif_cif;
+
 /// True for the group codes whose values are strings, which AutoCAD's DXF reader decodes
-/// with [`unescape_text`]: 0 to 9, 100 to 109, 300 to 369, 390 to 399, 410 to 419, 430 to
-/// 439, 470 to 479 and 1000 to 1009.
+/// with [`unescape_text`] and then [`convert_from_mif_cif`]: 0 to 9, 100 to 109, 300 to
+/// 369, 390 to 399, 410 to 419, 430 to 439, 470 to 479 and 1000 to 1009.
 #[must_use]
 pub fn is_text_group(code: i32) -> bool {
     matches!(code / 10, 0 | 10 | 30..=36 | 39 | 41 | 43 | 47 | 100) && code >= 0
