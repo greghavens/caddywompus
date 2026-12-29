@@ -168,21 +168,33 @@ pub fn image_sidecars(pics: &[SheetPicture]) -> Vec<Sidecar> {
 }
 
 /// Copies or writes the placed images' files into `folder` one after another, each
-/// replacing a file of the same name, as the reference copies each image definition's
-/// source: a source is read when its copy is made (so an earlier copy into the folder is
-/// what a later source in that folder holds), a source that is the destination itself is
-/// left as it is, and a source that is not a readable regular file (a pipe or a device
-/// could block), or a file that cannot be written, is skipped. Generated images are left
-/// to the caller, which writes them with the drawing.
+/// replacing the contents of a file of the same name, as the reference copies each image
+/// definition's source with an overwriting copy: a source is read when its copy is made
+/// (so an earlier copy into the folder is what a later source there holds), a link at the
+/// target has the file it points to rewritten, a source that is the destination itself is
+/// left as it is, and a source that is not a readable regular file, a target that is not a
+/// regular file (a pipe or a device could block), or a copy that fails is skipped.
+/// Generated images are left to the caller, which writes them with the drawing.
 pub fn write_placed_sidecars(sidecars: &[Sidecar], folder: &std::path::Path) {
     for s in sidecars {
-        let (target, data) = match s {
+        let target = match s {
             Sidecar::Write {
                 generated: true, ..
             } => continue,
-            Sidecar::Write { name, data, .. } => (folder.join(name), data.clone()),
-            Sidecar::Copy { name, source } => {
-                let target = folder.join(name);
+            Sidecar::Write { name, .. } | Sidecar::Copy { name, .. } => folder.join(name),
+        };
+        // the copy writes through what is at the target, as the reference's overwriting
+        // copy does: a link's own file is rewritten. Anything there that is not a regular
+        // file once links are followed (a pipe, a device) is left alone: opening it could
+        // block.
+        if std::fs::metadata(&target).is_ok_and(|m| !m.is_file()) {
+            continue;
+        }
+        match s {
+            Sidecar::Write { data, .. } => {
+                let _ = std::fs::write(&target, data.as_slice());
+            }
+            Sidecar::Copy { source, .. } => {
                 let same = std::fs::canonicalize(source)
                     .ok()
                     .zip(std::fs::canonicalize(&target).ok())
@@ -190,14 +202,9 @@ pub fn write_placed_sidecars(sidecars: &[Sidecar], folder: &std::path::Path) {
                 if same || !std::fs::metadata(source).is_ok_and(|m| m.is_file()) {
                     continue;
                 }
-                let Ok(bytes) = std::fs::read(source) else {
-                    continue;
-                };
-                (target, std::sync::Arc::new(bytes))
+                let _ = std::fs::copy(source, &target);
             }
-        };
-        let mut file = crate::export::StagedFiles::default();
-        let _ = file.stage(&target, &data).and_then(|()| file.commit());
+        }
     }
 }
 
