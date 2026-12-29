@@ -1301,7 +1301,31 @@ fn cut_chain(g: &ViewGeometry, map: &crate::view::BreakMap) -> Vec<ViewGeometry>
 /// dropped, and neighbouring kept parts join again (a curve that only touches an edge is
 /// not split). Each kept part is drawn through points on itself, as many per parameter as
 /// the whole curve had. `None` when the curve cannot be evaluated.
+///
+/// A curve whose parameter cannot tell its crossings apart (a span only a few
+/// representable parameters long) is cut in its normalized form, the same shape with its
+/// domain mapped onto `[0, 1]`; its parts then carry that parameter.
 fn cut_spline(
+    g: &ViewGeometry,
+    n: &crate::geometry2d::PlaneNurbs,
+    center: Option<Point2>,
+    drawn: usize,
+    map: &crate::view::BreakMap,
+) -> Option<Vec<ViewGeometry>> {
+    let axis = usize::from(!map.horizontal);
+    let resolved = map
+        .windows
+        .iter()
+        .flat_map(|(a, b)| [*a, *b])
+        .all(|e| n.crossings_resolved(axis, e).1);
+    if resolved {
+        cut_spline_in(g, n, center, drawn, map)
+    } else {
+        cut_spline_in(g, &n.normalized(), center, drawn, map)
+    }
+}
+
+fn cut_spline_in(
     g: &ViewGeometry,
     n: &crate::geometry2d::PlaneNurbs,
     center: Option<Point2>,
@@ -2133,6 +2157,63 @@ mod tests {
             })
             .collect();
         assert_eq!(ends, [(m, m + step), (m + 2.0 * step, e)]);
+    }
+
+    #[test]
+    fn a_span_one_parameter_step_wide_is_cut_in_its_normalized_form() {
+        // domain [2^28, 2^28 + 1 step]: the crossings of x = 1 at s = 1/8 and 3/8 both map
+        // onto the start; the curve is cut in its normalized form instead
+        let m = 2f64.powi(28);
+        let e = m + 2f64.powi(-24);
+        let n = crate::geometry2d::PlaneNurbs {
+            degree: 2,
+            knots: vec![m, m, m, e, e, e],
+            control_points: vec![
+                Point2::new(4.0, 0.0),
+                Point2::new(-12.0, 50.0),
+                Point2::new(36.0, 100.0),
+            ],
+            weights: Vec::new(),
+            periodic: false,
+        };
+        assert!(!n.crossings_resolved(0, 1.0).1);
+        let norm = n.normalized();
+        assert_eq!(norm.knots, [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+        let (xs, ok) = norm.crossings_resolved(0, 1.0);
+        assert!(ok);
+        assert!(
+            xs.len() == 2 && (xs[0] - 0.125).abs() < 1e-12 && (xs[1] - 0.375).abs() < 1e-12,
+            "{xs:?}"
+        );
+        let map = crate::view::BreakMap {
+            windows: vec![(-50.0, 1.0)],
+            gap: 6.0,
+            horizontal: true,
+        };
+        let pieces = apply_breaks(&carried(n, 256), &map);
+        let ends: Vec<(f64, f64)> = pieces
+            .iter()
+            .map(|g| match g {
+                ViewGeometry::Spline { nurbs: Some(c), .. } => {
+                    (c.knots[0], *c.knots.last().unwrap())
+                }
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert!(
+            ends.len() == 2
+                && ends[0].0 == 0.0
+                && (ends[0].1 - 0.125).abs() < 1e-12
+                && (ends[1].0 - 0.375).abs() < 1e-12
+                && ends[1].1 == 1.0,
+            "{ends:?}"
+        );
+        let low = pieces
+            .iter()
+            .flat_map(|g| g.samples(20_000))
+            .map(|q| q.x)
+            .fold(f64::INFINITY, f64::min);
+        assert!(low >= 1.0 - 1e-6, "{low}");
     }
 
     #[test]
