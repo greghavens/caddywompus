@@ -42,14 +42,35 @@ pub(crate) fn spline_through(
         return None;
     }
     // Only the point tolerance reaches the construction.
-    let equal_point = if fit_tolerance == 0.0 {
-        EQUAL_POINT
-    } else {
-        fit_tolerance
-    };
+    let equal_point = kept_tolerance(fit_tolerance);
     let start = (!is_zero(start_tangent)).then_some(start_tangent);
     let end = (!is_zero(end_tangent)).then_some(end_tangent);
     Some(build(FitData::new(points, start, end, equal_point)))
+}
+
+/// The point tolerance the curve built with `fit_tolerance` keeps in its fit data: the fit
+/// tolerance, or the default point tolerance when it is zero.
+pub(crate) fn kept_tolerance(fit_tolerance: f64) -> f64 {
+    if fit_tolerance == 0.0 {
+        EQUAL_POINT
+    } else {
+        fit_tolerance
+    }
+}
+
+/// The fit points the curve built through `points` (at least two) keeps in its fit data:
+/// the points as given where its fit tolerance draws them toward a Bézier (more than two
+/// points, and a tolerance above the default point tolerance); else the points left after
+/// dropping each within the smaller of the two tolerances of the last one kept, the end
+/// point replacing a kept point it lies that close to.
+pub(crate) fn kept_points(points: &[V3], fit_tolerance: f64) -> Vec<V3> {
+    let equal_point = kept_tolerance(fit_tolerance);
+    if points.len() > 2 && equal_point > EQUAL_POINT {
+        return points.to_vec();
+    }
+    let mut fit = FitData::new(points, None, None, equal_point);
+    fit.compress(fit.tolerance.min(EQUAL_POINT));
+    fit.points
 }
 
 /// A vector within the default vector tolerance of zero.
