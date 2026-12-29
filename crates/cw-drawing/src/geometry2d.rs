@@ -71,6 +71,11 @@ pub enum ViewGeometry {
         /// straight-line test.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fit: Option<Box<ViewGeometry>>,
+        /// The spline itself in view coordinates, for a spline edge of an orthographic
+        /// view: its projection keeps the edge's degree, knots and weights, so an export
+        /// writes the curve rather than its drawn points.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nurbs: Option<Box<PlaneNurbs>>,
     },
     /// Connected straight segments.
     Polyline {
@@ -443,10 +448,12 @@ impl ViewGeometry {
                 points,
                 center,
                 fit,
+                nurbs,
             } => ViewGeometry::Spline {
                 points: points.iter().map(|q| p.map(*q)).collect(),
                 center: center.map(|c| p.map(c)),
                 fit: fit.as_ref().map(|g| Box::new(g.placed(p))),
+                nurbs: nurbs.as_ref().map(|n| Box::new(n.mapped(|q| p.map(q)))),
             },
             ViewGeometry::Polyline { points } => ViewGeometry::Polyline {
                 points: points.iter().map(|q| p.map(*q)).collect(),
@@ -502,10 +509,12 @@ impl ViewGeometry {
                 points,
                 center,
                 fit,
+                nurbs,
             } => ViewGeometry::Spline {
                 points: points.iter().map(|q| f(*q)).collect(),
                 center: center.map(f),
                 fit: fit.as_ref().map(|g| Box::new(g.mapped_points(f))),
+                nurbs: nurbs.as_ref().map(|n| Box::new(n.mapped(f))),
             },
             ViewGeometry::Polyline { points } => ViewGeometry::Polyline {
                 points: points.iter().map(|q| f(*q)).collect(),
@@ -547,10 +556,12 @@ impl ViewGeometry {
                 points,
                 center,
                 fit,
+                nurbs,
             } => {
                 points.iter().all(p)
                     && center.as_ref().is_none_or(p)
                     && fit.as_ref().is_none_or(|g| g.is_finite())
+                    && nurbs.as_ref().is_none_or(|n| n.is_finite())
             }
             ViewGeometry::Polyline { points } => points.iter().all(p),
         }
@@ -734,12 +745,208 @@ pub fn fit_chain(points: &[Point2], tol: f64) -> Option<ViewGeometry> {
         points: points.to_vec(),
         center: None,
         fit: None,
+        nurbs: None,
     })
+}
+
+/// A NURBS curve in a view's plane (paper or view coordinates): what an export writes for a
+/// spline edge.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PlaneNurbs {
+    /// The degree.
+    pub degree: usize,
+    /// The knots.
+    pub knots: Vec<f64>,
+    /// The control points.
+    #[serde(with = "crate::serde_util::vec_p2")]
+    pub control_points: Vec<Point2>,
+    /// The weights (empty for a non-rational curve).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub weights: Vec<f64>,
+}
+
+impl PlaneNurbs {
+    /// The plane curve of a NURBS curve.
+    #[must_use]
+    pub fn of(curve: &cw_geom::NurbsCurve2) -> Self {
+        Self {
+            degree: curve.degree(),
+            knots: curve.knots().to_vec(),
+            control_points: curve.control_points(),
+            weights: if curve.is_rational() {
+                curve.weights().unwrap_or_default()
+            } else {
+                Vec::new()
+            },
+        }
+    }
+
+    /// As a NURBS curve (`None` when its data is inconsistent).
+    #[must_use]
+    pub fn curve(&self) -> Option<cw_geom::NurbsCurve2> {
+        if self.weights.is_empty() {
+            cw_geom::NurbsCurve2::create_non_rational(
+                &self.control_points,
+                self.degree,
+                &self.knots,
+                false,
+            )
+            .ok()
+        } else {
+            cw_geom::NurbsCurve2::create_rational(
+                &self.control_points,
+                self.degree,
+                &self.knots,
+                &self.weights,
+                false,
+            )
+            .ok()
+        }
+    }
+
+    /// The curve with every control point mapped (exact for the uniform scales and
+    /// translations that place and move views).
+    #[must_use]
+    pub fn mapped(&self, f: impl Fn(Point2) -> Point2) -> Self {
+        Self {
+            control_points: self.control_points.iter().map(|q| f(*q)).collect(),
+            ..self.clone()
+        }
+    }
+
+    /// Whether every number is finite.
+    #[must_use]
+    pub fn is_finite(&self) -> bool {
+        self.knots.iter().all(|k| k.is_finite())
+            && self.weights.iter().all(|w| w.is_finite())
+            && self
+                .control_points
+                .iter()
+                .all(|p| p.x.is_finite() && p.y.is_finite())
+    }
+
+    /// The part of the curve running from (near) `from` to (near) `to`, two points on it:
+    /// each end at the curve's closest parameter, the part reversed when `to` comes first.
+    #[must_use]
+    pub fn between(&self, from: Point2, to: Point2) -> Option<Self> {
+        self.between_ends(from, to, |_, t| t)
+    }
+
+    /// As [`between`](Self::between), each end's parameter then passed through `refine`
+    /// (given the curve and the closest parameter) before the curve is cut.
+    #[must_use]
+    pub fn between_ends(
+        &self,
+        from: Point2,
+        to: Point2,
+        refine: impl Fn(&cw_geom::NurbsCurve2, f64) -> f64,
+    ) -> Option<Self> {
+        let c = self.curve()?;
+        let a = refine(&c, closest_parameter(&c, from)?);
+        let b = refine(&c, closest_parameter(&c, to)?);
+        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+        if hi - lo <= 0.0 {
+            return None;
+        }
+        let mut part = c.extract(lo, hi).ok()?;
+        if a > b {
+            part.reverse();
+        }
+        Some(Self::of(&part))
+    }
+}
+
+/// The parameter of a NURBS curve's closest point to `p`: the nearest of evenly spaced
+/// samples, refined by golden-section search between its neighbours.
+fn closest_parameter(c: &cw_geom::NurbsCurve2, p: Point2) -> Option<f64> {
+    let range = c.parameter_range();
+    let (t0, t1) = (range.start, range.end);
+    if t1.is_nan() || t0.is_nan() || t1 <= t0 {
+        return None;
+    }
+    let d = |t: f64| {
+        let q = c.eval_at(t, 0)[0];
+        (q[0] - p.x).hypot(q[1] - p.y)
+    };
+    const N: usize = 256;
+    let step = (t1 - t0) / N as f64;
+    let best = (0..=N)
+        .map(|i| t0 + step * i as f64)
+        .min_by(|a, b| d(*a).total_cmp(&d(*b)))?;
+    let (mut a, mut b) = ((best - step).max(t0), (best + step).min(t1));
+    let g = 0.5 * (5f64.sqrt() - 1.0);
+    for _ in 0..80 {
+        let x1 = b - g * (b - a);
+        let x2 = a + g * (b - a);
+        if d(x1) <= d(x2) {
+            b = x2;
+        } else {
+            a = x1;
+        }
+    }
+    Some(0.5 * (a + b))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cubic through (0, 0), (1, 2), (3, 2), (4, 0), non-rational.
+    fn arch() -> PlaneNurbs {
+        PlaneNurbs {
+            degree: 3,
+            knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            control_points: vec![
+                Point2::new(0.0, 0.0),
+                Point2::new(1.0, 2.0),
+                Point2::new(3.0, 2.0),
+                Point2::new(4.0, 0.0),
+            ],
+            weights: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_plane_nurbs_is_cut_between_two_of_its_points() {
+        let n = arch();
+        let c = n.curve().unwrap();
+        let at = |t: f64| {
+            let q = c.eval_at(t, 0)[0];
+            Point2::new(q[0], q[1])
+        };
+        let (a, b) = (at(0.25), at(0.75));
+        let part = n.between(a, b).unwrap();
+        let pc = part.curve().unwrap();
+        let (s, e) = pc.end_points();
+        assert!(
+            s.distance_to(a) < 1e-9 && e.distance_to(b) < 1e-9,
+            "{s:?} {e:?}"
+        );
+        // the middle of the part is the middle of the curve
+        let r = pc.parameter_range();
+        let m = pc.eval_at(0.5 * (r.start + r.end), 0)[0];
+        assert!(Point2::new(m[0], m[1]).distance_to(at(0.5)) < 1e-9);
+        // asked the other way round, the part runs backward
+        let back = n.between(b, a).unwrap().curve().unwrap();
+        let (s, e) = back.end_points();
+        assert!(s.distance_to(b) < 1e-9 && e.distance_to(a) < 1e-9);
+    }
+
+    #[test]
+    fn a_placed_spline_places_its_curve() {
+        let g = ViewGeometry::Spline {
+            points: vec![Point2::new(0.0, 0.0), Point2::new(4.0, 0.0)],
+            center: None,
+            fit: None,
+            nurbs: Some(Box::new(arch())),
+        };
+        let moved = g.translated(Vector2::new(10.0, 5.0));
+        let ViewGeometry::Spline { nurbs: Some(n), .. } = moved else {
+            panic!()
+        };
+        assert_eq!(n.control_points[1], Point2::new(11.0, 7.0));
+        assert_eq!(n.knots, arch().knots);
+    }
 
     fn p(x: f64, y: f64) -> Point2 {
         Point2::new(x, y)
