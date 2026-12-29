@@ -301,14 +301,31 @@ fn curve(d: &mut Drawing, owner: &SketchOwner, scale: f64, kind: CadKind) -> Dra
             weights,
             rational,
             periodic,
+            knot_tolerance,
+            fit,
+            control_hull,
             ..
         } => {
-            let nurbs = cw_drawing::geometry2d::PlaneNurbs {
+            use cw_drawing::geometry2d::{PlaneFit, PlaneNurbs, SplineEntityData};
+            let along = |v: Vector3| cw_math::Vector2::new(v.x * scale, v.y * scale);
+            let nurbs = PlaneNurbs {
                 degree: degree as usize,
                 knots,
                 control_points: control_points.into_iter().map(xy).collect(),
                 weights: if rational { weights } else { Vec::new() },
                 periodic,
+                // what the entity keeps besides its curve, so that saving writes it back
+                entity: Some(Box::new(SplineEntityData {
+                    fit: fit.map(|f| PlaneFit {
+                        points: f.points.into_iter().map(xy).collect(),
+                        start_tangent: along(f.start_tangent),
+                        end_tangent: along(f.end_tangent),
+                        tolerance: f.tolerance * scale,
+                        parameterization: f.parameterization,
+                    }),
+                    control_hull,
+                    knot_tolerance,
+                })),
             };
             // a curve the drawing cannot evaluate is left out, as a zero-sweep arc is
             let drawable = cw_drawing::sketch::SketchEntity::Spline {
