@@ -1233,6 +1233,73 @@ mod tests {
     }
 
     #[test]
+    fn a_read_only_image_s_copy_is_read_only_and_not_overwritten() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("cw-dwg-ro-{}", std::process::id()));
+        let png = |v: u8| {
+            raster::encode_png(&raster::Raster {
+                width: 4,
+                height: 2,
+                rgba: vec![v; 32],
+            })
+        };
+        let (white, black) = (png(255), png(0));
+        let export = |d: &Drawing, format: Option<i32>, out: &std::path::Path| match format {
+            Some(f) => {
+                let mut o = d
+                    .create_dwg_export_options(out.join("sheet.dwg").to_str())
+                    .unwrap();
+                o.set_format(f).unwrap();
+                d.execute_export_with(
+                    Some(&cw_drawing::export::DrawingExportOptions::Dwg(o)),
+                    Some(&DrawingDwgWriter),
+                )
+            }
+            None => {
+                let x = d
+                    .create_dxf_export_options(out.join("sheet.dxf").to_str())
+                    .unwrap();
+                d.execute_export(Some(&cw_drawing::export::DrawingExportOptions::Dxf(x)))
+            }
+        };
+        let drawing = |path: &std::path::Path| {
+            let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+            let s = d.active_sheet();
+            let mut input = d.create_image_insert_input();
+            input.set_image_file_path(Some(path.to_str().unwrap()));
+            input.set_position(Some(Point2::new(50.0, 50.0))).unwrap();
+            assert!(d.insert_image(s, Some(&input)).unwrap());
+            d
+        };
+        for format in [None, Some(0), Some(1)] {
+            let _ = std::fs::remove_dir_all(&dir);
+            for sub in ["a", "b", "out"] {
+                std::fs::create_dir_all(dir.join(sub)).unwrap();
+            }
+            std::fs::write(dir.join("a/logo.png"), &white).unwrap();
+            std::fs::set_permissions(
+                dir.join("a/logo.png"),
+                std::fs::Permissions::from_mode(0o444),
+            )
+            .unwrap();
+            std::fs::write(dir.join("b/logo.png"), &black).unwrap();
+            let out = dir.join("out");
+            assert!(export(&drawing(&dir.join("a/logo.png")), format, &out).unwrap());
+            let m = std::fs::metadata(out.join("logo.png")).unwrap();
+            assert!(m.permissions().readonly(), "{format:?}");
+            assert!(export(&drawing(&dir.join("b/logo.png")), format, &out).unwrap());
+            assert_eq!(
+                std::fs::read(out.join("logo.png")).unwrap(),
+                white,
+                "{format:?}"
+            );
+            std::fs::set_permissions(out.join("logo.png"), std::fs::Permissions::from_mode(0o644))
+                .unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_link_at_an_image_file_has_its_own_file_rewritten() {
         // out/logo.png links to shared.png: each export's overwriting copy writes through
         // the link, so shared.png takes the placed image and the link stays a link
