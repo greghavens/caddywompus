@@ -1,4 +1,4 @@
-//! The hexadecimal digits AutoCAD's escape reader accepts: every character its
+//! The hexadecimal digits a DXF escape reader accepts: every character its
 //! `iswdigit` calls a digit, valued as its `wcstol` reads it (0 for most non-ASCII digits),
 //! and `A`-`F`, `a`-`f`. Generated from the reader itself.
 
