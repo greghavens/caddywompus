@@ -87,6 +87,14 @@ pub fn sin(x: f64) -> f64 {
     ::libm::sin(x)
 }
 
+/// The angle of `(x, y)` in `[−π, π]` with fdlibm's rounding (the musl port in the `libm`
+/// crate), which reproduces the reference platform's C runtime bit for bit.
+#[inline]
+#[must_use]
+pub fn atan2(y: f64, x: f64) -> f64 {
+    ::libm::atan2(y, x)
+}
+
 /// `x` raised to `y` with the reference platform's C runtime rounding (Arm's
 /// optimized-routines `pow` without fused multiply-add).
 #[inline]
