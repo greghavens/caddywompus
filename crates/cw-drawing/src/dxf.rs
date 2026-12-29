@@ -821,6 +821,30 @@ fn write_entity(w: &mut Writer, f: &Fixed, layer: &str, p: &Primitive, o: &DxfOp
                 w.real(41, *start);
                 w.real(42, *end);
             }
+            ViewGeometry::Spline { nurbs: Some(n), .. } => {
+                // the curve itself: its degree, knots, weights and control points
+                styled(w, f, "SPLINE", layer, stroke);
+                w.pair(100, "AcDbSpline");
+                w.real(210, 0.0);
+                w.real(220, 0.0);
+                w.real(230, 1.0);
+                w.pair(70, if n.weights.is_empty() { 8 } else { 8 | 4 });
+                w.pair(71, n.degree);
+                w.pair(72, n.knots.len());
+                w.pair(73, n.control_points.len());
+                w.pair(74, 0);
+                w.real(42, 1e-10);
+                w.real(43, 1e-10);
+                for k in &n.knots {
+                    w.real(40, *k);
+                }
+                for wt in &n.weights {
+                    w.real(41, *wt);
+                }
+                for q in &n.control_points {
+                    w.point(10, *q);
+                }
+            }
             ViewGeometry::Spline { points, .. } if o.splines_as_splines && points.len() >= 2 => {
                 styled(w, f, "SPLINE", layer, stroke);
                 w.pair(100, "AcDbSpline");
@@ -983,6 +1007,7 @@ mod tests {
                             ],
                             center: None,
                             fit: None,
+                            nurbs: None,
                         },
                         stroke,
                     },
@@ -1052,6 +1077,42 @@ mod tests {
         );
         assert!(kept.contains("\nSPLINE\n"));
         assert!(!kept.contains("\nCIRCLE\n"));
+    }
+
+    #[test]
+    fn a_spline_with_its_curve_is_written_as_that_curve_with_or_without_splines() {
+        let mut p = pic();
+        let Primitive::Shape { geometry, .. } = &mut p.layers[0].primitives[1] else {
+            panic!()
+        };
+        let ViewGeometry::Spline { nurbs, .. } = geometry else {
+            panic!()
+        };
+        *nurbs = Some(Box::new(crate::geometry2d::PlaneNurbs {
+            degree: 2,
+            knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            control_points: vec![Point2::ORIGIN, Point2::new(1.0, 1.0), Point2::new(2.0, 0.0)],
+            weights: vec![1.0, 0.5, 1.0],
+        }));
+        for splines_as_splines in [false, true] {
+            let text = write_dxf(
+                &p,
+                &DxfOptions {
+                    splines_as_splines,
+                    ..DxfOptions::default()
+                },
+            );
+            let at = text.find("\nSPLINE\n").expect("a spline");
+            let rest = &text[at + 1..];
+            let spline = &rest[..rest.find("\n  0\n").unwrap_or(rest.len())];
+            // planar and rational, degree 2, six knots, three control points, no fit points
+            for pair in [" 70\n12\n", " 71\n2\n", " 72\n6\n", " 73\n3\n", " 74\n0\n"] {
+                assert!(spline.contains(pair), "{pair}");
+            }
+            assert!(spline.contains(" 41\n0.5\n"));
+            assert!(!spline.contains(" 11\n"));
+            assert!(!text.contains("\nLWPOLYLINE\n"));
+        }
     }
 
     #[test]
