@@ -12,6 +12,8 @@
 //! direction are.
 
 use cw_math::libm::{atan2, cos, sin};
+
+use super::export2d_closed_arc::{DrawingArc, closed_edge};
 use cw_math::{Point3, Vector3};
 
 /// A whole turn as the exporter's constants hold it.
@@ -31,6 +33,14 @@ const MODELER_TOLERANCE: f64 = 1e-6;
 
 /// The sweep beyond which an arc whose ends meet counts as closed.
 const CLOSING_SWEEP: f64 = 4.71238898038469;
+
+/// The modeler's angle resolution: limiting a periodic curve to a range at least a
+/// period plus this long leaves the whole curve.
+const ANGLE_RESOLUTION: f64 = 1e-10;
+
+/// How close to a whole period an edge's range must be for the modeler to keep it a
+/// whole period when one of its vertices moves.
+const WHOLE_PERIOD_GAP: f64 = 1e-11;
 
 /// The scale from centimetres to the written unit, or `None` in centimetres, where the
 /// exporter applies no transform at all.
@@ -105,7 +115,7 @@ pub(crate) enum WrittenArc {
 }
 
 /// The modeler's point on the circle of major axis `m` about +Z at `u`.
-fn circle_point(c: [f64; 3], m: [f64; 3], u: f64) -> [f64; 3] {
+pub(crate) fn circle_point(c: [f64; 3], m: [f64; 3], u: f64) -> [f64; 3] {
     let n = [0.0, 0.0, 1.0];
     let r = 1.0;
     let p8 = (m[2] * n[1] - m[1] * n[2]) * r;
@@ -189,6 +199,35 @@ fn circle_param(c: [f64; 3], m: [f64; 3], p: [f64; 3], range: Option<(f64, f64)>
     }
 }
 
+/// The modeler's parameter of `p` on the circle limited to `start..end`, given the
+/// parameter `guess` it is expected near: the angle in the half turn either side of the
+/// range's middle, then [`toward_guess`].
+fn bounded_param(c: [f64; 3], m: [f64; 3], p: [f64; 3], start: f64, end: f64, guess: f64) -> f64 {
+    toward_guess(circle_param(c, m, p, Some((start, end))), start, end, guess)
+}
+
+/// The parameter `v`, found in the half turn either side of the middle of `start..end`,
+/// moved a period towards `guess` when the range is within the parameter resolution of
+/// a whole turn and `v` sits within it of that end of the window: up when `v` is at the
+/// low end and the guess is past the middle less the resolution, down when it is at the
+/// high end and the guess is below that.
+fn toward_guess(v: f64, start: f64, end: f64, guess: f64) -> f64 {
+    let mid = (end + start) * 0.5;
+    let (lo, hi) = (mid - HALF_TURN, mid + HALF_TURN);
+    let length = if start <= end { end - start } else { -1.0 };
+    let off = (length - TURN).abs();
+    if off.is_nan() || PARAM_MARGIN <= off {
+        return v;
+    }
+    if (v - lo).abs() < PARAM_MARGIN && mid - PARAM_MARGIN < guess {
+        return v + TURN;
+    }
+    if PARAM_MARGIN <= (v - hi).abs() || mid - PARAM_MARGIN <= guess {
+        return v;
+    }
+    v - TURN
+}
+
 /// `v` mapped by whole periods into `[lo, hi]`, as the modeler's interval mapping does
 /// (it picks the nearer end when `v` falls outside after the shift).
 fn map_into_interval(lo: f64, hi: f64, v: &mut f64, p: f64) -> bool {
@@ -246,7 +285,7 @@ fn map_into_interval(lo: f64, hi: f64, v: &mut f64, p: f64) -> bool {
 }
 
 /// The modeler's foot point of `p` on the circle, as a parameter near `guess`.
-fn foot_param(c: [f64; 3], m: [f64; 3], p: [f64; 3], guess: f64) -> f64 {
+pub(crate) fn foot_param(c: [f64; 3], m: [f64; 3], p: [f64; 3], guess: f64) -> f64 {
     let n = [0.0, 0.0, 1.0];
     let (mut a1, mut a0, mut a2) = (p[1] - c[1], p[0] - c[0], p[2] - c[2]);
     let d = n[1] * a1 + n[0] * a0 + n[2] * a2;
@@ -295,9 +334,8 @@ fn scaled_angle(a: f64, k: f64) -> f64 {
 /// It is a circle when it sweeps a whole turn, or when it sweeps more than three
 /// quarters of one and its ends meet within 1e-10. A shorter arc whose ends are closer
 /// than the modeler's 1e-6 is dropped. An arc of more than three quarters of a turn whose
-/// ends are between 1e-10 and 1e-6 apart is rebuilt by the modeler's repair pass, which
-/// moves its centre and radius in the last bits and leaves its end angle past a turn;
-/// such an arc is written here with its own values (that pass is not repeated).
+/// ends are between 1e-10 and 1e-6 apart becomes a closed edge in the modeler's repair
+/// pass and is written as that edge reads back (see `export2d_closed_arc`).
 pub(crate) fn arc(center: Point3, radius: f64, start: f64, end: f64, k: Scale) -> WrittenArc {
     let c = [center.x, center.y, center.z];
     let s = start;
@@ -311,8 +349,10 @@ pub(crate) fn arc(center: Point3, radius: f64, start: f64, end: f64, k: Scale) -
     let gap2 = (ps[1] - pe[1]) * (ps[1] - pe[1])
         + (ps[0] - pe[0]) * (ps[0] - pe[0])
         + (ps[2] - pe[2]) * (ps[2] - pe[2]);
-    let closed =
-        e - s >= TURN || (CLOSING_SWEEP < e - s && gap2 <= POINT_TOLERANCE * POINT_TOLERANCE);
+    // The modeler limits its periodic circle to the range only when the range is shorter
+    // than a period and its angle resolution; otherwise the edge is the whole circle.
+    let whole = TURN + ANGLE_RESOLUTION <= e - s;
+    let closed = whole || (CLOSING_SWEEP < e - s && gap2 <= POINT_TOLERANCE * POINT_TOLERANCE);
     let scaled_radius = |r: f64| k.map_or(r, |k| r * k);
     if closed {
         return WrittenArc::Circle {
@@ -320,11 +360,33 @@ pub(crate) fn arc(center: Point3, radius: f64, start: f64, end: f64, k: Scale) -
             radius: scaled_radius(rad),
         };
     }
-    if gap2.sqrt() < MODELER_TOLERANCE && e - s <= CLOSING_SWEEP {
-        return WrittenArc::Dropped;
+    if gap2.sqrt() < MODELER_TOLERANCE {
+        if e - s <= CLOSING_SWEEP {
+            return WrittenArc::Dropped;
+        }
+        // The repair pass closes the edge: one vertex, the start moved onto the circle.
+        let lo = foot_param(c, m, ps, s);
+        let hi = moved_start_range_end(s, e, lo);
+        return closed_arc(c, m, lo, hi, k);
     }
-    let s2 = foot_param(c, m, ps, s);
-    let e2 = foot_param(c, m, pe, e);
+    // The repair pass moves each vertex to its foot point on the circle, the start first.
+    // When the end vertex's parameter on the edge falls below the start's, the edge runs
+    // from the end vertex's foot point, taken near the start, to the old end.
+    let (s2, e2) = if bounded_param(c, m, pe, s, e, e) < bounded_param(c, m, ps, s, e, s) {
+        (foot_param(c, m, pe, s), e)
+    } else {
+        let lo = foot_param(c, m, ps, s);
+        let hi = moved_start_range_end(s, e, lo);
+        let moved = foot_param(c, m, pe, e);
+        (
+            moved_end_range_start(lo, hi, moved),
+            if hi == moved { hi } else { moved },
+        )
+    };
+    if e2 - s2 == TURN {
+        // A whole turn: the edge is read back as a closed one.
+        return closed_arc(c, m, s2, e2, k);
+    }
     let mut st = (0.0 + s2) % TURN;
     if st < 0.0 {
         st += TURN;
@@ -340,6 +402,67 @@ pub(crate) fn arc(center: Point3, radius: f64, start: f64, end: f64, k: Scale) -
         radius: scaled_radius(rad),
         start: st,
         end: en,
+    }
+}
+
+/// What the exporter writes for a closed edge on the circle over `lo..hi`.
+fn closed_arc(c: [f64; 3], m: [f64; 3], lo: f64, hi: f64, k: Scale) -> WrittenArc {
+    let scaled_radius = |r: f64| k.map_or(r, |k| r * k);
+    match closed_edge(c, m, lo, hi, |u| circle_point(c, m, u)) {
+        DrawingArc::Circle { center, radius } => WrittenArc::Circle {
+            center: point(Point3::new(center[0], center[1], center[2]), k),
+            radius: scaled_radius(radius),
+        },
+        DrawingArc::Arc {
+            center,
+            radius,
+            start,
+            end,
+        } => {
+            let (start, end) = match k {
+                Some(k) => (scaled_angle(start, k), scaled_angle(end, k)),
+                None => (start, end),
+            };
+            WrittenArc::Arc {
+                center: point(Point3::new(center[0], center[1], center[2]), k),
+                radius: scaled_radius(radius),
+                start,
+                end,
+            }
+        }
+    }
+}
+
+/// The start of the range `start..end` once the edge's end vertex moves to parameter
+/// `moved`: the mirror of [`moved_start_range_end`]. The range then ends at `moved`, and
+/// it starts a period before it when the range was within 1e-11 of a period or when
+/// keeping the start would make it longer than a period.
+fn moved_end_range_start(start: f64, end: f64, moved: f64) -> f64 {
+    if end == moved {
+        return start;
+    }
+    let whole = WHOLE_PERIOD_GAP > TURN - (end - start);
+    if whole || TURN < moved - start {
+        moved - TURN
+    } else {
+        start
+    }
+}
+
+/// The end of the range `start..end` of an edge on the modeler circle once the edge's
+/// start vertex moves to parameter `moved`: the range then starts at `moved`, and it ends
+/// a period after it when the old range was within 1e-11 of a period or when keeping the
+/// old end would make it longer than a period. A vertex that does not move leaves the
+/// range as it was.
+fn moved_start_range_end(start: f64, end: f64, moved: f64) -> f64 {
+    if start == moved {
+        return end;
+    }
+    let whole = WHOLE_PERIOD_GAP > TURN - (end - start);
+    if whole || TURN < end - moved {
+        TURN + moved
+    } else {
+        end
     }
 }
 
@@ -472,4 +595,103 @@ pub(crate) fn ellipse(
         start: ps,
         end: pe,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        HALF_TURN, PARAM_MARGIN, TURN, moved_end_range_start, moved_start_range_end, toward_guess,
+    };
+
+    /// The full-turn adjustment compares as the modeler does: strictly below the
+    /// resolution for the low end and the guess, and the guess at or above the middle
+    /// less the resolution keeps the high end.
+    #[test]
+    fn toward_guess_boundaries() {
+        let (start, end) = (0.25, 0.25 + TURN - 5e-11);
+        let mid = (end + start) * 0.5;
+        let (lo, hi) = (mid - HALF_TURN, mid + HALF_TURN);
+        let at = mid - PARAM_MARGIN;
+        // At the low end, a guess past the boundary moves up a period; one on it does not.
+        assert_eq!(toward_guess(lo, start, end, end), lo + TURN);
+        assert_eq!(toward_guess(lo, start, end, at), lo);
+        // At the high end, a guess on the boundary keeps the value; one below moves down.
+        assert_eq!(toward_guess(hi, start, end, at), hi);
+        assert_eq!(toward_guess(hi, start, end, start), hi - TURN);
+        // A range not within the resolution of a turn leaves the value alone.
+        assert_eq!(toward_guess(lo, start, start + TURN - 2e-10, end), lo);
+    }
+
+    /// The last end after a start of zero that leaves more than 1e-11 of a turn. The gap a
+    /// range near a turn leaves is a multiple of 2^-50, which 1e-11 is not, so no range
+    /// leaves exactly 1e-11 and the next end up leaves less.
+    fn last_end_short_of_the_gap() -> f64 {
+        let mut end = TURN - 1e-11;
+        while TURN - end <= 1e-11 {
+            end = f64::from_bits(end.to_bits() - 1);
+        }
+        while TURN - f64::from_bits(end.to_bits() + 1) > 1e-11 {
+            end = f64::from_bits(end.to_bits() + 1);
+        }
+        end
+    }
+
+    /// A range more than 1e-11 short of a turn is not a whole period, so a moved start keeps
+    /// the old end; the next longer range is a whole period, ended a turn after the start.
+    #[test]
+    fn a_range_within_the_gap_of_a_turn_is_a_whole_period() {
+        let end = last_end_short_of_the_gap();
+        assert_eq!(moved_start_range_end(0.0, end, 1e-13), end);
+        let longer = f64::from_bits(end.to_bits() + 1);
+        assert_eq!(moved_start_range_end(0.0, longer, 1e-13), TURN + 1e-13);
+    }
+
+    /// A range of unknown length is neither a whole period nor too long, so the end is kept.
+    #[test]
+    fn a_range_of_unknown_length_keeps_its_end() {
+        assert!(moved_start_range_end(0.0, f64::NAN, 1e-3).is_nan());
+        assert_eq!(moved_start_range_end(f64::NAN, 1.0, 0.5), 1.0);
+    }
+
+    /// A vertex that stays where the range starts leaves the range alone, and a moved one
+    /// that would make the range longer than a turn ends it a turn after the vertex.
+    #[test]
+    fn a_moved_start_never_leaves_a_range_longer_than_a_turn() {
+        assert_eq!(
+            moved_start_range_end(1.0, 1.0 + TURN + 1e-11, 1.0),
+            1.0 + TURN + 1e-11
+        );
+        assert_eq!(moved_start_range_end(0.0, 6.0, -0.5), TURN + -0.5);
+        assert_eq!(moved_start_range_end(0.0, 6.0, 0.25), 6.0);
+        // Exactly a turn from the moved start is not longer than a turn, so the end stays
+        // even where a turn after the start would round to another value.
+        let (end, moved) = (2.5152271334485037, -3.767958173731082);
+        assert_eq!(end - moved, TURN);
+        assert_ne!(TURN + moved, end);
+        assert_eq!(moved_start_range_end(0.0, end, moved), end);
+    }
+
+    /// The end vertex moves as the start does, mirrored: an unmoved end keeps the range,
+    /// a moved one that would leave the range longer than a turn, or one on a range within
+    /// the gap of a turn, starts it a turn before the vertex.
+    #[test]
+    fn a_moved_end_never_leaves_a_range_longer_than_a_turn() {
+        assert_eq!(
+            moved_end_range_start(1.0, 1.0 + TURN + 1e-11, 1.0 + TURN + 1e-11),
+            1.0
+        );
+        assert_eq!(moved_end_range_start(0.0, 6.0, 6.5), 6.5 - TURN);
+        assert_eq!(moved_end_range_start(0.0, 6.0, 5.75), 0.0);
+        let end = last_end_short_of_the_gap();
+        assert_eq!(moved_end_range_start(0.0, end, end - 1e-13), 0.0);
+        let longer = f64::from_bits(end.to_bits() + 1);
+        assert_eq!(
+            moved_end_range_start(0.0, longer, longer - 1e-13),
+            longer - 1e-13 - TURN
+        );
+        // Exactly a turn from the start is not longer than a turn, so the start stays.
+        let (start, moved) = (-3.767958173731082, 2.5152271334485037);
+        assert_eq!(moved - start, TURN);
+        assert_eq!(moved_end_range_start(start, 2.0, moved), start);
+    }
 }
