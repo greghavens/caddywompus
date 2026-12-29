@@ -524,6 +524,8 @@ impl SplineGroups {
 pub(crate) struct ReadSpline {
     pub curve: Curve,
     pub fit: Option<FitData>,
+    /// The control hull shown: set only by a DWG record given by control points.
+    pub hull: bool,
 }
 
 /// A tangent within the vector tolerance of zero is kept as none.
@@ -577,6 +579,7 @@ pub(crate) fn read_spline(g: &SplineGroups) -> Option<ReadSpline> {
         return Some(ReadSpline {
             curve,
             fit: Some(fit),
+            hull: false,
         });
     }
     if g.control_points.is_empty() || g.knots.is_empty() {
@@ -639,7 +642,11 @@ pub(crate) fn read_spline(g: &SplineGroups) -> Option<ReadSpline> {
         };
         fit = build_fit_data(&curve, &mut ev, hint);
     }
-    Some(ReadSpline { curve, fit })
+    Some(ReadSpline {
+        curve,
+        fit,
+        hull: false,
+    })
 }
 
 /// Whether the curve is closed (its ends within the point tolerance) and, when it is and
@@ -700,13 +707,14 @@ pub(crate) struct FitOut {
 ///
 /// A periodic curve is written in its clamped form. The flags are: 1 closed (the ends of
 /// the curve within the point tolerance), 2 periodic (or closed with equal end
-/// derivatives), 4 rational, 8 planar, 16 linear, 1024 fit points kept, 2048 periodic, and
+/// derivatives), 4 rational, 8 planar, 16 linear, 512 control hull shown (`hull`), 1024
+/// fit points kept, 2048 periodic, and
 /// for fit points the parameterization: chord 32, square-root chord 64, uniform 128 when
 /// no knot repeats more than once and at most the degree times; with such a knot chord
 /// 4096, square-root chord 8192, uniform 16384, each with 256; any other parameterization
 /// 256 alone. The fit data itself is written only for chord parameterized fit points of a
 /// curve that is not periodic and has no such knot.
-pub(crate) fn spline_out(curve: &Curve, fit: Option<&FitData>) -> SplineOut {
+pub(crate) fn spline_out(curve: &Curve, fit: Option<&FitData>, hull: bool) -> SplineOut {
     let periodic = curve.periodic;
     let data = if periodic {
         make_non_periodic(curve)
@@ -745,6 +753,7 @@ pub(crate) fn spline_out(curve: &Curve, fit: Option<&FitData>) -> SplineOut {
         | i32::from(curve.rational()) << 2
         | i32::from(planar) << 3
         | i32::from(linear) << 4
+        | i32::from(hull) << 9
         | i32::from(periodic) << 11
         | bits;
     SplineOut {
@@ -856,7 +865,7 @@ mod tests {
                     "period, case {n}"
                 );
             }
-            let out = spline_out(curve, read.fit.as_ref());
+            let out = spline_out(curve, read.fit.as_ref(), false);
             let dd = field(want, "DD").unwrap();
             assert_eq!(out.degree.to_string(), dd[0], "degree, case {n}");
             assert_eq!(out.weights.is_empty(), dd[1] == "0", "rational, case {n}");
@@ -941,7 +950,7 @@ mod tests {
         };
         let read = read_spline(&g).expect("the reader builds it");
         assert!(read.curve.periodic);
-        let out = spline_out(&read.curve, None);
+        let out = spline_out(&read.curve, None, false);
         assert_eq!(out.knots, [a, a, a, b, b, b]);
         assert_eq!(out.control_points, [point; 3]);
     }
