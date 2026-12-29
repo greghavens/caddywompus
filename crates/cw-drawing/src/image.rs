@@ -209,8 +209,8 @@ pub fn dictionary_key_order(a: &str, b: &str) -> std::cmp::Ordering {
 /// `towlower` does, only when it is an upper-case letter as a UTF-16 unit (U+00C0–U+00D6 and
 /// U+00D8–U+00DE); it is then taken as that byte of the code page and lower-cased by the code
 /// page's own table (so its result is a byte of the code page too), and any other unit in
-/// this range stays as it is. A higher unit takes Windows' simple (one-to-one) lower case,
-/// which for U+0130 is `i`; a unit with no single lower case stays as it is.
+/// this range stays as it is. A higher unit takes its lower case when that is a single
+/// character, and otherwise stays as it is (so U+0130 stays U+0130).
 #[must_use]
 pub fn dictionary_key_order_in(code_page: u16, a: &str, b: &str) -> std::cmp::Ordering {
     let low = |u: u16| -> u32 {
@@ -237,12 +237,15 @@ pub fn dictionary_key_order_in(code_page: u16, a: &str, b: &str) -> std::cmp::Or
     }
 }
 
-/// The simple (one-to-one) lower case of `c`, as Windows' `LCMapStringW` with
-/// `LCMAP_LOWERCASE` gives it: Unicode's full lower case when it is one character, and the
-/// first character of it otherwise (only U+0130, whose full lower case is `i` followed by a
-/// combining dot, has a longer one; its simple lower case is `i`).
+/// The lower case of `c` as Windows' `LCMapStringW` gives it with `LCMAP_LOWERCASE` alone
+/// (the C runtime's `towlower` passes no `LCMAP_LINGUISTIC_CASING`): Unicode's lower case
+/// when it is a single character, and `c` unchanged otherwise. The one character whose lower
+/// case is longer, U+0130 (`İ`), stays U+0130: Windows maps it to `i` only with linguistic
+/// casing.
 fn simple_lower(c: char) -> Option<char> {
-    c.to_lowercase().next()
+    let mut l = c.to_lowercase();
+    let first = l.next()?;
+    l.next().is_none().then_some(first)
 }
 
 /// The lower case of byte `b` (0x80 to 0xFF) of Windows code page `code_page`, as the C
@@ -309,8 +312,8 @@ pub fn system_code_page() -> u16 {
 /// tag is matched against Windows locale names: `language-Script-REGION` when its modifier
 /// names a script (`@latin`, `@cyrillic`), then `language-REGION`, then the one
 /// `language-Script-REGION` for that language and region, or the script the GNU C library's
-/// locale of that name writes in where Windows has several (Serbian Cyrillic, Bosnian
-/// Latin, Inuktitut syllabics), then the neutral `language`. A tag that matches no Windows
+/// locale of that name writes in where Windows has several (Serbian Cyrillic; Azerbaijani,
+/// Bosnian, Fulah and Uzbek Latin; Inuktitut syllabics), then the neutral `language`. A tag that matches no Windows
 /// locale, or a Unicode-only locale (which has no ANSI code page), gives 1252.
 #[must_use]
 pub fn code_page_of(tag: &str) -> u16 {
@@ -363,7 +366,7 @@ pub fn code_page_of(tag: &str) -> u16 {
                 _ => {
                     let default = match lang.as_str() {
                         "sr" => Some("cyrl"),
-                        "bs" => Some("latn"),
+                        "az" | "bs" | "ff" | "uz" => Some("latn"),
                         "iu" => Some("cans"),
                         _ => None,
                     };
@@ -463,12 +466,16 @@ pub(crate) mod tests {
             super::dictionary_key_order_in(1250, "\u{a3}-Detail", "\u{a7}-Detail"),
             Less
         );
-        // above 0xFF the simple lower case: İ (U+0130) is i, before z
+        // above 0xFF the lower case without linguistic casing: İ (U+0130) stays U+0130, so
+        // it sorts after z and after i
         assert_eq!(
             super::dictionary_key_order_in(1252, "\u{130}-Detail", "z-Detail"),
-            Less
+            Greater
         );
-        assert_eq!(super::dictionary_key_order_in(1252, "\u{130}", "i"), Equal);
+        assert_eq!(
+            super::dictionary_key_order_in(1252, "\u{130}", "i"),
+            Greater
+        );
         // Dari takes 1256, where byte 0xC0 is an uncased letter: À stays before ß
         assert_eq!(super::code_page_of("prs_AF.UTF-8"), 1256);
         assert_eq!(
@@ -478,6 +485,15 @@ pub(crate) mod tests {
         assert_eq!(super::code_page_of("pl_PL.UTF-8"), 1250);
         assert_eq!(super::code_page_of("bs_BA.UTF-8"), 1250);
         assert_eq!(super::code_page_of("sr_ME"), 1251);
+        // Uzbek: glibc's uz_UZ is Latin (1254), uz_UZ@cyrillic Cyrillic (1251), where Ý
+        // (byte 0xDD, Э) lower-cases to 0xFD and so follows ß
+        assert_eq!(super::code_page_of("uz_UZ.UTF-8"), 1254);
+        assert_eq!(super::code_page_of("uz_UZ.UTF-8@cyrillic"), 1251);
+        assert_eq!(super::code_page_of("az_AZ.UTF-8"), 1254);
+        assert_eq!(
+            super::dictionary_key_order_in(1251, "\u{dd}-Detail", "\u{df}-Detail"),
+            Greater
+        );
         assert_eq!(super::code_page_of("hi_IN.UTF-8"), 1252);
         assert_eq!(super::code_page_of("fr_FR.UTF-8"), 1252);
         // above 0xFF the Unicode lower case
