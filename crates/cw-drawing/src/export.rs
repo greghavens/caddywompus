@@ -520,8 +520,9 @@ impl Drawing {
                 // The active sheet only, flattened into model space; ASME drawings are
                 // written in inches. Image files are copied next to the DXF, replacing files
                 // of the same name.
+                let folder = o.filename.parent().unwrap_or_else(|| Path::new("."));
                 let mut pics = [self.render_sheet(self.active_sheet())?];
-                crate::dxf::unique_image_names(&mut pics);
+                crate::dxf::unique_image_names(&mut pics, Some(folder));
                 let [pic] = pics;
                 let units = self.export_units();
                 let text = crate::dxf::write_dxf(
@@ -536,7 +537,6 @@ impl Drawing {
                 // once all are staged: a generated image or the DXF that cannot be written
                 // fails the export with no earlier file changed; a placed source that cannot
                 // be written is skipped
-                let folder = o.filename.parent().unwrap_or_else(|| Path::new("."));
                 let mut files = StagedFiles::default();
                 for (name, data, generated) in crate::dxf::image_files(&pic) {
                     if files.stage(&folder.join(&name), &data).is_err() && generated {
