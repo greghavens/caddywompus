@@ -22,9 +22,9 @@ pub(crate) fn spline_through(
     start_tangent: V3,
     end_tangent: V3,
     fit_tolerance: f64,
-    parameterization: u32,
+    parameterization: i32,
 ) -> Option<(Vec<f64>, Vec<V3>)> {
-    if points.len() < 2 || points.len() == 2 && points[0] == points[1] {
+    if points.len() < 2 {
         return None;
     }
     let n = points.len() as f64;
@@ -52,7 +52,7 @@ pub(crate) fn spline_through(
         start,
         end,
         equal_point,
-        parameterization,
+        parameterization as u32,
     )))
 }
 
@@ -174,8 +174,9 @@ impl FitData {
         }
     }
 
-    /// Drops each point within `tolerance` of the last one kept; the end point replaces a
-    /// kept point it lies within `tolerance` of.
+    /// Drops each point within `tolerance` of the last one kept (or at a NaN distance from
+    /// it); the end point replaces a kept point it lies within `tolerance` of (or at a NaN
+    /// distance from).
     fn compress(&mut self, tolerance: f64) {
         let pts = &self.points;
         let mut out = vec![pts[0]];
@@ -187,7 +188,9 @@ impl FitData {
             }
         }
         let end = pts[pts.len() - 1];
-        if distance(last, end) <= tolerance {
+        // An end point at a NaN distance replaces the last kept point too.
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
+        if !(distance(last, end) > tolerance) {
             *out.last_mut().expect("the first point is kept") = end;
         } else {
             out.push(end);
@@ -1006,7 +1009,7 @@ mod tests {
             let a: Vec<&str> = pair[0].split(' ').collect();
             let b: Vec<&str> = pair[1].split(' ').collect();
             let count: usize = a[1].parse().expect("count");
-            let parameterization: u32 = a[4].parse().expect("parameterization");
+            let parameterization: i32 = a[4].parse().expect("parameterization");
             let points: Vec<[f64; 3]> = (0..count)
                 .map(|j| [h(a[6 + 3 * j]), h(a[7 + 3 * j]), h(a[8 + 3 * j])])
                 .collect();
@@ -1028,7 +1031,17 @@ mod tests {
     fn refuses_what_the_reader_refuses() {
         let z = [0.0; 3];
         assert!(spline_through(&[[1.0, 2.0, 3.0]], z, z, 0.0, 0).is_none());
-        assert!(spline_through(&[[1.0, 2.0, 3.0], [1.0, 2.0, 3.0]], z, z, 0.0, 0).is_none());
+        // Two equal points are built through as one, as the library records show (a reader
+        // refuses them first when it finds them equal within the point tolerance, which two
+        // infinite ones are not): the middle pole is 0/0 without an end tangent, and the
+        // point itself, a zero step along it, with one.
+        let p = [1.0, 2.0, 3.0];
+        let (knots, poles) = spline_through(&[p, p], z, z, 0.0, 0).expect("built through");
+        assert_eq!(knots, [0.0; 7]);
+        assert_eq!((poles[0], poles[2]), (p, p));
+        assert!(poles[1].iter().all(|c| c.is_nan()));
+        let (_, poles) = spline_through(&[p, p], z, [0.0, 1.0, 0.0], 0.0, 0).expect("built");
+        assert_eq!(poles, [p; 3]);
         let far = [[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [3e15, 0.0, 0.0]];
         assert!(spline_through(&far, z, z, 0.0, 0).is_none());
         // Three coincident points are not refused; they collapse to one.
