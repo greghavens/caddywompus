@@ -2,6 +2,8 @@
 
 use super::{Bits, CadVersion, DwgDocument, DwgObject};
 use crate::formats::cad::{CadColor, CadKind, LwVertex};
+use crate::formats::dxf::spline_entity;
+use crate::formats::dxf_spline::{SplineGroups, read_spline};
 use cw_math::{Point3, Vector3};
 
 /// The owner of a drawing entity.
@@ -179,24 +181,59 @@ impl Bits<'_> {
             halign,
         })
     }
+    /// A spline's own data (see the writer's `spline_data`): by control points, or by fit
+    /// points, which only the chord parameterization the reader builds is read from.
     fn spline(&mut self, version: CadVersion) -> Option<CadKind> {
-        if self.long()? != 1 {
-            return None;
-        }
+        let mut scenario = self.long()?;
+        let mut parameterization = 0;
         if matches!(version, CadVersion::R2013 | CadVersion::R2018) {
+            let flags = self.long()?;
+            parameterization = self.long()?;
+            scenario = if flags & 8 != 0 { 2 } else { 1 };
+        }
+        if scenario == 2 {
             self.long()?;
-            self.long()?;
+            let fit_tolerance = self.number()?;
+            let start = self.point()?;
+            let end = self.point()?;
+            let count = self.long()?;
+            if count > self.data.len() {
+                return None;
+            }
+            let mut fit_points = Vec::with_capacity(count);
+            for _ in 0..count {
+                let q = self.point()?;
+                fit_points.push([q.x, q.y, q.z]);
+            }
+            if parameterization != 0 {
+                return None;
+            }
+            let groups = SplineGroups {
+                degree: 3,
+                fit_points,
+                start_tangent: [start.x, start.y, start.z],
+                end_tangent: [end.x, end.y, end.z],
+                fit_tolerance,
+                ..SplineGroups::default()
+            };
+            let read = read_spline(&groups)?;
+            return Some(spline_entity(&read.curve, read.fit.as_ref()));
+        }
+        if scenario != 1 {
+            return None;
         }
         let degree = self.long()? as u32;
         self.bits(1)?;
         let closed = self.bits(1)? != 0;
         let periodic = self.bits(1)? != 0;
-        self.number()?;
+        let knot_tolerance = self.number()?;
         self.number()?;
         let nk = self.long()?;
         let nc = self.long()?;
         let weighted = self.bits(1)? != 0;
-        if nk != nc.checked_add(degree as usize)?.checked_add(1)?
+        // A periodic curve may be in its compact form: one knot more than control points.
+        let compact = periodic && nc >= 1 && nk == nc + 1;
+        if (!compact && nk != nc.checked_add(degree as usize)?.checked_add(1)?)
             || nk > self.data.len().saturating_mul(4)
         {
             return None;
@@ -217,10 +254,13 @@ impl Bits<'_> {
             degree,
             knots,
             control_points,
+            weighted_points: Vec::new(),
             weights,
+            knot_tolerance,
             closed,
             periodic,
             ends_match: false,
+            fit: None,
         })
     }
 
