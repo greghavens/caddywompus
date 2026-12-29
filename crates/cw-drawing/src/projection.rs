@@ -1311,6 +1311,32 @@ fn simplify_collinear(points: Vec<Point2>, tol: f64) -> Vec<Point2> {
     out
 }
 
+/// The orthographic projection of the piece `t0..t1` of a NURBS edge: the piece as a curve
+/// of its own, its control points projected into the view plane.
+fn projected_nurbs(
+    curve: &cw_geom::NurbsCurve3,
+    t0: f64,
+    t1: f64,
+    frame: &ViewFrame,
+) -> Option<crate::geometry2d::PlaneNurbs> {
+    let piece = crate::spline_fit::piece(curve, t0, t1).to_clamped();
+    let n = crate::geometry2d::PlaneNurbs {
+        degree: piece.degree(),
+        knots: piece.knots().to_vec(),
+        control_points: piece
+            .control_points()
+            .into_iter()
+            .map(|p| frame.project(p))
+            .collect(),
+        weights: if piece.is_rational() {
+            piece.weights().unwrap_or_default()
+        } else {
+            Vec::new()
+        },
+    };
+    n.is_finite().then_some(n)
+}
+
 fn project_edge_piece(
     curve: &Curve3D,
     t0: f64,
@@ -1367,16 +1393,20 @@ fn project_edge_piece(
             let center = crate::geometry2d::fit_circle(&pts, tol).map(|(c, _)| c);
             // what a flattening export writes in its place: only an orthographic view's
             // spline edges are tried as circles, arcs and lines
-            let fit = match projector {
-                Projector::Orthographic(frame) => {
-                    crate::spline_fit::flattened(n, t0, t1, frame).map(Box::new)
-                }
-                _ => None,
+            // and the curve itself: an orthographic projection keeps a NURBS curve's degree,
+            // knots and weights, its control points projected
+            let (fit, nurbs) = match projector {
+                Projector::Orthographic(frame) => (
+                    crate::spline_fit::flattened(n, t0, t1, frame).map(Box::new),
+                    projected_nurbs(n, t0, t1, frame).map(Box::new),
+                ),
+                Projector::Perspective { .. } => (None, None),
             };
             Some(ViewGeometry::Spline {
                 points: pts,
                 center,
                 fit,
+                nurbs,
             })
         }
         _ => fit_chain(&pts, tol),
@@ -2008,10 +2038,19 @@ mod tests {
             false,
             1e-6,
         );
-        let Some(ViewGeometry::Spline { fit: Some(fit), .. }) = ortho else {
+        let Some(ViewGeometry::Spline { fit: Some(fit), .. }) = ortho.clone() else {
             panic!("{ortho:?}");
         };
         assert!(matches!(*fit, ViewGeometry::Arc { .. }), "{fit:?}");
+        // the curve itself: the same knots and weights, the control points seen from above
+        let Some(ViewGeometry::Spline { nurbs: Some(n), .. }) = &ortho else {
+            panic!("{ortho:?}");
+        };
+        assert_eq!(n.degree, 2);
+        assert_eq!(n.knots, knots);
+        assert_eq!(n.weights, [1.0, w, 1.0, w, 1.0]);
+        let seen: Vec<Point2> = cps.iter().map(|p| Point2::new(p.x, p.y)).collect();
+        assert_eq!(n.control_points, seen);
         let persp = Projector::Perspective {
             frame,
             eye: Point3::new(0.0, 0.0, 100.0),
@@ -2019,7 +2058,14 @@ mod tests {
         };
         let seen = project_edge_piece(&curve, 0.0, 2.0, &persp, false, 1e-6);
         assert!(
-            matches!(seen, Some(ViewGeometry::Spline { fit: None, .. })),
+            matches!(
+                seen,
+                Some(ViewGeometry::Spline {
+                    fit: None,
+                    nurbs: None,
+                    ..
+                })
+            ),
             "{seen:?}"
         );
     }
