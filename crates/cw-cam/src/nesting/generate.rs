@@ -633,7 +633,7 @@ mod tests {
     #[test]
     fn dxf_keeps_earlier_sheets_and_reads_saved_outlines() {
         use crate::nesting::dxf::NestDxfExportOptions;
-        use cw_translators::formats::{cad::CadKind, dxf::read_dxf};
+        use cw_units::UnitSystem;
         let mut a = asset();
         a.manufacture_ready = true;
         a.studies[0].props.insert("stackSize".into(), 3.);
@@ -651,23 +651,45 @@ mod tests {
             .item(1)
             .unwrap()
             .set_dxf_layer_name("CUT");
-        assert!(study.export_dxf(&options, None).is_err());
-        let files = study.export_dxf(&options, Some(false)).unwrap();
+        let mm = UnitSystem::MillimeterGram;
+        assert!(study.export_dxf(&options, None, mm).is_err());
+        let files = study.export_dxf(&options, Some(false), mm).unwrap();
         assert_eq!(files[1], dir.join("sheet_1_2.dxf"));
-        let (db, _) = read_dxf(&std::fs::read(&files[0]).unwrap()).unwrap();
-        assert_eq!(db.insunits, 4);
-        assert_eq!(db.entities[0].layer, db.find_layer("CUT").unwrap());
-        let CadKind::LwPolyline {
-            vertices, closed, ..
-        } = &db.entities[0].kind
-        else {
-            panic!()
-        };
-        assert!(*closed && vertices.len() == 4);
-        assert!((vertices[0].x - 2.).abs() < 1e-9 && (vertices[0].y - 12.).abs() < 1e-9);
+        let text = std::fs::read_to_string(&files[0]).unwrap();
+        // an R12 text file with LF endings, the outline's edges as lines on the mapped layer
+        assert!(
+            text.starts_with(
+                "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1009\n9\n$INSUNITS\n70\n4\n"
+            )
+        );
+        assert!(!text.contains('\r'));
+        assert!(
+            text.contains("0\nLAYER\n2\nCUT\n70\n0\n62\n1\n6\nCONTINUOUS\n"),
+            "{text}"
+        );
+        assert_eq!(
+            text.matches("0\nLINE\n8\nCUT\n62\n1\n").count(),
+            4,
+            "{text}"
+        );
+        assert!(
+            text.contains("0\nLINE\n8\nCUT\n62\n1\n10\n2.0000\n20\n12.0000\n30\n0.0000\n"),
+            "{text}"
+        );
+        assert!(text.ends_with("0\nENDSEC\n0\nEOF\n"));
+        // in inches, every length is scaled
+        let inch = study
+            .export_dxf(&options, Some(false), UnitSystem::InchOunce)
+            .unwrap();
+        let text = std::fs::read_to_string(&inch[0]).unwrap();
+        assert!(text.contains("$INSUNITS\n70\n1\n"), "{text}");
+        assert!(
+            text.contains("10\n0.0787\n20\n0.4724\n30\n0.0000\n"),
+            "{text}"
+        );
         study.nests[0].sheets[1].result_file.clear();
         std::fs::remove_file(&files[0]).unwrap();
-        assert!(study.export_dxf(&options, Some(false)).is_err());
+        assert!(study.export_dxf(&options, Some(false), mm).is_err());
         assert!(files[0].exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
