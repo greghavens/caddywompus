@@ -368,7 +368,7 @@ fn entities(
             ..
         } => {
             let named = cw_drawing::dxf::image_definition_name(name, source);
-            let Some(definition) = def_names.iter().position(|n| n == named) else {
+            let Some(definition) = def_names.iter().position(|n| *n == named) else {
                 return;
             };
             let [pw, ph] = defs[definition].size;
@@ -573,7 +573,7 @@ mod tests {
                             u: Vector2::new(40.0, 0.0),
                             v: Vector2::new(0.0, 20.0),
                             name: "logo.png".into(),
-                            source: String::new(),
+                            source: std::path::PathBuf::new(),
                             generated: false,
                         },
                     ],
@@ -860,7 +860,7 @@ mod tests {
             u: Vector2::new(40.0, 0.0),
             v: Vector2::new(0.0, 20.0),
             name: "shaded-0123456789abcdef.png".into(),
-            source: String::new(),
+            source: std::path::PathBuf::new(),
             generated: true,
         });
         let db = sheet_database(&pic, DxfUnits::Millimeters, 1.0);
@@ -1480,6 +1480,131 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An image placed by a relative path from a working folder whose name is not valid
+    /// UTF-8 (it ends in byte 0xFF) is copied by every export, also after the drawing is
+    /// saved and opened again: the recorded source path keeps the folder's bytes. Reruns
+    /// this test in a child process started in that folder.
+    #[test]
+    fn an_image_placed_from_a_non_utf8_folder_is_copied() {
+        const NAME: &str =
+            "formats::drawing_cad::tests::an_image_placed_from_a_non_utf8_folder_is_copied";
+        let png = raster::encode_png(&raster::Raster {
+            width: 4,
+            height: 2,
+            rgba: vec![7; 32],
+        });
+        if let Some(out) = std::env::var_os("CW_TEST_NONUTF8_OUT") {
+            let out = std::path::PathBuf::from(out);
+            let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+            let s = d.active_sheet();
+            let mut input = d.create_image_insert_input();
+            input.set_image_file_path(Some("logo.png"));
+            input.set_position(Some(Point2::new(50.0, 50.0))).unwrap();
+            assert!(d.insert_image(s, Some(&input)).unwrap());
+            let bytes = d
+                .to_bytes(cw_drawing::persistence::FileKind::Drawing)
+                .unwrap();
+            let reopened = Drawing::from_bytes(&bytes).unwrap().0;
+            for (tag, d) in [("new", &d), ("reopened", &reopened)] {
+                for (sub, format) in [("dxf", None), ("simple", Some(0)), ("whole", Some(1))] {
+                    let dir = out.join(format!("{tag}-{sub}"));
+                    std::fs::create_dir_all(&dir).unwrap();
+                    let ok = match format {
+                        Some(f) => {
+                            let mut o = d
+                                .create_dwg_export_options(dir.join("sheet.dwg").to_str())
+                                .unwrap();
+                            o.set_format(f).unwrap();
+                            d.execute_export_with(
+                                Some(&cw_drawing::export::DrawingExportOptions::Dwg(o)),
+                                Some(&DrawingDwgWriter),
+                            )
+                        }
+                        None => {
+                            let x = d
+                                .create_dxf_export_options(dir.join("sheet.dxf").to_str())
+                                .unwrap();
+                            d.execute_export(Some(&cw_drawing::export::DrawingExportOptions::Dxf(
+                                x,
+                            )))
+                        }
+                    };
+                    assert!(ok.unwrap(), "{tag} {sub}");
+                }
+            }
+            return;
+        }
+        use std::os::unix::ffi::OsStrExt as _;
+        let root = std::env::temp_dir().join(format!("cw-dwg-nonutf8-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let assets = root.join(std::ffi::OsStr::from_bytes(b"assets\xff"));
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::write(assets.join("logo.png"), &png).unwrap();
+        let out = root.join("out");
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--test-threads", "1"])
+            .current_dir(&assets)
+            .env("CW_TEST_NONUTF8_OUT", &out)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        for tag in ["new", "reopened"] {
+            for sub in ["dxf", "simple", "whole"] {
+                let copy = out.join(format!("{tag}-{sub}")).join("logo.png");
+                assert_eq!(
+                    std::fs::read(&copy).ok().as_deref(),
+                    Some(png.as_slice()),
+                    "{tag} {sub}"
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A newline in an image's folder is written as AutoCAD writes control characters in a
+    /// DXF string (`^J`), so the file still reads as pairs and the image definition's path
+    /// reads back whole; `^` itself is written `^ `.
+    #[test]
+    fn a_control_character_in_an_image_path_is_escaped_in_dxf() {
+        let png = raster::encode_png(&raster::Raster {
+            width: 4,
+            height: 2,
+            rgba: vec![9; 32],
+        });
+        let root = std::env::temp_dir().join(format!("cw-dxf-ctl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let assets = root.join("assets\n2026^x");
+        std::fs::create_dir_all(&assets).unwrap();
+        let source = assets.join("logo.png");
+        std::fs::write(&source, &png).unwrap();
+        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        let s = d.active_sheet();
+        let mut input = d.create_image_insert_input();
+        input.set_image_file_path(Some(source.to_str().unwrap()));
+        input.set_position(Some(Point2::new(50.0, 50.0))).unwrap();
+        assert!(d.insert_image(s, Some(&input)).unwrap());
+        let out = root.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let x = d
+            .create_dxf_export_options(out.join("sheet.dxf").to_str())
+            .unwrap();
+        assert!(
+            d.execute_export(Some(&cw_drawing::export::DrawingExportOptions::Dxf(x)))
+                .unwrap()
+        );
+        let text = std::fs::read_to_string(out.join("sheet.dxf")).unwrap();
+        assert!(text.contains("assets^J2026^ x"), "the path is escaped");
+        let pairs = crate::formats::dxf::parse_pairs(text.as_bytes()).unwrap();
+        let at = pairs
+            .iter()
+            .position(|p| p.code == 0 && p.value == "IMAGEDEF")
+            .unwrap();
+        let path = pairs[at..].iter().find(|p| p.code == 1).unwrap();
+        assert_eq!(path.value, source.to_str().unwrap());
+        assert_eq!(std::fs::read(out.join("logo.png")).unwrap(), png);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
