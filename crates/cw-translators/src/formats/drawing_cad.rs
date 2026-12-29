@@ -22,6 +22,8 @@ use cw_drawing::render::{Primitive, SheetPicture, Stroke, TextAnchor, dash_patte
 use cw_drawing::settings::Color;
 use cw_math::{Point2, Point3, Vector3};
 
+use super::dxf_nurbs::GLOBAL_KNOT_TOLERANCE;
+
 use std::path::Path;
 
 use cw_drawing::drawing::Drawing;
@@ -293,10 +295,13 @@ fn entities(
                         degree: u32::try_from(n.degree).unwrap_or(u32::MAX),
                         knots: n.knots.clone(),
                         control_points: n.control_points.iter().map(|q| k.p(*q)).collect(),
+                        weighted_points: Vec::new(),
                         weights: n.weights.clone(),
+                        knot_tolerance: GLOBAL_KNOT_TOLERANCE,
                         closed,
                         periodic: n.periodic,
                         ends_match,
+                        fit: None,
                     }
                 }
                 ViewGeometry::Spline { .. } => {
