@@ -290,40 +290,86 @@ fn code_page_lower(code_page: u16, b: u8) -> u8 {
     }
 }
 
-/// The Windows default ANSI code page of the process's locale (`LC_ALL`, `LC_CTYPE`, `LANG`,
-/// with a `locale.alias` alias expanded as the C library does),
-/// as Windows gives a system locale of that language and region; 1252 for the C locale or
-/// a locale it does not name.
+/// The Windows default ANSI code page of the process's locale: the language and territory
+/// the C library resolves for its character-type locale (`LC_ALL`, `LC_CTYPE`, `LANG`, with
+/// aliases expanded as it expands them; see [`c_library_locale_tag`]), passed to
+/// [`code_page_of`]; 1252 for the C locale or one the C library cannot load.
 #[must_use]
 pub fn system_code_page() -> u16 {
     static PAGE: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
-    *PAGE.get_or_init(|| {
-        let tag = ["LC_ALL", "LC_CTYPE", "LANG"]
-            .iter()
-            .filter_map(|k| std::env::var(k).ok())
-            .find(|v| !v.is_empty())
-            .unwrap_or_default();
-        let aliases = std::fs::read_to_string("/usr/share/locale/locale.alias").unwrap_or_default();
-        code_page_of(&expand_locale_alias(&tag, &aliases))
-    })
+    *PAGE.get_or_init(|| c_library_locale_tag("").map_or(1252, |t| code_page_of(&t)))
 }
 
-/// `tag` with a locale alias expanded, as the GNU C library does before it looks a locale
-/// up: the value of the first line of `aliases` (the `locale.alias` file: an alias and its
-/// value per line, `#` starting a comment) whose alias equals `tag` without regard to ASCII
-/// case; `tag` itself when none does.
+/// The locale `name` (`""` for the process's environment) as the GNU C library loads it for
+/// character types and addresses, written `language_TERRITORY@modifier`: the ISO language and
+/// territory codes of the loaded locale (so an alias such as `japanese` gives `ja_JP`,
+/// expanded by the C library itself from its own alias file) and the modifier of the
+/// locale's own name (`@latin`, `@cyrillic`). `None` when the C library cannot load it, and
+/// an empty language for the C and POSIX locales. On other C libraries the name (or, for
+/// `""`, the first of `LC_ALL`, `LC_CTYPE`, `LANG` set) as it is.
 #[must_use]
-pub fn expand_locale_alias(tag: &str, aliases: &str) -> String {
-    aliases
-        .lines()
-        .map(str::trim_start)
-        .filter(|l| !l.starts_with('#'))
-        .find_map(|l| {
-            let mut f = l.split_ascii_whitespace();
-            let (alias, value) = (f.next()?, f.next()?);
-            alias.eq_ignore_ascii_case(tag).then(|| value.to_owned())
-        })
-        .unwrap_or_else(|| tag.to_owned())
+pub fn c_library_locale_tag(name: &str) -> Option<String> {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        use std::ffi::{CStr, CString, c_char, c_int, c_void};
+        unsafe extern "C" {
+            fn newlocale(mask: c_int, locale: *const c_char, base: *mut c_void) -> *mut c_void;
+            fn freelocale(locale: *mut c_void);
+            fn nl_langinfo_l(item: c_int, locale: *mut c_void) -> *const c_char;
+        }
+        const LC_CTYPE: c_int = 0;
+        const LC_ADDRESS: c_int = 9;
+        let item = |category: c_int, index: c_int| (category << 16) | index;
+        let name = CString::new(name).ok()?;
+        // SAFETY: `name` is a valid C string; a null base asks for a new locale object.
+        let loc = unsafe {
+            newlocale(
+                (1 << LC_CTYPE) | (1 << LC_ADDRESS),
+                name.as_ptr(),
+                std::ptr::null_mut(),
+            )
+        };
+        if loc.is_null() {
+            return None;
+        }
+        let get = |i: c_int| -> String {
+            // SAFETY: `loc` is a live locale object; the result is a C string it owns, copied
+            // before the object is freed.
+            let p = unsafe { nl_langinfo_l(i, loc) };
+            if p.is_null() {
+                String::new()
+            } else {
+                unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
+            }
+        };
+        let locale_name = get(item(LC_CTYPE, 0xffff));
+        let language = get(item(LC_ADDRESS, 9));
+        let territory = get(item(LC_ADDRESS, 3));
+        // SAFETY: `loc` came from `newlocale` and is not used after this.
+        unsafe { freelocale(loc) };
+        let modifier = locale_name.split_once('@').map(|(_, m)| m.to_owned());
+        let mut tag = language;
+        if !territory.is_empty() {
+            tag = format!("{tag}_{territory}");
+        }
+        if let Some(m) = modifier {
+            tag = format!("{tag}@{m}");
+        }
+        Some(tag)
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    {
+        if !name.is_empty() {
+            return Some(name.to_owned());
+        }
+        Some(
+            ["LC_ALL", "LC_CTYPE", "LANG"]
+                .iter()
+                .filter_map(|k| std::env::var(k).ok())
+                .find(|v| !v.is_empty())
+                .unwrap_or_default(),
+        )
+    }
 }
 
 /// The Windows default ANSI code page of a locale tag such as `ja_JP.UTF-8`,
@@ -509,20 +555,19 @@ pub(crate) mod tests {
         assert_eq!(super::code_page_of("uz_UZ.UTF-8"), 1254);
         assert_eq!(super::code_page_of("uz_UZ.UTF-8@cyrillic"), 1251);
         assert_eq!(super::code_page_of("az_AZ.UTF-8"), 1254);
-        // the C library's aliases: `japanese` is ja_JP.eucJP, so 932, where À has no case
-        let aliases = "# comment\njapanese\tja_JP.eucJP\nJAPANESE x_Y\n";
-        assert_eq!(
-            super::expand_locale_alias("Japanese", aliases),
-            "ja_JP.eucJP"
-        );
-        assert_eq!(
-            super::expand_locale_alias("fr_FR.UTF-8", aliases),
-            "fr_FR.UTF-8"
-        );
-        assert_eq!(
-            super::code_page_of(&super::expand_locale_alias("japanese", aliases)),
-            932
-        );
+        // the C library resolves the locale itself: an alias gives its language and
+        // territory, a modifier stays, and C has no language
+        assert_eq!(super::c_library_locale_tag("C").as_deref(), Some(""));
+        assert_eq!(super::code_page_of(""), 1252);
+        assert_eq!(super::c_library_locale_tag("no_SUCH.locale"), None);
+        if let Some(t) = super::c_library_locale_tag("japanese") {
+            assert_eq!(t, "ja_JP");
+            assert_eq!(super::code_page_of(&t), 932);
+        }
+        if let Some(t) = super::c_library_locale_tag("sr_RS.UTF-8@latin") {
+            assert_eq!(t, "sr_RS@latin");
+            assert_eq!(super::code_page_of(&t), 1250);
+        }
         // above 0xFF the runtime's own table: the Kelvin sign keeps its case and so follows z,
         // while U+1E9E (capital sharp s) too stays as it is
         assert_eq!(
