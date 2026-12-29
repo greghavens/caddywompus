@@ -64,6 +64,7 @@ pub mod serde_util;
 pub mod settings;
 pub mod shade;
 pub mod sketch;
+mod spline_fit;
 pub mod stl_sort;
 pub mod structuring_element;
 pub mod symbol;
