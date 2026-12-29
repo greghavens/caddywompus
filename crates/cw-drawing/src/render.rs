@@ -1352,7 +1352,7 @@ fn cut_spline(
     Some(
         kept.into_iter()
             .filter_map(|(lo, hi)| {
-                let part = c.extract(lo, hi).ok()?;
+                let part = n.piece(lo, hi)?;
                 let segments = ((hi - lo) * per).ceil().max(1.0) as usize;
                 let points = (0..=segments)
                     .map(|i| at(lo + (hi - lo) * i as f64 / segments as f64))
@@ -1361,7 +1361,7 @@ fn cut_spline(
                     points,
                     center,
                     fit: None,
-                    nurbs: Some(Box::new(crate::geometry2d::PlaneNurbs::of(&part))),
+                    nurbs: Some(Box::new(part)),
                 })
             })
             .collect(),
@@ -1492,6 +1492,7 @@ mod tests {
                 Point2::new(100.0, 0.0),
             ],
             weights: Vec::new(),
+            periodic: false,
         };
         let c = n.curve().unwrap();
         let points: Vec<Point2> = (0..=96)
@@ -1546,6 +1547,7 @@ mod tests {
                 Point2::new(25.0, 100.0),
             ],
             weights: Vec::new(),
+            periodic: false,
         };
         let points: Vec<Point2> = (0..=64)
             .map(|i| {
@@ -1594,6 +1596,7 @@ mod tests {
                 Point2::new(100.0 * (1.0 - c) * (1.0 - c), 100.0),
             ],
             weights: Vec::new(),
+            periodic: false,
         };
         let points: Vec<Point2> = (0..=64)
             .map(|i| {
@@ -1655,6 +1658,7 @@ mod tests {
                 Point2::new(20.0, 20.0),
             ],
             weights: Vec::new(),
+            periodic: false,
         };
         let crossings = n.crossings(0, 0.0);
         assert!(crossings.len() <= 4, "{crossings:?}");
@@ -1842,6 +1846,100 @@ mod tests {
         let pieces = apply_breaks(&ellipse, &map);
         assert!(!pieces.contains(&ellipse));
         assert!(reach(&pieces, true) <= top - 1e-6 + 1e-12);
+    }
+
+    /// A spline carrying its curve, drawn through `n` points on it.
+    fn carried(nurbs: crate::geometry2d::PlaneNurbs, n: usize) -> ViewGeometry {
+        let c = nurbs.curve().unwrap();
+        let r = c.parameter_range();
+        let points = (0..=n)
+            .map(|i| {
+                let q = c.eval_at(r.start + (r.end - r.start) * i as f64 / n as f64, 0)[0];
+                Point2::new(q[0], q[1])
+            })
+            .collect();
+        ViewGeometry::Spline {
+            points,
+            center: None,
+            fit: None,
+            nurbs: Some(Box::new(nurbs)),
+        }
+    }
+
+    #[test]
+    fn a_crossing_after_many_spans_on_a_window_edge_is_still_cut() {
+        // 2,048 unit spans along x = 0 (on the window's edge), then 0 -> -1 -> +1: the last
+        // half-span lies inside the window and must go
+        let mut control_points: Vec<Point2> =
+            (0..=2048).map(|i| Point2::new(0.0, f64::from(i))).collect();
+        control_points.push(Point2::new(-1.0, 2049.0));
+        control_points.push(Point2::new(1.0, 2050.0));
+        let mut knots = vec![0.0];
+        knots.extend((0..=2050).map(f64::from));
+        knots.push(2050.0);
+        let n = crate::geometry2d::PlaneNurbs {
+            degree: 1,
+            knots,
+            control_points,
+            weights: Vec::new(),
+            periodic: false,
+        };
+        let spline = carried(n, 4100);
+        let map = crate::view::BreakMap {
+            windows: vec![(0.0, 10.0)],
+            gap: 6.0,
+            horizontal: true,
+        };
+        let pieces = apply_breaks(&spline, &map);
+        assert!(!pieces.contains(&spline));
+        assert!(reach(&pieces, true) <= 1e-9, "{}", reach(&pieces, true));
+        for g in &pieces {
+            let ViewGeometry::Spline { nurbs: Some(n), .. } = g else {
+                panic!("a spline piece: {g:?}");
+            };
+            assert!(n.control_points.iter().all(|q| q.x <= 1e-9));
+        }
+    }
+
+    #[test]
+    fn a_cut_near_the_end_of_a_short_domain_moves_the_exported_curve() {
+        // the domain is 1e-6 long; the window cuts at x = 0.05, parameter 5e-10 from the start
+        let n = crate::geometry2d::PlaneNurbs {
+            degree: 2,
+            knots: vec![0.0, 0.0, 0.0, 1e-6, 1e-6, 1e-6],
+            control_points: vec![
+                Point2::ORIGIN,
+                Point2::new(50.0, 50.0),
+                Point2::new(100.0, 0.0),
+            ],
+            weights: Vec::new(),
+            periodic: false,
+        };
+        let spline = carried(n, 64);
+        let map = crate::view::BreakMap {
+            windows: vec![(-1.0, 0.05)],
+            gap: 6.0,
+            horizontal: true,
+        };
+        let pieces = apply_breaks(&spline, &map);
+        assert_eq!(pieces.len(), 1);
+        let ViewGeometry::Spline {
+            points,
+            nurbs: Some(n),
+            ..
+        } = &pieces[0]
+        else {
+            panic!("a spline piece");
+        };
+        // the exported curve starts where the drawn piece does, on the window's edge
+        let first = n.control_points[0];
+        assert!((first.x - 0.05).abs() < 1e-6, "{first:?}");
+        assert!(
+            first.distance_to(points[0]) < 1e-9,
+            "{first:?} {:?}",
+            points[0]
+        );
+        assert!(n.knots[0] > 0.0 && n.knots[0] < 1e-9, "{:?}", n.knots);
     }
 
     #[test]
