@@ -133,15 +133,12 @@ pub struct Dimension {
     /// sets `\u{2205}<>` on diameters seen edge-on).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) text_override: Option<String>,
-    /// Where each measured curve was picked on the sheet (paper mm, in the order the
-    /// curves are measured): on a broken view, the drawn piece of the curve the pick was on
-    /// is the one measured. Empty when the dimension was made without picks.
-    #[serde(
-        default,
-        skip_serializing_if = "Vec::is_empty",
-        with = "crate::serde_util::vec_p2"
-    )]
-    pub(crate) picks: Vec<Point2>,
+    /// The drawn piece of each measured curve the dimension was picked on (in the order the
+    /// curves are measured): the index of the piece among those the view's breaks leave of
+    /// the curve, so the dimension stays on that piece when the view moves or is scaled.
+    /// Empty when the dimension was made without picks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) pieces: Vec<Option<usize>>,
 }
 
 impl Dimension {
@@ -157,11 +154,12 @@ impl Dimension {
         self.view
     }
 
-    /// Where the measured curves were picked on the sheet (paper mm), in measuring order;
-    /// empty when the dimension was made without picks.
+    /// The drawn piece each measured curve was picked on (its index among the pieces the
+    /// view's breaks leave of it), in measuring order; empty when the dimension was made
+    /// without picks.
     #[must_use]
-    pub fn picks(&self) -> &[Point2] {
-        &self.picks
+    pub fn picked_pieces(&self) -> &[Option<usize>] {
+        &self.pieces
     }
 
     /// What it measures.
@@ -699,7 +697,21 @@ impl Drawing {
     /// # Errors
     /// When there is no such dimension.
     pub fn set_dimension_picks(&mut self, id: EntityId, picks: &[Point2]) -> DrawingResult<()> {
-        self.dimension_mut(id)?.picks = picks.to_vec();
+        let d = self.dimension(id)?;
+        let breaks = self
+            .view(d.view)
+            .map(crate::view::View::break_mapper)
+            .unwrap_or_default();
+        let curves = d.curves();
+        let pieces = picks
+            .iter()
+            .enumerate()
+            .map(|(k, pick)| {
+                let g = self.geometry_of(*curves.get(k)?)?;
+                nearest_piece(g, &breaks, *pick).map(|(i, _, _)| i)
+            })
+            .collect();
+        self.dimension_mut(id)?.pieces = pieces;
         Ok(())
     }
 
@@ -790,7 +802,7 @@ impl Drawing {
             user_placed: false,
             last_value: 0.0,
             text_override: None,
-            picks: Vec::new(),
+            pieces: Vec::new(),
         };
         d.last_value = self.dimension_value_of(&d);
         self.sheet_mut(sheet)?.content.dimensions.push(d);
@@ -885,7 +897,7 @@ impl Drawing {
             user_placed: false,
             last_value: 0.0,
             text_override: None,
-            picks: Vec::new(),
+            pieces: Vec::new(),
         };
         if self.measure(&probe).is_none() {
             // Parallel lines have no angle.
@@ -1155,6 +1167,41 @@ fn chord_point(g: &ViewGeometry, c: Point2, r: f64, p: Point2) -> Point2 {
     }
 }
 
+/// A piece the view's breaks leave of a curve, moved to where it is drawn, with its shift.
+fn placed_piece(
+    g: &ViewGeometry,
+    breaks: &crate::view::BreakMap,
+    index: usize,
+) -> Option<(ViewGeometry, Vector2)> {
+    placed_piece_of(crate::render::apply_breaks(g, breaks).get(index)?, breaks)
+}
+
+/// The drawn piece of a curve nearest a sheet point: its index among the pieces the breaks
+/// leave, the piece where it is drawn, and its shift.
+fn nearest_piece(
+    g: &ViewGeometry,
+    breaks: &crate::view::BreakMap,
+    near: Point2,
+) -> Option<(usize, ViewGeometry, Vector2)> {
+    let pieces = crate::render::apply_breaks(g, breaks);
+    (0..pieces.len())
+        .filter_map(|i| {
+            let (placed, shift) = placed_piece_of(&pieces[i], breaks)?;
+            Some((placed.distance_to(near), i, placed, shift))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, i, p, s)| (i, p, s))
+}
+
+fn placed_piece_of(
+    piece: &ViewGeometry,
+    breaks: &crate::view::BreakMap,
+) -> Option<(ViewGeometry, Vector2)> {
+    let on = piece.point_at(0.5)?;
+    let shift = breaks.map(on) - on;
+    Some((piece.translated(shift), shift))
+}
+
 /// The radius (paper mm) of a round curve: arcs and circles exactly, an arc-like spline by
 /// the mean distance of its points from its centre.
 fn round_radius(g: &ViewGeometry) -> Option<f64> {
@@ -1192,19 +1239,19 @@ pub(crate) fn dimension_shapes(
             if breaks.is_empty() {
                 return (g.clone(), g.clone());
             }
-            let near = d.picks.get(k).copied().unwrap_or(d.placement);
-            crate::render::apply_breaks(g, breaks)
-                .iter()
-                .filter_map(|piece| {
-                    let on = piece.point_at(0.5)?;
-                    let shift = breaks.map(on) - on;
-                    let placed = piece.translated(shift);
-                    Some((placed.distance_to(near), placed, shift))
-                })
-                .min_by(|a, b| a.0.total_cmp(&b.0))
+            // the piece picked, while the breaks still leave it; otherwise the piece
+            // nearest the placement point
+            let picked = d
+                .pieces
+                .get(k)
+                .copied()
+                .flatten()
+                .and_then(|i| placed_piece(g, breaks, i));
+            picked
+                .or_else(|| nearest_piece(g, breaks, d.placement).map(|(_, p, s)| (p, s)))
                 .map_or_else(
                     || (g.clone(), g.clone()),
-                    |(_, placed, shift)| (placed, g.translated(shift)),
+                    |(placed, shift)| (placed, g.translated(shift)),
                 )
         })
     };
@@ -1544,10 +1591,14 @@ mod tests {
     }
 
     fn radial_tip_on_a_broken_circle(picks: &[Point2]) -> Point2 {
-        radial_tip_on_a_broken_circle_placed(picks, Point2::new(150.0, 150.0))
+        radial_tip_on_a_broken_circle_placed(picks, Point2::new(150.0, 150.0), Vector2::ZERO)
     }
 
-    fn radial_tip_on_a_broken_circle_placed(picks: &[Point2], placement: Point2) -> Point2 {
+    fn radial_tip_on_a_broken_circle_placed(
+        picks: &[Point2],
+        placement: Point2,
+        moved: Vector2,
+    ) -> Point2 {
         // a cylinder of radius 9 cm seen along its axis at 1:1: a circle of 90 mm about x 200
         let cylinder = cw_brep::TemporaryBRepManager::get()
             .create_cylinder_or_cone(
@@ -1584,6 +1635,9 @@ mod tests {
             .add_radial_dimension(s, Some(circle), Some(&DrawingPoint::create(placement)))
             .unwrap();
         d.set_dimension_picks(id, picks).unwrap();
+        if moved != Vector2::ZERO {
+            d.move_view_by(v, moved).unwrap();
+        }
         let pic = d.render_sheet(s).unwrap();
         let dims = pic
             .layers
@@ -1618,6 +1672,19 @@ mod tests {
     }
 
     #[test]
+    fn a_radial_dimension_stays_on_its_piece_when_the_view_moves() {
+        // picked on the right arc (drawn at x 126..136) and placed at x 100, nearer the left
+        // arc; the view and the dimension move 40 mm right: the tip is still the right
+        // arc's, now at x 176 (the old pick point, 136, is now nearer the left arc at 150)
+        let tip = radial_tip_on_a_broken_circle_placed(
+            &[Point2::new(136.0, 150.0)],
+            Point2::new(100.0, 150.0),
+            Vector2::new(40.0, 0.0),
+        );
+        assert!(tip.distance_to(Point2::new(176.0, 150.0)) < 1e-6, "{tip:?}");
+    }
+
+    #[test]
     fn a_radial_tip_placed_beyond_its_arc_sits_on_the_arc_end() {
         // the right arc, drawn at x 126..136, is the circle about x 46 (once shifted) from
         // about -27 to 27 degrees; placed straight above that centre, the closest point of
@@ -1625,6 +1692,7 @@ mod tests {
         let tip = radial_tip_on_a_broken_circle_placed(
             &[Point2::new(136.0, 150.0)],
             Point2::new(46.0, 300.0),
+            Vector2::ZERO,
         );
         let up = (90.0f64 * 90.0 - 80.0 * 80.0).sqrt();
         assert!(
