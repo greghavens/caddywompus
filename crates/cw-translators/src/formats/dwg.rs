@@ -275,6 +275,8 @@ fn check_entity(db: &CadDatabase, e: &CadEntity) -> Result<()> {
             weights,
             periodic,
             rational,
+            closed,
+            knot_tolerance,
             ..
         } => {
             let n = control_points.len();
@@ -299,6 +301,25 @@ fn check_entity(db: &CadDatabase, e: &CadEntity) -> Result<()> {
             finite(weights)?;
             for p in control_points {
                 finite(&p3(*p))?;
+            }
+            // only a curve the reference's spline constructor accepts can be in a drawing
+            let points: Vec<[f64; 3]> = control_points.iter().map(|q| p3(*q)).collect();
+            let rational_weights: &[f64] = if *rational { weights } else { &[] };
+            if super::dxf_nurbs::build(
+                d,
+                *rational,
+                *closed,
+                *periodic,
+                &points,
+                knots,
+                *knot_tolerance,
+                rational_weights,
+            )
+            .is_none()
+            {
+                return Err(TranslatorError::invalid(
+                    "DWG: a spline's knots are not a curve's knots",
+                ));
             }
             Ok(())
         }
@@ -7360,11 +7381,52 @@ mod tests {
         }
     }
 
-    /// Knots that decrease are refused when the curve is built, in every release.
+    /// Knots that decrease are refused when the curve is built, so such a curve is not
+    /// written, in every release.
     #[test]
     fn decreasing_knots_are_refused() {
+        let mut db = CadDatabase::new();
+        db.entities.push(CadEntity::new(0, backwards_cubic()));
         for ver in [CadVersion::R2018, CadVersion::R2010] {
-            assert_eq!(spline_read_back(&backwards_cubic(), ver), [], "{ver:?}");
+            assert!(write_dwg(&db, ver).is_err(), "{ver:?}");
+        }
+    }
+
+    /// A curve the spline constructor refuses, such as a periodic one whose knots
+    /// decrease, cannot be in a drawing: it is refused rather than written (and its
+    /// evaluation never reached).
+    #[test]
+    fn a_spline_the_constructor_refuses_is_refused() {
+        let p = Point3::new;
+        let kind = CadKind::Spline {
+            degree: 3,
+            knots: vec![4.0, 3.0, 2.0, 1.0, 0.0],
+            control_points: vec![
+                p(0.0, 0.0, 0.0),
+                p(1.0, 0.0, 0.0),
+                p(1.0, 1.0, 0.0),
+                p(0.0, 1.0, 0.0),
+            ],
+            weighted_points: Vec::new(),
+            weights: Vec::new(),
+            rational: false,
+            knot_tolerance: 1e-9,
+            closed: true,
+            periodic: true,
+            ends_match: false,
+            fit: None,
+            control_hull: false,
+        };
+        let mut db = CadDatabase::new();
+        db.entities.push(CadEntity::new(0, kind));
+        for ver in [CadVersion::R2018, CadVersion::R2010] {
+            assert!(write_dwg(&db, ver).is_err(), "{ver:?}");
+        }
+        // the periodic square with increasing knots is written
+        let mut db = CadDatabase::new();
+        db.entities.push(CadEntity::new(0, periodic_square(false)));
+        for ver in [CadVersion::R2018, CadVersion::R2010] {
+            assert!(write_dwg(&db, ver).is_ok(), "{ver:?}");
         }
     }
 
