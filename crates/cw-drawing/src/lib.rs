@@ -46,6 +46,7 @@ pub mod datafile;
 pub mod dimension;
 pub mod drawing;
 pub mod dxf;
+pub mod dxf_real;
 pub mod edge_symbol;
 pub mod enums;
 pub mod error;
