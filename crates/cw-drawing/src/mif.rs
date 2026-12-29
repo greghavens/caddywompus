@@ -22,7 +22,6 @@ fn digit(c: u16) -> Option<u16> {
         .map(|i| u16::from(digits::HEX_DIGITS[i].1))
 }
 
-/// The character the `n`th code page (`1`-`5`) gives the escape's two bytes.
 /// The value of a character the C library calls a decimal digit, as it reads one alone
 /// (`iswdigit`, then `wcstol` or `wcstod` of the character by itself, which agree): 0 to 9
 /// for the ASCII digits and for most other scripts' digits, 0 for some (superscripts among
@@ -38,6 +37,7 @@ pub fn decimal_digit(c: u16) -> Option<u8> {
         .map(|i| digits::HEX_DIGITS[i].1)
 }
 
+/// The character the `n`th code page (`1`-`5`) gives the escape's two bytes.
 fn multibyte(n: u16, bytes: u16) -> Option<u16> {
     let mut at = 0usize;
     for page in 1..=5u16 {
