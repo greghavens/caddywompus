@@ -1197,6 +1197,45 @@ impl PmiPreferences {
     }
 }
 
+/// The drawing viewer's graphics profile (the `drawingGraphics` member of the options
+/// file, read when the application starts).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DrawingGraphicsProfile {
+    /// `CurveTessellationTol`: the curve tessellation percent as stored (any unsigned
+    /// 32-bit value), when the profile holds one.
+    pub curve_tessellation_tol: Option<u32>,
+}
+
+impl DrawingGraphicsProfile {
+    fn to_json(&self) -> Value {
+        let mut m = Map::new();
+        if let Some(v) = self.curve_tessellation_tol {
+            m.insert("CurveTessellationTol".into(), json!(v));
+        }
+        Value::Object(m)
+    }
+
+    fn read_json(m: &Map<String, Value>) -> Self {
+        Self {
+            curve_tessellation_tol: m
+                .get("CurveTessellationTol")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok()),
+        }
+    }
+}
+
+/// The stored curve tessellation setting the drawing viewer reads from `profile`: 0 with no
+/// profile (the viewer keeps its initial setting), the profile's value, or all ones (the
+/// profile's default for a missing unsigned value) when the profile has none.
+#[must_use]
+pub fn drawing_curve_tessellation(profile: Option<&DrawingGraphicsProfile>) -> u32 {
+    profile.map_or(0, |p| {
+        p.curve_tessellation_tol
+            .unwrap_or(cw_drawing::curve_display::MISSING_TESSELLATION_SETTING)
+    })
+}
+
 /// `Preferences`: every preference group of the application.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Preferences {
@@ -1224,6 +1263,8 @@ pub struct Preferences {
     pub grid: GridPreferences,
     /// The PMI defaults.
     pub pmi: PmiPreferences,
+    /// The drawing viewer's graphics profile, when there is one.
+    pub drawing_graphics: Option<DrawingGraphicsProfile>,
     /// The values of the data-described pages ([`crate::pref_pages`]) by option id; a
     /// missing option has its default.
     pub pages: std::collections::BTreeMap<String, Value>,
@@ -1244,6 +1285,7 @@ impl Default for Preferences {
             default_units: DefaultUnitsPreferences::default(),
             grid: GridPreferences::default(),
             pmi: PmiPreferences::default(),
+            drawing_graphics: None,
             pages: std::collections::BTreeMap::new(),
         }
     }
@@ -1459,7 +1501,7 @@ impl Preferences {
         let g = &self.general;
         let c = &self.graphics.custom;
         let u = &self.units;
-        json!({
+        let mut out = json!({
             "general": {
                 "userLanguage": g.user_language,
                 "defaultModelingOrientation": g.default_modeling_orientation,
@@ -1553,7 +1595,11 @@ impl Preferences {
             "pages": Value::Object(self.pages.clone().into_iter().collect()),
             "defaultUnits": default_units_json(&self.default_units),
             "network": { "networkProxySetting": self.network.proxy_setting },
-        })
+        });
+        if let (Some(d), Some(m)) = (&self.drawing_graphics, out.as_object_mut()) {
+            m.insert("drawingGraphics".into(), d.to_json());
+        }
+        out
     }
 
     /// Options read from JSON: every member present and valid replaces its default; a
@@ -1826,6 +1872,9 @@ impl Preferences {
         );
         p.grid.read_json(section("gridSettings"));
         p.pmi.read_json(section("pmi"));
+        if let Some(m) = value.get("drawingGraphics").and_then(Value::as_object) {
+            p.drawing_graphics = Some(DrawingGraphicsProfile::read_json(m));
+        }
         p.pages = section("pages").clone().into_iter().collect();
         if value.get("defaultUnits").is_some() {
             p.default_units = read_default_units(section("defaultUnits"));
