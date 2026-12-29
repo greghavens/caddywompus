@@ -1716,10 +1716,9 @@ fn objects(
 /// definitions with their reactors, one reactor per placed image and the raster variables.
 fn image_objects(o: &mut Out, f: &Fixed, db: &CadDatabase, im: &ImageHandles) {
     let names = db.image_names();
-    let entries: Vec<(&str, u64)> = names
-        .iter()
-        .map(String::as_str)
-        .zip(im.defs.iter().copied())
+    let entries: Vec<(&str, u64)> = cw_drawing::image::dictionary_order(&names)
+        .into_iter()
+        .map(|i| (names[i].as_str(), im.defs[i]))
         .collect();
     dictionary(o, im.dict, f.root_dict, &entries);
     for (i, (def, &h)) in db.images.iter().zip(&im.defs).enumerate() {
