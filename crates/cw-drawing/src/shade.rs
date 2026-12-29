@@ -651,7 +651,8 @@ mod tests {
                 .all(|(n, _, _)| files.iter().all(|(m, _, _)| m != n))
         );
         // a DXF shows them with transparency on (display flags 15)
-        let text = crate::dxf::write_dxf(&pic, &crate::dxf::DxfOptions::default());
+        let text =
+            crate::dxf::write_dxf(&pic, &crate::dxf::DxfOptions::default()).replace("\r\n", "\n");
         let image = text.split("100\nAcDbRasterImage\n").nth(1).unwrap();
         let image = image.split("  0\n").next().unwrap();
         assert!(image.contains(" 70\n15\n"), "{image}");
@@ -948,7 +949,7 @@ mod tests {
         assert_eq!(std::fs::read(dir.join(&generated)).unwrap(), shaded);
         assert_eq!(std::fs::read(dir.join(base)).unwrap(), other);
         // the image dictionary gives each definition its own key
-        let text = std::fs::read_to_string(&out).unwrap();
+        let text = std::fs::read_to_string(&out).unwrap().replace("\r\n", "\n");
         let dict = &text[text.find("ACAD_IMAGE_DICT").unwrap()..];
         let dict = &dict[dict.find("AcDbDictionary").unwrap()..];
         let dict = &dict[..dict.find("IMAGEDEF").unwrap()];
