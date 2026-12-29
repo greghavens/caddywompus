@@ -26,6 +26,7 @@ use super::cad::{
     SplineFit, VisualStyleDef, classes_of, default_scales, default_variables, from_ocs,
     standard_table_style,
 };
+use super::dxf_nurbs::make_non_periodic;
 use super::dxf_spline::has_repeated_knot;
 use super::export2d::rgb_to_aci;
 use super::view_styles::{ViewLine, ViewText, detail_view_style, section_view_style};
@@ -928,12 +929,6 @@ impl Streams {
         }
     }
 
-    /// An object: its type, (release 2007) the placeholder of its data size, its handle
-    /// and no extended data.
-    fn object(ver: CadVersion, type_code: u16, handle: u64) -> Self {
-        Self::object_with_eed(ver, type_code, handle, &[])
-    }
-
     /// An object with extended data: per application its data size in bytes, the
     /// application's record handle and the data items, then a zero size.
     fn object_with_eed(ver: CadVersion, type_code: u16, handle: u64, eed: &[(u64, &[u8])]) -> Self {
@@ -1190,6 +1185,9 @@ struct Plan<'a> {
     dimstyle_annotative: u64,
     style_annotative: u64,
     appid_annotative: u64,
+    /// The applications a spline's extended data needs before release 2013 (0: none).
+    appid_spline_data: u64,
+    appid_spline_data2: u64,
     vport: u64,
     /// The image dictionary, the raster variables and the image definitions (0 and empty
     /// when the drawing has no images).
@@ -1330,6 +1328,24 @@ impl<'a> Plan<'a> {
             .iter()
             .map(|l| ents(&l.entities, &mut take))
             .collect();
+        // Registered as the save prepares the first spline needing each list.
+        let (mut needs, mut needs2) = (false, false);
+        if !at_least(ver, CadVersion::R2013) {
+            let all = db
+                .blocks
+                .iter()
+                .flat_map(|b| b.entities.iter())
+                .chain(db.entities.iter())
+                .chain(db.layouts.iter().flat_map(|l| l.entities.iter()));
+            for e in all {
+                if let Some(l) = legacy_spline(&e.kind) {
+                    needs |= l.data.is_some();
+                    needs2 |= l.data2.is_some();
+                }
+            }
+        }
+        let appid_spline_data = if needs { take() } else { 0 };
+        let appid_spline_data2 = if needs2 { take() } else { 0 };
         let seed = take();
         let extents = model_extents(db);
         let paper_extents = paper_extents(db);
@@ -1383,6 +1399,8 @@ impl<'a> Plan<'a> {
             dimstyle_annotative,
             style_annotative,
             appid_annotative,
+            appid_spline_data,
+            appid_spline_data2,
             vport,
             image_dict,
             raster_vars,
@@ -1873,10 +1891,16 @@ fn emit_objects(p: &Plan) -> Vec<Rec> {
         ty::VPORT_CONTROL,
         table(p, ty::VPORT_CONTROL, p.vport_control, &[p.vport]),
     ));
-    let appids: Vec<u64> = [p.appid, p.appid_annotative, p.appid_mleaderver]
-        .into_iter()
-        .filter(|&h| h != 0)
-        .collect();
+    let appids: Vec<u64> = [
+        p.appid,
+        p.appid_annotative,
+        p.appid_mleaderver,
+        p.appid_spline_data,
+        p.appid_spline_data2,
+    ]
+    .into_iter()
+    .filter(|&h| h != 0)
+    .collect();
     out.push(rec(
         p.appid_control,
         ty::APPID_CONTROL,
@@ -1988,6 +2012,8 @@ fn emit_objects(p: &Plan) -> Vec<Rec> {
         (p.appid, "ACAD"),
         (p.appid_annotative, "AcadAnnotative"),
         (p.appid_mleaderver, "ACAD_MLEADERVER"),
+        (p.appid_spline_data, "ACAD_SPLINE_DATA"),
+        (p.appid_spline_data2, "ACAD_SPLINE_DATA2"),
     ] {
         if h != 0 {
             let mut s = record(p, ty::APPID, h, p.appid_control, name);
@@ -2378,7 +2404,35 @@ fn entity(
     invisible: bool,
     style: EntStyle,
 ) -> Streams {
-    let mut s = Streams::object(p.ver, type_code, handle);
+    entity_with_eed(
+        p,
+        type_code,
+        handle,
+        mode,
+        owner,
+        layer,
+        color,
+        invisible,
+        style,
+        &[],
+    )
+}
+
+/// The common entity data and handles, after extended data.
+#[allow(clippy::too_many_arguments)]
+fn entity_with_eed(
+    p: &Plan,
+    type_code: u16,
+    handle: u64,
+    mode: u8,
+    owner: u64,
+    layer: u64,
+    color: CadColor,
+    invisible: bool,
+    style: EntStyle,
+    eed: &[(u64, &[u8])],
+) -> Streams {
+    let mut s = Streams::object_with_eed(p.ver, type_code, handle, eed);
     s.d.bit(false); // no graphics
     s.d.bb(mode);
     s.d.bl(0); // reactors
@@ -2427,6 +2481,120 @@ struct SplineData<'a> {
     periodic: bool,
     ends_match: bool,
     fit: Option<&'a SplineFit>,
+    /// The control hull shown (in the flag word from release 2013).
+    hull: bool,
+}
+
+/// A spline as the reference writer prepares it for a release before 2013: a periodic
+/// curve made clamped (fit points it keeps then report custom parameterization), and the
+/// extended data saying what such a release cannot: `ACAD_SPLINE_DATA` with 100 (no fit
+/// data), 101 (control hull shown) and 102 (parameterization), and `ACAD_SPLINE_DATA2`
+/// with 103 (periodic) and 104 (parameterization).
+///
+/// With fit data and no knot repeated twice to the degree times: chord parameterized
+/// points get both lists only when periodic; others get the first, and the second when
+/// periodic. With such a knot both lists, the first saying custom. Without fit data only
+/// a periodic curve gets both, saying no fit data and custom.
+struct LegacySpline {
+    knots: Vec<f64>,
+    control_points: Vec<Point3>,
+    weights: Vec<f64>,
+    knot_tolerance: f64,
+    periodic: bool,
+    fit: Option<SplineFit>,
+    data: Option<[i16; 3]>,
+    data2: Option<[i16; 2]>,
+}
+
+/// The preparation of a spline entity for a release before 2013, or `None` for any
+/// other entity.
+fn legacy_spline(kind: &CadKind) -> Option<LegacySpline> {
+    let CadKind::Spline {
+        degree,
+        knots,
+        control_points,
+        weighted_points,
+        weights,
+        rational,
+        knot_tolerance,
+        periodic,
+        fit,
+        control_hull,
+        ..
+    } = kind
+    else {
+        return None;
+    };
+    let fit = fit.as_ref().filter(|f| !f.points.is_empty());
+    let kp = fit.map_or(15, |f| f.parameterization);
+    let mut out = LegacySpline {
+        knots: knots.clone(),
+        control_points: control_points.clone(),
+        weights: weights.clone(),
+        knot_tolerance: *knot_tolerance,
+        periodic: *periodic,
+        fit: fit.cloned(),
+        data: None,
+        data2: None,
+    };
+    if *periodic {
+        let curve = super::dxf::spline_curve(
+            *degree,
+            knots,
+            control_points,
+            weighted_points,
+            weights,
+            *rational,
+            *knot_tolerance,
+            true,
+        );
+        let clamped = make_non_periodic(&curve);
+        out.knots = clamped.knots.clone();
+        out.control_points = (0..clamped.stored.len())
+            .map(|i| {
+                let q = clamped.control_point(i);
+                Point3::new(q[0], q[1], q[2])
+            })
+            .collect();
+        out.weights = clamped.weights.clone();
+        out.knot_tolerance = clamped.knot_tolerance;
+        out.periodic = false;
+        if let Some(f) = &mut out.fit {
+            f.parameterization = 15;
+        }
+    }
+    let hull = i16::from(*control_hull);
+    let per = i16::from(*periodic);
+    // The parameterization as the lists carry it (all four values fit a short).
+    let kp16 = kp as i16;
+    if fit.is_some() {
+        let kinked = has_repeated_knot(&out.knots, out.knot_tolerance, *degree as usize, 2);
+        if kinked {
+            out.data = Some([0, hull, 15]);
+            out.data2 = Some([per, kp16]);
+        } else {
+            if kp != 0 || *periodic {
+                out.data = Some([0, hull, kp16]);
+            }
+            if *periodic {
+                out.data2 = Some([per, kp16]);
+            }
+        }
+    } else if *periodic {
+        out.data = Some([1, hull, 15]);
+        out.data2 = Some([per, 15]);
+    }
+    Some(out)
+}
+
+/// Extended data items of 16-bit integers.
+fn short_items(keys_values: &[i16]) -> Vec<u8> {
+    let mut b = Vec::with_capacity(keys_values.len() * 3);
+    for &v in keys_values {
+        b.push(70);
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    b
 }
 
 /// A spline's own data, after the common entity data, as the reference writer puts it.
@@ -2457,7 +2625,10 @@ fn spline_data(d: &mut BitWriter, ver: CadVersion, s: &SplineData) {
         };
     if r2013 {
         d.bl(1);
-        d.bl(i32::from(fit.is_some()) | i32::from(s.periodic) << 2 | i32::from(by_fit) << 3);
+        d.bl(i32::from(fit.is_some())
+            | i32::from(s.hull) << 1
+            | i32::from(s.periodic) << 2
+            | i32::from(by_fit) << 3);
         d.bl(parameterization);
     }
     if let (true, Some(f)) = (by_fit, fit) {
@@ -2681,26 +2852,73 @@ fn emit_entity(p: &Plan, out: &mut Vec<Rec>, e: &CadEntity, h: &EntH, space: Spa
             periodic,
             ends_match,
             fit,
+            control_hull,
             ..
         } => {
-            let mut s = begin(ty::SPLINE);
-            spline_data(
-                &mut s.d,
-                p.ver,
-                &SplineData {
-                    degree: *degree,
-                    knots,
-                    control_points,
-                    weights,
-                    rational: *rational,
-                    knot_tolerance: *knot_tolerance,
-                    closed: *closed,
-                    periodic: *periodic,
-                    ends_match: *ends_match,
-                    fit: fit.as_ref(),
-                },
-            );
-            out.push(rec(h.main, ty::SPLINE, s));
+            if at_least(p.ver, CadVersion::R2013) {
+                let mut s = begin(ty::SPLINE);
+                spline_data(
+                    &mut s.d,
+                    p.ver,
+                    &SplineData {
+                        degree: *degree,
+                        knots,
+                        control_points,
+                        weights,
+                        rational: *rational,
+                        knot_tolerance: *knot_tolerance,
+                        closed: *closed,
+                        periodic: *periodic,
+                        ends_match: *ends_match,
+                        fit: fit.as_ref(),
+                        hull: *control_hull,
+                    },
+                );
+                out.push(rec(h.main, ty::SPLINE, s));
+            } else {
+                let l = legacy_spline(&e.kind).expect("a spline");
+                let data = l
+                    .data
+                    .map(|[f, hl, kp]| short_items(&[100, f, 101, hl, 102, kp]));
+                let data2 = l.data2.map(|[per, kp]| short_items(&[103, per, 104, kp]));
+                let mut eed: Vec<(u64, &[u8])> = Vec::new();
+                if let Some(d) = &data {
+                    eed.push((p.appid_spline_data, d));
+                }
+                if let Some(d) = &data2 {
+                    eed.push((p.appid_spline_data2, d));
+                }
+                let mut s = entity_with_eed(
+                    p,
+                    ty::SPLINE,
+                    h.main,
+                    mode,
+                    owner,
+                    layer,
+                    e.color,
+                    e.invisible,
+                    style,
+                    &eed,
+                );
+                spline_data(
+                    &mut s.d,
+                    p.ver,
+                    &SplineData {
+                        degree: *degree,
+                        knots: &l.knots,
+                        control_points: &l.control_points,
+                        weights: &l.weights,
+                        rational: *rational,
+                        knot_tolerance: l.knot_tolerance,
+                        closed: *closed,
+                        periodic: l.periodic,
+                        ends_match: *ends_match,
+                        fit: l.fit.as_ref(),
+                        hull: *control_hull,
+                    },
+                );
+                out.push(rec(h.main, ty::SPLINE, s));
+            }
         }
         CadKind::LwPolyline {
             vertices,
@@ -5493,6 +5711,7 @@ mod tests {
                     periodic: false,
                     ends_match: false,
                     fit: None,
+                    control_hull: false,
                 },
             ),
             CadEntity::new(
@@ -5514,6 +5733,7 @@ mod tests {
                     periodic: false,
                     ends_match: false,
                     fit: None,
+                    control_hull: false,
                 },
             ),
             CadEntity::new(
@@ -6644,6 +6864,7 @@ mod tests {
                     periodic,
                     ends_match: false,
                     fit: None,
+                    hull: false,
                 },
             );
             let mut r = Bits { b: &d.buf, pos: 0 };
@@ -6693,6 +6914,7 @@ mod tests {
                     periodic: false,
                     ends_match: true,
                     fit: None,
+                    hull: false,
                 },
             );
             let mut r = Bits { b: &d.buf, pos: 0 };
@@ -6739,6 +6961,7 @@ mod tests {
             periodic,
             ends_match,
             fit,
+            control_hull,
             ..
         } = kind
         else {
@@ -6759,6 +6982,7 @@ mod tests {
                 periodic: *periodic,
                 ends_match: *ends_match,
                 fit: fit.as_ref(),
+                hull: *control_hull,
             },
         );
         d
@@ -6851,7 +7075,9 @@ mod tests {
     }
 
     /// A periodic curve is written in the compact form it is kept in, with its own knot
-    /// tolerance, and read back as it was.
+    /// tolerance, and read back as it was. Before release 2013 it is written clamped with
+    /// its periodicity in extended data, and read back periodic as the reference reader
+    /// makes it, to the last bit (one coordinate moves by 6e-16).
     #[test]
     fn a_periodic_spline_is_written_in_its_compact_form() {
         let p = Point3::new;
@@ -6872,6 +7098,7 @@ mod tests {
             periodic: true,
             ends_match: false,
             fit: None,
+            control_hull: false,
         };
         let d = spline_bits(&kind, CadVersion::R2018);
         let mut r = Bits { b: &d.buf, pos: 0 };
@@ -6879,19 +7106,18 @@ mod tests {
         assert_eq!((r.bit(), r.bit(), r.bit()), (false, true, true));
         assert_eq!((r.bd(), r.bd()), (2e-9, 1e-10));
         assert_eq!((r.bl(), r.bl()), (5, 4));
-        let mut db = CadDatabase::new();
-        db.entities.push(CadEntity::new(0, kind.clone()));
-        for ver in [CadVersion::R2018, CadVersion::R2010] {
-            let file = write_dwg(&db, ver).unwrap();
-            let doc = crate::formats::dwg_read::read_dwg(&file).unwrap();
-            let kinds: Vec<CadKind> = doc
-                .objects
-                .keys()
-                .filter_map(|&h| doc.entity(h))
-                .map(|e| e.kind)
-                .collect();
-            assert_eq!(kinds, std::slice::from_ref(&kind), "{ver:?}");
+        assert_eq!(
+            spline_read_back(&kind, CadVersion::R2018),
+            std::slice::from_ref(&kind)
+        );
+        let mut legacy = kind.clone();
+        if let CadKind::Spline { control_points, .. } = &mut legacy {
+            control_points[3].y = f64::from_bits(0x3fef_ffff_ffff_fffb);
         }
+        assert_eq!(
+            spline_read_back(&kind, CadVersion::R2010),
+            std::slice::from_ref(&legacy)
+        );
     }
 
     /// One spline read from DXF text holding only its own groups.
@@ -7011,6 +7237,7 @@ mod tests {
             periodic: false,
             ends_match: false,
             fit: None,
+            control_hull: false,
         }
     }
 
@@ -7046,10 +7273,231 @@ mod tests {
             periodic: false,
             ends_match: true,
             fit: None,
+            control_hull: false,
         };
         assert_eq!(
             spline_read_back(&kind, CadVersion::R2010),
             std::slice::from_ref(&kind)
+        );
+    }
+
+    /// The periodic square of `a_periodic_spline_is_written_in_its_compact_form`.
+    fn periodic_square(hull: bool) -> CadKind {
+        let p = Point3::new;
+        CadKind::Spline {
+            degree: 3,
+            knots: vec![0.0, 1.0, 2.0, 3.0, 4.0],
+            control_points: vec![
+                p(0.0, 0.0, 0.0),
+                p(1.0, 0.0, 0.0),
+                p(1.0, 1.0, 0.0),
+                p(0.0, 1.0, 0.0),
+            ],
+            weighted_points: Vec::new(),
+            weights: Vec::new(),
+            rational: false,
+            knot_tolerance: 2e-9,
+            closed: true,
+            periodic: true,
+            ends_match: false,
+            fit: None,
+            control_hull: hull,
+        }
+    }
+
+    /// Before release 2013 a periodic curve is written as the reference writer leaves it:
+    /// clamped, to the bit, with both lists saying periodic, no fit data and custom.
+    #[test]
+    fn a_legacy_periodic_spline_is_written_clamped_with_its_lists() {
+        let l = legacy_spline(&periodic_square(true)).unwrap();
+        assert_eq!(
+            l.knots,
+            [0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0, 4.0, 4.0]
+        );
+        let b = |q: &Point3| [q.x.to_bits(), q.y.to_bits(), q.z.to_bits()];
+        let bits: Vec<[u64; 3]> = l.control_points.iter().map(b).collect();
+        assert_eq!(
+            bits,
+            [
+                [0x3fea_aaaa_aaaa_aaab, 0x3fea_aaaa_aaaa_aaaa, 0],
+                [0x3fe5_5555_5555_5556, 0x3ff0_0000_0000_0000, 0],
+                [0, 0x3ff0_0000_0000_0000, 0],
+                [0, 0, 0],
+                [0x3ff0_0000_0000_0000, 0, 0],
+                [0x3ff0_0000_0000_0000, 0x3fe5_5555_5555_5555, 0],
+                [0x3fea_aaaa_aaaa_aaab, 0x3fea_aaaa_aaaa_aaaa, 0],
+            ]
+        );
+        assert_eq!(l.knot_tolerance, 2e-9);
+        assert!(!l.periodic);
+        assert_eq!((l.data, l.data2), (Some([1, 1, 15]), Some([1, 15])));
+    }
+
+    /// The lists the reference writer gives fit data before release 2013: none for chord
+    /// parameterized points it writes by themselves; the first alone for other points; both
+    /// for a knot repeated to the degree, the first saying custom; both for a periodic curve,
+    /// whose clamped form's fit points then report custom.
+    #[test]
+    fn legacy_spline_lists_follow_the_fit_data() {
+        let lists = |kp: i32, kink: bool, periodic: bool, hull: bool| {
+            let mut k = if periodic {
+                let mut k = periodic_square(hull);
+                let CadKind::Spline { fit, .. } = &mut k else {
+                    unreachable!()
+                };
+                let CadKind::Spline { fit: f, .. } = fitted_spline() else {
+                    unreachable!()
+                };
+                *fit = f;
+                k
+            } else {
+                fitted_spline()
+            };
+            if let CadKind::Spline {
+                fit,
+                knots,
+                control_hull,
+                ..
+            } = &mut k
+            {
+                fit.as_mut().unwrap().parameterization = kp;
+                *control_hull = hull;
+                if kink {
+                    knots[3] = knots[4];
+                }
+            }
+            let l = legacy_spline(&k).unwrap();
+            (l.data, l.data2, l.fit.unwrap().parameterization)
+        };
+        assert_eq!(lists(0, false, false, true), (None, None, 0));
+        assert_eq!(lists(2, false, false, true), (Some([0, 1, 2]), None, 2));
+        assert_eq!(lists(15, false, false, false), (Some([0, 0, 15]), None, 15));
+        assert_eq!(
+            lists(1, true, false, false),
+            (Some([0, 0, 15]), Some([0, 1]), 1)
+        );
+        assert_eq!(
+            lists(0, false, true, false),
+            (Some([0, 0, 0]), Some([1, 0]), 15)
+        );
+        assert_eq!(
+            lists(2, false, true, true),
+            (Some([0, 1, 2]), Some([1, 2]), 15)
+        );
+    }
+
+    /// The control hull: kept through release 2018, before release 2013 only where the
+    /// spline's lists are written, and written to DXF as flag 512 that DXF reads as off.
+    #[test]
+    fn the_control_hull_goes_where_the_reference_writer_takes_it() {
+        let with_hull = |mut k: CadKind| {
+            if let CadKind::Spline { control_hull, .. } = &mut k {
+                *control_hull = true;
+            }
+            k
+        };
+        let open = with_hull(backwards_cubic_fixed());
+        assert_eq!(
+            spline_read_back(&open, CadVersion::R2018),
+            std::slice::from_ref(&open)
+        );
+        let back = spline_read_back(&open, CadVersion::R2010);
+        assert!(
+            matches!(
+                back[..],
+                [CadKind::Spline {
+                    control_hull: false,
+                    ..
+                }]
+            ),
+            "{back:?}"
+        );
+        let square = periodic_square(true);
+        let back = spline_read_back(&square, CadVersion::R2010);
+        assert!(
+            matches!(
+                back[..],
+                [CadKind::Spline {
+                    control_hull: true,
+                    periodic: true,
+                    ..
+                }]
+            ),
+            "{back:?}"
+        );
+        let mut db = CadDatabase::new();
+        db.entities.push(CadEntity::new(0, open.clone()));
+        let text = super::super::dxf::write_dxf(&db, CadVersion::R2018);
+        let pairs = super::super::dxf::parse_pairs(text.as_bytes()).unwrap();
+        let at = pairs
+            .iter()
+            .position(|p| p.code == 100 && p.value == "AcDbSpline")
+            .unwrap();
+        let flags: i32 = pairs[at + 1..]
+            .iter()
+            .find(|p| p.code == 70)
+            .unwrap()
+            .value
+            .trim()
+            .parse()
+            .unwrap();
+        assert_eq!(flags & 512, 512);
+        let (read, _) = super::super::dxf::read_dxf(text.as_bytes()).unwrap();
+        assert!(matches!(
+            read.entities[0].kind,
+            CadKind::Spline {
+                control_hull: false,
+                ..
+            }
+        ));
+    }
+
+    /// A clamped cubic on four control points.
+    fn backwards_cubic_fixed() -> CadKind {
+        let mut k = backwards_cubic();
+        if let CadKind::Spline { knots, .. } = &mut k {
+            *knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+        }
+        k
+    }
+
+    /// The lists are carried by applications registered for them, only when a spline
+    /// needs them, and a kinked spline's fit data and a periodic curve come back through
+    /// them (review 49's scenarios).
+    #[test]
+    fn legacy_spline_lists_round_trip_through_their_applications() {
+        let apps = |db: &CadDatabase, ver| {
+            let file = write_dwg(db, ver).unwrap();
+            let doc = crate::formats::dwg_read::read_dwg(&file).unwrap();
+            let mut names: Vec<String> = doc
+                .objects
+                .values()
+                .filter(|o| o.type_code == ty::APPID)
+                .filter_map(crate::formats::dwg_read::DwgObject::first_string)
+                .filter(|n| n.starts_with("ACAD_SPLINE"))
+                .collect();
+            names.sort();
+            names
+        };
+        let mut db = CadDatabase::new();
+        db.entities.push(CadEntity::new(0, backwards_cubic_fixed()));
+        assert!(apps(&db, CadVersion::R2010).is_empty());
+        db.entities.push(CadEntity::new(0, periodic_square(false)));
+        assert_eq!(
+            apps(&db, CadVersion::R2010),
+            ["ACAD_SPLINE_DATA", "ACAD_SPLINE_DATA2"]
+        );
+        assert!(apps(&db, CadVersion::R2018).is_empty());
+        let kinked = dxf_spline(
+            " 70\n1024\n 71\n3\n\
+              40\n0\n 40\n0\n 40\n0\n 40\n0\n 40\n2\n 40\n2\n\
+              40\n4\n 40\n4\n 40\n4\n 40\n4\n\
+              10\n0\n 20\n0\n 30\n0\n 10\n1\n 20\n2\n 30\n0\n 10\n3\n 20\n3\n 30\n0\n\
+              10\n5\n 20\n3\n 30\n0\n 10\n7\n 20\n2\n 30\n0\n 10\n8\n 20\n0\n 30\n0\n",
+        );
+        assert_eq!(
+            spline_read_back(&kinked, CadVersion::R2010),
+            std::slice::from_ref(&kinked)
         );
     }
 
