@@ -235,29 +235,19 @@ fn copy_over(source: &std::path::Path, target: &std::path::Path) {
     if same_path(source, target) {
         return;
     }
-    let open = |fresh: bool| {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true);
-        if fresh {
-            options.create_new(true);
-        } else {
-            options.create(true);
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.custom_flags(libc_nonblock());
-        }
-        options.open(target)
-    };
     // a file this copy creates is its own, whatever mode the process's file-creation mask
-    // gives it; only a destination that was already there is checked for read-only
-    let (mut to, fresh) = match open(true) {
-        Ok(f) => (f, true),
-        Err(_) => match open(false) {
-            Ok(f) => (f, false),
-            Err(_) => return,
-        },
+    // gives it (also the missing file a dangling link at the target names); only a
+    // destination that was already there is checked for read-only
+    let fresh = std::fs::metadata(target).is_err();
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc_nonblock());
+    }
+    let Ok(mut to) = options.open(target) else {
+        return;
     };
     let Ok(tmeta) = to.metadata() else {
         return;
