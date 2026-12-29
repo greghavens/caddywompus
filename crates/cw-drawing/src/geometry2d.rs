@@ -847,21 +847,8 @@ impl PlaneNurbs {
     /// each end at the curve's closest parameter, the part reversed when `to` comes first.
     #[must_use]
     pub fn between(&self, from: Point2, to: Point2) -> Option<Self> {
-        self.between_ends(from, to, |_, t| t)
-    }
-
-    /// As [`between`](Self::between), each end's parameter then passed through `refine`
-    /// (given the curve and the closest parameter) before the curve is cut.
-    #[must_use]
-    pub fn between_ends(
-        &self,
-        from: Point2,
-        to: Point2,
-        refine: impl Fn(&cw_geom::NurbsCurve2, f64) -> f64,
-    ) -> Option<Self> {
         let c = self.curve()?;
-        let a = refine(&c, closest_parameter(&c, from)?);
-        let b = refine(&c, closest_parameter(&c, to)?);
+        let (a, b) = (closest_parameter(&c, from)?, closest_parameter(&c, to)?);
         let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
         if hi - lo <= 0.0 {
             return None;
@@ -872,6 +859,101 @@ impl PlaneNurbs {
         }
         Some(Self::of(&part))
     }
+}
+
+impl PlaneNurbs {
+    /// Every parameter where the curve's coordinate along an axis (0 for x, 1 for y) is
+    /// `value`, in increasing order: each Bézier span's numerator `Σ wᵢ (aᵢ − value) Bᵢ(t)`
+    /// has its roots isolated by subdivision (a span whose coefficients share one strict
+    /// sign has none) down to the parameter resolution.
+    #[must_use]
+    pub fn crossings(&self, axis: usize, value: f64) -> Vec<f64> {
+        let Some(c) = self.curve() else {
+            return Vec::new();
+        };
+        let p = self.degree;
+        let k = &self.knots;
+        if k.len() < 2 * (p + 1) {
+            return Vec::new();
+        }
+        let (start, end) = (k[p], k[k.len() - p - 1]);
+        let mut spans: Vec<(f64, f64)> = Vec::new();
+        for w in k[p..k.len() - p].windows(2) {
+            if w[0] < w[1] && w[0] >= start && w[1] <= end {
+                spans.push((w[0], w[1]));
+            }
+        }
+        let polys = c.bezier_segments();
+        let mut roots = Vec::new();
+        for ((lo, hi), poly) in spans.into_iter().zip(polys) {
+            let b: Vec<f64> = poly.iter().map(|h| h[axis] - value * h[3]).collect();
+            isolate(&b, lo, hi, 0, &mut roots);
+        }
+        roots.sort_by(f64::total_cmp);
+        roots.dedup_by(|a, b| (*a - *b).abs() <= 1e-12 * (1.0 + b.abs()));
+        roots
+    }
+
+    /// The part of the curve between consecutive crossings of the given edges (along
+    /// `axis`) that holds the parameter closest to `inside`, running from the end nearer
+    /// `from`: what a cut keeps of the curve around one drawn piece.
+    #[must_use]
+    pub fn kept_part(
+        &self,
+        axis: usize,
+        edges: &[f64],
+        inside: Point2,
+        from: Point2,
+    ) -> Option<Self> {
+        let c = self.curve()?;
+        let r = c.parameter_range();
+        let mut cuts = vec![r.start, r.end];
+        for e in edges {
+            cuts.extend(self.crossings(axis, *e));
+        }
+        cuts.sort_by(f64::total_cmp);
+        let t = closest_parameter(&c, inside)?;
+        let i = cuts.windows(2).position(|w| w[0] <= t && t <= w[1])?;
+        let (lo, hi) = (cuts[i], cuts[i + 1]);
+        if hi - lo <= 0.0 {
+            return None;
+        }
+        let mut part = c.extract(lo, hi).ok()?;
+        let at = |u: f64| {
+            let q = c.eval_at(u, 0)[0];
+            Point2::new(q[0], q[1])
+        };
+        if at(hi).distance_to(from) < at(lo).distance_to(from) {
+            part.reverse();
+        }
+        Some(Self::of(&part))
+    }
+}
+
+/// Roots of a Bernstein polynomial with coefficients `b` on `[lo, hi]`, by subdivision.
+fn isolate(b: &[f64], lo: f64, hi: f64, depth: u32, out: &mut Vec<f64>) {
+    if b.iter().all(|x| *x > 0.0) || b.iter().all(|x| *x < 0.0) {
+        return;
+    }
+    if depth >= 80 || hi - lo <= f64::EPSILON * (1.0 + lo.abs().max(hi.abs())) {
+        out.push(0.5 * (lo + hi));
+        return;
+    }
+    // de Casteljau at the middle
+    let n = b.len();
+    let mut left = Vec::with_capacity(n);
+    let mut right = vec![0.0; n];
+    let mut d = b.to_vec();
+    for r in 0..n {
+        left.push(d[0]);
+        right[n - 1 - r] = d[n - 1 - r];
+        for j in 0..n - 1 - r {
+            d[j] = 0.5 * (d[j] + d[j + 1]);
+        }
+    }
+    let mid = 0.5 * (lo + hi);
+    isolate(&left, lo, mid, depth + 1, out);
+    isolate(&right, mid, hi, depth + 1, out);
 }
 
 /// The parameter of a NURBS curve's closest point to `p`: the nearest of evenly spaced
@@ -965,6 +1047,29 @@ pub(crate) mod tests {
             weights: Vec::new(),
         };
         assert_eq!(square.closure(), (true, false));
+    }
+
+    #[test]
+    fn a_plane_nurbs_finds_every_crossing_of_a_line() {
+        // the unit circle crosses x = 0.5 at y = ±sqrt(0.75), and y = 0 at x = ±1
+        let c = plane_circle();
+        let curve = c.curve().unwrap();
+        let at = |t: f64| {
+            let q = curve.eval_at(t, 0)[0];
+            Point2::new(q[0], q[1])
+        };
+        let xs = c.crossings(0, 0.5);
+        assert_eq!(xs.len(), 2, "{xs:?}");
+        for t in &xs {
+            let p = at(*t);
+            assert!((p.x - 0.5).abs() < 1e-12 && (p.y.abs() - 0.75f64.sqrt()).abs() < 1e-12);
+        }
+        let ys = c.crossings(1, 0.0);
+        let pts: Vec<Point2> = ys.iter().map(|t| at(*t)).collect();
+        assert!(pts.iter().any(|p| (p.x + 1.0).abs() < 1e-12), "{pts:?}");
+        assert!(pts.iter().any(|p| (p.x - 1.0).abs() < 1e-12), "{pts:?}");
+        // a line it never meets
+        assert!(c.crossings(0, 2.0).is_empty());
     }
 
     #[test]
