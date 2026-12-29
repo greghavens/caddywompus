@@ -832,6 +832,52 @@ impl PlaneNurbs {
         (closed, closed && turn <= TOL)
     }
 
+    /// Whether the control points lie on one line, by the CAD library's test: along the
+    /// axis on which they spread most, the first lowest and first highest point give the
+    /// line, which fails when that spread is under 1e-10, and every other point must lie
+    /// within 1e-10 of it. One or two control points always lie on a line.
+    #[must_use]
+    pub fn is_linear(&self) -> bool {
+        const TOL: f64 = 1e-10;
+        let p = &self.control_points;
+        if p.len() <= 2 {
+            return true;
+        }
+        let coord = |q: Point2, axis: usize| [q.x, q.y, 0.0][axis];
+        let mut best = (-1.0, 0, 0);
+        for axis in 0..3 {
+            let (mut lo, mut hi) = (coord(p[0], axis), coord(p[0], axis));
+            let (mut ilo, mut ihi) = (0, 0);
+            for (i, q) in p.iter().enumerate().skip(1) {
+                let v = coord(*q, axis);
+                if v < lo {
+                    lo = v;
+                    ilo = i;
+                } else if hi < v {
+                    hi = v;
+                    ihi = i;
+                }
+            }
+            if best.0 < hi - lo {
+                best = (hi - lo, ilo, ihi);
+            }
+        }
+        let (spread, a, b) = best;
+        if spread < TOL {
+            return false;
+        }
+        let (dx, dy) = (p[b].x - p[a].x, p[b].y - p[a].y);
+        let len = dx.hypot(dy);
+        let (ux, uy) = (dx / len, dy / len);
+        p.iter().enumerate().all(|(i, q)| {
+            if i == a || i == b {
+                return true;
+            }
+            let cross = ux * (q.y - p[a].y) - uy * (q.x - p[a].x);
+            cross * cross <= TOL * TOL
+        })
+    }
+
     /// Whether every number is finite.
     #[must_use]
     pub fn is_finite(&self) -> bool {
@@ -887,52 +933,40 @@ impl PlaneNurbs {
         let mut roots = Vec::new();
         for ((lo, hi), poly) in spans.into_iter().zip(polys) {
             let b: Vec<f64> = poly.iter().map(|h| h[axis] - value * h[3]).collect();
-            isolate(&b, lo, hi, 0, &mut roots);
+            // a span lying on the line (within rounding of its own coordinates) has no
+            // isolated crossing: its two ends are where it meets and leaves the line
+            let scale = poly
+                .iter()
+                .map(|h| h[axis].abs().max((value * h[3]).abs()))
+                .fold(0.0, f64::max);
+            let flat = 1e-12 * scale.max(f64::MIN_POSITIVE);
+            if b.iter().all(|x| x.abs() <= flat) {
+                roots.push(lo);
+                roots.push(hi);
+                continue;
+            }
+            // within a span, a piece flat to rounding stops the search (no polynomial that
+            // is not zero vanishes on an interval: only rounding can make one look so)
+            isolate(&b, lo, hi, 8.0 * f64::EPSILON * scale, 0, &mut roots);
         }
         roots.sort_by(f64::total_cmp);
         roots.dedup_by(|a, b| (*a - *b).abs() <= 1e-12 * (1.0 + b.abs()));
         roots
     }
-
-    /// The part of the curve between consecutive crossings of the given edges (along
-    /// `axis`) that holds the parameter closest to `inside`, running from the end nearer
-    /// `from`: what a cut keeps of the curve around one drawn piece.
-    #[must_use]
-    pub fn kept_part(
-        &self,
-        axis: usize,
-        edges: &[f64],
-        inside: Point2,
-        from: Point2,
-    ) -> Option<Self> {
-        let c = self.curve()?;
-        let r = c.parameter_range();
-        let mut cuts = vec![r.start, r.end];
-        for e in edges {
-            cuts.extend(self.crossings(axis, *e));
-        }
-        cuts.sort_by(f64::total_cmp);
-        let t = closest_parameter(&c, inside)?;
-        let i = cuts.windows(2).position(|w| w[0] <= t && t <= w[1])?;
-        let (lo, hi) = (cuts[i], cuts[i + 1]);
-        if hi - lo <= 0.0 {
-            return None;
-        }
-        let mut part = c.extract(lo, hi).ok()?;
-        let at = |u: f64| {
-            let q = c.eval_at(u, 0)[0];
-            Point2::new(q[0], q[1])
-        };
-        if at(hi).distance_to(from) < at(lo).distance_to(from) {
-            part.reverse();
-        }
-        Some(Self::of(&part))
-    }
 }
 
 /// Roots of a Bernstein polynomial with coefficients `b` on `[lo, hi]`, by subdivision.
-fn isolate(b: &[f64], lo: f64, hi: f64, depth: u32, out: &mut Vec<f64>) {
-    if b.iter().all(|x| *x > 0.0) || b.iter().all(|x| *x < 0.0) {
+/// A piece whose coefficients are all within `flat` of zero lies on the line: its ends
+/// are recorded and it is not divided further; at most `ROOT_LIMIT` parameters are
+/// recorded, so the search always ends.
+fn isolate(b: &[f64], lo: f64, hi: f64, flat: f64, depth: u32, out: &mut Vec<f64>) {
+    const ROOT_LIMIT: usize = 4096;
+    if out.len() >= ROOT_LIMIT || b.iter().all(|x| *x > 0.0) || b.iter().all(|x| *x < 0.0) {
+        return;
+    }
+    if b.iter().all(|x| x.abs() <= flat) {
+        out.push(lo);
+        out.push(hi);
         return;
     }
     if depth >= 80 || hi - lo <= f64::EPSILON * (1.0 + lo.abs().max(hi.abs())) {
@@ -952,8 +986,8 @@ fn isolate(b: &[f64], lo: f64, hi: f64, depth: u32, out: &mut Vec<f64>) {
         }
     }
     let mid = 0.5 * (lo + hi);
-    isolate(&left, lo, mid, depth + 1, out);
-    isolate(&right, mid, hi, depth + 1, out);
+    isolate(&left, lo, mid, flat, depth + 1, out);
+    isolate(&right, mid, hi, flat, depth + 1, out);
 }
 
 /// The parameter of a NURBS curve's closest point to `p`: the nearest of evenly spaced
@@ -1096,6 +1130,38 @@ pub(crate) mod tests {
         let back = n.between(b, a).unwrap().curve().unwrap();
         let (s, e) = back.end_points();
         assert!(s.distance_to(b) < 1e-9 && e.distance_to(a) < 1e-9);
+    }
+
+    #[test]
+    fn control_points_on_one_line_are_linear() {
+        let with = |points: Vec<Point2>| PlaneNurbs {
+            degree: 1,
+            knots: Vec::new(),
+            control_points: points,
+            weights: Vec::new(),
+        };
+        // one or two points always; three in a row; a point 1e-9 off the line is not
+        assert!(with(vec![Point2::ORIGIN]).is_linear());
+        assert!(with(vec![Point2::ORIGIN, Point2::new(3.0, 1.0)]).is_linear());
+        assert!(
+            with(vec![
+                Point2::ORIGIN,
+                Point2::new(2.0, 2.0),
+                Point2::new(1.0, 1.0)
+            ])
+            .is_linear()
+        );
+        assert!(
+            !with(vec![
+                Point2::ORIGIN,
+                Point2::new(1.0, 1.0 + 1e-9),
+                Point2::new(2.0, 2.0)
+            ])
+            .is_linear()
+        );
+        assert!(!arch().is_linear());
+        // three points closer together than the tolerance give no line
+        assert!(!with(vec![Point2::ORIGIN; 3]).is_linear());
     }
 
     #[test]
