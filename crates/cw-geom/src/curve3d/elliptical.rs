@@ -76,6 +76,13 @@ macro_rules! elliptical3d_common {
                 self.x
             }
 
+            /// Minor-axis direction.
+            #[inline]
+            #[must_use]
+            pub fn minor_axis(&self) -> Vector3 {
+                self.y
+            }
+
             /// Replaces the major-axis direction: the major axis is the value and the minor
             /// axis `normal × value` (the current normal), each normalised when longer than
             /// `1e-12`; the normal becomes major × minor. Any vector is accepted: a zero value
@@ -344,6 +351,32 @@ impl EllipticalArc3D {
             start_angle,
             end_angle: arc_end_angle(start_angle, end_angle),
         })
+    }
+
+    /// The arc with exactly the given frame (as [`Ellipse3D::from_frame`]); the end angle
+    /// is lifted to at least the start angle.
+    #[allow(clippy::too_many_arguments)]
+    #[must_use]
+    pub fn from_frame(
+        center: Point3,
+        normal: Vector3,
+        x: Vector3,
+        y: Vector3,
+        major_radius: f64,
+        minor_radius: f64,
+        start_angle: f64,
+        end_angle: f64,
+    ) -> Self {
+        Self {
+            center,
+            normal,
+            x,
+            y,
+            major_radius,
+            minor_radius,
+            start_angle,
+            end_angle: arc_end_angle(start_angle, end_angle),
+        }
     }
 
     /// The curve type.
