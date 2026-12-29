@@ -284,6 +284,9 @@ pub(crate) struct Paper {
     images: Vec<(std::sync::Arc<Vec<u8>>, egui::TextureHandle)>,
     /// The picture's NURBS curves, by primitive, each with the sampling kept for it.
     curves: Curves,
+    /// The curve deviation the sheet viewer is configured with (see
+    /// [`cw_drawing::curve_display::tessellation_deviation`]).
+    pub(crate) configured_deviation: f64,
     /// The view being edited in the view editor.
     pub(crate) edit: Option<ViewEdit>,
     /// Counts changes shown while a view is edited, which are not yet a revision.
@@ -512,6 +515,7 @@ impl Default for Paper {
             cache: None,
             images: Vec::new(),
             curves: Curves::new(),
+            configured_deviation: cw_drawing::curve_display::CONFIGURED_DEVIATION,
             edit: None,
             preview: 0,
             place_field: ScaleField::default(),
@@ -547,7 +551,12 @@ type Curves = std::collections::HashMap<usize, DisplayedCurve>;
 /// The points of a NURBS curve as the drawing viewer samples it at the painter's zoom: the
 /// curve's sampling to the deviation of a device pixel there (see
 /// [`cw_drawing::curve_display`]).
-fn curve_points(p: &egui::Painter, map: Map, curve: &mut DisplayedCurve) -> Vec<Pos2> {
+fn curve_points(
+    p: &egui::Painter,
+    map: Map,
+    curve: &mut DisplayedCurve,
+    configured: f64,
+) -> Vec<Pos2> {
     let ppp = f64::from(p.pixels_per_point());
     let scale = f64::from(map.scale) * ppp;
     let device = [
@@ -562,7 +571,7 @@ fn curve_points(p: &egui::Painter, map: Map, curve: &mut DisplayedCurve) -> Vec<
         (f64::from(clip.max.y) * ppp) as i32,
     ];
     curve
-        .samples(&device, viewport)
+        .samples(&device, viewport, configured)
         .iter()
         .map(|(_, q)| map.screen(Point2::new(q[0], q[1])))
         .collect()
@@ -574,6 +583,7 @@ fn paint(
     pic: &SheetPicture,
     textures: &mut Images,
     curves: &mut Curves,
+    configured: f64,
 ) {
     for (index, shape) in pic.primitives().enumerate() {
         match shape {
@@ -583,7 +593,7 @@ fn paint(
                         let curve = curves
                             .entry(index)
                             .or_insert_with(|| DisplayedCurve::new(n));
-                        curve_points(p, map, curve)
+                        curve_points(p, map, curve, configured)
                     }
                     _ => geometry
                         .samples(64)
@@ -1446,7 +1456,14 @@ impl Product {
             scale,
         };
         painter.rect_filled(page, 0., Color32::WHITE);
-        paint(&painter, map, pic, &mut state.images, &mut state.curves);
+        paint(
+            &painter,
+            map,
+            pic,
+            &mut state.images,
+            &mut state.curves,
+            state.configured_deviation,
+        );
         if let Some(id) = state.selected
             && let Ok(view) = self.drawing.view(id)
             && let Some((lo, hi)) = view.extent_mm()
@@ -1546,6 +1563,19 @@ impl Shell {
     }
 
     pub(crate) fn drawing_canvas(&mut self, ui: &mut Ui) {
+        let configured = cw_drawing::curve_display::tessellation_deviation(
+            crate::preferences::drawing_curve_tessellation(
+                self.app.preferences.drawing_graphics.as_ref(),
+            ),
+        );
+        if let Some(p) = self
+            .app
+            .documents
+            .active_mut()
+            .and_then(|d| d.drawing.as_deref_mut())
+        {
+            p.paper.configured_deviation = configured;
+        }
         if let Some(p) = self
             .app
             .documents
@@ -1943,6 +1973,52 @@ mod tests {
             .map(|c| c.kept().len())
             .collect::<Vec<_>>();
         assert_eq!(fresh, first);
+        // A graphics profile setting the curve tessellation to 100 percent configures a
+        // fortieth of the default deviation: the same zoom samples finer.
+        assert_eq!(paper(&mut shell).configured_deviation, 10.0);
+        shell.app.preferences.drawing_graphics = Some(crate::preferences::DrawingGraphicsProfile {
+            curve_tessellation_tol: Some(100),
+        });
+        paper(&mut shell).redraw();
+        frame(&mut shell);
+        assert_eq!(paper(&mut shell).configured_deviation, 0.25);
+        let finer = paper(&mut shell)
+            .curves
+            .values()
+            .map(|c| c.kept().len())
+            .collect::<Vec<_>>();
+        assert!(finer[0] > first[0], "{first:?} {finer:?}");
+    }
+
+    #[test]
+    fn the_drawing_curve_tessellation_comes_from_the_graphics_profile() {
+        use crate::preferences::{DrawingGraphicsProfile, Preferences, drawing_curve_tessellation};
+        // No profile: the viewer keeps its initial 0 percent.
+        assert_eq!(drawing_curve_tessellation(None), 0);
+        // A profile without the value: its default for a missing unsigned value.
+        let empty = DrawingGraphicsProfile::default();
+        assert_eq!(drawing_curve_tessellation(Some(&empty)), u32::MAX);
+        let set = DrawingGraphicsProfile {
+            curve_tessellation_tol: Some(100),
+        };
+        assert_eq!(drawing_curve_tessellation(Some(&set)), 100);
+        // The options file keeps the profile, and keeps an empty one distinct from none.
+        let mut prefs = Preferences::default();
+        assert!(prefs.to_json().get("drawingGraphics").is_none());
+        prefs.drawing_graphics = Some(set.clone());
+        let back = Preferences::from_json(&prefs.to_json());
+        assert_eq!(back.drawing_graphics, Some(set));
+        prefs.drawing_graphics = Some(empty.clone());
+        let back = Preferences::from_json(&prefs.to_json());
+        assert_eq!(back.drawing_graphics, Some(empty));
+        // A value outside 32 bits is not a stored value.
+        let odd = Preferences::from_json(
+            &serde_json::json!({ "drawingGraphics": { "CurveTessellationTol": 4_294_967_296_u64 } }),
+        );
+        assert_eq!(
+            odd.drawing_graphics,
+            Some(DrawingGraphicsProfile::default())
+        );
     }
 
     #[test]
