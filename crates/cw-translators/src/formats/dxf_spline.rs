@@ -324,12 +324,12 @@ pub(crate) fn planarity(points: &[V3]) -> Planarity {
 }
 
 /// Parameterizations of fit points.
-pub(crate) const CHORD: u8 = 0;
-pub(crate) const SQRT_CHORD: u8 = 1;
-pub(crate) const UNIFORM: u8 = 2;
-pub(crate) const CUSTOM: u8 = 15;
+pub(crate) const CHORD: i32 = 0;
+pub(crate) const SQRT_CHORD: i32 = 1;
+pub(crate) const UNIFORM: i32 = 2;
+pub(crate) const CUSTOM: i32 = 15;
 /// What a parameterization stays when it cannot be worked out.
-const UNSET: u8 = 16;
+const UNSET: i32 = 16;
 
 fn distance(a: V3, b: V3) -> f64 {
     let dz = a[2] - b[2];
@@ -339,7 +339,7 @@ fn distance(a: V3, b: V3) -> f64 {
 }
 
 /// The parameterization fit `points` and their `knots` agree with, `hint` tried first.
-pub(crate) fn parameterization(points: &[V3], knots: &[f64], hint: u8) -> u8 {
+pub(crate) fn parameterization(points: &[V3], knots: &[f64], hint: i32) -> i32 {
     let n = points.len();
     if n != knots.len() || n < 2 {
         return UNSET;
@@ -425,13 +425,13 @@ pub(crate) struct FitData {
     /// Its point tolerance.
     pub tolerance: f64,
     /// Its parameterization: chord, square-root chord, uniform or custom.
-    pub parameterization: u8,
+    pub parameterization: i32,
 }
 
 /// The fit data built from a curve given by control points, asked to be parameterized as
 /// `hint`, evaluated with `ev` (the curve's own evaluator, in the state earlier evaluations
 /// left it); none unless the curve is a cubic.
-pub(crate) fn build_fit_data(curve: &Curve, ev: &mut Evaluator<'_>, hint: u8) -> Option<FitData> {
+pub(crate) fn build_fit_data(curve: &Curve, ev: &mut Evaluator<'_>, hint: i32) -> Option<FitData> {
     if curve.degree != 3 {
         return None;
     }
@@ -527,7 +527,7 @@ pub(crate) struct ReadSpline {
 }
 
 /// A tangent within the vector tolerance of zero is kept as none.
-fn kept_tangent(t: V3) -> V3 {
+pub(crate) fn kept_tangent(t: V3) -> V3 {
     if vectors_equal(t, [0.0; 3]) {
         [0.0; 3]
     } else {
@@ -556,19 +556,15 @@ pub(crate) fn read_spline(g: &SplineGroups) -> Option<ReadSpline> {
         if pts.len() < 2 || (pts.len() == 2 && points_equal(pts[0], pts[1])) {
             return None;
         }
-        let (knots, poles) = dxf_fit::spline_through(
-            pts,
-            g.start_tangent,
-            g.end_tangent,
-            g.fit_tolerance,
-            u32::from(CHORD),
-        )?;
+        let (knots, poles) =
+            dxf_fit::spline_through(pts, g.start_tangent, g.end_tangent, g.fit_tolerance, CHORD)?;
         let curve = Curve {
             degree: 3,
             knots,
             knot_tolerance: GLOBAL_KNOT_TOLERANCE,
             stored: poles,
             weights: Vec::new(),
+            rational: false,
             periodic: false,
         };
         let fit = FitData {
