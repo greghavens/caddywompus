@@ -1039,8 +1039,60 @@ pub(crate) fn apply_breaks(g: &ViewGeometry, map: &crate::view::BreakMap) -> Vec
         ViewGeometry::Arc { .. } | ViewGeometry::Circle { .. } | ViewGeometry::Ellipse { .. } => {
             cut_conic(g, map)
         }
+        ViewGeometry::Spline { fit: Some(fit), .. } => {
+            // each kept piece of a spline carries the matching piece of its fitted shape:
+            // the fitted shape is cut by the same windows, and a piece of it belongs to the
+            // spline piece whose two ends it shares
+            let pieces = cut_chain(g, map);
+            // untouched by every window: the spline and its whole fit as they are
+            if pieces.len() == 1 && pieces[0] == *g {
+                return pieces;
+            }
+            let fits = apply_breaks(fit, map);
+            pieces
+                .into_iter()
+                .map(|piece| match piece {
+                    ViewGeometry::Spline {
+                        points,
+                        center,
+                        fit: _,
+                    } => {
+                        let fit = matching_piece(&points, &fits).map(Box::new);
+                        ViewGeometry::Spline {
+                            points,
+                            center,
+                            fit,
+                        }
+                    }
+                    other => other,
+                })
+                .collect()
+        }
         _ => cut_chain(g, map),
     }
+}
+
+/// The piece of a cut fitted shape whose two ends are the ends of a kept spline piece, in
+/// either direction (the cut spline and its fit meet the same window edges at the same
+/// points, up to the spline's sampling).
+fn matching_piece(points: &[Point2], fits: &[ViewGeometry]) -> Option<ViewGeometry> {
+    let (first, last) = (*points.first()?, *points.last()?);
+    let span = first.distance_to(last).max(
+        points
+            .iter()
+            .map(|p| p.distance_to(first))
+            .fold(0.0, f64::max),
+    );
+    let tol = (span * 1e-3).max(1e-9);
+    fits.iter()
+        .find(|f| {
+            let ends = f.start_point().zip(f.end_point());
+            ends.is_some_and(|(a, b)| {
+                (a.distance_to(first) <= tol && b.distance_to(last) <= tol)
+                    || (a.distance_to(last) <= tol && b.distance_to(first) <= tol)
+            })
+        })
+        .cloned()
 }
 
 /// The parts of an arc, circle or ellipse outside every window, as arcs or elliptical arcs.
@@ -1219,6 +1271,7 @@ fn cut_chain(g: &ViewGeometry, map: &crate::view::BreakMap) -> Vec<ViewGeometry>
             ViewGeometry::Spline { center, .. } => ViewGeometry::Spline {
                 points: r,
                 center: *center,
+                fit: None,
             },
             _ if r.len() == 2 => ViewGeometry::Line {
                 start: r[0],
@@ -1280,11 +1333,12 @@ mod tests {
         let spline = ViewGeometry::Spline {
             points,
             center: None,
+            fit: None,
         };
         let pieces = apply_breaks(&spline, &across_x(vec![(32.0, 61.0)]));
         assert_eq!(pieces.len(), 2);
         for piece in &pieces {
-            let ViewGeometry::Spline { points, center } = piece else {
+            let ViewGeometry::Spline { points, center, .. } = piece else {
                 panic!("{piece:?}");
             };
             assert!(center.is_none() && points.len() >= 2);
@@ -1334,6 +1388,61 @@ mod tests {
             windows,
             gap: 6.0,
             horizontal: true,
+        }
+    }
+
+    #[test]
+    fn each_kept_piece_of_a_fitted_spline_keeps_its_piece_of_the_fit() {
+        // a half circle of radius 10 about (50, 0) through its points, fitted as its arc;
+        // a window across x 47..53 cuts its top
+        let center = Point2::new(50.0, 0.0);
+        let points: Vec<Point2> = (0..=64)
+            .map(|i| {
+                let a = std::f64::consts::PI * f64::from(i) / 64.0;
+                Point2::new(center.x + 10.0 * a.cos(), 10.0 * a.sin())
+            })
+            .collect();
+        let arc = ViewGeometry::Arc {
+            center,
+            radius: 10.0,
+            start_angle: 0.0,
+            end_angle: std::f64::consts::PI,
+        };
+        let spline = ViewGeometry::Spline {
+            points,
+            center: None,
+            fit: Some(Box::new(arc.clone())),
+        };
+        // untouched: the whole fit stays
+        let whole = apply_breaks(&spline, &across_x(vec![(70.0, 80.0)]));
+        assert_eq!(whole, vec![spline.clone()]);
+        let pieces = apply_breaks(&spline, &across_x(vec![(47.0, 53.0)]));
+        assert_eq!(pieces.len(), 2);
+        for piece in &pieces {
+            let ViewGeometry::Spline {
+                points,
+                fit: Some(fit),
+                ..
+            } = piece
+            else {
+                panic!("{piece:?}");
+            };
+            let ViewGeometry::Arc {
+                radius,
+                start_angle,
+                end_angle,
+                ..
+            } = **fit
+            else {
+                panic!("{fit:?}");
+            };
+            assert!((radius - 10.0).abs() < 1e-12);
+            // the fit piece runs between the spline piece's own ends
+            let (a, b) = (fit.start_point().unwrap(), fit.end_point().unwrap());
+            let (first, last) = (points[0], *points.last().unwrap());
+            let near = |p: Point2, q: Point2| p.distance_to(q) < 1e-2;
+            assert!((near(a, first) && near(b, last)) || (near(a, last) && near(b, first)));
+            assert!(end_angle > start_angle);
         }
     }
 
