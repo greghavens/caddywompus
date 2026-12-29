@@ -1313,18 +1313,27 @@ fn simplify_collinear(points: Vec<Point2>, tol: f64) -> Vec<Point2> {
 
 /// The orthographic projection of the piece `t0..t1` of a NURBS edge: the piece as a curve
 /// of its own, its control points projected into the view plane. A periodic edge projected
-/// over its whole range stays periodic (its clamped form, flagged; see
-/// [`PlaneNurbs::periodic`](crate::geometry2d::PlaneNurbs::periodic)), as the reference's
-/// projection copies and transforms the periodic curve and its plane conversion passes the
-/// flag on.
+/// over its whole range keeps its definition: the reference's projection copies and
+/// transforms the periodic curve, its definition getter hands back the stored knots and
+/// control points, and its plane conversion builds the plane curve from them, so the
+/// plane curve is the edge's compact periodic definition with its points projected (see
+/// [`PlaneNurbs::periodic`](crate::geometry2d::PlaneNurbs::periodic)).
 fn projected_nurbs(
     curve: &cw_geom::NurbsCurve3,
     t0: f64,
     t1: f64,
     frame: &ViewFrame,
 ) -> Option<crate::geometry2d::PlaneNurbs> {
-    // a periodic edge projected whole keeps its flag; its data are its clamped form
-    let whole_periodic = curve.is_periodic() && curve.parameter_extents() == Some((t0, t1));
+    if curve.is_periodic() && curve.parameter_extents() == Some((t0, t1)) {
+        let n = crate::geometry2d::PlaneNurbs::periodic_from(
+            curve.degree(),
+            curve.knots(),
+            curve.homogeneous_points(),
+            curve.is_rational(),
+            |q| frame.project(Point3::new(q[0], q[1], q[2])),
+        );
+        return n.is_finite().then_some(n);
+    }
     let piece = crate::spline_fit::piece(curve, t0, t1).to_clamped();
     let n = crate::geometry2d::PlaneNurbs {
         degree: piece.degree(),
@@ -1339,7 +1348,7 @@ fn projected_nurbs(
         } else {
             Vec::new()
         },
-        periodic: whole_periodic,
+        periodic: false,
     };
     n.is_finite().then_some(n)
 }
@@ -2077,8 +2086,10 @@ mod tests {
         );
     }
 
-    /// A periodic edge projected over its whole range stays periodic: its clamped form,
-    /// tracing the same curve, flagged periodic. A piece of it is not periodic.
+    /// A periodic edge projected over its whole range keeps its definition, as the CAD
+    /// geometry library stores it: the same five knots, the control points projected
+    /// without the repeated last one (four), flagged periodic, tracing the same curve. A
+    /// piece of it is not periodic.
     #[test]
     fn a_periodic_edge_projects_periodic() {
         let cps: Vec<Point3> = (0..5)
@@ -2091,7 +2102,12 @@ mod tests {
             ViewFrame::new(Vector3::new(1.0, 0.0, 0.0), Vector3::new(0.0, 1.0, 0.0)).unwrap();
         let n = super::projected_nurbs(&nurbs, t0, t1, &frame).unwrap();
         assert!(n.periodic);
-        assert_eq!(n.knots.len(), n.control_points.len() + n.degree + 1);
+        assert_eq!(n.knots, knots);
+        assert_eq!(n.control_points.len(), 4);
+        let stored = nurbs.homogeneous_points();
+        for (q, h) in n.control_points.iter().zip(stored) {
+            assert_eq!(*q, frame.project(Point3::new(h[0], h[1], h[2])));
+        }
         let c = n.curve().unwrap();
         assert_eq!(c.parameter_extents(), Some((t0, t1)));
         for i in 0..=40 {
