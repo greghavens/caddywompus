@@ -1218,6 +1218,16 @@ fn cut_conic(g: &ViewGeometry, map: &crate::view::BreakMap) -> Vec<ViewGeometry>
 /// The parts of a line, spline or polyline outside every window: each segment between its
 /// points is cut where it crosses a window edge.
 fn cut_chain(g: &ViewGeometry, map: &crate::view::BreakMap) -> Vec<ViewGeometry> {
+    if let ViewGeometry::Spline {
+        points,
+        center,
+        nurbs: Some(n),
+        ..
+    } = g
+        && let Some(pieces) = cut_spline(g, n, *center, points.len(), map)
+    {
+        return pieces;
+    }
     let breaks = &map.windows;
     let inside = |t: f64| breaks.iter().any(|(a, b)| t > *a && t < *b);
     let mut cut = false;
@@ -1270,28 +1280,12 @@ fn cut_chain(g: &ViewGeometry, map: &crate::view::BreakMap) -> Vec<ViewGeometry>
     // splines keeps it); of a line, a line; of a polyline, a polyline
     runs.into_iter()
         .map(|r| match g {
-            ViewGeometry::Spline { center, nurbs, .. } => {
-                // the curve itself is cut at the parameters of the piece's two ends
-                // the curve itself is cut at its own crossings of the window edges: the
-                // part between crossings around the middle of the drawn piece
-                let axis = usize::from(!map.horizontal);
-                let edges: Vec<f64> = breaks.iter().flat_map(|(a, b)| [*a, *b]).collect();
-                let middle = if r.len() >= 3 {
-                    r[r.len() / 2]
-                } else {
-                    r[0].midpoint(r[1])
-                };
-                let nurbs = nurbs
-                    .as_ref()
-                    .and_then(|n| n.kept_part(axis, &edges, middle, r[0]))
-                    .map(Box::new);
-                ViewGeometry::Spline {
-                    points: r,
-                    center: *center,
-                    fit: None,
-                    nurbs,
-                }
-            }
+            ViewGeometry::Spline { center, .. } => ViewGeometry::Spline {
+                points: r,
+                center: *center,
+                fit: None,
+                nurbs: None,
+            },
             _ if r.len() == 2 => ViewGeometry::Line {
                 start: r[0],
                 end: r[1],
@@ -1299,6 +1293,79 @@ fn cut_chain(g: &ViewGeometry, map: &crate::view::BreakMap) -> Vec<ViewGeometry>
             _ => ViewGeometry::Polyline { points: r },
         })
         .collect()
+}
+
+/// A spline that carries its curve, cut by the break windows at the curve's own
+/// crossings of the window edges (as the CAD clipper intersects the curve itself): the
+/// parameter range is split at every crossing, a part whose middle lies inside a window is
+/// dropped, and neighbouring kept parts join again (a curve that only touches an edge is
+/// not split). Each kept part is drawn through points on itself, as many per parameter as
+/// the whole curve had. `None` when the curve cannot be evaluated.
+fn cut_spline(
+    g: &ViewGeometry,
+    n: &crate::geometry2d::PlaneNurbs,
+    center: Option<Point2>,
+    drawn: usize,
+    map: &crate::view::BreakMap,
+) -> Option<Vec<ViewGeometry>> {
+    let c = n.curve()?;
+    let range = c.parameter_range();
+    let (t0, t1) = (range.start, range.end);
+    if t1.is_nan() || t0.is_nan() || t1 <= t0 {
+        return None;
+    }
+    let axis = usize::from(!map.horizontal);
+    let inside = |v: f64| map.windows.iter().any(|(a, b)| v > *a && v < *b);
+    let at = |t: f64| {
+        let q = c.eval_at(t, 0)[0];
+        Point2::new(q[0], q[1])
+    };
+    let mut cuts = vec![t0, t1];
+    for (a, b) in &map.windows {
+        for e in [*a, *b] {
+            cuts.extend(
+                n.crossings(axis, e)
+                    .into_iter()
+                    .filter(|t| *t > t0 && *t < t1),
+            );
+        }
+    }
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup();
+    let mut kept: Vec<(f64, f64)> = Vec::new();
+    let mut dropped = false;
+    for w in cuts.windows(2) {
+        let (lo, hi) = (w[0], w[1]);
+        if inside(map.along(at(0.5 * (lo + hi)))) {
+            dropped = true;
+            continue;
+        }
+        match kept.last_mut() {
+            Some(last) if last.1 == lo => last.1 = hi,
+            _ => kept.push((lo, hi)),
+        }
+    }
+    if !dropped {
+        return Some(vec![g.clone()]);
+    }
+    let per = drawn.saturating_sub(1).max(1) as f64 / (t1 - t0);
+    Some(
+        kept.into_iter()
+            .filter_map(|(lo, hi)| {
+                let part = c.extract(lo, hi).ok()?;
+                let segments = ((hi - lo) * per).ceil().max(1.0) as usize;
+                let points = (0..=segments)
+                    .map(|i| at(lo + (hi - lo) * i as f64 / segments as f64))
+                    .collect();
+                Some(ViewGeometry::Spline {
+                    points,
+                    center,
+                    fit: None,
+                    nurbs: Some(Box::new(crate::geometry2d::PlaneNurbs::of(&part))),
+                })
+            })
+            .collect(),
+    )
 }
 
 /// Width (mm) of a run of text drawn at a cap height of `height` mm in a font family,
@@ -1450,11 +1517,12 @@ mod tests {
             else {
                 panic!("{piece:?}");
             };
-            // the cut curve runs between the drawn piece's own ends (the drawn end at the cut
-            // lies on a chord of the curve), meets the window edge exactly, and stays a cubic
+            // the cut curve runs between the drawn piece's own ends (the piece is drawn
+            // through points on the cut curve), meets the window edge exactly, and stays a
+            // cubic
             let (s, e) = n.curve().unwrap().end_points();
-            assert!(s.distance_to(points[0]) < 1e-2, "{s:?}");
-            assert!(e.distance_to(*points.last().unwrap()) < 1e-2, "{e:?}");
+            assert!(s.distance_to(points[0]) < 1e-9, "{s:?}");
+            assert!(e.distance_to(*points.last().unwrap()) < 1e-9, "{e:?}");
             let on_edge = |p: Point2| (p.x - 40.0).abs() < 1e-9 || (p.x - 60.0).abs() < 1e-9;
             let at_end = |p: Point2| p.x.abs() < 1e-9 || (p.x - 100.0).abs() < 1e-9;
             assert!(
@@ -1509,6 +1577,113 @@ mod tests {
             (lo - 49.9).abs() < 1e-9 && (hi - 50.1).abs() < 1e-9,
             "{s:?} {e:?}"
         );
+    }
+
+    #[test]
+    fn a_spline_crossing_a_window_between_its_drawn_points_is_still_cut() {
+        // x = 100 (t - 65/128)^2, y = 100 t, drawn by 65 points: the nearest drawn point to
+        // the turning point has x 0.0061, so every drawn segment stays outside a window
+        // from x -10 to 0.004, yet the curve itself crosses it
+        let c = 65.0 / 128.0;
+        let n = crate::geometry2d::PlaneNurbs {
+            degree: 2,
+            knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            control_points: vec![
+                Point2::new(100.0 * c * c, 0.0),
+                Point2::new(100.0 * c * c - 100.0 * c, 50.0),
+                Point2::new(100.0 * (1.0 - c) * (1.0 - c), 100.0),
+            ],
+            weights: Vec::new(),
+        };
+        let points: Vec<Point2> = (0..=64)
+            .map(|i| {
+                let t = f64::from(i) / 64.0;
+                Point2::new(100.0 * (t - c) * (t - c), 100.0 * t)
+            })
+            .collect();
+        assert!(points.iter().all(|q| q.x >= 0.006));
+        let spline = ViewGeometry::Spline {
+            points,
+            center: None,
+            fit: None,
+            nurbs: Some(Box::new(n)),
+        };
+        let pieces = apply_breaks(&spline, &across_x(vec![(-10.0, 0.004)]));
+        assert_eq!(pieces.len(), 2, "{pieces:?}");
+        let half = (0.004f64 / 100.0).sqrt();
+        let mut cut_ends: Vec<f64> = Vec::new();
+        for piece in &pieces {
+            let ViewGeometry::Spline {
+                points,
+                nurbs: Some(n),
+                ..
+            } = piece
+            else {
+                panic!("{piece:?}");
+            };
+            let (s, e) = n.curve().unwrap().end_points();
+            assert!(s.distance_to(points[0]) < 1e-9);
+            assert!(e.distance_to(*points.last().unwrap()) < 1e-9);
+            for p in [s, e] {
+                if (p.x - 0.004).abs() < 1e-9 {
+                    cut_ends.push(p.y);
+                }
+            }
+        }
+        cut_ends.sort_by(f64::total_cmp);
+        assert_eq!(cut_ends.len(), 2, "{cut_ends:?}");
+        assert!(
+            (cut_ends[0] - 100.0 * (c - half)).abs() < 1e-9,
+            "{cut_ends:?}"
+        );
+        assert!(
+            (cut_ends[1] - 100.0 * (c + half)).abs() < 1e-9,
+            "{cut_ends:?}"
+        );
+    }
+
+    #[test]
+    fn a_spline_span_lying_on_a_window_edge_is_cut_without_endless_search() {
+        // a degree-1 spline through (0, 0), (0, 10), (20, 20): its first span lies on the
+        // edge x = 0 of a window from x 0 to 10, which the second span crosses
+        let n = crate::geometry2d::PlaneNurbs {
+            degree: 1,
+            knots: vec![0.0, 0.0, 0.5, 1.0, 1.0],
+            control_points: vec![
+                Point2::new(0.0, 0.0),
+                Point2::new(0.0, 10.0),
+                Point2::new(20.0, 20.0),
+            ],
+            weights: Vec::new(),
+        };
+        let crossings = n.crossings(0, 0.0);
+        assert!(crossings.len() <= 4, "{crossings:?}");
+        assert!(crossings.iter().any(|t| t.abs() < 1e-12));
+        assert!(crossings.iter().any(|t| (t - 0.5).abs() < 1e-12));
+        let spline = ViewGeometry::Spline {
+            points: vec![
+                Point2::new(0.0, 0.0),
+                Point2::new(0.0, 10.0),
+                Point2::new(20.0, 20.0),
+            ],
+            center: None,
+            fit: None,
+            nurbs: Some(Box::new(n)),
+        };
+        let pieces = apply_breaks(&spline, &across_x(vec![(0.0, 10.0)]));
+        // the span on the edge is kept; the second span is kept from x = 10 on
+        let ends: Vec<(Point2, Point2)> = pieces
+            .iter()
+            .map(|p| match p {
+                ViewGeometry::Spline { nurbs: Some(n), .. } => n.curve().unwrap().end_points(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(ends.len(), 2, "{ends:?}");
+        assert!(ends[0].0.distance_to(Point2::new(0.0, 0.0)) < 1e-9);
+        assert!(ends[0].1.distance_to(Point2::new(0.0, 10.0)) < 1e-9);
+        assert!(ends[1].0.distance_to(Point2::new(10.0, 15.0)) < 1e-9);
+        assert!(ends[1].1.distance_to(Point2::new(20.0, 20.0)) < 1e-9);
     }
 
     #[test]
