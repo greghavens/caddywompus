@@ -4,6 +4,49 @@
 use cw_math::{Point2, Vector2, Vector3};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+/// A file path as its text when it is valid UTF-8, otherwise as `{"bytes": [...]}` holding
+/// its bytes exactly (a Unix path can hold any byte but `/` and NUL). Reads either form.
+pub mod os_path {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Text(String),
+        Bytes { bytes: Vec<u8> },
+    }
+
+    /// Writes the path.
+    pub fn serialize<S: Serializer>(p: &std::path::Path, s: S) -> Result<S::Ok, S::Error> {
+        match p.to_str() {
+            Some(t) => Stored::Text(t.to_owned()).serialize(s),
+            None => Stored::Bytes {
+                bytes: p.as_os_str().as_encoded_bytes().to_vec(),
+            }
+            .serialize(s),
+        }
+    }
+
+    /// Reads the path.
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<PathBuf, D::Error> {
+        Ok(match Stored::deserialize(d)? {
+            Stored::Text(t) => PathBuf::from(t),
+            Stored::Bytes { bytes } => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::ffi::OsStringExt;
+                    PathBuf::from(std::ffi::OsString::from_vec(bytes))
+                }
+                #[cfg(not(unix))]
+                {
+                    PathBuf::from(String::from_utf8_lossy(&bytes).into_owned())
+                }
+            }
+        })
+    }
+}
+
 /// `Point2` as `[x, y]`.
 pub mod p2 {
     use super::*;
