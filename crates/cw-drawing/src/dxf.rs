@@ -606,6 +606,10 @@ pub fn escape_text(value: &str) -> std::borrow::Cow<'_, str> {
 
 pub use crate::mif::convert_from_mif_cif;
 
+/// The factor DXF angles (codes 50–59) are converted by: the writer multiplies radians by
+/// it and the reader divides degrees by it, so an angle read back has the bits written.
+pub const DEGREES_PER_RADIAN: f64 = 57.295_779_513_082_32;
+
 /// True for the group codes whose values are strings, which AutoCAD's DXF reader decodes
 /// with [`unescape_text`] and then [`convert_from_mif_cif`]: 0 to 9, 100 to 109, 300 to
 /// 369, 390 to 399, 410 to 419, 430 to 439, 470 to 479 and 1000 to 1009.
@@ -1258,8 +1262,8 @@ fn write_entity(w: &mut Writer, f: &Fixed, layer: &str, p: &Primitive, o: &DxfOp
                 w.point(10, *center);
                 w.len(40, *radius);
                 w.pair(100, "AcDbArc");
-                w.real(50, start_angle.to_degrees());
-                w.real(51, end_angle.to_degrees());
+                w.real(50, start_angle * DEGREES_PER_RADIAN);
+                w.real(51, end_angle * DEGREES_PER_RADIAN);
             }
             ViewGeometry::Ellipse {
                 center,
@@ -1382,7 +1386,7 @@ fn write_entity(w: &mut Writer, f: &Fixed, layer: &str, p: &Primitive, o: &DxfOp
             w.point(10, *position);
             w.len(40, *height);
             w.pair(1, text.replace(['\n', '\r'], " "));
-            w.real(50, angle.to_degrees());
+            w.real(50, angle * DEGREES_PER_RADIAN);
             w.pair(7, "Standard");
             let h = match anchor {
                 TextAnchor::Left => 0,
