@@ -77,11 +77,46 @@ pub fn image_definition_name<'a>(
     }
 }
 
-/// The image definitions a display list references: each distinct definition name once,
-/// with the image's bytes and whether the drawing generated the image.
+/// What tells one image definition from another: a placed image's exact source path, kept
+/// as the path itself so that two paths whose bytes differ stay two definitions even when
+/// they read alike as text (the reference's paths are wide strings, which never merge);
+/// otherwise the image's name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImageDefKey {
+    /// A placed image's source path.
+    Source(std::path::PathBuf),
+    /// An image without a recorded source, by its name.
+    Name(String),
+}
+
+/// The identity of the image definition an image refers to.
 #[must_use]
-pub fn image_files(pic: &SheetPicture) -> Vec<(String, std::sync::Arc<Vec<u8>>, bool)> {
-    let mut out: Vec<(String, std::sync::Arc<Vec<u8>>, bool)> = Vec::new();
+pub fn image_definition_key(name: &str, source: &std::path::Path) -> ImageDefKey {
+    if source.as_os_str().is_empty() {
+        ImageDefKey::Name(name.to_string())
+    } else {
+        ImageDefKey::Source(source.to_path_buf())
+    }
+}
+
+/// One image definition a display list references.
+#[derive(Clone, Debug)]
+pub struct ImageDefinition {
+    /// What makes it distinct from other definitions.
+    pub key: ImageDefKey,
+    /// The file name the definition records, as text.
+    pub name: String,
+    /// The image's bytes.
+    pub data: std::sync::Arc<Vec<u8>>,
+    /// Whether the drawing generated the image.
+    pub generated: bool,
+}
+
+/// The image definitions a display list references, each distinct definition once (see
+/// [`ImageDefKey`]), in the order the images first appear.
+#[must_use]
+pub fn image_definitions(pic: &SheetPicture) -> Vec<ImageDefinition> {
+    let mut out: Vec<ImageDefinition> = Vec::new();
     for p in pic.primitives() {
         if let Primitive::Image {
             data,
@@ -92,13 +127,28 @@ pub fn image_files(pic: &SheetPicture) -> Vec<(String, std::sync::Arc<Vec<u8>>, 
         } = p
             && !name.is_empty()
         {
-            let def = image_definition_name(name, source);
-            if !out.iter().any(|(n, _, _)| *n == def) {
-                out.push((def.to_string(), data.clone(), *generated));
+            let key = image_definition_key(name, source);
+            if !out.iter().any(|d| d.key == key) {
+                out.push(ImageDefinition {
+                    key,
+                    name: image_definition_name(name, source).into_owned(),
+                    data: data.clone(),
+                    generated: *generated,
+                });
             }
         }
     }
     out
+}
+
+/// The image definitions a display list references (see [`image_definitions`]): each
+/// one's recorded file name, bytes and whether the drawing generated it.
+#[must_use]
+pub fn image_files(pic: &SheetPicture) -> Vec<(String, std::sync::Arc<Vec<u8>>, bool)> {
+    image_definitions(pic)
+        .into_iter()
+        .map(|d| (d.name, d.data, d.generated))
+        .collect()
 }
 
 /// A file an export puts next to the drawing for an image.
@@ -133,6 +183,7 @@ pub enum Sidecar {
 #[must_use]
 pub fn image_sidecars(pics: &[SheetPicture]) -> Vec<Sidecar> {
     let mut out: Vec<Option<Sidecar>> = Vec::new();
+    let mut seen: Vec<ImageDefKey> = Vec::new();
     let mut seen_defs: Vec<String> = Vec::new();
     for pic in pics {
         for p in pic.primitives() {
@@ -149,11 +200,12 @@ pub fn image_sidecars(pics: &[SheetPicture]) -> Vec<Sidecar> {
             if name.is_empty() {
                 continue;
             }
-            let def = image_definition_name(name, source).to_string();
-            if seen_defs.contains(&def) {
+            let key = image_definition_key(name, source);
+            if seen.contains(&key) {
                 continue;
             }
-            seen_defs.push(def);
+            seen.push(key);
+            seen_defs.push(image_definition_name(name, source).into_owned());
             if source.as_os_str().is_empty() {
                 out.push(Some(Sidecar::Write {
                     name: name.clone(),
@@ -652,7 +704,7 @@ struct Fixed {
     image_dict: String,
     raster_vars: String,
     /// One definition per distinct image file name: name, handle, pixel size.
-    image_defs: Vec<(String, String, (u32, u32))>,
+    image_defs: Vec<(String, String, (u32, u32), ImageDefKey)>,
 }
 
 /// Writes one display list as a DXF document.
@@ -672,10 +724,10 @@ pub fn write_dxf(pic: &SheetPicture, options: &DxfOptions) -> String {
         raster_vars: w.handle(),
         image_defs: Vec::new(),
     };
-    for (name, data, _) in image_files(pic) {
-        if let Some(size) = crate::image::image_pixel_size(&data) {
+    for d in image_definitions(pic) {
+        if let Some(size) = crate::image::image_pixel_size(&d.data) {
             let h = w.handle();
-            fixed.image_defs.push((name, h, size));
+            fixed.image_defs.push((d.name, h, size, d.key));
         }
     }
     let mut line_types: BTreeSet<&'static str> = BTreeSet::new();
@@ -1090,14 +1142,14 @@ pub fn write_dxf(pic: &SheetPicture, options: &DxfOptions) -> String {
             &fixed
                 .image_defs
                 .iter()
-                .map(|(n, _, _)| n.as_str())
+                .map(|(n, _, _, _)| n.as_str())
                 .collect::<Vec<_>>(),
         );
         for i in crate::image::dictionary_order(&keys) {
             w.pair(3, &keys[i]);
             w.pair(350, &fixed.image_defs[i].1);
         }
-        for (name, h, (pw, ph)) in &fixed.image_defs {
+        for (name, h, (pw, ph), _) in &fixed.image_defs {
             w.pair(0, "IMAGEDEF");
             w.pair(5, h);
             w.pair(102, "{ACAD_REACTORS");
@@ -1344,8 +1396,9 @@ fn write_entity(w: &mut Writer, f: &Fixed, layer: &str, p: &Primitive, o: &DxfOp
             generated,
             ..
         } => {
-            let named = image_definition_name(name, source);
-            let Some((_, def, (pw, ph))) = f.image_defs.iter().find(|(n, _, _)| *n == named) else {
+            let key = image_definition_key(name, source);
+            let Some((_, def, (pw, ph), _)) = f.image_defs.iter().find(|(_, _, _, k)| *k == key)
+            else {
                 return;
             };
             let (pw, ph) = (f64::from(*pw), f64::from(*ph));
@@ -1638,6 +1691,35 @@ mod tests {
         let spline = &rest[..rest.find("\n  0\n").unwrap_or(rest.len())];
         // closed 1, periodic 2, rational 4, planar 8
         assert!(spline.contains(" 70\n15\n"), "{spline}");
+    }
+
+    /// A periodic spline goes out by its stored compact definition, as the spline entity's
+    /// data getter hands it to the writer: five knots, four control points, flagged closed
+    /// and periodic.
+    #[test]
+    fn a_periodic_spline_is_written_by_its_compact_definition() {
+        let mut p = pic();
+        let Primitive::Shape { geometry, .. } = &mut p.layers[0].primitives[1] else {
+            panic!()
+        };
+        let ViewGeometry::Spline { nurbs, .. } = geometry else {
+            panic!()
+        };
+        let q: Vec<cw_math::Point2> = (0..5)
+            .map(|i| cw_math::Point2::new(f64::from(i), f64::from(i * i)))
+            .collect();
+        let c = cw_geom::NurbsCurve2::create_non_rational(&q, 2, &[0.0, 1.0, 2.0, 3.0, 4.0], true)
+            .unwrap();
+        *nurbs = Some(Box::new(crate::geometry2d::PlaneNurbs::of(&c)));
+        let text = write_dxf(&p, &DxfOptions::default()).replace("\r\n", "\n");
+        let at = text.find("\nSPLINE\n").expect("a spline");
+        let rest = &text[at + 1..];
+        let spline = &rest[..rest.find("\n  0\n").unwrap_or(rest.len())];
+        assert!(spline.contains(" 72\n5\n"), "{spline}");
+        assert!(spline.contains(" 73\n4\n"), "{spline}");
+        assert_eq!(spline.matches(" 10\n").count(), 4, "{spline}");
+        // closed 1, periodic 2, planar 8
+        assert!(spline.contains(" 70\n11\n"), "{spline}");
     }
 
     #[test]
