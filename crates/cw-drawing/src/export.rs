@@ -533,15 +533,14 @@ impl Drawing {
                         line_type_scale: self.settings.line_width_settings.line_type_scale(),
                     },
                 );
-                // the images and the DXF are staged together and replace earlier files only
-                // once all are staged: a generated image or the DXF that cannot be written
-                // fails the export with no earlier file changed; a placed source that cannot
-                // be written is skipped
+                // as the reference's layout export: the drawing is written first, with the
+                // generated images it needs (a generated image or the DXF that cannot be
+                // written fails the export with no earlier file changed); each placed image
+                // is then copied beside it on its own, a failed copy skipped
+                let sidecars = crate::dxf::image_sidecars(std::slice::from_ref(&pic));
                 let mut files = StagedFiles::default();
-                for (name, data, generated) in
-                    crate::dxf::image_sidecars(std::slice::from_ref(&pic))
-                {
-                    if files.stage(&folder.join(&name), &data).is_err() && generated {
+                for (name, data, generated) in &sidecars {
+                    if *generated && files.stage(&folder.join(name), data).is_err() {
                         return Err(failed());
                     }
                 }
@@ -549,6 +548,7 @@ impl Drawing {
                     .stage(&o.filename, text.as_bytes())
                     .and_then(|()| files.commit())
                     .map_err(|_| failed())?;
+                crate::dxf::write_placed_sidecars(&sidecars, folder);
                 Ok(true)
             }
             DrawingExportOptions::Dwg(o) => {
