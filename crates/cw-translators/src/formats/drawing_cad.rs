@@ -303,6 +303,7 @@ fn entities(
                         periodic: n.periodic,
                         ends_match,
                         fit: None,
+                        control_hull: false,
                     }
                 }
                 ViewGeometry::Spline { .. } => {
