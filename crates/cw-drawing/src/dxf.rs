@@ -235,20 +235,34 @@ fn copy_over(source: &std::path::Path, target: &std::path::Path) {
     if same_path(source, target) {
         return;
     }
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc_nonblock());
-    }
-    let Ok(mut to) = options.open(target) else {
-        return;
+    let open = |fresh: bool| {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true);
+        if fresh {
+            options.create_new(true);
+        } else {
+            options.create(true);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.custom_flags(libc_nonblock());
+        }
+        options.open(target)
+    };
+    // a file this copy creates is its own, whatever mode the process's file-creation mask
+    // gives it; only a destination that was already there is checked for read-only
+    let (mut to, fresh) = match open(true) {
+        Ok(f) => (f, true),
+        Err(_) => match open(false) {
+            Ok(f) => (f, false),
+            Err(_) => return,
+        },
     };
     let Ok(tmeta) = to.metadata() else {
         return;
     };
-    if !tmeta.is_file() || tmeta.permissions().readonly() || same_file(&meta, &tmeta) {
+    if !tmeta.is_file() || (!fresh && tmeta.permissions().readonly()) || same_file(&meta, &tmeta) {
         return;
     }
     if to.set_len(0).is_err() || std::io::copy(&mut from, &mut to).is_err() {
@@ -949,10 +963,11 @@ pub fn write_dxf(pic: &SheetPicture, options: &DxfOptions) -> String {
     w.pair(330, &fixed.root_dict);
     w.pair(100, "AcDbDictionary");
     w.pair(281, 1);
-    w.pair(3, "Model");
-    w.pair(350, &fixed.model_layout);
+    // entries in the dictionary's key order, as the CAD engine writes them
     w.pair(3, "Layout1");
     w.pair(350, &fixed.paper_layout);
+    w.pair(3, "Model");
+    w.pair(350, &fixed.model_layout);
     for (h, name, order, record) in [
         (&fixed.model_layout, "Model", 0, &fixed.model_record),
         (&fixed.paper_layout, "Layout1", 1, &fixed.paper_record),
