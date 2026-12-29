@@ -1192,12 +1192,25 @@ fn group_type(code: i32) -> u8 {
     }
 }
 
+/// Whether a text file's binary chunk is hexadecimal as the filer decodes it: fewer than
+/// 65,535 UTF-16 units, each a digit the C library knows (valued as it reads one alone) or
+/// a letter `a`-`f` or `A`-`F`. The filer measures the chunk as a C string; the value holds
+/// no NUL, being cut at its first when read ([`decode_text`]).
+fn hex_chunk(text: &str) -> bool {
+    let units = || text.encode_utf16();
+    units().count() < 0xffff
+        && units().all(|c| {
+            cw_drawing::mif::decimal_digit(c).is_some() || matches!(c, 0x41..=0x46 | 0x61..=0x66)
+        })
+}
+
 /// Checks the groups as the filer that reads objects takes them: a code with no type fails
 /// the read, and a point's X group must be followed at once by its Y group (an
 /// extended-data point's need not, its Y and Z then being zero); its Z group, if not next,
-/// is taken as zero, and a Y or Z group out of place has no type. The header and the
-/// thumbnail image are read without the filer, as are the groups that open a section.
-fn filer_check(pairs: &[DxfPair]) -> Result<(), String> {
+/// is taken as zero, and a Y or Z group out of place has no type. In a text file a binary
+/// chunk must be hexadecimal ([`hex_chunk`]). The header and the thumbnail image are read
+/// without the filer, as are the groups that open a section.
+fn filer_check(pairs: &[DxfPair], binary: bool) -> Result<(), String> {
     let mut i = 0;
     let mut raw = false;
     while let Some(p) = pairs.get(i) {
@@ -1228,6 +1241,12 @@ fn filer_check(pairs: &[DxfPair]) -> Result<(), String> {
                         i + 1
                     ));
                 }
+            }
+            6 if !binary && !hex_chunk(&p.value) => {
+                return Err(format!(
+                    "DXF group {}: binary chunk {code} is not hexadecimal",
+                    i + 1
+                ));
             }
             t if t > 13 => {
                 return Err(format!(
@@ -1271,7 +1290,7 @@ pub(crate) fn read_groups(
         let eof = code == 0 && text == "EOF";
         out.push(DxfPair { code, value: text });
         if eof {
-            filer_check(&out)?;
+            filer_check(&out, reader.binary)?;
             return Ok((pre, out));
         }
     }
@@ -1545,5 +1564,33 @@ mod tests {
         let at = header.windows(6).position(|w| w == b"ENDSEC").unwrap() - 4;
         header.splice(at..at, b" 20\n5\n".iter().copied());
         assert!(read_groups(&header, 1252).is_ok());
+    }
+
+    /// In a text file the filer decodes a binary chunk's hexadecimal and fails on anything
+    /// else; a digit of another script is a digit to it.
+    #[test]
+    fn binary_chunks_in_text_must_be_hexadecimal() {
+        let read = |release: &[u8], chunk: &[u8]| {
+            read_groups(
+                &layer_file(release, b"ANSI_1252", b"L", &[(310, chunk)]),
+                1252,
+            )
+        };
+        assert!(read(b"AC1015", b"AB").is_ok());
+        assert!(read(b"AC1015", b"0f9Ac").is_ok());
+        assert!(read(b"AC1015", b"").is_ok());
+        assert!(read(b"AC1015", b"AG").is_err());
+        assert!(read(b"AC1015", b"A B").is_err());
+        // ARABIC-INDIC DIGIT ONE, in a UTF-8 file.
+        assert!(read(b"AC1021", "A\u{661}".as_bytes()).is_ok());
+        // The length limit, in UTF-16 units.
+        assert!(read(b"AC1015", &[b'A'; 0xfffe]).is_ok());
+        assert!(read(b"AC1015", &[b'A'; 0xffff]).is_err());
+        assert!(read(b"AC1021", "\u{661}".repeat(0xffff).as_bytes()).is_err());
+        // A value ends at its first NUL, so nothing after one is looked at.
+        assert!(read(b"AC1015", b"AB\0G").is_ok());
+        let mut long = vec![b'A'; 0xfffe];
+        long.extend_from_slice(b"\0AAAA");
+        assert!(read(b"AC1015", &long).is_ok());
     }
 }
