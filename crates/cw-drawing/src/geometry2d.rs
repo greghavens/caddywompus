@@ -764,23 +764,29 @@ pub struct PlaneNurbs {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub weights: Vec<f64>,
     /// Whether the curve is periodic (its own flag, as the curve it was made from has it; a
-    /// closed curve whose ends merely meet smoothly is not). Only a flag: the knots and
-    /// control points are always the ordinary layout (`knots = control points + degree +
-    /// 1`, a periodic curve written in its clamped form), as the CAD geometry library keeps
-    /// a periodic curve (making one periodic closes it and sets the flag on its knots).
+    /// closed curve whose ends merely meet smoothly is not). A periodic curve is held as
+    /// the CAD geometry library stores one: its compact definition, `n` control points and
+    /// `n + 1` knots, the control points wrapping round (the library drops the repeated
+    /// last point of a layout with as many points as knots, and its definition getter, the
+    /// spline entity's data getter and the writers all hand this stored form on). A curve
+    /// that is not periodic has the ordinary layout, `knots = control points + degree + 1`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub periodic: bool,
 }
 
 impl PlaneNurbs {
-    /// The plane curve of a NURBS curve (a periodic one in its clamped form, flagged
-    /// periodic).
+    /// The plane curve of a NURBS curve: a periodic one by its stored compact definition
+    /// (see [`periodic`](Self::periodic)).
     #[must_use]
     pub fn of(curve: &cw_geom::NurbsCurve2) -> Self {
         if curve.is_periodic() {
-            let mut out = Self::of(&curve.to_clamped());
-            out.periodic = true;
-            return out;
+            return Self::periodic_from(
+                curve.degree(),
+                curve.knots(),
+                curve.homogeneous_points(),
+                curve.is_rational(),
+                |h| Point2::new(h[0], h[1]),
+            );
         }
         Self {
             degree: curve.degree(),
@@ -795,6 +801,55 @@ impl PlaneNurbs {
         }
     }
 
+    /// A periodic curve's compact definition as the CAD geometry library stores it: the
+    /// curve's knots, and its stored control points (each `point` of the weighted point's
+    /// Cartesian part) without the repeated last one.
+    pub(crate) fn periodic_from(
+        degree: usize,
+        knots: &[f64],
+        hw: &[[f64; 4]],
+        rational: bool,
+        point: impl Fn([f64; 3]) -> Point2,
+    ) -> Self {
+        let kept = &hw[..hw.len().saturating_sub(1)];
+        Self {
+            degree,
+            knots: knots.to_vec(),
+            control_points: kept
+                .iter()
+                .map(|h| point([h[0] / h[3], h[1] / h[3], h[2] / h[3]]))
+                .collect(),
+            weights: if rational {
+                kept.iter().map(|h| h[3]).collect()
+            } else {
+                Vec::new()
+            },
+            periodic: true,
+        }
+    }
+
+    /// The same curve in the ordinary layout (`knots = control points + degree + 1`): the
+    /// curve itself when it is not periodic, a periodic curve's clamped form (not flagged)
+    /// otherwise. `None` when the curve cannot be evaluated.
+    #[must_use]
+    pub fn ordinary(&self) -> Option<std::borrow::Cow<'_, Self>> {
+        if !self.periodic {
+            return Some(std::borrow::Cow::Borrowed(self));
+        }
+        let c = self.curve()?.to_clamped();
+        Some(std::borrow::Cow::Owned(Self {
+            degree: c.degree(),
+            knots: c.knots().to_vec(),
+            control_points: c.control_points(),
+            weights: if c.is_rational() {
+                c.weights().unwrap_or_default()
+            } else {
+                Vec::new()
+            },
+            periodic: false,
+        }))
+    }
+
     /// The part of the curve between the parameters `lo` and `hi`, as a curve of its own
     /// with the original parameter values: each cut is made by inserting its parameter as a
     /// knot until the curve passes through a control point there, then splitting the knots
@@ -803,7 +858,8 @@ impl PlaneNurbs {
     /// cannot be evaluated.
     #[must_use]
     pub fn piece(&self, lo: f64, hi: f64) -> Option<Self> {
-        let n = self;
+        let ordinary = self.ordinary()?;
+        let n = &*ordinary;
         let p = n.degree;
         if n.knots.len() != n.control_points.len() + p + 1 || n.control_points.is_empty() {
             return None;
@@ -862,13 +918,15 @@ impl PlaneNurbs {
     /// its crossings are told apart. `None` when the curve cannot be evaluated.
     #[must_use]
     pub fn normalized(&self) -> Option<Self> {
-        let c = self.curve()?;
-        let p = self.degree;
+        let ordinary = self.ordinary()?;
+        let this = &*ordinary;
+        let c = this.curve()?;
+        let p = this.degree;
         let segments = c.bezier_segments();
         if segments.is_empty() || segments.iter().any(|g| g.len() != p + 1) {
             return None;
         }
-        let rational = !self.weights.is_empty();
+        let rational = !this.weights.is_empty();
         let mut control_points = Vec::new();
         let mut weights = Vec::new();
         for (i, seg) in segments.iter().enumerate() {
@@ -911,25 +969,33 @@ impl PlaneNurbs {
         Some(Point2::new(q[0], q[1]))
     }
 
-    /// As a NURBS curve, built from the ordinary layout (so not periodic; `None` when its
-    /// data is inconsistent).
+    /// As a NURBS curve (`None` when its data is inconsistent): a periodic curve rebuilt
+    /// from its compact definition, its first control point repeated at the end as the
+    /// curve library's periodic layout has it.
     #[must_use]
     pub fn curve(&self) -> Option<cw_geom::NurbsCurve2> {
-        if self.weights.is_empty() {
+        let (mut points, mut weights) = (self.control_points.clone(), self.weights.clone());
+        if self.periodic {
+            points.push(*points.first()?);
+            if let Some(w) = weights.first().copied() {
+                weights.push(w);
+            }
+        }
+        if weights.is_empty() {
             cw_geom::NurbsCurve2::create_non_rational(
-                &self.control_points,
+                &points,
                 self.degree,
                 &self.knots,
-                false,
+                self.periodic,
             )
             .ok()
         } else {
             cw_geom::NurbsCurve2::create_rational(
-                &self.control_points,
+                &points,
                 self.degree,
                 &self.knots,
-                &self.weights,
-                false,
+                &weights,
+                self.periodic,
             )
             .ok()
         }
@@ -1068,11 +1134,15 @@ impl PlaneNurbs {
         axis: usize,
         value: f64,
     ) -> (Vec<(f64, usize, f64, f64)>, bool) {
-        let Some(c) = self.curve() else {
+        let Some(ordinary) = self.ordinary() else {
             return (Vec::new(), true);
         };
-        let p = self.degree;
-        let k = &self.knots;
+        let this = &*ordinary;
+        let Some(c) = this.curve() else {
+            return (Vec::new(), true);
+        };
+        let p = this.degree;
+        let k = &this.knots;
         if k.len() < 2 * (p + 1) {
             return (Vec::new(), true);
         }
@@ -1336,11 +1406,11 @@ fn closest_parameter(c: &cw_geom::NurbsCurve2, p: Point2) -> Option<f64> {
 pub(crate) mod tests {
     use super::*;
 
-    /// A periodic plane curve is held in its clamped layout, flagged periodic, and traces
-    /// the same points (the curve's own periodic getters are not its creation input, so
-    /// that layout could not be turned back into the curve).
+    /// A periodic plane curve is held by its compact definition, as the CAD geometry
+    /// library stores one (the five knots, the four stored points before the repeated last
+    /// one), rebuilds into the same curve, and cuts in its ordinary layout.
     #[test]
-    fn a_periodic_curve_is_held_clamped_and_flagged() {
+    fn a_periodic_curve_is_held_by_its_compact_definition() {
         use cw_math::eval::CurveEvaluator as _;
         let p: Vec<Point2> = (0..5)
             .map(|i| Point2::new(f64::from(i), f64::from(i * i)))
@@ -1349,7 +1419,14 @@ pub(crate) mod tests {
             .unwrap();
         let n = PlaneNurbs::of(&c);
         assert!(n.periodic);
-        assert_eq!(n.knots.len(), n.control_points.len() + n.degree + 1);
+        assert_eq!(n.knots, [0.0, 1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(n.control_points.len(), 4);
+        let ordinary = n.ordinary().unwrap();
+        assert!(!ordinary.periodic);
+        assert_eq!(
+            ordinary.knots.len(),
+            ordinary.control_points.len() + ordinary.degree + 1
+        );
         let back = n.curve().unwrap();
         let (t0, t1) = c.parameter_extents().unwrap();
         assert_eq!(back.parameter_extents(), Some((t0, t1)));
@@ -1358,6 +1435,16 @@ pub(crate) mod tests {
             let (a, b) = (c.point_at(t).unwrap(), back.point_at(t).unwrap());
             assert!(a.distance_to(b) < 1e-9, "{t}");
         }
+        // cut in its ordinary layout: the piece is not periodic and traces the curve
+        let part = n.piece(t0 + 0.5, t1 - 0.5).unwrap();
+        assert!(!part.periodic);
+        let pc = part.curve().unwrap();
+        for i in 0..=20 {
+            let t = t0 + 0.5 + (t1 - t0 - 1.0) * f64::from(i) / 20.0;
+            assert!(c.point_at(t).unwrap().distance_to(pc.point_at(t).unwrap()) < 1e-9);
+        }
+        let x = c.point_at(0.5 * (t0 + t1)).unwrap().x;
+        assert!(!n.crossings(0, x).is_empty());
     }
 
     /// A cubic through (0, 0), (1, 2), (3, 2), (4, 0), non-rational.
