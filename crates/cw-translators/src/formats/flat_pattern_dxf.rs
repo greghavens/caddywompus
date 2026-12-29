@@ -26,7 +26,7 @@ use std::path::Path;
 use cw_geom::{Curve3D, Polyline3D};
 use cw_math::CurveEvaluator;
 
-use super::export2d::sample_curve;
+use super::export2d::{Document, Export2DUnit, GeometryCategory, LayerTemplate, sample_curve};
 use super::flat_pattern::FlatPatternCurves;
 use super::sketch_dxf::{DxfSketch, DxfSketchCurve, SketchDxfOptions, write_sketch_dxf};
 use crate::error::{Result, TranslatorError};
@@ -208,6 +208,152 @@ pub fn export_flat_pattern_dwg(
     Err(TranslatorError::unsupported(
         "flat-pattern DWG output needs the unified 2D export, which is turned off",
     ))
+}
+
+/// The message id of the unified route's generic failure.
+pub const EXPORT_2D_FAILED: &str = "FPExport2DError";
+
+/// The message id of a unit the unified route cannot write in.
+pub const UNSUPPORTED_UNIT: &str = "FPExportDXFUnsupportedUnit";
+
+/// The message id of the micron, which the unified route refuses.
+pub const MICRON_NOT_SUPPORTED: &str = "FPExportMicronNotSupported";
+
+/// The message id of the warning raised when a `Custom` unit system's length unit is the
+/// nautical mile: the export goes on in centimetres.
+pub const NAUTICAL_MILE_NOT_SUPPORTED: &str = "nauticalMileNotSupportedWarning";
+
+/// The warning the unified route raises for `options` before it writes: the nautical-mile
+/// warning when no export unit is set and the `Custom` unit system's length unit is the
+/// nautical mile.
+#[must_use]
+pub fn unified_unit_warning(options: &FlatPatternDxfOptions) -> Option<&'static str> {
+    (options.export_units.is_empty()
+        && options.active_unit_system == "Custom"
+        && options.custom_length_unit.as_deref() == Some("nauticalMile"))
+    .then_some(NAUTICAL_MILE_NOT_SUPPORTED)
+}
+
+/// The unit-system id the unified route writes in: the export unit, else the design's
+/// unit system, a `Custom` system by its active length unit
+/// ([`Export2DUnit::custom_system_id`]).
+#[must_use]
+pub fn unified_unit_id(options: &FlatPatternDxfOptions) -> String {
+    if !options.export_units.is_empty() {
+        options.export_units.clone()
+    } else if options.active_unit_system == "Custom" {
+        Export2DUnit::custom_system_id(options.custom_length_unit.as_deref())
+    } else {
+        options.active_unit_system.clone()
+    }
+}
+
+/// The 2D export document of a flat pattern in `unit`: the built-in default template,
+/// then the curve groups on the layers of their categories, in order: the outer profile
+/// (outer profile), the inner profiles (interior profile), the bend centre lines when
+/// they are included (front bend centre), the bend extent lines when they are included
+/// (bend extent), the text (text). The profiles and the text are approximated as for the
+/// sketch route. `None` when a group cannot be added or nothing was added.
+///
+/// # Errors
+/// A spline cannot be approximated.
+pub fn unified_document(
+    curves: &FlatPatternCurves,
+    options: &FlatPatternDxfOptions,
+    unit: Export2DUnit,
+) -> Result<Option<Document>> {
+    let convert = |list: &[Curve3D]| -> Result<Vec<Curve3D>> {
+        if options.spline_to_polyline {
+            list.iter()
+                .map(|c| approximated(c, options.spline_to_polyline_tolerance))
+                .collect()
+        } else {
+            Ok(list.to_vec())
+        }
+    };
+    let mut doc = Document {
+        units: Some(unit),
+        ..Document::default()
+    };
+    let Some(template) = LayerTemplate::builtin("Fusion Default") else {
+        return Ok(None);
+    };
+    doc.apply_template(&template);
+    let none = Vec::new();
+    let groups = [
+        (convert(&curves.outer)?, GeometryCategory::OuterProfile),
+        (convert(&curves.inner)?, GeometryCategory::InteriorProfile),
+        (
+            if options.include_center_line {
+                curves.bend_centre.clone()
+            } else {
+                none.clone()
+            },
+            GeometryCategory::BendCenterFront,
+        ),
+        (
+            if options.include_extent_line {
+                curves.bend_extent.clone()
+            } else {
+                none
+            },
+            GeometryCategory::BendExtent,
+        ),
+        (convert(&curves.text)?, GeometryCategory::Text),
+    ];
+    for (list, category) in groups {
+        let Some(layer) = doc.layer_for_category(category) else {
+            return Ok(None);
+        };
+        if doc.add_curves(&list, layer).is_err() {
+            return Ok(None);
+        }
+    }
+    Ok((!doc.entities.is_empty()).then_some(doc))
+}
+
+/// A flat-pattern export through the unified 2D export (when its feature switch is on):
+/// DXF or DWG by the name's extension, as [`Document::write`] writes it.
+///
+/// The unit comes from [`unified_unit_id`]. A unit the 2D export does not know fails
+/// with [`UNSUPPORTED_UNIT`]; the micron fails with [`MICRON_NOT_SUPPORTED`]. A document
+/// that cannot be built fails with [`EXPORT_2D_FAILED`], as does a write error without a
+/// message of its own; other write errors take theirs ([`WriteError::message_id`]).
+///
+/// # Errors
+/// As above, or a spline cannot be approximated.
+///
+/// On success, the warning raised on the way ([`unified_unit_warning`]), if any.
+pub fn export_flat_pattern_unified(
+    path: &Path,
+    curves: &FlatPatternCurves,
+    options: &FlatPatternDxfOptions,
+) -> Result<Option<&'static str>> {
+    let warning = unified_unit_warning(options);
+    let id = unified_unit_id(options);
+    let Some(unit) = Export2DUnit::from_unit_system(&id) else {
+        return Err(
+            TranslatorError::unsupported(format!("unit system {id} cannot be exported"))
+                .with_message_id(UNSUPPORTED_UNIT),
+        );
+    };
+    if unit == Export2DUnit::Micron {
+        return Err(
+            TranslatorError::unsupported("the 2D export does not write microns")
+                .with_message_id(MICRON_NOT_SUPPORTED),
+        );
+    }
+    let Some(doc) = unified_document(curves, options, unit)? else {
+        return Err(
+            TranslatorError::failed("the flat pattern has no curve to export")
+                .with_message_id(EXPORT_2D_FAILED),
+        );
+    };
+    doc.write(&path.to_string_lossy()).map_err(|e| {
+        TranslatorError::failed(format!("2D export write error {}", e.code()))
+            .with_message_id(e.message_id().unwrap_or(EXPORT_2D_FAILED))
+    })?;
+    Ok(warning)
 }
 
 #[cfg(test)]
@@ -451,6 +597,129 @@ mod tests {
         let e = export_flat_pattern_dwg(&f, &plate(), &mm()).unwrap_err();
         assert_eq!(e.kind, crate::error::ErrorKind::Unsupported);
         assert!(!f.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The layer name of each document entity, in order.
+    fn doc_layers(d: &Document) -> Vec<&str> {
+        d.entities
+            .iter()
+            .map(|e| d.layers[e.layer].name.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn unified_route_puts_each_group_on_its_category_layer() {
+        let mut c = plate();
+        c.text = vec![line(p(1.0, 1.0), p(2.0, 1.0))];
+        let d = unified_document(&c, &mm(), Export2DUnit::Millimeter)
+            .unwrap()
+            .unwrap();
+        assert_eq!(d.units, Some(Export2DUnit::Millimeter));
+        // The outer loop is chained into one closed entity; the rest follow in order.
+        assert_eq!(
+            doc_layers(&d),
+            [
+                "OUTER_PROFILES",
+                "INTERIOR_PROFILES",
+                "BEND",
+                "BEND_EXTENT",
+                "BEND_EXTENT",
+                "TEXT"
+            ]
+        );
+        // The two line switches drop their groups.
+        let off = FlatPatternDxfOptions {
+            include_center_line: false,
+            include_extent_line: false,
+            ..mm()
+        };
+        let d = unified_document(&c, &off, Export2DUnit::Millimeter)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            doc_layers(&d),
+            ["OUTER_PROFILES", "INTERIOR_PROFILES", "TEXT"]
+        );
+        // Nothing to add: no document.
+        let empty = FlatPatternCurves {
+            outer: Vec::new(),
+            inner: Vec::new(),
+            bend_centre: Vec::new(),
+            bend_extent: Vec::new(),
+            text: Vec::new(),
+        };
+        assert!(
+            unified_document(&empty, &mm(), Export2DUnit::Millimeter)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn unified_route_unit_and_refusals() {
+        assert_eq!(unified_unit_id(&mm()), "MmMKS");
+        let custom = FlatPatternDxfOptions {
+            active_unit_system: "Custom".into(),
+            custom_length_unit: Some("inch".into()),
+            ..FlatPatternDxfOptions::default()
+        };
+        assert_eq!(unified_unit_id(&custom), "InchImperial");
+        let chosen = FlatPatternDxfOptions {
+            export_units: "Imperial".into(),
+            ..custom.clone()
+        };
+        assert_eq!(unified_unit_id(&chosen), "Imperial");
+        let dir = std::env::temp_dir().join(format!("cw_fp_unified_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let micron = FlatPatternDxfOptions {
+            active_unit_system: "Micron".into(),
+            ..FlatPatternDxfOptions::default()
+        };
+        let f = dir.join("fp.dxf");
+        let e = export_flat_pattern_unified(&f, &plate(), &micron).unwrap_err();
+        assert_eq!(e.message_id, Some(MICRON_NOT_SUPPORTED));
+        let none = FlatPatternDxfOptions::default();
+        let e = export_flat_pattern_unified(&f, &plate(), &none).unwrap_err();
+        assert_eq!(e.message_id, Some(UNSUPPORTED_UNIT));
+        assert!(!f.exists());
+        // DXF and DWG are both written, by the name's extension.
+        assert_eq!(
+            export_flat_pattern_unified(&f, &plate(), &mm()).unwrap(),
+            None
+        );
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert!(
+            text.contains("AC1032"),
+            "the 2D export writes the 2018 release"
+        );
+        assert!(text.contains("OUTER_PROFILES") && text.contains("BEND_EXTENT"));
+        let g = dir.join("fp.dwg");
+        export_flat_pattern_unified(&g, &plate(), &mm()).unwrap();
+        assert!(std::fs::read(&g).unwrap().starts_with(b"AC1032"));
+        // A custom system in nautical miles is written in centimetres, with a warning;
+        // a chosen export unit raises none.
+        let nautical = FlatPatternDxfOptions {
+            active_unit_system: "Custom".into(),
+            custom_length_unit: Some("nauticalMile".into()),
+            ..FlatPatternDxfOptions::default()
+        };
+        assert_eq!(
+            export_flat_pattern_unified(&f, &plate(), &nautical).unwrap(),
+            Some(NAUTICAL_MILE_NOT_SUPPORTED)
+        );
+        let text = std::fs::read_to_string(&f).unwrap();
+        let lines: Vec<&str> = text.lines().map(str::trim).collect();
+        let at = lines.iter().position(|l| *l == "$INSUNITS").unwrap();
+        assert_eq!(lines[at + 2], "5", "centimetres");
+        let chosen_nautical = FlatPatternDxfOptions {
+            export_units: "MmMKS".into(),
+            ..nautical
+        };
+        assert_eq!(unified_unit_warning(&chosen_nautical), None);
+        // A missing folder takes its own message.
+        let e = export_flat_pattern_unified(&dir.join("no/fp.dxf"), &plate(), &mm()).unwrap_err();
+        assert_eq!(e.message_id, Some("FPExportFolderNotFound"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
