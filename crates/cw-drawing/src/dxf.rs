@@ -828,7 +828,13 @@ fn write_entity(w: &mut Writer, f: &Fixed, layer: &str, p: &Primitive, o: &DxfOp
                 w.real(210, 0.0);
                 w.real(220, 0.0);
                 w.real(230, 1.0);
-                w.pair(70, if n.weights.is_empty() { 8 } else { 8 | 4 });
+                // closed 1, periodic 2, rational 4, planar 8
+                let (closed, periodic) = n.closure();
+                let flags = i32::from(closed)
+                    | i32::from(periodic) << 1
+                    | i32::from(!n.weights.is_empty()) << 2
+                    | 8;
+                w.pair(70, flags);
                 w.pair(71, n.degree);
                 w.pair(72, n.knots.len());
                 w.pair(73, n.control_points.len());
@@ -1113,6 +1119,24 @@ mod tests {
             assert!(!spline.contains(" 11\n"));
             assert!(!text.contains("\nLWPOLYLINE\n"));
         }
+    }
+
+    #[test]
+    fn a_closed_spline_is_written_closed_and_periodic() {
+        let mut p = pic();
+        let Primitive::Shape { geometry, .. } = &mut p.layers[0].primitives[1] else {
+            panic!()
+        };
+        let ViewGeometry::Spline { nurbs, .. } = geometry else {
+            panic!()
+        };
+        *nurbs = Some(Box::new(crate::geometry2d::tests::plane_circle()));
+        let text = write_dxf(&p, &DxfOptions::default());
+        let at = text.find("\nSPLINE\n").expect("a spline");
+        let rest = &text[at + 1..];
+        let spline = &rest[..rest.find("\n  0\n").unwrap_or(rest.len())];
+        // closed 1, periodic 2, rational 4, planar 8
+        assert!(spline.contains(" 70\n15\n"), "{spline}");
     }
 
     #[test]
