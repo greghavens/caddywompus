@@ -1108,6 +1108,53 @@ impl Drawing {
     }
 }
 
+/// The closest point of a round curve to a point: on a circle the point at the placement's
+/// angle; on an arc the same point when that angle lies in its sweep, otherwise the nearer
+/// end; on an arc-like spline the closest point of its drawn points.
+fn chord_point(g: &ViewGeometry, c: Point2, r: f64, p: Point2) -> Point2 {
+    let u = (p - c).try_normalized().unwrap_or(Vector2::X);
+    match g {
+        ViewGeometry::Arc {
+            start_angle,
+            end_angle,
+            ..
+        } => {
+            use std::f64::consts::TAU;
+            let a = u.y.atan2(u.x);
+            let into = (a - start_angle).rem_euclid(TAU);
+            if into <= end_angle - start_angle {
+                return c + u * r;
+            }
+            let at = |t: f64| c + Vector2::new(t.cos(), t.sin()) * r;
+            let (s, e) = (at(*start_angle), at(*end_angle));
+            if p.distance_to(s) <= p.distance_to(e) {
+                s
+            } else {
+                e
+            }
+        }
+        ViewGeometry::Spline { points, .. } if points.len() >= 2 => {
+            let mut best = points[0];
+            for w in points.windows(2) {
+                let (a, b) = (w[0], w[1]);
+                let ab = b - a;
+                let l = ab.dot(ab);
+                let t = if l > 0.0 {
+                    ((p - a).dot(ab) / l).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let q = a + ab * t;
+                if p.distance_to(q) < p.distance_to(best) {
+                    best = q;
+                }
+            }
+            best
+        }
+        _ => c + u * r,
+    }
+}
+
 /// The radius (paper mm) of a round curve: arcs and circles exactly, an arc-like spline by
 /// the mean distance of its points from its centre.
 fn round_radius(g: &ViewGeometry) -> Option<f64> {
@@ -1139,10 +1186,11 @@ pub(crate) fn dimension_shapes(
     let attachment = |a| drawing.attachment_point(a).map(|p| breaks.map(p));
     // a curve cut by breaks is measured on one drawn piece: the one nearest where the curve
     // was picked (or, with no pick, the placement point), and moves with that piece's shift
-    let geometry = |c, k: usize| {
+    // the drawn piece itself (moved to where it is drawn) and the whole curve moved with it
+    let drawn = |c, k: usize| {
         drawing.geometry_of(c).map(|g| {
             if breaks.is_empty() {
-                return g.clone();
+                return (g.clone(), g.clone());
             }
             let near = d.picks.get(k).copied().unwrap_or(d.placement);
             crate::render::apply_breaks(g, breaks)
@@ -1150,12 +1198,17 @@ pub(crate) fn dimension_shapes(
                 .filter_map(|piece| {
                     let on = piece.point_at(0.5)?;
                     let shift = breaks.map(on) - on;
-                    Some((piece.translated(shift).distance_to(near), shift))
+                    let placed = piece.translated(shift);
+                    Some((placed.distance_to(near), placed, shift))
                 })
                 .min_by(|a, b| a.0.total_cmp(&b.0))
-                .map_or_else(|| g.clone(), |(_, shift)| g.translated(shift))
+                .map_or_else(
+                    || (g.clone(), g.clone()),
+                    |(_, placed, shift)| (placed, g.translated(shift)),
+                )
         })
     };
+    let geometry = |c, k: usize| drawn(c, k).map(|(_, whole)| whole);
     let ds = &drawing.settings.annotation_settings.dimension_settings;
     let stroke = painter.stroke(&ds.all_dimension);
     let ext_stroke = painter.stroke(&ds.edge_extension);
@@ -1301,10 +1354,15 @@ pub(crate) fn dimension_shapes(
                 return out;
             };
             let u = (d.placement - c).try_normalized().unwrap_or(Vector2::X);
+            // the chord point is the selected curve's closest point to the placement, so
+            // it stays on an arc's own sweep; a diameter's far point is its mirror through
+            // the centre
+            let piece = drawn(*curve, 0).map_or_else(|| g.clone(), |(piece, _)| piece);
+            let chord = chord_point(&piece, c, r, d.placement);
             match &d.kind {
                 DimensionKind::Diameter { .. } => {
-                    let a = c - u * r;
-                    let b = c + u * r;
+                    let b = chord;
+                    let a = c - (chord - c);
                     dim_line(&mut out, a, b);
                     if d.placement.distance_to(c) > r {
                         out.push(line(b, d.placement, &stroke));
@@ -1312,7 +1370,7 @@ pub(crate) fn dimension_shapes(
                     label(&mut out, d.placement, angle_of(u));
                 }
                 DimensionKind::Radius { .. } => {
-                    let tip = c + u * r;
+                    let tip = chord;
                     let tail = if d.placement.distance_to(c) > r {
                         d.placement
                     } else {
@@ -1454,7 +1512,42 @@ mod tests {
 
     /// The radial dimension tip drawn for a circle cut by a break: placed at x 150, picked
     /// where `picks` says.
+    #[test]
+    fn the_chord_point_stays_on_the_selected_arc() {
+        let c = Point2::new(10.0, 10.0);
+        let quarter = ViewGeometry::Arc {
+            center: c,
+            radius: 5.0,
+            start_angle: 0.0,
+            end_angle: std::f64::consts::FRAC_PI_2,
+        };
+        // directly left of the centre: no arc there, the nearer end (90 degrees) is closest
+        let q = chord_point(&quarter, c, 5.0, Point2::new(0.0, 10.0));
+        assert!(q.distance_to(Point2::new(10.0, 15.0)) < 1e-12, "{q:?}");
+        // below and to the right: the 0 degree end
+        let q = chord_point(&quarter, c, 5.0, Point2::new(20.0, 0.0));
+        assert!(q.distance_to(Point2::new(15.0, 10.0)) < 1e-12, "{q:?}");
+        // inside the sweep: the point at the placement's angle
+        let q = chord_point(&quarter, c, 5.0, Point2::new(20.0, 20.0));
+        let h = 5.0 * std::f64::consts::FRAC_1_SQRT_2;
+        assert!(
+            q.distance_to(Point2::new(10.0 + h, 10.0 + h)) < 1e-12,
+            "{q:?}"
+        );
+        // a whole circle: always at the placement's angle
+        let circle = ViewGeometry::Circle {
+            center: c,
+            radius: 5.0,
+        };
+        let q = chord_point(&circle, c, 5.0, Point2::new(0.0, 10.0));
+        assert!(q.distance_to(Point2::new(5.0, 10.0)) < 1e-12, "{q:?}");
+    }
+
     fn radial_tip_on_a_broken_circle(picks: &[Point2]) -> Point2 {
+        radial_tip_on_a_broken_circle_placed(picks, Point2::new(150.0, 150.0))
+    }
+
+    fn radial_tip_on_a_broken_circle_placed(picks: &[Point2], placement: Point2) -> Point2 {
         // a cylinder of radius 9 cm seen along its axis at 1:1: a circle of 90 mm about x 200
         let cylinder = cw_brep::TemporaryBRepManager::get()
             .create_cylinder_or_cone(
@@ -1488,11 +1581,7 @@ mod tests {
         view.set_break_windows(&[(120.0, 280.0)], true);
         view.break_gap = 6.0;
         let id = d
-            .add_radial_dimension(
-                s,
-                Some(circle),
-                Some(&DrawingPoint::create(Point2::new(150.0, 150.0))),
-            )
+            .add_radial_dimension(s, Some(circle), Some(&DrawingPoint::create(placement)))
             .unwrap();
         d.set_dimension_picks(id, picks).unwrap();
         let pic = d.render_sheet(s).unwrap();
@@ -1526,6 +1615,22 @@ mod tests {
         // no pick: the piece nearest the placement point, the right arc
         let tip = radial_tip_on_a_broken_circle(&[]);
         assert!(tip.distance_to(Point2::new(136.0, 150.0)) < 1e-6, "{tip:?}");
+    }
+
+    #[test]
+    fn a_radial_tip_placed_beyond_its_arc_sits_on_the_arc_end() {
+        // the right arc, drawn at x 126..136, is the circle about x 46 (once shifted) from
+        // about -27 to 27 degrees; placed straight above that centre, the closest point of
+        // the arc is its upper end, at x 126 and 150 + sqrt(90^2 - 80^2)
+        let tip = radial_tip_on_a_broken_circle_placed(
+            &[Point2::new(136.0, 150.0)],
+            Point2::new(46.0, 300.0),
+        );
+        let up = (90.0f64 * 90.0 - 80.0 * 80.0).sqrt();
+        assert!(
+            tip.distance_to(Point2::new(126.0, 150.0 + up)) < 1e-6,
+            "{tip:?}"
+        );
     }
 
     #[test]

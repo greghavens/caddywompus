@@ -461,7 +461,11 @@ fn fit_circle_or_arc(
     let mut checked = Vec::with_capacity(n);
     for i in 0..n {
         let even = i as f64 * step + first;
-        let t = if at_knots { knots.get(i).copied()? } else { even };
+        let t = if at_knots {
+            knots.get(i).copied()?
+        } else {
+            even
+        };
         params.push(t);
         let p = at(t);
         fitted.push(p);
