@@ -20,6 +20,7 @@
 #![warn(missing_docs)]
 
 pub mod blend;
+pub mod bound_block;
 mod conic;
 mod conic_eval;
 pub mod conventions;
