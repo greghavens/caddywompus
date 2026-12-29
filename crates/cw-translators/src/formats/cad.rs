@@ -142,7 +142,7 @@ pub struct SplineFit {
     pub tolerance: f64,
     /// How the fit points are parameterized: 0 chord length, 1 square root of the chord
     /// length, 2 uniform, 15 custom.
-    pub parameterization: u8,
+    pub parameterization: i32,
 }
 
 /// The geometry of an entity.
@@ -208,6 +208,9 @@ pub enum CadKind {
         weighted_points: Vec<Point3>,
         /// The weights (empty for a non-rational curve).
         weights: Vec<f64>,
+        /// Rational: a weight with each control point (a rational curve read from a file
+        /// may have no control points, and so no weights).
+        rational: bool,
         /// The tolerance two knots are one value within.
         knot_tolerance: f64,
         /// Closed.
