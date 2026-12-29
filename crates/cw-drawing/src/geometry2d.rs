@@ -763,16 +763,25 @@ pub struct PlaneNurbs {
     /// The weights (empty for a non-rational curve).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub weights: Vec<f64>,
-    /// Whether the curve is stored periodic (its own flag, as the curve it was made from
-    /// has it; a closed curve whose ends merely meet smoothly is not).
+    /// Whether the curve is periodic (its own flag, as the curve it was made from has it; a
+    /// closed curve whose ends merely meet smoothly is not). Only a flag: the knots and
+    /// control points are always the ordinary layout (`knots = control points + degree +
+    /// 1`, a periodic curve written in its clamped form), as the CAD geometry library keeps
+    /// a periodic curve (making one periodic closes it and sets the flag on its knots).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub periodic: bool,
 }
 
 impl PlaneNurbs {
-    /// The plane curve of a NURBS curve.
+    /// The plane curve of a NURBS curve (a periodic one in its clamped form, flagged
+    /// periodic).
     #[must_use]
     pub fn of(curve: &cw_geom::NurbsCurve2) -> Self {
+        if curve.is_periodic() {
+            let mut out = Self::of(&curve.to_clamped());
+            out.periodic = true;
+            return out;
+        }
         Self {
             degree: curve.degree(),
             knots: curve.knots().to_vec(),
@@ -790,17 +799,11 @@ impl PlaneNurbs {
     /// with the original parameter values: each cut is made by inserting its parameter as a
     /// knot until the curve passes through a control point there, then splitting the knots
     /// and control points at it. Knots are compared exactly, with no tolerance, so a cut is
-    /// made where asked however close it lies to a knot or an end. A periodic curve is first
-    /// written in its clamped form. `None` when the curve cannot be evaluated.
+    /// made where asked however close it lies to a knot or an end. `None` when the curve
+    /// cannot be evaluated.
     #[must_use]
     pub fn piece(&self, lo: f64, hi: f64) -> Option<Self> {
-        let clamped;
-        let n = if self.periodic {
-            clamped = Self::of(&self.curve()?.to_clamped());
-            &clamped
-        } else {
-            self
-        };
+        let n = self;
         let p = n.degree;
         if n.knots.len() != n.control_points.len() + p + 1 || n.control_points.is_empty() {
             return None;
@@ -908,7 +911,8 @@ impl PlaneNurbs {
         Some(Point2::new(q[0], q[1]))
     }
 
-    /// As a NURBS curve (`None` when its data is inconsistent).
+    /// As a NURBS curve, built from the ordinary layout (so not periodic; `None` when its
+    /// data is inconsistent).
     #[must_use]
     pub fn curve(&self) -> Option<cw_geom::NurbsCurve2> {
         if self.weights.is_empty() {
@@ -916,7 +920,7 @@ impl PlaneNurbs {
                 &self.control_points,
                 self.degree,
                 &self.knots,
-                self.periodic,
+                false,
             )
             .ok()
         } else {
@@ -925,7 +929,7 @@ impl PlaneNurbs {
                 self.degree,
                 &self.knots,
                 &self.weights,
-                self.periodic,
+                false,
             )
             .ok()
         }
@@ -1331,6 +1335,30 @@ fn closest_parameter(c: &cw_geom::NurbsCurve2, p: Point2) -> Option<f64> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A periodic plane curve is held in its clamped layout, flagged periodic, and traces
+    /// the same points (the curve's own periodic getters are not its creation input, so
+    /// that layout could not be turned back into the curve).
+    #[test]
+    fn a_periodic_curve_is_held_clamped_and_flagged() {
+        use cw_math::eval::CurveEvaluator as _;
+        let p: Vec<Point2> = (0..5)
+            .map(|i| Point2::new(f64::from(i), f64::from(i * i)))
+            .collect();
+        let c = cw_geom::NurbsCurve2::create_non_rational(&p, 2, &[0.0, 1.0, 2.0, 3.0, 4.0], true)
+            .unwrap();
+        let n = PlaneNurbs::of(&c);
+        assert!(n.periodic);
+        assert_eq!(n.knots.len(), n.control_points.len() + n.degree + 1);
+        let back = n.curve().unwrap();
+        let (t0, t1) = c.parameter_extents().unwrap();
+        assert_eq!(back.parameter_extents(), Some((t0, t1)));
+        for i in 0..=40 {
+            let t = t0 + (t1 - t0) * f64::from(i) / 40.0;
+            let (a, b) = (c.point_at(t).unwrap(), back.point_at(t).unwrap());
+            assert!(a.distance_to(b) < 1e-9, "{t}");
+        }
+    }
 
     /// A cubic through (0, 0), (1, 2), (3, 2), (4, 0), non-rational.
     fn arch() -> PlaneNurbs {
