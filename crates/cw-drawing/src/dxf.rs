@@ -567,26 +567,6 @@ const FILE_PRECISION: i32 = 6;
 /// The precision the reference writes a spline's knots, weights, tolerances and points at.
 const SPLINE_PRECISION: i32 = 16;
 
-/// Whether `knots` hold a knot repeated at least `from` times and at most `degree` (knots
-/// within `tolerance` of the one before them repeat it): an interior kink.
-fn repeated_knot(knots: &[f64], tolerance: f64, degree: usize, from: usize) -> bool {
-    if knots.is_empty() {
-        return false;
-    }
-    let mut run = 1usize;
-    let mut runs = Vec::new();
-    for pair in knots.windows(2) {
-        if tolerance < (pair[1] - pair[0]).abs() {
-            runs.push(run);
-            run = 1;
-        } else {
-            run += 1;
-        }
-    }
-    runs.push(run);
-    runs.iter().any(|&m| from <= m && m <= degree)
-}
-
 /// A small positive tolerance at the spline precision: 1e-9 is `0.000000001`.
 fn format_tolerance(v: f64) -> String {
     crate::dxf_real::format(v, SPLINE_PRECISION)
@@ -702,6 +682,13 @@ impl Writer {
     /// A real at the spline precision.
     fn real16(&mut self, code: i32, v: f64) {
         self.pair(code, crate::dxf_real::format(v, SPLINE_PRECISION));
+    }
+
+    /// A point already in file units, at the spline precision.
+    fn file_point16(&mut self, code: i32, p: [f64; 3]) {
+        self.real16(code, p[0]);
+        self.real16(code + 10, p[1]);
+        self.real16(code + 20, p[2]);
     }
 
     /// A point given in paper millimetres, in file units at the spline precision.
@@ -1306,76 +1293,65 @@ fn write_entity(w: &mut Writer, f: &Fixed, layer: &str, p: &Primitive, o: &DxfOp
                 w.real(42, *end);
             }
             ViewGeometry::Spline { nurbs: Some(n), .. } => {
-                // the database's DXF writer writes a periodic spline from a copy made
-                // non-periodic (clamped), keeping the periodic flag
-                let Some(out) = n.ordinary() else {
+                if n.curve().is_none() {
                     return;
-                };
-                // the curve itself: its degree, knots, weights and control points
-                styled(w, f, "SPLINE", layer, stroke);
-                w.pair(100, "AcDbSpline");
-                w.real(210, 0.0);
-                w.real(220, 0.0);
-                w.real(230, 1.0);
-                // closed 1, periodic 2, rational 4, planar 8, linear 16 (control points on
-                // one line)
-                // periodic: the curve's stored flag, or closed with its ends meeting smoothly
-                let (closed, ends_match) = n.closure();
-                // a spline entity of the drawing writes what it keeps besides its curve:
-                // its control hull (512), its fit data's flags, and the fit data itself when
-                // chord-parameterized, without kinks and not periodic
+                }
+                // the spline as the database holds it, in file units: its curve with the
+                // heights of an entity off the sheet's plane, and the fit data it keeps; the
+                // writer derives the plane, flags and clamped data from them
+                let k = w.k;
                 let entity = n.entity.as_deref();
-                let tolerance = entity.map_or(KNOT_TOLERANCE, |e| e.knot_tolerance);
+                let heights = entity.and_then(|e| e.heights.as_ref());
+                let curve = crate::curve_display::library_curve_in(n, k);
                 let fit = entity
                     .and_then(|e| e.fit.as_ref())
-                    .filter(|f| !f.points.is_empty());
-                let mut fit_bits = 0;
-                let mut write_fit = None;
-                if let Some(f) = fit {
-                    let kinked = repeated_knot(&n.knots, tolerance, n.degree, 2);
-                    fit_bits = 1024
-                        | match (f.parameterization, kinked) {
-                            (0, false) => 32,
-                            (0, true) => 4096 | 256,
-                            (1, false) => 64,
-                            (1, true) => 8192 | 256,
-                            (2, false) => 128,
-                            (2, true) => 16384 | 256,
-                            _ => 256,
-                        };
-                    if f.parameterization == 0 && !kinked && !n.periodic {
-                        write_fit = Some(f);
-                    }
+                    .filter(|f| !f.points.is_empty())
+                    .map(|f| {
+                        let fz = |i: usize| heights.and_then(|h| h.fit.get(i)).copied();
+                        let tz = |i: usize| heights.map_or(0.0, |h| h.tangents[i]);
+                        cw_geom::spline_out::FitData {
+                            points: f
+                                .points
+                                .iter()
+                                .enumerate()
+                                .map(|(i, q)| [q.x * k, q.y * k, fz(i).unwrap_or(0.0) * k])
+                                .collect(),
+                            start_tangent: [
+                                f.start_tangent.x * k,
+                                f.start_tangent.y * k,
+                                tz(0) * k,
+                            ],
+                            end_tangent: [f.end_tangent.x * k, f.end_tangent.y * k, tz(1) * k],
+                            tolerance: f.tolerance * k,
+                            parameterization: f.parameterization,
+                        }
+                    });
+                let out = cw_geom::spline_out::spline_out(
+                    &curve,
+                    fit.as_ref(),
+                    entity.is_some_and(|e| e.control_hull),
+                );
+                styled(w, f, "SPLINE", layer, stroke);
+                w.pair(100, "AcDbSpline");
+                if let Some(v) = out.normal {
+                    w.real(210, v[0]);
+                    w.real(220, v[1]);
+                    w.real(230, v[2]);
                 }
-                let flags = i32::from(closed)
-                    | i32::from(n.periodic || ends_match) << 1
-                    | i32::from(!n.weights.is_empty()) << 2
-                    | 8
-                    | i32::from(n.is_linear()) << 4
-                    | i32::from(entity.is_some_and(|e| e.control_hull)) << 9
-                    | i32::from(n.periodic) << 11
-                    | fit_bits;
-                w.pair(70, flags);
+                w.pair(70, out.flags);
                 w.pair(71, out.degree);
                 w.pair(72, out.knots.len());
                 w.pair(73, out.control_points.len());
-                w.pair(74, write_fit.map_or(0, |f| f.points.len()));
-                w.tolerance(42, tolerance);
-                w.tolerance(43, POINT_TOLERANCE);
-                if let Some(f) = write_fit {
-                    w.real16(44, f.tolerance * w.k);
-                    // a tangent is written only when, in file units, it is not zero (within
-                    // 1e-12)
-                    let k = w.k;
-                    let given = |t: cw_math::Vector2| {
-                        let (x, y) = (t.x * k, t.y * k);
-                        y * y + x * x > 1e-12 * 1e-12
-                    };
-                    if given(f.start_tangent) {
-                        w.point16(12, Point2::new(f.start_tangent.x, f.start_tangent.y));
+                w.pair(74, out.fit.as_ref().map_or(0, |f| f.points.len()));
+                w.tolerance(42, out.knot_tolerance);
+                w.tolerance(43, out.control_point_tolerance);
+                if let Some(f) = &out.fit {
+                    w.real16(44, f.tolerance);
+                    if let Some(t) = f.start_tangent {
+                        w.file_point16(12, t);
                     }
-                    if given(f.end_tangent) {
-                        w.point16(13, Point2::new(f.end_tangent.x, f.end_tangent.y));
+                    if let Some(t) = f.end_tangent {
+                        w.file_point16(13, t);
                     }
                 }
                 for k in &out.knots {
@@ -1383,14 +1359,14 @@ fn write_entity(w: &mut Writer, f: &Fixed, layer: &str, p: &Primitive, o: &DxfOp
                 }
                 // each control point followed by its weight
                 for (i, q) in out.control_points.iter().enumerate() {
-                    w.point16(10, *q);
+                    w.file_point16(10, *q);
                     if let Some(wt) = out.weights.get(i) {
                         w.real16(41, *wt);
                     }
                 }
-                if let Some(f) = write_fit {
+                if let Some(f) = &out.fit {
                     for q in &f.points {
-                        w.point16(11, *q);
+                        w.file_point16(11, *q);
                     }
                 }
             }
@@ -1774,6 +1750,7 @@ mod tests {
                     }),
                     control_hull: true,
                     knot_tolerance: 2e-9,
+                    heights: None,
                 })),
             }));
             let options = DxfOptions {
@@ -1833,6 +1810,80 @@ mod tests {
         assert!(spline.contains(" 70\n9992\n"), "{spline}");
         spline = with(kinked, 15);
         assert!(spline.contains(" 70\n1800\n"), "{spline}");
+    }
+
+    /// A spline entity off the sheet's plane writes its heights: each control point's and
+    /// fit point's Z, the tangents' Z, and no planar flag or normal.
+    #[test]
+    fn a_spline_entity_off_the_plane_writes_its_heights() {
+        use crate::geometry2d::{PlaneFit, PlaneNurbs, SplineEntityData, SplineHeights};
+        let write = |heights: Option<SplineHeights>| {
+            let mut p = pic();
+            let Primitive::Shape { geometry, .. } = &mut p.layers[0].primitives[1] else {
+                panic!()
+            };
+            let ViewGeometry::Spline { nurbs, .. } = geometry else {
+                panic!()
+            };
+            *nurbs = Some(Box::new(PlaneNurbs {
+                degree: 3,
+                control_points: vec![
+                    Point2::ORIGIN,
+                    Point2::new(10.0, 0.0),
+                    Point2::new(10.0, 10.0),
+                    Point2::new(20.0, 10.0),
+                ],
+                knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                weights: Vec::new(),
+                periodic: false,
+                entity: Some(Box::new(SplineEntityData {
+                    fit: Some(PlaneFit {
+                        points: vec![Point2::ORIGIN, Point2::new(20.0, 10.0)],
+                        start_tangent: cw_math::Vector2::new(1.0, 0.0),
+                        end_tangent: cw_math::Vector2::new(1.0, 0.0),
+                        tolerance: 0.0,
+                        parameterization: 0,
+                    }),
+                    control_hull: false,
+                    knot_tolerance: 1e-9,
+                    heights,
+                })),
+            }));
+            let text = write_dxf(&p, &DxfOptions::default()).replace("\r\n", "\n");
+            let at = text.find("\nSPLINE\n").expect("a spline");
+            let rest = &text[at + 1..];
+            rest[..rest.find("\n  0\n").unwrap_or(rest.len())].to_owned()
+        };
+        let flat = write(None);
+        // flat: planar (8) with chord fit data (32 | 1024) and the +Z normal
+        assert!(flat.contains(" 70\n1064\n"), "{flat}");
+        assert!(flat.contains("210\n"), "{flat}");
+        let raised = write(Some(SplineHeights {
+            control: vec![0.0, 0.0, 5.0, 0.0],
+            fit: vec![0.0, 2.0],
+            tangents: [0.5, -0.25],
+        }));
+        // off the plane: no planar flag and no normal
+        assert!(raised.contains(" 70\n1056\n"), "{raised}");
+        assert!(!raised.contains("210\n"), "{raised}");
+        let zs: Vec<&str> = raised
+            .split('\n')
+            .collect::<Vec<_>>()
+            .windows(2)
+            .filter(|w| w[0] == " 30")
+            .map(|w| w[1])
+            .collect();
+        assert_eq!(zs, ["0.0", "0.0", "5.0", "0.0"], "{raised}");
+        let fz: Vec<&str> = raised
+            .split('\n')
+            .collect::<Vec<_>>()
+            .windows(2)
+            .filter(|w| w[0] == " 31")
+            .map(|w| w[1])
+            .collect();
+        assert_eq!(fz, ["0.0", "2.0"], "{raised}");
+        assert!(raised.contains(" 32\n0.5\n"), "{raised}");
+        assert!(raised.contains(" 33\n-0.25\n"), "{raised}");
     }
 
     #[test]
