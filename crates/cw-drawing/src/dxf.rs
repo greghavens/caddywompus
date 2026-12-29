@@ -202,10 +202,14 @@ pub fn write_placed_sidecars(sidecars: &[Sidecar], folder: &std::path::Path) {
 
 /// Copies `source` over `target` as the reference's overwriting copy does: a target that is
 /// the source file itself (the same path, a link to it or a hard link to it) is refused and
-/// left as it is; otherwise the source's bytes are read in full before the target is opened
-/// for writing (following a link there) and truncated, so nothing is lost if the read
-/// fails; the target keeps its owner and permissions; and it takes the source's
-/// last-modified time. A source that is not a regular file, or a copy that fails, is skipped.
+/// left as it is; the source is opened before the target, then the target is opened for
+/// writing (following a link there), truncated and filled by a streamed copy, so a source of
+/// any size goes through without being held in memory; the target keeps its owner and
+/// permissions, except that a read-only source makes the copy read-only too (so a later
+/// export cannot overwrite it, as a read-only destination refuses the reference's copy);
+/// and it takes the source's last-modified time. A source that is not a regular file, a
+/// target that cannot be opened for writing (such as a read-only one), or a copy that
+/// fails is skipped.
 fn copy_over(source: &std::path::Path, target: &std::path::Path) {
     let Ok(meta) = std::fs::metadata(source) else {
         return;
@@ -217,10 +221,10 @@ fn copy_over(source: &std::path::Path, target: &std::path::Path) {
     if same_path(source, target) {
         return;
     }
-    let Ok(bytes) = std::fs::read(source) else {
+    let Ok(mut from) = std::fs::File::open(source) else {
         return;
     };
-    let Ok(mut file) = std::fs::OpenOptions::new()
+    let Ok(mut to) = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
@@ -228,10 +232,18 @@ fn copy_over(source: &std::path::Path, target: &std::path::Path) {
     else {
         return;
     };
-    if std::io::Write::write_all(&mut file, &bytes).is_ok()
-        && let Ok(modified) = meta.modified()
+    if std::io::copy(&mut from, &mut to).is_err() {
+        return;
+    }
+    if let Ok(modified) = meta.modified() {
+        let _ = to.set_modified(modified);
+    }
+    if meta.permissions().readonly()
+        && let Ok(t) = to.metadata()
     {
-        let _ = file.set_modified(modified);
+        let mut p = t.permissions();
+        p.set_readonly(true);
+        let _ = to.set_permissions(p);
     }
 }
 
