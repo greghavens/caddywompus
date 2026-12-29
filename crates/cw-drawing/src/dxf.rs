@@ -190,29 +190,21 @@ struct Writer {
 const KNOT_TOLERANCE: f64 = 1e-9;
 const POINT_TOLERANCE: f64 = 1e-10;
 
-/// A small positive tolerance in plain decimals (sixteen places, trailing zeros
-/// dropped): 1e-9 is `0.000000001`, as the reference writes it.
+/// The precision the reference export writes its drawings at: `dxfOut` with 6 places.
+const FILE_PRECISION: i32 = 6;
+
+/// The precision the reference writes a spline's knots, weights, tolerances and points at.
+const SPLINE_PRECISION: i32 = 16;
+
+/// A small positive tolerance at the spline precision: 1e-9 is `0.000000001`.
 fn format_tolerance(v: f64) -> String {
-    let t = format!("{v:.16}");
-    let t = t.trim_end_matches('0');
-    if t.ends_with('.') {
-        format!("{t}0")
-    } else {
-        t.to_string()
-    }
+    crate::dxf_real::format(v, SPLINE_PRECISION)
 }
 
-/// A real number with six decimal places, trailing zeros dropped (one kept after the
-/// point).
+/// A real number at the file's precision of six places, trailing zeros dropped (one kept
+/// after the point).
 fn format_real(v: f64) -> String {
-    let v = if v.abs() < 5e-7 { 0.0 } else { v };
-    let t = format!("{v:.6}");
-    let t = t.trim_end_matches('0');
-    if t.ends_with('.') {
-        format!("{t}0")
-    } else {
-        t.to_string()
-    }
+    crate::dxf_real::format(v, FILE_PRECISION)
 }
 
 impl Writer {
@@ -247,6 +239,18 @@ impl Writer {
         self.len(code, p.x);
         self.len(code + 10, p.y);
         self.real(code + 20, 0.0);
+    }
+
+    /// A real at the spline precision.
+    fn real16(&mut self, code: i32, v: f64) {
+        self.pair(code, crate::dxf_real::format(v, SPLINE_PRECISION));
+    }
+
+    /// A point given in paper millimetres, in file units at the spline precision.
+    fn point16(&mut self, code: i32, p: Point2) {
+        self.real16(code, p.x * self.k);
+        self.real16(code + 10, p.y * self.k);
+        self.real16(code + 20, 0.0);
     }
 
     fn handle(&mut self) -> String {
@@ -851,9 +855,10 @@ fn write_entity(w: &mut Writer, f: &Fixed, layer: &str, p: &Primitive, o: &DxfOp
                 w.real(230, 1.0);
                 // closed 1, periodic 2, rational 4, planar 8, linear 16 (control points on
                 // one line)
-                let (closed, periodic) = n.closure();
+                // periodic: the curve's stored flag, or closed with its ends meeting smoothly
+                let (closed, ends_match) = n.closure();
                 let flags = i32::from(closed)
-                    | i32::from(periodic) << 1
+                    | i32::from(n.periodic || ends_match) << 1
                     | i32::from(!n.weights.is_empty()) << 2
                     | 8
                     | i32::from(n.is_linear()) << 4;
@@ -865,13 +870,13 @@ fn write_entity(w: &mut Writer, f: &Fixed, layer: &str, p: &Primitive, o: &DxfOp
                 w.tolerance(42, KNOT_TOLERANCE);
                 w.tolerance(43, POINT_TOLERANCE);
                 for k in &n.knots {
-                    w.real(40, *k);
+                    w.real16(40, *k);
                 }
                 for wt in &n.weights {
-                    w.real(41, *wt);
+                    w.real16(41, *wt);
                 }
                 for q in &n.control_points {
-                    w.point(10, *q);
+                    w.point16(10, *q);
                 }
             }
             ViewGeometry::Spline { points, .. } if o.splines_as_splines && points.len() >= 2 => {
@@ -889,7 +894,7 @@ fn write_entity(w: &mut Writer, f: &Fixed, layer: &str, p: &Primitive, o: &DxfOp
                 w.tolerance(43, POINT_TOLERANCE);
                 w.tolerance(44, POINT_TOLERANCE);
                 for q in points {
-                    w.point(11, *q);
+                    w.point16(11, *q);
                 }
             }
             ViewGeometry::Spline { .. } => {
@@ -1124,6 +1129,7 @@ mod tests {
             knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
             control_points: vec![Point2::ORIGIN, Point2::new(1.0, 1.0), Point2::new(2.0, 0.0)],
             weights: vec![1.0, 0.5, 1.0],
+            periodic: false,
         }));
         for splines_as_splines in [false, true] {
             let text = write_dxf(
@@ -1160,6 +1166,7 @@ mod tests {
             knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
             control_points: vec![Point2::ORIGIN, Point2::new(1.0, 1.0), Point2::new(2.0, 2.0)],
             weights: Vec::new(),
+            periodic: false,
         }));
         let text = write_dxf(&p, &DxfOptions::default());
         let at = text.find("\nSPLINE\n").expect("a spline");
@@ -1237,6 +1244,9 @@ mod tests {
         assert_eq!(format_real(1.0), "1.0");
         assert_eq!(format_real(0.1234567), "0.123457");
         assert_eq!(format_real(-1e-9), "0.0");
+        // a spline's knots go out at 16 places: a short domain keeps its end
+        assert_eq!(format_tolerance(4e-7), "0.0000004");
+        assert_eq!(format_real(4e-7), "0.0");
     }
 
     #[test]
