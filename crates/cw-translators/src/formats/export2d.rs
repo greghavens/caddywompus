@@ -1716,6 +1716,7 @@ fn curve_kind(
                 } else {
                     Vec::new()
                 },
+                rational: nc.is_rational() && nc.weights().is_some(),
                 knot_tolerance: GLOBAL_KNOT_TOLERANCE,
                 closed: nc.is_closed(),
                 periodic: nc.is_periodic(),
@@ -1745,6 +1746,7 @@ fn curve_kind(
                     control_points: pts,
                     weighted_points: Vec::new(),
                     weights: Vec::new(),
+                    rational: false,
                     knot_tolerance: GLOBAL_KNOT_TOLERANCE,
                     closed: false,
                     periodic: false,
