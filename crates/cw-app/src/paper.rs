@@ -2247,7 +2247,8 @@ mod tests {
             .unwrap();
         let dims = p.drawing.sheet(sheet).unwrap().content().dimensions();
         assert_eq!(dims.len(), before + 1);
-        assert_eq!(dims[before].picks(), [on]);
+        // an unbroken circle is one piece: the pick is on piece 0
+        assert_eq!(dims[before].picked_pieces(), [Some(0)]);
     }
 
     #[test]
