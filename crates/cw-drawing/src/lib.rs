@@ -43,6 +43,7 @@ pub mod cellmap_utils;
 pub mod center_mark;
 pub mod content;
 pub mod creation;
+pub mod curve_display;
 pub mod datafile;
 pub mod dimension;
 pub mod drawing;
