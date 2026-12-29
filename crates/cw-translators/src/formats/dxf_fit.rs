@@ -1,6 +1,6 @@
 //! The cubic a DXF `SPLINE` given by fit points stands for.
 //!
-//! AutoCAD's reader rebuilds such a spline from its fit points, whatever control points
+//! A DXF reader rebuilds such a spline from its fit points, whatever control points
 //! the entity also carries: an interpolating cubic with chord-length knots, its end
 //! tangents those of groups 12 and 13 where they are not zero. A positive fit tolerance
 //! (group 44) first draws each interior fit point toward a cubic Bézier through the end
