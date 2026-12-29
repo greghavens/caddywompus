@@ -1362,6 +1362,85 @@ mod tests {
                 let a = text.find("\n  3\na\n").expect("key a");
                 let z = text.find("\n  3\nz\n").expect("key z");
                 assert!(a < z);
+                // and so does the layout dictionary: Layout1 before Model
+                let l = text.find("\n  3\nLayout1\n").expect("key Layout1");
+                let m = text.find("\n  3\nModel\n").expect("key Model");
+                assert!(l < m);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_fresh_image_copy_is_written_whatever_the_file_creation_mask() {
+        // run again in a child whose umask strips every write bit: the copy creates its file
+        // read-only and must still fill it
+        const NAME: &str = "formats::drawing_cad::tests::a_fresh_image_copy_is_written_whatever_the_file_creation_mask";
+        let png = raster::encode_png(&raster::Raster {
+            width: 4,
+            height: 2,
+            rgba: vec![255; 32],
+        });
+        if let Some(dir) = std::env::var_os("CW_TEST_UMASK_DIR") {
+            let dir = std::path::PathBuf::from(dir);
+            for (sub, format) in [("dxf", None), ("simple", Some(0)), ("whole", Some(1))] {
+                let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+                let s = d.active_sheet();
+                let mut input = d.create_image_insert_input();
+                input.set_image_file_path(Some(dir.join("logo.png").to_str().unwrap()));
+                input.set_position(Some(Point2::new(50.0, 50.0))).unwrap();
+                assert!(d.insert_image(s, Some(&input)).unwrap());
+                let out = dir.join(sub);
+                let ok = match format {
+                    Some(f) => {
+                        let mut o = d
+                            .create_dwg_export_options(out.join("sheet.dwg").to_str())
+                            .unwrap();
+                        o.set_format(f).unwrap();
+                        d.execute_export_with(
+                            Some(&cw_drawing::export::DrawingExportOptions::Dwg(o)),
+                            Some(&DrawingDwgWriter),
+                        )
+                    }
+                    None => {
+                        let x = d
+                            .create_dxf_export_options(out.join("sheet.dxf").to_str())
+                            .unwrap();
+                        d.execute_export(Some(&cw_drawing::export::DrawingExportOptions::Dxf(x)))
+                    }
+                };
+                assert!(ok.unwrap(), "{sub}");
+            }
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("cw-dwg-umask-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for sub in ["dxf", "simple", "whole"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        std::fs::write(dir.join("logo.png"), &png).unwrap();
+        let status = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("umask 0222 && exec \"$0\" --exact \"$1\" --test-threads 1")
+            .arg(std::env::current_exe().unwrap())
+            .arg(NAME)
+            .env("CW_TEST_UMASK_DIR", &dir)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        for sub in ["dxf", "simple", "whole"] {
+            let copy = dir.join(sub).join("logo.png");
+            assert_eq!(std::fs::read(&copy).unwrap(), png, "{sub}");
+            assert!(
+                std::fs::metadata(&copy).unwrap().permissions().readonly(),
+                "{sub}"
+            );
+            for e in std::fs::read_dir(dir.join(sub)).unwrap() {
+                let _ = std::fs::set_permissions(
+                    e.unwrap().path(),
+                    std::fs::Permissions::from_mode(0o644),
+                );
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
