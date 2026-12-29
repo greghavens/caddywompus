@@ -365,6 +365,7 @@ mod tests {
                             u: Vector2::new(20.0, 0.0),
                             v: Vector2::new(0.0, 10.0),
                             name: "logo.png".to_string(),
+                            source: String::new(),
                             generated: false,
                         },
                         Primitive::Image {
@@ -373,6 +374,7 @@ mod tests {
                             u: Vector2::new(20.0, 0.0),
                             v: Vector2::new(0.0, 10.0),
                             name: "broken.png".to_string(),
+                            source: String::new(),
                             generated: false,
                         },
                     ],
