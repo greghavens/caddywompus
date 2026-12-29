@@ -290,14 +290,15 @@ fn entities(
                     end: *end,
                 },
                 ViewGeometry::Spline { nurbs: Some(n), .. } => {
-                    let (closed, periodic) = n.closure();
+                    let (closed, ends_match) = n.closure();
                     CadKind::Spline {
                         degree: u32::try_from(n.degree).unwrap_or(u32::MAX),
                         knots: n.knots.clone(),
                         control_points: n.control_points.iter().map(|q| k.p(*q)).collect(),
                         weights: n.weights.clone(),
                         closed,
-                        periodic,
+                        periodic: n.periodic,
+                        ends_match,
                     }
                 }
                 ViewGeometry::Spline { .. } => {
@@ -624,6 +625,7 @@ mod tests {
                         Point2::new(32.0, 0.0),
                     ],
                     weights: Vec::new(),
+                    periodic: false,
                 })),
             },
             stroke: Stroke {
@@ -688,6 +690,7 @@ mod tests {
                 Point2::new(30.0, 0.0),
             ],
             weights: Vec::new(),
+            periodic: false,
         }));
         let simplified = sheet_database(&pic, DxfUnits::Millimeters, 1.0);
         let full = drawing_database(std::slice::from_ref(&pic), 0, DxfUnits::Millimeters, 1.0);
