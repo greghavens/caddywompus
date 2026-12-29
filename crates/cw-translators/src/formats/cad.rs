@@ -128,6 +128,23 @@ pub struct LwVertex {
 /// 0 marks a triangle).
 pub type PolyfaceFace = [u32; 4];
 
+/// The fit data a spline keeps: the points it was fitted through (or, for a spline given by
+/// control points, the points at its distinct knots) and how they were fitted.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SplineFit {
+    /// The fit points.
+    pub points: Vec<Point3>,
+    /// The start tangent (zero when none is kept).
+    pub start_tangent: Vector3,
+    /// The end tangent (zero when none is kept).
+    pub end_tangent: Vector3,
+    /// The fit tolerance.
+    pub tolerance: f64,
+    /// How the fit points are parameterized: 0 chord length, 1 square root of the chord
+    /// length, 2 uniform, 15 custom.
+    pub parameterization: u8,
+}
+
 /// The geometry of an entity.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CadKind {
@@ -179,12 +196,20 @@ pub enum CadKind {
     Spline {
         /// The degree.
         degree: u32,
-        /// The knots (control points + degree + 1 of them).
+        /// The knots: control points + degree + 1 of them, or, for a periodic curve, kept
+        /// in the compact form the CAD geometry library keeps one in, one more than its
+        /// control points (which wrap round).
         knots: Vec<f64>,
         /// The control points.
         control_points: Vec<Point3>,
+        /// For a rational curve read from a file, its control points multiplied by their
+        /// weights as the curve keeps them (dividing them by the weights gives
+        /// `control_points`); empty otherwise, when they are those products.
+        weighted_points: Vec<Point3>,
         /// The weights (empty for a non-rational curve).
         weights: Vec<f64>,
+        /// The tolerance two knots are one value within.
+        knot_tolerance: f64,
         /// Closed.
         closed: bool,
         /// Periodic: the curve's own stored flag.
@@ -193,6 +218,8 @@ pub enum CadKind {
         /// periodic where a file has no separate stored flag for it (DXF, and DWG before
         /// release 2013).
         ends_match: bool,
+        /// The fit data the curve keeps, if any.
+        fit: Option<SplineFit>,
     },
     /// A lightweight polyline in one plane.
     LwPolyline {
