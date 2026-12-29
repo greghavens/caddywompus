@@ -2503,6 +2503,10 @@ struct LegacySpline {
     weights: Vec<f64>,
     knot_tolerance: f64,
     periodic: bool,
+    /// Whether the curve written is closed, and whether its first derivatives at its ends
+    /// agree (which sets the periodic bit before release 2013).
+    closed: bool,
+    ends_match: bool,
     fit: Option<SplineFit>,
     data: Option<[i16; 3]>,
     data2: Option<[i16; 2]>,
@@ -2535,22 +2539,27 @@ fn legacy_spline(kind: &CadKind) -> Option<LegacySpline> {
         weights: weights.clone(),
         knot_tolerance: *knot_tolerance,
         periodic: *periodic,
+        closed: false,
+        ends_match: false,
         fit: fit.cloned(),
         data: None,
         data2: None,
     };
+    let curve = super::dxf::spline_curve(
+        *degree,
+        knots,
+        control_points,
+        weighted_points,
+        weights,
+        *rational,
+        *knot_tolerance,
+        *periodic,
+    );
+    // The closure is that of the curve written: a periodic one is first made clamped.
+    (out.closed, out.ends_match) = super::dxf_spline::written_closure(&curve);
     if *periodic {
-        let curve = super::dxf::spline_curve(
-            *degree,
-            knots,
-            control_points,
-            weighted_points,
-            weights,
-            *rational,
-            *knot_tolerance,
-            true,
-        );
         let clamped = make_non_periodic(&curve);
+        (out.closed, out.ends_match) = super::dxf_spline::written_closure(&clamped);
         out.knots = clamped.knots.clone();
         out.control_points = (0..clamped.stored.len())
             .map(|i| {
@@ -2847,17 +2856,27 @@ fn emit_entity(p: &Plan, out: &mut Vec<Rec>, e: &CadEntity, h: &EntH, space: Spa
             degree,
             knots,
             control_points,
+            weighted_points,
             weights,
             rational,
             knot_tolerance,
-            closed,
             periodic,
-            ends_match,
             fit,
             control_hull,
             ..
         } => {
             if at_least(p.ver, CadVersion::R2013) {
+                // The closed bit is that of the curve itself.
+                let (closed, _) = super::dxf_spline::written_closure(&super::dxf::spline_curve(
+                    *degree,
+                    knots,
+                    control_points,
+                    weighted_points,
+                    weights,
+                    *rational,
+                    *knot_tolerance,
+                    *periodic,
+                ));
                 let mut s = begin(ty::SPLINE);
                 spline_data(
                     &mut s.d,
@@ -2869,9 +2888,9 @@ fn emit_entity(p: &Plan, out: &mut Vec<Rec>, e: &CadEntity, h: &EntH, space: Spa
                         weights,
                         rational: *rational,
                         knot_tolerance: *knot_tolerance,
-                        closed: *closed,
+                        closed,
                         periodic: *periodic,
-                        ends_match: *ends_match,
+                        ends_match: false,
                         fit: fit.as_ref(),
                         hull: *control_hull,
                     },
@@ -2912,9 +2931,9 @@ fn emit_entity(p: &Plan, out: &mut Vec<Rec>, e: &CadEntity, h: &EntH, space: Spa
                         weights: &l.weights,
                         rational: *rational,
                         knot_tolerance: l.knot_tolerance,
-                        closed: *closed,
+                        closed: l.closed,
                         periodic: l.periodic,
-                        ends_match: *ends_match,
+                        ends_match: l.ends_match,
                         fit: l.fit.as_ref(),
                         hull: *control_hull,
                     },
@@ -6026,6 +6045,104 @@ mod tests {
         }
     }
 
+    /// A visible spline on a sheet opens as a sketch spline: the drawing keeps the curve,
+    /// draws it and writes it back when the drawing is exported.
+    #[test]
+    fn a_sheet_spline_opens_as_a_sketch_spline() {
+        use crate::formats::drawing_cad::drawing_database;
+        use crate::formats::drawing_read::read_drawing_archive;
+        use cw_drawing::{dxf::DxfUnits, geometry2d::ViewGeometry, sketch::SketchEntity};
+        let p = Point3::new;
+        let cubic = CadKind::Spline {
+            degree: 3,
+            knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0, 2.0],
+            control_points: vec![
+                p(10.0, 10.0, 0.0),
+                p(40.0, 60.0, 0.0),
+                p(80.0, 20.0, 0.0),
+                p(120.0, 70.0, 0.0),
+                p(150.0, 30.0, 0.0),
+            ],
+            weighted_points: Vec::new(),
+            weights: Vec::new(),
+            rational: false,
+            knot_tolerance: 1e-9,
+            closed: false,
+            periodic: false,
+            ends_match: false,
+            fit: None,
+            control_hull: false,
+        };
+        let mut db = layouts_sample();
+        db.measurement = 1;
+        db.layouts[0].entities = vec![CadEntity::new(0, cubic.clone())];
+        let file = write_dwg(&db, CadVersion::R2018).unwrap();
+        let mut zip = cw_zip::ArchiveBuilder::new();
+        zip.add_file("Document1.dwg", &file).unwrap();
+        let bytes = zip.to_vec(cw_zip::WriterOptions::default()).unwrap();
+        let d = read_drawing_archive(&bytes).unwrap().drawing;
+        let first = d.sheet_item(0).unwrap();
+        let sketches = d.sketches(first).unwrap();
+        let [SketchEntity::Spline { nurbs }] = sketches[0].entities() else {
+            panic!("{:?}", sketches[0].entities());
+        };
+        let CadKind::Spline {
+            knots,
+            control_points,
+            ..
+        } = &cubic
+        else {
+            unreachable!()
+        };
+        assert_eq!(nurbs.degree, 3);
+        assert_eq!(&nurbs.knots, knots);
+        assert_eq!(
+            nurbs.control_points,
+            control_points
+                .iter()
+                .map(|q| cw_math::Point2::new(q.x, q.y))
+                .collect::<Vec<_>>()
+        );
+        assert!(!nurbs.periodic);
+        // drawn through points on the curve, from its first control point to its last
+        let pic = d.render_sheet(first).unwrap();
+        let drawn = pic
+            .layers
+            .iter()
+            .flat_map(|l| &l.primitives)
+            .find_map(|q| match q {
+                cw_drawing::render::Primitive::Shape {
+                    geometry: ViewGeometry::Spline { points, nurbs, .. },
+                    ..
+                } => Some((points.clone(), nurbs.clone())),
+                _ => None,
+            })
+            .expect("the spline is drawn");
+        let near = |a: Option<&cw_math::Point2>, x: f64, y: f64| {
+            a.is_some_and(|a| a.distance_to(cw_math::Point2::new(x, y)) < 1e-9)
+        };
+        assert_eq!(drawn.0.len(), 65);
+        assert!(near(drawn.0.first(), 10.0, 10.0), "{:?}", drawn.0.first());
+        assert!(near(drawn.0.last(), 150.0, 30.0), "{:?}", drawn.0.last());
+        assert!(drawn.1.is_some());
+        // and written back as a spline with the same definition
+        let out = drawing_database(&[pic], 0, DxfUnits::Millimeters, 1.0);
+        let written: Vec<_> = out.layouts[0]
+            .entities
+            .iter()
+            .filter_map(|e| match &e.kind {
+                CadKind::Spline {
+                    degree,
+                    knots,
+                    control_points,
+                    ..
+                } => Some((*degree, knots.clone(), control_points.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(written, [(3, knots.clone(), control_points.clone())]);
+    }
+
     #[test]
     fn dwg_layouts_read_back_for_every_release() {
         let db = layouts_sample();
@@ -7321,6 +7438,103 @@ mod tests {
             spline_read_back(&kind, CadVersion::R2010),
             std::slice::from_ref(&kind)
         );
+    }
+
+    /// The closed and periodic bits of the one spline a file written with `kind` holds.
+    fn written_spline_bits(kind: &CadKind, ver: CadVersion) -> (bool, bool) {
+        let mut db = CadDatabase::new();
+        db.entities.push(CadEntity::new(0, kind.clone()));
+        let file = write_dwg(&db, ver).unwrap();
+        let doc = crate::formats::dwg_read::read_dwg(&file).unwrap();
+        let spline = doc
+            .objects
+            .iter()
+            .find(|(_, o)| o.type_code == ty::SPLINE)
+            .map(|(&h, _)| h)
+            .expect("a spline");
+        doc.spline_bits(spline).expect("spline bits")
+    }
+
+    /// The writer takes closure from the curve it writes, not from the entity's flags: the
+    /// closed bit from its end points, and before release 2013 the periodic bit also from
+    /// agreeing end derivatives of the curve as written, clamped first when periodic.
+    #[test]
+    fn written_spline_bits_follow_the_curve_written() {
+        let p = Point3::new;
+        let with = |mut k: CadKind, c: bool, e: bool| {
+            if let CadKind::Spline {
+                closed, ends_match, ..
+            } = &mut k
+            {
+                *closed = c;
+                *ends_match = e;
+            }
+            k
+        };
+        let spline = |degree: u32, knots: Vec<f64>, control_points: Vec<Point3>| CadKind::Spline {
+            degree,
+            knots,
+            control_points,
+            weighted_points: Vec::new(),
+            weights: Vec::new(),
+            rational: false,
+            knot_tolerance: 1e-9,
+            closed: false,
+            periodic: false,
+            ends_match: false,
+            fit: None,
+            control_hull: false,
+        };
+        let smooth = spline(
+            3,
+            vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0],
+            vec![
+                p(0.0, 0.0, 0.0),
+                p(1.0, 0.0, 0.0),
+                p(0.0, 1.0, 0.0),
+                p(-1.0, 0.0, 0.0),
+                p(0.0, 0.0, 0.0),
+            ],
+        );
+        let corner = spline(
+            1,
+            vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0],
+            vec![
+                p(0.0, 0.0, 0.0),
+                p(1.0, 0.0, 0.0),
+                p(1.0, 1.0, 0.0),
+                p(0.0, 1.0, 0.0),
+                p(0.0, 0.0, 0.0),
+            ],
+        );
+        let open = spline(
+            3,
+            vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            vec![
+                p(0.0, 0.0, 0.0),
+                p(1.0, 0.0, 0.0),
+                p(1.0, 1.0, 0.0),
+                p(0.0, 1.0, 0.0),
+            ],
+        );
+        for (kind, modern, legacy) in [
+            // the reviewer's periodic square: clamped, its seam is smooth
+            (periodic_square(false), (true, true), (true, true)),
+            (with(smooth, false, false), (true, false), (true, true)),
+            (with(corner, false, true), (true, false), (true, false)),
+            (with(open, true, true), (false, false), (false, false)),
+        ] {
+            assert_eq!(
+                written_spline_bits(&kind, CadVersion::R2018),
+                modern,
+                "{kind:?}"
+            );
+            assert_eq!(
+                written_spline_bits(&kind, CadVersion::R2010),
+                legacy,
+                "{kind:?}"
+            );
+        }
     }
 
     /// The periodic square of `a_periodic_spline_is_written_in_its_compact_form`.
