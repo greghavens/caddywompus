@@ -1013,6 +1013,7 @@ fn entity(o: &mut Out, db: &CadDatabase, e: &CadEntity, h: u64, owner: u64, defs
             weights,
             closed,
             periodic,
+            ends_match,
         } => {
             entity_head(o, db, "SPLINE", h, owner, e);
             o.pair(100, "AcDbSpline");
@@ -1020,7 +1021,7 @@ fn entity(o: &mut Out, db: &CadDatabase, e: &CadEntity, h: u64, owner: u64, defs
             if *closed {
                 flags |= 1;
             }
-            if *periodic {
+            if *periodic || *ends_match {
                 flags |= 2;
             }
             if !weights.is_empty() {
@@ -2387,6 +2388,7 @@ fn read_kind(kind: &str, g: &[DxfPair], vertices: &[&[DxfPair]], cx: &ReadCx) ->
                 weights,
                 closed: flags & 1 != 0,
                 periodic: flags & 2 != 0,
+                ends_match: false,
             }
         }
         "LWPOLYLINE" => {
@@ -2562,6 +2564,7 @@ pub(crate) mod tests {
                 weights: vec![1.0, std::f64::consts::FRAC_1_SQRT_2, 1.0],
                 closed: false,
                 periodic: false,
+                ends_match: false,
             },
             CadKind::LwPolyline {
                 vertices: vec![
