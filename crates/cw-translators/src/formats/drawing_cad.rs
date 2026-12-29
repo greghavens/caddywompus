@@ -297,6 +297,7 @@ fn entities(
                         control_points: n.control_points.iter().map(|q| k.p(*q)).collect(),
                         weighted_points: Vec::new(),
                         weights: n.weights.clone(),
+                        rational: !n.weights.is_empty(),
                         knot_tolerance: GLOBAL_KNOT_TOLERANCE,
                         closed,
                         periodic: n.periodic,
