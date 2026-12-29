@@ -26,6 +26,8 @@ pub enum SketchGeometryKind {
     Arc,
     /// Ellipses.
     Ellipse,
+    /// Splines.
+    Spline,
 }
 
 /// One sketch entity, in the drawing length unit.
@@ -78,7 +80,16 @@ pub enum SketchEntity {
         #[serde(with = "crate::serde_util::p2")]
         point: Point2,
     },
+    /// A spline: its curve, kept as it was given (a periodic one in its compact form).
+    Spline {
+        /// The curve.
+        nurbs: crate::geometry2d::PlaneNurbs,
+    },
 }
+
+/// The segments a sketch spline is drawn with, evenly spaced in its parameter, as a view's
+/// spline edge is.
+const SPLINE_SEGMENTS: usize = 64;
 
 impl SketchEntity {
     /// The kind.
@@ -90,6 +101,7 @@ impl SketchEntity {
             SketchEntity::Circle { .. } => SketchGeometryKind::Circle,
             SketchEntity::Arc { .. } => SketchGeometryKind::Arc,
             SketchEntity::Ellipse { .. } => SketchGeometryKind::Ellipse,
+            SketchEntity::Spline { .. } => SketchGeometryKind::Spline,
         }
     }
 
@@ -179,6 +191,30 @@ impl SketchEntity {
                     end: std::f64::consts::TAU,
                 }
             }
+            SketchEntity::Spline { nurbs } => {
+                let n = nurbs.mapped(p);
+                let c = n.curve()?;
+                let r = c.parameter_range();
+                if r.start.is_nan() || r.end.is_nan() || r.end <= r.start {
+                    return None;
+                }
+                let points: Vec<Point2> = (0..=SPLINE_SEGMENTS)
+                    .map(|i| {
+                        let t = r.start + (r.end - r.start) * i as f64 / SPLINE_SEGMENTS as f64;
+                        let q = c.eval_at(t, 0)[0];
+                        Point2::new(q[0], q[1])
+                    })
+                    .collect();
+                if !points.iter().all(|q| q.x.is_finite() && q.y.is_finite()) {
+                    return None;
+                }
+                ViewGeometry::Spline {
+                    points,
+                    center: None,
+                    fit: None,
+                    nurbs: Some(Box::new(n)),
+                }
+            }
         })
     }
 }
@@ -237,6 +273,9 @@ impl SketchEntity {
                 center: p(center),
                 major_axis_point: p(major_axis_point),
                 point: p(point),
+            },
+            SketchEntity::Spline { nurbs } => SketchEntity::Spline {
+                nurbs: nurbs.mapped(|q| p(&q)),
             },
         }
     }
@@ -539,6 +578,21 @@ impl Drawing {
                 end,
             },
         )
+    }
+
+    /// Adds a spline given by its curve (a periodic one in its compact form, as the CAD
+    /// geometry library stores it); a curve that cannot be evaluated, or whose points are
+    /// not finite, fails.
+    pub fn add_sketch_spline(
+        &mut self,
+        owner: &SketchOwner,
+        nurbs: crate::geometry2d::PlaneNurbs,
+    ) -> DrawingResult<()> {
+        let e = SketchEntity::Spline { nurbs };
+        if e.geometry(1.0, Point2::ORIGIN).is_none() {
+            return Err(DrawingError::bad_call("the spline could not be created"));
+        }
+        self.push_entity(owner, e)
     }
 
     /// Adds an ellipse; a degenerate one fails.
@@ -857,6 +911,65 @@ mod tests {
         assert!((ratio - 0.5).abs() < 1e-12);
         assert!(d.delete_sketch(s, "Sketch2").unwrap());
         assert_eq!(d.sketch_count(s).unwrap(), 2);
+    }
+
+    /// A sketch spline keeps its curve, is drawn through points on it (a periodic one in
+    /// its compact form round to its start), scales with the drawing, survives saving, and
+    /// a curve that cannot be evaluated is refused.
+    #[test]
+    fn sketch_splines_keep_their_curve() {
+        use crate::geometry2d::PlaneNurbs;
+        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        let s = d.active_sheet();
+        d.add_sketch(s, "").unwrap();
+        let o = SketchOwner::Sketch(s, "Sketch1".into());
+        let square = PlaneNurbs {
+            degree: 3,
+            knots: vec![0.0, 1.0, 2.0, 3.0, 4.0],
+            control_points: vec![
+                Point2::new(0.0, 0.0),
+                Point2::new(10.0, 0.0),
+                Point2::new(10.0, 10.0),
+                Point2::new(0.0, 10.0),
+            ],
+            weights: Vec::new(),
+            periodic: true,
+        };
+        d.add_sketch_spline(&o, square.clone()).unwrap();
+        let e = d.sketches(s).unwrap()[0].entities()[0].clone();
+        assert_eq!(e.kind(), SketchGeometryKind::Spline);
+        let Some(ViewGeometry::Spline {
+            points,
+            center: None,
+            fit: None,
+            nurbs: Some(n),
+        }) = e.geometry(2.0, Point2::new(100.0, 50.0))
+        else {
+            panic!("{e:?}");
+        };
+        assert_eq!(points.len(), SPLINE_SEGMENTS + 1);
+        assert!(points[0].distance_to(points[SPLINE_SEGMENTS]) < 1e-9);
+        assert_eq!(n.control_points[1], Point2::new(120.0, 50.0));
+        assert_eq!(n.knots, square.knots);
+        assert!(n.periodic);
+        let SketchEntity::Spline { nurbs } = e.scaled(0.5) else {
+            panic!()
+        };
+        assert_eq!(nurbs.control_points[2], Point2::new(5.0, 5.0));
+        let saved = d.to_bytes(crate::persistence::FileKind::Drawing).unwrap();
+        let (back, _) = Drawing::from_bytes(&saved).unwrap();
+        assert_eq!(back.sketches(s).unwrap()[0].entities(), [e]);
+        let broken = PlaneNurbs {
+            knots: vec![0.0, 1.0],
+            ..square.clone()
+        };
+        assert!(d.add_sketch_spline(&o, broken).is_err());
+        // a curve that evaluates, but not to finite points
+        let mut unbounded = square.clone();
+        unbounded.control_points[1] = Point2::new(f64::INFINITY, 0.0);
+        assert!(unbounded.curve().is_some());
+        assert!(d.add_sketch_spline(&o, unbounded).is_err());
+        assert_eq!(d.sketches(s).unwrap()[0].entities().len(), 1);
     }
 
     #[test]
