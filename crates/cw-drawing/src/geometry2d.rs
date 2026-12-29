@@ -852,26 +852,42 @@ impl PlaneNurbs {
         out.is_finite().then_some(out)
     }
 
-    /// The same curve with its domain mapped onto `[0, 1]` (`(k - start) / (end - start)`):
-    /// one shape, a parameter fine enough to tell apart crossings that a span only a few
-    /// representable parameters long cannot.
+    /// The same curve in Bézier form, its spans given the parameters `[0, 1]`, `[1, 2]`, …:
+    /// every span keeps its own shape exactly (the spans meet at knots of full
+    /// multiplicity, so each may be given any parameter interval), and a span only a few
+    /// representable parameters long in the curve's own parameter gets a whole unit, where
+    /// its crossings are told apart. `None` when the curve cannot be evaluated.
     #[must_use]
-    pub fn normalized(&self) -> Self {
-        let mut out = self.clone();
+    pub fn normalized(&self) -> Option<Self> {
+        let c = self.curve()?;
         let p = self.degree;
-        let n = self.knots.len();
-        if n < 2 * (p + 1) {
-            return out;
+        let segments = c.bezier_segments();
+        if segments.is_empty() || segments.iter().any(|g| g.len() != p + 1) {
+            return None;
         }
-        // the domain's ends map exactly onto 0 and 1; knots outside it (a periodic curve's)
-        // map by the same rule
-        let (a, b) = (self.knots[p], self.knots[n - p - 1]);
-        if b.partial_cmp(&a) == Some(std::cmp::Ordering::Greater) {
-            for k in &mut out.knots {
-                *k = (*k - a) / (b - a);
+        let rational = !self.weights.is_empty();
+        let mut control_points = Vec::new();
+        let mut weights = Vec::new();
+        for (i, seg) in segments.iter().enumerate() {
+            // a span begins where the one before it ends: its first point is that end
+            for h in &seg[usize::from(i > 0)..] {
+                control_points.push(Point2::new(h[0] / h[3], h[1] / h[3]));
+                weights.push(h[3]);
             }
         }
-        out
+        let n = segments.len();
+        let mut knots = vec![0.0; p + 1];
+        for i in 1..n {
+            knots.extend(std::iter::repeat_n(i as f64, p));
+        }
+        knots.extend(std::iter::repeat_n(n as f64, p + 1));
+        Some(Self {
+            degree: p,
+            knots,
+            control_points,
+            weights: if rational { weights } else { Vec::new() },
+            periodic: false,
+        })
     }
 
     /// The point halfway along the parameter range `lo..hi` of the curve, found on the
