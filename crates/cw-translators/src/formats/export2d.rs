@@ -564,12 +564,12 @@ pub fn layer_name(name: &str, number: usize) -> String {
     }
 }
 
-/// Whether the format takes a layer name once its characters are repaired: spaces may
-/// lead, but none may follow the last other character (a name of spaces only is taken).
+/// Whether the format takes a layer name once its characters are repaired: no space may
+/// come before the first other character or after the last (a name of spaces only is
+/// refused).
 #[must_use]
 pub fn layer_name_is_valid(name: &str) -> bool {
-    let trimmed = name.trim_end_matches(' ');
-    trimmed.is_empty() || trimmed.len() == name.len()
+    !name.starts_with(' ') && !name.ends_with(' ')
 }
 
 /// The length unit of an Export2D document.
@@ -671,6 +671,32 @@ impl Export2DUnit {
         }
     }
 
+    /// Metres per unit, as the exporter's unit table holds them (it holds 1e-5 for the
+    /// micron, so micron output is a tenth of the true size).
+    #[must_use]
+    pub fn metres(self) -> f64 {
+        match self {
+            Self::Millimeter => 0.001,
+            Self::Centimeter => 0.01,
+            Self::Meter => 1.0,
+            Self::Inch => 0.0254,
+            Self::Foot => 0.3048,
+            Self::Yard => 0.9144,
+            Self::Micron => 1e-5,
+            Self::Hectometer => 100.0,
+            Self::Mile => 1609.344,
+            Self::Mil => 0.00025400000000000005,
+        }
+    }
+
+    /// The factor geometry is scaled by on the way out of the document's centimetres:
+    /// `None` for centimetres, which are written untransformed, otherwise
+    /// `0.01 / metres`.
+    #[must_use]
+    pub fn scale(self) -> Option<f64> {
+        (self != Self::Centimeter).then(|| 0.01 / self.metres())
+    }
+
     /// Centimetres per unit.
     #[must_use]
     pub fn cm(self) -> f64 {
@@ -732,6 +758,17 @@ pub struct DocumentEntity {
     pub entity: Entity,
 }
 
+/// A layer the writer makes from a template layer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MadeLayer {
+    /// The name it is made under ([`layer_name`]).
+    pub name: String,
+    /// The template layer's own name.
+    pub original: String,
+    /// Shown.
+    pub visible: bool,
+}
+
 /// An Export2D document.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Document {
@@ -778,8 +815,8 @@ impl Document {
 
     /// Adds curves on a layer: lines and open arcs about ±Z whose ends meet within
     /// [`CHAIN_TOLERANCE`] are chained (pieces turned to run on, arcs about −Z turned to
-    /// run about +Z), each chain of two or more pieces one entity; a piece that joins
-    /// nothing stays a single curve. The other curves follow one by one in input order.
+    /// run about +Z), each closed chain one entity, in the order the chains are found.
+    /// Every curve not in such a chain then follows on its own, in input order.
     ///
     /// # Errors
     /// A layer index out of range or an unbounded line.
@@ -789,8 +826,7 @@ impl Document {
         }
         let tol = CHAIN_TOLERANCE;
         let mut pieces: Vec<Piece> = Vec::new();
-        let mut others = Vec::new();
-        for c in curves {
+        for (input, c) in curves.iter().enumerate() {
             match c {
                 Curve3D::InfiniteLine(_) => {
                     return Err(TranslatorError::unsupported(
@@ -801,7 +837,7 @@ impl Document {
                     a: l.start_point(),
                     b: l.end_point(),
                     bulge: 0.0,
-                    curve: c.clone(),
+                    input,
                 }),
                 Curve3D::Arc(a) => {
                     let normal = a.normal();
@@ -811,15 +847,15 @@ impl Document {
                             a: a.start_point(),
                             b: a.end_point(),
                             bulge: if normal.z > 0.0 { q } else { -q },
-                            curve: c.clone(),
+                            input,
                         });
-                    } else {
-                        others.push(c.clone());
                     }
                 }
-                _ => others.push(c.clone()),
+                _ => {}
             }
         }
+        let curves: Vec<Curve3D> = curves.iter().map(document_curve).collect();
+        let mut taken = vec![false; curves.len()];
         let mut used = vec![false; pieces.len()];
         for first in 0..pieces.len() {
             if used[first] {
@@ -854,12 +890,25 @@ impl Document {
                 };
                 chain.insert(0, p);
             }
-            self.push_chain(chain, layer, tol);
+            if let Some(entity) = closed_chain(&chain, tol) {
+                for p in &chain {
+                    taken[p.input] = true;
+                }
+                self.entities.push(DocumentEntity { layer, entity });
+            }
         }
-        for c in others {
+        for (c, taken) in curves.iter().zip(taken) {
+            if taken {
+                continue;
+            }
+            // A polyline goes in as the chain of its straight pieces.
+            if let Curve3D::Polyline(pl) = c {
+                self.add_polyline(pl.points(), layer)?;
+                continue;
+            }
             self.entities.push(DocumentEntity {
                 layer,
-                entity: Entity::Curve(c),
+                entity: Entity::Curve(c.clone()),
             });
         }
         Ok(())
@@ -918,60 +967,88 @@ impl Document {
         self.entities.push(DocumentEntity { layer, entity });
         Ok(())
     }
+}
 
-    /// Writes a run of joined pieces: a closed loop of two or more becomes one polyline;
-    /// anything else (an open run, a single piece, arcs at different heights) goes
-    /// piece by piece.
-    fn push_chain(&mut self, chain: Vec<Piece>, layer: usize, tol: f64) {
-        let closed = chain.len() > 1 && chain[0].a.distance_to(chain[chain.len() - 1].b) <= tol;
-        let z = chain[0].a.z;
-        let flat = chain
-            .iter()
-            .all(|p| (p.a.z - z).abs() <= tol && (p.b.z - z).abs() <= tol);
-        let has_arcs = chain.iter().any(|p| p.bulge != 0.0);
-        let entity = if !closed {
-            None
-        } else if flat {
-            Some(Entity::Chain {
-                vertices: chain
-                    .iter()
-                    .map(|p| ChainVertex {
-                        point: p.a,
-                        bulge: p.bulge,
-                    })
-                    .collect(),
-                closed: true,
-            })
-        } else if !has_arcs {
-            Some(Entity::Chain3d {
-                points: chain.iter().map(|p| p.a).collect(),
-                closed: true,
-            })
-        } else {
-            None
-        };
-        match entity {
-            Some(entity) => self.entities.push(DocumentEntity { layer, entity }),
-            None => {
-                for p in chain {
-                    self.entities.push(DocumentEntity {
-                        layer,
-                        entity: Entity::Curve(p.curve),
-                    });
-                }
-            }
+/// A curve as the document stores it: an ellipse or elliptical arc goes in through the
+/// document's ellipse call ([`super::export2d_curves::document_ellipse`]); anything else
+/// as it is.
+fn document_curve(c: &Curve3D) -> Curve3D {
+    use super::export2d_curves::document_ellipse;
+    match c {
+        Curve3D::Ellipse(e) => {
+            let (center, _, _, ra, rb) = e.get_data();
+            let (x, y, ra, rb) = document_ellipse(e.major_axis(), e.minor_axis(), ra, rb);
+            Curve3D::EllipticalArc(cw_geom::EllipticalArc3D::from_frame(
+                center,
+                x.cross(y),
+                x,
+                y,
+                ra,
+                rb,
+                0.0,
+                std::f64::consts::TAU,
+            ))
         }
+        Curve3D::EllipticalArc(e) => {
+            let (center, _, _, ra, rb, s, end) = e.get_data();
+            let (x, y, ra, rb) = document_ellipse(e.major_axis(), e.minor_axis(), ra, rb);
+            Curve3D::EllipticalArc(cw_geom::EllipticalArc3D::from_frame(
+                center,
+                x.cross(y),
+                x,
+                y,
+                ra,
+                rb,
+                s,
+                end,
+            ))
+        }
+        other => other.clone(),
+    }
+}
+
+/// The entity a chain makes: a closed chain at one height a bulged polyline, a closed
+/// chain of lines through space a 3D polyline; nothing for an open chain or a closed one
+/// through space with arcs.
+fn closed_chain(chain: &[Piece], tol: f64) -> Option<Entity> {
+    let closed = chain.len() > 1 && chain[0].a.distance_to(chain[chain.len() - 1].b) <= tol;
+    if !closed {
+        return None;
+    }
+    let z = chain[0].a.z;
+    let flat = chain
+        .iter()
+        .all(|p| (p.a.z - z).abs() <= tol && (p.b.z - z).abs() <= tol);
+    let has_arcs = chain.iter().any(|p| p.bulge != 0.0);
+    if flat {
+        Some(Entity::Chain {
+            vertices: chain
+                .iter()
+                .map(|p| ChainVertex {
+                    point: p.a,
+                    bulge: p.bulge,
+                })
+                .collect(),
+            closed: true,
+        })
+    } else if !has_arcs {
+        Some(Entity::Chain3d {
+            points: chain.iter().map(|p| p.a).collect(),
+            closed: true,
+        })
+    } else {
+        None
     }
 }
 
 /// A chainable piece: its ends in running order, the bulge of an arc about +Z and the
-/// original curve.
+/// curve's place in the input.
 #[derive(Clone, Debug)]
 struct Piece {
     a: Point3,
     b: Point3,
     bulge: f64,
-    curve: Curve3D,
+    input: usize,
 }
 
 impl Piece {
@@ -980,7 +1057,7 @@ impl Piece {
             a: self.b,
             b: self.a,
             bulge: -self.bulge,
-            curve: self.curve.clone(),
+            input: self.input,
         }
     }
 }
@@ -1424,6 +1501,30 @@ pub fn prepare_target(path: &str) -> std::result::Result<(), WriteError> {
     Ok(())
 }
 
+/// A chain's vertices as the modeler gives them back: each vertex that ends a straight
+/// piece is that piece's end evaluated from its start, unit direction and length
+/// ([`super::export2d_curves::line`]); the first vertex, and one after an arc, as given.
+fn straight_ends(vertices: &[ChainVertex]) -> Vec<ChainVertex> {
+    let mut out = vertices.to_vec();
+    for i in 1..vertices.len() {
+        if vertices[i - 1].bulge == 0.0 {
+            out[i].point =
+                super::export2d_curves::line(vertices[i - 1].point, vertices[i].point, None).1;
+        }
+    }
+    out
+}
+
+/// The points of a chain through space as the modeler gives them back: each point after
+/// the first is the end of the straight piece that reaches it.
+fn straight_ends_3d(points: &[Point3]) -> Vec<Point3> {
+    let mut out = points.to_vec();
+    for i in 1..points.len() {
+        out[i] = super::export2d_curves::line(points[i - 1], points[i], None).1;
+    }
+    out
+}
+
 /// Reverses a closed or open bulge polyline: the vertices in the opposite order, each
 /// segment's bulge negated.
 fn reverse_bulged(vertices: &[ChainVertex], closed: bool) -> Vec<ChainVertex> {
@@ -1478,28 +1579,18 @@ impl Document {
     pub fn to_database(&self) -> std::result::Result<super::cad::CadDatabase, WriteError> {
         use super::cad::{CadColor, CadDatabase, CadEntity, CadKind, LwVertex};
         let unit = self.units.unwrap_or(Export2DUnit::Centimeter);
-        let k = 1.0 / unit.cm();
-        let sp = |p: Point3| Point3::new(p.x * k, p.y * k, p.z * k);
+        let scale = unit.scale();
+        let sp = |p: Point3| super::export2d_curves::point(p, scale);
         let mut db = CadDatabase::new();
         db.insunits = unit.insunits() as i16;
         db.surfu = 2;
         db.surfv = 2;
         db.measurement = 0;
-        let mut layer_map = Vec::with_capacity(self.layers.len());
-        for (number, l) in self.layers.iter().enumerate() {
-            let name = layer_name(&l.name, number);
-            if !layer_name_is_valid(&name) {
-                // The layer cannot be made; what was to go on it goes on layer 0.
-                layer_map.push(db.layer("0"));
-                continue;
-            }
-            if let Some(i) = db.find_layer(&name) {
-                layer_map.push(i);
-            } else {
-                let i = db.layer(&name);
-                db.layers[i].on = l.visible;
-                layer_map.push(i);
-            }
+        let (made, layer_map) = self.layer_plan();
+        for l in &made {
+            let mut layer = super::cad::CadLayer::new(l.name.clone());
+            layer.on = l.visible;
+            db.layers.push(layer);
         }
         let z = Vector3::new(0.0, 0.0, 1.0);
         let finite = |p: Point3| p.x.is_finite() && p.y.is_finite() && p.z.is_finite();
@@ -1515,7 +1606,11 @@ impl Document {
                     }
                     CadKind::Point(sp(*p))
                 }
-                Entity::Curve(c) => curve_kind(c, k, z)?,
+                Entity::Curve(c) => match curve_kind(c, scale, z)? {
+                    Some(kind) => kind,
+                    // The modeler refused the edge; the export goes on without it.
+                    None => continue,
+                },
                 Entity::Chain { vertices, closed } => {
                     if vertices.len() < 2
                         || !vertices
@@ -1529,16 +1624,20 @@ impl Document {
                     } else {
                         vertices.clone()
                     };
+                    let vs = straight_ends(&vs);
                     CadKind::LwPolyline {
                         vertices: vs
                             .iter()
-                            .map(|v| LwVertex {
-                                x: v.point.x * k,
-                                y: v.point.y * k,
-                                bulge: v.bulge,
+                            .map(|v| {
+                                let q = super::export2d_curves::body_point(v.point, scale);
+                                LwVertex {
+                                    x: q.x,
+                                    y: q.y,
+                                    bulge: v.bulge,
+                                }
                             })
                             .collect(),
-                        elevation: vs[0].point.z * k,
+                        elevation: super::export2d_curves::body_point(vs[0].point, scale).z,
                         normal: z,
                         closed: *closed,
                     }
@@ -1548,7 +1647,10 @@ impl Document {
                         return Err(dropped);
                     }
                     CadKind::Polyline3d {
-                        points: points.iter().map(|p| sp(*p)).collect(),
+                        points: straight_ends_3d(points)
+                            .iter()
+                            .map(|p| super::export2d_curves::body_point(*p, scale))
+                            .collect(),
                         closed: *closed,
                     }
                 }
@@ -1564,6 +1666,35 @@ impl Document {
             });
         }
         Ok(db)
+    }
+
+    /// The layers the writer makes after layer 0, in template order, and for each
+    /// template layer the layer its geometry goes on: 0 for layer 0, `i + 1` for the
+    /// made layer `i`. A template layer is made under its [`layer_name`]; one whose name
+    /// the format refuses ([`layer_name_is_valid`]) or that matches, case aside, a layer
+    /// already there (layer 0 included) is not made, and its geometry goes on layer 0.
+    #[must_use]
+    pub fn layer_plan(&self) -> (Vec<MadeLayer>, Vec<usize>) {
+        let mut made: Vec<MadeLayer> = Vec::new();
+        let mut map = Vec::with_capacity(self.layers.len());
+        for (number, l) in self.layers.iter().enumerate() {
+            let name = layer_name(&l.name, number);
+            let taken = |n: &str| {
+                let n = n.to_lowercase();
+                DEFAULT_LAYER == n || made.iter().any(|m| m.name.to_lowercase() == n)
+            };
+            if !layer_name_is_valid(&name) || taken(&name) {
+                map.push(0);
+                continue;
+            }
+            made.push(MadeLayer {
+                name,
+                original: l.name.clone(),
+                visible: l.visible,
+            });
+            map.push(made.len());
+        }
+        (made, map)
     }
 
     /// Writes the document to `path`, DXF when the name ends in `.dxf` (any case),
@@ -1589,7 +1720,10 @@ impl Document {
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("dxf"));
         let bytes = if dxf {
-            super::dxf::write_dxf(&db, CadVersion::R2018).into_bytes()
+            match super::export2d_dxf::write(self, &super::export2d_dxf::Stamp::now()) {
+                Ok(text) => text.into_bytes(),
+                Err(e) => return fail(e),
+            }
         } else {
             match super::dwg::write_dwg(&db, CadVersion::R2018) {
                 Ok(b) => b,
@@ -1606,29 +1740,49 @@ impl Document {
     }
 }
 
-/// The database form of a single curve (see [`Document::to_database`]).
+/// The database form of a single curve (see [`Document::to_database`]): lines, arcs,
+/// circles and ellipses carry the exporter's own rounding ([`super::export2d_curves`]).
+/// `None` for an arc the modeler refuses, which is left out without an error.
 fn curve_kind(
     c: &Curve3D,
-    k: f64,
+    scale: Option<f64>,
     z: Vector3,
-) -> std::result::Result<super::cad::CadKind, WriteError> {
-    use super::cad::{CadKind, to_ocs};
+) -> std::result::Result<Option<super::cad::CadKind>, WriteError> {
+    use super::cad::CadKind;
+    use super::export2d_curves::{self as fx, WrittenArc};
     let dropped = WriteError::GeometryDropped;
-    let sp = |p: Point3| Point3::new(p.x * k, p.y * k, p.z * k);
+    let sp = |p: Point3| fx::point(p, scale);
     let finite = |p: Point3| p.x.is_finite() && p.y.is_finite() && p.z.is_finite();
     let turn = std::f64::consts::TAU;
-    // An arc's centre and normal as written: about +Z when the normal is ±Z.
-    let plane = |n: Vector3| -> (Vector3, bool) {
-        if n.x.abs() <= 1e-12 && n.y.abs() <= 1e-12 {
-            (z, n.z < 0.0)
-        } else {
-            (n.normalized(), false)
-        }
+    let arc = |w: WrittenArc| match w {
+        WrittenArc::Circle { center, radius } => Ok(Some(CadKind::Circle {
+            center,
+            radius,
+            normal: z,
+        })),
+        WrittenArc::Arc {
+            center,
+            radius,
+            start,
+            end,
+        } => Ok(Some(CadKind::Arc {
+            center,
+            radius,
+            start_angle: start,
+            end_angle: end,
+            normal: z,
+        })),
+        WrittenArc::Dropped => Ok(None),
     };
-    let angle_in = |p: Point3, center: Point3, n: Vector3| {
-        let a = to_ocs(p, n);
-        let c = to_ocs(center, n);
-        (a.y - c.y).atan2(a.x - c.x)
+    let ellipse = |w: Option<fx::WrittenEllipse>| {
+        Ok(w.map(|w| CadKind::Ellipse {
+            center: w.center,
+            major_axis: w.major_axis,
+            normal: w.normal,
+            ratio: w.ratio,
+            start: w.start,
+            end: w.end,
+        }))
     };
     let kind = match c {
         Curve3D::InfiniteLine(_) => return Err(dropped),
@@ -1637,69 +1791,42 @@ fn curve_kind(
             if !finite(a) || !finite(b) || a.distance_to(b) <= 0.0 {
                 return Err(dropped);
             }
-            CadKind::Line {
-                start: sp(a),
-                end: sp(b),
-            }
+            let (start, end) = fx::line(a, b, scale);
+            CadKind::Line { start, end }
         }
         Curve3D::Circle(ci) => {
-            let (center, n, r) = ci.get_data();
-            let (normal, _) = plane(n);
-            CadKind::Circle {
-                center: to_ocs(sp(center), normal),
-                radius: r * k,
-                normal,
-            }
+            let (center, _, r) = ci.get_data();
+            return arc(fx::arc(center, r, 0.0, turn, scale));
         }
         Curve3D::Arc(a) => {
-            let (center, n, _, r, _, _) = a.get_data();
-            let (normal, flip) = plane(n);
-            if a.sweep() >= turn - 1e-10 {
-                CadKind::Circle {
-                    center: to_ocs(sp(center), normal),
-                    radius: r * k,
-                    normal,
-                }
-            } else {
-                // About −Z the arc runs from its end point anticlockwise about +Z.
-                let s = if flip { a.end_point() } else { a.start_point() };
-                let start_angle = angle_in(s, center, normal);
-                CadKind::Arc {
-                    center: to_ocs(sp(center), normal),
-                    radius: r * k,
-                    start_angle,
-                    end_angle: start_angle + a.sweep(),
-                    normal,
-                }
-            }
+            let (center, _, _, r, s, e) = a.get_data();
+            return arc(fx::arc(center, r, s, e, scale));
         }
         Curve3D::Ellipse(el) => {
-            let (center, n, major, ra, rb) = el.get_data();
-            CadKind::Ellipse {
-                center: sp(center),
-                major_axis: major * (ra * k),
-                normal: n,
-                ratio: if ra > 0.0 { rb / ra } else { 1.0 },
-                start: 0.0,
-                end: turn,
-            }
+            let (center, _, _, ra, rb) = el.get_data();
+            return ellipse(fx::ellipse(
+                center,
+                el.major_axis(),
+                el.minor_axis(),
+                ra,
+                rb,
+                0.0,
+                turn,
+                scale,
+            ));
         }
         Curve3D::EllipticalArc(el) => {
-            let (center, n, major, ra, rb, s, _) = el.get_data();
-            let sweep = el.sweep();
-            let (start, end) = if (sweep - turn).abs() <= 1e-10 {
-                (0.0, turn)
-            } else {
-                (s, s + sweep)
-            };
-            CadKind::Ellipse {
-                center: sp(center),
-                major_axis: major * (ra * k),
-                normal: n,
-                ratio: if ra > 0.0 { rb / ra } else { 1.0 },
-                start,
-                end,
-            }
+            let (center, _, _, ra, rb, s, e) = el.get_data();
+            return ellipse(fx::ellipse(
+                center,
+                el.major_axis(),
+                el.minor_axis(),
+                ra,
+                rb,
+                s,
+                e,
+                scale,
+            ));
         }
         Curve3D::Nurbs(nc) => {
             let cps: Vec<Point3> = nc.control_points().iter().map(|p| sp(*p)).collect();
@@ -1760,7 +1887,7 @@ fn curve_kind(
         // A curve kind this writer does not know cannot be expressed.
         _ => return Err(dropped),
     };
-    Ok(kind)
+    Ok(Some(kind))
 }
 
 #[cfg(test)]
@@ -1867,12 +1994,13 @@ mod tests {
         assert_eq!(layer_name("", 3), "3");
         assert_eq!(layer_name("A/B:C", 0), "A$B$C");
         assert_eq!(layer_name("Bend Extent", 0), "Bend Extent");
-        // Trailing spaces are not repaired, and such a name is refused; leading spaces
-        // and a name of spaces only are taken.
+        // Spaces are not repaired, and a name that starts or ends with one is refused,
+        // a name of spaces only included.
         assert_eq!(layer_name("Outer ", 0), "Outer ");
         assert!(!layer_name_is_valid("Outer "));
-        assert!(layer_name_is_valid("  Outer"));
-        assert!(layer_name_is_valid("   "));
+        assert!(!layer_name_is_valid("  Outer"));
+        assert!(!layer_name_is_valid("   "));
+        assert!(layer_name_is_valid("Bend Extent"));
     }
 
     #[test]
@@ -1974,11 +2102,12 @@ mod tests {
         assert_eq!(vertices[1].point, p(1.0, 0.0));
         assert_eq!(vertices[2].point, p(1.0, 1.0));
         assert!(vertices.iter().all(|v| v.bulge == 0.0));
-        // The line and the arc about -Z meet but do not close: an open run is not
-        // chained, each piece is written on its own. Then the lone line, then the circle.
+        // The arc about -Z and the line meet but do not close: an open run is not
+        // chained. Every curve outside the square follows in input order: the circle,
+        // the arc, the line it meets, the lone line.
         assert!(matches!(
             d.entities[1].entity,
-            Entity::Curve(Curve3D::Line(_))
+            Entity::Curve(Curve3D::Circle(_))
         ));
         assert!(matches!(
             d.entities[2].entity,
@@ -1990,7 +2119,7 @@ mod tests {
         ));
         assert!(matches!(
             d.entities[4].entity,
-            Entity::Curve(Curve3D::Circle(_))
+            Entity::Curve(Curve3D::Line(_))
         ));
         // A closed loop of a line and a half circle about -Z keeps its arc as a
         // negative half-turn bulge.
@@ -2190,8 +2319,9 @@ mod tests {
         };
         assert!(*closed && vertices.len() == 4 && *normal == Vector3::Z);
         assert_eq!((vertices[2].x, vertices[2].y), (10.0, 10.0));
-        // The arc and line meet but do not close: written one by one, the clockwise
-        // arc anticlockwise about +Z.
+        // The arc and line meet but do not close: written one by one. The arc goes in
+        // by its centre, radius and angles alone, about +Z whatever its own normal, as
+        // the recorded exports of arcs about -Z show.
         let CadKind::Arc {
             center,
             start_angle,
@@ -2206,11 +2336,12 @@ mod tests {
             (*center, *normal),
             (Point3::new(200.0, 0.0, 0.0), Vector3::Z)
         );
-        assert!(
-            (start_angle + std::f64::consts::FRAC_PI_2).abs() < 1e-12 && end_angle.abs() < 1e-12
+        assert_eq!(
+            (*start_angle, *end_angle),
+            (0.0, std::f64::consts::FRAC_PI_2)
         );
         assert!(matches!(kinds[2], CadKind::Line { .. }));
-        // A lone clockwise arc is written anticlockwise about +Z.
+        // A lone arc about -Z is written about +Z by its stored angles.
         let CadKind::Arc {
             center,
             radius,
@@ -2225,10 +2356,12 @@ mod tests {
             (*center, *radius, *normal),
             (Point3::new(400.0, 0.0, 0.0), 20.0, Vector3::Z)
         );
-        assert!(
-            (start_angle + std::f64::consts::FRAC_PI_2).abs() < 1e-12 && end_angle.abs() < 1e-12
+        assert_eq!(
+            (*start_angle, *end_angle),
+            (0.0, std::f64::consts::FRAC_PI_2)
         );
-        // A whole-turn elliptical arc is a whole ellipse.
+        // A whole-turn elliptical arc is a whole ellipse, written from -pi to pi as
+        // every recorded whole ellipse is.
         let CadKind::Ellipse {
             ratio,
             start,
@@ -2239,24 +2372,30 @@ mod tests {
         else {
             panic!()
         };
-        assert_eq!((*ratio, *start, *end), (0.5, 0.0, std::f64::consts::TAU));
+        assert_eq!(
+            (*ratio, *start, *end),
+            (0.5, -std::f64::consts::PI, std::f64::consts::PI)
+        );
         assert_eq!(*major_axis, Vector3::new(20.0, 0.0, 0.0));
         assert!(matches!(kinds[5], CadKind::Line { .. }));
-        let CadKind::Spline {
-            degree,
-            knots,
-            control_points,
-            weights,
-            ..
+        // A point list of three points is an open polyline, its vertices through the
+        // body transform (so 1 cm becomes 9.999999999999998 mm).
+        let CadKind::LwPolyline {
+            vertices, closed, ..
         } = kinds[6]
         else {
-            panic!()
+            panic!("{:?}", kinds[6])
         };
+        assert!(!*closed);
+        let xy: Vec<(f64, f64)> = vertices.iter().map(|v| (v.x, v.y)).collect();
         assert_eq!(
-            (*degree, knots.as_slice(), control_points.len()),
-            (1, &[0.0, 0.0, 1.0, 2.0, 2.0][..], 3)
+            xy,
+            [
+                (0.0, 300.0),
+                (9.999999999999998, 310.0),
+                (19.999999999999996, 300.0)
+            ]
         );
-        assert!(weights.is_empty());
         assert_eq!(kinds[7], &CadKind::Point(Point3::new(50.0, 50.0, 0.0)));
         assert!(
             db.entities[..7]
