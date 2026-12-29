@@ -44,13 +44,16 @@ pub(crate) struct Curve {
     pub stored: Vec<[f64; 3]>,
     /// The weights (empty when not rational).
     pub weights: Vec<f64>,
+    /// Rational: weights kept with the control points (a rational curve of no control
+    /// points has none).
+    pub rational: bool,
     /// Kept in the periodic form.
     pub periodic: bool,
 }
 
 impl Curve {
     pub(crate) fn rational(&self) -> bool {
-        !self.weights.is_empty()
+        self.rational
     }
 
     /// A control point as the reader gives it back: divided by its weight when rational.
@@ -98,12 +101,14 @@ fn distinct(knots: &[f64], tolerance: f64) -> (Vec<f64>, Vec<usize>) {
     let mut counts = Vec::new();
     let mut run = 1;
     for i in 1..knots.len() {
-        if tolerance < (knots[i] - knots[i - 1]).abs() {
+        // Neighbours are one value only when their difference is ordered within the
+        // tolerance: a NaN difference or tolerance starts a new value.
+        if tolerance >= (knots[i] - knots[i - 1]).abs() {
+            run += 1;
+        } else {
             values.push(knots[i - 1]);
             counts.push(run);
             run = 1;
-        } else {
-            run += 1;
         }
     }
     values.push(knots[knots.len() - 1]);
@@ -276,6 +281,7 @@ fn define(
         knot_tolerance: tol,
         stored: points.to_vec(),
         weights: weights.map(<[f64]>::to_vec).unwrap_or_default(),
+        rational: weights.is_some(),
         periodic: false,
     };
     if ncp + 1 == n {
@@ -357,6 +363,7 @@ fn unclamped(
         } else {
             Vec::new()
         },
+        rational: weights.is_some(),
         periodic: false,
     }
 }
@@ -462,10 +469,19 @@ fn boehm(
 /// A knot or a stored value, or NaN outside the array, where the reader reads whatever lies
 /// beside it.
 fn at(v: &[f64], i: isize) -> f64 {
-    usize::try_from(i)
-        .ok()
-        .and_then(|i| v.get(i).copied())
-        .unwrap_or(f64::NAN)
+    let got = usize::try_from(i).ok().and_then(|i| v.get(i).copied());
+    #[cfg(test)]
+    if got.is_none() {
+        READ_OUTSIDE.set(true);
+    }
+    got.unwrap_or(f64::NAN)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set when an evaluation reads outside the curve's arrays, where the reader's result
+    /// depends on whatever memory lies there.
+    pub(crate) static READ_OUTSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The curve evaluated the reader's way. The span holding the parameter is loaded into an
@@ -657,6 +673,10 @@ impl<'a> Evaluator<'a> {
             let pole = usize::try_from(i)
                 .ok()
                 .and_then(|i| self.curve.stored.get(i).copied());
+            #[cfg(test)]
+            if pole.is_none() {
+                READ_OUTSIDE.set(true);
+            }
             for c in 0..3 {
                 self.table[c * kk + j] = pole.map_or(0.0, |q| q[c]);
             }
@@ -955,14 +975,21 @@ fn unclamp(p: usize, u: &mut [f64], pts: &mut [[f64; 3]], w: &mut [f64]) {
     u[p + ncp] = (u[2 * p] - u[2 * p - 1]) + u[ncp - 1 + p];
 }
 
-/// The reader's conversion of a closed curve to its periodic form, when the curve is not
-/// degenerate and its unclamped form repeats its first `degree` control points at its end;
-/// otherwise the curve is left as it is.
+/// The reader's conversion of a curve to its periodic form. A degenerate or periodic curve
+/// is left as it is. One whose ends do not meet is first closed as [`make_closed`] closes
+/// it. A closed curve becomes periodic when its unclamped form repeats its first `degree`
+/// control points at its end; otherwise it is left as it is.
 ///
 /// A curve with fewer control points than its order is left as it is: there the reader's
 /// unclamping reads and writes outside its arrays.
 pub(crate) fn make_periodic(curve: &mut Curve) {
-    if curve.periodic || is_degenerate(curve) || curve.stored.len() <= curve.degree {
+    if curve.periodic || is_degenerate(curve) {
+        return;
+    }
+    if !is_closed(curve) {
+        make_closed(curve);
+    }
+    if curve.periodic || curve.stored.len() <= curve.degree {
         return;
     }
     let p = curve.degree;
@@ -983,6 +1010,57 @@ pub(crate) fn make_periodic(curve: &mut Curve) {
     curve.knots = u;
     curve.stored = pts;
     curve.weights = w;
+    curve.periodic = true;
+}
+
+/// Whether the reader takes the curve as closed: when it has no control points, is periodic,
+/// its start and end points are equal, or, clamped at both ends, its first and last stored
+/// control points are.
+fn is_closed(curve: &Curve) -> bool {
+    let ncp = curve.stored.len();
+    if ncp == 0 || curve.periodic {
+        return true;
+    }
+    let (a, b) = Evaluator::new(curve).ends();
+    if points_equal(a, b) {
+        return true;
+    }
+    let (k, tol, order) = (&curve.knots, curve.knot_tolerance, curve.degree + 1);
+    !k.is_empty()
+        && order <= multiplicity_at(k, tol, 0)
+        && order <= multiplicity_at(k, tol, k.len() - 1)
+        && points_equal(curve.stored[0], curve.stored[ncp - 1])
+}
+
+/// The reader's closing of a curve whose ends do not meet: the control points equal to the
+/// first are dropped from the start (after the first) and from the end, and when at least
+/// the degree and at least three remain, the curve keeps those control points and becomes
+/// periodic over the knots 0, 1, ..., one more than their count. Otherwise it is left as it
+/// is.
+fn make_closed(curve: &mut Curve) {
+    let ncp = curve.stored.len();
+    if ncp == 0 {
+        return;
+    }
+    let first = curve.stored[0];
+    let lead = (1..ncp.saturating_sub(1))
+        .take_while(|&i| points_equal(curve.stored[i], first))
+        .count();
+    let trail = (1..ncp)
+        .rev()
+        .take_while(|&i| points_equal(curve.stored[i], first))
+        .count();
+    let left = ncp as i64 - trail as i64 - lead as i64;
+    if left < curve.degree as i64 || left < 3 {
+        return;
+    }
+    curve.stored.drain(..lead);
+    curve.stored.truncate(curve.stored.len() - trail);
+    if curve.rational() {
+        curve.weights.drain(..lead);
+        curve.weights.truncate(curve.weights.len() - trail);
+    }
+    curve.knots = (0..=curve.stored.len()).map(|i| i as f64).collect();
     curve.periodic = true;
 }
 
