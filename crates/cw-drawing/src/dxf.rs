@@ -83,6 +83,65 @@ pub fn image_files(pic: &SheetPicture) -> Vec<(String, std::sync::Arc<Vec<u8>>, 
     out
 }
 
+/// Gives every distinct image a file name of its own across the pictures an export writes:
+/// an image whose name an earlier image with different contents already holds is renamed
+/// with the first free suffix `_1`, `_2`, … before the extension (names compared without
+/// regard to case); images with the same contents keep sharing one name. The exported
+/// files and the references to them then always agree.
+pub fn unique_image_names(pics: &mut [SheetPicture]) {
+    // every name an image already uses, so a new name never takes another image's
+    let mut used: Vec<String> = Vec::new();
+    for pic in pics.iter() {
+        for p in pic.primitives() {
+            if let Primitive::Image { name, .. } = p
+                && !used.iter().any(|u| u.eq_ignore_ascii_case(name))
+            {
+                used.push(name.clone());
+            }
+        }
+    }
+    // (original name, contents) -> name in the export
+    let mut seen: Vec<(String, std::sync::Arc<Vec<u8>>, String)> = Vec::new();
+    for pic in pics.iter_mut() {
+        for layer in &mut pic.layers {
+            for p in &mut layer.primitives {
+                let Primitive::Image { name, data, .. } = p else {
+                    continue;
+                };
+                if name.is_empty() {
+                    continue;
+                }
+                if let Some((_, _, given)) = seen.iter().find(|(n, d, _)| {
+                    n.eq_ignore_ascii_case(name)
+                        && (std::sync::Arc::ptr_eq(d, data) || d.as_slice() == data.as_slice())
+                }) {
+                    *name = given.clone();
+                    continue;
+                }
+                let original = name.clone();
+                if seen
+                    .iter()
+                    .any(|(n, _, _)| n.eq_ignore_ascii_case(&original))
+                {
+                    let (stem, ext) = match original.rfind('.') {
+                        Some(i) if i > 0 => (&original[..i], &original[i..]),
+                        _ => (original.as_str(), ""),
+                    };
+                    let mut k = 1u32;
+                    let mut fresh = format!("{stem}_{k}{ext}");
+                    while used.iter().any(|u| u.eq_ignore_ascii_case(&fresh)) {
+                        k += 1;
+                        fresh = format!("{stem}_{k}{ext}");
+                    }
+                    used.push(fresh.clone());
+                    *name = fresh;
+                }
+                seen.push((original, data.clone(), name.clone()));
+            }
+        }
+    }
+}
+
 /// The standard line weights of the format (hundredths of a millimetre).
 const LINE_WEIGHTS: &[i32] = &[
     0, 5, 9, 13, 15, 18, 20, 25, 30, 35, 40, 50, 53, 60, 70, 80, 90, 100, 106, 120, 140, 158, 200,
