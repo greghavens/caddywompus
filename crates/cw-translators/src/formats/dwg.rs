@@ -2385,7 +2385,9 @@ fn entity(
 /// A spline's own data, after the common entity data: defined by control points and
 /// knots, with (from release 2013) its flag word (has fit data 1, frame shown 2, periodic
 /// 4) and knot parameterisation, then its degree, its rational, closed and periodic bits,
-/// its knot and control-point tolerances, and its knots and control points.
+/// its knot and control-point tolerances, and its knots and control points. From release
+/// 2013 both periodic marks are the curve's stored flag; before it the periodic bit is also
+/// set for a closed curve whose ends meet smoothly.
 #[allow(clippy::too_many_arguments)]
 fn spline_data(
     d: &mut BitWriter,
@@ -2396,6 +2398,7 @@ fn spline_data(
     weights: &[f64],
     closed: bool,
     periodic: bool,
+    ends_match: bool,
 ) {
     d.bl(1); // control points and knots
     if at_least(ver, CadVersion::R2013) {
@@ -2406,7 +2409,7 @@ fn spline_data(
     let rational = !weights.is_empty();
     d.bit(rational);
     d.bit(closed);
-    d.bit(periodic);
+    d.bit(periodic || (ends_match && !at_least(ver, CadVersion::R2013)));
     d.bd(1e-9); // knot tolerance
     d.bd(1e-10); // control-point tolerance
     d.blu(knots.len());
@@ -2602,6 +2605,7 @@ fn emit_entity(p: &Plan, out: &mut Vec<Rec>, e: &CadEntity, h: &EntH, space: Spa
             weights,
             closed,
             periodic,
+            ends_match,
         } => {
             let mut s = begin(ty::SPLINE);
             spline_data(
@@ -2613,6 +2617,7 @@ fn emit_entity(p: &Plan, out: &mut Vec<Rec>, e: &CadEntity, h: &EntH, space: Spa
                 weights,
                 *closed,
                 *periodic,
+                *ends_match,
             );
             out.push(rec(h.main, ty::SPLINE, s));
         }
@@ -5390,6 +5395,7 @@ mod tests {
                     weights: vec![1.0, 0.7, 0.7, 1.0],
                     closed: false,
                     periodic: false,
+                    ends_match: false,
                 },
             ),
             CadEntity::new(
@@ -5406,6 +5412,7 @@ mod tests {
                     weights: Vec::new(),
                     closed: false,
                     periodic: false,
+                    ends_match: false,
                 },
             ),
             CadEntity::new(
@@ -6504,6 +6511,7 @@ mod tests {
                 &[],
                 closed,
                 periodic,
+                false,
             );
             let mut r = Bits { b: &d.buf, pos: 0 };
             assert_eq!(r.bl(), 1, "control points and knots");
@@ -6517,6 +6525,38 @@ mod tests {
             assert_eq!(r.bd(), 1e-10, "control-point tolerance");
             assert_eq!(r.bl(), 7);
             assert_eq!(r.bl(), 5);
+        }
+    }
+
+    #[test]
+    fn a_closed_spline_with_matching_end_derivatives_is_periodic_only_before_release_2013() {
+        // stored nonperiodic, ends meeting smoothly: release 2013 and later write the stored
+        // flag in both places; earlier releases, which store no flag word, set the bit
+        let knots = [0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0];
+        let points = [
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(0.0, 1.0, 0.0),
+            Point3::new(-1.0, 0.0, 0.0),
+            Point3::new(0.0, 0.0, 0.0),
+        ];
+        for (ver, bit) in [
+            (CadVersion::R2018, false),
+            (CadVersion::R2013, false),
+            (CadVersion::R2010, true),
+        ] {
+            let mut d = BitWriter::default();
+            spline_data(&mut d, ver, 3, &knots, &points, &[], true, false, true);
+            let mut r = Bits { b: &d.buf, pos: 0 };
+            assert_eq!(r.bl(), 1, "control points and knots");
+            if at_least(ver, CadVersion::R2013) {
+                assert_eq!(r.bl(), 0, "flag word: not periodic");
+                assert_eq!(r.bl(), 15, "knot parameterisation");
+            }
+            assert_eq!(r.bl(), 3, "degree");
+            assert!(!r.bit(), "rational");
+            assert!(r.bit(), "closed");
+            assert_eq!(r.bit(), bit, "periodic bit for {ver:?}");
         }
     }
 
