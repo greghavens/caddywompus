@@ -193,6 +193,47 @@ impl Drawing {
     }
 }
 
+/// The order of two dictionary keys, as the CAD engine's dictionaries keep them: UTF-16 code
+/// units compared one by one after lower-casing (`A`–`Z` directly, units above 0x7F by their
+/// Unicode lower case), a key that ends first sorting before a longer one.
+#[must_use]
+pub fn dictionary_key_order(a: &str, b: &str) -> std::cmp::Ordering {
+    fn low(u: u16) -> u32 {
+        match u {
+            0x41..=0x5a => u32::from(u) + 0x20,
+            0x80.. => char::from_u32(u32::from(u))
+                .and_then(|c| {
+                    let mut l = c.to_lowercase();
+                    let first = l.next()?;
+                    l.next().is_none().then_some(first)
+                })
+                .map_or(u32::from(u), u32::from),
+            _ => u32::from(u),
+        }
+    }
+    let (mut a, mut b) = (a.encode_utf16(), b.encode_utf16());
+    loop {
+        match (a.next(), b.next()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(x), Some(y)) => match low(x).cmp(&low(y)) {
+                std::cmp::Ordering::Equal => {}
+                o => return o,
+            },
+        }
+    }
+}
+
+/// The positions of `keys` in the order a dictionary holding them walks its entries (see
+/// [`dictionary_key_order`]); keys that compare equal keep their order.
+#[must_use]
+pub fn dictionary_order<S: AsRef<str>>(keys: &[S]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..keys.len()).collect();
+    order.sort_by(|&i, &j| dictionary_key_order(keys[i].as_ref(), keys[j].as_ref()));
+    order
+}
+
 /// The keys of image definitions in a CAD file's image dictionary, one per file name in
 /// order. A key is the file's name without folder or extension; when an earlier definition
 /// already holds that key (compared without regard to case, as dictionary keys are), the
@@ -208,7 +249,10 @@ pub fn image_dictionary_keys<S: AsRef<str>>(files: &[S]) -> Vec<String> {
             _ => file,
         };
         let stem = if stem.is_empty() { "image" } else { stem };
-        let taken = |n: &str| out.iter().any(|o| o.eq_ignore_ascii_case(n));
+        let taken = |n: &str| {
+            out.iter()
+                .any(|o| dictionary_key_order(o, n) == std::cmp::Ordering::Equal)
+        };
         let mut name = stem.to_string();
         let mut k = 0u32;
         while taken(&name) {
@@ -222,6 +266,20 @@ pub fn image_dictionary_keys<S: AsRef<str>>(files: &[S]) -> Vec<String> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+
+    #[test]
+    fn dictionary_keys_order_without_regard_to_case() {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        assert_eq!(super::dictionary_key_order("LOGO", "logo"), Equal);
+        assert_eq!(super::dictionary_key_order("a", "B"), Less);
+        assert_eq!(super::dictionary_key_order("ab", "a"), Greater);
+        assert_eq!(super::dictionary_key_order("", "a"), Less);
+        assert_eq!(super::dictionary_key_order("\u{c4}x", "\u{e4}x"), Equal);
+        // `_` (0x5f) sorts after the digits and before the lower-case letters
+        assert_eq!(super::dictionary_key_order("logo_1", "logo1"), Greater);
+        assert_eq!(super::dictionary_key_order("logo_1", "logoa"), Less);
+        assert_eq!(super::dictionary_order(&["z", "A", "m", "a"]), [1, 3, 2, 0]);
+    }
 
     #[test]
     fn image_dictionary_keys_take_the_first_free_numbered_suffix() {
