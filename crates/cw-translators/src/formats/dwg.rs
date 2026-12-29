@@ -2382,6 +2382,46 @@ fn entity(
     }
     s
 }
+/// A spline's own data, after the common entity data: defined by control points and
+/// knots, with (from release 2013) its flag word (has fit data 1, frame shown 2, periodic
+/// 4) and knot parameterisation, then its degree, its rational, closed and periodic bits,
+/// its knot and control-point tolerances, and its knots and control points.
+#[allow(clippy::too_many_arguments)]
+fn spline_data(
+    d: &mut BitWriter,
+    ver: CadVersion,
+    degree: u32,
+    knots: &[f64],
+    control_points: &[Point3],
+    weights: &[f64],
+    closed: bool,
+    periodic: bool,
+) {
+    d.bl(1); // control points and knots
+    if at_least(ver, CadVersion::R2013) {
+        d.bl(if periodic { 4 } else { 0 });
+        d.bl(15); // custom knot parameterisation
+    }
+    d.bl(degree as i32);
+    let rational = !weights.is_empty();
+    d.bit(rational);
+    d.bit(closed);
+    d.bit(periodic);
+    d.bd(1e-9); // knot tolerance
+    d.bd(1e-10); // control-point tolerance
+    d.blu(knots.len());
+    d.blu(control_points.len());
+    d.bit(rational);
+    for &k in knots {
+        d.bd(k);
+    }
+    for (i, c) in control_points.iter().enumerate() {
+        d.bd3(p3(*c));
+        if rational {
+            d.bd(weights[i]);
+        }
+    }
+}
 
 fn emit_entity(p: &Plan, out: &mut Vec<Rec>, e: &CadEntity, h: &EntH, space: Space) {
     let (mode, owner) = match space {
@@ -2564,30 +2604,16 @@ fn emit_entity(p: &Plan, out: &mut Vec<Rec>, e: &CadEntity, h: &EntH, space: Spa
             periodic,
         } => {
             let mut s = begin(ty::SPLINE);
-            s.d.bl(1); // control points and knots
-            if at_least(p.ver, CadVersion::R2013) {
-                s.d.bl(if *closed { 4 } else { 0 });
-                s.d.bl(15); // custom knot parameterisation
-            }
-            s.d.bl(*degree as i32);
-            let rational = !weights.is_empty();
-            s.d.bit(rational);
-            s.d.bit(*closed);
-            s.d.bit(*periodic);
-            s.d.bd(1e-10);
-            s.d.bd(1e-10);
-            s.d.blu(knots.len());
-            s.d.blu(control_points.len());
-            s.d.bit(rational);
-            for &k in knots {
-                s.d.bd(k);
-            }
-            for (i, c) in control_points.iter().enumerate() {
-                s.d.bd3(p3(*c));
-                if rational {
-                    s.d.bd(weights[i]);
-                }
-            }
+            spline_data(
+                &mut s.d,
+                p.ver,
+                *degree,
+                knots,
+                control_points,
+                weights,
+                *closed,
+                *periodic,
+            );
             out.push(rec(h.main, ty::SPLINE, s));
         }
         CadKind::LwPolyline {
@@ -6453,6 +6479,45 @@ mod tests {
                 (name, h)
             })
             .collect()
+    }
+
+    #[test]
+    fn a_spline_flags_periodic_from_its_periodicity_not_its_closure() {
+        // a closed square with a corner at its seam is closed and not periodic: its flag
+        // word carries no periodic bit; a closed smooth curve's does
+        let knots = [0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0];
+        let points = [
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(1.0, 1.0, 0.0),
+            Point3::new(0.0, 1.0, 0.0),
+            Point3::new(0.0, 0.0, 0.0),
+        ];
+        for (closed, periodic, word) in [(true, false, 0), (true, true, 4), (false, false, 0)] {
+            let mut d = BitWriter::default();
+            spline_data(
+                &mut d,
+                CadVersion::R2018,
+                1,
+                &knots,
+                &points,
+                &[],
+                closed,
+                periodic,
+            );
+            let mut r = Bits { b: &d.buf, pos: 0 };
+            assert_eq!(r.bl(), 1, "control points and knots");
+            assert_eq!(r.bl(), word, "flag word");
+            assert_eq!(r.bl(), 15, "knot parameterisation");
+            assert_eq!(r.bl(), 1, "degree");
+            assert!(!r.bit(), "rational");
+            assert_eq!(r.bit(), closed);
+            assert_eq!(r.bit(), periodic);
+            assert_eq!(r.bd(), 1e-9, "knot tolerance");
+            assert_eq!(r.bd(), 1e-10, "control-point tolerance");
+            assert_eq!(r.bl(), 7);
+            assert_eq!(r.bl(), 5);
+        }
     }
 
     #[test]
