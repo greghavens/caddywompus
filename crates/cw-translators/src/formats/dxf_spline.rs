@@ -556,8 +556,13 @@ pub(crate) fn read_spline(g: &SplineGroups) -> Option<ReadSpline> {
         if pts.len() < 2 || (pts.len() == 2 && points_equal(pts[0], pts[1])) {
             return None;
         }
-        let (knots, poles) =
-            dxf_fit::spline_through(pts, g.start_tangent, g.end_tangent, g.fit_tolerance)?;
+        let (knots, poles) = dxf_fit::spline_through(
+            pts,
+            g.start_tangent,
+            g.end_tangent,
+            g.fit_tolerance,
+            u32::from(CHORD),
+        )?;
         let curve = Curve {
             degree: 3,
             knots,
