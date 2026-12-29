@@ -1245,7 +1245,7 @@ impl PlaneNurbs {
     }
 }
 
-/// The geometry library's default tolerance for equal points (`AcGeContext::gTol`).
+/// The geometry library's default tolerance for equal points.
 const POINT_TOLERANCE: f64 = 1e-10;
 
 /// A Bernstein polynomial with coefficients `b` at `s` in `[0, 1]` (de Casteljau).
