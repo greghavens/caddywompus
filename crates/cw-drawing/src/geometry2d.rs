@@ -791,6 +791,24 @@ pub struct SplineEntityData {
     pub control_hull: bool,
     /// The knot tolerance.
     pub knot_tolerance: f64,
+    /// The heights of a spline that does not lie in the sheet's plane (`None` when every
+    /// height is zero): the curve is its control points', fit points' and tangents' plane
+    /// parts with these heights added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heights: Option<SplineHeights>,
+}
+
+/// The heights (z, sheet units) of a spline entity off the sheet's plane.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SplineHeights {
+    /// Of the control points, one each.
+    pub control: Vec<f64>,
+    /// Of the fit points, one each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fit: Vec<f64>,
+    /// Of the start and end tangents.
+    #[serde(default)]
+    pub tangents: [f64; 2],
 }
 
 /// A spline's fit data in a plane.
@@ -882,6 +900,25 @@ impl PlaneNurbs {
             }));
         }
         let c = self.curve()?.to_clamped();
+        // the heights clamp as a curve of their own: knot insertion combines every
+        // coordinate alike, so the curve through (height, 0) gives the clamped heights
+        let mut entity = self.entity.clone();
+        if let Some(e) = entity.as_mut()
+            && let Some(h) = e.heights.as_mut()
+        {
+            let height_curve = Self {
+                control_points: h.control.iter().map(|z| Point2::new(*z, 0.0)).collect(),
+                entity: None,
+                ..self.clone()
+            };
+            h.control = height_curve
+                .curve()?
+                .to_clamped()
+                .control_points()
+                .iter()
+                .map(|q| q.x)
+                .collect();
+        }
         Some(std::borrow::Cow::Owned(Self {
             degree: c.degree(),
             knots: c.knots().to_vec(),
@@ -892,7 +929,7 @@ impl PlaneNurbs {
                 Vec::new()
             },
             periodic: false,
-            entity: self.entity.clone(),
+            entity,
         }))
     }
 
@@ -1081,6 +1118,11 @@ impl PlaneNurbs {
                         end_tangent: linear(fit.end_tangent),
                         tolerance: fit.tolerance * scale,
                         parameterization: fit.parameterization,
+                    }),
+                    heights: e.heights.as_ref().map(|h| SplineHeights {
+                        control: h.control.iter().map(|z| z * scale).collect(),
+                        fit: h.fit.iter().map(|z| z * scale).collect(),
+                        tangents: [h.tangents[0] * scale, h.tangents[1] * scale],
                     }),
                     ..(**e).clone()
                 })
