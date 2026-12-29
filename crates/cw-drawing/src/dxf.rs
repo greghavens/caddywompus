@@ -769,7 +769,12 @@ fn polyline(w: &mut Writer, f: &Fixed, layer: &str, s: &Stroke, pts: &[Point2], 
 
 fn write_entity(w: &mut Writer, f: &Fixed, layer: &str, p: &Primitive, o: &DxfOptions) {
     match p {
-        Primitive::Shape { geometry, stroke } => match geometry {
+        Primitive::Shape { geometry, stroke } => match match geometry {
+            // without splines the drawing is flattened: a spline edge that fits a circle,
+            // an arc or a line is written as that shape
+            ViewGeometry::Spline { fit: Some(fit), .. } if !o.splines_as_splines => &**fit,
+            g => g,
+        } {
             ViewGeometry::Line { start, end } => {
                 styled(w, f, "LINE", layer, stroke);
                 w.pair(100, "AcDbLine");
@@ -977,6 +982,7 @@ mod tests {
                                 Point2::new(2.0, 0.0),
                             ],
                             center: None,
+                            fit: None,
                         },
                         stroke,
                     },
@@ -1016,6 +1022,36 @@ mod tests {
         // Group codes and values alternate: an even number of lines.
         assert_eq!(text.lines().count() % 2, 0);
         assert!(text.trim_end().ends_with("EOF"));
+    }
+
+    #[test]
+    fn without_splines_a_fitted_spline_is_written_as_its_fit() {
+        let mut p = pic();
+        let Primitive::Shape { geometry, .. } = &mut p.layers[0].primitives[1] else {
+            panic!()
+        };
+        let ViewGeometry::Spline { fit, .. } = geometry else {
+            panic!()
+        };
+        *fit = Some(Box::new(ViewGeometry::Circle {
+            center: Point2::new(1.0, 0.0),
+            radius: 1.0,
+        }));
+        let flat = write_dxf(&p, &DxfOptions::default());
+        assert!(flat.contains("\nCIRCLE\n"));
+        assert!(!flat.contains("\nSPLINE\n"));
+        // the spline's own points are no longer written as a polyline either: only the
+        // 10 mm line remains apart from the circle and the fill
+        assert!(!flat.contains("\nLWPOLYLINE\n"));
+        let kept = write_dxf(
+            &p,
+            &DxfOptions {
+                splines_as_splines: true,
+                ..DxfOptions::default()
+            },
+        );
+        assert!(kept.contains("\nSPLINE\n"));
+        assert!(!kept.contains("\nCIRCLE\n"));
     }
 
     #[test]
