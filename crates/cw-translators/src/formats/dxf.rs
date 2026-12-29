@@ -1894,7 +1894,7 @@ pub struct DxfPair {
 pub const BINARY_SENTINEL: &[u8; 22] = b"AutoCAD Binary DXF\r\n\x1a\0";
 
 /// Splits a DXF file, text or binary, into its groups as the reference reader reads them,
-/// up to its `EOF` group (see [`super::dxf_groups`]): the encoding comes from the header
+/// up to its `EOF` group (see the `dxf_groups` module): the encoding comes from the header
 /// (the system code page when it names none), and numbers are given back in their shortest
 /// exact text, angles (codes 50–59) in degrees.
 ///
