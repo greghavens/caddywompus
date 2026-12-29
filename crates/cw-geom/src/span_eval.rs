@@ -453,6 +453,26 @@ impl<'a> Evaluator<'a> {
             [hd[0], hd[1], hd[2]]
         }
     }
+
+    /// The curve's homogeneous coordinates (`d` = 0) or their `d`th derivative at `u`, from
+    /// the span's power form: the weighted point and weight for a rational curve, the point
+    /// alone otherwise (the fourth entry then zero).
+    pub fn homogeneous(&mut self, u: f64, d: usize) -> [f64; 4] {
+        let u = self.bring_to_bounds(u);
+        let w = self.interval_param(u);
+        if self.outside(w) {
+            self.set_span(w);
+        }
+        if !self.converted {
+            self.convert(w);
+        }
+        self.horner(u, d)
+    }
+
+    /// Whether the curve carries weights in its homogeneous coordinates.
+    pub fn is_rational(&self) -> bool {
+        self.dims == 4
+    }
 }
 
 /// Where the chord's inner test points lie, as a share of the chord from its nearer end.
