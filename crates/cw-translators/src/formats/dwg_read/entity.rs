@@ -1,9 +1,9 @@
 //! Drawing object data, text and handle streams.
 
+use super::spline::{self, SplineSource, SplineXdata};
 use super::{Bits, CadVersion, DwgDocument, DwgObject};
 use crate::formats::cad::{CadColor, CadKind, LwVertex};
 use crate::formats::dxf::spline_entity;
-use crate::formats::dxf_spline::{SplineGroups, read_spline};
 use cw_math::{Point3, Vector3};
 
 /// The owner of a drawing entity.
@@ -181,90 +181,7 @@ impl Bits<'_> {
             halign,
         })
     }
-    /// A spline's own data (see the writer's `spline_data`): by control points, or by fit
-    /// points, which only the chord parameterization the reader builds is read from.
-    fn spline(&mut self, version: CadVersion) -> Option<CadKind> {
-        let mut scenario = self.long()?;
-        let mut parameterization = 0;
-        if matches!(version, CadVersion::R2013 | CadVersion::R2018) {
-            let flags = self.long()?;
-            parameterization = self.long()?;
-            scenario = if flags & 8 != 0 { 2 } else { 1 };
-        }
-        if scenario == 2 {
-            self.long()?;
-            let fit_tolerance = self.number()?;
-            let start = self.point()?;
-            let end = self.point()?;
-            let count = self.long()?;
-            if count > self.data.len() {
-                return None;
-            }
-            let mut fit_points = Vec::with_capacity(count);
-            for _ in 0..count {
-                let q = self.point()?;
-                fit_points.push([q.x, q.y, q.z]);
-            }
-            if parameterization != 0 {
-                return None;
-            }
-            let groups = SplineGroups {
-                degree: 3,
-                fit_points,
-                start_tangent: [start.x, start.y, start.z],
-                end_tangent: [end.x, end.y, end.z],
-                fit_tolerance,
-                ..SplineGroups::default()
-            };
-            let read = read_spline(&groups)?;
-            return Some(spline_entity(&read.curve, read.fit.as_ref()));
-        }
-        if scenario != 1 {
-            return None;
-        }
-        let degree = self.long()? as u32;
-        self.bits(1)?;
-        let closed = self.bits(1)? != 0;
-        let periodic = self.bits(1)? != 0;
-        let knot_tolerance = self.number()?;
-        self.number()?;
-        let nk = self.long()?;
-        let nc = self.long()?;
-        let weighted = self.bits(1)? != 0;
-        // A periodic curve may be in its compact form: one knot more than control points.
-        let compact = periodic && nc >= 1 && nk == nc + 1;
-        if (!compact && nk != nc.checked_add(degree as usize)?.checked_add(1)?)
-            || nk > self.data.len().saturating_mul(4)
-        {
-            return None;
-        }
-        let mut knots = Vec::new();
-        for _ in 0..nk {
-            knots.push(self.number()?);
-        }
-        let mut control_points = Vec::new();
-        let mut weights = Vec::new();
-        for _ in 0..nc {
-            control_points.push(self.point()?);
-            if weighted {
-                weights.push(self.number()?);
-            }
-        }
-        Some(CadKind::Spline {
-            degree,
-            knots,
-            control_points,
-            weighted_points: Vec::new(),
-            weights,
-            knot_tolerance,
-            closed,
-            periodic,
-            ends_match: false,
-            fit: None,
-        })
-    }
-
-    fn geometry(&mut self, obj: &DwgObject, version: CadVersion) -> Option<CadKind> {
+    fn geometry(&mut self, obj: &DwgObject) -> Option<CadKind> {
         Some(match obj.type_code {
             1 => self.text(obj.first_string()?)?,
             0x11 | 0x12 => {
@@ -320,11 +237,74 @@ impl Bits<'_> {
                 start: self.number()?,
                 end: self.number()?,
             },
-            0x24 => self.spline(version)?,
             0x4d => self.polyline()?,
             _ => return None,
         })
     }
+}
+
+/// The values of a spline record as the reference reader's bit decoding gives them: a long
+/// whose code is 1 or 3 is one byte, 2 is zero; a double whose code is 2 or 3 is zero, 1 is
+/// one, and 0 is the eight bytes as they are, whatever they hold.
+impl SplineSource for Bits<'_> {
+    fn int(&mut self) -> Option<i32> {
+        Some(match self.bits(2)? {
+            0 => self.little(4)? as u32 as i32,
+            2 => 0,
+            _ => self.bits(8)? as i32,
+        })
+    }
+    fn bit(&mut self) -> Option<bool> {
+        Some(self.bits(1)? != 0)
+    }
+    fn real(&mut self) -> Option<f64> {
+        Some(match self.bits(2)? {
+            0 => f64::from_bits(self.little(8)?),
+            1 => 1.0,
+            _ => 0.0,
+        })
+    }
+    fn point(&mut self) -> Option<[f64; 3]> {
+        Some([self.real()?, self.real()?, self.real()?])
+    }
+}
+
+/// One extended-data item, as the short its value starts with where it stores one in
+/// place (a binary chunk's length, a real's or point's first two bytes, an integer's low
+/// half) and `None` for strings, controls and handles; `None` outside when the item's
+/// code is not one the format defines.
+fn xdata_item(d: &mut Bits<'_>) -> Option<Option<i16>> {
+    let code = d.bits(8)?;
+    Some(match code {
+        0 => {
+            let len = d.little(2)? as usize;
+            d.pos = d.pos.checked_add(len.checked_mul(16)?)?;
+            None
+        }
+        2 => {
+            d.bits(8)?;
+            None
+        }
+        3 | 5 => {
+            d.little(8)?;
+            None
+        }
+        4 => {
+            let len = d.bits(8)?;
+            d.pos = d.pos.checked_add(usize::try_from(len).ok()? * 8)?;
+            Some(len as i16)
+        }
+        10..=13 => {
+            let x = d.little(8)?;
+            d.little(8)?;
+            d.little(8)?;
+            Some(x as u16 as i16)
+        }
+        40..=42 => Some(d.little(8)? as u16 as i16),
+        70 => Some(d.little(2)? as u16 as i16),
+        71 => Some(d.little(4)? as u16 as i16),
+        _ => return None,
+    })
 }
 
 fn strings(data: &[u8], end: usize) -> Option<(Bits<'_>, usize)> {
@@ -529,6 +509,48 @@ impl DwgDocument {
         })
     }
 
+    /// The legacy spline settings in an entity's extended data: the items each of the two
+    /// spline applications holds, read as the reference reader takes them (see
+    /// [`SplineXdata`]). Items are read up to the first the format does not define.
+    fn spline_xdata(&self, obj: &DwgObject) -> SplineXdata {
+        let mut out = SplineXdata::default();
+        let Some(mut d) = obj.header(self.version) else {
+            return out;
+        };
+        while let Some(n) = d.short() {
+            if n == 0 {
+                break;
+            }
+            let Some((_, app)) = d.handle() else { break };
+            let end = d.pos + usize::from(n) * 8;
+            let name = self
+                .objects
+                .get(&app)
+                .filter(|o| o.type_code == 0x43)
+                .and_then(DwgObject::first_string);
+            let slot = match name.as_deref() {
+                Some("ACAD_SPLINE_DATA") => &mut out.data,
+                Some("ACAD_SPLINE_DATA2") => &mut out.data2,
+                _ => {
+                    d.pos = end;
+                    continue;
+                }
+            };
+            if slot.is_none() {
+                let mut items = vec![None];
+                while d.pos < end {
+                    match xdata_item(&mut d) {
+                        Some(v) => items.push(v),
+                        None => break,
+                    }
+                }
+                *slot = Some(items);
+            }
+            d.pos = end;
+        }
+        out
+    }
+
     /// Decode geometry, including block references, polyfaces and polylines
     /// with separately stored vertices. Unknown or unreadable records return `None`.
     #[must_use]
@@ -624,7 +646,17 @@ impl DwgDocument {
                 }
                 CadKind::PolyfaceMesh { vertices, faces }
             }
-            _ => d.geometry(obj, self.version)?,
+            0x24 => {
+                let modern = matches!(self.version, CadVersion::R2013 | CadVersion::R2018);
+                let xdata = if modern {
+                    SplineXdata::default()
+                } else {
+                    self.spline_xdata(obj)
+                };
+                let read = spline::read(&mut d, modern, &xdata)?;
+                spline_entity(&read.curve, read.fit.as_ref())
+            }
+            _ => d.geometry(obj)?,
         };
         if d.pos > obj.handle_start {
             return None;
@@ -640,7 +672,8 @@ impl DwgDocument {
 }
 
 impl DwgObject {
-    fn data(&self, version: CadVersion) -> Option<Bits<'_>> {
+    /// The record's data from its extended data on.
+    fn header(&self, version: CadVersion) -> Option<Bits<'_>> {
         let mut d = Bits {
             data: &self.body,
             pos: 0,
@@ -652,6 +685,11 @@ impl DwgObject {
             d.object_type()?;
         }
         d.handle()?;
+        Some(d)
+    }
+
+    fn data(&self, version: CadVersion) -> Option<Bits<'_>> {
+        let mut d = self.header(version)?;
         loop {
             let n = d.short()?;
             if n == 0 {
