@@ -62,8 +62,16 @@ impl Default for DxfOptions {
     }
 }
 
-/// The image files a display list references: each distinct file name once, with the bytes
-/// to write next to the DXF and whether the drawing generated the image.
+/// The name an image's CAD definition gives its file: the full path the image was inserted
+/// from, as the reference saves its image definitions, or the file name for an image with
+/// no recorded path (a generated one, or one kept by an older file).
+#[must_use]
+pub fn image_definition_name<'a>(name: &'a str, source: &'a str) -> &'a str {
+    if source.is_empty() { name } else { source }
+}
+
+/// The image definitions a display list references: each distinct definition name once,
+/// with the image's bytes and whether the drawing generated the image.
 #[must_use]
 pub fn image_files(pic: &SheetPicture) -> Vec<(String, std::sync::Arc<Vec<u8>>, bool)> {
     let mut out: Vec<(String, std::sync::Arc<Vec<u8>>, bool)> = Vec::new();
@@ -71,19 +79,77 @@ pub fn image_files(pic: &SheetPicture) -> Vec<(String, std::sync::Arc<Vec<u8>>, 
         if let Primitive::Image {
             data,
             name,
+            source,
             generated,
             ..
         } = p
             && !name.is_empty()
-            && !out.iter().any(|(n, _, _)| n == name)
         {
-            out.push((name.clone(), data.clone(), *generated));
+            let def = image_definition_name(name, source);
+            if !out.iter().any(|(n, _, _)| n == def) {
+                out.push((def.to_string(), data.clone(), *generated));
+            }
         }
     }
     out
 }
 
-/// Gives every distinct image a file name of its own across the pictures an export writes:
+/// The files an export writes next to the drawing for its images, in the order of the
+/// pictures: an image with a recorded source path has the file found there copied under
+/// its own file name (skipped when it cannot be read, as the reference copies only a
+/// readable source and ignores a failed copy); an image without one has its bytes written
+/// under its name. When two images go to one file name the later one is written, as the
+/// reference's later copy replaces the earlier. Each entry: the file name, its bytes, and
+/// whether the drawing generated the image.
+#[must_use]
+pub fn image_sidecars(pics: &[SheetPicture]) -> Vec<(String, std::sync::Arc<Vec<u8>>, bool)> {
+    let mut out: Vec<(String, std::sync::Arc<Vec<u8>>, bool)> = Vec::new();
+    let mut seen_defs: Vec<String> = Vec::new();
+    for pic in pics {
+        for p in pic.primitives() {
+            let Primitive::Image {
+                data,
+                name,
+                source,
+                generated,
+                ..
+            } = p
+            else {
+                continue;
+            };
+            if name.is_empty() {
+                continue;
+            }
+            let def = image_definition_name(name, source).to_string();
+            if seen_defs.contains(&def) {
+                continue;
+            }
+            seen_defs.push(def);
+            let entry = if source.is_empty() {
+                (name.clone(), data.clone(), *generated)
+            } else {
+                let path = std::path::Path::new(source);
+                let Some(file) = path.file_name() else {
+                    continue;
+                };
+                let Ok(bytes) = std::fs::read(path) else {
+                    continue;
+                };
+                (
+                    file.to_string_lossy().into_owned(),
+                    std::sync::Arc::new(bytes),
+                    false,
+                )
+            };
+            out.retain(|(n, _, _)| n != &entry.0);
+            out.push(entry);
+        }
+    }
+    out
+}
+
+/// Gives every distinct image without a recorded source path a file name of its own across
+/// the pictures an export writes (one with a source path is defined by that path):
 /// an image whose name an earlier image with different contents already holds is renamed
 /// with the first free suffix `_1`, `_2`, … before the extension (names compared without
 /// regard to case); images with the same contents keep sharing one name. A suffixed name
@@ -107,10 +173,14 @@ pub fn unique_image_names(pics: &mut [SheetPicture]) {
     for pic in pics.iter_mut() {
         for layer in &mut pic.layers {
             for p in &mut layer.primitives {
-                let Primitive::Image { name, data, .. } = p else {
+                let Primitive::Image {
+                    name, data, source, ..
+                } = p
+                else {
                     continue;
                 };
-                if name.is_empty() {
+                // an image with a recorded source path is defined by that path
+                if name.is_empty() || !source.is_empty() {
                     continue;
                 }
                 if let Some((_, _, given)) = seen.iter().find(|(n, d, _)| {
@@ -1047,10 +1117,12 @@ fn write_entity(w: &mut Writer, f: &Fixed, layer: &str, p: &Primitive, o: &DxfOp
             u,
             v,
             name,
+            source,
             generated,
             ..
         } => {
-            let Some((_, def, (pw, ph))) = f.image_defs.iter().find(|(n, _, _)| n == name) else {
+            let named = image_definition_name(name, source);
+            let Some((_, def, (pw, ph))) = f.image_defs.iter().find(|(n, _, _)| n == named) else {
                 return;
             };
             let (pw, ph) = (f64::from(*pw), f64::from(*ph));
@@ -1364,6 +1436,7 @@ mod tests {
                 u: cw_math::Vector2::new(20.0, 0.0),
                 v: cw_math::Vector2::new(0.0, 10.0),
                 name: "logo.png".into(),
+                source: String::new(),
                 generated: false,
             });
         }
