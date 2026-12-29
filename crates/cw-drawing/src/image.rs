@@ -193,15 +193,28 @@ impl Drawing {
     }
 }
 
-/// The order of two dictionary keys, as the CAD engine's dictionaries keep them: UTF-16 code
-/// units compared one by one after lower-casing (`A`–`Z` directly, units above 0x7F by their
-/// Unicode lower case), a key that ends first sorting before a longer one.
+/// The order of two dictionary keys, as the CAD engine's dictionaries keep them, in the
+/// code page of the process's locale (see [`system_code_page`]); see
+/// [`dictionary_key_order_in`].
 #[must_use]
 pub fn dictionary_key_order(a: &str, b: &str) -> std::cmp::Ordering {
-    fn low(u: u16) -> u32 {
+    dictionary_key_order_in(system_code_page(), a, b)
+}
+
+/// The order of two dictionary keys, as the CAD engine's dictionaries keep them with the C
+/// runtime's character type set to the Windows code page `code_page` (the engine sets it to
+/// the system locale's default ANSI code page): UTF-16 code units compared one by one after
+/// lower-casing, a key that ends first sorting before a longer one. A unit below 0x80 is
+/// lower-cased as ASCII (`A`–`Z`); a unit from 0x80 to 0xFF is taken as that byte of the code
+/// page and lower-cased by the code page's own table (so its result is a byte of the code
+/// page too); a higher unit by its Unicode lower case.
+#[must_use]
+pub fn dictionary_key_order_in(code_page: u16, a: &str, b: &str) -> std::cmp::Ordering {
+    let low = |u: u16| -> u32 {
         match u {
             0x41..=0x5a => u32::from(u) + 0x20,
-            0x80.. => char::from_u32(u32::from(u))
+            0x80..=0xff => u32::from(code_page_lower(code_page, u as u8)),
+            0x100.. => char::from_u32(u32::from(u))
                 .and_then(|c| {
                     let mut l = c.to_lowercase();
                     let first = l.next()?;
@@ -210,7 +223,7 @@ pub fn dictionary_key_order(a: &str, b: &str) -> std::cmp::Ordering {
                 .map_or(u32::from(u), u32::from),
             _ => u32::from(u),
         }
-    }
+    };
     let (mut a, mut b) = (a.encode_utf16(), b.encode_utf16());
     loop {
         match (a.next(), b.next()) {
@@ -222,6 +235,96 @@ pub fn dictionary_key_order(a: &str, b: &str) -> std::cmp::Ordering {
                 o => return o,
             },
         }
+    }
+}
+
+/// The lower case of byte `b` (0x80 to 0xFF) of Windows code page `code_page`, as the C
+/// runtime's narrow lower-case table holds it: the byte's character lower-cased and written
+/// back as one byte of the same code page; a byte with no character, no lower case, or a
+/// lower case the code page cannot hold as one byte stays as it is. The double-byte code
+/// pages (932, 936, 949, 950) have no cased characters in this range.
+fn code_page_lower(code_page: u16, b: u8) -> u8 {
+    let encoding = match code_page {
+        874 => encoding_rs::WINDOWS_874,
+        1250 => encoding_rs::WINDOWS_1250,
+        1251 => encoding_rs::WINDOWS_1251,
+        1252 => encoding_rs::WINDOWS_1252,
+        1253 => encoding_rs::WINDOWS_1253,
+        1254 => encoding_rs::WINDOWS_1254,
+        1255 => encoding_rs::WINDOWS_1255,
+        1256 => encoding_rs::WINDOWS_1256,
+        1257 => encoding_rs::WINDOWS_1257,
+        1258 => encoding_rs::WINDOWS_1258,
+        _ => return b,
+    };
+    let byte = [b];
+    let (text, bad) = encoding.decode_without_bom_handling(&byte);
+    if bad {
+        return b;
+    }
+    let mut chars = text.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else {
+        return b;
+    };
+    let mut lower = c.to_lowercase();
+    let (Some(l), None) = (lower.next(), lower.next()) else {
+        return b;
+    };
+    if l == c {
+        return b;
+    }
+    let mut buf = [0u8; 4];
+    let (bytes, _, unmappable) = encoding.encode(l.encode_utf8(&mut buf));
+    match (&*bytes, unmappable) {
+        ([one], false) => *one,
+        _ => b,
+    }
+}
+
+/// The Windows default ANSI code page of the process's locale (`LC_ALL`, `LC_CTYPE`, `LANG`),
+/// as Windows gives a system locale of that language and region; 1252 for the C locale or
+/// a locale it does not name.
+#[must_use]
+pub fn system_code_page() -> u16 {
+    static PAGE: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+    *PAGE.get_or_init(|| {
+        let tag = ["LC_ALL", "LC_CTYPE", "LANG"]
+            .iter()
+            .filter_map(|k| std::env::var(k).ok())
+            .find(|v| !v.is_empty())
+            .unwrap_or_default();
+        code_page_of(&tag)
+    })
+}
+
+/// The Windows default ANSI code page of a locale tag such as `ja_JP.UTF-8` or
+/// `sr_RS@latin`: the code page Windows gives a system locale of that language and region.
+#[must_use]
+pub fn code_page_of(tag: &str) -> u16 {
+    let latin = tag.contains("@latin");
+    let tag = tag.split(['.', '@']).next().unwrap_or("").replace('-', "_");
+    let lang = tag.split('_').next().unwrap_or("").to_ascii_lowercase();
+    let region = tag.split('_').nth(1).unwrap_or("").to_ascii_uppercase();
+    match (lang.as_str(), region.as_str()) {
+        ("th", _) => 874,
+        ("ja", _) => 932,
+        ("zh", "TW" | "HK" | "MO") => 950,
+        ("zh", _) => 936,
+        ("ko", _) => 949,
+        ("sr", _) if latin => 1250,
+        ("cs" | "hu" | "pl" | "ro" | "sk" | "sl" | "hr" | "sq" | "bs" | "hsb" | "dsb", _) => 1250,
+        (
+            "ru" | "uk" | "be" | "bg" | "mk" | "sr" | "kk" | "ky" | "tt" | "mn" | "ba" | "sah"
+            | "tg",
+            _,
+        ) => 1251,
+        ("el", _) => 1253,
+        ("tr" | "az" | "uz", _) => 1254,
+        ("he" | "yi", _) => 1255,
+        ("ar" | "fa" | "ur" | "ps" | "sd" | "ug", _) => 1256,
+        ("et" | "lv" | "lt", _) => 1257,
+        ("vi", _) => 1258,
+        _ => 1252,
     }
 }
 
@@ -274,7 +377,40 @@ pub(crate) mod tests {
         assert_eq!(super::dictionary_key_order("a", "B"), Less);
         assert_eq!(super::dictionary_key_order("ab", "a"), Greater);
         assert_eq!(super::dictionary_key_order("", "a"), Less);
-        assert_eq!(super::dictionary_key_order("\u{c4}x", "\u{e4}x"), Equal);
+        assert_eq!(
+            super::dictionary_key_order_in(1252, "\u{c4}x", "\u{e4}x"),
+            Equal
+        );
+        // a unit from 0x80 to 0xFF is lower-cased as a byte of the code page: under 1252
+        // À (0xC0) becomes à (0xE0) and so follows ß (0xDF); under 932 it has no case
+        assert_eq!(
+            super::dictionary_key_order_in(1252, "\u{c0}-Detail", "\u{df}-Detail"),
+            Greater
+        );
+        assert_eq!(
+            super::dictionary_key_order_in(932, "\u{c0}-Detail", "\u{df}-Detail"),
+            Less
+        );
+        // under 1251 the byte 0xC0 is А, lower-cased to а (0xE0)
+        assert_eq!(
+            super::dictionary_key_order_in(1251, "\u{c0}", "\u{e0}"),
+            Equal
+        );
+        // under 1252 the byte 0x8A is Š, lower-cased to š (0x9A)
+        assert_eq!(
+            super::dictionary_key_order_in(1252, "\u{8a}", "\u{9a}"),
+            Equal
+        );
+        // above 0xFF the Unicode lower case
+        assert_eq!(
+            super::dictionary_key_order_in(932, "\u{410}", "\u{430}"),
+            Equal
+        );
+        assert_eq!(super::code_page_of("ja_JP.UTF-8"), 932);
+        assert_eq!(super::code_page_of("zh_TW.UTF-8"), 950);
+        assert_eq!(super::code_page_of("sr_RS@latin"), 1250);
+        assert_eq!(super::code_page_of("sr_RS.UTF-8"), 1251);
+        assert_eq!(super::code_page_of("C"), 1252);
         // `_` (0x5f) sorts after the digits and before the lower-case letters
         assert_eq!(super::dictionary_key_order("logo_1", "logo1"), Greater);
         assert_eq!(super::dictionary_key_order("logo_1", "logoa"), Less);
