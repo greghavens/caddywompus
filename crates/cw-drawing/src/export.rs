@@ -539,8 +539,14 @@ impl Drawing {
                 // is then copied beside it on its own, a failed copy skipped
                 let sidecars = crate::dxf::image_sidecars(std::slice::from_ref(&pic));
                 let mut files = StagedFiles::default();
-                for (name, data, generated) in &sidecars {
-                    if *generated && files.stage(&folder.join(name), data).is_err() {
+                for s in &sidecars {
+                    if let crate::dxf::Sidecar::Write {
+                        name,
+                        data,
+                        generated: true,
+                    } = s
+                        && files.stage(&folder.join(name), data).is_err()
+                    {
                         return Err(failed());
                     }
                 }
