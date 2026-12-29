@@ -572,6 +572,11 @@ impl SampleCache {
         }
         self.kept.as_ref().map_or(&[], |k| &k.samples)
     }
+    /// The kept sampling's samples (none before the first sampling).
+    #[must_use]
+    pub fn kept(&self) -> &[Sample] {
+        self.kept.as_ref().map_or(&[], |k| &k.samples)
+    }
 }
 
 #[cfg(test)]
