@@ -1336,7 +1336,8 @@ fn cut_spline(
     let mut dropped = false;
     for w in cuts.windows(2) {
         let (lo, hi) = (w[0], w[1]);
-        if inside(map.along(at(0.5 * (lo + hi)))) {
+        let middle = n.middle(lo, hi).unwrap_or_else(|| at(0.5 * (lo + hi)));
+        if inside(map.along(middle)) {
             dropped = true;
             continue;
         }
@@ -2067,6 +2068,71 @@ mod tests {
             .map(|q| q.x)
             .fold(f64::INFINITY, f64::min);
         assert!(low >= 1.0 - 1e-6, "{low}");
+    }
+
+    #[test]
+    fn a_part_only_a_few_parameters_long_is_kept_whole() {
+        // domain [2^28, 2^28 + 2^-21]: eight representable steps; the crossings of x = 1
+        // lie exactly one and three steps from the start. The part before the first, from
+        // y = 0 to 12.5 mm, is outside the break and stays.
+        let m = 2f64.powi(28);
+        let step = 2f64.powi(-24);
+        let e = m + 8.0 * step;
+        let n = crate::geometry2d::PlaneNurbs {
+            degree: 2,
+            knots: vec![m, m, m, e, e, e],
+            control_points: vec![
+                Point2::new(4.0, 0.0),
+                Point2::new(-12.0, 50.0),
+                Point2::new(36.0, 100.0),
+            ],
+            weights: Vec::new(),
+            periodic: false,
+        };
+        assert_eq!(n.crossings(0, 1.0), vec![m + step, m + 3.0 * step]);
+        // the middle of the part between them lies inside the break, of the first outside
+        assert!(n.middle(m, m + step).unwrap().x > 1.0);
+        assert!(n.middle(m + step, m + 3.0 * step).unwrap().x < 1.0);
+        let spline = carried(n.clone(), 256);
+        let map = crate::view::BreakMap {
+            windows: vec![(-50.0, 1.0)],
+            gap: 6.0,
+            horizontal: true,
+        };
+        let pieces = apply_breaks(&spline, &map);
+        assert_eq!(pieces.len(), 2, "{pieces:?}");
+        let ends: Vec<(f64, f64)> = pieces
+            .iter()
+            .map(|g| match g {
+                ViewGeometry::Spline { nurbs: Some(c), .. } => {
+                    (c.knots[0], *c.knots.last().unwrap())
+                }
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(ends, [(m, m + step), (m + 3.0 * step, e)]);
+        // crossings one step apart (x - 1 = 32s^2 - 12s + 1, roots 1/8 and 1/4): the part
+        // between them, whose parameter middle rounds onto a crossing, still goes
+        let n = crate::geometry2d::PlaneNurbs {
+            control_points: vec![
+                Point2::new(2.0, 0.0),
+                Point2::new(-4.0, 50.0),
+                Point2::new(22.0, 100.0),
+            ],
+            ..n
+        };
+        assert_eq!(n.crossings(0, 1.0), vec![m + step, m + 2.0 * step]);
+        let pieces = apply_breaks(&carried(n, 256), &map);
+        let ends: Vec<(f64, f64)> = pieces
+            .iter()
+            .map(|g| match g {
+                ViewGeometry::Spline { nurbs: Some(c), .. } => {
+                    (c.knots[0], *c.knots.last().unwrap())
+                }
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(ends, [(m, m + step), (m + 2.0 * step, e)]);
     }
 
     #[test]
