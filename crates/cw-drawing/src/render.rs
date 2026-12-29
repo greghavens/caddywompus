@@ -1319,6 +1319,9 @@ fn cut_spline(
     drawn: usize,
     map: &crate::view::BreakMap,
 ) -> Option<Vec<ViewGeometry>> {
+    // a periodic curve is cut in its ordinary (clamped) form; its parts are not periodic
+    let ordinary = n.ordinary()?;
+    let n = &*ordinary;
     let axis = usize::from(!map.horizontal);
     // every edge's crossings resolved on their own, and no two found at different places
     // (on different edges) sharing one parameter
