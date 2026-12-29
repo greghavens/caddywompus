@@ -65,8 +65,10 @@ impl Scale {
 /// linetype scale: the sheet in model space.
 #[must_use]
 pub fn sheet_database(pic: &SheetPicture, units: DxfUnits, line_type_scale: f64) -> CadDatabase {
+    // the simplified drawing is flattened: a spline edge that fits a circle, an arc or a
+    // line is written as that shape
     let (mut db, mut sheets) =
-        tables_and_entities(std::slice::from_ref(pic), units, line_type_scale);
+        tables_and_entities(std::slice::from_ref(pic), units, line_type_scale, true);
     db.entities = sheets.pop().unwrap_or_default();
     db
 }
@@ -82,7 +84,7 @@ pub fn drawing_database(
     line_type_scale: f64,
 ) -> CadDatabase {
     let k = 1.0 / units.mm_per_unit();
-    let (mut db, sheets) = tables_and_entities(pics, units, line_type_scale);
+    let (mut db, sheets) = tables_and_entities(pics, units, line_type_scale, false);
     db.layouts = pics
         .iter()
         .zip(sheets)
@@ -102,6 +104,7 @@ fn tables_and_entities(
     pics: &[SheetPicture],
     units: DxfUnits,
     line_type_scale: f64,
+    flatten: bool,
 ) -> (CadDatabase, Vec<Vec<CadEntity>>) {
     let k = Scale(1.0 / units.mm_per_unit());
     let inches = units == DxfUnits::Inches;
@@ -196,7 +199,7 @@ fn tables_and_entities(
             for l in &pic.layers {
                 let layer = db.find_layer(&layer_name(&l.name)).unwrap_or(0);
                 for p in &l.primitives {
-                    entities(&mut out, layer, p, &k, &def_names, &db.images);
+                    entities(&mut out, layer, p, &k, &def_names, &db.images, flatten);
                 }
             }
             out
@@ -241,10 +244,15 @@ fn entities(
     k: &Scale,
     def_names: &[String],
     defs: &[CadImageDef],
+    flatten: bool,
 ) {
     let z = Vector3::new(0.0, 0.0, 1.0);
     match p {
         Primitive::Shape { geometry, stroke } => {
+            let geometry = match geometry {
+                ViewGeometry::Spline { fit: Some(fit), .. } if flatten => &**fit,
+                g => g,
+            };
             let kind = match geometry {
                 ViewGeometry::Line { start, end } => CadKind::Line {
                     start: k.p(*start),
@@ -533,6 +541,51 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn only_the_simplified_drawing_writes_a_fitted_spline_as_its_fit() {
+        let mut pic = picture();
+        pic.layers[0].primitives.push(Primitive::Shape {
+            geometry: ViewGeometry::Spline {
+                points: vec![
+                    Point2::new(30.0, 0.0),
+                    Point2::new(31.0, 1.0),
+                    Point2::new(32.0, 0.0),
+                ],
+                center: None,
+                fit: Some(Box::new(ViewGeometry::Circle {
+                    center: Point2::new(31.0, 0.0),
+                    radius: 1.0,
+                })),
+            },
+            stroke: Stroke {
+                width: 0.35,
+                color: color(10, 20, 30),
+                line_type: LineTypes::Hidden2,
+                dash_scale: 2.0,
+            },
+        });
+        let circles = |entities: &[CadEntity]| {
+            entities
+                .iter()
+                .filter(|e| matches!(e.kind, CadKind::Circle { .. }))
+                .count()
+        };
+        let polylines = |entities: &[CadEntity]| {
+            entities
+                .iter()
+                .filter(|e| matches!(e.kind, CadKind::LwPolyline { .. }))
+                .count()
+        };
+        // the simplified drawing is flattened: the spline becomes its circle
+        let simplified = sheet_database(&pic, DxfUnits::Millimeters, 1.0);
+        assert_eq!(circles(&simplified.entities), 1);
+        assert_eq!(polylines(&simplified.entities), 1);
+        // the full drawing keeps the spline (through its points)
+        let full = drawing_database(std::slice::from_ref(&pic), 0, DxfUnits::Millimeters, 1.0);
+        assert_eq!(circles(&full.layouts[0].entities), 0);
+        assert_eq!(polylines(&full.layouts[0].entities), 2);
     }
 
     #[test]
