@@ -597,7 +597,8 @@ impl Writer {
 
     fn pair(&mut self, code: i32, value: impl std::fmt::Display) {
         let value = value.to_string();
-        let _ = write!(self.out, "{code:>3}\n{}\n", escape_text(&value));
+        // AutoCAD's ASCII writer ends every line with a carriage return and a line feed
+        let _ = write!(self.out, "{code:>3}\r\n{}\r\n", escape_text(&value));
     }
 
     fn tolerance(&mut self, code: i32, v: f64) {
@@ -1136,7 +1137,7 @@ pub fn write_dxf(pic: &SheetPicture, options: &DxfOptions) -> String {
     w.pair(0, "ENDSEC");
     w.pair(0, "EOF");
 
-    let seed = format!("  9\n$HANDSEED\n  5\n{:X}\n", w.next_handle);
+    let seed = format!("  9\r\n$HANDSEED\r\n  5\r\n{:X}\r\n", w.next_handle);
     w.out.insert_str(seed_at, &seed);
     w.out
 }
@@ -1470,7 +1471,11 @@ mod tests {
 
     #[test]
     fn writes_sections_and_entities() {
-        let text = write_dxf(&pic(), &DxfOptions::default());
+        let raw = write_dxf(&pic(), &DxfOptions::default());
+        // every line ends with a carriage return and a line feed, as AutoCAD writes them
+        assert!(raw.starts_with("  0\r\nSECTION\r\n  2\r\nHEADER\r\n"));
+        assert!(!raw.replace("\r\n", "").contains('\n'));
+        let text = raw.replace("\r\n", "\n");
         for needle in [
             "AC1027",
             "$HANDSEED",
@@ -1490,7 +1495,8 @@ mod tests {
                 splines_as_splines: true,
                 ..DxfOptions::default()
             },
-        );
+        )
+        .replace("\r\n", "\n");
         assert!(text.contains("\nSPLINE\n"));
         // Group codes and values alternate: an even number of lines.
         assert_eq!(text.lines().count() % 2, 0);
@@ -1510,7 +1516,7 @@ mod tests {
             center: Point2::new(1.0, 0.0),
             radius: 1.0,
         }));
-        let flat = write_dxf(&p, &DxfOptions::default());
+        let flat = write_dxf(&p, &DxfOptions::default()).replace("\r\n", "\n");
         assert!(flat.contains("\nCIRCLE\n"));
         assert!(!flat.contains("\nSPLINE\n"));
         // the spline's own points are no longer written as a polyline either: only the
@@ -1522,7 +1528,8 @@ mod tests {
                 splines_as_splines: true,
                 ..DxfOptions::default()
             },
-        );
+        )
+        .replace("\r\n", "\n");
         assert!(kept.contains("\nSPLINE\n"));
         assert!(!kept.contains("\nCIRCLE\n"));
     }
@@ -1550,7 +1557,8 @@ mod tests {
                     splines_as_splines,
                     ..DxfOptions::default()
                 },
-            );
+            )
+            .replace("\r\n", "\n");
             let at = text.find("\nSPLINE\n").expect("a spline");
             let rest = &text[at + 1..];
             let spline = &rest[..rest.find("\n  0\n").unwrap_or(rest.len())];
@@ -1580,7 +1588,7 @@ mod tests {
             weights: Vec::new(),
             periodic: false,
         }));
-        let text = write_dxf(&p, &DxfOptions::default());
+        let text = write_dxf(&p, &DxfOptions::default()).replace("\r\n", "\n");
         let at = text.find("\nSPLINE\n").expect("a spline");
         let rest = &text[at + 1..];
         let spline = &rest[..rest.find("\n  0\n").unwrap_or(rest.len())];
@@ -1598,7 +1606,8 @@ mod tests {
                 splines_as_splines: true,
                 ..DxfOptions::default()
             },
-        );
+        )
+        .replace("\r\n", "\n");
         let at = text.find("\nSPLINE\n").expect("a spline");
         let rest = &text[at + 1..];
         let spline = &rest[..rest.find("\n  0\n").unwrap_or(rest.len())];
@@ -1623,7 +1632,7 @@ mod tests {
             panic!()
         };
         *nurbs = Some(Box::new(crate::geometry2d::tests::plane_circle()));
-        let text = write_dxf(&p, &DxfOptions::default());
+        let text = write_dxf(&p, &DxfOptions::default()).replace("\r\n", "\n");
         let at = text.find("\nSPLINE\n").expect("a spline");
         let rest = &text[at + 1..];
         let spline = &rest[..rest.find("\n  0\n").unwrap_or(rest.len())];
@@ -1640,14 +1649,15 @@ mod tests {
                 line_type_scale: 2.0,
                 ..DxfOptions::default()
             },
-        );
+        )
+        .replace("\r\n", "\n");
         // The 10 mm line ends at 10 / 25.4 inches; limits are the sheet in inches.
         assert!(text.contains(" 11\n0.393701\n"), "{text}");
         assert!(text.contains("$INSUNITS\n 70\n1\n"));
         assert!(text.contains("$MEASUREMENT\n 70\n0\n"));
         assert!(text.contains("$LTSCALE\n 40\n2.0\n"));
         assert!(text.contains("$LIMMAX\n 10\n16.535433\n 20\n11.692913\n"));
-        let mm = write_dxf(&pic(), &DxfOptions::default());
+        let mm = write_dxf(&pic(), &DxfOptions::default()).replace("\r\n", "\n");
         assert!(mm.contains("$INSUNITS\n 70\n4\n") && mm.contains("$MEASUREMENT\n 70\n1\n"));
         assert!(
             mm.contains("$LUNITS\n 70\n2\n$LUPREC") || mm.contains("$LUNITS\n 70\n2\n  9\n$LUPREC")
@@ -1679,7 +1689,7 @@ mod tests {
         let files = image_files(&p);
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].0, "logo.png");
-        let text = write_dxf(&p, &DxfOptions::default());
+        let text = write_dxf(&p, &DxfOptions::default()).replace("\r\n", "\n");
         assert_eq!(text.matches("  0\nIMAGE\n").count(), 2);
         assert_eq!(text.matches("  0\nIMAGEDEF\n").count(), 1);
         assert_eq!(text.matches("  0\nIMAGEDEF_REACTOR\n").count(), 2);
@@ -1697,7 +1707,7 @@ mod tests {
             name: "Hidden Narrow".into(),
             primitives: Vec::new(),
         });
-        let text = write_dxf(&p, &DxfOptions::default());
+        let text = write_dxf(&p, &DxfOptions::default()).replace("\r\n", "\n");
         // The drawn hidden stroke styles the Visible layer of this picture.
         assert!(text.contains("  2\nVisible\n 70\n0\n 62\n7\n420\n0\n  6\nHIDDEN2\n370\n35\n"));
         assert!(text.contains("  2\nHidden Narrow\n 70\n0\n 62\n7\n  6\nHIDDEN2\n370\n25\n"));
