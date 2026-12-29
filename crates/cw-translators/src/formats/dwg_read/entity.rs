@@ -374,7 +374,8 @@ pub(super) fn class_names(section: &[u8]) -> Option<std::collections::BTreeMap<u
 }
 
 impl DwgObject {
-    fn first_string(&self) -> Option<String> {
+    /// The record's first string (a symbol table record's name).
+    pub(crate) fn first_string(&self) -> Option<String> {
         let (mut b, at) = strings(&self.body, self.handle_start)?;
         string(&mut b, at)
     }
@@ -654,7 +655,7 @@ impl DwgDocument {
                     self.spline_xdata(obj)
                 };
                 let read = spline::read(&mut d, modern, &xdata)?;
-                spline_entity(&read.curve, read.fit.as_ref())
+                spline_entity(&read.curve, read.fit.as_ref(), read.hull)
             }
             _ => d.geometry(obj)?,
         };
