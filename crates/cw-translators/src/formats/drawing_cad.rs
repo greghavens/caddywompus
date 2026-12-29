@@ -1008,7 +1008,9 @@ mod tests {
             d.execute_export(Some(&cw_drawing::export::DrawingExportOptions::Dxf(x)))
                 .unwrap()
         );
-        let text = std::fs::read_to_string(dir.join("out/first.dxf")).unwrap();
+        let text = std::fs::read_to_string(dir.join("out/first.dxf"))
+            .unwrap()
+            .replace("\r\n", "\n");
         assert!(text.contains(&format!("\n{}\n", a.to_str().unwrap())));
         assert_eq!(std::fs::read(dir.join("out/logo.png")).unwrap(), white);
         std::fs::write(dir.join("out/logo.png"), &black).unwrap();
@@ -1039,7 +1041,7 @@ mod tests {
             )))
             .unwrap()
         );
-        let text = std::fs::read_to_string(&dxf).unwrap();
+        let text = std::fs::read_to_string(&dxf).unwrap().replace("\r\n", "\n");
         assert!(text.contains(&format!("\n{}\n", a.to_str().unwrap())));
         assert!(text.contains(&format!("\n{}\n", b.to_str().unwrap())));
         assert_eq!(std::fs::read(dir.join("out/logo.png")).unwrap(), black);
@@ -1358,7 +1360,9 @@ mod tests {
             );
             if format.is_none() {
                 // the image dictionary lists a before z
-                let text = std::fs::read_to_string(&file).unwrap();
+                let text = std::fs::read_to_string(&file)
+                    .unwrap()
+                    .replace("\r\n", "\n");
                 let a = text.find("\n  3\na\n").expect("key a");
                 let z = text.find("\n  3\nz\n").expect("key z");
                 assert!(a < z);
@@ -1594,7 +1598,9 @@ mod tests {
             d.execute_export(Some(&cw_drawing::export::DrawingExportOptions::Dxf(x)))
                 .unwrap()
         );
-        let text = std::fs::read_to_string(out.join("sheet.dxf")).unwrap();
+        let text = std::fs::read_to_string(out.join("sheet.dxf"))
+            .unwrap()
+            .replace("\r\n", "\n");
         assert!(text.contains("assets^J2026^ x"), "the path is escaped");
         let pairs = crate::formats::dxf::parse_pairs(text.as_bytes()).unwrap();
         let at = pairs
