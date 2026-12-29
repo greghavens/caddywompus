@@ -836,6 +836,12 @@ impl PlaneNurbs {
         if !self.periodic {
             return Some(std::borrow::Cow::Borrowed(self));
         }
+        if !self.is_compact() {
+            return Some(std::borrow::Cow::Owned(Self {
+                periodic: false,
+                ..self.clone()
+            }));
+        }
         let c = self.curve()?.to_clamped();
         Some(std::borrow::Cow::Owned(Self {
             degree: c.degree(),
@@ -969,11 +975,23 @@ impl PlaneNurbs {
         Some(Point2::new(q[0], q[1]))
     }
 
+    /// Whether a periodic curve holds its compact definition (one more knot than control
+    /// points). A periodic curve saved by an earlier build holds the ordinary layout instead
+    /// (`degree + 1` more knots than control points): it is read as that ordinary curve,
+    /// keeping its periodic flag for the writers.
+    #[must_use]
+    pub fn is_compact(&self) -> bool {
+        self.knots.len() != self.control_points.len() + self.degree + 1
+    }
+
     /// As a NURBS curve (`None` when its data is inconsistent): a periodic curve rebuilt
     /// from its compact definition, its first control point repeated at the end as the
     /// curve library's periodic layout has it.
     #[must_use]
     pub fn curve(&self) -> Option<cw_geom::NurbsCurve2> {
+        if self.periodic && !self.is_compact() {
+            return self.ordinary()?.curve();
+        }
         let (mut points, mut weights) = (self.control_points.clone(), self.weights.clone());
         if self.periodic {
             points.push(*points.first()?);
@@ -1405,6 +1423,24 @@ fn closest_parameter(c: &cw_geom::NurbsCurve2, p: Point2) -> Option<f64> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A periodic curve saved by an earlier build in the ordinary layout (`degree + 1`
+    /// more knots than points) still rebuilds into its curve and cuts exactly at a break.
+    #[test]
+    fn a_periodic_curve_saved_in_the_ordinary_layout_still_cuts() {
+        let mut legacy = plane_circle();
+        legacy.periodic = true;
+        assert!(!legacy.is_compact());
+        let c = legacy.curve().expect("the saved curve rebuilds");
+        let plain = plane_circle().curve().unwrap();
+        for t in [0.0, 0.7, 1.9, 3.3, 4.0] {
+            assert_eq!(c.eval_at(t, 0)[0], plain.eval_at(t, 0)[0]);
+        }
+        let part = legacy.piece(0.5, 1.5).expect("the saved curve cuts");
+        assert_eq!(part.knots.first().copied(), Some(0.5));
+        assert_eq!(part.knots.last().copied(), Some(1.5));
+        assert!(legacy.ordinary().is_some_and(|o| !o.periodic));
+    }
 
     /// A periodic plane curve is held by its compact definition, as the CAD geometry
     /// library stores one (the five knots, the four stored points before the repeated last
