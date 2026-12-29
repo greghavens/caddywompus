@@ -783,6 +783,10 @@ impl<'a> Evaluator<'a> {
         if self.curve.periodic {
             let (lo, hi) = (self.start_param(), self.end_param());
             let period = hi - lo;
+            // the domain must have length for the period to bring anything within it
+            if period.is_nan() || period <= 0.0 || !u.is_finite() {
+                return u;
+            }
             while hi.abs() * 5.0 * f64::EPSILON + hi < u {
                 u -= period;
             }
