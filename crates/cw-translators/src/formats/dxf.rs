@@ -11,6 +11,7 @@
 
 use std::fmt::Write as _;
 
+use cw_drawing::dxf::DEGREES_PER_RADIAN;
 use cw_math::{Point3, Vector3};
 
 use super::cad::{
@@ -916,7 +917,7 @@ fn entity(o: &mut Out, db: &CadDatabase, e: &CadEntity, h: u64, owner: u64, defs
             o.real(40, *height);
             o.pair(1, text);
             if *rotation != 0.0 {
-                o.real(50, rotation.to_degrees());
+                o.real(50, rotation * DEGREES_PER_RADIAN);
             }
             o.pair(7, "Standard");
             if *halign != 0 {
@@ -991,8 +992,8 @@ fn entity(o: &mut Out, db: &CadDatabase, e: &CadEntity, h: u64, owner: u64, defs
             o.real(40, *radius);
             o.normal(*normal);
             o.pair(100, "AcDbArc");
-            o.real(50, start_angle.to_degrees());
-            o.real(51, end_angle.to_degrees());
+            o.real(50, start_angle * DEGREES_PER_RADIAN);
+            o.real(51, end_angle * DEGREES_PER_RADIAN);
         }
         CadKind::Ellipse {
             center,
@@ -1140,7 +1141,7 @@ fn entity(o: &mut Out, db: &CadDatabase, e: &CadEntity, h: u64, owner: u64, defs
             o.real(41, scale[0]);
             o.real(42, scale[1]);
             o.real(43, scale[2]);
-            o.real(50, rotation.to_degrees());
+            o.real(50, rotation * DEGREES_PER_RADIAN);
             o.normal(*normal);
         }
     }
@@ -1892,179 +1893,18 @@ pub struct DxfPair {
 /// The sentinel a binary DXF file starts with.
 pub const BINARY_SENTINEL: &[u8; 22] = b"AutoCAD Binary DXF\r\n\x1a\0";
 
-/// Splits a DXF file, text or binary, into its groups.
-///
-/// Text: line ends may be LF or CRLF; a UTF-8 byte-order mark is skipped; a file of an odd
-/// number of lines loses its dangling last line. Text that is not UTF-8 is read as Latin-1
-/// (the code page of older files).
-///
-/// Binary: group codes are two bytes little-endian (one byte, with 255 escaping a two-byte
-/// extended-data code, in files of release 12 and older, told by `$ACADVER`); values are
-/// read by code range: 16-bit integers (60–79, 170–179, 270–289, 370–389, 400–409,
-/// 1060–1070), 32-bit (90–99, 420–459, 1071), 64-bit (160–169), doubles (10–59, 110–149,
-/// 210–239, 460–469, 1010–1059), one-byte booleans (290–299), length-prefixed binary
-/// chunks (310–319, 1004, given back as hexadecimal) and zero-terminated strings (all
-/// others). Numbers are given back in their shortest exact text.
+/// Splits a DXF file, text or binary, into its groups as the reference reader reads them,
+/// up to its `EOF` group (see [`super::dxf_groups`]): the encoding comes from the header
+/// (the system code page when it names none), and numbers are given back in their shortest
+/// exact text, angles (codes 50–59) in degrees.
 ///
 /// # Errors
-/// A group code that is not an integer, or a binary file cut short.
+/// Whatever the reader fails on: an unknown release, an unreadable group or value, a group
+/// code it has no type for, or a file that ends before its `EOF` group.
 pub fn parse_pairs(bytes: &[u8]) -> crate::error::Result<Vec<DxfPair>> {
-    if let Some(body) = bytes.strip_prefix(BINARY_SENTINEL.as_slice()) {
-        return parse_binary_pairs(bytes, body);
-    }
-    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-    let text: std::borrow::Cow<str> = match std::str::from_utf8(bytes) {
-        Ok(s) => s.into(),
-        Err(_) => bytes
-            .iter()
-            .map(|&b| char::from(b))
-            .collect::<String>()
-            .into(),
-    };
-    let mut lines = text.lines();
-    let mut out = Vec::new();
-    let mut line_no = 0usize;
-    while let Some(code) = lines.next() {
-        line_no += 1;
-        let Some(value) = lines.next() else { break };
-        let code = code.trim();
-        let code: i32 = code.parse().map_err(|_| {
-            crate::error::TranslatorError::parse(format!(
-                "DXF line {line_no}: group code expected, found {code:?}"
-            ))
-        })?;
-        line_no += 1;
-        let value = value.trim_end_matches('\r');
-        // AutoCAD's ASCII reader reads a comment's text and goes on to the next group, so
-        // a comment never reaches what reads the pairs
-        if code == 999 {
-            continue;
-        }
-        let value = if cw_drawing::dxf::is_text_group(code) {
-            let text = cw_drawing::dxf::unescape_text(value).ok_or_else(|| {
-                crate::error::TranslatorError::parse(format!(
-                    "DXF line {line_no}: a string ends in a lone `^`"
-                ))
-            })?;
-            cw_drawing::dxf::convert_from_mif_cif(&text).into_owned()
-        } else if group_is_read(code) {
-            value.trim().to_owned()
-        } else {
-            return Err(crate::error::TranslatorError::parse(format!(
-                "DXF line {}: group code {code} is not one the reader reads",
-                line_no - 1
-            )));
-        };
-        out.push(DxfPair { code, value });
-    }
-    Ok(out)
-}
-
-/// Whether AutoCAD's DXF reader reads a group of this code: its dispatch on `code / 10`
-/// takes strings, reals, 16-, 32- and 64-bit integers and booleans in these decades and
-/// fails on any other code.
-fn group_is_read(code: i32) -> bool {
-    cw_drawing::dxf::is_text_group(code)
-        || matches!(
-            code / 10,
-            1..=7 | 9 | 11..=14 | 16 | 17 | 21..=23 | 27..=29 | 37 | 38 | 40 | 42 | 44 | 45
-                | 46 | 101..=104 | 107
-        ) && code >= 0
-}
-
-fn parse_binary_pairs(whole: &[u8], body: &[u8]) -> crate::error::Result<Vec<DxfPair>> {
-    let short = || crate::error::TranslatorError::parse("binary DXF cut short");
-    // The release decides the group code width.
-    let head = &whole[..whole.len().min(1024)];
-    let version = head
-        .windows(8)
-        .position(|w| w == b"$ACADVER")
-        .and_then(|i| {
-            // Past the name, its terminating zero and the value's group code: one byte
-            // (release 12) or two.
-            let mut k = i + 10;
-            if head.get(k) != Some(&b'A') {
-                k += 1;
-            }
-            head.get(k..k + 6)
-        })
-        .map(|v| String::from_utf8_lossy(v).into_owned())
-        .unwrap_or_else(|| "AC1009".into());
-    let r12 = version.as_str() <= "AC1009";
-    let utf8 = version.as_str() >= "AC1021";
-    let mut out = Vec::new();
-    let mut i = 0;
-    let take = |i: &mut usize, n: usize| -> crate::error::Result<&[u8]> {
-        let v = body.get(*i..*i + n).ok_or_else(short)?;
-        *i += n;
-        Ok(v)
-    };
-    while i < body.len() {
-        let code = if r12 {
-            let c = take(&mut i, 1)?[0];
-            if c == 255 {
-                let b = take(&mut i, 2)?;
-                i32::from(u16::from_le_bytes([b[0], b[1]]))
-            } else {
-                i32::from(c)
-            }
-        } else {
-            let b = take(&mut i, 2)?;
-            i32::from(u16::from_le_bytes([b[0], b[1]]))
-        };
-        // a comment group is not one the binary form allows: the reader fails on it
-        if code == 999 {
-            return Err(crate::error::TranslatorError::parse(
-                "binary DXF holds a comment group",
-            ));
-        }
-        // The type follows the reader's dispatch on `code / 10`; a code outside it fails
-        // the read.
-        let value = if (310..=319).contains(&code) || code == 1004 {
-            let n = take(&mut i, 1)?[0] as usize;
-            take(&mut i, n)?
-                .iter()
-                .map(|b| format!("{b:02X}"))
-                .collect()
-        } else if cw_drawing::dxf::is_text_group(code) {
-            let end = body[i..].iter().position(|&b| b == 0).ok_or_else(short)?;
-            let raw = take(&mut i, end)?;
-            i += 1;
-            let text = match std::str::from_utf8(raw) {
-                Ok(s) if utf8 || raw.is_ascii() => s.to_owned(),
-                _ => raw.iter().map(|&b| char::from(b)).collect(),
-            };
-            cw_drawing::dxf::convert_from_mif_cif(&text).into_owned()
-        } else {
-            match code / 10 {
-                6 | 7 | 17 | 27 | 28 | 37 | 38 | 40 | 107 if code != 1071 => {
-                    let b = take(&mut i, 2)?;
-                    i16::from_le_bytes([b[0], b[1]]).to_string()
-                }
-                9 | 42 | 44 | 45 | 107 => {
-                    let b = take(&mut i, 4)?;
-                    i32::from_le_bytes([b[0], b[1], b[2], b[3]]).to_string()
-                }
-                16 => {
-                    let b = take(&mut i, 8)?;
-                    i64::from_le_bytes(b.try_into().map_err(|_| short())?).to_string()
-                }
-                1..=5 | 11..=14 | 21..=23 | 46 | 101..=104 => {
-                    let b = take(&mut i, 8)?;
-                    let v = f64::from_le_bytes(b.try_into().map_err(|_| short())?);
-                    format!("{v:?}")
-                }
-                29 => take(&mut i, 1)?[0].to_string(),
-                _ => {
-                    return Err(crate::error::TranslatorError::parse(format!(
-                        "binary DXF holds group code {code}, which no reader reads"
-                    )));
-                }
-            }
-        };
-        out.push(DxfPair { code, value });
-    }
-    Ok(out)
+    super::dxf_groups::read_groups(bytes, cw_drawing::image::system_code_page())
+        .map(|(_, pairs)| pairs)
+        .map_err(crate::error::TranslatorError::parse)
 }
 
 /// What a DXF read gives besides the database: entity kinds that were met but not taken,
@@ -2202,6 +2042,12 @@ pub(crate) fn objects_of(body: &[DxfPair]) -> Vec<(&str, &[DxfPair])> {
         }
     }
     out
+}
+
+/// An angle group (codes 50–59) in radians: the reader turns the degrees it reads into
+/// radians by dividing by 57.29577951308232 as it reads them.
+pub(crate) fn angle(groups: &[DxfPair], code: i32) -> Option<f64> {
+    num(groups, code).map(|d| d / DEGREES_PER_RADIAN)
 }
 
 pub(crate) fn num(groups: &[DxfPair], code: i32) -> Option<f64> {
@@ -2397,8 +2243,8 @@ fn read_kind(kind: &str, g: &[DxfPair], vertices: &[&[DxfPair]], cx: &ReadCx) ->
         "ARC" => CadKind::Arc {
             center: point(g, 10),
             radius: num(g, 40)?,
-            start_angle: num(g, 50)?.to_radians(),
-            end_angle: num(g, 51)?.to_radians(),
+            start_angle: angle(g, 50)?,
+            end_angle: angle(g, 51)?,
             normal: extrusion(g),
         },
         "ELLIPSE" => CadKind::Ellipse {
@@ -2573,7 +2419,7 @@ fn read_kind(kind: &str, g: &[DxfPair], vertices: &[&[DxfPair]], cx: &ReadCx) ->
                     num(g, 42).unwrap_or(1.0),
                     num(g, 43).unwrap_or(1.0),
                 ],
-                rotation: num(g, 50).unwrap_or(0.0).to_radians(),
+                rotation: angle(g, 50).unwrap_or(0.0),
                 normal: extrusion(g),
             }
         }
@@ -2761,12 +2607,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn pairs_tolerate_crlf_and_latin1() {
-        let p = parse_pairs(b"  0\r\nSECTION\r\n  2\r\nHEADER\r\n  1\r\ncaf\xe9\r\n").unwrap();
-        assert_eq!(p.len(), 3);
+    fn pairs_tolerate_crlf_and_a_declared_code_page() {
+        let p = parse_pairs(
+            b"  0\r\nSECTION\r\n  2\r\nHEADER\r\n  9\r\n$DWGCODEPAGE\r\n  3\r\nANSI_1252\r\n\
+              1\r\ncaf\xe9\r\n  0\r\nENDSEC\r\n  0\r\nEOF\r\n",
+        )
+        .unwrap();
+        assert_eq!(p.len(), 7);
         assert_eq!(p[0].code, 0);
         assert_eq!(p[1].value, "HEADER");
-        assert_eq!(p[2].value, "caf\u{e9}");
+        assert_eq!(p[4].value, "caf\u{e9}");
+        // Without its end of file group, or its header's end, the reader fails.
+        assert!(parse_pairs(b"  0\r\nSECTION\r\n  2\r\nHEADER\r\n  1\r\ncaf\xe9\r\n").is_err());
         assert!(parse_pairs(b"x\ny\n").is_err());
         assert!(read_dxf(b"  0\nEOF\n").is_err());
         // A binary file with no sections is not a drawing; one cut short is malformed.
@@ -2911,9 +2763,6 @@ pub(crate) mod tests {
             assert!(parse_pairs(as_text.as_bytes()).is_err(), "{code}");
             assert!(read_dxf(&with_code(code)).is_err(), "{code}");
         }
-        // The reader's decades: extended-data reals end at 1049, 1070-1079 are integers.
-        assert!(group_is_read(1049) && !group_is_read(1050) && !group_is_read(1059));
-        assert!(group_is_read(1070) && group_is_read(1071) && !group_is_read(1069));
         // The same file without the unread group reads, text or binary.
         let fine: Vec<DxfPair> = pairs.into_iter().filter(|p| p.code != 1065).collect();
         let fine_text: String = fine
@@ -3146,8 +2995,9 @@ pub(crate) mod tests {
             assert_eq!(a.invisible, b.invisible);
             assert_close(&format!("{:?}", a.kind), &format!("{:?}", b.kind));
         }
-        // Written again, the read database gives the same text.
-        assert_eq!(write_dxf(&back, CadVersion::R2018), text);
+        // Written again, the read database gives the same text but in the last digits of
+        // its angles, which go through degrees and back.
+        assert_close(&write_dxf(&back, CadVersion::R2018), &text);
     }
 
     /// Two debug forms that agree in everything but the last digits of their numbers
