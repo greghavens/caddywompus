@@ -1349,6 +1349,7 @@ fn projected_nurbs(
             Vec::new()
         },
         periodic: false,
+        entity: None,
     };
     n.is_finite().then_some(n)
 }
