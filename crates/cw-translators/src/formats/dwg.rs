@@ -6256,6 +6256,109 @@ mod tests {
         }
     }
 
+    /// A sheet spline off the sheet's plane keeps its heights through opening the drawing
+    /// and exporting it to DWG again: the control points, fit points and tangents come back
+    /// with the heights the file gave them.
+    #[test]
+    fn a_sheet_spline_keeps_its_heights_through_export() {
+        use crate::formats::cad::SplineFit;
+        use crate::formats::drawing_cad::drawing_database;
+        use crate::formats::drawing_read::read_drawing_archive;
+        use cw_drawing::{dxf::DxfUnits, sketch::SketchEntity};
+        let p = Point3::new;
+        let open = |db: &CadDatabase| {
+            let file = write_dwg(db, CadVersion::R2018).unwrap();
+            let mut zip = cw_zip::ArchiveBuilder::new();
+            zip.add_file("Document1.dwg", &file).unwrap();
+            let bytes = zip.to_vec(cw_zip::WriterOptions::default()).unwrap();
+            read_drawing_archive(&bytes).unwrap().drawing
+        };
+        let spline = |db: &CadDatabase| {
+            let file = write_dwg(db, CadVersion::R2018).unwrap();
+            let doc = crate::formats::dwg_read::read_dwg(&file).unwrap();
+            doc.objects
+                .keys()
+                .filter_map(|&h| doc.entity(h))
+                .find_map(|e| match e.kind {
+                    k @ CadKind::Spline { .. } => Some(k),
+                    _ => None,
+                })
+                .expect("a spline")
+        };
+        let control = vec![
+            p(10.0, 10.0, 0.0),
+            p(40.0, 60.0, 5.0),
+            p(80.0, 20.0, -7.5),
+            p(120.0, 70.0, 12.0),
+            p(150.0, 30.0, 0.0),
+        ];
+        let fit = SplineFit {
+            points: vec![
+                p(10.0, 10.0, 0.0),
+                p(50.0, 40.0, 3.0),
+                p(90.0, 15.0, -2.0),
+                p(150.0, 30.0, 0.0),
+            ],
+            start_tangent: Vector3::new(1.0, 2.0, 0.5),
+            end_tangent: Vector3::new(0.0, 1.0, -0.25),
+            tolerance: 0.0,
+            parameterization: 15,
+        };
+        let cubic = CadKind::Spline {
+            degree: 3,
+            knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0, 2.0],
+            control_points: control.clone(),
+            weighted_points: Vec::new(),
+            weights: Vec::new(),
+            rational: false,
+            knot_tolerance: 2e-9,
+            closed: false,
+            periodic: false,
+            ends_match: false,
+            fit: Some(fit),
+            control_hull: false,
+        };
+        let mut db = layouts_sample();
+        db.measurement = 1;
+        db.layouts[0].entities = vec![CadEntity::new(0, cubic)];
+        let first = spline(&db);
+        let d = open(&db);
+        let first_sheet = d.sheet_item(0).unwrap();
+        let sketches = d.sketches(first_sheet).unwrap();
+        let [SketchEntity::Spline { nurbs }] = sketches[0].entities() else {
+            panic!("{:?}", sketches[0].entities());
+        };
+        let heights = nurbs.entity.as_ref().and_then(|e| e.heights.clone());
+        let heights = heights.expect("the spline keeps its heights");
+        assert_eq!(heights.control, vec![0.0, 5.0, -7.5, 12.0, 0.0]);
+        let pic = d.render_sheet(first_sheet).unwrap();
+        let mut out = drawing_database(&[pic], 0, DxfUnits::Millimeters, 1.0);
+        out.measurement = 1;
+        // exported again, the spline is the one the first file held, heights included
+        assert_eq!(spline(&out), first);
+        let CadKind::Spline { control_points, .. } = spline(&out) else {
+            unreachable!()
+        };
+        assert_eq!(control_points, control);
+        // chord-parameterized, the spline goes out in the fit layout: its fit points and
+        // tangents read back with their heights
+        let CadKind::Spline { fit: Some(f), .. } = &mut db.layouts[0].entities[0].kind else {
+            unreachable!()
+        };
+        f.parameterization = 0;
+        let expected = f.clone();
+        let d = open(&db);
+        let pic = d.render_sheet(d.sheet_item(0).unwrap()).unwrap();
+        let mut out = drawing_database(&[pic], 0, DxfUnits::Millimeters, 1.0);
+        out.measurement = 1;
+        let CadKind::Spline { fit: Some(f), .. } = spline(&out) else {
+            panic!("fit data")
+        };
+        assert_eq!(f.points, expected.points);
+        assert_eq!(f.start_tangent, expected.start_tangent);
+        assert_eq!(f.end_tangent, expected.end_tangent);
+    }
+
     #[test]
     fn dwg_layouts_read_back_for_every_release() {
         let db = layouts_sample();
