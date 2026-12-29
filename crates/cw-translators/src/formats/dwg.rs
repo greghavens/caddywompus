@@ -274,6 +274,7 @@ fn check_entity(db: &CadDatabase, e: &CadEntity) -> Result<()> {
             control_points,
             weights,
             periodic,
+            rational,
             ..
         } => {
             let n = control_points.len();
@@ -287,7 +288,8 @@ fn check_entity(db: &CadDatabase, e: &CadEntity) -> Result<()> {
                     knots.len()
                 )));
             }
-            if !weights.is_empty() && weights.len() != n {
+            // A rational curve is written with one weight after each control point.
+            if (*rational || !weights.is_empty()) && weights.len() != n {
                 return Err(TranslatorError::invalid(format!(
                     "DWG: a spline has {n} control points and {} weights",
                     weights.len()
@@ -7246,6 +7248,46 @@ mod tests {
     fn decreasing_knots_are_refused() {
         for ver in [CadVersion::R2018, CadVersion::R2010] {
             assert_eq!(spline_read_back(&backwards_cubic(), ver), [], "{ver:?}");
+        }
+    }
+
+    /// A curve marked rational must carry one weight per control point, as the curve
+    /// constructor demands; one with none is refused rather than written.
+    #[test]
+    fn a_rational_spline_without_weights_is_refused() {
+        let p = Point3::new;
+        let mut kind = CadKind::Spline {
+            degree: 3,
+            knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            control_points: vec![
+                p(0.0, 0.0, 0.0),
+                p(1.0, 0.0, 0.0),
+                p(1.0, 1.0, 0.0),
+                p(0.0, 1.0, 0.0),
+            ],
+            weighted_points: Vec::new(),
+            weights: Vec::new(),
+            rational: true,
+            knot_tolerance: 1e-9,
+            closed: false,
+            periodic: false,
+            ends_match: false,
+            fit: None,
+            control_hull: false,
+        };
+        let write = |kind: &CadKind, ver| {
+            let mut db = CadDatabase::new();
+            db.entities.push(CadEntity::new(0, kind.clone()));
+            write_dwg(&db, ver)
+        };
+        for ver in [CadVersion::R2018, CadVersion::R2010] {
+            assert!(write(&kind, ver).is_err(), "{ver:?}");
+        }
+        if let CadKind::Spline { weights, .. } = &mut kind {
+            *weights = vec![1.0, 2.0, 2.0, 1.0];
+        }
+        for ver in [CadVersion::R2018, CadVersion::R2010] {
+            assert!(write(&kind, ver).is_ok(), "{ver:?}");
         }
     }
 
