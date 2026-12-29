@@ -54,6 +54,25 @@ fn quantity(study: &StudyRecord, c: &StudyComponent, src: &NestSource) -> Result
         .checked_mul(jobs.max(1))
         .ok_or_else(|| "nesting quantity overflow".into())
 }
+/// The segments a source is cut along: its profile, or else its outline's edges (a closing
+/// point equal to the first dropped).
+fn profile(source: &NestSource) -> Vec<NestSegment> {
+    if !source.segments.is_empty() {
+        return source.segments.clone();
+    }
+    let mut points = source.outline.as_slice();
+    if points.len() > 1 && points.first() == points.last() {
+        points = &points[..points.len() - 1];
+    }
+    let n = points.len();
+    (0..n)
+        .map(|i| NestSegment::Line {
+            start: points[i],
+            end: points[(i + 1) % n],
+        })
+        .collect()
+}
+
 fn rectangle(source: &NestSource, quantity: i32) -> Result<RectPart, String> {
     let mut bbox = [
         f32::NEG_INFINITY,
@@ -346,25 +365,25 @@ impl NestingAsset {
                 report.total_plate_area += p.length * p.width * f64::from(layout.repeats);
                 usable +=
                     (p.length - 2. * frame) * (p.width - 2. * frame) * f64::from(layout.repeats);
-                let paths = items
+                // each item's shape: its profile's segments, placed
+                let shapes = items
                     .iter()
                     .map(|item| {
                         let source = self.source(&item.url).expect("source used for packing");
-                        let (sin, cos) = item.angle.sin_cos();
-                        source
-                            .outline
-                            .iter()
-                            .map(|&(x, y)| {
-                                let x = if item.mirrored { -x } else { x };
-                                [
-                                    item.position.0 + x * cos - y * sin,
-                                    item.position.1 + x * sin + y * cos,
-                                ]
+                        profile(source)
+                            .into_iter()
+                            .map(|g| {
+                                g.placed(
+                                    item.position.0,
+                                    item.position.1,
+                                    item.angle,
+                                    item.mirrored,
+                                )
                             })
                             .collect::<Vec<_>>()
                     })
                     .collect::<Vec<_>>();
-                let result_file = serde_json::to_string(&paths).map_err(|e| e.to_string())?;
+                let result_file = serde_json::to_string(&shapes).map_err(|e| e.to_string())?;
                 let repeats = layout.repeats as u32;
                 let limit = (prop("stackSize") as u32).max(1);
                 for (stack, quantity) in [(limit, repeats / limit), (repeats % limit, 1)] {
@@ -532,6 +551,7 @@ mod tests {
             material_id: "m".into(),
             kind: SourceKind::Body,
             outline: vec![(1., 2.), (11., 2.), (11., 22.), (1., 22.)],
+            segments: Vec::new(),
             quantity: 2,
         });
         a.packagings.push(DocumentPackaging {
@@ -628,6 +648,64 @@ mod tests {
         assert_eq!((sheets[0].stack, sheets[1].stack), (3, 1));
         assert_eq!(sheets.iter().map(ResultSheet::total_cost).sum::<f64>(), 20.);
         assert!(a.unused_items(0).unwrap().is_empty());
+    }
+
+    /// A source cut along arcs keeps them: placed with its item, a circle comes out as a
+    /// `CIRCLE` and an arc as an `ARC` about the placed centre.
+    #[test]
+    fn dxf_writes_a_profile_s_arcs_and_circles() {
+        use crate::nesting::dxf::NestDxfExportOptions;
+        use cw_units::UnitSystem;
+        let mut a = asset();
+        a.manufacture_ready = true;
+        let edges = [(1., 2.), (11., 2.), (11., 22.), (1., 22.)];
+        let mut segments: Vec<NestSegment> = (0..4)
+            .map(|i| NestSegment::Line {
+                start: edges[i],
+                end: edges[(i + 1) % 4],
+            })
+            .collect();
+        // a hole of radius 2 about (6, 12) and a quarter arc of radius 2 about (6, 18)
+        segments.push(NestSegment::Arc {
+            start: (8., 12.),
+            end: (8., 12.),
+            center: (6., 12.),
+            clockwise: false,
+        });
+        segments.push(NestSegment::Arc {
+            start: (8., 18.),
+            end: (6., 20.),
+            center: (6., 18.),
+            clockwise: true,
+        });
+        a.sources[0].segments = segments;
+        a.generate_study(0);
+        let study = &mut a.studies[0];
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let options = NestDxfExportOptions::create();
+        options.set_directory_path(&dir.to_string_lossy());
+        let files = study
+            .export_dxf(&options, Some(false), UnitSystem::MillimeterGram)
+            .unwrap();
+        let text = std::fs::read_to_string(&files[0]).unwrap();
+        // the item is turned a quarter clockwise and moved by (0, 13), as its outline's
+        // first edge from (2, 12) shows
+        assert!(
+            text.contains("0\nLINE\n8\n1\n62\n1\n10\n2.0000\n20\n12.0000\n"),
+            "{text}"
+        );
+        assert_eq!(text.matches("0\nLINE\n").count(), 4, "{text}");
+        assert!(
+            text.contains(
+                "0\nCIRCLE\n8\n1\n62\n1\n10\n12.0000\n20\n7.0000\n30\n0.0000\n40\n2.0000\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("0\nARC\n8\n1\n62\n1\n10\n18.0000\n20\n7.0000\n30\n0.0000\n40\n2.0000\n"),
+            "{text}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
