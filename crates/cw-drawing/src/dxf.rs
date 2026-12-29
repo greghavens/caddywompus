@@ -185,6 +185,23 @@ struct Writer {
     images: Vec<PlacedImage>,
 }
 
+/// A spline's knot tolerance, and its control-point and fit tolerance, as the reference's
+/// own spline export writes them (groups 42, 43 and 44).
+const KNOT_TOLERANCE: f64 = 1e-9;
+const POINT_TOLERANCE: f64 = 1e-10;
+
+/// A small positive tolerance in plain decimals (sixteen places, trailing zeros
+/// dropped): 1e-9 is `0.000000001`, as the reference writes it.
+fn format_tolerance(v: f64) -> String {
+    let t = format!("{v:.16}");
+    let t = t.trim_end_matches('0');
+    if t.ends_with('.') {
+        format!("{t}0")
+    } else {
+        t.to_string()
+    }
+}
+
 /// A real number with six decimal places, trailing zeros dropped (one kept after the
 /// point).
 fn format_real(v: f64) -> String {
@@ -210,6 +227,10 @@ impl Writer {
 
     fn pair(&mut self, code: i32, value: impl std::fmt::Display) {
         let _ = write!(self.out, "{code:>3}\n{value}\n");
+    }
+
+    fn tolerance(&mut self, code: i32, v: f64) {
+        self.pair(code, format_tolerance(v));
     }
 
     fn real(&mut self, code: i32, v: f64) {
@@ -828,19 +849,21 @@ fn write_entity(w: &mut Writer, f: &Fixed, layer: &str, p: &Primitive, o: &DxfOp
                 w.real(210, 0.0);
                 w.real(220, 0.0);
                 w.real(230, 1.0);
-                // closed 1, periodic 2, rational 4, planar 8
+                // closed 1, periodic 2, rational 4, planar 8, linear 16 (control points on
+                // one line)
                 let (closed, periodic) = n.closure();
                 let flags = i32::from(closed)
                     | i32::from(periodic) << 1
                     | i32::from(!n.weights.is_empty()) << 2
-                    | 8;
+                    | 8
+                    | i32::from(n.is_linear()) << 4;
                 w.pair(70, flags);
                 w.pair(71, n.degree);
                 w.pair(72, n.knots.len());
                 w.pair(73, n.control_points.len());
                 w.pair(74, 0);
-                w.real(42, 1e-10);
-                w.real(43, 1e-10);
+                w.tolerance(42, KNOT_TOLERANCE);
+                w.tolerance(43, POINT_TOLERANCE);
                 for k in &n.knots {
                     w.real(40, *k);
                 }
@@ -862,7 +885,9 @@ fn write_entity(w: &mut Writer, f: &Fixed, layer: &str, p: &Primitive, o: &DxfOp
                 w.pair(72, 0);
                 w.pair(73, 0);
                 w.pair(74, points.len());
-                w.real(44, 1e-10);
+                w.tolerance(42, KNOT_TOLERANCE);
+                w.tolerance(43, POINT_TOLERANCE);
+                w.tolerance(44, POINT_TOLERANCE);
                 for q in points {
                     w.point(11, *q);
                 }
@@ -1119,6 +1144,54 @@ mod tests {
             assert!(!spline.contains(" 11\n"));
             assert!(!text.contains("\nLWPOLYLINE\n"));
         }
+    }
+
+    #[test]
+    fn a_spline_on_one_line_is_flagged_linear_and_tolerances_are_written_in_full() {
+        let mut p = pic();
+        let Primitive::Shape { geometry, .. } = &mut p.layers[0].primitives[1] else {
+            panic!()
+        };
+        let ViewGeometry::Spline { nurbs, .. } = geometry else {
+            panic!()
+        };
+        *nurbs = Some(Box::new(crate::geometry2d::PlaneNurbs {
+            degree: 2,
+            knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            control_points: vec![Point2::ORIGIN, Point2::new(1.0, 1.0), Point2::new(2.0, 2.0)],
+            weights: Vec::new(),
+        }));
+        let text = write_dxf(&p, &DxfOptions::default());
+        let at = text.find("\nSPLINE\n").expect("a spline");
+        let rest = &text[at + 1..];
+        let spline = &rest[..rest.find("\n  0\n").unwrap_or(rest.len())];
+        // open, not rational: planar 8 and linear 16
+        assert!(spline.contains(" 70\n24\n"), "{spline}");
+        assert!(spline.contains(" 42\n0.000000001\n"), "{spline}");
+        assert!(spline.contains(" 43\n0.0000000001\n"), "{spline}");
+    }
+
+    #[test]
+    fn a_spline_through_its_points_writes_every_tolerance() {
+        let text = write_dxf(
+            &pic(),
+            &DxfOptions {
+                splines_as_splines: true,
+                ..DxfOptions::default()
+            },
+        );
+        let at = text.find("\nSPLINE\n").expect("a spline");
+        let rest = &text[at + 1..];
+        let spline = &rest[..rest.find("\n  0\n").unwrap_or(rest.len())];
+        for pair in [
+            " 42\n0.000000001\n",
+            " 43\n0.0000000001\n",
+            " 44\n0.0000000001\n",
+        ] {
+            assert!(spline.contains(pair), "{pair} in {spline}");
+        }
+        assert_eq!(format_tolerance(1e-9), "0.000000001");
+        assert_eq!(format_tolerance(1e-10), "0.0000000001");
     }
 
     #[test]
