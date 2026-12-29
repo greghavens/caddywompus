@@ -37,7 +37,9 @@
 use cw_math::{Matrix4, Point3, Vector3};
 
 use super::cad::{from_ocs, ocs_axes};
-use super::dxf::{DxfPair, extrusion, int, num, objects_of, parse_pairs, point, sections, text};
+use super::dxf::{
+    DxfPair, angle, extrusion, int, num, objects_of, parse_pairs, point, sections, text,
+};
 use crate::error::{Result, TranslatorError};
 
 /// The unit table: `$INSUNITS` code, flag bit, centimetres per unit.
@@ -901,7 +903,7 @@ fn style_of(g: &[DxfPair]) -> Style {
         font: text(g, 3).unwrap_or("").to_owned(),
         big_font: text(g, 4).unwrap_or("").to_owned(),
         width: num(g, 41).unwrap_or(1.0),
-        oblique: num(g, 50).unwrap_or(0.0).to_radians(),
+        oblique: angle(g, 50).unwrap_or(0.0),
         ..Style::default()
     };
     // A TrueType style names its family in the ACAD extended data, with style bits.
@@ -1008,10 +1010,7 @@ impl Walk<'_, '_> {
                 let (start, end) = if r.kind == "CIRCLE" {
                     (0.0, std::f64::consts::TAU)
                 } else {
-                    (
-                        num(g, 50).unwrap_or(0.0).to_radians(),
-                        num(g, 51).unwrap_or(0.0).to_radians(),
-                    )
+                    (angle(g, 50).unwrap_or(0.0), angle(g, 51).unwrap_or(0.0))
                 };
                 let c = FstCurve::Arc {
                     center: from_ocs(point(g, 10), n),
@@ -1196,7 +1195,7 @@ impl Walk<'_, '_> {
                 let m = ocs
                     * Matrix4::from_translation(Vector3::new(ins.x, ins.y, ins.z))
                     * Matrix4::rotation_about_axis(
-                        num(g, 50).unwrap_or(0.0).to_radians(),
+                        angle(g, 50).unwrap_or(0.0),
                         Vector3::new(0.0, 0.0, 1.0),
                     )
                     * scale_matrix(
@@ -1598,14 +1597,14 @@ impl Walk<'_, '_> {
         if let Some(w) = num(g, 41) {
             st.width = w;
         }
-        if let Some(o) = num(g, 51) {
-            st.oblique = o.to_radians();
+        if let Some(o) = angle(g, 51) {
+            st.oblique = o;
         }
         let n = extrusion(g);
         let height = num(g, 40).unwrap_or(1.0);
         let aligned = int(g, 72).unwrap_or(0) != 0 || int(g, 73).unwrap_or(0) != 0;
         let base = from_ocs(point(g, if aligned { 11 } else { 10 }), n);
-        let rot = num(g, 50).unwrap_or(0.0).to_radians();
+        let rot = angle(g, 50).unwrap_or(0.0);
         let (ax, ay, _) = ocs_axes(n);
         let dir = ax * rot.cos() + ay * rot.sin();
         let mut runs: Vec<(String, bool, bool)> = vec![(String::new(), false, false)];
