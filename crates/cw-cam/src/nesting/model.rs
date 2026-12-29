@@ -55,8 +55,67 @@ pub struct NestSource {
     pub kind: SourceKind,
     /// Outline (closed polygon, mm) of the flat shape used for nesting.
     pub outline: Vec<(f64, f64)>,
+    /// The shape's profile as it is cut (mm): every loop's lines and arcs, in the shape's own
+    /// coordinates. Empty: the outline's edges.
+    pub segments: Vec<NestSegment>,
     /// Default quantity of the shape.
     pub quantity: i32,
+}
+
+/// A segment of a shape's profile or of a placed result (points in mm).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum NestSegment {
+    /// A straight line from `start` to `end`.
+    #[serde(rename = "line")]
+    Line {
+        /// Start point.
+        start: (f64, f64),
+        /// End point.
+        end: (f64, f64),
+    },
+    /// A circular arc about `center` from `start` to `end`; one whose ends meet is a whole
+    /// circle.
+    #[serde(rename = "arc")]
+    Arc {
+        /// Start point.
+        start: (f64, f64),
+        /// End point.
+        end: (f64, f64),
+        /// Centre.
+        center: (f64, f64),
+        /// Whether the arc turns clockwise from its start.
+        clockwise: bool,
+    },
+}
+
+impl NestSegment {
+    /// The segment placed by mirroring in the y axis when `mirrored`, turning by `angle`
+    /// (radians) and moving by `(x, y)`; a mirrored arc turns the other way.
+    #[must_use]
+    pub fn placed(self, x: f64, y: f64, angle: f64, mirrored: bool) -> Self {
+        let (sin, cos) = angle.sin_cos();
+        let at = |(px, py): (f64, f64)| {
+            let px = if mirrored { -px } else { px };
+            (x + px * cos - py * sin, y + px * sin + py * cos)
+        };
+        match self {
+            Self::Line { start, end } => Self::Line {
+                start: at(start),
+                end: at(end),
+            },
+            Self::Arc {
+                start,
+                end,
+                center,
+                clockwise,
+            } => Self::Arc {
+                start: at(start),
+                end: at(end),
+                center: at(center),
+                clockwise: clockwise != mirrored,
+            },
+        }
+    }
 }
 
 /// The nesting extension of a material: the nest parameters nests of that material follow
@@ -458,6 +517,34 @@ impl NestingAsset {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_placed_arc_turns_the_other_way_when_mirrored() {
+        let arc = NestSegment::Arc {
+            start: (1., 0.),
+            end: (0., 1.),
+            center: (0., 0.),
+            clockwise: false,
+        };
+        assert_eq!(
+            arc.placed(10., 20., 0., true),
+            NestSegment::Arc {
+                start: (9., 20.),
+                end: (10., 21.),
+                center: (10., 20.),
+                clockwise: true,
+            }
+        );
+        assert_eq!(
+            arc.placed(10., 20., 0., false),
+            NestSegment::Arc {
+                start: (11., 20.),
+                end: (10., 21.),
+                center: (10., 20.),
+                clockwise: false,
+            }
+        );
+    }
 
     #[test]
     fn double_writes_ignore_tiny_changes_and_remember_values() {
