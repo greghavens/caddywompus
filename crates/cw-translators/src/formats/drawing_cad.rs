@@ -15,9 +15,7 @@
 //! (a TrueType face); raster images become image entities that reference their file by
 //! name, and the export copies each file next to the drawing.
 
-use cw_drawing::dxf::{
-    DxfUnits, default_layer_style, image_files, layer_name, nearest_line_weight,
-};
+use cw_drawing::dxf::{DxfUnits, default_layer_style, layer_name, nearest_line_weight};
 use cw_drawing::enums::LineTypes;
 use cw_drawing::geometry2d::ViewGeometry;
 use cw_drawing::render::{Primitive, SheetPicture, Stroke, TextAnchor, dash_pattern_mm};
@@ -174,20 +172,20 @@ fn tables_and_entities(
     }
 
     // Image definitions: each distinct file once, when its size can be read.
-    let mut def_names: Vec<String> = Vec::new();
+    let mut def_names: Vec<cw_drawing::dxf::ImageDefKey> = Vec::new();
     for pic in pics {
-        for (name, data, generated) in image_files(pic) {
-            if def_names.contains(&name) {
+        for d in cw_drawing::dxf::image_definitions(pic) {
+            if def_names.contains(&d.key) {
                 continue;
             }
-            if let Some((w, h)) = cw_drawing::image::image_pixel_size(&data) {
+            if let Some((w, h)) = cw_drawing::image::image_pixel_size(&d.data) {
                 db.images.push(CadImageDef {
-                    file_name: name.clone(),
+                    file_name: d.name,
                     size: [f64::from(w), f64::from(h)],
                     // a generated shaded image is clear outside the bodies
-                    transparent: generated,
+                    transparent: d.generated,
                 });
-                def_names.push(name);
+                def_names.push(d.key);
             }
         }
     }
@@ -242,7 +240,7 @@ fn entities(
     layer: usize,
     p: &Primitive,
     k: &Scale,
-    def_names: &[String],
+    def_names: &[cw_drawing::dxf::ImageDefKey],
     defs: &[CadImageDef],
     flatten: bool,
 ) {
@@ -367,7 +365,7 @@ fn entities(
             source,
             ..
         } => {
-            let named = cw_drawing::dxf::image_definition_name(name, source);
+            let named = cw_drawing::dxf::image_definition_key(name, source);
             let Some(definition) = def_names.iter().position(|n| *n == named) else {
                 return;
             };
@@ -483,6 +481,7 @@ mod tests {
     use super::*;
     use crate::formats::raster;
     use cw_drawing::drawing::SheetInput;
+    use cw_drawing::dxf::image_files;
     use cw_drawing::enums::{DrawingStandardTypes, DrawingUnitTypes};
     use cw_drawing::render::Layer;
     use cw_math::Vector2;
@@ -1564,6 +1563,103 @@ mod tests {
                 );
             }
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Two placed images whose source paths differ in their bytes but read alike as text
+    /// (`assets` + byte 0xFF, and `assets` + U+FFFD) stay two image definitions, and each
+    /// export copies from each one's own source: with the first source deleted, the second
+    /// is still copied. Reruns this test in a child process started in the 0xFF folder.
+    #[test]
+    fn sources_that_read_alike_as_text_stay_two_definitions() {
+        const NAME: &str =
+            "formats::drawing_cad::tests::sources_that_read_alike_as_text_stay_two_definitions";
+        let first = raster::encode_png(&raster::Raster {
+            width: 4,
+            height: 2,
+            rgba: vec![3; 32],
+        });
+        let second = raster::encode_png(&raster::Raster {
+            width: 2,
+            height: 4,
+            rgba: vec![5; 32],
+        });
+        if let (Some(out), Some(other)) = (
+            std::env::var_os("CW_TEST_ALIKE_OUT"),
+            std::env::var_os("CW_TEST_ALIKE_OTHER"),
+        ) {
+            let out = std::path::PathBuf::from(out);
+            let other = std::path::PathBuf::from(other);
+            let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+            let s = d.active_sheet();
+            for (path, at) in [(other.to_str().unwrap(), 50.0), ("logo.png", 120.0)] {
+                let mut input = d.create_image_insert_input();
+                input.set_image_file_path(Some(path));
+                input.set_position(Some(Point2::new(at, 50.0))).unwrap();
+                assert!(d.insert_image(s, Some(&input)).unwrap());
+            }
+            std::fs::remove_file(&other).unwrap();
+            for (sub, format) in [("dxf", None), ("simple", Some(0)), ("whole", Some(1))] {
+                let dir = out.join(sub);
+                std::fs::create_dir_all(&dir).unwrap();
+                let ok = match format {
+                    Some(f) => {
+                        let mut o = d
+                            .create_dwg_export_options(dir.join("sheet.dwg").to_str())
+                            .unwrap();
+                        o.set_format(f).unwrap();
+                        d.execute_export_with(
+                            Some(&cw_drawing::export::DrawingExportOptions::Dwg(o)),
+                            Some(&DrawingDwgWriter),
+                        )
+                    }
+                    None => {
+                        let x = d
+                            .create_dxf_export_options(dir.join("sheet.dxf").to_str())
+                            .unwrap();
+                        d.execute_export(Some(&cw_drawing::export::DrawingExportOptions::Dxf(x)))
+                    }
+                };
+                assert!(ok.unwrap(), "{sub}");
+            }
+            return;
+        }
+        use std::os::unix::ffi::OsStrExt as _;
+        let root = std::env::temp_dir().join(format!("cw-dwg-alike-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        // spelled as the child's working folder will report it, so the two sources' paths
+        // differ only in the folder's last byte
+        let root = std::fs::canonicalize(&root).unwrap();
+        let raw = root.join(std::ffi::OsStr::from_bytes(b"assets\xff"));
+        let text = root.join("assets\u{fffd}");
+        std::fs::create_dir_all(&raw).unwrap();
+        std::fs::create_dir_all(&text).unwrap();
+        std::fs::write(text.join("logo.png"), &first).unwrap();
+        std::fs::write(raw.join("logo.png"), &second).unwrap();
+        let out = root.join("out");
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--test-threads", "1"])
+            .current_dir(&raw)
+            .env("CW_TEST_ALIKE_OUT", &out)
+            .env("CW_TEST_ALIKE_OTHER", text.join("logo.png"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        for sub in ["dxf", "simple", "whole"] {
+            assert_eq!(
+                std::fs::read(out.join(sub).join("logo.png"))
+                    .ok()
+                    .as_deref(),
+                Some(second.as_slice()),
+                "{sub}"
+            );
+        }
+        let dxf = std::fs::read_to_string(out.join("dxf").join("sheet.dxf"))
+            .unwrap()
+            .replace("\r\n", "\n");
+        assert_eq!(dxf.matches("  0\nIMAGEDEF\n").count(), 2);
+        assert_eq!(dxf.matches("  0\nIMAGE\n").count(), 2);
         let _ = std::fs::remove_dir_all(&root);
     }
 
