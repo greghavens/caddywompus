@@ -831,6 +831,27 @@ impl<'a> Evaluator<'a> {
         (a, b)
     }
 
+    /// The point at `u` from the span's power form (converted, when it is not yet, about
+    /// the parameter the span lookup gives), as the evaluation that can also give
+    /// derivatives computes it: no shortcut through the knot table at a span's start.
+    pub(crate) fn position(&mut self, u: f64) -> [f64; 3] {
+        let u = self.bring_to_bounds(u);
+        let w = self.interval_param(u);
+        if self.outside(w) {
+            self.set_span(w);
+        }
+        if !self.converted {
+            self.convert(w);
+        }
+        let h = self.horner(u, 0);
+        if self.dims == 4 {
+            let r = 1.0 / h[3];
+            [r * h[0], r * h[1], r * h[2]]
+        } else {
+            [h[0], h[1], h[2]]
+        }
+    }
+
     /// The first derivative at `u`, from the span's power form (converted, when it is not
     /// yet, about the parameter the span lookup gives).
     pub(crate) fn derivative(&mut self, u: f64) -> [f64; 3] {
