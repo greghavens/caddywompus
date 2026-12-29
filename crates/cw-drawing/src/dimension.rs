@@ -1425,7 +1425,10 @@ pub(crate) fn dimension_shapes(
                     };
                     out.push(line(tail, tip, &stroke));
                     out.push(line(c, tip, &stroke));
-                    out.push(arrowhead(tip, u, style.arrow, color));
+                    // the arrow lies along the radial line from the centre to the tip (the
+                    // tip may be an arc's end, off the line toward the label)
+                    let along = (tip - c).try_normalized().unwrap_or(u);
+                    out.push(arrowhead(tip, along, style.arrow, color));
                     label(&mut out, d.placement, angle_of(u));
                 }
                 DimensionKind::JoggedRadius {
@@ -1599,6 +1602,16 @@ mod tests {
         placement: Point2,
         moved: Vector2,
     ) -> Point2 {
+        radial_leader_on_a_broken_circle(picks, placement, moved).0
+    }
+
+    /// The radial dimension's tip, the start of its centre-to-tip line, and the direction
+    /// its arrowhead points (from its base to its tip).
+    fn radial_leader_on_a_broken_circle(
+        picks: &[Point2],
+        placement: Point2,
+        moved: Vector2,
+    ) -> (Point2, Point2, Vector2) {
         // a cylinder of radius 9 cm seen along its axis at 1:1: a circle of 90 mm about x 200
         let cylinder = cw_brep::TemporaryBRepManager::get()
             .create_cylinder_or_cone(
@@ -1646,16 +1659,30 @@ mod tests {
             .unwrap();
         // the leader runs from the centre to the tip on the curve: the tip is the end of the
         // line that is not the centre, 90 mm from it
-        dims.primitives
+        let (centre, tip) = dims
+            .primitives
             .iter()
             .find_map(|p| match p {
                 crate::render::Primitive::Shape {
                     geometry: ViewGeometry::Line { start, end },
                     ..
-                } if (start.distance_to(*end) - 90.0).abs() < 1e-6 => Some(*end),
+                } if (start.distance_to(*end) - 90.0).abs() < 1e-6 => Some((*start, *end)),
                 _ => None,
             })
-            .unwrap()
+            .unwrap();
+        let arrow = dims
+            .primitives
+            .iter()
+            .find_map(|p| match p {
+                crate::render::Primitive::Fill { points, .. }
+                    if points.len() == 3 && points[0].distance_to(tip) < 1e-9 =>
+                {
+                    Some(points[0] - points[1].midpoint(points[2]))
+                }
+                _ => None,
+            })
+            .unwrap();
+        (tip, centre, arrow)
     }
 
     #[test]
@@ -1695,6 +1722,16 @@ mod tests {
             Vector2::ZERO,
         );
         let up = (90.0f64 * 90.0 - 80.0 * 80.0).sqrt();
+        // the arrow lies along the radial line from the centre to that end, not along the
+        // vertical from the centre to the label
+        let (_, centre, arrow) = radial_leader_on_a_broken_circle(
+            &[Point2::new(136.0, 150.0)],
+            Point2::new(46.0, 300.0),
+            Vector2::ZERO,
+        );
+        let radial = (tip - centre).try_normalized().unwrap();
+        let arrow = arrow.try_normalized().unwrap();
+        assert!((arrow - radial).length() < 1e-9, "{arrow:?} {radial:?}");
         assert!(
             tip.distance_to(Point2::new(126.0, 150.0 + up)) < 1e-6,
             "{tip:?}"
