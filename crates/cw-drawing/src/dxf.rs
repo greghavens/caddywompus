@@ -94,16 +94,37 @@ pub fn image_files(pic: &SheetPicture) -> Vec<(String, std::sync::Arc<Vec<u8>>, 
     out
 }
 
-/// The files an export writes next to the drawing for its images, in the order of the
-/// pictures: an image with a recorded source path has the file found there copied under
-/// its own file name (skipped when it is not a readable regular file, as the reference
-/// copies only an existing, readable source and ignores a failed copy); an image without one has its bytes written
-/// under its name. When two images go to one file name the later one is written, as the
-/// reference's later copy replaces the earlier. Each entry: the file name, its bytes, and
-/// whether the drawing generated the image.
+/// A file an export puts next to the drawing for an image.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Sidecar {
+    /// An image's bytes written under its name: a generated image (written with the
+    /// drawing), or a placed one kept by a file that did not record its source.
+    Write {
+        /// The file name.
+        name: String,
+        /// The bytes.
+        data: std::sync::Arc<Vec<u8>>,
+        /// Whether the drawing generated the image.
+        generated: bool,
+    },
+    /// A placed image's source file copied under its own name.
+    Copy {
+        /// The file name in the export's folder.
+        name: String,
+        /// The source path.
+        source: std::path::PathBuf,
+    },
+}
+
+/// The files an export puts next to the drawing for its images, one per image definition
+/// in the order of the pictures: an image with a recorded source path has that file
+/// copied under its own file name, as the reference copies each definition's source; an
+/// image without one has its bytes written under its name. Copies are made one after
+/// another by [`write_placed_sidecars`], so of two going to one file name the later
+/// replaces the earlier.
 #[must_use]
-pub fn image_sidecars(pics: &[SheetPicture]) -> Vec<(String, std::sync::Arc<Vec<u8>>, bool)> {
-    let mut out: Vec<(String, std::sync::Arc<Vec<u8>>, bool)> = Vec::new();
+pub fn image_sidecars(pics: &[SheetPicture]) -> Vec<Sidecar> {
+    let mut out: Vec<Sidecar> = Vec::new();
     let mut seen_defs: Vec<String> = Vec::new();
     for pic in pics {
         for p in pic.primitives() {
@@ -125,49 +146,58 @@ pub fn image_sidecars(pics: &[SheetPicture]) -> Vec<(String, std::sync::Arc<Vec<
                 continue;
             }
             seen_defs.push(def);
-            let entry = if source.is_empty() {
-                (name.clone(), data.clone(), *generated)
+            if source.is_empty() {
+                out.push(Sidecar::Write {
+                    name: name.clone(),
+                    data: data.clone(),
+                    generated: *generated,
+                });
             } else {
                 let path = std::path::Path::new(source);
                 let Some(file) = path.file_name() else {
                     continue;
                 };
-                // only a regular file is read: a pipe or a device could block the export
-                if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
-                    continue;
-                }
-                let Ok(bytes) = std::fs::read(path) else {
-                    continue;
-                };
-                (
-                    file.to_string_lossy().into_owned(),
-                    std::sync::Arc::new(bytes),
-                    false,
-                )
-            };
-            out.retain(|(n, _, _)| n != &entry.0);
-            out.push(entry);
+                out.push(Sidecar::Copy {
+                    name: file.to_string_lossy().into_owned(),
+                    source: path.to_path_buf(),
+                });
+            }
         }
     }
     out
 }
 
-/// Writes the placed images' files of [`image_sidecars`] into `folder`, each on its own,
-/// replacing a file of the same name; a file that cannot be written is skipped, as the
-/// reference's copy of an image ignores its failure. Generated images are left to the
-/// caller, which writes them with the drawing.
-pub fn write_placed_sidecars(
-    sidecars: &[(String, std::sync::Arc<Vec<u8>>, bool)],
-    folder: &std::path::Path,
-) {
-    for (name, data, generated) in sidecars {
-        if *generated {
-            continue;
-        }
+/// Copies or writes the placed images' files into `folder` one after another, each
+/// replacing a file of the same name, as the reference copies each image definition's
+/// source: a source is read when its copy is made (so an earlier copy into the folder is
+/// what a later source in that folder holds), a source that is the destination itself is
+/// left as it is, and a source that is not a readable regular file (a pipe or a device
+/// could block), or a file that cannot be written, is skipped. Generated images are left
+/// to the caller, which writes them with the drawing.
+pub fn write_placed_sidecars(sidecars: &[Sidecar], folder: &std::path::Path) {
+    for s in sidecars {
+        let (target, data) = match s {
+            Sidecar::Write {
+                generated: true, ..
+            } => continue,
+            Sidecar::Write { name, data, .. } => (folder.join(name), data.clone()),
+            Sidecar::Copy { name, source } => {
+                let target = folder.join(name);
+                let same = std::fs::canonicalize(source)
+                    .ok()
+                    .zip(std::fs::canonicalize(&target).ok())
+                    .is_some_and(|(a, b)| a == b);
+                if same || !std::fs::metadata(source).is_ok_and(|m| m.is_file()) {
+                    continue;
+                }
+                let Ok(bytes) = std::fs::read(source) else {
+                    continue;
+                };
+                (target, std::sync::Arc::new(bytes))
+            }
+        };
         let mut file = crate::export::StagedFiles::default();
-        let _ = file
-            .stage(&folder.join(name), data)
-            .and_then(|()| file.commit());
+        let _ = file.stage(&target, &data).and_then(|()| file.commit());
     }
 }
 
