@@ -103,10 +103,7 @@ fn check_layouts(db: &CadDatabase) -> Result<()> {
     if db.layouts.is_empty() {
         return Ok(());
     }
-    check_names(
-        std::iter::once("Model").chain(db.layouts.iter().map(|l| l.name.as_str())),
-        "layout",
-    )?;
+    check_layout_names(std::iter::once("Model").chain(db.layouts.iter().map(|l| l.name.as_str())))?;
     if db.active_layout >= db.layouts.len() {
         return Err(TranslatorError::invalid(format!(
             "DWG: the active layout is {} of {}",
@@ -124,6 +121,31 @@ fn check_layouts(db: &CadDatabase) -> Result<()> {
         for e in &l.entities {
             check_entity(db, e)?;
         }
+    }
+    Ok(())
+}
+
+/// Layout names: 1 to 255 UTF-16 units, and no two equal as the layout dictionary compares
+/// its keys (the engine refuses a layout whose name the dictionary already has; see
+/// [`cw_drawing::image::dictionary_key_order`]).
+fn check_layout_names<'a>(names: impl Iterator<Item = &'a str>) -> Result<()> {
+    let mut seen: Vec<&str> = Vec::new();
+    for n in names {
+        let units = n.encode_utf16().count();
+        if units == 0 || units > 255 {
+            return Err(TranslatorError::invalid(format!(
+                "DWG: layout name `{n}` must have 1 to 255 characters"
+            )));
+        }
+        if seen
+            .iter()
+            .any(|s| cw_drawing::image::dictionary_key_order(s, n) == std::cmp::Ordering::Equal)
+        {
+            return Err(TranslatorError::invalid(format!(
+                "DWG: layout name `{n}` is used twice"
+            )));
+        }
+        seen.push(n);
     }
     Ok(())
 }
@@ -5283,6 +5305,18 @@ mod r2007 {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn layout_names_are_unique_as_the_layout_dictionary_compares_them() {
+        // capital sharp s (U+1E9E) keeps its case in the dictionary's comparison, so it and
+        // ß are two layouts; names differing only in ASCII case are one
+        assert!(
+            super::check_layout_names(["Model", "\u{1e9e}-Detail", "\u{df}-Detail"].into_iter())
+                .is_ok()
+        );
+        assert!(super::check_layout_names(["Model", "Detail", "DETAIL"].into_iter()).is_err());
+        assert!(super::check_layout_names(["Model", "model"].into_iter()).is_err());
+    }
     use super::*;
     use crate::formats::cad::{CadLayer, DRAWING_CLASSES, LwVertex, drawing_sample};
 
