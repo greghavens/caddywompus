@@ -567,6 +567,26 @@ const FILE_PRECISION: i32 = 6;
 /// The precision the reference writes a spline's knots, weights, tolerances and points at.
 const SPLINE_PRECISION: i32 = 16;
 
+/// Whether `knots` hold a knot repeated at least `from` times and at most `degree` (knots
+/// within `tolerance` of the one before them repeat it): an interior kink.
+fn repeated_knot(knots: &[f64], tolerance: f64, degree: usize, from: usize) -> bool {
+    if knots.is_empty() {
+        return false;
+    }
+    let mut run = 1usize;
+    let mut runs = Vec::new();
+    for pair in knots.windows(2) {
+        if tolerance < (pair[1] - pair[0]).abs() {
+            runs.push(run);
+            run = 1;
+        } else {
+            run += 1;
+        }
+    }
+    runs.push(run);
+    runs.iter().any(|&m| from <= m && m <= degree)
+}
+
 /// A small positive tolerance at the spline precision: 1e-9 is `0.000000001`.
 fn format_tolerance(v: f64) -> String {
     crate::dxf_real::format(v, SPLINE_PRECISION)
@@ -1301,18 +1321,63 @@ fn write_entity(w: &mut Writer, f: &Fixed, layer: &str, p: &Primitive, o: &DxfOp
                 // one line)
                 // periodic: the curve's stored flag, or closed with its ends meeting smoothly
                 let (closed, ends_match) = n.closure();
+                // a spline entity of the drawing writes what it keeps besides its curve:
+                // its control hull (512), its fit data's flags, and the fit data itself when
+                // chord-parameterized, without kinks and not periodic
+                let entity = n.entity.as_deref();
+                let tolerance = entity.map_or(KNOT_TOLERANCE, |e| e.knot_tolerance);
+                let fit = entity
+                    .and_then(|e| e.fit.as_ref())
+                    .filter(|f| !f.points.is_empty());
+                let mut fit_bits = 0;
+                let mut write_fit = None;
+                if let Some(f) = fit {
+                    let kinked = repeated_knot(&n.knots, tolerance, n.degree, 2);
+                    fit_bits = 1024
+                        | match (f.parameterization, kinked) {
+                            (0, false) => 32,
+                            (0, true) => 4096 | 256,
+                            (1, false) => 64,
+                            (1, true) => 8192 | 256,
+                            (2, false) => 128,
+                            (2, true) => 16384 | 256,
+                            _ => 256,
+                        };
+                    if f.parameterization == 0 && !kinked && !n.periodic {
+                        write_fit = Some(f);
+                    }
+                }
                 let flags = i32::from(closed)
                     | i32::from(n.periodic || ends_match) << 1
                     | i32::from(!n.weights.is_empty()) << 2
                     | 8
-                    | i32::from(n.is_linear()) << 4;
+                    | i32::from(n.is_linear()) << 4
+                    | i32::from(entity.is_some_and(|e| e.control_hull)) << 9
+                    | i32::from(n.periodic) << 11
+                    | fit_bits;
                 w.pair(70, flags);
                 w.pair(71, out.degree);
                 w.pair(72, out.knots.len());
                 w.pair(73, out.control_points.len());
-                w.pair(74, 0);
-                w.tolerance(42, KNOT_TOLERANCE);
+                w.pair(74, write_fit.map_or(0, |f| f.points.len()));
+                w.tolerance(42, tolerance);
                 w.tolerance(43, POINT_TOLERANCE);
+                if let Some(f) = write_fit {
+                    w.real16(44, f.tolerance * w.k);
+                    // a tangent is written only when, in file units, it is not zero (within
+                    // 1e-12)
+                    let k = w.k;
+                    let given = |t: cw_math::Vector2| {
+                        let (x, y) = (t.x * k, t.y * k);
+                        y * y + x * x > 1e-12 * 1e-12
+                    };
+                    if given(f.start_tangent) {
+                        w.point16(12, Point2::new(f.start_tangent.x, f.start_tangent.y));
+                    }
+                    if given(f.end_tangent) {
+                        w.point16(13, Point2::new(f.end_tangent.x, f.end_tangent.y));
+                    }
+                }
                 for k in &out.knots {
                     w.real16(40, *k);
                 }
@@ -1321,6 +1386,11 @@ fn write_entity(w: &mut Writer, f: &Fixed, layer: &str, p: &Primitive, o: &DxfOp
                     w.point16(10, *q);
                     if let Some(wt) = out.weights.get(i) {
                         w.real16(41, *wt);
+                    }
+                }
+                if let Some(f) = write_fit {
+                    for q in &f.points {
+                        w.point16(11, *q);
                     }
                 }
             }
@@ -1614,6 +1684,7 @@ mod tests {
             control_points: vec![Point2::ORIGIN, Point2::new(1.0, 1.0), Point2::new(2.0, 0.0)],
             weights: vec![1.0, 0.5, 1.0],
             periodic: false,
+            entity: None,
         }));
         for splines_as_splines in [false, true] {
             let text = write_dxf(
@@ -1652,6 +1723,7 @@ mod tests {
             control_points: vec![Point2::ORIGIN, Point2::new(1.0, 1.0), Point2::new(2.0, 2.0)],
             weights: Vec::new(),
             periodic: false,
+            entity: None,
         }));
         let text = write_dxf(&p, &DxfOptions::default()).replace("\r\n", "\n");
         let at = text.find("\nSPLINE\n").expect("a spline");
@@ -1661,6 +1733,106 @@ mod tests {
         assert!(spline.contains(" 70\n24\n"), "{spline}");
         assert!(spline.contains(" 42\n0.000000001\n"), "{spline}");
         assert!(spline.contains(" 43\n0.0000000001\n"), "{spline}");
+    }
+
+    /// A drawing's own spline entity writes what it keeps: its control hull (512), its fit
+    /// data's flags (1024, and the parameterization's bit, or the kinked one with 256), its
+    /// knot tolerance, and its fit tolerance, nonzero tangents and fit points only when
+    /// chord-parameterized without kinks.
+    #[test]
+    fn a_spline_entity_writes_its_fit_data_and_hull() {
+        use crate::geometry2d::{PlaneFit, PlaneNurbs, SplineEntityData};
+        let with_units = |knots: Vec<f64>, parameterization: i32, units: DxfUnits| {
+            let mut p = pic();
+            let Primitive::Shape { geometry, .. } = &mut p.layers[0].primitives[1] else {
+                panic!()
+            };
+            let ViewGeometry::Spline { nurbs, .. } = geometry else {
+                panic!()
+            };
+            *nurbs = Some(Box::new(PlaneNurbs {
+                degree: 3,
+                control_points: [
+                    Point2::ORIGIN,
+                    Point2::new(1.0, 2.0),
+                    Point2::new(3.0, 1.0),
+                    Point2::new(4.0, 3.0),
+                    Point2::new(5.0, 2.0),
+                    Point2::new(6.0, 0.0),
+                ][6 + 4 - knots.len()..]
+                    .to_vec(),
+                knots,
+                weights: Vec::new(),
+                periodic: false,
+                entity: Some(Box::new(SplineEntityData {
+                    fit: Some(PlaneFit {
+                        points: vec![Point2::ORIGIN, Point2::new(3.0, 1.5), Point2::new(6.0, 0.0)],
+                        start_tangent: cw_math::Vector2::new(0.5, 0.25),
+                        end_tangent: cw_math::Vector2::new(0.0, 0.0),
+                        tolerance: 0.25,
+                        parameterization,
+                    }),
+                    control_hull: true,
+                    knot_tolerance: 2e-9,
+                })),
+            }));
+            let options = DxfOptions {
+                units,
+                ..DxfOptions::default()
+            };
+            let text = write_dxf(&p, &options).replace("\r\n", "\n");
+            let at = text.find("\nSPLINE\n").expect("a spline");
+            let rest = &text[at + 1..];
+            rest[..rest.find("\n  0\n").unwrap_or(rest.len())].to_owned()
+        };
+        let with =
+            |knots, parameterization| with_units(knots, parameterization, DxfUnits::Millimeters);
+        let smooth = vec![0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0, 2.0];
+        // planar 8, chord 32, hull 512, fit data 1024
+        let spline = with(smooth.clone(), 0);
+        assert!(spline.contains(" 70\n1576\n"), "{spline}");
+        assert!(spline.contains(" 74\n3\n"), "{spline}");
+        assert!(spline.contains(" 42\n0.000000002\n"), "{spline}");
+        assert!(spline.contains(" 44\n0.25\n"), "{spline}");
+        assert!(
+            spline.contains(" 12\n0.5\n 22\n0.25\n 32\n0.0\n"),
+            "{spline}"
+        );
+        assert!(!spline.contains(" 13\n"), "{spline}");
+        assert_eq!(spline.matches(" 11\n").count(), 3, "{spline}");
+        let (fit, knots) = (spline.find(" 11\n").unwrap(), spline.find(" 40\n").unwrap());
+        assert!(knots < fit, "{spline}");
+        // in inches, the fit tolerance and tangents are lengths in file units
+        let spline = with_units(smooth.clone(), 0, DxfUnits::Inches);
+        let inch = |v: f64| crate::dxf_real::format(v * (1.0 / 25.4), SPLINE_PRECISION);
+        assert!(
+            spline.contains(&format!(" 44\n{}\n", inch(0.25))),
+            "{spline}"
+        );
+        assert!(
+            spline.contains(&format!(" 12\n{}\n", inch(0.5))),
+            "{spline}"
+        );
+        // square-root chord 64: flags only
+        let spline = with(smooth, 1);
+        assert!(spline.contains(" 70\n1608\n"), "{spline}");
+        assert!(spline.contains(" 74\n0\n"), "{spline}");
+        assert!(
+            !spline.contains(" 11\n") && !spline.contains(" 12\n"),
+            "{spline}"
+        );
+        // a double interior knot is a kink: chord kinked 4096 with 256, no fit points
+        let kinked = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0];
+        let mut spline = with(kinked.clone(), 0);
+        assert!(spline.contains(" 70\n5896\n"), "{spline}");
+        assert!(spline.contains(" 74\n0\n"), "{spline}");
+        // uniform kinked 16384, square-root chord kinked 8192, anything else 256 alone
+        spline = with(kinked.clone(), 2);
+        assert!(spline.contains(" 70\n18184\n"), "{spline}");
+        spline = with(kinked.clone(), 1);
+        assert!(spline.contains(" 70\n9992\n"), "{spline}");
+        spline = with(kinked, 15);
+        assert!(spline.contains(" 70\n1800\n"), "{spline}");
     }
 
     #[test]
@@ -1745,8 +1917,8 @@ mod tests {
         assert!(spline.contains(&format!(" 72\n{k}\n")), "{spline}");
         assert!(spline.contains(&format!(" 73\n{n}\n")), "{spline}");
         assert_eq!(spline.matches(" 10\n").count(), n, "{spline}");
-        // closed 1, periodic 2, planar 8
-        assert!(spline.contains(" 70\n11\n"), "{spline}");
+        // closed 1, periodic 2, planar 8, stored periodic 2048
+        assert!(spline.contains(" 70\n2059\n"), "{spline}");
     }
 
     #[test]
