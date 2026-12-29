@@ -1280,6 +1280,11 @@ fn write_entity(w: &mut Writer, f: &Fixed, layer: &str, p: &Primitive, o: &DxfOp
                 w.real(42, *end);
             }
             ViewGeometry::Spline { nurbs: Some(n), .. } => {
+                // the database's DXF writer writes a periodic spline from a copy made
+                // non-periodic (clamped), keeping the periodic flag
+                let Some(out) = n.ordinary() else {
+                    return;
+                };
                 // the curve itself: its degree, knots, weights and control points
                 styled(w, f, "SPLINE", layer, stroke);
                 w.pair(100, "AcDbSpline");
@@ -1296,20 +1301,21 @@ fn write_entity(w: &mut Writer, f: &Fixed, layer: &str, p: &Primitive, o: &DxfOp
                     | 8
                     | i32::from(n.is_linear()) << 4;
                 w.pair(70, flags);
-                w.pair(71, n.degree);
-                w.pair(72, n.knots.len());
-                w.pair(73, n.control_points.len());
+                w.pair(71, out.degree);
+                w.pair(72, out.knots.len());
+                w.pair(73, out.control_points.len());
                 w.pair(74, 0);
                 w.tolerance(42, KNOT_TOLERANCE);
                 w.tolerance(43, POINT_TOLERANCE);
-                for k in &n.knots {
+                for k in &out.knots {
                     w.real16(40, *k);
                 }
-                for wt in &n.weights {
-                    w.real16(41, *wt);
-                }
-                for q in &n.control_points {
+                // each control point followed by its weight
+                for (i, q) in out.control_points.iter().enumerate() {
                     w.point16(10, *q);
+                    if let Some(wt) = out.weights.get(i) {
+                        w.real16(41, *wt);
+                    }
                 }
             }
             ViewGeometry::Spline { points, .. } if o.splines_as_splines && points.len() >= 2 => {
@@ -1691,13 +1697,25 @@ mod tests {
         let spline = &rest[..rest.find("\n  0\n").unwrap_or(rest.len())];
         // closed 1, periodic 2, rational 4, planar 8
         assert!(spline.contains(" 70\n15\n"), "{spline}");
+        // each control point is followed by its own weight, as the database writer has it
+        let codes: Vec<&str> = spline
+            .lines()
+            .skip(1)
+            .step_by(2)
+            .map(str::trim)
+            .filter(|c| ["10", "20", "30", "41"].contains(c))
+            .collect();
+        assert_eq!(codes.len(), 9 * 4, "{spline}");
+        for q in codes.chunks(4) {
+            assert_eq!(q, ["10", "20", "30", "41"], "{spline}");
+        }
     }
 
-    /// A periodic spline goes out by its stored compact definition, as the spline entity's
-    /// data getter hands it to the writer: five knots, four control points, flagged closed
-    /// and periodic.
+    /// A periodic spline goes out as the database's DXF writer writes one: from a copy
+    /// made non-periodic (its clamped form, the ordinary layout), still flagged closed and
+    /// periodic.
     #[test]
-    fn a_periodic_spline_is_written_by_its_compact_definition() {
+    fn a_periodic_spline_is_written_clamped_and_flagged() {
         let mut p = pic();
         let Primitive::Shape { geometry, .. } = &mut p.layers[0].primitives[1] else {
             panic!()
@@ -1715,9 +1733,12 @@ mod tests {
         let at = text.find("\nSPLINE\n").expect("a spline");
         let rest = &text[at + 1..];
         let spline = &rest[..rest.find("\n  0\n").unwrap_or(rest.len())];
-        assert!(spline.contains(" 72\n5\n"), "{spline}");
-        assert!(spline.contains(" 73\n4\n"), "{spline}");
-        assert_eq!(spline.matches(" 10\n").count(), 4, "{spline}");
+        let clamped = crate::geometry2d::PlaneNurbs::of(&c.to_clamped());
+        let (k, n) = (clamped.knots.len(), clamped.control_points.len());
+        assert_eq!(k, n + 3);
+        assert!(spline.contains(&format!(" 72\n{k}\n")), "{spline}");
+        assert!(spline.contains(&format!(" 73\n{n}\n")), "{spline}");
+        assert_eq!(spline.matches(" 10\n").count(), n, "{spline}");
         // closed 1, periodic 2, planar 8
         assert!(spline.contains(" 70\n11\n"), "{spline}");
     }
