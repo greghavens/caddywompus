@@ -9,6 +9,7 @@ pub mod drawing_read;
 pub mod dwg;
 pub mod dwg_read;
 pub mod dxf;
+mod dxf_fit;
 pub mod exchange;
 pub mod export2d;
 pub mod flat_pattern;
