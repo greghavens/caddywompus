@@ -1943,6 +1943,85 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_a_hair_into_a_short_first_span_moves_the_exported_curve() {
+        // the first span is 2^-20 long; the window's edge cuts it about 2^-31 from the start,
+        // within 1e-9 of the start but 0.0488 mm along the curve
+        let n = crate::geometry2d::PlaneNurbs {
+            degree: 2,
+            knots: vec![0.0, 0.0, 0.0, 2f64.powi(-20), 2f64.powi(-20), 1.0, 1.0, 1.0],
+            control_points: vec![
+                Point2::ORIGIN,
+                Point2::new(50.0, 50.0),
+                Point2::new(100.0, 0.0),
+                Point2::new(150.0, -50.0),
+                Point2::new(200.0, 0.0),
+            ],
+            weights: Vec::new(),
+            periodic: false,
+        };
+        let spline = carried(n, 256);
+        let map = crate::view::BreakMap {
+            windows: vec![(-50.0, 0.048_828_125)],
+            gap: 6.0,
+            horizontal: true,
+        };
+        let pieces = apply_breaks(&spline, &map);
+        assert_eq!(pieces.len(), 1);
+        let ViewGeometry::Spline {
+            points,
+            nurbs: Some(n),
+            ..
+        } = &pieces[0]
+        else {
+            panic!("a spline piece");
+        };
+        let first = n.control_points[0];
+        assert!((first.x - 0.048_828_125).abs() < 1e-6, "{first:?}");
+        assert!(
+            first.distance_to(points[0]) < 1e-9,
+            "{first:?} {:?}",
+            points[0]
+        );
+        // the rest of the curve is unchanged
+        assert_eq!(*n.control_points.last().unwrap(), Point2::new(200.0, 0.0));
+        assert_eq!(*n.knots.last().unwrap(), 1.0);
+    }
+
+    #[test]
+    fn crossings_close_in_parameter_on_a_far_domain_stay_apart() {
+        // domain [2^28, 2^28 + 2^-10]: the two crossings of x = 1 are 2^-12 apart in the
+        // parameter and 25 mm apart on the sheet
+        let m = 2f64.powi(28);
+        let e = m + 2f64.powi(-10);
+        let n = crate::geometry2d::PlaneNurbs {
+            degree: 2,
+            knots: vec![m, m, m, e, e, e],
+            control_points: vec![
+                Point2::new(4.0, 0.0),
+                Point2::new(-12.0, 50.0),
+                Point2::new(36.0, 100.0),
+            ],
+            weights: Vec::new(),
+            periodic: false,
+        };
+        assert_eq!(n.crossings(0, 1.0).len(), 2);
+        let spline = carried(n, 256);
+        let map = crate::view::BreakMap {
+            windows: vec![(-50.0, 1.0)],
+            gap: 6.0,
+            horizontal: true,
+        };
+        let pieces = apply_breaks(&spline, &map);
+        assert_eq!(pieces.len(), 2, "{pieces:?}");
+        let low = pieces
+            .iter()
+            .flat_map(|g| g.samples(20_000))
+            .map(|q| q.x)
+            .fold(f64::INFINITY, f64::min);
+        assert!(low >= 1.0 - 1e-6, "{low}");
+    }
+
+    #[test]
     fn empty_sheet_has_border_zones_and_title_block() {
         let d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
         let pic = d.render_sheet(d.active_sheet()).unwrap();
