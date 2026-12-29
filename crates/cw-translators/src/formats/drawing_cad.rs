@@ -1162,6 +1162,67 @@ mod tests {
     }
 
     #[test]
+    fn a_link_at_an_image_file_has_its_own_file_rewritten() {
+        // out/logo.png links to shared.png: each export's overwriting copy writes through
+        // the link, so shared.png takes the placed image and the link stays a link
+        let dir = std::env::temp_dir().join(format!("cw-dwg-link-{}", std::process::id()));
+        let png = |v: u8| {
+            raster::encode_png(&raster::Raster {
+                width: 4,
+                height: 2,
+                rgba: vec![v; 32],
+            })
+        };
+        let (white, black) = (png(255), png(0));
+        for format in [None, Some(0), Some(1)] {
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("assets")).unwrap();
+            std::fs::create_dir_all(dir.join("out")).unwrap();
+            std::fs::write(dir.join("assets/logo.png"), &white).unwrap();
+            std::fs::write(dir.join("shared.png"), &black).unwrap();
+            std::os::unix::fs::symlink(dir.join("shared.png"), dir.join("out/logo.png")).unwrap();
+            let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+            let s = d.active_sheet();
+            let mut input = d.create_image_insert_input();
+            input.set_image_file_path(Some(dir.join("assets/logo.png").to_str().unwrap()));
+            input.set_position(Some(Point2::new(50.0, 50.0))).unwrap();
+            assert!(d.insert_image(s, Some(&input)).unwrap());
+            let ok = match format {
+                Some(f) => {
+                    let mut o = d
+                        .create_dwg_export_options(dir.join("out/sheet.dwg").to_str())
+                        .unwrap();
+                    o.set_format(f).unwrap();
+                    d.execute_export_with(
+                        Some(&cw_drawing::export::DrawingExportOptions::Dwg(o)),
+                        Some(&DrawingDwgWriter),
+                    )
+                }
+                None => {
+                    let x = d
+                        .create_dxf_export_options(dir.join("out/sheet.dxf").to_str())
+                        .unwrap();
+                    d.execute_export(Some(&cw_drawing::export::DrawingExportOptions::Dxf(x)))
+                }
+            };
+            assert!(ok.unwrap(), "{format:?}");
+            assert_eq!(
+                std::fs::read(dir.join("shared.png")).unwrap(),
+                white,
+                "{format:?}"
+            );
+            assert!(
+                std::fs::symlink_metadata(dir.join("out/logo.png"))
+                    .unwrap()
+                    .file_type()
+                    .is_symlink(),
+                "{format:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_pipe_at_an_image_source_is_not_read() {
         let dir = std::env::temp_dir().join(format!("cw-dwg-srcfifo-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1250,7 +1311,14 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(20))
             .expect("the export hung on the pipe");
         assert_eq!(r, Ok(true));
-        assert_eq!(std::fs::read(&fifo).unwrap(), png);
+        // the pipe is left in place, not opened
+        use std::os::unix::fs::FileTypeExt as _;
+        assert!(
+            std::fs::symlink_metadata(&fifo)
+                .unwrap()
+                .file_type()
+                .is_fifo()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
