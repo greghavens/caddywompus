@@ -23,6 +23,21 @@ fn digit(c: u16) -> Option<u16> {
 }
 
 /// The character the `n`th code page (`1`-`5`) gives the escape's two bytes.
+/// The value of a character the C library calls a decimal digit, as it reads one alone
+/// (`iswdigit`, then `wcstol` or `wcstod` of the character by itself, which agree): 0 to 9
+/// for the ASCII digits and for most other scripts' digits, 0 for some (superscripts among
+/// them); `None` for anything it does not call a digit.
+#[must_use]
+pub fn decimal_digit(c: u16) -> Option<u8> {
+    if matches!(c, 0x41..=0x46 | 0x61..=0x66) {
+        return None;
+    }
+    digits::HEX_DIGITS
+        .binary_search_by_key(&c, |&(d, _)| d)
+        .ok()
+        .map(|i| digits::HEX_DIGITS[i].1)
+}
+
 fn multibyte(n: u16, bytes: u16) -> Option<u16> {
     let mut at = 0usize;
     for page in 1..=5u16 {
