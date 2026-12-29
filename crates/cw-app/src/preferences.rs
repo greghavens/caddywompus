@@ -1236,6 +1236,10 @@ pub fn drawing_curve_tessellation(profile: Option<&DrawingGraphicsProfile>) -> u
     })
 }
 
+/// The feature switch that sends flat-pattern exports through the unified 2D export
+/// (off unless turned on).
+pub const UNIFIED_2D_EXPORT: &str = "design-sm-unified-export";
+
 /// `Preferences`: every preference group of the application.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Preferences {
@@ -1265,6 +1269,9 @@ pub struct Preferences {
     pub pmi: PmiPreferences,
     /// The drawing viewer's graphics profile, when there is one.
     pub drawing_graphics: Option<DrawingGraphicsProfile>,
+    /// Feature switches by name (the `features` member of the options file); a missing
+    /// switch is off.
+    pub features: std::collections::BTreeMap<String, bool>,
     /// The values of the data-described pages ([`crate::pref_pages`]) by option id; a
     /// missing option has its default.
     pub pages: std::collections::BTreeMap<String, Value>,
@@ -1286,6 +1293,7 @@ impl Default for Preferences {
             grid: GridPreferences::default(),
             pmi: PmiPreferences::default(),
             drawing_graphics: None,
+            features: std::collections::BTreeMap::new(),
             pages: std::collections::BTreeMap::new(),
         }
     }
@@ -1495,6 +1503,12 @@ fn get_bool(m: &Map<String, Value>, key: &str) -> Option<bool> {
 }
 
 impl Preferences {
+    /// Whether the feature switch `name` is on.
+    #[must_use]
+    pub fn feature(&self, name: &str) -> bool {
+        self.features.get(name).copied().unwrap_or(false)
+    }
+
     /// The options as JSON.
     #[must_use]
     pub fn to_json(&self) -> Value {
@@ -1596,6 +1610,11 @@ impl Preferences {
             "defaultUnits": default_units_json(&self.default_units),
             "network": { "networkProxySetting": self.network.proxy_setting },
         });
+        if !self.features.is_empty()
+            && let Some(m) = out.as_object_mut()
+        {
+            m.insert("features".into(), json!(self.features));
+        }
         if let (Some(d), Some(m)) = (&self.drawing_graphics, out.as_object_mut()) {
             m.insert("drawingGraphics".into(), d.to_json());
         }
@@ -1872,6 +1891,12 @@ impl Preferences {
         );
         p.grid.read_json(section("gridSettings"));
         p.pmi.read_json(section("pmi"));
+        if let Some(m) = value.get("features").and_then(Value::as_object) {
+            p.features = m
+                .iter()
+                .filter_map(|(k, v)| v.as_bool().map(|b| (k.clone(), b)))
+                .collect();
+        }
         if let Some(m) = value.get("drawingGraphics").and_then(Value::as_object) {
             p.drawing_graphics = Some(DrawingGraphicsProfile::read_json(m));
         }
@@ -2115,6 +2140,7 @@ mod tests {
         p.graphics.set_graphics_preset(1).unwrap();
         p.compatibility.set_recover_save_scan_frequency(30).unwrap();
         p.is_layout_grid_lock_enabled = true;
+        p.features.insert(UNIFIED_2D_EXPORT.into(), true);
         let path = std::env::temp_dir()
             .join(format!("cw-app-prefs-{}", std::process::id()))
             .join(OPTIONS_FILE);
@@ -2126,6 +2152,13 @@ mod tests {
         let odd =
             Preferences::from_json(&json!({"general": {"automateVersioningTimeInterval": 500}}));
         assert_eq!(odd.general.automate_versioning_time_interval(), 60);
+        // Feature switches: on when stored on, off when missing or not a boolean.
+        assert!(back.feature(UNIFIED_2D_EXPORT));
+        let features = Preferences::from_json(&json!({"features": {
+            "design-sm-unified-export": "yes", "other": false}}));
+        assert!(!features.feature(UNIFIED_2D_EXPORT));
+        assert!(!features.feature("other"));
+        assert!(!Preferences::default().feature(UNIFIED_2D_EXPORT));
         assert_eq!(
             Preferences::load(Path::new("no-such-options.json")),
             Preferences::default()
