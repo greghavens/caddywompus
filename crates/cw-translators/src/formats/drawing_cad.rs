@@ -454,8 +454,14 @@ impl DwgWriter for DrawingDwgWriter {
             cw_drawing::dxf::write_placed_sidecars(&sidecars, folder);
         }
         let mut files = StagedFiles::default();
-        for (name, data, generated) in &sidecars {
-            if *generated && files.stage(&folder.join(name), data).is_err() {
+        for s in &sidecars {
+            if let cw_drawing::dxf::Sidecar::Write {
+                name,
+                data,
+                generated: true,
+            } = s
+                && files.stage(&folder.join(name), data).is_err()
+            {
                 return Err(drawing_failed(std::io::Error::other(
                     "a shaded view image could not be written",
                 )));
@@ -1090,6 +1096,69 @@ mod tests {
             assert_eq!(out.join("logo.png").exists(), sub == "whole", "{sub}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn each_placed_image_is_copied_in_turn_even_from_the_export_folder() {
+        // one picture placed from assets/logo.png, another from out/logo.png itself: the
+        // copy from assets replaces out/logo.png, and the copy of out/logo.png onto itself
+        // changes nothing, in either order
+        for assets_first in [true, false] {
+            let dir = std::env::temp_dir().join(format!(
+                "cw-dwg-selfcopy-{}-{assets_first}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            for sub in ["assets", "out"] {
+                std::fs::create_dir_all(dir.join(sub)).unwrap();
+            }
+            let png = |v: u8| {
+                raster::encode_png(&raster::Raster {
+                    width: 4,
+                    height: 2,
+                    rgba: vec![v; 32],
+                })
+            };
+            let (white, black) = (png(255), png(0));
+            let (assets, inside) = (dir.join("assets/logo.png"), dir.join("out/logo.png"));
+            let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+            let s = d.active_sheet();
+            let order = if assets_first {
+                [&assets, &inside]
+            } else {
+                [&inside, &assets]
+            };
+            std::fs::write(&assets, &white).unwrap();
+            std::fs::write(&inside, &black).unwrap();
+            for path in order {
+                let mut input = d.create_image_insert_input();
+                input.set_image_file_path(Some(path.to_str().unwrap()));
+                input.set_position(Some(Point2::new(50.0, 50.0))).unwrap();
+                assert!(d.insert_image(s, Some(&input)).unwrap());
+            }
+            let x = d
+                .create_dxf_export_options(dir.join("out/sheet.dxf").to_str())
+                .unwrap();
+            assert!(
+                d.execute_export(Some(&cw_drawing::export::DrawingExportOptions::Dxf(x)))
+                    .unwrap()
+            );
+            assert_eq!(std::fs::read(&inside).unwrap(), white, "{assets_first}");
+            std::fs::write(&inside, &black).unwrap();
+            let mut o = d
+                .create_dwg_export_options(dir.join("out/sheet.dwg").to_str())
+                .unwrap();
+            o.set_format(0).unwrap();
+            assert!(
+                d.execute_export_with(
+                    Some(&cw_drawing::export::DrawingExportOptions::Dwg(o)),
+                    Some(&DrawingDwgWriter),
+                )
+                .unwrap()
+            );
+            assert_eq!(std::fs::read(&inside).unwrap(), white, "{assets_first}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]
