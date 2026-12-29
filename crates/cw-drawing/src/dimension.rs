@@ -136,7 +136,11 @@ pub struct Dimension {
     /// Where each measured curve was picked on the sheet (paper mm, in the order the
     /// curves are measured): on a broken view, the drawn piece of the curve the pick was on
     /// is the one measured. Empty when the dimension was made without picks.
-    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "crate::serde_util::vec_p2")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        with = "crate::serde_util::vec_p2"
+    )]
     pub(crate) picks: Vec<Point2>,
 }
 
@@ -1112,6 +1116,7 @@ fn round_radius(g: &ViewGeometry) -> Option<f64> {
         ViewGeometry::Spline {
             points,
             center: Some(c),
+            ..
         } if !points.is_empty() => {
             Some(points.iter().map(|p| p.distance_to(*c)).sum::<f64>() / points.len() as f64)
         }
