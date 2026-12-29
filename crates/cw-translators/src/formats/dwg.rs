@@ -1741,10 +1741,9 @@ fn lineweight_index(w: i16) -> u8 {
 /// own definition reactor.
 fn image_objects(p: &Plan, out: &mut Vec<Rec>) {
     let names = p.db.image_names();
-    let entries: Vec<(&str, u64)> = names
-        .iter()
-        .map(String::as_str)
-        .zip(p.image_defs.iter().copied())
+    let entries: Vec<(&str, u64)> = cw_drawing::image::dictionary_order(&names)
+        .into_iter()
+        .map(|i| (names[i].as_str(), p.image_defs[i]))
         .collect();
     out.push(dictionary(p, p.image_dict, p.nod, &entries, None));
     // The reactors of each definition: those of the images that show it.
