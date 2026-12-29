@@ -2,6 +2,7 @@
 
 mod entity;
 mod r2007;
+mod spline;
 use super::dwg::{magic_sequence, page_checksum};
 pub use entity::{DwgEntity, DwgLayout, Space};
 use std::collections::BTreeMap;
