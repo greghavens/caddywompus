@@ -413,7 +413,7 @@ impl DwgWriter for DrawingDwgWriter {
             DWGFormats::Simplified => {
                 // The active sheet, as the layout export makes it: in model space.
                 let mut pics = vec![drawing.render_sheet(drawing.active_sheet())?];
-                cw_drawing::dxf::unique_image_names(&mut pics, Some(folder));
+                cw_drawing::dxf::unique_image_names(&mut pics);
                 (sheet_database(&pics[0], units, line_type_scale), pics)
             }
             DWGFormats::AutoCad => {
@@ -424,7 +424,7 @@ impl DwgWriter for DrawingDwgWriter {
                     .map(|&s| drawing.render_sheet(s))
                     .collect::<DrawingResult<Vec<_>>>()?;
                 // a distinct image per file name across every sheet
-                cw_drawing::dxf::unique_image_names(&mut pics, Some(folder));
+                cw_drawing::dxf::unique_image_names(&mut pics);
                 let active = ids
                     .iter()
                     .position(|&s| s == drawing.active_sheet())
@@ -581,7 +581,7 @@ mod tests {
                 }
             }
         }
-        cw_drawing::dxf::unique_image_names(&mut pics, None);
+        cw_drawing::dxf::unique_image_names(&mut pics);
         let names: Vec<String> = pics
             .iter()
             .map(|pic| image_files(pic).into_iter().next().unwrap().0)
@@ -606,7 +606,7 @@ mod tests {
         assert_eq!(used, [0, 1, 0]);
         // naming again changes nothing: every export of the drawing writes the same files
         let again = pics.clone();
-        cw_drawing::dxf::unique_image_names(&mut pics, None);
+        cw_drawing::dxf::unique_image_names(&mut pics);
         assert_eq!(pics, again);
     }
 
@@ -1005,8 +1005,9 @@ mod tests {
             assert_eq!(std::fs::read(dir.join("out/logo.png")).unwrap(), white);
             assert_eq!(std::fs::read(dir.join("out/logo_1.png")).unwrap(), black);
         }
-        // the second sheet alone, as a DXF and as a Simplified DWG to the same folder: its
-        // picture may not take logo.png, which the DWG's first sheet refers to
+        // the second sheet alone, as a DXF and as a Simplified DWG to the same folder: as the
+        // reference export copies each image under its own file name, replacing a file of
+        // that name, its picture takes logo.png
         d.activate_sheet(second).unwrap();
         let x = d
             .create_dxf_export_options(dir.join("out/second.dxf").to_str())
@@ -1016,7 +1017,9 @@ mod tests {
                 .unwrap()
         );
         let text = std::fs::read_to_string(dir.join("out/second.dxf")).unwrap();
-        assert!(text.contains("\nlogo_1.png\n") && !text.contains("\nlogo.png\n"));
+        assert!(text.contains("\nlogo.png\n") && !text.contains("\nlogo_1.png\n"));
+        assert_eq!(std::fs::read(dir.join("out/logo.png")).unwrap(), black);
+        std::fs::write(dir.join("out/logo.png"), &white).unwrap();
         let mut simple = d
             .create_dwg_export_options(dir.join("out/second.dwg").to_str())
             .unwrap();
@@ -1028,8 +1031,7 @@ mod tests {
             )
             .unwrap()
         );
-        assert_eq!(std::fs::read(dir.join("out/logo.png")).unwrap(), white);
-        assert_eq!(std::fs::read(dir.join("out/logo_1.png")).unwrap(), black);
+        assert_eq!(std::fs::read(dir.join("out/logo.png")).unwrap(), black);
         // the DXF: both pictures on the one sheet it writes
         let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
         let s = d.active_sheet();
