@@ -720,23 +720,25 @@ impl Product {
             let picks = std::mem::take(&mut measuring.picks);
             self.edit("Dimension", |d| {
                 let id = match kind {
-                MeasureKind::Mark => d.add_center_mark(
-                    sheet,
-                    first.ok_or_else(|| {
-                        cw_drawing::error::DrawingError::bad_call("pick a circle")
-                    })?,
-                ),
-                MeasureKind::Linear | MeasureKind::Aligned => d.add_linear_dimension(
-                    sheet,
-                    start.as_ref(),
-                    end.as_ref(),
-                    point.as_ref(),
-                    kind == MeasureKind::Aligned,
-                ),
-                MeasureKind::Angle => d.add_angular_dimension(sheet, first, second, point.as_ref()),
-                MeasureKind::Radius => d.add_radial_dimension(sheet, first, point.as_ref()),
-                MeasureKind::Arc => d.add_arc_length_dimension(sheet, first, point.as_ref()),
-                _ => d.add_diameter_dimension(sheet, first, point.as_ref()),
+                    MeasureKind::Mark => d.add_center_mark(
+                        sheet,
+                        first.ok_or_else(|| {
+                            cw_drawing::error::DrawingError::bad_call("pick a circle")
+                        })?,
+                    ),
+                    MeasureKind::Linear | MeasureKind::Aligned => d.add_linear_dimension(
+                        sheet,
+                        start.as_ref(),
+                        end.as_ref(),
+                        point.as_ref(),
+                        kind == MeasureKind::Aligned,
+                    ),
+                    MeasureKind::Angle => {
+                        d.add_angular_dimension(sheet, first, second, point.as_ref())
+                    }
+                    MeasureKind::Radius => d.add_radial_dimension(sheet, first, point.as_ref()),
+                    MeasureKind::Arc => d.add_arc_length_dimension(sheet, first, point.as_ref()),
+                    _ => d.add_diameter_dimension(sheet, first, point.as_ref()),
                 }?;
                 // the linear kinds measure picked points; the curve kinds keep their picks
                 if !matches!(
@@ -1713,7 +1715,7 @@ impl Product {
                     kind,
                     first: None,
                     second: None,
-                picks: Vec::new(),
+                    picks: Vec::new(),
                     start: None,
                     end: None,
                 });
@@ -2149,7 +2151,7 @@ mod tests {
         let mut m = super::Measurement {
             first: None,
             second: None,
-                picks: Vec::new(),
+            picks: Vec::new(),
             start: None,
             end: None,
             kind: super::MeasureKind::Linear,
@@ -2176,7 +2178,7 @@ mod tests {
         p.paper.mode = Placement::Measure(super::Measurement {
             first: None,
             second: None,
-                picks: Vec::new(),
+            picks: Vec::new(),
             start: None,
             end: None,
             kind: super::MeasureKind::Aligned,
@@ -2241,7 +2243,8 @@ mod tests {
             kind: super::MeasureKind::Radius,
         });
         p.place(on).unwrap();
-        p.place(center + cw_math::Vector2::new(radius + 10.0, 0.0)).unwrap();
+        p.place(center + cw_math::Vector2::new(radius + 10.0, 0.0))
+            .unwrap();
         let dims = p.drawing.sheet(sheet).unwrap().content().dimensions();
         assert_eq!(dims.len(), before + 1);
         assert_eq!(dims[before].picks(), [on]);
