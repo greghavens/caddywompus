@@ -1775,6 +1775,7 @@ mod tests {
                 u: Vector2::new(210.0, 0.0),
                 v: Vector2::new(0.0, 297.0),
                 file_name: "half.png".into(),
+                source_path: String::new(),
             });
         let v = base(&mut d, s, (30.0, 30.0), 1.0, ViewOrientationTypes::Front);
         assert!(
