@@ -17,9 +17,11 @@ use cw_math::{Point3, Vector3};
 use super::cad::{
     CadBlock, CadColor, CadDatabase, CadEntity, CadKind, CadVersion, DEFAULT_MATERIAL,
     DEFAULT_MATERIALS, DEFAULT_VARIABLE_COUNT, DEFAULT_VISUAL_STYLES, LwVertex,
-    STANDARD_MLEADER_STYLE, StyleColor, StyleValue, VisualStyleDef, classes_of, default_scales,
-    default_variables, standard_table_style,
+    STANDARD_MLEADER_STYLE, SplineFit, StyleColor, StyleValue, VisualStyleDef, classes_of,
+    default_scales, default_variables, standard_table_style,
 };
+use super::dxf_nurbs::Curve;
+use super::dxf_spline::{FitData, SplineGroups, closure, read_spline, spline_out};
 use super::view_styles::{ViewLine, ViewText, detail_view_style, section_view_style};
 use super::visual_styles::{PROPERTIES_2010, RECORDED_PROPERTIES};
 
@@ -1016,38 +1018,66 @@ fn entity(o: &mut Out, db: &CadDatabase, e: &CadEntity, h: u64, owner: u64, defs
             degree,
             knots,
             control_points,
+            weighted_points,
             weights,
-            closed,
+            knot_tolerance,
             periodic,
-            ends_match,
+            fit,
+            ..
         } => {
             entity_head(o, db, "SPLINE", h, owner, e);
             o.pair(100, "AcDbSpline");
-            let mut flags = 0;
-            if *closed {
-                flags |= 1;
+            let curve = spline_curve(
+                *degree,
+                knots,
+                control_points,
+                weighted_points,
+                weights,
+                *knot_tolerance,
+                *periodic,
+            );
+            let fit = fit.as_ref().map(|f| FitData {
+                points: f.points.iter().map(|q| [q.x, q.y, q.z]).collect(),
+                start_tangent: [f.start_tangent.x, f.start_tangent.y, f.start_tangent.z],
+                end_tangent: [f.end_tangent.x, f.end_tangent.y, f.end_tangent.z],
+                tolerance: f.tolerance,
+                parameterization: f.parameterization,
+            });
+            let out = spline_out(&curve, fit.as_ref());
+            let v = |q: [f64; 3]| Vector3::new(q[0], q[1], q[2]);
+            let pt = |q: [f64; 3]| Point3::new(q[0], q[1], q[2]);
+            if let Some(n) = out.normal {
+                o.vector(210, v(n));
             }
-            if *periodic || *ends_match {
-                flags |= 2;
+            o.pair(70, out.flags);
+            o.pair(71, out.degree);
+            o.pair(72, out.knots.len());
+            o.pair(73, out.control_points.len());
+            o.pair(74, out.fit.as_ref().map_or(0, |f| f.points.len()));
+            o.real(42, out.knot_tolerance);
+            o.real(43, out.control_point_tolerance);
+            if let Some(f) = &out.fit {
+                o.real(44, f.tolerance);
+                if let Some(t) = f.start_tangent {
+                    o.vector(12, v(t));
+                }
+                if let Some(t) = f.end_tangent {
+                    o.vector(13, v(t));
+                }
             }
-            if !weights.is_empty() {
-                flags |= 4;
-            }
-            o.pair(70, flags);
-            o.pair(71, degree);
-            o.pair(72, knots.len());
-            o.pair(73, control_points.len());
-            o.pair(74, 0);
-            o.real(42, 1e-10);
-            o.real(43, 1e-10);
-            for k in knots {
+            for k in &out.knots {
                 o.real(40, *k);
             }
-            for w in weights {
-                o.real(41, *w);
+            for (i, q) in out.control_points.iter().enumerate() {
+                o.point(10, pt(*q));
+                if let Some(w) = out.weights.get(i) {
+                    o.real(41, *w);
+                }
             }
-            for p in control_points {
-                o.point(10, *p);
+            if let Some(f) = &out.fit {
+                for q in &f.points {
+                    o.point(11, pt(*q));
+                }
             }
         }
         CadKind::LwPolyline {
@@ -2258,79 +2288,7 @@ fn read_kind(kind: &str, g: &[DxfPair], vertices: &[&[DxfPair]], cx: &ReadCx) ->
             start: num(g, 41).unwrap_or(0.0),
             end: num(g, 42).unwrap_or(std::f64::consts::TAU),
         },
-        "SPLINE" => {
-            // The reader refuses a spline whose degree is missing or below one.
-            let mut degree = 0;
-            for p in g.iter().filter(|p| p.code == 71) {
-                degree = int(std::slice::from_ref(p), 71)?;
-                if degree < 1 {
-                    return None;
-                }
-            }
-            if degree == 0 {
-                return None;
-            }
-            let fit_points = coords(g, 11);
-            if !fit_points.is_empty() {
-                // Fit points win over any control points: the reader builds the cubic
-                // through them, whatever degree group 71 names.
-                let last = |code: i32| -> [f64; 3] {
-                    let at = |c: i32| {
-                        g.iter()
-                            .rev()
-                            .find(|p| p.code == c)
-                            .and_then(|p| p.value.parse().ok())
-                            .unwrap_or(0.0)
-                    };
-                    [at(code), at(code + 10), at(code + 20)]
-                };
-                let tolerance = g
-                    .iter()
-                    .rev()
-                    .find(|p| p.code == 44)
-                    .and_then(|p| p.value.parse().ok())
-                    .unwrap_or(0.0);
-                let points: Vec<[f64; 3]> = fit_points.iter().map(|p| [p.x, p.y, p.z]).collect();
-                let (knots, poles) =
-                    super::dxf_fit::spline_through(&points, last(12), last(13), tolerance)?;
-                return Some(CadKind::Spline {
-                    degree: 3,
-                    knots,
-                    control_points: poles
-                        .into_iter()
-                        .map(|p| Point3::new(p[0], p[1], p[2]))
-                        .collect(),
-                    weights: Vec::new(),
-                    closed: false,
-                    periodic: false,
-                    ends_match: false,
-                });
-            }
-            let flags = int(g, 70).unwrap_or(0);
-            let knots: Vec<f64> = g
-                .iter()
-                .filter(|p| p.code == 40)
-                .filter_map(|p| p.value.parse().ok())
-                .collect();
-            let weights: Vec<f64> = g
-                .iter()
-                .filter(|p| p.code == 41)
-                .filter_map(|p| p.value.parse().ok())
-                .collect();
-            let control_points = coords(g, 10);
-            if control_points.is_empty() {
-                return None;
-            }
-            CadKind::Spline {
-                degree: u32::try_from(degree).ok()?,
-                knots,
-                control_points,
-                weights,
-                closed: flags & 1 != 0,
-                periodic: flags & 2 != 0,
-                ends_match: false,
-            }
-        }
+        "SPLINE" => spline_kind(g)?,
         "LWPOLYLINE" => {
             let mut vs = Vec::new();
             for p in g {
@@ -2427,6 +2385,116 @@ fn read_kind(kind: &str, g: &[DxfPair], vertices: &[&[DxfPair]], cx: &ReadCx) ->
     })
 }
 
+/// The group codes a `SPLINE`'s own data may hold; the reader stops taking them at the
+/// first other code.
+const SPLINE_CODES: [i32; 25] = [
+    10, 20, 30, 11, 21, 31, 12, 22, 32, 13, 23, 33, 40, 41, 42, 43, 44, 70, 71, 72, 73, 74, 210,
+    220, 230,
+];
+
+/// A `SPLINE` as the reader makes it: its own groups follow its `AcDbSpline` subclass
+/// marker (without which it is refused) up to the first code they may not hold.
+fn spline_kind(g: &[DxfPair]) -> Option<CadKind> {
+    let at = g
+        .iter()
+        .position(|p| p.code == 100 && p.value == "AcDbSpline")?;
+    let rest = &g[at + 1..];
+    let own = &rest[..rest
+        .iter()
+        .position(|p| !SPLINE_CODES.contains(&p.code))
+        .unwrap_or(rest.len())];
+    let mut groups = SplineGroups::default();
+    let real = |p: &DxfPair| p.value.parse::<f64>().unwrap_or(0.0);
+    for p in own {
+        match p.code {
+            40 => groups.knots.push(real(p)),
+            41 => groups.weights.push(real(p)),
+            42 => groups.set_knot_tolerance(real(p)),
+            44 => groups.fit_tolerance = real(p),
+            70 => groups.flags = int(std::slice::from_ref(p), 70)?,
+            71 => {
+                groups.degree = int(std::slice::from_ref(p), 71)?;
+                if groups.degree < 1 {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    let xyz = |q: Point3| [q.x, q.y, q.z];
+    groups.control_points = coords(own, 10).into_iter().map(xyz).collect();
+    groups.fit_points = coords(own, 11).into_iter().map(xyz).collect();
+    if let Some(&t) = coords(own, 12).last() {
+        groups.start_tangent = xyz(t);
+    }
+    if let Some(&t) = coords(own, 13).last() {
+        groups.end_tangent = xyz(t);
+    }
+    let read = read_spline(&groups)?;
+    Some(spline_entity(&read.curve, read.fit.as_ref()))
+}
+
+/// The database entity of a spline's curve and the fit data it keeps.
+pub(crate) fn spline_entity(curve: &Curve, fit: Option<&FitData>) -> CadKind {
+    let point = |q: [f64; 3]| Point3::new(q[0], q[1], q[2]);
+    let (closed, smooth) = closure(curve);
+    CadKind::Spline {
+        degree: u32::try_from(curve.degree).unwrap_or(u32::MAX),
+        knots: curve.knots.clone(),
+        control_points: (0..curve.stored.len())
+            .map(|i| point(curve.control_point(i)))
+            .collect(),
+        weighted_points: if curve.rational() {
+            curve.stored.iter().map(|&q| point(q)).collect()
+        } else {
+            Vec::new()
+        },
+        weights: curve.weights.clone(),
+        knot_tolerance: curve.knot_tolerance,
+        closed,
+        periodic: curve.periodic,
+        ends_match: smooth,
+        fit: fit.map(|f| SplineFit {
+            points: f.points.iter().map(|&q| point(q)).collect(),
+            start_tangent: Vector3::new(f.start_tangent[0], f.start_tangent[1], f.start_tangent[2]),
+            end_tangent: Vector3::new(f.end_tangent[0], f.end_tangent[1], f.end_tangent[2]),
+            tolerance: f.tolerance,
+            parameterization: f.parameterization,
+        }),
+    }
+}
+
+/// The curve a database spline stands for, as the reader would keep it.
+fn spline_curve(
+    degree: u32,
+    knots: &[f64],
+    control_points: &[Point3],
+    weighted_points: &[Point3],
+    weights: &[f64],
+    knot_tolerance: f64,
+    periodic: bool,
+) -> Curve {
+    let stored = if weights.is_empty() {
+        control_points.iter().map(|q| [q.x, q.y, q.z]).collect()
+    } else if weighted_points.len() == control_points.len() {
+        weighted_points.iter().map(|q| [q.x, q.y, q.z]).collect()
+    } else {
+        control_points
+            .iter()
+            .zip(weights)
+            .map(|(q, &w)| [q.x * w, q.y * w, q.z * w])
+            .collect()
+    };
+    Curve {
+        degree: degree as usize,
+        knots: knots.to_vec(),
+        knot_tolerance,
+        stored,
+        weights: weights.to_vec(),
+        periodic,
+    }
+}
+
 /// All points of a coordinate group in order (X codes start a point).
 pub(crate) fn coords(g: &[DxfPair], code: i32) -> Vec<Point3> {
     let mut out: Vec<Point3> = Vec::new();
@@ -2501,10 +2569,22 @@ pub(crate) mod tests {
                 degree: 2,
                 knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
                 control_points: vec![p(0.0, 0.0, 0.0), p(1.0, 1.0, 0.0), p(2.0, 0.0, 0.0)],
+                // As a read keeps them: each control point times its weight.
+                weighted_points: vec![
+                    p(0.0, 0.0, 0.0),
+                    p(
+                        std::f64::consts::FRAC_1_SQRT_2,
+                        std::f64::consts::FRAC_1_SQRT_2,
+                        0.0,
+                    ),
+                    p(2.0, 0.0, 0.0),
+                ],
                 weights: vec![1.0, std::f64::consts::FRAC_1_SQRT_2, 1.0],
+                knot_tolerance: 1e-9,
                 closed: false,
                 periodic: false,
                 ends_match: false,
+                fit: None,
             },
             CadKind::LwPolyline {
                 vertices: vec![
@@ -2956,6 +3036,233 @@ pub(crate) mod tests {
     fn two_equal_fit_points_give_no_spline() {
         let kinds = one_spline(" 71\n3\n 11\n1\n 21\n1\n 31\n0\n 11\n1\n 21\n1\n 31\n0\n");
         assert!(kinds.is_empty());
+    }
+
+    /// A cubic by control points on an open knot vector, as `SPLINE` groups: flag 8
+    /// (planar) and 1024 (keep fit data).
+    const CONTROL_CUBIC: &str = " 70\n1032\n 71\n3\n 72\n8\n 73\n4\n 74\n0\n 42\n1e-10\n\
+                                  40\n0\n 40\n0\n 40\n0\n 40\n0\n\
+                                  40\n4\n 40\n4\n 40\n4\n 40\n4\n\
+                                  10\n0\n 20\n0\n 30\n0\n 10\n1\n 20\n2\n 30\n0\n\
+                                  10\n3\n 20\n2\n 30\n0\n 10\n4\n 20\n0\n 30\n0\n";
+
+    fn control_cubic_groups() -> SplineGroups {
+        let mut g = SplineGroups {
+            degree: 3,
+            flags: 1032,
+            knots: vec![0.0, 0.0, 0.0, 0.0, 4.0, 4.0, 4.0, 4.0],
+            control_points: vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 2.0, 0.0],
+                [3.0, 2.0, 0.0],
+                [4.0, 0.0, 0.0],
+            ],
+            ..SplineGroups::default()
+        };
+        g.set_knot_tolerance(1e-10);
+        g
+    }
+
+    /// A spline by control points is the curve, fit data and closure the reader makes of
+    /// its groups.
+    #[test]
+    fn a_spline_by_control_points_is_what_the_reader_makes_of_it() {
+        let kinds = one_spline(CONTROL_CUBIC);
+        assert_eq!(kinds.len(), 1);
+        let read = read_spline(&control_cubic_groups()).unwrap();
+        assert_eq!(kinds[0], spline_entity(&read.curve, read.fit.as_ref()));
+        let CadKind::Spline {
+            fit,
+            knot_tolerance,
+            ..
+        } = &kinds[0]
+        else {
+            unreachable!()
+        };
+        // Below the global knot tolerance, group 42 gives way to it.
+        assert_eq!(*knot_tolerance, 1e-9);
+        let fit = fit.as_ref().expect("flag 1024 keeps fit data");
+        assert_eq!(fit.points.len(), 2);
+    }
+
+    /// The spline's own groups end at the first code they may not hold; a subclass
+    /// marker is needed before them.
+    #[test]
+    fn spline_groups_end_at_the_first_other_code() {
+        let tail = " 62\n1\n 10\n9\n 20\n9\n 30\n9\n 40\n5\n 71\n2\n";
+        assert_eq!(
+            one_spline(&format!("{CONTROL_CUBIC}{tail}")),
+            one_spline(CONTROL_CUBIC)
+        );
+        for head in ["  8\n0\n100\nAcDbEntity\n", ""] {
+            let text = format!(
+                "  0\nSECTION\n  2\nENTITIES\n  0\nSPLINE\n{head}{CONTROL_CUBIC}  0\nENDSEC\n  0\nEOF\n"
+            );
+            let (db, _) = read_dxf(text.as_bytes()).unwrap();
+            assert!(db.entities.is_empty(), "{head:?}");
+        }
+    }
+
+    /// A cubic whose interior knot is doubled keeps the fit points at its distinct knots,
+    /// chord parameterized, but they are not written: its flags say chord with a kink
+    /// (4096 and 256) and group 74 is zero.
+    #[test]
+    fn a_kinked_spline_keeps_its_fit_points_unwritten() {
+        let kinds = one_spline(
+            " 70\n1024\n 71\n3\n\
+              40\n0\n 40\n0\n 40\n0\n 40\n0\n 40\n2\n 40\n2\n\
+              40\n4\n 40\n4\n 40\n4\n 40\n4\n\
+              10\n0\n 20\n0\n 30\n0\n 10\n1\n 20\n2\n 30\n0\n 10\n3\n 20\n3\n 30\n0\n\
+              10\n5\n 20\n3\n 30\n0\n 10\n7\n 20\n2\n 30\n0\n 10\n8\n 20\n0\n 30\n0\n",
+        );
+        let CadKind::Spline { fit, .. } = &kinds[0] else {
+            panic!("{kinds:?}")
+        };
+        let fit = fit.as_ref().expect("flag 1024 keeps fit data");
+        assert_eq!((fit.points.len(), fit.parameterization), (3, 0));
+        let mut db = CadDatabase::new();
+        db.entities.push(CadEntity::new(0, kinds[0].clone()));
+        let pairs = parse_pairs(write_dxf(&db, CadVersion::R2018).as_bytes()).unwrap();
+        let at = pairs
+            .iter()
+            .position(|p| p.code == 100 && p.value == "AcDbSpline")
+            .unwrap();
+        let own: Vec<&DxfPair> = pairs[at + 1..].iter().take_while(|p| p.code != 0).collect();
+        let value = |code: i32| {
+            own.iter()
+                .find(|p| p.code == code)
+                .map(|p| p.value.as_str())
+        };
+        let flags: i32 = value(70).unwrap().parse().unwrap();
+        assert_eq!(flags & (1024 | 4096 | 256 | 32), 1024 | 4096 | 256);
+        assert_eq!(value(74), Some("0"));
+        assert!(!own.iter().any(|p| p.code == 11 || p.code == 44));
+    }
+
+    /// A rational spline needs a weight for each control point.
+    #[test]
+    fn a_rational_spline_needs_a_weight_per_control_point() {
+        let rational = CONTROL_CUBIC.replacen(" 70\n1032\n", " 70\n1036\n", 1);
+        let weights = " 41\n1\n 41\n0.5\n 41\n0.5\n 41\n1\n";
+        assert!(one_spline(&rational).is_empty());
+        assert!(one_spline(&format!("{rational} 41\n1\n")).is_empty());
+        let kinds = one_spline(&format!("{rational}{weights}"));
+        let CadKind::Spline {
+            weights,
+            weighted_points,
+            control_points,
+            ..
+        } = &kinds[0]
+        else {
+            panic!("{kinds:?}")
+        };
+        assert_eq!(weights, &[1.0, 0.5, 0.5, 1.0]);
+        assert_eq!(control_points[1], Point3::new(1.0, 2.0, 0.0));
+        assert_eq!(weighted_points[1], Point3::new(0.5, 1.0, 0.0));
+    }
+
+    /// The writer puts the plane's normal before the flags, the flags the curve earns, a
+    /// weight after each control point and chord fit data after them.
+    #[test]
+    fn a_spline_is_written_as_the_writer_derives_it() {
+        let kinds = one_spline(&format!(
+            "{}{}",
+            CONTROL_CUBIC.replacen(" 70\n1032\n", " 70\n1036\n", 1),
+            " 41\n1\n 41\n0.5\n 41\n0.5\n 41\n1\n"
+        ));
+        let mut db = CadDatabase::new();
+        db.entities.push(CadEntity::new(0, kinds[0].clone()));
+        let text = write_dxf(&db, CadVersion::R2018);
+        let pairs = parse_pairs(text.as_bytes()).unwrap();
+        let at = pairs
+            .iter()
+            .position(|p| p.code == 100 && p.value == "AcDbSpline")
+            .unwrap();
+        let own: Vec<(i32, &str)> = pairs[at + 1..]
+            .iter()
+            .take_while(|p| p.code != 0)
+            .map(|p| (p.code, p.value.as_str()))
+            .collect();
+        // Planar (8), rational (4), fit data (1024) by chord (32).
+        let head = [
+            (210, "0.0"),
+            (220, "0.0"),
+            (230, "1.0"),
+            (70, "1068"),
+            (71, "3"),
+            (72, "8"),
+            (73, "4"),
+            (74, "2"),
+            (42, "1e-9"),
+            (43, "1e-10"),
+            (44, "1e-10"),
+        ];
+        assert_eq!(own[..head.len()], head);
+        let codes: Vec<i32> = own[head.len()..].iter().map(|p| p.0).collect();
+        let mut want = vec![12, 22, 32, 13, 23, 33];
+        want.extend([40; 8]);
+        want.extend([10, 20, 30, 41].repeat(4));
+        want.extend([11, 21, 31].repeat(2));
+        assert_eq!(codes, want);
+        // Fit points at the distinct knots: the curve's ends.
+        let fit: Vec<(i32, &str)> = own[own.len() - 6..].to_vec();
+        assert_eq!(
+            fit,
+            [
+                (11, "0.0"),
+                (21, "0.0"),
+                (31, "0.0"),
+                (11, "4.0"),
+                (21, "0.0"),
+                (31, "0.0")
+            ]
+        );
+        // Read back, its fit points win: it is the cubic through them, no longer rational.
+        let (back, _) = read_dxf(text.as_bytes()).unwrap();
+        let CadKind::Spline { weights, fit, .. } = &back.entities[0].kind else {
+            panic!("{:?}", back.entities)
+        };
+        assert!(weights.is_empty());
+        assert_eq!(fit.as_ref().map(|f| f.points.len()), Some(2));
+    }
+
+    /// A fit-only cubic closing on itself keeps its fit data and its closure: written back,
+    /// it is flagged closed and carries its four fit points.
+    #[test]
+    fn a_fitted_spline_keeps_its_fit_points_and_closure() {
+        let kinds = one_spline(
+            " 71\n3\n 11\n0\n 21\n0\n 31\n0\n 11\n2\n 21\n1\n 31\n0\n\
+              11\n2\n 21\n3\n 31\n0\n 11\n0\n 21\n0\n 31\n0\n",
+        );
+        let CadKind::Spline { closed, fit, .. } = &kinds[0] else {
+            panic!("{kinds:?}")
+        };
+        assert!(*closed);
+        assert_eq!(fit.as_ref().map(|f| f.points.len()), Some(4));
+        let mut db = CadDatabase::new();
+        db.entities.push(CadEntity::new(0, kinds[0].clone()));
+        let pairs = parse_pairs(write_dxf(&db, CadVersion::R2018).as_bytes()).unwrap();
+        let at = pairs
+            .iter()
+            .position(|p| p.code == 100 && p.value == "AcDbSpline")
+            .unwrap();
+        let value = |code: i32| {
+            pairs[at..]
+                .iter()
+                .find(|p| p.code == code)
+                .map(|p| p.value.clone())
+        };
+        let flags: i32 = value(70).unwrap().parse().unwrap();
+        assert_eq!(flags & 1, 1, "closed");
+        assert_eq!(flags & (1024 | 32), 1024 | 32, "chord fit points kept");
+        assert_eq!(value(74).as_deref(), Some("4"));
+        let fit_x: Vec<&str> = pairs[at..]
+            .iter()
+            .take_while(|p| p.code != 0)
+            .filter(|p| p.code == 11)
+            .map(|p| p.value.as_str())
+            .collect();
+        assert_eq!(fit_x, ["0.0", "2.0", "2.0", "0.0"]);
     }
 
     #[test]
