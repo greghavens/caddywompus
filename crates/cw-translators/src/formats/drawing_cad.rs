@@ -33,7 +33,7 @@ use cw_drawing::export::{DwgExportOptions, DwgWriter, StagedFiles};
 
 use super::cad::{
     CadColor, CadDatabase, CadEntity, CadImageDef, CadKind, CadLayer, CadLayout, CadLinetype,
-    CadVersion, LwVertex,
+    CadVersion, LwVertex, SplineFit,
 };
 use super::dwg::write_dwg;
 
@@ -253,64 +253,86 @@ fn entities(
                 ViewGeometry::Spline { fit: Some(fit), .. } if flatten => &**fit,
                 g => g,
             };
-            let kind = match geometry {
-                ViewGeometry::Line { start, end } => CadKind::Line {
-                    start: k.p(*start),
-                    end: k.p(*end),
-                },
-                ViewGeometry::Circle { center, radius } => CadKind::Circle {
-                    center: k.p(*center),
-                    radius: k.l(*radius),
-                    normal: z,
-                },
-                ViewGeometry::Arc {
-                    center,
-                    radius,
-                    start_angle,
-                    end_angle,
-                } => CadKind::Arc {
-                    center: k.p(*center),
-                    radius: k.l(*radius),
-                    start_angle: *start_angle,
-                    end_angle: *end_angle,
-                    normal: z,
-                },
-                ViewGeometry::Ellipse {
-                    center,
-                    major,
-                    ratio,
-                    start,
-                    end,
-                } => CadKind::Ellipse {
-                    center: k.p(*center),
-                    major_axis: Vector3::new(k.l(major.x), k.l(major.y), 0.0),
-                    normal: z,
-                    ratio: *ratio,
-                    start: *start,
-                    end: *end,
-                },
-                ViewGeometry::Spline { nurbs: Some(n), .. } => {
-                    let (closed, ends_match) = n.closure();
-                    CadKind::Spline {
-                        degree: u32::try_from(n.degree).unwrap_or(u32::MAX),
-                        knots: n.knots.clone(),
-                        control_points: n.control_points.iter().map(|q| k.p(*q)).collect(),
-                        weighted_points: Vec::new(),
-                        weights: n.weights.clone(),
-                        rational: !n.weights.is_empty(),
-                        knot_tolerance: GLOBAL_KNOT_TOLERANCE,
-                        closed,
-                        periodic: n.periodic,
-                        ends_match,
-                        fit: None,
-                        control_hull: false,
+            let kind =
+                match geometry {
+                    ViewGeometry::Line { start, end } => CadKind::Line {
+                        start: k.p(*start),
+                        end: k.p(*end),
+                    },
+                    ViewGeometry::Circle { center, radius } => CadKind::Circle {
+                        center: k.p(*center),
+                        radius: k.l(*radius),
+                        normal: z,
+                    },
+                    ViewGeometry::Arc {
+                        center,
+                        radius,
+                        start_angle,
+                        end_angle,
+                    } => CadKind::Arc {
+                        center: k.p(*center),
+                        radius: k.l(*radius),
+                        start_angle: *start_angle,
+                        end_angle: *end_angle,
+                        normal: z,
+                    },
+                    ViewGeometry::Ellipse {
+                        center,
+                        major,
+                        ratio,
+                        start,
+                        end,
+                    } => CadKind::Ellipse {
+                        center: k.p(*center),
+                        major_axis: Vector3::new(k.l(major.x), k.l(major.y), 0.0),
+                        normal: z,
+                        ratio: *ratio,
+                        start: *start,
+                        end: *end,
+                    },
+                    ViewGeometry::Spline { nurbs: Some(n), .. } => {
+                        let (closed, ends_match) = n.closure();
+                        CadKind::Spline {
+                            degree: u32::try_from(n.degree).unwrap_or(u32::MAX),
+                            knots: n.knots.clone(),
+                            control_points: n.control_points.iter().map(|q| k.p(*q)).collect(),
+                            weighted_points: Vec::new(),
+                            weights: n.weights.clone(),
+                            rational: !n.weights.is_empty(),
+                            // a spline entity of the drawing keeps its own tolerance, fit
+                            // data and hull flag; a view's spline edge has none of them
+                            knot_tolerance: n
+                                .entity
+                                .as_ref()
+                                .map_or(GLOBAL_KNOT_TOLERANCE, |e| e.knot_tolerance),
+                            closed,
+                            periodic: n.periodic,
+                            ends_match,
+                            fit: n.entity.as_ref().and_then(|e| e.fit.as_ref()).map(|f| {
+                                SplineFit {
+                                    points: f.points.iter().map(|q| k.p(*q)).collect(),
+                                    start_tangent: Vector3::new(
+                                        k.l(f.start_tangent.x),
+                                        k.l(f.start_tangent.y),
+                                        0.0,
+                                    ),
+                                    end_tangent: Vector3::new(
+                                        k.l(f.end_tangent.x),
+                                        k.l(f.end_tangent.y),
+                                        0.0,
+                                    ),
+                                    tolerance: k.l(f.tolerance),
+                                    parameterization: f.parameterization,
+                                }
+                            }),
+                            control_hull: n.entity.as_ref().is_some_and(|e| e.control_hull),
+                        }
                     }
-                }
-                ViewGeometry::Spline { .. } => {
-                    polyline(k, &geometry.samples(SPLINE_SAMPLES), false)
-                }
-                ViewGeometry::Polyline { points } => polyline(k, points, false),
-            };
+                    ViewGeometry::Spline { .. } => {
+                        polyline(k, &geometry.samples(SPLINE_SAMPLES), false)
+                    }
+                    ViewGeometry::Polyline { points } => polyline(k, points, false),
+                };
             out.push(styled(layer, stroke, kind));
         }
         Primitive::Fill { points, color } => {
@@ -701,6 +723,7 @@ mod tests {
                     ],
                     weights: Vec::new(),
                     periodic: false,
+                    entity: None,
                 })),
             },
             stroke: Stroke {
@@ -766,6 +789,7 @@ mod tests {
             ],
             weights: Vec::new(),
             periodic: false,
+            entity: None,
         }));
         let simplified = sheet_database(&pic, DxfUnits::Millimeters, 1.0);
         let full = drawing_database(std::slice::from_ref(&pic), 0, DxfUnits::Millimeters, 1.0);
