@@ -510,6 +510,22 @@ impl DwgDocument {
         })
     }
 
+    /// A spline record's closed and periodic bits as written, for a record given by control
+    /// points.
+    #[cfg(test)]
+    pub(crate) fn spline_bits(&self, handle: u64) -> Option<(bool, bool)> {
+        let (mut d, ..) = self.streams(handle)?;
+        let modern = matches!(self.version, CadVersion::R2013 | CadVersion::R2018);
+        d.int()?;
+        if modern {
+            d.int()?;
+            d.int()?;
+        }
+        d.int()?;
+        d.bit()?;
+        Some((d.bit()?, d.bit()?))
+    }
+
     /// The legacy spline settings in an entity's extended data: the items each of the two
     /// spline applications holds, read as the reference reader takes them (see
     /// [`SplineXdata`]). Items are read up to the first the format does not define.
