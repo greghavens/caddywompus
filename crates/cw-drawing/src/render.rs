@@ -2022,6 +2022,74 @@ mod tests {
     }
 
     #[test]
+    fn crossings_on_a_huge_domain_are_not_merged_by_its_size() {
+        // the domain runs to 2^40, but the crossings of x = 1 lie at 0.125 and 0.375 in the
+        // first span, 25 mm apart on the sheet
+        let n = crate::geometry2d::PlaneNurbs {
+            degree: 2,
+            knots: vec![
+                0.0,
+                0.0,
+                0.0,
+                1.0,
+                1.0,
+                2f64.powi(40),
+                2f64.powi(40),
+                2f64.powi(40),
+            ],
+            control_points: vec![
+                Point2::new(4.0, 0.0),
+                Point2::new(-12.0, 50.0),
+                Point2::new(36.0, 100.0),
+                Point2::new(52.0, 150.0),
+                Point2::new(68.0, 200.0),
+            ],
+            weights: Vec::new(),
+            periodic: false,
+        };
+        let xs = n.crossings(0, 1.0);
+        assert_eq!(xs.len(), 2, "{xs:?}");
+        assert!(
+            (xs[0] - 0.125).abs() < 1e-12 && (xs[1] - 0.375).abs() < 1e-12,
+            "{xs:?}"
+        );
+        let spline = carried(n, 4096);
+        let map = crate::view::BreakMap {
+            windows: vec![(-50.0, 1.0)],
+            gap: 6.0,
+            horizontal: true,
+        };
+        let pieces = apply_breaks(&spline, &map);
+        assert_eq!(pieces.len(), 2, "{pieces:?}");
+        let low = pieces
+            .iter()
+            .flat_map(|g| g.samples(20_000))
+            .map(|q| q.x)
+            .fold(f64::INFINITY, f64::min);
+        assert!(low >= 1.0 - 1e-6, "{low}");
+    }
+
+    #[test]
+    fn crossings_a_few_representable_steps_apart_stay_apart() {
+        // domain [2^28, 2^28 + 2^-20]: sixteen representable parameters in all, the two
+        // crossings of x = 1 four of them apart
+        let m = 2f64.powi(28);
+        let e = m + 2f64.powi(-20);
+        let n = crate::geometry2d::PlaneNurbs {
+            degree: 2,
+            knots: vec![m, m, m, e, e, e],
+            control_points: vec![
+                Point2::new(4.0, 0.0),
+                Point2::new(-12.0, 50.0),
+                Point2::new(36.0, 100.0),
+            ],
+            weights: Vec::new(),
+            periodic: false,
+        };
+        assert_eq!(n.crossings(0, 1.0).len(), 2, "{:?}", n.crossings(0, 1.0));
+    }
+
+    #[test]
     fn empty_sheet_has_border_zones_and_title_block() {
         let d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
         let pic = d.render_sheet(d.active_sheet()).unwrap();
