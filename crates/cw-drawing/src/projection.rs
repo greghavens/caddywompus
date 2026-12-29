@@ -1333,6 +1333,7 @@ fn projected_nurbs(
         } else {
             Vec::new()
         },
+        periodic: false,
     };
     n.is_finite().then_some(n)
 }
