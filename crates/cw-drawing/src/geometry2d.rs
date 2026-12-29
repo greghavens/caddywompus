@@ -814,6 +814,24 @@ impl PlaneNurbs {
         }
     }
 
+    /// Whether the curve is closed and whether it is periodic, as a spline entity reports
+    /// them: closed when its two ends are the same point, periodic when it is closed and its
+    /// first derivatives at the two ends are the same vector (both within the default
+    /// tolerance, 1e-10).
+    #[must_use]
+    pub fn closure(&self) -> (bool, bool) {
+        const TOL: f64 = 1e-10;
+        let Some(c) = self.curve() else {
+            return (false, false);
+        };
+        let r = c.parameter_range();
+        let (s, e) = (c.eval_at(r.start, 1), c.eval_at(r.end, 1));
+        let gap = (s[0][0] - e[0][0]).hypot(s[0][1] - e[0][1]);
+        let closed = gap <= TOL;
+        let turn = (s[1][0] - e[1][0]).hypot(s[1][1] - e[1][1]);
+        (closed, closed && turn <= TOL)
+    }
+
     /// Whether every number is finite.
     #[must_use]
     pub fn is_finite(&self) -> bool {
@@ -888,7 +906,7 @@ fn closest_parameter(c: &cw_geom::NurbsCurve2, p: Point2) -> Option<f64> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A cubic through (0, 0), (1, 2), (3, 2), (4, 0), non-rational.
@@ -904,6 +922,49 @@ mod tests {
             ],
             weights: Vec::new(),
         }
+    }
+
+    /// The unit circle about the origin as an exact rational spline of four quarters.
+    pub(crate) fn plane_circle() -> PlaneNurbs {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        PlaneNurbs {
+            degree: 2,
+            knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0],
+            control_points: vec![
+                Point2::new(1.0, 0.0),
+                Point2::new(1.0, 1.0),
+                Point2::new(0.0, 1.0),
+                Point2::new(-1.0, 1.0),
+                Point2::new(-1.0, 0.0),
+                Point2::new(-1.0, -1.0),
+                Point2::new(0.0, -1.0),
+                Point2::new(1.0, -1.0),
+                Point2::new(1.0, 0.0),
+            ],
+            weights: vec![1.0, w, 1.0, w, 1.0, w, 1.0, w, 1.0],
+        }
+    }
+
+    #[test]
+    fn a_plane_nurbs_reports_whether_it_is_closed_and_periodic() {
+        // open
+        assert_eq!(arch().closure(), (false, false));
+        // closed and smooth at its seam
+        assert_eq!(plane_circle().closure(), (true, true));
+        // closed with a corner at its seam: a square as a degree-1 spline
+        let square = PlaneNurbs {
+            degree: 1,
+            knots: vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0],
+            control_points: vec![
+                Point2::new(0.0, 0.0),
+                Point2::new(1.0, 0.0),
+                Point2::new(1.0, 1.0),
+                Point2::new(0.0, 1.0),
+                Point2::new(0.0, 0.0),
+            ],
+            weights: Vec::new(),
+        };
+        assert_eq!(square.closure(), (true, false));
     }
 
     #[test]
