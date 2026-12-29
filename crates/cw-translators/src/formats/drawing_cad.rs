@@ -388,7 +388,7 @@ fn entities(
     }
 }
 
-/// The release of full (AutoCAD) drawing DWG files.
+/// The release of full drawing DWG files.
 pub const DRAWING_DWG_VERSION: CadVersion = CadVersion::R2018;
 
 /// The release of simplified drawing DWG files: the layout export runs with version 2013.
@@ -1668,7 +1668,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// A newline in an image's folder is written as AutoCAD writes control characters in a
+    /// A newline in an image's folder is written as DXF writes control characters in a
     /// DXF string (`^J`), so the file still reads as pairs and the image definition's path
     /// reads back whole; `^` itself is written `^ `.
     #[test]
