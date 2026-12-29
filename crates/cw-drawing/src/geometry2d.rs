@@ -1121,6 +1121,12 @@ impl PlaneNurbs {
                 if r.t > 0.0 && r.t < 1.0 && (t == lo || t == hi) {
                     resolved = false;
                 }
+                // the curve's parameter, rounded, must still give a point on the line
+                // within the geometry library's default point tolerance; a span too few
+                // parameters long moves it off (a cut there would fall elsewhere)
+                if !r.flat && (c.eval_at(t, 0)[0][axis] - value).abs() > POINT_TOLERANCE {
+                    resolved = false;
+                }
                 roots.push(Root { t, span, ..r });
             }
         }
@@ -1146,6 +1152,9 @@ impl PlaneNurbs {
         )
     }
 }
+
+/// The geometry library's default tolerance for equal points (`AcGeContext::gTol`).
+const POINT_TOLERANCE: f64 = 1e-10;
 
 /// A Bernstein polynomial with coefficients `b` at `s` in `[0, 1]` (de Casteljau).
 fn bernstein(b: &[f64], s: f64) -> f64 {
