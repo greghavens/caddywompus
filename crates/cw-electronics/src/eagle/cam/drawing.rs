@@ -89,7 +89,10 @@ pub(super) fn render(board: &E, fmt: &Format, o: &Value) -> Result<String> {
     } else {
         append(board, None)
     }
-    Ok(write_dxf(&db, CadVersion::R2018))
+    // the board's DXF exporter joins its lines with LF: no carriage returns and no line
+    // ending after the last line (the writer escapes line breaks inside text values)
+    let text = write_dxf(&db, CadVersion::R2018).replace("\r\n", "\n");
+    Ok(text.strip_suffix('\n').unwrap_or(&text).to_owned())
 }
 #[cfg(test)]
 mod tests {
@@ -107,6 +110,7 @@ mod tests {
             &serde_json::json!({"signals_on_individual_layers":true,"layers":[1]}),
         )
         .unwrap();
+        assert!(!text.contains('\r') && text.ends_with("\nEOF"), "{text}");
         let (db, _) = cw_translators::formats::dxf::read_dxf(text.as_bytes()).unwrap();
         assert_eq!(db.insunits, 1);
         assert_eq!(db.entities.len(), 1);
