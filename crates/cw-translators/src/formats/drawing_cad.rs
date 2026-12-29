@@ -289,6 +289,14 @@ fn entities(
                     start: *start,
                     end: *end,
                 },
+                ViewGeometry::Spline { nurbs: Some(n), .. } => CadKind::Spline {
+                    degree: u32::try_from(n.degree).unwrap_or(u32::MAX),
+                    knots: n.knots.clone(),
+                    control_points: n.control_points.iter().map(|q| k.p(*q)).collect(),
+                    weights: n.weights.clone(),
+                    closed: false,
+                    periodic: false,
+                },
                 ViewGeometry::Spline { .. } => {
                     polyline(k, &geometry.samples(SPLINE_SAMPLES), false)
                 }
@@ -565,6 +573,7 @@ mod tests {
                     center: Point2::new(31.0, 0.0),
                     radius: 1.0,
                 })),
+                nurbs: None,
             },
             stroke: Stroke {
                 width: 0.35,
@@ -593,6 +602,58 @@ mod tests {
         let full = drawing_database(std::slice::from_ref(&pic), 0, DxfUnits::Millimeters, 1.0);
         assert_eq!(circles(&full.layouts[0].entities), 0);
         assert_eq!(polylines(&full.layouts[0].entities), 2);
+    }
+
+    #[test]
+    fn both_drawings_write_a_spline_with_its_curve_as_that_curve() {
+        let mut pic = picture();
+        pic.layers[0].primitives.push(Primitive::Shape {
+            geometry: ViewGeometry::Spline {
+                points: vec![Point2::new(30.0, 0.0), Point2::new(32.0, 0.0)],
+                center: None,
+                fit: None,
+                nurbs: Some(Box::new(cw_drawing::geometry2d::PlaneNurbs {
+                    degree: 2,
+                    knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                    control_points: vec![
+                        Point2::new(30.0, 0.0),
+                        Point2::new(31.0, 1.0),
+                        Point2::new(32.0, 0.0),
+                    ],
+                    weights: Vec::new(),
+                })),
+            },
+            stroke: Stroke {
+                width: 0.35,
+                color: color(10, 20, 30),
+                line_type: LineTypes::Hidden2,
+                dash_scale: 2.0,
+            },
+        });
+        let spline = |entities: &[CadEntity]| {
+            entities
+                .iter()
+                .find_map(|e| match &e.kind {
+                    CadKind::Spline {
+                        degree,
+                        knots,
+                        control_points,
+                        ..
+                    } => Some((*degree, knots.len(), control_points[1])),
+                    _ => None,
+                })
+                .expect("a spline")
+        };
+        let simplified = sheet_database(&pic, DxfUnits::Millimeters, 1.0);
+        let full = drawing_database(std::slice::from_ref(&pic), 0, DxfUnits::Millimeters, 1.0);
+        for found in [
+            spline(&simplified.entities),
+            spline(&full.layouts[0].entities),
+        ] {
+            assert_eq!(found.0, 2);
+            assert_eq!(found.1, 6);
+            assert_eq!(found.2, Point3::new(31.0, 1.0, 0.0));
+        }
     }
 
     #[test]
