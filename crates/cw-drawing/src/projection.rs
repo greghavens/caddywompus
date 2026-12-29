@@ -1363,11 +1363,20 @@ fn project_edge_piece(
         Curve3D::Polyline(_) => Some(ViewGeometry::Polyline {
             points: simplify_collinear(pts, tol),
         }),
-        Curve3D::Nurbs(_) => {
+        Curve3D::Nurbs(n) => {
             let center = crate::geometry2d::fit_circle(&pts, tol).map(|(c, _)| c);
+            // what a flattening export writes in its place: only an orthographic view's
+            // spline edges are tried as circles, arcs and lines
+            let fit = match projector {
+                Projector::Orthographic(frame) => {
+                    crate::spline_fit::flattened(n, t0, t1, frame).map(Box::new)
+                }
+                _ => None,
+            };
             Some(ViewGeometry::Spline {
                 points: pts,
                 center,
+                fit,
             })
         }
         _ => fit_chain(&pts, tol),
@@ -1971,6 +1980,48 @@ mod tests {
 
     fn front() -> Projector {
         Projector::Orthographic(ViewFrame::for_orientation(ViewOrientationTypes::Front).unwrap())
+    }
+
+    #[test]
+    fn only_an_orthographic_spline_edge_carries_its_flattened_fit() {
+        // a half circle of radius 2 in the XY plane as an exact rational spline
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let cps = [
+            Point3::new(3.0, 1.0, 0.0),
+            Point3::new(3.0, 3.0, 0.0),
+            Point3::new(1.0, 3.0, 0.0),
+            Point3::new(-1.0, 3.0, 0.0),
+            Point3::new(-1.0, 1.0, 0.0),
+        ];
+        let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0];
+        let nurbs =
+            cw_geom::NurbsCurve3::create_rational(&cps, 2, &knots, &[1.0, w, 1.0, w, 1.0], false)
+                .unwrap();
+        let curve = Curve3D::Nurbs(nurbs);
+        let frame =
+            ViewFrame::new(Vector3::new(1.0, 0.0, 0.0), Vector3::new(0.0, 1.0, 0.0)).unwrap();
+        let ortho = project_edge_piece(
+            &curve,
+            0.0,
+            2.0,
+            &Projector::Orthographic(frame),
+            false,
+            1e-6,
+        );
+        let Some(ViewGeometry::Spline { fit: Some(fit), .. }) = ortho else {
+            panic!("{ortho:?}");
+        };
+        assert!(matches!(*fit, ViewGeometry::Arc { .. }), "{fit:?}");
+        let persp = Projector::Perspective {
+            frame,
+            eye: Point3::new(0.0, 0.0, 100.0),
+            focus: 100.0,
+        };
+        let seen = project_edge_piece(&curve, 0.0, 2.0, &persp, false, 1e-6);
+        assert!(
+            matches!(seen, Some(ViewGeometry::Spline { fit: None, .. })),
+            "{seen:?}"
+        );
     }
 
     #[test]
