@@ -852,6 +852,24 @@ impl PlaneNurbs {
         out.is_finite().then_some(out)
     }
 
+    /// The point halfway along the parameter range `lo..hi` of the curve, found on the
+    /// piece between them with its parameter mapped to `[0, 1]`: the middle of a part only
+    /// a few representable parameters long is a point inside it, not an end.
+    #[must_use]
+    pub fn middle(&self, lo: f64, hi: f64) -> Option<Point2> {
+        let mut part = self.piece(lo, hi)?;
+        let (a, b) = (part.knots.first().copied()?, part.knots.last().copied()?);
+        if b.partial_cmp(&a) != Some(std::cmp::Ordering::Greater) {
+            return None;
+        }
+        for k in &mut part.knots {
+            *k = ((*k - a) / (b - a)).clamp(0.0, 1.0);
+        }
+        part.periodic = false;
+        let q = part.curve()?.eval_at(0.5, 0)[0];
+        Some(Point2::new(q[0], q[1]))
+    }
+
     /// As a NURBS curve (`None` when its data is inconsistent).
     #[must_use]
     pub fn curve(&self) -> Option<cw_geom::NurbsCurve2> {
@@ -1002,7 +1020,7 @@ impl PlaneNurbs {
         }
         let polys = c.bezier_segments();
         let mut roots = Vec::new();
-        for ((lo, hi), poly) in spans.into_iter().zip(polys) {
+        for (span, ((lo, hi), poly)) in spans.into_iter().zip(polys).enumerate() {
             let b: Vec<f64> = poly.iter().map(|h| h[axis] - value * h[3]).collect();
             // a span lying on the line (within rounding of its own coordinates) has no
             // isolated crossing: its two ends are where it meets and leaves the line
@@ -1012,16 +1030,19 @@ impl PlaneNurbs {
                 .fold(0.0, f64::max);
             let flat = 1e-12 * scale.max(f64::MIN_POSITIVE);
             if b.iter().all(|x| x.abs() <= flat) {
-                roots.push(Root::on_line(lo));
-                roots.push(Root::on_line(hi));
+                roots.push(Root::on_line(lo, span, 0.0));
+                roots.push(Root::on_line(hi, span, 1.0));
                 continue;
             }
             // within a span, a piece flat to rounding stops the search (no polynomial that
             // is not zero vanishes on an interval: only rounding can make one look so); the
             // limit on recorded parameters holds per span, so every span is searched
+            // the search runs in the span's own parameter in [0, 1], where crossings stay
+            // apart however few representable values the curve's parameter has across the
+            // span, and is mapped to the curve's parameter only at the end
             let mut found = Vec::new();
             let noise = 8.0 * f64::EPSILON * scale;
-            isolate(&b, lo, hi, noise, 0, &mut found);
+            isolate(&b, 0.0, 1.0, noise, 0, &mut found);
             // rounding near a crossing can show it in intervals apart: two found here are one
             // when the span's polynomial between them, in its own parameter, is within
             // rounding of zero (a real dip between two crossings is not)
@@ -1030,10 +1051,13 @@ impl PlaneNurbs {
                 if x.flat || y.flat {
                     return false;
                 }
-                let s = (0.5 * (x.t + y.t) - lo) / (hi - lo);
-                x.hi >= y.lo || bernstein(&b, s).abs() <= noise
+                x.hi >= y.lo || bernstein(&b, 0.5 * (x.t + y.t)).abs() <= noise
             });
-            roots.extend(found);
+            roots.extend(found.into_iter().map(|r| Root {
+                t: lo + r.t * (hi - lo),
+                span,
+                ..r
+            }));
         }
         roots.sort_by(|a, b| a.t.total_cmp(&b.t));
         // one crossing found from both sides of a subdivision or a knot: the intervals it
@@ -1042,7 +1066,7 @@ impl PlaneNurbs {
         roots.dedup_by(|b, a| {
             #[allow(clippy::float_cmp)]
             let same = a.t == b.t;
-            same || (!a.flat && !b.flat && a.hi >= b.lo)
+            same || (!a.flat && !b.flat && a.touches(b))
         });
         roots.into_iter().map(|r| r.t).collect()
     }
@@ -1063,20 +1087,32 @@ fn bernstein(b: &[f64], s: f64) -> f64 {
 /// in, and whether it is an end of a stretch lying on the line.
 #[derive(Clone, Copy, Debug)]
 struct Root {
+    /// the parameter on the curve
     t: f64,
+    /// the span searched, and the interval of the span's own parameter in `[0, 1]` the
+    /// crossing was found in
+    span: usize,
     lo: f64,
     hi: f64,
     flat: bool,
 }
 
 impl Root {
-    fn on_line(t: f64) -> Self {
+    fn on_line(t: f64, span: usize, s: f64) -> Self {
         Self {
             t,
-            lo: t,
-            hi: t,
+            span,
+            lo: s,
+            hi: s,
             flat: true,
         }
+    }
+
+    /// Found in an interval touching `other`'s, in the same span or across the knot
+    /// between neighbouring spans.
+    fn touches(&self, other: &Root) -> bool {
+        (self.span == other.span && self.hi >= other.lo)
+            || (other.span == self.span + 1 && self.hi >= 1.0 && other.lo <= 0.0)
     }
 }
 
@@ -1094,6 +1130,7 @@ fn isolate(b: &[f64], lo: f64, hi: f64, flat: f64, depth: u32, out: &mut Vec<Roo
     if b.iter().all(|x| x.abs() <= flat) {
         out.push(Root {
             t: 0.5 * (lo + hi),
+            span: 0,
             lo,
             hi,
             flat: false,
@@ -1103,6 +1140,7 @@ fn isolate(b: &[f64], lo: f64, hi: f64, flat: f64, depth: u32, out: &mut Vec<Roo
     if depth >= 80 || hi - lo <= f64::EPSILON * (1.0 + lo.abs().max(hi.abs())) {
         out.push(Root {
             t: 0.5 * (lo + hi),
+            span: 0,
             lo,
             hi,
             flat: false,
