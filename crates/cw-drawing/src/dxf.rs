@@ -117,14 +117,15 @@ pub enum Sidecar {
 }
 
 /// The files an export puts next to the drawing for its images, one per image definition
-/// in the order of the pictures: an image with a recorded source path has that file
+/// in the order the image dictionary walks its keys (see
+/// [`crate::image::dictionary_order`]), as the reference copies them while iterating it: an image with a recorded source path has that file
 /// copied under its own file name, as the reference copies each definition's source; an
 /// image without one has its bytes written under its name. Copies are made one after
 /// another by [`write_placed_sidecars`], so of two going to one file name the later
 /// replaces the earlier.
 #[must_use]
 pub fn image_sidecars(pics: &[SheetPicture]) -> Vec<Sidecar> {
-    let mut out: Vec<Sidecar> = Vec::new();
+    let mut out: Vec<Option<Sidecar>> = Vec::new();
     let mut seen_defs: Vec<String> = Vec::new();
     for pic in pics {
         for p in pic.primitives() {
@@ -147,24 +148,26 @@ pub fn image_sidecars(pics: &[SheetPicture]) -> Vec<Sidecar> {
             }
             seen_defs.push(def);
             if source.is_empty() {
-                out.push(Sidecar::Write {
+                out.push(Some(Sidecar::Write {
                     name: name.clone(),
                     data: data.clone(),
                     generated: *generated,
-                });
+                }));
             } else {
                 let path = std::path::Path::new(source);
-                let Some(file) = path.file_name() else {
-                    continue;
-                };
-                out.push(Sidecar::Copy {
+                out.push(path.file_name().map(|file| Sidecar::Copy {
                     name: file.to_string_lossy().into_owned(),
                     source: path.to_path_buf(),
-                });
+                }));
             }
         }
     }
-    out
+    // the reference walks the image dictionary, so the files go in its key order
+    let keys = crate::image::image_dictionary_keys(&seen_defs);
+    crate::image::dictionary_order(&keys)
+        .into_iter()
+        .filter_map(|i| out[i].take())
+        .collect()
 }
 
 /// Copies or writes the placed images' files into `folder` one after another, each
@@ -200,63 +203,90 @@ pub fn write_placed_sidecars(sidecars: &[Sidecar], folder: &std::path::Path) {
     }
 }
 
-/// Copies `source` over `target` as the reference's overwriting copy does: a target that is
-/// the source file itself (the same path, a link to it or a hard link to it) is refused and
-/// left as it is; the source is opened before the target, then the target is opened for
-/// writing (following a link there), truncated and filled by a streamed copy, so a source of
-/// any size goes through without being held in memory; the target keeps its owner and
-/// permissions, except that a read-only source makes the copy read-only too (so a later
-/// export cannot overwrite it, as a read-only destination refuses the reference's copy);
-/// and it takes the source's last-modified time. A source that is not a regular file, a
-/// target that cannot be opened for writing (such as a read-only one), or a copy that
-/// fails is skipped.
+/// Copies `source` over `target` as the reference's overwriting copy does. The source is
+/// opened first, then the target is opened for writing without truncating it (following a
+/// link there, and without blocking on a pipe or device), and the opened target itself is
+/// checked before anything is changed: it is left as it is when it is not a regular file,
+/// when it is read-only (a read-only destination refuses the reference's copy, even for a
+/// user whose rights would allow the write), or when it is the opened source file (the
+/// same path, a link to it or a hard link to it, however it came to be so). Otherwise it is
+/// truncated and filled by a streamed copy, so a source of any size goes through without
+/// being held in memory. The target keeps its owner and permissions, except that a
+/// read-only source makes the copy read-only too; and it takes the source's last-modified
+/// time. A source that is not a regular file, or a copy that fails, is skipped.
 fn copy_over(source: &std::path::Path, target: &std::path::Path) {
-    let Ok(meta) = std::fs::metadata(source) else {
+    let mut read = std::fs::OpenOptions::new();
+    read.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        read.custom_flags(libc_nonblock());
+    }
+    let Ok(mut from) = read.open(source) else {
         return;
     };
-    if !meta.is_file() || same_file(&meta, target) {
+    let Ok(meta) = from.metadata() else {
+        return;
+    };
+    if !meta.is_file() {
         return;
     }
     #[cfg(not(unix))]
     if same_path(source, target) {
         return;
     }
-    let Ok(mut from) = std::fs::File::open(source) else {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc_nonblock());
+    }
+    let Ok(mut to) = options.open(target) else {
         return;
     };
-    let Ok(mut to) = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(target)
-    else {
+    let Ok(tmeta) = to.metadata() else {
         return;
     };
-    if std::io::copy(&mut from, &mut to).is_err() {
+    if !tmeta.is_file() || tmeta.permissions().readonly() || same_file(&meta, &tmeta) {
+        return;
+    }
+    if to.set_len(0).is_err() || std::io::copy(&mut from, &mut to).is_err() {
         return;
     }
     if let Ok(modified) = meta.modified() {
         let _ = to.set_modified(modified);
     }
-    if meta.permissions().readonly()
-        && let Ok(t) = to.metadata()
-    {
-        let mut p = t.permissions();
+    if meta.permissions().readonly() {
+        let mut p = tmeta.permissions();
         p.set_readonly(true);
         let _ = to.set_permissions(p);
     }
 }
 
-/// Whether `target`, with links followed, is the file `source` describes.
+/// The open flag that keeps opening a pipe or a device from blocking.
 #[cfg(unix)]
-fn same_file(source: &std::fs::Metadata, target: &std::path::Path) -> bool {
-    use std::os::unix::fs::MetadataExt as _;
-    std::fs::metadata(target).is_ok_and(|t| t.dev() == source.dev() && t.ino() == source.ino())
+fn libc_nonblock() -> i32 {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        0o4000
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        0x0004
+    }
 }
 
-/// Whether `target`, with links followed, is the file `source` describes.
+/// Whether two opened files are one file.
+#[cfg(unix)]
+fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    a.dev() == b.dev() && a.ino() == b.ino()
+}
+
+/// Whether two opened files are one file (compared by path elsewhere).
 #[cfg(not(unix))]
-fn same_file(_source: &std::fs::Metadata, _target: &std::path::Path) -> bool {
+fn same_file(_a: &std::fs::Metadata, _b: &std::fs::Metadata) -> bool {
     false
 }
 
@@ -991,9 +1021,9 @@ pub fn write_dxf(pic: &SheetPicture, options: &DxfOptions) -> String {
                 .map(|(n, _, _)| n.as_str())
                 .collect::<Vec<_>>(),
         );
-        for ((_, h, _), key) in fixed.image_defs.iter().zip(keys) {
-            w.pair(3, key);
-            w.pair(350, h);
+        for i in crate::image::dictionary_order(&keys) {
+            w.pair(3, &keys[i]);
+            w.pair(350, &fixed.image_defs[i].1);
         }
         for (name, h, (pw, ph)) in &fixed.image_defs {
             w.pair(0, "IMAGEDEF");
