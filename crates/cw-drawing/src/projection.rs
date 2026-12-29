@@ -1312,13 +1312,19 @@ fn simplify_collinear(points: Vec<Point2>, tol: f64) -> Vec<Point2> {
 }
 
 /// The orthographic projection of the piece `t0..t1` of a NURBS edge: the piece as a curve
-/// of its own, its control points projected into the view plane.
+/// of its own, its control points projected into the view plane. A periodic edge projected
+/// over its whole range stays periodic (its clamped form, flagged; see
+/// [`PlaneNurbs::periodic`](crate::geometry2d::PlaneNurbs::periodic)), as the reference's
+/// projection copies and transforms the periodic curve and its plane conversion passes the
+/// flag on.
 fn projected_nurbs(
     curve: &cw_geom::NurbsCurve3,
     t0: f64,
     t1: f64,
     frame: &ViewFrame,
 ) -> Option<crate::geometry2d::PlaneNurbs> {
+    // a periodic edge projected whole keeps its flag; its data are its clamped form
+    let whole_periodic = curve.is_periodic() && curve.parameter_extents() == Some((t0, t1));
     let piece = crate::spline_fit::piece(curve, t0, t1).to_clamped();
     let n = crate::geometry2d::PlaneNurbs {
         degree: piece.degree(),
@@ -1333,7 +1339,7 @@ fn projected_nurbs(
         } else {
             Vec::new()
         },
-        periodic: false,
+        periodic: whole_periodic,
     };
     n.is_finite().then_some(n)
 }
@@ -2069,6 +2075,32 @@ mod tests {
             ),
             "{seen:?}"
         );
+    }
+
+    /// A periodic edge projected over its whole range stays periodic: its clamped form,
+    /// tracing the same curve, flagged periodic. A piece of it is not periodic.
+    #[test]
+    fn a_periodic_edge_projects_periodic() {
+        let cps: Vec<Point3> = (0..5)
+            .map(|i| Point3::new(f64::from(i), f64::from(i * i), 0.0))
+            .collect();
+        let knots = [0.0, 1.0, 2.0, 3.0, 4.0];
+        let nurbs = cw_geom::NurbsCurve3::create_non_rational(&cps, 2, &knots, true).unwrap();
+        let (t0, t1) = nurbs.parameter_extents().unwrap();
+        let frame =
+            ViewFrame::new(Vector3::new(1.0, 0.0, 0.0), Vector3::new(0.0, 1.0, 0.0)).unwrap();
+        let n = super::projected_nurbs(&nurbs, t0, t1, &frame).unwrap();
+        assert!(n.periodic);
+        assert_eq!(n.knots.len(), n.control_points.len() + n.degree + 1);
+        let c = n.curve().unwrap();
+        assert_eq!(c.parameter_extents(), Some((t0, t1)));
+        for i in 0..=40 {
+            let t = t0 + (t1 - t0) * f64::from(i) / 40.0;
+            let (a, b) = (nurbs.point_at(t).unwrap(), c.point_at(t).unwrap());
+            assert!((a.x - b.x).abs() < 1e-9 && (a.y - b.y).abs() < 1e-9, "{t}");
+        }
+        let part = super::projected_nurbs(&nurbs, t0 + 0.5, t1 - 0.5, &frame).unwrap();
+        assert!(!part.periodic);
     }
 
     #[test]
