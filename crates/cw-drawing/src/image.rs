@@ -91,8 +91,16 @@ pub struct SheetImage {
     pub(crate) file_name: String,
     /// The full path the image was inserted from (empty in a file saved before it was
     /// recorded).
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub(crate) source_path: String,
+    #[serde(
+        default,
+        with = "crate::serde_util::os_path",
+        skip_serializing_if = "crate::image::path_is_empty"
+    )]
+    pub(crate) source_path: std::path::PathBuf,
+}
+
+pub(crate) fn path_is_empty(p: &std::path::Path) -> bool {
+    p.as_os_str().is_empty()
 }
 
 /// The pixel size of an encoded PNG or JPEG image.
@@ -159,8 +167,10 @@ impl Drawing {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default(),
+            // kept as the path the C library gives back, so a folder whose name is not
+            // valid UTF-8 survives for the export's copy
             source_path: std::path::absolute(&input.path)
-                .map_or_else(|_| input.path.clone(), |p| p.to_string_lossy().into_owned()),
+                .unwrap_or_else(|_| std::path::PathBuf::from(&input.path)),
         };
         self.sheet_mut(sheet)?.content.images.push(image);
         Ok(true)
@@ -303,12 +313,13 @@ pub fn system_code_page() -> u16 {
 /// The locale `name` (`""` for the process's environment) as the GNU C library loads it for
 /// character types, written `language_TERRITORY@script`. The character-type locale is loaded
 /// first (so `LC_ALL`, then `LC_CTYPE`, then `LANG` decides it, as for the process), and its
-/// own name is then loaded again for its address data, which gives the ISO language and
-/// territory codes (so an alias such as `japanese` gives `ja_JP`, expanded by the C library
+/// own name is then loaded again for its address data, which gives the ISO language (its
+/// two-letter code, or its three-letter one when it has none) and territory codes (so an alias such as `japanese` gives `ja_JP`, expanded by the C library
 /// itself) and the language's own name written in its own script (`srpski`, `српски`),
 /// decoded from the locale's character set. That script, as an ISO 15924 code (`latn`,
 /// `cyrl`, `cans`, `arab`, `adlm`), is the modifier; failing that, the modifier of the
-/// locale's name. `None` when the C library cannot load it, and an empty language for the C
+/// locale's name. When the locale has no address data, the character-type locale's own name
+/// (`ja_JP.UTF-8`). `None` when the C library cannot load it, and an empty language for the C
 /// and POSIX locales. On other C libraries the name (or, for `""`, the first of `LC_ALL`,
 /// `LC_CTYPE`, `LANG` set) as it is.
 #[must_use]
@@ -345,8 +356,16 @@ pub fn c_library_locale_tag(name: &str) -> Option<String> {
         let codeset = get(ctype, CODESET);
         // SAFETY: `ctype` came from `newlocale` and is not used after this.
         unsafe { freelocale(ctype) };
-        let address = load(1 << LC_ADDRESS, &CString::new(ctype_name.clone()).ok()?)?;
-        let language = String::from_utf8_lossy(&get(address, item(LC_ADDRESS, 9))).into_owned();
+        let Some(address) = load(1 << LC_ADDRESS, &CString::new(ctype_name.clone()).ok()?) else {
+            // The character types loaded but the locale has no address data (a locale built
+            // without it): its own name is all that says which locale it is.
+            return Some(String::from_utf8_lossy(&ctype_name).into_owned());
+        };
+        // The ISO 639-1 code, or for a language without one (Sakha) the ISO 639-2 one.
+        let mut language = String::from_utf8_lossy(&get(address, item(LC_ADDRESS, 9))).into_owned();
+        if language.is_empty() {
+            language = String::from_utf8_lossy(&get(address, item(LC_ADDRESS, 10))).into_owned();
+        }
         let territory = String::from_utf8_lossy(&get(address, item(LC_ADDRESS, 3))).into_owned();
         let language_name = get(address, item(LC_ADDRESS, 8));
         // SAFETY: `address` came from `newlocale` and is not used after this.
@@ -647,6 +666,56 @@ pub(crate) mod tests {
         if let Some(t) = super::c_library_locale_tag("uz_UZ.UTF-8") {
             assert_eq!(t, "uz_UZ@latn");
         }
+        // Sakha has no two-letter code: its three-letter one is taken.
+        if let Some(t) = super::c_library_locale_tag("sah_RU.UTF-8") {
+            assert_eq!(t, "sah_RU@cyrl");
+            assert_eq!(super::code_page_of(&t), 1251);
+        }
+    }
+
+    /// A Japanese character-type locale without address data is still Japanese: the locale's
+    /// own name decides. Makes a private `ja_JP.UTF-8` holding only character types (the C
+    /// library does not check a character-type file's language, so the installed `C.utf8`
+    /// one serves) and reruns this test in a child process pointed at it with `LOCPATH`
+    /// (where `C.utf8` is installed as a folder).
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn a_locale_without_address_data_keeps_its_code_page() {
+        if std::env::var_os("CW_LOCALE_NOADDR_CHILD").is_some() {
+            assert_eq!(
+                super::c_library_locale_tag("").as_deref(),
+                Some("ja_JP.UTF-8")
+            );
+            assert_eq!(super::system_code_page(), 932);
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("cw-noaddr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let dir = root.join("ja_JP.UTF-8");
+        std::fs::create_dir_all(&dir).unwrap();
+        if std::fs::copy("/usr/lib/locale/C.utf8/LC_CTYPE", dir.join("LC_CTYPE")).is_err() {
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "image::tests::a_locale_without_address_data_keeps_its_code_page",
+            ])
+            .env_remove("LC_ALL")
+            .env("LANG", "C")
+            .env("LC_CTYPE", "ja_JP.UTF-8")
+            .env("LOCPATH", &root)
+            .env("CW_LOCALE_NOADDR_CHILD", "1")
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
     }
 
     /// With `LANG` English and `LC_CTYPE` Japanese, the process's locale is Japanese: the
