@@ -185,11 +185,8 @@ pub(crate) fn read(
     if knots.len() < 2 {
         return None;
     }
-    // The narrowing leaves its scratch value where the legacy parameterization is read.
-    let mut scratch = f64::MAX;
     match clamped_span(degree, &knots) {
         Some(least) => {
-            scratch = least;
             if least * 0.1 < knot_tolerance {
                 knot_tolerance = least * 0.1;
             }
@@ -208,14 +205,16 @@ pub(crate) fn read(
     let (make_periodic_after, fit_data, kp) = if modern {
         (flags & 4 != 0, flags & 1 != 0, kp)
     } else {
-        let scratch = scratch.to_bits() as u32 as i32;
+        // The first list's parameterization starts from what the knot and point checks
+        // leave in its place: zero.
         let (no_fit, kp1) = match &xdata.data {
             None => (true, 15),
-            Some(items) => (set(items, 100, false), named(items, 102, scratch)),
+            Some(items) => (set(items, 100, false), named(items, 102, 0)),
         };
+        // The second list's parameterization starts from the first list's.
         let (periodic, kp2) = match &xdata.data2 {
             None => (false, 15),
-            Some(items) => (set(items, 103, false), named(items, 104, 0)),
+            Some(items) => (set(items, 103, false), named(items, 104, kp1)),
         };
         (periodic, !no_fit, if kp1 != 15 { kp1 } else { kp2 })
     };
@@ -247,7 +246,17 @@ pub(crate) fn read(
         };
         fit = build_fit_data(&curve, &mut ev, kp);
     }
-    Some(ReadSpline { curve, fit })
+    // The control hull: the flag word's 2 from release 2013, before it the first list's
+    // key 101; a spline built through fit points shows none.
+    let hull = if modern {
+        flags & 2 != 0
+    } else {
+        xdata
+            .data
+            .as_ref()
+            .is_some_and(|items| set(items, 101, false))
+    };
+    Some(ReadSpline { curve, fit, hull })
 }
 
 /// The cubic through fit points, its fit data keeping the parameterization given.
@@ -273,6 +282,7 @@ fn fit(points: &[V3], start: V3, end: V3, kp: i32, tolerance: f64) -> Option<Rea
             tolerance: dxf_fit::kept_tolerance(tolerance),
             parameterization: kp,
         }),
+        hull: false,
     })
 }
 
@@ -346,7 +356,11 @@ fn modeler_fit(points: &[V3], kp: i32) -> Option<ReadSpline> {
     make_periodic(&mut curve);
     let mut ev = Evaluator::new(&curve);
     let fit = build_fit_data(&curve, &mut ev, kp);
-    Some(ReadSpline { curve, fit })
+    Some(ReadSpline {
+        curve,
+        fit,
+        hull: false,
+    })
 }
 
 /// The spline a record keeps when the host cannot fit it: the new spline's own data, the
@@ -376,6 +390,7 @@ fn default_spline() -> ReadSpline {
             tolerance: POINT_TOLERANCE,
             parameterization: CHORD,
         }),
+        hull: false,
     }
 }
 
@@ -391,7 +406,8 @@ mod tests {
     /// Spline records the reference reader read, recorded by running its own reader on
     /// them: each `R` line a record's release, extended-data items (-1 and -2 opening the
     /// two applications' entries) and values in order (`I` a long, `B` a bit, `D` a double,
-    /// each as 64 hexadecimal bits), each `O` line what the reader made of it.
+    /// each as 64 hexadecimal bits), each `O` line what the reader made of it (with `HULL`,
+    /// where recorded, whether the control hull is shown).
     const VECTORS: &str = include_str!("spline_vectors.txt");
 
     struct Values {
@@ -491,6 +507,9 @@ mod tests {
             return format!("built, the reader refused it ({status})");
         }
         let mut why = String::new();
+        if want.contains(" HULL ") && (field(want, "HULL")[0] == "1") != r.hull {
+            why += " control hull";
+        }
         let cv = &r.curve;
         if field(want, "deg")[0] != cv.degree.to_string() {
             why += " degree";
@@ -563,7 +582,7 @@ mod tests {
                 bad.push(format!("record {i}:{why}"));
             }
         }
-        assert!(lines.len() >= 800, "{} records", lines.len() / 2);
+        assert!(lines.len() >= 1250, "{} records", lines.len() / 2);
         assert!(bad.is_empty(), "{bad:#?}");
     }
 }
