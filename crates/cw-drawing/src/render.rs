@@ -1544,6 +1544,7 @@ mod tests {
             ],
             weights: Vec::new(),
             periodic: false,
+            entity: None,
         };
         let c = n.curve().unwrap();
         let points: Vec<Point2> = (0..=96)
@@ -1599,6 +1600,7 @@ mod tests {
             ],
             weights: Vec::new(),
             periodic: false,
+            entity: None,
         };
         let points: Vec<Point2> = (0..=64)
             .map(|i| {
@@ -1648,6 +1650,7 @@ mod tests {
             ],
             weights: Vec::new(),
             periodic: false,
+            entity: None,
         };
         let points: Vec<Point2> = (0..=64)
             .map(|i| {
@@ -1710,6 +1713,7 @@ mod tests {
             ],
             weights: Vec::new(),
             periodic: false,
+            entity: None,
         };
         let crossings = n.crossings(0, 0.0);
         assert!(crossings.len() <= 4, "{crossings:?}");
@@ -1934,6 +1938,7 @@ mod tests {
             control_points,
             weights: Vec::new(),
             periodic: false,
+            entity: None,
         };
         let spline = carried(n, 4100);
         let map = crate::view::BreakMap {
@@ -1965,6 +1970,7 @@ mod tests {
             ],
             weights: Vec::new(),
             periodic: false,
+            entity: None,
         };
         let spline = carried(n, 64);
         let map = crate::view::BreakMap {
@@ -2009,6 +2015,7 @@ mod tests {
             ],
             weights: Vec::new(),
             periodic: false,
+            entity: None,
         };
         let spline = carried(n, 256);
         let map = crate::view::BreakMap {
@@ -2054,6 +2061,7 @@ mod tests {
             ],
             weights: Vec::new(),
             periodic: false,
+            entity: None,
         };
         assert_eq!(n.crossings(0, 1.0).len(), 2);
         let spline = carried(n, 256);
@@ -2097,6 +2105,7 @@ mod tests {
             ],
             weights: Vec::new(),
             periodic: false,
+            entity: None,
         };
         let xs = n.crossings(0, 1.0);
         assert_eq!(xs.len(), 2, "{xs:?}");
@@ -2138,6 +2147,7 @@ mod tests {
             ],
             weights: Vec::new(),
             periodic: false,
+            entity: None,
         };
         assert_eq!(n.crossings(0, 1.0), vec![m + step, m + 3.0 * step]);
         // the middle of the part between them lies inside the break, of the first outside
@@ -2201,6 +2211,7 @@ mod tests {
             ],
             weights: Vec::new(),
             periodic: false,
+            entity: None,
         };
         assert!(!n.crossings_resolved(0, 1.0).1);
         let norm = n.normalized().unwrap();
@@ -2262,6 +2273,7 @@ mod tests {
             ],
             weights: Vec::new(),
             periodic: false,
+            entity: None,
         };
         assert!(!n.crossings_resolved(0, 1.0).1);
         let bezier = n.normalized().unwrap();
@@ -2299,6 +2311,7 @@ mod tests {
             ],
             weights: Vec::new(),
             periodic: false,
+            entity: None,
         };
         let (a, b) = (n.crossings(0, 30.0), n.crossings(0, 37.0));
         assert_eq!(a, b);
@@ -2332,6 +2345,7 @@ mod tests {
             ],
             weights: Vec::new(),
             periodic: false,
+            entity: None,
         };
         assert!(!n.crossings_resolved(0, 30.0).1);
         let map = crate::view::BreakMap {
@@ -2368,6 +2382,7 @@ mod tests {
             ],
             weights: Vec::new(),
             periodic: false,
+            entity: None,
         };
         assert_eq!(n.crossings(0, 1.0).len(), 2, "{:?}", n.crossings(0, 1.0));
     }
