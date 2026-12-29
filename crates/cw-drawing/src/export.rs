@@ -520,7 +520,9 @@ impl Drawing {
                 // The active sheet only, flattened into model space; ASME drawings are
                 // written in inches. Image files are copied next to the DXF, replacing files
                 // of the same name.
-                let pic = self.render_sheet(self.active_sheet())?;
+                let mut pics = [self.render_sheet(self.active_sheet())?];
+                crate::dxf::unique_image_names(&mut pics);
+                let [pic] = pics;
                 let units = self.export_units();
                 let text = crate::dxf::write_dxf(
                     &pic,
