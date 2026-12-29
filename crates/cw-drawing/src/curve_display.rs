@@ -39,17 +39,34 @@ pub type PixelRect = [i32; 4];
 /// weights when rational, a periodic curve in its compact form.
 #[must_use]
 pub fn library_curve(n: &PlaneNurbs) -> Curve {
+    library_curve_in(n, 1.0)
+}
+
+/// The curve as the geometry library keeps it in units `k` times the sheet's (a file's
+/// units): each control point scaled, its height added (see
+/// [`SplineHeights`](crate::geometry2d::SplineHeights)), then multiplied by its weight when
+/// rational. A periodic curve saved by an earlier build in the ordinary layout is that
+/// ordinary curve.
+#[must_use]
+pub fn library_curve_in(n: &PlaneNurbs, k: f64) -> Curve {
     let rational = !n.weights.is_empty() && n.weights.len() == n.control_points.len();
+    let heights = n
+        .entity
+        .as_ref()
+        .and_then(|e| e.heights.as_ref())
+        .filter(|h| h.control.len() == n.control_points.len());
     let stored = n
         .control_points
         .iter()
         .enumerate()
         .map(|(i, p)| {
+            let z = heights.map_or(0.0, |h| h.control[i]);
+            let q = [p.x * k, p.y * k, z * k];
             if rational {
                 let w = n.weights[i];
-                [p.x * w, p.y * w, 0.0 * w]
+                [q[0] * w, q[1] * w, q[2] * w]
             } else {
-                [p.x, p.y, 0.0]
+                q
             }
         })
         .collect();
@@ -67,7 +84,7 @@ pub fn library_curve(n: &PlaneNurbs) -> Curve {
             Vec::new()
         },
         rational,
-        periodic: n.periodic,
+        periodic: n.periodic && n.is_compact(),
     }
 }
 
@@ -297,6 +314,7 @@ mod tests {
             fit: None,
             control_hull: false,
             knot_tolerance: 2e-9,
+            heights: None,
         }));
         let c = library_curve(&n);
         assert!(c.rational);
