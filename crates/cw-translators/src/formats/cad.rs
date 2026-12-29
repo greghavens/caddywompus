@@ -223,6 +223,9 @@ pub enum CadKind {
         ends_match: bool,
         /// The fit data the curve keeps, if any.
         fit: Option<SplineFit>,
+        /// The control hull shown: kept through DWG files (the flag word from release
+        /// 2013, extended data before it) and written to DXF, which reads it as off.
+        control_hull: bool,
     },
     /// A lightweight polyline in one plane.
     LwPolyline {
