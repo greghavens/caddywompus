@@ -367,8 +367,11 @@ fn entities(
     }
 }
 
-/// The release of drawing DWG files.
+/// The release of full (AutoCAD) drawing DWG files.
 pub const DRAWING_DWG_VERSION: CadVersion = CadVersion::R2018;
+
+/// The release of simplified drawing DWG files: the layout export runs with version 2013.
+pub const SIMPLIFIED_DWG_VERSION: CadVersion = CadVersion::R2013;
 
 /// The drawing DWG export: the translators' DWG writer behind the drawing crate's export
 /// manager.
@@ -386,6 +389,10 @@ impl DwgWriter for DrawingDwgWriter {
             .line_width_settings
             .line_type_scale();
         let units = drawing.export_units();
+        let version = match options.format() {
+            DWGFormats::Simplified => SIMPLIFIED_DWG_VERSION,
+            DWGFormats::AutoCad => DRAWING_DWG_VERSION,
+        };
         let (db, pictures) = match options.format() {
             DWGFormats::Simplified => {
                 // The active sheet, as the layout export makes it: in model space.
@@ -409,7 +416,7 @@ impl DwgWriter for DrawingDwgWriter {
                 )
             }
         };
-        let bytes = write_dwg(&db, DRAWING_DWG_VERSION).map_err(drawing_failed)?;
+        let bytes = write_dwg(&db, version).map_err(drawing_failed)?;
         // Image files go next to the drawing, staged with the drawing file and replacing
         // files of the same name only once everything is staged: a generated shaded image or
         // the drawing file that cannot be written fails the export with no earlier file
@@ -846,7 +853,9 @@ mod tests {
         assert!(run(&o));
         let bytes = std::fs::read(&path).unwrap();
         assert_ne!(bytes, whole);
-        assert!(bytes.starts_with(b"AC1032"));
+        // the simplified drawing is a 2013 file
+        assert!(bytes.starts_with(b"AC1027"));
+        assert!(crate::formats::dwg_read::read_dwg(&bytes).is_ok());
         if let Some(out) = std::env::var_os("CW_DWG_SAMPLE_DIR") {
             std::fs::write(
                 std::path::Path::new(&out).join("drawing_export.dwg"),
