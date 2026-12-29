@@ -852,6 +852,28 @@ impl PlaneNurbs {
         out.is_finite().then_some(out)
     }
 
+    /// The same curve with its domain mapped onto `[0, 1]` (`(k - start) / (end - start)`):
+    /// one shape, a parameter fine enough to tell apart crossings that a span only a few
+    /// representable parameters long cannot.
+    #[must_use]
+    pub fn normalized(&self) -> Self {
+        let mut out = self.clone();
+        let p = self.degree;
+        let n = self.knots.len();
+        if n < 2 * (p + 1) {
+            return out;
+        }
+        // the domain's ends map exactly onto 0 and 1; knots outside it (a periodic curve's)
+        // map by the same rule
+        let (a, b) = (self.knots[p], self.knots[n - p - 1]);
+        if b.partial_cmp(&a) == Some(std::cmp::Ordering::Greater) {
+            for k in &mut out.knots {
+                *k = (*k - a) / (b - a);
+            }
+        }
+        out
+    }
+
     /// The point halfway along the parameter range `lo..hi` of the curve, found on the
     /// piece between them with its parameter mapped to `[0, 1]`: the middle of a part only
     /// a few representable parameters long is a point inside it, not an end.
@@ -1003,13 +1025,22 @@ impl PlaneNurbs {
     /// sign has none) down to the parameter resolution.
     #[must_use]
     pub fn crossings(&self, axis: usize, value: f64) -> Vec<f64> {
+        self.crossings_resolved(axis, value).0
+    }
+
+    /// [`crossings`](Self::crossings), and whether the curve's parameter tells them apart:
+    /// `false` when a crossing inside a span maps onto the span's end, or two crossings
+    /// found apart map onto one parameter (a span only a few representable parameters
+    /// long). Such a curve is cut in its [`normalized`](Self::normalized) form.
+    #[must_use]
+    pub fn crossings_resolved(&self, axis: usize, value: f64) -> (Vec<f64>, bool) {
         let Some(c) = self.curve() else {
-            return Vec::new();
+            return (Vec::new(), true);
         };
         let p = self.degree;
         let k = &self.knots;
         if k.len() < 2 * (p + 1) {
-            return Vec::new();
+            return (Vec::new(), true);
         }
         let (start, end) = (k[p], k[k.len() - p - 1]);
         let mut spans: Vec<(f64, f64)> = Vec::new();
@@ -1020,6 +1051,7 @@ impl PlaneNurbs {
         }
         let polys = c.bezier_segments();
         let mut roots = Vec::new();
+        let mut resolved = true;
         for (span, ((lo, hi), poly)) in spans.into_iter().zip(polys).enumerate() {
             let b: Vec<f64> = poly.iter().map(|h| h[axis] - value * h[3]).collect();
             // a span lying on the line (within rounding of its own coordinates) has no
@@ -1053,11 +1085,14 @@ impl PlaneNurbs {
                 }
                 x.hi >= y.lo || bernstein(&b, 0.5 * (x.t + y.t)).abs() <= noise
             });
-            roots.extend(found.into_iter().map(|r| Root {
-                t: lo + r.t * (hi - lo),
-                span,
-                ..r
-            }));
+            for r in found {
+                let t = lo + r.t * (hi - lo);
+                #[allow(clippy::float_cmp)]
+                if r.t > 0.0 && r.t < 1.0 && (t == lo || t == hi) {
+                    resolved = false;
+                }
+                roots.push(Root { t, span, ..r });
+            }
         }
         roots.sort_by(|a, b| a.t.total_cmp(&b.t));
         // one crossing found from both sides of a subdivision or a knot: the intervals it
@@ -1066,9 +1101,13 @@ impl PlaneNurbs {
         roots.dedup_by(|b, a| {
             #[allow(clippy::float_cmp)]
             let same = a.t == b.t;
-            same || (!a.flat && !b.flat && a.touches(b))
+            let one = !a.flat && !b.flat && a.touches(b);
+            if same && !one && !a.flat && !b.flat {
+                resolved = false;
+            }
+            same || one
         });
-        roots.into_iter().map(|r| r.t).collect()
+        (roots.into_iter().map(|r| r.t).collect(), resolved)
     }
 }
 
