@@ -1459,6 +1459,19 @@ mod tests {
                 std::fs::metadata(&copy).unwrap().permissions().readonly(),
                 "{sub}"
             );
+            if sub.ends_with("-link") {
+                // the link stays a link: its own target took the image
+                assert!(
+                    std::fs::symlink_metadata(&copy)
+                        .unwrap()
+                        .file_type()
+                        .is_symlink(),
+                    "{sub}"
+                );
+                let missing = dir.join(format!("{sub}-missing.png"));
+                assert_eq!(std::fs::read(&missing).unwrap(), png, "{sub}");
+                let _ = std::fs::set_permissions(&missing, std::fs::Permissions::from_mode(0o644));
+            }
             for e in std::fs::read_dir(dir.join(sub)).unwrap() {
                 let _ = std::fs::set_permissions(
                     e.unwrap().path(),
