@@ -2151,6 +2151,7 @@ dependencies = [
  "cw-render",
  "cw-topology",
  "cw-translators",
+ "cw-units",
  "cw-zip",
  "regex-lite",
  "serde",
