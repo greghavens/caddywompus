@@ -187,8 +187,12 @@ pub enum CadKind {
         weights: Vec<f64>,
         /// Closed.
         closed: bool,
-        /// Periodic.
+        /// Periodic: the curve's own stored flag.
         periodic: bool,
+        /// Closed with the same first derivative at both ends: such a spline reports itself
+        /// periodic where a file has no separate stored flag for it (DXF, and DWG before
+        /// release 2013).
+        ends_match: bool,
     },
     /// A lightweight polyline in one plane.
     LwPolyline {
