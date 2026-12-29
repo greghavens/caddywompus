@@ -23,8 +23,10 @@ use cw_math::{Point3, Vector3};
 use super::cad::{
     CadBlock, CadColor, CadDatabase, CadEntity, CadKind, CadVersion, DEFAULT_MATERIAL,
     DEFAULT_MATERIALS, DEFAULT_VARIABLE_COUNT, DEFAULT_VISUAL_STYLES, STANDARD_MLEADER_STYLE,
-    VisualStyleDef, classes_of, default_scales, default_variables, from_ocs, standard_table_style,
+    SplineFit, VisualStyleDef, classes_of, default_scales, default_variables, from_ocs,
+    standard_table_style,
 };
+use super::dxf_spline::has_repeated_knot;
 use super::export2d::rgb_to_aci;
 use super::view_styles::{ViewLine, ViewText, detail_view_style, section_view_style};
 use super::visual_styles::{PROPERTIES_2010, RECORDED_PROPERTIES, StyleValue};
@@ -270,11 +272,15 @@ fn check_entity(db: &CadDatabase, e: &CadEntity) -> Result<()> {
             knots,
             control_points,
             weights,
+            periodic,
             ..
         } => {
             let n = control_points.len();
             let d = *degree as usize;
-            if d == 0 || n < d + 1 || knots.len() != n + d + 1 {
+            // A periodic curve may be in the compact form it is kept in: one knot more than
+            // control points.
+            let compact = *periodic && n >= 1 && knots.len() == n + 1;
+            if d == 0 || (!compact && (n < d + 1 || knots.len() != n + d + 1)) {
                 return Err(TranslatorError::invalid(format!(
                     "DWG: a spline of degree {d} has {n} control points and {} knots",
                     knots.len()
@@ -2409,46 +2415,84 @@ fn entity(
     }
     s
 }
-/// A spline's own data, after the common entity data: defined by control points and
-/// knots, with (from release 2013) its flag word (has fit data 1, frame shown 2, periodic
-/// 4) and knot parameterisation, then its degree, its rational, closed and periodic bits,
-/// its knot and control-point tolerances, and its knots and control points. From release
-/// 2013 both periodic marks are the curve's stored flag; before it the periodic bit is also
-/// set for a closed curve whose ends meet smoothly.
-#[allow(clippy::too_many_arguments)]
-fn spline_data(
-    d: &mut BitWriter,
-    ver: CadVersion,
+/// A spline as its own data describes it.
+struct SplineData<'a> {
     degree: u32,
-    knots: &[f64],
-    control_points: &[Point3],
-    weights: &[f64],
+    knots: &'a [f64],
+    control_points: &'a [Point3],
+    weights: &'a [f64],
+    knot_tolerance: f64,
     closed: bool,
     periodic: bool,
     ends_match: bool,
-) {
-    d.bl(1); // control points and knots
-    if at_least(ver, CadVersion::R2013) {
-        d.bl(if periodic { 4 } else { 0 });
-        d.bl(15); // custom knot parameterisation
+    fit: Option<&'a SplineFit>,
+}
+
+/// A spline's own data, after the common entity data, as the reference writer puts it.
+///
+/// From release 2013 it opens with 1, a flag word (fit points kept 1, periodic 4, written
+/// by its fit data 8) and the fit points' parameterization (15, custom, without any). The
+/// spline is written by its fit data when it keeps fit points, has no knot repeated from
+/// twice to its degree times, and its fit points are parameterized as release 2013 and
+/// later can say (anything but custom) or, before that, by chord: then come (before
+/// release 2013 after 2) its degree, fit tolerance, start and end tangents, and fit points.
+/// Otherwise come (before release 2013 after 1) its degree, its rational, closed and
+/// periodic bits, its knot tolerance and the control-point tolerance (1e-10), and its
+/// knots and control points, each point followed by its weight when rational; a periodic
+/// curve in the compact form it is kept in. From release 2013 both periodic marks are the
+/// curve's stored flag; before it the periodic bit is also set for a closed curve whose
+/// ends meet smoothly.
+fn spline_data(d: &mut BitWriter, ver: CadVersion, s: &SplineData) {
+    let r2013 = at_least(ver, CadVersion::R2013);
+    let fit = s.fit.filter(|f| !f.points.is_empty());
+    let parameterization = fit.map_or(15, |f| i32::from(f.parameterization));
+    let kinked = has_repeated_knot(s.knots, s.knot_tolerance, s.degree as usize, 2);
+    let by_fit = fit.is_some()
+        && !kinked
+        && if r2013 {
+            parameterization != 15
+        } else {
+            parameterization == 0
+        };
+    if r2013 {
+        d.bl(1);
+        d.bl(i32::from(fit.is_some()) | i32::from(s.periodic) << 2 | i32::from(by_fit) << 3);
+        d.bl(parameterization);
     }
-    d.bl(degree as i32);
-    let rational = !weights.is_empty();
+    if let (true, Some(f)) = (by_fit, fit) {
+        if !r2013 {
+            d.bl(2);
+        }
+        d.bl(s.degree as i32);
+        d.bd(f.tolerance);
+        d.bd3(v3(f.start_tangent));
+        d.bd3(v3(f.end_tangent));
+        d.blu(f.points.len());
+        for q in &f.points {
+            d.bd3(p3(*q));
+        }
+        return;
+    }
+    if !r2013 {
+        d.bl(1);
+    }
+    d.bl(s.degree as i32);
+    let rational = !s.weights.is_empty();
     d.bit(rational);
-    d.bit(closed);
-    d.bit(periodic || (ends_match && !at_least(ver, CadVersion::R2013)));
-    d.bd(1e-9); // knot tolerance
+    d.bit(s.closed);
+    d.bit(s.periodic || (s.ends_match && !r2013));
+    d.bd(s.knot_tolerance);
     d.bd(1e-10); // control-point tolerance
-    d.blu(knots.len());
-    d.blu(control_points.len());
+    d.blu(s.knots.len());
+    d.blu(s.control_points.len());
     d.bit(rational);
-    for &k in knots {
+    for &k in s.knots {
         d.bd(k);
     }
-    for (i, c) in control_points.iter().enumerate() {
+    for (i, c) in s.control_points.iter().enumerate() {
         d.bd3(p3(*c));
         if rational {
-            d.bd(weights[i]);
+            d.bd(s.weights[i]);
         }
     }
 }
@@ -2630,21 +2674,28 @@ fn emit_entity(p: &Plan, out: &mut Vec<Rec>, e: &CadEntity, h: &EntH, space: Spa
             knots,
             control_points,
             weights,
+            knot_tolerance,
             closed,
             periodic,
             ends_match,
+            fit,
+            ..
         } => {
             let mut s = begin(ty::SPLINE);
             spline_data(
                 &mut s.d,
                 p.ver,
-                *degree,
-                knots,
-                control_points,
-                weights,
-                *closed,
-                *periodic,
-                *ends_match,
+                &SplineData {
+                    degree: *degree,
+                    knots,
+                    control_points,
+                    weights,
+                    knot_tolerance: *knot_tolerance,
+                    closed: *closed,
+                    periodic: *periodic,
+                    ends_match: *ends_match,
+                    fit: fit.as_ref(),
+                },
             );
             out.push(rec(h.main, ty::SPLINE, s));
         }
@@ -5431,10 +5482,13 @@ mod tests {
                         p(3.0, 12.0, 0.0),
                         p(4.0, 10.0, 0.0),
                     ],
+                    weighted_points: Vec::new(),
                     weights: vec![1.0, 0.7, 0.7, 1.0],
+                    knot_tolerance: 1e-9,
                     closed: false,
                     periodic: false,
                     ends_match: false,
+                    fit: None,
                 },
             ),
             CadEntity::new(
@@ -5448,10 +5502,13 @@ mod tests {
                         p(13.0, 12.0, 0.0),
                         p(14.0, 10.0, 1.0),
                     ],
+                    weighted_points: Vec::new(),
                     weights: Vec::new(),
+                    knot_tolerance: 1e-9,
                     closed: false,
                     periodic: false,
                     ends_match: false,
+                    fit: None,
                 },
             ),
             CadEntity::new(
@@ -6544,13 +6601,17 @@ mod tests {
             spline_data(
                 &mut d,
                 CadVersion::R2018,
-                1,
-                &knots,
-                &points,
-                &[],
-                closed,
-                periodic,
-                false,
+                &SplineData {
+                    degree: 1,
+                    knots: &knots,
+                    control_points: &points,
+                    weights: &[],
+                    knot_tolerance: 1e-9,
+                    closed,
+                    periodic,
+                    ends_match: false,
+                    fit: None,
+                },
             );
             let mut r = Bits { b: &d.buf, pos: 0 };
             assert_eq!(r.bl(), 1, "control points and knots");
@@ -6585,7 +6646,21 @@ mod tests {
             (CadVersion::R2010, true),
         ] {
             let mut d = BitWriter::default();
-            spline_data(&mut d, ver, 3, &knots, &points, &[], true, false, true);
+            spline_data(
+                &mut d,
+                ver,
+                &SplineData {
+                    degree: 3,
+                    knots: &knots,
+                    control_points: &points,
+                    weights: &[],
+                    knot_tolerance: 1e-9,
+                    closed: true,
+                    periodic: false,
+                    ends_match: true,
+                    fit: None,
+                },
+            );
             let mut r = Bits { b: &d.buf, pos: 0 };
             assert_eq!(r.bl(), 1, "control points and knots");
             if at_least(ver, CadVersion::R2013) {
@@ -6596,6 +6671,189 @@ mod tests {
             assert!(!r.bit(), "rational");
             assert!(r.bit(), "closed");
             assert_eq!(r.bit(), bit, "periodic bit for {ver:?}");
+        }
+    }
+
+    /// A cubic through three points, by chord, with its fit data.
+    fn fitted_spline() -> CadKind {
+        let (_, kinds) = super::super::dxf::read_dxf(
+            "  0\nSECTION\n  2\nENTITIES\n  0\nSPLINE\n  8\n0\n100\nAcDbEntity\n\
+             100\nAcDbSpline\n 71\n3\n 12\n1\n 22\n0\n 32\n0\n\
+              11\n0\n 21\n0\n 31\n0\n 11\n1\n 21\n2\n 31\n0\n 11\n3\n 21\n1\n 31\n0\n\
+               0\nENDSEC\n  0\nEOF\n"
+                .as_bytes(),
+        )
+        .map(|(db, r)| {
+            (
+                r,
+                db.entities.into_iter().map(|e| e.kind).collect::<Vec<_>>(),
+            )
+        })
+        .unwrap();
+        kinds.into_iter().next().unwrap()
+    }
+
+    fn spline_bits(kind: &CadKind, ver: CadVersion) -> BitWriter {
+        let CadKind::Spline {
+            degree,
+            knots,
+            control_points,
+            weights,
+            knot_tolerance,
+            closed,
+            periodic,
+            ends_match,
+            fit,
+            ..
+        } = kind
+        else {
+            panic!("{kind:?}")
+        };
+        let mut d = BitWriter::default();
+        spline_data(
+            &mut d,
+            ver,
+            &SplineData {
+                degree: *degree,
+                knots,
+                control_points,
+                weights,
+                knot_tolerance: *knot_tolerance,
+                closed: *closed,
+                periodic: *periodic,
+                ends_match: *ends_match,
+                fit: fit.as_ref(),
+            },
+        );
+        d
+    }
+
+    /// A spline keeping chord parameterized fit points is written by them: after the flag
+    /// word (fit points kept 1, written by them 8) from release 2013, after 2 before it.
+    #[test]
+    fn a_spline_with_fit_points_is_written_by_them() {
+        let kind = fitted_spline();
+        let CadKind::Spline { fit: Some(fit), .. } = &kind else {
+            panic!("{kind:?}")
+        };
+        for ver in [CadVersion::R2018, CadVersion::R2010] {
+            let d = spline_bits(&kind, ver);
+            let mut r = Bits { b: &d.buf, pos: 0 };
+            if at_least(ver, CadVersion::R2013) {
+                assert_eq!(r.bl(), 1);
+                assert_eq!(r.bl(), 9, "flag word");
+                assert_eq!(r.bl(), 0, "chord");
+            } else {
+                assert_eq!(r.bl(), 2, "by fit points");
+            }
+            assert_eq!(r.bl(), 3, "degree");
+            assert_eq!(r.bd(), fit.tolerance);
+            let v = |r: &mut Bits| [r.bd(), r.bd(), r.bd()];
+            assert_eq!(v(&mut r), [1.0, 0.0, 0.0], "start tangent");
+            assert_eq!(v(&mut r), [0.0, 0.0, 0.0], "end tangent");
+            assert_eq!(r.bl(), 3);
+            for q in &fit.points {
+                assert_eq!(v(&mut r), [q.x, q.y, q.z]);
+            }
+            // Read back, the spline is built through its fit points again.
+            let mut db = CadDatabase::new();
+            db.entities.push(CadEntity::new(0, kind.clone()));
+            let file = write_dwg(&db, ver).unwrap();
+            let doc = crate::formats::dwg_read::read_dwg(&file).unwrap();
+            let kinds: Vec<CadKind> = doc
+                .objects
+                .keys()
+                .filter_map(|&h| doc.entity(h))
+                .map(|e| e.kind)
+                .collect();
+            assert_eq!(kinds, std::slice::from_ref(&kind), "{ver:?}");
+        }
+    }
+
+    /// Fit points parameterized otherwise than by chord are written by them only from
+    /// release 2013, and custom ones never; a knot repeated twice to the degree times
+    /// keeps a spline on its control points. The flag word still marks the fit points.
+    #[test]
+    fn a_spline_is_written_by_control_points_unless_its_fit_points_can_say_it() {
+        let base = fitted_spline();
+        let with = |kp: u8, kink: bool| {
+            let mut k = base.clone();
+            if let CadKind::Spline { fit, knots, .. } = &mut k {
+                fit.as_mut().unwrap().parameterization = kp;
+                if kink {
+                    knots[3] = knots[4];
+                }
+            }
+            k
+        };
+        for (kp, kink, ver, scenario, word) in [
+            (2, false, CadVersion::R2018, 2, 9),
+            (2, false, CadVersion::R2010, 1, 0),
+            (15, false, CadVersion::R2018, 1, 1),
+            (0, true, CadVersion::R2018, 1, 1),
+            (0, true, CadVersion::R2010, 1, 0),
+        ] {
+            let d = spline_bits(&with(kp, kink), ver);
+            let mut r = Bits { b: &d.buf, pos: 0 };
+            if at_least(ver, CadVersion::R2013) {
+                assert_eq!(r.bl(), 1);
+                assert_eq!(r.bl(), word, "flag word, {kp} {kink}");
+                assert_eq!(r.bl(), u32::from(kp), "parameterization");
+                if scenario == 2 {
+                    assert_eq!(r.bl(), 3);
+                    continue;
+                }
+            } else {
+                assert_eq!(r.bl(), scenario, "{kp} {kink}");
+            }
+            assert_eq!(r.bl(), 3, "degree");
+            r.bit();
+            r.bit();
+            r.bit();
+            assert_eq!(r.bd(), 1e-9, "the curve's knot tolerance");
+        }
+    }
+
+    /// A periodic curve is written in the compact form it is kept in, with its own knot
+    /// tolerance, and read back as it was.
+    #[test]
+    fn a_periodic_spline_is_written_in_its_compact_form() {
+        let p = Point3::new;
+        let kind = CadKind::Spline {
+            degree: 3,
+            knots: vec![0.0, 1.0, 2.0, 3.0, 4.0],
+            control_points: vec![
+                p(0.0, 0.0, 0.0),
+                p(1.0, 0.0, 0.0),
+                p(1.0, 1.0, 0.0),
+                p(0.0, 1.0, 0.0),
+            ],
+            weighted_points: Vec::new(),
+            weights: Vec::new(),
+            knot_tolerance: 2e-9,
+            closed: true,
+            periodic: true,
+            ends_match: false,
+            fit: None,
+        };
+        let d = spline_bits(&kind, CadVersion::R2018);
+        let mut r = Bits { b: &d.buf, pos: 0 };
+        assert_eq!((r.bl(), r.bl(), r.bl(), r.bl()), (1, 4, 15, 3));
+        assert_eq!((r.bit(), r.bit(), r.bit()), (false, true, true));
+        assert_eq!((r.bd(), r.bd()), (2e-9, 1e-10));
+        assert_eq!((r.bl(), r.bl()), (5, 4));
+        let mut db = CadDatabase::new();
+        db.entities.push(CadEntity::new(0, kind.clone()));
+        for ver in [CadVersion::R2018, CadVersion::R2010] {
+            let file = write_dwg(&db, ver).unwrap();
+            let doc = crate::formats::dwg_read::read_dwg(&file).unwrap();
+            let kinds: Vec<CadKind> = doc
+                .objects
+                .keys()
+                .filter_map(|&h| doc.entity(h))
+                .map(|e| e.kind)
+                .collect();
+            assert_eq!(kinds, std::slice::from_ref(&kind), "{ver:?}");
         }
     }
 
