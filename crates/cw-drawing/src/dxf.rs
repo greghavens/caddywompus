@@ -1,4 +1,4 @@
-//! A DXF writer for sheet display lists (AutoCAD 2013 text format, six decimal places).
+//! A DXF writer for sheet display lists (release 2013, AC1027, text format, six decimal places).
 //!
 //! Everything goes to model space at 1:1 paper coordinates, in millimetres for ISO drawings
 //! and inches for ASME drawings; paper space holds only the default empty layout. Each
@@ -580,7 +580,7 @@ fn format_real(v: f64) -> String {
 
 /// A value as an ASCII DXF file holds it: a control character (U+0001 to U+001F) as `^`
 /// followed by the character plus 0x40 (a line break as `^J`), and `^` itself as `^ `, as
-/// AutoCAD's DXF writer writes string values. Numbers hold neither, so every value can pass
+/// DXF writers write string values. Numbers hold neither, so every value can pass
 /// through this.
 #[must_use]
 pub fn escape_text(value: &str) -> std::borrow::Cow<'_, str> {
@@ -610,7 +610,7 @@ pub use crate::mif::convert_from_mif_cif;
 /// it and the reader divides degrees by it, so an angle read back has the bits written.
 pub const DEGREES_PER_RADIAN: f64 = 57.295_779_513_082_32;
 
-/// True for the group codes whose values are strings, which AutoCAD's DXF reader decodes
+/// True for the group codes whose values are strings, which a DXF reader decodes
 /// with [`unescape_text`] and then [`convert_from_mif_cif`]: 0 to 9, 100 to 109, 300 to
 /// 369, 390 to 399, 410 to 419, 430 to 439, 470 to 479 and 1000 to 1009.
 #[must_use]
@@ -618,7 +618,7 @@ pub fn is_text_group(code: i32) -> bool {
     matches!(code / 10, 0 | 10 | 30..=36 | 39 | 41 | 43 | 47 | 100) && code >= 0
 }
 
-/// A string value as AutoCAD's DXF reader decodes it: `^ ` is `^`, and `^` followed by any
+/// A string value as a DXF reader decodes it: `^ ` is `^`, and `^` followed by any
 /// other character is that character minus 0x40. `None` when the value ends in a lone `^`,
 /// which the reader refuses.
 #[must_use]
@@ -655,7 +655,7 @@ impl Writer {
 
     fn pair(&mut self, code: i32, value: impl std::fmt::Display) {
         let value = value.to_string();
-        // AutoCAD's ASCII writer ends every line with a carriage return and a line feed
+        // an ASCII DXF file ends every line with a carriage return and a line feed
         let _ = write!(self.out, "{code:>3}\r\n{}\r\n", escape_text(&value));
     }
 
@@ -1459,7 +1459,7 @@ fn write_entity(w: &mut Writer, f: &Fixed, layer: &str, p: &Primitive, o: &DxfOp
 #[cfg(test)]
 mod tests {
     #[test]
-    fn strings_escape_and_unescape_as_autocad_writes_them() {
+    fn strings_escape_and_unescape_as_dxf_writes_them() {
         assert_eq!(super::escape_text("a\nb^c\u{1f}"), "a^Jb^ c^_");
         assert_eq!(super::escape_text("plain 1.5"), "plain 1.5");
         assert_eq!(
@@ -1537,7 +1537,7 @@ mod tests {
     #[test]
     fn writes_sections_and_entities() {
         let raw = write_dxf(&pic(), &DxfOptions::default());
-        // every line ends with a carriage return and a line feed, as AutoCAD writes them
+        // every line ends with a carriage return and a line feed
         assert!(raw.starts_with("  0\r\nSECTION\r\n  2\r\nHEADER\r\n"));
         assert!(!raw.replace("\r\n", "").contains('\n'));
         let text = raw.replace("\r\n", "\n");
