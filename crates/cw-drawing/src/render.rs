@@ -1074,46 +1074,6 @@ pub(crate) fn apply_breaks(g: &ViewGeometry, map: &crate::view::BreakMap) -> Vec
     }
 }
 
-/// The parameter near `t` where a plane NURBS curve's coordinate along the break axis is
-/// `edge`: the root bracketed around `t` (widening up to the curve's range), found by
-/// bisection; `t` itself when no crossing is bracketed.
-fn crossing(c: &cw_geom::NurbsCurve2, t: f64, edge: f64, along: &dyn Fn(Point2) -> f64) -> f64 {
-    let r = c.parameter_range();
-    let f = |u: f64| {
-        let q = c.eval_at(u, 0)[0];
-        along(Point2::new(q[0], q[1])) - edge
-    };
-    let mut h = (r.end - r.start) / 256.0;
-    for _ in 0..12 {
-        let (mut lo, mut hi) = ((t - h).max(r.start), (t + h).min(r.end));
-        let (mut flo, fhi) = (f(lo), f(hi));
-        if flo == 0.0 {
-            return lo;
-        }
-        if fhi == 0.0 {
-            return hi;
-        }
-        if flo.signum() != fhi.signum() {
-            for _ in 0..200 {
-                let mid = 0.5 * (lo + hi);
-                let fm = f(mid);
-                if fm == 0.0 || hi - lo <= f64::EPSILON * (1.0 + mid.abs()) {
-                    return mid;
-                }
-                if fm.signum() == flo.signum() {
-                    lo = mid;
-                    flo = fm;
-                } else {
-                    hi = mid;
-                }
-            }
-            return 0.5 * (lo + hi);
-        }
-        h *= 2.0;
-    }
-    t
-}
-
 /// The piece of a cut fitted shape whose two ends are the ends of a kept spline piece, in
 /// either direction (the cut spline and its fit meet the same window edges at the same
 /// points, up to the spline's sampling).
@@ -1312,33 +1272,18 @@ fn cut_chain(g: &ViewGeometry, map: &crate::view::BreakMap) -> Vec<ViewGeometry>
         .map(|r| match g {
             ViewGeometry::Spline { center, nurbs, .. } => {
                 // the curve itself is cut at the parameters of the piece's two ends
-                // an end on a window edge is where the curve itself crosses that edge
-                let edge_of = |p: Point2| {
-                    let x = coord(p);
-                    breaks
-                        .iter()
-                        .flat_map(|(a, b)| [*a, *b])
-                        .find(|e| (x - e).abs() <= 1e-9 * (1.0 + e.abs()))
+                // the curve itself is cut at its own crossings of the window edges: the
+                // part between crossings around the middle of the drawn piece
+                let axis = usize::from(!map.horizontal);
+                let edges: Vec<f64> = breaks.iter().flat_map(|(a, b)| [*a, *b]).collect();
+                let middle = if r.len() >= 3 {
+                    r[r.len() / 2]
+                } else {
+                    r[0].midpoint(r[1])
                 };
                 let nurbs = nurbs
                     .as_ref()
-                    .and_then(|n| {
-                        let (first, last) = (r[0], *r.last()?);
-                        let (e0, e1) = (edge_of(first), edge_of(last));
-                        let mut ends = [(first, e0), (last, e1)].into_iter();
-                        let (a, b) = (ends.next()?, ends.next()?);
-                        n.between_ends(a.0, b.0, |c, t| {
-                            // which end this parameter belongs to: the nearer of the two
-                            let q = c.eval_at(t, 0)[0];
-                            let q = Point2::new(q[0], q[1]);
-                            let edge = if q.distance_to(a.0) <= q.distance_to(b.0) {
-                                a.1
-                            } else {
-                                b.1
-                            };
-                            edge.map_or(t, |e| crossing(c, t, e, &|p| map.along(p)))
-                        })
-                    })
+                    .and_then(|n| n.kept_part(axis, &edges, middle, r[0]))
                     .map(Box::new);
                 ViewGeometry::Spline {
                     points: r,
@@ -1518,6 +1463,52 @@ mod tests {
             );
             assert_eq!(n.degree, 3);
         }
+    }
+
+    #[test]
+    fn a_spline_kept_between_two_close_crossings_is_cut_at_both() {
+        // x = 100 (t - 1/2)^2, y = 100 t: a window from x 0.0001 to 30 leaves the span
+        // around the turning point, between y 49.9 and 50.1
+        let n = crate::geometry2d::PlaneNurbs {
+            degree: 2,
+            knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            control_points: vec![
+                Point2::new(25.0, 0.0),
+                Point2::new(-25.0, 50.0),
+                Point2::new(25.0, 100.0),
+            ],
+            weights: Vec::new(),
+        };
+        let points: Vec<Point2> = (0..=64)
+            .map(|i| {
+                let t = f64::from(i) / 64.0;
+                Point2::new(100.0 * (t - 0.5) * (t - 0.5), 100.0 * t)
+            })
+            .collect();
+        let spline = ViewGeometry::Spline {
+            points,
+            center: None,
+            fit: None,
+            nurbs: Some(Box::new(n)),
+        };
+        let pieces = apply_breaks(&spline, &across_x(vec![(0.0001, 30.0)]));
+        let middle = pieces
+            .iter()
+            .find_map(|p| match p {
+                ViewGeometry::Spline {
+                    points,
+                    nurbs: Some(n),
+                    ..
+                } if points.iter().all(|q| q.x < 0.0001 + 1e-9) => Some(n.clone()),
+                _ => None,
+            })
+            .expect("the span around the turning point");
+        let (s, e) = middle.curve().unwrap().end_points();
+        let (lo, hi) = (s.y.min(e.y), s.y.max(e.y));
+        assert!(
+            (lo - 49.9).abs() < 1e-9 && (hi - 50.1).abs() < 1e-9,
+            "{s:?} {e:?}"
+        );
     }
 
     #[test]
