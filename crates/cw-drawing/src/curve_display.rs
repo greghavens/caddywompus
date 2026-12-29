@@ -2,8 +2,8 @@
 //! viewer samples them: to a deviation that follows the zoom.
 //!
 //! **Deviation.** The viewer asks for the curve deviation at a point: the size of a device
-//! pixel there in sheet units, times one half, times the configured curve deviation (10, the
-//! value its tessellation setting gives at its default of 0 percent), times 100 over the
+//! pixel there in sheet units, times one half, times the configured curve deviation (see
+//! [`tessellation_deviation`]; 10 when the profile holds no setting), times 100 over the
 //! viewport's circle zoom percent (1000 in the drawing template, so a tenth). The result is
 //! held between ten-thousandth of the curve's size and its size (a deviation no smaller than
 //! 1e-50), the curve's size being the diagonal of its extents.
@@ -22,9 +22,24 @@ use cw_geom::span_eval::{Curve, Evaluator, Sample, SampleCache};
 
 use crate::geometry2d::PlaneNurbs;
 
-/// The curve deviation the viewer is configured with: its curve tessellation setting at
-/// its default of 0 percent, `(100 - 0) * 0.01 * 9.75 + 0.25`, exactly 10.
+/// The curve deviation the viewer is configured with when its graphics profile holds no
+/// curve tessellation setting: the setting at 0 percent, exactly 10.
 pub const CONFIGURED_DEVIATION: f64 = 10.0;
+
+/// The stored curve tessellation setting the viewer reads when its graphics profile has no
+/// such value: the profile's own default for a missing unsigned value, all ones.
+pub const MISSING_TESSELLATION_SETTING: u32 = u32::MAX;
+
+/// The curve deviation the viewer configures from a stored tessellation setting `stored`
+/// (a percent, 0 the coarsest and 100 the finest): `(100 - p) * 0.01 * 9.75 + 0.25`, the
+/// stored value taken as a signed 32-bit percent `p` and the subtraction wrapping. A
+/// setting outside 0..=100 is reported as invalid but used all the same.
+#[must_use]
+pub fn tessellation_deviation(stored: u32) -> f64 {
+    #[allow(clippy::cast_possible_wrap)]
+    let percent = stored as i32;
+    f64::from(100_i32.wrapping_sub(percent)) * 0.01 * 9.75 + 0.25
+}
 
 /// The circle zoom percent of the drawing template's viewports.
 pub const CIRCLE_ZOOM_PERCENT: f64 = 1000.0;
@@ -161,10 +176,11 @@ pub fn pixel_size(map: &DeviceMap) -> f64 {
 }
 
 /// The deviation a curve of `size` is sampled to where a device pixel measures `pixel`
-/// sheet units.
+/// sheet units, for a viewer configured with the curve deviation `configured` (see
+/// [`tessellation_deviation`]).
 #[must_use]
-pub fn deviation(pixel: f64, size: f64) -> f64 {
-    let mut d = pixel * 0.5 * CONFIGURED_DEVIATION;
+pub fn deviation(pixel: f64, size: f64, configured: f64) -> f64 {
+    let mut d = pixel * 0.5 * configured;
     d *= 100.0 / CIRCLE_ZOOM_PERCENT;
     let (floor, ceiling) = if size > 0.0 {
         ((1e-4 * size).max(1e-50), size)
@@ -211,9 +227,14 @@ impl DisplayedCurve {
     }
 
     /// The curve's points for a view that maps sheet points to device pixels by `map` and
-    /// shows the device rectangle `viewport`.
-    pub fn samples(&mut self, map: &DeviceMap, viewport: PixelRect) -> &[Sample] {
-        let tolerance = deviation(pixel_size(map), size(&self.curve, map, viewport));
+    /// shows the device rectangle `viewport`, in a viewer configured with the curve
+    /// deviation `configured` (see [`tessellation_deviation`]).
+    pub fn samples(&mut self, map: &DeviceMap, viewport: PixelRect, configured: f64) -> &[Sample] {
+        let tolerance = deviation(
+            pixel_size(map),
+            size(&self.curve, map, viewport),
+            configured,
+        );
         let ev = Evaluator::new(&self.curve);
         let (a, b) = (ev.start_param(), ev.end_param());
         self.cache.sample(&self.curve, a, b, tolerance)
@@ -250,16 +271,56 @@ mod tests {
 
     #[test]
     fn half_a_pixel_between_a_ten_thousandth_of_the_size_and_the_size() {
-        assert_eq!(deviation(1.0, 100.0), 0.5);
-        assert_eq!(deviation(0.25, 100.0), 0.125);
+        assert_eq!(deviation(1.0, 100.0, CONFIGURED_DEVIATION), 0.5);
+        assert_eq!(deviation(0.25, 100.0, CONFIGURED_DEVIATION), 0.125);
         // Zoomed far in: no finer than a ten-thousandth of the curve's size.
-        assert_eq!(deviation(1e-6, 100.0), 1e-4 * 100.0);
+        assert_eq!(deviation(1e-6, 100.0, CONFIGURED_DEVIATION), 1e-4 * 100.0);
         // Zoomed far out: no coarser than the curve's size.
-        assert_eq!(deviation(1e6, 100.0), 100.0);
+        assert_eq!(deviation(1e6, 100.0, CONFIGURED_DEVIATION), 100.0);
         // A curve of no size: half a pixel, but no less than 1e-50.
-        assert_eq!(deviation(2.0, 0.0), 1.0);
-        assert_eq!(deviation(1e-60, 0.0), 1e-50);
-        assert_eq!(deviation(1e-60, 1e-60), 1e-50);
+        assert_eq!(deviation(2.0, 0.0, CONFIGURED_DEVIATION), 1.0);
+        assert_eq!(deviation(1e-60, 0.0, CONFIGURED_DEVIATION), 1e-50);
+        assert_eq!(deviation(1e-60, 1e-60, CONFIGURED_DEVIATION), 1e-50);
+    }
+
+    #[test]
+    fn the_tessellation_setting_maps_percent_to_deviation() {
+        assert_eq!(tessellation_deviation(0), CONFIGURED_DEVIATION);
+        assert_eq!(tessellation_deviation(100), 0.25);
+        // `(100 - 50) * 0.01` is 0.5 exactly; 0.5 * 9.75 + 0.25.
+        assert_eq!(tessellation_deviation(50), 5.125);
+        // `(100 - 28) * 0.01 * 9.75 + 0.25` in that order: 7.27, not 7.2700000000000005.
+        assert_eq!(tessellation_deviation(28), 7.27);
+        assert_ne!(7.27, 72.0 * (0.01 * 9.75) + 0.25);
+        // Out of range values are used as stored, read as signed percents.
+        assert_eq!(
+            tessellation_deviation(MISSING_TESSELLATION_SETTING),
+            101.0 * 0.01 * 9.75 + 0.25
+        );
+        assert_eq!(tessellation_deviation(150), -50.0 * 0.01 * 9.75 + 0.25);
+        // `100 - i32::MIN` wraps.
+        assert_eq!(
+            tessellation_deviation(0x8000_0000),
+            f64::from(100_i32.wrapping_sub(i32::MIN)) * 0.01 * 9.75 + 0.25
+        );
+    }
+
+    #[test]
+    fn a_finer_setting_samples_finer_where_the_bounds_do_not_bind() {
+        // The reviewer's case: setting 100 gives 0.25, so where neither bound applies the
+        // deviation is a fortieth of the default's.
+        let d0 = deviation(1.0, 100.0, CONFIGURED_DEVIATION);
+        let d100 = deviation(1.0, 100.0, tessellation_deviation(100));
+        assert_eq!(d0, 0.5);
+        assert_eq!(d100, 0.0125);
+        let view = [0, 0, 100_000, 100_000];
+        let coarse = DisplayedCurve::new(&arch())
+            .samples(&map(1.0, 0.0, 50_000.0), view, CONFIGURED_DEVIATION)
+            .len();
+        let fine = DisplayedCurve::new(&arch())
+            .samples(&map(1.0, 0.0, 50_000.0), view, tessellation_deviation(100))
+            .len();
+        assert!(fine > coarse, "{coarse} {fine}");
     }
 
     #[test]
@@ -330,19 +391,25 @@ mod tests {
     fn zooming_in_samples_finer_and_the_kept_sampling_answers_nearby_zooms() {
         let mut shown = DisplayedCurve::new(&arch());
         let view = [0, 0, 100_000, 100_000];
-        let coarse = shown.samples(&map(1.0, 0.0, 50_000.0), view).len();
-        let fine = shown.samples(&map(100.0, 0.0, 50_000.0), view).len();
+        let coarse = shown
+            .samples(&map(1.0, 0.0, 50_000.0), view, CONFIGURED_DEVIATION)
+            .len();
+        let fine = shown
+            .samples(&map(100.0, 0.0, 50_000.0), view, CONFIGURED_DEVIATION)
+            .len();
         assert!(fine > coarse, "{coarse} {fine}");
         // Zooming out by less than a hundred times keeps the finer sampling.
-        let again = shown.samples(&map(2.0, 0.0, 50_000.0), view).len();
+        let again = shown
+            .samples(&map(2.0, 0.0, 50_000.0), view, CONFIGURED_DEVIATION)
+            .len();
         assert_eq!(again, fine);
         // A fresh curve at that zoom samples coarser.
         let fresh = DisplayedCurve::new(&arch())
-            .samples(&map(2.0, 0.0, 50_000.0), view)
+            .samples(&map(2.0, 0.0, 50_000.0), view, CONFIGURED_DEVIATION)
             .len();
         assert!(fresh < fine, "{fresh} {fine}");
         // Every sample lies on the curve's domain, its ends first and last.
-        let s = shown.samples(&map(2.0, 0.0, 50_000.0), view);
+        let s = shown.samples(&map(2.0, 0.0, 50_000.0), view, CONFIGURED_DEVIATION);
         assert_eq!(s[0].0, 0.0);
         assert_eq!(s[s.len() - 1].0, 1.0);
     }
