@@ -3001,7 +3001,7 @@ pub(crate) mod tests {
             )
         };
         let built =
-            |s, e, t| as_bits(super::super::dxf_fit::spline_through(&points, s, e, t).unwrap());
+            |s, e, t| as_bits(super::super::dxf_fit::spline_through(&points, s, e, t, 0).unwrap());
         let want = built(x, y, 0.25);
         assert_eq!(bits(&kinds[0]), want);
         // each input matters to the result
