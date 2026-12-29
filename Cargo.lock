@@ -2213,6 +2213,7 @@ dependencies = [
  "cw-topology",
  "cw-units",
  "cw-zip",
+ "encoding_rs",
  "flate2",
  "serde",
  "serde_json",
