@@ -960,7 +960,7 @@ mod tests {
         assert!(!x.export_splines_as_splines);
         d.execute_export(Some(&DrawingExportOptions::Dxf(x)))
             .unwrap();
-        let text = std::fs::read_to_string(&dxf).unwrap();
+        let text = std::fs::read_to_string(&dxf).unwrap().replace("\r\n", "\n");
         assert!(text.contains("ENTITIES") && text.trim_end().ends_with("EOF"));
         let mut w = d
             .create_dwg_export_options(dir.join("a.dwg").to_str())
