@@ -508,7 +508,7 @@ fn hem_rows(
     }
 }
 impl Shell {
-    fn export_flat(&self, path: &std::path::Path) -> Result<(), String> {
+    fn export_flat(&self, path: &std::path::Path) -> Result<Option<&'static str>, String> {
         let doc = self
             .app
             .documents
@@ -527,12 +527,29 @@ impl Shell {
             .flange_flat_pattern(key, face)
             .map_err(|e| e.message().to_owned())?;
         let curves = FlatPatternCurves::from_flat_pattern(&flat, &[]).map_err(|e| e.to_string())?;
+        let system = doc.design().unit_system();
         let options = FlatPatternDxfOptions {
-            active_unit_system: "Custom".into(),
-            custom_length_unit: Some(crate::grid_dialogs::active_unit(self).unit().to_string()),
+            active_unit_system: system.id().to_owned(),
+            custom_length_unit: (system == cw_units::UnitSystem::Custom).then(|| {
+                cw_translators::design_export::length_unit_name(
+                    doc.design().distance_display_units(),
+                )
+                .to_owned()
+            }),
             ..Default::default()
         };
-        export_flat_pattern_dxf(path, &curves, &options).map_err(|e| e.to_string())
+        if self
+            .app
+            .preferences
+            .feature(crate::preferences::UNIFIED_2D_EXPORT)
+        {
+            cw_translators::formats::flat_pattern_dxf::export_flat_pattern_unified(
+                path, &curves, &options,
+            )
+        } else {
+            export_flat_pattern_dxf(path, &curves, &options).map(|()| None)
+        }
+        .map_err(|e| e.to_string())
     }
     pub(crate) fn export_flat_command(&mut self, argument: &str) {
         let path = if argument.is_empty() {
@@ -553,7 +570,11 @@ impl Shell {
         };
         let path = path.with_extension("dxf");
         self.status = match self.export_flat(&path) {
-            Ok(()) => format!("Exported {}", path.display()),
+            Ok(None) => format!("Exported {}", path.display()),
+            Ok(Some(_)) => format!(
+                "Exported {} in centimetres: DXF has no nautical-mile unit",
+                path.display()
+            ),
             Err(e) => e,
         };
     }
@@ -1170,7 +1191,39 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("panel.dxf");
         ui.export_flat(&path).unwrap();
-        assert!(std::fs::read_to_string(path).unwrap().contains("ENTITIES"));
+        let legacy = std::fs::read_to_string(&path).unwrap();
+        assert!(legacy.contains("ENTITIES") && legacy.contains("AC1014"));
+        // With the unified 2D export switched on the same export goes through the 2D
+        // export document and its writer.
+        ui.app
+            .preferences
+            .features
+            .insert(crate::preferences::UNIFIED_2D_EXPORT.into(), true);
+        let unified = dir.path().join("panel2d.dxf");
+        ui.export_flat(&unified).unwrap();
+        let text = std::fs::read_to_string(&unified).unwrap();
+        assert!(text.contains("AC1032") && text.contains("OUTER_PROFILES"));
+        // The file takes the design's own unit: inches, then a nautical-mile custom
+        // system, which is written in centimetres with a warning.
+        let insunits = |path: &std::path::Path| {
+            let text = std::fs::read_to_string(path).unwrap();
+            let lines: Vec<String> = text.lines().map(|l| l.trim().to_owned()).collect();
+            let at = lines.iter().position(|l| l == "$INSUNITS").unwrap();
+            lines[at + 2].clone()
+        };
+        assert_eq!(insunits(&unified), "4", "millimetres");
+        let design = ui.app.documents.active_mut().unwrap().design_mut();
+        design.set_distance_display_units(3).unwrap();
+        assert_eq!(ui.export_flat(&unified).unwrap(), None);
+        assert_eq!(insunits(&unified), "1", "inches");
+        let design = ui.app.documents.active_mut().unwrap().design_mut();
+        design.set_distance_display_units(10).unwrap();
+        ui.export_flat_command(&unified.to_string_lossy());
+        assert!(ui.status.contains("centimetres"), "{}", ui.status);
+        assert_eq!(insunits(&unified), "5", "centimetres");
+        let design = ui.app.documents.active_mut().unwrap().design_mut();
+        design.set_distance_display_units(0).unwrap();
+        ui.app.preferences.features.clear();
         assert!(ui.run_sheet_command(FINISH));
         assert_eq!(
             ui.app
