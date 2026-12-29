@@ -1996,6 +1996,12 @@ fn parse_binary_pairs(whole: &[u8], body: &[u8]) -> crate::error::Result<Vec<Dxf
             let b = take(&mut i, 2)?;
             i32::from(u16::from_le_bytes([b[0], b[1]]))
         };
+        // a comment group is not one the binary form allows: the reader fails on it
+        if code == 999 {
+            return Err(crate::error::TranslatorError::parse(
+                "binary DXF holds a comment group",
+            ));
+        }
         let in_ = |ranges: &[(i32, i32)]| ranges.iter().any(|&(a, b)| (a..=b).contains(&code));
         let value = if (310..=319).contains(&code) || code == 1004 {
             let n = take(&mut i, 1)?[0] as usize;
@@ -2723,6 +2729,26 @@ pub(crate) mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn a_comment_group_in_a_binary_dxf_fails_the_read() {
+        let text = write_dxf(&sample(), CadVersion::R2018);
+        let mut pairs = parse_pairs(text.as_bytes()).unwrap();
+        let at = pairs
+            .iter()
+            .position(|p| p.code == 0 && p.value == "LINE")
+            .unwrap()
+            + 1;
+        pairs.insert(
+            at,
+            DxfPair {
+                code: 999,
+                value: "note".into(),
+            },
+        );
+        assert!(parse_pairs(&to_binary(&pairs)).is_err());
+        assert!(read_dxf(&to_binary(&pairs)).is_err());
     }
 
     #[test]
