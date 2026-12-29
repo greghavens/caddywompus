@@ -66,8 +66,15 @@ impl Default for DxfOptions {
 /// from, as the reference saves its image definitions, or the file name for an image with
 /// no recorded path (a generated one, or one kept by an older file).
 #[must_use]
-pub fn image_definition_name<'a>(name: &'a str, source: &'a str) -> &'a str {
-    if source.is_empty() { name } else { source }
+pub fn image_definition_name<'a>(
+    name: &'a str,
+    source: &'a std::path::Path,
+) -> std::borrow::Cow<'a, str> {
+    if source.as_os_str().is_empty() {
+        name.into()
+    } else {
+        source.to_string_lossy()
+    }
 }
 
 /// The image definitions a display list references: each distinct definition name once,
@@ -86,7 +93,7 @@ pub fn image_files(pic: &SheetPicture) -> Vec<(String, std::sync::Arc<Vec<u8>>, 
             && !name.is_empty()
         {
             let def = image_definition_name(name, source);
-            if !out.iter().any(|(n, _, _)| n == def) {
+            if !out.iter().any(|(n, _, _)| *n == def) {
                 out.push((def.to_string(), data.clone(), *generated));
             }
         }
@@ -147,17 +154,16 @@ pub fn image_sidecars(pics: &[SheetPicture]) -> Vec<Sidecar> {
                 continue;
             }
             seen_defs.push(def);
-            if source.is_empty() {
+            if source.as_os_str().is_empty() {
                 out.push(Some(Sidecar::Write {
                     name: name.clone(),
                     data: data.clone(),
                     generated: *generated,
                 }));
             } else {
-                let path = std::path::Path::new(source);
-                out.push(path.file_name().map(|file| Sidecar::Copy {
+                out.push(source.file_name().map(|file| Sidecar::Copy {
                     name: file.to_string_lossy().into_owned(),
-                    source: path.to_path_buf(),
+                    source: source.clone(),
                 }));
             }
         }
@@ -520,6 +526,65 @@ fn format_real(v: f64) -> String {
     crate::dxf_real::format(v, FILE_PRECISION)
 }
 
+/// A value as an ASCII DXF file holds it: a control character (U+0001 to U+001F) as `^`
+/// followed by the character plus 0x40 (a line break as `^J`), and `^` itself as `^ `, as
+/// AutoCAD's DXF writer writes string values. Numbers hold neither, so every value can pass
+/// through this.
+#[must_use]
+pub fn escape_text(value: &str) -> std::borrow::Cow<'_, str> {
+    if !value
+        .chars()
+        .any(|c| c == '^' || ('\u{1}'..='\u{1f}').contains(&c))
+    {
+        return value.into();
+    }
+    let mut out = String::with_capacity(value.len() + 2);
+    for c in value.chars() {
+        match c {
+            '^' => out.push_str("^ "),
+            '\u{1}'..='\u{1f}' => {
+                out.push('^');
+                out.push(char::from(c as u8 + 0x40));
+            }
+            _ => out.push(c),
+        }
+    }
+    out.into()
+}
+
+/// True for the group codes whose values are strings, which AutoCAD's DXF reader decodes
+/// with [`unescape_text`]: 0 to 9, 100 to 109, 300 to 369, 390 to 399, 410 to 419, 430 to
+/// 439, 470 to 479 and 1000 to 1009.
+#[must_use]
+pub fn is_text_group(code: i32) -> bool {
+    matches!(code / 10, 0 | 10 | 30..=36 | 39 | 41 | 43 | 47 | 100) && code >= 0
+}
+
+/// A string value as AutoCAD's DXF reader decodes it: `^ ` is `^`, and `^` followed by any
+/// other character is that character minus 0x40. `None` when the value ends in a lone `^`,
+/// which the reader refuses.
+#[must_use]
+pub fn unescape_text(value: &str) -> Option<std::borrow::Cow<'_, str>> {
+    if !value.contains('^') {
+        return Some(value.into());
+    }
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        if c != '^' {
+            out.push(c);
+            continue;
+        }
+        let next = chars.next()?;
+        out.push(if next == ' ' {
+            '^'
+        } else {
+            char::from_u32(u32::from(next).wrapping_sub(0x40) & 0xffff).unwrap_or(next)
+        });
+    }
+    Some(out.into())
+}
+
 impl Writer {
     fn new(next_handle: u64, k: f64) -> Self {
         Self {
@@ -531,7 +596,8 @@ impl Writer {
     }
 
     fn pair(&mut self, code: i32, value: impl std::fmt::Display) {
-        let _ = write!(self.out, "{code:>3}\n{value}\n");
+        let value = value.to_string();
+        let _ = write!(self.out, "{code:>3}\n{}\n", escape_text(&value));
     }
 
     fn tolerance(&mut self, code: i32, v: f64) {
@@ -1278,7 +1344,7 @@ fn write_entity(w: &mut Writer, f: &Fixed, layer: &str, p: &Primitive, o: &DxfOp
             ..
         } => {
             let named = image_definition_name(name, source);
-            let Some((_, def, (pw, ph))) = f.image_defs.iter().find(|(n, _, _)| n == named) else {
+            let Some((_, def, (pw, ph))) = f.image_defs.iter().find(|(n, _, _)| *n == named) else {
                 return;
             };
             let (pw, ph) = (f64::from(*pw), f64::from(*ph));
@@ -1326,6 +1392,20 @@ fn write_entity(w: &mut Writer, f: &Fixed, layer: &str, p: &Primitive, o: &DxfOp
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn strings_escape_and_unescape_as_autocad_writes_them() {
+        assert_eq!(super::escape_text("a\nb^c\u{1f}"), "a^Jb^ c^_");
+        assert_eq!(super::escape_text("plain 1.5"), "plain 1.5");
+        assert_eq!(
+            super::unescape_text("a^Jb^ c^_").as_deref(),
+            Some("a\nb^c\u{1f}")
+        );
+        assert_eq!(super::unescape_text("ends^"), None);
+        assert!(super::is_text_group(1) && super::is_text_group(1005));
+        assert!(super::is_text_group(330) && !super::is_text_group(40));
+        assert!(!super::is_text_group(70) && !super::is_text_group(-1));
+    }
+
     use super::*;
 
     #[test]
@@ -1592,7 +1672,7 @@ mod tests {
                 u: cw_math::Vector2::new(20.0, 0.0),
                 v: cw_math::Vector2::new(0.0, 10.0),
                 name: "logo.png".into(),
-                source: String::new(),
+                source: std::path::PathBuf::new(),
                 generated: false,
             });
         }
