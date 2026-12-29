@@ -247,7 +247,7 @@ pub enum Primitive {
         /// The full path the image was inserted from (empty for a generated image, or one
         /// kept by a file that did not record it): a CAD export's image definition names
         /// this path, and the export copies the file found there next to the drawing.
-        source: String,
+        source: std::path::PathBuf,
         /// Whether the drawing made the image (a shaded view's) rather than a user
         /// placing it: shown with transparency, and needed by every export of the sheet.
         generated: bool,
@@ -936,7 +936,7 @@ impl Drawing {
                         u: piece.u,
                         v: piece.v,
                         name,
-                        source: String::new(),
+                        source: std::path::PathBuf::new(),
                         generated: true,
                     });
                 }
