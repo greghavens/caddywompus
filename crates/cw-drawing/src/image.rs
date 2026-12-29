@@ -301,12 +301,16 @@ pub fn system_code_page() -> u16 {
 }
 
 /// The locale `name` (`""` for the process's environment) as the GNU C library loads it for
-/// character types and addresses, written `language_TERRITORY@modifier`: the ISO language and
-/// territory codes of the loaded locale (so an alias such as `japanese` gives `ja_JP`,
-/// expanded by the C library itself from its own alias file) and the modifier of the
-/// locale's own name (`@latin`, `@cyrillic`). `None` when the C library cannot load it, and
-/// an empty language for the C and POSIX locales. On other C libraries the name (or, for
-/// `""`, the first of `LC_ALL`, `LC_CTYPE`, `LANG` set) as it is.
+/// character types, written `language_TERRITORY@script`. The character-type locale is loaded
+/// first (so `LC_ALL`, then `LC_CTYPE`, then `LANG` decides it, as for the process), and its
+/// own name is then loaded again for its address data, which gives the ISO language and
+/// territory codes (so an alias such as `japanese` gives `ja_JP`, expanded by the C library
+/// itself) and the language's own name written in its own script (`srpski`, `српски`),
+/// decoded from the locale's character set. That script, as an ISO 15924 code (`latn`,
+/// `cyrl`, `cans`, `arab`, `adlm`), is the modifier; failing that, the modifier of the
+/// locale's name. `None` when the C library cannot load it, and an empty language for the C
+/// and POSIX locales. On other C libraries the name (or, for `""`, the first of `LC_ALL`,
+/// `LC_CTYPE`, `LANG` set) as it is.
 #[must_use]
 pub fn c_library_locale_tag(name: &str) -> Option<String> {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -319,35 +323,44 @@ pub fn c_library_locale_tag(name: &str) -> Option<String> {
         }
         const LC_CTYPE: c_int = 0;
         const LC_ADDRESS: c_int = 9;
+        const CODESET: c_int = 14;
         let item = |category: c_int, index: c_int| (category << 16) | index;
-        let name = CString::new(name).ok()?;
-        // SAFETY: `name` is a valid C string; a null base asks for a new locale object.
-        let loc = unsafe {
-            newlocale(
-                (1 << LC_CTYPE) | (1 << LC_ADDRESS),
-                name.as_ptr(),
-                std::ptr::null_mut(),
-            )
+        let load = |mask: c_int, name: &CStr| -> Option<*mut c_void> {
+            // SAFETY: `name` is a valid C string; a null base asks for a new locale object.
+            let loc = unsafe { newlocale(mask, name.as_ptr(), std::ptr::null_mut()) };
+            (!loc.is_null()).then_some(loc)
         };
-        if loc.is_null() {
-            return None;
-        }
-        let get = |i: c_int| -> String {
+        let get = |loc: *mut c_void, i: c_int| -> Vec<u8> {
             // SAFETY: `loc` is a live locale object; the result is a C string it owns, copied
             // before the object is freed.
             let p = unsafe { nl_langinfo_l(i, loc) };
             if p.is_null() {
-                String::new()
+                Vec::new()
             } else {
-                unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
+                unsafe { CStr::from_ptr(p) }.to_bytes().to_vec()
             }
         };
-        let locale_name = get(item(LC_CTYPE, 0xffff));
-        let language = get(item(LC_ADDRESS, 9));
-        let territory = get(item(LC_ADDRESS, 3));
-        // SAFETY: `loc` came from `newlocale` and is not used after this.
-        unsafe { freelocale(loc) };
-        let modifier = locale_name.split_once('@').map(|(_, m)| m.to_owned());
+        let ctype = load(1 << LC_CTYPE, &CString::new(name).ok()?)?;
+        let ctype_name = get(ctype, item(LC_CTYPE, 0xffff));
+        let codeset = get(ctype, CODESET);
+        // SAFETY: `ctype` came from `newlocale` and is not used after this.
+        unsafe { freelocale(ctype) };
+        let address = load(1 << LC_ADDRESS, &CString::new(ctype_name.clone()).ok()?)?;
+        let language = String::from_utf8_lossy(&get(address, item(LC_ADDRESS, 9))).into_owned();
+        let territory = String::from_utf8_lossy(&get(address, item(LC_ADDRESS, 3))).into_owned();
+        let language_name = get(address, item(LC_ADDRESS, 8));
+        // SAFETY: `address` came from `newlocale` and is not used after this.
+        unsafe { freelocale(address) };
+        let language_name = encoding_rs::Encoding::for_label(&codeset)
+            .unwrap_or(encoding_rs::UTF_8)
+            .decode_without_bom_handling(&language_name)
+            .0
+            .into_owned();
+        let modifier = script_of(&language_name).map(str::to_owned).or_else(|| {
+            String::from_utf8_lossy(&ctype_name)
+                .split_once('@')
+                .map(|(_, m)| m.to_owned())
+        });
         let mut tag = language;
         if !territory.is_empty() {
             tag = format!("{tag}_{territory}");
@@ -372,6 +385,22 @@ pub fn c_library_locale_tag(name: &str) -> Option<String> {
     }
 }
 
+/// The ISO 15924 code of the script `text`'s first letter is written in, for the scripts a
+/// Windows locale name distinguishes one language by: `latn`, `cyrl`, `cans` (Canadian
+/// syllabics), `arab`, `adlm`. `None` for any other script or no letter.
+#[cfg_attr(not(all(target_os = "linux", target_env = "gnu")), allow(dead_code))]
+fn script_of(text: &str) -> Option<&'static str> {
+    let c = text.chars().find(|c| c.is_alphabetic())?;
+    match u32::from(c) {
+        0x41..=0x5a | 0x61..=0x7a | 0xc0..=0x24f | 0x1e00..=0x1eff => Some("latn"),
+        0x400..=0x52f => Some("cyrl"),
+        0x1400..=0x167f => Some("cans"),
+        0x600..=0x6ff => Some("arab"),
+        0x1e900..=0x1e95f => Some("adlm"),
+        _ => None,
+    }
+}
+
 /// The Windows default ANSI code page of a locale tag such as `ja_JP.UTF-8`,
 /// `sr_RS@latin` or `prs_AF`: the code page Windows gives a system locale of that name. The
 /// tag is matched against Windows locale names: `language-Script-REGION` when its modifier
@@ -389,14 +418,11 @@ pub fn code_page_of(tag: &str) -> u16 {
             .ok()
             .map(|i| ANSI_CODE_PAGES[i].1)
     };
-    let script = match tag
-        .split('@')
-        .nth(1)
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        Some("latin") => Some("latn"),
-        Some("cyrillic") => Some("cyrl"),
+    let modifier = tag.split('@').nth(1).map(str::to_ascii_lowercase);
+    let script = match modifier.as_deref() {
+        Some("latin") => Some("latn".to_owned()),
+        Some("cyrillic") => Some("cyrl".to_owned()),
+        Some(m) if m.len() == 4 && m.bytes().all(|b| b.is_ascii_lowercase()) => Some(m.to_owned()),
         _ => None,
     };
     let base = tag.split(['.', '@']).next().unwrap_or("").replace('-', "_");
@@ -408,7 +434,7 @@ pub fn code_page_of(tag: &str) -> u16 {
             return None;
         }
         if !region.is_empty() {
-            if let Some(s) = script
+            if let Some(s) = &script
                 && let Some(p) = find(&format!("{lang}-{s}-{region}"))
             {
                 return Some(p);
@@ -555,19 +581,17 @@ pub(crate) mod tests {
         assert_eq!(super::code_page_of("uz_UZ.UTF-8"), 1254);
         assert_eq!(super::code_page_of("uz_UZ.UTF-8@cyrillic"), 1251);
         assert_eq!(super::code_page_of("az_AZ.UTF-8"), 1254);
-        // the C library resolves the locale itself: an alias gives its language and
-        // territory, a modifier stays, and C has no language
-        assert_eq!(super::c_library_locale_tag("C").as_deref(), Some(""));
         assert_eq!(super::code_page_of(""), 1252);
-        assert_eq!(super::c_library_locale_tag("no_SUCH.locale"), None);
-        if let Some(t) = super::c_library_locale_tag("japanese") {
-            assert_eq!(t, "ja_JP");
-            assert_eq!(super::code_page_of(&t), 932);
-        }
-        if let Some(t) = super::c_library_locale_tag("sr_RS.UTF-8@latin") {
-            assert_eq!(t, "sr_RS@latin");
-            assert_eq!(super::code_page_of(&t), 1250);
-        }
+        // a script code as the modifier picks that script's locale
+        assert_eq!(super::code_page_of("uz_UZ@cyrl"), 1251);
+        assert_eq!(super::code_page_of("uz_UZ@latn"), 1254);
+        assert_eq!(
+            super::script_of("\u{40e}\u{437}\u{431}\u{435}\u{43a}\u{447}\u{430}"),
+            Some("cyrl")
+        );
+        assert_eq!(super::script_of("o\u{2018}zbek"), Some("latn"));
+        assert_eq!(super::script_of("\u{1403}\u{14c4}"), Some("cans"));
+        assert_eq!(super::script_of("\u{4e2d}\u{6587}"), None);
         // above 0xFF the runtime's own table: the Kelvin sign keeps its case and so follows z,
         // while U+1E9E (capital sharp s) too stays as it is
         assert_eq!(
@@ -598,6 +622,66 @@ pub(crate) mod tests {
         assert_eq!(super::dictionary_key_order("logo_1", "logo1"), Greater);
         assert_eq!(super::dictionary_key_order("logo_1", "logoa"), Less);
         assert_eq!(super::dictionary_order(&["z", "A", "m", "a"]), [1, 3, 2, 0]);
+    }
+
+    /// The C library resolves the locale itself (these locales load only where installed):
+    /// an alias gives its language and territory, the language's own name gives the script,
+    /// the character-type locale alone decides, and C has no language.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn the_c_library_resolves_the_locale() {
+        assert_eq!(super::c_library_locale_tag("C").as_deref(), Some(""));
+        assert_eq!(super::c_library_locale_tag("no_SUCH.locale"), None);
+        if let Some(t) = super::c_library_locale_tag("japanese") {
+            assert_eq!(t, "ja_JP");
+            assert_eq!(super::code_page_of(&t), 932);
+        }
+        if let Some(t) = super::c_library_locale_tag("sr_RS.UTF-8@latin") {
+            assert_eq!(t, "sr_RS@latn");
+            assert_eq!(super::code_page_of(&t), 1250);
+        }
+        if let Some(t) = super::c_library_locale_tag("uz_UZ.UTF-8@cyrillic") {
+            assert_eq!(t, "uz_UZ@cyrl");
+            assert_eq!(super::code_page_of(&t), 1251);
+        }
+        if let Some(t) = super::c_library_locale_tag("uz_UZ.UTF-8") {
+            assert_eq!(t, "uz_UZ@latn");
+        }
+    }
+
+    /// With `LANG` English and `LC_CTYPE` Japanese, the process's locale is Japanese: the
+    /// character-type locale decides, not `LANG`'s address data. Reruns this test in a child
+    /// process with that environment (where both locales are installed).
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn the_character_type_locale_alone_decides() {
+        if std::env::var_os("CW_LOCALE_CHILD").is_some() {
+            assert_eq!(super::c_library_locale_tag("").as_deref(), Some("ja_JP"));
+            assert_eq!(super::system_code_page(), 932);
+            return;
+        }
+        if super::c_library_locale_tag("ja_JP.UTF-8").is_none()
+            || super::c_library_locale_tag("en_US.UTF-8").is_none()
+        {
+            return;
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "image::tests::the_character_type_locale_alone_decides",
+            ])
+            .env_remove("LC_ALL")
+            .env_remove("LC_ADDRESS")
+            .env("LANG", "en_US.UTF-8")
+            .env("LC_CTYPE", "ja_JP.UTF-8")
+            .env("CW_LOCALE_CHILD", "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
     }
 
     #[test]
