@@ -763,6 +763,10 @@ pub struct PlaneNurbs {
     /// The weights (empty for a non-rational curve).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub weights: Vec<f64>,
+    /// Whether the curve is stored periodic (its own flag, as the curve it was made from
+    /// has it; a closed curve whose ends merely meet smoothly is not).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub periodic: bool,
 }
 
 impl PlaneNurbs {
@@ -778,7 +782,37 @@ impl PlaneNurbs {
             } else {
                 Vec::new()
             },
+            periodic: curve.is_periodic(),
         }
+    }
+
+    /// The part of the curve between the parameters `lo` and `hi`, as a curve of its own
+    /// with the original parameter values. The cut is made on a copy whose knots are scaled
+    /// by a power of two (exact both ways) until its domain is at least 1 long, so a cut
+    /// close to an end of a short domain is still made where it was asked for rather than
+    /// taken as the end. `None` when the curve cannot be evaluated or cut.
+    #[must_use]
+    pub fn piece(&self, lo: f64, hi: f64) -> Option<Self> {
+        let p = self.degree;
+        let k = &self.knots;
+        if k.len() < 2 * (p + 1) {
+            return None;
+        }
+        let span = k[k.len() - p - 1] - k[p];
+        let mut scale = 1.0;
+        while span * scale < 1.0 && scale < 2f64.powi(1000) {
+            scale *= 2.0;
+        }
+        let scaled = Self {
+            knots: k.iter().map(|t| t * scale).collect(),
+            ..self.clone()
+        };
+        let part = scaled.curve()?.extract(lo * scale, hi * scale).ok()?;
+        let mut out = Self::of(&part);
+        for t in &mut out.knots {
+            *t /= scale;
+        }
+        out.is_finite().then_some(out)
     }
 
     /// As a NURBS curve (`None` when its data is inconsistent).
@@ -789,7 +823,7 @@ impl PlaneNurbs {
                 &self.control_points,
                 self.degree,
                 &self.knots,
-                false,
+                self.periodic,
             )
             .ok()
         } else {
@@ -798,7 +832,7 @@ impl PlaneNurbs {
                 self.degree,
                 &self.knots,
                 &self.weights,
-                false,
+                self.periodic,
             )
             .ok()
         }
@@ -946,8 +980,11 @@ impl PlaneNurbs {
                 continue;
             }
             // within a span, a piece flat to rounding stops the search (no polynomial that
-            // is not zero vanishes on an interval: only rounding can make one look so)
-            isolate(&b, lo, hi, 8.0 * f64::EPSILON * scale, 0, &mut roots);
+            // is not zero vanishes on an interval: only rounding can make one look so); the
+            // limit on recorded parameters holds per span, so every span is searched
+            let mut found = Vec::new();
+            isolate(&b, lo, hi, 8.0 * f64::EPSILON * scale, 0, &mut found);
+            roots.extend(found);
         }
         roots.sort_by(f64::total_cmp);
         roots.dedup_by(|a, b| (*a - *b).abs() <= 1e-12 * (1.0 + b.abs()));
@@ -958,7 +995,7 @@ impl PlaneNurbs {
 /// Roots of a Bernstein polynomial with coefficients `b` on `[lo, hi]`, by subdivision.
 /// A piece whose coefficients are all within `flat` of zero lies on the line: its ends
 /// are recorded and it is not divided further; at most `ROOT_LIMIT` parameters are
-/// recorded, so the search always ends.
+/// recorded for one span, so the search always ends.
 fn isolate(b: &[f64], lo: f64, hi: f64, flat: f64, depth: u32, out: &mut Vec<f64>) {
     const ROOT_LIMIT: usize = 4096;
     if out.len() >= ROOT_LIMIT || b.iter().all(|x| *x > 0.0) || b.iter().all(|x| *x < 0.0) {
@@ -1037,6 +1074,7 @@ pub(crate) mod tests {
                 Point2::new(4.0, 0.0),
             ],
             weights: Vec::new(),
+            periodic: false,
         }
     }
 
@@ -1058,6 +1096,7 @@ pub(crate) mod tests {
                 Point2::new(1.0, 0.0),
             ],
             weights: vec![1.0, w, 1.0, w, 1.0, w, 1.0, w, 1.0],
+            periodic: false,
         }
     }
 
@@ -1079,6 +1118,7 @@ pub(crate) mod tests {
                 Point2::new(0.0, 0.0),
             ],
             weights: Vec::new(),
+            periodic: false,
         };
         assert_eq!(square.closure(), (true, false));
     }
@@ -1139,6 +1179,7 @@ pub(crate) mod tests {
             knots: Vec::new(),
             control_points: points,
             weights: Vec::new(),
+            periodic: false,
         };
         // one or two points always; three in a row; a point 1e-9 off the line is not
         assert!(with(vec![Point2::ORIGIN]).is_linear());
