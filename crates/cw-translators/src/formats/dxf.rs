@@ -1024,6 +1024,7 @@ fn entity(o: &mut Out, db: &CadDatabase, e: &CadEntity, h: u64, owner: u64, defs
             knot_tolerance,
             periodic,
             fit,
+            control_hull,
             ..
         } => {
             entity_head(o, db, "SPLINE", h, owner, e);
@@ -1045,7 +1046,7 @@ fn entity(o: &mut Out, db: &CadDatabase, e: &CadEntity, h: u64, owner: u64, defs
                 tolerance: f.tolerance,
                 parameterization: f.parameterization,
             });
-            let out = spline_out(&curve, fit.as_ref());
+            let out = spline_out(&curve, fit.as_ref(), *control_hull);
             let v = |q: [f64; 3]| Vector3::new(q[0], q[1], q[2]);
             let pt = |q: [f64; 3]| Point3::new(q[0], q[1], q[2]);
             if let Some(n) = out.normal {
@@ -2433,11 +2434,12 @@ fn spline_kind(g: &[DxfPair]) -> Option<CadKind> {
         groups.end_tangent = xyz(t);
     }
     let read = read_spline(&groups)?;
-    Some(spline_entity(&read.curve, read.fit.as_ref()))
+    Some(spline_entity(&read.curve, read.fit.as_ref(), read.hull))
 }
 
-/// The database entity of a spline's curve and the fit data it keeps.
-pub(crate) fn spline_entity(curve: &Curve, fit: Option<&FitData>) -> CadKind {
+/// The database entity of a spline's curve, the fit data it keeps and whether its control
+/// hull is shown.
+pub(crate) fn spline_entity(curve: &Curve, fit: Option<&FitData>, hull: bool) -> CadKind {
     let point = |q: [f64; 3]| Point3::new(q[0], q[1], q[2]);
     let (closed, smooth) = closure(curve);
     CadKind::Spline {
@@ -2464,12 +2466,13 @@ pub(crate) fn spline_entity(curve: &Curve, fit: Option<&FitData>) -> CadKind {
             tolerance: f.tolerance,
             parameterization: f.parameterization,
         }),
+        control_hull: hull,
     }
 }
 
 /// The curve a database spline stands for, as the reader would keep it.
 #[allow(clippy::too_many_arguments)]
-fn spline_curve(
+pub(crate) fn spline_curve(
     degree: u32,
     knots: &[f64],
     control_points: &[Point3],
@@ -2592,6 +2595,7 @@ pub(crate) mod tests {
                 periodic: false,
                 ends_match: false,
                 fit: None,
+                control_hull: false,
             },
             CadKind::LwPolyline {
                 vertices: vec![
@@ -3077,7 +3081,10 @@ pub(crate) mod tests {
         let kinds = one_spline(CONTROL_CUBIC);
         assert_eq!(kinds.len(), 1);
         let read = read_spline(&control_cubic_groups()).unwrap();
-        assert_eq!(kinds[0], spline_entity(&read.curve, read.fit.as_ref()));
+        assert_eq!(
+            kinds[0],
+            spline_entity(&read.curve, read.fit.as_ref(), read.hull)
+        );
         let CadKind::Spline {
             fit,
             knot_tolerance,
