@@ -1946,6 +1946,11 @@ pub fn parse_pairs(bytes: &[u8]) -> crate::error::Result<Vec<DxfPair>> {
         } else {
             value.trim().to_owned()
         };
+        // AutoCAD's ASCII reader reads a comment's text and goes on to the next group, so
+        // a comment never reaches what reads the pairs
+        if code == 999 {
+            continue;
+        }
         out.push(DxfPair { code, value });
     }
     Ok(out)
@@ -2668,6 +2673,17 @@ pub(crate) mod tests {
         assert_eq!(real(1e-17), "0.0");
         assert_eq!(real(123456.789), "123456.7890000000043074");
         assert_eq!(real(f64::NAN), "0.0");
+    }
+
+    #[test]
+    fn a_comment_before_a_section_name_is_skipped() {
+        let text = "  0\r\nSECTION\r\n999\r\nnote\r\n  2\r\nENTITIES\r\n  0\r\nLINE\r\n  8\r\n0\r\n 10\r\n0\r\n 20\r\n0\r\n 30\r\n0\r\n 11\r\n5\r\n 21\r\n0\r\n 31\r\n0\r\n  0\r\nENDSEC\r\n  0\r\nEOF\r\n";
+        let pairs = parse_pairs(text.as_bytes()).unwrap();
+        assert!(pairs.iter().all(|p| p.code != 999));
+        assert_eq!(pairs[1].code, 2);
+        assert_eq!(pairs[1].value, "ENTITIES");
+        let (db, _) = read_dxf(text.as_bytes()).unwrap();
+        assert_eq!(db.entities.len(), 1);
     }
 
     #[test]
