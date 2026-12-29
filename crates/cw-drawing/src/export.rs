@@ -807,7 +807,12 @@ mod tests {
         f.stage(&cad, b"later drawing").unwrap();
         std::fs::remove_file(&f.staged[1].0).unwrap();
         assert!(f.commit().is_err());
-        assert!(std::fs::symlink_metadata(&image).unwrap().file_type().is_symlink());
+        assert!(
+            std::fs::symlink_metadata(&image)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         assert_eq!(std::fs::read_link(&image).unwrap(), real);
         assert_eq!(std::fs::read(&real).unwrap(), b"linked logo");
         assert_eq!(std::fs::read(&cad).unwrap(), b"earlier drawing");
