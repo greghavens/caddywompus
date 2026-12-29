@@ -325,6 +325,14 @@ fn exponent(value: f64, precision: i32) -> String {
     out
 }
 
+/// The writer's fixed-point text with its trailing zeros kept, as the header's date and
+/// time variables are printed: up to sixteen significant digits, or `precision` decimal
+/// places for a value under one.
+#[must_use]
+pub fn format_fixed(value: f64, precision: i32) -> String {
+    fixed(value, precision)
+}
+
 /// A real number as the DXF writer prints it at a precision (decimal places).
 #[must_use]
 #[allow(clippy::float_cmp)]
