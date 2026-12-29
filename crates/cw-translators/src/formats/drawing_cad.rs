@@ -1162,6 +1162,77 @@ mod tests {
     }
 
     #[test]
+    fn an_image_copy_leaves_its_own_source_and_the_target_s_settings_alone() {
+        // out/logo.png is a hard link to the placed source: the copy is refused, so the
+        // image survives. In a second folder an existing out/logo.png keeps its own
+        // permissions and takes the source's modified time.
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("cw-dwg-hard-{}", std::process::id()));
+        let png = raster::encode_png(&raster::Raster {
+            width: 4,
+            height: 2,
+            rgba: vec![255; 32],
+        });
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        for format in [None, Some(0), Some(1)] {
+            for hard in [true, false] {
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(dir.join("assets")).unwrap();
+                std::fs::create_dir_all(dir.join("out")).unwrap();
+                let src = dir.join("assets/logo.png");
+                std::fs::write(&src, &png).unwrap();
+                std::fs::File::options()
+                    .write(true)
+                    .open(&src)
+                    .unwrap()
+                    .set_modified(old)
+                    .unwrap();
+                let target = dir.join("out/logo.png");
+                if hard {
+                    std::fs::hard_link(&src, &target).unwrap();
+                } else {
+                    std::fs::write(&target, b"other").unwrap();
+                    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600))
+                        .unwrap();
+                }
+                let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+                let s = d.active_sheet();
+                let mut input = d.create_image_insert_input();
+                input.set_image_file_path(Some(src.to_str().unwrap()));
+                input.set_position(Some(Point2::new(50.0, 50.0))).unwrap();
+                assert!(d.insert_image(s, Some(&input)).unwrap());
+                let ok = match format {
+                    Some(f) => {
+                        let mut o = d
+                            .create_dwg_export_options(dir.join("out/sheet.dwg").to_str())
+                            .unwrap();
+                        o.set_format(f).unwrap();
+                        d.execute_export_with(
+                            Some(&cw_drawing::export::DrawingExportOptions::Dwg(o)),
+                            Some(&DrawingDwgWriter),
+                        )
+                    }
+                    None => {
+                        let x = d
+                            .create_dxf_export_options(dir.join("out/sheet.dxf").to_str())
+                            .unwrap();
+                        d.execute_export(Some(&cw_drawing::export::DrawingExportOptions::Dxf(x)))
+                    }
+                };
+                assert!(ok.unwrap(), "{format:?} {hard}");
+                assert_eq!(std::fs::read(&src).unwrap(), png, "{format:?} {hard}");
+                assert_eq!(std::fs::read(&target).unwrap(), png, "{format:?} {hard}");
+                let m = std::fs::metadata(&target).unwrap();
+                assert_eq!(m.modified().unwrap(), old, "{format:?} {hard}");
+                if !hard {
+                    assert_eq!(m.permissions().mode() & 0o777, 0o600, "{format:?}");
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_link_at_an_image_file_has_its_own_file_rewritten() {
         // out/logo.png links to shared.png: each export's overwriting copy writes through
         // the link, so shared.png takes the placed image and the link stays a link
