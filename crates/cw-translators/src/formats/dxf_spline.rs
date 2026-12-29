@@ -90,7 +90,7 @@ fn ortho(v: V3) -> V3 {
 }
 
 /// A unit vector perpendicular to `v`.
-fn perpendicular(v: V3) -> V3 {
+pub(crate) fn perpendicular(v: V3) -> V3 {
     normalize(ortho(v))
 }
 
