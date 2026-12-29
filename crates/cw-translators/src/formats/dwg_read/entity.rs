@@ -220,6 +220,7 @@ impl Bits<'_> {
             weights,
             closed,
             periodic,
+            ends_match: false,
         })
     }
 
