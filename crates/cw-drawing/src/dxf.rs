@@ -96,8 +96,8 @@ pub fn image_files(pic: &SheetPicture) -> Vec<(String, std::sync::Arc<Vec<u8>>, 
 
 /// The files an export writes next to the drawing for its images, in the order of the
 /// pictures: an image with a recorded source path has the file found there copied under
-/// its own file name (skipped when it cannot be read, as the reference copies only a
-/// readable source and ignores a failed copy); an image without one has its bytes written
+/// its own file name (skipped when it is not a readable regular file, as the reference
+/// copies only an existing, readable source and ignores a failed copy); an image without one has its bytes written
 /// under its name. When two images go to one file name the later one is written, as the
 /// reference's later copy replaces the earlier. Each entry: the file name, its bytes, and
 /// whether the drawing generated the image.
@@ -132,6 +132,10 @@ pub fn image_sidecars(pics: &[SheetPicture]) -> Vec<(String, std::sync::Arc<Vec<
                 let Some(file) = path.file_name() else {
                     continue;
                 };
+                // only a regular file is read: a pipe or a device could block the export
+                if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
+                    continue;
+                }
                 let Ok(bytes) = std::fs::read(path) else {
                     continue;
                 };
@@ -146,6 +150,25 @@ pub fn image_sidecars(pics: &[SheetPicture]) -> Vec<(String, std::sync::Arc<Vec<
         }
     }
     out
+}
+
+/// Writes the placed images' files of [`image_sidecars`] into `folder`, each on its own,
+/// replacing a file of the same name; a file that cannot be written is skipped, as the
+/// reference's copy of an image ignores its failure. Generated images are left to the
+/// caller, which writes them with the drawing.
+pub fn write_placed_sidecars(
+    sidecars: &[(String, std::sync::Arc<Vec<u8>>, bool)],
+    folder: &std::path::Path,
+) {
+    for (name, data, generated) in sidecars {
+        if *generated {
+            continue;
+        }
+        let mut file = crate::export::StagedFiles::default();
+        let _ = file
+            .stage(&folder.join(name), data)
+            .and_then(|()| file.commit());
+    }
 }
 
 /// Gives every distinct image without a recorded source path a file name of its own across
