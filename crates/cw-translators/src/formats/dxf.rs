@@ -46,7 +46,12 @@ struct Out {
 
 impl Out {
     fn pair(&mut self, code: i32, value: impl std::fmt::Display) {
-        let _ = write!(self.s, "{code:>3}\n{value}\n");
+        let value = value.to_string();
+        let _ = write!(
+            self.s,
+            "{code:>3}\n{}\n",
+            cw_drawing::dxf::escape_text(&value)
+        );
     }
 
     fn real(&mut self, code: i32, v: f64) {
@@ -1929,10 +1934,19 @@ pub fn parse_pairs(bytes: &[u8]) -> crate::error::Result<Vec<DxfPair>> {
             ))
         })?;
         line_no += 1;
-        out.push(DxfPair {
-            code,
-            value: value.trim_end_matches('\r').trim().to_owned(),
-        });
+        let value = value.trim_end_matches('\r');
+        let value = if cw_drawing::dxf::is_text_group(code) {
+            cw_drawing::dxf::unescape_text(value)
+                .ok_or_else(|| {
+                    crate::error::TranslatorError::parse(format!(
+                        "DXF line {line_no}: a string ends in a lone `^`"
+                    ))
+                })?
+                .into_owned()
+        } else {
+            value.trim().to_owned()
+        };
+        out.push(DxfPair { code, value });
     }
     Ok(out)
 }
