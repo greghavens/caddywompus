@@ -360,9 +360,15 @@ fn entities(
             out.push(e);
         }
         Primitive::Image {
-            origin, u, v, name, ..
+            origin,
+            u,
+            v,
+            name,
+            source,
+            ..
         } => {
-            let Some(definition) = def_names.iter().position(|n| n == name) else {
+            let named = cw_drawing::dxf::image_definition_name(name, source);
+            let Some(definition) = def_names.iter().position(|n| n == named) else {
                 return;
             };
             let [pw, ph] = defs[definition].size;
@@ -441,13 +447,11 @@ impl DwgWriter for DrawingDwgWriter {
         // the drawing file that cannot be written fails the export with no earlier file
         // changed; a placed source that cannot be written is skipped, as the DXF export does.
         let mut files = StagedFiles::default();
-        for pic in &pictures {
-            for (name, data, generated) in image_files(pic) {
-                if files.stage(&folder.join(&name), &data).is_err() && generated {
-                    return Err(drawing_failed(std::io::Error::other(
-                        "a shaded view image could not be written",
-                    )));
-                }
+        for (name, data, generated) in cw_drawing::dxf::image_sidecars(&pictures) {
+            if files.stage(&folder.join(&name), &data).is_err() && generated {
+                return Err(drawing_failed(std::io::Error::other(
+                    "a shaded view image could not be written",
+                )));
             }
         }
         files
@@ -553,6 +557,7 @@ mod tests {
                             u: Vector2::new(40.0, 0.0),
                             v: Vector2::new(0.0, 20.0),
                             name: "logo.png".into(),
+                            source: String::new(),
                             generated: false,
                         },
                     ],
@@ -839,6 +844,7 @@ mod tests {
             u: Vector2::new(40.0, 0.0),
             v: Vector2::new(0.0, 20.0),
             name: "shaded-0123456789abcdef.png".into(),
+            source: String::new(),
             generated: true,
         });
         let db = sheet_database(&pic, DxfUnits::Millimeters, 1.0);
@@ -914,57 +920,10 @@ mod tests {
     }
 
     #[test]
-    fn a_renamed_image_keeps_within_the_file_name_limit() {
-        let dir = std::env::temp_dir().join(format!("cw-dwg-longname-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        for sub in ["a", "b", "out"] {
-            std::fs::create_dir_all(dir.join(sub)).unwrap();
-        }
-        let png = |v: u8| {
-            raster::encode_png(&raster::Raster {
-                width: 4,
-                height: 2,
-                rgba: vec![v; 32],
-            })
-        };
-        // a 251-byte stem: with .png the name is at the 255-byte limit
-        let name = format!("{}.png", "n".repeat(251));
-        std::fs::write(dir.join("a").join(&name), png(255)).unwrap();
-        std::fs::write(dir.join("b").join(&name), png(0)).unwrap();
-        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
-        let s = d.active_sheet();
-        for sub in ["a", "b"] {
-            let mut input = d.create_image_insert_input();
-            let path = dir.join(sub).join(&name);
-            input.set_image_file_path(Some(path.to_str().unwrap()));
-            input.set_position(Some(Point2::new(50.0, 50.0))).unwrap();
-            assert!(d.insert_image(s, Some(&input)).unwrap());
-        }
-        let o = d
-            .create_dwg_export_options(dir.join("out/out.dwg").to_str())
-            .unwrap();
-        assert!(
-            d.execute_export_with(
-                Some(&cw_drawing::export::DrawingExportOptions::Dwg(o)),
-                Some(&DrawingDwgWriter),
-            )
-            .unwrap()
-        );
-        let mut files: Vec<String> = std::fs::read_dir(dir.join("out"))
-            .unwrap()
-            .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .filter(|n| n.ends_with(".png"))
-            .collect();
-        files.sort();
-        assert_eq!(files.len(), 2, "{files:?}");
-        assert!(files.iter().all(|f| f.len() <= 255), "{files:?}");
-        assert!(files.contains(&name));
-        assert!(files.contains(&format!("{}_1.png", "n".repeat(249))));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn repeated_exports_keep_each_same_named_image_in_its_own_file() {
+    fn placed_images_are_defined_by_their_source_and_copied_under_their_name() {
+        // as the reference's layout export: each image definition names the full path the
+        // image was inserted from, and the file found there is copied next to the drawing
+        // under its own name, a later copy replacing an earlier one of the same name
         let dir = std::env::temp_dir().join(format!("cw-dwg-samename-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         for sub in ["a", "b", "out"] {
@@ -978,50 +937,67 @@ mod tests {
             })
         };
         let (white, black) = (png(255), png(0));
-        std::fs::write(dir.join("a/logo.png"), &white).unwrap();
-        std::fs::write(dir.join("b/logo.png"), &black).unwrap();
-        let place = |d: &mut Drawing, s, file: &str| {
+        // a 251-byte stem: the copied name is at the 255-byte limit and stays as it is
+        let long = format!("{}.png", "n".repeat(251));
+        for (sub, bytes) in [("a", &white), ("b", &black)] {
+            std::fs::write(dir.join(sub).join("logo.png"), bytes).unwrap();
+            std::fs::write(dir.join(sub).join(&long), bytes).unwrap();
+        }
+        let place = |d: &mut Drawing, s, file: &std::path::Path| {
             let mut input = d.create_image_insert_input();
-            input.set_image_file_path(Some(dir.join(file).to_str().unwrap()));
+            input.set_image_file_path(Some(file.to_str().unwrap()));
             input.set_position(Some(Point2::new(50.0, 50.0))).unwrap();
             assert!(d.insert_image(s, Some(&input)).unwrap());
         };
-        // the AutoCAD DWG: one picture per sheet, exported again and again to one folder
+        let (a, b) = (dir.join("a/logo.png"), dir.join("b/logo.png"));
+        let names = |pics: &[SheetPicture]| -> Vec<String> {
+            pics.iter()
+                .flat_map(image_files)
+                .map(|(n, _, _)| n)
+                .collect()
+        };
+        // the whole drawing: one picture per sheet
         let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
         let first = d.active_sheet();
-        place(&mut d, first, "a/logo.png");
+        place(&mut d, first, &a);
         let second = d.add_sheet(&SheetInput::default()).unwrap();
-        place(&mut d, second, "b/logo.png");
-        let path = dir.join("out/out.dwg");
-        let o = d.create_dwg_export_options(path.to_str()).unwrap();
-        for _ in 0..3 {
-            assert!(
-                d.execute_export_with(
-                    Some(&cw_drawing::export::DrawingExportOptions::Dwg(o.clone())),
-                    Some(&DrawingDwgWriter),
-                )
-                .unwrap()
-            );
-            assert_eq!(std::fs::read(dir.join("out/logo.png")).unwrap(), white);
-            assert_eq!(std::fs::read(dir.join("out/logo_1.png")).unwrap(), black);
-        }
-        // the second sheet alone, as a DXF and as a Simplified DWG to the same folder: as the
-        // reference export copies each image under its own file name, replacing a file of
-        // that name, its picture takes logo.png
-        d.activate_sheet(second).unwrap();
+        place(&mut d, second, &b);
+        let pics = vec![
+            d.render_sheet(first).unwrap(),
+            d.render_sheet(second).unwrap(),
+        ];
+        assert_eq!(names(&pics), [a.to_str().unwrap(), b.to_str().unwrap()]);
+        let db = drawing_database(&pics, 0, DxfUnits::Millimeters, 1.0);
+        let defs: Vec<&str> = db.images.iter().map(|d| d.file_name.as_str()).collect();
+        assert_eq!(defs, [a.to_str().unwrap(), b.to_str().unwrap()]);
+        let o = d
+            .create_dwg_export_options(dir.join("out/out.dwg").to_str())
+            .unwrap();
+        assert!(
+            d.execute_export_with(
+                Some(&cw_drawing::export::DrawingExportOptions::Dwg(o)),
+                Some(&DrawingDwgWriter),
+            )
+            .unwrap()
+        );
+        assert_eq!(std::fs::read(dir.join("out/logo.png")).unwrap(), black);
+        assert!(!dir.join("out/logo_1.png").exists());
+        // the first sheet alone, as a DXF and as a Simplified DWG: its source is copied
+        std::fs::write(dir.join("out/logo.png"), &black).unwrap();
+        d.activate_sheet(first).unwrap();
         let x = d
-            .create_dxf_export_options(dir.join("out/second.dxf").to_str())
+            .create_dxf_export_options(dir.join("out/first.dxf").to_str())
             .unwrap();
         assert!(
             d.execute_export(Some(&cw_drawing::export::DrawingExportOptions::Dxf(x)))
                 .unwrap()
         );
-        let text = std::fs::read_to_string(dir.join("out/second.dxf")).unwrap();
-        assert!(text.contains("\nlogo.png\n") && !text.contains("\nlogo_1.png\n"));
-        assert_eq!(std::fs::read(dir.join("out/logo.png")).unwrap(), black);
-        std::fs::write(dir.join("out/logo.png"), &white).unwrap();
+        let text = std::fs::read_to_string(dir.join("out/first.dxf")).unwrap();
+        assert!(text.contains(&format!("\n{}\n", a.to_str().unwrap())));
+        assert_eq!(std::fs::read(dir.join("out/logo.png")).unwrap(), white);
+        std::fs::write(dir.join("out/logo.png"), &black).unwrap();
         let mut simple = d
-            .create_dwg_export_options(dir.join("out/second.dwg").to_str())
+            .create_dwg_export_options(dir.join("out/first.dwg").to_str())
             .unwrap();
         simple.set_format(0).unwrap();
         assert!(
@@ -1031,26 +1007,75 @@ mod tests {
             )
             .unwrap()
         );
-        assert_eq!(std::fs::read(dir.join("out/logo.png")).unwrap(), black);
-        // the DXF: both pictures on the one sheet it writes
+        assert_eq!(std::fs::read(dir.join("out/logo.png")).unwrap(), white);
+        // both on one sheet: both defined by their paths, the later copy in logo.png
         let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
         let s = d.active_sheet();
-        place(&mut d, s, "a/logo.png");
-        place(&mut d, s, "b/logo.png");
+        place(&mut d, s, &a);
+        place(&mut d, s, &b);
+        place(&mut d, s, &dir.join("a").join(&long));
+        place(&mut d, s, &dir.join("b").join(&long));
         let dxf = dir.join("out/sheet.dxf");
         let x = d.create_dxf_export_options(dxf.to_str()).unwrap();
-        for _ in 0..2 {
-            assert!(
-                d.execute_export(Some(&cw_drawing::export::DrawingExportOptions::Dxf(
-                    x.clone()
-                )))
+        assert!(
+            d.execute_export(Some(&cw_drawing::export::DrawingExportOptions::Dxf(
+                x.clone()
+            )))
+            .unwrap()
+        );
+        let text = std::fs::read_to_string(&dxf).unwrap();
+        assert!(text.contains(&format!("\n{}\n", a.to_str().unwrap())));
+        assert!(text.contains(&format!("\n{}\n", b.to_str().unwrap())));
+        assert_eq!(std::fs::read(dir.join("out/logo.png")).unwrap(), black);
+        assert_eq!(std::fs::read(dir.join("out").join(&long)).unwrap(), black);
+        // a source that can no longer be read is not copied; the export still succeeds
+        std::fs::remove_file(&b).unwrap();
+        std::fs::write(dir.join("out/logo.png"), b"earlier").unwrap();
+        assert!(
+            d.execute_export(Some(&cw_drawing::export::DrawingExportOptions::Dxf(x)))
                 .unwrap()
-            );
-            assert_eq!(std::fs::read(dir.join("out/logo.png")).unwrap(), white);
-            assert_eq!(std::fs::read(dir.join("out/logo_1.png")).unwrap(), black);
-            let text = std::fs::read_to_string(&dxf).unwrap();
-            assert!(text.contains("\nlogo.png\n") && text.contains("\nlogo_1.png\n"));
-        }
+        );
+        assert_eq!(std::fs::read(dir.join("out/logo.png")).unwrap(), white);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pipe_at_an_image_file_does_not_hang_the_export() {
+        let dir = std::env::temp_dir().join(format!("cw-dwg-fifo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("out")).unwrap();
+        let png = raster::encode_png(&raster::Raster {
+            width: 4,
+            height: 2,
+            rgba: vec![255; 32],
+        });
+        std::fs::write(dir.join("logo.png"), &png).unwrap();
+        let fifo = dir.join("out/logo.png");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        let s = d.active_sheet();
+        let mut input = d.create_image_insert_input();
+        input.set_image_file_path(Some(dir.join("logo.png").to_str().unwrap()));
+        input.set_position(Some(Point2::new(50.0, 50.0))).unwrap();
+        assert!(d.insert_image(s, Some(&input)).unwrap());
+        let x = d
+            .create_dxf_export_options(dir.join("out/sheet.dxf").to_str())
+            .unwrap();
+        // run on a thread so a hang fails the test instead of stalling it
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let r = d.execute_export(Some(&cw_drawing::export::DrawingExportOptions::Dxf(x)));
+            let _ = tx.send(r.map_err(|e| e.to_string()));
+        });
+        let r = rx
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("the export hung on the pipe");
+        assert_eq!(r, Ok(true));
+        assert_eq!(std::fs::read(&fifo).unwrap(), png);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
