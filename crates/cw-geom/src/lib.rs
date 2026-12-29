@@ -35,6 +35,8 @@ mod polyline_common;
 mod proper;
 mod segment;
 pub mod span_eval;
+pub mod spline_data;
+pub mod spline_out;
 pub mod stdsort;
 pub mod surface;
 pub mod types;
