@@ -4,13 +4,20 @@
 //! as text with LF line endings, group codes without padding and every real in fixed notation
 //! with four decimals. The header holds the output units and the extents of the segments;
 //! the tables hold the continuous line type and one layer for each mapped result layer; the
-//! entities are the result's segments. A stored outline is a closed polygon, so each of its
-//! edges is a line segment on result layer 1 with pen 1 (a segment without a pen is given
-//! pen 1). Lengths are stored in millimetres and written in the output units, which follow
-//! the document's unit system. The writer uses the export options only for their layer map.
+//! entities are the result's segments, each on result layer 1 with pen 1 (a segment without a
+//! pen is given pen 1): a line as a `LINE`; an arc whose ends are equal (each coordinate
+//! within 0.001) as a `CIRCLE` about its centre; any other arc as an `ARC` about its centre.
+//! A circle's or arc's radius is the distance from the centre to its start. An arc's angles
+//! are those of its start and end about the centre (`atan2`), a negative start angle and an
+//! end angle no greater than zero moved up a whole turn, in degrees (times 180, over pi); a
+//! clockwise arc is written from its end angle to its start angle, any other from its start
+//! to its end. The extents are those of every segment's ends. Lengths are stored in
+//! millimetres and written in the output units, which follow the document's unit system;
+//! angles are not scaled. A stored result of point loops (an earlier form) is each loop's
+//! edges as lines. The writer uses the export options only for their layer map.
 use super::{
     dxf::{NestDxfExportOptions, layer_name, sheet_file_names},
-    model::{ResultSheet, StudyRecord},
+    model::{NestSegment, ResultSheet, StudyRecord},
 };
 use crate::error::{CamError, CamResult};
 use cw_units::UnitSystem;
@@ -89,12 +96,51 @@ pub fn fixed4(v: f64) -> String {
     format!("{v:.4}")
 }
 
-/// A segment of a result: a line between two points (millimetres) on a result layer.
+/// What a segment of a result is.
+#[derive(Clone, Copy)]
+enum Kind {
+    /// A line.
+    Line,
+    /// An arc about a centre, clockwise or not.
+    Arc { center: [f64; 3], clockwise: bool },
+}
+
+/// A segment of a result: its ends (millimetres) and kind on a result layer.
 struct Segment {
     start: [f64; 3],
     end: [f64; 3],
+    kind: Kind,
     layer: i16,
     pen: i16,
+}
+
+/// Whether two points are the same to the writer: each coordinate within 0.001.
+fn same(a: [f64; 3], b: [f64; 3]) -> bool {
+    (a[0] - b[0]).abs() < 0.001 && (a[1] - b[1]).abs() < 0.001 && (a[2] - b[2]).abs() < 0.001
+}
+
+/// The distance from `a` to `b`, summed as the writer sums it.
+fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let (dz, dy, dx) = (b[2] - a[2], b[1] - a[1], b[0] - a[0]);
+    (dy * dy + dx * dx + dz * dz).sqrt()
+}
+
+/// An arc's DXF angles (degrees): its start and end angles about `c`, the start moved up a
+/// turn when negative and the end when no greater than zero, in the order the arc is written
+/// counter-clockwise.
+fn arc_angles(start: [f64; 3], end: [f64; 3], c: [f64; 3], clockwise: bool) -> (f64, f64) {
+    let turn = std::f64::consts::TAU;
+    let mut a = cw_math::libm::atan2(start[1] - c[1], start[0] - c[0]);
+    let mut b = cw_math::libm::atan2(end[1] - c[1], end[0] - c[0]);
+    if 0.0 > a {
+        a += turn;
+    }
+    if b <= 0.0 {
+        b += turn;
+    }
+    let a = a * 180.0 / std::f64::consts::PI;
+    let b = b * 180.0 / std::f64::consts::PI;
+    if clockwise { (b, a) } else { (a, b) }
 }
 
 /// The writer's text for the segments of one result.
@@ -170,16 +216,41 @@ fn write_result(segments: &[Segment], units: i32, layer_map: &[(i32, String)]) -
     for s in segments {
         let name = layer_name(layer_map, i32::from(s.layer));
         let pen = if s.pen == 0 { 1 } else { s.pen };
-        let _ = write!(out, "0\nLINE\n8\n{name}\n62\n{pen}\n");
-        for (code, v) in [
-            (10, s.start[0]),
-            (20, s.start[1]),
-            (30, s.start[2]),
-            (11, s.end[0]),
-            (21, s.end[1]),
-            (31, s.end[2]),
-        ] {
-            let _ = write!(out, "{code}\n{}\n", f(v));
+        let mut entity = |kind: &str, groups: &[(i32, f64)]| {
+            let _ = write!(out, "0\n{kind}\n8\n{name}\n62\n{pen}\n");
+            for (code, v) in groups {
+                let _ = write!(out, "{code}\n{}\n", f(*v));
+            }
+        };
+        match s.kind {
+            Kind::Line => entity(
+                "LINE",
+                &[
+                    (10, s.start[0]),
+                    (20, s.start[1]),
+                    (30, s.start[2]),
+                    (11, s.end[0]),
+                    (21, s.end[1]),
+                    (31, s.end[2]),
+                ],
+            ),
+            Kind::Arc { center, clockwise } => {
+                let radius = distance(center, s.start);
+                let circle = same(s.start, s.end);
+                entity(
+                    if circle { "CIRCLE" } else { "ARC" },
+                    &[
+                        (10, center[0]),
+                        (20, center[1]),
+                        (30, center[2]),
+                        (40, radius),
+                    ],
+                );
+                if !circle {
+                    let (a, b) = arc_angles(s.start, s.end, center, clockwise);
+                    let _ = write!(out, "50\n{}\n51\n{}\n", fixed4(a), fixed4(b));
+                }
+            }
         }
     }
     out.push_str("0\nENDSEC\n0\nEOF\n");
@@ -187,9 +258,38 @@ fn write_result(segments: &[Segment], units: i32, layer_map: &[(i32, String)]) -
 }
 
 fn convert(sheet: &ResultSheet, units: i32, layer_map: &[(i32, String)]) -> Result<String, String> {
+    let at = |(x, y): (f64, f64)| [x, y, 0.0];
+    let mut segments = Vec::new();
+    if let Ok(shapes) = serde_json::from_str::<Vec<Vec<NestSegment>>>(&sheet.result_file) {
+        for g in shapes.into_iter().flatten() {
+            let (start, end, kind) = match g {
+                NestSegment::Line { start, end } => (start, end, Kind::Line),
+                NestSegment::Arc {
+                    start,
+                    end,
+                    center,
+                    clockwise,
+                } => (
+                    start,
+                    end,
+                    Kind::Arc {
+                        center: at(center),
+                        clockwise,
+                    },
+                ),
+            };
+            segments.push(Segment {
+                start: at(start),
+                end: at(end),
+                kind,
+                layer: OUTLINE_LAYER,
+                pen: OUTLINE_PEN,
+            });
+        }
+        return Ok(write_result(&segments, units, layer_map));
+    }
     let outlines: Vec<Vec<[f64; 2]>> =
         serde_json::from_str(&sheet.result_file).map_err(|e| e.to_string())?;
-    let mut segments = Vec::new();
     for mut contour in outlines {
         if contour.len() > 1 && contour.first() == contour.last() {
             contour.pop();
@@ -200,6 +300,7 @@ fn convert(sheet: &ResultSheet, units: i32, layer_map: &[(i32, String)]) -> Resu
             segments.push(Segment {
                 start: [ax, ay, 0.0],
                 end: [bx, by, 0.0],
+                kind: Kind::Line,
                 layer: OUTLINE_LAYER,
                 pen: OUTLINE_PEN,
             });
@@ -294,10 +395,74 @@ mod tests {
             .map(|i| Segment {
                 start: [p[i][0], p[i][1], 0.0],
                 end: [p[(i + 1) % 4][0], p[(i + 1) % 4][1], 0.0],
+                kind: Kind::Line,
                 layer: 1,
                 pen: 1,
             })
             .collect()
+    }
+
+    fn arc(start: [f64; 2], end: [f64; 2], center: [f64; 2], clockwise: bool) -> Segment {
+        Segment {
+            start: [start[0], start[1], 0.0],
+            end: [end[0], end[1], 0.0],
+            kind: Kind::Arc {
+                center: [center[0], center[1], 0.0],
+                clockwise,
+            },
+            layer: 1,
+            pen: 0,
+        }
+    }
+
+    /// The entities section of a written result.
+    fn entities(segments: &[Segment], units: i32) -> String {
+        let text = write_result(segments, units, &[(1, "CUT".to_string())]);
+        let at = text.find("ENTITIES\n").unwrap() + "ENTITIES\n".len();
+        text[at..text.len() - "0\nENDSEC\n0\nEOF\n".len()].to_owned()
+    }
+
+    #[test]
+    fn arcs_and_circles_are_written_about_their_centres() {
+        // counter-clockwise quarter from (10, 0) to (0, 10) about the origin: 0 to 90, the
+        // end angle of zero lifted a turn would not apply here
+        assert_eq!(
+            entities(&[arc([10.0, 0.0], [0.0, 10.0], [0.0, 0.0], false)], 4),
+            "0\nARC\n8\nCUT\n62\n1\n10\n0.0000\n20\n0.0000\n30\n0.0000\n40\n10.0000\
+             \n50\n0.0000\n51\n90.0000\n"
+        );
+        // clockwise from (0, 10) to (10, 0): written from the end angle to the start angle,
+        // the end angle of zero lifted to a whole turn
+        assert_eq!(
+            entities(&[arc([0.0, 10.0], [10.0, 0.0], [0.0, 0.0], true)], 4),
+            "0\nARC\n8\nCUT\n62\n1\n10\n0.0000\n20\n0.0000\n30\n0.0000\n40\n10.0000\
+             \n50\n360.0000\n51\n90.0000\n"
+        );
+        // a start angle of zero is kept; negative angles are lifted a turn
+        let text = entities(&[arc([10.0, 0.0], [0.0, -10.0], [0.0, 0.0], false)], 4);
+        assert!(text.ends_with("50\n0.0000\n51\n270.0000\n"), "{text}");
+        let text = entities(&[arc([0.0, -10.0], [-10.0, 0.0], [0.0, 0.0], false)], 4);
+        assert!(text.ends_with("50\n270.0000\n51\n180.0000\n"), "{text}");
+        // ends within 0.001 in each coordinate: a circle, its radius to the start
+        assert_eq!(
+            entities(&[arc([13.0, 4.0], [13.0009, 4.0009], [10.0, 0.0], true)], 4),
+            "0\nCIRCLE\n8\nCUT\n62\n1\n10\n10.0000\n20\n0.0000\n30\n0.0000\n40\n5.0000\n"
+        );
+        let text = entities(&[arc([13.0, 4.0], [13.0011, 4.0], [10.0, 0.0], false)], 4);
+        assert!(text.starts_with("0\nARC\n"), "{text}");
+        // lengths follow the output units, angles do not
+        let text = entities(&[arc([25.4, 0.0], [0.0, 25.4], [0.0, 0.0], false)], 1);
+        assert!(
+            text.contains("40\n1.0000\n50\n0.0000\n51\n90.0000\n"),
+            "{text}"
+        );
+        // the extents are the arcs' ends
+        let text = write_result(&[arc([10.0, 0.0], [0.0, 10.0], [0.0, 0.0], false)], 4, &[]);
+        assert!(
+            text.contains("$EXTMAX\n10\n10.0000\n20\n10.0000\n"),
+            "{text}"
+        );
+        assert!(text.contains("$EXTMIN\n10\n0.0000\n20\n0.0000\n"), "{text}");
     }
 
     #[test]
