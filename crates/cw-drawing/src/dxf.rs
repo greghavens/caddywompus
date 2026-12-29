@@ -83,12 +83,17 @@ pub fn image_files(pic: &SheetPicture) -> Vec<(String, std::sync::Arc<Vec<u8>>, 
     out
 }
 
-/// Gives every distinct image a file name of its own across the pictures an export writes:
-/// an image whose name an earlier image with different contents already holds is renamed
-/// with the first free suffix `_1`, `_2`, … before the extension (names compared without
-/// regard to case); images with the same contents keep sharing one name. The exported
-/// files and the references to them then always agree.
-pub fn unique_image_names(pics: &mut [SheetPicture]) {
+/// Gives every distinct image a file name of its own across the pictures an export writes,
+/// and never one that a different file already holds in the folder the export writes to:
+/// an image whose name an earlier image with different contents holds, or whose file in
+/// `folder` holds other contents, is renamed with the first free suffix `_1`, `_2`, …
+/// before the extension (names compared without regard to case); images with the same
+/// contents keep sharing one name, and a file already holding an image's contents is
+/// reused (generated images, named by their contents, are not checked against the
+/// folder). A suffixed name is shortened to stay within a file name's 255 bytes. The
+/// exported files and the references to them then always agree, and an export never
+/// replaces an image another export refers to.
+pub fn unique_image_names(pics: &mut [SheetPicture], folder: Option<&std::path::Path>) {
     // every name an image already uses, so a new name never takes another image's
     let mut used: Vec<String> = Vec::new();
     for pic in pics.iter() {
@@ -100,17 +105,37 @@ pub fn unique_image_names(pics: &mut [SheetPicture]) {
             }
         }
     }
+    // an entry in the folder under `name` that is not a file holding exactly `data`; a
+    // name the folder cannot be asked about counts as free (writing it then fails as any
+    // write does)
+    let on_disk = |name: &str, data: &[u8]| {
+        folder.is_some_and(|f| {
+            let path = f.join(name);
+            std::fs::symlink_metadata(&path).is_ok()
+                && std::fs::read(&path).map_or(true, |held| held != data)
+        })
+    };
     // (original name, contents) -> name in the export
     let mut seen: Vec<(String, std::sync::Arc<Vec<u8>>, String)> = Vec::new();
     for pic in pics.iter_mut() {
         for layer in &mut pic.layers {
             for p in &mut layer.primitives {
-                let Primitive::Image { name, data, .. } = p else {
+                let Primitive::Image {
+                    name,
+                    data,
+                    generated,
+                    ..
+                } = p
+                else {
                     continue;
                 };
                 if name.is_empty() {
                     continue;
                 }
+                // a generated image is named by its contents: a different file under its
+                // name is not another image, and writing over it fails the export
+                let generated = *generated;
+                let on_disk = |n: &str, d: &[u8]| !generated && on_disk(n, d);
                 if let Some((_, _, given)) = seen.iter().find(|(n, d, _)| {
                     n.eq_ignore_ascii_case(name)
                         && (std::sync::Arc::ptr_eq(d, data) || d.as_slice() == data.as_slice())
@@ -119,27 +144,51 @@ pub fn unique_image_names(pics: &mut [SheetPicture]) {
                     continue;
                 }
                 let original = name.clone();
-                if seen
-                    .iter()
-                    .any(|(n, _, _)| n.eq_ignore_ascii_case(&original))
-                {
-                    let (stem, ext) = match original.rfind('.') {
-                        Some(i) if i > 0 => (&original[..i], &original[i..]),
-                        _ => (original.as_str(), ""),
-                    };
+                // a name given in this export to other contents
+                let held = |cand: &str| {
+                    seen.iter().any(|(_, d, given)| {
+                        given.eq_ignore_ascii_case(cand) && d.as_slice() != data.as_slice()
+                    })
+                };
+                if held(&original) || on_disk(&original, data) {
                     let mut k = 1u32;
-                    let mut fresh = format!("{stem}_{k}{ext}");
-                    while used.iter().any(|u| u.eq_ignore_ascii_case(&fresh)) {
+                    loop {
+                        let fresh = suffixed(&original, k);
+                        if !used.iter().any(|u| u.eq_ignore_ascii_case(&fresh))
+                            && !held(&fresh)
+                            && !on_disk(&fresh, data)
+                        {
+                            used.push(fresh.clone());
+                            *name = fresh;
+                            break;
+                        }
                         k += 1;
-                        fresh = format!("{stem}_{k}{ext}");
                     }
-                    used.push(fresh.clone());
-                    *name = fresh;
                 }
                 seen.push((original, data.clone(), name.clone()));
             }
         }
     }
+}
+
+/// `name` with `_k` before its extension, its stem shortened (at a character boundary) so
+/// the file name stays within 255 bytes; a folder part before the last `/` is kept.
+fn suffixed(name: &str, k: u32) -> String {
+    const LIMIT: usize = 255;
+    let (dir, file) = match name.rfind('/') {
+        Some(i) => (&name[..=i], &name[i + 1..]),
+        None => ("", name),
+    };
+    let (stem, ext) = match file.rfind('.') {
+        Some(i) if i > 0 => (&file[..i], &file[i..]),
+        _ => (file, ""),
+    };
+    let tail = format!("_{k}{ext}");
+    let mut keep = stem.len().min(LIMIT.saturating_sub(tail.len()));
+    while !stem.is_char_boundary(keep) {
+        keep -= 1;
+    }
+    format!("{dir}{}{tail}", &stem[..keep])
 }
 
 /// The standard line weights of the format (hundredths of a millimetre).
