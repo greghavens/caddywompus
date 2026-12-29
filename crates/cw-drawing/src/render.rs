@@ -244,6 +244,10 @@ pub enum Primitive {
         /// The file name (no folder) the image was inserted from, or that a generated
         /// image is exported as.
         name: String,
+        /// The full path the image was inserted from (empty for a generated image, or one
+        /// kept by a file that did not record it): a CAD export's image definition names
+        /// this path, and the export copies the file found there next to the drawing.
+        source: String,
         /// Whether the drawing made the image (a shaded view's) rather than a user
         /// placing it: shown with transparency, and needed by every export of the sheet.
         generated: bool,
@@ -281,6 +285,7 @@ impl Primitive {
                 u,
                 v,
                 name,
+                source,
                 generated,
             } => Primitive::Image {
                 data: data.clone(),
@@ -288,6 +293,7 @@ impl Primitive {
                 u: *u,
                 v: *v,
                 name: name.clone(),
+                source: source.clone(),
                 generated: *generated,
             },
         }
@@ -930,6 +936,7 @@ impl Drawing {
                         u: piece.u,
                         v: piece.v,
                         name,
+                        source: String::new(),
                         generated: true,
                     });
                 }
@@ -1303,8 +1310,8 @@ fn cut_chain(g: &ViewGeometry, map: &crate::view::BreakMap) -> Vec<ViewGeometry>
 /// the whole curve had. `None` when the curve cannot be evaluated.
 ///
 /// A curve whose parameter cannot tell its crossings apart (a span only a few
-/// representable parameters long) is cut in its normalized form, the same shape with its
-/// domain mapped onto `[0, 1]`; its parts then carry that parameter.
+/// representable parameters long) is cut in its normalized form, the same shape in Bézier
+/// spans of one unit each; its parts then carry that parameter.
 fn cut_spline(
     g: &ViewGeometry,
     n: &crate::geometry2d::PlaneNurbs,
@@ -1318,10 +1325,9 @@ fn cut_spline(
         .iter()
         .flat_map(|(a, b)| [*a, *b])
         .all(|e| n.crossings_resolved(axis, e).1);
-    if resolved {
-        cut_spline_in(g, n, center, drawn, map)
-    } else {
-        cut_spline_in(g, &n.normalized(), center, drawn, map)
+    match (!resolved).then(|| n.normalized()).flatten() {
+        Some(bezier) => cut_spline_in(g, &bezier, center, drawn, map),
+        None => cut_spline_in(g, n, center, drawn, map),
     }
 }
 
@@ -2177,7 +2183,7 @@ mod tests {
             periodic: false,
         };
         assert!(!n.crossings_resolved(0, 1.0).1);
-        let norm = n.normalized();
+        let norm = n.normalized().unwrap();
         assert_eq!(norm.knots, [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
         let (xs, ok) = norm.crossings_resolved(0, 1.0);
         assert!(ok);
@@ -2208,6 +2214,45 @@ mod tests {
                 && ends[1].1 == 1.0,
             "{ends:?}"
         );
+        let low = pieces
+            .iter()
+            .flat_map(|g| g.samples(20_000))
+            .map(|q| q.x)
+            .fold(f64::INFINITY, f64::min);
+        assert!(low >= 1.0 - 1e-6, "{low}");
+    }
+
+    #[test]
+    fn a_one_step_span_after_a_long_one_keeps_its_cut() {
+        // knots [-m,-m,-m,m,m,e,e,e] with e one step above m = 2^28: the last span crosses
+        // x = 1 at s = 1/8 and 3/8, both of which its own parameter rounds onto m. Mapping
+        // the whole domain onto [0, 1] would collapse that span; the Bézier form gives it a
+        // unit of its own.
+        let m = 2f64.powi(28);
+        let e = m + 2f64.powi(-24);
+        let n = crate::geometry2d::PlaneNurbs {
+            degree: 2,
+            knots: vec![-m, -m, -m, m, m, e, e, e],
+            control_points: vec![
+                Point2::new(52.0, -100.0),
+                Point2::new(36.0, -50.0),
+                Point2::new(4.0, 0.0),
+                Point2::new(-12.0, 50.0),
+                Point2::new(36.0, 100.0),
+            ],
+            weights: Vec::new(),
+            periodic: false,
+        };
+        assert!(!n.crossings_resolved(0, 1.0).1);
+        let bezier = n.normalized().unwrap();
+        assert_eq!(bezier.knots, [0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]);
+        let map = crate::view::BreakMap {
+            windows: vec![(-50.0, 1.0)],
+            gap: 6.0,
+            horizontal: true,
+        };
+        let pieces = apply_breaks(&carried(n, 256), &map);
+        assert_eq!(pieces.len(), 2, "{pieces:?}");
         let low = pieces
             .iter()
             .flat_map(|g| g.samples(20_000))
