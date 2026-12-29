@@ -442,13 +442,20 @@ impl DwgWriter for DrawingDwgWriter {
             }
         };
         let bytes = write_dwg(&db, version).map_err(drawing_failed)?;
-        // Image files go next to the drawing, staged with the drawing file and replacing
-        // files of the same name only once everything is staged: a generated shaded image or
-        // the drawing file that cannot be written fails the export with no earlier file
-        // changed; a placed source that cannot be written is skipped, as the DXF export does.
+        // Image files go next to the drawing, in the reference's order: the layout export
+        // (Simplified) writes the drawing and then copies each placed image; the whole-drawing
+        // export copies each placed image and then saves the drawing, so a failed save
+        // leaves the copies. A placed image that cannot be copied is skipped. Generated
+        // shaded images are written with the drawing: one that cannot be written fails the
+        // export with no earlier file changed.
+        let sidecars = cw_drawing::dxf::image_sidecars(&pictures);
+        let placed_first = matches!(options.format(), DWGFormats::AutoCad);
+        if placed_first {
+            cw_drawing::dxf::write_placed_sidecars(&sidecars, folder);
+        }
         let mut files = StagedFiles::default();
-        for (name, data, generated) in cw_drawing::dxf::image_sidecars(&pictures) {
-            if files.stage(&folder.join(&name), &data).is_err() && generated {
+        for (name, data, generated) in &sidecars {
+            if *generated && files.stage(&folder.join(name), data).is_err() {
                 return Err(drawing_failed(std::io::Error::other(
                     "a shaded view image could not be written",
                 )));
@@ -458,6 +465,9 @@ impl DwgWriter for DrawingDwgWriter {
             .stage(options.filename(), &bytes)
             .and_then(|()| files.commit())
             .map_err(drawing_failed)?;
+        if !placed_first {
+            cw_drawing::dxf::write_placed_sidecars(&sidecars, folder);
+        }
         Ok(())
     }
 }
@@ -1036,6 +1046,102 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(std::fs::read(dir.join("out/logo.png")).unwrap(), white);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn placed_images_are_copied_before_the_whole_drawing_and_after_a_layout() {
+        // a folder where the drawing file goes makes its save fail: the whole-drawing DWG has
+        // already copied its placed image, the layout exports (DXF, Simplified DWG) have not
+        let dir = std::env::temp_dir().join(format!("cw-dwg-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = raster::encode_png(&raster::Raster {
+            width: 4,
+            height: 2,
+            rgba: vec![255; 32],
+        });
+        std::fs::write(dir.join("logo.png"), &png).unwrap();
+        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        let s = d.active_sheet();
+        let mut input = d.create_image_insert_input();
+        input.set_image_file_path(Some(dir.join("logo.png").to_str().unwrap()));
+        input.set_position(Some(Point2::new(50.0, 50.0))).unwrap();
+        assert!(d.insert_image(s, Some(&input)).unwrap());
+        for (sub, format) in [("whole", Some(1)), ("simple", Some(0)), ("dxf", None)] {
+            let out = dir.join(sub);
+            std::fs::create_dir_all(out.join("drawing.cad")).unwrap();
+            let target = out.join("drawing.cad");
+            let r = match format {
+                Some(f) => {
+                    let mut o = d.create_dwg_export_options(target.to_str()).unwrap();
+                    o.set_format(f).unwrap();
+                    d.execute_export_with(
+                        Some(&cw_drawing::export::DrawingExportOptions::Dwg(o)),
+                        Some(&DrawingDwgWriter),
+                    )
+                }
+                None => {
+                    let x = d.create_dxf_export_options(target.to_str()).unwrap();
+                    d.execute_export(Some(&cw_drawing::export::DrawingExportOptions::Dxf(x)))
+                }
+            };
+            assert!(r.is_err(), "{sub}");
+            assert_eq!(out.join("logo.png").exists(), sub == "whole", "{sub}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pipe_at_an_image_source_is_not_read() {
+        let dir = std::env::temp_dir().join(format!("cw-dwg-srcfifo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("out")).unwrap();
+        let png = raster::encode_png(&raster::Raster {
+            width: 4,
+            height: 2,
+            rgba: vec![255; 32],
+        });
+        let source = dir.join("logo.png");
+        std::fs::write(&source, &png).unwrap();
+        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        let s = d.active_sheet();
+        let mut input = d.create_image_insert_input();
+        input.set_image_file_path(Some(source.to_str().unwrap()));
+        input.set_position(Some(Point2::new(50.0, 50.0))).unwrap();
+        assert!(d.insert_image(s, Some(&input)).unwrap());
+        // the source becomes a pipe with no writer
+        std::fs::remove_file(&source).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(&source)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let out = dir.join("out");
+        std::thread::spawn(move || {
+            let mut r = Vec::new();
+            let x = d
+                .create_dxf_export_options(out.join("sheet.dxf").to_str())
+                .unwrap();
+            r.push(d.execute_export(Some(&cw_drawing::export::DrawingExportOptions::Dxf(x))));
+            for f in [0, 1] {
+                let mut o = d
+                    .create_dwg_export_options(out.join(format!("sheet{f}.dwg")).to_str())
+                    .unwrap();
+                o.set_format(f).unwrap();
+                r.push(d.execute_export_with(
+                    Some(&cw_drawing::export::DrawingExportOptions::Dwg(o)),
+                    Some(&DrawingDwgWriter),
+                ));
+            }
+            let _ = tx.send(r.into_iter().map(|x| x.is_ok()).collect::<Vec<_>>());
+        });
+        let ok = rx
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("the export hung on the pipe");
+        assert_eq!(ok, [true, true, true]);
+        assert!(!dir.join("out/logo.png").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
