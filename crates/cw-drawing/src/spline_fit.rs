@@ -571,7 +571,7 @@ fn fit_line(curve: &NurbsCurve3, view: &Plane) -> Option<(V3, V3)> {
 
 /// The piece of a spline between two of its parameters, as a curve of its own (clamped at
 /// both ends, keeping its parameters).
-fn piece(curve: &NurbsCurve3, t0: f64, t1: f64) -> NurbsCurve3 {
+pub(crate) fn piece(curve: &NurbsCurve3, t0: f64, t1: f64) -> NurbsCurve3 {
     let (a, b) = if t0 <= t1 { (t0, t1) } else { (t1, t0) };
     let mut c = curve.clone();
     if let Ok((_, after)) = c.split_at(a) {
