@@ -289,14 +289,17 @@ fn entities(
                     start: *start,
                     end: *end,
                 },
-                ViewGeometry::Spline { nurbs: Some(n), .. } => CadKind::Spline {
-                    degree: u32::try_from(n.degree).unwrap_or(u32::MAX),
-                    knots: n.knots.clone(),
-                    control_points: n.control_points.iter().map(|q| k.p(*q)).collect(),
-                    weights: n.weights.clone(),
-                    closed: false,
-                    periodic: false,
-                },
+                ViewGeometry::Spline { nurbs: Some(n), .. } => {
+                    let (closed, periodic) = n.closure();
+                    CadKind::Spline {
+                        degree: u32::try_from(n.degree).unwrap_or(u32::MAX),
+                        knots: n.knots.clone(),
+                        control_points: n.control_points.iter().map(|q| k.p(*q)).collect(),
+                        weights: n.weights.clone(),
+                        closed,
+                        periodic,
+                    }
+                }
                 ViewGeometry::Spline { .. } => {
                     polyline(k, &geometry.samples(SPLINE_SAMPLES), false)
                 }
@@ -654,6 +657,42 @@ mod tests {
             assert_eq!(found.1, 6);
             assert_eq!(found.2, Point3::new(31.0, 1.0, 0.0));
         }
+        let flags = |entities: &[CadEntity]| {
+            entities
+                .iter()
+                .find_map(|e| match &e.kind {
+                    CadKind::Spline {
+                        closed, periodic, ..
+                    } => Some((*closed, *periodic)),
+                    _ => None,
+                })
+                .expect("a spline")
+        };
+        // that open arch is open; a closed square (with a corner at its seam) is closed and
+        // not periodic, in both drawings
+        assert_eq!(flags(&simplified.entities), (false, false));
+        let Primitive::Shape { geometry, .. } = pic.layers[0].primitives.last_mut().unwrap() else {
+            panic!()
+        };
+        let ViewGeometry::Spline { nurbs, .. } = geometry else {
+            panic!()
+        };
+        *nurbs = Some(Box::new(cw_drawing::geometry2d::PlaneNurbs {
+            degree: 1,
+            knots: vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0],
+            control_points: vec![
+                Point2::new(30.0, 0.0),
+                Point2::new(31.0, 0.0),
+                Point2::new(31.0, 1.0),
+                Point2::new(30.0, 1.0),
+                Point2::new(30.0, 0.0),
+            ],
+            weights: Vec::new(),
+        }));
+        let simplified = sheet_database(&pic, DxfUnits::Millimeters, 1.0);
+        let full = drawing_database(std::slice::from_ref(&pic), 0, DxfUnits::Millimeters, 1.0);
+        assert_eq!(flags(&simplified.entities), (true, false));
+        assert_eq!(flags(&full.layouts[0].entities), (true, false));
     }
 
     #[test]
