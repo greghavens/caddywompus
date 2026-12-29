@@ -666,6 +666,25 @@ pub(crate) fn closure(curve: &Curve) -> (bool, bool) {
     (closed, smooth)
 }
 
+/// Whether a curve is closed as the DWG writer finds it, and, when it is and is not
+/// periodic, whether its first derivatives at its ends agree: both ends from the power
+/// form, then the two derivatives, compared within the point and vector tolerances, in that
+/// order with one evaluator.
+pub(crate) fn written_closure(curve: &Curve) -> (bool, bool) {
+    let mut ev = Evaluator::new(curve);
+    let (u0, u1) = (ev.start_param(), ev.end_param());
+    let a = ev.position(u0);
+    let b = ev.position(u1);
+    let closed = points_equal(a, b);
+    let mut smooth = false;
+    if closed && !curve.periodic {
+        let d0 = ev.derivative(u0);
+        let d1 = ev.derivative(u1);
+        smooth = vectors_equal(d0, d1);
+    }
+    (closed, smooth)
+}
+
 /// What the writer puts in a `SPLINE` after its subclass marker.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SplineOut {
@@ -1016,5 +1035,67 @@ mod tests {
             assert_eq!(hexes(kept), fp[1..], "fit points, case {n}");
         }
         assert!(built > 100, "{built} built");
+    }
+
+    /// Curves the reference DWG writer was given, recorded with its own routines: each
+    /// line a curve as read (`d` degree, `p` periodic, `r` rational, `t` knot tolerance, `K`
+    /// knots, `P` stored points, `W` weights), then `E` its start and end parameters and the
+    /// points there, `C` whether it is closed, and `L` the closed and periodic flags of the
+    /// curve written before release 2013 and, when it is closed and not periodic, whether its
+    /// end derivatives agree (`-` when not tested).
+    const CLOSURE_VECTORS: &str = include_str!("dwg_closure_vectors.txt");
+
+    #[test]
+    fn the_dwg_writer_finds_closure_as_the_reference_does() {
+        let mut n = 0;
+        for line in CLOSURE_VECTORS.lines() {
+            let t: Vec<&str> = line.split(' ').collect();
+            let at = |label: &str| t.iter().position(|x| *x == label).expect(label) + 1;
+            let count = |label: &str| t[at(label)].parse::<usize>().expect("count");
+            let reals = |label: &str| -> Vec<f64> {
+                let i = at(label) + 1;
+                t[i..i + count(label)].iter().map(|x| bits(x)).collect()
+            };
+            let stored: Vec<f64> = {
+                let i = at("P") + 1;
+                t[i..i + 3 * count("P")].iter().map(|x| bits(x)).collect()
+            };
+            let curve = Curve {
+                degree: t[at("d")].parse().expect("degree"),
+                knots: reals("K"),
+                knot_tolerance: bits(t[at("t")]),
+                stored: stored.chunks(3).map(|c| [c[0], c[1], c[2]]).collect(),
+                weights: reals("W"),
+                rational: t[at("r")] == "1",
+                periodic: t[at("p")] == "1",
+            };
+            let e = at("E");
+            let mut ev = Evaluator::new(&curve);
+            let (u0, u1) = (ev.start_param(), ev.end_param());
+            let a = ev.position(u0);
+            let b = ev.position(u1);
+            let got: Vec<String> = [u0, u1].into_iter().chain(a).chain(b).map(hex).collect();
+            assert_eq!(got, t[e..e + 8], "{}: ends", t[0]);
+            assert_eq!(
+                written_closure(&curve).0,
+                t[at("C")] == "1",
+                "{}: closed",
+                t[0]
+            );
+            let written = if curve.periodic {
+                make_non_periodic(&curve)
+            } else {
+                curve.clone()
+            };
+            let l = at("L");
+            let (closed, smooth) = written_closure(&written);
+            assert_eq!(closed, t[l] == "1", "{}: closed when written", t[0]);
+            assert_eq!(written.periodic, t[l + 1] == "1", "{}: periodic", t[0]);
+            if t[l + 2] != "-" {
+                assert_eq!(smooth, t[l + 2] == "1", "{}: end derivatives", t[0]);
+            }
+            n += 1;
+        }
+        assert_eq!(n, 556);
     }
 }
