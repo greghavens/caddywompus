@@ -1300,6 +1300,74 @@ mod tests {
     }
 
     #[test]
+    fn placed_images_are_copied_and_listed_in_dictionary_key_order() {
+        // z.png is placed before a.png and both copies go through links to one file: the
+        // dictionary walks a before z, so z is copied last and holds the shared file
+        let dir = std::env::temp_dir().join(format!("cw-dwg-keyorder-{}", std::process::id()));
+        let png = |v: u8| {
+            raster::encode_png(&raster::Raster {
+                width: 4,
+                height: 2,
+                rgba: vec![v; 32],
+            })
+        };
+        let (white, black) = (png(255), png(0));
+        for format in [None, Some(0), Some(1)] {
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("assets")).unwrap();
+            std::fs::create_dir_all(dir.join("out")).unwrap();
+            std::fs::write(dir.join("assets/z.png"), &white).unwrap();
+            std::fs::write(dir.join("assets/a.png"), &black).unwrap();
+            std::fs::write(dir.join("shared.png"), b"").unwrap();
+            for n in ["z.png", "a.png"] {
+                std::os::unix::fs::symlink(dir.join("shared.png"), dir.join("out").join(n))
+                    .unwrap();
+            }
+            let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+            let s = d.active_sheet();
+            for (n, x) in [("z.png", 50.0), ("a.png", 150.0)] {
+                let mut input = d.create_image_insert_input();
+                input.set_image_file_path(Some(dir.join("assets").join(n).to_str().unwrap()));
+                input.set_position(Some(Point2::new(x, 50.0))).unwrap();
+                assert!(d.insert_image(s, Some(&input)).unwrap());
+            }
+            let file = dir.join(if format.is_some() {
+                "out/sheet.dwg"
+            } else {
+                "out/sheet.dxf"
+            });
+            let ok = match format {
+                Some(f) => {
+                    let mut o = d.create_dwg_export_options(file.to_str()).unwrap();
+                    o.set_format(f).unwrap();
+                    d.execute_export_with(
+                        Some(&cw_drawing::export::DrawingExportOptions::Dwg(o)),
+                        Some(&DrawingDwgWriter),
+                    )
+                }
+                None => {
+                    let x = d.create_dxf_export_options(file.to_str()).unwrap();
+                    d.execute_export(Some(&cw_drawing::export::DrawingExportOptions::Dxf(x)))
+                }
+            };
+            assert!(ok.unwrap(), "{format:?}");
+            assert_eq!(
+                std::fs::read(dir.join("shared.png")).unwrap(),
+                white,
+                "{format:?}"
+            );
+            if format.is_none() {
+                // the image dictionary lists a before z
+                let text = std::fs::read_to_string(&file).unwrap();
+                let a = text.find("\n  3\na\n").expect("key a");
+                let z = text.find("\n  3\nz\n").expect("key z");
+                assert!(a < z);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_link_at_an_image_file_has_its_own_file_rewritten() {
         // out/logo.png links to shared.png: each export's overwriting copy writes through
         // the link, so shared.png takes the placed image and the link stays a link
