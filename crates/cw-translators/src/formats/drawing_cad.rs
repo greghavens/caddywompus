@@ -292,10 +292,21 @@ fn entities(
                     },
                     ViewGeometry::Spline { nurbs: Some(n), .. } => {
                         let (closed, ends_match) = n.closure();
+                        // the heights of a spline entity off the sheet's plane
+                        let heights = n.entity.as_ref().and_then(|e| e.heights.as_ref());
+                        let at = |q: Point2, z: Option<&f64>| {
+                            let p = k.p(q);
+                            Point3::new(p.x, p.y, k.l(z.copied().unwrap_or(0.0)))
+                        };
                         CadKind::Spline {
                             degree: u32::try_from(n.degree).unwrap_or(u32::MAX),
                             knots: n.knots.clone(),
-                            control_points: n.control_points.iter().map(|q| k.p(*q)).collect(),
+                            control_points: n
+                                .control_points
+                                .iter()
+                                .enumerate()
+                                .map(|(i, q)| at(*q, heights.and_then(|h| h.control.get(i))))
+                                .collect(),
                             weighted_points: Vec::new(),
                             weights: n.weights.clone(),
                             rational: !n.weights.is_empty(),
@@ -310,16 +321,21 @@ fn entities(
                             ends_match,
                             fit: n.entity.as_ref().and_then(|e| e.fit.as_ref()).map(|f| {
                                 SplineFit {
-                                    points: f.points.iter().map(|q| k.p(*q)).collect(),
+                                    points: f
+                                        .points
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, q)| at(*q, heights.and_then(|h| h.fit.get(i))))
+                                        .collect(),
                                     start_tangent: Vector3::new(
                                         k.l(f.start_tangent.x),
                                         k.l(f.start_tangent.y),
-                                        0.0,
+                                        k.l(heights.map_or(0.0, |h| h.tangents[0])),
                                     ),
                                     end_tangent: Vector3::new(
                                         k.l(f.end_tangent.x),
                                         k.l(f.end_tangent.y),
-                                        0.0,
+                                        k.l(heights.map_or(0.0, |h| h.tangents[1])),
                                     ),
                                     tolerance: k.l(f.tolerance),
                                     parameterization: f.parameterization,
