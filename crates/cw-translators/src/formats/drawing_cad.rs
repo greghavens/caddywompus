@@ -405,11 +405,15 @@ impl DwgWriter for DrawingDwgWriter {
             DWGFormats::Simplified => SIMPLIFIED_DWG_VERSION,
             DWGFormats::AutoCad => DRAWING_DWG_VERSION,
         };
+        let folder = options
+            .filename()
+            .parent()
+            .unwrap_or_else(|| Path::new("."));
         let (db, pictures) = match options.format() {
             DWGFormats::Simplified => {
                 // The active sheet, as the layout export makes it: in model space.
                 let mut pics = vec![drawing.render_sheet(drawing.active_sheet())?];
-                cw_drawing::dxf::unique_image_names(&mut pics);
+                cw_drawing::dxf::unique_image_names(&mut pics, Some(folder));
                 (sheet_database(&pics[0], units, line_type_scale), pics)
             }
             DWGFormats::AutoCad => {
@@ -420,7 +424,7 @@ impl DwgWriter for DrawingDwgWriter {
                     .map(|&s| drawing.render_sheet(s))
                     .collect::<DrawingResult<Vec<_>>>()?;
                 // a distinct image per file name across every sheet
-                cw_drawing::dxf::unique_image_names(&mut pics);
+                cw_drawing::dxf::unique_image_names(&mut pics, Some(folder));
                 let active = ids
                     .iter()
                     .position(|&s| s == drawing.active_sheet())
@@ -436,10 +440,6 @@ impl DwgWriter for DrawingDwgWriter {
         // files of the same name only once everything is staged: a generated shaded image or
         // the drawing file that cannot be written fails the export with no earlier file
         // changed; a placed source that cannot be written is skipped, as the DXF export does.
-        let folder = options
-            .filename()
-            .parent()
-            .unwrap_or_else(|| Path::new("."));
         let mut files = StagedFiles::default();
         for pic in &pictures {
             for (name, data, generated) in image_files(pic) {
@@ -581,7 +581,7 @@ mod tests {
                 }
             }
         }
-        cw_drawing::dxf::unique_image_names(&mut pics);
+        cw_drawing::dxf::unique_image_names(&mut pics, None);
         let names: Vec<String> = pics
             .iter()
             .map(|pic| image_files(pic).into_iter().next().unwrap().0)
@@ -606,7 +606,7 @@ mod tests {
         assert_eq!(used, [0, 1, 0]);
         // naming again changes nothing: every export of the drawing writes the same files
         let again = pics.clone();
-        cw_drawing::dxf::unique_image_names(&mut pics);
+        cw_drawing::dxf::unique_image_names(&mut pics, None);
         assert_eq!(pics, again);
     }
 
@@ -914,6 +914,56 @@ mod tests {
     }
 
     #[test]
+    fn a_renamed_image_keeps_within_the_file_name_limit() {
+        let dir = std::env::temp_dir().join(format!("cw-dwg-longname-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for sub in ["a", "b", "out"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        let png = |v: u8| {
+            raster::encode_png(&raster::Raster {
+                width: 4,
+                height: 2,
+                rgba: vec![v; 32],
+            })
+        };
+        // a 251-byte stem: with .png the name is at the 255-byte limit
+        let name = format!("{}.png", "n".repeat(251));
+        std::fs::write(dir.join("a").join(&name), png(255)).unwrap();
+        std::fs::write(dir.join("b").join(&name), png(0)).unwrap();
+        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        let s = d.active_sheet();
+        for sub in ["a", "b"] {
+            let mut input = d.create_image_insert_input();
+            let path = dir.join(sub).join(&name);
+            input.set_image_file_path(Some(path.to_str().unwrap()));
+            input.set_position(Some(Point2::new(50.0, 50.0))).unwrap();
+            assert!(d.insert_image(s, Some(&input)).unwrap());
+        }
+        let o = d
+            .create_dwg_export_options(dir.join("out/out.dwg").to_str())
+            .unwrap();
+        assert!(
+            d.execute_export_with(
+                Some(&cw_drawing::export::DrawingExportOptions::Dwg(o)),
+                Some(&DrawingDwgWriter),
+            )
+            .unwrap()
+        );
+        let mut files: Vec<String> = std::fs::read_dir(dir.join("out"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.ends_with(".png"))
+            .collect();
+        files.sort();
+        assert_eq!(files.len(), 2, "{files:?}");
+        assert!(files.iter().all(|f| f.len() <= 255), "{files:?}");
+        assert!(files.contains(&name));
+        assert!(files.contains(&format!("{}_1.png", "n".repeat(249))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn repeated_exports_keep_each_same_named_image_in_its_own_file() {
         let dir = std::env::temp_dir().join(format!("cw-dwg-samename-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -955,6 +1005,31 @@ mod tests {
             assert_eq!(std::fs::read(dir.join("out/logo.png")).unwrap(), white);
             assert_eq!(std::fs::read(dir.join("out/logo_1.png")).unwrap(), black);
         }
+        // the second sheet alone, as a DXF and as a Simplified DWG to the same folder: its
+        // picture may not take logo.png, which the DWG's first sheet refers to
+        d.activate_sheet(second).unwrap();
+        let x = d
+            .create_dxf_export_options(dir.join("out/second.dxf").to_str())
+            .unwrap();
+        assert!(
+            d.execute_export(Some(&cw_drawing::export::DrawingExportOptions::Dxf(x)))
+                .unwrap()
+        );
+        let text = std::fs::read_to_string(dir.join("out/second.dxf")).unwrap();
+        assert!(text.contains("\nlogo_1.png\n") && !text.contains("\nlogo.png\n"));
+        let mut simple = d
+            .create_dwg_export_options(dir.join("out/second.dwg").to_str())
+            .unwrap();
+        simple.set_format(0).unwrap();
+        assert!(
+            d.execute_export_with(
+                Some(&cw_drawing::export::DrawingExportOptions::Dwg(simple)),
+                Some(&DrawingDwgWriter),
+            )
+            .unwrap()
+        );
+        assert_eq!(std::fs::read(dir.join("out/logo.png")).unwrap(), white);
+        assert_eq!(std::fs::read(dir.join("out/logo_1.png")).unwrap(), black);
         // the DXF: both pictures on the one sheet it writes
         let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
         let s = d.active_sheet();
