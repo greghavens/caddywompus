@@ -1050,6 +1050,20 @@ impl PlaneNurbs {
     /// long). Such a curve is cut in its [`normalized`](Self::normalized) form.
     #[must_use]
     pub fn crossings_resolved(&self, axis: usize, value: f64) -> (Vec<f64>, bool) {
+        let (roots, resolved) = self.crossings_located(axis, value);
+        (roots.into_iter().map(|r| r.0).collect(), resolved)
+    }
+
+    /// [`crossings_resolved`](Self::crossings_resolved) with where each crossing was found:
+    /// its parameter, the span searched, and the interval of the span's own parameter in
+    /// `[0, 1]` it was found in. Crossings of different lines found at different places
+    /// that share a parameter are told apart only by these.
+    #[must_use]
+    pub fn crossings_located(
+        &self,
+        axis: usize,
+        value: f64,
+    ) -> (Vec<(f64, usize, f64, f64)>, bool) {
         let Some(c) = self.curve() else {
             return (Vec::new(), true);
         };
@@ -1123,7 +1137,13 @@ impl PlaneNurbs {
             }
             same || one
         });
-        (roots.into_iter().map(|r| r.t).collect(), resolved)
+        (
+            roots
+                .into_iter()
+                .map(|r| (r.t, r.span, r.lo, r.hi))
+                .collect(),
+            resolved,
+        )
     }
 }
 
