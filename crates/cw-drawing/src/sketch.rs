@@ -934,6 +934,7 @@ mod tests {
             ],
             weights: Vec::new(),
             periodic: true,
+            entity: None,
         };
         d.add_sketch_spline(&o, square.clone()).unwrap();
         let e = d.sketches(s).unwrap()[0].entities()[0].clone();
