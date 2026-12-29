@@ -89,6 +89,10 @@ pub struct SheetImage {
     /// The file name (no folder) the image was inserted from.
     #[serde(default)]
     pub(crate) file_name: String,
+    /// The full path the image was inserted from (empty in a file saved before it was
+    /// recorded).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) source_path: String,
 }
 
 /// The pixel size of an encoded PNG or JPEG image.
@@ -155,6 +159,8 @@ impl Drawing {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default(),
+            source_path: std::path::absolute(&input.path)
+                .map_or_else(|_| input.path.clone(), |p| p.to_string_lossy().into_owned()),
         };
         self.sheet_mut(sheet)?.content.images.push(image);
         Ok(true)
@@ -176,6 +182,7 @@ impl Drawing {
                 u: i.u,
                 v: i.v,
                 name: i.file_name.clone(),
+                source: i.source_path.clone(),
                 generated: false,
             })
             .collect();
