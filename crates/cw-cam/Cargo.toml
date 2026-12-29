@@ -12,6 +12,8 @@ cw-clipper = { path = "../cw-clipper" }
 cw-platform = { path = "../cw-platform" }
 cw-math = { path = "../cw-math" }
 cw-design = { path = "../cw-design" }
+# The document unit system a nest DXF export takes its output units from.
+cw-units = { path = "../cw-units" }
 cw-geom = { path = "../cw-geom" }
 cw-topology = { path = "../cw-topology" }
 cw-brep = { path = "../cw-brep" }
