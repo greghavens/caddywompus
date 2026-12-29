@@ -1935,25 +1935,41 @@ pub fn parse_pairs(bytes: &[u8]) -> crate::error::Result<Vec<DxfPair>> {
         })?;
         line_no += 1;
         let value = value.trim_end_matches('\r');
-        let value = if cw_drawing::dxf::is_text_group(code) {
-            cw_drawing::dxf::unescape_text(value)
-                .ok_or_else(|| {
-                    crate::error::TranslatorError::parse(format!(
-                        "DXF line {line_no}: a string ends in a lone `^`"
-                    ))
-                })?
-                .into_owned()
-        } else {
-            value.trim().to_owned()
-        };
         // AutoCAD's ASCII reader reads a comment's text and goes on to the next group, so
         // a comment never reaches what reads the pairs
         if code == 999 {
             continue;
         }
+        let value = if cw_drawing::dxf::is_text_group(code) {
+            let text = cw_drawing::dxf::unescape_text(value).ok_or_else(|| {
+                crate::error::TranslatorError::parse(format!(
+                    "DXF line {line_no}: a string ends in a lone `^`"
+                ))
+            })?;
+            cw_drawing::dxf::convert_from_mif_cif(&text).into_owned()
+        } else if group_is_read(code) {
+            value.trim().to_owned()
+        } else {
+            return Err(crate::error::TranslatorError::parse(format!(
+                "DXF line {}: group code {code} is not one the reader reads",
+                line_no - 1
+            )));
+        };
         out.push(DxfPair { code, value });
     }
     Ok(out)
+}
+
+/// Whether AutoCAD's DXF reader reads a group of this code: its dispatch on `code / 10`
+/// takes strings, reals, 16-, 32- and 64-bit integers and booleans in these decades and
+/// fails on any other code.
+fn group_is_read(code: i32) -> bool {
+    cw_drawing::dxf::is_text_group(code)
+        || matches!(
+            code / 10,
+            1..=7 | 9 | 11..=14 | 16 | 17 | 21..=23 | 27..=29 | 37 | 38 | 40 | 42 | 44 | 45
+                | 46 | 101..=104 | 107
+        ) && code >= 0
 }
 
 fn parse_binary_pairs(whole: &[u8], body: &[u8]) -> crate::error::Result<Vec<DxfPair>> {
@@ -2002,42 +2018,48 @@ fn parse_binary_pairs(whole: &[u8], body: &[u8]) -> crate::error::Result<Vec<Dxf
                 "binary DXF holds a comment group",
             ));
         }
-        let in_ = |ranges: &[(i32, i32)]| ranges.iter().any(|&(a, b)| (a..=b).contains(&code));
+        // The type follows the reader's dispatch on `code / 10`; a code outside it fails
+        // the read.
         let value = if (310..=319).contains(&code) || code == 1004 {
             let n = take(&mut i, 1)?[0] as usize;
             take(&mut i, n)?
                 .iter()
                 .map(|b| format!("{b:02X}"))
                 .collect()
-        } else if in_(&[
-            (60, 79),
-            (170, 179),
-            (270, 289),
-            (370, 389),
-            (400, 409),
-            (1060, 1070),
-        ]) {
-            let b = take(&mut i, 2)?;
-            i16::from_le_bytes([b[0], b[1]]).to_string()
-        } else if in_(&[(90, 99), (420, 459), (1071, 1071)]) {
-            let b = take(&mut i, 4)?;
-            i32::from_le_bytes([b[0], b[1], b[2], b[3]]).to_string()
-        } else if in_(&[(160, 169)]) {
-            let b = take(&mut i, 8)?;
-            i64::from_le_bytes(b.try_into().map_err(|_| short())?).to_string()
-        } else if in_(&[(10, 59), (110, 149), (210, 239), (460, 469), (1010, 1059)]) {
-            let b = take(&mut i, 8)?;
-            let v = f64::from_le_bytes(b.try_into().map_err(|_| short())?);
-            format!("{v:?}")
-        } else if in_(&[(290, 299)]) {
-            take(&mut i, 1)?[0].to_string()
-        } else {
+        } else if cw_drawing::dxf::is_text_group(code) {
             let end = body[i..].iter().position(|&b| b == 0).ok_or_else(short)?;
             let raw = take(&mut i, end)?;
             i += 1;
-            match std::str::from_utf8(raw) {
+            let text = match std::str::from_utf8(raw) {
                 Ok(s) if utf8 || raw.is_ascii() => s.to_owned(),
                 _ => raw.iter().map(|&b| char::from(b)).collect(),
+            };
+            cw_drawing::dxf::convert_from_mif_cif(&text).into_owned()
+        } else {
+            match code / 10 {
+                6 | 7 | 17 | 27 | 28 | 37 | 38 | 40 | 107 if code != 1071 => {
+                    let b = take(&mut i, 2)?;
+                    i16::from_le_bytes([b[0], b[1]]).to_string()
+                }
+                9 | 42 | 44 | 45 | 107 => {
+                    let b = take(&mut i, 4)?;
+                    i32::from_le_bytes([b[0], b[1], b[2], b[3]]).to_string()
+                }
+                16 => {
+                    let b = take(&mut i, 8)?;
+                    i64::from_le_bytes(b.try_into().map_err(|_| short())?).to_string()
+                }
+                1..=5 | 11..=14 | 21..=23 | 46 | 101..=104 => {
+                    let b = take(&mut i, 8)?;
+                    let v = f64::from_le_bytes(b.try_into().map_err(|_| short())?);
+                    format!("{v:?}")
+                }
+                29 => take(&mut i, 1)?[0].to_string(),
+                _ => {
+                    return Err(crate::error::TranslatorError::parse(format!(
+                        "binary DXF holds group code {code}, which no reader reads"
+                    )));
+                }
             }
         };
         out.push(DxfPair { code, value });
@@ -2391,6 +2413,53 @@ fn read_kind(kind: &str, g: &[DxfPair], vertices: &[&[DxfPair]], cx: &ReadCx) ->
             end: num(g, 42).unwrap_or(std::f64::consts::TAU),
         },
         "SPLINE" => {
+            // The reader refuses a spline whose degree is missing or below one.
+            let mut degree = 0;
+            for p in g.iter().filter(|p| p.code == 71) {
+                degree = int(std::slice::from_ref(p), 71)?;
+                if degree < 1 {
+                    return None;
+                }
+            }
+            if degree == 0 {
+                return None;
+            }
+            let fit_points = coords(g, 11);
+            if !fit_points.is_empty() {
+                // Fit points win over any control points: the reader builds the cubic
+                // through them, whatever degree group 71 names.
+                let last = |code: i32| -> [f64; 3] {
+                    let at = |c: i32| {
+                        g.iter()
+                            .rev()
+                            .find(|p| p.code == c)
+                            .and_then(|p| p.value.parse().ok())
+                            .unwrap_or(0.0)
+                    };
+                    [at(code), at(code + 10), at(code + 20)]
+                };
+                let tolerance = g
+                    .iter()
+                    .rev()
+                    .find(|p| p.code == 44)
+                    .and_then(|p| p.value.parse().ok())
+                    .unwrap_or(0.0);
+                let points: Vec<[f64; 3]> = fit_points.iter().map(|p| [p.x, p.y, p.z]).collect();
+                let (knots, poles) =
+                    super::dxf_fit::spline_through(&points, last(12), last(13), tolerance)?;
+                return Some(CadKind::Spline {
+                    degree: 3,
+                    knots,
+                    control_points: poles
+                        .into_iter()
+                        .map(|p| Point3::new(p[0], p[1], p[2]))
+                        .collect(),
+                    weights: Vec::new(),
+                    closed: false,
+                    periodic: false,
+                    ends_match: false,
+                });
+            }
             let flags = int(g, 70).unwrap_or(0);
             let knots: Vec<f64> = g
                 .iter()
@@ -2404,11 +2473,10 @@ fn read_kind(kind: &str, g: &[DxfPair], vertices: &[&[DxfPair]], cx: &ReadCx) ->
                 .collect();
             let control_points = coords(g, 10);
             if control_points.is_empty() {
-                // A fit-point-only spline has no control polygon to keep.
                 return None;
             }
             CadKind::Spline {
-                degree: u32::try_from(int(g, 71).unwrap_or(3)).ok()?,
+                degree: u32::try_from(degree).ok()?,
                 knots,
                 control_points,
                 weights,
@@ -2717,7 +2785,7 @@ pub(crate) mod tests {
             let in_ = |a: i32, b: i32| (a..=b).contains(&c);
             if in_(60, 79) || in_(170, 179) || in_(270, 289) || in_(370, 389) {
                 out.extend_from_slice(&p.value.parse::<i16>().unwrap().to_le_bytes());
-            } else if in_(90, 99) || in_(420, 459) {
+            } else if in_(90, 99) || in_(420, 429) || in_(440, 459) {
                 out.extend_from_slice(&p.value.parse::<i32>().unwrap().to_le_bytes());
             } else if in_(10, 59) || in_(110, 149) || in_(210, 239) {
                 out.extend_from_slice(&p.value.parse::<f64>().unwrap().to_le_bytes());
@@ -2749,6 +2817,296 @@ pub(crate) mod tests {
         );
         assert!(parse_pairs(&to_binary(&pairs)).is_err());
         assert!(read_dxf(&to_binary(&pairs)).is_err());
+    }
+
+    /// The groups of a release-2018 DXF: a header naming the release, then `list`.
+    fn pairs_of(list: &[(i32, &str)]) -> Vec<DxfPair> {
+        let header = [
+            (0, "SECTION"),
+            (2, "HEADER"),
+            (9, "$ACADVER"),
+            (1, "AC1032"),
+            (0, "ENDSEC"),
+        ];
+        header
+            .iter()
+            .chain(list)
+            .map(|&(code, value)| DxfPair {
+                code,
+                value: value.into(),
+            })
+            .collect()
+    }
+
+    /// Group 430, a colour-book name, is a string in a binary DXF, so the line's
+    /// coordinates after it keep their places.
+    #[test]
+    fn a_colour_name_in_a_binary_dxf_is_read_as_a_string() {
+        let pairs = pairs_of(&[
+            (0, "SECTION"),
+            (2, "ENTITIES"),
+            (0, "LINE"),
+            (8, "0"),
+            (100, "AcDbEntity"),
+            (430, "A$BC"),
+            (100, "AcDbLine"),
+            (10, "1"),
+            (20, "2"),
+            (30, "0"),
+            (11, "5"),
+            (21, "6"),
+            (31, "0"),
+            (0, "ENDSEC"),
+            (0, "EOF"),
+        ]);
+        let bytes = to_binary(&pairs);
+        assert!(bytes.windows(5).any(|w| w == b"A$BC\0"));
+        let (db, _) = read_dxf(&bytes).unwrap();
+        assert_eq!(db.entities.len(), 1);
+        let CadKind::Line { start, end } = &db.entities[0].kind else {
+            panic!("{:?}", db.entities[0].kind);
+        };
+        assert_eq!((start.x, start.y, start.z), (1.0, 2.0, 0.0));
+        assert_eq!((end.x, end.y, end.z), (5.0, 6.0, 0.0));
+    }
+
+    /// A group code the reader has no type for fails the read, text or binary.
+    #[test]
+    fn a_group_code_the_reader_has_no_type_for_fails_the_read() {
+        let pairs = pairs_of(&[
+            (0, "SECTION"),
+            (2, "ENTITIES"),
+            (0, "POINT"),
+            (8, "0"),
+            (1065, "7"),
+            (10, "1"),
+            (20, "2"),
+            (30, "3"),
+            (0, "ENDSEC"),
+            (0, "EOF"),
+        ]);
+        let text: String = pairs
+            .iter()
+            .map(|p| format!("{:>3}\n{}\n", p.code, p.value))
+            .collect();
+        assert!(parse_pairs(text.as_bytes()).is_err());
+        assert!(read_dxf(&to_binary(&pairs)).is_err());
+        // Neither form reads 1050-1059 or 1060-1069, even with a value of the right size:
+        // the binary file carries an eight-byte real in the group's place, which reads as
+        // a 1040 group.
+        let mut string_group = 1065u16.to_le_bytes().to_vec();
+        string_group.extend_from_slice(b"7\0");
+        let binary = to_binary(&pairs);
+        let at = binary.windows(4).position(|w| w == string_group).unwrap();
+        let with_code = |code: u16| {
+            let mut out = binary[..at].to_vec();
+            out.extend_from_slice(&code.to_le_bytes());
+            out.extend_from_slice(&7.0f64.to_le_bytes());
+            out.extend_from_slice(&binary[at + 4..]);
+            out
+        };
+        assert_eq!(read_dxf(&with_code(1040)).unwrap().0.entities.len(), 1);
+        for code in [1050u16, 1059, 1065] {
+            let as_text = text.replace("1065\n", &format!("{code}\n"));
+            assert!(parse_pairs(as_text.as_bytes()).is_err(), "{code}");
+            assert!(read_dxf(&with_code(code)).is_err(), "{code}");
+        }
+        // The reader's decades: extended-data reals end at 1049, 1070-1079 are integers.
+        assert!(group_is_read(1049) && !group_is_read(1050) && !group_is_read(1059));
+        assert!(group_is_read(1070) && group_is_read(1071) && !group_is_read(1069));
+        // The same file without the unread group reads, text or binary.
+        let fine: Vec<DxfPair> = pairs.into_iter().filter(|p| p.code != 1065).collect();
+        let fine_text: String = fine
+            .iter()
+            .map(|p| format!("{:>3}\n{}\n", p.code, p.value))
+            .collect();
+        assert_eq!(read_dxf(fine_text.as_bytes()).unwrap().0.entities.len(), 1);
+        assert_eq!(read_dxf(&to_binary(&fine)).unwrap().0.entities.len(), 1);
+    }
+
+    /// A layer named with a `\U+` escape is read under the character it stands for, and
+    /// the entities naming it the same way land on it.
+    #[test]
+    fn an_escaped_layer_name_reads_as_its_character() {
+        let text = "  0\nSECTION\n  2\nTABLES\n  0\nTABLE\n  2\nLAYER\n  0\nLAYER\n\
+                      2\nCaf\\U+00E9\n 70\n0\n 62\n7\n  6\nCONTINUOUS\n  0\nENDTAB\n\
+                      0\nENDSEC\n  0\nSECTION\n  2\nENTITIES\n  0\nPOINT\n\
+                      8\nCaf\\U+00E9\n 10\n1\n 20\n2\n 30\n3\n  0\nENDSEC\n  0\nEOF\n";
+        let (db, _) = read_dxf(text.as_bytes()).unwrap();
+        let at = db
+            .layers
+            .iter()
+            .position(|l| l.name == "Café")
+            .expect("the layer is named Café");
+        assert!(db.layers.iter().all(|l| !l.name.contains('\\')));
+        assert_eq!(db.entities.len(), 1);
+        assert_eq!(db.entities[0].layer, at);
+        // A binary file reads its strings the same way.
+        let pairs = pairs_of(&[
+            (0, "SECTION"),
+            (2, "TABLES"),
+            (0, "TABLE"),
+            (2, "LAYER"),
+            (0, "LAYER"),
+            (2, "Caf\\U+00E9"),
+            (70, "0"),
+            (62, "7"),
+            (6, "CONTINUOUS"),
+            (0, "ENDTAB"),
+            (0, "ENDSEC"),
+            (0, "SECTION"),
+            (2, "ENTITIES"),
+            (0, "POINT"),
+            (8, "Caf\\U+00E9"),
+            (10, "1"),
+            (20, "2"),
+            (30, "3"),
+            (0, "ENDSEC"),
+            (0, "EOF"),
+        ]);
+        let (db, _) = read_dxf(&to_binary(&pairs)).unwrap();
+        let at = db
+            .layers
+            .iter()
+            .position(|l| l.name == "Café")
+            .expect("the binary layer is named Café");
+        assert!(db.layers.iter().all(|l| !l.name.contains('\\')));
+        assert_eq!(db.entities.len(), 1);
+        assert_eq!(db.entities[0].layer, at);
+    }
+
+    /// A DXF holding one `SPLINE` with the given groups after its subclass marker.
+    fn one_spline(groups: &str) -> Vec<CadKind> {
+        let text = format!(
+            "  0\nSECTION\n  2\nENTITIES\n  0\nSPLINE\n  8\n0\n100\nAcDbEntity\n\
+             100\nAcDbSpline\n{groups}  0\nENDSEC\n  0\nEOF\n"
+        );
+        let (db, _) = read_dxf(text.as_bytes()).unwrap();
+        db.entities.into_iter().map(|e| e.kind).collect()
+    }
+
+    const FOUR_FIT_POINTS: &str = " 11\n0\n 21\n0\n 31\n0\n 11\n1\n 21\n2\n 31\n0\n\
+                                    11\n3\n 21\n1\n 31\n0\n 11\n4\n 21\n3\n 31\n0\n";
+
+    /// The cubic the reader builds through four fit points with free ends, its knots and
+    /// control points as its geometry library computes them.
+    fn expected_through_four() -> (Vec<u64>, Vec<[u64; 3]>) {
+        (
+            vec![
+                0,
+                0,
+                0,
+                0,
+                0x4001_e377_9b97_f4a8,
+                0x4011_e377_9b97_f4a8,
+                0x401a_d533_6963_eefc,
+                0x401a_d533_6963_eefc,
+                0x401a_d533_6963_eefc,
+                0x401a_d533_6963_eefc,
+            ],
+            vec![
+                [0, 0, 0],
+                [0x3fcc_71c7_1c71_c719, 0x3fef_ffff_ffff_fffe, 0],
+                [0x3fe5_5555_5555_5553, 0x4007_ffff_ffff_ffff, 0],
+                [0x400a_aaaa_aaaa_aaac, 0, 0],
+                [0x400e_38e3_8e38_e38f, 0x4000_0000_0000_0000, 0],
+                [0x4010_0000_0000_0000, 0x4008_0000_0000_0000, 0],
+            ],
+        )
+    }
+
+    fn bits(kind: &CadKind) -> (Vec<u64>, Vec<[u64; 3]>) {
+        let CadKind::Spline {
+            degree,
+            knots,
+            control_points,
+            weights,
+            ..
+        } = kind
+        else {
+            panic!("not a spline: {kind:?}");
+        };
+        assert_eq!(*degree, 3);
+        assert!(weights.is_empty());
+        (
+            knots.iter().map(|k| k.to_bits()).collect(),
+            control_points
+                .iter()
+                .map(|p| [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()])
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn a_spline_given_by_fit_points_is_built_through_them() {
+        let kinds = one_spline(&format!(
+            " 70\n8\n 71\n3\n 72\n0\n 73\n0\n 74\n4\n{FOUR_FIT_POINTS}"
+        ));
+        assert_eq!(kinds.len(), 1);
+        assert_eq!(bits(&kinds[0]), expected_through_four());
+    }
+
+    /// The start tangent (12), end tangent (13) and fit tolerance (44) reach the
+    /// construction as themselves.
+    #[test]
+    fn end_tangents_and_fit_tolerance_reach_the_construction() {
+        let kinds = one_spline(&format!(
+            " 71\n3\n 44\n0.25\n 12\n1\n 22\n0\n 32\n0\n 13\n0\n 23\n1\n 33\n0\n\
+             {FOUR_FIT_POINTS}"
+        ));
+        assert_eq!(kinds.len(), 1);
+        let points = [
+            [0.0, 0.0, 0.0],
+            [1.0, 2.0, 0.0],
+            [3.0, 1.0, 0.0],
+            [4.0, 3.0, 0.0],
+        ];
+        let (x, y) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let as_bits = |(knots, poles): (Vec<f64>, Vec<[f64; 3]>)| {
+            (
+                knots.iter().map(|k| k.to_bits()).collect::<Vec<_>>(),
+                poles
+                    .iter()
+                    .map(|p| [p[0].to_bits(), p[1].to_bits(), p[2].to_bits()])
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let built =
+            |s, e, t| as_bits(super::super::dxf_fit::spline_through(&points, s, e, t).unwrap());
+        let want = built(x, y, 0.25);
+        assert_eq!(bits(&kinds[0]), want);
+        // each input matters to the result
+        assert_ne!(want, built(x, x, 0.25));
+        assert_ne!(want, built(y, y, 0.25));
+        assert_ne!(want, built(x, y, 0.0));
+    }
+
+    /// Fit points win over control points, and the degree group only has to be positive.
+    #[test]
+    fn fit_points_replace_control_points_and_degree() {
+        let kinds = one_spline(&format!(
+            " 70\n8\n 71\n2\n 72\n6\n 73\n3\n 74\n4\n\
+              40\n0\n 40\n0\n 40\n0\n 40\n1\n 40\n1\n 40\n1\n\
+              10\n9\n 20\n9\n 30\n9\n 10\n8\n 20\n8\n 30\n8\n 10\n7\n 20\n7\n 30\n7\n\
+             {FOUR_FIT_POINTS}"
+        ));
+        assert_eq!(kinds.len(), 1);
+        assert_eq!(bits(&kinds[0]), expected_through_four());
+    }
+
+    /// A spline without a positive degree is not read, whatever else it holds.
+    #[test]
+    fn a_spline_without_a_degree_is_not_read() {
+        assert!(one_spline(FOUR_FIT_POINTS).is_empty());
+        assert!(one_spline(&format!(" 71\n0\n{FOUR_FIT_POINTS}")).is_empty());
+        assert!(one_spline(&format!(" 71\n-1\n 71\n3\n{FOUR_FIT_POINTS}")).is_empty());
+    }
+
+    /// Two fit points the reader takes for one point give no curve.
+    #[test]
+    fn two_equal_fit_points_give_no_spline() {
+        let kinds = one_spline(" 71\n3\n 11\n1\n 21\n1\n 31\n0\n 11\n1\n 21\n1\n 31\n0\n");
+        assert!(kinds.is_empty());
     }
 
     #[test]
