@@ -538,7 +538,9 @@ impl Drawing {
                 // fails the export with no earlier file changed; a placed source that cannot
                 // be written is skipped
                 let mut files = StagedFiles::default();
-                for (name, data, generated) in crate::dxf::image_files(&pic) {
+                for (name, data, generated) in
+                    crate::dxf::image_sidecars(std::slice::from_ref(&pic))
+                {
                     if files.stage(&folder.join(&name), &data).is_err() && generated {
                         return Err(failed());
                     }
@@ -606,6 +608,20 @@ fn new_link(dir: &Path, to: &Path) -> std::io::Result<PathBuf> {
     }
 }
 
+/// A second name beside `dir`'s other files for the entry at `target`, under a name no file
+/// already has.
+fn new_hard_link(dir: &Path, target: &Path) -> std::io::Result<PathBuf> {
+    loop {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = dir.join(format!(".cw-export-{}-{n}.tmp", std::process::id()));
+        match std::fs::hard_link(target, &path) {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// The folder of a file path ("." when it has none).
 fn folder_of(target: &Path) -> &Path {
     match target.parent() {
@@ -625,7 +641,10 @@ impl StagedFiles {
         if target.is_dir() {
             return Err(std::io::Error::other("the target is a folder"));
         }
-        if std::fs::read(target).is_ok_and(|old| old == bytes) {
+        // only a regular file is read to compare: reading a pipe or a device could block
+        if std::fs::metadata(target).is_ok_and(|m| m.is_file())
+            && std::fs::read(target).is_ok_and(|old| old == bytes)
+        {
             return Ok(());
         }
         let dir = folder_of(target);
@@ -654,6 +673,13 @@ impl StagedFiles {
                 // restores the link and not a copy of what it points to
                 Ok(meta) if meta.file_type().is_symlink() => {
                     let copy = new_link(folder_of(target), &std::fs::read_link(target)?)?;
+                    self.backups.push(copy.clone());
+                    aside.push(Some(copy));
+                }
+                // anything not a regular file (a pipe, a socket) is set aside as a second
+                // name for it, never read: reading a pipe with no writer blocks
+                Ok(meta) if !meta.is_file() => {
+                    let copy = new_hard_link(folder_of(target), target)?;
                     self.backups.push(copy.clone());
                     aside.push(Some(copy));
                 }
