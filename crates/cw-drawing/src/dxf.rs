@@ -171,8 +171,9 @@ pub fn image_sidecars(pics: &[SheetPicture]) -> Vec<Sidecar> {
 /// replacing the contents of a file of the same name, as the reference copies each image
 /// definition's source with an overwriting copy: a source is read when its copy is made
 /// (so an earlier copy into the folder is what a later source there holds), a link at the
-/// target has the file it points to rewritten, a source that is the destination itself is
-/// left as it is, and a source that is not a readable regular file, a target that is not a
+/// target has the file it points to rewritten, a source that is the destination itself
+/// (also through a link or a hard link) is left as it is, the copy keeps the source's
+/// last-modified time, and a source that is not a readable regular file, a target that is not a
 /// regular file (a pipe or a device could block), or a copy that fails is skipped.
 /// Generated images are left to the caller, which writes them with the drawing.
 pub fn write_placed_sidecars(sidecars: &[Sidecar], folder: &std::path::Path) {
@@ -194,18 +195,66 @@ pub fn write_placed_sidecars(sidecars: &[Sidecar], folder: &std::path::Path) {
             Sidecar::Write { data, .. } => {
                 let _ = std::fs::write(&target, data.as_slice());
             }
-            Sidecar::Copy { source, .. } => {
-                let same = std::fs::canonicalize(source)
-                    .ok()
-                    .zip(std::fs::canonicalize(&target).ok())
-                    .is_some_and(|(a, b)| a == b);
-                if same || !std::fs::metadata(source).is_ok_and(|m| m.is_file()) {
-                    continue;
-                }
-                let _ = std::fs::copy(source, &target);
-            }
+            Sidecar::Copy { source, .. } => copy_over(source, &target),
         }
     }
+}
+
+/// Copies `source` over `target` as the reference's overwriting copy does: a target that is
+/// the source file itself (the same path, a link to it or a hard link to it) is refused and
+/// left as it is; otherwise the source's bytes are read in full before the target is opened
+/// for writing (following a link there) and truncated, so nothing is lost if the read
+/// fails; the target keeps its owner and permissions; and it takes the source's
+/// last-modified time. A source that is not a regular file, or a copy that fails, is skipped.
+fn copy_over(source: &std::path::Path, target: &std::path::Path) {
+    let Ok(meta) = std::fs::metadata(source) else {
+        return;
+    };
+    if !meta.is_file() || same_file(&meta, target) {
+        return;
+    }
+    #[cfg(not(unix))]
+    if same_path(source, target) {
+        return;
+    }
+    let Ok(bytes) = std::fs::read(source) else {
+        return;
+    };
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(target)
+    else {
+        return;
+    };
+    if std::io::Write::write_all(&mut file, &bytes).is_ok()
+        && let Ok(modified) = meta.modified()
+    {
+        let _ = file.set_modified(modified);
+    }
+}
+
+/// Whether `target`, with links followed, is the file `source` describes.
+#[cfg(unix)]
+fn same_file(source: &std::fs::Metadata, target: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    std::fs::metadata(target).is_ok_and(|t| t.dev() == source.dev() && t.ino() == source.ino())
+}
+
+/// Whether `target`, with links followed, is the file `source` describes.
+#[cfg(not(unix))]
+fn same_file(_source: &std::fs::Metadata, _target: &std::path::Path) -> bool {
+    false
+}
+
+/// Whether `source` and `target` name one file, for systems without file identities.
+#[cfg(not(unix))]
+fn same_path(source: &std::path::Path, target: &std::path::Path) -> bool {
+    std::fs::canonicalize(source)
+        .ok()
+        .zip(std::fs::canonicalize(target).ok())
+        .is_some_and(|(a, b)| a == b)
 }
 
 /// Gives every distinct image without a recorded source path a file name of its own across
