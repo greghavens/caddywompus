@@ -1383,7 +1383,14 @@ mod tests {
         });
         if let Some(dir) = std::env::var_os("CW_TEST_UMASK_DIR") {
             let dir = std::path::PathBuf::from(dir);
-            for (sub, format) in [("dxf", None), ("simple", Some(0)), ("whole", Some(1))] {
+            for (sub, format) in [
+                ("dxf", None),
+                ("simple", Some(0)),
+                ("whole", Some(1)),
+                ("dxf-link", None),
+                ("simple-link", Some(0)),
+                ("whole-link", Some(1)),
+            ] {
                 let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
                 let s = d.active_sheet();
                 let mut input = d.create_image_insert_input();
@@ -1416,8 +1423,24 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = std::env::temp_dir().join(format!("cw-dwg-umask-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        for sub in ["dxf", "simple", "whole"] {
+        // the -link folders hold a dangling link at the image's name
+        const SUBS: [&str; 6] = [
+            "dxf",
+            "simple",
+            "whole",
+            "dxf-link",
+            "simple-link",
+            "whole-link",
+        ];
+        for sub in SUBS {
             std::fs::create_dir_all(dir.join(sub)).unwrap();
+            if sub.ends_with("-link") {
+                std::os::unix::fs::symlink(
+                    dir.join(format!("{sub}-missing.png")),
+                    dir.join(sub).join("logo.png"),
+                )
+                .unwrap();
+            }
         }
         std::fs::write(dir.join("logo.png"), &png).unwrap();
         let status = std::process::Command::new("sh")
@@ -1429,7 +1452,7 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success());
-        for sub in ["dxf", "simple", "whole"] {
+        for sub in SUBS {
             let copy = dir.join(sub).join("logo.png");
             assert_eq!(std::fs::read(&copy).unwrap(), png, "{sub}");
             assert!(
