@@ -1012,42 +1012,101 @@ impl PlaneNurbs {
                 .fold(0.0, f64::max);
             let flat = 1e-12 * scale.max(f64::MIN_POSITIVE);
             if b.iter().all(|x| x.abs() <= flat) {
-                roots.push(lo);
-                roots.push(hi);
+                roots.push(Root::on_line(lo));
+                roots.push(Root::on_line(hi));
                 continue;
             }
             // within a span, a piece flat to rounding stops the search (no polynomial that
             // is not zero vanishes on an interval: only rounding can make one look so); the
             // limit on recorded parameters holds per span, so every span is searched
             let mut found = Vec::new();
-            isolate(&b, lo, hi, 8.0 * f64::EPSILON * scale, 0, &mut found);
+            let noise = 8.0 * f64::EPSILON * scale;
+            isolate(&b, lo, hi, noise, 0, &mut found);
+            // rounding near a crossing can show it in intervals apart: two found here are one
+            // when the span's polynomial between them, in its own parameter, is within
+            // rounding of zero (a real dip between two crossings is not)
+            found.sort_by(|x, y| x.t.total_cmp(&y.t));
+            found.dedup_by(|y, x| {
+                if x.flat || y.flat {
+                    return false;
+                }
+                let s = (0.5 * (x.t + y.t) - lo) / (hi - lo);
+                x.hi >= y.lo || bernstein(&b, s).abs() <= noise
+            });
             roots.extend(found);
         }
-        roots.sort_by(f64::total_cmp);
-        // the same crossing found from both sides of a subdivision: within rounding of the
-        // parameter itself, or a minute share of the domain
-        let tol = 1e-12 * (end - start);
-        roots.dedup_by(|a, b| (*a - *b).abs() <= tol.max(4.0 * f64::EPSILON * b.abs()));
-        roots
+        roots.sort_by(|a, b| a.t.total_cmp(&b.t));
+        // one crossing found from both sides of a subdivision or a knot: the intervals it
+        // was found in touch. Crossings found in intervals apart are kept apart, however
+        // close their parameters, and the ends of a stretch on the line merge only when equal.
+        roots.dedup_by(|b, a| {
+            #[allow(clippy::float_cmp)]
+            let same = a.t == b.t;
+            same || (!a.flat && !b.flat && a.hi >= b.lo)
+        });
+        roots.into_iter().map(|r| r.t).collect()
+    }
+}
+
+/// A Bernstein polynomial with coefficients `b` at `s` in `[0, 1]` (de Casteljau).
+fn bernstein(b: &[f64], s: f64) -> f64 {
+    let mut d = b.to_vec();
+    for r in 1..d.len() {
+        for j in 0..d.len() - r {
+            d[j] = (1.0 - s) * d[j] + s * d[j + 1];
+        }
+    }
+    d.first().copied().unwrap_or(0.0)
+}
+
+/// A crossing found by the subdivision search: its parameter, the interval it was found
+/// in, and whether it is an end of a stretch lying on the line.
+#[derive(Clone, Copy, Debug)]
+struct Root {
+    t: f64,
+    lo: f64,
+    hi: f64,
+    flat: bool,
+}
+
+impl Root {
+    fn on_line(t: f64) -> Self {
+        Self {
+            t,
+            lo: t,
+            hi: t,
+            flat: true,
+        }
     }
 }
 
 /// Roots of a Bernstein polynomial with coefficients `b` on `[lo, hi]`, by subdivision.
-/// A piece whose coefficients are all within `flat` of zero lies on the line: its ends
-/// are recorded and it is not divided further; at most `ROOT_LIMIT` parameters are
+/// A piece whose coefficients are all within `flat` of zero is rounding around a crossing:
+/// its middle is recorded and it is not divided further; at most `ROOT_LIMIT` parameters are
 /// recorded for one span, so the search always ends.
-fn isolate(b: &[f64], lo: f64, hi: f64, flat: f64, depth: u32, out: &mut Vec<f64>) {
+fn isolate(b: &[f64], lo: f64, hi: f64, flat: f64, depth: u32, out: &mut Vec<Root>) {
     const ROOT_LIMIT: usize = 4096;
     if out.len() >= ROOT_LIMIT || b.iter().all(|x| *x > 0.0) || b.iter().all(|x| *x < 0.0) {
         return;
     }
+    // a piece within rounding of zero: inside a span (a span lying on the line is caught
+    // before the search) this is rounding around one crossing, recorded at its middle
     if b.iter().all(|x| x.abs() <= flat) {
-        out.push(lo);
-        out.push(hi);
+        out.push(Root {
+            t: 0.5 * (lo + hi),
+            lo,
+            hi,
+            flat: false,
+        });
         return;
     }
     if depth >= 80 || hi - lo <= f64::EPSILON * (1.0 + lo.abs().max(hi.abs())) {
-        out.push(0.5 * (lo + hi));
+        out.push(Root {
+            t: 0.5 * (lo + hi),
+            lo,
+            hi,
+            flat: false,
+        });
         return;
     }
     // de Casteljau at the middle
