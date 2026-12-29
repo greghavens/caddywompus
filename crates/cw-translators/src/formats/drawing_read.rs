@@ -306,8 +306,23 @@ fn curve(d: &mut Drawing, owner: &SketchOwner, scale: f64, kind: CadKind) -> Dra
             control_hull,
             ..
         } => {
-            use cw_drawing::geometry2d::{PlaneFit, PlaneNurbs, SplineEntityData};
+            use cw_drawing::geometry2d::{PlaneFit, PlaneNurbs, SplineEntityData, SplineHeights};
             let along = |v: Vector3| cw_math::Vector2::new(v.x * scale, v.y * scale);
+            // a spline off the sheet's plane keeps its heights, so that saving writes it back
+            let heights = SplineHeights {
+                control: control_points.iter().map(|q| q.z * scale).collect(),
+                fit: fit
+                    .as_ref()
+                    .map(|f| f.points.iter().map(|q| q.z * scale).collect())
+                    .unwrap_or_default(),
+                tangents: fit.as_ref().map_or([0.0; 2], |f| {
+                    [f.start_tangent.z * scale, f.end_tangent.z * scale]
+                }),
+            };
+            let flat = heights.control.iter().all(|z| *z == 0.0)
+                && heights.fit.iter().all(|z| *z == 0.0)
+                && heights.tangents == [0.0; 2];
+            let heights = (!flat).then_some(heights);
             let nurbs = PlaneNurbs {
                 degree: degree as usize,
                 knots,
@@ -325,6 +340,7 @@ fn curve(d: &mut Drawing, owner: &SketchOwner, scale: f64, kind: CadKind) -> Dra
                     }),
                     control_hull,
                     knot_tolerance,
+                    heights,
                 })),
             };
             // a curve the drawing cannot evaluate is left out, as a zero-sweep arc is
