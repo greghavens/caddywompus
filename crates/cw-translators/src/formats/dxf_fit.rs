@@ -13,14 +13,16 @@ type V3 = [f64; 3];
 const EQUAL_POINT: f64 = 1e-10;
 const EQUAL_VECTOR: f64 = 1e-12;
 
-/// The knots and control points of the cubic the reader builds through `points`, or `None`
-/// where it refuses them: fewer than two points, two equal points, or a point more than
-/// 1e15 from their centroid in some coordinate.
+/// The knots and control points of the cubic the reader builds through `points`,
+/// parameterized as `parameterization` says ([`parameters`]), or `None` where it refuses
+/// them: fewer than two points, two equal points, or a point more than 1e15 from their
+/// centroid in some coordinate.
 pub(crate) fn spline_through(
     points: &[V3],
     start_tangent: V3,
     end_tangent: V3,
     fit_tolerance: f64,
+    parameterization: u32,
 ) -> Option<(Vec<f64>, Vec<V3>)> {
     if points.len() < 2 || points.len() == 2 && points[0] == points[1] {
         return None;
@@ -45,7 +47,13 @@ pub(crate) fn spline_through(
     let equal_point = kept_tolerance(fit_tolerance);
     let start = (!is_zero(start_tangent)).then_some(start_tangent);
     let end = (!is_zero(end_tangent)).then_some(end_tangent);
-    Some(build(FitData::new(points, start, end, equal_point)))
+    Some(build(FitData::new(
+        points,
+        start,
+        end,
+        equal_point,
+        parameterization,
+    )))
 }
 
 /// The point tolerance the curve built with `fit_tolerance` keeps in its fit data: the fit
@@ -68,7 +76,7 @@ pub(crate) fn kept_points(points: &[V3], fit_tolerance: f64) -> Vec<V3> {
     if points.len() > 2 && equal_point > EQUAL_POINT {
         return points.to_vec();
     }
-    let mut fit = FitData::new(points, None, None, equal_point);
+    let mut fit = FitData::new(points, None, None, equal_point, CUSTOM);
     fit.compress(fit.tolerance.min(EQUAL_POINT));
     fit.points
 }
@@ -88,6 +96,9 @@ fn distance(a: V3, b: V3) -> f64 {
     ((dy * dy + dx * dx) + dz * dz).sqrt()
 }
 
+/// The custom parameterization: the parameters are left as they are.
+const CUSTOM: u32 = 15;
+
 /// Chord-length parameters, each the running sum of the distances between neighbours.
 fn chord_parameters(points: &[V3]) -> Vec<f64> {
     let mut t = Vec::with_capacity(points.len());
@@ -100,8 +111,33 @@ fn chord_parameters(points: &[V3]) -> Vec<f64> {
     t
 }
 
-/// The fit points, their chord-length parameters, the tolerance and the end tangents in
-/// force.
+/// The parameters of `points` under `parameterization`, each the running sum of a step
+/// from zero: the distance between neighbours for chord (0), its square root for
+/// square-root chord (1), one for uniform (2), and zero for any other value. `None` for
+/// custom (15), which leaves the parameters as they were.
+fn parameters(points: &[V3], parameterization: u32) -> Option<Vec<f64>> {
+    if parameterization == CUSTOM {
+        return None;
+    }
+    let mut t = Vec::with_capacity(points.len());
+    t.push(0.0);
+    for i in 1..points.len() {
+        let step = match parameterization {
+            0 => distance(points[i], points[i - 1]),
+            1 => distance(points[i], points[i - 1]).sqrt(),
+            2 => 1.0,
+            _ => 0.0,
+        };
+        let last = t[i - 1];
+        t.push(step + last);
+    }
+    Some(t)
+}
+
+/// The fit points, their parameters, the tolerance, the end tangents in force and the
+/// parameterization. The parameters start as chord lengths and follow the
+/// parameterization each time the points change; a custom parameterization keeps them,
+/// so after points are dropped only the leading ones are read.
 #[derive(Clone)]
 struct FitData {
     points: Vec<V3>,
@@ -109,10 +145,17 @@ struct FitData {
     tolerance: f64,
     start: Option<V3>,
     end: Option<V3>,
+    parameterization: u32,
 }
 
 impl FitData {
-    fn new(points: &[V3], start: Option<V3>, end: Option<V3>, tolerance: f64) -> Self {
+    fn new(
+        points: &[V3],
+        start: Option<V3>,
+        end: Option<V3>,
+        tolerance: f64,
+        parameterization: u32,
+    ) -> Self {
         let params = chord_parameters(points);
         FitData {
             points: points.to_vec(),
@@ -120,6 +163,14 @@ impl FitData {
             tolerance,
             start: start.filter(|v| !is_zero(*v)),
             end: end.filter(|v| !is_zero(*v)),
+            parameterization,
+        }
+    }
+
+    /// The parameters recomputed from the points as the parameterization says.
+    fn set_parameters(&mut self) {
+        if let Some(t) = parameters(&self.points, self.parameterization) {
+            self.params = t;
         }
     }
 
@@ -142,7 +193,7 @@ impl FitData {
             out.push(end);
         }
         self.points = out;
-        self.params = chord_parameters(&self.points);
+        self.set_parameters();
     }
 }
 
@@ -182,7 +233,7 @@ fn relax(fit: &mut FitData) {
     let mut start = fit.start.unwrap_or([0.0; 3]);
     let mut end = fit.end.unwrap_or([0.0; 3]);
     if fit.start.is_none() || fit.end.is_none() {
-        let inner = FitData::new(&fit.points, fit.start, fit.end, 0.0);
+        let inner = FitData::new(&fit.points, fit.start, fit.end, 0.0, fit.parameterization);
         let (knots, poles) = build(inner);
         let mut curve = PowerBasis::new(knots, poles);
         let first = curve.knots[3];
@@ -224,7 +275,7 @@ fn relax(fit: &mut FitData) {
             [s * off[0] + q[0], s * off[1] + q[1], s * off[2] + q[2]]
         };
     }
-    fit.params = chord_parameters(&fit.points);
+    fit.set_parameters();
 }
 
 /// A knot, or NaN outside the vector, where the reader reads whatever lies beside it.
@@ -930,6 +981,7 @@ mod tests {
                 v(case.start),
                 v(case.end),
                 f64::from_bits(case.tolerance),
+                0,
             )
             .expect("the reader builds these");
             let knot_bits: Vec<u64> = knots.iter().map(|k| k.to_bits()).collect();
@@ -939,15 +991,48 @@ mod tests {
         }
     }
 
+    /// Recorded constructions under the other parameterizations, thirty each: square-root
+    /// chord (1), uniform (2), a value that is none (3, every parameter zero) and custom
+    /// (15, the parameters left as chord lengths of the points given, even after points
+    /// are dropped). Each case is a line `IN n start-given end-given parameterization
+    /// tolerance points start end` and a line `OUT degree knot-count point-count knots
+    /// points`, numbers as the bits of doubles.
+    #[test]
+    fn matches_recorded_constructions_by_parameterization() {
+        let h = |t: &str| f64::from_bits(u64::from_str_radix(t, 16).expect("hex"));
+        let lines: Vec<&str> = include_str!("dxf_fit_vectors.txt").lines().collect();
+        assert_eq!(lines.len(), 240);
+        for (n, pair) in lines.chunks(2).enumerate() {
+            let a: Vec<&str> = pair[0].split(' ').collect();
+            let b: Vec<&str> = pair[1].split(' ').collect();
+            let count: usize = a[1].parse().expect("count");
+            let parameterization: u32 = a[4].parse().expect("parameterization");
+            let points: Vec<[f64; 3]> = (0..count)
+                .map(|j| [h(a[6 + 3 * j]), h(a[7 + 3 * j]), h(a[8 + 3 * j])])
+                .collect();
+            let o = 6 + 3 * count;
+            let start = [h(a[o]), h(a[o + 1]), h(a[o + 2])];
+            let end = [h(a[o + 3]), h(a[o + 4]), h(a[o + 5])];
+            let (knots, poles) = spline_through(&points, start, end, h(a[5]), parameterization)
+                .expect("the reader builds these");
+            let knot_count: usize = b[2].parse().expect("knot count");
+            let bits = |x: &f64| format!("{:016x}", x.to_bits());
+            let got: Vec<String> = knots.iter().map(bits).collect();
+            assert_eq!(got, b[4..4 + knot_count], "knots of case {n}");
+            let got: Vec<String> = poles.iter().flat_map(|p| p.iter().map(bits)).collect();
+            assert_eq!(got, b[4 + knot_count..], "control points of case {n}");
+        }
+    }
+
     #[test]
     fn refuses_what_the_reader_refuses() {
         let z = [0.0; 3];
-        assert!(spline_through(&[[1.0, 2.0, 3.0]], z, z, 0.0).is_none());
-        assert!(spline_through(&[[1.0, 2.0, 3.0], [1.0, 2.0, 3.0]], z, z, 0.0).is_none());
+        assert!(spline_through(&[[1.0, 2.0, 3.0]], z, z, 0.0, 0).is_none());
+        assert!(spline_through(&[[1.0, 2.0, 3.0], [1.0, 2.0, 3.0]], z, z, 0.0, 0).is_none());
         let far = [[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [3e15, 0.0, 0.0]];
-        assert!(spline_through(&far, z, z, 0.0).is_none());
+        assert!(spline_through(&far, z, z, 0.0, 0).is_none());
         // Three coincident points are not refused; they collapse to one.
         let same = [[1.0, 2.0, 3.0]; 3];
-        assert!(spline_through(&same, z, z, 0.0).is_some());
+        assert!(spline_through(&same, z, z, 0.0, 0).is_some());
     }
 }
