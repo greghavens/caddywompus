@@ -2313,6 +2313,42 @@ mod tests {
     }
 
     #[test]
+    fn crossings_rounded_off_their_edges_still_cut_where_asked() {
+        // the fixture above with the window x = 30..40: the crossings round onto m + 1 and
+        // m + 2 steps, distinct, but at x = 25 and 50; cut there, 25..30 and 40..50 would go
+        let m = 2f64.powi(28);
+        let e = m + 4.0 * 2f64.powi(-24);
+        let n = crate::geometry2d::PlaneNurbs {
+            degree: 2,
+            knots: vec![m, m, m, e, e, e],
+            control_points: vec![
+                Point2::new(0.0, 0.0),
+                Point2::new(50.0, 50.0),
+                Point2::new(100.0, 0.0),
+            ],
+            weights: Vec::new(),
+            periodic: false,
+        };
+        assert!(!n.crossings_resolved(0, 30.0).1);
+        let map = crate::view::BreakMap {
+            windows: vec![(30.0, 40.0)],
+            gap: 6.0,
+            horizontal: true,
+        };
+        let pieces = apply_breaks(&carried(n, 256), &map);
+        assert_eq!(pieces.len(), 2, "{pieces:?}");
+        let xs: Vec<f64> = pieces
+            .iter()
+            .flat_map(|g| g.samples(20_000))
+            .map(|q| q.x)
+            .collect();
+        assert!(!xs.iter().any(|x| *x > 30.0 + 1e-6 && *x < 40.0 - 1e-6));
+        // what lies outside the break stays: points up to 30 and from 40
+        assert!(xs.iter().any(|x| (*x - 30.0).abs() < 1e-6));
+        assert!(xs.iter().any(|x| (*x - 40.0).abs() < 1e-6));
+    }
+
+    #[test]
     fn crossings_a_few_representable_steps_apart_stay_apart() {
         // domain [2^28, 2^28 + 2^-20]: sixteen representable parameters in all, the two
         // crossings of x = 1 four of them apart
