@@ -97,16 +97,24 @@ impl NestDxfLayerMappings {
         *self.entries.borrow_mut() = entries;
     }
 
-    /// The DXF layer name the writer uses for a result layer: the first mapped name, or the
-    /// id in decimal when the id has no mapping.
+    /// The DXF layer name the writer uses for a result layer. The writer keeps ids as 16-bit
+    /// values and builds its map in list order, a later entry for an id replacing an earlier
+    /// one: the last mapped name, or the id in decimal when the id has no mapping.
     #[must_use]
     pub fn layer_name_for(&self, result_layer_id: i32) -> String {
-        self.entries
-            .borrow()
-            .iter()
-            .find(|(id, _)| *id == result_layer_id)
-            .map_or_else(|| result_layer_id.to_string(), |(_, n)| n.clone())
+        layer_name(&self.entries.borrow(), result_layer_id)
     }
+}
+
+/// The writer's name for a result layer from a layer map in list order: the last entry
+/// whose id equals it as a 16-bit value, or the id (as a 16-bit value) in decimal.
+pub(crate) fn layer_name(map: &[(i32, String)], result_layer_id: i32) -> String {
+    #[allow(clippy::cast_possible_truncation)]
+    let short = |id: i32| id as i16;
+    map.iter()
+        .rev()
+        .find(|(id, _)| short(*id) == short(result_layer_id))
+        .map_or_else(|| short(result_layer_id).to_string(), |(_, n)| n.clone())
 }
 
 #[derive(Clone, Debug)]
@@ -497,6 +505,12 @@ mod tests {
         assert_eq!(m.item(11).unwrap().result_layer_id(), 77);
         assert_eq!(m.layer_name_for(3), "ETCH");
         assert_eq!(m.layer_name_for(14), "14");
+        // the last entry for an id wins, ids compared as 16-bit values
+        m.item(11).unwrap().set_result_layer_id(3);
+        assert_eq!(m.layer_name_for(3), "");
+        m.item(11).unwrap().set_result_layer_id(65539);
+        assert_eq!(m.layer_name_for(3), "");
+        assert_eq!(m.layer_name_for(65550), "14");
     }
 
     #[test]
