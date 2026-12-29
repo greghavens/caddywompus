@@ -44,9 +44,11 @@ use crate::{
     shell::Shell,
 };
 use cw_drawing::{
+    curve_display::DisplayedCurve,
     drawing::{Drawing, SheetId, SheetInput, ViewId},
     enums::{DrawingViewStyleTypes as Style, ViewOrientationTypes as Look},
     export::DrawingExportOptions as Options,
+    geometry2d::ViewGeometry,
     render::{Primitive, SheetPicture, TextAnchor},
     settings::Color,
     table::TableType,
@@ -280,6 +282,8 @@ pub(crate) struct Paper {
     style: Style,
     cache: Option<(SheetId, u64, u64, SheetPicture)>,
     images: Vec<(std::sync::Arc<Vec<u8>>, egui::TextureHandle)>,
+    /// The picture's NURBS curves, by primitive, each with the sampling kept for it.
+    curves: Curves,
     /// The view being edited in the view editor.
     pub(crate) edit: Option<ViewEdit>,
     /// Counts changes shown while a view is edited, which are not yet a revision.
@@ -507,6 +511,7 @@ impl Default for Paper {
             style: Style::VisibleEdges,
             cache: None,
             images: Vec::new(),
+            curves: Curves::new(),
             edit: None,
             preview: 0,
             place_field: ScaleField::default(),
@@ -537,15 +542,55 @@ impl Map {
 }
 
 type Images = Vec<(std::sync::Arc<Vec<u8>>, egui::TextureHandle)>;
-fn paint(p: &egui::Painter, map: Map, pic: &SheetPicture, textures: &mut Images) {
-    for shape in pic.primitives() {
+type Curves = std::collections::HashMap<usize, DisplayedCurve>;
+
+/// The points of a NURBS curve as the drawing viewer samples it at the painter's zoom: the
+/// curve's sampling to the deviation of a device pixel there (see
+/// [`cw_drawing::curve_display`]).
+fn curve_points(p: &egui::Painter, map: Map, curve: &mut DisplayedCurve) -> Vec<Pos2> {
+    let ppp = f64::from(p.pixels_per_point());
+    let scale = f64::from(map.scale) * ppp;
+    let device = [
+        [scale, 0.0, 0.0, f64::from(map.origin.x) * ppp],
+        [0.0, -scale, 0.0, f64::from(map.origin.y) * ppp],
+    ];
+    let clip = p.clip_rect();
+    let viewport = [
+        (f64::from(clip.min.x) * ppp) as i32,
+        (f64::from(clip.min.y) * ppp) as i32,
+        (f64::from(clip.max.x) * ppp) as i32,
+        (f64::from(clip.max.y) * ppp) as i32,
+    ];
+    curve
+        .samples(&device, viewport)
+        .iter()
+        .map(|(_, q)| map.screen(Point2::new(q[0], q[1])))
+        .collect()
+}
+
+fn paint(
+    p: &egui::Painter,
+    map: Map,
+    pic: &SheetPicture,
+    textures: &mut Images,
+    curves: &mut Curves,
+) {
+    for (index, shape) in pic.primitives().enumerate() {
         match shape {
             Primitive::Shape { geometry, stroke } => {
-                let points: Vec<_> = geometry
-                    .samples(64)
-                    .into_iter()
-                    .map(|q| map.screen(q))
-                    .collect();
+                let points: Vec<_> = match geometry {
+                    ViewGeometry::Spline { nurbs: Some(n), .. } => {
+                        let curve = curves
+                            .entry(index)
+                            .or_insert_with(|| DisplayedCurve::new(n));
+                        curve_points(p, map, curve)
+                    }
+                    _ => geometry
+                        .samples(64)
+                        .into_iter()
+                        .map(|q| map.screen(q))
+                        .collect(),
+                };
                 let color = rgb(stroke.color);
                 let width = (stroke.width as f32 * map.scale).max(0.65);
                 let pen = egui::Stroke::new(width, color);
@@ -1367,6 +1412,7 @@ impl Product {
                 self.drawing.render_sheet(sheet)?,
             ));
             self.paper.images.clear();
+            self.paper.curves.clear();
         }
         let (response, painter) =
             ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
@@ -1400,7 +1446,7 @@ impl Product {
             scale,
         };
         painter.rect_filled(page, 0., Color32::WHITE);
-        paint(&painter, map, pic, &mut state.images);
+        paint(&painter, map, pic, &mut state.images, &mut state.curves);
         if let Some(id) = state.selected
             && let Ok(view) = self.drawing.view(id)
             && let Some((lo, hi)) = view.extent_mm()
@@ -1786,6 +1832,117 @@ mod tests {
             product.drawing.sketches(sheet).unwrap()[0].entities().len(),
             1
         );
+    }
+
+    fn paper(shell: &mut Shell) -> &mut Paper {
+        &mut shell
+            .app
+            .documents
+            .active_mut()
+            .unwrap()
+            .drawing
+            .as_mut()
+            .unwrap()
+            .paper
+    }
+
+    #[test]
+    fn sheet_splines_are_sampled_by_zoom() {
+        let mut shell = Shell::new(crate::app::Application::start(None));
+        shell
+            .app
+            .documents
+            .active_mut()
+            .unwrap()
+            .design_mut()
+            .add_primitive(
+                PrimitiveShape::Box,
+                SketchPlane::XY,
+                &["37 mm", "22 mm", "11 mm"],
+                3,
+            )
+            .unwrap();
+        let mut prompt = crate::shell::DesktopPrompter;
+        shell.run_command(crate::chrome::DRAWING_FROM[0], "", &mut prompt);
+        assert!(shell.in_drawing());
+        let p = shell
+            .app
+            .documents
+            .active_mut()
+            .unwrap()
+            .drawing
+            .as_mut()
+            .unwrap();
+        let sheet = p.drawing.active_sheet();
+        p.drawing.add_sketch(sheet, "").unwrap();
+        let name = p.drawing.sketches(sheet).unwrap()[0].name().to_string();
+        p.drawing
+            .add_sketch_spline(
+                &cw_drawing::sketch::SketchOwner::Sketch(sheet, name),
+                cw_drawing::geometry2d::PlaneNurbs {
+                    degree: 3,
+                    knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                    control_points: vec![
+                        Point2::new(40.0, 40.0),
+                        Point2::new(40.0, 120.0),
+                        Point2::new(120.0, 120.0),
+                        Point2::new(120.0, 40.0),
+                    ],
+                    weights: Vec::new(),
+                    periodic: false,
+                    entity: None,
+                },
+            )
+            .unwrap();
+        p.paper.redraw();
+        let frame = |shell: &mut Shell| {
+            let context = egui::Context::default();
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1280., 800.))),
+                    ..Default::default()
+                },
+                |ui| shell.draw(ui),
+            );
+            output.textures_delta.clear();
+        };
+        // The first frame lays the shell out; the sheet takes its size from the second.
+        frame(&mut shell);
+        paper(&mut shell).redraw();
+        frame(&mut shell);
+        let first = paper(&mut shell)
+            .curves
+            .values()
+            .map(|c| c.kept().len())
+            .collect::<Vec<_>>();
+        assert_eq!(first.len(), 1, "one sheet spline");
+        // Zoomed in forty times, the spline is sampled finer.
+        paper(&mut shell).zoom = 40.;
+        frame(&mut shell);
+        let zoomed = paper(&mut shell)
+            .curves
+            .values()
+            .map(|c| c.kept().len())
+            .collect::<Vec<_>>();
+        assert!(zoomed[0] > first[0], "{first:?} {zoomed:?}");
+        // Back out by less than a hundred times: the finer sampling is kept.
+        paper(&mut shell).zoom = 1.;
+        frame(&mut shell);
+        let back = paper(&mut shell)
+            .curves
+            .values()
+            .map(|c| c.kept().len())
+            .collect::<Vec<_>>();
+        assert_eq!(back, zoomed);
+        // A new picture starts the curves afresh.
+        paper(&mut shell).redraw();
+        frame(&mut shell);
+        let fresh = paper(&mut shell)
+            .curves
+            .values()
+            .map(|c| c.kept().len())
+            .collect::<Vec<_>>();
+        assert_eq!(fresh, first);
     }
 
     #[test]
