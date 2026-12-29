@@ -6164,6 +6164,98 @@ mod tests {
         assert_eq!(written, [(3, knots.clone(), control_points.clone())]);
     }
 
+    /// A sheet spline keeps its fit data, knot tolerance and control-hull flag through
+    /// opening the drawing and exporting it again, as far as the DWG layout it is written
+    /// in keeps them.
+    #[test]
+    fn a_sheet_spline_keeps_its_fit_data_and_hull_through_export() {
+        use crate::formats::cad::SplineFit;
+        use crate::formats::drawing_cad::drawing_database;
+        use crate::formats::drawing_read::read_drawing_archive;
+        use cw_drawing::{dxf::DxfUnits, sketch::SketchEntity};
+        let p = Point3::new;
+        let fit = SplineFit {
+            points: vec![
+                p(10.0, 10.0, 0.0),
+                p(50.0, 40.0, 0.0),
+                p(90.0, 15.0, 0.0),
+                p(150.0, 30.0, 0.0),
+            ],
+            start_tangent: Vector3::new(1.0, 2.0, 0.0),
+            end_tangent: Vector3::ZERO,
+            tolerance: 0.0,
+            parameterization: 0,
+        };
+        let cubic = CadKind::Spline {
+            degree: 3,
+            knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0, 2.0],
+            control_points: vec![
+                p(10.0, 10.0, 0.0),
+                p(40.0, 60.0, 0.0),
+                p(80.0, 20.0, 0.0),
+                p(120.0, 70.0, 0.0),
+                p(150.0, 30.0, 0.0),
+            ],
+            weighted_points: Vec::new(),
+            weights: Vec::new(),
+            rational: false,
+            knot_tolerance: 2e-9,
+            closed: false,
+            periodic: false,
+            ends_match: false,
+            fit: Some(fit),
+            control_hull: true,
+        };
+        let open = |db: &CadDatabase| {
+            let file = write_dwg(db, CadVersion::R2018).unwrap();
+            let mut zip = cw_zip::ArchiveBuilder::new();
+            zip.add_file("Document1.dwg", &file).unwrap();
+            let bytes = zip.to_vec(cw_zip::WriterOptions::default()).unwrap();
+            read_drawing_archive(&bytes).unwrap().drawing
+        };
+        let entity = |d: &cw_drawing::drawing::Drawing| {
+            let first = d.sheet_item(0).unwrap();
+            let sketches = d.sketches(first).unwrap();
+            let [SketchEntity::Spline { nurbs }] = sketches[0].entities() else {
+                panic!("{:?}", sketches[0].entities());
+            };
+            *nurbs.entity.clone().expect("the entity's data")
+        };
+        let mut db = layouts_sample();
+        db.measurement = 1;
+        // chord-parameterized fit data goes out as the fit layout: its fit points and
+        // tangents read back, the hull off. Custom parameterization goes out as the control
+        // layout flagged as having fit data: the reader rebuilds fit data from the curve
+        // (a point at each distinct knot), and the hull and knot tolerance read back
+        for parameterization in [0, 15] {
+            let mut kind = cubic.clone();
+            if let CadKind::Spline { fit: Some(f), .. } = &mut kind {
+                f.parameterization = parameterization;
+            }
+            db.layouts[0].entities = vec![CadEntity::new(0, kind)];
+            let d = open(&db);
+            let read = entity(&d);
+            let kept = read.fit.clone().expect("fit data");
+            assert_eq!(kept.parameterization, parameterization);
+            if parameterization == 0 {
+                assert_eq!(kept.points.len(), 4);
+                assert_eq!(kept.start_tangent, cw_math::Vector2::new(1.0, 2.0));
+                assert!(!read.control_hull);
+            } else {
+                assert_eq!(kept.points.len(), 3);
+                assert_eq!(kept.points[1], cw_math::Point2::new(80.0, 42.5));
+                assert!(read.control_hull);
+                assert_eq!(read.knot_tolerance, 2e-9);
+            }
+            // exported again and reopened, the drawing's spline is the one it read
+            let pic = d.render_sheet(d.sheet_item(0).unwrap()).unwrap();
+            let mut out = drawing_database(&[pic], 0, DxfUnits::Millimeters, 1.0);
+            out.measurement = 1;
+            let again = entity(&open(&out));
+            assert_eq!(again, read, "{parameterization}");
+        }
+    }
+
     #[test]
     fn dwg_layouts_read_back_for_every_release() {
         let db = layouts_sample();
