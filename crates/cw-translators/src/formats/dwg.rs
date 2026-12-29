@@ -1701,14 +1701,20 @@ fn dictionary(
         ty::DICTIONARY
     };
     let reactors: &[u64] = if owner == 0 { &[] } else { &[owner] };
+    // the CAD engine writes a dictionary's entries in its key order
+    let names: Vec<&str> = entries.iter().map(|e| e.0).collect();
+    let entries: Vec<(&str, u64)> = cw_drawing::image::dictionary_order(&names)
+        .into_iter()
+        .map(|i| entries[i])
+        .collect();
     let mut s = object(p, code, handle, owner, reactors);
     s.d.blu(entries.len());
     s.d.bs(1);
     s.d.rc(0);
-    for (name, _) in entries {
+    for (name, _) in &entries {
         s.tv(name);
     }
-    for (_, h) in entries {
+    for (_, h) in &entries {
         s.hd(2, *h);
     }
     if let Some(d) = default {
@@ -6706,10 +6712,13 @@ mod tests {
             assert_eq!(names(&objs, v, plot), ["Normal"]);
             entry(&objs, v, plot, "Normal", ty::PLACEHOLDER);
             let scales = entry(&objs, v, nod, "ACAD_SCALELIST", ty::DICTIONARY);
-            let keys: Vec<String> = (0..default_scales(sample().measurement != 0).len())
+            let mut keys: Vec<String> = (0..default_scales(sample().measurement != 0).len())
                 .map(|i| format!("A{i}"))
                 .collect();
+            // listed in the dictionary's key order
+            keys.sort_by(|a, b| cw_drawing::image::dictionary_key_order(a, b));
             assert_eq!(names(&objs, v, scales), keys);
+            assert_eq!(keys[2], "A10");
             for k in &keys {
                 entry(&objs, v, scales, k, ty::SCALE);
             }
