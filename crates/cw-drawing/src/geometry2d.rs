@@ -787,31 +787,68 @@ impl PlaneNurbs {
     }
 
     /// The part of the curve between the parameters `lo` and `hi`, as a curve of its own
-    /// with the original parameter values. The cut is made on a copy whose knots are scaled
-    /// by a power of two (exact both ways) until its domain is at least 1 long, so a cut
-    /// close to an end of a short domain is still made where it was asked for rather than
-    /// taken as the end. `None` when the curve cannot be evaluated or cut.
+    /// with the original parameter values: each cut is made by inserting its parameter as a
+    /// knot until the curve passes through a control point there, then splitting the knots
+    /// and control points at it. Knots are compared exactly, with no tolerance, so a cut is
+    /// made where asked however close it lies to a knot or an end. A periodic curve is first
+    /// written in its clamped form. `None` when the curve cannot be evaluated.
     #[must_use]
     pub fn piece(&self, lo: f64, hi: f64) -> Option<Self> {
-        let p = self.degree;
-        let k = &self.knots;
-        if k.len() < 2 * (p + 1) {
+        let clamped;
+        let n = if self.periodic {
+            clamped = Self::of(&self.curve()?.to_clamped());
+            &clamped
+        } else {
+            self
+        };
+        let p = n.degree;
+        if n.knots.len() != n.control_points.len() + p + 1 || n.control_points.is_empty() {
             return None;
         }
-        let span = k[k.len() - p - 1] - k[p];
-        let mut scale = 1.0;
-        while span * scale < 1.0 && scale < 2f64.powi(1000) {
-            scale *= 2.0;
+        let rational = !n.weights.is_empty();
+        if rational && n.weights.len() != n.control_points.len() {
+            return None;
         }
-        let scaled = Self {
-            knots: k.iter().map(|t| t * scale).collect(),
-            ..self.clone()
+        // homogeneous control points
+        let mut cps: Vec<[f64; 3]> = n
+            .control_points
+            .iter()
+            .enumerate()
+            .map(|(i, q)| {
+                let w = if rational { n.weights[i] } else { 1.0 };
+                [q.x * w, q.y * w, w]
+            })
+            .collect();
+        let mut knots = n.knots.clone();
+        let (start, end) = (knots[p], knots[knots.len() - p - 1]);
+        let (lo, hi) = (lo.max(start), hi.min(end));
+        if lo.partial_cmp(&hi) != Some(std::cmp::Ordering::Less) {
+            return None;
+        }
+        if lo > start {
+            let (k, c) = split_at_knot(&knots, &cps, p, lo).1;
+            knots = k;
+            cps = c;
+        }
+        if hi < end {
+            let (k, c) = split_at_knot(&knots, &cps, p, hi).0;
+            knots = k;
+            cps = c;
+        }
+        let out = Self {
+            degree: p,
+            knots,
+            control_points: cps
+                .iter()
+                .map(|h| Point2::new(h[0] / h[2], h[1] / h[2]))
+                .collect(),
+            weights: if rational {
+                cps.iter().map(|h| h[2]).collect()
+            } else {
+                Vec::new()
+            },
+            periodic: false,
         };
-        let part = scaled.curve()?.extract(lo * scale, hi * scale).ok()?;
-        let mut out = Self::of(&part);
-        for t in &mut out.knots {
-            *t /= scale;
-        }
         out.is_finite().then_some(out)
     }
 
@@ -987,7 +1024,10 @@ impl PlaneNurbs {
             roots.extend(found);
         }
         roots.sort_by(f64::total_cmp);
-        roots.dedup_by(|a, b| (*a - *b).abs() <= 1e-12 * (1.0 + b.abs()));
+        // the same crossing found from both sides of a subdivision: within rounding of the
+        // parameter itself, or a minute share of the domain
+        let tol = 1e-12 * (end - start);
+        roots.dedup_by(|a, b| (*a - *b).abs() <= tol.max(4.0 * f64::EPSILON * b.abs()));
         roots
     }
 }
@@ -1025,6 +1065,55 @@ fn isolate(b: &[f64], lo: f64, hi: f64, flat: f64, depth: u32, out: &mut Vec<f64
     let mid = 0.5 * (lo + hi);
     isolate(&left, lo, mid, flat, depth + 1, out);
     isolate(&right, mid, hi, flat, depth + 1, out);
+}
+
+/// Knots and homogeneous control points of a clamped curve: the parts before and after the
+/// interior parameter `u`, each clamped at `u`. `u` is inserted (Boehm) until it has
+/// multiplicity `p`; knots are compared exactly.
+#[allow(clippy::type_complexity, clippy::float_cmp)]
+fn split_at_knot(
+    knots: &[f64],
+    cps: &[[f64; 3]],
+    p: usize,
+    u: f64,
+) -> ((Vec<f64>, Vec<[f64; 3]>), (Vec<f64>, Vec<[f64; 3]>)) {
+    let mut k = knots.to_vec();
+    let mut c = cps.to_vec();
+    loop {
+        let s = k.iter().filter(|t| **t == u).count();
+        if s >= p {
+            break;
+        }
+        // the span: k[span] <= u < k[span + 1]
+        let span = k.iter().rposition(|t| *t <= u).unwrap_or(0);
+        let mut q = Vec::with_capacity(c.len() + 1);
+        for i in 0..=c.len() {
+            if i + p <= span {
+                q.push(c[i]);
+            } else if i > span {
+                q.push(c[i - 1]);
+            } else {
+                let a = (u - k[i]) / (k[i + p] - k[i]);
+                let (l, r) = (c[i - 1], c[i]);
+                q.push([
+                    (1.0 - a) * l[0] + a * r[0],
+                    (1.0 - a) * l[1] + a * r[1],
+                    (1.0 - a) * l[2] + a * r[2],
+                ]);
+            }
+        }
+        k.insert(span + 1, u);
+        c = q;
+    }
+    let j = k.iter().position(|t| *t == u).unwrap_or(0);
+    let s = k.iter().filter(|t| **t == u).count();
+    let mut left_k = k[..j + p].to_vec();
+    left_k.push(u);
+    let left_c = c[..j].to_vec();
+    let mut right_k = vec![u];
+    right_k.extend_from_slice(&k[j + s - p..]);
+    let right_c = c[j + s - p - 1..].to_vec();
+    ((left_k, left_c), (right_k, right_c))
 }
 
 /// The parameter of a NURBS curve's closest point to `p`: the nearest of evenly spaced
@@ -1361,5 +1450,38 @@ pub(crate) mod tests {
             ],
         };
         assert_eq!(chain.point_at(0.75).unwrap(), Point2::new(1.0, 0.5));
+    }
+
+    #[test]
+    fn a_piece_starts_and_ends_on_the_curve_at_its_cuts() {
+        let n = PlaneNurbs {
+            degree: 3,
+            knots: vec![0.0, 0.0, 0.0, 0.0, 0.3, 0.3, 0.7, 1.0, 1.0, 1.0, 1.0],
+            control_points: vec![
+                Point2::ORIGIN,
+                Point2::new(1.0, 2.0),
+                Point2::new(3.0, 3.0),
+                Point2::new(4.0, 1.0),
+                Point2::new(6.0, 0.0),
+                Point2::new(7.0, 2.0),
+                Point2::new(9.0, 1.0),
+            ],
+            weights: vec![1.0, 0.8, 1.2, 1.0, 0.9, 1.1, 1.0],
+            periodic: false,
+        };
+        let c = n.curve().unwrap();
+        let at = |c: &cw_geom::NurbsCurve2, t: f64| {
+            let q = c.eval_at(t, 0)[0];
+            Point2::new(q[0], q[1])
+        };
+        for (lo, hi) in [(1e-12, 1.0), (0.3, 0.7), (0.05, 0.3 - 1e-13), (0.2, 0.95)] {
+            let part = n.piece(lo, hi).unwrap();
+            let pc = part.curve().unwrap();
+            assert_eq!(part.knots[0], lo);
+            assert_eq!(*part.knots.last().unwrap(), hi);
+            for t in [lo, 0.5 * (lo + hi), hi] {
+                assert!(at(&pc, t).distance_to(at(&c, t)) < 1e-9, "{lo} {hi} {t}");
+            }
+        }
     }
 }
