@@ -205,21 +205,20 @@ pub fn dictionary_key_order(a: &str, b: &str) -> std::cmp::Ordering {
 /// runtime's character type set to the Windows code page `code_page` (the engine sets it to
 /// the system locale's default ANSI code page): UTF-16 code units compared one by one after
 /// lower-casing, a key that ends first sorting before a longer one. A unit below 0x80 is
-/// lower-cased as ASCII (`A`–`Z`); a unit from 0x80 to 0xFF is taken as that byte of the code
-/// page and lower-cased by the code page's own table (so its result is a byte of the code
-/// page too); a higher unit by its Unicode lower case.
+/// lower-cased as ASCII (`A`–`Z`). A unit from 0x80 to 0xFF is lower-cased, as the runtime's
+/// `towlower` does, only when it is an upper-case letter as a UTF-16 unit (U+00C0–U+00D6 and
+/// U+00D8–U+00DE); it is then taken as that byte of the code page and lower-cased by the code
+/// page's own table (so its result is a byte of the code page too), and any other unit in
+/// this range stays as it is. A higher unit takes Windows' simple (one-to-one) lower case,
+/// which for U+0130 is `i`; a unit with no single lower case stays as it is.
 #[must_use]
 pub fn dictionary_key_order_in(code_page: u16, a: &str, b: &str) -> std::cmp::Ordering {
     let low = |u: u16| -> u32 {
         match u {
             0x41..=0x5a => u32::from(u) + 0x20,
-            0x80..=0xff => u32::from(code_page_lower(code_page, u as u8)),
+            0xc0..=0xd6 | 0xd8..=0xde => u32::from(code_page_lower(code_page, u as u8)),
             0x100.. => char::from_u32(u32::from(u))
-                .and_then(|c| {
-                    let mut l = c.to_lowercase();
-                    let first = l.next()?;
-                    l.next().is_none().then_some(first)
-                })
+                .and_then(simple_lower)
                 .map_or(u32::from(u), u32::from),
             _ => u32::from(u),
         }
@@ -236,6 +235,14 @@ pub fn dictionary_key_order_in(code_page: u16, a: &str, b: &str) -> std::cmp::Or
             },
         }
     }
+}
+
+/// The simple (one-to-one) lower case of `c`, as Windows' `LCMapStringW` with
+/// `LCMAP_LOWERCASE` gives it: Unicode's full lower case when it is one character, and the
+/// first character of it otherwise (only U+0130, whose full lower case is `i` followed by a
+/// combining dot, has a longer one; its simple lower case is `i`).
+fn simple_lower(c: char) -> Option<char> {
+    c.to_lowercase().next()
 }
 
 /// The lower case of byte `b` (0x80 to 0xFF) of Windows code page `code_page`, as the C
@@ -297,33 +304,81 @@ pub fn system_code_page() -> u16 {
     })
 }
 
-/// The Windows default ANSI code page of a locale tag such as `ja_JP.UTF-8` or
-/// `sr_RS@latin`: the code page Windows gives a system locale of that language and region.
+/// The Windows default ANSI code page of a locale tag such as `ja_JP.UTF-8`,
+/// `sr_RS@latin` or `prs_AF`: the code page Windows gives a system locale of that name. The
+/// tag is matched against Windows locale names: `language-Script-REGION` when its modifier
+/// names a script (`@latin`, `@cyrillic`), then `language-REGION`, then the one
+/// `language-Script-REGION` for that language and region, or the script the GNU C library's
+/// locale of that name writes in where Windows has several (Serbian Cyrillic, Bosnian
+/// Latin, Inuktitut syllabics), then the neutral `language`. A tag that matches no Windows
+/// locale, or a Unicode-only locale (which has no ANSI code page), gives 1252.
 #[must_use]
 pub fn code_page_of(tag: &str) -> u16 {
-    let latin = tag.contains("@latin");
-    let tag = tag.split(['.', '@']).next().unwrap_or("").replace('-', "_");
-    let lang = tag.split('_').next().unwrap_or("").to_ascii_lowercase();
-    let region = tag.split('_').nth(1).unwrap_or("").to_ascii_uppercase();
-    match (lang.as_str(), region.as_str()) {
-        ("th", _) => 874,
-        ("ja", _) => 932,
-        ("zh", "TW" | "HK" | "MO") => 950,
-        ("zh", _) => 936,
-        ("ko", _) => 949,
-        ("sr", _) if latin => 1250,
-        ("cs" | "hu" | "pl" | "ro" | "sk" | "sl" | "hr" | "sq" | "bs" | "hsb" | "dsb", _) => 1250,
-        (
-            "ru" | "uk" | "be" | "bg" | "mk" | "sr" | "kk" | "ky" | "tt" | "mn" | "ba" | "sah"
-            | "tg",
-            _,
-        ) => 1251,
-        ("el", _) => 1253,
-        ("tr" | "az" | "uz", _) => 1254,
-        ("he" | "yi", _) => 1255,
-        ("ar" | "fa" | "ur" | "ps" | "sd" | "ug", _) => 1256,
-        ("et" | "lv" | "lt", _) => 1257,
-        ("vi", _) => 1258,
+    use crate::ansi_code_pages::ANSI_CODE_PAGES;
+    let find = |name: &str| {
+        ANSI_CODE_PAGES
+            .binary_search_by(|(n, _)| (*n).cmp(name))
+            .ok()
+            .map(|i| ANSI_CODE_PAGES[i].1)
+    };
+    let script = match tag
+        .split('@')
+        .nth(1)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("latin") => Some("latn"),
+        Some("cyrillic") => Some("cyrl"),
+        _ => None,
+    };
+    let base = tag.split(['.', '@']).next().unwrap_or("").replace('-', "_");
+    let mut parts = base.split('_');
+    let lang = parts.next().unwrap_or("").to_ascii_lowercase();
+    let region = parts.next().unwrap_or("").to_ascii_lowercase();
+    let page = (|| {
+        if lang.is_empty() {
+            return None;
+        }
+        if !region.is_empty() {
+            if let Some(s) = script
+                && let Some(p) = find(&format!("{lang}-{s}-{region}"))
+            {
+                return Some(p);
+            }
+            if let Some(p) = find(&format!("{lang}-{region}")) {
+                return Some(p);
+            }
+            let prefix = format!("{lang}-");
+            let suffix = format!("-{region}");
+            let scripted: Vec<(&str, u16)> = ANSI_CODE_PAGES
+                .iter()
+                .filter(|(n, _)| {
+                    n.starts_with(&prefix) && n.ends_with(&suffix) && n.matches('-').count() == 2
+                })
+                .copied()
+                .collect();
+            match scripted.as_slice() {
+                [(_, p)] => return Some(*p),
+                [] => {}
+                _ => {
+                    let default = match lang.as_str() {
+                        "sr" => Some("cyrl"),
+                        "bs" => Some("latn"),
+                        "iu" => Some("cans"),
+                        _ => None,
+                    };
+                    if let Some(s) = default
+                        && let Some(p) = find(&format!("{lang}-{s}-{region}"))
+                    {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+        find(&lang)
+    })();
+    match page {
+        Some(p) if p != 0 => p,
         _ => 1252,
     }
 }
@@ -396,11 +451,35 @@ pub(crate) mod tests {
             super::dictionary_key_order_in(1251, "\u{c0}", "\u{e0}"),
             Equal
         );
-        // under 1252 the byte 0x8A is Š, lower-cased to š (0x9A)
+        // the runtime lower-cases a unit from 0x80 to 0xFF only when it is an upper-case
+        // letter as UTF-16: U+008A is a control, so it stays below U+009A even though byte
+        // 0x8A of 1252 is Š; and under 1250 £ (U+00A3, byte 0xA3 being Ł there) stays 0xA3,
+        // before § (0xA7)
         assert_eq!(
             super::dictionary_key_order_in(1252, "\u{8a}", "\u{9a}"),
-            Equal
+            Less
         );
+        assert_eq!(
+            super::dictionary_key_order_in(1250, "\u{a3}-Detail", "\u{a7}-Detail"),
+            Less
+        );
+        // above 0xFF the simple lower case: İ (U+0130) is i, before z
+        assert_eq!(
+            super::dictionary_key_order_in(1252, "\u{130}-Detail", "z-Detail"),
+            Less
+        );
+        assert_eq!(super::dictionary_key_order_in(1252, "\u{130}", "i"), Equal);
+        // Dari takes 1256, where byte 0xC0 is an uncased letter: À stays before ß
+        assert_eq!(super::code_page_of("prs_AF.UTF-8"), 1256);
+        assert_eq!(
+            super::dictionary_key_order_in(1256, "\u{c0}-Detail", "\u{df}-Detail"),
+            Less
+        );
+        assert_eq!(super::code_page_of("pl_PL.UTF-8"), 1250);
+        assert_eq!(super::code_page_of("bs_BA.UTF-8"), 1250);
+        assert_eq!(super::code_page_of("sr_ME"), 1251);
+        assert_eq!(super::code_page_of("hi_IN.UTF-8"), 1252);
+        assert_eq!(super::code_page_of("fr_FR.UTF-8"), 1252);
         // above 0xFF the Unicode lower case
         assert_eq!(
             super::dictionary_key_order_in(932, "\u{410}", "\u{430}"),
