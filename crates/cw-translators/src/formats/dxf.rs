@@ -1020,6 +1020,7 @@ fn entity(o: &mut Out, db: &CadDatabase, e: &CadEntity, h: u64, owner: u64, defs
             control_points,
             weighted_points,
             weights,
+            rational,
             knot_tolerance,
             periodic,
             fit,
@@ -1033,6 +1034,7 @@ fn entity(o: &mut Out, db: &CadDatabase, e: &CadEntity, h: u64, owner: u64, defs
                 control_points,
                 weighted_points,
                 weights,
+                *rational,
                 *knot_tolerance,
                 *periodic,
             );
@@ -2450,6 +2452,7 @@ pub(crate) fn spline_entity(curve: &Curve, fit: Option<&FitData>) -> CadKind {
             Vec::new()
         },
         weights: curve.weights.clone(),
+        rational: curve.rational(),
         knot_tolerance: curve.knot_tolerance,
         closed,
         periodic: curve.periodic,
@@ -2465,12 +2468,14 @@ pub(crate) fn spline_entity(curve: &Curve, fit: Option<&FitData>) -> CadKind {
 }
 
 /// The curve a database spline stands for, as the reader would keep it.
+#[allow(clippy::too_many_arguments)]
 fn spline_curve(
     degree: u32,
     knots: &[f64],
     control_points: &[Point3],
     weighted_points: &[Point3],
     weights: &[f64],
+    rational: bool,
     knot_tolerance: f64,
     periodic: bool,
 ) -> Curve {
@@ -2491,6 +2496,7 @@ fn spline_curve(
         knot_tolerance,
         stored,
         weights: weights.to_vec(),
+        rational,
         periodic,
     }
 }
@@ -2580,6 +2586,7 @@ pub(crate) mod tests {
                     p(2.0, 0.0, 0.0),
                 ],
                 weights: vec![1.0, std::f64::consts::FRAC_1_SQRT_2, 1.0],
+                rational: true,
                 knot_tolerance: 1e-9,
                 closed: false,
                 periodic: false,
