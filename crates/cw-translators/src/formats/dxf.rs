@@ -1147,9 +1147,12 @@ fn dictionary(o: &mut Out, h: u64, owner: u64, entries: &[(&str, u64)]) {
     o.handle(330, owner);
     o.pair(100, "AcDbDictionary");
     o.pair(281, 1);
-    for (name, eh) in entries {
+    // the CAD engine writes a dictionary's entries in its key order
+    let names: Vec<&str> = entries.iter().map(|e| e.0).collect();
+    for i in cw_drawing::image::dictionary_order(&names) {
+        let (name, eh) = entries[i];
         o.pair(3, name);
-        o.handle(350, *eh);
+        o.handle(350, eh);
     }
 }
 
@@ -1589,12 +1592,11 @@ fn objects(
     styles.sort_by_key(|(n, _)| *n);
     dictionary(o, f.visualstyle_dict, f.root_dict, &styles);
     let variable_values = default_variables(db.measurement != 0);
-    let mut variables: Vec<(&str, u64)> = variable_values
+    let variables: Vec<(&str, u64)> = variable_values
         .iter()
         .map(|v| v.0)
         .zip(f.variables.iter().copied())
         .collect();
-    variables.sort_by_key(|(n, _)| *n);
     dictionary(o, f.variable_dict, f.root_dict, &variables);
     o.pair(0, "ACDBDICTIONARYWDFLT");
     o.handle(5, f.plotstyle_dict);
@@ -2949,7 +2951,7 @@ pub(crate) mod tests {
                     "ACDBDETAILVIEWSTYLE",
                 ),
                 ("ACAD_GROUP", "DICTIONARY", &[], ""),
-                ("ACAD_LAYOUT", "DICTIONARY", &["Model", "Layout1"], "LAYOUT"),
+                ("ACAD_LAYOUT", "DICTIONARY", &["Layout1", "Model"], "LAYOUT"),
                 (
                     "ACAD_MATERIAL",
                     "DICTIONARY",
@@ -2974,8 +2976,9 @@ pub(crate) mod tests {
                     "ACAD_SCALELIST",
                     "DICTIONARY",
                     &[
-                        "A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9", "A10", "A11",
-                        "A12", "A13", "A14", "A15", "A16",
+                        // in the dictionary's key order
+                        "A0", "A1", "A10", "A11", "A12", "A13", "A14", "A15", "A16", "A2", "A3",
+                        "A4", "A5", "A6", "A7", "A8", "A9",
                     ],
                     "SCALE",
                 ),
