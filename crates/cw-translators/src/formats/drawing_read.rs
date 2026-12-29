@@ -206,7 +206,8 @@ fn is_curve(k: &CadKind) -> bool {
         | CadKind::Circle { .. }
         | CadKind::Arc { .. }
         | CadKind::LwPolyline { .. }
-        | CadKind::Polyline3d { .. } => true,
+        | CadKind::Polyline3d { .. }
+        | CadKind::Spline { .. } => true,
         CadKind::Ellipse { start, end, .. } => (end - start).abs() >= std::f64::consts::TAU - 1e-9,
         _ => false,
     }
@@ -293,7 +294,66 @@ fn curve(d: &mut Drawing, owner: &SketchOwner, scale: f64, kind: CadKind) -> Dra
                 }
             }
         }
+        CadKind::Spline {
+            degree,
+            knots,
+            control_points,
+            weights,
+            rational,
+            periodic,
+            ..
+        } => {
+            let nurbs = cw_drawing::geometry2d::PlaneNurbs {
+                degree: degree as usize,
+                knots,
+                control_points: control_points.into_iter().map(xy).collect(),
+                weights: if rational { weights } else { Vec::new() },
+                periodic,
+            };
+            // a curve the drawing cannot evaluate is left out, as a zero-sweep arc is
+            let drawable = cw_drawing::sketch::SketchEntity::Spline {
+                nurbs: nurbs.clone(),
+            }
+            .geometry(1.0, Point2::ORIGIN)
+            .is_some();
+            if drawable {
+                d.add_sketch_spline(owner, nurbs)?;
+            }
+        }
         _ => (),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A spline the drawing cannot draw is left out, as a zero-sweep arc is, rather than
+    /// failing the whole drawing; one it can draw is kept.
+    #[test]
+    fn an_undrawable_spline_is_left_out() {
+        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        let sheet = d.active_sheet();
+        let name = d.add_sketch(sheet, "").unwrap();
+        let owner = SketchOwner::Sketch(sheet, name);
+        let spline = |x: f64| CadKind::Spline {
+            degree: 1,
+            knots: vec![0.0, 0.0, 1.0, 1.0],
+            control_points: vec![Point3::new(0.0, 0.0, 0.0), Point3::new(x, 1.0, 0.0)],
+            weighted_points: Vec::new(),
+            weights: Vec::new(),
+            rational: false,
+            knot_tolerance: 1e-9,
+            closed: false,
+            periodic: false,
+            ends_match: false,
+            fit: None,
+            control_hull: false,
+        };
+        curve(&mut d, &owner, 1.0, spline(f64::INFINITY)).unwrap();
+        assert!(d.sketches(sheet).unwrap()[0].entities().is_empty());
+        curve(&mut d, &owner, 1.0, spline(1.0)).unwrap();
+        assert_eq!(d.sketches(sheet).unwrap()[0].entities().len(), 1);
+    }
 }
