@@ -495,6 +495,7 @@ mod tests {
                 })
                 .collect(),
             center: Some(center),
+            fit: None,
         };
         let set = |d: &mut Drawing, g: ViewGeometry| {
             d.view_mut(v)
@@ -542,6 +543,7 @@ mod tests {
             ViewGeometry::Spline {
                 points: vec![Point2::new(f64::MAX, 0.0), Point2::new(-f64::MAX, 0.0)],
                 center: Some(Point2::new(f64::INFINITY, 0.0)),
+                fit: None,
             },
         );
         assert!(d.refresh_automatic_center_marks(v).is_err());
