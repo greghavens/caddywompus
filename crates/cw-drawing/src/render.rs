@@ -1513,7 +1513,8 @@ mod tests {
                 units: crate::dxf::DxfUnits::Millimeters,
                 line_type_scale: 1.0,
             },
-        );
+        )
+        .replace("\r\n", "\n");
         assert_eq!(text.matches("\nSPLINE\n").count(), 2);
     }
 
