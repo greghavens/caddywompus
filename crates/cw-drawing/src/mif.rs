@@ -1,4 +1,4 @@
-//! AutoCAD's reading of the escapes it writes for characters a file's code page cannot hold:
+//! The reading of the escapes DXF writers use for characters a file's code page cannot hold:
 //! `\U+XXXX` for a UTF-16 unit and `\M+nXXXX` for a multibyte character of an East Asian
 //! code page. The DXF reader applies this to every string group after its caret escapes.
 
@@ -11,7 +11,7 @@ mod digits;
 /// Chinese (950), Korean (949), Korean Johab (1361) and Simplified Chinese (936). Each table
 /// lists `(bytes, character)` sorted by bytes, the two hexadecimal bytes as written
 /// (`0x00XX` for a single byte), for every escape the reader turns into one character,
-/// as AutoCAD's reading gives them.
+/// as DXF readers give them.
 static TABLES: &[u8] = include_bytes!("mif_tables.bin");
 
 /// The value of a hexadecimal digit as the reader takes it, `None` when it refuses it.
@@ -64,7 +64,7 @@ fn multibyte(n: u16, bytes: u16) -> Option<u16> {
     None
 }
 
-/// The text with its `\U+` and `\M+` escapes read, as AutoCAD's DXF reader reads
+/// The text with its `\U+` and `\M+` escapes read, as DXF readers read
 /// them, unit by unit over the UTF-16 text:
 /// - `\U+` (or `\u+`) and four hexadecimal digits giving a nonzero value is that unit;
 /// - `\M+` (or `\m+`), a code-page digit `1`-`5` and four hexadecimal digits (two bytes;
