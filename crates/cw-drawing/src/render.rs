@@ -1320,11 +1320,27 @@ fn cut_spline(
     map: &crate::view::BreakMap,
 ) -> Option<Vec<ViewGeometry>> {
     let axis = usize::from(!map.horizontal);
-    let resolved = map
-        .windows
-        .iter()
-        .flat_map(|(a, b)| [*a, *b])
-        .all(|e| n.crossings_resolved(axis, e).1);
+    // every edge's crossings resolved on their own, and no two found at different places
+    // (on different edges) sharing one parameter
+    let mut resolved = true;
+    let mut found: Vec<(f64, usize, f64, f64)> = Vec::new();
+    for e in map.windows.iter().flat_map(|(a, b)| [*a, *b]) {
+        let (roots, ok) = n.crossings_located(axis, e);
+        resolved &= ok;
+        found.extend(roots);
+    }
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // one place: the same interval, or the end of one span and the start of the next
+    let same_place = |a: &(f64, usize, f64, f64), b: &(f64, usize, f64, f64)| {
+        (a.1 == b.1 && a.2 <= b.3 && b.2 <= a.3)
+            || (b.1 == a.1 + 1 && a.3 >= 1.0 && b.2 <= 0.0)
+            || (a.1 == b.1 + 1 && b.3 >= 1.0 && a.2 <= 0.0)
+    };
+    #[allow(clippy::float_cmp)]
+    let collided = found
+        .windows(2)
+        .any(|w| w[0].0 == w[1].0 && !same_place(&w[0], &w[1]));
+    resolved &= !collided;
     match (!resolved).then(|| n.normalized()).flatten() {
         Some(bezier) => cut_spline_in(g, &bezier, center, drawn, map),
         None => cut_spline_in(g, n, center, drawn, map),
@@ -2259,6 +2275,41 @@ mod tests {
             .map(|q| q.x)
             .fold(f64::INFINITY, f64::min);
         assert!(low >= 1.0 - 1e-6, "{low}");
+    }
+
+    #[test]
+    fn two_window_edges_whose_crossings_share_a_parameter_still_cut() {
+        // domain [m, m + 4 steps], m = 2^28: x = 100 s, so the edges x = 30 and x = 37 cross
+        // at s = 0.30 and 0.37, both of which the curve's parameter rounds onto m + 1 step.
+        // Each edge alone looks resolved; together they collide, and the curve is cut in its
+        // Bézier form.
+        let m = 2f64.powi(28);
+        let e = m + 4.0 * 2f64.powi(-24);
+        let n = crate::geometry2d::PlaneNurbs {
+            degree: 2,
+            knots: vec![m, m, m, e, e, e],
+            control_points: vec![
+                Point2::new(0.0, 0.0),
+                Point2::new(50.0, 50.0),
+                Point2::new(100.0, 0.0),
+            ],
+            weights: Vec::new(),
+            periodic: false,
+        };
+        let (a, b) = (n.crossings(0, 30.0), n.crossings(0, 37.0));
+        assert_eq!(a, b);
+        let map = crate::view::BreakMap {
+            windows: vec![(30.0, 37.0)],
+            gap: 6.0,
+            horizontal: true,
+        };
+        let pieces = apply_breaks(&carried(n, 256), &map);
+        assert_eq!(pieces.len(), 2, "{pieces:?}");
+        let inside = pieces
+            .iter()
+            .flat_map(|g| g.samples(20_000))
+            .any(|q| q.x > 30.0 + 1e-6 && q.x < 37.0 - 1e-6);
+        assert!(!inside);
     }
 
     #[test]
