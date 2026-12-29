@@ -12,6 +12,7 @@ use cw_math::eval::CurveEvaluator;
 use cw_math::{Point3, Vector3};
 
 use crate::error::{Result, TranslatorError};
+use crate::formats::dxf_nurbs::GLOBAL_KNOT_TOLERANCE;
 
 /// `GeometryCategory`: what a piece of flat-pattern or sketch geometry is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -1709,14 +1710,17 @@ fn curve_kind(
                 degree: nc.degree() as u32,
                 knots: nc.knots().to_vec(),
                 control_points: cps,
+                weighted_points: Vec::new(),
                 weights: if nc.is_rational() {
                     nc.weights().unwrap_or_default()
                 } else {
                     Vec::new()
                 },
+                knot_tolerance: GLOBAL_KNOT_TOLERANCE,
                 closed: nc.is_closed(),
                 periodic: nc.is_periodic(),
                 ends_match: false,
+                fit: None,
             }
         }
         Curve3D::Polyline(pl) => {
@@ -1739,10 +1743,13 @@ fn curve_kind(
                     degree: 1,
                     knots,
                     control_points: pts,
+                    weighted_points: Vec::new(),
                     weights: Vec::new(),
+                    knot_tolerance: GLOBAL_KNOT_TOLERANCE,
                     closed: false,
                     periodic: false,
                     ends_match: false,
+                    fit: None,
                 }
             }
         }
