@@ -25,19 +25,18 @@ use super::dxf_spline::{FitData, SplineGroups, closure, read_spline, spline_out}
 use super::view_styles::{ViewLine, ViewText, detail_view_style, section_view_style};
 use super::visual_styles::{PROPERTIES_2010, RECORDED_PROPERTIES};
 
-/// A real as the writer prints it: at most 16 decimal places, trailing zeros dropped but
-/// one kept after the point; non-finite values print as 0.
+/// The precision the reference's 2D export writes its files at: `dxfOut` with 16 places.
+const FILE_PRECISION: i32 = 16;
+
+/// A real as the writer prints it: the reference's real formatter at the file precision
+/// (see [`cw_drawing::dxf_real::format`]); non-finite values, which the database never
+/// holds, print as 0.
 #[must_use]
 pub fn real(v: f64) -> String {
     if !v.is_finite() {
         return "0.0".into();
     }
-    let v = if v == 0.0 { 0.0 } else { v };
-    let mut s = format!("{v:.16}");
-    while s.ends_with('0') && !s.ends_with(".0") {
-        s.pop();
-    }
-    if s == "-0.0" { "0.0".into() } else { s }
+    cw_drawing::dxf_real::format(v, FILE_PRECISION)
 }
 
 /// Text output with the pair layout and the handle counter.
@@ -52,7 +51,7 @@ impl Out {
         let value = value.to_string();
         let _ = write!(
             self.s,
-            "{code:>3}\n{}\n",
+            "{code:>3}\r\n{}\r\n",
             cw_drawing::dxf::escape_text(&value)
         );
     }
@@ -2673,16 +2672,30 @@ pub(crate) mod tests {
         db
     }
 
+    /// Reals at the reference's 2D export precision of 16 places, through its formatter:
+    /// the last four are values whose text the reference's own formatter was recorded
+    /// giving (fixed, then trailing zeros dropped; exponent form as it is).
     #[test]
     fn reals_print_with_sixteen_places() {
-        assert_eq!(real(0.0), "0.0");
-        assert_eq!(real(-0.0), "0.0");
-        assert_eq!(real(1.0), "1.0");
-        assert_eq!(real(0.1), "0.1");
-        assert_eq!(real(-2.5), "-2.5");
-        assert_eq!(real(1.0 / 3.0), "0.3333333333333333");
-        assert_eq!(real(1e-17), "0.0");
-        assert_eq!(real(123456.789), "123456.7890000000043074");
+        for (v, want) in [
+            (0.0, "0.0"),
+            (-0.0, "0.0"),
+            (1.0, "1.0"),
+            (0.1, "0.1"),
+            (-2.5, "-2.5"),
+            (1.0 / 3.0, "0.3333333333333333"),
+            (1e-17, "0.0"),
+            (123456.789, "123456.789"),
+            (f64::from_bits(0x4152_719b_76db_6db7), "4834925.857142857"),
+            (f64::from_bits(0xc0d1_e0ad_e353_f7cf), "-18306.717"),
+            (f64::from_bits(0x3ea9_52ac_5e39_0e9f), "0.0000007546825"),
+            (
+                f64::from_bits(0x4457_2a69_93c6_e9a5),
+                "1.709325000000000E+21",
+            ),
+        ] {
+            assert_eq!(real(v), want, "{:016x}", v.to_bits());
+        }
         assert_eq!(real(f64::NAN), "0.0");
     }
 
@@ -3301,8 +3314,8 @@ pub(crate) mod tests {
             &text,
         )
         .unwrap();
-        assert!(text.contains("$ACADVER\n  1\nAC1032\n"));
-        assert!(text.ends_with("  0\nEOF\n"));
+        assert!(text.contains("$ACADVER\r\n  1\r\nAC1032\r\n"));
+        assert!(text.ends_with("  0\r\nEOF\r\n"));
         let (back, report) = read_dxf(text.as_bytes()).unwrap();
         assert!(report.skipped.is_empty(), "{:?}", report.skipped);
         assert_eq!(back.insunits, 4);
@@ -3374,9 +3387,11 @@ pub(crate) mod tests {
             assert!(text.contains(needle), "{needle}");
         }
         // The patterned linetype and the entity's own style.
-        assert!(text.contains("HIDDEN2\n 70\n0\n  3\nHidden (.5x) __ __ __\n 72\n65\n 73\n2\n"));
-        assert!(text.contains("370\n35\n 48\n0.5\n"));
-        assert!(text.contains("$LTSCALE\n 40\n2.0\n"));
+        assert!(text.contains(
+            "HIDDEN2\r\n 70\r\n0\r\n  3\r\nHidden (.5x) __ __ __\r\n 72\r\n65\r\n 73\r\n2\r\n"
+        ));
+        assert!(text.contains("370\r\n35\r\n 48\r\n0.5\r\n"));
+        assert!(text.contains("$LTSCALE\r\n 40\r\n2.0\r\n"));
         let (back, _) = read_dxf(text.as_bytes()).unwrap();
         let line = &back.entities[0];
         assert_eq!(line.linetype.as_deref(), Some("HIDDEN2"));
@@ -3405,10 +3420,10 @@ pub(crate) mod tests {
         let text = write_dxf(&db, CadVersion::R2018);
         handles_resolve(&text);
         for needle in [
-            "$TILEMODE\n 70\n0\n",
-            "  2\n*Paper_Space0\n",
-            "  1\nSheet1\n",
-            "  1\nSheet2\n",
+            "$TILEMODE\r\n 70\r\n0\r\n",
+            "  2\r\n*Paper_Space0\r\n",
+            "  1\r\nSheet1\r\n",
+            "  1\r\nSheet2\r\n",
         ] {
             assert!(text.contains(needle), "{needle}");
         }
