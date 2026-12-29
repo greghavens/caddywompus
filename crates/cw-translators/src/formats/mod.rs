@@ -10,6 +10,7 @@ pub mod dwg;
 pub mod dwg_read;
 pub mod dxf;
 mod dxf_fit;
+pub(crate) mod dxf_groups;
 pub mod exchange;
 pub mod export2d;
 pub mod flat_pattern;
