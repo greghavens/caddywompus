@@ -408,16 +408,19 @@ impl DwgWriter for DrawingDwgWriter {
         let (db, pictures) = match options.format() {
             DWGFormats::Simplified => {
                 // The active sheet, as the layout export makes it: in model space.
-                let pic = drawing.render_sheet(drawing.active_sheet())?;
-                (sheet_database(&pic, units, line_type_scale), vec![pic])
+                let mut pics = vec![drawing.render_sheet(drawing.active_sheet())?];
+                cw_drawing::dxf::unique_image_names(&mut pics);
+                (sheet_database(&pics[0], units, line_type_scale), pics)
             }
             DWGFormats::AutoCad => {
                 // The whole drawing: every sheet a layout, opening on the active one.
                 let ids = drawing.sheet_ids();
-                let pics = ids
+                let mut pics = ids
                     .iter()
                     .map(|&s| drawing.render_sheet(s))
                     .collect::<DrawingResult<Vec<_>>>()?;
+                // a distinct image per file name across every sheet
+                cw_drawing::dxf::unique_image_names(&mut pics);
                 let active = ids
                     .iter()
                     .position(|&s| s == drawing.active_sheet())
@@ -560,6 +563,51 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn different_images_sharing_a_file_name_get_files_of_their_own() {
+        // two sheets place different pictures both named logo.png; a third repeats the first
+        let other = raster::encode_png(&raster::Raster {
+            width: 4,
+            height: 2,
+            rgba: vec![0; 32],
+        });
+        let mut pics = vec![picture(), picture(), picture()];
+        for l in &mut pics[1].layers {
+            for prim in &mut l.primitives {
+                if let Primitive::Image { data, .. } = prim {
+                    *data = std::sync::Arc::new(other.clone());
+                }
+            }
+        }
+        cw_drawing::dxf::unique_image_names(&mut pics);
+        let names: Vec<String> = pics
+            .iter()
+            .map(|pic| image_files(pic).into_iter().next().unwrap().0)
+            .collect();
+        assert_eq!(names, ["logo.png", "logo_1.png", "logo.png"]);
+        let db = drawing_database(&pics, 0, DxfUnits::Millimeters, 1.0);
+        let defs: Vec<&str> = db.images.iter().map(|d| d.file_name.as_str()).collect();
+        assert_eq!(defs, ["logo.png", "logo_1.png"]);
+        let used: Vec<usize> = db
+            .layouts
+            .iter()
+            .map(|l| {
+                l.entities
+                    .iter()
+                    .find_map(|e| match e.kind {
+                        CadKind::Image { definition, .. } => Some(definition),
+                        _ => None,
+                    })
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(used, [0, 1, 0]);
+        // naming again changes nothing: every export of the drawing writes the same files
+        let again = pics.clone();
+        cw_drawing::dxf::unique_image_names(&mut pics);
+        assert_eq!(pics, again);
     }
 
     #[test]
@@ -862,6 +910,70 @@ mod tests {
         std::fs::write(&path, b"earlier").unwrap();
         assert!(export(&d).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"earlier");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repeated_exports_keep_each_same_named_image_in_its_own_file() {
+        let dir = std::env::temp_dir().join(format!("cw-dwg-samename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for sub in ["a", "b", "out"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        let png = |v: u8| {
+            raster::encode_png(&raster::Raster {
+                width: 4,
+                height: 2,
+                rgba: vec![v; 32],
+            })
+        };
+        let (white, black) = (png(255), png(0));
+        std::fs::write(dir.join("a/logo.png"), &white).unwrap();
+        std::fs::write(dir.join("b/logo.png"), &black).unwrap();
+        let place = |d: &mut Drawing, s, file: &str| {
+            let mut input = d.create_image_insert_input();
+            input.set_image_file_path(Some(dir.join(file).to_str().unwrap()));
+            input.set_position(Some(Point2::new(50.0, 50.0))).unwrap();
+            assert!(d.insert_image(s, Some(&input)).unwrap());
+        };
+        // the AutoCAD DWG: one picture per sheet, exported again and again to one folder
+        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        let first = d.active_sheet();
+        place(&mut d, first, "a/logo.png");
+        let second = d.add_sheet(&SheetInput::default()).unwrap();
+        place(&mut d, second, "b/logo.png");
+        let path = dir.join("out/out.dwg");
+        let o = d.create_dwg_export_options(path.to_str()).unwrap();
+        for _ in 0..3 {
+            assert!(
+                d.execute_export_with(
+                    Some(&cw_drawing::export::DrawingExportOptions::Dwg(o.clone())),
+                    Some(&DrawingDwgWriter),
+                )
+                .unwrap()
+            );
+            assert_eq!(std::fs::read(dir.join("out/logo.png")).unwrap(), white);
+            assert_eq!(std::fs::read(dir.join("out/logo_1.png")).unwrap(), black);
+        }
+        // the DXF: both pictures on the one sheet it writes
+        let mut d = Drawing::new(DrawingStandardTypes::Iso, DrawingUnitTypes::Millimeter);
+        let s = d.active_sheet();
+        place(&mut d, s, "a/logo.png");
+        place(&mut d, s, "b/logo.png");
+        let dxf = dir.join("out/sheet.dxf");
+        let x = d.create_dxf_export_options(dxf.to_str()).unwrap();
+        for _ in 0..2 {
+            assert!(
+                d.execute_export(Some(&cw_drawing::export::DrawingExportOptions::Dxf(
+                    x.clone()
+                )))
+                .unwrap()
+            );
+            assert_eq!(std::fs::read(dir.join("out/logo.png")).unwrap(), white);
+            assert_eq!(std::fs::read(dir.join("out/logo_1.png")).unwrap(), black);
+            let text = std::fs::read_to_string(&dxf).unwrap();
+            assert!(text.contains("\nlogo.png\n") && text.contains("\nlogo_1.png\n"));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
