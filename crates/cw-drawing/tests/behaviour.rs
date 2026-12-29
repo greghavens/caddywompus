@@ -203,7 +203,9 @@ fn dxf_export_writes_the_active_sheet() {
     let o = d.create_dxf_export_options(path.to_str()).unwrap();
     d.execute_export(Some(&DrawingExportOptions::Dxf(o)))
         .unwrap();
-    let written = std::fs::read_to_string(&path).unwrap();
+    let written = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("\r\n", "\n");
     let pic = d.render_sheet(d.active_sheet()).unwrap();
     // The active (second, empty) sheet only: no view geometry from the first sheet.
     assert!(pic.layers.iter().all(|l| l.name != "Visible"));
@@ -217,7 +219,7 @@ fn dxf_export_writes_the_active_sheet() {
     let o = a.create_dxf_export_options(pa.to_str()).unwrap();
     a.execute_export(Some(&DrawingExportOptions::Dxf(o)))
         .unwrap();
-    let text = std::fs::read_to_string(&pa).unwrap();
+    let text = std::fs::read_to_string(&pa).unwrap().replace("\r\n", "\n");
     assert!(text.contains("$INSUNITS\n 70\n1\n"));
     assert!(text.contains("$LIMMAX\n 10\n17.0\n 20\n11.0\n"));
     let _ = &mut a;
