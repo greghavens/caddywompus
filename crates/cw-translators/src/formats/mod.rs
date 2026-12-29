@@ -15,6 +15,7 @@ pub(crate) mod dxf_nurbs;
 pub(crate) mod dxf_spline;
 pub mod exchange;
 pub mod export2d;
+pub(crate) mod export2d_closed_arc;
 pub(crate) mod export2d_curves;
 pub mod export2d_dxf;
 #[cfg(test)]
