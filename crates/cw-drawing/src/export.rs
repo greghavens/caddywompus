@@ -522,7 +522,7 @@ impl Drawing {
                 // of the same name.
                 let folder = o.filename.parent().unwrap_or_else(|| Path::new("."));
                 let mut pics = [self.render_sheet(self.active_sheet())?];
-                crate::dxf::unique_image_names(&mut pics, Some(folder));
+                crate::dxf::unique_image_names(&mut pics);
                 let [pic] = pics;
                 let units = self.export_units();
                 let text = crate::dxf::write_dxf(
