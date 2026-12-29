@@ -772,6 +772,43 @@ pub struct PlaneNurbs {
     /// that is not periodic has the ordinary layout, `knots = control points + degree + 1`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub periodic: bool,
+    /// What a spline entity keeps besides its curve, for a spline that is an entity of the
+    /// drawing itself (a sketch spline opened from a drawing file); `None` for a view's
+    /// spline edge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity: Option<Box<SplineEntityData>>,
+}
+
+/// What a drawing's spline entity keeps besides its curve, so that saving the drawing
+/// writes the spline as it was read.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SplineEntityData {
+    /// The fit data the curve keeps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit: Option<PlaneFit>,
+    /// Whether the control hull is shown.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub control_hull: bool,
+    /// The knot tolerance.
+    pub knot_tolerance: f64,
+}
+
+/// A spline's fit data in a plane.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PlaneFit {
+    /// The fit points.
+    #[serde(with = "crate::serde_util::vec_p2")]
+    pub points: Vec<Point2>,
+    /// The start tangent (zero when none).
+    #[serde(with = "crate::serde_util::v2")]
+    pub start_tangent: Vector2,
+    /// The end tangent (zero when none).
+    #[serde(with = "crate::serde_util::v2")]
+    pub end_tangent: Vector2,
+    /// The fit tolerance.
+    pub tolerance: f64,
+    /// The knot parameterization, as the file stores it.
+    pub parameterization: i32,
 }
 
 impl PlaneNurbs {
@@ -798,6 +835,7 @@ impl PlaneNurbs {
                 Vec::new()
             },
             periodic: curve.is_periodic(),
+            entity: None,
         }
     }
 
@@ -825,6 +863,7 @@ impl PlaneNurbs {
                 Vec::new()
             },
             periodic: true,
+            entity: None,
         }
     }
 
@@ -853,6 +892,7 @@ impl PlaneNurbs {
                 Vec::new()
             },
             periodic: false,
+            entity: self.entity.clone(),
         }))
     }
 
@@ -913,6 +953,7 @@ impl PlaneNurbs {
                 Vec::new()
             },
             periodic: false,
+            entity: None,
         };
         out.is_finite().then_some(out)
     }
@@ -954,6 +995,7 @@ impl PlaneNurbs {
             control_points,
             weights: if rational { weights } else { Vec::new() },
             periodic: false,
+            entity: None,
         })
     }
 
@@ -1023,8 +1065,26 @@ impl PlaneNurbs {
     /// translations that place and move views).
     #[must_use]
     pub fn mapped(&self, f: impl Fn(Point2) -> Point2) -> Self {
+        // the linear part of the map, for tangents, and its scale, for lengths
+        let o = f(Point2::ORIGIN);
+        let ex = f(Point2::new(1.0, 0.0)) - o;
+        let ey = f(Point2::new(0.0, 1.0)) - o;
+        let linear = |v: Vector2| ex * v.x + ey * v.y;
+        let scale = ex.length();
         Self {
             control_points: self.control_points.iter().map(|q| f(*q)).collect(),
+            entity: self.entity.as_ref().map(|e| {
+                Box::new(SplineEntityData {
+                    fit: e.fit.as_ref().map(|fit| PlaneFit {
+                        points: fit.points.iter().map(|q| f(*q)).collect(),
+                        start_tangent: linear(fit.start_tangent),
+                        end_tangent: linear(fit.end_tangent),
+                        tolerance: fit.tolerance * scale,
+                        parameterization: fit.parameterization,
+                    }),
+                    ..(**e).clone()
+                })
+            }),
             ..self.clone()
         }
     }
@@ -1496,6 +1556,7 @@ pub(crate) mod tests {
             ],
             weights: Vec::new(),
             periodic: false,
+            entity: None,
         }
     }
 
@@ -1518,6 +1579,7 @@ pub(crate) mod tests {
             ],
             weights: vec![1.0, w, 1.0, w, 1.0, w, 1.0, w, 1.0],
             periodic: false,
+            entity: None,
         }
     }
 
@@ -1540,6 +1602,7 @@ pub(crate) mod tests {
             ],
             weights: Vec::new(),
             periodic: false,
+            entity: None,
         };
         assert_eq!(square.closure(), (true, false));
     }
@@ -1601,6 +1664,7 @@ pub(crate) mod tests {
             control_points: points,
             weights: Vec::new(),
             periodic: false,
+            entity: None,
         };
         // one or two points always; three in a row; a point 1e-9 off the line is not
         assert!(with(vec![Point2::ORIGIN]).is_linear());
@@ -1800,6 +1864,7 @@ pub(crate) mod tests {
             ],
             weights: vec![1.0, 0.8, 1.2, 1.0, 0.9, 1.1, 1.0],
             periodic: false,
+            entity: None,
         };
         let c = n.curve().unwrap();
         let at = |c: &cw_geom::NurbsCurve2, t: f64| {
