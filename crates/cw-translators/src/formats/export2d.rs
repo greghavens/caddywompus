@@ -1722,6 +1722,7 @@ fn curve_kind(
                 periodic: nc.is_periodic(),
                 ends_match: false,
                 fit: None,
+                control_hull: false,
             }
         }
         Curve3D::Polyline(pl) => {
@@ -1752,6 +1753,7 @@ fn curve_kind(
                     periodic: false,
                     ends_match: false,
                     fit: None,
+                    control_hull: false,
                 }
             }
         }
