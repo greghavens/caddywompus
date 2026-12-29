@@ -66,6 +66,11 @@ pub enum ViewGeometry {
         /// The centre of an arc-like spline.
         #[serde(with = "crate::serde_util::opt_p2")]
         center: Option<Point2>,
+        /// The circle, arc or line a flattening export writes in place of the spline, for a
+        /// spline edge of an orthographic view that passes the circle-or-arc or the
+        /// straight-line test.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fit: Option<Box<ViewGeometry>>,
     },
     /// Connected straight segments.
     Polyline {
@@ -434,9 +439,14 @@ impl ViewGeometry {
                 start: *start,
                 end: *end,
             },
-            ViewGeometry::Spline { points, center } => ViewGeometry::Spline {
+            ViewGeometry::Spline {
+                points,
+                center,
+                fit,
+            } => ViewGeometry::Spline {
                 points: points.iter().map(|q| p.map(*q)).collect(),
                 center: center.map(|c| p.map(c)),
+                fit: fit.as_ref().map(|g| Box::new(g.placed(p))),
             },
             ViewGeometry::Polyline { points } => ViewGeometry::Polyline {
                 points: points.iter().map(|q| p.map(*q)).collect(),
@@ -488,9 +498,14 @@ impl ViewGeometry {
                 start: *start,
                 end: *end,
             },
-            ViewGeometry::Spline { points, center } => ViewGeometry::Spline {
+            ViewGeometry::Spline {
+                points,
+                center,
+                fit,
+            } => ViewGeometry::Spline {
                 points: points.iter().map(|q| f(*q)).collect(),
                 center: center.map(f),
+                fit: fit.as_ref().map(|g| Box::new(g.mapped_points(f))),
             },
             ViewGeometry::Polyline { points } => ViewGeometry::Polyline {
                 points: points.iter().map(|q| f(*q)).collect(),
@@ -528,8 +543,14 @@ impl ViewGeometry {
                     && start.is_finite()
                     && end.is_finite()
             }
-            ViewGeometry::Spline { points, center } => {
-                points.iter().all(p) && center.as_ref().is_none_or(p)
+            ViewGeometry::Spline {
+                points,
+                center,
+                fit,
+            } => {
+                points.iter().all(p)
+                    && center.as_ref().is_none_or(p)
+                    && fit.as_ref().is_none_or(|g| g.is_finite())
             }
             ViewGeometry::Polyline { points } => points.iter().all(p),
         }
@@ -712,6 +733,7 @@ pub fn fit_chain(points: &[Point2], tol: f64) -> Option<ViewGeometry> {
     Some(ViewGeometry::Spline {
         points: points.to_vec(),
         center: None,
+        fit: None,
     })
 }
 
