@@ -209,17 +209,16 @@ pub fn dictionary_key_order(a: &str, b: &str) -> std::cmp::Ordering {
 /// `towlower` does, only when it is an upper-case letter as a UTF-16 unit (U+00C0–U+00D6 and
 /// U+00D8–U+00DE); it is then taken as that byte of the code page and lower-cased by the code
 /// page's own table (so its result is a byte of the code page too), and any other unit in
-/// this range stays as it is. A higher unit takes its lower case when that is a single
-/// character, and otherwise stays as it is (so U+0130 stays U+0130).
+/// this range stays as it is. A higher unit takes the runtime's own lower case (see
+/// [`wide_lower`]), which leaves some letters Unicode lower-cases (U+0130, U+212A) as they
+/// are.
 #[must_use]
 pub fn dictionary_key_order_in(code_page: u16, a: &str, b: &str) -> std::cmp::Ordering {
     let low = |u: u16| -> u32 {
         match u {
             0x41..=0x5a => u32::from(u) + 0x20,
             0xc0..=0xd6 | 0xd8..=0xde => u32::from(code_page_lower(code_page, u as u8)),
-            0x100.. => char::from_u32(u32::from(u))
-                .and_then(simple_lower)
-                .map_or(u32::from(u), u32::from),
+            0x100.. => u32::from(wide_lower(u)),
             _ => u32::from(u),
         }
     };
@@ -237,15 +236,15 @@ pub fn dictionary_key_order_in(code_page: u16, a: &str, b: &str) -> std::cmp::Or
     }
 }
 
-/// The lower case of `c` as Windows' `LCMapStringW` gives it with `LCMAP_LOWERCASE` alone
-/// (the C runtime's `towlower` passes no `LCMAP_LINGUISTIC_CASING`): Unicode's lower case
-/// when it is a single character, and `c` unchanged otherwise. The one character whose lower
-/// case is longer, U+0130 (`İ`), stays U+0130: Windows maps it to `i` only with linguistic
-/// casing.
-fn simple_lower(c: char) -> Option<char> {
-    let mut l = c.to_lowercase();
-    let first = l.next()?;
-    l.next().is_none().then_some(first)
+/// The lower case of UTF-16 unit `u` (U+0100 or above) as the runtime's `towlower` gives it:
+/// `LCMapStringW` with `LCMAP_LOWERCASE` alone, from the table the reference's runtime
+/// holds (see [`crate::wide_lower`]); a unit it does not list (U+0130, U+212A and every
+/// surrogate among them) keeps its case.
+fn wide_lower(u: u16) -> u16 {
+    use crate::wide_lower::WIDE_LOWER;
+    WIDE_LOWER
+        .binary_search_by_key(&u, |&(k, _)| k)
+        .map_or(u, |i| WIDE_LOWER[i].1)
 }
 
 /// The lower case of byte `b` (0x80 to 0xFF) of Windows code page `code_page`, as the C
@@ -291,7 +290,8 @@ fn code_page_lower(code_page: u16, b: u8) -> u8 {
     }
 }
 
-/// The Windows default ANSI code page of the process's locale (`LC_ALL`, `LC_CTYPE`, `LANG`),
+/// The Windows default ANSI code page of the process's locale (`LC_ALL`, `LC_CTYPE`, `LANG`,
+/// with a `locale.alias` alias expanded as the C library does),
 /// as Windows gives a system locale of that language and region; 1252 for the C locale or
 /// a locale it does not name.
 #[must_use]
@@ -303,8 +303,27 @@ pub fn system_code_page() -> u16 {
             .filter_map(|k| std::env::var(k).ok())
             .find(|v| !v.is_empty())
             .unwrap_or_default();
-        code_page_of(&tag)
+        let aliases = std::fs::read_to_string("/usr/share/locale/locale.alias").unwrap_or_default();
+        code_page_of(&expand_locale_alias(&tag, &aliases))
     })
+}
+
+/// `tag` with a locale alias expanded, as the GNU C library does before it looks a locale
+/// up: the value of the first line of `aliases` (the `locale.alias` file: an alias and its
+/// value per line, `#` starting a comment) whose alias equals `tag` without regard to ASCII
+/// case; `tag` itself when none does.
+#[must_use]
+pub fn expand_locale_alias(tag: &str, aliases: &str) -> String {
+    aliases
+        .lines()
+        .map(str::trim_start)
+        .filter(|l| !l.starts_with('#'))
+        .find_map(|l| {
+            let mut f = l.split_ascii_whitespace();
+            let (alias, value) = (f.next()?, f.next()?);
+            alias.eq_ignore_ascii_case(tag).then(|| value.to_owned())
+        })
+        .unwrap_or_else(|| tag.to_owned())
 }
 
 /// The Windows default ANSI code page of a locale tag such as `ja_JP.UTF-8`,
@@ -490,6 +509,30 @@ pub(crate) mod tests {
         assert_eq!(super::code_page_of("uz_UZ.UTF-8"), 1254);
         assert_eq!(super::code_page_of("uz_UZ.UTF-8@cyrillic"), 1251);
         assert_eq!(super::code_page_of("az_AZ.UTF-8"), 1254);
+        // the C library's aliases: `japanese` is ja_JP.eucJP, so 932, where À has no case
+        let aliases = "# comment\njapanese\tja_JP.eucJP\nJAPANESE x_Y\n";
+        assert_eq!(
+            super::expand_locale_alias("Japanese", aliases),
+            "ja_JP.eucJP"
+        );
+        assert_eq!(
+            super::expand_locale_alias("fr_FR.UTF-8", aliases),
+            "fr_FR.UTF-8"
+        );
+        assert_eq!(
+            super::code_page_of(&super::expand_locale_alias("japanese", aliases)),
+            932
+        );
+        // above 0xFF the runtime's own table: the Kelvin sign keeps its case and so follows z,
+        // while U+1E9E (capital sharp s) too stays as it is
+        assert_eq!(
+            super::dictionary_key_order_in(1252, "\u{212a}-Detail", "z-Detail"),
+            Greater
+        );
+        assert_eq!(super::wide_lower(0x212a), 0x212a);
+        assert_eq!(super::wide_lower(0x1e9e), 0x1e9e);
+        assert_eq!(super::wide_lower(0x0410), 0x0430);
+        assert_eq!(super::wide_lower(0xd800), 0xd800);
         assert_eq!(
             super::dictionary_key_order_in(1251, "\u{dd}-Detail", "\u{df}-Detail"),
             Greater
