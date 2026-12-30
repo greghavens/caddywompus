@@ -407,7 +407,7 @@ impl VectorFont {
 }
 
 /// The angle of `(dx, dy)` in `[0, 2π)`.
-fn angle(dx: f64, dy: f64) -> f64 {
+pub(crate) fn angle(dx: f64, dy: f64) -> f64 {
     use std::f64::consts::{PI, TAU};
     if dx == 0.0 {
         return if dy > 0.0 {
@@ -519,10 +519,7 @@ pub fn display(s: &[u16]) -> (Vec<u16>, bool) {
                 let mut t = over;
                 if !over && i + 1 < s.len() {
                     let n = s[i + 1];
-                    if !b" !\"')]}"
-                        .iter()
-                        .any(|&b| u16::from(b) == n)
-                    {
+                    if !b" !\"')]}".iter().any(|&b| u16::from(b) == n) {
                         t = true;
                     }
                 }
