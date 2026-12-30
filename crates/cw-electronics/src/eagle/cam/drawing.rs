@@ -5,7 +5,7 @@
 //! value joined by a line feed; groups are joined by line feeds, with none after
 //! the last. Areas are closed `POLYLINE`s and drills are `CIRCLE`s.
 use super::board_dxf::{
-    Drill, Pt, dimension_loops, drill_sources, drilled_holes, pads_copper, per_signal_copper,
+    Drill, Pt, dimension_shape, drill_sources, drilled_holes, pads_copper, per_signal_copper,
 };
 use super::*;
 use crate::eagle::xml::XmlDocument;
@@ -178,9 +178,10 @@ pub(super) fn render_at(
     out.group(0, "SECTION");
     out.group(2, "ENTITIES");
     // The board shape: one outline and the loops inside it, or nothing at all.
-    let (loops, circles) = dimension_loops(doc);
+    let (loops, circles, cycles) = dimension_shape(doc);
+    let offered: Vec<Vec<Pt>> = cycles.into_iter().chain(circles.iter().cloned()).collect();
     let loops: Vec<Vec<Pt>> = loops.into_iter().chain(circles).collect();
-    if let Some((outline, mut holes)) = board_shape(&loops) {
+    if let Some((outline, mut holes)) = board_shape(&loops, &offered) {
         holes.extend(drilled_holes(doc));
         out.polyline("outline", outline.iter().copied());
         for p in &holes {
@@ -322,8 +323,9 @@ fn bounds(p: &[Pt]) -> (i64, i64, i64, i64) {
 /// Loops that cross themselves are left out. The shape exists only when exactly one
 /// loop does not start inside another; the outline is then the loop whose box encloses each
 /// earlier pick's box, and the holes are the other loops inside it, in loop order.
-fn board_shape(loops: &[Vec<Pt>]) -> Option<(Vec<Pt>, Vec<Vec<Pt>>)> {
+fn board_shape(loops: &[Vec<Pt>], offered: &[Vec<Pt>]) -> Option<(Vec<Pt>, Vec<Vec<Pt>>)> {
     let loops: Vec<&Vec<Pt>> = loops.iter().filter(|l| !crosses_itself(l)).collect();
+    let by_len: Vec<&Vec<Pt>> = offered.iter().filter(|l| !crosses_itself(l)).collect();
     let tops = loops
         .iter()
         .enumerate()
@@ -338,7 +340,7 @@ fn board_shape(loops: &[Vec<Pt>]) -> Option<(Vec<Pt>, Vec<Vec<Pt>>)> {
         return None;
     }
     let mut pick: Option<&Vec<Pt>> = None;
-    for l in &loops {
+    for l in &by_len {
         pick = match pick {
             None => Some(l),
             Some(c) => {
@@ -354,7 +356,7 @@ fn board_shape(loops: &[Vec<Pt>]) -> Option<(Vec<Pt>, Vec<Vec<Pt>>)> {
     let outline = pick?;
     let holes = loops
         .iter()
-        .filter(|l| !std::ptr::eq(**l, outline) && contains(outline, l))
+        .filter(|l| **l != outline && contains(outline, l))
         .map(|l| (*l).clone())
         .collect();
     Some((outline.clone(), holes))
@@ -442,6 +444,6 @@ mod tests {
                 other => panic!("unexpected record {other}"),
             }
         }
-        assert_eq!((boards, drawings), (90, 156));
+        assert_eq!((boards, drawings), (113, 202));
     }
 }
