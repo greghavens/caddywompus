@@ -28,6 +28,8 @@ pub(crate) mod discontinuity;
 pub mod ellipse_fit;
 /// The foot of the perpendicular on an ellipse.
 pub(crate) mod ellipse_perp;
+/// The spline import's cubic fit of a degree-1 spline.
+pub mod fit_polyline;
 /// The repair of a spline at its knots: cuts at corners, cusps and vanishing tangents.
 pub mod fix_at_knots;
 pub mod fix_non_g1;
