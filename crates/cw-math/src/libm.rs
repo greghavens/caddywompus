@@ -87,6 +87,14 @@ pub fn sin(x: f64) -> f64 {
     ::libm::sin(x)
 }
 
+/// Arc tangent in `[−π/2, π/2]` with fdlibm's rounding (the musl port in the `libm` crate),
+/// which reproduces the reference platform's C runtime bit for bit.
+#[inline]
+#[must_use]
+pub fn atan(x: f64) -> f64 {
+    ::libm::atan(x)
+}
+
 /// The angle of `(x, y)` in `[−π, π]` with fdlibm's rounding (the musl port in the `libm`
 /// crate), which reproduces the reference platform's C runtime bit for bit.
 #[inline]
@@ -105,7 +113,7 @@ pub fn pow(x: f64, y: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::acos;
+    use super::{acos, atan};
 
     #[test]
     fn acos_ends_and_middle() {
@@ -149,6 +157,65 @@ mod tests {
 
     /// `pow` against the reference platform's C runtime, recorded on random and special
     /// inputs (base, exponent, result as bit patterns).
+    /// `atan` gives the reference runtime's results to the bit, on inputs drawn from the
+    /// 2,000,012 recorded.
+    #[test]
+    fn atan_matches_the_recorded_runtime() {
+        let cases: [(u64, u64); 48] = [
+            (0xc01f3174775bdbee, 0xbff71796f6dea0f6),
+            (0xc01c604c429bc282, 0xbff6e46008b625f4),
+            (0x401db4c71a073670, 0x3ff6fdbe70bfb254),
+            (0x401daf32c8c7e9b4, 0x3ff6fd589f8fc34f),
+            (0xc014094f6f2cd674, 0xbff5fae11ff0a297),
+            (0x3fd8e75774070580, 0x3fd7bff8a800dee5),
+            (0xbff9d68e703d6580, 0xbff042f7b9fe74cc),
+            (0x401ef5100699b360, 0x3ff713a701a6c131),
+            (0x40165c9e13125f38, 0x3ff64cf897cad364),
+            (0x40231ceabb93d500, 0x3ff776ed19dfb1ae),
+            (0xc004e82db5b72322, 0xbff3491005bc7f43),
+            (0xc01e7ead025cdc5a, 0xbff70bc29e5c0346),
+            (0xbfdd6a089269ba80, 0xbfdb9252d5ad326c),
+            (0xc011278d92721226, 0xbff577a9c498968d),
+            (0xc02161bc810cfbe1, 0xbff74cbf4cde1875),
+            (0xc0139dfdb571548c, 0xbff5ea16acedb45f),
+            (0xc014e7c40c94628c, 0xbff61b9e27da2ee2),
+            (0x4013a8ace0306c8c, 0x3ff5ebca80bc986a),
+            (0xc02389d41181e324, 0xbff78028f22df12e),
+            (0x401e29c2580f70a4, 0x3ff705f3ed8d6309),
+            (0x40bddc649363e760, 0x3ff9217228ed263e),
+            (0xbfa68d566b1cf860, 0xbfa6899bb39d0af7),
+            (0x9270cecc90e655c2, 0x9270cecc90e655c2),
+            (0x0f35918194738689, 0x0f35918194738689),
+            (0x03048603820c36fd, 0x03048603820c36fd),
+            (0xf8ea91fecd049e1f, 0xbff921fb54442d18),
+            (0xcf41595cbcd01a66, 0xbff921fb54442d18),
+            (0x17b5ea41571ec56f, 0x17b5ea41571ec56f),
+            (0x0fe8b3989737303b, 0x0fe8b3989737303b),
+            (0x1ba047746bd3daa3, 0x1ba047746bd3daa3),
+            (0x2db1c72462eef49b, 0x2db1c72462eef49b),
+            (0x96d2c8dd6ad984cc, 0x96d2c8dd6ad984cc),
+            (0xf45435eff03ff573, 0xbff921fb54442d18),
+            (0xbf11323abbbfa659, 0xbf11323abb55b5e6),
+            (0x3ff001bf104dfb6b, 0x3fe923ba4c2d3c35),
+            (0x3ff0020d6a3e10e2, 0x3fe924089cd0c764),
+            (0xbfeff8018e839068, 0xbfe91dfb9bad1c74),
+            (0x3ff00254b877b677, 0x3fe9244fe146a458),
+            (0x3feff91c972cb3f8, 0x3fe91e8940edddf8),
+            (0x3feff96036f687cf, 0x3fe91eab17f71337),
+            (0xbff00387d5b96dfa, 0xbfe92582c64c452c),
+            (0x6cb6d6e79c1251fc, 0x3ff921fb54442d18),
+            (0xcd14302bcb78f2e5, 0xbff921fb54442d18),
+            (0x3ff051b835ea317c, 0x3fe972e43cb96921),
+            (0xbfe0cd1bb61bbaf5, 0xbfdef14769949b74),
+            (0x3fec13ac2a5e732d, 0x3fe70bc8b87b4799),
+            (0x3feecfab7cd0dd96, 0x3fe886f48c363c9e),
+            (0x3fe2c8bc3a16d8d4, 0x3fe0fc6277ec6175),
+        ];
+        for (x, want) in cases {
+            assert_eq!(atan(f64::from_bits(x)).to_bits(), want, "{x:016x}");
+        }
+    }
+
     #[test]
     fn pow_matches_the_recorded_runtime() {
         let cases: [(u64, u64, u64); 88] = [
