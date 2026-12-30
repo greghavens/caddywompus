@@ -275,5 +275,5 @@ fn recorded_documents_give_the_recorded_files() {
         );
         files += 1;
     }
-    assert_eq!(files, 671);
+    assert_eq!(files, 816);
 }
