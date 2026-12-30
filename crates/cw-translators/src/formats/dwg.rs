@@ -721,10 +721,12 @@ impl BitWriter {
         self.bits(0, 3);
     }
 
+    /// A bit double: one for exactly 1.0, zero for either zero (the sign bit is not
+    /// looked at, so -0.0 is written as zero), otherwise the raw double.
     fn bd(&mut self, v: f64) {
         if v.to_bits() == 1.0f64.to_bits() {
             self.bb(1);
-        } else if v.to_bits() == 0 {
+        } else if v.to_bits() & !(1u64 << 63) == 0 {
             self.bb(2);
         } else {
             self.bb(0);
@@ -5630,6 +5632,25 @@ mod tests {
         );
         assert!(super::check_layout_names(["Model", "Detail", "DETAIL"].into_iter()).is_err());
         assert!(super::check_layout_names(["Model", "model"].into_iter()).is_err());
+    }
+
+    #[test]
+    fn a_negative_zero_bit_double_is_written_as_zero() {
+        // the zero test ignores the sign bit, so -0.0 reads back as 0.0
+        for v in [0.0, -0.0] {
+            let mut w = super::BitWriter {
+                buf: Vec::new(),
+                len: 0,
+            };
+            w.bd(v);
+            assert_eq!((w.len, w.get(0), w.get(1)), (2, true, false));
+        }
+        let mut w = super::BitWriter {
+            buf: Vec::new(),
+            len: 0,
+        };
+        w.bd(-1.0);
+        assert_eq!(w.len, 66);
     }
     use super::*;
     use crate::formats::cad::{CadLayer, DRAWING_CLASSES, LwVertex, drawing_sample};
