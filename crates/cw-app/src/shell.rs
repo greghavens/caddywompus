@@ -403,6 +403,8 @@ pub struct Shell {
     pub(crate) body_dialog: Option<crate::body_cmds::BodyDialog>,
     pub(crate) plastic_dialog: Option<crate::plastics::PlasticDialog>,
     pub(crate) sheet_dialog: Option<crate::sheet_metal::Flange>,
+    /// The open Export Flat Pattern dialog.
+    pub(crate) flat_export: Option<crate::sheet_metal::FlatExport>,
     pub(crate) flat_view: Option<crate::sheet_metal::FlatView>,
     pub(crate) stock_preview: Option<crate::manufacturing::Preview>,
     pub(crate) machining_input: Option<crate::manufacturing::Dialog>,
@@ -573,6 +575,7 @@ impl Shell {
             body_dialog: None,
             flat_view: None,
             sheet_dialog: None,
+            flat_export: None,
             plastic_dialog: None,
             stock_preview: None,
             machining_input: None,
@@ -1112,6 +1115,7 @@ impl Shell {
         self.sketch_edit_window(&ctx, canvas);
         self.body_dialog_window(&ctx, canvas);
         self.sheet_dialog_window(&ctx, canvas);
+        self.flat_export_window(&ctx, canvas);
         self.plastic_window(&ctx, canvas);
         self.form_dialog_window(&ctx, canvas);
         self.machining_window(&ctx);
