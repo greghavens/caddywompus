@@ -2512,6 +2512,8 @@ impl Design {
                 source: body.source(),
                 ordinal: body.ordinal(),
                 anchor: stationary,
+                centre_lines_hidden: false,
+                extent_lines_hidden: false,
             };
             self.commit(
                 "create flat pattern",
@@ -2519,6 +2521,53 @@ impl Design {
                 vec![Op::Asset(AssetOp::FlatPattern(row.component, Some(stored)))],
             )?;
             Ok(pattern)
+        })
+    }
+
+    /// The light bulb of one bend-line body of the component's flat pattern (`extent`
+    /// picks the extent lines, else the centre lines); `None` without a flat pattern.
+    ///
+    /// # Errors
+    /// Stale component.
+    pub fn flat_pattern_lines_light_bulb(
+        &self,
+        component: ComponentKey,
+        extent: bool,
+    ) -> DesignResult<Option<bool>> {
+        api(|| {
+            let owner = self.component_index(component)?;
+            Ok(self
+                .state
+                .bulb(crate::journal::BulbTarget::FlatPatternLines(owner, extent)))
+        })
+    }
+
+    /// Sets the light bulb of one bend-line body of the component's flat pattern: one
+    /// undo step for a real change, nothing for the current value.
+    ///
+    /// # Errors
+    /// Stale component, or a component without a flat pattern.
+    pub fn set_flat_pattern_lines_light_bulb(
+        &mut self,
+        component: ComponentKey,
+        extent: bool,
+        on: bool,
+    ) -> DesignResult<bool> {
+        api(|| {
+            let owner = self.component_index(component)?;
+            let target = crate::journal::BulbTarget::FlatPatternLines(owner, extent);
+            match self.state.bulb(target) {
+                None => Err(bad("the component has no flat pattern")),
+                Some(current) if current == on => Ok(true),
+                Some(_) => {
+                    self.commit(
+                        "change visibility",
+                        true,
+                        vec![Op::SetLightBulbs(vec![(target, on)])],
+                    )?;
+                    Ok(true)
+                }
+            }
         })
     }
 
@@ -3038,8 +3087,23 @@ mod tests {
             .volume(1e-6)
             .unwrap();
         assert!(area < initial - 0.01);
+        // The bend-line bodies' light bulbs start on; hiding the extent lines is kept by
+        // the saved pattern.
+        assert_eq!(d.flat_pattern_lines_light_bulb(comp, false)?, Some(true));
+        assert_eq!(d.flat_pattern_lines_light_bulb(comp, true)?, Some(true));
+        assert!(d.set_flat_pattern_lines_light_bulb(comp, true, false)?);
+        assert_eq!(d.flat_pattern_lines_light_bulb(comp, true)?, Some(false));
+        assert_eq!(d.flat_pattern_lines_light_bulb(comp, false)?, Some(true));
         let mut reopened = import_f3d_bytes(&export_f3d_bytes(&d)?)?;
         let comp = reopened.active_component();
+        assert_eq!(
+            reopened.flat_pattern_lines_light_bulb(comp, true)?,
+            Some(false)
+        );
+        assert_eq!(
+            reopened.flat_pattern_lines_light_bulb(comp, false)?,
+            Some(true)
+        );
         assert_eq!(reopened.flat_pattern_selection(comp)?.unwrap().0, 1);
         assert_eq!(
             reopened
@@ -3051,6 +3115,12 @@ mod tests {
             area
         );
         assert!(reopened.delete_flat_pattern(comp)?);
+        assert_eq!(reopened.flat_pattern_lines_light_bulb(comp, true)?, None);
+        assert!(
+            reopened
+                .set_flat_pattern_lines_light_bulb(comp, true, true)
+                .is_err()
+        );
         assert!(!reopened.delete_flat_pattern(comp)?);
         assert!(reopened.component_flat_pattern(comp)?.is_none());
         assert_eq!(reopened.solid_bodies().len(), 2);
