@@ -188,7 +188,7 @@ pub(crate) fn angle_between_coedges(c1: &CoedgeGeom, c2: &CoedgeGeom) -> Option<
     if x == 0.0 && y == 0.0 {
         return Some(out);
     }
-    let mut angle = y.atan2(x);
+    let mut angle = cw_math::libm::atan2(y, x);
     out.angle = Some(angle);
     let pi = std::f64::consts::PI;
     if !(FOLD_TOL > (angle + pi).abs() || FOLD_TOL > (angle - pi).abs()) {
