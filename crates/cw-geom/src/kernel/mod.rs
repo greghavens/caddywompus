@@ -24,6 +24,8 @@ pub mod curve_length;
 pub mod cvec;
 #[allow(dead_code)]
 pub(crate) mod discontinuity;
+/// The ellipse through five points, and kernel transforms.
+pub mod ellipse_fit;
 /// The foot of the perpendicular on an ellipse.
 pub(crate) mod ellipse_perp;
 #[allow(dead_code)]
@@ -34,6 +36,8 @@ pub mod fval;
 pub(crate) mod hull;
 #[allow(dead_code)]
 pub mod interval;
+/// The removal of knots a spline does not need.
+pub mod knot_removal;
 #[allow(dead_code)]
 pub(crate) mod nmin;
 pub mod par_curve;
