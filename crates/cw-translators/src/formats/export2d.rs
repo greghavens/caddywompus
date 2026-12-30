@@ -1829,25 +1829,184 @@ fn curve_kind(
             ));
         }
         Curve3D::Nurbs(nc) => {
-            let cps: Vec<Point3> = nc.control_points().iter().map(|p| sp(*p)).collect();
+            use super::export2d_simplify::{Simplified, legal_curve_data, simplify, spline_ends};
+            // A spline the modeler refuses to build never becomes an edge, so nothing is
+            // written for it.
+            let weights = nc.weights();
+            if !legal_curve_data(
+                nc.degree(),
+                nc.control_point_count(),
+                nc.knots(),
+                weights.as_deref(),
+            ) {
+                return Ok(None);
+            }
+            // The modeler takes out every knot it can remove without moving the curve by
+            // more than 1e-11 before it looks at the curve again.
+            let reduced = super::export2d_simplify::without_extra_knots(nc);
+            let nc = &reduced;
+            let weights = nc.weights();
+            if let (Some(simple), Some((ps, pe))) = (simplify(nc), spline_ends(nc)) {
+                return Ok(Some(match simple {
+                    Simplified::Line {
+                        root,
+                        direction,
+                        far,
+                        closed,
+                        ..
+                    } => {
+                        // A closed spline's one vertex sits at its start, so the line is
+                        // written out to the far point the straight was made to.
+                        let pe = if closed { far } else { pe };
+                        let (start, end) = fx::simplified_line(root, direction, ps, pe, scale);
+                        CadKind::Line { start, end }
+                    }
+                    Simplified::Conic {
+                        centre,
+                        normal,
+                        major,
+                        ratio: 1.0,
+                        start,
+                        end,
+                        closed,
+                    } => {
+                        let kept = fx::stored_normal(if closed {
+                            fx::closed_circle_normal(normal, major)
+                        } else {
+                            normal
+                        });
+                        let (q, n) = fx::transformed_circle(centre, kept, scale);
+                        let center = Point3::new(q[0], q[1], q[2]);
+                        let normal_v = Vector3::new(n[0], n[1], n[2]);
+                        match fx::simplified_circle(
+                            centre,
+                            normal,
+                            major,
+                            start,
+                            end,
+                            ps,
+                            pe,
+                            closed,
+                            scale,
+                            (kept, n),
+                        ) {
+                            WrittenArc::Circle { radius, .. } => CadKind::Circle {
+                                center,
+                                radius,
+                                normal: normal_v,
+                            },
+                            WrittenArc::Arc {
+                                radius, start, end, ..
+                            } => CadKind::Arc {
+                                center,
+                                radius,
+                                start_angle: start,
+                                end_angle: end,
+                                normal: normal_v,
+                            },
+                            WrittenArc::Dropped => return Ok(None),
+                        }
+                    }
+                    Simplified::Conic {
+                        centre,
+                        normal,
+                        major,
+                        ratio,
+                        start,
+                        end,
+                        closed,
+                    } => {
+                        let w = fx::simplified_ellipse(
+                            centre, normal, major, ratio, start, end, closed, scale,
+                        );
+                        CadKind::Ellipse {
+                            center: w.center,
+                            major_axis: w.major_axis,
+                            normal: w.normal,
+                            ratio: w.ratio,
+                            start: w.start,
+                            end: w.end,
+                        }
+                    }
+                }));
+            }
+            // The modeler hands the edge's curve back split at the ends of its range, at
+            // the points it evaluates there: a clamped end's control point becomes that
+            // point. The drawing keeps a rational control point multiplied by its weight,
+            // and scales it to the output unit as the point divided by the weight, scaled,
+            // and multiplied by the weight again.
+            let mut pts = nc.control_points();
+            let (deg, knots) = (nc.degree(), nc.knots());
+            if let (Some((a, b)), true) = (spline_ends(nc), 2 <= pts.len() && deg < knots.len()) {
+                let last = pts.len() - 1;
+                if knots[..=deg].iter().all(|&k| k == knots[0]) {
+                    pts[0] = Point3::new(a[0], a[1], a[2]);
+                }
+                if knots[knots.len() - 1 - deg..]
+                    .iter()
+                    .all(|&k| k == knots[knots.len() - 1])
+                {
+                    pts[last] = Point3::new(b[0], b[1], b[2]);
+                }
+            }
+            let mut cps: Vec<Point3> = pts.iter().map(|p| sp(*p)).collect();
             if cps.len() < 2 || !cps.iter().all(|p| finite(*p)) {
                 return Err(dropped);
             }
+            let ws = if nc.is_rational() {
+                weights.clone().unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let weighted_points = if ws.len() == pts.len() {
+                pts.iter()
+                    .zip(&ws)
+                    .map(|(p, &w)| {
+                        let q = Point3::new(p.x * w, p.y * w, p.z * w);
+                        match scale {
+                            None => q,
+                            Some(_) => {
+                                let c = sp(Point3::new(q.x / w, q.y / w, q.z / w));
+                                Point3::new(c.x * w, c.y * w, c.z * w)
+                            }
+                        }
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            // A rational control point is read back from the drawing as its weighted
+            // point divided by its weight.
+            if weighted_points.len() == cps.len() {
+                for ((c, q), &w) in cps.iter_mut().zip(&weighted_points).zip(&ws) {
+                    *c = Point3::new(q.x / w, q.y / w, q.z / w);
+                }
+            }
+            let rational = nc.is_rational() && nc.weights().is_some();
+            // The drawing spline reports its closure from its own curve: closed when its
+            // ends meet, and its ends matching when their first derivatives agree too.
+            let (closed, ends_match) =
+                cw_geom::spline_out::written_closure(&super::dxf::spline_curve(
+                    nc.degree() as u32,
+                    nc.knots(),
+                    &cps,
+                    &weighted_points,
+                    &ws,
+                    rational,
+                    GLOBAL_KNOT_TOLERANCE,
+                    nc.is_periodic(),
+                ));
             CadKind::Spline {
                 degree: nc.degree() as u32,
                 knots: nc.knots().to_vec(),
                 control_points: cps,
-                weighted_points: Vec::new(),
-                weights: if nc.is_rational() {
-                    nc.weights().unwrap_or_default()
-                } else {
-                    Vec::new()
-                },
-                rational: nc.is_rational() && nc.weights().is_some(),
+                weighted_points,
+                weights: ws,
+                rational,
                 knot_tolerance: GLOBAL_KNOT_TOLERANCE,
-                closed: nc.is_closed(),
+                closed,
                 periodic: nc.is_periodic(),
-                ends_match: false,
+                ends_match,
                 fit: None,
                 control_hull: false,
             }
