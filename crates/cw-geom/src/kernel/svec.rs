@@ -389,8 +389,8 @@ impl<'b, 'a> Svec<'b, 'a> {
         if rev {
             w = [-w[0], -w[1], -w[2]];
         }
-        let (mut su, mut cu) = (uv[0].sin(), uv[0].cos());
-        let (sv, cv) = (uv[1].sin(), uv[1].cos());
+        let (mut su, mut cu) = (cw_math::libm::sin(uv[0]), cw_math::libm::cos(uv[0]));
+        let (sv, cv) = (cw_math::libm::sin(uv[1]), cw_math::libm::cos(uv[1]));
         if radius < 0.0 {
             su = -su;
             cu = -cu;
@@ -443,7 +443,7 @@ impl<'b, 'a> Svec<'b, 'a> {
         scale0: f64,
         rev: bool,
     ) -> i32 {
-        let (sv, cv) = (uv[1].sin(), uv[1].cos());
+        let (sv, cv) = (cw_math::libm::sin(uv[1]), cw_math::libm::cos(uv[1]));
         let w = [
             ax[1] * m[2] - ax[2] * m[1],
             ax[2] * m[0] - ax[0] * m[2],
