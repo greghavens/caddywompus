@@ -155,15 +155,15 @@ fn conic_weight(p0: V, x: V, p1: V, s: V) -> f64 {
 /// One rational quadratic arc of the ellipse with centre `c`, major axis `m` and minor axis
 /// `n` over the angles `a` to `b`.
 fn ellipse_arc(c: V, m: V, n: V, a: f64, b: f64) -> Option<(V, V, V, f64)> {
-    let (sa, ca) = (a.sin(), a.cos());
+    let (sa, ca) = (cw_math::libm::sin(a), cw_math::libm::cos(a));
     let p0 = add(c, lin(ca, m, sa, n));
-    let (sb, cb) = (b.sin(), b.cos());
+    let (sb, cb) = (cw_math::libm::sin(b), cw_math::libm::cos(b));
     let p1 = add(c, lin(cb, m, sb, n));
     let t0 = unit(lin(-sa, m, ca, n))?;
     let t1 = unit(lin(-sb, m, cb, n))?;
     let x = tangent_meet(p0, t0, p1, t1)?;
     let h = (b + a) * 0.5;
-    let s = add(c, lin(h.cos(), m, h.sin(), n));
+    let s = add(c, lin(cw_math::libm::cos(h), m, cw_math::libm::sin(h), n));
     Some((p0, x, p1, conic_weight(p0, x, p1, s)))
 }
 
