@@ -59,7 +59,7 @@ fn gauss(a: f64, b: f64, r: f64) -> f64 {
     let m = (a + b) * 0.5;
     let d = (b - a) * 0.77459666924148 * 0.5;
     let speed = |t: f64| {
-        let (s, c) = (t.sin(), t.cos());
+        let (s, c) = (cw_math::libm::sin(t), cw_math::libm::cos(t));
         let cr = c * r;
         (cr * cr + s * s).sqrt()
     };
