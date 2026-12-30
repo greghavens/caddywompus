@@ -321,7 +321,7 @@ impl KernelCurve {
                     (m.x * n.z - n.x * m.z) * ratio,
                     (n.x * m.y - m.x * n.y) * ratio,
                 ];
-                let (s, c) = (t.sin(), t.cos());
+                let (s, c) = (cw_math::libm::sin(t), cw_math::libm::cos(t));
                 Some((
                     [
                         m.x * c + centre.x + mi[0] * s,
@@ -417,7 +417,7 @@ impl KernelCurve {
         if cross == 0.0 && dot == 0.0 {
             return None;
         }
-        let mut turn = cross.atan2(dot);
+        let mut turn = cw_math::libm::atan2(cross, dot);
         if turn < 0.0 {
             turn += std::f64::consts::TAU;
         }
@@ -428,9 +428,9 @@ impl KernelCurve {
             turn = 0.0;
         }
         let half = turn * 0.5;
-        let s = half.sin();
+        let s = cw_math::libm::sin(half);
         let (dx, dy, dz) = (a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-        let c = half.cos();
+        let c = cw_math::libm::cos(half);
         let ay = ((nz * dx - nx * dz) * s + (b[1] + a[1]) * c) * 0.5;
         let az = ((nx * dy - ny * dx) * s + (a[2] + b[2]) * c) * 0.5;
         let ax = ((ny * dz - nz * dy) * s + (a[0] + b[0]) * c) * 0.5;
@@ -483,7 +483,7 @@ impl KernelCurve {
         if ys == 0.0 && xs == 0.0 {
             return None;
         }
-        let t0 = map_angle_into(ys.atan2(xs), subset)?;
+        let t0 = map_angle_into(cw_math::libm::atan2(ys, xs), subset)?;
         let ys = (ys * ratio) / len;
         let xs = xs / len;
         let mut v = [
@@ -613,7 +613,7 @@ impl KernelCurve {
                     (m.x * n.z - n.x * m.z) * ratio,
                     (n.x * m.y - m.x * n.y) * ratio,
                 ];
-                let (s, c) = (t.sin(), t.cos());
+                let (s, c) = (cw_math::libm::sin(t), cw_math::libm::cos(t));
                 let mv = v(*m);
                 let r = [
                     c * mv[0] + s * mi[0],
@@ -680,7 +680,7 @@ impl KernelCurve {
                     (m.x * n.z - n.x * m.z) * ratio,
                     (n.x * m.y - m.x * n.y) * ratio,
                 ];
-                let (s, c) = (t.sin(), t.cos());
+                let (s, c) = (cw_math::libm::sin(t), cw_math::libm::cos(t));
                 let b = [
                     -c * m.x - mi[0] * s,
                     -c * m.y - mi[1] * s,
