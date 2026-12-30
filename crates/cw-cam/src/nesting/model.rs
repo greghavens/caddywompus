@@ -72,6 +72,12 @@ pub enum NestSegment {
         start: (f64, f64),
         /// End point.
         end: (f64, f64),
+        /// Result layer the segment is cut on (1 when not given).
+        #[serde(default = "first")]
+        layer: i16,
+        /// Pen (0: none, written as pen 1; 1 when not given).
+        #[serde(default = "first")]
+        pen: i16,
     },
     /// A circular arc about `center` from `start` to `end`; one whose ends meet is a whole
     /// circle.
@@ -85,7 +91,18 @@ pub enum NestSegment {
         center: (f64, f64),
         /// Whether the arc turns clockwise from its start.
         clockwise: bool,
+        /// Result layer the segment is cut on (1 when not given).
+        #[serde(default = "first")]
+        layer: i16,
+        /// Pen (0: none, written as pen 1; 1 when not given).
+        #[serde(default = "first")]
+        pen: i16,
     },
+}
+
+/// Layer and pen 1, which segments stored without them are given.
+fn first() -> i16 {
+    1
 }
 
 impl NestSegment {
@@ -99,20 +116,31 @@ impl NestSegment {
             (x + px * cos - py * sin, y + px * sin + py * cos)
         };
         match self {
-            Self::Line { start, end } => Self::Line {
+            Self::Line {
+                start,
+                end,
+                layer,
+                pen,
+            } => Self::Line {
                 start: at(start),
                 end: at(end),
+                layer,
+                pen,
             },
             Self::Arc {
                 start,
                 end,
                 center,
                 clockwise,
+                layer,
+                pen,
             } => Self::Arc {
                 start: at(start),
                 end: at(end),
                 center: at(center),
                 clockwise: clockwise != mirrored,
+                layer,
+                pen,
             },
         }
     }
@@ -525,6 +553,8 @@ mod tests {
             end: (0., 1.),
             center: (0., 0.),
             clockwise: false,
+            layer: 2,
+            pen: 3,
         };
         assert_eq!(
             arc.placed(10., 20., 0., true),
@@ -533,6 +563,8 @@ mod tests {
                 end: (10., 21.),
                 center: (10., 20.),
                 clockwise: true,
+                layer: 2,
+                pen: 3,
             }
         );
         assert_eq!(
@@ -542,6 +574,23 @@ mod tests {
                 end: (10., 21.),
                 center: (10., 20.),
                 clockwise: false,
+                layer: 2,
+                pen: 3,
+            }
+        );
+    }
+
+    #[test]
+    fn segments_saved_without_a_layer_or_pen_are_on_layer_1_with_pen_1() {
+        let s: NestSegment =
+            serde_json::from_str(r#"{"line":{"start":[0.0,0.0],"end":[1.0,0.0]}}"#).unwrap();
+        assert_eq!(
+            s,
+            NestSegment::Line {
+                start: (0., 0.),
+                end: (1., 0.),
+                layer: 1,
+                pen: 1,
             }
         );
     }
