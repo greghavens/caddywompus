@@ -264,33 +264,77 @@ pub(super) fn render(doc: &XmlDocument, name: &str, fmt: &Format, o: &Value) -> 
     render_at(doc, name, fmt, o, ticks)
 }
 
-/// Whether two closed point loops cross or touch anywhere.
-fn loops_meet(p: &[Pt], q: &[Pt]) -> bool {
-    p.windows(2)
-        .any(|a| q.windows(2).any(|b| segments_meet(a[0], a[1], b[0], b[1])))
-}
-
 /// The sign of the turn from `a`–`b` to `a`–`c`.
 fn turn(a: Pt, b: Pt, c: Pt) -> i128 {
     ((b.0 - a.0) as i128 * (c.1 - a.1) as i128 - (b.1 - a.1) as i128 * (c.0 - a.0) as i128).signum()
 }
 
-/// Whether two segments share a point.
-fn segments_meet(a: Pt, b: Pt, c: Pt, d: Pt) -> bool {
-    turn(a, b, c) * turn(a, b, d) <= 0 && turn(c, d, a) * turn(c, d, b) <= 0
+/// Whether edges `i` and `j` of a closed loop cross at a point inside both.
+fn edges_cross(p: &[Pt], i: usize, j: usize) -> bool {
+    let (a, b, c, d) = (p[i], p[i + 1], p[j], p[j + 1]);
+    turn(a, b, c) * turn(a, b, d) < 0 && turn(c, d, a) * turn(c, d, b) < 0
+}
+
+/// Whether edges `i < j` of a closed loop of `n` edges are not neighbours along it (the
+/// closing pair included).
+fn apart(n: usize, i: usize, j: usize) -> bool {
+    j >= i + 2 && !(i == 0 && j == n - 1)
+}
+
+/// The pairs of non-neighbouring edges `(i, j)`, `i < j`, whose boxes share a cell of a
+/// square grid over the loop: every pair that can cross is among them. `None` when the
+/// loop is small, or its edges would fill too many cells, and every pair has to be tested.
+fn candidate_pairs(p: &[Pt]) -> Option<Vec<(usize, usize)>> {
+    let n = p.len().saturating_sub(1);
+    if n < 64 {
+        return None;
+    }
+    let (x0, y0, x1, y1) = bounds(p);
+    let side = (n as f64).sqrt().ceil() as i64;
+    let w = ((x1 - x0) / side + 1).max(1);
+    let h = ((y1 - y0) / side + 1).max(1);
+    let cell = |x: i64, y: i64| ((x - x0) / w, (y - y0) / h);
+    let mut cells: std::collections::HashMap<(i64, i64), Vec<usize>> =
+        std::collections::HashMap::new();
+    let mut filled = 0usize;
+    for i in 0..n {
+        let (a, b) = (p[i], p[i + 1]);
+        let (cx0, cy0) = cell(a.0.min(b.0), a.1.min(b.1));
+        let (cx1, cy1) = cell(a.0.max(b.0), a.1.max(b.1));
+        filled += ((cx1 - cx0 + 1) * (cy1 - cy0 + 1)) as usize;
+        if filled > 16 * n {
+            return None;
+        }
+        for cx in cx0..=cx1 {
+            for cy in cy0..=cy1 {
+                cells.entry((cx, cy)).or_default().push(i);
+            }
+        }
+    }
+    let mut pairs = Vec::new();
+    for edges in cells.values() {
+        for (k, &i) in edges.iter().enumerate() {
+            for &j in &edges[k + 1..] {
+                let (i, j) = (i.min(j), i.max(j));
+                if apart(n, i, j) {
+                    pairs.push((i, j));
+                }
+            }
+        }
+    }
+    Some(pairs)
 }
 
 /// Whether a closed loop crosses itself (two edges that are not neighbours cross).
+///
+/// Only the edge pairs that share a grid cell are tested, which gives the same answer as
+/// testing every pair.
 fn crosses_itself(p: &[Pt]) -> bool {
-    let n = p.len() - 1;
-    (0..n).any(|i| {
-        (i + 2..n).any(|j| {
-            !(i == 0 && j == n - 1) && {
-                let (a, b, c, d) = (p[i], p[i + 1], p[j], p[j + 1]);
-                turn(a, b, c) * turn(a, b, d) < 0 && turn(c, d, a) * turn(c, d, b) < 0
-            }
-        })
-    })
+    let n = p.len().saturating_sub(1);
+    match candidate_pairs(p) {
+        Some(pairs) => pairs.iter().any(|&(i, j)| edges_cross(p, i, j)),
+        None => (0..n).any(|i| (i + 2..n).any(|j| apart(n, i, j) && edges_cross(p, i, j))),
+    }
 }
 
 /// Whether `pt` lies inside the closed loop `poly` (even-odd rule).
@@ -310,9 +354,111 @@ fn inside(pt: Pt, poly: &[Pt]) -> bool {
     c
 }
 
-/// Whether `inner` lies wholly inside `outer`.
-fn contains(outer: &[Pt], inner: &[Pt]) -> bool {
-    !loops_meet(outer, inner) && inside(inner[0], outer)
+/// The sign of `v`: -1, 0 or 1.
+fn sign(v: i64) -> i64 {
+    v.signum()
+}
+
+/// Whether every point of `inner` lies inside the closed loop `outer` (its first point
+/// repeated at the end), as the board-shape code tests a cut-out against the outline: a
+/// point on `outer`'s boundary counts as `on_edge`, and no edge of `inner` is tested
+/// against `outer`'s edges. An `outer` without points holds nothing.
+fn all_inside(outer: &[Pt], inner: &[Pt], on_edge: bool) -> bool {
+    inner
+        .iter()
+        .all(|&pt| point_in(outer, pt).unwrap_or(on_edge))
+}
+
+/// Where `pt` lies against the closed loop `poly`: `Some(true)` inside, `Some(false)`
+/// outside, `None` on its boundary. A crossing is found by walking the vertices with the
+/// side (left or right of `pt`'s abscissa) of the last vertex off that vertical; each side
+/// change compares the edge's height at `pt`, truncated to a whole unit, with `pt`'s.
+fn point_in(poly: &[Pt], pt: Pt) -> Option<bool> {
+    let (x, y) = pt;
+    let Some(&first) = poly.first() else {
+        return Some(false);
+    };
+    let mut inside = false;
+    // The side of the last vertex off the vertical through `pt`.
+    let mut side;
+    // Whether the previous vertex is on that vertical, and if so its height's sign.
+    let mut on_vertical;
+    let mut height = 0;
+    let dx = first.0 - x;
+    if dx != 0 {
+        side = sign(dx);
+        on_vertical = false;
+    } else {
+        let dy = first.1 - y;
+        if dy == 0 {
+            return None;
+        }
+        height = sign(dy);
+        // Back from the last distinct vertex to the first one off the vertical.
+        let mut k = poly.len().saturating_sub(2);
+        loop {
+            if k == 0 {
+                return Some(false);
+            }
+            let q = poly[k];
+            if q.0 != x {
+                side = sign(q.0 - x);
+                break;
+            }
+            if sign(q.1 - y) != height {
+                return None;
+            }
+            k -= 1;
+        }
+        on_vertical = true;
+    }
+    for i in 1..poly.len() {
+        let (prev, cur) = (poly[i - 1], poly[i]);
+        let dx = cur.0 - x;
+        if dx == 0 {
+            let dy = sign(cur.1 - y);
+            if dy == 0 {
+                return None;
+            }
+            if on_vertical && height != dy {
+                return None;
+            }
+            on_vertical = true;
+            height = dy;
+            continue;
+        }
+        on_vertical = false;
+        let s = sign(dx);
+        if s == side {
+            continue;
+        }
+        side = s;
+        let (before, after) = (sign(prev.1 - y), sign(cur.1 - y));
+        height = before;
+        let cross = if before < 0 {
+            after >= 0
+        } else if before == 0 || after < 1 {
+            if before == 0 && after == 0 {
+                return None;
+            }
+            true
+        } else {
+            false
+        };
+        if before < 0 && after < 0 {
+            inside = !inside;
+        } else if cross {
+            let at = ((cur.1 - prev.1) as f64 * (x - prev.0) as f64 / (cur.0 - prev.0) as f64)
+                as i64
+                + prev.1;
+            if at < y {
+                inside = !inside;
+            } else if at == y {
+                return None;
+            }
+        }
+    }
+    Some(inside)
 }
 
 /// The corner-to-corner box of a loop.
@@ -361,7 +507,7 @@ fn board_shape(loops: &[Vec<Pt>], offered: &[Vec<Pt>]) -> Option<(Vec<Pt>, Vec<V
     let outline = pick?;
     let holes = loops
         .iter()
-        .filter(|l| **l != outline && contains(outline, l))
+        .filter(|l| **l != outline && all_inside(outline, l, false))
         .map(|l| (*l).clone())
         .collect();
     Some((outline.clone(), holes))
@@ -370,6 +516,142 @@ fn board_shape(loops: &[Vec<Pt>], offered: &[Vec<Pt>]) -> Option<(Vec<Pt>, Vec<V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every pair of non-neighbouring edges, tested one by one.
+    fn crosses_pairwise(p: &[Pt]) -> bool {
+        let n = p.len() - 1;
+        (0..n).any(|i| {
+            (i + 2..n).any(|j| {
+                !(i == 0 && j == n - 1) && {
+                    let (a, b, c, d) = (p[i], p[i + 1], p[j], p[j + 1]);
+                    turn(a, b, c) * turn(a, b, d) < 0 && turn(c, d, a) * turn(c, d, b) < 0
+                }
+            })
+        })
+    }
+
+    #[test]
+    fn points_on_the_boundary_are_neither_inside_nor_outside() {
+        // A right triangle with a vertical, a horizontal and a slanted edge.
+        let tri: Vec<Pt> = vec![(0, 0), (100, 0), (0, 100), (0, 0)];
+        assert_eq!(point_in(&tri, (20, 20)), Some(true));
+        assert_eq!(point_in(&tri, (80, 80)), Some(false));
+        assert_eq!(point_in(&tri, (-5, 50)), Some(false));
+        assert_eq!(point_in(&tri, (50, 50)), None, "slanted edge");
+        assert_eq!(point_in(&tri, (0, 40)), None, "vertical edge");
+        assert_eq!(point_in(&tri, (40, 0)), None, "horizontal edge");
+        assert_eq!(point_in(&tri, (100, 0)), None, "vertex");
+        assert_eq!(point_in(&tri, (0, 0)), None, "first vertex");
+        // A cut-out with a vertex on the outline is not a hole; one wholly inside is.
+        assert!(!all_inside(
+            &tri,
+            &[(10, 10), (50, 50), (10, 50), (10, 10)],
+            false
+        ));
+        assert!(all_inside(
+            &tri,
+            &[(10, 10), (40, 10), (10, 40), (10, 10)],
+            false
+        ));
+    }
+
+    #[test]
+    fn grid_self_crossing_test_agrees_with_every_pair() {
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |m: i64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % m as u64) as i64
+        };
+        let (mut crossed, mut clean, mut gridded) = (0, 0, 0);
+        for case in 0..400 {
+            let n = 60 + next(140) as usize;
+            let mut p: Vec<Pt> = if case % 3 == 2 {
+                // A round loop with two vertices two apart swapped: it crosses itself only
+                // where the swap is, among cells that hold few edges.
+                let mut p: Vec<Pt> = (0..n)
+                    .map(|k| {
+                        let t = std::f64::consts::TAU * k as f64 / n as f64;
+                        ((1e6 * t.cos()) as i64, (1e6 * t.sin()) as i64)
+                    })
+                    .collect();
+                let k = next(n as i64 - 3) as usize;
+                p.swap(k, k + 2);
+                p
+            } else if case % 3 == 0 {
+                // A random walk: usually crosses itself somewhere.
+                let mut at = (0, 0);
+                (0..n)
+                    .map(|_| {
+                        at = (at.0 + next(2001) - 1000, at.1 + next(2001) - 1000);
+                        at
+                    })
+                    .collect()
+            } else {
+                // A star-shaped loop around the origin: never crosses itself, but its
+                // edges crowd the same cells near the centre.
+                (0..n)
+                    .map(|k| {
+                        let t = std::f64::consts::TAU * k as f64 / n as f64;
+                        let r = 1000.0 + next(100_000) as f64;
+                        ((r * t.cos()) as i64, (r * t.sin()) as i64)
+                    })
+                    .collect()
+            };
+            p.push(p[0]);
+            let want = crosses_pairwise(&p);
+            assert_eq!(crosses_itself(&p), want, "case {case}");
+            if want {
+                crossed += 1;
+            } else {
+                clean += 1;
+            }
+            // Every pair whose boxes overlap, so every pair that can cross, is among the
+            // grid's candidates.
+            let Some(pairs) = candidate_pairs(&p) else {
+                continue;
+            };
+            gridded += 1;
+            let m = p.len() - 1;
+            for i in 0..m {
+                for j in i + 2..m {
+                    let (e, f) = (bounds(&p[i..i + 2]), bounds(&p[j..j + 2]));
+                    let overlap = e.0 <= f.2 && f.0 <= e.2 && e.1 <= f.3 && f.1 <= e.3;
+                    if !(i == 0 && j == m - 1) && overlap {
+                        assert!(pairs.contains(&(i, j)), "case {case}: {i} {j}");
+                    }
+                }
+            }
+        }
+        assert!(
+            crossed > 100 && clean > 50 && gridded > 300,
+            "{crossed} {clean} {gridded}"
+        );
+    }
+
+    #[test]
+    fn dense_rings_are_tested_quickly() {
+        let side = 12_500;
+        let mut p: Vec<Pt> = Vec::new();
+        for s in 0..4 {
+            for k in 0..side {
+                let f = 32_000_000 * k / side;
+                p.push(
+                    [
+                        (f, 0),
+                        (32_000_000, f),
+                        (32_000_000 - f, 32_000_000),
+                        (0, 32_000_000 - f),
+                    ][s],
+                );
+            }
+        }
+        p.push(p[0]);
+        let t = std::time::Instant::now();
+        assert!(!crosses_itself(&p));
+        assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
+    }
 
     #[test]
     fn numbers_print_like_the_engine() {
@@ -449,6 +731,6 @@ mod tests {
                 other => panic!("unexpected record {other}"),
             }
         }
-        assert_eq!((boards, drawings), (122, 220));
+        assert_eq!((boards, drawings), (140, 256));
     }
 }
