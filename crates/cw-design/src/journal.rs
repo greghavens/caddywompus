@@ -80,6 +80,9 @@ pub enum BulbTarget {
     Group(u64),
     /// A construction entity, by index.
     Construction(u64),
+    /// One bend-line body of a component's flat pattern, by component index: the
+    /// extent lines when the flag is set, else the centre lines.
+    FlatPatternLines(u64, bool),
 }
 
 /// Something a browser group holds, by design-local indices.
