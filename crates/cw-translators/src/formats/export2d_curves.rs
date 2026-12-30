@@ -595,8 +595,10 @@ pub(crate) fn simplified_line(
 
 /// What a spline the modeler made into the circle of centre `c`, unit normal `n` and
 /// major axis `m` over `start..end` is written as, its end vertices at `ps` and `pe`. A
-/// closed one is a circle. Otherwise the repair pass moves each vertex to its foot on the
-/// circle, as for a document arc ([`arc`]), and the angles are measured from the
+/// closed one is a circle. Otherwise, when `repaired`, the repair pass moves each vertex
+/// to its foot on the circle, as for a document arc ([`arc`]); a piece of a spline cut at
+/// its corners is made after that pass and keeps the range the modeler gave it. The
+/// angles are measured from the
 /// reference direction of the normal's arbitrary axis: the major axis's angle from it
 /// plus the start, reduced to a turn, and the sweep added for the end. In a scaled unit
 /// the angles are then taken again as the arc's transform takes them, from the stored
@@ -611,6 +613,7 @@ pub(crate) fn simplified_circle(
     ps: [f64; 3],
     pe: [f64; 3],
     closed: bool,
+    repaired: bool,
     k: Scale,
     frame: ([f64; 3], [f64; 3]),
 ) -> WrittenArc {
@@ -624,18 +627,20 @@ pub(crate) fn simplified_circle(
         };
     }
     let (s, e) = (start, end);
-    let (s2, e2) =
-        if bounded_param_about(c, n, m, pe, s, e, e) < bounded_param_about(c, n, m, ps, s, e, s) {
-            (foot_param_about(c, n, m, pe, s), e)
-        } else {
-            let lo = foot_param_about(c, n, m, ps, s);
-            let hi = moved_start_range_end(s, e, lo);
-            let moved = foot_param_about(c, n, m, pe, e);
-            (
-                moved_end_range_start(lo, hi, moved),
-                if hi == moved { hi } else { moved },
-            )
-        };
+    let (s2, e2) = if !repaired {
+        (s, e)
+    } else if bounded_param_about(c, n, m, pe, s, e, e) < bounded_param_about(c, n, m, ps, s, e, s)
+    {
+        (foot_param_about(c, n, m, pe, s), e)
+    } else {
+        let lo = foot_param_about(c, n, m, ps, s);
+        let hi = moved_start_range_end(s, e, lo);
+        let moved = foot_param_about(c, n, m, pe, e);
+        (
+            moved_end_range_start(lo, hi, moved),
+            if hi == moved { hi } else { moved },
+        )
+    };
     // The bridge reads the angles about the normal made a unit vector once more.
     let nu = cw_geom::spline_out::normalize(n);
     let offset = angle_about(nu, kernel_unit(arbitrary_axis(nu)), kernel_unit(m));
