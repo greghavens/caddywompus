@@ -69,6 +69,8 @@ fn profile(source: &NestSource) -> Vec<NestSegment> {
         .map(|i| NestSegment::Line {
             start: points[i],
             end: points[(i + 1) % n],
+            layer: 1,
+            pen: 1,
         })
         .collect()
 }
@@ -663,20 +665,27 @@ mod tests {
             .map(|i| NestSegment::Line {
                 start: edges[i],
                 end: edges[(i + 1) % 4],
+                layer: 1,
+                pen: 1,
             })
             .collect();
-        // a hole of radius 2 about (6, 12) and a quarter arc of radius 2 about (6, 18)
+        // a hole of radius 2 about (6, 12), and a quarter arc of radius 2 about (6, 18)
+        // marked on layer 2 with pen 5
         segments.push(NestSegment::Arc {
             start: (8., 12.),
             end: (8., 12.),
             center: (6., 12.),
             clockwise: false,
+            layer: 1,
+            pen: 1,
         });
         segments.push(NestSegment::Arc {
             start: (8., 18.),
             end: (6., 20.),
             center: (6., 18.),
             clockwise: true,
+            layer: 2,
+            pen: 5,
         });
         a.sources[0].segments = segments;
         a.generate_study(0);
@@ -702,7 +711,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("0\nARC\n8\n1\n62\n1\n10\n18.0000\n20\n7.0000\n30\n0.0000\n40\n2.0000\n"),
+            text.contains("0\nARC\n8\n2\n62\n5\n10\n18.0000\n20\n7.0000\n30\n0.0000\n40\n2.0000\n"),
             "{text}"
         );
         std::fs::remove_dir_all(dir).unwrap();
