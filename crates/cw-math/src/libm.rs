@@ -87,6 +87,14 @@ pub fn sin(x: f64) -> f64 {
     ::libm::sin(x)
 }
 
+/// Tangent with fdlibm's rounding (the musl port in the `libm` crate), which reproduces the
+/// reference platform's C runtime bit for bit.
+#[inline]
+#[must_use]
+pub fn tan(x: f64) -> f64 {
+    ::libm::tan(x)
+}
+
 /// Arc tangent in `[−π/2, π/2]` with fdlibm's rounding (the musl port in the `libm` crate),
 /// which reproduces the reference platform's C runtime bit for bit.
 #[inline]
@@ -113,7 +121,7 @@ pub fn pow(x: f64, y: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{acos, atan};
+    use super::{acos, atan, tan};
 
     #[test]
     fn acos_ends_and_middle() {
@@ -213,6 +221,64 @@ mod tests {
         ];
         for (x, want) in cases {
             assert_eq!(atan(f64::from_bits(x)).to_bits(), want, "{x:016x}");
+        }
+    }
+
+    /// `tan` gives the reference runtime's results to the bit, on inputs drawn from the
+    /// 2,000,006 recorded (among them huge arguments and non-finite ones).
+    #[test]
+    fn tan_matches_the_recorded_runtime() {
+        let cases: [(u64, u64); 47] = [
+            (0x43c2931aa83b840e, 0x3fea1c2dc5a0a327),
+            (0x43d7ec6dfefad59e, 0xbf92e5585c221b77),
+            (0x43413d4d3d08f56a, 0xbfe262eff918c527),
+            (0xc3d0bef79b6c1d07, 0xbff787ea3c0d22a7),
+            (0x3fe7dfe89e2e13a0, 0x3fed93e9d13aec9d),
+            (0x3f43e5b2b104ac17, 0x3f43e5b2da0bcbca),
+            (0xc0040e52dd184c95, 0x3fe78ecd327ba03d),
+            (0x3ff8999784658fd4, 0x403e053c48096db0),
+            (0xbffba2661cfe2035, 0x40195fe04b21d136),
+            (0xbfe1ad79065aa654, 0xbfe3b9f10ac4aead),
+            (0x3f95ab012c6d2ccc, 0x3f95abd526f974b8),
+            (0x3f2d4442d4f51b50, 0x3f2d4442dd1e1a3e),
+            (0x40069c1d84905c36, 0xbfd4e152dfddf55f),
+            (0xbf3541ffff2c0977, 0xbf3542000bae2249),
+            (0xbfe10a38c6148035, 0xbfe2db5bd92da817),
+            (0x3fe73a2858bcdabc, 0x3fec66281194a3b3),
+            (0x3fe35a0b3d4326a0, 0x3fe61da8c681bad6),
+            (0x3fe6c254028b662a, 0x3feb92ade1323a1c),
+            (0x429c981b0c54824e, 0x3fe612ee8d201f18),
+            (0xbfb3de8a2dcf2c00, 0xbfb3e8c7388392bb),
+            (0x400475434fb957c0, 0xbfe52a0b7e75b56b),
+            (0x3fb551fe5f4310a0, 0x3fb55ea5c5963077),
+            (0x3fe3e05b6e5e0640, 0x3fe6e66b788e4ffb),
+            (0x3f4e8ada84d9eaf3, 0x3f4e8adb193e135e),
+            (0xbfc79bbfbcd999a0, 0xbfc7e13a2f928fd8),
+            (0x3ff4c21d2ab445b6, 0x400c8721947b9365),
+            (0xbff55a2ed83993ac, 0xc0109ce86f7cc657),
+            (0xc005856d08c4825e, 0x3fdf078f1e40f113),
+            (0xbf30de614796e839, 0xbf30de614dd6e996),
+            (0xbf428595eee97782, 0xbf42859610018a44),
+            (0x3fe340864d7265a6, 0x3fe5f8081acca86d),
+            (0xc0032fb0f8ae1894, 0x3fed69d741c59bd9),
+            (0x42a0d47db42ce3d1, 0xc0135f4ac6fddda7),
+            (0xc0015d25d484139a, 0x3ff76724889eae98),
+            (0xbf68b0ea9c838400, 0xbf68b0ef82ed45e3),
+            (0xbfe1f94e163f08aa, 0xbfe42331c02eed96),
+            (0xbfe227cac9b43332, 0xbfe464530331c349),
+            (0x4000c8b2c0727ec0, 0xbffb7bd442b986a8),
+            (0x3f4cd4cb791af4d1, 0x3f4cd4cbf5ed2ffb),
+            (0xbbde500f69bbb6ce, 0xbbde500f69bbb6ce),
+            (0x3ff568e2a0456848, 0x4010e0fffd8841a5),
+            (0x3feca00666fbfebc, 0x3ff3f010a49f7df4),
+            (0x3fcba4d1c82df510, 0x3fcc14efe8e84212),
+            (0x40077f70d7837b70, 0xbfca877817a4979d),
+            (0x0000000000000000, 0x0000000000000000),
+            (0x8000000000000000, 0x8000000000000000),
+            (0x0000000000000001, 0x0000000000000001),
+        ];
+        for (x, want) in cases {
+            assert_eq!(tan(f64::from_bits(x)).to_bits(), want, "{x:016x}");
         }
     }
 
