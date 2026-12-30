@@ -397,7 +397,7 @@ pub fn seek<'a, F: CurveRoot<'a> + ?Sized>(f: &mut F, lo: &Fval, hi: &Fval, part
                 } else if -1.0 > cos {
                     std::f64::consts::PI
                 } else {
-                    cos.acos()
+                    cw_math::libm::acos(cos)
                 };
                 let nt = ((d * 0.95) * 0.4) / ang + prev_t;
                 if t == nt {
