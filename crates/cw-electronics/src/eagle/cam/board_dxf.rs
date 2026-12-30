@@ -1,0 +1,2371 @@
+use crate::clipper::{ClipType, Clipper, IntPoint, Path, Paths, PolyFillType, PolyType};
+use crate::eagle::number::mm_text_to_units as u;
+use crate::eagle::xml::{Element as E, XmlDocument};
+use crate::outline::{self, ContactLayer, PadGeometry, PadShapeRules, Piece, Transform};
+
+/// A pour as collected: signal, layer, rank, filled outline, width.
+pub(crate) type PourEntry = (String, i32, i32, Paths, i32);
+/// A spoke ray: its two end points and its direction.
+type Ray = ([(i64, i64); 2], (i64, i64));
+
+/// Tolerance flags for pour obstacle outlines: the coarse arc tolerance.
+const OBSTACLE_FLAGS: u32 = 4;
+
+/// What a pass over the contacts gathers per contact, in contact order.
+#[derive(Default)]
+pub(crate) struct Contacts {
+    /// Centre and the half sizes along x and y as placed.
+    pub centres: Vec<((i32, i32), i32, i32)>,
+    /// Spoke rotation (4096ths of a turn) and the half sizes along it.
+    pub angles: Vec<(u16, i32, i32)>,
+    /// The contact's own outline pieces.
+    pub outlines: Vec<Paths>,
+}
+
+pub fn rot_flags(rot: Option<&str>) -> u16 {
+    let r = rot.unwrap_or("R0");
+    let mirror = r.contains('M');
+    let deg: f64 = r
+        .trim_start_matches(|c: char| c.is_ascii_alphabetic())
+        .parse()
+        .unwrap_or(0.0);
+    let a = ((deg / 360.0 * 4096.0).round() as i64).rem_euclid(4096) as u16;
+    a | if mirror { 0x1000 } else { 0 }
+}
+
+pub fn params(board: &E) -> std::collections::HashMap<String, String> {
+    let mut m = std::collections::HashMap::new();
+    if let Some(dr) = board.child("designrules") {
+        for p in dr.children_named("param") {
+            m.insert(
+                p.attr("name").unwrap_or("").to_string(),
+                p.attr("value").unwrap_or("").to_string(),
+            );
+        }
+    }
+    m
+}
+
+pub(crate) fn len(p: &std::collections::HashMap<String, String>, k: &str, dflt: f64) -> i32 {
+    p.get(k)
+        .and_then(|v| crate::eagle::dotnet::parse_length_mm(v))
+        .map(|mm| (mm * 320000.0).round() as i32)
+        .unwrap_or((dflt * 320000.0).round() as i32)
+}
+
+pub(crate) fn ring(p: &std::collections::HashMap<String, String>, group: &str, drill: i32) -> i32 {
+    let rv: f64 = p
+        .get(&format!("rv{group}"))
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0.25);
+    let lo = len(p, &format!("rlMin{group}"), 0.254);
+    let hi = len(p, &format!("rlMax{group}"), 0.508);
+    let r = ((f64::from(drill) * rv).round() as i32).max(lo).min(hi);
+    drill + 2 * r
+}
+
+pub(crate) fn path_of(c: &outline::Contour) -> Path {
+    let mut p: Path = c
+        .points
+        .iter()
+        .map(|&(x, y)| IntPoint::new(x.into(), y.into()))
+        .collect();
+    if !crate::clipper::orientation(&p) {
+        p.reverse();
+    }
+    p
+}
+
+/// Signal-less copper drawn in the board's plain section and in packages on `layer`, grown by `off`.
+pub fn plain_copper(
+    doc: &XmlDocument,
+    layer: i32,
+    clip: &mut Clipper,
+    off: i32,
+    flags: u32,
+) -> usize {
+    let board = doc.root.child("drawing").unwrap().child("board").unwrap();
+    let mut n = 0;
+    let mut add = |clip: &mut Clipper, pieces: Vec<Piece>, keep: bool| {
+        if keep {
+            let mut k = Clipper::new(0);
+            for piece in pieces {
+                if let Piece::Contour(c) = piece {
+                    let p: Path = c
+                        .points
+                        .iter()
+                        .map(|&(x, y)| IntPoint::new(x.into(), y.into()))
+                        .collect();
+                    k.add_path(&p, PolyType::Subject, true).unwrap();
+                }
+            }
+            for q in k
+                .execute(
+                    ClipType::Union,
+                    PolyFillType::EvenOdd,
+                    PolyFillType::EvenOdd,
+                )
+                .unwrap()
+                .unwrap_or_default()
+            {
+                clip.add_path(&q, PolyType::Subject, true).unwrap();
+                n += 1;
+            }
+            return;
+        }
+        for piece in pieces {
+            if let Piece::Contour(c) = piece {
+                clip.add_path(&path_of(&c), PolyType::Subject, true)
+                    .unwrap();
+                n += 1;
+            }
+        }
+    };
+    let on = |e: &E| e.attr("layer").and_then(|v| v.parse::<i32>().ok()) == Some(layer);
+    if let Some(plain) = board.child("plain") {
+        for r in plain.children_named("rectangle").filter(|e| on(e)) {
+            let a = (
+                u(r.attr("x1").unwrap()).unwrap(),
+                u(r.attr("y1").unwrap()).unwrap(),
+            );
+            let b = (
+                u(r.attr("x2").unwrap()).unwrap(),
+                u(r.attr("y2").unwrap()).unwrap(),
+            );
+            add(
+                clip,
+                outline::rectangle_outline(a, b, rot_flags(r.attr("rot")), off, flags),
+                false,
+            );
+        }
+        for c in plain.children_named("circle").filter(|e| on(e)) {
+            let at = (
+                u(c.attr("x").unwrap()).unwrap(),
+                u(c.attr("y").unwrap()).unwrap(),
+            );
+            let (rr, cw) = (
+                u(c.attr("radius").unwrap()).unwrap(),
+                u(c.attr("width").unwrap()).unwrap(),
+            );
+            if off != 0 && cw != 0 {
+                let code = outline::flag_code(flags);
+                let seg = true;
+                let mut pcs = Vec::new();
+                for st in [0.0, std::f64::consts::PI] {
+                    pcs.extend(
+                        outline::arc_band(
+                            (f64::from(at.0), f64::from(at.1)),
+                            f64::from(rr),
+                            cw / 2,
+                            off,
+                            st,
+                            std::f64::consts::PI,
+                            seg,
+                            0,
+                            code,
+                            code,
+                        )
+                        .into_iter()
+                        .map(Piece::Contour),
+                    );
+                }
+                let mut k = Clipper::new(0);
+                for pc in &pcs {
+                    if let Piece::Contour(c) = pc {
+                        k.add_path(&path_of(c), PolyType::Subject, true).unwrap();
+                    }
+                }
+                let uni = k
+                    .execute(
+                        ClipType::Union,
+                        PolyFillType::NonZero,
+                        PolyFillType::NonZero,
+                    )
+                    .unwrap()
+                    .unwrap_or_default();
+                let area = |p: &Path| {
+                    let mut a = 0i128;
+                    for i in 0..p.len() {
+                        let (q, r) = (p[i], p[(i + 1) % p.len()]);
+                        a += i128::from(q.x) * i128::from(r.y) - i128::from(r.x) * i128::from(q.y);
+                    }
+                    a
+                };
+                let outer_area = uni.iter().map(|p| area(p).abs()).max().unwrap_or(0);
+                let outers: Paths = uni
+                    .into_iter()
+                    .filter(|p| area(p).abs() == outer_area)
+                    .collect();
+                let rho = (f64::from(rr) - f64::from(cw / 2)) - f64::from(off);
+                let mut k2 = Clipper::new(0);
+                k2.add_paths(&outers, PolyType::Subject, true).unwrap();
+                if rho > 0.0 {
+                    let nin = outline::segment_count(rho, code, Some(std::f64::consts::PI));
+                    let m = 2 * nin;
+                    let rnd = |v: f64| v.round() as i64;
+                    let inner: Path = (0..m)
+                        .map(|j| {
+                            let a = f64::from(j) * (std::f64::consts::TAU / f64::from(m));
+                            IntPoint::new(
+                                rnd(a.cos() * rho) + i64::from(at.0),
+                                rnd(a.sin() * rho) + i64::from(at.1),
+                            )
+                        })
+                        .collect();
+                    k2.add_path(&inner, PolyType::Clip, true).unwrap();
+                }
+                for q in k2
+                    .execute(
+                        ClipType::Difference,
+                        PolyFillType::NonZero,
+                        PolyFillType::NonZero,
+                    )
+                    .unwrap()
+                    .unwrap_or_default()
+                {
+                    clip.add_path(&q, PolyType::Subject, true).unwrap();
+                }
+                continue;
+            }
+            add(clip, outline::circle_outline(at, rr, cw, off, flags), true);
+        }
+        for w in plain.children_named("wire").filter(|e| on(e)) {
+            let curve = w
+                .attr("curve")
+                .and_then(|v| v.parse::<f64>().ok())
+                .unwrap_or(0.0);
+            let shape = crate::outline::WireShape {
+                start: (
+                    u(w.attr("x1").unwrap()).unwrap(),
+                    u(w.attr("y1").unwrap()).unwrap(),
+                ),
+                end: (
+                    u(w.attr("x2").unwrap()).unwrap(),
+                    u(w.attr("y2").unwrap()).unwrap(),
+                ),
+                width: u(w.attr("width").unwrap()).unwrap(),
+                curve: (curve * 1e6).round() as i32,
+                styles: crate::outline::CapStyles {
+                    end_cap: 1,
+                    join: 1,
+                    setting: 16,
+                },
+            };
+            let caps = crate::outline::wire_caps(1, 1, 16, None, curve);
+            add(
+                clip,
+                outline::wire_outline(
+                    &shape,
+                    off,
+                    (if curve != 0.0 {
+                        outline::ARC_BY_COUNT
+                    } else {
+                        0
+                    }) | flags,
+                    caps,
+                ),
+                false,
+            );
+        }
+        let keep = doc
+            .root
+            .child("drawing")
+            .and_then(|d| d.child("settings"))
+            .is_some_and(|st| {
+                st.children_named("setting")
+                    .any(|e| e.attr("keepoldvectorfont") == Some("yes"))
+            });
+        let font = if keep {
+            crate::eagle::vfont::VectorFont::old()
+        } else {
+            crate::eagle::vfont::VectorFont::standard()
+        };
+        for t in plain.children_named("text").filter(|e| on(e)) {
+            for w in text_wires(&font, t, None) {
+                let shape = crate::outline::WireShape {
+                    start: w.start,
+                    end: w.end,
+                    width: w.width,
+                    curve: (w.curve * 1e6).round() as i32,
+                    styles: crate::outline::CapStyles {
+                        end_cap: 1,
+                        join: 1,
+                        setting: 16,
+                    },
+                };
+                let caps = crate::outline::wire_caps(1, 1, 16, None, w.curve);
+                let tfl = flags;
+                add(
+                    clip,
+                    outline::wire_outline(
+                        &shape,
+                        off,
+                        (if w.curve != 0.0 {
+                            outline::ARC_BY_COUNT
+                        } else {
+                            0
+                        }) | tfl,
+                        caps,
+                    ),
+                    false,
+                );
+            }
+        }
+    }
+    let libs = board.child("libraries").unwrap();
+    for el in board.child("elements").unwrap().children_named("element") {
+        let lib = libs
+            .children_named("library")
+            .find(|l| l.attr("name") == el.attr("library"))
+            .unwrap();
+        let pkg = lib
+            .child("packages")
+            .unwrap()
+            .children_named("package")
+            .find(|k| k.attr("name") == el.attr("package"))
+            .unwrap();
+        let ef = rot_flags(el.attr("rot"));
+        let t = Transform::new(
+            ef,
+            (
+                u(el.attr("x").unwrap()).unwrap(),
+                u(el.attr("y").unwrap()).unwrap(),
+            ),
+            None,
+        );
+        let want = if ef & 0x1000 != 0 { 17 - layer } else { layer };
+        let pon = |e: &E| e.attr("layer").and_then(|v| v.parse::<i32>().ok()) == Some(want);
+        for c in pkg.children_named("circle").filter(|e| pon(e)) {
+            let at = t.apply((
+                u(c.attr("x").unwrap()).unwrap(),
+                u(c.attr("y").unwrap()).unwrap(),
+            ));
+            let (rr, cw) = (
+                u(c.attr("radius").unwrap()).unwrap(),
+                u(c.attr("width").unwrap()).unwrap(),
+            );
+
+            if off != 0 && cw != 0 {
+                for q in circle_arc_obstacle(at, rr, cw, off, flags) {
+                    clip.add_path(&q, PolyType::Subject, true).unwrap();
+                }
+            } else if off != 0 {
+                add(
+                    clip,
+                    vec![Piece::Contour(outline::circle(
+                        at.0,
+                        at.1,
+                        2 * (rr + cw / 2 + off),
+                        crate::outline::flag_code(flags),
+                        0.0,
+                        0,
+                    ))],
+                    false,
+                );
+            } else {
+                add(clip, outline::circle_outline(at, rr, cw, off, flags), true);
+            }
+        }
+        for r in pkg.children_named("rectangle").filter(|e| pon(e)) {
+            let a = t.apply((
+                u(r.attr("x1").unwrap()).unwrap(),
+                u(r.attr("y1").unwrap()).unwrap(),
+            ));
+            let b = t.apply((
+                u(r.attr("x2").unwrap()).unwrap(),
+                u(r.attr("y2").unwrap()).unwrap(),
+            ));
+            add(clip, outline::rectangle_outline(a, b, 0, off, flags), false);
+        }
+        let keep = doc
+            .root
+            .child("drawing")
+            .and_then(|d| d.child("settings"))
+            .is_some_and(|st| {
+                st.children_named("setting")
+                    .any(|e| e.attr("keepoldvectorfont") == Some("yes"))
+            });
+        let font = if keep {
+            crate::eagle::vfont::VectorFont::old()
+        } else {
+            crate::eagle::vfont::VectorFont::standard()
+        };
+        for tx in pkg.children_named("text").filter(|e| pon(e)) {
+            let uu = |k: &str| u(tx.attr(k).unwrap()).unwrap();
+            let align = match tx.attr("align").unwrap_or("bottom-left") {
+                "bottom-left" => 0,
+                "bottom-center" => 1,
+                "bottom-right" => 2,
+                "center-left" => 3,
+                "center" => 4,
+                "center-right" => 5,
+                "top-left" => 6,
+                "top-center" => 7,
+                "top-right" => 8,
+                _ => 0,
+            };
+            let trot = rot_flags(tx.attr("rot"))
+                | if tx.attr("rot").is_some_and(|r| r.contains('S')) {
+                    0x4000
+                } else {
+                    0
+                };
+            let rot = crate::eagle::vfont::compose(trot, ef);
+            let ratio: u8 = tx.attr("ratio").and_then(|v| v.parse().ok()).unwrap_or(8);
+            let distance: i32 = tx
+                .attr("distance")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(50);
+            let at = t.apply((uu("x"), uu("y")));
+            for w in &font.decompose(&crate::eagle::vfont::TextPlacement {
+                text: &tx.text(),
+                size: uu("size"),
+                ratio,
+                rotation: rot,
+                at,
+                align,
+                distance,
+            }) {
+                let shape = crate::outline::WireShape {
+                    start: w.start,
+                    end: w.end,
+                    width: w.width,
+                    curve: (w.curve * 1e6).round() as i32,
+                    styles: crate::outline::CapStyles {
+                        end_cap: 1,
+                        join: 1,
+                        setting: 16,
+                    },
+                };
+                let caps = crate::outline::wire_caps(1, 1, 16, None, w.curve);
+                add(
+                    clip,
+                    outline::wire_outline(
+                        &shape,
+                        off,
+                        (if w.curve != 0.0 {
+                            outline::ARC_BY_COUNT
+                        } else {
+                            0
+                        }) | flags,
+                        caps,
+                    ),
+                    false,
+                );
+            }
+        }
+        for w in pkg.children_named("wire").filter(|e| pon(e)) {
+            let curve = w
+                .attr("curve")
+                .and_then(|v| v.parse::<f64>().ok())
+                .unwrap_or(0.0);
+            let shape = crate::outline::WireShape {
+                start: t.apply((
+                    u(w.attr("x1").unwrap()).unwrap(),
+                    u(w.attr("y1").unwrap()).unwrap(),
+                )),
+                end: t.apply((
+                    u(w.attr("x2").unwrap()).unwrap(),
+                    u(w.attr("y2").unwrap()).unwrap(),
+                )),
+                width: u(w.attr("width").unwrap()).unwrap(),
+                curve: (curve * 1e6).round() as i32,
+                styles: crate::outline::CapStyles {
+                    end_cap: 1,
+                    join: 1,
+                    setting: 16,
+                },
+            };
+            let caps = crate::outline::wire_caps(1, 1, 16, None, curve);
+            add(
+                clip,
+                outline::wire_outline(
+                    &shape,
+                    off,
+                    (if curve != 0.0 {
+                        outline::ARC_BY_COUNT
+                    } else {
+                        0
+                    }) | flags,
+                    caps,
+                ),
+                false,
+            );
+        }
+    }
+    n
+}
+
+pub fn text_wires(
+    font: &crate::eagle::vfont::VectorFont,
+    t: &E,
+    _parent: Option<&Transform>,
+) -> Vec<crate::eagle::vfont::Stroke> {
+    let uu = |k: &str| u(t.attr(k).unwrap()).unwrap();
+    let align = match t.attr("align").unwrap_or("bottom-left") {
+        "bottom-left" => 0,
+        "bottom-center" => 1,
+        "bottom-right" => 2,
+        "center-left" => 3,
+        "center" => 4,
+        "center-right" => 5,
+        "top-left" => 6,
+        "top-center" => 7,
+        "top-right" => 8,
+        _ => 0,
+    };
+    let rot = rot_flags(t.attr("rot"))
+        | if t.attr("rot").is_some_and(|r| r.contains('S')) {
+            0x4000
+        } else {
+            0
+        };
+    let ratio: u8 = t.attr("ratio").and_then(|v| v.parse().ok()).unwrap_or(8);
+    let distance: i32 = t
+        .attr("distance")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(50);
+    font.decompose(&crate::eagle::vfont::TextPlacement {
+        text: &t.text(),
+        size: uu("size"),
+        ratio,
+        rotation: rot,
+        at: (uu("x"), uu("y")),
+        align,
+        distance,
+    })
+}
+
+pub fn pads_copper(doc: &XmlDocument, layer: i32) -> Paths {
+    let mut clip = Clipper::new(0);
+    contacts(doc, layer, &mut clip, None);
+
+    clip.execute(
+        ClipType::Union,
+        PolyFillType::Positive,
+        PolyFillType::Positive,
+    )
+    .unwrap()
+    .unwrap_or_default()
+}
+
+pub fn contact_signals(doc: &XmlDocument) -> std::collections::HashMap<(String, String), String> {
+    let board = doc.root.child("drawing").unwrap().child("board").unwrap();
+    let mut m = std::collections::HashMap::new();
+    if let Some(sigs) = board.child("signals") {
+        for s in sigs.children_named("signal") {
+            for c in s.children_named("contactref") {
+                m.insert(
+                    (
+                        c.attr("element").unwrap().to_string(),
+                        c.attr("pad").unwrap().to_string(),
+                    ),
+                    s.attr("name").unwrap().to_string(),
+                );
+            }
+        }
+    }
+    m
+}
+
+/// Adds the contacts on `layer` whose signal is `want` (None: no signal).
+pub fn contacts(doc: &XmlDocument, layer: i32, clip: &mut Clipper, want: Option<&str>) -> usize {
+    contacts_off(doc, layer, clip, want, 0, 0, &mut Contacts::default())
+}
+
+/// As [`contacts`], each outline grown by `off` (SMDs by `off_smd`); pushes each contact's centre and its half size.
+pub fn contacts_off(
+    doc: &XmlDocument,
+    layer: i32,
+    clip: &mut Clipper,
+    want: Option<&str>,
+    off: i32,
+    off_smd: i32,
+    info: &mut Contacts,
+) -> usize {
+    let sigmap = contact_signals(doc);
+    let mut added = 0;
+    let board = doc.root.child("drawing").unwrap().child("board").unwrap();
+    let p = params(board);
+    let rules = PadShapeRules::default();
+    let libs = board.child("libraries").unwrap();
+    for el in board.child("elements").unwrap().children_named("element") {
+        let ename = el.attr("name").unwrap();
+        let ok = |c: &E| {
+            sigmap
+                .get(&(ename.to_string(), c.attr("name").unwrap().to_string()))
+                .map(String::as_str)
+                == want
+        };
+        let lib = libs
+            .children_named("library")
+            .find(|l| l.attr("name") == el.attr("library"))
+            .unwrap();
+        let pkg = lib
+            .child("packages")
+            .unwrap()
+            .children_named("package")
+            .find(|k| k.attr("name") == el.attr("package"))
+            .unwrap();
+        let ef = rot_flags(el.attr("rot"));
+        let t = Transform::new(
+            ef,
+            (
+                u(el.attr("x").unwrap()).unwrap(),
+                u(el.attr("y").unwrap()).unwrap(),
+            ),
+            None,
+        );
+        let rr = crate::outline::SmdRoundness {
+            fraction: p
+                .get("srRoundness")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0.0),
+            minimum: len(&p, "srMinRoundness", 0.0),
+            maximum: len(&p, "srMaxRoundness", 0.0),
+        };
+        for smd in pkg.children_named("smd") {
+            let sl: i32 = smd.attr("layer").unwrap().parse().unwrap();
+            let on = if ef & 0x1000 != 0 {
+                if sl == 1 { 16 } else { 1 }
+            } else {
+                sl
+            };
+            if on != layer || !ok(smd) {
+                continue;
+            }
+            let pos = (
+                u(smd.attr("x").unwrap()).unwrap(),
+                u(smd.attr("y").unwrap()).unwrap(),
+            );
+            let (dx, dy) = (
+                u(smd.attr("dx").unwrap()).unwrap(),
+                u(smd.attr("dy").unwrap()).unwrap(),
+            );
+            let own: u8 = smd
+                .attr("roundness")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            let pf = rot_flags(smd.attr("rot"));
+            let sum = (pf & 0xfff).wrapping_add(ef & 0xfff) & 0xfff;
+            let ang = sum;
+            let g = crate::outline::SmdGeometry {
+                at: t.apply(pos),
+                dx,
+                dy,
+                roundness: crate::outline::smd_roundness(&rr, false, dx, dy, own),
+                flags: ang | ((pf ^ ef) & 0x1000),
+            };
+            let quarter = (g.flags & 0xfff) % 2048 == 1024;
+            info.centres.push((
+                g.at,
+                if quarter { dy / 2 } else { dx / 2 },
+                if quarter { dx / 2 } else { dy / 2 },
+            ));
+            info.angles.push((g.flags & 0xfff, dx / 2, dy / 2));
+            info.outlines.push(Vec::new());
+            for piece in outline::smd_outline(
+                &g,
+                ContactLayer::Copper,
+                off_smd,
+                if off_smd != 0 { OBSTACLE_FLAGS } else { 0 },
+            ) {
+                if let Piece::Contour(c) = piece {
+                    info.outlines.last_mut().unwrap().push(path_of(&c));
+                    clip.add_path(&path_of(&c), PolyType::Subject, true)
+                        .unwrap();
+                    added += 1;
+                }
+            }
+        }
+        for pad in pkg.children_named("pad") {
+            if !ok(pad) {
+                continue;
+            }
+            let pos = (
+                u(pad.attr("x").unwrap()).unwrap(),
+                u(pad.attr("y").unwrap()).unwrap(),
+            );
+            let drill = u(pad.attr("drill").unwrap()).unwrap();
+            let own = pad.attr("diameter").and_then(u).unwrap_or(0);
+            let shape = match pad.attr("shape").unwrap_or("round") {
+                "square" => 0,
+                "round" => 1,
+                "octagon" => 2,
+                "long" => 3,
+                "offset" => 4,
+                _ => 1,
+            };
+            let d = ring(&p, if layer == 1 { "PadTop" } else { "PadBottom" }, drill).max(own);
+            let pf = rot_flags(pad.attr("rot"));
+            let sum = (pf & 0xfff).wrapping_add(ef & 0xfff) & 0xfff;
+            let ang = sum;
+            let flags = ang | ((pf ^ ef) & 0x1000);
+            let g = PadGeometry {
+                at: t.apply(pos),
+                drill,
+                shape,
+                slot_length: 0,
+                flags,
+            };
+            let e = outline::pad_elongation(&rules, shape, d);
+            let quarter = (flags & 0xfff) % 2048 == 1024;
+            let (lx, sy) = (d / 2 + e / 2, d / 2);
+            if shape == 3 {
+                info.centres.push((
+                    g.at,
+                    if quarter { sy } else { lx },
+                    if quarter { lx } else { sy },
+                ));
+            } else {
+                info.centres.push((g.at, d / 2, d / 2));
+            }
+            if shape == 3 {
+                info.angles.push((flags & 0xfff, lx, sy));
+            } else {
+                info.angles.push((0, d / 2, d / 2));
+            }
+            info.outlines.push(Vec::new());
+            for piece in outline::pad_outline(
+                &g,
+                &rules,
+                ContactLayer::Copper,
+                d,
+                shape,
+                off,
+                if off != 0 { OBSTACLE_FLAGS } else { 0 },
+            ) {
+                if let Piece::Contour(c) = piece {
+                    info.outlines.last_mut().unwrap().push(path_of(&c));
+                    clip.add_path(&path_of(&c), PolyType::Subject, true)
+                        .unwrap();
+                    added += 1;
+                }
+            }
+        }
+    }
+    added
+}
+
+/// A pour outline grown by half the pour width, the outer edge of its copper.
+pub(crate) fn grown_outline(ring: &Path, width: i32) -> Paths {
+    let mut co = crate::clipper::ClipperOffset::new(2.0, 0.25);
+    co.arc_tolerance = 0.02 * f64::from(width) / 2.0;
+    co.add_path(
+        ring,
+        crate::clipper::JoinType::Round,
+        crate::clipper::EndType::ClosedPolygon,
+    );
+    co.execute(f64::from(width) / 2.0).unwrap()
+}
+
+/// The holes of `area` to keep: each hole belongs to the smallest island of `area` that
+/// contains it, and stays only when that island is among the kept `islands`.
+pub(crate) fn kept_holes(area: &Paths, islands: &Paths) -> Paths {
+    let sarea = |p: &Path| {
+        let mut a = 0i128;
+        for i in 0..p.len() {
+            let (q, r) = (p[i], p[(i + 1) % p.len()]);
+            a += i128::from(q.x) * i128::from(r.y) - i128::from(r.x) * i128::from(q.y);
+        }
+        a.abs()
+    };
+    let mut out = Paths::new();
+    for hole in area.iter().filter(|q| !crate::clipper::orientation(q)) {
+        let owner = area
+            .iter()
+            .filter(|q| {
+                crate::clipper::orientation(q) && crate::clipper::point_in_polygon(hole[0], q) != 0
+            })
+            .min_by_key(|q| sarea(q));
+        if owner.is_some_and(|o| islands.contains(o)) {
+            out.push(hole.clone());
+        }
+    }
+    out
+}
+
+/// The kept thermal spoke pen lines of signal `name`'s contacts on `layer`.
+///
+/// Every such contact has spokes, inside the pour or not. A spoke is kept when, cut by
+/// the outline and the obstacles, it reaches strictly past the contact's half size plus
+/// the thermal gap plus half the pour width. The copper drawn (`drawn`) then runs from
+/// the contact's centre to a quarter of the pour width past the gap; the orphan test
+/// takes the spokes whole.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spokes(
+    doc: &XmlDocument,
+    layer: i32,
+    name: Option<&str>,
+    ti: i32,
+    width: i32,
+    ring: &Path,
+    obstacles: &Paths,
+    drawn: bool,
+) -> Paths {
+    let mut out = Paths::new();
+    let mut bare = Contacts::default();
+    contacts_off(doc, layer, &mut Clipper::new(0), name, 0, 0, &mut bare);
+    let mut gap = Contacts::default();
+    contacts_off(doc, layer, &mut Clipper::new(0), name, ti, ti, &mut gap);
+    let (c2, angs, gapped) = (bare.centres, bare.angles, gap.outlines);
+    let grown = grown_outline(ring, width);
+    for (ci, ((x, y), hx, hy)) in c2.into_iter().enumerate() {
+        let (lx, ly) = { (i64::from(hx + ti + width), i64::from(hy + ti + width)) };
+        let (x, y) = (i64::from(x), i64::from(y));
+        let (a12, ux, uy) = angs[ci];
+        let general = a12 % 1024 != 0;
+        let rays: Vec<Ray> = if general {
+            let th = f64::from(a12) / 4096.0 * std::f64::consts::TAU;
+            let (c, s) = (th.cos(), th.sin());
+            let (lu, lv) = { (f64::from(ux + ti + width), f64::from(uy + ti + width)) };
+            let mut v = Vec::new();
+            for (dxl, dyl, l, h) in [
+                (1.0, 0.0, lu, f64::from(ux)),
+                (-1.0, 0.0, lu, f64::from(ux)),
+                (0.0, 1.0, lv, f64::from(uy)),
+                (0.0, -1.0, lv, f64::from(uy)),
+            ] {
+                let (ex, ey) = (dxl * c - dyl * s, dxl * s + dyl * c);
+                let rr = |v: f64| v.round() as i64;
+                v.push((
+                    [(x, y), (x + rr(ex * l), y + rr(ey * l))],
+                    (x + rr(ex * h), y + rr(ey * h)),
+                ));
+            }
+            v
+        } else {
+            vec![
+                ([(x, y), (x + lx, y)], (x + lx - i64::from(ti + width), y)),
+                ([(x, y), (x - lx, y)], (x - lx + i64::from(ti + width), y)),
+                ([(x, y), (x, y + ly)], (x, y + ly - i64::from(ti + width))),
+                ([(x, y), (x, y - ly)], (x, y - ly + i64::from(ti + width))),
+            ]
+        };
+        for (ri, (seg, start)) in rays.into_iter().enumerate() {
+            {
+                let mut k = Clipper::new(0);
+                let piece: Path = {
+                    let (ddx, ddy) = ((seg[1].0 - seg[0].0) as f64, (seg[1].1 - seg[0].1) as f64);
+                    let dl = ddx.hypot(ddy);
+                    let o = f64::from(ti);
+                    let s2 = (
+                        start.0 + (ddx / dl * o).round() as i64,
+                        start.1 + (ddy / dl * o).round() as i64,
+                    );
+                    vec![IntPoint::new(s2.0, s2.1), IntPoint::new(seg[1].0, seg[1].1)]
+                };
+                k.add_path(&piece, PolyType::Subject, false).unwrap();
+                for (j, q) in gapped.iter().enumerate() {
+                    if j != ci {
+                        k.add_paths(q, PolyType::Clip, true).unwrap();
+                    }
+                }
+                let hit = {
+                    !k.execute_tree(
+                        ClipType::Intersection,
+                        PolyFillType::NonZero,
+                        PolyFillType::NonZero,
+                    )
+                    .map(|t| t.open_paths())
+                    .unwrap_or_default()
+                    .is_empty()
+                };
+                if hit {
+                    continue;
+                }
+            }
+
+            // The spoke within the pour's outline, less the other signals' obstacles.
+            let line: Path = seg.iter().map(|&(a, b)| IntPoint::new(a, b)).collect();
+            let mut k = Clipper::new(0);
+            k.add_path(&line, PolyType::Subject, false).unwrap();
+            k.add_paths(&grown, PolyType::Clip, true).unwrap();
+            let inside = k
+                .execute_tree(
+                    ClipType::Intersection,
+                    PolyFillType::NonZero,
+                    PolyFillType::NonZero,
+                )
+                .map(|t| t.open_paths())
+                .unwrap_or_default();
+            // A spoke lying along the grown outline does not count as inside it.
+            let inside: Paths = inside
+                .into_iter()
+                .filter(|q| {
+                    q.len() != 2
+                        || crate::clipper::point_in_polygon(
+                            IntPoint::new((q[0].x + q[1].x) / 2, (q[0].y + q[1].y) / 2),
+                            &grown[0],
+                        ) != -1
+                })
+                .collect();
+            let pieces: Paths = {
+                let mut k = Clipper::new(0);
+                k.add_paths(&inside, PolyType::Subject, false).unwrap();
+                k.add_paths(obstacles, PolyType::Clip, true).unwrap();
+
+                k.execute_tree(
+                    ClipType::Difference,
+                    PolyFillType::NonZero,
+                    PolyFillType::NonZero,
+                )
+                .map(|t| t.open_paths())
+                .unwrap_or_default()
+            };
+            for pc in pieces {
+                {
+                    let horiz = seg[0].1 == seg[1].1;
+                    let along_x = if general { ri < 2 } else { horiz };
+                    let reach = if general {
+                        pc.iter()
+                            .map(|q| (((q.x - x) as f64).hypot((q.y - y) as f64)).round() as i64)
+                            .max()
+                            .unwrap_or(0)
+                    } else {
+                        pc.iter()
+                            .map(|q| {
+                                if horiz {
+                                    (q.x - x).abs()
+                                } else {
+                                    (q.y - y).abs()
+                                }
+                            })
+                            .max()
+                            .unwrap_or(0)
+                    };
+                    let need = if general {
+                        i64::from(if along_x { ux } else { uy } + ti + width / 2)
+                    } else {
+                        i64::from(if horiz { hx } else { hy } + ti + width / 2)
+                    };
+                    if reach <= need {
+                        continue;
+                    }
+                }
+                // The drawn spoke reaches a quarter of the pour width past the gap.
+                let lim = if general {
+                    f64::from(if ri < 2 { ux } else { uy } + ti + width / 4)
+                } else {
+                    f64::from(if seg[0].1 == seg[1].1 { hx } else { hy } + ti + width / 4)
+                };
+                let (ddx, ddy) = ((seg[1].0 - seg[0].0) as f64, (seg[1].1 - seg[0].1) as f64);
+                let dl = ddx.hypot(ddy);
+                let along = |q: &IntPoint| ((q.x - x) as f64 * ddx + (q.y - y) as f64 * ddy) / dl;
+                let end = IntPoint::new(
+                    x + (ddx / dl * lim).round() as i64,
+                    y + (ddy / dl * lim).round() as i64,
+                );
+                let mut pc = pc;
+                if drawn && pc.len() == 2 {
+                    let far = usize::from(along(&pc[1]) > along(&pc[0]));
+                    if along(&pc[far]) > lim {
+                        pc[far] = end;
+                    }
+                    if along(&pc[1 - far]) >= lim {
+                        continue;
+                    }
+                    // The drawn spoke starts at the contact's centre, so it reaches the
+                    // contact even where the contact lies outside the pour.
+                    pc[1 - far] = IntPoint::new(x, y);
+                }
+                out.push(pc);
+            }
+        }
+    }
+    out
+}
+
+/// Each signal's copper on `layer`, in board order (signals with none left out).
+///
+/// `pours` holds every pour filled so far; a pour is cut back from the finished copper
+/// of other signals' pours of lower rank on the same layer, and replaces its own entry.
+pub fn per_signal_copper(
+    doc: &XmlDocument,
+    layer: i32,
+    pours: &mut Vec<PourEntry>,
+) -> Vec<(String, Paths)> {
+    let board = doc.root.child("drawing").unwrap().child("board").unwrap();
+    let p = params(board);
+    let mut all = Vec::new();
+    let Some(sigs) = board.child("signals") else {
+        return all;
+    };
+    for sig in sigs.children_named("signal") {
+        let mut clip = Clipper::new(0);
+        let mut n = 0;
+        let on: Vec<&E> = sig
+            .children_named("wire")
+            .filter(|w| w.attr("layer").and_then(|v| v.parse::<i32>().ok()) == Some(layer))
+            .collect();
+        let ends = |w: &E| {
+            (
+                (
+                    u(w.attr("x1").unwrap()).unwrap(),
+                    u(w.attr("y1").unwrap()).unwrap(),
+                ),
+                (
+                    u(w.attr("x2").unwrap()).unwrap(),
+                    u(w.attr("y2").unwrap()).unwrap(),
+                ),
+            )
+        };
+        for (wi, w) in on.iter().enumerate() {
+            let (a, b) = ends(w);
+            let meets = |q: (i32, i32)| {
+                on.iter().enumerate().any(|(k, o)| {
+                    k != wi && {
+                        let (c, d) = ends(o);
+                        c == q || d == q
+                    }
+                })
+            };
+            let joined = (meets(a), meets(b));
+            let curve = w
+                .attr("curve")
+                .and_then(|v| v.parse::<f64>().ok())
+                .unwrap_or(0.0);
+            let cap = if w.attr("cap") == Some("flat") { 0 } else { 1 };
+            let shape = crate::outline::WireShape {
+                start: (
+                    u(w.attr("x1").unwrap()).unwrap(),
+                    u(w.attr("y1").unwrap()).unwrap(),
+                ),
+                end: (
+                    u(w.attr("x2").unwrap()).unwrap(),
+                    u(w.attr("y2").unwrap()).unwrap(),
+                ),
+                width: u(w.attr("width").unwrap()).unwrap(),
+                curve: (curve * 1e6).round() as i32,
+                styles: crate::outline::CapStyles {
+                    end_cap: cap,
+                    join: 1,
+                    setting: 16,
+                },
+            };
+            let caps = crate::outline::wire_caps(cap, 1, 16, Some(joined), curve);
+            for piece in outline::wire_outline(
+                &shape,
+                0,
+                if curve != 0.0 {
+                    outline::ARC_BY_COUNT
+                } else {
+                    0
+                },
+                caps,
+            ) {
+                if let Piece::Contour(c) = piece {
+                    clip.add_path(&path_of(&c), PolyType::Subject, true)
+                        .unwrap();
+                    n += 1;
+                }
+            }
+        }
+        for v in sig.children_named("via") {
+            let Some(d) = via_diameter(&p, v, layer) else {
+                continue;
+            };
+            let drill = u(v.attr("drill").unwrap()).unwrap();
+            let shape = match v.attr("shape").unwrap_or("round") {
+                "square" => 0,
+                "octagon" => 2,
+                _ => 1,
+            };
+            let at = (
+                u(v.attr("x").unwrap()).unwrap(),
+                u(v.attr("y").unwrap()).unwrap(),
+            );
+            for piece in outline::via_outline(at, drill, ContactLayer::Copper, d, shape, 0, 0) {
+                if let Piece::Contour(c) = piece {
+                    clip.add_path(&path_of(&c), PolyType::Subject, true)
+                        .unwrap();
+                    n += 1;
+                }
+            }
+        }
+        for poly in sig
+            .children_named("polygon")
+            .filter(|g| g.attr("layer").and_then(|v| v.parse::<i32>().ok()) == Some(layer))
+        {
+            let vs: Vec<((i32, i32), i32)> = poly
+                .children_named("vertex")
+                .map(|v| {
+                    (
+                        (
+                            u(v.attr("x").unwrap()).unwrap(),
+                            u(v.attr("y").unwrap()).unwrap(),
+                        ),
+                        v.attr("curve")
+                            .and_then(|c| c.parse::<f64>().ok())
+                            .map_or(0, |c| (c * 1e6).round() as i32),
+                    )
+                })
+                .collect();
+            let width = u(poly.attr("width").unwrap()).unwrap();
+            let mut ring = pour_contour(&vs);
+            // An outline that crosses itself is not poured.
+            if self_crossing(&ring) {
+                continue;
+            }
+            if !crate::clipper::orientation(&ring) {
+                ring.reverse();
+            }
+            let hatch = poly.attr("pour") == Some("hatch");
+            // The pour starts from its contour closed by half its width: grown with
+            // mitred corners, then shrunk with round corners at a 1 um tolerance;
+            // then it is kept inside the board outline.
+            let d = f64::from(width) / 2.0;
+            let mut area = closing(&ring, d);
+            let (outs, _) = dimension_loops(doc);
+            if !outs.is_empty() {
+                let mut c = Clipper::new(0);
+                c.add_paths(&area, PolyType::Subject, true).unwrap();
+                for o in &outs {
+                    let q: Path = o.iter().map(|&(x, y)| IntPoint::new(x, y)).collect();
+                    c.add_path(&q, PolyType::Clip, true).unwrap();
+                }
+                area = c
+                    .execute(
+                        ClipType::Intersection,
+                        PolyFillType::NonZero,
+                        PolyFillType::NonZero,
+                    )
+                    .unwrap()
+                    .unwrap_or_default();
+            }
+            let iso = poly.attr("isolate").and_then(u).unwrap_or(0);
+            let ww = len(&p, "mdWireWire", 0.0);
+            let wv = len(&p, "mdWireVia", 0.0);
+            let mut obs = Clipper::new(0);
+            let me = sig.attr("name");
+            for other in sigs
+                .children_named("signal")
+                .filter(|t| t.attr("name") != me)
+            {
+                for w in other
+                    .children_named("wire")
+                    .filter(|w| w.attr("layer").and_then(|v| v.parse::<i32>().ok()) == Some(layer))
+                {
+                    let curve = w
+                        .attr("curve")
+                        .and_then(|v| v.parse::<f64>().ok())
+                        .unwrap_or(0.0);
+                    let shape = crate::outline::WireShape {
+                        start: (
+                            u(w.attr("x1").unwrap()).unwrap(),
+                            u(w.attr("y1").unwrap()).unwrap(),
+                        ),
+                        end: (
+                            u(w.attr("x2").unwrap()).unwrap(),
+                            u(w.attr("y2").unwrap()).unwrap(),
+                        ),
+                        width: u(w.attr("width").unwrap()).unwrap(),
+                        curve: (curve * 1e6).round() as i32,
+                        styles: crate::outline::CapStyles {
+                            end_cap: 1,
+                            join: 1,
+                            setting: 16,
+                        },
+                    };
+                    let caps = crate::outline::wire_caps(1, 1, 16, None, curve);
+                    for piece in outline::wire_outline(
+                        &shape,
+                        iso.max(ww) + width / 2,
+                        (if curve != 0.0 {
+                            outline::ARC_BY_COUNT
+                        } else {
+                            0
+                        }) | OBSTACLE_FLAGS,
+                        caps,
+                    ) {
+                        if let Piece::Contour(cc) = piece {
+                            obs.add_path(&path_of(&cc), PolyType::Subject, true)
+                                .unwrap();
+                        }
+                    }
+                }
+                for v in other.children_named("via") {
+                    let Some(d) = via_diameter(&p, v, layer) else {
+                        continue;
+                    };
+                    let drill = u(v.attr("drill").unwrap()).unwrap();
+                    let at = (
+                        u(v.attr("x").unwrap()).unwrap(),
+                        u(v.attr("y").unwrap()).unwrap(),
+                    );
+                    let vshape = {
+                        match v.attr("shape").unwrap_or("round") {
+                            "square" => 0,
+                            "octagon" => 2,
+                            _ => 1,
+                        }
+                    };
+                    for piece in outline::via_outline(
+                        at,
+                        drill,
+                        ContactLayer::Copper,
+                        d,
+                        vshape,
+                        iso.max(wv) + width / 2,
+                        OBSTACLE_FLAGS,
+                    ) {
+                        if let Piece::Contour(cc) = piece {
+                            obs.add_path(&path_of(&cc), PolyType::Subject, true)
+                                .unwrap();
+                        }
+                    }
+                }
+            }
+            let w2 = width / 2;
+            let wp = len(&p, "mdWirePad", 0.0);
+            for other in sigs
+                .children_named("signal")
+                .filter(|t| t.attr("name") != me)
+            {
+                contacts_off(
+                    doc,
+                    layer,
+                    &mut obs,
+                    other.attr("name"),
+                    iso.max(wp) + w2,
+                    iso.max(wp) + w2,
+                    &mut Contacts::default(),
+                );
+            }
+            contacts_off(
+                doc,
+                layer,
+                &mut obs,
+                None,
+                iso.max(wp) + w2,
+                iso.max(wp) + w2,
+                &mut Contacts::default(),
+            );
+            let cd = len(&p, "mdCopperDimension", 1.016);
+            if let Some(plain) = board.child("plain") {
+                for w in plain
+                    .children_named("wire")
+                    .filter(|w| w.attr("layer") == Some("20"))
+                {
+                    let curve = w
+                        .attr("curve")
+                        .and_then(|v| v.parse::<f64>().ok())
+                        .unwrap_or(0.0);
+                    let shape = crate::outline::WireShape {
+                        start: (
+                            u(w.attr("x1").unwrap()).unwrap(),
+                            u(w.attr("y1").unwrap()).unwrap(),
+                        ),
+                        end: (
+                            u(w.attr("x2").unwrap()).unwrap(),
+                            u(w.attr("y2").unwrap()).unwrap(),
+                        ),
+                        width: u(w.attr("width").unwrap()).unwrap(),
+                        curve: (curve * 1e6).round() as i32,
+                        styles: crate::outline::CapStyles {
+                            end_cap: 1,
+                            join: 1,
+                            setting: 16,
+                        },
+                    };
+                    let caps = crate::outline::wire_caps(1, 1, 16, None, curve);
+                    for piece in outline::wire_outline(
+                        &shape,
+                        cd + w2,
+                        (if curve != 0.0 {
+                            outline::ARC_BY_COUNT
+                        } else {
+                            0
+                        }) | OBSTACLE_FLAGS,
+                        caps,
+                    ) {
+                        if let Piece::Contour(cc) = piece {
+                            obs.add_path(&path_of(&cc), PolyType::Subject, true)
+                                .unwrap();
+                        }
+                    }
+                }
+            }
+            plain_copper(doc, layer, &mut obs, iso.max(ww) + w2, OBSTACLE_FLAGS);
+            let cd = len(&p, "mdCopperDimension", 1.016);
+            let mut hs: Vec<((i32, i32), i32)> = Vec::new();
+            for h in board
+                .child("plain")
+                .unwrap()
+                .elements()
+                .filter(|e| e.name == "hole")
+            {
+                hs.push((
+                    (
+                        u(h.attr("x").unwrap()).unwrap(),
+                        u(h.attr("y").unwrap()).unwrap(),
+                    ),
+                    u(h.attr("drill").unwrap()).unwrap(),
+                ));
+            }
+            let libs = board.child("libraries").unwrap();
+            for el in board
+                .child("elements")
+                .unwrap()
+                .elements()
+                .filter(|e| e.name == "element")
+            {
+                let lib = libs
+                    .elements()
+                    .find(|l| l.attr("name") == el.attr("library"))
+                    .unwrap();
+                let pkg = lib
+                    .child("packages")
+                    .unwrap()
+                    .elements()
+                    .find(|k| k.attr("name") == el.attr("package"))
+                    .unwrap();
+                let t = Transform::new(
+                    rot_flags(el.attr("rot")),
+                    (
+                        u(el.attr("x").unwrap()).unwrap(),
+                        u(el.attr("y").unwrap()).unwrap(),
+                    ),
+                    None,
+                );
+                for h in pkg.elements().filter(|e| e.name == "hole") {
+                    hs.push((
+                        t.apply((
+                            u(h.attr("x").unwrap()).unwrap(),
+                            u(h.attr("y").unwrap()).unwrap(),
+                        )),
+                        u(h.attr("drill").unwrap()).unwrap(),
+                    ));
+                }
+            }
+            for (at, d) in hs {
+                for piece in outline::hole_outline(at, d, cd + w2, OBSTACLE_FLAGS) {
+                    if let Piece::Contour(cc) = piece {
+                        obs.add_path(&path_of(&cc), PolyType::Subject, true)
+                            .unwrap();
+                    }
+                }
+            }
+            let ti = len(&p, "slThermalIsolate", 0.254);
+            // The other signals' obstacles, before this signal's thermal gaps.
+            let others = obs
+                .clone()
+                .execute(
+                    ClipType::Union,
+                    PolyFillType::NonZero,
+                    PolyFillType::NonZero,
+                )
+                .unwrap()
+                .unwrap_or_default();
+            if poly.attr("thermals") != Some("no") {
+                contacts_off(
+                    doc,
+                    layer,
+                    &mut obs,
+                    me,
+                    ti + w2,
+                    ti + w2,
+                    &mut Contacts::default(),
+                );
+            }
+            let rank: i32 = poly.attr("rank").and_then(|v| v.parse().ok()).unwrap_or(1);
+            let cl = 320.0;
+            for (s2, l2, r2, out, w_o) in pours.iter() {
+                let extra = w_o / 2;
+                if Some(s2.as_str()) != me && *l2 == layer && *r2 < rank {
+                    let mut g = crate::clipper::ClipperOffset::new(2.0, 0.25);
+                    g.arc_tolerance = cl;
+                    let base: Paths = if extra > 0 {
+                        let mut m = crate::clipper::ClipperOffset::new(2.0, 0.25);
+                        m.add_paths(
+                            out,
+                            crate::clipper::JoinType::Miter,
+                            crate::clipper::EndType::ClosedPolygon,
+                        );
+                        m.execute(f64::from(extra)).unwrap()
+                    } else {
+                        out.clone()
+                    };
+                    g.add_paths(
+                        &base,
+                        crate::clipper::JoinType::Round,
+                        crate::clipper::EndType::ClosedPolygon,
+                    );
+                    for q in g.execute(f64::from(iso.max(ww) + w2)).unwrap() {
+                        obs.add_path(&q, PolyType::Subject, true).unwrap();
+                    }
+                }
+            }
+            let ob = obs
+                .execute(
+                    ClipType::Union,
+                    PolyFillType::NonZero,
+                    PolyFillType::NonZero,
+                )
+                .unwrap()
+                .unwrap_or_default();
+            let mut cut = Clipper::new(0);
+            cut.add_paths(&area, PolyType::Subject, true).unwrap();
+            cut.add_paths(&ob, PolyType::Clip, true).unwrap();
+            area = cut
+                .execute(
+                    ClipType::Difference,
+                    PolyFillType::NonZero,
+                    PolyFillType::NonZero,
+                )
+                .unwrap()
+                .unwrap_or_default();
+            if poly.attr("orphans") != Some("yes") {
+                // Own copper on this layer: everything but the polygon itself.
+                let mut own = Clipper::new(0);
+                let mut any = false;
+                for w in sig
+                    .children_named("wire")
+                    .filter(|w| w.attr("layer").and_then(|v| v.parse::<i32>().ok()) == Some(layer))
+                {
+                    let (a, b) = ends(w);
+                    let shape = crate::outline::WireShape {
+                        start: a,
+                        end: b,
+                        width: u(w.attr("width").unwrap()).unwrap(),
+                        curve: 0,
+                        styles: crate::outline::CapStyles {
+                            end_cap: 1,
+                            join: 1,
+                            setting: 16,
+                        },
+                    };
+                    for piece in outline::wire_outline(
+                        &shape,
+                        0,
+                        0,
+                        crate::outline::wire_caps(1, 1, 16, None, 0.0),
+                    ) {
+                        if let Piece::Contour(cc) = piece {
+                            own.add_path(&path_of(&cc), PolyType::Clip, true).unwrap();
+                            any = true;
+                        }
+                    }
+                }
+                for v in sig.children_named("via") {
+                    let Some(d) = via_diameter(&p, v, layer) else {
+                        continue;
+                    };
+                    let drill = u(v.attr("drill").unwrap()).unwrap();
+                    let at = (
+                        u(v.attr("x").unwrap()).unwrap(),
+                        u(v.attr("y").unwrap()).unwrap(),
+                    );
+                    for piece in outline::via_outline(at, drill, ContactLayer::Copper, d, 1, 0, 0) {
+                        if let Piece::Contour(cc) = piece {
+                            own.add_path(&path_of(&cc), PolyType::Clip, true).unwrap();
+                            any = true;
+                        }
+                    }
+                }
+                let mut pads = Clipper::new(0);
+                if contacts(doc, layer, &mut pads, me) > 0 {
+                    for q in pads
+                        .execute(
+                            ClipType::Union,
+                            PolyFillType::NonZero,
+                            PolyFillType::NonZero,
+                        )
+                        .unwrap()
+                        .unwrap_or_default()
+                    {
+                        own.add_path(&q, PolyType::Clip, true).unwrap();
+                        any = true;
+                    }
+                }
+                if poly.attr("thermals") != Some("no") {
+                    let mut t = crate::clipper::ClipperOffset::new(2.0, 0.25);
+                    for pc in spokes(
+                        doc,
+                        layer,
+                        me,
+                        len(&p, "slThermalIsolate", 0.254),
+                        width,
+                        &ring,
+                        &others,
+                        false,
+                    ) {
+                        t.add_path(
+                            &pc,
+                            crate::clipper::JoinType::Square,
+                            crate::clipper::EndType::OpenButt,
+                        );
+                    }
+                    for q in t.execute(2.0).unwrap() {
+                        own.add_path(&q, PolyType::Clip, true).unwrap();
+                        any = true;
+                    }
+                }
+                if any {
+                    let mut keep = Paths::new();
+                    for island in area.iter().filter(|q| crate::clipper::orientation(q)) {
+                        let mut t = own.clone();
+                        t.add_path(island, PolyType::Subject, true).unwrap();
+                        let hit = t
+                            .execute(
+                                ClipType::Intersection,
+                                PolyFillType::NonZero,
+                                PolyFillType::NonZero,
+                            )
+                            .unwrap()
+                            .unwrap_or_default();
+
+                        if !hit.is_empty() {
+                            keep.push(island.clone());
+                        }
+                    }
+                    let holes = kept_holes(&area, &keep);
+                    keep.extend(holes);
+                    area = keep;
+                }
+            }
+            if hatch {
+                // A hatched pour is written as the area its pen may cover, grown by
+                // one unit, without the stroke or thermal spokes.
+                let mut co = crate::clipper::ClipperOffset::new(2.0, 0.25);
+                co.add_paths(
+                    &area,
+                    crate::clipper::JoinType::Round,
+                    crate::clipper::EndType::ClosedPolygon,
+                );
+                let rank: i32 = poly.attr("rank").and_then(|v| v.parse().ok()).unwrap_or(1);
+                pours.retain(|e| !(Some(e.0.as_str()) == sig.attr("name") && e.1 == layer));
+                pours.push((
+                    sig.attr("name").unwrap().to_string(),
+                    layer,
+                    rank,
+                    area.clone(),
+                    width,
+                ));
+                for q in co.execute(1.0).unwrap() {
+                    clip.add_path(&q, PolyType::Subject, true).unwrap();
+                    n += 1;
+                }
+                continue;
+            }
+            let mut co = crate::clipper::ClipperOffset::new(2.0, 0.25);
+            co.arc_tolerance = 0.02 * f64::from(width) / 2.0;
+            co.add_paths(
+                &area,
+                crate::clipper::JoinType::Round,
+                crate::clipper::EndType::ClosedPolygon,
+            );
+            if poly.attr("thermals") != Some("no") {
+                let et = crate::clipper::EndType::OpenButt;
+                for pc in spokes(
+                    doc,
+                    layer,
+                    sig.attr("name"),
+                    len(&p, "slThermalIsolate", 0.254),
+                    width,
+                    &ring,
+                    &others,
+                    true,
+                ) {
+                    co.add_path(&pc, crate::clipper::JoinType::Round, et);
+                }
+            }
+            let outp = co.execute(f64::from(width) / 2.0).unwrap();
+            let rank: i32 = poly.attr("rank").and_then(|v| v.parse().ok()).unwrap_or(1);
+            let keep = area.clone();
+            pours.retain(|e| !(Some(e.0.as_str()) == sig.attr("name") && e.1 == layer));
+            pours.push((
+                sig.attr("name").unwrap().to_string(),
+                layer,
+                rank,
+                keep,
+                width,
+            ));
+            for q in outp {
+                clip.add_path(&q, PolyType::Subject, true).unwrap();
+                n += 1;
+            }
+            continue;
+        }
+        n += contacts(doc, layer, &mut clip, sig.attr("name"));
+        if n == 0 {
+            continue;
+        }
+        let sol = clip
+            .execute(
+                ClipType::Union,
+                PolyFillType::Positive,
+                PolyFillType::Positive,
+            )
+            .unwrap()
+            .unwrap_or_default();
+
+        all.push((sig.attr("name").unwrap_or_default().to_owned(), sol));
+    }
+    all
+}
+
+/// A via's copper diameter on `layer`, or `None` when its span does not reach it.
+///
+/// A via that is not the full outer-to-outer span, spans at most two of the
+/// board's copper layers and is drilled smaller than `msMicroVia` is a micro via
+/// and takes the micro-via ring rules.
+pub(crate) fn via_diameter(
+    p: &std::collections::HashMap<String, String>,
+    v: &E,
+    layer: i32,
+) -> Option<i32> {
+    let (a, b) = v.attr("extent").unwrap_or("1-16").split_once('-')?;
+    let (a, b): (i32, i32) = (a.parse().ok()?, b.parse().ok()?);
+    if layer < a || layer > b {
+        return None;
+    }
+    let drill = u(v.attr("drill")?)?;
+    let used: Vec<i32> =
+        crate::stackup::layer_setup_layers(p.get("layerSetup").map_or("(1*16)", String::as_str))
+            .into_iter()
+            .filter_map(|l| i32::try_from(l).ok())
+            .collect();
+    let (top, bottom) = (
+        used.first().copied().unwrap_or(1),
+        used.last().copied().unwrap_or(16),
+    );
+    let spanned = used.iter().filter(|l| (a..=b).contains(*l)).count();
+    let micro = (a, b) != (top, bottom) && spanned < 3 && drill < len(p, "msMicroVia", 9.99);
+    let outer = layer == top || layer == bottom;
+    let group = match (micro, outer) {
+        (false, true) => "ViaOuter",
+        (false, false) => "ViaInner",
+        (true, true) => "MicroViaOuter",
+        (true, false) => "MicroViaInner",
+    };
+    Some(ring_via(p, group, drill).max(v.attr("diameter").and_then(u).unwrap_or(0)))
+}
+
+pub(crate) fn ring_via(
+    p: &std::collections::HashMap<String, String>,
+    group: &str,
+    drill: i32,
+) -> i32 {
+    let rv: f64 = p
+        .get(&format!("rv{group}"))
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0.25);
+    let lo = len(p, &format!("rlMin{group}"), 0.2032);
+    let hi = len(p, &format!("rlMax{group}"), 0.508);
+    let r = ((f64::from(drill) * rv).round() as i32).max(lo).min(hi);
+    drill + 2 * r
+}
+
+pub(crate) type Pt = (i64, i64);
+
+/// Points of a dimension wire from `p` to `q` (curve in micro-degrees), as the
+/// board-shape flattener makes them: fixed 5 degree steps about an integer centre.
+/// A pour contour closed by `d`: grown with mitred corners (limit 2), then shrunk
+/// with round corners at an arc tolerance of 320 units (1 um).
+pub(crate) fn closing(ring: &Path, d: f64) -> Paths {
+    let off = |r: &Path, jt: crate::clipper::JoinType, by: f64| {
+        let mut c = crate::clipper::ClipperOffset::new(2.0, 320.0);
+        c.add_path(r, jt, crate::clipper::EndType::ClosedPolygon);
+        c.execute(by).unwrap()
+    };
+    off(ring, crate::clipper::JoinType::Miter, d)
+        .iter()
+        .flat_map(|g| off(g, crate::clipper::JoinType::Round, -d))
+        .collect()
+}
+
+/// Whether a closed contour has two non-adjacent edges that properly cross.
+pub(crate) fn self_crossing(c: &Path) -> bool {
+    let n = c.len();
+    let o = |p: IntPoint, q: IntPoint, r: IntPoint| -> i128 {
+        i128::from(q.x - p.x) * i128::from(r.y - p.y)
+            - i128::from(q.y - p.y) * i128::from(r.x - p.x)
+    };
+    for i in 0..n {
+        let (a, b) = (c[i], c[(i + 1) % n]);
+        for j in i + 2..n {
+            if i == 0 && j == n - 1 {
+                continue;
+            }
+            let (e, f) = (c[j], c[(j + 1) % n]);
+            if o(a, b, e).signum() * o(a, b, f).signum() < 0
+                && o(e, f, a).signum() * o(e, f, b).signum() < 0
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// The centre of the arc from `p` to `q` turning `cu` micro-degrees, in whole units
+/// (truncated), as the reference computes it for wires and polygon edges.
+fn arc_centre(p: Pt, q: Pt, cu: i64) -> (i64, i64) {
+    let (x1, y1) = (p.0 as f64, p.1 as f64);
+    let (x2, y2) = (q.0 as f64, q.1 as f64);
+    let dx = x2 - x1;
+    let d = (dx * dx + (y2 - y1) * (y2 - y1)).sqrt();
+    let mut h = cu as f64 * 1.745_329_251_994_329_5e-8 * 0.5;
+    let (mut n9, mut n6) = ((y1 - y2) / d, dx / d);
+    if h < 0.0 {
+        h = -h;
+        n9 = -n9;
+        n6 = -n6;
+    }
+    let hd = d * 0.5;
+    let r = hd / h.sin();
+    let mut t = (r * r - hd * hd).sqrt();
+    if std::f64::consts::FRAC_PI_2 < h {
+        t = -t;
+    }
+    (
+        ((x2 + x1) * 0.5 + t * n9) as i64,
+        ((y2 + y1) * 0.5 + t * n6) as i64,
+    )
+}
+
+/// The contour of a polygon from its vertices (each with the curve, in micro-degrees,
+/// of the edge it starts). A curved edge is stepped by the tolerance code
+/// `floor(sqrt(r / 32))`: its points run from the start angle by equal steps of the
+/// sweep, and only the inner points are kept, in the edge's own direction.
+pub(crate) fn pour_contour(vs: &[((i32, i32), i32)]) -> Path {
+    let mut out = Path::new();
+    for (i, &((x, y), cu)) in vs.iter().enumerate() {
+        out.push(IntPoint::new(i64::from(x), i64::from(y)));
+        if cu == 0 {
+            continue;
+        }
+        let ((qx, qy), _) = vs[(i + 1) % vs.len()];
+        let (p, q) = ((i64::from(x), i64::from(y)), (i64::from(qx), i64::from(qy)));
+        let (cx, cy) = arc_centre(p, q, i64::from(cu));
+        let (cx, cy) = (cx as f64, cy as f64);
+        let (x1, y1, x2, y2) = (f64::from(x), f64::from(y), f64::from(qx), f64::from(qy));
+        let r = ((cy - y1) * (cy - y1) + (cx - x1) * (cx - x1)).sqrt();
+        let (mut st, mut en) = (
+            crate::eagle::vfont::angle(x1 - cx, y1 - cy),
+            crate::eagle::vfont::angle(x2 - cx, y2 - cy),
+        );
+        let ccw = cu >= 0;
+        if !ccw {
+            std::mem::swap(&mut st, &mut en);
+        }
+        if en <= st {
+            en += std::f64::consts::TAU;
+        }
+        let sweep = en - st;
+        #[allow(clippy::cast_possible_truncation)]
+        let code = (r * 0.03125).sqrt() as i32;
+        let segs = outline::segment_count(r, code, Some(sweep));
+        let mut pts = Vec::new();
+        let mut t = st;
+        for _ in 0..=segs {
+            pts.push(IntPoint::new(
+                i64::from(outline::round(cw_math::libm::cos(t) * r + cx)),
+                i64::from(outline::round(cw_math::libm::sin(t) * r + cy)),
+            ));
+            t += sweep / f64::from(segs);
+        }
+        let inner = &pts[1..pts.len().saturating_sub(1).max(1)];
+        if ccw {
+            out.extend_from_slice(inner);
+        } else {
+            out.extend(inner.iter().rev().copied());
+        }
+    }
+    out
+}
+
+pub(crate) fn arc72(p: Pt, q: Pt, cu: i64) -> Vec<Pt> {
+    let (x1, y1) = (p.0 as f64, p.1 as f64);
+    let (x2, y2) = (q.0 as f64, q.1 as f64);
+    let dx = x2 - x1;
+    let d = (dx * dx + (y2 - y1) * (y2 - y1)).sqrt();
+    let mut h = cu as f64 * 1.745_329_251_994_329_5e-8 * 0.5;
+    let (mut n9, mut n6) = ((y1 - y2) / d, dx / d);
+    if h < 0.0 {
+        h = -h;
+        n9 = -n9;
+        n6 = -n6;
+    }
+    let hd = d * 0.5;
+    let r = hd / h.sin();
+    let mut t = (r * r - hd * hd).sqrt();
+    if std::f64::consts::FRAC_PI_2 < h {
+        t = -t;
+    }
+    let cx = ((x2 + x1) * 0.5 + t * n9) as i64;
+    let cy = ((y2 + y1) * 0.5 + t * n6) as i64;
+    let st = std::f64::consts::TAU / 72.0;
+    let tot = cu as f64 * 1.745_329_251_994_329_5e-8;
+    let n = (tot.abs() / st).ceil() as i64;
+    let mut out = vec![p];
+    for k in 1..n {
+        let a = if tot > 0.0 {
+            (k as f64 * st).min(tot)
+        } else {
+            (-(k as f64) * st).max(tot)
+        };
+        let (c, s) = (a.cos(), a.sin());
+        let px = i64::from(outline::round(
+            c * (p.0 - cx) as f64 - s * (p.1 - cy) as f64,
+        )) + cx;
+        let py = i64::from(outline::round(
+            s * (p.0 - cx) as f64 + c * (p.1 - cy) as f64,
+        )) + cy;
+        let far = |a: Pt| {
+            ((((a.0 - px) * (a.0 - px) + (a.1 - py) * (a.1 - py)) as f64).sqrt() as i64) > 1
+        };
+        if far(p) && far(q) {
+            out.push((px, py));
+        }
+    }
+    out.push(q);
+    out
+}
+
+pub(crate) fn area2(p: &[Pt]) -> i128 {
+    (0..p.len())
+        .map(|i| {
+            let (a, b) = (p[i], p[(i + 1) % p.len()]);
+            i128::from(a.0) * i128::from(b.1) - i128::from(b.0) * i128::from(a.1)
+        })
+        .sum()
+}
+
+/// Loops of the dimension wires, found as the board-shape graph finds them: vertices
+/// are added in file order (first point, then second), each search starts from the
+/// latest-added vertex not yet in a loop and follows edges in the order they were added;
+/// the cycle starts at its smallest point, and the walk reverses a wire whenever it does
+/// not continue from where the previous one ended.
+pub(crate) fn graph_loops(wires: &[(Pt, Pt, i64)]) -> Vec<Vec<Pt>> {
+    let mut verts: Vec<Pt> = Vec::new();
+    let mut edges: std::collections::HashMap<Pt, Vec<usize>> = std::collections::HashMap::new();
+    for (i, w) in wires.iter().enumerate() {
+        for v in [w.0, w.1] {
+            if let std::collections::hash_map::Entry::Vacant(e) = edges.entry(v) {
+                e.insert(Vec::new());
+                verts.push(v);
+            }
+        }
+        for v in [w.0, w.1] {
+            edges.get_mut(&v).unwrap().push(i);
+        }
+    }
+    let mut done: std::collections::HashSet<Pt> = std::collections::HashSet::new();
+    let mut taken = vec![false; wires.len()];
+    let mut out = Vec::new();
+    let order: Vec<Pt> = { msvc_order(&verts) };
+    for &s in &order {
+        if done.contains(&s) {
+            continue;
+        }
+        let mut path = vec![s];
+        let mut used: Vec<usize> = Vec::new();
+        let mut cur = s;
+        let mut closed = false;
+        loop {
+            let mut next = None;
+            for &e in &edges[&cur] {
+                if used.contains(&e) || taken[e] {
+                    continue;
+                }
+                let o = if wires[e].0 == cur {
+                    wires[e].1
+                } else {
+                    wires[e].0
+                };
+                if o == s && path.len() > 2 {
+                    closed = true;
+                    used.push(e);
+                    break;
+                }
+                if !path.contains(&o) {
+                    next = Some((o, e));
+                    break;
+                }
+            }
+            if closed {
+                break;
+            }
+            let Some((o, e)) = next else { break };
+            used.push(e);
+            path.push(o);
+            cur = o;
+        }
+        if !closed {
+            // Two vertices joined by two wires: keep both wires in file order.
+            if path.len() <= 2 {
+                let two: Vec<usize> = edges[&s].iter().copied().filter(|&e| !taken[e]).collect();
+                if two.len() == 2 {
+                    let o = |e: usize| {
+                        if wires[e].0 == s {
+                            wires[e].1
+                        } else {
+                            wires[e].0
+                        }
+                    };
+                    if o(two[0]) == o(two[1]) {
+                        let mut ch = two.clone();
+                        ch.sort_unstable();
+                        for &e in &ch {
+                            taken[e] = true;
+                        }
+                        done.insert(s);
+                        done.insert(o(two[0]));
+                        out.push(walk(wires, &ch));
+                    }
+                }
+            }
+            continue;
+        }
+        for &v in &path {
+            done.insert(v);
+        }
+        let m = (0..path.len()).min_by_key(|&k| path[k]).unwrap();
+        path.rotate_left(m);
+        let n = path.len();
+        let ch: Vec<usize> = (0..n)
+            .map(|k| {
+                let (a, b) = (path[k], path[(k + 1) % n]);
+                *used
+                    .iter()
+                    .find(|&&e| {
+                        (wires[e].0 == a && wires[e].1 == b) || (wires[e].0 == b && wires[e].1 == a)
+                    })
+                    .unwrap()
+            })
+            .collect();
+        for &e in &ch {
+            taken[e] = true;
+        }
+        out.push(walk(wires, &ch));
+    }
+    out
+}
+
+/// Flattens a chain of wires the way the board shape walks it: the first wire is turned
+/// round unless its end touches the next wire, each later one unless it starts where the
+/// previous one ended; arcs are stepped from their (possibly swapped) first point.
+pub(crate) fn walk(wires: &[(Pt, Pt, i64)], ch: &[usize]) -> Vec<Pt> {
+    let mut cur: Vec<(Pt, Pt, i64)> = ch.iter().map(|&e| wires[e]).collect();
+    for j in 0..cur.len() {
+        let (p, q, c) = cur[j];
+        let rev = if j == 0 {
+            cur.len() > 1 && !(q == cur[1].0 || q == cur[1].1)
+        } else {
+            cur[j - 1].1 != p
+        };
+        if rev {
+            cur[j] = (q, p, -c);
+        }
+    }
+    let mut pts = Vec::new();
+    for &(a, b, c) in &cur {
+        let v = if c == 0 { vec![a, b] } else { arc72(a, b, c) };
+        pts.extend_from_slice(&v[..v.len() - 1]);
+    }
+    if area2(&pts) < 0 {
+        pts[1..].reverse();
+    }
+    let f = pts[0];
+    pts.push(f);
+    pts
+}
+
+/// Closed loops of dimension wires (layer 20), plus dimension circles.
+pub fn dimension_loops(doc: &XmlDocument) -> (Vec<Vec<Pt>>, Vec<Vec<Pt>>) {
+    let board = doc.root.child("drawing").unwrap().child("board").unwrap();
+    let plain = board.child("plain").unwrap();
+    let mut wires: Vec<(Pt, Pt, i64)> = Vec::new();
+    let mut circles = Vec::new();
+    for e in plain.elements() {
+        if e.attr("layer") != Some("20") {
+            continue;
+        }
+        let g = |k: &str| i64::from(u(e.attr(k).unwrap()).unwrap());
+        match e.name.as_str() {
+            "wire" => {
+                let cu = e
+                    .attr("curve")
+                    .map(|c| (c.parse::<f64>().unwrap() * 1e6).round() as i64)
+                    .unwrap_or(0);
+                wires.push(((g("x1"), g("y1")), (g("x2"), g("y2")), cu));
+            }
+            "circle" => {
+                let c = outline::circle(
+                    g("x") as i32,
+                    g("y") as i32,
+                    (2 * g("radius")) as i32,
+                    -1,
+                    0.0,
+                    0,
+                );
+                let mut v: Vec<Pt> = c
+                    .points
+                    .iter()
+                    .map(|&(x, y)| (x.into(), y.into()))
+                    .collect();
+                v[1..].reverse();
+                let f = v[0];
+                v.push(f);
+                circles.push(v);
+            }
+            _ => {}
+        }
+    }
+    (graph_loops(&wires), circles)
+}
+
+/// Drilled holes (board holes, then element holes) as the holes layer has them.
+pub fn drilled_holes(doc: &XmlDocument) -> Vec<Vec<Pt>> {
+    let board = doc.root.child("drawing").unwrap().child("board").unwrap();
+    let mut out = Vec::new();
+    let push = |out: &mut Vec<Vec<Pt>>, at: (i32, i32), d: i32, start: f64| {
+        let c = outline::circle(at.0, at.1, d, -1, start, 0);
+        let mut v: Vec<Pt> = c
+            .points
+            .iter()
+            .map(|&(x, y)| (x.into(), y.into()))
+            .collect();
+        let f = v[0];
+        v.push(f);
+        out.push(v);
+    };
+    for h in board
+        .child("plain")
+        .unwrap()
+        .elements()
+        .filter(|e| e.name == "hole")
+    {
+        push(
+            &mut out,
+            (
+                u(h.attr("x").unwrap()).unwrap(),
+                u(h.attr("y").unwrap()).unwrap(),
+            ),
+            u(h.attr("drill").unwrap()).unwrap(),
+            0.0,
+        );
+    }
+    let libs = board.child("libraries").unwrap();
+    for el in board
+        .child("elements")
+        .unwrap()
+        .elements()
+        .filter(|e| e.name == "element")
+    {
+        let lib = libs
+            .elements()
+            .find(|l| l.attr("name") == el.attr("library"))
+            .unwrap();
+        let pkg = lib
+            .child("packages")
+            .unwrap()
+            .elements()
+            .find(|k| k.attr("name") == el.attr("package"))
+            .unwrap();
+        let t = Transform::new(
+            rot_flags(el.attr("rot")),
+            (
+                u(el.attr("x").unwrap()).unwrap(),
+                u(el.attr("y").unwrap()).unwrap(),
+            ),
+            None,
+        );
+        for h in pkg.elements().filter(|e| e.name == "hole") {
+            let (hx, hy) = (
+                f64::from(u(h.attr("x").unwrap()).unwrap()),
+                f64::from(u(h.attr("y").unwrap()).unwrap()),
+            );
+            let (_ox, _oy) = (
+                f64::from(u(el.attr("x").unwrap()).unwrap()),
+                f64::from(u(el.attr("y").unwrap()).unwrap()),
+            );
+            let c = outline::circle(
+                hx as i32,
+                hy as i32,
+                u(h.attr("drill").unwrap()).unwrap(),
+                -1,
+                0.0,
+                0,
+            );
+            let mut v: Vec<Pt> = c
+                .points
+                .iter()
+                .map(|&(x, y)| {
+                    let q = t.apply((x, y));
+                    (i64::from(q.0), i64::from(q.1))
+                })
+                .collect();
+            let f = v[0];
+            v.push(f);
+            out.push(v);
+            continue;
+        }
+    }
+    out
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Drill {
+    pub(crate) kind: &'static str,
+    pub(crate) x: i64,
+    pub(crate) y: i64,
+    pub(crate) d: i64,
+    pub(crate) from: u16,
+    pub(crate) to: u16,
+}
+
+pub(crate) fn drill_sources(doc: &XmlDocument) -> (Vec<Drill>, Vec<Drill>, Vec<Drill>, Vec<Drill>) {
+    let board = doc.root.child("drawing").unwrap().child("board").unwrap();
+    let mut plain_h = Vec::new();
+    for h in board
+        .child("plain")
+        .unwrap()
+        .elements()
+        .filter(|e| e.name == "hole")
+    {
+        plain_h.push(Drill {
+            kind: "NPTH",
+            x: u(h.attr("x").unwrap()).unwrap().into(),
+            y: u(h.attr("y").unwrap()).unwrap().into(),
+            d: u(h.attr("drill").unwrap()).unwrap().into(),
+            from: 1,
+            to: 16,
+        });
+    }
+    let libs = board.child("libraries").unwrap();
+    let (mut pads, mut pkg_h) = (Vec::new(), Vec::new());
+    for el in board
+        .child("elements")
+        .unwrap()
+        .elements()
+        .filter(|e| e.name == "element")
+    {
+        let lib = libs
+            .elements()
+            .find(|l| l.attr("name") == el.attr("library"))
+            .unwrap();
+        let pkg = lib
+            .child("packages")
+            .unwrap()
+            .elements()
+            .find(|k| k.attr("name") == el.attr("package"))
+            .unwrap();
+        let t = Transform::new(
+            rot_flags(el.attr("rot")),
+            (
+                u(el.attr("x").unwrap()).unwrap(),
+                u(el.attr("y").unwrap()).unwrap(),
+            ),
+            None,
+        );
+        for e in pkg.elements() {
+            let at = |e: &E| {
+                let q = t.apply((
+                    u(e.attr("x").unwrap()).unwrap(),
+                    u(e.attr("y").unwrap()).unwrap(),
+                ));
+                (i64::from(q.0), i64::from(q.1))
+            };
+            if e.name == "pad" {
+                let (x, y) = at(e);
+                pads.push(Drill {
+                    kind: "PTH",
+                    x,
+                    y,
+                    d: u(e.attr("drill").unwrap()).unwrap().into(),
+                    from: 1,
+                    to: 16,
+                });
+            }
+            if e.name == "hole" {
+                let (x, y) = at(e);
+                pkg_h.push(Drill {
+                    kind: "NPTH",
+                    x,
+                    y,
+                    d: u(e.attr("drill").unwrap()).unwrap().into(),
+                    from: 1,
+                    to: 16,
+                });
+            }
+        }
+    }
+    let mut vias = Vec::new();
+    if let Some(sigs) = board.child("signals") {
+        for s in sigs.elements() {
+            for v in s.elements().filter(|e| e.name == "via") {
+                let ext = v.attr("extent").unwrap_or("1-16");
+                let (a, b) = ext.split_once('-').unwrap();
+                vias.push(Drill {
+                    kind: "via",
+                    x: u(v.attr("x").unwrap()).unwrap().into(),
+                    y: u(v.attr("y").unwrap()).unwrap().into(),
+                    d: u(v.attr("drill").unwrap()).unwrap().into(),
+                    from: a.parse().unwrap(),
+                    to: b.parse().unwrap(),
+                });
+            }
+        }
+    }
+    (plain_h, pads, pkg_h, vias)
+}
+
+/// The list order of an MSVC `unordered_map` keyed by points with hash `(y * 2) ^ x`,
+/// load factor 1, after inserting `keys` in turn: a key joins the front of its bucket's
+/// run, or the end of the list when its bucket is empty; growing rehashes walk the list
+/// and move each key to the front of its new bucket's run unless that bucket is new.
+pub(crate) fn msvc_order(keys: &[Pt]) -> Vec<Pt> {
+    let h = |p: Pt| ((p.1 * 2) ^ p.0) as u64;
+    let mut buckets: u64 = 8;
+    let mut list: Vec<Pt> = Vec::new();
+    let place = |list: &mut Vec<Pt>, p: Pt, mask: u64| {
+        let b = h(p) & mask;
+        match list.iter().position(|&q| h(q) & mask == b) {
+            Some(k) => list.insert(k, p),
+            None => list.push(p),
+        }
+    };
+    for &k in keys {
+        if list.contains(&k) {
+            continue;
+        }
+        let size = list.len() as u64;
+        if ((size + 1) as f32) / (buckets as f32) > 1.0 {
+            let desired = (((size + 1) as f32) / 1.0).ceil() as u64;
+            let desired = desired.max(8);
+            let mut nb = buckets;
+            if buckets < desired {
+                nb = if buckets <= 0x1ff && buckets * 8 >= desired {
+                    buckets * 8
+                } else {
+                    desired
+                };
+            }
+            let v = (nb - 1) | 1;
+            let nb = 1u64 << (64 - v.leading_zeros());
+            buckets = nb;
+            let old = std::mem::take(&mut list);
+            for p in old {
+                place(&mut list, p, buckets - 1);
+            }
+        }
+        place(&mut list, k, buckets - 1);
+    }
+    list
+}
+
+/// Scratch: a ring's pour obstacle as two half-turn arc bands (segments), its hole the inner half-arc count polygon.
+pub fn circle_arc_obstacle(at: (i32, i32), rr: i32, cw: i32, off: i32, flags: u32) -> Paths {
+    let code = outline::flag_code(flags);
+    let mut pcs = Vec::new();
+    for st in [0.0, std::f64::consts::PI] {
+        pcs.extend(
+            outline::arc_band(
+                (f64::from(at.0), f64::from(at.1)),
+                f64::from(rr),
+                cw / 2,
+                off,
+                st,
+                std::f64::consts::PI,
+                true,
+                0,
+                code,
+                code,
+            )
+            .into_iter()
+            .map(Piece::Contour),
+        );
+    }
+    let mut k = Clipper::new(0);
+    for pc in &pcs {
+        if let Piece::Contour(c) = pc {
+            k.add_path(&path_of(c), PolyType::Subject, true).unwrap();
+        }
+    }
+    let uni = k
+        .execute(
+            ClipType::Union,
+            PolyFillType::NonZero,
+            PolyFillType::NonZero,
+        )
+        .unwrap()
+        .unwrap_or_default();
+    let area = |p: &Path| {
+        let mut a = 0i128;
+        for i in 0..p.len() {
+            let (q, r) = (p[i], p[(i + 1) % p.len()]);
+            a += i128::from(q.x) * i128::from(r.y) - i128::from(r.x) * i128::from(q.y);
+        }
+        a
+    };
+    let outer_area = uni.iter().map(|p| area(p).abs()).max().unwrap_or(0);
+    let outers: Paths = uni
+        .into_iter()
+        .filter(|p| area(p).abs() == outer_area)
+        .collect();
+    let rho = (f64::from(rr) - f64::from(cw / 2)) - f64::from(off);
+    let mut k2 = Clipper::new(0);
+    k2.add_paths(&outers, PolyType::Subject, true).unwrap();
+    if rho > 0.0 {
+        let m = 2 * outline::segment_count(rho, code, Some(std::f64::consts::PI));
+        let inner: Path = (0..m)
+            .map(|j| {
+                let a = f64::from(j) * (std::f64::consts::TAU / f64::from(m));
+                IntPoint::new(
+                    (a.cos() * rho).round() as i64 + i64::from(at.0),
+                    (a.sin() * rho).round() as i64 + i64::from(at.1),
+                )
+            })
+            .collect();
+        k2.add_path(&inner, PolyType::Clip, true).unwrap();
+    }
+    k2.execute(
+        ClipType::Difference,
+        PolyFillType::NonZero,
+        PolyFillType::NonZero,
+    )
+    .unwrap()
+    .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn square(x0: i64, y0: i64, s: i64, outer: bool) -> Path {
+        let mut p = vec![
+            IntPoint::new(x0, y0),
+            IntPoint::new(x0 + s, y0),
+            IntPoint::new(x0 + s, y0 + s),
+            IntPoint::new(x0, y0 + s),
+        ];
+        if !outer {
+            p.reverse();
+        }
+        p
+    }
+
+    #[test]
+    fn a_hole_belongs_to_the_smallest_island_around_it() {
+        // A kept pour island with a hole in it; inside that hole an orphan island, with
+        // a hole of its own; and a second hole directly in the kept island.
+        let big = square(0, 0, 1000, true);
+        let big_hole = square(100, 100, 600, false);
+        let orphan = square(200, 200, 400, true);
+        let orphan_hole = square(300, 300, 100, false);
+        let own_hole = square(800, 800, 100, false);
+        let area = vec![
+            big.clone(),
+            big_hole.clone(),
+            orphan,
+            orphan_hole,
+            own_hole.clone(),
+        ];
+        assert!(crate::clipper::orientation(&big));
+        assert!(!crate::clipper::orientation(&own_hole));
+        assert_eq!(kept_holes(&area, &vec![big]), vec![big_hole, own_hole]);
+    }
+}
