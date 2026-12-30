@@ -65,7 +65,16 @@ pub enum NodeKind {
     Construction(ConstructionKey),
     /// An occurrence, by its path from the root.
     Occurrence(OccurrencePath),
+    /// The flat pattern's Bend Lines group.
+    BendLines,
+    /// A bend-line body of a component's flat pattern: the extent lines when the flag is
+    /// set, else the centre lines.
+    FlatLines(ComponentKey, bool),
 }
+
+/// The open flat pattern's bend-line bodies: its component and whether the centre-line
+/// and extent-line bodies exist.
+pub type FlatLines = Option<(ComponentKey, (bool, bool))>;
 
 /// One node of the browser tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,7 +134,13 @@ fn folder_label(folder: ComponentFolder) -> &'static str {
 /// `document_name` labels the root, `units` the units setting, and `named_views` lists the
 /// design's named views.
 #[must_use]
-pub fn build(design: &Design, document_name: &str, units: &str, named_views: &[String]) -> Node {
+pub fn build(
+    design: &Design,
+    document_name: &str,
+    units: &str,
+    named_views: &[String],
+    flat: FlatLines,
+) -> Node {
     let root = design.root_component_key();
     let mut node = Node {
         key: "doc".to_owned(),
@@ -180,6 +195,36 @@ pub fn build(design: &Design, document_name: &str, units: &str, named_views: &[S
     node.children.push(views);
     let key = node.key.clone();
     add_component(design, root, true, &key, &mut node.children);
+    if let Some((component, (centre, extent))) = flat {
+        let mut group = Node::new(
+            &key,
+            "bendlines",
+            "Bend Lines".to_owned(),
+            NodeKind::BendLines,
+            None,
+        );
+        for (exists, is_extent, tag, label) in [
+            (centre, false, "centre", "Center Lines"),
+            (extent, true, "extent", "Extent Lines"),
+        ] {
+            if exists {
+                let on = design
+                    .flat_pattern_lines_light_bulb(component, is_extent)
+                    .ok()
+                    .flatten();
+                group.children.push(Node::new(
+                    &group.key,
+                    tag,
+                    label.to_owned(),
+                    NodeKind::FlatLines(component, is_extent),
+                    on,
+                ));
+            }
+        }
+        if !group.children.is_empty() {
+            node.children.push(group);
+        }
+    }
     let occurrences = design.component_occurrences(root).unwrap_or_default();
     for occ in occurrences {
         add_occurrence(design, OccurrencePath::from(occ), &key, &mut node.children);
@@ -320,6 +365,9 @@ pub fn set_bulb(design: &mut Design, kind: &NodeKind, on: bool) -> AppResult<boo
             NodeKind::Sketch(e) => design.set_light_bulb_on(&[Entity::Feature(*e)], on)?,
             NodeKind::Construction(k) => design.set_construction_light_bulb(k, on)?,
             NodeKind::Occurrence(p) => design.set_occurrence_light_bulb(p.clone(), on)?,
+            NodeKind::FlatLines(c, extent) => {
+                design.set_flat_pattern_lines_light_bulb(*c, *extent, on)?
+            }
             _ => false,
         })
     })
@@ -408,7 +456,7 @@ mod tests {
     #[test]
     fn empty_design_tree() {
         let d = Design::new_parametric();
-        let t = build(&d, "Untitled", "mm", &[]);
+        let t = build(&d, "Untitled", "mm", &[], None);
         let labels: Vec<&str> = t.children.iter().map(|n| n.label.as_str()).collect();
         assert_eq!(labels, ["Document Settings", "Named Views", "Origin"]);
         let origin = &t.children[2];
@@ -425,7 +473,7 @@ mod tests {
         let root = d.root_component_key();
         d.add_new_component(root, cw_design::types::IDENTITY)
             .unwrap();
-        let t = build(&d, "Doc", "mm", &["Front".to_owned()]);
+        let t = build(&d, "Doc", "mm", &["Front".to_owned()], None);
         let labels: Vec<&str> = t.children.iter().map(|n| n.label.as_str()).collect();
         assert_eq!(
             labels[..4],
@@ -439,7 +487,7 @@ mod tests {
         assert_eq!(sketches.children[0].kind, NodeKind::Sketch(sk));
         assert_eq!(sketches.children[0].bulb, Some(true));
         assert!(set_bulb(&mut d, &sketches.children[0].kind, false).unwrap());
-        let t2 = build(&d, "Doc", "mm", &[]);
+        let t2 = build(&d, "Doc", "mm", &[], None);
         let s = t2
             .walk()
             .into_iter()
