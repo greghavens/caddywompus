@@ -40,6 +40,12 @@ pub struct SheetPattern {
     pub(crate) source: u64,
     pub(crate) ordinal: u32,
     pub(crate) anchor: Option<usize>,
+    /// The bend centre-line body's light bulb is off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) centre_lines_hidden: bool,
+    /// The bend extent-line body's light bulb is off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) extent_lines_hidden: bool,
 }
 
 /// The assignments of a design.
