@@ -1787,15 +1787,17 @@ fn smoothed(c: cw_nurbs::NurbsCurve3) -> std::result::Result<cw_nurbs::NurbsCurv
     .map_err(|_| WriteError::GeometryDropped)
 }
 
-/// The cubic the modeler's spline import puts in place of an open, non-rational spline of
-/// degree 1 with other than two control points that are not all on one line
-/// ([`cw_geom::kernel::fit_polyline::smooth_degree1`]); `None` when the spline is kept.
+/// The cubic the modeler's spline import puts in place of an open spline of degree 1
+/// with other than two control points that are not all on one line
+/// ([`cw_geom::kernel::fit_polyline::smooth_degree1`]); `None` when the spline is kept. A
+/// rational spline is fitted through its control points with the weights dropped, as the
+/// modeler does.
 fn smoothed_degree1(
     c: &cw_nurbs::NurbsCurve3,
 ) -> std::result::Result<Option<cw_nurbs::NurbsCurve3>, WriteError> {
     use cw_geom::kernel::fit_polyline::smooth_degree1;
     use cw_geom::kernel::knot_removal::SplineData;
-    if c.degree() != 1 || c.is_rational() || c.is_periodic() {
+    if c.degree() != 1 || c.is_periodic() {
         return Ok(None);
     }
     let data = SplineData {
@@ -1845,6 +1847,12 @@ fn curve_kinds(
     ) {
         return Ok(Vec::new());
     }
+    // The edge keeps the range of the spline it was made from, also when the import puts
+    // a smoothed cubic in its place whose mapped knots end a rounding away from it.
+    let edge = {
+        let r = nc.parameter_range();
+        (r.start, r.end)
+    };
     let smoothed_line = smoothed_degree1(nc)?;
     let nc = smoothed_line.as_ref().unwrap_or(nc);
     let reduced = super::export2d_simplify::without_extra_knots(nc);
@@ -1853,14 +1861,27 @@ fn curve_kinds(
     } else {
         smoothed(reduced)?
     };
+    // At a clamped end of a rational spline the modeler puts the point it evaluates there,
+    // the weighted point multiplied by the reciprocal of its weight.
+    let mut points: Vec<[f64; 3]> = reduced
+        .control_points()
+        .iter()
+        .map(|p| [p.x, p.y, p.z])
+        .collect();
+    if reduced.is_rational() && !reduced.is_periodic() {
+        let h = reduced.homogeneous_points();
+        let n = points.len();
+        for i in [0, n.saturating_sub(1)] {
+            if i < h.len() {
+                let r = 1.0 / h[i][3];
+                points[i] = [h[i][0] * r, h[i][1] * r, h[i][2] * r];
+            }
+        }
+    }
     let data = SplineData {
         degree: reduced.degree(),
         knots: reduced.knots().to_vec(),
-        points: reduced
-            .control_points()
-            .iter()
-            .map(|p| [p.x, p.y, p.z])
-            .collect(),
+        points,
         weights: if reduced.is_rational() {
             reduced.weights()
         } else {
@@ -1869,7 +1890,19 @@ fn curve_kinds(
     };
     // The healer first tries to simplify the whole edge; only an edge it keeps as a
     // spline is cut at its corners, and each piece is then simplified in turn.
-    let simple = super::export2d_simplify::simplify(&reduced).is_some();
+    let whole = {
+        let r = reduced.parameter_range();
+        let near = |a: f64, b: f64| (a - b).abs() <= 1e-9;
+        (
+            if near(r.start, edge.0) {
+                edge.0
+            } else {
+                r.start
+            },
+            if near(r.end, edge.1) { edge.1 } else { r.end },
+        )
+    };
+    let simple = super::export2d_simplify::simplify(&reduced, whole).is_some();
     let mut split = false;
     let pieces: Vec<cw_nurbs::NurbsCurve3> =
         match (simple || reduced.is_periodic(), fix_at_knots(&data)) {
@@ -1897,8 +1930,34 @@ fn curve_kinds(
             _ => vec![reduced],
         };
     let mut kinds = Vec::with_capacity(pieces.len());
+    // The pieces of a cut edge are scaled by the factor the modeler takes from the
+    // transform's matrix, the cube root of its determinant, not by the factor itself.
+    let piece_scale = if split {
+        scale.map(|k| cw_math::libm::pow(k * k * k, 1.0 / 3.0))
+    } else {
+        scale
+    };
+    let mut prev_line_end: Option<Point3> = None;
     for p in &pieces {
-        if let Some(k) = spline_kind(p, scale, !split)? {
+        // A cut piece is evaluated on its own range; an edge kept whole on the edge's.
+        let range = if split {
+            let r = p.parameter_range();
+            (r.start, r.end)
+        } else {
+            whole
+        };
+        let kind = spline_kind(p, range, piece_scale, !split)?;
+        // Cut pieces share their vertices: a line starts where the line before it ended,
+        // at the vertex that line's straight moved onto itself.
+        let kind = match (kind, prev_line_end) {
+            (Some(CadKind::Line { end, .. }), Some(start)) => Some(CadKind::Line { start, end }),
+            (k, _) => k,
+        };
+        prev_line_end = match &kind {
+            Some(CadKind::Line { end, .. }) => Some(*end),
+            _ => None,
+        };
+        if let Some(k) = kind {
             kinds.push(k);
         }
     }
@@ -2001,9 +2060,10 @@ fn curve_kinds(
 /// it was split at its corners: a line, arc, circle or ellipse when the modeler simplifies
 /// it to one, otherwise a spline. `None` when nothing is written for it. `repaired` is
 /// false for a piece of a spline cut at its corners, which the modeler's repair pass never
-/// saw.
+/// saw. `range` is the edge's parameter range, where its ends are evaluated.
 fn spline_kind(
     nc: &cw_nurbs::NurbsCurve3,
+    range: (f64, f64),
     scale: Option<f64>,
     repaired: bool,
 ) -> std::result::Result<Option<super::cad::CadKind>, WriteError> {
@@ -2015,7 +2075,7 @@ fn spline_kind(
     use super::export2d_simplify::{Simplified, simplify, spline_ends};
     let kind = {
         let weights = nc.weights();
-        if let (Some(simple), Some((ps, pe))) = (simplify(nc), spline_ends(nc)) {
+        if let (Some(simple), Some((ps, pe))) = (simplify(nc, range), spline_ends(nc, range)) {
             return Ok(Some(match simple {
                 Simplified::Line {
                     root,
@@ -2107,7 +2167,8 @@ fn spline_kind(
         // and multiplied by the weight again.
         let mut pts = nc.control_points();
         let (deg, knots) = (nc.degree(), nc.knots());
-        if let (Some((a, b)), true) = (spline_ends(nc), 2 <= pts.len() && deg < knots.len()) {
+        if let (Some((a, b)), true) = (spline_ends(nc, range), 2 <= pts.len() && deg < knots.len())
+        {
             let last = pts.len() - 1;
             if knots[..=deg].iter().all(|&k| k == knots[0]) {
                 pts[0] = Point3::new(a[0], a[1], a[2]);
