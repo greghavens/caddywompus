@@ -1874,6 +1874,10 @@ fn graph_chains(wires: &[(Pt, Pt, i64)]) -> Vec<Vec<usize>> {
     }
     let mut done: std::collections::HashSet<Pt> = std::collections::HashSet::new();
     let mut taken = vec![false; wires.len()];
+    // Which wires the current walk used and which points its path holds, cleared after
+    // each walk.
+    let mut in_used = vec![false; wires.len()];
+    let mut on_path: std::collections::HashSet<Pt> = std::collections::HashSet::new();
     let mut out = Vec::new();
     let order: Vec<Pt> = { msvc_order(&verts) };
     for &s in &order {
@@ -1881,13 +1885,15 @@ fn graph_chains(wires: &[(Pt, Pt, i64)]) -> Vec<Vec<usize>> {
             continue;
         }
         let mut path = vec![s];
+        on_path.clear();
+        on_path.insert(s);
         let mut used: Vec<usize> = Vec::new();
         let mut cur = s;
         let mut closed = false;
         loop {
             let mut next = None;
             for &e in &edges[&cur] {
-                if used.contains(&e) || taken[e] {
+                if in_used[e] || taken[e] {
                     continue;
                 }
                 let o = if wires[e].0 == cur {
@@ -1898,9 +1904,10 @@ fn graph_chains(wires: &[(Pt, Pt, i64)]) -> Vec<Vec<usize>> {
                 if o == s && path.len() > 2 {
                     closed = true;
                     used.push(e);
+                    in_used[e] = true;
                     break;
                 }
-                if !path.contains(&o) {
+                if !on_path.contains(&o) {
                     next = Some((o, e));
                     break;
                 }
@@ -1910,8 +1917,13 @@ fn graph_chains(wires: &[(Pt, Pt, i64)]) -> Vec<Vec<usize>> {
             }
             let Some((o, e)) = next else { break };
             used.push(e);
+            in_used[e] = true;
             path.push(o);
+            on_path.insert(o);
             cur = o;
+        }
+        for &e in &used {
+            in_used[e] = false;
         }
         if !closed {
             // Two vertices joined by two wires: keep both wires in file order.
@@ -1942,20 +1954,11 @@ fn graph_chains(wires: &[(Pt, Pt, i64)]) -> Vec<Vec<usize>> {
         for &v in &path {
             done.insert(v);
         }
+        // The walk used one wire from each path point to the next, the last one back to
+        // the start; started at the smallest point, the chain is those wires from there.
         let m = (0..path.len()).min_by_key(|&k| path[k]).unwrap();
-        path.rotate_left(m);
         let n = path.len();
-        let ch: Vec<usize> = (0..n)
-            .map(|k| {
-                let (a, b) = (path[k], path[(k + 1) % n]);
-                *used
-                    .iter()
-                    .find(|&&e| {
-                        (wires[e].0 == a && wires[e].1 == b) || (wires[e].0 == b && wires[e].1 == a)
-                    })
-                    .unwrap()
-            })
-            .collect();
+        let ch: Vec<usize> = (0..n).map(|k| used[(k + m) % n]).collect();
         for &e in &ch {
             taken[e] = true;
         }
@@ -1972,6 +1975,12 @@ pub(crate) type Loops = Vec<Vec<Pt>>;
 /// first wire was drawn later first. This is the order in which the board shape offers
 /// loops as the outline.
 pub(crate) fn outline_candidates(wires: &[(Pt, Pt, i64)]) -> Vec<Vec<Pt>> {
+    candidates(wires, true)
+}
+
+/// [`outline_candidates`], walking only from the vertices that can close a cycle when
+/// `skip` is set, and from every vertex otherwise; both give the same cycles.
+fn candidates(wires: &[(Pt, Pt, i64)], skip: bool) -> Vec<Vec<Pt>> {
     let mut verts: Vec<Pt> = Vec::new();
     let mut index: std::collections::HashMap<Pt, usize> = std::collections::HashMap::new();
     for w in wires {
@@ -2056,8 +2065,41 @@ pub(crate) fn outline_candidates(wires: &[(Pt, Pt, i64)]) -> Vec<Vec<Pt>> {
         in_chain: vec![false; wires.len()],
         chain: Vec::new(),
     };
-    for s in 0..verts.len() {
-        dfs(&mut f, s);
+    // A walk from `s` only closes a cycle when two of the wires at `s` lead into the same
+    // connected piece of the graph of the vertices listed after `s`; any other walk ends
+    // without a cycle, so it is skipped. The pieces are joined vertex by vertex from the
+    // last one listed.
+    let mut root: Vec<usize> = (0..verts.len()).collect();
+    fn find(root: &mut [usize], mut v: usize) -> usize {
+        while root[v] != v {
+            root[v] = root[root[v]];
+            v = root[v];
+        }
+        v
+    }
+    let mut closes = vec![false; verts.len()];
+    for s in (0..verts.len()).rev() {
+        let mut pieces: Vec<usize> = Vec::new();
+        for &e in &at[s] {
+            let (a, b) = ends[e];
+            let o = if a == s { b } else { a };
+            if o > s {
+                let r = find(&mut root, o);
+                if pieces.contains(&r) {
+                    closes[s] = true;
+                } else {
+                    pieces.push(r);
+                }
+            }
+        }
+        for r in pieces {
+            root[r] = s;
+        }
+    }
+    for (s, &c) in closes.iter().enumerate() {
+        if c || !skip {
+            dfs(&mut f, s);
+        }
     }
     let mut found = f.cycles;
     found.sort_by(|a, b| {
@@ -2466,20 +2508,68 @@ pub(crate) fn drill_sources(doc: &XmlDocument) -> (Vec<Drill>, Vec<Drill>, Vec<D
 /// and move each key to the front of its new bucket's run unless that bucket is new.
 pub(crate) fn msvc_order(keys: &[Pt]) -> Vec<Pt> {
     let h = |p: Pt| ((p.1 * 2) ^ p.0) as u64;
-    let mut buckets: u64 = 8;
-    let mut list: Vec<Pt> = Vec::new();
-    let place = |list: &mut Vec<Pt>, p: Pt, mask: u64| {
-        let b = h(p) & mask;
-        match list.iter().position(|&q| h(q) & mask == b) {
-            Some(k) => list.insert(k, p),
-            None => list.push(p),
+    const NONE: usize = usize::MAX;
+    // The element list, linked both ways through node indices, and each bucket's first
+    // node: a key joins its bucket in front of that node, or the list's end when the
+    // bucket is empty.
+    struct List {
+        key: Vec<Pt>,
+        prev: Vec<usize>,
+        next: Vec<usize>,
+        head: usize,
+        tail: usize,
+        first: Vec<usize>,
+    }
+    impl List {
+        fn place(&mut self, n: usize, b: usize) {
+            let f = self.first[b];
+            if f == NONE {
+                self.prev[n] = self.tail;
+                self.next[n] = NONE;
+                if self.tail == NONE {
+                    self.head = n;
+                } else {
+                    self.next[self.tail] = n;
+                }
+                self.tail = n;
+            } else {
+                let p = self.prev[f];
+                self.prev[n] = p;
+                self.next[n] = f;
+                self.prev[f] = n;
+                if p == NONE {
+                    self.head = n;
+                } else {
+                    self.next[p] = n;
+                }
+            }
+            self.first[b] = n;
         }
+        fn order(&self) -> Vec<usize> {
+            let mut out = Vec::with_capacity(self.key.len());
+            let mut n = self.head;
+            while n != NONE {
+                out.push(n);
+                n = self.next[n];
+            }
+            out
+        }
+    }
+    let mut buckets: u64 = 8;
+    let mut l = List {
+        key: Vec::new(),
+        prev: Vec::new(),
+        next: Vec::new(),
+        head: NONE,
+        tail: NONE,
+        first: vec![NONE; 8],
     };
+    let mut seen: std::collections::HashSet<Pt> = std::collections::HashSet::new();
     for &k in keys {
-        if list.contains(&k) {
+        if !seen.insert(k) {
             continue;
         }
-        let size = list.len() as u64;
+        let size = l.key.len() as u64;
         if ((size + 1) as f32) / (buckets as f32) > 1.0 {
             let desired = (((size + 1) as f32) / 1.0).ceil() as u64;
             let desired = desired.max(8);
@@ -2494,14 +2584,23 @@ pub(crate) fn msvc_order(keys: &[Pt]) -> Vec<Pt> {
             let v = (nb - 1) | 1;
             let nb = 1u64 << (64 - v.leading_zeros());
             buckets = nb;
-            let old = std::mem::take(&mut list);
-            for p in old {
-                place(&mut list, p, buckets - 1);
+            // Every key is placed again, in the old list's order.
+            let old = l.order();
+            l.head = NONE;
+            l.tail = NONE;
+            l.first = vec![NONE; buckets as usize];
+            for n in old {
+                let b = (h(l.key[n]) & (buckets - 1)) as usize;
+                l.place(n, b);
             }
         }
-        place(&mut list, k, buckets - 1);
+        let n = l.key.len();
+        l.key.push(k);
+        l.prev.push(NONE);
+        l.next.push(NONE);
+        l.place(n, (h(k) & (buckets - 1)) as usize);
     }
-    list
+    l.order().into_iter().map(|n| l.key[n]).collect()
 }
 
 /// A ring's pour obstacle, built as two half-turn arc bands of segments, with its hole the
@@ -2621,7 +2720,7 @@ mod tests {
     /// finds it alone without rescanning every wire at each step or recursing per wire.
     #[test]
     fn a_dense_perimeter_is_one_candidate() {
-        let n = 1250;
+        let n = 12_500;
         let mut pts = Vec::new();
         for i in 0..n {
             pts.push((i * 100, 0));
@@ -2640,7 +2739,7 @@ mod tests {
             .collect();
         let started = std::time::Instant::now();
         let found = outline_candidates(&wires);
-        assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
         assert_eq!(found.len(), 1);
         // The walked loop repeats its first point at the end.
         let walked = &found[0];
@@ -2650,5 +2749,96 @@ mod tests {
         let mut want = pts.clone();
         want.sort_unstable();
         assert_eq!(got, want);
+    }
+
+    #[test]
+    fn skipped_walks_never_change_the_cycles() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = |m: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % m) as i64
+        };
+        let mut with_cycles = 0;
+        for _ in 0..300 {
+            // Wires between a few grid points, repeats and self-loops included.
+            let points = 3 + next(8);
+            let pt = |k: i64| ((k % 3) * 10, (k / 3) * 10);
+            let wires: Vec<(Pt, Pt, i64)> = (0..2 + next(12))
+                .map(|_| (pt(next(points as u64)), pt(next(points as u64)), 0))
+                .collect();
+            let all = candidates(&wires, false);
+            assert_eq!(candidates(&wires, true), all, "{wires:?}");
+            if !all.is_empty() {
+                with_cycles += 1;
+            }
+        }
+        assert!(with_cycles > 100, "{with_cycles}");
+    }
+
+    /// The list-scanning form of [`msvc_order`]: each key goes in front of the first
+    /// listed key of its bucket, or at the end.
+    fn msvc_order_by_scanning(keys: &[Pt]) -> Vec<Pt> {
+        let h = |p: Pt| ((p.1 * 2) ^ p.0) as u64;
+        let mut buckets: u64 = 8;
+        let mut list: Vec<Pt> = Vec::new();
+        let place = |list: &mut Vec<Pt>, p: Pt, mask: u64| {
+            let b = h(p) & mask;
+            match list.iter().position(|&q| h(q) & mask == b) {
+                Some(k) => list.insert(k, p),
+                None => list.push(p),
+            }
+        };
+        for &k in keys {
+            if list.contains(&k) {
+                continue;
+            }
+            let size = list.len() as u64;
+            if ((size + 1) as f32) / (buckets as f32) > 1.0 {
+                let desired = (((size + 1) as f32) / 1.0).ceil() as u64;
+                let desired = desired.max(8);
+                let mut nb = buckets;
+                if buckets < desired {
+                    nb = if buckets <= 0x1ff && buckets * 8 >= desired {
+                        buckets * 8
+                    } else {
+                        desired
+                    };
+                }
+                let v = (nb - 1) | 1;
+                let nb = 1u64 << (64 - v.leading_zeros());
+                buckets = nb;
+                let old = std::mem::take(&mut list);
+                for p in old {
+                    place(&mut list, p, buckets - 1);
+                }
+            }
+            place(&mut list, k, buckets - 1);
+        }
+        list
+    }
+
+    #[test]
+    fn hash_order_matches_the_scanning_form() {
+        let mut seed = 0x1234_5678_9abc_def1_u64;
+        let mut next = |m: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % m) as i64
+        };
+        for case in 0..200 {
+            let n = 1 + next(if case % 10 == 0 { 3000 } else { 200 }) as usize;
+            let spread = 1 + next(5000) as u64;
+            let keys: Vec<Pt> = (0..n)
+                .map(|_| (next(spread) * 320, next(spread) * 320))
+                .collect();
+            assert_eq!(
+                msvc_order(&keys),
+                msvc_order_by_scanning(&keys),
+                "case {case}"
+            );
+        }
     }
 }
