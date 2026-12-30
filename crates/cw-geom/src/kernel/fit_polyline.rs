@@ -311,10 +311,12 @@ pub fn reparam(s: &mut SplineData, t0: f64, t1: f64) {
 
 /// The spline import's smoothing of a degree-1 spline: an open spline of degree 1 with
 /// other than two control points, not all on a line, becomes the cubic of [`fit_polyline`]
-/// mapped onto the original range. `None` when the spline is kept as it is.
+/// mapped onto the original range. `None` when the spline is kept as it is. Weights play
+/// no part: the kernel reads the control points (not weighted) and the cubic it fits
+/// through them is not rational.
 pub fn smooth_degree1(s: &SplineData) -> Option<SplineData> {
     let n = s.points.len();
-    if s.degree != 1 || n == 2 || n == 0 || s.weights.is_some() {
+    if s.degree != 1 || n == 2 || n == 0 {
         return None;
     }
     if is_equal(&s.points[0], &s.points[n - 1]) || collinear(&s.points) {
@@ -472,5 +474,12 @@ mod tests {
             ..s.clone()
         };
         assert!(smooth_degree1(&line).is_none());
+        // A rational spline is smoothed too, through its control points: the weights play
+        // no part and the cubic is not rational.
+        let rational = SplineData {
+            weights: Some(vec![1.0, 4.0, 0.5, 2.0]),
+            ..s.clone()
+        };
+        assert_eq!(smooth_degree1(&rational), Some(c));
     }
 }
