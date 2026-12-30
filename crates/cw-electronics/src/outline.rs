@@ -931,6 +931,11 @@ pub fn wire_outline(w: &WireShape, offset: i32, flags: u32, caps: Caps) -> Vec<P
             if a >= b {
                 b += TAU;
             }
+            let (seg, code) = if flags & ARC_BY_COUNT != 0 {
+                (false, -2)
+            } else {
+                (true, code)
+            };
             return arc_band(
                 (cx, cy),
                 r,
@@ -938,7 +943,7 @@ pub fn wire_outline(w: &WireShape, offset: i32, flags: u32, caps: Caps) -> Vec<P
                 offset,
                 a,
                 b - a,
-                true,
+                seg,
                 caps,
                 code,
                 code,
@@ -1252,6 +1257,12 @@ pub enum ContactLayer {
     Copper,
 }
 
+/// A [`wire_outline`] flag for the CAM drawing: a curved wire's arc is stepped by
+/// count at the coarse tolerance rather than in segment mode. This matches every
+/// curved wire in the reference CAM drawings recorded so far; the processor's own
+/// call has not been traced.
+pub const ARC_BY_COUNT: u32 = 0x100;
+
 /// The tolerance code the outline flags ask for: bit 4 coarse (bit 8 coarser).
 #[must_use]
 pub fn flag_code(flags: u32) -> i32 {
@@ -1495,7 +1506,7 @@ pub fn pad_outline(
             let (mut x, mut y) = at;
             let (mut ex, mut ey) = (0, 0);
             if e != 0 {
-                let t = Transform::new(pad.flags & 0xfff, (0, 0), None);
+                let t = Transform::new(Transform::unmirrored(pad.flags), (0, 0), None);
                 (ex, ey) = t.apply((e / 2, 0));
                 if shape != 4 {
                     x = x.wrapping_sub(ex);
@@ -2268,11 +2279,12 @@ mod tests {
         assert_eq!(o, line((0, 0), (1000, 0), 1020));
         let o = pad_outline(&pad(5, 0), &r, ContactLayer::Copper, 1000, 5, 0, 0);
         assert_eq!(o, line((-1000, 0), (1000, 0), 1000));
-        // A quarter turn; the mirror bit is dropped.
+        // A quarter turn; a mirrored pad turns by a half turn less its angle, as the
+        // bottom-side pads of the recorded CAM drawings do.
         let o = pad_outline(&pad(3, 0x400), &r, ContactLayer::Copper, 1000, 3, 0, 0);
         assert_eq!(o, line((0, -500), (0, 500), 1000));
         let o = pad_outline(&pad(3, 0x1000), &r, ContactLayer::Copper, 1000, 3, 0, 0);
-        assert_eq!(o, line((-500, 0), (500, 0), 1000));
+        assert_eq!(o, line((500, 0), (-500, 0), 1000));
         // The elongation is the copper diameter's; the stop mask only widens.
         let o = pad_outline(&pad(3, 0), &r, ContactLayer::Stop(Some(50)), 1000, 3, 0, 0);
         assert_eq!(o, line((-500, 0), (500, 0), 1100));
