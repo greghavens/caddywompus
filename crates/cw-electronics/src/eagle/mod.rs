@@ -14,6 +14,7 @@ pub mod number;
 mod pages;
 pub mod pdf;
 pub mod route;
+pub mod vfont;
 pub use pages::Page;
 mod layout;
 pub mod plot;
