@@ -307,7 +307,7 @@ impl<'a> SpanTree<'a> {
             } else if -1.0 > c {
                 pi
             } else {
-                c.acos()
+                cw_math::libm::acos(c)
             };
             set(&mut self.spans[s].cone, a, angle);
             return;
@@ -442,7 +442,7 @@ impl<'a> SpanTree<'a> {
                     if across == 0.0 && along == 0.0 {
                         return None;
                     }
-                    across.atan2(along)
+                    cw_math::libm::atan2(across, along)
                 } else {
                     self.range(s).mid_pt()
                 };
@@ -528,7 +528,7 @@ fn union_cones(a: &SpanCone, b: &SpanCone) -> SpanCone {
     } else if -1.0 > c {
         std::f64::consts::PI
     } else {
-        c.acos()
+        cw_math::libm::acos(c)
     };
     if wa - gap > wb {
         return *a;
@@ -537,8 +537,8 @@ fn union_cones(a: &SpanCone, b: &SpanCone) -> SpanCone {
         return *b;
     }
     let half = ((wb + wa) + gap) * 0.5;
-    let sa = (half - wb).sin();
-    let sb = (half - wa).sin();
+    let sa = cw_math::libm::sin(half - wb);
+    let sb = cw_math::libm::sin(half - wa);
     let mut axis = normalise([
         sa * x[0] + sb * y[0],
         sa * x[1] + sb * y[1],
