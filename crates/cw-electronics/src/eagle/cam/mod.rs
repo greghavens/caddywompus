@@ -1,5 +1,6 @@
 //! Local CAM jobs. Resolve every path before writing the first output.
 mod assembly;
+mod board_dxf;
 mod drawing;
 mod drill;
 mod gerber;
@@ -246,7 +247,7 @@ impl ExportManager<'_> {
                         } else {
                             format!("{path}.dxf")
                         };
-                        files.push((relative(&path)?, drawing::render(board, &fmt, o)?))
+                        files.push((relative(&path)?, drawing::render(&file.doc, name, &fmt, o)?))
                     }
                     "gerber_layer" => files.push((
                         relative(&path)?,
