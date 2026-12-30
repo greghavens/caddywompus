@@ -33,6 +33,22 @@ pub fn rot_flags(rot: Option<&str>) -> u16 {
     a | if mirror { 0x1000 } else { 0 }
 }
 
+/// A contact's rotation flags on its element: the two angles added in degrees and only
+/// then turned into 4096ths of a turn, the mirror bit set when exactly one is mirrored.
+pub(crate) fn contact_flags(own: Option<&str>, element: Option<&str>) -> u16 {
+    let parse = |r: Option<&str>| {
+        let r = r.unwrap_or("R0");
+        let deg: f64 = r
+            .trim_start_matches(|c: char| c.is_ascii_alphabetic())
+            .parse()
+            .unwrap_or(0.0);
+        (r.contains('M'), deg)
+    };
+    let ((mo, a), (me, b)) = (parse(own), parse(element));
+    let t = (((a + b) / 360.0 * 4096.0).round() as i64).rem_euclid(4096) as u16;
+    t | if mo != me { 0x1000 } else { 0 }
+}
+
 pub fn params(board: &E) -> std::collections::HashMap<String, String> {
     let mut m = std::collections::HashMap::new();
     if let Some(dr) = board.child("designrules") {
@@ -646,15 +662,12 @@ pub fn contacts_off(
                 .attr("roundness")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0);
-            let pf = rot_flags(smd.attr("rot"));
-            let sum = (pf & 0xfff).wrapping_add(ef & 0xfff) & 0xfff;
-            let ang = sum;
             let g = crate::outline::SmdGeometry {
                 at: t.apply(pos),
                 dx,
                 dy,
                 roundness: crate::outline::smd_roundness(&rr, false, dx, dy, own),
-                flags: ang | ((pf ^ ef) & 0x1000),
+                flags: contact_flags(smd.attr("rot"), el.attr("rot")),
             };
             let quarter = (g.flags & 0xfff) % 2048 == 1024;
             info.centres.push((
@@ -694,24 +707,27 @@ pub fn contacts_off(
                 "octagon" => 2,
                 "long" => 3,
                 "offset" => 4,
+                "slot" => 5,
                 _ => 1,
             };
+            let slot_length = pad.attr("slotLength").and_then(u).unwrap_or(0);
             let d = ring(&p, if layer == 1 { "PadTop" } else { "PadBottom" }, drill).max(own);
-            let pf = rot_flags(pad.attr("rot"));
-            let sum = (pf & 0xfff).wrapping_add(ef & 0xfff) & 0xfff;
-            let ang = sum;
-            let flags = ang | ((pf ^ ef) & 0x1000);
+            let flags = contact_flags(pad.attr("rot"), el.attr("rot"));
             let g = PadGeometry {
                 at: t.apply(pos),
                 drill,
                 shape,
-                slot_length: 0,
+                slot_length,
                 flags,
             };
-            let e = outline::pad_elongation(&rules, shape, d);
+            let e = if shape == 5 {
+                slot_length.wrapping_sub(drill)
+            } else {
+                outline::pad_elongation(&rules, shape, d)
+            };
             let quarter = (flags & 0xfff) % 2048 == 1024;
             let (lx, sy) = (d / 2 + e / 2, d / 2);
-            if shape == 3 {
+            if shape == 3 || shape == 5 {
                 info.centres.push((
                     g.at,
                     if quarter { sy } else { lx },
@@ -720,7 +736,7 @@ pub fn contacts_off(
             } else {
                 info.centres.push((g.at, d / 2, d / 2));
             }
-            if shape == 3 {
+            if shape == 3 || shape == 5 {
                 info.angles.push((flags & 0xfff, lx, sy));
             } else {
                 info.angles.push((0, d / 2, d / 2));
@@ -2260,6 +2276,80 @@ pub(crate) struct Drill {
     pub(crate) to: u16,
 }
 
+/// The contours of the plated slots, largest drill first (ties in element and pad
+/// order): each a round-ended line as wide as the drill and as long as the slot, turned
+/// by the pad and its element.
+pub(crate) fn slot_contours(doc: &XmlDocument) -> Vec<Vec<Pt>> {
+    let board = doc.root.child("drawing").unwrap().child("board").unwrap();
+    let libs = board.child("libraries").unwrap();
+    let mut slots: Vec<(i32, Vec<Pt>)> = Vec::new();
+    for el in board
+        .child("elements")
+        .unwrap()
+        .elements()
+        .filter(|e| e.name == "element")
+    {
+        let lib = libs
+            .elements()
+            .find(|l| l.attr("name") == el.attr("library"))
+            .unwrap();
+        let pkg = lib
+            .child("packages")
+            .unwrap()
+            .elements()
+            .find(|k| k.attr("name") == el.attr("package"))
+            .unwrap();
+        let ef = rot_flags(el.attr("rot"));
+        let t = Transform::new(
+            ef,
+            (
+                u(el.attr("x").unwrap()).unwrap(),
+                u(el.attr("y").unwrap()).unwrap(),
+            ),
+            None,
+        );
+        for pad in pkg
+            .children_named("pad")
+            .filter(|e| e.attr("shape") == Some("slot"))
+        {
+            let drill = u(pad.attr("drill").unwrap()).unwrap();
+            let flags = contact_flags(pad.attr("rot"), el.attr("rot"));
+            let g = PadGeometry {
+                at: t.apply((
+                    u(pad.attr("x").unwrap()).unwrap(),
+                    u(pad.attr("y").unwrap()).unwrap(),
+                )),
+                drill,
+                shape: 5,
+                slot_length: pad.attr("slotLength").and_then(u).unwrap_or(0),
+                flags,
+            };
+            for piece in outline::pad_outline(
+                &g,
+                &PadShapeRules::default(),
+                ContactLayer::Copper,
+                drill,
+                5,
+                0,
+                0,
+            ) {
+                if let Piece::Contour(c) = piece {
+                    let mut v: Vec<Pt> = c
+                        .points
+                        .iter()
+                        .map(|&(x, y)| (x.into(), y.into()))
+                        .collect();
+                    let f = v[0];
+                    v.push(f);
+                    slots.push((drill, v));
+                }
+            }
+        }
+    }
+    crate::stdsort::sort_by(&mut slots, |a, b| a.0 > b.0);
+    slots.into_iter().map(|(_, v)| v).collect()
+}
+
 pub(crate) fn drill_sources(doc: &XmlDocument) -> (Vec<Drill>, Vec<Drill>, Vec<Drill>, Vec<Drill>) {
     let board = doc.root.child("drawing").unwrap().child("board").unwrap();
     let mut plain_h = Vec::new();
@@ -2312,7 +2402,7 @@ pub(crate) fn drill_sources(doc: &XmlDocument) -> (Vec<Drill>, Vec<Drill>, Vec<D
                 ));
                 (i64::from(q.0), i64::from(q.1))
             };
-            if e.name == "pad" {
+            if e.name == "pad" && e.attr("shape") != Some("slot") {
                 let (x, y) = at(e);
                 pads.push(Drill {
                     kind: "PTH",
