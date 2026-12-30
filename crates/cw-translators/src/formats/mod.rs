@@ -18,6 +18,7 @@ pub mod export2d;
 pub(crate) mod export2d_closed_arc;
 pub(crate) mod export2d_curves;
 pub mod export2d_dxf;
+pub(crate) mod export2d_simplify;
 #[cfg(test)]
 mod export2d_tests;
 pub mod flat_pattern;
