@@ -1787,6 +1787,36 @@ fn smoothed(c: cw_nurbs::NurbsCurve3) -> std::result::Result<cw_nurbs::NurbsCurv
     .map_err(|_| WriteError::GeometryDropped)
 }
 
+/// The cubic the modeler's spline import puts in place of an open, non-rational spline of
+/// degree 1 with other than two control points that are not all on one line
+/// ([`cw_geom::kernel::fit_polyline::smooth_degree1`]); `None` when the spline is kept.
+fn smoothed_degree1(
+    c: &cw_nurbs::NurbsCurve3,
+) -> std::result::Result<Option<cw_nurbs::NurbsCurve3>, WriteError> {
+    use cw_geom::kernel::fit_polyline::smooth_degree1;
+    use cw_geom::kernel::knot_removal::SplineData;
+    if c.degree() != 1 || c.is_rational() || c.is_periodic() {
+        return Ok(None);
+    }
+    let data = SplineData {
+        degree: 1,
+        knots: c.knots().to_vec(),
+        points: c.control_points().iter().map(|p| [p.x, p.y, p.z]).collect(),
+        weights: None,
+    };
+    let Some(s) = smooth_degree1(&data) else {
+        return Ok(None);
+    };
+    let pts: Vec<Point3> = s
+        .points
+        .iter()
+        .map(|q| Point3::new(q[0], q[1], q[2]))
+        .collect();
+    cw_nurbs::NurbsCurve3::create_non_rational(&pts, s.degree, &s.knots, false)
+        .map(Some)
+        .map_err(|_| WriteError::GeometryDropped)
+}
+
 /// The database forms of a curve (see [`Document::to_database`]). A spline the modeler
 /// refuses to build makes nothing. Otherwise the modeler takes out every knot it can
 /// remove without moving the curve by more than 1e-11, smooths its small kinks
@@ -1815,6 +1845,8 @@ fn curve_kinds(
     ) {
         return Ok(Vec::new());
     }
+    let smoothed_line = smoothed_degree1(nc)?;
+    let nc = smoothed_line.as_ref().unwrap_or(nc);
     let reduced = super::export2d_simplify::without_extra_knots(nc);
     let reduced = if reduced.is_periodic() {
         reduced
