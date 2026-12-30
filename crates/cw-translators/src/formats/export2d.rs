@@ -1606,11 +1606,25 @@ impl Document {
                     }
                     CadKind::Point(sp(*p))
                 }
-                Entity::Curve(c) => match curve_kind(c, scale, z)? {
-                    Some(kind) => kind,
+                Entity::Curve(c) => {
+                    let mut kinds = curve_kinds(c, scale, z)?;
                     // The modeler refused the edge; the export goes on without it.
-                    None => continue,
-                },
+                    let Some(last) = kinds.pop() else {
+                        continue;
+                    };
+                    for kind in kinds {
+                        db.entities.push(CadEntity {
+                            layer,
+                            color,
+                            invisible: false,
+                            linetype: None,
+                            line_weight: None,
+                            linetype_scale: 1.0,
+                            kind,
+                        });
+                    }
+                    last
+                }
                 Entity::Chain { vertices, closed } => {
                     if vertices.len() < 2
                         || !vertices
@@ -1740,6 +1754,403 @@ impl Document {
     }
 }
 
+/// The tolerance the modeler's spline import passes to its form and kink repairs: the
+/// larger of a tenth of the fit resolution (`1e-3`) and the translator's point tolerance,
+/// which in the 2D export is the smaller (the recorded repairs ran at `1e-4`).
+const IMPORT_FIT_TOLERANCE: f64 = 1e-3 / 10.0;
+
+/// The spline after the modeler's import smooths its small kinks
+/// ([`cw_geom::kernel::fix_non_g1`] within [`IMPORT_FIT_TOLERANCE`]); the spline itself when
+/// nothing changed.
+fn smoothed(c: cw_nurbs::NurbsCurve3) -> std::result::Result<cw_nurbs::NurbsCurve3, WriteError> {
+    use cw_geom::kernel::fix_non_g1::fix_non_g1;
+    use cw_geom::kernel::knot_removal::SplineData;
+    let data = SplineData {
+        degree: c.degree(),
+        knots: c.knots().to_vec(),
+        points: c.control_points().iter().map(|p| [p.x, p.y, p.z]).collect(),
+        weights: if c.is_rational() { c.weights() } else { None },
+    };
+    let s = fix_non_g1(&data, IMPORT_FIT_TOLERANCE).spline;
+    if s == data {
+        return Ok(c);
+    }
+    let pts: Vec<Point3> = s
+        .points
+        .iter()
+        .map(|q| Point3::new(q[0], q[1], q[2]))
+        .collect();
+    match &s.weights {
+        Some(w) => cw_nurbs::NurbsCurve3::create_rational(&pts, s.degree, &s.knots, w, false),
+        None => cw_nurbs::NurbsCurve3::create_non_rational(&pts, s.degree, &s.knots, false),
+    }
+    .map_err(|_| WriteError::GeometryDropped)
+}
+
+/// The database forms of a curve (see [`Document::to_database`]). A spline the modeler
+/// refuses to build makes nothing. Otherwise the modeler takes out every knot it can
+/// remove without moving the curve by more than 1e-11, smooths its small kinks
+/// ([`smoothed`]) and cuts it at its corners; each
+/// piece is written as [`spline_kind`] makes it, and when two or more of the pieces are
+/// lines or arcs they are joined into a polyline ([`super::export2d_join`]).
+fn curve_kinds(
+    c: &Curve3D,
+    scale: Option<f64>,
+    z: Vector3,
+) -> std::result::Result<Vec<super::cad::CadKind>, WriteError> {
+    use super::cad::{CadKind, LwVertex};
+    use super::export2d_join::{Joined, Piece, join};
+    use super::export2d_simplify::legal_curve_data;
+    use cw_geom::kernel::fix_at_knots::{FixAtKnots, fix_at_knots};
+    use cw_geom::kernel::knot_removal::SplineData;
+    let Curve3D::Nurbs(nc) = c else {
+        return Ok(curve_kind(c, scale, z)?.into_iter().collect());
+    };
+    let weights = nc.weights();
+    if !legal_curve_data(
+        nc.degree(),
+        nc.control_point_count(),
+        nc.knots(),
+        weights.as_deref(),
+    ) {
+        return Ok(Vec::new());
+    }
+    let reduced = super::export2d_simplify::without_extra_knots(nc);
+    let reduced = if reduced.is_periodic() {
+        reduced
+    } else {
+        smoothed(reduced)?
+    };
+    let data = SplineData {
+        degree: reduced.degree(),
+        knots: reduced.knots().to_vec(),
+        points: reduced
+            .control_points()
+            .iter()
+            .map(|p| [p.x, p.y, p.z])
+            .collect(),
+        weights: if reduced.is_rational() {
+            reduced.weights()
+        } else {
+            None
+        },
+    };
+    // The healer first tries to simplify the whole edge; only an edge it keeps as a
+    // spline is cut at its corners, and each piece is then simplified in turn.
+    let simple = super::export2d_simplify::simplify(&reduced).is_some();
+    let mut split = false;
+    let pieces: Vec<cw_nurbs::NurbsCurve3> =
+        match (simple || reduced.is_periodic(), fix_at_knots(&data)) {
+            (false, FixAtKnots::Pieces(pieces)) => {
+                let mut out = Vec::with_capacity(pieces.len());
+                for p in pieces {
+                    let pts: Vec<Point3> = p
+                        .points
+                        .iter()
+                        .map(|q| Point3::new(q[0], q[1], q[2]))
+                        .collect();
+                    let built = match &p.weights {
+                        Some(w) => cw_nurbs::NurbsCurve3::create_rational(
+                            &pts, p.degree, &p.knots, w, false,
+                        ),
+                        None => cw_nurbs::NurbsCurve3::create_non_rational(
+                            &pts, p.degree, &p.knots, false,
+                        ),
+                    };
+                    out.push(built.map_err(|_| WriteError::GeometryDropped)?);
+                }
+                split = true;
+                out
+            }
+            _ => vec![reduced],
+        };
+    let mut kinds = Vec::with_capacity(pieces.len());
+    for p in &pieces {
+        if let Some(k) = spline_kind(p, scale, !split)? {
+            kinds.push(k);
+        }
+    }
+    if kinds.len() < 2 {
+        return Ok(kinds);
+    }
+    let as_piece = |k: &CadKind| match k {
+        CadKind::Line { start, end } => Piece::Line {
+            start: [start.x, start.y, start.z],
+            end: [end.x, end.y, end.z],
+        },
+        CadKind::Arc {
+            center,
+            radius,
+            start_angle,
+            end_angle,
+            normal,
+        } => Piece::Arc {
+            centre: [center.x, center.y, center.z],
+            radius: *radius,
+            start: *start_angle,
+            end: *end_angle,
+            normal: [normal.x, normal.y, normal.z],
+        },
+        CadKind::Circle { .. } => Piece::Closed,
+        CadKind::Spline {
+            degree,
+            knots,
+            control_points,
+            weighted_points,
+            weights,
+            rational,
+            closed,
+            periodic,
+            ..
+        } => {
+            if *closed {
+                Piece::Closed
+            } else {
+                let stored = if *rational && weighted_points.len() == control_points.len() {
+                    weighted_points.iter().map(|p| [p.x, p.y, p.z]).collect()
+                } else {
+                    control_points.iter().map(|p| [p.x, p.y, p.z]).collect()
+                };
+                let curve = cw_geom::span_eval::Curve {
+                    degree: *degree as usize,
+                    knots: knots.clone(),
+                    knot_tolerance: GLOBAL_KNOT_TOLERANCE,
+                    stored,
+                    weights: weights.clone(),
+                    rational: *rational,
+                    periodic: *periodic,
+                };
+                Piece::Other(Some(cw_geom::spline_polyline::vertices(&curve)))
+            }
+        }
+        // The ellipse's conversion to a 3D polyline is not ported.
+        _ => Piece::Other(None),
+    };
+    let ps: Vec<Piece> = kinds.iter().map(as_piece).collect();
+    let Some(r) = join(&ps) else {
+        return Ok(kinds);
+    };
+    let poly = match r.joined {
+        Joined::Flat {
+            normal,
+            elevation,
+            vertices,
+            closed,
+        } => CadKind::LwPolyline {
+            vertices: vertices
+                .iter()
+                .map(|v| LwVertex {
+                    x: v.x,
+                    y: v.y,
+                    bulge: v.bulge,
+                })
+                .collect(),
+            elevation,
+            normal: Vector3::new(normal[0], normal[1], normal[2]),
+            closed,
+        },
+        Joined::Space { points, closed } => CadKind::Polyline3d {
+            points: points
+                .iter()
+                .map(|p| Point3::new(p[0], p[1], p[2]))
+                .collect(),
+            closed,
+        },
+    };
+    let mut out = vec![poly];
+    for (i, k) in kinds.into_iter().enumerate() {
+        if i != r.first && !r.taken.contains(&i) {
+            out.push(k);
+        }
+    }
+    Ok(out)
+}
+/// The database form of one spline edge the modeler made, once its knots were reduced and
+/// it was split at its corners: a line, arc, circle or ellipse when the modeler simplifies
+/// it to one, otherwise a spline. `None` when nothing is written for it. `repaired` is
+/// false for a piece of a spline cut at its corners, which the modeler's repair pass never
+/// saw.
+fn spline_kind(
+    nc: &cw_nurbs::NurbsCurve3,
+    scale: Option<f64>,
+    repaired: bool,
+) -> std::result::Result<Option<super::cad::CadKind>, WriteError> {
+    use super::cad::CadKind;
+    use super::export2d_curves::{self as fx, WrittenArc};
+    let dropped = WriteError::GeometryDropped;
+    let sp = |p: Point3| fx::point(p, scale);
+    let finite = |p: Point3| p.x.is_finite() && p.y.is_finite() && p.z.is_finite();
+    use super::export2d_simplify::{Simplified, simplify, spline_ends};
+    let kind = {
+        let weights = nc.weights();
+        if let (Some(simple), Some((ps, pe))) = (simplify(nc), spline_ends(nc)) {
+            return Ok(Some(match simple {
+                Simplified::Line {
+                    root,
+                    direction,
+                    far,
+                    closed,
+                    ..
+                } => {
+                    // A closed spline's one vertex sits at its start, so the line is
+                    // written out to the far point the straight was made to.
+                    let pe = if closed { far } else { pe };
+                    let (start, end) = fx::simplified_line(root, direction, ps, pe, scale);
+                    CadKind::Line { start, end }
+                }
+                Simplified::Conic {
+                    centre,
+                    normal,
+                    major,
+                    ratio: 1.0,
+                    start,
+                    end,
+                    closed,
+                } => {
+                    let kept = fx::stored_normal(if closed {
+                        fx::closed_circle_normal(normal, major)
+                    } else {
+                        normal
+                    });
+                    let (q, n) = fx::transformed_circle(centre, kept, scale);
+                    let center = Point3::new(q[0], q[1], q[2]);
+                    let normal_v = Vector3::new(n[0], n[1], n[2]);
+                    match fx::simplified_circle(
+                        centre,
+                        normal,
+                        major,
+                        start,
+                        end,
+                        ps,
+                        pe,
+                        closed,
+                        repaired,
+                        scale,
+                        (kept, n),
+                    ) {
+                        WrittenArc::Circle { radius, .. } => CadKind::Circle {
+                            center,
+                            radius,
+                            normal: normal_v,
+                        },
+                        WrittenArc::Arc {
+                            radius, start, end, ..
+                        } => CadKind::Arc {
+                            center,
+                            radius,
+                            start_angle: start,
+                            end_angle: end,
+                            normal: normal_v,
+                        },
+                        WrittenArc::Dropped => return Ok(None),
+                    }
+                }
+                Simplified::Conic {
+                    centre,
+                    normal,
+                    major,
+                    ratio,
+                    start,
+                    end,
+                    closed,
+                } => {
+                    let w = fx::simplified_ellipse(
+                        centre, normal, major, ratio, start, end, closed, scale,
+                    );
+                    CadKind::Ellipse {
+                        center: w.center,
+                        major_axis: w.major_axis,
+                        normal: w.normal,
+                        ratio: w.ratio,
+                        start: w.start,
+                        end: w.end,
+                    }
+                }
+            }));
+        }
+        // The modeler hands the edge's curve back split at the ends of its range, at
+        // the points it evaluates there: a clamped end's control point becomes that
+        // point. The drawing keeps a rational control point multiplied by its weight,
+        // and scales it to the output unit as the point divided by the weight, scaled,
+        // and multiplied by the weight again.
+        let mut pts = nc.control_points();
+        let (deg, knots) = (nc.degree(), nc.knots());
+        if let (Some((a, b)), true) = (spline_ends(nc), 2 <= pts.len() && deg < knots.len()) {
+            let last = pts.len() - 1;
+            if knots[..=deg].iter().all(|&k| k == knots[0]) {
+                pts[0] = Point3::new(a[0], a[1], a[2]);
+            }
+            if knots[knots.len() - 1 - deg..]
+                .iter()
+                .all(|&k| k == knots[knots.len() - 1])
+            {
+                pts[last] = Point3::new(b[0], b[1], b[2]);
+            }
+        }
+        let mut cps: Vec<Point3> = pts.iter().map(|p| sp(*p)).collect();
+        if cps.len() < 2 || !cps.iter().all(|p| finite(*p)) {
+            return Err(dropped);
+        }
+        let ws = if nc.is_rational() {
+            weights.clone().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let weighted_points = if ws.len() == pts.len() {
+            pts.iter()
+                .zip(&ws)
+                .map(|(p, &w)| {
+                    let q = Point3::new(p.x * w, p.y * w, p.z * w);
+                    match scale {
+                        None => q,
+                        Some(_) => {
+                            let c = sp(Point3::new(q.x / w, q.y / w, q.z / w));
+                            Point3::new(c.x * w, c.y * w, c.z * w)
+                        }
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        // A rational control point is read back from the drawing as its weighted
+        // point divided by its weight.
+        if weighted_points.len() == cps.len() {
+            for ((c, q), &w) in cps.iter_mut().zip(&weighted_points).zip(&ws) {
+                *c = Point3::new(q.x / w, q.y / w, q.z / w);
+            }
+        }
+        let rational = nc.is_rational() && nc.weights().is_some();
+        // The drawing spline reports its closure from its own curve: closed when its
+        // ends meet, and its ends matching when their first derivatives agree too.
+        let (closed, ends_match) = cw_geom::spline_out::written_closure(&super::dxf::spline_curve(
+            nc.degree() as u32,
+            nc.knots(),
+            &cps,
+            &weighted_points,
+            &ws,
+            rational,
+            GLOBAL_KNOT_TOLERANCE,
+            nc.is_periodic(),
+        ));
+        CadKind::Spline {
+            degree: nc.degree() as u32,
+            knots: nc.knots().to_vec(),
+            control_points: cps,
+            weighted_points,
+            weights: ws,
+            rational,
+            knot_tolerance: GLOBAL_KNOT_TOLERANCE,
+            closed,
+            periodic: nc.is_periodic(),
+            ends_match,
+            fit: None,
+            control_hull: false,
+        }
+    };
+    Ok(Some(kind))
+}
+
 /// The database form of a single curve (see [`Document::to_database`]): lines, arcs,
 /// circles and ellipses carry the exporter's own rounding ([`super::export2d_curves`]).
 /// `None` for an arc the modeler refuses, which is left out without an error.
@@ -1828,188 +2239,9 @@ fn curve_kind(
                 scale,
             ));
         }
-        Curve3D::Nurbs(nc) => {
-            use super::export2d_simplify::{Simplified, legal_curve_data, simplify, spline_ends};
-            // A spline the modeler refuses to build never becomes an edge, so nothing is
-            // written for it.
-            let weights = nc.weights();
-            if !legal_curve_data(
-                nc.degree(),
-                nc.control_point_count(),
-                nc.knots(),
-                weights.as_deref(),
-            ) {
-                return Ok(None);
-            }
-            // The modeler takes out every knot it can remove without moving the curve by
-            // more than 1e-11 before it looks at the curve again.
-            let reduced = super::export2d_simplify::without_extra_knots(nc);
-            let nc = &reduced;
-            let weights = nc.weights();
-            if let (Some(simple), Some((ps, pe))) = (simplify(nc), spline_ends(nc)) {
-                return Ok(Some(match simple {
-                    Simplified::Line {
-                        root,
-                        direction,
-                        far,
-                        closed,
-                        ..
-                    } => {
-                        // A closed spline's one vertex sits at its start, so the line is
-                        // written out to the far point the straight was made to.
-                        let pe = if closed { far } else { pe };
-                        let (start, end) = fx::simplified_line(root, direction, ps, pe, scale);
-                        CadKind::Line { start, end }
-                    }
-                    Simplified::Conic {
-                        centre,
-                        normal,
-                        major,
-                        ratio: 1.0,
-                        start,
-                        end,
-                        closed,
-                    } => {
-                        let kept = fx::stored_normal(if closed {
-                            fx::closed_circle_normal(normal, major)
-                        } else {
-                            normal
-                        });
-                        let (q, n) = fx::transformed_circle(centre, kept, scale);
-                        let center = Point3::new(q[0], q[1], q[2]);
-                        let normal_v = Vector3::new(n[0], n[1], n[2]);
-                        match fx::simplified_circle(
-                            centre,
-                            normal,
-                            major,
-                            start,
-                            end,
-                            ps,
-                            pe,
-                            closed,
-                            scale,
-                            (kept, n),
-                        ) {
-                            WrittenArc::Circle { radius, .. } => CadKind::Circle {
-                                center,
-                                radius,
-                                normal: normal_v,
-                            },
-                            WrittenArc::Arc {
-                                radius, start, end, ..
-                            } => CadKind::Arc {
-                                center,
-                                radius,
-                                start_angle: start,
-                                end_angle: end,
-                                normal: normal_v,
-                            },
-                            WrittenArc::Dropped => return Ok(None),
-                        }
-                    }
-                    Simplified::Conic {
-                        centre,
-                        normal,
-                        major,
-                        ratio,
-                        start,
-                        end,
-                        closed,
-                    } => {
-                        let w = fx::simplified_ellipse(
-                            centre, normal, major, ratio, start, end, closed, scale,
-                        );
-                        CadKind::Ellipse {
-                            center: w.center,
-                            major_axis: w.major_axis,
-                            normal: w.normal,
-                            ratio: w.ratio,
-                            start: w.start,
-                            end: w.end,
-                        }
-                    }
-                }));
-            }
-            // The modeler hands the edge's curve back split at the ends of its range, at
-            // the points it evaluates there: a clamped end's control point becomes that
-            // point. The drawing keeps a rational control point multiplied by its weight,
-            // and scales it to the output unit as the point divided by the weight, scaled,
-            // and multiplied by the weight again.
-            let mut pts = nc.control_points();
-            let (deg, knots) = (nc.degree(), nc.knots());
-            if let (Some((a, b)), true) = (spline_ends(nc), 2 <= pts.len() && deg < knots.len()) {
-                let last = pts.len() - 1;
-                if knots[..=deg].iter().all(|&k| k == knots[0]) {
-                    pts[0] = Point3::new(a[0], a[1], a[2]);
-                }
-                if knots[knots.len() - 1 - deg..]
-                    .iter()
-                    .all(|&k| k == knots[knots.len() - 1])
-                {
-                    pts[last] = Point3::new(b[0], b[1], b[2]);
-                }
-            }
-            let mut cps: Vec<Point3> = pts.iter().map(|p| sp(*p)).collect();
-            if cps.len() < 2 || !cps.iter().all(|p| finite(*p)) {
-                return Err(dropped);
-            }
-            let ws = if nc.is_rational() {
-                weights.clone().unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            let weighted_points = if ws.len() == pts.len() {
-                pts.iter()
-                    .zip(&ws)
-                    .map(|(p, &w)| {
-                        let q = Point3::new(p.x * w, p.y * w, p.z * w);
-                        match scale {
-                            None => q,
-                            Some(_) => {
-                                let c = sp(Point3::new(q.x / w, q.y / w, q.z / w));
-                                Point3::new(c.x * w, c.y * w, c.z * w)
-                            }
-                        }
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            // A rational control point is read back from the drawing as its weighted
-            // point divided by its weight.
-            if weighted_points.len() == cps.len() {
-                for ((c, q), &w) in cps.iter_mut().zip(&weighted_points).zip(&ws) {
-                    *c = Point3::new(q.x / w, q.y / w, q.z / w);
-                }
-            }
-            let rational = nc.is_rational() && nc.weights().is_some();
-            // The drawing spline reports its closure from its own curve: closed when its
-            // ends meet, and its ends matching when their first derivatives agree too.
-            let (closed, ends_match) =
-                cw_geom::spline_out::written_closure(&super::dxf::spline_curve(
-                    nc.degree() as u32,
-                    nc.knots(),
-                    &cps,
-                    &weighted_points,
-                    &ws,
-                    rational,
-                    GLOBAL_KNOT_TOLERANCE,
-                    nc.is_periodic(),
-                ));
-            CadKind::Spline {
-                degree: nc.degree() as u32,
-                knots: nc.knots().to_vec(),
-                control_points: cps,
-                weighted_points,
-                weights: ws,
-                rational,
-                knot_tolerance: GLOBAL_KNOT_TOLERANCE,
-                closed,
-                periodic: nc.is_periodic(),
-                ends_match,
-                fit: None,
-                control_hull: false,
-            }
+        Curve3D::Nurbs(_) => {
+            // Splines go through `curve_kinds`, which may make several entities of one.
+            return Err(dropped);
         }
         Curve3D::Polyline(pl) => {
             let pts: Vec<Point3> = pl.points().iter().map(|p| sp(*p)).collect();
