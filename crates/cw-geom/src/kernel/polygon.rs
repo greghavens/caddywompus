@@ -161,7 +161,7 @@ fn safe_acos(c: f64) -> f64 {
     } else if c < -1.0 {
         std::f64::consts::PI
     } else {
-        c.acos()
+        cw_math::libm::acos(c)
     }
 }
 
@@ -189,12 +189,20 @@ pub fn turn_angle(a: [f64; 3], b: [f64; 3], tol: f64) -> f64 {
     let pi = std::f64::consts::PI;
     let ang = if cross.abs() <= 1e-11 || 0.0 <= cross {
         if c <= 1.0 {
-            if -1.0 <= c { c.acos() } else { pi }
+            if -1.0 <= c {
+                cw_math::libm::acos(c)
+            } else {
+                pi
+            }
         } else {
             0.0
         }
     } else if c <= 1.0 {
-        if -1.0 <= c { -c.acos() } else { -pi }
+        if -1.0 <= c {
+            -cw_math::libm::acos(c)
+        } else {
+            -pi
+        }
     } else {
         -0.0
     };
@@ -234,14 +242,14 @@ pub fn turn_angle_of_kind(
             } else if -1.0 > c {
                 -pi
             } else {
-                -c.acos()
+                -cw_math::libm::acos(c)
             }
         } else if c > 1.0 {
             0.0
         } else if -1.0 > c {
             pi
         } else {
-            c.acos()
+            cw_math::libm::acos(c)
         };
         if let Some(s) = straight
             && r.abs() > 3.141592653579793
