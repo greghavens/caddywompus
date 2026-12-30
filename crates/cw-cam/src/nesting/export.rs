@@ -4,8 +4,8 @@
 //! as text with LF line endings, group codes without padding and every real in fixed notation
 //! with four decimals. The header holds the output units and the extents of the segments;
 //! the tables hold the continuous line type and one layer for each mapped result layer; the
-//! entities are the result's segments, each on result layer 1 with pen 1 (a segment without a
-//! pen is given pen 1): a line as a `LINE`; an arc whose ends are equal (each coordinate
+//! entities are the result's segments, each on its own result layer and with its own pen (a
+//! segment without a pen is given pen 1): a line as a `LINE`; an arc whose ends are equal (each coordinate
 //! within 0.001) as a `CIRCLE` about its centre; any other arc as an `ARC` about its centre.
 //! A circle's or arc's radius is the distance from the centre to its start. An arc's angles
 //! are those of its start and end about the centre (`atan2`), a negative start angle and an
@@ -262,13 +262,20 @@ fn convert(sheet: &ResultSheet, units: i32, layer_map: &[(i32, String)]) -> Resu
     let mut segments = Vec::new();
     if let Ok(shapes) = serde_json::from_str::<Vec<Vec<NestSegment>>>(&sheet.result_file) {
         for g in shapes.into_iter().flatten() {
-            let (start, end, kind) = match g {
-                NestSegment::Line { start, end } => (start, end, Kind::Line),
+            let (start, end, kind, layer, pen) = match g {
+                NestSegment::Line {
+                    start,
+                    end,
+                    layer,
+                    pen,
+                } => (start, end, Kind::Line, layer, pen),
                 NestSegment::Arc {
                     start,
                     end,
                     center,
                     clockwise,
+                    layer,
+                    pen,
                 } => (
                     start,
                     end,
@@ -276,14 +283,16 @@ fn convert(sheet: &ResultSheet, units: i32, layer_map: &[(i32, String)]) -> Resu
                         center: at(center),
                         clockwise,
                     },
+                    layer,
+                    pen,
                 ),
             };
             segments.push(Segment {
                 start: at(start),
                 end: at(end),
                 kind,
-                layer: OUTLINE_LAYER,
-                pen: OUTLINE_PEN,
+                layer,
+                pen,
             });
         }
         return Ok(write_result(&segments, units, layer_map));
