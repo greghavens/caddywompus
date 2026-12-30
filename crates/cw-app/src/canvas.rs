@@ -1715,7 +1715,13 @@ impl Shell {
             "(Unsaved)".to_owned()
         };
         let views = self.named_view_names();
-        let tree = browser::build(doc.design(), &name, &units, &views);
+        let tree = browser::build(
+            doc.design(),
+            &name,
+            &units,
+            &views,
+            self.flat_browser_lines(),
+        );
         let view = self.browsers.entry(doc_id).or_default();
         let rows: Vec<(usize, browser::Node, bool)> = view
             .rows(&tree)
@@ -1829,9 +1835,9 @@ impl Shell {
                 NodeKind::Document(_) => Icon::Design,
                 NodeKind::DocumentSettings => Icon::Gear,
                 NodeKind::Units | NodeKind::DesignType => Icon::Feature,
-                NodeKind::NamedViews | NodeKind::Folder(..) => Icon::Folder,
+                NodeKind::NamedViews | NodeKind::Folder(..) | NodeKind::BendLines => Icon::Folder,
                 NodeKind::NamedView(_) => Icon::NamedView,
-                NodeKind::Body(_) => Icon::Body,
+                NodeKind::Body(_) | NodeKind::FlatLines(..) => Icon::Body,
                 NodeKind::Sketch(_) => Icon::Sketch,
                 NodeKind::Construction(k) => match k.kind() {
                     cw_design::construction::ConstructionKind::Plane => Icon::Plane,
@@ -1895,10 +1901,14 @@ impl Shell {
         {
             v.toggle(&k);
         }
+        let flat = self.in_flat_pattern();
         if let Some((kind, on)) = bulb
             && let Some(d) = self.app.documents.get_mut(doc_id)
         {
             let r = browser::set_bulb(d.design_mut(), &kind, on);
+            if flat {
+                self.refresh_flat_view();
+            }
             self.report_result("Visibility", r);
         }
         if let Some(s) = pick
