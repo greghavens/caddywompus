@@ -27,6 +27,8 @@
 // The kernel's comparisons are negated ones in places, and NaN goes where they send it.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use cw_math::libm;
+
 use super::curve::KernelCurve;
 use super::curve_length::CurvePerp;
 use super::cvec::{RESABS, RESNOR, is_zero, normalise};
@@ -131,7 +133,7 @@ impl Ell {
     /// The point and its first and second derivatives at `t`.
     fn eval(&self, t: f64) -> (V, V, V) {
         let mi = self.minor();
-        let (s, c) = (t.sin(), t.cos());
+        let (s, c) = (libm::sin(t), libm::cos(t));
         let ms = [mi[0] * s, mi[1] * s, mi[2] * s];
         let m = self.m;
         (
@@ -177,7 +179,7 @@ impl Ell {
         if yy == 0.0 && xx == 0.0 {
             return None;
         }
-        map_angle(yy.atan2(xx), &self.s, None)
+        map_angle(libm::atan2(yy, xx), &self.s, None)
     }
 
     /// The subset end a parameter outside a bounded subset is held to: the low end when below
@@ -306,7 +308,7 @@ impl Ell {
         if b == 0.0 && a == 0.0 {
             return None;
         }
-        let mut t0 = b.atan2(a);
+        let mut t0 = libm::atan2(b, a);
         let q = [x[0] - c[0], x[1] - c[1], x[2] - c[2]];
         let s = ((m[1] * q[1] + m[0] * q[0]) + m[2] * q[2])
             / ((m[0] * m[0] + m[1] * m[1]) + m[2] * m[2]);
@@ -322,7 +324,7 @@ impl Ell {
             if cc == 0.0 && s == 0.0 {
                 return None;
             }
-            let angle = cc.atan2(s);
+            let angle = libm::atan2(cc, s);
             t0 = (1.0 - r2) * angle + t0 * r2;
         }
         map_angle(t0, &self.s, guess)
@@ -557,5 +559,57 @@ mod tests {
         let mut t = -0.5;
         assert_eq!(map_into_interval(0.0, 1.0, &mut t, TAU), Some(false));
         assert_eq!(t, -0.5);
+    }
+}
+
+#[cfg(test)]
+mod recorded {
+    use super::*;
+    use cw_math::{Point3, Vector3};
+
+    fn hex(s: &str) -> f64 {
+        f64::from_bits(u64::from_str_radix(s, 16).unwrap())
+    }
+
+    /// Every recorded foot on an ellipse gives the modeler's foot and parameter to the bit,
+    /// and the ellipse's own parameter of the point.
+    #[test]
+    fn recorded_ellipse_feet() {
+        let text = include_str!("ellipse_perp_vectors.txt");
+        let mut cases = 0;
+        for line in text.lines().filter(|l| !l.starts_with('#')) {
+            let t: Vec<&str> = line.split(' ').collect();
+            assert_eq!(t[0], "P");
+            let g = |k: usize| hex(t[1 + k]);
+            let curve = KernelCurve::Ellipse {
+                centre: Point3::new(g(0), g(1), g(2)),
+                normal: Vector3::new(g(3), g(4), g(5)),
+                major: Vector3::new(g(6), g(7), g(8)),
+                ratio: g(9),
+                subset: Interval::unbounded(),
+            };
+            let x = [g(10), g(11), g(12)];
+            let r = point_perp(&curve, x, None).unwrap_or_else(|| panic!("foot of {line}"));
+            let want = |i: usize| hex(t[i]).to_bits();
+            assert_eq!(
+                r.foot.map(f64::to_bits),
+                [want(15), want(16), want(17)],
+                "foot of {line}"
+            );
+            assert_eq!(r.param.to_bits(), want(19), "parameter of {line}");
+            let on = if g(9) == 1.0 { x } else { r.foot };
+            let v = crate::kernel::surface::ellipse_angle(
+                [g(0), g(1), g(2)],
+                [g(3), g(4), g(5)],
+                [g(6), g(7), g(8)],
+                g(9),
+                on,
+                None,
+            )
+            .unwrap_or_else(|| panic!("angle of {line}"));
+            assert_eq!(v.to_bits(), want(21), "angle of {line}");
+            cases += 1;
+        }
+        assert_eq!(cases, 400);
     }
 }
