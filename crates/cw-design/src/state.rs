@@ -1431,6 +1431,16 @@ impl State {
                                 })?;
                             self.touch(component);
                         }
+                        BulbTarget::FlatPatternLines(c, extent) => {
+                            let pattern = self.assets.patterns.get_mut(c).ok_or_else(|| {
+                                DesignError::internal("light bulb of a missing flat pattern")
+                            })?;
+                            if *extent {
+                                pattern.extent_lines_hidden = !*on;
+                            } else {
+                                pattern.centre_lines_hidden = !*on;
+                            }
+                        }
                     }
                 }
                 events.push(DesignEvent::DisplayChanged);
@@ -2512,6 +2522,13 @@ impl State {
                 .get(&i)
                 .filter(|_| self.construction_live(i))
                 .map(|r| r.light_bulb),
+            BulbTarget::FlatPatternLines(c, extent) => self.assets.patterns.get(&c).map(|p| {
+                if extent {
+                    !p.extent_lines_hidden
+                } else {
+                    !p.centre_lines_hidden
+                }
+            }),
         }
     }
 
