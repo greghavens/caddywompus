@@ -11,7 +11,7 @@
 //! with its reference direction along +X whatever its own normal and reference
 //! direction are.
 
-use cw_math::libm::{atan2, cos, sin};
+use cw_math::libm::{acos, atan2, cos, sin};
 
 use super::export2d_closed_arc::{DrawingArc, closed_edge};
 use cw_math::{Point3, Vector3};
@@ -114,9 +114,16 @@ pub(crate) enum WrittenArc {
     Dropped,
 }
 
+/// +Z, the normal of every circle the exporter makes from a document arc.
+const Z: [f64; 3] = [0.0, 0.0, 1.0];
+
 /// The modeler's point on the circle of major axis `m` about +Z at `u`.
 pub(crate) fn circle_point(c: [f64; 3], m: [f64; 3], u: f64) -> [f64; 3] {
-    let n = [0.0, 0.0, 1.0];
+    circle_point_about(c, Z, m, u)
+}
+
+/// The modeler's point on the circle of unit normal `n` and major axis `m` at `u`.
+pub(crate) fn circle_point_about(c: [f64; 3], n: [f64; 3], m: [f64; 3], u: f64) -> [f64; 3] {
     let r = 1.0;
     let p8 = (m[2] * n[1] - m[1] * n[2]) * r;
     let p7 = (m[0] * n[2] - n[0] * m[2]) * r;
@@ -170,10 +177,15 @@ fn into_range(lo: f64, hi: f64, v: f64, p: f64) -> f64 {
     v
 }
 
-/// The modeler's parameter of `p` on the circle of major axis `m` about +Z, in the
+/// The modeler's parameter of `p` on the circle of major axis `m` of unit normal `n`, in the
 /// half-turn either side of the middle of `range` (or of 0).
-fn circle_param(c: [f64; 3], m: [f64; 3], p: [f64; 3], range: Option<(f64, f64)>) -> f64 {
-    let n = [0.0, 0.0, 1.0];
+fn circle_param_about(
+    c: [f64; 3],
+    n: [f64; 3],
+    m: [f64; 3],
+    p: [f64; 3],
+    range: Option<(f64, f64)>,
+) -> f64 {
     let (mut a1, mut a0, mut a2) = (p[1] - c[1], p[0] - c[0], p[2] - c[2]);
     let d = n[1] * a1 + n[0] * a0 + n[2] * a2;
     a0 -= n[0] * d;
@@ -203,7 +215,26 @@ fn circle_param(c: [f64; 3], m: [f64; 3], p: [f64; 3], range: Option<(f64, f64)>
 /// parameter `guess` it is expected near: the angle in the half turn either side of the
 /// range's middle, then [`toward_guess`].
 fn bounded_param(c: [f64; 3], m: [f64; 3], p: [f64; 3], start: f64, end: f64, guess: f64) -> f64 {
-    toward_guess(circle_param(c, m, p, Some((start, end))), start, end, guess)
+    bounded_param_about(c, Z, m, p, start, end, guess)
+}
+
+/// [`bounded_param`] on the circle of unit normal `n`.
+#[allow(clippy::too_many_arguments)]
+fn bounded_param_about(
+    c: [f64; 3],
+    n: [f64; 3],
+    m: [f64; 3],
+    p: [f64; 3],
+    start: f64,
+    end: f64,
+    guess: f64,
+) -> f64 {
+    toward_guess(
+        circle_param_about(c, n, m, p, Some((start, end))),
+        start,
+        end,
+        guess,
+    )
 }
 
 /// The parameter `v`, found in the half turn either side of the middle of `start..end`,
@@ -286,7 +317,17 @@ fn map_into_interval(lo: f64, hi: f64, v: &mut f64, p: f64) -> bool {
 
 /// The modeler's foot point of `p` on the circle, as a parameter near `guess`.
 pub(crate) fn foot_param(c: [f64; 3], m: [f64; 3], p: [f64; 3], guess: f64) -> f64 {
-    let n = [0.0, 0.0, 1.0];
+    foot_param_about(c, Z, m, p, guess)
+}
+
+/// [`foot_param`] on the circle of unit normal `n`.
+pub(crate) fn foot_param_about(
+    c: [f64; 3],
+    n: [f64; 3],
+    m: [f64; 3],
+    p: [f64; 3],
+    guess: f64,
+) -> f64 {
     let (mut a1, mut a0, mut a2) = (p[1] - c[1], p[0] - c[0], p[2] - c[2]);
     let d = n[1] * a1 + n[0] * a0 + n[2] * a2;
     a0 -= n[0] * d;
@@ -294,7 +335,7 @@ pub(crate) fn foot_param(c: [f64; 3], m: [f64; 3], p: [f64; 3], guess: f64) -> f
     a2 -= d * n[2];
     let k = ((m[0] * m[0] + m[1] * m[1] + m[2] * m[2]) / (a1 * a1 + a0 * a0 + a2 * a2)).sqrt();
     let f = [a0 * k + c[0], a1 * k + c[1], a2 * k + c[2]];
-    let mut v = circle_param(c, m, f, None);
+    let mut v = circle_param_about(c, n, m, f, None);
     map_into_interval(guess - TURN * 0.5, TURN * 0.5 + guess, &mut v, TURN);
     v
 }
@@ -326,6 +367,18 @@ fn scaled_angle(a: f64, k: f64) -> f64 {
     let x = (si * 0.0 + co * k) + 0.0 * 0.0 + 0.0;
     let y = (si * k + co * 0.0) + 0.0 * 0.0 + 0.0;
     entity_angle(atan2(y - 0.0, x - 0.0))
+}
+
+/// An arc's angle after the unit transform, for an arc whose normal was `before` and is
+/// `after` once transformed: the direction at the angle taken from the arc's plane to the
+/// world, mapped, less the mapped origin, taken into the plane of the new normal, and its
+/// angle taken again.
+fn scaled_angle_about(a: f64, k: f64, before: [f64; 3], after: [f64; 3]) -> f64 {
+    let w = plane_to_world(before, [cos(a), sin(a), 0.0]);
+    let q = point(Point3::new(w[0], w[1], w[2]), Some(k));
+    let o = point(Point3::new(0.0, 0.0, 0.0), Some(k));
+    let e = world_to_plane(after, [q.x - o.x, q.y - o.y, q.z - o.z]);
+    entity_angle(atan2(e[1], e[0]))
 }
 
 /// What the arc of `center`, `radius` and angles `start` to `end` (the end lifted by
@@ -466,6 +519,145 @@ fn moved_start_range_end(start: f64, end: f64, moved: f64) -> f64 {
     }
 }
 
+/// The kernel's unit vector: the length summed x, y, z, each component divided by it.
+fn kernel_unit(v: [f64; 3]) -> [f64; 3] {
+    let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    [v[0] / l, v[1] / l, v[2] / l]
+}
+
+/// The arbitrary axis of the unit normal `n`: `W × n` with `W` +Z, or +Y when `n` lies
+/// within 1/64 of ±Z in both x and y, made a unit vector.
+pub(crate) fn arbitrary_axis(n: [f64; 3]) -> [f64; 3] {
+    let w = if 0.015625 <= n[0].abs() || 0.015625 <= n[1].abs() {
+        [0.0, 0.0, 1.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    set_unit([
+        w[1] * n[2] - w[2] * n[1],
+        w[2] * n[0] - w[0] * n[2],
+        w[0] * n[1] - w[1] * n[0],
+    ])
+}
+
+/// The angle about the unit normal `n` from the reference direction `r` to the unit
+/// major direction `m`, in `[0, 2π]`: the angle between `r × n` and `m × n` (each made a
+/// unit vector), negated when `(r × m)·n` is negative.
+fn angle_about(n: [f64; 3], r: [f64; 3], m: [f64; 3]) -> f64 {
+    let a = kernel_unit([
+        r[1] * n[2] - r[2] * n[1],
+        n[0] * r[2] - r[0] * n[2],
+        r[0] * n[1] - n[0] * r[1],
+    ]);
+    let b = kernel_unit([
+        m[1] * n[2] - m[2] * n[1],
+        n[0] * m[2] - m[0] * n[2],
+        m[0] * n[1] - n[0] * m[1],
+    ]);
+    let d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let mut v = if d <= 1.0 {
+        if -1.0 <= d { acos(d) } else { HALF_TURN }
+    } else {
+        0.0
+    };
+    if (m[0] * r[2] - r[0] * m[2]) * n[1]
+        + (m[2] * r[1] - m[1] * r[2]) * n[0]
+        + (r[0] * m[1] - m[0] * r[1]) * n[2]
+        < 0.0
+    {
+        v = -v;
+    }
+    if v < 0.0 {
+        v += TURN;
+    }
+    if TURN < v {
+        v -= TURN;
+    }
+    v
+}
+
+/// The two ends of a spline written as a line: the modeler's straight from `root` along
+/// the unit vector `d` (scale 1), each end vertex moved to its foot on it.
+pub(crate) fn simplified_line(
+    root: [f64; 3],
+    d: [f64; 3],
+    ps: [f64; 3],
+    pe: [f64; 3],
+    k: Scale,
+) -> (Point3, Point3) {
+    let at = |p: [f64; 3]| {
+        let t = ((p[1] - root[1]) * d[1] + (p[0] - root[0]) * d[0] + (p[2] - root[2]) * d[2]) / 1.0;
+        let t = t * 1.0;
+        Point3::new(t * d[0] + root[0], t * d[1] + root[1], t * d[2] + root[2])
+    };
+    (point(at(ps), k), point(at(pe), k))
+}
+
+/// What a spline the modeler made into the circle of centre `c`, unit normal `n` and
+/// major axis `m` over `start..end` is written as, its end vertices at `ps` and `pe`. A
+/// closed one is a circle. Otherwise the repair pass moves each vertex to its foot on the
+/// circle, as for a document arc ([`arc`]), and the angles are measured from the
+/// reference direction of the normal's arbitrary axis: the major axis's angle from it
+/// plus the start, reduced to a turn, and the sweep added for the end. In a scaled unit
+/// the angles are then taken again as the arc's transform takes them, from the stored
+/// normal before and the normal after the transform (`frame`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn simplified_circle(
+    c: [f64; 3],
+    n: [f64; 3],
+    m: [f64; 3],
+    start: f64,
+    end: f64,
+    ps: [f64; 3],
+    pe: [f64; 3],
+    closed: bool,
+    k: Scale,
+    frame: ([f64; 3], [f64; 3]),
+) -> WrittenArc {
+    let center = Point3::new(c[0], c[1], c[2]);
+    let rad = (m[1] * m[1] + m[0] * m[0] + m[2] * m[2]).sqrt();
+    let scaled_radius = |r: f64| k.map_or(r, |k| r * k);
+    if closed {
+        return WrittenArc::Circle {
+            center: point(center, k),
+            radius: scaled_radius(rad),
+        };
+    }
+    let (s, e) = (start, end);
+    let (s2, e2) =
+        if bounded_param_about(c, n, m, pe, s, e, e) < bounded_param_about(c, n, m, ps, s, e, s) {
+            (foot_param_about(c, n, m, pe, s), e)
+        } else {
+            let lo = foot_param_about(c, n, m, ps, s);
+            let hi = moved_start_range_end(s, e, lo);
+            let moved = foot_param_about(c, n, m, pe, e);
+            (
+                moved_end_range_start(lo, hi, moved),
+                if hi == moved { hi } else { moved },
+            )
+        };
+    // The bridge reads the angles about the normal made a unit vector once more.
+    let nu = cw_geom::spline_out::normalize(n);
+    let offset = angle_about(nu, kernel_unit(arbitrary_axis(nu)), kernel_unit(m));
+    let mut st = (offset + s2) % TURN;
+    if st < 0.0 {
+        st += TURN;
+    }
+    let en = (e2 - s2) + st;
+    let (mut st, mut en) = (entity_angle(st), entity_angle(en));
+    if let Some(k) = k {
+        let (before, after) = frame;
+        st = scaled_angle_about(st, k, before, after);
+        en = scaled_angle_about(en, k, before, after);
+    }
+    WrittenArc::Arc {
+        center: point(center, k),
+        radius: scaled_radius(rad),
+        start: st,
+        end: en,
+    }
+}
+
 /// An ellipse as written.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct WrittenEllipse {
@@ -568,10 +760,25 @@ pub(crate) fn ellipse(
     } else {
         (s1, e1)
     };
-    // The drawing ellipse made from centre, normal, major vector and ratio.
+    Some(modeler_ellipse(center, n, m, r, ps, pe, k))
+}
+
+/// The drawing ellipse the modeler's ellipse of centre `center`, unit normal `n`, major
+/// axis `m` and radius ratio `r` over `ps..pe` is written as: the minor axis the normal,
+/// made a unit vector by the geometry library, across the major axis; the axes made unit
+/// vectors, scaled by `k`, and the normal their cross product.
+fn modeler_ellipse(
+    center: Point3,
+    n: [f64; 3],
+    m: [f64; 3],
+    r: f64,
+    ps: f64,
+    pe: f64,
+    k: Scale,
+) -> WrittenEllipse {
     let ram = length(m);
     let rbm = ram * r.min(1.0);
-    let (gmj, gmn) = (set_unit(m), set_unit(cross(n, m)));
+    let (gmj, gmn) = (set_unit(m), set_unit(cross(set_unit(n), m)));
     let (gmj, gmn, ram, rbm) = match k {
         None => (gmj, gmn, ram, rbm),
         Some(k) => {
@@ -586,7 +793,7 @@ pub(crate) fn ellipse(
         }
     };
     let nv = cross(gmj, gmn);
-    Some(WrittenEllipse {
+    WrittenEllipse {
         center: point(center, k),
         major_axis: Vector3::new(ram * gmj[0], ram * gmj[1], ram * gmj[2]),
         // The written normal carries no negative zero.
@@ -594,7 +801,148 @@ pub(crate) fn ellipse(
         ratio: rbm / ram,
         start: ps,
         end: pe,
-    })
+    }
+}
+
+/// What a spline the modeler made into the ellipse of centre `c`, unit normal `n`, major
+/// axis `m` and radius ratio `r` over `start..end` is written as: a closed one as the
+/// whole ellipse, from −π to π.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn simplified_ellipse(
+    c: [f64; 3],
+    n: [f64; 3],
+    m: [f64; 3],
+    r: f64,
+    start: f64,
+    end: f64,
+    closed: bool,
+    k: Scale,
+) -> WrittenEllipse {
+    let (s, e) = if closed {
+        (-HALF_TURN, HALF_TURN)
+    } else {
+        (start, end)
+    };
+    modeler_ellipse(Point3::new(c[0], c[1], c[2]), n, m, r, s, e, k)
+}
+
+/// The normal a drawing circle or arc keeps for the modeler's normal `n`: made a unit
+/// vector by the bridge and again by the arc as it is set, then +Z itself when within the
+/// vector tolerance of it, and otherwise made a unit vector a third time as it is stored.
+pub(crate) fn stored_normal(n: [f64; 3]) -> [f64; 3] {
+    use cw_geom::spline_out::{normalize, vectors_equal};
+    let n = normalize(normalize(n));
+    if vectors_equal(n, Z) { Z } else { normalize(n) }
+}
+
+/// The normal a closed circle the modeler made from a spline is written with. The bridge
+/// reads a closed edge back as the geometry library's arc, set from the circle's centre,
+/// its normal and its major axis, each made a unit vector by multiplying by the
+/// reciprocal of its length; the drawing circle takes that arc's normal, the major axis
+/// across the minor.
+pub(crate) fn closed_circle_normal(n: [f64; 3], m: [f64; 3]) -> [f64; 3] {
+    let unit = |v: [f64; 3]| {
+        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        if 1e-12 < l {
+            let r = 1.0 / l;
+            [v[0] * r, v[1] * r, v[2] * r]
+        } else {
+            v
+        }
+    };
+    let reference = unit(m);
+    let arc =
+        super::export2d_closed_arc::GeArc::from_frame([0.0; 3], unit(n), reference, 1.0, 0.0, TURN);
+    arc.normal()
+}
+
+/// The world point `p` in the world from the coordinate system of the plane of normal
+/// `n`: the transpose of [`world_to_plane`], each column's product summed in the
+/// library's order.
+fn plane_to_world(n: [f64; 3], q: [f64; 3]) -> [f64; 3] {
+    use cw_geom::spline_out::{cross as gcross, normalize, perpendicular};
+    if codirectional_with_z(n) {
+        return [q[0] + 0.0, q[1] + 0.0, q[2] + 0.0];
+    }
+    let a = normalize(n);
+    let x = normalize(perpendicular(a));
+    let y = gcross(a, x);
+    [
+        (y[0] * q[1] + x[0] * q[0]) + a[0] * q[2] + 0.0,
+        (x[1] * q[0] + y[1] * q[1]) + a[1] * q[2] + 0.0,
+        (x[2] * q[0] + y[2] * q[1]) + a[2] * q[2] + 0.0,
+    ]
+}
+
+/// Whether `n` is codirectional with +Z as the geometry library tests it.
+fn codirectional_with_z(n: [f64; 3]) -> bool {
+    let unit_or = |v: [f64; 3]| {
+        let l = (v[1] * v[1] + v[0] * v[0] + v[2] * v[2]).sqrt();
+        if 1e-12 < l {
+            let r = 1.0 / l;
+            [v[0] * r, v[1] * r, v[2] * r]
+        } else {
+            v
+        }
+    };
+    let (a, z) = (unit_or(n), unit_or(Z));
+    let (dx, dy, dz) = (a[0] - z[0], a[1] - z[1], a[2] - z[2]);
+    (dy * dy + dx * dx + dz * dz).sqrt() <= 1e-12
+}
+
+/// The centre, in the coordinate system of its plane, and the normal of a drawing circle
+/// or arc of world centre `c` and kept normal `kept` once the unit transform is applied.
+/// Without a scale the centre is converted as it is set. With one, the entity is
+/// transformed as a drawing circle is: its centre read back into the world, scaled, its
+/// normal scaled and made a unit vector, kept as a set normal is, and the centre set
+/// again in the new normal's plane.
+pub(crate) fn transformed_circle(c: [f64; 3], kept: [f64; 3], k: Scale) -> ([f64; 3], [f64; 3]) {
+    use cw_geom::spline_out::{normalize, vectors_equal};
+    let q = world_to_plane(kept, c);
+    let Some(k) = k else {
+        return (q, kept);
+    };
+    let w = plane_to_world(kept, q);
+    let w = point(Point3::new(w[0], w[1], w[2]), Some(k));
+    let v = vector(kept, k);
+    let v = if vectors_equal(v, [0.0; 3]) {
+        kept
+    } else {
+        normalize(v)
+    };
+    let n2 = if vectors_equal(v, Z) { Z } else { normalize(v) };
+    (world_to_plane(n2, [w.x, w.y, w.z]), n2)
+}
+
+/// The world point `p` in the coordinate system of the plane of normal `n`, as the drawing
+/// library converts a centre: the identity when `n` is codirectional with +Z, otherwise
+/// the rows `x = perp(n̂)`, `n̂ × x` and `n̂`, each a unit vector; each row's product with
+/// `p` summed in the library's order.
+pub(crate) fn world_to_plane(n: [f64; 3], p: [f64; 3]) -> [f64; 3] {
+    use cw_geom::spline_out::{cross as gcross, normalize, perpendicular};
+    let unit_or = |v: [f64; 3]| {
+        let l = (v[1] * v[1] + v[0] * v[0] + v[2] * v[2]).sqrt();
+        if 1e-12 < l {
+            let r = 1.0 / l;
+            [v[0] * r, v[1] * r, v[2] * r]
+        } else {
+            v
+        }
+    };
+    let (a, z) = (unit_or(n), unit_or(Z));
+    let (dx, dy, dz) = (a[0] - z[0], a[1] - z[1], a[2] - z[2]);
+    let rows = if (dy * dy + dx * dx + dz * dz).sqrt() <= 1e-12 {
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+    } else {
+        let a = normalize(n);
+        let x = normalize(perpendicular(a));
+        [x, gcross(a, x), a]
+    };
+    [
+        (rows[0][1] * p[1] + rows[0][0] * p[0]) + rows[0][2] * p[2] + 0.0,
+        (rows[1][0] * p[0] + rows[1][1] * p[1]) + rows[1][2] * p[2] + 0.0,
+        (rows[2][0] * p[0] + rows[2][1] * p[1]) + rows[2][2] * p[2] + 0.0,
+    ]
 }
 
 #[cfg(test)]
