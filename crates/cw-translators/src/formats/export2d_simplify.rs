@@ -509,19 +509,17 @@ fn legal_knots(degree: usize, knots: &[f64], strict: bool) -> bool {
     legal
 }
 
-/// The spline `nc`'s end points as the modeler evaluates them: its edge's vertices.
-pub(crate) fn spline_ends(nc: &NurbsCurve3) -> Option<(V, V)> {
+/// The spline `nc`'s end points as the modeler evaluates them: its edge's vertices, at
+/// the ends `t0..t1` of the edge's range.
+pub(crate) fn spline_ends(nc: &NurbsCurve3, (t0, t1): (f64, f64)) -> Option<(V, V)> {
     let c = kernel_spline(nc);
-    let r = nc.parameter_range();
-    Some((c.eval_position(r.start)?, c.eval_position(r.end)?))
+    Some((c.eval_position(t0)?, c.eval_position(t1)?))
 }
 
-/// What the modeler makes of the spline `nc`: a line, a circle, or `None` for a spline it
-/// leaves alone.
-pub(crate) fn simplify(nc: &NurbsCurve3) -> Option<Simplified> {
+/// What the modeler makes of the spline `nc` on its edge's range `t0..t1`: a line, a
+/// circle, or `None` for a spline it leaves alone.
+pub(crate) fn simplify(nc: &NurbsCurve3, (t0, t1): (f64, f64)) -> Option<Simplified> {
     let c = kernel_spline(nc);
-    let r = nc.parameter_range();
-    let (t0, t1) = (r.start, r.end);
     let s = c.eval_position(t0)?;
     let step = (t1 - t0) / 10.0;
     let mut closed = false;
