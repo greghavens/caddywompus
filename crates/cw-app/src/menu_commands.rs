@@ -38,6 +38,7 @@ impl Shell {
             &name,
             &units,
             &self.named_view_names(),
+            self.flat_browser_lines(),
         ))
     }
 
@@ -121,6 +122,7 @@ impl Shell {
     }
 
     fn toggle_visibility(&mut self) {
+        let flat = self.in_flat_pattern();
         let nodes = self.selected_nodes();
         let Some(doc) = self.app.documents.active_mut() else {
             return;
@@ -133,6 +135,9 @@ impl Shell {
                 failures.push(e.message().to_owned());
             }
         }
+        if flat {
+            self.refresh_flat_view();
+        }
         if !failures.is_empty() {
             self.status = format!("Show/Hide: {}", failures.join("; "));
         }
@@ -140,6 +145,7 @@ impl Shell {
 
     /// Turns on every component (`components`) or body below the selected components.
     fn show_all(&mut self, components: bool) {
+        let flat = self.in_flat_pattern();
         let roots: Vec<Node> = self
             .selected_nodes()
             .into_iter()
@@ -164,6 +170,9 @@ impl Shell {
                     let _ = browser::set_bulb(doc.design_mut(), &n.kind, true);
                 }
             }
+        }
+        if flat {
+            self.refresh_flat_view();
         }
     }
 
