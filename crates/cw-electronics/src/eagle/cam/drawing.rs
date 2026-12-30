@@ -731,6 +731,6 @@ mod tests {
                 other => panic!("unexpected record {other}"),
             }
         }
-        assert_eq!((boards, drawings), (140, 256));
+        assert_eq!((boards, drawings), (152, 280));
     }
 }
