@@ -188,10 +188,9 @@ pub struct SplineData {
     pub weights: Option<Vec<f64>>,
 }
 
-/// The spline the kernel keeps after removing every knot it can without moving the curve by
-/// more than `tol`. A spline whose knot vector does not fit its control points is returned
-/// unchanged.
-pub fn remove_extra_knots(s: &SplineData, tol: f64) -> SplineData {
+/// The kernel's knot list of a spline, its visit set at the first knot; `None` for a spline
+/// whose knot vector does not fit its control points.
+fn build_list(s: &SplineData) -> Option<List> {
     let (p, n) = (s.degree, s.points.len());
     let rational = s.weights.is_some();
     if p == 0
@@ -199,7 +198,7 @@ pub fn remove_extra_knots(s: &SplineData, tol: f64) -> SplineData {
         || s.knots.len() != n + p + 1
         || s.weights.as_ref().is_some_and(|w| w.len() != n)
     {
-        return s.clone();
+        return None;
     }
     let count = n + p - 1;
     let mut nodes: Vec<Node> = (0..count)
@@ -221,24 +220,18 @@ pub fn remove_extra_knots(s: &SplineData, tol: f64) -> SplineData {
     if let Some(first) = nodes.first_mut() {
         first.prev = None;
     }
-    let mut list = List {
+    Some(List {
         nodes,
         head: p - 1,
         tail: n + p - 2,
         current: Some(p - 1),
         degree: p,
         rational,
-    };
-    while let Some(c) = list.current {
-        if c == list.tail {
-            break;
-        }
-        if list.remove_one(tol) {
-            while list.remove_one(tol) {}
-        }
-        list.current = list.current.and_then(|c| list.nodes[c].next);
-    }
-    // Read the list back from its first node.
+    })
+}
+
+/// The spline a knot list holds, read from its first node.
+fn read_back(list: &List) -> SplineData {
     let mut first = list.head;
     while let Some(q) = list.nodes[first].prev {
         first = q;
@@ -259,11 +252,53 @@ pub fn remove_extra_knots(s: &SplineData, tol: f64) -> SplineData {
     knots.insert(0, k0);
     knots.push(k1);
     SplineData {
-        degree: p,
+        degree: list.degree,
         knots,
         points,
-        weights: rational.then_some(weights),
+        weights: list.rational.then_some(weights),
     }
+}
+
+/// The spline the kernel keeps after removing every knot it can without moving the curve by
+/// more than `tol`. A spline whose knot vector does not fit its control points is returned
+/// unchanged.
+pub fn remove_extra_knots(s: &SplineData, tol: f64) -> SplineData {
+    let Some(mut list) = build_list(s) else {
+        return s.clone();
+    };
+    while let Some(c) = list.current {
+        if c == list.tail {
+            break;
+        }
+        if list.remove_one(tol) {
+            while list.remove_one(tol) {}
+        }
+        list.current = list.current.and_then(|c| list.nodes[c].next);
+    }
+    read_back(&list)
+}
+
+/// The spline after one removal of the knot `u` within `tol`, as the kernel makes it when it
+/// smooths a kink: the visit is set at a node of the run of knots equal to `u` (the kernel
+/// sets it at the run's last node; a removal starts from the run's first, so any node of the
+/// run gives the same removal) and one removal is tried there. Whether the removal stood is
+/// not reported, as the kernel does not use it. A spline whose knot vector does not fit its
+/// control points is returned unchanged.
+pub fn remove_knot_once(s: &SplineData, u: f64, tol: f64) -> SplineData {
+    let Some(mut list) = build_list(s) else {
+        return s.clone();
+    };
+    let mut q = Some(list.head);
+    while let Some(i) = q {
+        #[allow(clippy::float_cmp)]
+        if list.nodes[i].knot == u {
+            break;
+        }
+        q = list.nodes[i].next;
+    }
+    list.current = q;
+    list.remove_one(tol);
+    read_back(&list)
 }
 
 #[cfg(test)]
