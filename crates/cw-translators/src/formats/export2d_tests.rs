@@ -227,7 +227,7 @@ fn recorded_documents_give_the_recorded_entities() {
         assert_eq!(got, want, "{id}");
         docs += 1;
     }
-    assert_eq!(docs, 87);
+    assert_eq!(docs, 557);
 }
 
 /// FNV-1a over the bytes.
@@ -275,5 +275,5 @@ fn recorded_documents_give_the_recorded_files() {
         );
         files += 1;
     }
-    assert_eq!(files, 146);
+    assert_eq!(files, 619);
 }
