@@ -20,7 +20,7 @@ pub(crate) fn solve_cubic(roots: &mut [f64; 3], a: f64, b: f64, c: f64) -> usize
             let ratio = r / (sq * q);
             let ang = if ratio <= 1.0 {
                 if -1.0 <= ratio {
-                    ratio.acos()
+                    cw_math::libm::acos(ratio)
                 } else {
                     std::f64::consts::PI
                 }
@@ -34,8 +34,8 @@ pub(crate) fn solve_cubic(roots: &mut [f64; 3], a: f64, b: f64, c: f64) -> usize
             0.0
         };
         let mut third = 0.0;
-        let s = theta.sin();
-        let co = theta.cos();
+        let s = cw_math::libm::sin(theta);
+        let co = cw_math::libm::cos(theta);
         let m = sq * -2.0;
         let first = m * co - shift;
         roots[0] = first;
