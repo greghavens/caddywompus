@@ -1839,6 +1839,14 @@ pub(crate) fn area2(p: &[Pt]) -> i128 {
 /// the cycle starts at its smallest point, and the walk reverses a wire whenever it does
 /// not continue from where the previous one ended.
 pub(crate) fn graph_loops(wires: &[(Pt, Pt, i64)]) -> Vec<Vec<Pt>> {
+    graph_chains(wires)
+        .iter()
+        .map(|ch| walk(wires, ch))
+        .collect()
+}
+
+/// The wire chains of [`graph_loops`], in its order.
+fn graph_chains(wires: &[(Pt, Pt, i64)]) -> Vec<Vec<usize>> {
     let mut verts: Vec<Pt> = Vec::new();
     let mut edges: std::collections::HashMap<Pt, Vec<usize>> = std::collections::HashMap::new();
     for (i, w) in wires.iter().enumerate() {
@@ -1913,7 +1921,7 @@ pub(crate) fn graph_loops(wires: &[(Pt, Pt, i64)]) -> Vec<Vec<Pt>> {
                         }
                         done.insert(s);
                         done.insert(o(two[0]));
-                        out.push(walk(wires, &ch));
+                        out.push(ch);
                     }
                 }
             }
@@ -1939,9 +1947,137 @@ pub(crate) fn graph_loops(wires: &[(Pt, Pt, i64)]) -> Vec<Vec<Pt>> {
         for &e in &ch {
             taken[e] = true;
         }
-        out.push(walk(wires, &ch));
+        out.push(ch);
     }
     out
+}
+
+/// Closed point loops.
+pub(crate) type Loops = Vec<Vec<Pt>>;
+
+/// Every simple cycle of the dimension wires (at most 500), each as the board shape
+/// walks it, ordered longest first and, between cycles of equal length, the one whose
+/// first wire was drawn later first. This is the order in which the board shape offers
+/// loops as the outline.
+pub(crate) fn outline_candidates(wires: &[(Pt, Pt, i64)]) -> Vec<Vec<Pt>> {
+    let mut verts: Vec<Pt> = Vec::new();
+    for w in wires {
+        for v in [w.0, w.1] {
+            if !verts.contains(&v) {
+                verts.push(v);
+            }
+        }
+    }
+    let ends: Vec<(usize, usize)> = wires
+        .iter()
+        .map(|w| {
+            let at = |v: Pt| verts.iter().position(|&q| q == v).unwrap();
+            (at(w.0), at(w.1))
+        })
+        .collect();
+    /// Cycles found so far, each also kept as its sorted wire set to drop repeats.
+    struct Found {
+        cycles: Vec<Vec<usize>>,
+        seen: std::collections::HashSet<Vec<usize>>,
+    }
+    // Depth-first from each vertex over vertices listed after it, so each cycle is found
+    // from its first-listed vertex only.
+    fn dfs(
+        ends: &[(usize, usize)],
+        s: usize,
+        path: &mut Vec<usize>,
+        chain: &mut Vec<usize>,
+        f: &mut Found,
+    ) {
+        if f.cycles.len() >= 500 {
+            return;
+        }
+        let cur = *path.last().unwrap();
+        for (e, &(a, b)) in ends.iter().enumerate() {
+            if chain.contains(&e) {
+                continue;
+            }
+            let o = if a == cur {
+                b
+            } else if b == cur {
+                a
+            } else {
+                continue;
+            };
+            if o == s {
+                if !chain.is_empty() {
+                    let mut c = chain.clone();
+                    c.push(e);
+                    let mut key = c.clone();
+                    key.sort_unstable();
+                    if f.seen.insert(key) {
+                        f.cycles.push(c);
+                    }
+                }
+                continue;
+            }
+            if o < s || path.contains(&o) {
+                continue;
+            }
+            path.push(o);
+            chain.push(e);
+            dfs(ends, s, path, chain, f);
+            chain.pop();
+            path.pop();
+        }
+    }
+    let mut f = Found {
+        cycles: Vec::new(),
+        seen: std::collections::HashSet::new(),
+    };
+    for s in 0..verts.len() {
+        dfs(&ends, s, &mut vec![s], &mut Vec::new(), &mut f);
+    }
+    let mut found = f.cycles;
+    found.sort_by(|a, b| {
+        b.len()
+            .cmp(&a.len())
+            .then_with(|| b.iter().min().cmp(&a.iter().min()))
+    });
+    let known = graph_chains(wires);
+    found
+        .into_iter()
+        .map(|c| {
+            let mut key = c.clone();
+            key.sort_unstable();
+            if let Some(k) = known.iter().find(|k| {
+                let mut kk = (*k).clone();
+                kk.sort_unstable();
+                kk == key
+            }) {
+                return walk(wires, k);
+            }
+            // Start the chain at the wire leaving the cycle's smallest point, as the loop
+            // walk does.
+            let n = c.len();
+            let mut pts: Vec<Pt> = Vec::with_capacity(n);
+            let mut cur = {
+                let (w0, w1) = (wires[c[0]], wires[c[1 % n]]);
+                if n > 1 && (w0.1 == w1.0 || w0.1 == w1.1) {
+                    w0.0
+                } else {
+                    w0.1
+                }
+            };
+            for &e in &c {
+                pts.push(cur);
+                cur = if wires[e].0 == cur {
+                    wires[e].1
+                } else {
+                    wires[e].0
+                };
+            }
+            let m = (0..n).min_by_key(|&k| pts[k]).unwrap();
+            let mut ch = c.clone();
+            ch.rotate_left(m);
+            walk(wires, &ch)
+        })
+        .collect()
 }
 
 /// Flattens a chain of wires the way the board shape walks it: the first wire is turned
@@ -1975,6 +2111,13 @@ pub(crate) fn walk(wires: &[(Pt, Pt, i64)], ch: &[usize]) -> Vec<Pt> {
 
 /// Closed loops of dimension wires (layer 20), plus dimension circles.
 pub fn dimension_loops(doc: &XmlDocument) -> (Vec<Vec<Pt>>, Vec<Vec<Pt>>) {
+    let (l, c, _) = dimension_shape(doc);
+    (l, c)
+}
+
+/// The dimension loops and circles, plus every cycle of the dimension wires in the order
+/// the board shape offers them as the outline.
+pub(crate) fn dimension_shape(doc: &XmlDocument) -> (Loops, Loops, Loops) {
     let board = doc.root.child("drawing").unwrap().child("board").unwrap();
     let plain = board.child("plain").unwrap();
     let mut wires: Vec<(Pt, Pt, i64)> = Vec::new();
@@ -2014,7 +2157,7 @@ pub fn dimension_loops(doc: &XmlDocument) -> (Vec<Vec<Pt>>, Vec<Vec<Pt>>) {
             _ => {}
         }
     }
-    (graph_loops(&wires), circles)
+    (graph_loops(&wires), circles, outline_candidates(&wires))
 }
 
 /// Drilled holes (board holes, then element holes) as the holes layer has them.
