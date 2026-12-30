@@ -649,6 +649,9 @@ pub(crate) struct FlatExport {
     /// The tolerance's starting text: while `tolerance` still reads this, the export uses
     /// the default 0.01 cm itself, not its display.
     pub(crate) initial_tolerance: String,
+    /// The design's length unit, in which a bare tolerance number is read (the input is
+    /// set up with the design's length unit).
+    pub(crate) length_unit: String,
     /// The selected unit's id (one of [`FLAT_UNITS`]), empty when none is selected.
     pub(crate) unit: String,
     /// Center lines.
@@ -669,7 +672,7 @@ impl FlatExport {
             return Ok(0.01);
         }
         let value = design
-            .evaluate_expression(&self.tolerance, "cm")
+            .evaluate_expression(&self.tolerance, &self.length_unit)
             .map_err(|e| e.message().to_owned())?;
         if value > 0.0 {
             Ok(value)
@@ -754,11 +757,14 @@ impl Shell {
         Ok(FlatExport {
             document: doc.id(),
             name: pattern.name().to_owned(),
-            file_name: doc.name().to_owned(),
+            // The save picker starts from the flat pattern's own name, as the read-only
+            // name field shows it.
+            file_name: pattern.name().to_owned(),
             types,
             file_type: FlatFileType::Dxf,
             splines: false,
             initial_tolerance: tolerance.clone(),
+            length_unit: unit.to_string(),
             tolerance,
             unit: FLAT_UNITS
                 .iter()
@@ -2142,10 +2148,11 @@ mod tests {
         let e = ui.export_flat(&wrong, &form).unwrap_err();
         assert_eq!(e, FlatFileType::Dxf.extension_error().1);
         assert!(!wrong.exists());
-        // The read-only name is the flat-pattern feature's; the save dialog starts from
-        // the design's name.
+        // The read-only name is the flat-pattern feature's, and the save dialog starts
+        // from that same name, not the design's.
         assert_eq!(form.name, stored.name());
-        assert_eq!(form.file_name, ui.app.documents.active().unwrap().name());
+        assert_eq!(form.file_name, stored.name());
+        assert_ne!(form.file_name, ui.app.documents.active().unwrap().name());
         // The spline tolerance: the untouched text is exactly 0.01 cm whatever its display
         // (a feet design shows 0.01 cm as a tiny number of feet), and the input refuses
         // zero and negative lengths.
@@ -2170,6 +2177,15 @@ mod tests {
         };
         assert!((typed.tolerance_value(d).unwrap() - 0.05).abs() < 1e-15);
         assert_eq!(form.initial_tolerance, "0.1 mm");
+        // A bare number is read in the design's length unit: 0.1 in this millimetre
+        // design is 0.1 mm, 0.01 cm.
+        assert_eq!(form.length_unit, "mm");
+        let bare = FlatExport {
+            splines: true,
+            tolerance: "0.1".into(),
+            ..form.clone()
+        };
+        assert!((bare.tolerance_value(d).unwrap() - 0.01).abs() < 1e-15);
         // The browser shows the pattern's Bend Lines group while the flat view is open.
         // Hiding the centre lines keeps the view open without them, and the dialog then
         // starts with only the extent lines.
