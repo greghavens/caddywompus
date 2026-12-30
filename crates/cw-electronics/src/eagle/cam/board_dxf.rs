@@ -1715,9 +1715,9 @@ pub(crate) fn self_crossing(c: &Path) -> bool {
     false
 }
 
-/// The centre of the arc from `p` to `q` turning `cu` micro-degrees, in whole units
-/// (truncated), as the reference computes it for wires and polygon edges.
-fn arc_centre(p: Pt, q: Pt, cu: i64) -> (i64, i64) {
+/// The centre of the arc from `p` to `q` turning `cu` micro-degrees, kept unrounded: a
+/// polygon's curved edge is stepped about it.
+fn arc_centre(p: Pt, q: Pt, cu: i64) -> (f64, f64) {
     let (x1, y1) = (p.0 as f64, p.1 as f64);
     let (x2, y2) = (q.0 as f64, q.1 as f64);
     let dx = x2 - x1;
@@ -1735,10 +1735,7 @@ fn arc_centre(p: Pt, q: Pt, cu: i64) -> (i64, i64) {
     if std::f64::consts::FRAC_PI_2 < h {
         t = -t;
     }
-    (
-        ((x2 + x1) * 0.5 + t * n9) as i64,
-        ((y2 + y1) * 0.5 + t * n6) as i64,
-    )
+    ((x2 + x1) * 0.5 + t * n9, (y2 + y1) * 0.5 + t * n6)
 }
 
 /// The contour of a polygon from its vertices (each with the curve, in micro-degrees,
@@ -1755,7 +1752,6 @@ pub(crate) fn pour_contour(vs: &[((i32, i32), i32)]) -> Path {
         let ((qx, qy), _) = vs[(i + 1) % vs.len()];
         let (p, q) = ((i64::from(x), i64::from(y)), (i64::from(qx), i64::from(qy)));
         let (cx, cy) = arc_centre(p, q, i64::from(cu));
-        let (cx, cy) = (cx as f64, cy as f64);
         let (x1, y1, x2, y2) = (f64::from(x), f64::from(y), f64::from(qx), f64::from(qy));
         let r = ((cy - y1) * (cy - y1) + (cx - x1) * (cx - x1)).sqrt();
         let (mut st, mut en) = (
