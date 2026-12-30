@@ -279,7 +279,7 @@ fn polygon_angle(pts: &[[f64; 3]]) -> f64 {
         } else if -1.0 > c {
             std::f64::consts::PI
         } else {
-            c.acos()
+            cw_math::libm::acos(c)
         };
         prev_dir = d;
         prev = p;
@@ -512,7 +512,7 @@ impl Bs3 {
         } else if -1.0 > m {
             pi
         } else {
-            m.acos()
+            cw_math::libm::acos(m)
         };
         PieceCone {
             axis: a,
@@ -1322,11 +1322,11 @@ mod tests {
         let end = normalise([-0.2, 1.1, 0.0]);
         let a = normalise([end[0] + 1.0, end[1], end[2]]);
         assert_eq!(lower.axis, a);
-        assert_eq!(lower.angle, a[0].acos());
+        assert_eq!(lower.angle, cw_math::libm::acos(a[0]));
         let upper = zig.tangent_cone(false);
         let leg = normalise([0.2, 0.9, 0.0]);
         let c = (leg[0] * a[0] + leg[1] * a[1]) + leg[2] * a[2];
-        assert_eq!(upper.angle, c.min(a[0]).acos());
+        assert_eq!(upper.angle, cw_math::libm::acos(c.min(a[0])));
         let back = mk(vec![
             [0.0; 3],
             [1.0, 0.0, 0.0],
@@ -1335,7 +1335,7 @@ mod tests {
         ]);
         assert_eq!(back.tangent_cone(false).angle, std::f64::consts::PI);
         let diag = normalise([1.0, 1.0, 0.0]);
-        assert_eq!(back.tangent_cone(true).angle, diag[0].acos());
+        assert_eq!(back.tangent_cone(true).angle, cw_math::libm::acos(diag[0]));
         let dot = mk(vec![[2.0, 1.0, 0.0]; 3]);
         assert!(dot.tangent_cone(false).degenerate);
         let u = mk(vec![
