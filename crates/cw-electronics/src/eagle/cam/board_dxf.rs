@@ -1977,77 +1977,91 @@ pub(crate) type Loops = Vec<Vec<Pt>>;
 /// loops as the outline.
 pub(crate) fn outline_candidates(wires: &[(Pt, Pt, i64)]) -> Vec<Vec<Pt>> {
     let mut verts: Vec<Pt> = Vec::new();
+    let mut index: std::collections::HashMap<Pt, usize> = std::collections::HashMap::new();
     for w in wires {
         for v in [w.0, w.1] {
-            if !verts.contains(&v) {
+            index.entry(v).or_insert_with(|| {
                 verts.push(v);
-            }
+                verts.len() - 1
+            });
         }
     }
-    let ends: Vec<(usize, usize)> = wires
-        .iter()
-        .map(|w| {
-            let at = |v: Pt| verts.iter().position(|&q| q == v).unwrap();
-            (at(w.0), at(w.1))
-        })
-        .collect();
-    /// Cycles found so far, each also kept as its sorted wire set to drop repeats.
-    struct Found {
+    let ends: Vec<(usize, usize)> = wires.iter().map(|w| (index[&w.0], index[&w.1])).collect();
+    // The wires at each vertex, in wire order: the order the walk tries them in.
+    let mut at: Vec<Vec<usize>> = vec![Vec::new(); verts.len()];
+    for (e, &(a, b)) in ends.iter().enumerate() {
+        at[a].push(e);
+        if b != a {
+            at[b].push(e);
+        }
+    }
+    /// The walk's state: cycles found so far (each also kept as its sorted wire set to
+    /// drop repeats), and which vertices and wires the current path holds.
+    struct Walk<'a> {
+        ends: &'a [(usize, usize)],
+        at: &'a [Vec<usize>],
         cycles: Vec<Vec<usize>>,
         seen: std::collections::HashSet<Vec<usize>>,
+        on_path: Vec<bool>,
+        in_chain: Vec<bool>,
+        chain: Vec<usize>,
     }
     // Depth-first from each vertex over vertices listed after it, so each cycle is found
-    // from its first-listed vertex only.
-    fn dfs(
-        ends: &[(usize, usize)],
-        s: usize,
-        path: &mut Vec<usize>,
-        chain: &mut Vec<usize>,
-        f: &mut Found,
-    ) {
-        if f.cycles.len() >= 500 {
-            return;
-        }
-        let cur = *path.last().unwrap();
-        for (e, &(a, b)) in ends.iter().enumerate() {
-            if chain.contains(&e) {
+    // from its first-listed vertex only. Each frame is a vertex on the path and the next of
+    // its wires to try; a vertex entered once 500 cycles are known is not explored.
+    fn dfs(w: &mut Walk, s: usize) {
+        let mut stack: Vec<(usize, usize)> = vec![(s, 0)];
+        w.on_path[s] = true;
+        while let Some(&(cur, k)) = stack.last() {
+            let done = k >= w.at[cur].len() || (k == 0 && w.cycles.len() >= 500);
+            if done {
+                stack.pop();
+                w.on_path[cur] = false;
+                if !stack.is_empty() {
+                    let e = w.chain.pop().unwrap();
+                    w.in_chain[e] = false;
+                }
                 continue;
             }
-            let o = if a == cur {
-                b
-            } else if b == cur {
-                a
-            } else {
+            stack.last_mut().unwrap().1 = k + 1;
+            let e = w.at[cur][k];
+            if w.in_chain[e] {
                 continue;
-            };
+            }
+            let (a, b) = w.ends[e];
+            let o = if a == cur { b } else { a };
             if o == s {
-                if !chain.is_empty() {
-                    let mut c = chain.clone();
+                if !w.chain.is_empty() {
+                    let mut c = w.chain.clone();
                     c.push(e);
                     let mut key = c.clone();
                     key.sort_unstable();
-                    if f.seen.insert(key) {
-                        f.cycles.push(c);
+                    if w.seen.insert(key) {
+                        w.cycles.push(c);
                     }
                 }
                 continue;
             }
-            if o < s || path.contains(&o) {
+            if o < s || w.on_path[o] {
                 continue;
             }
-            path.push(o);
-            chain.push(e);
-            dfs(ends, s, path, chain, f);
-            chain.pop();
-            path.pop();
+            w.on_path[o] = true;
+            w.in_chain[e] = true;
+            w.chain.push(e);
+            stack.push((o, 0));
         }
     }
-    let mut f = Found {
+    let mut f = Walk {
+        ends: &ends,
+        at: &at,
         cycles: Vec::new(),
         seen: std::collections::HashSet::new(),
+        on_path: vec![false; verts.len()],
+        in_chain: vec![false; wires.len()],
+        chain: Vec::new(),
     };
     for s in 0..verts.len() {
-        dfs(&ends, s, &mut vec![s], &mut Vec::new(), &mut f);
+        dfs(&mut f, s);
     }
     let mut found = f.cycles;
     found.sort_by(|a, b| {
@@ -2055,17 +2069,21 @@ pub(crate) fn outline_candidates(wires: &[(Pt, Pt, i64)]) -> Vec<Vec<Pt>> {
             .cmp(&a.len())
             .then_with(|| b.iter().min().cmp(&a.iter().min()))
     });
-    let known = graph_chains(wires);
+    // The board shape's own chains, by their wire sets.
+    let known: std::collections::HashMap<Vec<usize>, Vec<usize>> = graph_chains(wires)
+        .into_iter()
+        .map(|k| {
+            let mut key = k.clone();
+            key.sort_unstable();
+            (key, k)
+        })
+        .collect();
     found
         .into_iter()
         .map(|c| {
             let mut key = c.clone();
             key.sort_unstable();
-            if let Some(k) = known.iter().find(|k| {
-                let mut kk = (*k).clone();
-                kk.sort_unstable();
-                kk == key
-            }) {
+            if let Some(k) = known.get(&key) {
                 return walk(wires, k);
             }
             // Start the chain at the wire leaving the cycle's smallest point, as the loop
@@ -2490,7 +2508,8 @@ pub(crate) fn msvc_order(keys: &[Pt]) -> Vec<Pt> {
     list
 }
 
-/// Scratch: a ring's pour obstacle as two half-turn arc bands (segments), its hole the inner half-arc count polygon.
+/// A ring's pour obstacle, built as two half-turn arc bands of segments, with its hole the
+/// polygon of the inner half-arc count.
 pub fn circle_arc_obstacle(at: (i32, i32), rr: i32, cw: i32, off: i32, flags: u32) -> Paths {
     let code = outline::flag_code(flags);
     let mut pcs = Vec::new();
@@ -2600,5 +2619,40 @@ mod tests {
         assert!(crate::clipper::orientation(&big));
         assert!(!crate::clipper::orientation(&own_hole));
         assert_eq!(kept_holes(&area, &vec![big]), vec![big_hole, own_hole]);
+    }
+
+    /// A perimeter of thousands of consecutive dimension wires is one cycle: the search
+    /// finds it alone without rescanning every wire at each step or recursing per wire.
+    #[test]
+    fn a_dense_perimeter_is_one_candidate() {
+        let n = 1250;
+        let mut pts = Vec::new();
+        for i in 0..n {
+            pts.push((i * 100, 0));
+        }
+        for i in 0..n {
+            pts.push((n * 100, i * 100));
+        }
+        for i in 0..n {
+            pts.push((n * 100 - i * 100, n * 100));
+        }
+        for i in 0..n {
+            pts.push((0, n * 100 - i * 100));
+        }
+        let wires: Vec<(Pt, Pt, i64)> = (0..pts.len())
+            .map(|i| (pts[i], pts[(i + 1) % pts.len()], 0))
+            .collect();
+        let started = std::time::Instant::now();
+        let found = outline_candidates(&wires);
+        assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+        assert_eq!(found.len(), 1);
+        // The walked loop repeats its first point at the end.
+        let walked = &found[0];
+        assert_eq!(walked.first(), walked.last());
+        let mut got = walked[..walked.len() - 1].to_vec();
+        got.sort_unstable();
+        let mut want = pts.clone();
+        want.sort_unstable();
+        assert_eq!(got, want);
     }
 }
