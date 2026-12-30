@@ -2152,6 +2152,29 @@ fn candidates(wires: &[(Pt, Pt, i64)], skip: bool) -> Vec<Vec<Pt>> {
         .collect()
 }
 
+/// A walked loop (first vertex not repeated) as the board shape keeps it: the walk's first
+/// two vertices stay, and each later vertex that lies on the line through the last kept
+/// vertex and the next one is dropped, the last one tested against the first. Runs of collinear dimension wires so become one edge, except where the walk
+/// starts; this happens before the loop is turned anticlockwise.
+fn merge_collinear(v: &[Pt]) -> Vec<Pt> {
+    let n = v.len();
+    if n < 3 {
+        return v.to_vec();
+    }
+    let mut out = vec![v[0], v[1]];
+    for i in 2..n {
+        let prev = out[out.len() - 1];
+        let next = if i + 1 < n { v[i + 1] } else { v[0] };
+        let (ax, ay) = (i128::from(v[i].0 - prev.0), i128::from(v[i].1 - prev.1));
+        let (bx, by) = (i128::from(next.0 - v[i].0), i128::from(next.1 - v[i].1));
+        if ax * by - ay * bx == 0 {
+            continue;
+        }
+        out.push(v[i]);
+    }
+    out
+}
+
 /// Flattens a chain of wires the way the board shape walks it: the first wire is turned
 /// round unless its end touches the next wire, each later one unless it starts where the
 /// previous one ended; arcs are stepped from their (possibly swapped) first point.
@@ -2173,6 +2196,9 @@ pub(crate) fn walk(wires: &[(Pt, Pt, i64)], ch: &[usize]) -> Vec<Pt> {
         let v = if c == 0 { vec![a, b] } else { arc72(a, b, c) };
         pts.extend_from_slice(&v[..v.len() - 1]);
     }
+    // The board shape walks each loop the other way round from this chain order.
+    pts[1..].reverse();
+    let mut pts = merge_collinear(&pts);
     if area2(&pts) < 0 {
         pts[1..].reverse();
     }
@@ -2741,14 +2767,16 @@ mod tests {
         let found = outline_candidates(&wires);
         assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
         assert_eq!(found.len(), 1);
-        // The walked loop repeats its first point at the end.
+        // The walked loop repeats its first point at the end, and its collinear runs are
+        // merged: the four corners remain, plus the walk's second vertex.
         let walked = &found[0];
         assert_eq!(walked.first(), walked.last());
-        let mut got = walked[..walked.len() - 1].to_vec();
-        got.sort_unstable();
-        let mut want = pts.clone();
-        want.sort_unstable();
-        assert_eq!(got, want);
+        let got = &walked[..walked.len() - 1];
+        assert_eq!(got.len(), 5, "{got:?}");
+        for c in [(0, 0), (n * 100, 0), (n * 100, n * 100), (0, n * 100)] {
+            assert!(got.contains(&c), "{c:?} missing from {got:?}");
+        }
+        assert!(got.iter().all(|p| pts.contains(p)));
     }
 
     #[test]
