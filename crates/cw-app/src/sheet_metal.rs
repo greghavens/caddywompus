@@ -84,9 +84,55 @@ pub(crate) struct Flange {
 pub(crate) struct FlatView {
     doc: DocId,
     revision: u64,
+    /// The solid slot of the folded sheet.
+    body: usize,
     feature: SheetTarget,
     face: Option<usize>,
+    /// The component owning the saved flat pattern; `None` for an unsaved development.
+    component: Option<cw_design::ComponentKey>,
+    /// Whether the pattern has a centre-line body and an extent-line body.
+    lines: (bool, bool),
     meshes: Rc<BodyMeshes>,
+}
+
+/// The light bulbs of a flat pattern's centre-line and extent-line bodies: on without a
+/// saved pattern.
+fn line_bulbs(d: &Design, component: Option<cw_design::ComponentKey>) -> (bool, bool) {
+    component.map_or((true, true), |c| {
+        let bulb = |extent| {
+            d.flat_pattern_lines_light_bulb(c, extent)
+                .ok()
+                .flatten()
+                .unwrap_or(true)
+        };
+        (bulb(false), bulb(true))
+    })
+}
+
+/// The flat view's meshes: the flat body, then the centre-line body and the extent-line
+/// body whose light bulbs are on.
+fn flat_meshes(
+    pattern: &cw_design::sheet_metal::FlatPattern,
+    body: usize,
+    bulbs: (bool, bool),
+) -> BodyMeshes {
+    let mut meshes = BodyMeshes::build(std::slice::from_ref(pattern.flat_body()));
+    let centre = pattern.bend_lines_body().filter(|_| bulbs.0);
+    let extent = pattern.extent_lines_body().cloned().filter(|_| bulbs.1);
+    for lines in [centre, extent].into_iter().flatten() {
+        let line_mesh = BodyMeshes::build(std::slice::from_ref(&lines));
+        let first = meshes.edges.len();
+        meshes.edges.extend(line_mesh.edges);
+        meshes
+            .edge_ids
+            .extend(line_mesh.edge_ids.into_iter().map(|id| first + id));
+    }
+    for f in &mut meshes.faces {
+        f.body = body;
+    }
+    meshes.edge_bodies = vec![body; meshes.edges.len()];
+    meshes.vertex_bodies.fill(body);
+    meshes
 }
 #[derive(Default)]
 struct Picks {
@@ -433,25 +479,20 @@ impl Picks {
             d.create_flat_pattern(key, face)
         }
         .map_err(|e| e.message().to_owned())?;
-        let mut meshes = BodyMeshes::build(std::slice::from_ref(pattern.flat_body()));
-        if let Some(lines) = pattern.bend_lines_body() {
-            let line_mesh = BodyMeshes::build(std::slice::from_ref(&lines));
-            meshes.edges.extend(line_mesh.edges);
-            let first = pattern.flat_body().edges().len();
-            meshes
-                .edge_ids
-                .extend(line_mesh.edge_ids.into_iter().map(|id| first + id));
-        }
-        for f in &mut meshes.faces {
-            f.body = body;
-        }
-        meshes.edge_bodies = vec![body; meshes.edges.len()];
-        meshes.vertex_bodies.fill(body);
+        // Unfolding saves the pattern in the sheet's component when it has none yet.
+        let component = d.solid_body_components().get(body).copied();
+        let meshes = flat_meshes(&pattern, body, line_bulbs(d, component));
         Ok(FlatView {
             doc,
             revision: d.state_revision(),
+            body,
             feature: source,
             face,
+            component,
+            lines: (
+                pattern.bend_lines_body().is_some(),
+                pattern.extent_lines_body().is_some(),
+            ),
             meshes: Rc::new(meshes),
         })
     }
@@ -506,13 +547,6 @@ fn hem_rows(
     if *style == HemStyle::Double {
         field("Setback", setback)
     }
-}
-/// `v` with at most three decimals, trailing zeros dropped.
-fn short(v: f64) -> String {
-    format!("{v:.3}")
-        .trim_end_matches('0')
-        .trim_end_matches('.')
-        .to_owned()
 }
 
 /// A flat-pattern export file type, in the order the dialog offers them.
@@ -600,15 +634,21 @@ pub(crate) const NAUTICAL_MILE_WARNING: &str = "The design's length unit (nautic
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct FlatExport {
     pub(crate) document: DocId,
-    /// The flat pattern name (read-only): the design's name.
+    /// The flat pattern name (read-only): the flat-pattern feature's name.
     pub(crate) name: String,
+    /// The file name the save dialog starts with: the design's name.
+    pub(crate) file_name: String,
     /// The file types offered: DXF and STEP, and DWG when the unified 2D export is on.
     pub(crate) types: Vec<FlatFileType>,
     pub(crate) file_type: FlatFileType,
     /// Splines to polylines (off).
     pub(crate) splines: bool,
-    /// The approximation tolerance as typed (0.01 cm, in the design's length unit).
+    /// The approximation tolerance as typed; it starts as 0.01 cm in the design's length
+    /// unit, written in full.
     pub(crate) tolerance: String,
+    /// The tolerance's starting text: while `tolerance` still reads this, the export uses
+    /// the default 0.01 cm itself, not its display.
+    pub(crate) initial_tolerance: String,
     /// The selected unit's id (one of [`FLAT_UNITS`]), empty when none is selected.
     pub(crate) unit: String,
     /// Center lines.
@@ -618,6 +658,25 @@ pub(crate) struct FlatExport {
     /// The warning raised when the dialog opened: a `Custom` unit system whose length
     /// unit is the nautical mile, which DXF cannot hold, starts the export in centimetres.
     pub(crate) warning: Option<String>,
+}
+
+impl FlatExport {
+    /// The spline tolerance in centimetres: exactly the default 0.01 while the text is
+    /// unchanged, else the typed length, which has to be above zero (the input's
+    /// exclusive minimum).
+    fn tolerance_value(&self, design: &Design) -> Result<f64, String> {
+        if self.tolerance == self.initial_tolerance {
+            return Ok(0.01);
+        }
+        let value = design
+            .evaluate_expression(&self.tolerance, "cm")
+            .map_err(|e| e.message().to_owned())?;
+        if value > 0.0 {
+            Ok(value)
+        } else {
+            Err("The tolerance must be greater than zero".to_owned())
+        }
+    }
 }
 
 impl Shell {
@@ -650,16 +709,37 @@ impl Shell {
 
     /// The dialog with the command's starting values for the active design's flat
     /// pattern: DXF, no spline conversion at 0.01 cm, the design's unit (a custom
-    /// system's by its length unit), and each bend-line group on when the flat pattern has
-    /// lines of that kind.
+    /// system's by its length unit), and each bend-line switch on when that bend-line body
+    /// exists and its light bulb is on.
     fn flat_export_defaults(&self) -> Result<FlatExport, String> {
-        let curves = self.flat_curves()?;
+        let pattern = self.flat_pattern()?;
         let doc = self
             .app
             .documents
             .active()
             .ok_or("Open a sheet metal design")?;
         let unit = crate::grid_dialogs::active_unit(self).unit();
+        let owner = self
+            .flat_view
+            .as_ref()
+            .filter(|_| self.in_flat_pattern())
+            .map_or_else(
+                || {
+                    let d = doc.design();
+                    d.flat_pattern_selection(d.active_component())
+                        .ok()
+                        .flatten()
+                        .and(Some(d.active_component()))
+                },
+                |v| v.component,
+            );
+        let bulbs = line_bulbs(doc.design(), owner);
+        // Shown to 15 significant digits, which drops the unit conversion's last-bit noise
+        // without rounding a small value away.
+        let shown: f64 = format!("{:.14e}", unit.from_internal(0.01))
+            .parse()
+            .unwrap_or(0.0);
+        let tolerance = format!("{shown} {unit}");
         let mut types = vec![FlatFileType::Dxf, FlatFileType::Step];
         if self
             .app
@@ -673,17 +753,19 @@ impl Shell {
         );
         Ok(FlatExport {
             document: doc.id(),
-            name: doc.name().to_owned(),
+            name: pattern.name().to_owned(),
+            file_name: doc.name().to_owned(),
             types,
             file_type: FlatFileType::Dxf,
             splines: false,
-            tolerance: format!("{} {unit}", short(unit.from_internal(0.01))),
+            initial_tolerance: tolerance.clone(),
+            tolerance,
             unit: FLAT_UNITS
                 .iter()
                 .find(|(id, _)| *id == selected)
                 .map_or(String::new(), |(id, _)| (*id).to_owned()),
-            centre: !curves.bend_centre.is_empty(),
-            extent: !curves.bend_extent.is_empty(),
+            centre: pattern.bend_lines_body().is_some() && bulbs.0,
+            extent: pattern.extent_lines_body().is_some() && bulbs.1,
             warning: (self
                 .flat_options(doc.design())
                 .custom_length_unit
@@ -730,9 +812,7 @@ impl Shell {
         }
         let curves = self.flat_curves()?;
         let tolerance = if form.splines {
-            doc.design()
-                .evaluate_expression(&form.tolerance, "cm")
-                .map_err(|e| e.message().to_owned())?
+            form.tolerance_value(doc.design())?
         } else {
             0.01
         };
@@ -872,8 +952,14 @@ impl Shell {
                         ui.checkbox(&mut form.extent, "Extent lines");
                     });
                 }
+                let valid = !(form.file_type.is_drawing() && form.splines)
+                    || self
+                        .app
+                        .documents
+                        .active()
+                        .is_some_and(|doc| form.tolerance_value(doc.design()).is_ok());
                 ui.horizontal(|ui| {
-                    accept = ui.button("OK").clicked();
+                    accept = ui.add_enabled(valid, egui::Button::new("OK")).clicked();
                     cancel = ui.button("Cancel").clicked();
                 });
             });
@@ -888,7 +974,7 @@ impl Shell {
         let Some(path) = rfd::FileDialog::new()
             .set_title("Export Flat Pattern")
             .add_filter(form.file_type.filter(), extensions)
-            .set_file_name(format!("{}.{}", form.name, extensions[0]))
+            .set_file_name(format!("{}.{}", form.file_name, extensions[0]))
             .save_file()
         else {
             return;
@@ -903,6 +989,35 @@ impl Shell {
                 .is_some_and(|doc| doc.id() == v.doc && doc.design().state_revision() == v.revision)
         })
     }
+    /// Rebuilds the open flat view after a display-only change (a light bulb) moved the
+    /// design's revision, so the view stays open with the current visibility.
+    pub(crate) fn refresh_flat_view(&mut self) {
+        let Some(view) = self.flat_view.as_mut() else {
+            return;
+        };
+        let Some(doc) = self.app.documents.get(view.doc) else {
+            return;
+        };
+        let d = doc.design();
+        if let Ok(pattern) = d.flange_flat_pattern(view.feature, view.face) {
+            view.meshes = Rc::new(flat_meshes(
+                &pattern,
+                view.body,
+                line_bulbs(d, view.component),
+            ));
+            view.revision = d.state_revision();
+        }
+    }
+
+    /// The flat view's bend-line bodies for the browser: the owning component and
+    /// whether each body (centre lines, extent lines) exists.
+    pub(crate) fn flat_browser_lines(&self) -> Option<(cw_design::ComponentKey, (bool, bool))> {
+        self.flat_view
+            .as_ref()
+            .filter(|_| self.in_flat_pattern())
+            .and_then(|v| Some((v.component?, v.lines)))
+    }
+
     pub(crate) fn flat_meshes(&self) -> Option<Rc<BodyMeshes>> {
         self.flat_view
             .as_ref()
@@ -1964,7 +2079,6 @@ mod tests {
         let d = ui.app.documents.active().unwrap().design();
         let stored = d.component_flat_pattern(owner).unwrap().unwrap();
         assert_eq!(stored.bend_line_edges().len(), 2);
-        let created = d.state_revision();
         let flat = ui.body_meshes();
         assert!(flat.vertices.iter().all(|v| v.z >= -0.26 && v.z < 1e-7));
         assert!(flat.vertices.iter().any(|v| v.y > 7.));
@@ -2028,6 +2142,67 @@ mod tests {
         let e = ui.export_flat(&wrong, &form).unwrap_err();
         assert_eq!(e, FlatFileType::Dxf.extension_error().1);
         assert!(!wrong.exists());
+        // The read-only name is the flat-pattern feature's; the save dialog starts from
+        // the design's name.
+        assert_eq!(form.name, stored.name());
+        assert_eq!(form.file_name, ui.app.documents.active().unwrap().name());
+        // The spline tolerance: the untouched text is exactly 0.01 cm whatever its display
+        // (a feet design shows 0.01 cm as a tiny number of feet), and the input refuses
+        // zero and negative lengths.
+        let d = ui.app.documents.active().unwrap().design();
+        let feet = FlatExport {
+            splines: true,
+            tolerance: "0.000328083989501312 ft".into(),
+            initial_tolerance: "0.000328083989501312 ft".into(),
+            ..form.clone()
+        };
+        assert_eq!(feet.tolerance_value(d), Ok(0.01));
+        for refused in ["0 ft", "0 mm", "-1 mm"] {
+            let typed = FlatExport {
+                tolerance: refused.into(),
+                ..feet.clone()
+            };
+            assert!(typed.tolerance_value(d).is_err(), "{refused}");
+        }
+        let typed = FlatExport {
+            tolerance: "0.5 mm".into(),
+            ..feet.clone()
+        };
+        assert!((typed.tolerance_value(d).unwrap() - 0.05).abs() < 1e-15);
+        assert_eq!(form.initial_tolerance, "0.1 mm");
+        // The browser shows the pattern's Bend Lines group while the flat view is open.
+        // Hiding the centre lines keeps the view open without them, and the dialog then
+        // starts with only the extent lines.
+        let tree = ui.browser_tree().unwrap();
+        let group = tree
+            .children
+            .iter()
+            .find(|n| n.kind == crate::browser::NodeKind::BendLines)
+            .unwrap();
+        let labels: Vec<_> = group.children.iter().map(|n| n.label.as_str()).collect();
+        assert_eq!(labels, ["Center Lines", "Extent Lines"]);
+        assert!(group.children.iter().all(|n| n.bulb == Some(true)));
+        let shown = ui.body_meshes().edges.len();
+        let centre = group.children[0].kind.clone();
+        let doc = ui.app.documents.active_mut().unwrap();
+        crate::browser::set_bulb(doc.design_mut(), &centre, false).unwrap();
+        ui.refresh_flat_view();
+        assert!(ui.in_flat_pattern());
+        assert_eq!(ui.body_meshes().edges.len(), shown - 2);
+        let hidden = ui.flat_export_defaults().unwrap();
+        assert!(!hidden.centre && hidden.extent);
+        let partial = dir.path().join("blank_hidden.dxf");
+        ui.export_flat(&partial, &hidden).unwrap();
+        let layers = entity_layers(&std::fs::read_to_string(&partial).unwrap());
+        assert!(!layers.iter().any(|l| l == "BEND"), "{layers:?}");
+        assert!(layers.iter().any(|l| l == "BEND_EXTENT"), "{layers:?}");
+        // Hiding is one undo step.
+        let doc = ui.app.documents.active_mut().unwrap();
+        doc.design_mut().undo().unwrap();
+        ui.refresh_flat_view();
+        assert_eq!(ui.body_meshes().edges.len(), shown);
+        assert!(ui.flat_export_defaults().unwrap().centre);
+        let created = ui.app.documents.active().unwrap().design().state_revision();
         // DWG is offered once the unified 2D export is on.
         ui.app
             .preferences
