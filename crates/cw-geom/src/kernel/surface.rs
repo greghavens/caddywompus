@@ -78,7 +78,7 @@ fn atan2_or_zero(y: f64, x: f64) -> f64 {
     if y == 0.0 && x == 0.0 {
         0.0
     } else {
-        y.atan2(x)
+        cw_math::libm::atan2(y, x)
     }
 }
 
@@ -668,7 +668,7 @@ impl<'a> KernelSurface<'a> {
                     if y == 0.0 && x == 0.0 {
                         -PI
                     } else {
-                        y.atan2(x)
+                        cw_math::libm::atan2(y, x)
                     }
                 } else {
                     guess.map_or(0.0, |g| g[1])
@@ -1836,7 +1836,7 @@ fn ellipse_foot(c: V, n: V, m: V, ratio: f64, pos: V) -> Option<V> {
         if y1 == 0.0 && x1 == 0.0 {
             return None;
         }
-        let t1 = y1.atan2(x1);
+        let t1 = cw_math::libm::atan2(y1, x1);
         let q = [pos[0] - c[0], pos[1] - c[1], pos[2] - c[2]];
         let x2 =
             (m[1] * q[1] + m[0] * q[0] + m[2] * q[2]) / (m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
@@ -1853,7 +1853,7 @@ fn ellipse_foot(c: V, n: V, m: V, ratio: f64, pos: V) -> Option<V> {
             if y2 == 0.0 && x2 == 0.0 {
                 return None;
             }
-            (1.0 - r2) * y2.atan2(x2) + t1 * r2
+            (1.0 - r2) * cw_math::libm::atan2(y2, x2) + t1 * r2
         } else {
             t1
         };
@@ -1962,6 +1962,17 @@ fn ellipse_direction(c: V, n: V, m: V, ratio: f64, pos: V) -> V {
 /// when given. `None` where the kernel reports an error: the point on the axis with the
 /// major and minor directions both perpendicular to it.
 fn ellipse_param_central(c: V, n: V, m: V, ratio: f64, pos: V, guess: Option<f64>) -> Option<f64> {
+    ellipse_angle(c, n, m, ratio, pos, guess)
+}
+
+/// The kernel's central angle of `pos` about the ellipse of centre `c`, unit normal `n`,
+/// major axis `m` and radius ratio `ratio`: in `[-π, π)` shifted down by the normal
+/// resolution, or within half a turn of `guess` when given. `None` where the kernel
+/// reports an error: the point on the axis with the major and minor directions both
+/// perpendicular to it. For a ratio other than 1 the kernel's `param` first moves `pos` to
+/// its foot on the ellipse; this is the angle of the point as given.
+#[must_use]
+pub fn ellipse_angle(c: V, n: V, m: V, ratio: f64, pos: V, guess: Option<f64>) -> Option<f64> {
     let mut d = [pos[0] - c[0], pos[1] - c[1], pos[2] - c[2]];
     let h = n[1] * d[1] + n[0] * d[0] + n[2] * d[2];
     d = [d[0] - n[0] * h, d[1] - n[1] * h, d[2] - n[2] * h];
@@ -1986,7 +1997,7 @@ fn ellipse_param_central(c: V, n: V, m: V, ratio: f64, pos: V, guess: Option<f64
     if y == 0.0 && x == 0.0 {
         return None;
     }
-    let mut t = y.atan2(x);
+    let mut t = cw_math::libm::atan2(y, x);
     match guess {
         None => {
             map_into_range(
