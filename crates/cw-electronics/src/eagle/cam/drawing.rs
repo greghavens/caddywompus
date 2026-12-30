@@ -6,6 +6,7 @@
 //! the last. Areas are closed `POLYLINE`s and drills are `CIRCLE`s.
 use super::board_dxf::{
     Drill, Pt, dimension_shape, drill_sources, drilled_holes, pads_copper, per_signal_copper,
+    slot_contours,
 };
 use super::*;
 use crate::eagle::xml::XmlDocument;
@@ -227,6 +228,10 @@ pub(super) fn render_at(
             }
         }
     }
+    // Plated slots, largest first.
+    for c in slot_contours(doc) {
+        out.polyline("slots_PTH", c.iter().copied());
+    }
     // Drills: package holes, plain holes, pads and vias, sorted largest first.
     let (plain, pads, pkg, vias) = drill_sources(doc);
     let mut drills: Vec<Drill> = pkg
@@ -444,6 +449,6 @@ mod tests {
                 other => panic!("unexpected record {other}"),
             }
         }
-        assert_eq!((boards, drawings), (113, 202));
+        assert_eq!((boards, drawings), (118, 212));
     }
 }
