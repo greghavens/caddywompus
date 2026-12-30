@@ -507,8 +507,122 @@ fn hem_rows(
         field("Setback", setback)
     }
 }
+/// `v` with at most three decimals, trailing zeros dropped.
+fn short(v: f64) -> String {
+    format!("{v:.3}")
+        .trim_end_matches('0')
+        .trim_end_matches('.')
+        .to_owned()
+}
+
+/// A flat-pattern export file type, in the order the dialog offers them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FlatFileType {
+    Dxf,
+    Step,
+    Dwg,
+}
+
+impl FlatFileType {
+    /// The text the dialog shows.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Dxf => "DXF",
+            Self::Step => "STEP",
+            Self::Dwg => "DWG",
+        }
+    }
+
+    /// The file-name extensions the type accepts, the first one offered by the save
+    /// dialog.
+    pub(crate) fn extensions(self) -> &'static [&'static str] {
+        match self {
+            Self::Dxf => &["dxf"],
+            Self::Step => &["stp", "step"],
+            Self::Dwg => &["dwg"],
+        }
+    }
+
+    /// The save dialog's filter name.
+    fn filter(self) -> &'static str {
+        match self {
+            Self::Dxf => "DXF files (*.dxf)",
+            Self::Step => "STEP files (*.stp *.step)",
+            Self::Dwg => "DWG files (*.dwg)",
+        }
+    }
+
+    /// The message id and text of a file name whose extension is not the type's.
+    pub(crate) fn extension_error(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Dxf => (
+                "FailedToExportFlatPatternDXF",
+                "The flat pattern was not exported: a DXF file name must end in .dxf.",
+            ),
+            Self::Step => (
+                "FailedToExportFlatPatternSTEP",
+                "The flat pattern was not exported: a STEP file name must end in .stp or .step.",
+            ),
+            Self::Dwg => (
+                "FailedToExportFlatPatternDWG",
+                "The flat pattern was not exported: a DWG file name must end in .dwg.",
+            ),
+        }
+    }
+
+    /// Whether the type writes the 2D drawing (DXF or DWG) and so takes the units, spline
+    /// and bend-line inputs; STEP hides them.
+    pub(crate) fn is_drawing(self) -> bool {
+        self != Self::Step
+    }
+}
+
+/// The units the flat-pattern export offers (id, text): the design's unit systems in
+/// order, the custom one replaced by the yard, micron, hectometer, mile and mil.
+pub(crate) const FLAT_UNITS: [(&str, &str); 10] = [
+    ("MmMKS", "Millimeter"),
+    ("CmMKS", "Centimeter"),
+    ("MMKS", "Meter"),
+    ("InchImperial", "Inch"),
+    ("Imperial", "Foot"),
+    ("yard", "Yard"),
+    ("micron", "Micron"),
+    ("hectometer", "Hectometer"),
+    ("mile", "Mile"),
+    ("mil", "Mil"),
+];
+
+/// The warning (message id `nauticalMileNotSupportedWarning`) of a design whose custom
+/// length unit is the nautical mile.
+pub(crate) const NAUTICAL_MILE_WARNING: &str = "The design's length unit (nauticalMile) has no DXF unit, so the export unit is set to centimetres.";
+
+/// The Export Flat Pattern dialog while open.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct FlatExport {
+    pub(crate) document: DocId,
+    /// The flat pattern name (read-only): the design's name.
+    pub(crate) name: String,
+    /// The file types offered: DXF and STEP, and DWG when the unified 2D export is on.
+    pub(crate) types: Vec<FlatFileType>,
+    pub(crate) file_type: FlatFileType,
+    /// Splines to polylines (off).
+    pub(crate) splines: bool,
+    /// The approximation tolerance as typed (0.01 cm, in the design's length unit).
+    pub(crate) tolerance: String,
+    /// The selected unit's id (one of [`FLAT_UNITS`]), empty when none is selected.
+    pub(crate) unit: String,
+    /// Center lines.
+    pub(crate) centre: bool,
+    /// Extent lines.
+    pub(crate) extent: bool,
+    /// The warning raised when the dialog opened: a `Custom` unit system whose length
+    /// unit is the nautical mile, which DXF cannot hold, starts the export in centimetres.
+    pub(crate) warning: Option<String>,
+}
+
 impl Shell {
-    fn export_flat(&self, path: &std::path::Path) -> Result<Option<&'static str>, String> {
+    /// The flat pattern being exported: the open flat view's, else the picked one.
+    fn flat_pattern(&self) -> Result<cw_design::sheet_metal::FlatPattern, String> {
         let doc = self
             .app
             .documents
@@ -526,17 +640,109 @@ impl Shell {
             .design()
             .flange_flat_pattern(key, face)
             .map_err(|e| e.message().to_owned())?;
-        let curves = FlatPatternCurves::from_flat_pattern(&flat, &[]).map_err(|e| e.to_string())?;
-        let system = doc.design().unit_system();
-        let options = FlatPatternDxfOptions {
+        Ok(flat)
+    }
+
+    /// The curves of the flat pattern being exported.
+    fn flat_curves(&self) -> Result<FlatPatternCurves, String> {
+        FlatPatternCurves::from_flat_pattern(&self.flat_pattern()?, &[]).map_err(|e| e.to_string())
+    }
+
+    /// The dialog with the command's starting values for the active design's flat
+    /// pattern: DXF, no spline conversion at 0.01 cm, the design's unit (a custom
+    /// system's by its length unit), and each bend-line group on when the flat pattern has
+    /// lines of that kind.
+    fn flat_export_defaults(&self) -> Result<FlatExport, String> {
+        let curves = self.flat_curves()?;
+        let doc = self
+            .app
+            .documents
+            .active()
+            .ok_or("Open a sheet metal design")?;
+        let unit = crate::grid_dialogs::active_unit(self).unit();
+        let mut types = vec![FlatFileType::Dxf, FlatFileType::Step];
+        if self
+            .app
+            .preferences
+            .feature(crate::preferences::UNIFIED_2D_EXPORT)
+        {
+            types.push(FlatFileType::Dwg);
+        }
+        let selected = cw_translators::formats::flat_pattern_dxf::unified_unit_id(
+            &self.flat_options(doc.design()),
+        );
+        Ok(FlatExport {
+            document: doc.id(),
+            name: doc.name().to_owned(),
+            types,
+            file_type: FlatFileType::Dxf,
+            splines: false,
+            tolerance: format!("{} {unit}", short(unit.from_internal(0.01))),
+            unit: FLAT_UNITS
+                .iter()
+                .find(|(id, _)| *id == selected)
+                .map_or(String::new(), |(id, _)| (*id).to_owned()),
+            centre: !curves.bend_centre.is_empty(),
+            extent: !curves.bend_extent.is_empty(),
+            warning: (self
+                .flat_options(doc.design())
+                .custom_length_unit
+                .as_deref()
+                == Some("nauticalMile"))
+            .then(|| NAUTICAL_MILE_WARNING.to_owned()),
+        })
+    }
+
+    /// The export options of `design` with the request's defaults.
+    fn flat_options(&self, design: &Design) -> FlatPatternDxfOptions {
+        let system = design.unit_system();
+        FlatPatternDxfOptions {
             active_unit_system: system.id().to_owned(),
             custom_length_unit: (system == cw_units::UnitSystem::Custom).then(|| {
-                cw_translators::design_export::length_unit_name(
-                    doc.design().distance_display_units(),
-                )
-                .to_owned()
+                cw_translators::design_export::length_unit_name(design.distance_display_units())
+                    .to_owned()
             }),
             ..Default::default()
+        }
+    }
+
+    /// Exports the active flat pattern to `path` as the dialog's `form` asks.
+    fn export_flat(
+        &self,
+        path: &std::path::Path,
+        form: &FlatExport,
+    ) -> Result<Option<&'static str>, String> {
+        let extension = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_lowercase)
+            .unwrap_or_default();
+        if !form.file_type.extensions().contains(&extension.as_str()) {
+            return Err(form.file_type.extension_error().1.to_owned());
+        }
+        let doc = self
+            .app
+            .documents
+            .active()
+            .ok_or("Open a sheet metal design")?;
+        if form.file_type == FlatFileType::Step {
+            return self.export_flat_step(path).map(|()| None);
+        }
+        let curves = self.flat_curves()?;
+        let tolerance = if form.splines {
+            doc.design()
+                .evaluate_expression(&form.tolerance, "cm")
+                .map_err(|e| e.message().to_owned())?
+        } else {
+            0.01
+        };
+        let options = FlatPatternDxfOptions {
+            export_units: form.unit.clone(),
+            spline_to_polyline: form.splines,
+            spline_to_polyline_tolerance: tolerance,
+            include_center_line: form.centre,
+            include_extent_line: form.extent,
+            ..self.flat_options(doc.design())
         };
         if self
             .app
@@ -551,25 +757,22 @@ impl Shell {
         }
         .map_err(|e| e.to_string())
     }
-    pub(crate) fn export_flat_command(&mut self, argument: &str) {
-        let path = if argument.is_empty() {
-            let Some(doc) = self.app.documents.active() else {
-                return;
-            };
-            let Some(p) = rfd::FileDialog::new()
-                .set_title(crate::labels::label("ExportFlatPatternCmd"))
-                .add_filter("DXF", &["dxf"])
-                .set_file_name(format!("{}.dxf", doc.name()))
-                .save_file()
-            else {
-                return;
-            };
-            p
-        } else {
-            std::path::PathBuf::from(argument)
-        };
-        let path = path.with_extension("dxf");
-        self.status = match self.export_flat(&path) {
+
+    /// The flat pattern as STEP.
+    fn export_flat_step(&self, path: &std::path::Path) -> Result<(), String> {
+        let flat = self.flat_pattern()?;
+        cw_translators::requests::export_flat_pattern_step(
+            &flat,
+            path,
+            &cw_translators::requests::StepSaveOptions::default(),
+            &cw_translators::requests::Preferences::default(),
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    /// Runs the export to `path`, reporting the outcome in the status line.
+    fn finish_flat_export(&mut self, path: &std::path::Path, form: &FlatExport) {
+        self.status = match self.export_flat(path, form) {
             Ok(None) => format!("Exported {}", path.display()),
             Ok(Some(_)) => format!(
                 "Exported {} in centimetres: DXF has no nautical-mile unit",
@@ -577,6 +780,120 @@ impl Shell {
             ),
             Err(e) => e,
         };
+        if let Some(warning) = &form.warning {
+            self.status = format!("{} {warning}", self.status);
+        }
+    }
+
+    /// Export Flat Pattern: with a path (from a script), the dialog's starting values are
+    /// exported there; otherwise the dialog opens.
+    pub(crate) fn export_flat_command(&mut self, argument: &str) {
+        let form = match self.flat_export_defaults() {
+            Ok(form) => form,
+            Err(e) => {
+                self.status = e;
+                return;
+            }
+        };
+        if argument.is_empty() {
+            if let Some(warning) = &form.warning {
+                self.status.clone_from(warning);
+            }
+            self.flat_export = Some(form);
+        } else {
+            self.finish_flat_export(std::path::Path::new(argument), &form);
+        }
+    }
+
+    /// The Export Flat Pattern dialog: on OK the save dialog asks for the file, offering
+    /// the chosen type's extension, and the export runs.
+    pub(crate) fn flat_export_window(&mut self, ctx: &egui::Context, canvas: egui::Rect) {
+        let Some(mut form) = self.flat_export.take() else {
+            return;
+        };
+        if self.app.documents.active_id() != Some(form.document)
+            || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            return;
+        }
+        let id = "ExportFlatPatternCmd";
+        let mut accept = false;
+        let mut cancel = false;
+        egui::Window::new(egui::RichText::new("EXPORT FLAT PATTERN").size(11.))
+            .id(egui::Id::unique(id))
+            .collapsible(false)
+            .resizable(false)
+            .fixed_pos(egui::pos2(canvas.right() - 324., canvas.top() + 4.))
+            .default_width(320.)
+            .show(ctx, |ui| {
+                egui::Grid::new(id)
+                    .num_columns(2)
+                    .spacing([12., 6.])
+                    .show(ui, |ui| {
+                        ui.label("Flat pattern name");
+                        ui.add_enabled(false, egui::TextEdit::singleline(&mut form.name));
+                        ui.end_row();
+                        ui.label("File type");
+                        egui::ComboBox::from_id_salt("flat-export-type")
+                            .selected_text(form.file_type.label())
+                            .show_ui(ui, |ui| {
+                                for t in form.types.clone() {
+                                    ui.selectable_value(&mut form.file_type, t, t.label());
+                                }
+                            });
+                        ui.end_row();
+                        if form.file_type.is_drawing() {
+                            ui.label("Splines to polylines");
+                            ui.checkbox(&mut form.splines, "");
+                            ui.end_row();
+                            if form.splines {
+                                ui.label("Tolerance");
+                                ui.text_edit_singleline(&mut form.tolerance);
+                                ui.end_row();
+                            }
+                            ui.label("Units");
+                            let shown = FLAT_UNITS
+                                .iter()
+                                .find(|(u, _)| *u == form.unit)
+                                .map_or("", |(_, t)| *t);
+                            egui::ComboBox::from_id_salt("flat-export-units")
+                                .selected_text(shown)
+                                .show_ui(ui, |ui| {
+                                    for (u, t) in FLAT_UNITS {
+                                        ui.selectable_value(&mut form.unit, u.to_owned(), t);
+                                    }
+                                });
+                            ui.end_row();
+                        }
+                    });
+                if form.file_type.is_drawing() {
+                    ui.collapsing("Visible geometry", |ui| {
+                        ui.checkbox(&mut form.centre, "Center lines");
+                        ui.checkbox(&mut form.extent, "Extent lines");
+                    });
+                }
+                ui.horizontal(|ui| {
+                    accept = ui.button("OK").clicked();
+                    cancel = ui.button("Cancel").clicked();
+                });
+            });
+        if cancel {
+            return;
+        }
+        if !accept {
+            self.flat_export = Some(form);
+            return;
+        }
+        let extensions = form.file_type.extensions();
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Export Flat Pattern")
+            .add_filter(form.file_type.filter(), extensions)
+            .set_file_name(format!("{}.{}", form.name, extensions[0]))
+            .save_file()
+        else {
+            return;
+        };
+        self.finish_flat_export(&path, &form);
     }
     pub(crate) fn in_flat_pattern(&self) -> bool {
         self.flat_view.as_ref().is_some_and(|v| {
@@ -1190,7 +1507,8 @@ mod tests {
         assert!(flat.faces.iter().all(|f| f.body == 1));
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("panel.dxf");
-        ui.export_flat(&path).unwrap();
+        ui.export_flat(&path, &ui.flat_export_defaults().unwrap())
+            .unwrap();
         let legacy = std::fs::read_to_string(&path).unwrap();
         assert!(legacy.contains("ENTITIES") && legacy.contains("AC1014"));
         // With the unified 2D export switched on the same export goes through the 2D
@@ -1200,7 +1518,8 @@ mod tests {
             .features
             .insert(crate::preferences::UNIFIED_2D_EXPORT.into(), true);
         let unified = dir.path().join("panel2d.dxf");
-        ui.export_flat(&unified).unwrap();
+        ui.export_flat(&unified, &ui.flat_export_defaults().unwrap())
+            .unwrap();
         let text = std::fs::read_to_string(&unified).unwrap();
         assert!(text.contains("AC1032") && text.contains("OUTER_PROFILES"));
         // The file takes the design's own unit: inches, then a nautical-mile custom
@@ -1214,7 +1533,11 @@ mod tests {
         assert_eq!(insunits(&unified), "4", "millimetres");
         let design = ui.app.documents.active_mut().unwrap().design_mut();
         design.set_distance_display_units(3).unwrap();
-        assert_eq!(ui.export_flat(&unified).unwrap(), None);
+        assert_eq!(
+            ui.export_flat(&unified, &ui.flat_export_defaults().unwrap())
+                .unwrap(),
+            None
+        );
         assert_eq!(insunits(&unified), "1", "inches");
         let design = ui.app.documents.active_mut().unwrap().design_mut();
         design.set_distance_display_units(10).unwrap();
@@ -1655,9 +1978,66 @@ mod tests {
         );
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("blank.dxf");
-        ui.export_flat(&path).unwrap();
+        let form = ui.flat_export_defaults().unwrap();
+        // The dialog starts on DXF, no spline conversion, the design's millimetres and
+        // both bend-line groups, which this pattern has.
+        assert_eq!(form.file_type, FlatFileType::Dxf);
+        assert_eq!(form.types, [FlatFileType::Dxf, FlatFileType::Step]);
+        assert!(!form.splines && form.centre && form.extent && form.warning.is_none());
+        assert_eq!(form.unit, "MmMKS");
+        ui.export_flat(&path, &form).unwrap();
         let dxf = std::fs::read_to_string(&path).unwrap();
         assert!(dxf.contains("ENTITIES") && dxf.contains("$INSUNITS") && dxf.contains("LINE"));
+        let entity_layers = |text: &str| -> Vec<String> {
+            let lines: Vec<&str> = text.lines().map(str::trim).collect();
+            let start = lines.iter().position(|l| *l == "ENTITIES").unwrap();
+            lines[start..]
+                .windows(2)
+                .filter(|w| w[0] == "8")
+                .map(|w| w[1].to_owned())
+                .collect()
+        };
+        let insunits = |text: &str| -> String {
+            let lines: Vec<&str> = text.lines().map(str::trim).collect();
+            let at = lines.iter().position(|l| *l == "$INSUNITS").unwrap();
+            lines[at + 2].to_owned()
+        };
+        assert_eq!(insunits(&dxf), "4");
+        let layers = entity_layers(&dxf);
+        assert!(layers.iter().any(|l| l == "BEND") && layers.iter().any(|l| l == "BEND_EXTENT"));
+        // The millimetre design exported in inches without either bend-line group: the
+        // file is in inches and holds neither group.
+        let inches = dir.path().join("blank_in.dxf");
+        let chosen = FlatExport {
+            unit: "InchImperial".into(),
+            centre: false,
+            extent: false,
+            ..form.clone()
+        };
+        ui.export_flat(&inches, &chosen).unwrap();
+        let dxf = std::fs::read_to_string(&inches).unwrap();
+        assert_eq!(insunits(&dxf), "1");
+        let layers = entity_layers(&dxf);
+        assert!(!layers.is_empty());
+        assert!(
+            !layers.iter().any(|l| l == "BEND" || l == "BEND_EXTENT"),
+            "{layers:?}"
+        );
+        // A name whose extension is not the type's is refused before anything is written.
+        let wrong = dir.path().join("blank.dwg");
+        let e = ui.export_flat(&wrong, &form).unwrap_err();
+        assert_eq!(e, FlatFileType::Dxf.extension_error().1);
+        assert!(!wrong.exists());
+        // DWG is offered once the unified 2D export is on.
+        ui.app
+            .preferences
+            .features
+            .insert(crate::preferences::UNIFIED_2D_EXPORT.into(), true);
+        assert_eq!(
+            ui.flat_export_defaults().unwrap().types,
+            [FlatFileType::Dxf, FlatFileType::Step, FlatFileType::Dwg]
+        );
+        ui.app.preferences.features.clear();
         assert!(ui.run_sheet_command(FINISH));
         assert_eq!(folded.vertices, ui.body_meshes().vertices);
         assert_eq!(
