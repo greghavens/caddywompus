@@ -19,6 +19,7 @@
 
 #![warn(missing_docs)]
 
+pub mod arc_spline;
 pub mod blend;
 pub mod bound_block;
 mod conic;
@@ -37,6 +38,7 @@ mod segment;
 pub mod span_eval;
 pub mod spline_data;
 pub mod spline_out;
+pub mod spline_polyline;
 pub mod stdsort;
 pub mod surface;
 pub mod types;
