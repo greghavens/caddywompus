@@ -283,11 +283,10 @@ impl<'a> Geo<'a> {
         Ok(n)
     }
 
-    /// Checks that the entity holds `needed` parameters; the last two may be left out, as
-    /// a file may drop zeros that end its data.
+    /// Checks that the entity holds the `needed` parameters its counts state.
     fn holds(e: &Entity, needed: Option<usize>) -> Result<()> {
         match needed {
-            Some(n) if n <= e.params.len() + 2 => Ok(()),
+            Some(n) if n <= e.params.len() => Ok(()),
             _ => Err(bad(format!(
                 "entity {} ends before the data its counts state",
                 e.kind
@@ -406,7 +405,7 @@ impl<'a> Geo<'a> {
             110 => vec![self.line(e, s)?],
             112 => vec![self.spline_curve(e, s)?],
             126 => vec![Curve3D::Nurbs(self.nurbs_curve(e, s)?)],
-            130 => vec![self.offset_curve(e, s)?],
+            130 => vec![self.offset_curve(e, s, depth)?],
             k => {
                 return Err(TranslatorError::unsupported(format!(
                     "entity {k} is not a curve"
@@ -690,11 +689,11 @@ impl<'a> Geo<'a> {
         }
     }
 
-    fn offset_curve(&self, e: &Entity, s: f64) -> Result<Curve3D> {
+    fn offset_curve(&self, e: &Entity, s: f64, depth: usize) -> Result<Curve3D> {
         let base_i = self
             .ptr(e, 0)
             .ok_or_else(|| bad("offset curve without base"))?;
-        let base = join_curves(&self.curves_scaled(base_i, s, 1)?)?;
+        let base = join_curves(&self.curves_scaled(base_i, s, depth + 1)?)?;
         let flag = Self::int(e, 1);
         let (d1, td1, d2, td2) = (
             Self::real(e, 5) * s,
@@ -1324,6 +1323,43 @@ mod tests {
             };
             assert!(failed, "{kind} {counts:?}");
         }
+    }
+
+    /// Curves that are made of themselves end in an error.
+    #[test]
+    fn curves_that_refer_to_themselves_are_refused() {
+        let mut offset = vec![Param::Ptr(0), Param::Int(1)];
+        offset.extend(reals(&[
+            0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0,
+        ]));
+        for (kind, p) in [(130, offset), (102, vec![Param::Int(1), Param::Ptr(0)])] {
+            let f = IgesFile {
+                entities: vec![Entity::new(kind, 0, p)],
+                ..IgesFile::default()
+            };
+            assert!(geo(&f).curve(0).is_err(), "{kind}");
+        }
+    }
+
+    /// A surface of one patch and its twin without the last coordinate.
+    #[test]
+    fn a_surface_short_of_one_coordinate_is_refused() {
+        let mut p = reals(&[1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        p.extend(reals(&[0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0]));
+        p.extend(reals(&[1.0; 4]));
+        p.extend(reals(&[
+            0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 5.0,
+        ]));
+        let read = |p: Vec<Param>| {
+            let f = IgesFile {
+                entities: vec![Entity::new(128, 0, p)],
+                ..IgesFile::default()
+            };
+            geo(&f).surface(0).is_ok()
+        };
+        let short = p[..p.len() - 1].to_vec();
+        assert!(read(p));
+        assert!(!read(short));
     }
 
     fn pt(c: &Curve3D, t: f64) -> Point3 {
