@@ -2368,6 +2368,7 @@ impl Design {
         probe
             .modify(&[(index, edit.clone())])
             .map_err(|e| request_error(&e))?;
+        self.state.check_sketch_dimension(index, &probe)?;
         self.commit(label, true, vec![Op::ModifyParameters(vec![(index, edit)])])?;
         Ok(true)
     }
