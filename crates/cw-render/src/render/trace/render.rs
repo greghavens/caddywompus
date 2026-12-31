@@ -523,8 +523,8 @@ pub fn render(scene: &Scene, opts: &Options, report: &mut dyn FnMut(&Progress) -
 }
 
 /// What a trace reports to: where it stands and what makes its picture so far, with a share
-/// of noise reduction; `false` ends it.
-pub type Watch<'a> = dyn FnMut(&Progress, &dyn Fn(f32) -> Image) -> bool + 'a;
+/// of noise reduction (`None` once the trace is cancelled); `false` ends it.
+pub type Watch<'a> = dyn FnMut(&Progress, &dyn Fn(f32) -> Option<Image>) -> bool + 'a;
 
 /// As [`render`], for a window that watches: `report` also gets a function that makes the
 /// picture so far with a share of noise reduction, and setting `cancel` ends the trace within
@@ -545,8 +545,7 @@ pub fn render_watched(
         return None;
     }
     let size = (opts.width, opts.height);
-    let image = picture_until(&tiles, scene, size, opts.noise_reduction, cancel);
-    (!cancel.load(Ordering::Relaxed)).then_some(image)
+    picture_until(&tiles, scene, size, opts.noise_reduction, cancel)
 }
 
 /// The samples of a render, tile by tile.
@@ -666,7 +665,7 @@ fn trace(
         };
         let go_on = report(&progress, &|noise| match cancel {
             Some(c) => picture_until(&tiles, scene, (w, h), noise, c),
-            None => picture(&tiles, scene, (w, h), noise),
+            None => Some(picture(&tiles, scene, (w, h), noise)),
         });
         if done || !go_on {
             break;
@@ -677,97 +676,89 @@ fn trace(
 
 /// The image the tiles' samples make, with noise reduction by the given share.
 fn picture(tiles: &[Tile], scene: &Scene, size: (usize, usize), noise_reduction: f32) -> Image {
-    picture_until(tiles, scene, size, noise_reduction, &AtomicBool::new(false))
+    let going = AtomicBool::new(false);
+    picture_until(tiles, scene, size, noise_reduction, &going).unwrap_or(Image {
+        width: size.0,
+        height: size.1,
+        rgba: Vec::new(),
+    })
 }
 
-/// As [`picture`], left unfinished once `cancel` is set.
+/// As [`picture`], or `None` as soon as `cancel` is set.
 fn picture_until(
     tiles: &[Tile],
     scene: &Scene,
     (w, h): (usize, usize),
     noise_reduction: f32,
     cancel: &AtomicBool,
-) -> Image {
-    let cancelled = || cancel.load(Ordering::Relaxed);
-    if cancelled() {
-        return Image {
-            width: w,
-            height: h,
-            rgba: vec![[0.0; 4]; w * h],
-        };
-    }
+) -> Option<Image> {
+    let stop = || cancel.load(Ordering::Relaxed);
     let n = w * h;
-    let tone = |c: V3| scene.tone.apply(c);
     let bg_display = match scene.background {
         Background::Color(c) => c,
         Background::Environment => V3::ZERO,
     };
     // Back to image order.
-    let mut acc = vec![PixelAcc::default(); n];
+    let none = PixelAcc::default();
+    let mut acc = vec![&none; n];
     for t in tiles {
+        if stop() {
+            return None;
+        }
         for ty in 0..t.h {
             for tx in 0..t.w {
-                acc[(t.y0 + ty) * w + t.x0 + tx] = t.px[ty * t.w + tx];
+                acc[(t.y0 + ty) * w + t.x0 + tx] = &t.px[ty * t.w + tx];
             }
         }
     }
     #[allow(clippy::cast_precision_loss)]
     let count = |p: &PixelAcc| p.n.max(1) as f32;
-    let mean: Vec<V3> = acc.iter().map(|p| p.sum / count(p)).collect();
     // The pixel colours: the samples' own radiance plus the background composited in display
     // space (its mean factor times the background colour), turned back into radiance.
     #[allow(clippy::cast_precision_loss)]
-    let composite: Vec<V3> = acc
-        .iter()
-        .map(|p| {
-            let k = count(p);
-            let mut c = p.model / k;
-            if p.matte_n > 0 {
-                let n = p.matte_n as f32;
-                c += scene
-                    .tone
-                    .inverse(bg_display * ratio(p.matte_num, p.matte_den))
-                    * (n / k);
-            }
-            c
-        })
-        .collect();
-    let variance: Vec<V3> = acc
-        .iter()
-        .zip(&mean)
-        .map(|(p, m)| {
-            let k = count(p);
-            let v = p.sq / k - *m * *m;
-            v.map(|x| x.max(0.0)) / k
-        })
-        .collect();
-    let features = Features {
-        width: w,
-        height: h,
-        color: composite,
-        variance,
-        albedo: acc.iter().map(|p| p.albedo / count(p)).collect(),
-        normal: acc.iter().map(|p| p.normal.normalize()).collect(),
-        depth: acc.iter().map(|p| p.depth / count(p)).collect(),
-    };
+    let composite = denoise::each(n, &stop, |i| {
+        let p = acc[i];
+        let k = count(p);
+        let mut c = p.model / k;
+        if p.matte_n > 0 {
+            let n = p.matte_n as f32;
+            c += scene
+                .tone
+                .inverse(bg_display * ratio(p.matte_num, p.matte_den))
+                * (n / k);
+        }
+        c
+    })?;
     let color = if noise_reduction > 0.0 {
-        denoise::filter_until(&features, noise_reduction, &cancelled)
+        let features = Features {
+            width: w,
+            height: h,
+            color: composite,
+            variance: denoise::each(n, &stop, |i| {
+                let p = acc[i];
+                let k = count(p);
+                let m = p.sum / k;
+                let v = p.sq / k - m * m;
+                v.map(|x| x.max(0.0)) / k
+            })?,
+            albedo: denoise::each(n, &stop, |i| acc[i].albedo / count(acc[i]))?,
+            normal: denoise::each(n, &stop, |i| acc[i].normal.normalize())?,
+            depth: denoise::each(n, &stop, |i| acc[i].depth / count(acc[i]))?,
+        };
+        denoise::filter_until(&features, noise_reduction, &stop)?
     } else {
-        features.color
+        composite
     };
-    let rgba = color
-        .iter()
-        .zip(&acc)
-        .map(|(c, p)| {
-            let d = tone(*c);
-            [d.x, d.y, d.z, (p.alpha / count(p)).clamp(0.0, 1.0)]
-        })
-        .collect();
-    Image {
+    let rgba = denoise::each(n, &stop, |i| {
+        let d = scene.tone.apply(color[i]);
+        let alpha = (acc[i].alpha / count(acc[i])).clamp(0.0, 1.0);
+        [d.x, d.y, d.z, alpha]
+    })?;
+    Some(Image {
         width: w,
         height: h,
         rgba,
-    }
+    })
 }
 
 #[cfg(test)]
