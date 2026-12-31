@@ -579,7 +579,9 @@ impl Shell {
                 Act::Timeline(action) => {
                     // The timeline is not worked on while an edit has it rolled.
                     self.complete_feature_edit();
-                    self.leave_sketch();
+                    if !matches!(action, Action::Rename(..) | Action::Collapse(..)) {
+                        self.leave_sketch();
+                    }
                     if let Some(doc) = self.app.documents.active_mut() {
                         let r = timeline::apply(doc.design_mut(), &action);
                         self.report_result("Timeline", r);
