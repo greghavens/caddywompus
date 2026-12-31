@@ -527,6 +527,8 @@ impl Engine {
         let mark = self.mark();
         let kit = self.alloc(4);
         let at = self.alloc(4);
+        self.set_i(at, 1);
+        self.pick_page(at);
         for n in 1..=count.max(0) {
             self.set_i(at, n);
             let slot = self.pick_page(at);
