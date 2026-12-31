@@ -130,3 +130,12 @@ pub(crate) const REGION_HEAD: Ptr = 0x9761a0;
 pub(crate) const REGION_STORES: [Ptr; 4] = [0x369400, 0xa3eaa0, 0x32fb80, 0x9765a0];
 /// Whether outlines are clipped to a grid (`i32`, from the sheet's clamp list).
 pub(crate) const GRID_MODE: Ptr = 0x301260;
+/// Which sides of the start corner a part keeps to (bit 0 the x side, bit 1 the y side;
+/// bit 2 turns both off when only one torch cuts).
+pub(crate) const CORNER_SIDES: Ptr = 0x1acbf4;
+/// Set when placements must stay inside the limit box.
+pub(crate) const LIMIT_ON: Ptr = 0x1acc6c;
+/// The limit box: x high, y high, x low, y low (`f32` each).
+pub(crate) const LIMIT_BOX: Ptr = 0x301300 + 0x8fc;
+/// The part's turn while its outlines are clipped for the region (`f32` degrees).
+pub(crate) const CLIP_TURN: Ptr = 0x3012cc;
