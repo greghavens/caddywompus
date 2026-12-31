@@ -18,7 +18,7 @@ use super::file::{Colour, Entity, Param, parse, resolve};
 use super::geom::{Geo, ISurf, UvMap, join_curves};
 use crate::atf::extension::ExtensionData;
 use crate::atf::model::{AtfData, AtfNode, NodeId, RenderStyle, Rgba, Universe};
-use crate::atf::processor::EventManager;
+use crate::atf::processor::{EventManager, Severity};
 use crate::error::{FileErrorCode, Result, TranslatorError};
 use crate::ext::dwg_iges::{CopiousPair, Dimension, EntityFlags, Group, Leader, Planar};
 use crate::formats::construct;
@@ -72,7 +72,12 @@ pub fn standard_colour(n: i64) -> Option<(&'static str, Rgba)> {
 /// The number of an entity's own parameters (before the back pointers), for the
 /// entity types whose parameter count is known.
 fn own_len(e: &Entity) -> Option<usize> {
-    let int = |k: usize| usize::try_from(e.int(k)?).ok();
+    // No count is above the number of parameters that would state its members.
+    let int = |k: usize| {
+        usize::try_from(e.int(k)?)
+            .ok()
+            .filter(|n| *n <= e.params.len())
+    };
     Some(match e.kind {
         100 => 7,
         102 | 402 => 1 + int(0)?,
@@ -151,6 +156,23 @@ fn own_len(e: &Entity) -> Option<usize> {
     })
 }
 
+/// Parameter `k` as a count of members, never more than the entity has parameters.
+fn members_of(e: &Entity, k: usize) -> usize {
+    let n = usize::try_from(e.int(k).unwrap_or(0)).unwrap_or(0);
+    n.min(e.params.len())
+}
+
+/// Parameter `k` as an index into another entity's list, small enough to scale safely.
+fn list_index(e: &Entity, k: usize) -> usize {
+    let n = u32::try_from(e.int(k).unwrap_or(0)).unwrap_or(0);
+    n as usize
+}
+
+/// Reports geometry the file holds and the result will lack.
+fn lost(events: &mut EventManager, message: String) {
+    events.object(Severity::Error, None, message);
+}
+
 /// The property entities an entity points to through its back pointers.
 fn properties(e: &Entity, count: usize) -> Vec<usize> {
     let Some(n) = own_len(e) else {
@@ -159,9 +181,8 @@ fn properties(e: &Entity, count: usize) -> Vec<usize> {
     if e.params.len() <= n {
         return Vec::new();
     }
-    let na = usize::try_from(e.int(n).unwrap_or(0)).unwrap_or(0);
-    let at = n + 1 + na;
-    let np = usize::try_from(e.int(at).unwrap_or(0)).unwrap_or(0);
+    let at = n + 1 + members_of(e, n);
+    let np = members_of(e, at);
     (0..np.min(e.params.len().saturating_sub(at + 1)))
         .filter_map(|k| resolve(e.p(at + 1 + k), count))
         .collect()
@@ -651,7 +672,7 @@ impl Reader<'_> {
                         .ptr(e, 1)
                         .ok_or_else(|| bad("bounded surface without surface"))?,
                 )?;
-                let n = usize::try_from(e.int(2).unwrap_or(0)).unwrap_or(0);
+                let n = members_of(e, 2);
                 let mut loops = Vec::new();
                 for k in 0..n {
                     let Some(bi) = self.g.ptr(e, 3 + k) else {
@@ -662,13 +683,13 @@ impl Reader<'_> {
                         continue;
                     }
                     let pref = be.int(1).unwrap_or(0);
-                    let nc = usize::try_from(be.int(3).unwrap_or(0)).unwrap_or(0);
+                    let nc = members_of(be, 3);
                     let mut at = 4;
                     let mut pieces = Vec::new();
                     for _ in 0..nc {
                         let model = self.g.ptr(be, at);
                         let back = be.int(at + 1) == Some(2);
-                        let kc = usize::try_from(be.int(at + 2).unwrap_or(0)).unwrap_or(0);
+                        let kc = members_of(be, at + 2);
                         let pspace = (kc > 0).then(|| self.g.ptr(be, at + 3)).flatten();
                         at += 3 + kc;
                         let mut parts = self.boundary_pieces(model, pspace, pref == 1, &surf)?;
@@ -693,7 +714,7 @@ impl Reader<'_> {
                         .ok_or_else(|| bad("trimmed surface without surface"))?,
                 )?;
                 let n1 = e.int(1).unwrap_or(0);
-                let n2 = usize::try_from(e.int(2).unwrap_or(0)).unwrap_or(0);
+                let n2 = members_of(e, 2);
                 let curve_on = |k: usize| -> Option<usize> { self.g.ptr(e, k) };
                 let mut loops = Vec::new();
                 let read_142 = |b: &mut Builder,
@@ -795,12 +816,12 @@ impl Reader<'_> {
             .g
             .ptr(e, o + 1)
             .ok_or_else(|| bad("edge without start vertex"))?;
-        let si = usize::try_from(e.int(o + 2).unwrap_or(0)).unwrap_or(0);
+        let si = list_index(e, o + 2);
         let tl = self
             .g
             .ptr(e, o + 3)
             .ok_or_else(|| bad("edge without end vertex"))?;
-        let ti = usize::try_from(e.int(o + 4).unwrap_or(0)).unwrap_or(0);
+        let ti = list_index(e, o + 4);
         let (a, z) = (
             self.listed_vertex(b, sl, si)?,
             self.listed_vertex(b, tl, ti)?,
@@ -821,13 +842,7 @@ impl Reader<'_> {
     }
 
     /// A face entity (510) with its material sense against the IGES surface normal.
-    fn b_face(
-        &self,
-        b: &mut Builder,
-        fi: usize,
-        material_is_iges_normal: bool,
-        events: &mut EventManager,
-    ) -> Result<XFace> {
+    fn b_face(&self, b: &mut Builder, fi: usize, material_is_iges_normal: bool) -> Result<XFace> {
         let e = &self.g.f.entities[fi];
         if e.kind != 510 {
             return Err(bad("shell member is not a face"));
@@ -837,7 +852,7 @@ impl Reader<'_> {
                 .ptr(e, 0)
                 .ok_or_else(|| bad("face without surface"))?,
         )?;
-        let n = usize::try_from(e.int(1).unwrap_or(0)).unwrap_or(0);
+        let n = members_of(e, 1);
         let outer_given = e.int(2) == Some(1);
         let mut loops = Vec::new();
         for k in 0..n {
@@ -848,15 +863,15 @@ impl Reader<'_> {
             if le.kind != 508 {
                 continue;
             }
-            let count = usize::try_from(le.int(0).unwrap_or(0)).unwrap_or(0);
+            let count = members_of(le, 0);
             let mut at = 1;
             let mut lp = Vec::new();
             for _ in 0..count {
                 let ty = le.int(at).unwrap_or(0);
                 let list = self.g.ptr(le, at + 1);
-                let idx = usize::try_from(le.int(at + 2).unwrap_or(0)).unwrap_or(0);
+                let idx = list_index(le, at + 2);
                 let of = le.int(at + 3).unwrap_or(1) != 0;
-                let kc = usize::try_from(le.int(at + 4).unwrap_or(0)).unwrap_or(0);
+                let kc = members_of(le, at + 4);
                 at += 5 + 2 * kc;
                 let Some(list) = list else {
                     continue;
@@ -884,7 +899,6 @@ impl Reader<'_> {
                 Some(nat) if !nat.is_empty() => loops.insert(0, nat),
                 Some(_) => {}
                 None if loops.is_empty() => {
-                    events.warning("a face on an unbounded surface without loops is not read");
                     return Err(TranslatorError::unsupported("unbounded face"));
                 }
                 None => {}
@@ -910,19 +924,19 @@ impl Reader<'_> {
         if e.kind != 514 {
             return Err(bad("solid member is not a shell"));
         }
-        let n = usize::try_from(e.int(0).unwrap_or(0)).unwrap_or(0);
+        let n = members_of(e, 0);
         let mut faces = Vec::new();
         for k in 0..n {
             let Some(fi) = self.g.ptr(e, 1 + 2 * k) else {
                 continue;
             };
             let of = e.int(2 + 2 * k).unwrap_or(1) != 0;
-            match self.b_face(b, fi, of == shell_agrees, events) {
+            match self.b_face(b, fi, of == shell_agrees) {
                 Ok(f) => {
                     faces.push(f);
                     colours.push(self.g.f.entities[fi].colour);
                 }
-                Err(err) => events.warning(format!("a face is not read: {}", err.detail)),
+                Err(err) => lost(events, format!("a face is not read: {}", err.detail)),
             }
         }
         Ok(XShell {
@@ -1044,15 +1058,26 @@ pub fn read(
         let parent = if kind == 408 { u.root() } else { loose };
         match read_entity(&mut r, &mut u, i, parent, events) {
             Ok(made) => any |= !made.is_empty(),
-            Err(e) => events.warning(format!(
-                "entity {} (type {kind}) is not read: {}",
-                2 * i + 1,
-                e.detail
-            )),
+            Err(e) => lost(
+                events,
+                format!(
+                    "entity {} (type {kind}) is not read: {}",
+                    2 * i + 1,
+                    e.detail
+                ),
+            ),
         }
     }
     for (kind, count) in &r.unread {
-        events.warning(format!("{count} entities of type {kind} are not read"));
+        let message = format!("{count} entities of type {kind} are not read");
+        // Hatches and unbounded planes are helpers, and notes and views are not part of
+        // the model; other curves, surfaces, solids, patterns and references are.
+        let geometry = matches!(kind, 100..=199 | 412..=430) && !matches!(kind, 106 | 108 | 190);
+        if geometry {
+            lost(events, message);
+        } else {
+            events.warning(message);
+        }
     }
     // Layers from levels.
     let mut levels: BTreeMap<i64, Vec<NodeId>> = BTreeMap::new();
@@ -1070,14 +1095,14 @@ pub fn read(
         let lv: Vec<i64> = match e.level {
             Some(l) if l > 0 => vec![l],
             Some(l) if l < 0 => {
-                let d = usize::try_from(-l).unwrap_or(0);
+                let d = usize::try_from(l.unsigned_abs()).unwrap_or(0);
                 match d
                     .checked_sub(1)
                     .map(|x| x / 2)
                     .and_then(|k| f.entities.get(k))
                 {
                     Some(le) if le.kind == 406 && le.form == 1 => {
-                        let c = usize::try_from(le.int(0).unwrap_or(0)).unwrap_or(0);
+                        let c = members_of(le, 0);
                         (0..c).filter_map(|k| le.int(1 + k)).collect()
                     }
                     _ => Vec::new(),
@@ -1243,7 +1268,7 @@ fn read_entity(
             let sh = r.g.ptr(e, 0).ok_or_else(|| bad("solid without shell"))?;
             let sof = e.int(1).unwrap_or(1) != 0;
             let mut shells = vec![r.b_shell(&mut b, sh, sof, events, &mut colours)?];
-            let nv = usize::try_from(e.int(2).unwrap_or(0)).unwrap_or(0);
+            let nv = members_of(e, 2);
             for k in 0..nv {
                 if let Some(v) = r.g.ptr(e, 3 + 2 * k) {
                     let vof = e.int(4 + 2 * k).unwrap_or(1) != 0;
@@ -1268,7 +1293,7 @@ fn read_entity(
         }
         510 => {
             let mut b = Builder::new(r.vtol);
-            let face = r.b_face(&mut b, i, true, events)?;
+            let face = r.b_face(&mut b, i, true)?;
             let colours = vec![e.colour];
             b.x.lumps.push(vec![XShell {
                 faces: vec![face],
@@ -1534,7 +1559,10 @@ fn read_group(
         r.made.entry(i).or_default().push(sid);
         for m in members {
             if let Err(err) = read_entity(r, u, m, sid, events) {
-                events.warning(format!("a group member is not read: {}", err.detail));
+                lost(
+                    events,
+                    format!("a group member is not read: {}", err.detail),
+                );
             }
         }
         return Ok(vec![sid]);
@@ -1558,7 +1586,10 @@ fn read_group(
             }
             match read_entity(r, u, s, parent, events) {
                 Ok(n) => made.extend(n),
-                Err(err) => events.warning(format!("a group member is not read: {}", err.detail)),
+                Err(err) => lost(
+                    events,
+                    format!("a group member is not read: {}", err.detail),
+                ),
             }
         }
     }
@@ -1649,7 +1680,10 @@ fn subfigure(
             geometry_parent
         };
         if let Err(err) = read_entity(r, u, m, parent, events) {
-            events.warning(format!("a subfigure member is not read: {}", err.detail));
+            lost(
+                events,
+                format!("a subfigure member is not read: {}", err.detail),
+            );
         }
     }
     Ok(node)
