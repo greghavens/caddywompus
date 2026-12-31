@@ -67,6 +67,20 @@ pub enum SketchConstraint {
     Equal(usize, usize),
     /// A line perpendicular to another curve at the intersection.
     PerpendicularToCurve(usize, usize),
+    /// `addHorizontalPoints(pointOne, pointTwo)`.
+    HorizontalPoints(SketchPointRef, SketchPointRef),
+    /// `addVerticalPoints(pointOne, pointTwo)`.
+    VerticalPoints(SketchPointRef, SketchPointRef),
+    /// `addMidPoint(point, midPointCurve)`.
+    MidPoint(SketchPointRef, usize),
+    /// `addTangent(curveOne, curveTwo)`.
+    Tangent(usize, usize),
+    /// `addSmooth(curveOne, curveTwo)`.
+    Smooth(usize, usize),
+    /// `addSymmetry(entityOne, entityTwo, symmetryLine)` of two curves.
+    SymmetricCurves(usize, usize, usize),
+    /// `addSymmetry(entityOne, entityTwo, symmetryLine)` of two points.
+    SymmetricPoints(SketchPointRef, SketchPointRef, usize),
 }
 
 /// Direction of a point-to-point distance in the sketch frame.
@@ -268,6 +282,44 @@ pub enum SketchOp {
         /// The corners, in order.
         corners: Vec<[f64; 2]>,
     },
+    /// `SketchLine.isCenterLine`.
+    SetCenterline {
+        /// The sketch entry index.
+        sketch: u64,
+        /// The line's creation index.
+        line: usize,
+        /// The new state.
+        centerline: bool,
+    },
+    /// `SketchEntity.isFixed`.
+    SetFixed {
+        /// The sketch entry index.
+        sketch: u64,
+        /// The curve or point.
+        entity: SketchItem,
+        /// The new state.
+        fixed: bool,
+    },
+}
+
+/// A curve or point of a sketch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SketchItem {
+    /// A curve, by creation index.
+    Curve(usize),
+    /// A point.
+    Point(SketchPointRef),
+}
+
+/// The flags of a sketch curve.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SketchCurveFlags {
+    /// Construction geometry: no part of a profile.
+    pub construction: bool,
+    /// A centre line.
+    pub centerline: bool,
+    /// Held in place by Fix.
+    pub fixed: bool,
 }
 
 /// The geometry of one sketch entry.
@@ -340,6 +392,13 @@ impl SketchGeometry {
             .get(index)
             .copied()
             .ok_or_else(|| DesignError::bad_call("the sketch curve does not exist"))
+    }
+
+    fn item_id(&self, item: SketchItem) -> DesignResult<EntityId> {
+        match item {
+            SketchItem::Curve(i) => self.curve_id(i),
+            SketchItem::Point(p) => self.point_id(p),
+        }
     }
 
     fn point_id(&self, point: SketchPointRef) -> DesignResult<EntityId> {
@@ -540,6 +599,36 @@ impl State {
                         let (a, b) = (g.curve_id(a)?, g.curve_id(b)?);
                         g.sketch.add_equal(Some(a), Some(b))
                     }
+                    SketchConstraint::HorizontalPoints(a, b) => {
+                        let (a, b) = (g.point_id(a)?, g.point_id(b)?);
+                        g.sketch.add_horizontal_points(Some(a), Some(b))
+                    }
+                    SketchConstraint::VerticalPoints(a, b) => {
+                        let (a, b) = (g.point_id(a)?, g.point_id(b)?);
+                        g.sketch.add_vertical_points(Some(a), Some(b))
+                    }
+                    SketchConstraint::MidPoint(p, c) => {
+                        let (p, c) = (g.point_id(p)?, g.curve_id(c)?);
+                        g.sketch.add_mid_point(Some(p), Some(c))
+                    }
+                    SketchConstraint::Tangent(a, b) => {
+                        let (a, b) = (g.curve_id(a)?, g.curve_id(b)?);
+                        g.sketch.add_tangent(Some(a), Some(b))
+                    }
+                    SketchConstraint::Smooth(a, b) => {
+                        let (a, b) = (g.curve_id(a)?, g.curve_id(b)?);
+                        g.sketch.add_smooth(Some(a), Some(b))
+                    }
+                    SketchConstraint::SymmetricCurves(a, b, line) => {
+                        let (a, b) = (g.curve_id(a)?, g.curve_id(b)?);
+                        let line = g.curve_id(line)?;
+                        g.sketch.add_symmetry(Some(a), Some(b), Some(line))
+                    }
+                    SketchConstraint::SymmetricPoints(a, b, line) => {
+                        let (a, b) = (g.point_id(a)?, g.point_id(b)?);
+                        let line = g.curve_id(line)?;
+                        g.sketch.add_symmetry(Some(a), Some(b), Some(line))
+                    }
                 };
                 result.map_err(|e| sketch_failure(&e))?;
             }
@@ -651,6 +740,35 @@ impl State {
             }
             SketchOp::Open { sketch } => self.open_sketch(*sketch)?,
             SketchOp::Close => self.close_sketch()?,
+            SketchOp::SetCenterline {
+                sketch,
+                line,
+                centerline,
+            } => {
+                let g = self.sketch_geometry_mut(*sketch)?;
+                let id = g.curve_id(*line)?;
+                g.sketch
+                    .set_centerline_state(
+                        &[id],
+                        if *centerline {
+                            cw_sketch::sketch::SketchLineCenterlineState::Centerline
+                        } else {
+                            cw_sketch::sketch::SketchLineCenterlineState::Normal
+                        },
+                    )
+                    .map_err(|e| sketch_failure(&e))?;
+            }
+            SketchOp::SetFixed {
+                sketch,
+                entity,
+                fixed,
+            } => {
+                let g = self.sketch_geometry_mut(*sketch)?;
+                let id = g.item_id(*entity)?;
+                g.sketch
+                    .set_is_fixed(id, *fixed)
+                    .map_err(|e| sketch_failure(&e))?;
+            }
             SketchOp::ClosedLines { sketch, corners } => {
                 let g = self.sketch_geometry_mut(*sketch)?;
                 let n = corners.len();
@@ -1051,6 +1169,96 @@ impl Design {
                     construction,
                 },
             )
+        })
+    }
+
+    /// `Sketch.setCenterlineState` / `SketchLine.isCenterLine` setter.
+    ///
+    /// # Errors
+    /// Code 3 for a stale handle, an unknown curve or one that is not a line.
+    pub fn set_sketch_line_centerline(
+        &mut self,
+        sketch: EntryKey,
+        line: usize,
+        centerline: bool,
+    ) -> DesignResult<()> {
+        api(|| {
+            let (index, g) = self.placed_sketch(sketch)?;
+            let id = g.curve_id(line)?;
+            if !matches!(g.sketch.entity_by_id(id), Some(SketchEntity::Curve(c))
+                if c.kind() == cw_sketch::CurveKind::Line)
+            {
+                return Err(DesignError::bad_call("only a sketch line is a centre line"));
+            }
+            self.sketch_op(
+                "set centerline",
+                SketchOp::SetCenterline {
+                    sketch: index,
+                    line,
+                    centerline,
+                },
+            )
+        })
+    }
+
+    /// `SketchEntity.isFixed` setter.
+    ///
+    /// # Errors
+    /// Code 3 for a stale handle or an unknown curve or point.
+    pub fn set_sketch_item_fixed(
+        &mut self,
+        sketch: EntryKey,
+        entity: SketchItem,
+        fixed: bool,
+    ) -> DesignResult<()> {
+        api(|| {
+            let (index, g) = self.placed_sketch(sketch)?;
+            g.item_id(entity)?;
+            self.sketch_op(
+                if fixed { "fix" } else { "unfix" },
+                SketchOp::SetFixed {
+                    sketch: index,
+                    entity,
+                    fixed,
+                },
+            )
+        })
+    }
+
+    /// `SketchEntity.isFixed`.
+    ///
+    /// # Errors
+    /// Code 3 for a stale handle or an unknown curve or point.
+    pub fn sketch_item_is_fixed(&self, sketch: EntryKey, entity: SketchItem) -> DesignResult<bool> {
+        api(|| {
+            let (_, g) = self.placed_sketch(sketch)?;
+            let id = g.item_id(entity)?;
+            g.sketch
+                .entity_by_id(id)
+                .map(SketchEntity::is_fixed)
+                .ok_or_else(|| DesignError::bad_call("the sketch entity does not exist"))
+        })
+    }
+
+    /// The construction, centre line and fixed flags of a sketch curve.
+    ///
+    /// # Errors
+    /// Code 3 for a stale handle or an unknown curve.
+    pub fn sketch_curve_flags(
+        &self,
+        sketch: EntryKey,
+        curve: usize,
+    ) -> DesignResult<SketchCurveFlags> {
+        api(|| {
+            let (_, g) = self.placed_sketch(sketch)?;
+            match g.sketch.entity_by_id(g.curve_id(curve)?) {
+                Some(SketchEntity::Curve(c)) => Ok(SketchCurveFlags {
+                    construction: c.is_construction(),
+                    centerline: c.is_centerline(),
+                    fixed: c.is_fixed(),
+                }),
+                _ => Err(DesignError::bad_call("the sketch curve does not exist")),
+            }
         })
     }
 
@@ -1518,6 +1726,45 @@ mod tests {
             .component_entries(loaded.root_component_key())
             .unwrap()[0];
         assert!((measure(&loaded, key) - 3.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_curve_flags_and_the_later_constraints_replay_with_the_history() {
+        let mut d = Design::new(NewDesignOptions::default());
+        let root = d.root_component_key();
+        let plane = d.origin_construction(root, OriginItem::XyPlane).unwrap();
+        let k = d.add_sketch_on_plane(None, &plane).unwrap();
+        let l = d.add_sketch_line(k, [0.; 3], [10., 0., 0.]).unwrap();
+        let c = d.add_sketch_circle(k, [4., 5., 0.], 2.).unwrap();
+        d.add_sketch_constraint(k, SketchConstraint::Tangent(l, c))
+            .unwrap();
+        let p = d.add_sketch_point(k, [9., 9., 0.]).unwrap();
+        d.add_sketch_constraint(k, SketchConstraint::MidPoint(SketchPointRef::Entity(p), l))
+            .unwrap();
+        d.add_sketch_constraint(
+            k,
+            SketchConstraint::VerticalPoints(SketchPointRef::Entity(p), SketchPointRef::Center(c)),
+        )
+        .unwrap();
+        d.set_sketch_line_centerline(k, l, true).unwrap();
+        assert!(d.set_sketch_line_centerline(k, c, true).is_err());
+        d.set_sketch_item_fixed(k, SketchItem::Curve(c), true)
+            .unwrap();
+        assert!(
+            d.sketch_item_is_fixed(k, SketchItem::Point(SketchPointRef::Center(c)))
+                .unwrap()
+        );
+        let loaded = Design::from_history(*d.seed(), d.history().to_vec()).unwrap();
+        for d in [&d, &loaded] {
+            let k = d.entries()[0];
+            let shapes = d.sketch_shapes(k).unwrap();
+            let crate::geometry::SketchCurve::Circle { center, .. } = &shapes.curves[c] else {
+                panic!("a circle")
+            };
+            assert!((center[0] - 5.).abs() < 1e-9 && (center[1] - 2.).abs() < 1e-9);
+            assert!(d.sketch_curve_flags(k, l).unwrap().centerline);
+            assert!(d.sketch_curve_flags(k, c).unwrap().fixed);
+        }
     }
 
     #[test]
