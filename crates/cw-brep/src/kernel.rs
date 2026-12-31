@@ -5620,6 +5620,11 @@ fn surface_silhouette_traced(surface: &Surface, view: Vector3) -> Result<Vec<Cur
     Ok(out)
 }
 
+/// The largest distance (cm) of a fitted silhouette from the exact one.
+const HERMITE_DEVIATION: f64 = 1e-9;
+/// The most times a span of a fitted silhouette is halved.
+const HERMITE_MOST_HALVINGS: u32 = 24;
+
 /// A quintic NURBS through the parametric curve `f` over `[t0, t1]`: each piece
 /// matches `f`'s position and first two derivatives (by central differences) at its
 /// ends. `scale` is the curve's size, which sets the piece count for a deviation
@@ -5632,36 +5637,72 @@ fn hermite_curve(
 ) -> Result<cw_nurbs::NurbsCurve<Point3>, BRepError> {
     let total = t1 - t0;
     let spans = helix_span_count(total, scale.max(1.0) * 4.0).max(8);
+    let even = total / spans as f64;
     let h = 1e-4 * total.abs().max(1.0);
-    let derivs = |t: f64| -> (Point3, Vector3, Vector3) {
+    let derivs = |t: f64, h: f64| -> (Point3, Vector3, Vector3) {
         let p = f(t);
         let (pm2, pm1, pp1, pp2) = (f(t - 2.0 * h), f(t - h), f(t + h), f(t + 2.0 * h));
         let d1 = ((pm2 - pp2) + (pp1 - pm1) * 8.0) / (12.0 * h);
         let d2 = ((pp1 - p) + (pm1 - p)) * 16.0 - ((pp2 - p) + (pm2 - p));
         (p, d1, d2 / (12.0 * h * h))
     };
-    let mut points: Vec<Point3> = Vec::with_capacity(5 * spans + 1);
-    let mut knots: Vec<f64> = Vec::with_capacity(5 * spans + 7);
-    knots.extend([t0; 6]);
-    for i in 0..spans {
-        let ta = t0 + total * i as f64 / spans as f64;
-        let tb = if i + 1 == spans {
-            t1
-        } else {
-            t0 + total * (i + 1) as f64 / spans as f64
-        };
+    // The six control points of the piece over a span, and its distance from the curve.
+    let piece = |ta: f64, tb: f64| -> ([Point3; 6], f64) {
         let dh = tb - ta;
-        let (pa, da, aa) = derivs(ta);
-        let (pb, db, ab) = derivs(tb);
+        let h = h * (dh / even).min(1.0);
+        let (pa, da, aa) = derivs(ta, h);
+        let (pb, db, ab) = derivs(tb, h);
         let p1 = pa + da * (dh / 5.0);
         let p2 = p1 + (p1 - pa) + aa * (dh * dh / 20.0);
         let p4 = pb - db * (dh / 5.0);
         let p3 = p4 + (p4 - pb) + ab * (dh * dh / 20.0);
-        if i == 0 {
-            points.push(pa);
+        let own = [pa, p1, p2, p3, p4, pb];
+        let off = [0.25, 0.5, 0.75]
+            .map(|t| {
+                let mut c = own;
+                for n in (1..6).rev() {
+                    for i in 0..n {
+                        c[i] = c[i] + (c[i + 1] - c[i]) * t;
+                    }
+                }
+                c[0].distance_to(f(ta + dh * t))
+            })
+            .into_iter()
+            .fold(0.0, f64::max);
+        (own, off)
+    };
+    let mut points: Vec<Point3> = Vec::with_capacity(5 * spans + 1);
+    let mut knots: Vec<f64> = Vec::with_capacity(5 * spans + 7);
+    knots.extend([t0; 6]);
+    // The spans still to do, the next one last. One the curve bends too sharply in (the
+    // silhouette of a torus seen almost across its axis turns within a small angle) is
+    // halved.
+    let mut left: Vec<(f64, f64, u32)> = (0..spans)
+        .rev()
+        .map(|i| {
+            let at = |i: usize| {
+                if i == spans {
+                    t1
+                } else {
+                    t0 + total * i as f64 / spans as f64
+                }
+            };
+            (at(i), at(i + 1), 0)
+        })
+        .collect();
+    while let Some((ta, tb, halved)) = left.pop() {
+        let (own, off) = piece(ta, tb);
+        if off > HERMITE_DEVIATION && halved < HERMITE_MOST_HALVINGS {
+            let mid = 0.5 * (ta + tb);
+            left.push((mid, tb, halved + 1));
+            left.push((ta, mid, halved + 1));
+            continue;
         }
-        points.extend([p1, p2, p3, p4, pb]);
-        if i + 1 < spans {
+        if points.is_empty() {
+            points.push(own[0]);
+        }
+        points.extend(&own[1..]);
+        if !left.is_empty() {
             knots.extend([tb; 5]);
         }
     }
@@ -5671,9 +5712,8 @@ fn hermite_curve(
 }
 
 /// The axial parameter range of a face against the axis through `origin`: the
-/// smallest and largest axial positions of its edge geometry (line ends and the
-/// centres of the closed circular/elliptical edges). `None` when the face carries
-/// no such edge.
+/// smallest and largest axial positions of its edges (the height of a rim square to
+/// the axis, the extremes of any other curve). `None` when the face carries no edge.
 fn face_axial_range(
     body: &BRepBody,
     face_id: FaceId,
@@ -5687,9 +5727,11 @@ fn face_axial_range(
                 params.push((line.start_point() - origin).dot(a));
                 params.push((line.end_point() - origin).dot(a));
             }
-            Curve3D::Circle(circle) => params.push((circle.center() - origin).dot(a)),
-            Curve3D::Ellipse(ellipse) => params.push((ellipse.center() - origin).dot(a)),
-            _ => {}
+            // A rim square to the axis is at one height.
+            Curve3D::Circle(circle) if circle.normal().cross(a).length() <= VECTOR_EQUALITY_TOL => {
+                params.push((circle.center() - origin).dot(a));
+            }
+            curve => params.extend(axial_extremes(&curve, origin, a)),
         }
     }
     // A pointed apex bounds the face too (its degenerate edge carries no curve).
@@ -5706,6 +5748,46 @@ fn face_axial_range(
     } else {
         Some((min, max))
     }
+}
+
+/// The lowest and highest heights of a curve along the axis through `origin`: the ends, and
+/// where the height turns back between samples.
+fn axial_extremes(curve: &Curve3D, origin: Point3, a: Vector3) -> Vec<f64> {
+    use cw_math::eval::CurveEvaluator;
+    let range = curve.parameter_range();
+    if !range.is_bounded() {
+        return Vec::new();
+    }
+    let height = |t: f64| curve.evaluate(t, 0).ok().map(|d| (d.point - origin).dot(a));
+    let n = match curve {
+        Curve3D::Nurbs(c) => (4 * c.knots().len()).max(64),
+        _ => 64,
+    };
+    let at = |k: usize| range.start + range.length() * k as f64 / n as f64;
+    let heights: Vec<f64> = (0..=n).filter_map(|k| height(at(k))).collect();
+    if heights.len() != n + 1 {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(2);
+    for sign in [1.0, -1.0] {
+        let Some(k) = (0..=n).max_by(|&i, &j| (sign * heights[i]).total_cmp(&(sign * heights[j])))
+        else {
+            continue;
+        };
+        let (mut lo, mut hi) = (at(k.saturating_sub(1)), at((k + 1).min(n)));
+        let up = |t: f64| height(t).map_or(f64::NEG_INFINITY, |h| sign * h);
+        for _ in 0..80 {
+            let (c, d) = (lo + (hi - lo) * 0.382, lo + (hi - lo) * 0.618);
+            if up(c) > up(d) {
+                hi = d;
+            } else {
+                lo = c;
+            }
+        }
+        let best = up(0.5 * (lo + hi)).max(sign * heights[k]);
+        out.push(sign * best);
+    }
+    out
 }
 
 /// The vertices of a face's degenerate (pole) edges.
@@ -6274,6 +6356,68 @@ mod tests {
         }
         assert_eq!(wire.edges().len(), wire_edges_before);
         assert_eq!(box_body.faces().len(), 6);
+    }
+
+    #[test]
+    fn silhouette_lines_reach_a_slanted_rim() {
+        // a cylinder cut off by a slanting block: its top rim is an ellipse
+        let mut post = build_cylinder_or_cone(
+            Point3::new(0.0, 0.0, 0.0),
+            1.0,
+            Point3::new(0.0, 0.0, 4.0),
+            1.0,
+        )
+        .expect("a cylinder");
+        let mut slab = box_topology(Point3::new(0.0, 0.0, 4.0), (6.0, 6.0, 4.0));
+        let turn = Matrix4::rotation(0.5, Vector3::X, Point3::new(0.0, 0.0, 2.0));
+        transform_body(&mut slab, &turn).expect("the turn");
+        let out = boolean_subtract(&post, &slab).expect("the cut");
+        post.replace_topology(out.topology);
+        let side = post
+            .faces()
+            .into_iter()
+            .find(|&f| matches!(post.face(f).expect("a face").surface, Surface::Cylinder(_)))
+            .expect("the side");
+        let lines = silhouette_curves(&post, side, Vector3::X, true).expect("the lines");
+        assert_eq!(lines.len(), 2);
+        // the rim's highest and lowest points lie on the two lines, 2 tan 0.5 apart, and
+        // both lines run over the face's whole height
+        let top = 2.0 + 0.5_f64.tan();
+        for l in lines {
+            let Curve3D::Line(l) = l else {
+                panic!("not a line")
+            };
+            let (a, b) = (l.start_point().z, l.end_point().z);
+            assert!(
+                a.min(b).abs() < 1e-9 && (a.max(b) - top).abs() < 1e-6,
+                "{a} {b} {top}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_torus_seen_almost_across_its_axis_keeps_its_silhouette() {
+        use cw_math::eval::CurveEvaluator;
+        for tilt in [0.3, 1e-2, 1e-4] {
+            let v = Vector3::new(1.0, 0.0, tilt).normalized();
+            let t = Torus::create(Point3::ORIGIN, Vector3::Z, 1.0, 0.35).expect("a torus");
+            for c in torus_silhouette(&t, v).expect("the curves") {
+                let Curve3D::Nurbs(c) = c else {
+                    panic!("not a spline")
+                };
+                let r = c.parameter_range();
+                for k in 0..=3000 {
+                    let q = c
+                        .point_at(r.start + (r.end - r.start) * f64::from(k) / 3000.0)
+                        .expect("a point");
+                    // On the tube, where its normal lies across the view.
+                    let ring = Vector3::new(q.x, q.y, 0.0).normalized();
+                    let n = (q - (Point3::ORIGIN + ring)) / 0.35;
+                    assert!((n.length() - 1.0).abs() < 1e-7, "{tilt}: {q:?}");
+                    assert!(n.dot(v).abs() < 1e-5, "{tilt}: {q:?} {}", n.dot(v));
+                }
+            }
+        }
     }
 
     #[test]
