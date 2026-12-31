@@ -803,7 +803,7 @@ impl Engine {
         }
         self.set_i(sub_dirty(2, 1), 1);
         self.set_i(shape_dirty(2), 1);
-        let v = self.i(point_count(2)) as i16 + 1;
+        let v = (self.i(point_count(2)) as i16).wrapping_add(1);
         self.set_h(page.first + 2 * self.i(shape_count(2)) as Ptr, v);
     }
 
