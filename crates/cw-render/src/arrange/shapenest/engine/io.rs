@@ -492,4 +492,74 @@ impl Engine {
         }
         self.release(mark);
     }
+
+    /// Brings the quantity page holding part `*pos` in and returns the part's slot on it.
+    fn qty_page(&mut self, pos: Ptr) -> Ptr {
+        let mark = self.mark();
+        let rec = self.alloc(4);
+        let slot = self.alloc(4);
+        let base = QTY_PAGE_BASE + 4 * self.i(SHEET) as Ptr;
+        let per = self.int(1024);
+        let n = self.int(RECL as i32);
+        let stride = self.int(1);
+        self.page_to(
+            pos,
+            rec,
+            slot,
+            QTY_PAGE + 0x828,
+            base,
+            QTY_PAGE + 0x830,
+            UNIT_COUNTS,
+            per,
+            n,
+            QTY_PAGE,
+            stride,
+        );
+        let s = self.i(slot) as Ptr;
+        self.release(mark);
+        s
+    }
+
+    /// The pieces still wanted of part `*n`, or -1 when there is no such part. A part
+    /// whose count is negative is shared with another kit: its count, turned positive,
+    /// is capped by the partner's. For `-*n` the count of the part before kit `*n`'s
+    /// parts is shared out over the kit's share.
+    pub(crate) fn part_quantity(&mut self, n: Ptr) -> i32 {
+        let v = self.i(n);
+        let a = if v < 0 && v != i32::MIN { -v } else { v };
+        if a <= 0 || a > self.i(QTY_PAGE + 0x82c) {
+            return -1;
+        }
+        let mark = self.mark();
+        let pos = self.int(a);
+        let out = if 0 <= v {
+            let s = self.qty_page(pos);
+            let q = self.h(QTY_PAGE - 2 + 2 * s);
+            if 0 <= q {
+                i32::from(q)
+            } else {
+                let ks = self.kit_page(pos);
+                let w = self.h(KITS + 0x7a2 + 2 * ks);
+                if w < 0 {
+                    i32::from(q)
+                } else {
+                    let own = q.wrapping_neg();
+                    self.set_i(pos, i32::from(w));
+                    let s2 = self.qty_page(pos);
+                    let d = self.h(QTY_PAGE - 2 + 2 * s2);
+                    i32::from(if own <= d { own } else { d })
+                }
+            }
+        } else {
+            let ks = self.kit_page(pos);
+            let share = i32::from((self.m.b(KITS + 0x7bd + ks) as i8).wrapping_neg());
+            self.set_i(pos, a - 1);
+            let s = self.qty_page(pos);
+            let d = self.h(QTY_PAGE - 2 + 2 * s);
+            let d = if d < 0 && d != i16::MIN { -d } else { d };
+            i32::from(d) / share
+        };
+        self.release(mark);
+        out
+    }
 }
