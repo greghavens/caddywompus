@@ -9,7 +9,7 @@ use cw_geom::{Curve3D, NurbsCurve3, NurbsSurface, Surface};
 use cw_math::eval::SurfaceEvaluator;
 use cw_math::{Point3, Vector3};
 
-use super::form::{XBody, XEdge, XFace, edge_span};
+use super::form::{XBody, XCoedge, XEdge, XFace, edge_span};
 use crate::acis::layout::{self, KERNEL_VERSION, SUBTYPE_TAG, Target};
 use crate::acis::model::{Field, Record};
 use crate::acis::{AcisError, Result};
@@ -196,6 +196,14 @@ impl Records {
                 }
             }
         }
+        for wire in x.wires.iter().filter(|w| !w.is_empty()) {
+            let lump = self.wire(x, body, wire, &mut edges, &mut vertices)?;
+            match prev_lump {
+                Some(p) => self.set(p, 0, Some(lump)),
+                None => self.set(body, 0, Some(lump)),
+            }
+            prev_lump = Some(lump);
+        }
         // Partner rings: the coedges of each edge in the order they were made.
         for e in edges.values() {
             let n = e.coedges.len();
@@ -208,6 +216,109 @@ impl Records {
             }
         }
         Ok(body)
+    }
+
+    /// A lump whose shell holds a wire and no face. The coedges at the open ends of the
+    /// wire name themselves as their neighbour.
+    fn wire(
+        &mut self,
+        x: &XBody,
+        body: usize,
+        chain: &[XCoedge],
+        edges: &mut HashMap<usize, EdgeOut>,
+        vertices: &mut HashMap<usize, usize>,
+    ) -> Result<usize> {
+        // lump: next, shell, body
+        let lump = self.add(
+            "lump",
+            true,
+            vec![F::Ref(None), F::Ref(None), F::Ref(Some(body))],
+        );
+        // shell: next, subshell, face, wire, lump
+        let mut fields = vec![F::Ref(None); 4];
+        fields.push(F::Ref(Some(lump)));
+        let shell = self.add("shell", true, fields);
+        self.set(lump, 1, Some(shell));
+        // wire: next, coedge, shell, subshell, containment
+        let wire = self.add(
+            "wire",
+            true,
+            vec![
+                F::Ref(None),
+                F::Ref(None),
+                F::Ref(Some(shell)),
+                F::Ref(None),
+                lit(Field::Bool(false, "out", "in")),
+            ],
+        );
+        self.set(shell, 3, Some(wire));
+        let mut ring = Vec::with_capacity(chain.len());
+        for c in chain {
+            ring.push(self.coedge(x, *c, wire, edges, vertices)?);
+        }
+        let ends = |c: &XCoedge| {
+            let e = &x.edges[c.edge];
+            if c.forward {
+                (e.start, e.end)
+            } else {
+                (e.end, e.start)
+            }
+        };
+        let n = ring.len();
+        // A single closed edge follows itself either way.
+        let closed = ends(&chain[0]).0 == ends(&chain[n - 1]).1;
+        for k in 0..n {
+            let next = if k + 1 < n || closed { (k + 1) % n } else { k };
+            let prev = if k > 0 || closed { (k + n - 1) % n } else { k };
+            self.set(ring[k], 0, Some(ring[next]));
+            self.set(ring[k], 1, Some(ring[prev]));
+        }
+        self.set(wire, 1, Some(ring[0]));
+        Ok(lump)
+    }
+
+    /// The coedge record of `c`, owned by a loop or wire, with its edge.
+    fn coedge(
+        &mut self,
+        x: &XBody,
+        c: XCoedge,
+        owner: usize,
+        edges: &mut HashMap<usize, EdgeOut>,
+        vertices: &mut HashMap<usize, usize>,
+    ) -> Result<usize> {
+        // coedge: next, prev, partner, edge, sense, owner, [side,] pcurve
+        let mut fields = vec![
+            F::Ref(None),
+            F::Ref(None),
+            F::Ref(None),
+            F::Ref(None),
+            lit(Field::Bool(!c.forward, "forward", "reversed")),
+            F::Ref(Some(owner)),
+        ];
+        if self.target.is_asm() {
+            fields.push(lit(Field::Int(0)));
+        }
+        fields.push(F::Ref(None));
+        let ce = self.add("coedge", true, fields);
+        let e = match edges.get(&c.edge) {
+            Some(e) => e.node,
+            None => {
+                let node = self.edge(x, c.edge, ce, vertices)?;
+                edges.insert(
+                    c.edge,
+                    EdgeOut {
+                        node,
+                        coedges: Vec::new(),
+                    },
+                );
+                node
+            }
+        };
+        if let Some(eo) = edges.get_mut(&c.edge) {
+            eo.coedges.push(ce);
+        }
+        self.set(ce, 3, Some(e));
+        Ok(ce)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -275,39 +386,7 @@ impl Records {
             prev_loop = Some(l);
             let mut ring = Vec::with_capacity(lp.len());
             for c in lp {
-                // coedge: next, prev, partner, edge, sense, loop, [side,] pcurve
-                let mut fields = vec![
-                    F::Ref(None),
-                    F::Ref(None),
-                    F::Ref(None),
-                    F::Ref(None),
-                    lit(Field::Bool(!c.forward, "forward", "reversed")),
-                    F::Ref(Some(l)),
-                ];
-                if self.target.is_asm() {
-                    fields.push(lit(Field::Int(0)));
-                }
-                fields.push(F::Ref(None));
-                let ce = self.add("coedge", true, fields);
-                let e = match edges.get(&c.edge) {
-                    Some(e) => e.node,
-                    None => {
-                        let node = self.edge(x, c.edge, ce, vertices)?;
-                        edges.insert(
-                            c.edge,
-                            EdgeOut {
-                                node,
-                                coedges: Vec::new(),
-                            },
-                        );
-                        node
-                    }
-                };
-                if let Some(eo) = edges.get_mut(&c.edge) {
-                    eo.coedges.push(ce);
-                }
-                self.set(ce, 3, Some(e));
-                ring.push(ce);
+                ring.push(self.coedge(x, *c, l, edges, vertices)?);
             }
             let n = ring.len();
             for k in 0..n {
