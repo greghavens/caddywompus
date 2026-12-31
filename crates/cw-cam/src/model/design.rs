@@ -1,5 +1,6 @@
 //! Resolve native design solids into setup geometry at their assembly placements.
 use super::{EntityKind as Kind, EntityRef as Ref, InMemoryModel, ModelEntity, PlanarLoop, Rigid};
+use crate::nesting::sheet_model::SheetModel;
 use cw_brep::{
     BRepBody,
     facet::face::{FaceSettings, edge_points},
@@ -18,6 +19,19 @@ fn placement(m: &[f64; 16]) -> Rigid {
         r: std::array::from_fn(|j| std::array::from_fn(|k| m[4 * j + k])),
         t: [m[3], m[7], m[11]],
     }
+}
+
+/// The start of the paths of nest sheets' models and their entities.
+const SHEET_MODELS: &str = "manufacturing/";
+
+/// The path of the model of a nest sheet.
+fn sheet_model_path(id: &str) -> String {
+    format!("{SHEET_MODELS}{id}")
+}
+
+/// The id of the nest sheet's model an entity belongs to (`None`: an entity of the design).
+pub(crate) fn sheet_model_of(entity: &Ref) -> Option<&str> {
+    entity.path.strip_prefix(SHEET_MODELS)?.split('/').next()
 }
 
 impl InMemoryModel {
@@ -131,6 +145,69 @@ impl InMemoryModel {
         Ok(model)
     }
 
+    /// Adds the manufacturing models of nest sheets: their bodies and sketches, and an entity
+    /// for each whole model. They stand apart from the design's own entities.
+    pub(crate) fn add_sheet_models(&mut self, design: &Design, sheets: &[SheetModel]) {
+        for sheet in sheets {
+            let root = sheet_model_path(&sheet.id);
+            let geometry = sheet.geometry(design);
+            let bodies: Vec<_> = geometry
+                .bodies
+                .iter()
+                .enumerate()
+                .map(|(i, (_, body))| self.add_brep_body(&format!("{root}/body/{i}"), body))
+                .collect();
+            for (i, (_, curves)) in geometry.sketches.iter().enumerate() {
+                let path = format!("{root}/sketch/{i}");
+                let points: Vec<_> = curves.iter().flatten().copied().collect();
+                for (j, curve) in curves.iter().enumerate() {
+                    self.insert(
+                        Ref::new(Kind::SketchCurve, format!("{path}/curve/{j}")),
+                        ModelEntity {
+                            bounding_box: BoundingBox3::from_points(curve),
+                            curve: curve.clone(),
+                            ..Default::default()
+                        },
+                    );
+                }
+                self.insert(
+                    Ref::new(Kind::Sketch, path),
+                    ModelEntity {
+                        bounding_box: BoundingBox3::from_points(&points),
+                        ..Default::default()
+                    },
+                );
+            }
+            self.sheet_models
+                .insert(sheet.id.clone(), std::sync::Arc::new(geometry));
+            self.insert(
+                Ref::new(Kind::ManufacturingModel, root),
+                ModelEntity {
+                    bodies,
+                    ..Default::default()
+                },
+            );
+        }
+        self.revision = design.state_revision();
+    }
+
+    /// The evaluated geometry of a nest sheet's manufacturing model.
+    #[must_use]
+    pub fn sheet_model_geometry(
+        &self,
+        id: &str,
+    ) -> Option<&std::sync::Arc<crate::nesting::sheet_model::ModelGeometry>> {
+        self.sheet_models.get(id)
+    }
+
+    /// The bodies of a nest sheet's manufacturing model, in the order its geometry lists them.
+    #[must_use]
+    pub fn sheet_model_bodies(&self, id: &str) -> &[Ref] {
+        self.entities
+            .get(&Ref::new(Kind::ManufacturingModel, sheet_model_path(id)))
+            .map_or(&[], |e| e.bodies.as_slice())
+    }
+
     /// Placed manufacturing bodies corresponding to one slot in the evaluated
     /// design. Shared components can produce several candidates.
     #[must_use]
@@ -153,9 +230,12 @@ impl InMemoryModel {
         self.entities.contains_key(&key).then_some(key)
     }
 
-    /// References available for setup models and geometry selections.
+    /// References of the design available for setup models and geometry selections. The
+    /// entities of nest sheets' models are left out.
     pub fn entities_of_kind(&self, kind: Kind) -> impl Iterator<Item = &Ref> {
-        self.entities.keys().filter(move |e| e.kind == kind)
+        self.entities
+            .keys()
+            .filter(move |e| e.kind == kind && !e.path.starts_with(SHEET_MODELS))
     }
 
     // Sketch collections keep the original curve id across deletions. The
