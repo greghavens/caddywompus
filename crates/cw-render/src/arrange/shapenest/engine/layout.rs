@@ -44,3 +44,38 @@ pub(crate) const SHEET_FREE: Ptr = 0x301300 + 0x870;
 pub(crate) const SHEET_AIM_WEIGHT: Ptr = 0x301300 + 0x858;
 /// The sheets' aim points: x from this offset and y eight bytes on (`f32` by sheet).
 pub(crate) const SHEET_AIM: Ptr = 0x301300 + 0x8e8;
+/// The file unit of the paged quantity records.
+pub(crate) const UNIT_COUNTS: Ptr = 0x12f900;
+/// The file unit of the paged kit, plate and shape records.
+pub(crate) const UNIT_ITEMS: Ptr = 0x12f910;
+/// The open page of plates (2048 bytes; 24 plates a page).
+pub(crate) const PLATES: Ptr = 0x303300;
+/// The plate page's first record (+0), the record held (+4) and whether it changed (+8).
+pub(crate) const PLATE_PAGE: Ptr = 0x303300 + 0x800;
+/// The string pool's end offsets (`i32` by one-based string; string `i` ends where entry
+/// `i` says and starts after entry `i - 1`).
+pub(crate) const STRING_ENDS: Ptr = 0x398fc0;
+/// The string pool's characters (one-based from this offset plus 1).
+pub(crate) const STRING_POOL: Ptr = 0x398fc0 + 0x9fffe;
+/// The parts counted so far while working out kit sets, kept between pages.
+pub(crate) const KIT_PART_CURSOR: Ptr = 0x1be80;
+/// The open page of kits: sets wanted (`i16` from +0x798), the part shared with another
+/// kit (`i16` from +0x7a4), the shared flag (`i8` from +0x7be), whether the page changed
+/// (+0x808).
+pub(crate) const KITS: Ptr = 0x29e700;
+/// The open page of part quantities (1024 `i16`); the record held (+0x828), whether it
+/// changed (+0x830) and the most pieces wanted of one part (+0x834).
+pub(crate) const QTY_PAGE: Ptr = 0x29ef20;
+/// The quantity pages' first records, by sheet (`i32`, sheet 1 four bytes on).
+pub(crate) const QTY_PAGE_BASE: Ptr = 0x29ef20 + 0x7fc;
+/// The nesting options (`i32`).
+pub(crate) const NEST_OPTIONS: Ptr = 0x303b20;
+/// The open page of plate use (1024 `i16`); whether it changed (+0x800).
+pub(crate) const PLATE_USE: Ptr = 0x389d00;
+/// Whether the next split-pair pick of the part being placed counts.
+pub(crate) const PAIR_TOGGLE: Ptr = 0x1bf14;
+/// Whether the next split-pair pick on the plate counts.
+pub(crate) const PAIR_TOGGLE_PLATE: Ptr = 0x1bf10;
+/// The open page of picks: the part picked (`i16` by one-based pick) and its pieces
+/// (`i16` from +0x5a).
+pub(crate) const PICKS: Ptr = 0x301300;
