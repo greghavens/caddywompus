@@ -101,7 +101,9 @@ pub fn decode(data: &[u8]) -> Result<Decoded> {
     let strings = header_strings(lines.next().ok_or_else(|| bad("missing header line 2"))?);
     let third = lines.next().ok_or_else(|| bad("missing header line 3"))?;
     let third = String::from_utf8_lossy(third);
-    let reals: Vec<f64> = third.split_whitespace().filter_map(parse_real).collect();
+    // Each value has its place: one that cannot be read leaves the others in theirs.
+    let reals: Vec<Option<f64>> = third.split_whitespace().map(parse_real).collect();
+    let real = |k: usize| reals.get(k).copied().flatten();
     let header = Header {
         version,
         records: ints.get(1).copied().unwrap_or(0),
@@ -110,9 +112,10 @@ pub fn decode(data: &[u8]) -> Result<Decoded> {
         product: strings.first().cloned().unwrap_or_default(),
         kernel: strings.get(1).cloned().unwrap_or_default(),
         date: strings.get(2).cloned().unwrap_or_default(),
-        units: reals.first().copied().unwrap_or(1.0),
-        resabs: reals.get(1).copied().unwrap_or(1e-6),
-        resnor: reals.get(2).copied().unwrap_or(1e-10),
+        // Not a number is no usable unit.
+        units: real(0).unwrap_or(f64::NAN),
+        resabs: real(1).unwrap_or(1e-6),
+        resnor: real(2).unwrap_or(1e-10),
     };
     let body = lines.next().unwrap_or_default();
     let mut records = Vec::new();
