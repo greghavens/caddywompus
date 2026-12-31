@@ -3,6 +3,7 @@
 //! export of a result.
 
 pub mod authoring;
+pub mod design_source;
 pub mod dxf;
 mod export;
 pub mod generate;
