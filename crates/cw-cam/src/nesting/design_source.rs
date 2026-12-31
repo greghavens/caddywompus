@@ -404,7 +404,9 @@ fn automatic_thickness(design: &Design, component: ComponentKey, z_up: bool) -> 
 }
 
 /// The material a component is nested in: the nesting body's material (the component's for
-/// a flat pattern), at the component's effective thickness (mm).
+/// a flat pattern), at the component's effective thickness (mm), with the id a new
+/// document material takes: `<name> - <thickness>mm`, the thickness written with six
+/// significant digits.
 #[must_use]
 pub fn nest_material(design: &Design, component: ComponentKey, z_up: bool) -> NestMaterial {
     let name = effective_body(design, component)
@@ -412,16 +414,38 @@ pub fn nest_material(design: &Design, component: ComponentKey, z_up: bool) -> Ne
         .and_then(|k| design.body_material(k).ok())
         .or_else(|| design.component_material(component).ok())
         .unwrap_or_default();
+    let thickness = effective_thickness(design, component, z_up);
     NestMaterial {
-        id: name,
-        thickness: effective_thickness(design, component, z_up),
+        id: format!("{name} - {}mm", crate::sim::format::format_g(thickness, 6)),
+        material_type: name,
+        thickness,
         nesting: None,
     }
 }
 
-/// The nest sources of a design, as [`study_sources`] lists them, and the materials they
-/// use (one per material and thickness, in first-use order). A source is named by the
-/// path of its first occurrence from the design's own occurrence (`<root>:1`); a
+/// Whether a document material is the one a design material at a thickness is nested in:
+/// the same name, and thicknesses less than 0.001 mm apart.
+#[must_use]
+pub fn same_material(a: &NestMaterial, b: &NestMaterial) -> bool {
+    a.material_type == b.material_type && (a.thickness - b.thickness).abs() < 0.001
+}
+
+/// The URL that names a component as a nest source: the design's own (its root
+/// component's persistent id) with the component's persistent id as `componentId`, so a
+/// renamed or moved component stays the same source.
+#[must_use]
+pub fn source_url(design: &Design, component: ComponentKey) -> String {
+    let id = |c| design.component_id(c).unwrap_or_default();
+    format!(
+        "{}?componentId={}",
+        id(design.root_component_key()),
+        id(component)
+    )
+}
+
+/// The nest sources of a design, as [`study_sources`] lists them, each with the material it
+/// is nested in (the two lists run in step). A source is named by [`source_url`] and shown
+/// by the path of its first occurrence from the design's own occurrence (`<root>:1`); a
 /// component with no shape to nest is left out.
 #[must_use]
 pub fn nest_sources(design: &Design, z_up: bool) -> (Vec<NestSource>, Vec<NestMaterial>) {
@@ -429,31 +453,14 @@ pub fn nest_sources(design: &Design, z_up: bool) -> (Vec<NestSource>, Vec<NestMa
     let top = format!("{}:1", design.component_name(root).unwrap_or_default());
     let mut sources = Vec::new();
     let mut materials: Vec<NestMaterial> = Vec::new();
-    let mut keys: Vec<(String, u64)> = Vec::new();
     for s in study_sources(design, z_up) {
         let Some((body, face)) = effective_face(design, s.component, z_up) else {
             continue;
         };
-        let mut material = nest_material(design, s.component, z_up);
-        // the same material at another thickness is another material
-        let key = (material.id.clone(), material.thickness.to_bits());
-        match keys.iter().position(|k| *k == key) {
-            Some(i) => material.id = materials[i].id.clone(),
-            None => {
-                let same_name = keys.iter().filter(|k| k.0 == key.0).count();
-                if same_name > 0 {
-                    material.id = format!("{} ({})", material.id, same_name + 1);
-                }
-                keys.push(key);
-                materials.push(material.clone());
-            }
-        }
+        let material = nest_material(design, s.component, z_up);
         let flipped = effective_type(design, s.component) != NestComponentType::SheetMetal
             && authoring(design, s.component).is_flipped();
-        let url = std::iter::once(top.clone())
-            .chain(s.first_path.iter().cloned())
-            .collect::<Vec<_>>()
-            .join("+");
+        let url = source_url(design, s.component);
         let occurrence = if s.first_path.is_empty() {
             top.clone()
         } else {
@@ -462,7 +469,7 @@ pub fn nest_sources(design: &Design, z_up: bool) -> (Vec<NestSource>, Vec<NestMa
         if let Some(mut source) = NestSource::from_body(
             url,
             Some(occurrence),
-            material.id,
+            material.id.clone(),
             s.quantity,
             &body.brep,
             Some(face),
@@ -473,29 +480,33 @@ pub fn nest_sources(design: &Design, z_up: bool) -> (Vec<NestSource>, Vec<NestMa
                 source.kind = SourceKind::SheetMetalWithFlatPattern;
             }
             sources.push(source);
+            materials.push(material);
         }
     }
     (sources, materials)
 }
 
 /// Brings the asset's design sources in line with the design: the sources of earlier
-/// design components are replaced by [`nest_sources`] (file sources are kept), and each
-/// material they use is added or updated. Nesting can then be prepared.
+/// design components are replaced by [`nest_sources`] (file sources are kept), each nested
+/// in the document material it matches, made when there is none. Nesting can then be
+/// prepared.
 pub fn synchronize(asset: &mut NestingAsset, design: &Design, z_up: bool) {
     let (sources, materials) = nest_sources(design, z_up);
     apply(asset, sources, materials);
 }
 
-/// [`synchronize`] with the design's sources and materials already listed.
-pub fn apply(asset: &mut NestingAsset, sources: Vec<NestSource>, materials: Vec<NestMaterial>) {
-    asset.sources.retain(|s| s.data_file.is_some());
-    asset.sources.extend(sources);
-    for m in materials {
-        match asset.materials.iter_mut().find(|n| n.id == m.id) {
-            Some(n) => n.thickness = m.thickness,
-            None => asset.materials.push(m),
+/// [`synchronize`] with the design's sources and their materials (in step) already listed.
+/// A source is nested in the document material that is [`same_material`] as its own, under
+/// that material's id; when there is none its own is added, with a default packaging.
+pub fn apply(asset: &mut NestingAsset, mut sources: Vec<NestSource>, materials: Vec<NestMaterial>) {
+    for (s, m) in sources.iter_mut().zip(materials) {
+        match asset.materials.iter().find(|n| same_material(n, &m)) {
+            Some(n) => s.material_id.clone_from(&n.id),
+            None => asset.add_material(m),
         }
     }
+    asset.sources.retain(|s| s.data_file.is_some());
+    asset.sources.extend(sources);
     asset.manufacture_ready = true;
 }
 
@@ -902,33 +913,43 @@ mod tests {
         let (sources, materials) = nest_sources(&d, false);
         assert_eq!(sources.len(), 2);
         let (s, other) = (&sources[0], &sources[1]);
-        assert_eq!(s.url, format!("{top}+Asm:1+Part:1"));
+        let root_id = d.component_id(root).unwrap();
+        let id = |c| d.component_id(c).unwrap();
+        assert_eq!(s.url, format!("{root_id}?componentId={}", id(part)));
         assert_eq!(s.occurrence.as_deref(), Some("Asm:1+Part:1"));
         assert_eq!((s.quantity, s.kind), (2, SourceKind::Body));
         assert!((area(&s.outline) - 1400.0).abs() < 1e-6);
-        assert_eq!(other.url, format!("{top}+Thick:1"));
-        // one material per thickness
+        assert_eq!(other.url, format!("{root_id}?componentId={}", id(thick)));
+        // each source with its material, named by its thickness
         assert_eq!(materials.len(), 2);
         assert_eq!(
             (s.material_id.as_str(), materials[0].thickness),
-            ("Steel", 5.0)
+            ("Steel - 5mm", 5.0)
         );
-        assert_eq!(other.material_id, "Steel (2)");
+        assert_eq!(other.material_id, "Steel - 8mm");
+        assert_eq!(
+            (
+                materials[1].material_type.as_str(),
+                materials[1].id.as_str()
+            ),
+            ("Steel", "Steel - 8mm")
+        );
         assert!((materials[1].thickness - 8.0).abs() < 1e-9);
-        // a third at an earlier thickness shares its material
-        let (t, _) = component(&mut d, root);
-        named(&mut d, t, "Thick2");
-        block(&mut d, &["2 cm", "1 cm", "0.8 cm"]);
-        let (sources, materials) = nest_sources(&d, false);
-        assert_eq!(sources[2].material_id, "Steel (2)");
-        assert_eq!(materials.len(), 2);
         // a body's own material is used
         let body = d.component_bodies(thick).unwrap()[0];
         d.set_body_material(body, "Aluminum").unwrap();
-        let (sources, materials) = nest_sources(&d, false);
-        assert_eq!(sources[1].material_id, "Aluminum");
-        assert_eq!(sources[2].material_id, "Steel (2)");
-        assert_eq!(materials.len(), 3);
+        let (sources, _) = nest_sources(&d, false);
+        assert_eq!(sources[1].material_id, "Aluminum - 8mm");
+        // the thickness is written with six significant digits
+        let mut m = materials[1].clone();
+        for (t, text) in [
+            (2.54, "2.54"),
+            (1.23456, "1.23456"),
+            (12.3456789, "12.3457"),
+        ] {
+            m.thickness = t;
+            assert_eq!(crate::sim::format::format_g(m.thickness, 6), text, "{t}");
+        }
         // a component left unflipped is seen from its face's side
         let (body, face) = effective_face(&d, part, false).unwrap();
         let seen = |flipped: bool| {
@@ -950,12 +971,32 @@ mod tests {
         author(&mut d, part, |a| a.set_flipped(false));
         let (sources, _) = nest_sources(&d, false);
         assert_eq!(sources[0].outline, seen(false));
-        // the root alone, named by the design's own occurrence
+        // the root alone, shown by the design's own occurrence
         let mut d = Design::new_parametric();
         block(&mut d, &["4 cm", "3 cm", "0.5 cm"]);
         let (sources, _) = nest_sources(&d, false);
-        assert_eq!(sources[0].url, top);
+        let root = d.root_component_key();
+        let root_id = d.component_id(root).unwrap();
+        assert_eq!(sources[0].url, format!("{root_id}?componentId={root_id}"));
         assert_eq!(sources[0].occurrence.as_deref(), Some(top.as_str()));
+    }
+
+    #[test]
+    fn a_renamed_component_is_still_the_same_source() {
+        let mut d = Design::new_parametric();
+        let root = d.root_component_key();
+        let (o, _) = component(&mut d, root);
+        let plate = named(&mut d, o, "Plate");
+        block(&mut d, &["4 cm", "3 cm", "0.2 cm"]);
+        let mut asset = NestingAsset::default();
+        synchronize(&mut asset, &d, false);
+        asset.create_study().unwrap();
+        d.set_component_name(plate, "Panel").unwrap();
+        synchronize(&mut asset, &d, false);
+        let url = &asset.studies[0].components[0].url;
+        let source = asset.source(url).unwrap();
+        assert_eq!(source.occurrence.as_deref(), Some("Panel:1"));
+        assert_eq!(asset.sources.len(), 1);
     }
     #[test]
     fn a_sheet_metal_source_is_its_flat_pattern_never_flipped() {
@@ -1011,21 +1052,42 @@ mod tests {
             quantity: 1,
         };
         asset.sources.push(file.clone());
+        // a document material of the same name within 0.001 mm is used under its own id
         asset.materials.push(NestMaterial {
-            id: "Steel".into(),
-            thickness: 1.0,
+            id: "Plate stock".into(),
+            material_type: "Steel".into(),
+            thickness: 5.0009,
             nesting: None,
         });
         synchronize(&mut asset, &d, false);
         assert!(asset.manufacture_ready);
         assert_eq!(asset.sources.len(), 2);
         assert_eq!(asset.sources[0], file);
+        assert_eq!(asset.sources[1].material_id, "Plate stock");
         assert_eq!(asset.materials.len(), 1);
-        assert!((asset.materials[0].thickness - 5.0).abs() < 1e-9);
+        assert!(asset.packagings.is_empty());
         // a second pass does not repeat the design's source
         synchronize(&mut asset, &d, false);
         assert_eq!(asset.sources.len(), 2);
         assert_eq!(asset.create_study(), Some(0));
         assert_eq!(asset.studies[0].components.len(), 2);
+        // another thickness is another material, made with its sheet
+        let mut d = Design::new_parametric();
+        block(&mut d, &["4 cm", "3 cm", "0.3 cm"]);
+        synchronize(&mut asset, &d, false);
+        assert_eq!(asset.materials.len(), 2);
+        assert_eq!(asset.materials[1].id, "Steel - 3mm");
+        assert_eq!(asset.sources[1].material_id, "Steel - 3mm");
+        assert_eq!(
+            asset
+                .packagings
+                .iter()
+                .map(|p| (p.name.as_str(), p.material_id.as_str(), p.is_active))
+                .collect::<Vec<_>>(),
+            [("Packaging.1", "Steel - 3mm", true)]
+        );
+        // and not made again
+        synchronize(&mut asset, &d, false);
+        assert_eq!((asset.materials.len(), asset.packagings.len()), (2, 1));
     }
 }
