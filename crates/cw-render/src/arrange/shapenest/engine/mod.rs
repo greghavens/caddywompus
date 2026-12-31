@@ -1353,6 +1353,7 @@ pub fn dev_job(
             quantity: s.2,
             cost: 0.0,
             trims: [0.0; 4],
+            edge: 1,
         })
         .collect();
     let mut e = Engine::new();
