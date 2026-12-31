@@ -385,6 +385,9 @@ pub const MATERIAL_LINKED: [&str; 2] = ["frameWidth", "itemSeparation"];
 /// A nest (one material of a study).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NestRecord {
+    /// Label (`Nest.<n>`, numbered by the nest class's counter).
+    #[serde(default)]
+    pub label: String,
     /// Material id (`""`: no material).
     pub material_id: String,
     /// Properties (engine units), by engine name.
@@ -609,17 +612,42 @@ impl NestingAsset {
     }
 
     /// Creates a nest study of every source at its own quantity, with the study defaults,
-    /// labelled `Nesting Study.<n>` by the class's counter; returns its index. The study uses
-    /// the active packagings of its sources' materials, in document order, with unlimited
-    /// inventory. The asset is prepared first; `None` when it cannot be.
+    /// labelled `Nesting Study.<n>` by the class's counter, as a script does; returns its
+    /// index. See [`Self::create_study_with`].
     pub fn create_study(&mut self) -> Option<usize> {
+        self.create_study_with(false, |_| {})
+    }
+
+    /// Creates a nest study of every source at its own quantity, labelled
+    /// `Nesting Study.<n>` by the class's counter, and lets `edit` change it before it is
+    /// added; returns its index. The study uses the active packagings of its sources'
+    /// materials, in document order, with unlimited inventory, and has a nest, not yet
+    /// calculated, for each of those materials. A study made from the Create Nest Study
+    /// command (`from_command`) takes the values remembered for the application and manages
+    /// its nests automatically; one made by a script takes the defaults. After `edit`, a study
+    /// that manages its nests keeps one nest for each material of the shapes it nests. The
+    /// asset is prepared first; `None` when it cannot be.
+    pub fn create_study_with(
+        &mut self,
+        from_command: bool,
+        edit: impl FnOnce(&mut StudyRecord),
+    ) -> Option<usize> {
         self.prepare().ok()?;
         self.transact("Create Nest Study", |a| {
             let label = a.next_label("MAGNestStudy", "Nesting Study");
-            let props = STUDY_DEFAULTS
+            let mut props: BTreeMap<String, f64> = STUDY_DEFAULTS
                 .iter()
                 .map(|&(name, value)| (name.to_string(), value))
                 .collect();
+            if from_command {
+                let remembered = remembered_values();
+                for (name, value) in &mut props {
+                    if let Some(v) = remembered.get(&format!("MAGNestStudy.{name}")) {
+                        *value = *v;
+                    }
+                }
+                props.insert("isAutoManageNests".into(), 1.0);
+            }
             let components = a
                 .sources
                 .iter()
@@ -642,7 +670,7 @@ impl NestingAsset {
                     inventory: UNLIMITED_INVENTORY,
                 })
                 .collect();
-            a.studies.push(StudyRecord {
+            let mut study = StudyRecord {
                 label,
                 props,
                 comment: String::new(),
@@ -653,9 +681,42 @@ impl NestingAsset {
                 compute_status: 0,
                 ignored_shapes: Vec::new(),
                 ignored_packagings: Vec::new(),
-            });
-            Some(a.studies.len() - 1)
+            };
+            a.add_missing_nests(&mut study).ok()?;
+            a.label_nests(&mut study.nests);
+            edit(&mut study);
+            if study.props.get("isAutoManageNests") == Some(&1.0) {
+                let nested: Vec<&str> = study
+                    .components
+                    .iter()
+                    .filter(|c| !study.ignored_shapes.contains(&c.url))
+                    .filter_map(|c| a.source(&c.url))
+                    .map(|s| s.material_id.as_str())
+                    .collect();
+                study
+                    .nests
+                    .retain(|n| nested.contains(&n.material_id.as_str()));
+                a.add_missing_nests(&mut study).ok()?;
+            }
+            a.studies.push(study);
+            let index = a.studies.len() - 1;
+            a.label_new_nests(index);
+            Some(index)
         })
+    }
+
+    /// Labels the study's nests that have no label yet, in order, by the nest class's
+    /// counter.
+    pub(super) fn label_new_nests(&mut self, study: usize) {
+        let mut nests = std::mem::take(&mut self.studies[study].nests);
+        self.label_nests(&mut nests);
+        self.studies[study].nests = nests;
+    }
+
+    fn label_nests(&mut self, nests: &mut [NestRecord]) {
+        for nest in nests.iter_mut().filter(|n| n.label.is_empty()) {
+            nest.label = self.next_label("MAGNestFeature", "Nest");
+        }
     }
 
     /// Prepares nesting for the document: fails when the Manufacture workspace was never
@@ -949,6 +1010,68 @@ mod tests {
         assert_eq!(a.studies.len(), 1);
         assert_eq!(a.create_study(), Some(1));
         assert_eq!(a.studies[1].label, "Nesting Study.3");
+    }
+
+    #[test]
+    fn a_study_comes_with_a_nest_for_each_material() {
+        let mut a = NestingAsset {
+            manufacture_ready: true,
+            ..Default::default()
+        };
+        for (url, material) in [("a", "m"), ("b", "n"), ("c", "m")] {
+            a.sources.push(NestSource {
+                url: url.into(),
+                occurrence: None,
+                data_file: None,
+                material_id: material.into(),
+                kind: SourceKind::Body,
+                outline: vec![(0., 0.), (1., 0.), (1., 1.)],
+                segments: Vec::new(),
+                quantity: 1,
+            });
+        }
+        assert_eq!(a.create_study(), Some(0));
+        let nests = |a: &NestingAsset, i: usize| {
+            a.studies[i]
+                .nests
+                .iter()
+                .map(|n| (n.label.clone(), n.material_id.clone()))
+                .collect::<Vec<_>>()
+        };
+        let pairs = |v: &[(&str, &str)]| {
+            v.iter()
+                .map(|&(l, m)| (l.to_string(), m.to_string()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(nests(&a, 0), pairs(&[("Nest.1", "m"), ("Nest.2", "n")]));
+        let n = &a.studies[0].nests[0];
+        assert!(n.sheets.is_empty() && n.report.is_none() && n.out_of_date);
+        assert_eq!(a.studies[0].props["isAutoManageNests"], 0.0);
+        // a script's study ignores the values remembered for the application
+        remembered_values().insert("MAGNestStudy.stackSize".into(), 4.0);
+        assert_eq!(a.create_study(), Some(1));
+        assert_eq!(a.studies[1].props["stackSize"], 1.0);
+        assert_eq!(nests(&a, 1), pairs(&[("Nest.3", "m"), ("Nest.4", "n")]));
+        // undoing a creation takes the nests' numbers back
+        assert!(a.undo());
+        // the command's study takes them and manages its nests: leaving out the only shape
+        // of a material drops that material's nest, but its number is spent
+        let made = a.create_study_with(true, |s| {
+            assert_eq!(s.props["stackSize"], 4.0);
+            assert_eq!(s.props["isAutoManageNests"], 1.0);
+            s.ignored_shapes.push("b".into());
+        });
+        assert_eq!(made, Some(1));
+        assert_eq!(nests(&a, 1), pairs(&[("Nest.3", "m")]));
+        assert_eq!(a.create_study(), Some(2));
+        assert_eq!(nests(&a, 2), pairs(&[("Nest.5", "m"), ("Nest.6", "n")]));
+        // a study that does not manage its nests keeps them all
+        let made = a.create_study_with(true, |s| {
+            s.props.insert("isAutoManageNests".into(), 0.0);
+            s.ignored_shapes.push("b".into());
+        });
+        assert_eq!(made, Some(3));
+        assert_eq!(nests(&a, 3), pairs(&[("Nest.7", "m"), ("Nest.8", "n")]));
     }
 
     #[test]
