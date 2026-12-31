@@ -8,6 +8,7 @@
 use crate::browser::{Node, NodeKind, add_component, add_occurrences};
 use crate::selection::{EntityRef, Selection};
 use cw_cam::document::{CamDocument, ObjectId};
+use cw_cam::model::InMemoryModel;
 use cw_cam::nesting::model::{NestingAsset, ResultSheet};
 use cw_design::{ComponentFolder, Design};
 
@@ -33,6 +34,10 @@ pub(crate) fn entity(kind: &NodeKind) -> Option<EntityRef> {
             SHEET,
             format!("nest{SEP}{study}{SEP}{nest}{SEP}{sheet}"),
         )),
+        // selected as a body of the model the canvas shows
+        NodeKind::SheetModelBody(_, body) => {
+            Some(crate::select_tools::body_selection(*body).entity)
+        }
         _ => None,
     }
 }
@@ -66,32 +71,46 @@ pub(super) fn selected_targets<'a>(
         .collect()
 }
 
-/// The selected result sheets that are in the asset, in selection order.
-pub(super) fn selected_sheets<'a, 'b>(
-    asset: &'b NestingAsset,
+/// The places (study, nest and sheet) of the selected result sheets that are in the asset, in
+/// selection order.
+pub(super) fn selected_sheet_places<'a>(
+    asset: &NestingAsset,
     selection: impl Iterator<Item = &'a Selection>,
-) -> Vec<&'b ResultSheet> {
+) -> Vec<(usize, usize, usize)> {
     selection
         .filter_map(|s| {
             let path = labels(&s.entity)?;
             let &[study, nest, sheet] = path.as_slice() else {
                 return None;
             };
-            asset.studies[asset.study_index_by_name(study)?]
-                .nests
-                .iter()
-                .find(|n| n.label == nest)?
-                .sheets
-                .iter()
-                .find(|s| s.label == sheet)
+            let study = asset.study_index_by_name(study)?;
+            let nests = &asset.studies[study].nests;
+            let nest = nests.iter().position(|n| n.label == nest)?;
+            let sheet = nests[nest].sheets.iter().position(|s| s.label == sheet)?;
+            Some((study, nest, sheet))
         })
         .collect()
 }
 
-/// The commands of a node's right-click menu, top first.
-pub(crate) fn menu(kind: &NodeKind) -> &'static [&'static str] {
-    match kind {
+/// The selected result sheets that are in the asset, in selection order.
+pub(super) fn selected_sheets<'a, 'b>(
+    asset: &'b NestingAsset,
+    selection: impl Iterator<Item = &'a Selection>,
+) -> Vec<&'b ResultSheet> {
+    selected_sheet_places(asset, selection)
+        .into_iter()
+        .map(|(study, nest, sheet)| &asset.studies[study].nests[nest].sheets[sheet])
+        .collect()
+}
+
+/// The commands of a node's right-click menu, top first. A sheet shows the bodies of its
+/// manufacturing model; one without a model offers to create it.
+pub(crate) fn menu(node: &Node) -> &'static [&'static str] {
+    match &node.kind {
         NodeKind::NestStudy(_) | NodeKind::Nest(..) => &[super::nesting::GENERATE],
+        NodeKind::NestSheet(..) if node.children.is_empty() => {
+            &[super::sheet_models::CREATE, super::nesting::EXPORT]
+        }
         NodeKind::NestSheet(..) => &[super::nesting::EXPORT],
         _ => &[],
     }
@@ -101,6 +120,7 @@ pub(crate) fn menu(kind: &NodeKind) -> &'static [&'static str] {
 pub(crate) fn build(
     design: &Design,
     cam: &CamDocument,
+    model: &InMemoryModel,
     document_name: &str,
     units: &str,
     named_views: &[String],
@@ -149,7 +169,8 @@ pub(crate) fn build(
     add_occurrences(design, &document_key, &mut document.children);
     models.children.push(document);
     root.children.push(models);
-    root.children.push(manufacturing_models(&key, &cam.nesting));
+    root.children
+        .push(manufacturing_models(&key, &cam.nesting, model));
     let mut setups = Node::new(&key, "setups", "Setups".into(), NodeKind::Setups, None);
     for id in cam.setups() {
         add_object(cam, id, &mut setups);
@@ -159,8 +180,9 @@ pub(crate) fn build(
 }
 
 /// The manufacturing models folder: each nest study with its nests, calculated or not, and
-/// the sheets each nest gave. New studies and nests start open.
-fn manufacturing_models(parent: &str, asset: &NestingAsset) -> Node {
+/// the sheets each nest gave with the bodies of their manufacturing models; then the models
+/// of sheets that are gone. New studies and nests start open.
+fn manufacturing_models(parent: &str, asset: &NestingAsset, model: &InMemoryModel) -> Node {
     let mut folder = Node::new(
         parent,
         "mfg",
@@ -188,19 +210,50 @@ fn manufacturing_models(parent: &str, asset: &NestingAsset) -> Node {
             );
             nest.starts_open = true;
             for sheet in &n.sheets {
-                nest.children.push(Node::new(
+                let mut node = Node::new(
                     &nest.key,
                     &format!("sheet{}", sheet.label),
                     sheet.label.clone(),
                     NodeKind::NestSheet(s.label.clone(), n.label.clone(), sheet.label.clone()),
                     None,
-                ));
+                );
+                if let Some(id) = &sheet.working_model {
+                    add_model_bodies(model, id, &mut node);
+                }
+                nest.children.push(node);
             }
             study.children.push(nest);
         }
         folder.children.push(study);
     }
+    for m in asset.sheet_models.iter().filter(|m| m.obsolete) {
+        let mut node = Node::new(
+            &folder.key,
+            &format!("model{}", m.id),
+            m.name.clone(),
+            NodeKind::SheetModel(m.id.clone()),
+            None,
+        );
+        add_model_bodies(model, &m.id, &mut node);
+        folder.children.push(node);
+    }
     folder
+}
+
+/// Adds the bodies of a sheet's manufacturing model.
+fn add_model_bodies(model: &InMemoryModel, id: &str, parent: &mut Node) {
+    let Some(geometry) = model.sheet_model_geometry(id) else {
+        return;
+    };
+    for (i, (name, _)) in geometry.bodies.iter().enumerate() {
+        parent.children.push(Node::new(
+            &parent.key,
+            &format!("body{i}"),
+            name.clone(),
+            NodeKind::SheetModelBody(id.to_owned(), i),
+            None,
+        ));
+    }
 }
 
 fn add_object(cam: &CamDocument, id: ObjectId, parent: &mut Node) {
@@ -312,11 +365,8 @@ mod tests {
         view.toggle(study);
         view.meet(&tree);
         assert!(!view.is_expanded(study));
-        assert_eq!(
-            menu(&tree.children[4].children[0].kind),
-            [nesting::GENERATE]
-        );
-        assert!(menu(&NodeKind::Setups).is_empty());
+        assert_eq!(menu(&tree.children[4].children[0]), [nesting::GENERATE]);
+        assert!(menu(&tree.children[5]).is_empty());
     }
 
     #[test]
@@ -390,8 +440,14 @@ mod tests {
                 .collect()
         };
         assert_eq!(
-            menu(&NodeKind::NestSheet("S".into(), "N".into(), "P".into())),
-            [nesting::EXPORT]
+            menu(&Node::new(
+                "",
+                "",
+                "P".into(),
+                NodeKind::NestSheet("S".into(), "N".into(), "P".into()),
+                None
+            )),
+            [super::super::sheet_models::CREATE, nesting::EXPORT]
         );
         // one sheet: a file, offered under the sheet's name, in the document's units
         select(doc, &sheets[0]);
@@ -480,5 +536,88 @@ mod tests {
             text.contains("$EXTMAX\n10\n610.0000\n20\n1210.0000\n"),
             "{text}"
         );
+    }
+
+    /// Finds a node of the browser by its label.
+    fn node(doc: &mut OpenDocument, label: &str) -> Node {
+        let tree = tree(doc);
+        let found = tree.walk().into_iter().find(|(_, n)| n.label == label);
+        found.map(|(_, n)| n.clone()).expect(label)
+    }
+
+    #[test]
+    fn a_study_gives_its_sheets_manufacturing_models_that_setups_machine() {
+        use super::super::sheet_models;
+        use cw_cam::model::DesignModel;
+        let mut docs = two_material_study();
+        let doc = docs.active_mut().unwrap();
+        let props = &mut doc.manufacturing().unwrap().0.nesting.studies[0].props;
+        props.insert("isAutoCreateModel".into(), 1.);
+        props.insert("isIncludeStock".into(), 1.);
+        select(doc, "Nesting Study.1");
+        nesting::generate_selected(doc).unwrap();
+        // the sheet holds the bodies of its model, the stock first
+        let (cam, _) = doc.manufacturing().unwrap();
+        let record = &cam.nesting.studies[0].nests[1].sheets[0];
+        let (label, id) = (record.label.clone(), record.working_model.clone().unwrap());
+        let sheet = node(doc, &label);
+        assert_eq!(sheet.children.len(), 2);
+        assert!(sheet.children[0].label.starts_with("Stock "));
+        assert_eq!(menu(&sheet), [nesting::EXPORT]);
+        // the canvas shows the design until the sheet is clicked
+        assert!(sheet_models::meshes(doc).is_none());
+        assert!(!sheet_models::is_shown(None, &sheet.children[1].kind));
+        sheet_models::show(doc, &sheet.kind);
+        let meshes = sheet_models::meshes(doc).unwrap();
+        assert_eq!(meshes.faces.len(), 12);
+        assert!(std::rc::Rc::ptr_eq(
+            &meshes,
+            &sheet_models::meshes(doc).unwrap()
+        ));
+        assert!(sheet_models::is_shown(Some(&id), &sheet.children[1].kind));
+        // a setup made now machines the part, not the stock
+        doc.selection.clear();
+        let mut setup = Dialog::start(doc, super::super::SETUP).unwrap();
+        setup.name = "Cut".into();
+        setup.run(doc).unwrap();
+        let (cam, model) = doc.manufacturing().unwrap();
+        let models = cam.object(cam.setups()[0]).unwrap().models.clone();
+        assert_eq!(models, model.sheet_model_bodies(&id)[1..]);
+        let e = model.bounding_box(&models[0]).unwrap();
+        assert!(e.min.z.abs() < 1e-9 && (e.max.z - 0.6).abs() < 1e-9);
+        // a new result keeps the machined model beside the study, as obsolete
+        select(doc, "Nesting Study.1");
+        nesting::generate_selected(doc).unwrap();
+        assert_eq!(sheet_models::shown(doc), Some(id.clone()));
+        let folder = tree(doc).children[4].clone();
+        assert_eq!(folder.children.len(), 2);
+        assert_eq!(folder.children[1].kind, NodeKind::SheetModel(id));
+        // clicking the design shows it again
+        let document = tree(doc).children[3].children[0].kind.clone();
+        sheet_models::show(doc, &document);
+        assert!(sheet_models::meshes(doc).is_none());
+    }
+
+    #[test]
+    fn a_model_is_created_by_command_for_a_sheet_without_one() {
+        use super::super::sheet_models;
+        let mut docs = two_material_study();
+        let doc = docs.active_mut().unwrap();
+        assert!(sheet_models::create_selected(doc).is_err());
+        select(doc, "Nest.1");
+        nesting::generate_selected(doc).unwrap();
+        doc.selection.clear();
+        let nests = &doc.manufacturing().unwrap().0.nesting.studies[0].nests;
+        let label = nests[0].sheets[0].label.clone();
+        let sheet = node(doc, &label);
+        assert_eq!(menu(&sheet), [sheet_models::CREATE, nesting::EXPORT]);
+        assert_eq!(
+            crate::labels::menu_label(sheet_models::CREATE),
+            "Create Manufacturing Model"
+        );
+        select(doc, &label);
+        assert_eq!(sheet_models::create_selected(doc).unwrap(), label);
+        assert_eq!(node(doc, &label).children.len(), 1);
+        assert!(sheet_models::create_selected(doc).is_err());
     }
 }
