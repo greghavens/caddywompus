@@ -629,8 +629,9 @@ impl NestingAsset {
     /// calculated, for each of those materials. A study made from the Create Nest Study
     /// command (`from_command`) takes the values remembered for the application and manages
     /// its nests automatically; one made by a script takes the defaults. After `edit`, a study
-    /// that manages its nests keeps one nest for each material of the shapes it nests. The
-    /// asset is prepared first; `None` when it cannot be.
+    /// that manages its nests keeps one nest for each material of the shapes it nests; then,
+    /// for the command, each nest takes its material's packagings in the study's order and a
+    /// nest left with none is removed. The asset is prepared first; `None` when it cannot be.
     pub fn create_study_with(
         &mut self,
         from_command: bool,
@@ -701,6 +702,19 @@ impl NestingAsset {
                     .nests
                     .retain(|n| nested.contains(&n.material_id.as_str()));
                 a.add_missing_nests(&mut study).ok()?;
+            }
+            if from_command {
+                // the command's packaging edits are each nest's list, in the study's order;
+                // a nest left with none is removed
+                for nest in &mut study.nests {
+                    nest.packagings = study
+                        .packagings
+                        .iter()
+                        .filter(|p| p.material_id == nest.material_id)
+                        .cloned()
+                        .collect();
+                }
+                study.nests.retain(|n| !n.packagings.is_empty());
             }
             a.studies.push(study);
             let index = a.studies.len() - 1;
@@ -1036,6 +1050,14 @@ mod tests {
                 quantity: 1,
             });
         }
+        for (id, t) in [("m", 1.0), ("n", 2.0)] {
+            a.add_material(NestMaterial {
+                id: id.into(),
+                material_type: id.into(),
+                thickness: t,
+                nesting: None,
+            });
+        }
         assert_eq!(a.create_study(), Some(0));
         let nests = |a: &NestingAsset, i: usize| {
             a.studies[i]
@@ -1071,13 +1093,34 @@ mod tests {
         assert_eq!(nests(&a, 1), pairs(&[("Nest.3", "m")]));
         assert_eq!(a.create_study(), Some(2));
         assert_eq!(nests(&a, 2), pairs(&[("Nest.5", "m"), ("Nest.6", "n")]));
+        // the command's packaging order and removals become the nests' lists; a nest left
+        // without packaging is removed
+        let mut second = a.packagings[0].clone();
+        second.name = "Packaging.3".into();
+        a.packagings.push(second);
+        let made = a.create_study_with(true, |s| {
+            assert_eq!(s.nests[0].packagings.len(), 2);
+            s.packagings.retain(|p| p.material_id != "n");
+            s.packagings.swap(0, 1);
+        });
+        let s = &a.studies[made.unwrap()];
+        assert_eq!(s.nests.len(), 1);
+        assert_eq!(
+            s.nests[0]
+                .packagings
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Packaging.3", "Packaging.1"]
+        );
+        a.studies.pop();
         // a study that does not manage its nests keeps them all
         let made = a.create_study_with(true, |s| {
             s.props.insert("isAutoManageNests".into(), 0.0);
             s.ignored_shapes.push("b".into());
         });
         assert_eq!(made, Some(3));
-        assert_eq!(nests(&a, 3), pairs(&[("Nest.7", "m"), ("Nest.8", "n")]));
+        assert_eq!(nests(&a, 3), pairs(&[("Nest.9", "m"), ("Nest.10", "n")]));
     }
 
     #[test]
