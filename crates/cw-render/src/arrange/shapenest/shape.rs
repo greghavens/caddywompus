@@ -155,6 +155,11 @@ impl ShapeSegment {
     }
 }
 
+/// The contour turned the other way.
+pub(crate) fn reversed(contour: &[ShapeSegment]) -> Vec<ShapeSegment> {
+    contour.iter().rev().map(ShapeSegment::reversed).collect()
+}
+
 fn measure(contour: &[ShapeSegment]) -> Measure {
     let mut m = Measure::new();
     for s in contour {
@@ -233,11 +238,7 @@ pub(crate) fn arranged(contours: &[Vec<ShapeSegment>]) -> Vec<Vec<Vec<ShapeSegme
         if (areas[k] < 0.0) == clockwise {
             contours[k].clone()
         } else {
-            contours[k]
-                .iter()
-                .rev()
-                .map(ShapeSegment::reversed)
-                .collect()
+            reversed(contours[k])
         }
     };
     let outer: Vec<usize> = (0..contours.len())
