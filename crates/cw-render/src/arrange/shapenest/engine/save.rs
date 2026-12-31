@@ -1259,6 +1259,82 @@ impl Engine {
         self.release(mark);
         p
     }
+
+    /// Saves store `*b`'s groups as part `name` (`len1` characters) for each quarter turn
+    /// allowed by `*mask` (bits 0 to 3; bits 4 to 7, when any is set, for the mirrored
+    /// pass), starting from turn `*turn` and stepping 90 degrees: each turn gets an entry
+    /// in the part's turn list under `sub` (`len2` characters) and side `*side`, keyed by
+    /// the turn less `*base_turn` (720 degrees on when the mirror state differs), and a
+    /// new entry records the turn, the offset of (`*x`, `*y`) from (`*x0`, `*y0`) and the
+    /// group's place in the part save stream.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn save_part_turns(
+        &mut self,
+        name: Ptr,
+        turn: Ptr,
+        mirror: Ptr,
+        x0: Ptr,
+        y0: Ptr,
+        sub: Ptr,
+        base_turn: Ptr,
+        base_mirror: Ptr,
+        side: Ptr,
+        x: Ptr,
+        y: Ptr,
+        mask: Ptr,
+        b: Ptr,
+        len1: i32,
+        len2: i32,
+    ) {
+        let mark = self.mark();
+        let slot = self.int(0);
+        let v = self.part_name_slot(name, len1);
+        self.set_i(slot, v);
+        let group = self.int(0);
+        let ang = self.real(self.f(turn));
+        let d = self.alloc(4);
+        let k = self.alloc(4);
+        for pass in 1..=2 {
+            let second = pass == 2;
+            if self.i(mask) <= 15 && second {
+                break;
+            }
+            for bit in 0..4 {
+                if self.i(mask) >> bit & 1 != 0 {
+                    let g = self.i(group) + 1;
+                    self.set_i(group, g);
+                    let v = self.f(ang) - self.f(base_turn);
+                    self.set_f(d, v);
+                    self.wrap_angle(ang);
+                    self.wrap_angle(d);
+                    if (self.i(mirror) != self.i(base_mirror)) != second {
+                        let v = 720.0 + self.f(d);
+                        self.set_f(d, v);
+                    }
+                    let v = self.part_turn_slot(sub, side, d, slot, len2);
+                    self.set_i(k, v);
+                    let kv = v as Ptr;
+                    if self.i(PART_SAVES + 0x674 + 4 * kv) <= 0 {
+                        let mut t = self.f(ang);
+                        if self.i(mirror) != i32::from(second) {
+                            t += 720.0;
+                        }
+                        self.set_f(PART_SAVES + 0x44c + 4 * kv, t);
+                        let v = self.f(x) - self.f(x0);
+                        self.set_f(PART_SAVES + 0x504 + 4 * kv, v);
+                        let v = self.f(y) - self.f(y0);
+                        self.set_f(PART_SAVES + 0x5bc + 4 * kv, v);
+                        self.set_i(PART_SAVES + 0x818, 1);
+                        let (w, page) = store_window(self.i(b));
+                        self.save_part_group(b, group, k, w, w + 0x4000, w + 0x8000, page);
+                    }
+                }
+                let v = 90.0 + self.f(ang);
+                self.set_f(ang, v);
+            }
+        }
+        self.release(mark);
+    }
 }
 
 /// Compares the `la` characters at `a` with the `lb` at `b` as blank-padded text: the
