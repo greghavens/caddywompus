@@ -169,13 +169,17 @@ impl Curve {
         (d[p][0] / d[p][2], d[p][1] / d[p][2])
     }
 
-    /// The sample parameters, in order.
+    /// The sample parameters, in order, at most 512 of them.
     pub fn sample_parameters(&self) -> Vec<f64> {
+        self.parameters(true)
+    }
+
+    fn parameters(&self, capped: bool) -> Vec<f64> {
         let (t0, t1) = self.interval();
         let mut out = vec![t0];
         self.halve(t0, self.point(t0), t1, self.point(t1), &mut out);
         out.push(t1);
-        if out.len() > MOST_SAMPLES {
+        if capped && out.len() > MOST_SAMPLES {
             let step = (t1 - t0) / (MOST_SAMPLES - 1) as f64;
             out = (0..MOST_SAMPLES).map(|i| t0 + step * i as f64).collect();
             out[MOST_SAMPLES - 1] = t1;
@@ -204,9 +208,19 @@ impl Curve {
         self.halve(tm, pm, t1, p1, out);
     }
 
-    /// The samples in whole internal units.
+    /// The samples in whole internal units, at most 512 of them: what the board writer
+    /// and the board shape take.
     pub fn samples(&self) -> Vec<(i32, i32)> {
-        self.sample_parameters()
+        self.units(true)
+    }
+
+    /// Every sample in whole internal units: what the drawing takes.
+    pub fn drawn_samples(&self) -> Vec<(i32, i32)> {
+        self.units(false)
+    }
+
+    fn units(&self, capped: bool) -> Vec<(i32, i32)> {
+        self.parameters(capped)
             .into_iter()
             .map(|t| {
                 let (x, y) = self.point(t);
@@ -547,11 +561,35 @@ mod tests {
         knots.extend((0..n - 1).map(|i| i as f64 * end / (n - 1) as f64));
         knots.extend([end, end]);
         let c = Curve::new(1, knots, points, vec![]).unwrap();
+        assert!(c.parameters(false).len() > 1000);
+        assert!(c.drawn_samples().len() > 1000);
+        assert_eq!(c.samples().len(), 512);
         let s = c.sample_parameters();
         assert_eq!(s.len(), 512);
         assert_eq!(s[0], 0.0);
         assert_eq!(s[511], end);
         assert!((s[1] - end / 511.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_spline_is_drawn_as_a_path_through_all_its_samples() {
+        let f = super::super::EagleFile::parse(
+            r#"<eagle version="9.7.0"><drawing><board><plain>
+<spline width="0.5" layer="21"><vertex x="80" y="1"/><vertex x="81" y="2"/><vertex x="82" y="1"/><vertex x="83" y="2"/></spline>
+</plain></board></drawing></eagle>"#,
+        )
+        .unwrap();
+        let b = f.board().unwrap();
+        let plot = super::super::plot::flatten(b, b, b);
+        let [(20, super::super::plot::Shape::Path(v, w, false))] = &plot[..] else {
+            panic!("{plot:?}")
+        };
+        assert_eq!(*w, 0.5);
+        assert_eq!(v.len(), 13);
+        assert_eq!(
+            (v[0], v[1], v[12]),
+            ((80., 1.), (80.1875, 1.165040625), (83., 2.))
+        );
     }
 
     #[test]
