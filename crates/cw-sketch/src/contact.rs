@@ -17,8 +17,8 @@ use crate::dimensions::point_line_distance;
 use crate::edit_plan::EditPlan;
 use crate::entity::{CurveGeometry, CurveKind, EntityId, SketchEntity, SketchLine};
 use crate::error::SketchError;
-use crate::sketch::{Sketch, reflect_curve, transform_curve};
-use crate::solve::{centre_of, radius_of};
+use crate::sketch::{Sketch, reflect_curve, scale_about_point, transform_curve};
+use crate::solve::{centre_of, features, radius_of};
 
 /// The tolerance a solved tangency or symmetry must meet (cm; the sine of an angle).
 const CONTACT_TOL: f64 = 1e-7;
@@ -453,6 +453,213 @@ impl Sketch {
         self.plan_reshape(plan, id, moved)
     }
 
+    /// Drags the entity `id` with the pointer going from `from` to `to`: a point or line goes
+    /// with it, a circle's or arc's rim sets the radius, and what is tied to them follows.
+    /// Fixed geometry, dimensions and constraints hold; false when they let nothing move.
+    ///
+    /// # Errors
+    /// Code 3 for an id that names no point or curve of the sketch, or a position that is
+    /// not finite.
+    pub fn drag(&mut self, id: EntityId, from: Point3, to: Point3) -> Result<bool, SketchError> {
+        let entity = self
+            .entity_by_id(id)
+            .ok_or(SketchError::InvalidArgument("sketchEntity"))?
+            .clone();
+        let shift = to - from;
+        if !shift.length().is_finite() {
+            return Err(SketchError::EditInput("degenerate_transform"));
+        }
+        if entity.is_fixed() || shift.length() <= 0.0 {
+            return Ok(false);
+        }
+        let (held, contacts) = (self.clone(), self.contacts());
+        let moved = self.drag_free(id, &entity, from, to)?;
+        // Curves that touched or mirrored each other go on doing so, or nothing moves.
+        let kept = moved && self.keep_contacts(&contacts, id);
+        // Curves pushed back to where they were have not moved.
+        let changed = kept
+            && self
+                .positions()
+                .iter()
+                .zip(held.positions())
+                .any(|(p, q)| p.distance_to(q) > 1e-9);
+        if !changed {
+            *self = held;
+        }
+        Ok(changed)
+    }
+
+    /// The tangent, smooth and symmetry constraints the geometry meets now.
+    pub(crate) fn contacts(&self) -> Vec<GeometricConstraint> {
+        let plan = EditPlan::default();
+        self.constraints
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c,
+                    GeometricConstraint::Tangent { .. }
+                        | GeometricConstraint::Smooth { .. }
+                        | GeometricConstraint::Symmetry { .. }
+                ) && self.contact_holds(&plan, c) == Some(true)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Meets again the constraints of `contacts` an edit of `held` broke, by moving their
+    /// other curves; false, with the sketch as the edit left it, when that is not possible.
+    pub(crate) fn keep_contacts(
+        &mut self,
+        contacts: &[GeometricConstraint],
+        held: EntityId,
+    ) -> bool {
+        let left = self.clone();
+        // Meeting one constraint may break another: a few rounds settle a chain of them.
+        for _ in 0..=contacts.len() {
+            let mut met = true;
+            for c in contacts {
+                let plan = EditPlan::default();
+                if self.contact_holds(&plan, c) != Some(false) {
+                    continue;
+                }
+                met = false;
+                let swapped = match c {
+                    GeometricConstraint::Tangent { first, second } => {
+                        GeometricConstraint::Tangent {
+                            first: *second,
+                            second: *first,
+                        }
+                    }
+                    GeometricConstraint::Smooth { first, second } => GeometricConstraint::Smooth {
+                        first: *second,
+                        second: *first,
+                    },
+                    GeometricConstraint::Symmetry {
+                        first,
+                        second,
+                        line,
+                    } => GeometricConstraint::Symmetry {
+                        first: *second,
+                        second: *first,
+                        line: *line,
+                    },
+                    other => other.clone(),
+                };
+                // The edited entity stays where the edit put it.
+                let moves_held = c.entities().get(1) == Some(&held);
+                let order = if moves_held {
+                    [&swapped, c]
+                } else {
+                    [c, &swapped]
+                };
+                let done = order.into_iter().any(|c| {
+                    let mut plan = EditPlan::default();
+                    let planned = self
+                        .plan_contact(&mut plan, c)
+                        .and_then(|()| self.reattach(&mut plan, None))
+                        .and_then(|()| self.verify_plan_without(&plan, None, None, &[], &[]));
+                    let ok = planned.is_ok() && self.contact_holds(&plan, c) != Some(false);
+                    if ok {
+                        self.commit_plan(plan);
+                    }
+                    ok
+                });
+                if !done {
+                    *self = left;
+                    return false;
+                }
+            }
+            if met {
+                return true;
+            }
+        }
+        *self = left;
+        false
+    }
+
+    /// The drag before the curves that touch are looked after.
+    fn drag_free(
+        &mut self,
+        id: EntityId,
+        entity: &SketchEntity,
+        from: Point3,
+        to: Point3,
+    ) -> Result<bool, SketchError> {
+        let shift = to - from;
+        if let SketchEntity::Curve(c) = entity
+            && let (Some(centre), Some(r)) = (centre_of(&c.curve), radius_of(&c.curve))
+        {
+            let wanted = r + to.distance_to(centre) - from.distance_to(centre);
+            return Ok(wanted > JOINT_TOL && self.resize_round(id, &c.curve, centre, wanted / r));
+        }
+        // What is not tied elsewhere stays where it is: only the lines at a dragged point
+        // stretch, and a dragged line keeps its direction and length. The solver spreads the
+        // change over everything, so it is asked when that is not enough.
+        let translated = |s: &mut Self| {
+            let before = s.clone();
+            let moved = s
+                .move_entities(
+                    &[crate::sketch::SketchEntityArg::Entity(id)],
+                    &Matrix4::from_translation(shift),
+                )
+                .is_ok()
+                && s.positions() != before.positions();
+            if !moved {
+                *s = before;
+            }
+            moved
+        };
+        if translated(self) {
+            return Ok(true);
+        }
+        let held = self.clone();
+        match self.drag_by_solver(id, shift) {
+            Some(Ok(moved)) => Ok(moved),
+            Some(Err(_)) => {
+                *self = held;
+                Ok(false)
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// The points, the curves' defining points and a point of each circle and arc, to tell
+    /// whether an edit moved any.
+    fn positions(&self) -> Vec<Point3> {
+        self.iter()
+            .flat_map(|e| match e {
+                SketchEntity::Point(p) => vec![p.point],
+                SketchEntity::Curve(c) => {
+                    let mut points = features(&c.curve);
+                    if let (Some(at), Some(r)) = (centre_of(&c.curve), radius_of(&c.curve)) {
+                        points.push(at + Vector3::X * r);
+                    }
+                    points
+                }
+                SketchEntity::Text(_) => Vec::new(),
+            })
+            .collect()
+    }
+
+    /// Scales a circle or arc about its centre when its dimensions and constraints allow.
+    fn resize_round(
+        &mut self,
+        id: EntityId,
+        curve: &CurveGeometry,
+        centre: Point3,
+        factor: f64,
+    ) -> bool {
+        let mut plan = EditPlan::default();
+        let planned = transform_curve(curve, &scale_about_point(centre, factor))
+            .and_then(|g| self.plan_reshape(&mut plan, id, g))
+            .and_then(|()| self.reattach(&mut plan, None))
+            .and_then(|()| self.verify_plan_without(&plan, None, None, &[], &[]));
+        if planned.is_ok() {
+            self.commit_plan(plan);
+        }
+        planned.is_ok()
+    }
+
     /// Keeps the points tied by a symmetry, a midpoint or an alignment with what the plan
     /// moves: the free point of each pair follows. True when a point moved.
     pub(crate) fn follow_pairs(&self, plan: &mut EditPlan) -> Result<bool, SketchError> {
@@ -773,5 +980,94 @@ mod tests {
             .unwrap();
         s.set_dimension_value(d.id(), 4.).unwrap();
         assert!(at(&s, m).distance_to(p(3., 0.5)) < 1e-9);
+    }
+
+    #[test]
+    fn a_drag_moves_what_is_free_and_holds_the_rest() {
+        // A rectangle with level and upright sides, one of them 3 long.
+        let mut s = sketch();
+        let c = [p(0., 0.), p(4., 0.), p(4., 2.), p(0., 2.)];
+        let sides: Vec<EntityId> = (0..4).map(|i| line(&mut s, c[i], c[(i + 1) % 4])).collect();
+        for i in 0..4 {
+            let (e, b) = (refs(&s, sides[i])[1], refs(&s, sides[(i + 1) % 4])[0]);
+            s.add_coincident(Some(e), Some(b)).unwrap();
+        }
+        for (i, side) in sides.iter().enumerate() {
+            if i % 2 == 0 {
+                s.add_horizontal(Some(*side)).unwrap();
+            } else {
+                s.add_vertical(Some(*side)).unwrap();
+            }
+        }
+        let corner = refs(&s, sides[1])[1];
+        assert!(s.drag(corner, p(4., 2.), p(5., 3.)).unwrap());
+        assert!(at(&s, corner).distance_to(p(5., 3.)) < 1e-6);
+        let CurveGeometry::Line(top) = curve(&s, sides[2]) else {
+            panic!("a line")
+        };
+        assert!((top.start().y - 3.).abs() < 1e-6 && (top.end().y - 3.).abs() < 1e-6);
+        // A driven width stays while the corner goes up.
+        let ends = refs(&s, sides[0]);
+        s.add_distance_dimension(
+            ends[0],
+            ends[1],
+            crate::DimensionOrientations::Aligned,
+            p(1., -1.),
+            true,
+        )
+        .unwrap();
+        s.set_is_fixed(ends[0], true).unwrap();
+        s.drag(corner, p(5., 3.), p(5., 4.)).unwrap();
+        assert!(at(&s, corner).distance_to(p(5., 4.)) < 1e-6);
+        assert!(!s.drag(ends[0], p(0., 0.), p(1., 1.)).unwrap());
+        assert!(at(&s, ends[0]).distance_to(p(0., 0.)) < 1e-12);
+    }
+
+    #[test]
+    fn touching_curves_stay_in_touch_after_drags_and_dimensions() {
+        let mut s = sketch();
+        let l = line(&mut s, p(0., 0.), p(10., 0.));
+        let c = circle(&mut s, p(4., 5.), 2.);
+        s.add_tangent(Some(l), Some(c)).unwrap();
+        let touch = |s: &Sketch| tangent(&curve(s, l), &curve(s, c)) == Some(true);
+        assert!(s.drag(l, p(5., 0.), p(5., 1.)).unwrap());
+        assert!(touch(&s));
+        assert!(centre_of(&curve(&s, c)).unwrap().distance_to(p(4., 3.)) < 1e-6);
+        // A larger circle moves off the line it touches.
+        let d = s.add_radial_dimension(c, p(9., 9.), true).unwrap();
+        s.set_dimension_value(d.id(), 3.).unwrap();
+        assert!(touch(&s));
+        // With the circle fixed the line cannot leave it.
+        s.set_is_fixed(c, true).unwrap();
+        assert!(!s.drag(l, p(5., 1.), p(5., 0.)).unwrap());
+        assert!(touch(&s));
+        // A mirrored circle follows its original.
+        let axis = line(&mut s, p(20., -5.), p(20., 5.));
+        let one = circle(&mut s, p(24., 0.), 1.);
+        let two = circle(&mut s, p(15., 1.), 2.);
+        s.add_symmetry(Some(one), Some(two), Some(axis)).unwrap();
+        assert!(s.drag(one, p(25., 0.), p(26., 0.)).unwrap());
+        assert!((radius_of(&curve(&s, two)).unwrap() - 2.).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_dragged_rim_sets_the_radius_and_a_free_line_goes_along() {
+        let mut s = sketch();
+        let c = circle(&mut s, p(1., 1.), 2.);
+        assert!(s.drag(c, p(3., 1.), p(4., 1.)).unwrap());
+        assert!((radius_of(&curve(&s, c)).unwrap() - 3.).abs() < 1e-12);
+        let centre = refs(&s, c)[0];
+        assert!(s.drag(centre, p(1., 1.), p(2., 5.)).unwrap());
+        assert!(centre_of(&curve(&s, c)).unwrap().distance_to(p(2., 5.)) < 1e-6);
+        s.add_radial_dimension(c, p(9., 9.), true).unwrap();
+        assert!(!s.drag(c, p(5., 5.), p(6., 5.)).unwrap());
+        let l = line(&mut s, p(0., 0.), p(4., 0.));
+        assert!(s.drag(l, p(2., 0.), p(3., 1.)).unwrap());
+        let CurveGeometry::Line(g) = curve(&s, l) else {
+            panic!("a line")
+        };
+        assert!(g.start().distance_to(p(1., 1.)) < 1e-9);
+        assert!(g.end().distance_to(p(5., 1.)) < 1e-9);
+        assert!(s.drag(9999, p(0., 0.), p(1., 0.)).is_err());
     }
 }
