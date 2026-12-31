@@ -2,6 +2,7 @@
 //! loops and coedges to the exchange form, with the geometry rebuilt as kernel curves
 //! and surfaces.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use cw_geom::blend::RollingBall;
@@ -202,7 +203,8 @@ impl<'a> Reader<'a> {
             rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             t: [0.0; 3],
             s: 1.0,
-            u: if u.is_finite() && u > 0.0 { u } else { 0.1 },
+            // A header without a usable unit leaves the coordinates as centimetres.
+            u: if u.is_finite() && u > 0.0 { u } else { 1.0 },
         };
         if transform >= 0 {
             let (_, mut c) = self.entity(transform, "transform")?;
@@ -211,6 +213,44 @@ impl<'a> Reader<'a> {
             p.s = c.real()?;
         }
         Ok(p)
+    }
+
+    /// Whether the body record at `p` holds wires: its own, or one of its shells'.
+    #[must_use]
+    pub fn has_wires(&self, p: i64) -> bool {
+        let shell_wires = |mut shell: i64| -> Result<bool> {
+            for _ in 0..self.d.records.len() {
+                if shell < 0 {
+                    break;
+                }
+                let (_, mut c) = self.entity(shell, "shell")?;
+                shell = c.ptr()?;
+                let (_subshell, _face) = (c.ptr()?, c.ptr()?);
+                if c.ptr()? >= 0 {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
+        let body_wires = || -> Result<bool> {
+            let (_, mut c) = self.entity(p, "body")?;
+            let mut lump = c.ptr()?;
+            if c.ptr()? >= 0 {
+                return Ok(true);
+            }
+            for _ in 0..self.d.records.len() {
+                if lump < 0 {
+                    break;
+                }
+                let (_, mut c) = self.entity(lump, "lump")?;
+                lump = c.ptr()?;
+                if shell_wires(c.ptr()?)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
+        body_wires().unwrap_or(false)
     }
 
     /// The exchange form of the body record at `p`.
@@ -228,6 +268,7 @@ impl<'a> Reader<'a> {
             x: XBody::default(),
             vertices: HashMap::new(),
             edges: HashMap::new(),
+            depth: Cell::new(0),
         };
         let mut guard = 0usize;
         while lump >= 0 {
@@ -314,6 +355,9 @@ struct Build<'r, 'a> {
     vertices: HashMap<i64, usize>,
     /// The exchange edge of an edge record and whether it runs the record's way.
     edges: HashMap<i64, (usize, bool)>,
+    /// How many surfaces the one being read supports: a blend's supports may be blends,
+    /// but data that refers to itself never ends.
+    depth: Cell<usize>,
 }
 
 impl<'a> Build<'_, 'a> {
@@ -647,6 +691,16 @@ impl<'a> Build<'_, 'a> {
     /// The kernel surface of a surface definition of kind `name` (a record name such as
     /// `cone-surface`), read from `c`.
     fn surface_body(&self, name: &str, c: &mut Cursor<'a>) -> Result<FaceSurface> {
+        if self.depth.get() >= 32 {
+            return Err(bad(format!("{name}: supports nest too deeply")));
+        }
+        self.depth.set(self.depth.get() + 1);
+        let read = self.surface_definition(name, c);
+        self.depth.set(self.depth.get() - 1);
+        read
+    }
+
+    fn surface_definition(&self, name: &str, c: &mut Cursor<'a>) -> Result<FaceSurface> {
         let geom = |e: cw_geom::GeomError| bad(format!("{name}: {e}"));
         let pl = self.place;
         match name {
@@ -1149,6 +1203,7 @@ mod tests {
             x: XBody::default(),
             vertices: HashMap::new(),
             edges: HashMap::new(),
+            depth: Cell::new(0),
         };
         b.surface(0).expect("surface").blend
     }
