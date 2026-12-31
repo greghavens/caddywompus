@@ -2,8 +2,8 @@
 
 use super::layout::{
     CONSTS, KIT_PART_CURSOR, KITS, NEST_OPTIONS, PAIR_TOGGLE, PAIR_TOGGLE_PLATE, PICK, PICKS,
-    PLATE_PAGE, PLATE_USE, PLATES, QTY_PAGE, QTY_PAGE_BASE, SAVE_NEXT, SHEET, STRING_ENDS,
-    STRING_POOL, UNIT_COUNTS, UNIT_ITEMS,
+    PLATE_PAGE, PLATE_USE, PLATES, QTY_PAGE, QTY_PAGE_BASE, SAVE_NEXT, SHEET, STRING_COUNT,
+    STRING_ENDS, STRING_ORDER, STRING_POOL, UNIT_COUNTS, UNIT_ITEMS,
 };
 use super::{Engine, Ptr};
 
@@ -400,7 +400,7 @@ impl Engine {
 
 impl Engine {
     /// Brings the kit page holding kit `*pos` in and returns the kit's slot on it.
-    fn kit_page(&mut self, pos: Ptr) -> Ptr {
+    pub(crate) fn kit_page(&mut self, pos: Ptr) -> Ptr {
         let mark = self.mark();
         let rec = self.alloc(4);
         let slot = self.alloc(4);
@@ -712,6 +712,114 @@ impl Engine {
             }
             c += 1;
         }
+        self.release(mark);
+    }
+
+    /// Compares the `len` characters at `a`, without trailing blanks, with the `*n` at `b`:
+    /// 0 when equal, `k` or `-k` when the `k`-th character is greater or less, `*n + 1`
+    /// when `a` is longer and the complement of `*n` when it is shorter.
+    pub(crate) fn compare_name(&self, a: Ptr, b: Ptr, n: Ptr, len: i32) -> i32 {
+        let la = self.trimmed_len(a, len);
+        let nb = self.i(n);
+        let m = la.min(nb);
+        let mut k = 1;
+        while k <= m {
+            let d = i32::from(self.m.b(a + k as Ptr - 1)) - i32::from(self.m.b(b + k as Ptr - 1));
+            if 0 < d {
+                return k;
+            }
+            if d < 0 {
+                return -k;
+            }
+            k += 1;
+        }
+        if nb < la {
+            nb.wrapping_add(1)
+        } else if la < nb {
+            !nb
+        } else {
+            0
+        }
+    }
+
+    /// Looks the `len` characters at `s` up among the pool's sorted strings: the sorted
+    /// position when found, otherwise minus the position it would take.
+    fn find_string(&mut self, s: Ptr, len: i32) -> i32 {
+        let mark = self.mark();
+        let n = self.alloc(4);
+        let mut hi = self.i(STRING_COUNT);
+        let mut lo = 1;
+        let mut found = None;
+        while lo <= hi {
+            let mid = (hi + lo) / 2;
+            let idx = self.i(STRING_ORDER + 4 * (mid as Ptr - 1)) as Ptr;
+            let start = self.i(STRING_ENDS + 4 * (idx - 1));
+            let v = self.i(STRING_ENDS + 4 * idx) - start;
+            self.set_i(n, v);
+            let c = self.compare_name(s, STRING_POOL + 1 + start as Ptr, n, len);
+            if c == 0 {
+                found = Some(mid);
+                break;
+            }
+            if c < 0 {
+                hi = mid - 1;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        self.release(mark);
+        found.unwrap_or(-lo)
+    }
+
+    /// The pool's number for the `len` characters at `s` (without trailing blanks), adding
+    /// them to the pool, in sorted place, when they are not there yet.
+    pub(crate) fn add_string(&mut self, s: Ptr, len: i32) -> i32 {
+        let r = self.find_string(s, len);
+        let at = if r < 0 {
+            let p = -r;
+            let l = self.trimmed_len(s, len);
+            if 0 < l {
+                let used = self.i(STRING_COUNT + 4);
+                for j in used + 1..=used + l {
+                    let c = self.m.b(s + (j - used - 1) as Ptr);
+                    self.m.set_b(STRING_POOL + j as Ptr, c);
+                }
+                self.set_i(STRING_COUNT + 4, used + l);
+            }
+            let count = self.i(STRING_COUNT);
+            let new = count + 1;
+            self.set_i(STRING_COUNT, new);
+            let used = self.i(STRING_COUNT + 4);
+            self.set_i(STRING_ENDS + 4 * new as Ptr, used);
+            if p < new {
+                let mut i = count;
+                loop {
+                    let v = self.i(STRING_ORDER + 4 * (i as Ptr - 1));
+                    self.set_i(STRING_ORDER + 4 * i as Ptr, v);
+                    i -= 1;
+                    if i == p - 1 {
+                        break;
+                    }
+                }
+            }
+            self.set_i(STRING_ORDER + 4 * (p as Ptr - 1), new);
+            p
+        } else {
+            r
+        };
+        self.i(STRING_ORDER + 4 * (at as Ptr - 1))
+    }
+
+    /// Replaces string number `*idx` with a copy whose first character has its top bit
+    /// set (characters above 127 become 255), the mark of a mirrored part's name.
+    pub(crate) fn mark_name(&mut self, idx: Ptr) {
+        let mark = self.mark();
+        let buf = self.alloc(256);
+        self.pool_string(idx, buf, 256);
+        let c = self.m.b(buf).min(0x7f);
+        self.m.set_b(buf, c + 0x80);
+        let v = self.add_string(buf, 256);
+        self.set_i(idx, v);
         self.release(mark);
     }
 }
