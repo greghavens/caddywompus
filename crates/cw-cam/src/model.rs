@@ -11,6 +11,7 @@
 use crate::{additive::support::Mesh, machine::solver::Rigid};
 use std::collections::BTreeMap;
 mod design;
+pub(crate) use design::sheet_model_of;
 
 use cw_math::{BoundingBox3, Point3, Vector3};
 
@@ -142,6 +143,7 @@ pub struct InMemoryModel {
     solid_instances: BTreeMap<usize, Vec<EntityRef>>,
     revision: u64,
     meshes: BTreeMap<EntityRef, (Mesh, Rigid)>,
+    sheet_models: BTreeMap<String, std::sync::Arc<crate::nesting::sheet_model::ModelGeometry>>,
 }
 
 impl InMemoryModel {
