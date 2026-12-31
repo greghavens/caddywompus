@@ -29,6 +29,7 @@ pub mod exchange;
 pub mod grid_dialogs;
 pub mod ground_dialog;
 pub mod icons;
+mod in_canvas;
 pub mod ids;
 pub mod inputs;
 mod inspect;
