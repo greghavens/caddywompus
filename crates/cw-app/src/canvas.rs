@@ -1031,7 +1031,9 @@ impl Shell {
                 break;
             };
             std::mem::swap(&mut d.camera, &mut split.cameras[i]);
+            self.pane_active = false;
             let clicked = self.viewport(ui, *r, i);
+            self.pane_active = true;
             if let Some(d) = self.app.documents.active_mut() {
                 std::mem::swap(&mut d.camera, &mut split.cameras[i]);
                 if clicked {
@@ -1240,6 +1242,11 @@ impl Shell {
                 }
             }
         }
+        // A locked view stays where it was.
+        self.hold_view();
+        let Some(doc) = self.app.documents.active_mut() else {
+            return pressed;
+        };
         // The scene.
         let sheet_model = crate::manufacturing::sheet_models::geometry(doc);
         let camera = doc.camera;
@@ -1691,12 +1698,12 @@ impl Shell {
                 sketch_preview_color,
             );
         }
-        if let Some(request) = self.capture_request.take()
+        if self.pane_active
+            && let Some(request) = self.capture_request.take()
             && let Some(doc) = self.app.documents.active()
         {
-            use cw_ai_automation::screenshot::GraphicsView;
             let count = (meshes.faces.iter().map(|face| face.body + 1).max()).unwrap_or(0);
-            let mut capture = crate::mcp_view::Capture {
+            let capture = crate::mcp_view::Capture {
                 meshes: meshes.clone(),
                 scene: doc.scene,
                 original: camera,
@@ -1711,12 +1718,7 @@ impl Shell {
                 dimming,
                 colors: (0..count).map(&color).collect(),
             };
-            let (w, h) = request.size();
-            let image = capture.capture(w, h, request.smooth, request.transparent());
-            self.status = match request.write(&image) {
-                Ok(()) => "The image was saved".to_owned(),
-                Err(e) => e,
-            };
+            self.write_capture(request, &capture);
         }
         if let Some(services) = &self.services
             && let Ok(mut server) = services.mcp.try_borrow_mut()
