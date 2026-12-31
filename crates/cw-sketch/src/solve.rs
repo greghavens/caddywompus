@@ -333,6 +333,15 @@ impl Sketch {
         }
     }
 
+    /// Whether the geometry meets a constraint as it is.
+    #[cfg(test)]
+    pub(crate) fn holds_now(&self, c: &GeometricConstraint) -> bool {
+        let plan = EditPlan::default();
+        self.constraint_holds(&plan, c)
+            .or_else(|| self.contact_holds(&plan, c))
+            == Some(true)
+    }
+
     /// Where a point coincident with the entity `id` belongs, given its position `p`: the
     /// point itself for a sketch point, the nearest point of a line's infinite extension,
     /// or the nearest point of a circle or arc's full circle. `None` for kinds the crate
@@ -427,8 +436,17 @@ impl Sketch {
                 self.plan_reshape(plan, *second, CurveGeometry::Line(line_along(&b, dir)))
             }
             GeometricConstraint::Perpendicular { first, second } => {
-                let a = self.planned_line(plan, *first).ok_or(conflict())?;
                 let b = self.planned_curve(plan, *second).ok_or(conflict())?;
+                let Some(a) = self.planned_line(plan, *first) else {
+                    // The line moves across onto the centre of the round curve.
+                    let round = self.planned_curve(plan, *first).ok_or(conflict())?;
+                    let centre = centre_of(&round.curve).ok_or(conflict())?;
+                    let l = self.planned_line(plan, *second).ok_or(conflict())?;
+                    let d = l.direction().normalized();
+                    let foot = l.start() + d * (centre - l.start()).dot(d);
+                    let shift = Matrix4::from_translation(centre - foot);
+                    return self.plan_curve_transform(plan, *second, &shift);
+                };
                 match &b.curve {
                     CurveGeometry::Line(l) => {
                         // The nearest perpendicular in space is the projection
@@ -541,7 +559,13 @@ impl Sketch {
                 }
             }
             GeometricConstraint::Coincident { first, second } => {
-                let p = self.planned_point(plan, *first).ok_or(conflict())?;
+                let Some(p) = self.planned_point(plan, *first) else {
+                    // The point moves onto the curve, with the curves that use it.
+                    let c = self.planned_curve(plan, *first).ok_or(conflict())?;
+                    let p = self.planned_point(plan, *second).ok_or(conflict())?;
+                    let on = nearest_on_carrier(&c.curve, p).ok_or(conflict())?;
+                    return self.plan_point(plan, *second, on);
+                };
                 match plan.current(self, *second).cloned() {
                     Some(SketchEntity::Point(q)) => {
                         // The second point travels with the curves that use it, each
@@ -581,6 +605,13 @@ impl Sketch {
                 }
             }
             GeometricConstraint::MidPoint { line, point } => {
+                if let Some(p) = self.planned_point(plan, *line) {
+                    // The curve moves with its middle to the point.
+                    let curve = self.planned_curve(plan, *point).ok_or(conflict())?;
+                    let middle = middle_of(&curve.curve).ok_or(conflict())?;
+                    let shift = Matrix4::from_translation(p - middle);
+                    return self.plan_curve_transform(plan, *point, &shift);
+                }
                 // The point moves to the line's middle.
                 let curve = self.planned_curve(plan, *line).ok_or(conflict())?;
                 let middle = middle_of(&curve.curve).ok_or(conflict())?;
@@ -774,7 +805,7 @@ impl Sketch {
         // new constraint, or the other entity moves; when neither will do it is refused.
         let contacts = self.contacts();
         let (mut refused, mut recorded) = (None, None);
-        for moves in std::iter::once(c.clone()).chain(crate::contact::swapped(&c)) {
+        for moves in std::iter::once(c.clone()).chain(c.exchanged()) {
             let plan = match solve(&moves) {
                 Ok(plan) => plan,
                 Err(e) => {
