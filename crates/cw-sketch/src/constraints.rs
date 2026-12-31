@@ -85,6 +85,10 @@ pub enum GeometricConstraint {
     /// A vertical constraint on a line (§11.2, `addVertical`): the line runs along the
     /// sketch Y axis.
     Vertical { line: EntityId },
+    /// Two points level with each other (§11.2, `addHorizontalPoints`): the same Y.
+    HorizontalPoints { first: EntityId, second: EntityId },
+    /// Two points above each other (§11.2, `addVerticalPoints`): the same X.
+    VerticalPoints { first: EntityId, second: EntityId },
 }
 
 impl GeometricConstraint {
@@ -105,6 +109,8 @@ impl GeometricConstraint {
             | Self::Smooth { first, second }
             | Self::Parallel { first, second }
             | Self::Perpendicular { first, second }
+            | Self::HorizontalPoints { first, second }
+            | Self::VerticalPoints { first, second }
             | Self::Equal { first, second } => vec![*first, *second],
             Self::CoincidentToSurface { point } => vec![*point],
             Self::Horizontal { line } | Self::Vertical { line } => vec![*line],
@@ -168,6 +174,14 @@ impl GeometricConstraint {
             Self::CoincidentToSurface { point } => Self::CoincidentToSurface { point: f(*point) },
             Self::Horizontal { line } => Self::Horizontal { line: f(*line) },
             Self::Vertical { line } => Self::Vertical { line: f(*line) },
+            Self::HorizontalPoints { first, second } => Self::HorizontalPoints {
+                first: f(*first),
+                second: f(*second),
+            },
+            Self::VerticalPoints { first, second } => Self::VerticalPoints {
+                first: f(*first),
+                second: f(*second),
+            },
             Self::Polygon { vertices, center } => Self::Polygon {
                 vertices: vertices.iter().map(|&v| f(v)).collect(),
                 center: f(*center),
