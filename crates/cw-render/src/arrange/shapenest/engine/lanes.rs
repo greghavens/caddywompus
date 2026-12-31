@@ -16,7 +16,8 @@
 //!   pages (`+0xa170`) and the points added (`+0xa180`);
 //! - by lane (`u8`, `+0xa190`): whether the next corner is to be taken as it is.
 
-use super::layout::{REGION_STORES, UNIT_REGIONS};
+use super::inter::equal_within;
+use super::layout::{CONSTS, REGION_STORES, UNIT_REGIONS};
 use super::{Engine, Ptr};
 
 /// The first store's window, which the lanes share.
@@ -327,6 +328,103 @@ impl Engine {
             self.set_i(to + 4, v);
         }
         self.set_h(before_kind(kv), 0);
+        self.release(mark);
+    }
+
+    /// Closes each lane that holds points and does not already end where it starts.
+    /// A lane of at least four points whose last step meets its first step has the
+    /// crossing put in place of both its last point and its first (unless the corner is
+    /// to be taken as it is); otherwise the lane's first point is added again at its end.
+    pub(crate) fn close_lanes(&mut self) {
+        let mark = self.mark();
+        let kind = self.alloc(4);
+        self.set_h(kind, 0);
+        let k = self.alloc(4);
+        let xo = self.alloc(8);
+        let yo = self.alloc(8);
+        let count = self.alloc(4);
+        let mode = self.int(0);
+        let none = self.int(0);
+        let one = self.int(1);
+        let tol = CONSTS + 0x24;
+        let lanes = 8 / self.i(LANE_PAGES);
+        self.set_i(k, 1);
+        while self.i(k) <= lanes {
+            let kv = self.i(k);
+            if self.i(lane_count(kv)) > 0 {
+                let closed =
+                    equal_within(self.f(first_x(kv)), self.f(before_x(kv) + 4), self.f(tol))
+                        && equal_within(self.f(first_y(kv)), self.f(before_y(kv) + 4), self.f(tol));
+                if !closed {
+                    let met = 3 < self.i(lane_count(kv))
+                        && match (self.h(first_kind(kv)) != 0, self.h(before_kind(kv)) != 0) {
+                            (false, false) => self.line_cross(
+                                before_x(kv),
+                                before_y(kv),
+                                first_x(kv),
+                                first_y(kv),
+                                xo,
+                                yo,
+                                count,
+                                mode,
+                            ),
+                            (false, true) => self.line_arc(
+                                first_x(kv),
+                                first_y(kv),
+                                before_x(kv),
+                                before_y(kv),
+                                before_cx(kv),
+                                before_cy(kv),
+                                xo,
+                                yo,
+                                count,
+                                mode,
+                            ),
+                            (true, false) => self.line_arc(
+                                before_x(kv),
+                                before_y(kv),
+                                first_x(kv),
+                                first_y(kv),
+                                first_cx(kv),
+                                first_cy(kv),
+                                xo,
+                                yo,
+                                count,
+                                mode,
+                            ),
+                            (true, true) => self.arc_arc(
+                                before_x(kv),
+                                before_y(kv),
+                                before_cx(kv),
+                                before_cy(kv),
+                                first_x(kv),
+                                first_y(kv),
+                                first_cx(kv),
+                                first_cy(kv),
+                                xo,
+                                yo,
+                                count,
+                                mode,
+                            ),
+                        };
+                    let as_is = if met {
+                        let v = self.m.b(take_as_is(kv));
+                        self.m.set_b(take_as_is(kv), 0);
+                        v != 0
+                    } else {
+                        self.m.set_b(take_as_is(kv), 0);
+                        true
+                    };
+                    if as_is {
+                        self.lane_point(k, first_x(kv), first_y(kv), kind, one);
+                    } else {
+                        self.lane_point(k, xo, yo, kind, none);
+                        self.set_lane_point(k, xo, yo, kind, one);
+                    }
+                }
+            }
+            self.set_i(k, self.i(k) + 1);
+        }
         self.release(mark);
     }
 }
