@@ -157,6 +157,24 @@ pub enum SketchDimensionInput {
         /// Label position.
         text: [f64; 3],
     },
+    /// `addConcentricCircleDimension(circleOne, circleTwo, textPoint)`: the gap between two
+    /// circles or arcs of one centre.
+    ConcentricCircles {
+        /// The two curves.
+        circles: [usize; 2],
+        /// Label position.
+        text: [f64; 3],
+    },
+    /// `addLinearDiameterDimension(centerLine, entityTwo, textPoint)`: twice the distance
+    /// from a centre line.
+    LinearDiameter {
+        /// The centre line.
+        line: usize,
+        /// The point or parallel line.
+        entity: SketchItem,
+        /// Label position.
+        text: [f64; 3],
+    },
 }
 
 /// One journalled sketch-geometry operation.
@@ -700,6 +718,8 @@ impl State {
                 let kind = match dimension {
                     SketchDimensionInput::Offset { .. }
                     | SketchDimensionInput::PointOffset { .. }
+                    | SketchDimensionInput::ConcentricCircles { .. }
+                    | SketchDimensionInput::LinearDiameter { .. }
                     | SketchDimensionInput::Distance { .. } => SketchDimensionKind::Linear,
                     SketchDimensionInput::Angular { .. } => SketchDimensionKind::Angular,
                     SketchDimensionInput::Radial { .. }
@@ -762,6 +782,23 @@ impl State {
                             g.sketch
                                 .add_ellipse_minor_radius_dimension(c, p3(text), true)
                         }
+                    }
+                    SketchDimensionInput::ConcentricCircles {
+                        circles: [a, b],
+                        text,
+                    } => g.sketch.add_concentric_circle_dimension(
+                        g.curve_id(a)?,
+                        g.curve_id(b)?,
+                        p3(text),
+                        true,
+                    ),
+                    SketchDimensionInput::LinearDiameter { line, entity, text } => {
+                        g.sketch.add_linear_diameter_dimension(
+                            g.curve_id(line)?,
+                            g.item_id(entity)?,
+                            p3(text),
+                            true,
+                        )
                     }
                     SketchDimensionInput::Diameter { curve, text } => {
                         let c = g.curve_id(curve)?;
