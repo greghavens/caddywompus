@@ -322,6 +322,16 @@ impl Sketch {
         })
     }
 
+    /// Deletes the constraint at a position of [`Sketch::constraints`]; the geometry stays
+    /// where it is. False when there is none.
+    pub fn delete_constraint(&mut self, index: usize) -> bool {
+        let there = index < self.constraints.len();
+        if there {
+            self.constraints.remove(index);
+        }
+        there
+    }
+
     /// The null checks of a two-argument creator, in parameter order (code 3, §11.2).
     fn nulls_first(
         &self,
