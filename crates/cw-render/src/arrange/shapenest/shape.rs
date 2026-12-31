@@ -282,16 +282,19 @@ fn holds(contour: &[ShapeSegment], p: (f64, f64)) -> bool {
 }
 
 /// A point just inside a closed contour, beside the middle of its longest segment: contours
-/// may touch, but this point lies on none of them. `turns_left` tells which side is inside.
-fn point_within(contour: &[ShapeSegment], turns_left: bool) -> (f64, f64) {
-    // How far inside, in lengths of the segment.
-    const IN: f64 = 1e-6;
+/// may touch, but this point lies on none of them. It lies in by a millionth of the segment's
+/// length, or less in a contour so thin that this could lead out on the other side.
+fn point_within(contour: &[ShapeSegment], size: &Measure) -> (f64, f64) {
+    let turns_left = size.area2 > 0.0;
+    // Area over length is at most half the width of the contour.
+    let thin = size.area2.abs() * 0.5 / size.length * 0.1;
+    let inward = |long: f64| (long * 1e-6).min(thin);
     let mut best = (-1.0, contour[0].from());
     let mut line = |a: (f64, f64), b: (f64, f64)| {
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
         let long = dx.hypot(dy);
         if long > best.0 {
-            let k = if turns_left { IN } else { -IN };
+            let k = inward(long) / long * if turns_left { 1.0 } else { -1.0 };
             let middle = ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5);
             best = (long, (middle.0 - dy * k, middle.1 + dx * k));
         }
@@ -321,9 +324,9 @@ fn point_within(contour: &[ShapeSegment], turns_left: bool) -> (f64, f64) {
             let long = sweep.abs() * r;
             if long > best.0 {
                 // Towards the centre when the arc turns the way the contour does.
-                let k = if turns_left == *clockwise { IN } else { -IN };
+                let k = if turns_left == *clockwise { 1.0 } else { -1.0 };
                 let (y, x) = (start + sweep * 0.5).sin_cos();
-                let reach = r + k * long.min(r);
+                let reach = r + k * inward(long.min(r));
                 best = (long, (center.0 + reach * x, center.1 + reach * y));
             }
         }
@@ -336,9 +339,10 @@ fn point_within(contour: &[ShapeSegment], turns_left: bool) -> (f64, f64) {
 /// inside another of a larger area is a hole of the smallest such one that is not a hole.
 pub(crate) fn arranged(contours: &[Vec<ShapeSegment>]) -> Vec<Vec<Vec<ShapeSegment>>> {
     let contours: Vec<_> = contours.iter().filter(|c| !c.is_empty()).collect();
-    let areas: Vec<f64> = contours.iter().map(|c| measure(c).area2).collect();
+    let sizes: Vec<Measure> = contours.iter().map(|c| measure(c)).collect();
+    let areas: Vec<f64> = sizes.iter().map(|m| m.area2).collect();
     let around = |k: usize| {
-        let p = point_within(contours[k], areas[k] > 0.0);
+        let p = point_within(contours[k], &sizes[k]);
         (0..contours.len())
             .filter(|&o| o != k && areas[k].abs() < areas[o].abs() && holds(contours[o], p))
             .collect::<Vec<_>>()
@@ -473,6 +477,27 @@ mod tests {
             assert_eq!(beside.len(), 2, "{at}");
             let within = arranged(&[big, round((-90.0, 0.0), 10.0, at)]);
             assert_eq!((within.len(), within[0].len()), (1, 2), "{at}");
+        }
+        // A sliver just beside a large plate, from whichever corner it starts.
+        let polygon = |p: &[(f64, f64)]| -> Vec<ShapeSegment> {
+            let next = p.iter().cycle().skip(1);
+            let sides = p.iter().zip(next);
+            sides
+                .map(|(&from, &to)| ShapeSegment::Line { from, to })
+                .collect()
+        };
+        let plate = polygon(&[(0.0, -100.0), (1e4, -100.0), (1e4, 0.0), (0.0, 0.0)]);
+        let mut sliver = [
+            (500.0, 0.004),
+            (9500.0, 0.004),
+            (9500.0, 0.002),
+            (500.0, 0.002),
+        ];
+        for _ in 0..4 {
+            sliver.rotate_left(1);
+            assert_eq!(arranged(&[plate.clone(), polygon(&sliver)]).len(), 2);
+            let inside = sliver.map(|(x, y)| (x, y - 1.0));
+            assert_eq!(arranged(&[plate.clone(), polygon(&inside)]).len(), 1);
         }
         // Halves of the circle, either way round.
         for clockwise in [false, true] {
