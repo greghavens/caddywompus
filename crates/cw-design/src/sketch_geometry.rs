@@ -1060,6 +1060,33 @@ fn sketch_frame_of(frame: PlaneFrame, target: &crate::construction::entity::Targ
     }
 }
 
+impl State {
+    /// Refuses a value of the parameter `index` of a sketch dimension that the sketch does
+    /// not take; `params` are the parameters with the new value.
+    pub(crate) fn check_sketch_dimension(
+        &self,
+        index: u64,
+        params: &crate::params::ParamStore,
+    ) -> DesignResult<()> {
+        let Some((dim, g)) = self.sketches.sketches.values().find_map(|g| {
+            let (dim, _) = g.dimensions.iter().find(|(_, p)| *p == index)?;
+            Some((*dim, g))
+        }) else {
+            return Ok(());
+        };
+        let (Some(value), Some(d)) = (params.value(index), g.sketch.dimension_by_id(dim)) else {
+            return Ok(());
+        };
+        if !d.is_driving() || (d.value() - value).abs() <= f64::EPSILON * value.abs().max(1.0) {
+            return Ok(());
+        }
+        g.sketch
+            .clone()
+            .set_dimension_value(dim, value)
+            .map_err(|e| sketch_failure(&e))
+    }
+}
+
 /// Drives every sketch dimension whose model parameter's value changed: the sketch
 /// geometry follows the parameter, the sketch's constraints held. A value the sketch
 /// cannot reach leaves that sketch's geometry as it was.
@@ -1074,10 +1101,10 @@ pub(crate) fn drive_sketch_dimensions(state: &mut State) {
             let Some(current) = g.sketch.dimension_by_id(dim).map(|d| d.value()) else {
                 continue;
             };
-            if (current - value).abs() > f64::EPSILON * value.abs().max(1.0) {
-                if g.sketch.set_dimension_value(dim, value).is_ok() {
-                    changed.push(*index);
-                }
+            if (current - value).abs() > f64::EPSILON * value.abs().max(1.0)
+                && g.sketch.set_dimension_value(dim, value).is_ok()
+            {
+                changed.push(*index);
             }
         }
     }
