@@ -4,9 +4,10 @@
 //! sit on chained records of the region file, 63 to a record.
 
 use super::inter::equal_within;
+use super::layout::CONSTS;
 use super::layout::{
-    KITS, LOAD_NEXT_FIRST, NAME_MARK, OUTLINE_SAVES, PART_SAVES, PART_STREAM, REGION_HEAD,
-    SAVE_NEXT, UNIT_REGIONS,
+    KITS, LOAD_NEXT_FIRST, NAME_MARK, OUTLINE_SAVES, PART_NAMES, PART_SAVES, PART_STREAM,
+    REGION_HEAD, SAVE_NEXT, UNIT_REGIONS,
 };
 use super::region::{ShapePage, group_first, group_last, store_window};
 use super::{Engine, Ptr};
@@ -21,6 +22,12 @@ const NAME: i32 = 20;
 const SHAPES_PER_PAGE: i32 = 93;
 /// Points in a store's window.
 const WINDOW: i32 = 4096;
+/// Names on one record of the saved part names.
+const NAMES_PER_RECORD: i32 = 78;
+/// Entries on one record of a part's turn list.
+const TURNS_PER_RECORD: i32 = 46;
+/// How close two turns of a turn list must be to count as the same.
+const TURN_MATCH: f32 = 0.001;
 
 impl Engine {
     /// Brings `*a` into 0 up to 360 degrees.
@@ -663,6 +670,615 @@ impl Engine {
         }
         self.release(mark);
     }
+
+    /// Binary search of the `len` characters at `key` among the `*n` sorted entries of
+    /// `size` characters from `table`: the entry's number when found, otherwise where it
+    /// would go.
+    fn sorted_slot(&self, key: Ptr, table: Ptr, n: Ptr, len: i32, size: i32) -> i32 {
+        let mut hi = self.i(n);
+        let mut lo = 1;
+        while lo <= hi {
+            let mid = (hi + lo) / 2;
+            let c = compare_text(self, key, len, table + (size * (mid - 1)) as Ptr, size);
+            if c == 0 {
+                return mid;
+            }
+            if c < 0 {
+                hi = mid - 1;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        lo
+    }
+
+    /// Writes the saved part names' open record back and reads record `r` in its place,
+    /// keeping track of its place in the chain by `step`.
+    fn turn_part_names(&mut self, r: i32, step: i32, write: bool) {
+        let mark = self.mark();
+        let len = self.int(RECORD);
+        let zero = self.int(0);
+        let unit = PART_NAMES + 0x814;
+        if write {
+            self.set_i(PART_NAMES + 0x804, 0);
+            self.write_record(unit, PART_NAMES + 0x800, PART_NAMES, len, zero);
+        }
+        self.set_i(PART_NAMES + 0x800, r);
+        let v = self.i(PART_NAMES + 0x80c) + step;
+        self.set_i(PART_NAMES + 0x80c, v);
+        self.read_record(unit, PART_NAMES + 0x800, PART_NAMES, len, zero);
+        self.release(mark);
+    }
+
+    /// Finds the `len` characters at `key` among the saved part names, adding them in
+    /// sorted place (moving later names along the chain of records, which grows by a
+    /// record when the last is full) when they are not there yet, and returns the name's
+    /// entry on the record then held. The first name starts the chain and empties the
+    /// open turn list's name. The record held before is held again afterwards.
+    pub(crate) fn part_name_slot(&mut self, key: Ptr, len: i32) -> i32 {
+        let mark = self.mark();
+        let rlen = self.int(RECORD);
+        let zero = self.int(0);
+        let unit = PART_NAMES + 0x814;
+        let total = self.i(PART_NAMES + 0x808);
+        let mut tail = total % NAMES_PER_RECORD;
+        if tail <= 0 {
+            tail = NAMES_PER_RECORD;
+        }
+        let mut n = if self.i(PART_NAMES + 0x750) == 0 {
+            tail
+        } else {
+            NAMES_PER_RECORD
+        };
+        let mut moved = false;
+        let found: Option<i32> = 'look: {
+            if total == 0 {
+                break 'look None;
+            }
+            loop {
+                if 0 < compare_text(self, PART_NAMES, 20, key, len) {
+                    if self.i(PART_NAMES + 0x754) == 0 || moved {
+                        break 'look Some(-1);
+                    }
+                    let prev = self.i(PART_NAMES + 0x754);
+                    let dirty = 0 < self.i(PART_NAMES + 0x804);
+                    self.turn_part_names(prev, -1, dirty);
+                    n = NAMES_PER_RECORD;
+                    moved = false;
+                } else if compare_text(self, PART_NAMES + (20 * (n - 1)) as Ptr, 20, key, len) < 0 {
+                    if n < NAMES_PER_RECORD {
+                        break 'look Some(-(n + 1));
+                    }
+                    if self.i(PART_NAMES + 0x750) <= 0 {
+                        let free = self.i(SAVE_NEXT);
+                        self.set_i(PART_NAMES + 0x750, free);
+                        self.set_i(SAVE_NEXT, free.wrapping_add(1));
+                        self.write_record(unit, PART_NAMES + 0x800, PART_NAMES, rlen, zero);
+                        let v = self.i(PART_NAMES + 0x800);
+                        self.set_i(PART_NAMES + 0x754, v);
+                        let v = self.i(PART_NAMES + 0x750);
+                        self.set_i(PART_NAMES + 0x800, v);
+                        self.set_i(PART_NAMES + 0x750, 0);
+                        let v = self.i(PART_NAMES + 0x80c) + 1;
+                        self.set_i(PART_NAMES + 0x80c, v);
+                        break 'look Some(-1);
+                    }
+                    let next = self.i(PART_NAMES + 0x750);
+                    let dirty = 0 < self.i(PART_NAMES + 0x804);
+                    self.turn_part_names(next, 1, dirty);
+                    moved = true;
+                    if self.i(PART_NAMES + 0x750) == 0 {
+                        n = tail;
+                    }
+                } else {
+                    let cnt = self.int(n);
+                    let at = self.sorted_slot(key, PART_NAMES, cnt, len, 20);
+                    if compare_text(self, key, len, PART_NAMES + (20 * (at - 1)) as Ptr, 20) == 0 {
+                        break 'look Some(at);
+                    }
+                    break 'look Some(-at);
+                }
+                if self.i(PART_NAMES + 0x808) == 0 {
+                    break 'look None;
+                }
+            }
+        };
+        let at = match found {
+            Some(at) if 0 < at => {
+                self.release(mark);
+                return at;
+            }
+            Some(at) => -at,
+            None => {
+                self.set_i(PART_NAMES + 0x750, 0);
+                self.set_i(PART_NAMES + 0x754, 0);
+                let free = self.i(SAVE_NEXT);
+                self.set_i(PART_NAMES + 0x800, free);
+                self.set_i(SAVE_NEXT, free.wrapping_add(1));
+                self.set_i(PART_NAMES + 0x80c, 1);
+                for k in 0..20 {
+                    self.m.set_b(PART_SAVES + 0x800 + k, b' ');
+                }
+                self.set_i(PART_SAVES + 0x818, 0);
+                1
+            }
+        };
+        let old = self.i(PART_NAMES + 0x808);
+        let new = old.wrapping_add(1);
+        self.set_i(PART_NAMES + 0x808, new);
+        self.set_i(PART_NAMES + 0x804, 1);
+        let mut m = new % NAMES_PER_RECORD;
+        if m <= 0 {
+            m = NAMES_PER_RECORD;
+        }
+        let q = old / NAMES_PER_RECORD;
+        let place = self.i(PART_NAMES + 0x80c);
+        n = if place == q + 1 { m } else { NAMES_PER_RECORD };
+        let carry = self.alloc(20);
+        let held = self.alloc(20);
+        for k in 0..20 {
+            let c = if (k as i32) < len {
+                self.m.b(key + k)
+            } else {
+                b' '
+            };
+            self.m.set_b(carry + k, c);
+        }
+        let start = self.i(PART_NAMES + 0x800);
+        let mut carry_rec = 0;
+        let mut carry_n: i16 = 0;
+        let mut p = at;
+        loop {
+            let e = n as Ptr;
+            for k in 0..20 {
+                let c = self.m.b(PART_NAMES + 20 * (e - 1) + k);
+                self.m.set_b(held + k, c);
+            }
+            let held_rec = self.i(PART_NAMES + 0x614 + 4 * e);
+            let held_n = self.h(PART_NAMES + 0x756 + 2 * e);
+            let mut i = e;
+            while (p as Ptr) < i {
+                for k in 0..20 {
+                    let c = self.m.b(PART_NAMES + 20 * (i - 2) + k);
+                    self.m.set_b(PART_NAMES + 20 * (i - 1) + k, c);
+                }
+                let v = self.i(PART_NAMES + 0x610 + 4 * i);
+                self.set_i(PART_NAMES + 0x614 + 4 * i, v);
+                let v = self.h(PART_NAMES + 0x754 + 2 * i);
+                self.set_h(PART_NAMES + 0x756 + 2 * i, v);
+                i -= 1;
+            }
+            let pp = p as Ptr;
+            for k in 0..20 {
+                let c = self.m.b(carry + k);
+                self.m.set_b(PART_NAMES + 20 * (pp - 1) + k, c);
+            }
+            self.set_i(PART_NAMES + 0x614 + 4 * pp, carry_rec);
+            self.set_h(PART_NAMES + 0x756 + 2 * pp, carry_n);
+            let now = self.i(PART_NAMES + 0x80c);
+            if now == q + 1 {
+                break;
+            }
+            self.set_i(PART_NAMES + 0x80c, now + 1);
+            let fresh = now == q && {
+                n = m;
+                m == 1
+            };
+            if fresh {
+                let free = self.i(SAVE_NEXT);
+                self.set_i(PART_NAMES + 0x750, free);
+                self.set_i(SAVE_NEXT, free.wrapping_add(1));
+                self.write_record(unit, PART_NAMES + 0x800, PART_NAMES, rlen, zero);
+                let v = self.i(PART_NAMES + 0x800);
+                self.set_i(PART_NAMES + 0x754, v);
+                let v = self.i(PART_NAMES + 0x750);
+                self.set_i(PART_NAMES + 0x800, v);
+                self.set_i(PART_NAMES + 0x750, 0);
+            } else {
+                self.write_record(unit, PART_NAMES + 0x800, PART_NAMES, rlen, zero);
+                let v = self.i(PART_NAMES + 0x800);
+                self.set_i(PART_NAMES + 0x754, v);
+                let v = self.i(PART_NAMES + 0x750);
+                self.set_i(PART_NAMES + 0x800, v);
+                self.read_record(unit, PART_NAMES + 0x800, PART_NAMES, rlen, zero);
+            }
+            for k in 0..20 {
+                let c = self.m.b(held + k);
+                self.m.set_b(carry + k, c);
+            }
+            carry_rec = held_rec;
+            carry_n = held_n;
+            p = 1;
+        }
+        if self.i(PART_NAMES + 0x800) != start {
+            self.write_record(unit, PART_NAMES + 0x800, PART_NAMES, rlen, zero);
+            self.set_i(PART_NAMES + 0x804, 0);
+            self.set_i(PART_NAMES + 0x80c, place);
+            self.set_i(PART_NAMES + 0x800, start);
+            self.read_record(unit, PART_NAMES + 0x800, PART_NAMES, rlen, zero);
+        }
+        self.release(mark);
+        at
+    }
+
+    /// Binary search of `*key` among the `*n` sorted `i16` from `table`: its number when
+    /// found, otherwise where it would go.
+    fn sorted_side(&self, key: Ptr, table: Ptr, n: Ptr) -> i32 {
+        let k = self.h(key);
+        let mut hi = self.i(n);
+        let mut lo = 1;
+        while lo <= hi {
+            let mid = (hi + lo) / 2;
+            let v = self.h(table + 2 * (mid as Ptr - 1));
+            if k == v {
+                return mid;
+            }
+            if k < v {
+                hi = mid - 1;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        lo
+    }
+
+    /// Binary search of `*key` among the `*n` sorted `f32` from `table`, equal within the
+    /// engine's tolerance: its number when found, otherwise where it would go.
+    fn sorted_turn(&self, key: Ptr, table: Ptr, n: Ptr) -> i32 {
+        let k = self.f(key);
+        let tol = self.f(CONSTS + 0x24);
+        let mut hi = self.i(n);
+        let mut lo = 1;
+        while lo <= hi {
+            let mid = (hi + lo) / 2;
+            let v = self.f(table + 4 * (mid as Ptr - 1));
+            if equal_within(k, v, tol) {
+                return mid;
+            }
+            if v > k {
+                hi = mid - 1;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        lo
+    }
+
+    /// Writes the open turn list record back when `write`, then reads record `r` in its
+    /// place, keeping track of its place in the chain by `step`.
+    fn turn_turn_list(&mut self, r: i32, step: i32, write: bool) {
+        let mark = self.mark();
+        let len = self.int(RECORD);
+        let zero = self.int(0);
+        let unit = PART_NAMES + 0x814;
+        if write {
+            self.set_i(PART_SAVES + 0x818, 0);
+            self.write_record(unit, PART_SAVES + 0x814, PART_SAVES, len, zero);
+        }
+        self.set_i(PART_SAVES + 0x814, r);
+        let v = self.i(PART_SAVES + 0x81c) + step;
+        self.set_i(PART_SAVES + 0x81c, v);
+        self.read_record(unit, PART_SAVES + 0x814, PART_SAVES, len, zero);
+        self.release(mark);
+    }
+
+    /// Whether entry `e` of the open turn list sorts after the key (`len` characters at
+    /// `key`, side `*side`, turn `*turn`): by name, then side, then turn, turns within
+    /// the match tolerance counting as equal.
+    fn turn_entry_after(&self, e: i32, key: Ptr, len: i32, side: Ptr, turn: Ptr) -> bool {
+        let c = compare_text(self, PART_SAVES + (20 * (e - 1)) as Ptr, 20, key, len);
+        if c != 0 {
+            return 0 < c;
+        }
+        let es = self.h(PART_SAVES + 0x72e + 2 * e as Ptr);
+        let ks = self.h(side);
+        if es != ks {
+            return es > ks;
+        }
+        let et = self.f(PART_SAVES + 0x394 + 4 * e as Ptr);
+        let kt = self.f(turn);
+        et > kt && !equal_within(et, kt, TURN_MATCH)
+    }
+
+    /// Whether entry `e` of the open turn list sorts before the key, as
+    /// [`Self::turn_entry_after`] the other way round.
+    fn turn_entry_before(&self, e: i32, key: Ptr, len: i32, side: Ptr, turn: Ptr) -> bool {
+        let c = compare_text(self, PART_SAVES + (20 * (e - 1)) as Ptr, 20, key, len);
+        if c != 0 {
+            return c < 0;
+        }
+        let es = self.h(PART_SAVES + 0x72e + 2 * e as Ptr);
+        let ks = self.h(side);
+        if es != ks {
+            return es < ks;
+        }
+        let et = self.f(PART_SAVES + 0x394 + 4 * e as Ptr);
+        let kt = self.f(turn);
+        kt > et && !equal_within(et, kt, TURN_MATCH)
+    }
+
+    /// Finds the key (`len` characters at `key`, side `*side`, turn `*turn`) in the turn
+    /// list of saved part name `*slot`, opening that list first (a list not started yet
+    /// gets the saved-stream file's next free record), and adds it in sorted place, with
+    /// empty values, when it is not there. Returns its entry on the record then held; the
+    /// record held before is held again afterwards.
+    pub(crate) fn part_turn_slot(
+        &mut self,
+        key: Ptr,
+        side: Ptr,
+        turn: Ptr,
+        slot: Ptr,
+        len: i32,
+    ) -> i32 {
+        let mark = self.mark();
+        let rlen = self.int(RECORD);
+        let zero = self.int(0);
+        let unit = PART_NAMES + 0x814;
+        let sv = self.i(slot) as Ptr;
+        let open = (0..20)
+            .all(|k| self.m.b(PART_SAVES + 0x800 + k) == self.m.b(PART_NAMES + 20 * (sv - 1) + k));
+        if !open {
+            if 0 < self.i(PART_SAVES + 0x818) {
+                self.write_record(unit, PART_SAVES + 0x814, PART_SAVES, rlen, zero);
+                self.set_i(PART_SAVES + 0x818, 0);
+            }
+            let sv = self.i(slot) as Ptr;
+            for k in 0..20 {
+                let c = self.m.b(PART_NAMES + 20 * (sv - 1) + k);
+                self.m.set_b(PART_SAVES + 0x800 + k, c);
+            }
+            let r = self.i(PART_NAMES + 0x614 + 4 * sv);
+            if 0 < r {
+                self.set_i(PART_SAVES + 0x814, r);
+                self.read_record(unit, PART_SAVES + 0x814, PART_SAVES, rlen, zero);
+            } else {
+                let free = self.i(SAVE_NEXT);
+                self.set_i(PART_NAMES + 0x614 + 4 * sv, free);
+                self.set_i(PART_NAMES + 0x804, 1);
+                self.set_i(PART_SAVES + 0x7e8, 0);
+                self.set_i(PART_SAVES + 0x7ec, 0);
+                self.set_i(PART_SAVES + 0x814, free);
+                self.set_i(SAVE_NEXT, free.wrapping_add(1));
+            }
+            self.set_i(PART_SAVES + 0x81c, 1);
+        }
+        let entries = |e: &Self| i32::from(e.h(PART_NAMES + 0x756 + 2 * e.i(slot) as Ptr));
+        let cnt = entries(self);
+        let mut tail = cnt % TURNS_PER_RECORD;
+        if tail <= 0 {
+            tail = TURNS_PER_RECORD;
+        }
+        let mut n = if self.i(PART_SAVES + 0x7e8) == 0 {
+            tail
+        } else {
+            TURNS_PER_RECORD
+        };
+        let mut moved = false;
+        let p: i32 = 'look: {
+            if cnt == 0 {
+                break 'look 1;
+            }
+            loop {
+                if self.turn_entry_after(1, key, len, side, turn) {
+                    if self.i(PART_SAVES + 0x7ec) == 0 || moved {
+                        break 'look 1;
+                    }
+                    let prev = self.i(PART_SAVES + 0x7ec);
+                    let dirty = 0 < self.i(PART_SAVES + 0x818);
+                    self.turn_turn_list(prev, -1, dirty);
+                    n = TURNS_PER_RECORD;
+                    moved = false;
+                } else if self.turn_entry_before(n, key, len, side, turn) {
+                    if n < TURNS_PER_RECORD {
+                        break 'look n + 1;
+                    }
+                    if self.i(PART_SAVES + 0x7e8) <= 0 {
+                        let free = self.i(SAVE_NEXT);
+                        self.set_i(PART_SAVES + 0x7e8, free);
+                        self.set_i(SAVE_NEXT, free.wrapping_add(1));
+                        self.write_record(unit, PART_SAVES + 0x814, PART_SAVES, rlen, zero);
+                        let v = self.i(PART_SAVES + 0x814);
+                        self.set_i(PART_SAVES + 0x7ec, v);
+                        let v = self.i(PART_SAVES + 0x7e8);
+                        self.set_i(PART_SAVES + 0x814, v);
+                        self.set_i(PART_SAVES + 0x7e8, 0);
+                        let v = self.i(PART_SAVES + 0x81c) + 1;
+                        self.set_i(PART_SAVES + 0x81c, v);
+                        break 'look 1;
+                    }
+                    let next = self.i(PART_SAVES + 0x7e8);
+                    let dirty = 0 < self.i(PART_SAVES + 0x818);
+                    self.turn_turn_list(next, 1, dirty);
+                    moved = true;
+                    if self.i(PART_SAVES + 0x7e8) == 0 {
+                        n = tail;
+                    }
+                } else {
+                    let cn = self.int(n);
+                    let mut lo = self.sorted_slot(key, PART_SAVES, cn, len, 20);
+                    while 1 < lo {
+                        let c =
+                            compare_text(self, key, len, PART_SAVES + (20 * (lo - 2)) as Ptr, 20);
+                        if c != 0 {
+                            break;
+                        }
+                        lo -= 1;
+                    }
+                    let mut hi = lo - 1;
+                    while hi < n {
+                        let c = compare_text(self, key, len, PART_SAVES + (20 * hi) as Ptr, 20);
+                        if c != 0 {
+                            break;
+                        }
+                        hi += 1;
+                    }
+                    let cnt1 = self.int(hi - lo + 1);
+                    let k = self.sorted_side(side, PART_SAVES + 0x72e + 2 * lo as Ptr, cnt1);
+                    let mut t = lo - 1 + k;
+                    let ks = self.h(side);
+                    while lo < t && ks == self.h(PART_SAVES + 0x72c + 2 * t as Ptr) {
+                        t -= 1;
+                    }
+                    let mut u = (t - 1).min(hi);
+                    while u < hi && ks == self.h(PART_SAVES + 0x730 + 2 * u as Ptr) {
+                        u += 1;
+                    }
+                    let cnt2 = self.int(u - t + 1);
+                    let k2 = self.sorted_turn(turn, PART_SAVES + 0x394 + 4 * t as Ptr, cnt2);
+                    let at = t - 1 + k2;
+                    let a = at as Ptr;
+                    if equal_within(self.f(PART_SAVES + 0x394 + 4 * a), self.f(turn), TURN_MATCH)
+                        && ks == self.h(PART_SAVES + 0x72e + 2 * a)
+                        && compare_text(self, key, len, PART_SAVES + 20 * (a - 1), 20) == 0
+                    {
+                        self.release(mark);
+                        return at;
+                    }
+                    break 'look at;
+                }
+                if entries(self) == 0 {
+                    break 'look 1;
+                }
+            }
+        };
+        let sv = self.i(slot) as Ptr;
+        let new = self.h(PART_NAMES + 0x756 + 2 * sv).wrapping_add(1);
+        self.set_h(PART_NAMES + 0x756 + 2 * sv, new);
+        self.set_i(PART_NAMES + 0x804, 1);
+        self.set_i(PART_SAVES + 0x818, 1);
+        let new = i32::from(new);
+        let q = (new - 1) / TURNS_PER_RECORD;
+        let mut m = new % TURNS_PER_RECORD;
+        if m <= 0 {
+            m = TURNS_PER_RECORD;
+        }
+        let carry = self.alloc(20);
+        let held = self.alloc(20);
+        for k in 0..20 {
+            let c = if (k as i32) < len {
+                self.m.b(key + k)
+            } else {
+                b' '
+            };
+            self.m.set_b(carry + k, c);
+        }
+        let mut c_side = self.h(side);
+        let mut c_turn = self.i(turn);
+        let start = self.i(PART_SAVES + 0x814);
+        let place = self.i(PART_SAVES + 0x81c);
+        n = if place == q + 1 { m } else { TURNS_PER_RECORD };
+        let (mut c_a, mut c_b, mut c_c, mut c_rec) = (0, 0, 0, 0);
+        let mut c_pos: i16 = 0;
+        let mut at = p;
+        let words = [0x394, 0x44c, 0x504, 0x5bc, 0x674];
+        loop {
+            let e = n as Ptr;
+            for k in 0..20 {
+                let c = self.m.b(PART_SAVES + 20 * (e - 1) + k);
+                self.m.set_b(held + k, c);
+            }
+            let h_side = self.h(PART_SAVES + 0x72e + 2 * e);
+            let h_w: Vec<i32> = words
+                .iter()
+                .map(|&o| self.i(PART_SAVES + o + 4 * e))
+                .collect();
+            let h_pos = self.h(PART_SAVES + 0x78a + 2 * e);
+            let mut i = e;
+            while (at as Ptr) < i {
+                for k in 0..20 {
+                    let c = self.m.b(PART_SAVES + 20 * (i - 2) + k);
+                    self.m.set_b(PART_SAVES + 20 * (i - 1) + k, c);
+                }
+                let v = self.h(PART_SAVES + 0x72c + 2 * i);
+                self.set_h(PART_SAVES + 0x72e + 2 * i, v);
+                for &o in &words {
+                    let v = self.i(PART_SAVES + o - 4 + 4 * i);
+                    self.set_i(PART_SAVES + o + 4 * i, v);
+                }
+                let v = self.h(PART_SAVES + 0x788 + 2 * i);
+                self.set_h(PART_SAVES + 0x78a + 2 * i, v);
+                i -= 1;
+            }
+            let a = at as Ptr;
+            for k in 0..20 {
+                let c = self.m.b(carry + k);
+                self.m.set_b(PART_SAVES + 20 * (a - 1) + k, c);
+            }
+            self.set_h(PART_SAVES + 0x72e + 2 * a, c_side);
+            for (&o, v) in words.iter().zip([c_turn, c_a, c_b, c_c, c_rec]) {
+                self.set_i(PART_SAVES + o + 4 * a, v);
+            }
+            self.set_h(PART_SAVES + 0x78a + 2 * a, c_pos);
+            let now = self.i(PART_SAVES + 0x81c);
+            if now == q + 1 {
+                break;
+            }
+            self.set_i(PART_SAVES + 0x81c, now + 1);
+            let fresh = now == q && {
+                n = m;
+                m == 1
+            };
+            if fresh {
+                let free = self.i(SAVE_NEXT);
+                self.set_i(PART_SAVES + 0x7e8, free);
+                self.set_i(SAVE_NEXT, free.wrapping_add(1));
+                self.write_record(unit, PART_SAVES + 0x814, PART_SAVES, rlen, zero);
+                let v = self.i(PART_SAVES + 0x814);
+                self.set_i(PART_SAVES + 0x7ec, v);
+                let v = self.i(PART_SAVES + 0x7e8);
+                self.set_i(PART_SAVES + 0x814, v);
+                self.set_i(PART_SAVES + 0x7e8, 0);
+            } else {
+                self.write_record(unit, PART_SAVES + 0x814, PART_SAVES, rlen, zero);
+                let v = self.i(PART_SAVES + 0x814);
+                self.set_i(PART_SAVES + 0x7ec, v);
+                let v = self.i(PART_SAVES + 0x7e8);
+                self.set_i(PART_SAVES + 0x814, v);
+                self.read_record(unit, PART_SAVES + 0x814, PART_SAVES, rlen, zero);
+            }
+            for k in 0..20 {
+                let c = self.m.b(held + k);
+                self.m.set_b(carry + k, c);
+            }
+            c_side = h_side;
+            c_turn = h_w[0];
+            c_a = h_w[1];
+            c_b = h_w[2];
+            c_c = h_w[3];
+            c_rec = h_w[4];
+            c_pos = h_pos;
+            at = 1;
+        }
+        if self.i(PART_SAVES + 0x814) != start {
+            self.write_record(unit, PART_SAVES + 0x814, PART_SAVES, rlen, zero);
+            self.set_i(PART_SAVES + 0x818, 0);
+            self.set_i(PART_SAVES + 0x81c, place);
+            self.set_i(PART_SAVES + 0x814, start);
+            self.read_record(unit, PART_SAVES + 0x814, PART_SAVES, rlen, zero);
+        }
+        self.release(mark);
+        p
+    }
+}
+
+/// Compares the `la` characters at `a` with the `lb` at `b` as blank-padded text: the
+/// sign of the first difference, bytes unsigned.
+fn compare_text(e: &Engine, a: Ptr, la: i32, b: Ptr, lb: i32) -> i32 {
+    let n = la.min(lb).max(0) as Ptr;
+    for k in 0..n {
+        let (x, y) = (e.m.b(a + k), e.m.b(b + k));
+        if x != y {
+            return if x < y { -1 } else { 1 };
+        }
+    }
+    let (s, len, sign) = if la > lb { (a, la, 1) } else { (b, lb, -1) };
+    for k in n..len.max(0) as Ptr {
+        let c = e.m.b(s + k);
+        if c != b' ' {
+            return if c > b' ' { sign } else { -sign };
+        }
+    }
+    0
 }
 
 /// Grows the box at `bx` (high x, high y, low x, low y) by the point (`x`, `y`): a value
