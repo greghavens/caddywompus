@@ -99,6 +99,7 @@ fn run(state: &Mutex<State>, job: Job) {
         noise_reduction: NOISE_REDUCTION,
         max_runtime: None,
         seed: 1,
+        endless: false,
     };
     let id = job.id;
     let img = render::render(&job.scene, &opts, &mut |p| {
@@ -326,6 +327,7 @@ mod tests {
                 noise_reduction: NOISE_REDUCTION,
                 max_runtime: None,
                 seed: 1,
+                endless: false,
             },
             &mut |_| true,
         );
