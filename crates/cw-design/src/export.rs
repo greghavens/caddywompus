@@ -23,7 +23,8 @@ use crate::design::Design;
 use crate::error::{DesignError, DesignResult, api};
 use crate::state::BodyRecord;
 use crate::types::{
-    BodyKey, ComponentKey, EntryKey, EntryKind, IDENTITY, OccurrencePath, Transform,
+    BodyKey, ComponentFolder, ComponentKey, EntryKey, EntryKind, IDENTITY, OccurrencePath,
+    Transform,
 };
 
 /// The file format of an export.
@@ -610,20 +611,57 @@ impl Design {
     /// The bodies of a geometry with their placements in the geometry's space and their
     /// visibility.
     pub(crate) fn geometry_bodies(&self, geometry: &ExportGeometry) -> Vec<ExportBody> {
+        self.geometry_instances(geometry)
+            .into_iter()
+            .map(|(_, body)| body)
+            .collect()
+    }
+
+    /// Every instance of a body in a component or occurrence: the path of the occurrence it
+    /// stands in, in the space of the geometry (an occurrence's own path from the root
+    /// included, `None` for a component's own bodies), and the body with its placement and
+    /// visibility there. Two occurrences at one place are two instances.
+    ///
+    /// # Errors
+    /// Code 3 for a geometry that no longer exists.
+    pub fn body_instances(
+        &self,
+        geometry: &ExportGeometry,
+    ) -> DesignResult<Vec<(Option<OccurrencePath>, ExportBody)>> {
+        api(|| {
+            if !self.geometry_resolves(geometry) {
+                return Err(DesignError::bad_call("the geometry no longer exists"));
+            }
+            Ok(self
+                .geometry_instances(geometry)
+                .into_iter()
+                .map(|(path, body)| {
+                    let design = self.state.uid;
+                    let path = (!path.is_empty()).then_some(OccurrencePath { design, path });
+                    (path, body)
+                })
+                .collect())
+        })
+    }
+
+    fn geometry_instances(&self, geometry: &ExportGeometry) -> Vec<(Vec<u64>, ExportBody)> {
         let bodies = self.state.bodies();
         // A path is shown when every light bulb along it is on, seen from the context
         // of the exported geometry (proxy bulb records included).
-        let path_shown = |path: &[u64]| self.state.path_visible(path);
-        let in_component = |component: u64, transform: &Transform, shown: bool| {
+        let in_component = |component: u64, transform: &Transform, path: &[u64]| {
+            let shown = self.state.path_visible(path);
             bodies
                 .iter()
                 .filter(|b| b.component == component)
-                .map(|b| ExportBody {
-                    body: self.body_key(b.source, b.ordinal),
-                    component: self.component_key(component),
-                    transform: *transform,
-                    is_body_shown: self.state.body_shown(b.source, b.ordinal, b.component),
-                    is_component_shown: shown,
+                .map(|b| {
+                    let body = ExportBody {
+                        body: self.body_key(b.source, b.ordinal),
+                        component: self.component_key(component),
+                        transform: *transform,
+                        is_body_shown: self.state.body_shown(b.source, b.ordinal, b.component),
+                        is_component_shown: shown,
+                    };
+                    (path.to_vec(), body)
                 })
                 .collect::<Vec<_>>()
         };
@@ -635,12 +673,12 @@ impl Design {
             } else {
                 self.state.path_transform(prefix).unwrap_or(IDENTITY)
             };
-            let mut out = in_component(component, &base, path_shown(prefix));
+            let mut out = in_component(component, &base, prefix);
             for path in self.state.all_paths(component) {
                 let full: Vec<u64> = prefix.iter().chain(&path).copied().collect();
                 let t = self.state.path_transform(&full).unwrap_or(IDENTITY);
                 let leaf = self.state.occurrences[&path[path.len() - 1]].component;
-                out.extend(in_component(leaf, &t, path_shown(&full)));
+                out.extend(in_component(leaf, &t, &full));
             }
             out
         };
@@ -653,16 +691,47 @@ impl Design {
             ExportGeometry::Body(k) => bodies
                 .iter()
                 .filter(|b| b.source == k.source && b.ordinal == k.ordinal)
-                .map(|b| ExportBody {
-                    body: *k,
-                    component: self.component_key(b.component),
-                    transform: IDENTITY,
-                    is_body_shown: self.state.body_shown(b.source, b.ordinal, b.component),
-                    is_component_shown: true,
+                .map(|b| {
+                    let body = ExportBody {
+                        body: *k,
+                        component: self.component_key(b.component),
+                        transform: IDENTITY,
+                        is_body_shown: self.state.body_shown(b.source, b.ordinal, b.component),
+                        is_component_shown: true,
+                    };
+                    (Vec::new(), body)
                 })
                 .collect(),
             ExportGeometry::Sketch(_) => Vec::new(),
         }
+    }
+
+    /// Whether a sketch is shown wherever its component is: its own light bulb, those of
+    /// the groups that hold it and that of its component's sketches folder. The bulbs of
+    /// occurrences play no part.
+    ///
+    /// # Errors
+    /// Code 3 for an entry that is not a sketch.
+    pub fn sketch_is_shown(&self, sketch: EntryKey) -> DesignResult<bool> {
+        api(|| {
+            let i = self.entry_index(sketch)?;
+            let entry = self
+                .state
+                .entry(i)
+                .ok_or_else(|| DesignError::bad_call("the sketch no longer exists"))?;
+            let crate::state::EntryData::Sketch { light_bulb, .. } = entry.data else {
+                return Err(DesignError::bad_call("the entity is not a sketch"));
+            };
+            Ok(light_bulb
+                && self
+                    .state
+                    .enclosing_groups_on(crate::journal::GroupMember::Sketch(i))
+                && self
+                    .state
+                    .components
+                    .get(&entry.component)
+                    .is_some_and(|c| c.folder_bulb(ComponentFolder::Sketches)))
+        })
     }
 
     /// The smallest and largest body diagonal of a geometry, in the design's default
