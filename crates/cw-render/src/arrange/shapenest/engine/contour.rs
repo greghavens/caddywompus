@@ -1,8 +1,8 @@
 //! Walking the contours of merged outlines: which way to turn where runs meet.
 
-use super::angle::{line_distance, turns_past};
+use super::angle::{dot_cross, line_distance, turns_past};
 use super::inter::equal_within;
-use super::layout::{CLOSING_CROSSINGS, CLOSING_X, CLOSING_Y, CONSTS, POINT_OVERFLOW};
+use super::layout::{CLOSING_CROSSINGS, CLOSING_X, CLOSING_Y, CONSTS, LAST_TURN, POINT_OVERFLOW};
 use super::{Engine, Ptr};
 
 /// How near two directions must be, each way, before the runs behind them decide.
@@ -340,5 +340,162 @@ impl Engine {
             let v = self.f(sy) / a;
             self.set_f(sy, v);
         }
+    }
+
+    /// Picks the run that carries a contour on from point (`*px`, `*py`), heading
+    /// (`*dx`, `*dy`): of the `*count` runs of `xs`, `ys` (`f32`, kinds `kinds`) from
+    /// `starts[i]` to `ends[i]` (`i16`; taken runs have a negative start), those starting
+    /// there are ordered by how far counterclockwise they lie from the heading, and the
+    /// least or the most is taken (`*chosen`), the least when no run ends there. Which of
+    /// the two depends on whether the most counterclockwise run ending there lies past
+    /// the least starting there; when it runs straight on or its area matches `*area`
+    /// the last choice is repeated. The run taken is
+    /// marked, the point and heading moved to its end and `*area` set to its own.
+    /// Returns false when no run starts at the point.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn next_contour(
+        &mut self,
+        xs: Ptr,
+        ys: Ptr,
+        kinds: Ptr,
+        starts: Ptr,
+        ends: Ptr,
+        count: Ptr,
+        chosen: Ptr,
+        dx: Ptr,
+        dy: Ptr,
+        px: Ptr,
+        py: Ptr,
+        area: Ptr,
+    ) -> bool {
+        let tol = self.f(CONSTS + 0x24);
+        let mark = self.mark();
+        // First point and point count of the least and most counterclockwise runs
+        // starting at the point, and of the run being looked at.
+        let least_s = self.alloc(4);
+        let least_n = self.alloc(4);
+        let most_s = self.alloc(4);
+        let most_n = self.alloc(4);
+        let cur_s = self.alloc(4);
+        let cur_n = self.alloc(4);
+        let (mut least, mut most, mut end) = ((1.0f32, 0.0f32), (1.0f32, 0.0f32), (1.0f32, 0.0f32));
+        let (mut least_at, mut most_at) = (0i32, 0i32);
+        let (mut end_s, mut end_n) = (0i32, 0i32);
+        let (mut no_least, mut no_most, mut no_start, mut no_end) = (true, true, true, true);
+        let heading = |e: &Self, from: i32, to: i32, k: i32| {
+            let at = |i: i32| i as Ptr - 1;
+            let (ux, uy, _) = unit_direction(
+                e.f(xs + 4 * at(from)),
+                e.f(ys + 4 * at(from)),
+                e.f(xs + 4 * at(to)),
+                e.f(ys + 4 * at(to)),
+                k,
+                tol,
+            );
+            dot_cross(e.f(dx), e.f(dy), ux, uy, 0)
+        };
+        let at_point = |e: &Self, i: i32| {
+            let at = i as Ptr - 1;
+            equal_within(e.f(xs + 4 * at), e.f(px), tol)
+                && equal_within(e.f(ys + 4 * at), e.f(py), tol)
+        };
+        let n = self.i(count);
+        for i in 1..=n {
+            let s = i32::from(self.h(starts + 2 * (i as Ptr - 1)));
+            let e = i32::from(self.h(ends + 2 * (i as Ptr - 1)));
+            if s <= 0 {
+                continue;
+            }
+            let len = e - s + 1;
+            self.set_i(cur_s, s);
+            self.set_i(cur_n, len);
+            if at_point(self, s) {
+                let k = i32::from(self.h(kinds + 2 * s as Ptr));
+                let cur = heading(self, s, s + 1, k);
+                if no_least
+                    || self.steps_past(
+                        least.0, least.1, cur.0, cur.1, xs, ys, least_s, least_n, cur_s, cur_n,
+                    )
+                {
+                    self.set_i(least_s, s);
+                    self.set_i(least_n, len);
+                    least = cur;
+                    least_at = i;
+                }
+                if no_most
+                    || self.steps_past(
+                        cur.0, cur.1, most.0, most.1, xs, ys, cur_s, cur_n, most_s, most_n,
+                    )
+                {
+                    self.set_i(most_s, s);
+                    self.set_i(most_n, len);
+                    most = cur;
+                    most_at = i;
+                }
+                no_least = false;
+                no_most = false;
+                no_start = false;
+            }
+            if at_point(self, e) {
+                let k = i32::from(self.h(kinds + 2 * (e as Ptr - 2)).wrapping_neg());
+                let cur = heading(self, e, e - 1, k);
+                if no_end || turns_past(end.0, end.1, cur.0, cur.1) {
+                    end = cur;
+                    end_n = len;
+                    end_s = s;
+                }
+                no_end = false;
+            }
+        }
+        self.release(mark);
+        if no_start {
+            return false;
+        }
+        let pick = if no_end {
+            least_at
+        } else {
+            let at = end_s as Ptr - 1;
+            let end_area = self.run_area(xs + 4 * at, ys + 4 * at, kinds + 2 * at, end_n);
+            let near = 10.0 * tol;
+            if equal_within(end.0, 1.0, tol) || equal_within(end_area, self.f(area), near) {
+                if self.i(LAST_TURN) == 0 {
+                    most_at
+                } else {
+                    least_at
+                }
+            } else if turns_past(end.0, end.1, least.0, least.1) {
+                self.set_i(LAST_TURN, 1);
+                least_at
+            } else {
+                self.set_i(LAST_TURN, 0);
+                most_at
+            }
+        };
+        self.set_i(chosen, pick);
+        let at = pick as Ptr - 1;
+        let v = self.h(starts + 2 * at);
+        self.set_h(starts + 2 * at, v.wrapping_neg());
+        let s = i32::from(v.wrapping_abs());
+        let e = i32::from(self.h(ends + 2 * at));
+        let last = e as Ptr - 1;
+        let v = self.f(xs + 4 * last);
+        self.set_f(px, v);
+        let v = self.f(ys + 4 * last);
+        self.set_f(py, v);
+        let k = i32::from(self.h(kinds + 2 * (last - 1)).wrapping_neg());
+        let (ux, uy, _) = unit_direction(
+            self.f(xs + 4 * (last - 1)),
+            self.f(ys + 4 * (last - 1)),
+            self.f(xs + 4 * last),
+            self.f(ys + 4 * last),
+            k,
+            tol,
+        );
+        self.set_f(dx, ux);
+        self.set_f(dy, uy);
+        let first = Ptr::from((s as i16).wrapping_sub(1));
+        let v = self.run_area(xs + 4 * first, ys + 4 * first, kinds + 2 * first, e - s + 1);
+        self.set_f(area, v);
+        true
     }
 }
