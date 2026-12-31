@@ -199,8 +199,9 @@ pub(crate) struct InCanvas {
     held: Option<Camera>,
     settings_open: bool,
     capture: Option<CaptureDialog>,
-    /// The images being written, one after the other, and what came of each.
-    saving: Vec<std::sync::mpsc::Receiver<Result<String, String>>>,
+    /// The images being written, one after the other: what the status says of each until it
+    /// is told what came of it.
+    saving: Vec<(String, std::sync::mpsc::Receiver<Result<String, String>>)>,
     /// What went wrong with images, shown until it is closed.
     unsaved: Vec<String>,
     /// The thread that writes the last of them.
@@ -606,21 +607,27 @@ impl Shell {
             self.in_canvas_state(ctx, canvas);
         }
         let (status, unsaved) = (&mut self.status, &mut self.in_canvas.unsaved);
-        self.in_canvas.saving.retain(|told| match told.try_recv() {
-            Ok(outcome) => {
-                match outcome {
-                    Ok(saved) => *status = saved,
-                    Err(e) => {
-                        status.clone_from(&e);
-                        unsaved.push(e);
+        self.in_canvas
+            .saving
+            .retain(|(saving, told)| match told.try_recv() {
+                Ok(outcome) => {
+                    let said = match outcome {
+                        Ok(saved) => saved,
+                        Err(e) => {
+                            unsaved.push(e.clone());
+                            e
+                        }
+                    };
+                    // Another command's message stays.
+                    if status.is_empty() || status == saving {
+                        *status = said;
                     }
+                    // The message is drawn with the next frame.
+                    ctx.request_repaint();
+                    false
                 }
-                // The message is drawn with the next frame.
-                ctx.request_repaint();
-                false
-            }
-            Err(e) => e == std::sync::mpsc::TryRecvError::Empty,
-        });
+                Err(e) => e == std::sync::mpsc::TryRecvError::Empty,
+            });
         self.unsaved_images(ctx, canvas);
         if self.in_canvas.settings_open {
             self.in_canvas_settings(ctx, canvas);
@@ -921,7 +928,7 @@ impl Shell {
                 ctx.request_repaint();
             }
         }));
-        self.in_canvas.saving.push(told);
+        self.in_canvas.saving.push((self.status.clone(), told));
     }
 
     /// Draws and writes the picture asked for, as `capture` shows the canvas.
@@ -1243,6 +1250,10 @@ mod tests {
         shell.save_image(dir.path().join("a.png"), |_| Err("no room".to_owned()));
         until(&ctx, &mut shell, |s| s.in_canvas.saving.is_empty());
         assert_eq!(shell.status, "a.png: no room");
+        shell.save_image(dir.path().join("a.png"), |_| Err("no room".to_owned()));
+        shell.status = "Click the point".to_owned();
+        until(&ctx, &mut shell, |s| s.in_canvas.saving.is_empty());
+        assert_eq!(shell.status, "Click the point");
         shell.in_canvas.unsaved.truncate(1);
         shell.status.clear();
         frame(&ctx, &mut shell);
