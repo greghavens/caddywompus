@@ -549,8 +549,11 @@ fn encloses(
     if let ShapeSegment::Curve { between, .. } = side {
         avoid.extend_from_slice(between);
     }
-    // A place as far from all of them as can be asked for, within a factor of two. Of one more
-    // places than there are corners one is off them all by a part of the distance between two.
+    // Those farther off than the side is long do not matter to it.
+    let (middle, length) = (along(side, 0.5), long(side));
+    avoid.retain(|c| (c.0 - middle.0).hypot(c.1 - middle.1) <= 2.0 * length);
+    // Of one more places than there are corners one is off them all by a part of the distance
+    // between two; the first that is well off them is taken.
     let marks: Vec<_> = avoid
         .iter()
         .map(|&c| ShapeSegment::Line { from: c, to: c })
@@ -559,7 +562,7 @@ fn encloses(
     let places = avoid.len() + 1;
     let step = scattered(places);
     let place = |i: usize| along(side, ((i * step % places) as f64 + 0.5) / places as f64);
-    let p = std::iter::successors(Some(size * 1e-3), |gap| Some(gap / 2.0))
+    let p = std::iter::successors(Some(2.0 * length / places as f64), |gap| Some(gap / 2.0))
         .take_while(|gap| *gap > size * 1e-12)
         .find_map(|gap| (0..places).map(place).find(|p| marks.clear(*p, gap)))
         .unwrap_or_else(|| along(side, 0.5));
@@ -946,6 +949,41 @@ mod tests {
         let started = std::time::Instant::now();
         let pieces = arranged(&[polygon(&outline), quarters]);
         assert_eq!((pieces.len(), pieces[0].len()), (1, 2));
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+        // Small inserts that fill cutouts at the edge of a panel with many corners far away.
+        let round = |x: f64| {
+            let (from, to) = ((x - 0.01, 4.5), (x + 0.01, 4.5));
+            (
+                from,
+                to,
+                ShapeSegment::Arc {
+                    from,
+                    to,
+                    center: (x, 5.0),
+                    clockwise: true,
+                },
+            )
+        };
+        let line = |from, to| ShapeSegment::Line { from, to };
+        let mut panel = Vec::new();
+        let mut at = (0.0, 0.0);
+        for i in 0..200 {
+            let (from, to, arc) = round(25.0 + 50.0 * f64::from(i));
+            panel.extend([line(at, (from.0, 0.0)), line((from.0, 0.0), from), arc]);
+            panel.push(line(to, (to.0, 0.0)));
+            at = (to.0, 0.0);
+        }
+        let mut top = vec![at, (10_000.0, 0.0)];
+        top.extend((0..=25_000).map(|i| (10_000.0 - 0.4 * f64::from(i), 1000.0)));
+        top.push((0.0, 0.0));
+        panel.extend(top.windows(2).map(|w| line(w[0], w[1])));
+        let mut contours = vec![panel];
+        contours.extend((0..200).map(|i| {
+            let (from, to, arc) = round(25.0 + 50.0 * f64::from(i));
+            vec![arc, line(to, from)]
+        }));
+        let started = std::time::Instant::now();
+        assert_eq!(arranged(&contours).len(), 201);
         assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
         for n in [1, 2, 3, 10, 64, 1000, 20_000] {
             let mut seen: Vec<usize> = (0..n).map(|i| i * scattered(n) % n).collect();
