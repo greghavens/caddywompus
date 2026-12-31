@@ -13,6 +13,7 @@
 //! halves (see [`render`]); the image's noise ratio combines the tiles' average with their
 //! worst 0.25%.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
@@ -510,16 +511,45 @@ impl Tile {
 /// the combined noise ratio ([`Convergence`]) reaches the target, the mean samples per pixel
 /// reach the limit, or time runs out, whichever comes first.
 pub fn render(scene: &Scene, opts: &Options, report: &mut dyn FnMut(&Progress) -> bool) -> Image {
-    render_watched(scene, opts, &mut |p, _| report(p))
+    let tiles = trace(scene, opts, None, &mut |p, _| report(p));
+    picture(
+        &tiles,
+        scene,
+        (opts.width, opts.height),
+        opts.noise_reduction,
+    )
 }
 
-/// As [`render`]; `report` also gets a function that makes the picture so far, before noise
-/// reduction.
+/// What a trace reports to: where it stands and what makes its picture so far, with a share
+/// of noise reduction; `false` ends it.
+pub type Watch<'a> = dyn FnMut(&Progress, &dyn Fn(f32) -> Image) -> bool + 'a;
+
+/// As [`render`], for a window that watches: `report` also gets a function that makes the
+/// picture so far with a share of noise reduction, and setting `cancel` ends the trace within
+/// a few pixels. `None` when it was cancelled or `report` ended it.
 pub fn render_watched(
     scene: &Scene,
     opts: &Options,
-    report: &mut dyn FnMut(&Progress, &dyn Fn() -> Image) -> bool,
-) -> Image {
+    cancel: &AtomicBool,
+    report: &mut Watch<'_>,
+) -> Option<Image> {
+    let mut stopped = false;
+    let tiles = trace(scene, opts, Some(cancel), &mut |p, picture| {
+        let go_on = !cancel.load(Ordering::Relaxed) && report(p, picture);
+        stopped |= !go_on;
+        go_on
+    });
+    let size = (opts.width, opts.height);
+    (!stopped).then(|| picture(&tiles, scene, size, opts.noise_reduction))
+}
+
+/// The samples of a render, tile by tile.
+fn trace(
+    scene: &Scene,
+    opts: &Options,
+    cancel: Option<&AtomicBool>,
+    report: &mut Watch<'_>,
+) -> Vec<Tile> {
     let start = Instant::now();
     let (w, h) = (opts.width, opts.height);
     let n = w * h;
@@ -594,6 +624,9 @@ pub fn render_watched(
                 let bin = (t.pnr as i32).clamp(0, 63) as usize;
                 let times = u32::try_from(per_bin[bin].max(0)).unwrap_or(0);
                 for _ in 0..times {
+                    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                        break;
+                    }
                     t.sample(scene, opts, clamp, scale, bg_radiance);
                 }
                 times
@@ -619,12 +652,12 @@ pub fn render_watched(
             fraction: fraction.min(1.0),
             elapsed: start.elapsed(),
         };
-        let go_on = report(&progress, &|| picture(&tiles, scene, (w, h), 0.0));
+        let go_on = report(&progress, &|noise| picture(&tiles, scene, (w, h), noise));
         if done || !go_on {
             break;
         }
     }
-    picture(&tiles, scene, (w, h), opts.noise_reduction)
+    tiles
 }
 
 /// The image the tiles' samples make, with noise reduction by the given share.
