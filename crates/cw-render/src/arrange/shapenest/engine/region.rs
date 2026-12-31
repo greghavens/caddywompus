@@ -620,37 +620,91 @@ impl Engine {
             self.set_i(SAVED_STORES + 4, sv);
         }
         let rec = self.int(sv + self.i(SAVED_STORES) - 1);
+        let step = SAVED_STORES + 0x1c;
+        let used = self.stream_store(b, SAVE_BUFFER, UNIT_ITEMS, rec, step, window, page);
+        if 0 < used {
+            let len = self.int(RECORD);
+            let zero = self.int(0);
+            self.write_record(UNIT_ITEMS, rec, SAVE_BUFFER, len, zero);
+        }
+        self.release(mark);
+    }
+
+    /// Saves store `*b` to the region file from record `*rec` on, through the third store's
+    /// arrays as the buffer, and sets `*records` to the records it took.
+    pub(crate) fn save_store_regions(
+        &mut self,
+        b: Ptr,
+        rec: Ptr,
+        records: Ptr,
+        window: Ptr,
+        page: ShapePage,
+    ) {
+        let mark = self.mark();
+        let first = self.i(rec);
+        let at = self.int(first);
+        let one = self.int(1);
+        let buf = REGION_STORES[2];
+        let used = self.stream_store(b, buf, UNIT_REGIONS + 4, at, one, window, page);
+        if used < 1 {
+            let v = self.i(at) - 1;
+            self.set_i(at, v);
+        } else {
+            let len = self.int(RECORD);
+            let zero = self.int(0);
+            self.write_record(UNIT_REGIONS + 4, at, buf, len, zero);
+        }
+        let n = (self.i(at) as i16)
+            .wrapping_add(1)
+            .wrapping_sub(self.i(rec) as i16);
+        self.set_h(records, n);
+        self.release(mark);
+    }
+
+    /// Streams store `*b` to records of the file on `unit` through `buf`, from record `*rec`
+    /// on, `*step` records apart: its header, every shape page and every point of its
+    /// window. Returns the bytes left in `buf` that are not yet written.
+    #[allow(clippy::too_many_arguments)]
+    fn stream_store(
+        &mut self,
+        b: Ptr,
+        buf: Ptr,
+        unit: Ptr,
+        rec: Ptr,
+        step: Ptr,
+        window: Ptr,
+        page: ShapePage,
+    ) -> i32 {
+        let mark = self.mark();
         let len = self.int(RECORD);
-        let zero = self.int(0);
         let one = self.int(1);
         let bv = self.i(b);
         let shapes = self.i(shape_count(bv));
         let v = self.i(point_count(bv));
-        self.set_i(SAVE_BUFFER + 4, v);
+        self.set_i(buf + 4, v);
         let v = self.i(group_count(bv));
-        self.set_i(SAVE_BUFFER + 8, v);
+        self.set_i(buf + 8, v);
         let v = self.i(REGION_HEAD + 0x32c + 4 * bv as Ptr);
-        self.set_i(SAVE_BUFFER + 12, v);
-        self.set_i(SAVE_BUFFER, shapes);
+        self.set_i(buf + 12, v);
+        self.set_i(buf, shapes);
         for g in 1..=8i32 {
             let v = self.i(group_first(bv, g));
-            self.set_i(SAVE_BUFFER + 0x10 + 4 * (g as Ptr - 1), v);
+            self.set_i(buf + 0x10 + 4 * (g as Ptr - 1), v);
             let v = self.i(group_last(bv, g));
-            self.set_i(SAVE_BUFFER + 0x30 + 4 * (g as Ptr - 1), v);
+            self.set_i(buf + 0x30 + 4 * (g as Ptr - 1), v);
         }
         for g in 1..=8 {
             for k in 0..4 {
                 let v = self.i(group_box(bv, g) + 4 * k);
-                self.set_i(SAVE_BUFFER + 0x50 + 16 * (g as Ptr - 1) + 4 * k, v);
+                self.set_i(buf + 0x50 + 16 * (g as Ptr - 1) + 4 * k, v);
             }
         }
         let pos = self.int(0xd0);
         let at = self.int(1);
         let slot = self.alloc(4);
         let n = self.alloc(4);
-        let step = SAVED_STORES + 0x1c;
         let write = |e: &mut Self, src: Ptr| {
-            e.pack(SAVE_BUFFER, len, pos, rec, UNIT_ITEMS, src, n, step, one);
+            e.pack(buf, len, pos, rec, unit, src, n, step, one);
         };
         let q = (shapes - 1) / SHAPES_PER_PAGE;
         let pages = q + 1;
@@ -721,9 +775,8 @@ impl Engine {
                 c += 1;
             }
         }
-        if 0 < self.i(pos) {
-            self.write_record(UNIT_ITEMS, rec, SAVE_BUFFER, len, zero);
-        }
+        let used = self.i(pos);
         self.release(mark);
+        used
     }
 }
