@@ -378,8 +378,8 @@ fn along(s: &ShapeSegment, k: f64) -> (f64, f64) {
 /// not cross; `size` is the outer one's extent.
 ///
 /// A place of the inner contour off the outer one is inside it or not, and so is the whole;
-/// of the ends and middles of its segments the first well clear of the outer contour is taken,
-/// or else the farthest from it. When
+/// of the ends and middles of its segments the first clear of the outer contour is taken, or
+/// else the farthest from it. When
 /// they all lie on it, the two run along each other all the way, and the inner one lies
 /// inside when both have their insides on the same side. Only a corner of the outer contour
 /// would not tell that, so of one more places than it has corners the one farthest from them
@@ -396,21 +396,19 @@ fn encloses(
             places.extend_from_slice(between);
         }
     }
-    // Some places all round tell as a rule; when they all but touch, every one is looked at.
-    for step in [places.len().div_ceil(64), 1] {
-        let mut off = (0.0, places[0]);
-        for p in places.iter().step_by(step) {
-            let far = nearest(outer.0, *p).0;
-            if far > off.0 {
-                off = (far, *p);
-            }
-            if far > size * 1e-3 {
-                break;
-            }
+    // As a rule the first one tells already.
+    let mut off = (0.0, places[0]);
+    for p in &places {
+        let far = nearest(outer.0, *p).0;
+        if far > off.0 {
+            off = (far, *p);
         }
-        if off.0 > size * if step > 1 { 1e-7 } else { 1e-9 } {
-            return holds(outer.0, off.1);
+        if far > size * 1e-7 {
+            break;
         }
+    }
+    if off.0 > size * 1e-9 {
+        return holds(outer.0, off.1);
     }
     let long = |s: &ShapeSegment| {
         (0..8).fold(0.0, |sum, k| {
