@@ -139,6 +139,11 @@ pub enum SketchCurveInput {
         /// Radius in cm.
         radius: f64,
     },
+    /// Arc counterclockwise from its start to its end, any of its points shared.
+    SharedArc {
+        /// Centre, start and end inputs.
+        points: [SketchPointInput; 3],
+    },
 }
 
 /// A sketch edit on curves by creation index; picked points are in sketch space (cm).
@@ -252,6 +257,14 @@ impl SketchGeometry {
                 .map(drop),
             SketchCurveInput::SharedLine { points } => s
                 .add_line_by_two_points(Some(points[0].resolve(s)?), Some(points[1].resolve(s)?))
+                .map(drop),
+            SketchCurveInput::SharedArc { points } => s
+                .add_arc_by_center_start_end(
+                    Some(points[0].resolve(s)?),
+                    Some(points[1].resolve(s)?),
+                    Some(points[2].resolve(s)?),
+                    None,
+                )
                 .map(drop),
             SketchCurveInput::SharedCircle { center, radius } => s
                 .add_circle_by_center_radius(
