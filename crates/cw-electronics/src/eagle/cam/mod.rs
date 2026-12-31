@@ -1,6 +1,6 @@
 //! Local CAM jobs. Resolve every path before writing the first output.
 mod assembly;
-mod board_dxf;
+pub(crate) mod board_dxf;
 mod drawing;
 mod drill;
 mod gerber;
