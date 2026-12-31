@@ -582,7 +582,9 @@ impl Shell {
                     if !matches!(action, Action::Rename(..) | Action::Collapse(..)) {
                         self.leave_sketch();
                     }
-                    if let Some(doc) = self.app.documents.active_mut() {
+                    if let Action::Delete(key) = action {
+                        self.delete_timeline_item(key);
+                    } else if let Some(doc) = self.app.documents.active_mut() {
                         let r = timeline::apply(doc.design_mut(), &action);
                         self.report_result("Timeline", r);
                     }
