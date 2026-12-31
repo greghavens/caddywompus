@@ -961,6 +961,13 @@ fn converted(src: &EagleFile, kind: DrawingKind) -> Result<XmlDocument, EcadErro
         board.children.insert(at, Node::Element(colors));
     }
     super::spline::write_as_wires(d);
+    // Opening a board pours its polygons, and the signals poured have their airwires
+    // worked out again.
+    if kind == DrawingKind::Board
+        && let Some(board) = d.child_mut("board")
+    {
+        super::ratsnest::update(&src.doc, board);
+    }
     convert_nodes(d)?;
     super::canon::canonical(d, stop);
     let source = doc.root.child("compatibility").cloned();
