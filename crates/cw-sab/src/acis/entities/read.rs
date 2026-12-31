@@ -148,6 +148,45 @@ impl<'a> Reader<'a> {
             .collect()
     }
 
+    /// The colour set on the entity record at `p` (red, green, blue and alpha, 0 to 1):
+    /// its RGB attribute, else the entry its colour-number attribute names.
+    #[must_use]
+    pub fn color(&self, p: i64) -> Option<[f64; 4]> {
+        let mut c = Cursor::new(&self.rec(p).ok()?.toks, "entity");
+        let mut at = c.ptr().ok()?;
+        let mut numbered = None;
+        for _ in 0..self.d.records.len() {
+            if at < 0 {
+                break;
+            }
+            let r = self.rec(at).ok()?;
+            let (_, mut c) = self.entity(at, "attrib").ok()?;
+            at = c.ptr().ok()?;
+            let (_previous, _owner) = (c.ptr().ok()?, c.ptr().ok()?);
+            if r.name == "rgb_color-st-attrib" {
+                let [red, green, blue] = [c.real().ok()?, c.real().ok()?, c.real().ok()?];
+                // Later versions add the opacity.
+                let alpha = c.real().unwrap_or(1.0);
+                return Some([red, green, blue, alpha].map(|v| v.clamp(0.0, 1.0)));
+            }
+            if r.name == "colour-tsl-attrib" && numbered.is_none() {
+                numbered = c.int().ok();
+            }
+        }
+        // Black, red, green, blue, cyan, yellow, magenta, white.
+        let [red, green, blue] = match numbered?.unsigned_abs() % 8 {
+            0 => [0.0, 0.0, 0.0],
+            1 => [1.0, 0.0, 0.0],
+            2 => [0.0, 1.0, 0.0],
+            3 => [0.0, 0.0, 1.0],
+            4 => [0.0, 1.0, 1.0],
+            5 => [1.0, 1.0, 0.0],
+            6 => [1.0, 0.0, 1.0],
+            _ => [1.0, 1.0, 1.0],
+        };
+        Some([red, green, blue, 1.0])
+    }
+
     fn place(&self, transform: i64) -> Result<Place> {
         let h = &self.d.header;
         // A body saved with its modelling history carries the writing kernel's version
