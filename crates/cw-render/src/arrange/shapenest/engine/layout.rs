@@ -59,7 +59,8 @@ pub(crate) const STRING_ENDS: Ptr = 0x398fc0;
 pub(crate) const STRING_POOL: Ptr = 0x398fc0 + 0x9fffe;
 /// The parts counted so far while working out kit sets, kept between pages.
 pub(crate) const KIT_PART_CURSOR: Ptr = 0x1be80;
-/// The open page of kits: sets wanted (`i16` from +0x798), the part shared with another
+/// The open page of kits: each kit's area (`f32` from +0), its first part (`i16` from
+/// +0x7b0, the next kit's first part following it), sets wanted (`i16` from +0x798), the part shared with another
 /// kit (`i16` from +0x7a4), the shared flag (`i8` from +0x7be), whether the page changed
 /// (+0x808).
 pub(crate) const KITS: Ptr = 0x29e700;
@@ -68,6 +69,21 @@ pub(crate) const KITS: Ptr = 0x29e700;
 pub(crate) const QTY_PAGE: Ptr = 0x29ef20;
 /// The quantity pages' first records, by sheet (`i32`, sheet 1 four bytes on).
 pub(crate) const QTY_PAGE_BASE: Ptr = 0x29ef20 + 0x7fc;
+/// The open page of item parts (85 parts a page): each part's shape (`i16` from +0x750);
+/// the page's first record (+0x800), the record held (+0x804), whether it changed (+0x808).
+pub(crate) const PART_PAGE: Ptr = 0x367b80;
+/// The open page of shapes (85 shapes a page, on the quantity file): each shape's first
+/// point (`i32` from +0x6a4, the next shape's first point following it), the points
+/// starting its mirrored lead (`i16` from +0x2a8) and tail (`i16` from +0x352), counted
+/// from its first point; first record (+0x800), record held (+0x804), changed (+0x808).
+pub(crate) const SHAPE_PAGE: Ptr = 0x368be0;
+/// The open page of outline points (93 points a page): x (`f32` from +0), y (from +0x174),
+/// the two direction components (from +0x2e8 and +0x45c), the step length (from +0x5d0)
+/// and the point kind (`i16` from +0x744); first record (+0x800), record held (+0x808),
+/// changed (+0x80c).
+pub(crate) const POINT_PAGE: Ptr = 0xd6b3c0;
+/// The current placement angle in degrees (`f64` at +0) and its cosine (+8) and sine (+16).
+pub(crate) const ROTATION: Ptr = 0x38a520;
 /// The nesting options (`i32`).
 pub(crate) const NEST_OPTIONS: Ptr = 0x303b20;
 /// The open page of plate use (1024 `i16`); whether it changed (+0x800).
