@@ -1170,6 +1170,15 @@ impl Shell {
                 .map(|p| [f64::from(p.x - origin.x), f64::from(p.y - origin.y)]);
             self.sketch_preview(&painter, origin, rect, hover, sketch_preview_color);
         }
+        // Sketch Dimension places its text with a click beside what is measured.
+        let placing = response
+            .clicked_by(egui::PointerButton::Primary)
+            .then(|| response.interact_pointer_pos())
+            .flatten()
+            .and_then(|p| {
+                let at = [f64::from(p.x - origin.x), f64::from(p.y - origin.y)];
+                self.dimension_place(rect, at)
+            });
         let meshes = self.body_meshes();
         let pivot = self.orbit_center;
         let Some(doc) = self.app.documents.active_mut() else {
@@ -1337,14 +1346,28 @@ impl Shell {
             && let Some(p) = response.interact_pointer_pos()
         {
             let hit = pick_at(local(p));
-            viewport::click(
-                &mut doc.selection,
-                hit,
-                Modifiers {
-                    shift: mods.shift,
-                    ctrl,
-                },
-            );
+            let on_sketch = hit.as_ref().is_some_and(|h| {
+                self.sketch.as_ref().is_some_and(|s| {
+                    crate::sketch_constraints::sketch_item(s.sketch, h.entity.id()).is_some()
+                })
+            });
+            if let (
+                Some(at),
+                false,
+                Some(crate::modeling::FeatureDialog::SketchDimension { text, .. }),
+            ) = (placing, on_sketch, self.feature_dialog.as_mut())
+            {
+                *text = Some(at);
+            } else {
+                viewport::click(
+                    &mut doc.selection,
+                    hit,
+                    Modifiers {
+                        shift: mods.shift,
+                        ctrl,
+                    },
+                );
+            }
         }
         // With no tool in use a drag moves the open sketch's geometry.
         let mut drag_preview = None;
