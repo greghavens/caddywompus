@@ -191,8 +191,12 @@ pub fn export_flat_pattern_dxf(
                 .with_message_id(EXPORT_FAILED),
         );
     };
-    std::fs::write(path, text.replace('\n', "\r\n"))
-        .map_err(|e| TranslatorError::io(path, &e, true).with_message_id(EXPORT_FAILED))
+    let text = text.replace('\n', "\r\n");
+    cw_design::export::place::place(path, cw_design::export::place::Allowed::Any, |p| {
+        std::fs::write(p, &text)
+    })
+    .map(drop)
+    .map_err(|e| TranslatorError::io(path, &e.into(), true).with_message_id(EXPORT_FAILED))
 }
 
 /// A flat-pattern DWG export. DWG goes only through the unified 2D export, which is off,
