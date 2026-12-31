@@ -371,6 +371,14 @@ pub enum Op {
         /// The component-local place of each body it was given.
         places: Vec<usize>,
     },
+    /// Tell a feature the numbers its edges and faces have in their bodies after entries
+    /// before it were deleted.
+    SetPicks {
+        /// The feature entry.
+        entry: u64,
+        /// The number of each edge or face it was given.
+        items: Vec<usize>,
+    },
     /// Delete bodies of a direct design by the feature that made each and its ordinal.
     DeleteDirectBodies(Vec<(u64, u32)>),
     /// Suppress or unsuppress entries.
