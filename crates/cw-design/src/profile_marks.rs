@@ -59,7 +59,7 @@ fn marks(sketch: &Sketch) -> Vec<Mark> {
                 set.extend(
                     l.profile_curves()
                         .iter()
-                        .map(|c| (c.sketch_entity(), c.start_parameter() <= c.end_parameter())),
+                        .map(|c| (c.sketch_entity(), c.runs_along_curve())),
                 );
             }
             let c = p
@@ -338,6 +338,35 @@ mod tests {
         assert!((v - area).abs() < 1e-3, "{v}");
         d.set_sketch_curve_construction(k, 0, true).unwrap();
         assert!((volume(&d) - v).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_lens_is_kept_when_its_circles_are_dragged_away() {
+        use crate::sketch_geometry::SketchItem;
+        let mut d = Design::new_parametric();
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        d.add_sketch_circle(k, [0., 10., 0.], 2.).unwrap();
+        d.add_sketch_circle(k, [2., 10., 0.], 2.).unwrap();
+        let lens = 8. * std::f64::consts::PI / 3. - 2. * 3f64.sqrt();
+        for area in [lens, 4. * std::f64::consts::PI - lens] {
+            let i = (0..3)
+                .find(|i| (d.sketch_profile_area(k, *i).unwrap() - area).abs() < 1e-3)
+                .unwrap();
+            let f = d.add_extrude_simple(k, i, "1 cm", 3).unwrap();
+            d.edit_sketch_entry(k).unwrap();
+            for curve in [0, 1] {
+                let centre = SketchItem::Point(SketchPointRef::Center(curve));
+                let x = d.sketch_shapes(k).unwrap().curves[curve].clone();
+                let crate::geometry::SketchCurve::Circle { center: c, .. } = x else {
+                    panic!("a circle")
+                };
+                d.drag_sketch_item(k, centre, c, [c[0] + 10., c[1]])
+                    .unwrap();
+            }
+            d.finish_sketch().unwrap();
+            assert!((volume(&d) - area).abs() < 1e-3, "{}", volume(&d));
+            d.delete_object(f).unwrap();
+        }
     }
 
     #[test]
