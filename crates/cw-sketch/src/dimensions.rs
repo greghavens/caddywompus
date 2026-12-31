@@ -1109,7 +1109,13 @@ impl Sketch {
             // is, unsolved.
             Some(Err(SketchError::InvalidGeometry("failed_to_solve"))) => {}
             Some(Err(e)) => return Err(e),
-            None => self.drive_dimension(id, &kind, value)?,
+            None => {
+                let contacts = self.contacts();
+                self.drive_dimension(id, &kind, value)?;
+                // Curves that touched go on touching where they can.
+                let held = geometries(&kind).first().copied().unwrap_or_default();
+                self.keep_contacts(&contacts, held);
+            }
         }
         if let Some(d) = self.dimensions.iter_mut().find(|d| d.id == id) {
             d.value = value;
