@@ -350,7 +350,7 @@ fn inset_stroke(p: &mut Element) -> Result<(), EcadError> {
     }
     Ok(())
 }
-fn convert_nodes(e: &mut Element, stop: i32) -> Result<(), EcadError> {
+fn convert_nodes(e: &mut Element) -> Result<(), EcadError> {
     if e.attr("layer") == Some("304") {
         e.set_attr("layer", "16")
     }
@@ -400,19 +400,10 @@ fn convert_nodes(e: &mut Element, stop: i32) -> Result<(), EcadError> {
             }
             *e = p;
         }
-        "polygon" if e.attr("pour").is_none() => e.set_attr("pour", "solid"),
-        "via"
-            if e.attr("alwaysstop").is_none()
-                && e.attr("drill")
-                    .and_then(mm_text_to_units)
-                    .is_some_and(|d| d > stop) =>
-        {
-            e.set_attr("alwaysstop", "yes")
-        }
         _ => {}
     }
     for child in e.elements_mut() {
-        convert_nodes(child, stop)?
+        convert_nodes(child)?
     }
     Ok(())
 }
@@ -743,7 +734,21 @@ fn converted(src: &EagleFile, kind: DrawingKind) -> Result<XmlDocument, EcadErro
         board.children.insert(at, Node::Element(colors));
     }
     super::spline::write_as_wires(d);
-    convert_nodes(d, stop)?;
+    convert_nodes(d)?;
+    super::canon::canonical(d, stop);
+    let source = doc.root.child("compatibility").cloned();
+    doc.root
+        .children
+        .retain(|n| !matches!(n, Node::Element(e) if e.name == "compatibility"));
+    if let Some(notes) = super::canon::notes(&doc.root, source.as_ref()) {
+        let at = doc
+            .root
+            .children
+            .iter()
+            .position(|n| matches!(n, Node::Element(e) if e.name == "drawing"))
+            .map_or(doc.root.children.len(), |i| i + 1);
+        doc.root.children.insert(at, Node::Element(notes));
+    }
     Ok(doc)
 }
 
