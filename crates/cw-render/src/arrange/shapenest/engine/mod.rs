@@ -28,6 +28,7 @@ mod outline;
 mod overlap;
 mod pick;
 mod region;
+mod save;
 mod segs;
 mod side;
 mod slide;
@@ -617,6 +618,17 @@ pub fn dev_call(
                 first: a(11),
             };
             e.load_store_regions(a(0), a(1), a(2), page);
+        }
+        "load_saved_outline" => {
+            let v = e.load_saved_outline(a(0), a(1), a(2), a(3));
+            r.int = Some(i64::from(v));
+        }
+        "save_outline" => e.save_outline(a(0), a(1), a(2), a(3)),
+        "wrap_angle" => e.wrap_angle(a(0)),
+        "mark_name" => e.mark_name(a(0)),
+        "add_string" => {
+            let v = e.add_string(a(0), args[1] as i32);
+            r.int = Some(i64::from(v));
         }
         "load_store" => {
             let page = region::ShapePage {
