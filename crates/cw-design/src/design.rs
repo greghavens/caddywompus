@@ -311,6 +311,7 @@ impl Design {
         state.root_name.clone_from(&self.state.root_name);
         let root_id = self.root_id();
         let mut sink = Vec::new();
+        state.sketches.replaying = true;
         for t in &self.journal {
             for op in &t.ops {
                 state.apply(op).map_err(|e| {
@@ -326,6 +327,7 @@ impl Design {
             })?;
             sink.clear();
         }
+        state.sketches.replaying = false;
         self.state = state;
         self.set_root_id(root_id);
         Ok(())
@@ -487,7 +489,7 @@ impl Design {
         Ok(key.index)
     }
 
-    fn param_index(&self, key: ParamKey) -> DesignResult<u64> {
+    pub(crate) fn param_index(&self, key: ParamKey) -> DesignResult<u64> {
         if key.design != self.state.uid {
             return Err(DesignError::bad_call(
                 "the parameter belongs to another design",
