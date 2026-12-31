@@ -908,6 +908,26 @@ impl Sketch {
         }
     }
 
+    /// Drags a point, line or circle by `shift` through the solver: what it is tied to
+    /// follows. `None` when the sketch has no solver context, false when nothing moves.
+    pub(crate) fn drag_by_solver(
+        &mut self,
+        id: EntityId,
+        shift: Vector3,
+    ) -> Option<Result<bool, SketchError>> {
+        let mut ctx = match self.solver_context(None, None, &[id])? {
+            Ok(ctx) => ctx,
+            Err(e) => return Some(Err(e)),
+        };
+        let body = ctx.body(id)?;
+        ctx.iface.initialize();
+        match ctx.iface.drag(body, (shift.x, shift.y)) {
+            Ok(true) => Some(ctx.write_back(self).map(|()| true)),
+            Ok(false) => Some(Ok(false)),
+            Err(_) => Some(Err(SketchError::InvalidGeometry("failed_to_solve"))),
+        }
+    }
+
     /// The driving dimension `id` driven to `value` through the solver. `None` when the
     /// sketch has no solver context. Changing an angle holds the lines' common point.
     pub(crate) fn solve_dimension_value(
