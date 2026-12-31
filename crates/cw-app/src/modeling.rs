@@ -1476,6 +1476,7 @@ impl Shell {
             ..
         } = self.dialog_inputs();
         let items = self.picked_items();
+        let centerlines = self.centerlines();
         let unit = crate::grid_dialogs::active_unit(self).unit().to_string();
         let title = dialog_title(&dialog);
         let heading = self.dialog_heading(&title);
@@ -1540,7 +1541,11 @@ impl Shell {
                             ui.label("Sketch Geometry");
                             ui.label(selection_text(items.len()));
                             ui.end_row();
-                            let found = crate::sketch_constraints::dimension(&items, *measure);
+                            let found = crate::sketch_constraints::dimension(
+                                &items,
+                                *measure,
+                                &centerlines,
+                            );
                             let choices = found.as_ref().map_or(&[][..], |d| d.choices);
                             if !choices.is_empty() {
                                 if !choices.iter().any(|(m, _)| m == measure) {
@@ -1920,6 +1925,7 @@ impl Shell {
         let unit = length_unit.to_string();
         let keep = self.kept_roles();
         let items = self.picked_items();
+        let centerlines = self.centerlines();
         let with_unit = |t: &str| {
             let t = t.trim();
             if t.parse::<f64>().is_ok() {
@@ -1994,7 +2000,7 @@ impl Shell {
             }
             FeatureDialog::SketchDimension { value, measure } => {
                 let key = sketch_key.ok_or_else(|| "edit a sketch first".to_owned())?;
-                let found = crate::sketch_constraints::dimension(&items, *measure)
+                let found = crate::sketch_constraints::dimension(&items, *measure, &centerlines)
                     .map_err(|need| format!("Select {need}"))?;
                 let text = match value.trim() {
                     "" => String::new(),
