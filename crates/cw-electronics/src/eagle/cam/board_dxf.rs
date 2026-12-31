@@ -1015,6 +1015,7 @@ pub(crate) fn signal_copper(
     let board = doc.root.child("drawing").unwrap().child("board").unwrap();
     let p = params(board);
     let mut all = Vec::new();
+    let shape = std::cell::OnceCell::new();
     let Some(sigs) = board.child("signals") else {
         return all;
     };
@@ -1109,10 +1110,10 @@ pub(crate) fn signal_copper(
                 .collect();
             let width = poly.attr("width").and_then(u).unwrap_or(0);
             let mut ring = pour_contour(&vs);
-            // An outline that crosses itself is not poured inside a board outline; on a board
-            // without one its closed contour is.
-            let (outs, _) = dimension_loops(doc);
-            if !outs.is_empty() && self_crossing(&ring) {
+            // An outline that crosses itself is not poured inside a board's outline; on a
+            // board that has none its closed contour is.
+            let shape = shape.get_or_init(|| super::drawing::detected_shape(doc));
+            if shape.is_some() && self_crossing(&ring) {
                 continue;
             }
             if !crate::clipper::orientation(&ring) {
@@ -1123,15 +1124,20 @@ pub(crate) fn signal_copper(
             // mitred corners, then shrunk with round corners at a 1 um tolerance;
             // then it is kept inside the board outline.
             let d = f64::from(width) / 2.0;
+            // Of several pieces that leaves, the largest is poured; one that lies wholly
+            // outside the board is kept whole.
             let mut area = closing(&ring, d);
-            if !outs.is_empty() {
+            area.sort_by(|a, b| {
+                let size = |p: &Path| crate::clipper::area(p).abs();
+                size(b).total_cmp(&size(a))
+            });
+            area.truncate(1);
+            if let Some((outline, _)) = shape {
                 let mut c = Clipper::new(0);
                 c.add_paths(&area, PolyType::Subject, true).unwrap();
-                for o in &outs {
-                    let q: Path = o.iter().map(|&(x, y)| IntPoint::new(x, y)).collect();
-                    c.add_path(&q, PolyType::Clip, true).unwrap();
-                }
-                area = c
+                let q: Path = outline.iter().map(|&(x, y)| IntPoint::new(x, y)).collect();
+                c.add_path(&q, PolyType::Clip, true).unwrap();
+                let inside = c
                     .execute(
                         ClipType::Intersection,
                         PolyFillType::NonZero,
@@ -1139,6 +1145,9 @@ pub(crate) fn signal_copper(
                     )
                     .unwrap()
                     .unwrap_or_default();
+                if !inside.is_empty() {
+                    area = inside;
+                }
             }
             let iso = poly.attr("isolate").and_then(u).unwrap_or(0);
             let ww = len(&p, "mdWireWire", 0.0);
@@ -2043,12 +2052,6 @@ pub(crate) fn walk(wires: &[(Pt, Pt, i64)], ch: &[usize]) -> Vec<Pt> {
     let f = pts[0];
     pts.push(f);
     pts
-}
-
-/// Closed loops of dimension wires (layer 20), plus dimension circles and closed splines.
-pub fn dimension_loops(doc: &XmlDocument) -> (Vec<Vec<Pt>>, Vec<Vec<Pt>>) {
-    let (l, c, _) = dimension_shape(doc);
-    (l, c)
 }
 
 /// The dimension loops, the circles followed by the closed splines, and every cycle of
