@@ -43,6 +43,8 @@ pub(crate) struct FeatureEdit {
     shown: Vec<u64>,
     /// Whether new feature operations go to the edited feature.
     redirect: bool,
+    /// The parameters the edit leaves as they are: role and expression.
+    kept: Vec<(String, String)>,
 }
 
 impl State {
@@ -236,6 +238,7 @@ impl Design {
                 active,
                 shown,
                 redirect: false,
+                kept: Vec::new(),
             });
             Ok(())
         })
@@ -244,18 +247,29 @@ impl Design {
     /// Runs `make`, the call that creates a feature from its inputs. While a feature is
     /// being edited the inputs go to that feature: on success the timeline rolls to where
     /// it was and the edit ends as one undo step; on failure the feature is as it was and
-    /// the edit goes on. Without an edit in progress `make` simply runs.
+    /// the edit goes on. Without an edit in progress `make` simply runs. The parameters
+    /// with a role in `keep` are not among the inputs `make` was given: they keep the
+    /// expressions they have.
     ///
     /// # Errors
     /// What `make` returns, or the text of a failure to change the feature.
     pub fn redefine_feature(
         &mut self,
+        keep: &[&str],
         make: impl FnOnce(&mut Self) -> Result<(), String>,
     ) -> Result<(), String> {
-        let Some(edit) = self.feature_edit.as_mut() else {
+        let Some(feature) = self.edited_feature() else {
             return make(self);
         };
-        edit.redirect = true;
+        let kept = self
+            .feature_expressions(feature)
+            .into_iter()
+            .filter(|(role, _)| keep.contains(&role.as_str()))
+            .collect();
+        if let Some(edit) = self.feature_edit.as_mut() {
+            edit.redirect = true;
+            edit.kept = kept;
+        }
         let text = |e: DesignError| e.message().to_owned();
         self.begin_transaction("");
         let made = make(self);
@@ -278,7 +292,11 @@ impl Design {
         let Some(edit) = self.feature_edit.take() else {
             return Err("the edit has ended".to_owned());
         };
-        let mut ops = vec![Op::SetMarker(self.state.marker_after(edit.resume))];
+        // A feature that was the last live one stays it, with what the edit added after it.
+        let mut ops = Vec::new();
+        if edit.resume != Some(edit.entry) {
+            ops.push(Op::SetMarker(self.state.marker_after(edit.resume)));
+        }
         if !edit.shown.is_empty() {
             ops.push(Op::SetLightBulbs(
                 edit.shown
@@ -324,6 +342,7 @@ impl Design {
         }
         let entry = edit.entry;
         edit.redirect = false;
+        let mut kept = std::mem::take(&mut edit.kept);
         let known = |i: u64| self.state.entry(i).is_some();
         let own = |i: u64| if known(i) { i } else { entry };
         let geometry = ops.iter().find_map(|o| match o {
@@ -337,12 +356,22 @@ impl Design {
                     class,
                     roles,
                     expressions,
-                } => Op::RedefineFeature {
-                    entry,
-                    class,
-                    dimensions: roles.into_iter().zip(expressions).collect(),
-                    spec: geometry.clone(),
-                },
+                } => {
+                    let mut dimensions: Vec<(String, String)> =
+                        roles.into_iter().zip(expressions).collect();
+                    for (role, expression) in &mut dimensions {
+                        if let Some(i) = kept.iter().position(|(r, _)| r == role) {
+                            *expression = kept.remove(i).1;
+                        }
+                    }
+                    dimensions.append(&mut kept);
+                    Op::RedefineFeature {
+                        entry,
+                        class,
+                        dimensions,
+                        spec: geometry.clone(),
+                    }
+                }
                 Op::AttachGeometry(_) => continue,
                 Op::AddDependency {
                     supplier,
@@ -379,6 +408,21 @@ impl Design {
             .ok_or_else(|| DesignError::internal("the edited feature is gone"))?;
         out.push(Op::SetMarker(at + 1));
         Ok(out)
+    }
+
+    /// The parameters of a feature, in creation order: the role and the expression as
+    /// typed.
+    #[must_use]
+    pub fn feature_expressions(&self, feature: EntryKey) -> Vec<(String, String)> {
+        self.entry_parameters(feature)
+            .into_iter()
+            .filter_map(|p| {
+                Some((
+                    self.parameter_role(p).ok()??,
+                    self.parameter_expression(p).ok()?,
+                ))
+            })
+            .collect()
     }
 
     /// The component a timeline entry belongs to.
@@ -497,7 +541,7 @@ mod tests {
         d.begin_feature_edit(extrude).unwrap();
         assert_eq!(d.edited_feature(), Some(extrude));
         assert!(d.solid_bodies().is_empty());
-        d.redefine_feature(|d| {
+        d.redefine_feature(&[], |d| {
             d.add_extrude_simple(sketch, 0, "30 mm", 3)
                 .map(drop)
                 .map_err(|e| e.message().to_owned())
@@ -527,7 +571,7 @@ mod tests {
         d.begin_feature_edit(hole).unwrap();
         assert!(d.begin_feature_edit(extrude).is_err());
         assert!(d.undo().is_err());
-        let failed = d.redefine_feature(|d| {
+        let failed = d.redefine_feature(&[], |d| {
             d.add_hole([1., 1., 1.], [0., 0., 0.], "1 cm", "1 cm")
                 .map(drop)
                 .map_err(|e| e.message().to_owned())
@@ -535,7 +579,7 @@ mod tests {
         assert!(failed.is_err());
         // Another kind of feature cannot take its place.
         assert!(
-            d.redefine_feature(|d| {
+            d.redefine_feature(&[], |d| {
                 d.add_primitive(PrimitiveShape::Sphere, SketchPlane::XY, &["1 cm"], 3)
                     .map(drop)
                     .map_err(|e| e.message().to_owned())
@@ -583,7 +627,7 @@ mod tests {
             )
             .unwrap();
         d.begin_feature_edit(blend).unwrap();
-        d.redefine_feature(|d| {
+        d.redefine_feature(&[], |d| {
             d.blend_solid_edges(
                 &[set(&[(0, 0)], "4 mm"), set(&[(0, far)], "5 mm")],
                 true,
@@ -603,13 +647,39 @@ mod tests {
         assert!((v - (64. - 4. * (0.08 + 0.125))).abs() < 1e-6, "{v}");
         // One set is left: its former neighbour's parameter goes.
         d.begin_feature_edit(blend).unwrap();
-        d.redefine_feature(|d| {
+        d.redefine_feature(&[], |d| {
             d.blend_solid_edges(&[set(&[(0, 0)], "4 mm")], true, true)
                 .map(drop)
                 .map_err(|e| e.message().to_owned())
         })
         .unwrap();
         assert_eq!(d.entry_parameters(blend).len(), 1);
+    }
+
+    #[test]
+    fn a_kept_parameter_is_not_reset_by_the_edit() {
+        let (mut d, _, _, hole) = block();
+        let role = |d: &Design, name: &str| {
+            d.feature_expressions(hole)
+                .into_iter()
+                .find(|(r, _)| r == name)
+                .unwrap()
+                .1
+        };
+        let tip = d.entry_parameters(hole)[2];
+        assert!(d.set_parameter_expression(tip, "90 deg").unwrap());
+        let again = |d: &mut Design| {
+            d.add_hole([1., 1., 1.], [0., 0., -1.], "0.4 cm", "0.5 cm")
+                .map(drop)
+                .map_err(|e| e.message().to_owned())
+        };
+        d.begin_feature_edit(hole).unwrap();
+        d.redefine_feature(&["TipAngle"], again).unwrap();
+        assert_eq!(role(&d, "TipAngle"), "90 deg");
+        assert_eq!(role(&d, "HoleDiameter"), "0.4 cm");
+        d.begin_feature_edit(hole).unwrap();
+        d.redefine_feature(&[], again).unwrap();
+        assert_eq!(role(&d, "TipAngle"), "118 deg");
     }
 
     #[test]
@@ -624,7 +694,7 @@ mod tests {
         d.cancel_feature_edit().unwrap();
         d.reorder(other, 0).unwrap();
         d.begin_feature_edit(extrude).unwrap();
-        d.redefine_feature(|d| {
+        d.redefine_feature(&[], |d| {
             d.add_extrude_simple(other, 0, "1 cm", BodyOperation::NewBody.api_value())
                 .map(drop)
                 .map_err(|e| e.message().to_owned())
