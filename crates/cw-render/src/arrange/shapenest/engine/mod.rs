@@ -25,6 +25,7 @@ mod depth;
 mod fit;
 mod inter;
 mod io;
+mod lanes;
 pub(crate) mod layout;
 mod merge;
 mod offset;
@@ -989,6 +990,10 @@ pub fn dev_call(
         "grow_to" => e.grow_to(a(0), a(1), a(2)),
         "grow_by_arc" => e.grow_by_arc(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7)),
         "outline_box" => e.outline_box(a(0), a(1), a(2), a(3), a(4)),
+        "reset_lanes" => e.reset_lanes(a(0)),
+        "lane_page" => e.lane_page(a(0), a(1)),
+        "lane_point" => e.lane_point(a(0), a(1), a(2), a(3), a(4)),
+        "set_lane_point" => e.set_lane_point(a(0), a(1), a(2), a(3), a(4)),
         "apply_matrix" => e.apply_matrix(a(0), a(1), a(2), a(3)),
         "save_outline" => e.save_outline(a(0), a(1), a(2), a(3)),
         "wrap_angle" => e.wrap_angle(a(0)),
