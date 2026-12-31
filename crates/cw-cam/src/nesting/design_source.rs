@@ -11,7 +11,7 @@ use cw_design::{Design, DesignResult, EntryKind};
 use cw_topology::FaceId;
 
 use super::authoring::{ComponentContents, NestAuthoring, NestComponentType, detected_type};
-use super::model::{NestMaterial, NestSource, SourceKind};
+use super::model::{NestMaterial, NestSource, NestingAsset, SourceKind};
 use super::nest_shape::ShapeFrame;
 use super::nesting_face::largest_area_planar_face;
 use cw_math::{Matrix4, Point3};
@@ -476,6 +476,22 @@ pub fn nest_sources(design: &Design, z_up: bool) -> (Vec<NestSource>, Vec<NestMa
         }
     }
     (sources, materials)
+}
+
+/// Brings the asset's design sources in line with the design: the sources of earlier
+/// design components are replaced by [`nest_sources`] (file sources are kept), and each
+/// material they use is added or updated. Nesting can then be prepared.
+pub fn synchronize(asset: &mut NestingAsset, design: &Design, z_up: bool) {
+    let (sources, materials) = nest_sources(design, z_up);
+    asset.sources.retain(|s| s.data_file.is_some());
+    asset.sources.extend(sources);
+    for m in materials {
+        match asset.materials.iter_mut().find(|n| n.id == m.id) {
+            Some(n) => n.thickness = m.thickness,
+            None => asset.materials.push(m),
+        }
+    }
+    asset.manufacture_ready = true;
 }
 
 #[cfg(test)]
@@ -972,5 +988,39 @@ mod tests {
         };
         assert_ne!(seen(true), seen(false));
         assert_eq!(sources[0].outline, seen(false));
+    }
+
+    #[test]
+    fn synchronizing_replaces_design_sources_and_keeps_file_sources() {
+        let mut d = Design::new_parametric();
+        block(&mut d, &["4 cm", "3 cm", "0.5 cm"]);
+        let mut asset = NestingAsset::default();
+        let file = NestSource {
+            url: "file".into(),
+            occurrence: None,
+            data_file: Some("file".into()),
+            material_id: "Steel".into(),
+            kind: SourceKind::Body,
+            outline: vec![(0., 0.), (1., 0.), (1., 1.)],
+            segments: Vec::new(),
+            quantity: 1,
+        };
+        asset.sources.push(file.clone());
+        asset.materials.push(NestMaterial {
+            id: "Steel".into(),
+            thickness: 1.0,
+            nesting: None,
+        });
+        synchronize(&mut asset, &d, false);
+        assert!(asset.manufacture_ready);
+        assert_eq!(asset.sources.len(), 2);
+        assert_eq!(asset.sources[0], file);
+        assert_eq!(asset.materials.len(), 1);
+        assert!((asset.materials[0].thickness - 5.0).abs() < 1e-9);
+        // a second pass does not repeat the design's source
+        synchronize(&mut asset, &d, false);
+        assert_eq!(asset.sources.len(), 2);
+        assert_eq!(asset.create_study(), Some(0));
+        assert_eq!(asset.studies[0].components.len(), 2);
     }
 }
