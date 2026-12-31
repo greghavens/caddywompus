@@ -21,7 +21,7 @@ const SCRATCH: Ptr = 4000;
 const SWEEP_TOL: f32 = 0.001;
 
 /// Where store `b`'s flag for its first page sits in the region header.
-fn store_flag(b: i32) -> Ptr {
+pub(crate) fn store_flag(b: i32) -> Ptr {
     REGION_HEAD + 0x32c + 4 * b as Ptr
 }
 
