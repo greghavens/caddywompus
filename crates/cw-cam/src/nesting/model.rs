@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 pub const UNLIMITED_INVENTORY: i32 = i32::MAX;
 
 /// Automatically detected kind of a nestable source.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SourceKind {
     /// Sheet metal with a flat pattern (authored type 1).
     SheetMetalWithFlatPattern,
@@ -40,7 +40,7 @@ impl SourceKind {
 
 /// A nestable source of the design (a component of the current design, or a shape of a
 /// local data file).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NestSource {
     /// Source URL (unique).
     pub url: String,
@@ -177,7 +177,7 @@ impl NestSegment {
 
 /// The nesting extension of a material: the nest parameters nests of that material follow
 /// while they do not override material parameters.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MaterialNesting {
     /// Frame width (mm).
     pub frame_width: f64,
@@ -186,7 +186,7 @@ pub struct MaterialNesting {
 }
 
 /// A material of the document.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NestMaterial {
     /// Material id.
     pub id: String,
@@ -197,7 +197,7 @@ pub struct NestMaterial {
 }
 
 /// A packaging (sheet stock) of the document.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DocumentPackaging {
     /// Label (`Packaging.<n>`).
     pub name: String,
@@ -216,7 +216,7 @@ pub struct DocumentPackaging {
 }
 
 /// A packaging entry of a study or nest (key: name + material id).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PackagingEntry {
     /// Packaging label.
     pub name: String,
@@ -231,7 +231,7 @@ pub struct PackagingEntry {
 }
 
 /// A component of a study.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StudyComponent {
     /// Source URL.
     pub url: String,
@@ -244,7 +244,7 @@ pub struct StudyComponent {
 }
 
 /// A placed item of a result sheet.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PlacedItem {
     /// Source URL (empty: none).
     pub url: String,
@@ -257,7 +257,7 @@ pub struct PlacedItem {
 }
 
 /// A result sheet of a nest.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ResultSheet {
     /// Base label.
     pub label: String,
@@ -308,7 +308,7 @@ impl ResultSheet {
 }
 
 /// The report of a nest (engine units).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NestReport {
     /// Actual efficiency (fraction).
     pub actual_efficiency: f64,
@@ -365,7 +365,7 @@ pub const STUDY_LINKED: [&str; 5] = [
 pub const MATERIAL_LINKED: [&str; 2] = ["frameWidth", "itemSeparation"];
 
 /// A nest (one material of a study).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NestRecord {
     /// Material id (`""`: no material).
     pub material_id: String,
@@ -388,7 +388,7 @@ pub struct NestRecord {
 }
 
 /// A nest study.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StudyRecord {
     /// Label (and object name).
     pub label: String,
@@ -417,7 +417,7 @@ impl StudyRecord {
 }
 
 /// The nesting asset of one document.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NestingAsset {
     /// The Manufacture workspace was activated on this design (nesting can be prepared).
     pub manufacture_ready: bool,
@@ -431,12 +431,16 @@ pub struct NestingAsset {
     pub packagings: Vec<DocumentPackaging>,
     /// Studies in order.
     pub studies: Vec<StudyRecord>,
-    /// Remembered values (user settings).
+    /// Remembered values (user settings; not stored in the document).
+    #[serde(skip)]
     pub settings: BTreeMap<String, f64>,
     /// A document is loading (remembered values are not written).
+    #[serde(skip)]
     pub loading: bool,
     /// Labels of the committed transactions, oldest first.
+    #[serde(skip)]
     pub transactions: Vec<String>,
+    #[serde(skip)]
     undo_stack: Vec<NestingAssetState>,
 }
 
