@@ -374,25 +374,113 @@ fn along(s: &ShapeSegment, k: f64) -> (f64, f64) {
     }
 }
 
-/// Whether no part of a contour is as near to a point as `gap`.
-fn clear(contour: &[ShapeSegment], p: (f64, f64), gap: f64) -> bool {
-    let near = |a: f64, b: f64, v: f64| v >= a.min(b) - gap && v <= a.max(b) + gap;
-    let beside = |a: (f64, f64), b: (f64, f64)| near(a.0, b.0, p.0) && near(a.1, b.1, p.1);
-    contour.iter().all(|s| {
-        let close = match s {
-            ShapeSegment::Line { from, to } => beside(*from, *to),
-            ShapeSegment::Curve { from, to, between } => {
+/// A rectangle by its low and its high corner.
+type Extent = ((f64, f64), (f64, f64));
+
+/// The lines and arcs of a contour under a tree of the rectangles around them, so that only
+/// those near a point are looked at.
+struct Track {
+    pieces: Vec<ShapeSegment>,
+    /// The rectangles around the pieces from `leaves` on, and before them each that around
+    /// the two at twice its place and the next.
+    extents: Vec<Extent>,
+    leaves: usize,
+}
+
+impl Track {
+    fn new(contour: &[ShapeSegment]) -> Self {
+        let mut pieces = Vec::new();
+        for s in contour {
+            if let ShapeSegment::Curve { from, to, between } = s {
                 let ends = std::iter::once(from).chain(between);
                 let next = between.iter().chain([to]);
-                ends.zip(next).any(|(a, b)| beside(*a, *b))
+                pieces.extend(
+                    ends.zip(next)
+                        .map(|(a, b)| ShapeSegment::Line { from: *a, to: *b }),
+                );
+            } else {
+                pieces.push(s.clone());
             }
-            ShapeSegment::Arc { from, center, .. } => {
-                let r = (from.0 - center.0).hypot(from.1 - center.1);
-                ((p.0 - center.0).hypot(p.1 - center.1) - r).abs() <= gap
+        }
+        let leaves = pieces.len().next_power_of_two();
+        let nothing = (
+            (f64::INFINITY, f64::INFINITY),
+            (f64::NEG_INFINITY, f64::NEG_INFINITY),
+        );
+        let mut extents = vec![nothing; 2 * leaves];
+        for (e, s) in extents[leaves..].iter_mut().zip(&pieces) {
+            *e = around(s);
+        }
+        for i in (1..leaves).rev() {
+            let (a, b) = (extents[2 * i], extents[2 * i + 1]);
+            extents[i] = (
+                (a.0.0.min(b.0.0), a.0.1.min(b.0.1)),
+                (a.1.0.max(b.1.0), a.1.1.max(b.1.1)),
+            );
+        }
+        Self {
+            pieces,
+            extents,
+            leaves,
+        }
+    }
+
+    /// Whether no part of the contour is as near to a point as `gap`.
+    fn clear(&self, p: (f64, f64), gap: f64) -> bool {
+        let mut open = vec![1];
+        while let Some(i) = open.pop() {
+            let (low, high) = self.extents[i];
+            let beside = p.0 >= low.0 - gap
+                && p.0 <= high.0 + gap
+                && p.1 >= low.1 - gap
+                && p.1 <= high.1 + gap;
+            if !beside {
+                continue;
             }
-        };
-        !close || nearest(std::slice::from_ref(s), p).0 > gap
-    })
+            if i < self.leaves {
+                open.extend([2 * i, 2 * i + 1]);
+            } else if let Some(s) = self.pieces.get(i - self.leaves)
+                && nearest(std::slice::from_ref(s), p).0 <= gap
+            {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// A rectangle around a segment, which may be larger than need be.
+fn around(s: &ShapeSegment) -> Extent {
+    let mut points = vec![s.from(), s.to()];
+    match s {
+        ShapeSegment::Line { .. } => {}
+        ShapeSegment::Curve { between, .. } => points.extend_from_slice(between),
+        ShapeSegment::Arc {
+            from,
+            to,
+            center,
+            clockwise,
+        } => {
+            let (sweep, _, r) = turn_of(*from, *to, *center, *clockwise);
+            // An arc of up to half a turn is nowhere farther from its start than its end is.
+            let (c, far) = if sweep.abs() <= std::f64::consts::PI {
+                (*from, (to.0 - from.0).hypot(to.1 - from.1))
+            } else {
+                (*center, r)
+            };
+            // Its end may be off the circle by a little.
+            let far = far + r * 1e-6;
+            points.extend([(c.0 - far, c.1 - far), (c.0 + far, c.1 + far)]);
+        }
+    }
+    points
+        .iter()
+        .fold((points[0], points[0]), |(low, high), p| {
+            (
+                (low.0.min(p.0), low.1.min(p.1)),
+                (high.0.max(p.0), high.1.max(p.1)),
+            )
+        })
 }
 
 /// A step that leads through `n` things to every one of them, far apart one after the other.
@@ -412,11 +500,10 @@ fn scattered(n: usize) -> usize {
 ///
 /// A place of the inner contour off the outer one is inside it or not, and so is the whole;
 /// of the ends and middles of its segments the first clear of the outer contour is taken, or
-/// else the farthest from it of some. When
-/// they all lie on it, the two run along each other all the way, and the inner one lies
-/// inside when both have their insides on the same side. Only a corner of the outer contour
-/// would not tell that, so of one more places than it has corners the one farthest from them
-/// is taken.
+/// else the farthest from it of some. When they all lie on it, the two run along each other all
+/// the way, and the inner one lies inside when both have their insides on the same side. Only a
+/// corner of the outer contour would not tell that, so of one more places than there are
+/// corners near, the one farthest from them is taken.
 fn encloses(
     outer: (&[ShapeSegment], &Measure),
     inner: (&[ShapeSegment], &Measure),
@@ -432,9 +519,10 @@ fn encloses(
     // Taken from all round in turn, so that a stretch along the outer contour is soon left.
     let step = scattered(places.len());
     let turn = |i: usize| places[i * step % places.len()];
+    let track = Track::new(outer.0);
     if let Some(p) = (0..places.len())
         .map(turn)
-        .find(|p| clear(outer.0, *p, size * 1e-7))
+        .find(|p| track.clear(*p, size * 1e-7))
     {
         return holds(outer.0, p);
     }
@@ -462,6 +550,9 @@ fn encloses(
     if let ShapeSegment::Curve { between, .. } = side {
         avoid.extend_from_slice(between);
     }
+    // Those farther off than the side is long are never the nearest that matter.
+    let (middle, length) = (along(side, 0.5), long(side));
+    avoid.retain(|c| (c.0 - middle.0).hypot(c.1 - middle.1) <= 2.0 * length);
     let places = avoid.len() + 1;
     let mut best = (-1.0, 0.5);
     for i in 0..places {
@@ -811,6 +902,28 @@ mod tests {
             let hole = |i: u32| outer(i) - if i < hugging { 0.002 } else { 50.0 };
             let pieces = arranged(&[round(&outer), round(&hole)]);
             assert_eq!((pieces.len(), pieces[0].len()), (1, 2), "{hugging}");
+        }
+        // Contours of arcs, all of one centre: hugging each other, and all but the same.
+        for gap in [0.002, 1e-6] {
+            let round = |r: f64| -> Vec<ShapeSegment> {
+                let at = |i: u32| {
+                    let a = f64::from(i % 10_000) * std::f64::consts::TAU / 1e4;
+                    (r * a.cos(), r * a.sin())
+                };
+                (0..10_000)
+                    .map(|i| ShapeSegment::Arc {
+                        from: at(i),
+                        to: at(i + 1),
+                        center: (0.0, 0.0),
+                        clockwise: false,
+                    })
+                    .collect()
+            };
+            let started = std::time::Instant::now();
+            let pieces = arranged(&[round(10_000.0), round(10_000.0 - gap)]);
+            assert_eq!((pieces.len(), pieces[0].len()), (1, 2), "{gap}");
+            // Looking at every arc from every place took several seconds with optimization.
+            assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
         }
         for n in [1, 2, 3, 10, 64, 1000, 20_000] {
             let mut seen: Vec<usize> = (0..n).map(|i| i * scattered(n) % n).collect();
