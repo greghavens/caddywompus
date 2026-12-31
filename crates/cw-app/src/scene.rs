@@ -128,12 +128,15 @@ struct Lens {
     middle: [f64; 2],
     /// The nearest depth that is drawn.
     front: f64,
+    /// The model's size across the picture.
+    reach: f64,
 }
 
 impl Lens {
     fn new(camera: &Camera, rect: ViewRect, scale: f64) -> Self {
         let (right, up, back) = camera.basis();
         let distance = camera.distance();
+        let pixel = viewport::pixel_size(camera, rect) / scale;
         Self {
             target: camera.target,
             right,
@@ -141,7 +144,8 @@ impl Lens {
             back,
             distance,
             parallel: camera.camera_type == CameraType::Orthographic,
-            pixel: viewport::pixel_size(camera, rect) / scale,
+            pixel,
+            reach: pixel * scale * (rect.width.abs() + rect.height.abs()),
             middle: [rect.width * 0.5 * scale, rect.height * 0.5 * scale],
             front: distance * 1e-4,
         }
@@ -201,6 +205,16 @@ impl Lens {
             (true, false) => Some([a, cut()]),
             (false, true) => Some([cut(), b]),
             (false, false) => None,
+        }
+    }
+
+    /// How far apart rounding alone can put the nearness of one place: a few of the last
+    /// digits of the numbers it is worked out from.
+    fn rounding(&self, near: f64) -> f64 {
+        if self.parallel {
+            (self.reach + near.abs()) * 1e-12
+        } else {
+            near * 1e-12 * (1.0 + self.reach / self.distance)
         }
     }
 
@@ -390,7 +404,7 @@ pub fn draw(
             let n = n as u32;
             cover(t, w, top, d.len() / w, &mut |i, near| {
                 // Of faces in one place the first stays, whatever the last digits say.
-                if near > d[i] + lens.slack(near).abs() * 1e-3 {
+                if near > d[i] + lens.rounding(near) {
                     (d[i], f[i]) = (near, n);
                     if faces {
                         c[i] = t.color;
@@ -398,18 +412,38 @@ pub fn draw(
                 }
             });
         }
-        // Clear faces: every pixel's own, laid over each other from the farthest.
-        let mut layers: Vec<(usize, f64, Color32)> = Vec::new();
-        for t in &clear {
-            cover(t, w, top, d.len() / w, &mut |i, near| {
-                if near > d[i] {
-                    layers.push((i, near, t.color));
-                }
+        // Clear faces are laid over each other pixel by pixel from the farthest. A few rows
+        // are done at a time, so that many layers never lie in memory for all pixels.
+        const STRIP: usize = 8;
+        let height = d.len() / w;
+        let mut layers: Vec<(u32, u32, f64)> = Vec::new();
+        for y in (0..if clear.is_empty() { 0 } else { height }).step_by(STRIP) {
+            layers.clear();
+            let first = y * w;
+            for (n, t) in clear.iter().enumerate() {
+                cover(t, w, top + y, STRIP.min(height - y), &mut |i, near| {
+                    if near > d[first + i] + lens.rounding(near) {
+                        #[allow(clippy::cast_possible_truncation)]
+                        layers.push((i as u32, n as u32, near));
+                    }
+                });
+            }
+            layers.sort_by(|a, b| {
+                (a.0.cmp(&b.0))
+                    .then(a.2.total_cmp(&b.2))
+                    .then(b.1.cmp(&a.1))
             });
-        }
-        layers.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
-        for (i, _, color) in layers {
-            c[i] = c[i].blend(color);
+            // Clear faces in one place keep their order, whatever the last digits say.
+            let same = |a: &(u32, u32, f64), b: &(u32, u32, f64)| {
+                a.0 == b.0 && b.2 - a.2 <= lens.rounding(b.2)
+            };
+            for place in layers.chunk_by_mut(same).filter(|p| p.len() > 1) {
+                place.sort_by_key(|l| std::cmp::Reverse(l.1));
+            }
+            for &(i, n, _) in &layers {
+                let i = first + i as usize;
+                c[i] = c[i].blend(clear[n as usize].color);
+            }
         }
     };
     std::thread::scope(|s| {
@@ -889,6 +923,34 @@ mod tests {
         for perspective in [false, true] {
             let p = picture(&m, 0, perspective, 255);
             assert!(p.pixels.iter().all(|c| c.b() == 0), "{perspective}");
+        }
+    }
+
+    #[test]
+    fn a_face_nearer_by_little_is_in_front() {
+        for gap in [1e-5, 1e-8] {
+            let mut m = BodyMeshes::default();
+            sheet(&mut m, 0.0, [0.0, 0.0]);
+            sheet(&mut m, 0.0, [gap, gap]);
+            for perspective in [false, true] {
+                let p = picture(&m, 0, perspective, 255);
+                assert!(p.pixels.iter().all(|c| c.r() == 0), "{gap} {perspective}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_clear_face_in_the_place_of_an_opaque_one_does_not_speckle() {
+        let mut m = BodyMeshes::default();
+        sheet(&mut m, 0.0, [0.3, 1.1]);
+        sheet(&mut m, 0.0, [0.3, 1.1]);
+        let t = &mut m.faces[0].triangles;
+        let (a, b, c, d) = (t[0][0], t[0][1], t[0][2], t[1][2]);
+        *t = vec![[b, c, d], [b, d, a]];
+        for perspective in [false, true] {
+            // The first sheet is clear, the second opaque.
+            let p = picture(&m, 0, perspective, 128);
+            assert!(p.pixels.iter().all(|c| c.r() == 0), "{perspective}");
         }
     }
 
