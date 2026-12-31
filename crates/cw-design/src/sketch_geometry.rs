@@ -347,6 +347,34 @@ pub enum SketchOp {
     },
 }
 
+impl SketchOp {
+    /// The sketch whose curves the operation changes.
+    const fn changed_sketch(&self) -> Option<u64> {
+        match self {
+            Self::Line { sketch, .. }
+            | Self::Circle { sketch, .. }
+            | Self::SetConstruction { sketch, .. }
+            | Self::DeleteCurves { sketch, .. }
+            | Self::Constraint { sketch, .. }
+            | Self::Dimension { sketch, .. }
+            | Self::Curve { sketch, .. }
+            | Self::Edit { sketch, .. }
+            | Self::ClosedLines { sketch, .. }
+            | Self::SetCenterline { sketch, .. }
+            | Self::Drag { sketch, .. } => Some(*sketch),
+            Self::Place { .. }
+            | Self::Redefine { .. }
+            | Self::ProfileInput { .. }
+            | Self::Point { .. }
+            | Self::Open { .. }
+            | Self::Close
+            | Self::SetFixed { .. }
+            | Self::DeleteConstraint { .. }
+            | Self::DeleteDimension { .. } => None,
+        }
+    }
+}
+
 /// A curve or point of a sketch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SketchItem {
@@ -405,6 +433,8 @@ pub(crate) struct SketchStore {
     pub(crate) sketches: BTreeMap<u64, SketchGeometry>,
     /// The profile input of each feature made from a profile, by entry index.
     pub(crate) profile_inputs: BTreeMap<u64, ProfileInput>,
+    /// The profiles each feature takes, as they were last found, by entry index.
+    pub(crate) taken: BTreeMap<u64, Vec<Option<crate::profile_marks::Taken>>>,
 }
 
 fn p3(p: [f64; 3]) -> Point3 {
@@ -534,6 +564,14 @@ impl State {
         op: &SketchOp,
         events: &mut Vec<DesignEvent>,
     ) -> DesignResult<()> {
+        self.change_sketch(op, events)?;
+        if let Some(sketch) = op.changed_sketch() {
+            self.follow_profiles(sketch);
+        }
+        Ok(())
+    }
+
+    fn change_sketch(&mut self, op: &SketchOp, events: &mut Vec<DesignEvent>) -> DesignResult<()> {
         match op {
             SketchOp::Place {
                 sketch,
@@ -836,7 +874,13 @@ impl State {
                     .map_err(|e| sketch_failure(&e))?;
             }
             SketchOp::Open { sketch } => self.open_sketch(*sketch)?,
-            SketchOp::Close => self.close_sketch()?,
+            SketchOp::Close => {
+                let sketch = self.open_sketch.map(|o| o.sketch);
+                self.close_sketch()?;
+                if let Some(sketch) = sketch {
+                    self.follow_profiles(sketch);
+                }
+            }
             SketchOp::SetCenterline {
                 sketch,
                 line,
@@ -959,6 +1003,7 @@ impl State {
                         operation: *operation,
                     },
                 );
+                self.note_profiles(*feature);
             }
         }
         Ok(())
@@ -1020,7 +1065,8 @@ fn sketch_frame_of(frame: PlaneFrame, target: &crate::construction::entity::Targ
 /// cannot reach leaves that sketch's geometry as it was.
 pub(crate) fn drive_sketch_dimensions(state: &mut State) {
     let params = &state.params;
-    for g in state.sketches.sketches.values_mut() {
+    let mut changed = Vec::new();
+    for (index, g) in &mut state.sketches.sketches {
         for (dim, param) in g.dimensions.clone() {
             let Some(value) = params.value(param) else {
                 continue;
@@ -1029,9 +1075,15 @@ pub(crate) fn drive_sketch_dimensions(state: &mut State) {
                 continue;
             };
             if (current - value).abs() > f64::EPSILON * value.abs().max(1.0) {
-                let _ = g.sketch.set_dimension_value(dim, value);
+                if g.sketch.set_dimension_value(dim, value).is_ok() {
+                    changed.push(*index);
+                }
             }
         }
+    }
+    changed.dedup();
+    for index in changed {
+        state.follow_profiles(index);
     }
 }
 
