@@ -17,6 +17,7 @@ use super::arcs::{Consts, turn_angle};
 use super::mem::Block;
 
 mod angle;
+mod breaks;
 mod clear;
 mod clip;
 mod contour;
@@ -1072,6 +1073,41 @@ pub fn dev_call(
             a(13),
         ),
         "sweep_along_arc" => e.sweep_along_arc(a(7), a(8), a(11), a(12), a(13), a(14), a(15)),
+        "sort_breaks" => e.sort_breaks(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7)),
+        "lay_breaks" => e.lay_breaks(
+            a(0),
+            a(1),
+            a(2),
+            a(3),
+            a(4),
+            a(5),
+            a(6),
+            a(7),
+            a(8),
+            a(9),
+            a(10),
+            a(11),
+            a(12),
+            a(13),
+            a(14),
+            a(15),
+            a(16),
+        ),
+        "reach_along" => {
+            let pair = |p: isize| [e.f(p), e.f(p + 4)];
+            let v = corners::reach_along(
+                pair(a(0)),
+                pair(a(1)),
+                e.f(a(2)),
+                e.f(a(3)),
+                e.f(a(4)),
+                e.f(a(5)),
+                e.f(a(7)),
+                e.f(layout::CONSTS + 0x24),
+            );
+            e.set_f(a(6), v);
+        }
+        "store_empty" => r.int = Some(i64::from(e.store_empty(a(0)))),
         "apply_matrix" => e.apply_matrix(a(0), a(1), a(2), a(3)),
         "save_outline" => e.save_outline(a(0), a(1), a(2), a(3)),
         "wrap_angle" => e.wrap_angle(a(0)),
