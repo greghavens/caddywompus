@@ -1738,10 +1738,52 @@ fn arc_centre(p: Pt, q: Pt, cu: i64) -> (f64, f64) {
     ((x2 + x1) * 0.5 + t * n9, (y2 + y1) * 0.5 + t * n6)
 }
 
+/// The points of the arc from `p` to `q` turning `cu` micro-degrees (positive
+/// counter-clockwise), in the edge's direction, both computed end points included.
+/// The arc is stepped by the tolerance code `floor(sqrt(r / 32))`: its points run
+/// from the start angle by equal steps of the sweep.
+pub(crate) fn arc_points(p: (i32, i32), q: (i32, i32), cu: i32) -> Vec<IntPoint> {
+    let ((x, y), (qx, qy)) = (p, q);
+    let (cx, cy) = arc_centre(
+        (i64::from(x), i64::from(y)),
+        (i64::from(qx), i64::from(qy)),
+        i64::from(cu),
+    );
+    let (x1, y1, x2, y2) = (f64::from(x), f64::from(y), f64::from(qx), f64::from(qy));
+    let r = ((cy - y1) * (cy - y1) + (cx - x1) * (cx - x1)).sqrt();
+    let (mut st, mut en) = (
+        crate::eagle::vfont::angle(x1 - cx, y1 - cy),
+        crate::eagle::vfont::angle(x2 - cx, y2 - cy),
+    );
+    let ccw = cu >= 0;
+    if !ccw {
+        std::mem::swap(&mut st, &mut en);
+    }
+    if en <= st {
+        en += std::f64::consts::TAU;
+    }
+    let sweep = en - st;
+    #[allow(clippy::cast_possible_truncation)]
+    let code = (r * 0.03125).sqrt() as i32;
+    let segs = outline::segment_count(r, code, Some(sweep));
+    let mut pts = Vec::new();
+    let mut t = st;
+    for _ in 0..=segs {
+        pts.push(IntPoint::new(
+            i64::from(outline::round(cw_math::libm::cos(t) * r + cx)),
+            i64::from(outline::round(cw_math::libm::sin(t) * r + cy)),
+        ));
+        t += sweep / f64::from(segs);
+    }
+    if !ccw {
+        pts.reverse();
+    }
+    pts
+}
+
 /// The contour of a polygon from its vertices (each with the curve, in micro-degrees,
-/// of the edge it starts). A curved edge is stepped by the tolerance code
-/// `floor(sqrt(r / 32))`: its points run from the start angle by equal steps of the
-/// sweep, and only the inner points are kept, in the edge's own direction.
+/// of the edge it starts): a curved edge gives the inner points of its
+/// [`arc_points`], in the edge's own direction.
 pub(crate) fn pour_contour(vs: &[((i32, i32), i32)]) -> Path {
     let mut out = Path::new();
     for (i, &((x, y), cu)) in vs.iter().enumerate() {
@@ -1749,41 +1791,9 @@ pub(crate) fn pour_contour(vs: &[((i32, i32), i32)]) -> Path {
         if cu == 0 {
             continue;
         }
-        let ((qx, qy), _) = vs[(i + 1) % vs.len()];
-        let (p, q) = ((i64::from(x), i64::from(y)), (i64::from(qx), i64::from(qy)));
-        let (cx, cy) = arc_centre(p, q, i64::from(cu));
-        let (x1, y1, x2, y2) = (f64::from(x), f64::from(y), f64::from(qx), f64::from(qy));
-        let r = ((cy - y1) * (cy - y1) + (cx - x1) * (cx - x1)).sqrt();
-        let (mut st, mut en) = (
-            crate::eagle::vfont::angle(x1 - cx, y1 - cy),
-            crate::eagle::vfont::angle(x2 - cx, y2 - cy),
-        );
-        let ccw = cu >= 0;
-        if !ccw {
-            std::mem::swap(&mut st, &mut en);
-        }
-        if en <= st {
-            en += std::f64::consts::TAU;
-        }
-        let sweep = en - st;
-        #[allow(clippy::cast_possible_truncation)]
-        let code = (r * 0.03125).sqrt() as i32;
-        let segs = outline::segment_count(r, code, Some(sweep));
-        let mut pts = Vec::new();
-        let mut t = st;
-        for _ in 0..=segs {
-            pts.push(IntPoint::new(
-                i64::from(outline::round(cw_math::libm::cos(t) * r + cx)),
-                i64::from(outline::round(cw_math::libm::sin(t) * r + cy)),
-            ));
-            t += sweep / f64::from(segs);
-        }
-        let inner = &pts[1..pts.len().saturating_sub(1).max(1)];
-        if ccw {
-            out.extend_from_slice(inner);
-        } else {
-            out.extend(inner.iter().rev().copied());
-        }
+        let (q, _) = vs[(i + 1) % vs.len()];
+        let pts = arc_points((x, y), q, cu);
+        out.extend_from_slice(&pts[1..pts.len().saturating_sub(1).max(1)]);
     }
     out
 }
