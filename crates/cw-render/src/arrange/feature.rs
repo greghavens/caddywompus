@@ -20,7 +20,8 @@ use super::input::{
 use super::report::{Envelope2DStats, Stats2D, Stats3D, statistics_2d, statistics_3d};
 use super::solver::{
     BoxPackingEngine, BoxPackingJob, BoxPart, Rect2, SheetPackingEngine, SheetPackingJob,
-    SheetPart, engine_parameters, is_rectangular, keys, region_is_usable, usable_region,
+    SheetPart, SheetStock, engine_parameters, is_rectangular, keys, region_is_usable,
+    usable_region,
 };
 use super::{
     ArrangeHost, ArrangeParamRole, ArrangeParameter, ParameterNames, evaluate_role,
@@ -194,13 +195,11 @@ pub struct ArrangeFeature {
     signature: Option<String>,
 }
 
-/// A copy of one component waiting to be placed.
-struct Copy2D {
+/// A component handed to the 2D engine.
+struct Laid2D {
     component: usize,
-    length: f64,
-    width: f64,
+    area: f64,
     layout: Matrix4,
-    rotation: f64,
 }
 
 fn rotation_z(angle: f64) -> Matrix4 {
@@ -251,20 +250,6 @@ fn block_extent(block: &BoundingBlock) -> (Point3, Point3) {
         Point3::new(a.x.max(c.x), a.y.max(c.y), a.z.max(c.z))
     });
     (min, max)
-}
-
-/// The bounds of a `length × width` footprint turned by `angle` about its minimum corner:
-/// `(min x, min y, extent x, extent y)`.
-fn turned_bounds(length: f64, width: f64, angle: f64) -> (f64, f64, f64, f64) {
-    let (s, c) = angle.sin_cos();
-    let corners = [(0.0, 0.0), (length, 0.0), (0.0, width), (length, width)];
-    let xs = corners.map(|(x, y)| x * c - y * s);
-    let ys = corners.map(|(x, y)| x * s + y * c);
-    let min_x = xs.iter().copied().fold(f64::INFINITY, f64::min);
-    let max_x = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let min_y = ys.iter().copied().fold(f64::INFINITY, f64::min);
-    let max_y = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    (min_x, min_y, max_x - min_x, max_y - min_y)
 }
 
 /// The value a role takes when the feature has no parameter for it.
@@ -1060,11 +1045,11 @@ impl ArrangeFeature {
         let frame = self.value(R::FrameWidth, 0, context, scope);
         let spacing = self.value(R::ObjectSpacing, 0, context, scope);
         let clearance = self.value(R::PlacementClearance, 0, context, scope);
-        // The sheets: usable rectangles, their transforms, result kinds and rectangularity.
-        let mut sheet_areas = Vec::new();
+        // The sheets, their transforms, result kinds and rectangularity.
+        let true_shape = self.solver == ArrangeSolverType::TrueShape2D;
+        let mut stock = Vec::new();
         let mut sheet_frames = Vec::new();
         let mut kinds = Vec::new();
-        let mut repeat_last = false;
         let mut sheet_step = 0.0;
         let mut sheet_size = (0.0, 0.0);
         match &self.envelope {
@@ -1077,19 +1062,12 @@ impl ArrangeFeature {
                         .push(ArrangeMessage::error(keys::ENVELOPE_TYPE_INVALID));
                     return Vec::new();
                 };
-                let area = Rect2 {
-                    x: frame,
-                    y: frame,
-                    length: l - 2.0 * frame,
-                    width: w - 2.0 * frame,
-                };
-                let count = if q < 0.0 {
-                    repeat_last = true;
-                    1
-                } else {
-                    q.trunc() as usize
-                };
-                sheet_areas = vec![area; count];
+                stock.push(SheetStock {
+                    length: l,
+                    width: w,
+                    quantity: (q >= 0.0).then_some(q.trunc() as usize),
+                    outline: Vec::new(),
+                });
                 let flip_m = if self.is_flipped {
                     flip(w)
                 } else {
@@ -1106,11 +1084,15 @@ impl ArrangeFeature {
                             .push(ArrangeMessage::error(keys::ENVELOPE_TYPE_INVALID));
                         return Vec::new();
                     };
-                    sheet_areas.push(Rect2 {
-                        x: frame,
-                        y: frame,
-                        length: l - 2.0 * frame,
-                        width: w - 2.0 * frame,
+                    stock.push(SheetStock {
+                        length: l,
+                        width: w,
+                        quantity: Some(1),
+                        outline: if true_shape {
+                            host.envelope_outline(e)
+                        } else {
+                            Vec::new()
+                        },
                     });
                     let flip_m = if self.is_flipped {
                         flip(w)
@@ -1137,7 +1119,7 @@ impl ArrangeFeature {
             1
         };
         let ctx = self.component_context();
-        let mut copies: Vec<Copy2D> = Vec::new();
+        let mut laid: Vec<Laid2D> = Vec::new();
         let mut parts = Vec::new();
         let mut requested = vec![0i64; components.len()];
         for (index, c) in components.iter().enumerate() {
@@ -1150,16 +1132,12 @@ impl ArrangeFeature {
                 ));
                 continue;
             };
-            let rotation = if self.solver == ArrangeSolverType::TrueShape2D {
-                c.rotation()
-            } else {
-                0.0
+            let may_turn = match c.effective_rotation(self.settings_2d.global_rotation) {
+                ArrangeRotationType::AllRotations => [true; 3],
+                ArrangeRotationType::Only90And270 => [true, false, true],
+                ArrangeRotationType::Only180 => [false, true, false],
+                _ => [false; 3],
             };
-            let (_, _, rl, rw) = turned_bounds(length, width, rotation);
-            let may_turn = matches!(
-                c.effective_rotation(self.settings_2d.global_rotation),
-                ArrangeRotationType::AllRotations | ArrangeRotationType::Only90And270
-            );
             let weight = priority_weight(c.priority());
             let priority = if c.is_filler() { -weight } else { weight };
             let n = match self.parameter_at(R::ComponentQuantity, index) {
@@ -1177,33 +1155,55 @@ impl ArrangeFeature {
                 ));
             }
             requested[index] = n;
-            for _ in 0..n {
-                parts.push(SheetPart {
-                    item: copies.len(),
-                    length: rl,
-                    width: rw,
-                    may_turn,
-                    priority,
-                });
-                copies.push(Copy2D {
-                    component: index,
-                    length,
-                    width,
-                    layout,
-                    rotation,
-                });
+            if n == 0 {
+                continue;
             }
+            let face_up = self.settings_2d.is_global_direction_face_up != c.is_direction_flipped();
+            let mut outline = Vec::new();
+            if true_shape {
+                outline = host.part_outline(&c.part, face_up);
+                if !self.settings_2d.is_part_in_part_allowed {
+                    // Without its holes nothing can go inside the part.
+                    outline.truncate(1);
+                }
+            }
+            parts.push(SheetPart {
+                length,
+                width,
+                quantity: i32::try_from(n).unwrap_or(i32::MAX),
+                outline,
+                angle: if true_shape { c.rotation() } else { 0.0 },
+                may_turn,
+                priority,
+            });
+            laid.push(Laid2D {
+                component: index,
+                area: length * width,
+                layout,
+            });
         }
+        let grain = self.value(R::GrainDirection, 0, context, scope);
         let job = SheetPackingJob {
-            sheets: sheet_areas,
-            repeat_last,
+            sheets: stock,
+            frame,
             spacing,
+            grain: if grain.is_finite() { grain } else { 0.0 },
+            fill_from_far_corner: self.is_flipped,
+            true_shape,
             parts,
         };
         let placed = if job.parts.is_empty() || job.sheets.is_empty() {
             Vec::new()
         } else {
-            engine.pack(&job)
+            match engine.pack(&job) {
+                Ok(placed) => placed,
+                Err(detail) => {
+                    let mut message = ArrangeMessage::error(keys::NOT_ARRANGED);
+                    message.detail = Some(detail);
+                    self.messages.push(message);
+                    return Vec::new();
+                }
+            }
         };
         // Group by sheet; result envelopes for the used sheets in sheet order.
         let mut used: Vec<usize> = placed.iter().map(|p| p.sheet).collect();
@@ -1250,33 +1250,26 @@ impl ArrangeFeature {
             sheet_area_total += area;
             let mut on_sheet: Vec<_> = placed.iter().filter(|p| p.sheet == *sheet).collect();
             on_sheet.sort_by(|a, b| {
-                components[copies[a.item].component]
+                components[laid[a.part].component]
                     .occurrence
-                    .cmp(&components[copies[b.item].component].occurrence)
+                    .cmp(&components[laid[b.part].component].occurrence)
             });
             let mut transforms = Vec::new();
             let mut envelope_area = 0.0;
             let mut arranged = 0i64;
             let mut fillers = 0i64;
             for p in on_sheet {
-                let copy = &copies[p.item];
-                let angle = copy.rotation
-                    + if p.turned {
-                        std::f64::consts::FRAC_PI_2
-                    } else {
-                        0.0
-                    };
-                let (min_x, min_y, _, _) = turned_bounds(copy.length, copy.width, angle);
+                let copy = &laid[p.part];
                 let m = host.original_transform(&components[copy.component].occurrence);
                 let t = sheet_frame
-                    * translation(p.x - min_x, p.y - min_y, clearance)
-                    * rotation_z(angle)
+                    * translation(p.x, p.y, clearance)
+                    * rotation_z(p.turn)
                     * copy.layout
                     * m;
                 transforms.push((copy.component, t));
                 placed_count[copy.component] += 1;
-                placed_area += copy.length * copy.width;
-                envelope_area += copy.length * copy.width;
+                placed_area += copy.area;
+                envelope_area += copy.area;
                 arranged += 1;
                 if components[copy.component].is_filler() {
                     fillers += 1;
