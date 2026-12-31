@@ -419,7 +419,7 @@ pub struct MenuContext {
     pub units: bool,
     /// Whether the menu is for the design type setting.
     pub design_type: bool,
-    /// The design itself, or an empty place in the canvas, was clicked.
+    /// Whether the design itself was clicked in the browser.
     pub root: bool,
     /// Whether the menu is for the named views folder.
     pub named_views: bool,
@@ -448,7 +448,7 @@ impl MenuContext {
             sketch_commands: Vec::new(),
             units: false,
             design_type: false,
-            root: matches!(source, MenuSource::Canvas),
+            root: false,
             named_views: false,
             anything_isolated: false,
             isolated_picked: false,
@@ -500,7 +500,6 @@ impl MenuContext {
         let picked = !self.picks.is_empty();
         let canvas = self.source == MenuSource::Canvas;
         let deletable = picked && !self.units && !self.design_type;
-        let root = self.root && !(canvas && picked);
         match id {
             "PanCommand" | "ZoomCommand" => canvas && !picked,
             "ConstrainedOrbitCommand" | "SetOrbitCenterCommand" | "ResetOrbitCenterCommand" => {
@@ -557,9 +556,11 @@ impl MenuContext {
             }
             "RenameBrowserCmd" => self.source == MenuSource::Browser && deletable,
             "FusionSaveAsSTLCommand" => self.any("Bodies") || self.any("Occurrences"),
-            "SketchExportToDXFCommand" => self.any("Sketches"),
-            crate::exchange::CAPTURE_HISTORY => root && self.direct_modeling,
-            crate::exchange::DROP_HISTORY => root && !self.direct_modeling,
+            "SketchExportToDXFCommand" => {
+                self.any("Sketches") && self.source != MenuSource::Timeline
+            }
+            crate::exchange::CAPTURE_HISTORY => self.root && self.direct_modeling,
+            crate::exchange::DROP_HISTORY => self.root && !self.direct_modeling,
             _ => false,
         }
     }
