@@ -1110,11 +1110,14 @@ impl Sketch {
             Some(Err(SketchError::InvalidGeometry("failed_to_solve"))) => {}
             Some(Err(e)) => return Err(e),
             None => {
-                let contacts = self.contacts();
+                let (before, contacts) = (self.clone(), self.contacts());
                 self.drive_dimension(id, &kind, value)?;
-                // Curves that touched go on touching where they can.
+                // Curves that touched go on touching, or the value is refused.
                 let held = geometries(&kind).first().copied().unwrap_or_default();
-                self.keep_contacts(&contacts, held);
+                if !self.keep_contacts(&contacts, held) {
+                    *self = before;
+                    return Err(SketchError::InvalidGeometry("dimension_conflict"));
+                }
             }
         }
         if let Some(d) = self.dimensions.iter_mut().find(|d| d.id == id) {
