@@ -708,22 +708,43 @@ impl ArrangeFeature {
                 (v + 0.0).to_bits()
             })
             .collect();
+        let true_shape = self.solver == ArrangeSolverType::TrueShape2D;
+        let outlines = |part: &EntityRef| {
+            [true, false].map(|up| true_shape.then(|| host.part_outline(part, up)))
+        };
         let geometry: Vec<String> = self
             .components
             .as_slice()
             .iter()
             .map(|c| {
                 format!(
-                    "{:?}{:?}{:?}{:?}",
+                    "{:?}{:?}{:?}{:?}{:?}",
                     host.original_transform(&c.occurrence),
                     host.part_extreme_points(&c.occurrence),
                     host.part_layout(&c.part, true),
                     host.part_layout(&c.part, false),
+                    outlines(&c.part),
                 )
             })
             .collect();
+        let envelopes: Vec<String> = match &self.envelope {
+            EnvelopeSpec::ProfileOrFace { profiles_and_faces } => profiles_and_faces
+                .iter()
+                .map(|e| {
+                    format!(
+                        "{:?}{:?}{:?}",
+                        host.envelope_region(e),
+                        host.envelope_loops(e),
+                        host.envelope_outline(e),
+                    )
+                })
+                .collect(),
+            EnvelopeSpec::Plane { plane } | EnvelopeSpec::Box3D { plane } => {
+                vec![format!("{:?}", host.plane_frame(plane))]
+            }
+        };
         format!(
-            "{values:?}{:?}{:?}{:?}{}{}{}{geometry:?}",
+            "{values:?}{:?}{:?}{:?}{}{}{}{geometry:?}{envelopes:?}",
             self.settings_2d,
             self.components,
             self.envelope,
@@ -1084,15 +1105,23 @@ impl ArrangeFeature {
                             .push(ArrangeMessage::error(keys::ENVELOPE_TYPE_INVALID));
                         return Vec::new();
                     };
+                    let mut outline = Vec::new();
+                    if true_shape {
+                        outline = host.envelope_outline(e);
+                    }
+                    if self.is_flipped {
+                        // Parts are placed on the envelope as seen from its other side.
+                        for contour in &mut outline {
+                            for s in contour {
+                                *s = s.flipped(w);
+                            }
+                        }
+                    }
                     stock.push(SheetStock {
                         length: l,
                         width: w,
                         quantity: Some(1),
-                        outline: if true_shape {
-                            host.envelope_outline(e)
-                        } else {
-                            Vec::new()
-                        },
+                        outline,
                     });
                     let flip_m = if self.is_flipped {
                         flip(w)
