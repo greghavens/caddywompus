@@ -102,6 +102,8 @@ pub(crate) const TORCHES: Ptr = 0x301c20;
 /// the placed part's count at +0), area (+8) and box (+16, four values). Its points are
 /// at [`TRIED_X`], [`TRIED_Y`] and [`TRIED_KIND`], the placed part's after them.
 pub(crate) const TRIED: Ptr = 0x568a0;
+/// Merges run so far, wrapping past 63 (`i32`).
+pub(crate) const MERGE_TICKS: Ptr = 0x568f0;
 /// The tried part's x (`f32` by point).
 pub(crate) const TRIED_X: Ptr = 0xdf7da4;
 /// The tried part's y (`f32` by point).
@@ -173,6 +175,20 @@ pub(crate) const MERGE_STARTS: Ptr = SAVE_BUFFER + 0x704e0;
 pub(crate) const MERGE_ENDS: Ptr = SAVE_BUFFER + 0x7ef40;
 /// See [`MERGE_X`].
 pub(crate) const MERGE_RUNS: Ptr = SAVE_BUFFER + 0x8d9a4;
+/// The crossings found between two shapes being merged, over the same scratch: x and
+/// y (`f32`), then the step crossed, the outline point found from and the owner (`i16`
+/// each), and their count (`i32`).
+pub(crate) const MERGE_CROSS_X: Ptr = MERGE_CROSSINGS;
+/// See [`MERGE_CROSS_X`].
+pub(crate) const MERGE_CROSS_Y: Ptr = SAVE_BUFFER + 0x27100;
+/// See [`MERGE_CROSS_X`].
+pub(crate) const MERGE_CROSS_STEP: Ptr = MERGE_CONTOUR;
+/// See [`MERGE_CROSS_X`].
+pub(crate) const MERGE_CROSS_FROM: Ptr = SAVE_BUFFER + 0x53020;
+/// See [`MERGE_CROSS_X`].
+pub(crate) const MERGE_CROSS_OWNER: Ptr = SAVE_BUFFER + 0x61a80;
+/// See [`MERGE_CROSS_X`].
+pub(crate) const MERGE_CROSS_COUNT: Ptr = SAVE_BUFFER + 0x8d9a0;
 /// The saved-stream file's next free record (`i32`).
 pub(crate) const SAVE_NEXT: Ptr = 0xa0f850;
 /// The string pool's strings in sorted order (one-based string numbers, `i32`).
