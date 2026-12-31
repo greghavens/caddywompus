@@ -770,26 +770,38 @@ impl Sketch {
             self.verify_plan(&plan, Some(&c), None)?;
             Ok(plan)
         };
-        let plan = solve(&c).or_else(|e| match crate::contact::swapped(&c) {
-            Some(other) => solve(&other).map_err(|_| e),
-            None => Err(e),
-        })?;
         // The curves that touched or mirrored each other go on doing so together with the
-        // new constraint, or it is refused.
-        let (before, mut contacts) = (self.clone(), self.contacts());
-        let held = c.entities().first().copied().unwrap_or_default();
-        self.commit_plan(plan);
-        self.constraints.push(c.clone());
-        let after = self.clone();
-        contacts.extend(self.contact(&c));
-        if !self.keep_contacts(&contacts, held) {
-            if !self.replaying {
-                self.restore(before);
-                return Err(conflict());
+        // new constraint, or the other entity moves; when neither will do it is refused.
+        let contacts = self.contacts();
+        let (mut refused, mut recorded) = (None, None);
+        for moves in std::iter::once(c.clone()).chain(crate::contact::swapped(&c)) {
+            let plan = match solve(&moves) {
+                Ok(plan) => plan,
+                Err(e) => {
+                    refused.get_or_insert(e);
+                    continue;
+                }
+            };
+            let mut solved = self.clone();
+            solved.commit_plan(plan);
+            solved.constraints.push(c.clone());
+            let mut contacts = contacts.clone();
+            contacts.extend(solved.contact(&c));
+            let held = moves.entities().first().copied().unwrap_or_default();
+            if solved.keep_contacts(&contacts, held) {
+                self.restore(solved);
+                return Ok(c);
             }
-            self.restore(after);
+            refused.get_or_insert(conflict());
+            recorded.get_or_insert(solved);
         }
-        Ok(c)
+        match recorded.filter(|_| self.replaying) {
+            Some(solved) => {
+                self.restore(solved);
+                Ok(c)
+            }
+            None => Err(refused.unwrap_or_else(conflict)),
+        }
     }
 
     /// Drive the dimension `id` to `value`: the second entity moves (module rules), the
