@@ -179,16 +179,19 @@ impl TemporaryBRepManager {
     /// unites the target with the tool copy. The target is modified in place and the
     /// tool is not changed. The result has its exact extent. Multi-loop faces,
     /// sheets and coplanar or touching faces are handled; faces on one surface
-    /// across a new edge merge, and so do collinear edges. Operands with
-    /// cylinder faces run through the prism engine.
+    /// across a new edge merge, and so do edges on one curve. Operands with
+    /// cylinder faces that are prismatic along one axis run through the prism
+    /// engine, polyhedra through the planar one, and every other pair (cones,
+    /// spheres, tori, elliptical and spline faces, crossing cylinders) through
+    /// the solid engine.
     ///
     /// # Errors
     /// A validation failure for `targetBody` (code 3) when the target is null
     /// or its `isTemporary` flag is false; a validation failure for `toolBody`
     /// when the tool is null; a validation failure for `booleanType` (code 3)
-    /// when the raw value is unknown. An operand outside the engines' classes
-    /// (a face that is neither planar nor a prismatic cylinder, a curved
-    /// boundary on a planar face) is an internal error (code 2).
+    /// when the raw value is unknown. An internal error (code 2) when the
+    /// curve in which two faces meet cannot be followed, or the result does
+    /// not close: the target is then left as it was.
     pub fn boolean_operation(
         &self,
         target_body: Option<&mut BRepBody>,
