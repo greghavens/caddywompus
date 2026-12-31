@@ -81,9 +81,13 @@ pub fn to_body(x: &XBody) -> Result<BRepBody> {
 }
 
 fn prepare(bodies: &[BRepBody], o: &SaveOptions) -> Result<(Header, Vec<model::Record>, Target)> {
-    let t = target(o.version)?;
     let xs: Vec<XBody> = bodies.iter().map(from_body).collect::<Result<_>>()?;
-    let recs = write::Records::build(&xs, t).map_err(acis_err)?;
+    prepare_forms(&xs, o)
+}
+
+fn prepare_forms(xs: &[XBody], o: &SaveOptions) -> Result<(Header, Vec<model::Record>, Target)> {
+    let t = target(o.version)?;
+    let recs = write::Records::build(xs, t).map_err(acis_err)?;
     let header = Header {
         version: t.header,
         records: 0,
@@ -105,6 +109,15 @@ fn prepare(bodies: &[BRepBody], o: &SaveOptions) -> Result<(Header, Vec<model::R
 /// An invalid version, or geometry the format cannot carry.
 pub fn sat_text(bodies: &[BRepBody], o: &SaveOptions) -> Result<String> {
     let (h, recs, t) = prepare(bodies, o)?;
+    Ok(text::encode(&h, &recs, &t.end_marker(), t.header >= 700))
+}
+
+/// The SAT text of bodies in save form, wire bodies among them.
+///
+/// # Errors
+/// An invalid version, or geometry the format cannot carry.
+pub fn sat_text_of_forms(bodies: &[XBody], o: &SaveOptions) -> Result<String> {
+    let (h, recs, t) = prepare_forms(bodies, o)?;
     Ok(text::encode(&h, &recs, &t.end_marker(), t.header >= 700))
 }
 
@@ -154,15 +167,17 @@ pub struct ReadBody {
     pub color: Option<[f64; 4]>,
 }
 
-/// The bodies of decoded records with their colours, in file order; bodies without faces
-/// are left out.
+/// The bodies of decoded records with their colours, in file order, and the number of
+/// bodies that hold wires, which are not read. Bodies without faces are left out.
 ///
 /// # Errors
 /// A body that holds geometry this reader refuses.
-pub fn colored_bodies(d: &Decoded) -> Result<Vec<ReadBody>> {
+pub fn colored_bodies(d: &Decoded) -> Result<(Vec<ReadBody>, usize)> {
     let r = read::Reader::new(d);
     let mut out = Vec::new();
+    let mut wires = 0;
     for b in r.bodies() {
+        wires += usize::from(r.has_wires(b));
         let x = r.body(b).map_err(acis_err)?;
         if !x.lumps.is_empty() {
             out.push(ReadBody {
@@ -171,7 +186,7 @@ pub fn colored_bodies(d: &Decoded) -> Result<Vec<ReadBody>> {
             });
         }
     }
-    Ok(out)
+    Ok((out, wires))
 }
 
 /// The bodies of text or binary ACIS data, in file order; bodies without faces are left
