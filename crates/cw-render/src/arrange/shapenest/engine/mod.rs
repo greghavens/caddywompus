@@ -32,6 +32,7 @@ mod save;
 mod segs;
 mod side;
 mod slide;
+mod split;
 
 /// An offset into the engine memory.
 pub(crate) type Ptr = isize;
@@ -707,6 +708,21 @@ pub fn dev_call(
             a(12),
             args[13] as i32,
             args[14] as i32,
+        ),
+        "split_step" => e.split_step(
+            a(0),
+            a(1),
+            a(2),
+            a(3),
+            a(4),
+            a(5),
+            a(6),
+            a(7),
+            a(8),
+            a(9),
+            a(10),
+            a(11),
+            a(12),
         ),
         "apply_matrix" => e.apply_matrix(a(0), a(1), a(2), a(3)),
         "save_outline" => e.save_outline(a(0), a(1), a(2), a(3)),
