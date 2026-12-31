@@ -2,7 +2,9 @@
 //! of its points in memory (x, y and kind for 4096 points, written back and read in
 //! sub-pages) and one page of its shape table, the rest living in the region file.
 
-use super::layout::{REGION_HEAD, REGION_STORES, UNIT_REGIONS};
+use super::layout::{
+    REGION_HEAD, REGION_STORES, SAVE_BUFFER, SAVED_STORES, UNIT_ITEMS, UNIT_REGIONS,
+};
 use super::{Engine, Ptr};
 
 /// Points held in memory by one store.
@@ -461,6 +463,150 @@ impl Engine {
         let tb = self.i(to);
         let v = self.i(shape_count(tb));
         self.set_i(group_last(tb, ng), v);
+        self.release(mark);
+    }
+
+    /// Empties store `*b`, setting its flag to `*flag` and its records to the store's own
+    /// stretch of the region file.
+    pub(crate) fn reset_store(&mut self, b: Ptr, flag: Ptr) {
+        let bv = self.i(b);
+        let f = self.i(flag);
+        self.set_i(REGION_HEAD + 0x32c + 4 * bv as Ptr, f);
+        self.set_i(point_count(bv), 0);
+        self.set_i(group_count(bv), 0);
+        let base = (bv - 1).wrapping_mul(22);
+        self.set_i(point_base(bv), base + 1);
+        self.set_i(record_stride(bv), 88);
+        self.set_i(subs(bv), 4);
+        self.set_i(window_page(bv), 1);
+        self.set_i(window_first(bv), 1);
+        for k in 1..=4 {
+            self.set_i(sub_dirty(bv, k), 0);
+        }
+        self.set_i(shape_count(bv), 0);
+        self.set_i(shape_dirty(bv), 0);
+        self.set_i(shape_base(bv), base + 21);
+        self.set_i(shape_held(bv), base + 21);
+    }
+
+    /// Loads saved store `*save` into store `*b`: its header (counts, groups and their
+    /// boxes), every shape page and every point of its window, all marked changed so they
+    /// reach the region file. `window` is the store's point window and `page` its shape
+    /// page fields.
+    pub(crate) fn load_store(&mut self, save: Ptr, b: Ptr, window: Ptr, page: ShapePage) {
+        let mark = self.mark();
+        let rec = self.int(self.i(SAVED_STORES) + self.i(save) - 1);
+        let len = self.int(RECORD);
+        let zero = self.int(0);
+        let one = self.int(1);
+        self.read_record(UNIT_ITEMS, rec, SAVE_BUFFER, len, zero);
+        self.reset_store(b, zero);
+        let shapes = self.i(SAVE_BUFFER);
+        let points = self.i(SAVE_BUFFER + 4);
+        let bv = self.i(b);
+        let v = self.i(SAVE_BUFFER + 8);
+        self.set_i(group_count(bv), v);
+        let v = self.i(SAVE_BUFFER + 12);
+        self.set_i(REGION_HEAD + 0x32c + 4 * bv as Ptr, v);
+        for g in 1..=8i32 {
+            let v = self.i(SAVE_BUFFER + 0x10 + 4 * (g as Ptr - 1));
+            self.set_i(group_first(bv, g), v);
+            let v = self.i(SAVE_BUFFER + 0x30 + 4 * (g as Ptr - 1));
+            self.set_i(group_last(bv, g), v);
+        }
+        for g in 1..=8 {
+            for k in 0..4 {
+                let v = self.i(SAVE_BUFFER + 0x50 + 16 * (g as Ptr - 1) + 4 * k);
+                self.set_i(group_box(bv, g) + 4 * k, v);
+            }
+        }
+        let pos = self.int(0xd0);
+        let at = self.int(1);
+        let slot = self.alloc(4);
+        let n = self.alloc(4);
+        let step = SAVED_STORES + 0x1c;
+        let q = (shapes - 1) / SHAPES_PER_PAGE;
+        let pages = q + 1;
+        if 0 < pages {
+            let rem = shapes % SHAPES_PER_PAGE;
+            let full = 0 < shapes && rem <= 0;
+            let mut c = 1;
+            loop {
+                self.shape_slot(at, slot, b);
+                let v = self.i(at) + SHAPES_PER_PAGE;
+                self.set_i(at, v);
+                self.set_i(shape_dirty(self.i(b)), 1);
+                let read = |e: &mut Self, dst: Ptr| {
+                    e.unpack(SAVE_BUFFER, len, pos, rec, UNIT_ITEMS, dst, n, step, one);
+                };
+                if c < pages {
+                    self.set_i(n, 0x1000);
+                    read(self, window + SHAPE_PAGE);
+                } else {
+                    let cnt = if full { SHAPES_PER_PAGE } else { rem };
+                    self.set_i(n, cnt << 4);
+                    read(self, page.bx);
+                    let v = self.i(n);
+                    self.set_i(n, v / 4);
+                    for dst in [page.a, page.b, page.c, page.d, page.e, page.f] {
+                        read(self, dst);
+                    }
+                    let v = self.i(n);
+                    self.set_i(n, v / 2);
+                    read(self, page.kind);
+                    let v = self.i(n);
+                    self.set_i(n, v + 2);
+                    read(self, page.first);
+                }
+                if q < c {
+                    break;
+                }
+                c += 1;
+            }
+        }
+        let bv = self.i(b);
+        self.set_i(shape_count(bv), shapes);
+        self.set_i(at, 1);
+        let q = (points - 1) / WINDOW;
+        let pages = q + 1;
+        if 0 < pages {
+            let rem = points % WINDOW;
+            let full = 0 < points && rem <= 0;
+            let mut c = 1;
+            loop {
+                self.point_slot(at, slot, b);
+                let v = self.i(at) + WINDOW;
+                self.set_i(at, v);
+                let read = |e: &mut Self, dst: Ptr| {
+                    e.unpack(SAVE_BUFFER, len, pos, rec, UNIT_ITEMS, dst, n, step, one);
+                };
+                let marked = if c < pages {
+                    self.set_i(n, 0xa000);
+                    read(self, window);
+                    self.i(subs(self.i(b)))
+                } else {
+                    let cnt = if full { WINDOW } else { rem };
+                    self.set_i(n, cnt << 2);
+                    read(self, window);
+                    read(self, window + 0x4000);
+                    let v = self.i(n);
+                    self.set_i(n, v / 2);
+                    read(self, window + 0x8000);
+                    (self.i(n) / 2 + 0xfff) / WINDOW
+                };
+                self.set_i(n, marked);
+                let bb = self.i(b);
+                for k in 1..=marked {
+                    self.set_i(sub_dirty(bb, k), 1);
+                }
+                if q < c {
+                    break;
+                }
+                c += 1;
+            }
+        }
+        let bv = self.i(b);
+        self.set_i(point_count(bv), points);
         self.release(mark);
     }
 }
