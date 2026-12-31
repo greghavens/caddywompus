@@ -20,6 +20,7 @@ mod angle;
 mod clear;
 mod clip;
 mod contour;
+mod corners;
 mod cross;
 mod depth;
 mod fit;
@@ -996,6 +997,22 @@ pub fn dev_call(
         "set_lane_point" => e.set_lane_point(a(0), a(1), a(2), a(3), a(4)),
         "lane_line" => e.lane_line(a(0), a(1), a(2), a(3), a(4), a(5), a(6)),
         "close_lanes" => e.close_lanes(),
+        "corner_gap" => {
+            let pair = |p: isize| [e.f(p), e.f(p + 4)];
+            let (d, len) = corners::corner_gap(
+                e.f(a(0)),
+                e.f(a(1)),
+                e.f(a(2)),
+                e.f(a(3)),
+                pair(a(4)),
+                pair(a(5)),
+            );
+            e.set_f(a(6), d);
+            e.set_f(a(7), len);
+        }
+        "offset_line_step" => {
+            e.offset_line_step(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7), a(8))
+        }
         "apply_matrix" => e.apply_matrix(a(0), a(1), a(2), a(3)),
         "save_outline" => e.save_outline(a(0), a(1), a(2), a(3)),
         "wrap_angle" => e.wrap_angle(a(0)),
