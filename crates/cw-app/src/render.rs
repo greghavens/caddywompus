@@ -10,6 +10,7 @@ use cw_render::render::appearance::library_material;
 use cw_render::render::job_scene::RenderView;
 use cw_render::render::queue::RenderQueue;
 use cw_render::render::trace::material::Material;
+use cw_render::render::trace::scene::Scene;
 use cw_render::render::{LocalRenderRequest, RenderFuture};
 use cw_render::scene_mesh::SceneBody;
 use cw_render::{ApiError, ApiResult};
@@ -150,31 +151,29 @@ impl OpenDocument {
         }
     }
 
-    /// The visible solids as the viewport shows them, ready to trace at `size`.
+    /// What makes the scene of the visible solids as the viewport shows them, to trace at
+    /// `size`: it owns copies, so that the faces can be cut up away from the window.
     pub(crate) fn traced_scene(
         &self,
         viewport: (u32, u32),
         size: (u32, u32),
-    ) -> ApiResult<cw_render::render::trace::scene::Scene> {
+    ) -> ApiResult<impl FnOnce() -> Result<Scene, String> + Send + 'static> {
         let bodies = self.render_bodies()?;
-        let scene = bodies
-            .iter()
-            .map(|(body, material)| SceneBody {
-                body,
-                material: material.clone(),
-                level: None,
-            })
-            .collect();
         let lights = cw_render::render::job_scene::scene_lights(&self.render.lights)?;
-        cw_render::render::job_scene::build(
-            scene,
-            &self.render.scene,
-            &self.render_view(None, viewport),
-            size.0,
-            size.1,
-            lights,
-        )
-        .map_err(failure)
+        let settings = self.render.scene.clone();
+        let view = self.render_view(None, viewport);
+        Ok(move || {
+            let scene = bodies
+                .iter()
+                .map(|(body, material)| SceneBody {
+                    body,
+                    material: material.clone(),
+                    level: None,
+                })
+                .collect();
+            cw_render::render::job_scene::build(scene, &settings, &view, size.0, size.1, lights)
+                .map_err(|e| e.to_string())
+        })
     }
 
     /// Render the visible solids at the current viewport framing, using the
@@ -189,10 +188,7 @@ impl OpenDocument {
         viewport: (u32, u32),
         now: Duration,
     ) -> ApiResult<RenderFuture> {
-        let distance = request
-            .camera
-            .as_ref()
-            .map(|p| p.eye.distance_to(p.target));
+        let distance = request.camera.as_ref().map(|p| p.eye.distance_to(p.target));
         let view = self.render_view(distance, viewport);
         let (bodies, materials): (Vec<_>, Vec<_>) = self.render_bodies()?.into_iter().unzip();
         let scene = bodies
