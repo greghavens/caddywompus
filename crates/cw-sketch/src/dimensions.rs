@@ -70,6 +70,14 @@ pub enum DimensionKind {
         line_two: EntityId,
         supplementary: bool,
     },
+    /// The angular dimension of three SketchPoints: the angle at `vertex` between the rays to
+    /// `first` and `second`, with `supplementary` as in [`Self::Angular`].
+    AngularPoints {
+        vertex: EntityId,
+        first: EntityId,
+        second: EntityId,
+        supplementary: bool,
+    },
     /// `SketchDiameterDimension`: circle or arc; value = twice the radius.
     Diameter { entity: EntityId },
     /// `SketchRadialDimension`: circle or arc; value = the radius.
@@ -314,6 +322,12 @@ impl DimensionKind {
             DimensionKind::Angular {
                 line_one, line_two, ..
             } => *line_one == id || *line_two == id,
+            DimensionKind::AngularPoints {
+                vertex,
+                first,
+                second,
+                ..
+            } => [*vertex, *first, *second].contains(&id),
             DimensionKind::Diameter { entity }
             | DimensionKind::Radial { entity }
             | DimensionKind::EllipseMajorRadius { ellipse: entity }
@@ -346,7 +360,7 @@ fn duplicate_class(kind: &DimensionKind) -> Option<u8> {
             orientation: DimensionOrientations::Vertical,
             ..
         } => 2,
-        DimensionKind::Angular { .. } => 3,
+        DimensionKind::Angular { .. } | DimensionKind::AngularPoints { .. } => 3,
         DimensionKind::Diameter { .. } => 4,
         DimensionKind::Radial { .. } => 5,
         DimensionKind::EllipseMajorRadius { .. } => 6,
@@ -385,6 +399,17 @@ impl DimensionKind {
             } => Self::Angular {
                 line_one: f(*line_one)?,
                 line_two: f(*line_two)?,
+                supplementary: *supplementary,
+            },
+            Self::AngularPoints {
+                vertex,
+                first,
+                second,
+                supplementary,
+            } => Self::AngularPoints {
+                vertex: f(*vertex)?,
+                first: f(*first)?,
+                second: f(*second)?,
                 supplementary: *supplementary,
             },
             Self::Diameter { entity } => Self::Diameter {
@@ -450,6 +475,12 @@ pub(crate) fn geometries(kind: &DimensionKind) -> Vec<EntityId> {
         DimensionKind::Angular {
             line_one, line_two, ..
         } => vec![*line_one, *line_two],
+        DimensionKind::AngularPoints {
+            vertex,
+            first,
+            second,
+            ..
+        } => vec![*first, *vertex, *second],
         DimensionKind::ConcentricCircle {
             circle_one,
             circle_two,
@@ -474,7 +505,7 @@ fn same_signature(a: &DimensionKind, b: &DimensionKind) -> bool {
     if ca != cb || ga.len() != gb.len() {
         return false;
     }
-    if matches!(a, DimensionKind::Angular { .. }) {
+    if ca == 3 {
         ga == gb
     } else {
         ga.iter().all(|g| gb.contains(g))
@@ -871,6 +902,43 @@ impl Sketch {
             DimensionKind::Angular {
                 line_one,
                 line_two,
+                supplementary,
+            },
+            value,
+            text_point,
+            is_driving,
+        )
+    }
+
+    /// The angular dimension of three different points: the angle at `vertex` between the
+    /// rays to `first` and `second`; the text position picks one of the four sectors the
+    /// lines through them make, as for two lines.
+    pub fn add_three_point_angular_dimension(
+        &mut self,
+        first: EntityId,
+        vertex: EntityId,
+        second: EntityId,
+        text_point: Point3,
+        is_driving: bool,
+    ) -> Result<SketchDimension, SketchError> {
+        let at = |id: EntityId| match self.entity_by_id(id) {
+            Some(SketchEntity::Point(p)) => Ok(p.point),
+            _ => Err(SketchError::InternalValidation("point")),
+        };
+        let (p, v, q) = (at(first)?, at(vertex)?, at(second)?);
+        if first == vertex || second == vertex || first == second {
+            return Err(SketchError::InvalidGeometry("dimension_same_entity"));
+        }
+        let rays = [p, q].map(|end| crate::entity::SketchLine::new(v, end));
+        if rays.iter().any(crate::entity::SketchLine::is_zero_length) {
+            return Err(SketchError::InvalidGeometry("degenerate_dimension_curve"));
+        }
+        let (value, supplementary) = angular_value(&rays[0], &rays[1], text_point);
+        self.commit_dimension(
+            DimensionKind::AngularPoints {
+                vertex,
+                first,
+                second,
                 supplementary,
             },
             value,
