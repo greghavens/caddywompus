@@ -15,9 +15,10 @@ pub fn is_text(data: &[u8]) -> bool {
 }
 
 /// Splits the words of a text body into tokens, cutting counted strings (`@n text`) out
-/// whole. Returns the tokens with `None` standing for a record end (`#`).
-fn tokens(body: &str) -> Vec<Option<Tok>> {
-    let b = body.as_bytes();
+/// whole. The counts are in bytes, and a string may end inside a multibyte character, so
+/// the body is taken as bytes throughout. Returns the tokens with `None` standing for a
+/// record end (`#`).
+fn tokens(b: &[u8]) -> Vec<Option<Tok>> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < b.len() {
@@ -29,11 +30,12 @@ fn tokens(body: &str) -> Vec<Option<Tok>> {
         while i < b.len() && !b[i].is_ascii_whitespace() {
             i += 1;
         }
-        let word = &body[start..i];
+        let word = String::from_utf8_lossy(&b[start..i]);
+        let word = word.as_ref();
         if let Some(n) = word.strip_prefix('@').and_then(|n| n.parse::<usize>().ok()) {
             // One separator, then exactly n bytes.
             let s = (i + 1).min(b.len());
-            let e = (s + n).min(b.len());
+            let e = s.saturating_add(n).min(b.len());
             out.push(Some(Tok::Str(
                 String::from_utf8_lossy(&b[s..e]).into_owned(),
             )));
@@ -58,8 +60,7 @@ fn tokens(body: &str) -> Vec<Option<Tok>> {
 }
 
 /// The strings of the second header line: counted (`@n text` or `n text`) fields.
-fn header_strings(line: &str) -> Vec<String> {
-    let b = line.as_bytes();
+fn header_strings(b: &[u8]) -> Vec<String> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < b.len() {
@@ -73,11 +74,12 @@ fn header_strings(line: &str) -> Vec<String> {
         while i < b.len() && b[i].is_ascii_digit() {
             i += 1;
         }
-        let Ok(n) = line[start..i].parse::<usize>() else {
+        let digits = String::from_utf8_lossy(&b[start..i]);
+        let Ok(n) = digits.parse::<usize>() else {
             break;
         };
         let s = (i + 1).min(b.len());
-        let e = (s + n).min(b.len());
+        let e = s.saturating_add(n).min(b.len());
         out.push(String::from_utf8_lossy(&b[s..e]).into_owned());
         i = e;
     }
@@ -89,9 +91,8 @@ fn header_strings(line: &str) -> Vec<String> {
 /// # Errors
 /// A missing header line, or records that do not end.
 pub fn decode(data: &[u8]) -> Result<Decoded> {
-    let text = String::from_utf8_lossy(data);
-    let mut lines = text.splitn(4, '\n');
-    let first = lines.next().unwrap_or_default();
+    let mut lines = data.splitn(4, |b| *b == b'\n');
+    let first = String::from_utf8_lossy(lines.next().unwrap_or_default());
     let ints: Vec<i64> = first
         .split_whitespace()
         .map(|w| w.parse().map_err(|_| bad("header line 1")))
@@ -99,6 +100,7 @@ pub fn decode(data: &[u8]) -> Result<Decoded> {
     let version = *ints.first().ok_or_else(|| bad("empty header line"))?;
     let strings = header_strings(lines.next().ok_or_else(|| bad("missing header line 2"))?);
     let third = lines.next().ok_or_else(|| bad("missing header line 3"))?;
+    let third = String::from_utf8_lossy(third);
     let reals: Vec<f64> = third.split_whitespace().filter_map(parse_real).collect();
     let header = Header {
         version,
@@ -252,4 +254,27 @@ pub fn encode(header: &Header, records: &[Record], end_marker: &str, counted: bo
     out.push_str(end_marker);
     out.push(' ');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Counts are bytes: one that ends inside a character, or far past the data, cuts the
+    /// string there and the rest still reads.
+    #[test]
+    fn a_counted_string_may_end_inside_a_character() {
+        let file = |body: &str| {
+            format!("700 0 1 0\n@1 \u{e4} @99999999999999999999 x\n10 1e-06 1e-10\n{body}")
+        };
+        let d = decode(file("name @2 a\u{e4} 7 #\nEnd-of-ACIS-data ").as_bytes()).unwrap();
+        let toks = &d.records[0].toks;
+        assert!(
+            matches!(&toks[0], Tok::Str(s) if s.starts_with('a')),
+            "{toks:?}"
+        );
+        assert_eq!(toks.last(), Some(&Tok::Word("7".into())));
+        let huge = file("name @18446744073709551615 a\u{e4} 7 #\nEnd-of-ACIS-data ");
+        assert!(decode(huge.as_bytes()).is_err());
+    }
 }
