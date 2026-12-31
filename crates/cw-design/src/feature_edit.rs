@@ -255,7 +255,7 @@ impl Design {
     /// What `make` returns, or the text of a failure to change the feature.
     pub fn redefine_feature(
         &mut self,
-        keep: &[&str],
+        keep: &[String],
         make: impl FnOnce(&mut Self) -> Result<(), String>,
     ) -> Result<(), String> {
         let Some(feature) = self.edited_feature() else {
@@ -264,7 +264,7 @@ impl Design {
         let kept = self
             .feature_expressions(feature)
             .into_iter()
-            .filter(|(role, _)| keep.contains(&role.as_str()))
+            .filter(|(role, _)| keep.contains(role))
             .collect();
         if let Some(edit) = self.feature_edit.as_mut() {
             edit.redirect = true;
@@ -674,7 +674,7 @@ mod tests {
                 .map_err(|e| e.message().to_owned())
         };
         d.begin_feature_edit(hole).unwrap();
-        d.redefine_feature(&["TipAngle"], again).unwrap();
+        d.redefine_feature(&["TipAngle".to_owned()], again).unwrap();
         assert_eq!(role(&d, "TipAngle"), "90 deg");
         assert_eq!(role(&d, "HoleDiameter"), "0.4 cm");
         d.begin_feature_edit(hole).unwrap();
