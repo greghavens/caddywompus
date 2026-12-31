@@ -128,3 +128,5 @@ pub(crate) const REGION_HEAD: Ptr = 0x9761a0;
 /// The region stores: each holds x (`f32` from +0), y (`f32` from +0x4000) and kind (`i16`
 /// from +0x8000) of 4096 window points, then its shape page (two records from +0xa000).
 pub(crate) const REGION_STORES: [Ptr; 4] = [0x369400, 0xa3eaa0, 0x32fb80, 0x9765a0];
+/// Whether outlines are clipped to a grid (`i32`, from the sheet's clamp list).
+pub(crate) const GRID_MODE: Ptr = 0x301260;
