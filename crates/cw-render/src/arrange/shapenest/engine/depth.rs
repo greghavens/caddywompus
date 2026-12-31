@@ -6,7 +6,7 @@ use super::{Engine, Ptr};
 
 /// The place of `v` among the first `n` entries of the `i16` list at `list` (from 1), or
 /// `n + 1` when it is not there.
-fn list_place(e: &Engine, v: i16, list: Ptr, n: i32) -> i32 {
+pub(crate) fn list_place(e: &Engine, v: i16, list: Ptr, n: i32) -> i32 {
     for k in 1..=n {
         if v == e.h(list + 2 * (k as Ptr - 1)) {
             return k;
