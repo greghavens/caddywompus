@@ -623,6 +623,20 @@ pub fn dev_call(
             let v = e.load_saved_outline(a(0), a(1), a(2), a(3));
             r.int = Some(i64::from(v));
         }
+        "save_part_group" => {
+            let page = region::ShapePage {
+                a: a(6),
+                b: a(7),
+                bx: a(8),
+                c: a(9),
+                d: a(10),
+                kind: a(11),
+                e: a(12),
+                f: a(13),
+                first: a(14),
+            };
+            e.save_part_group(a(0), a(1), a(2), a(3), a(4), a(5), page);
+        }
         "save_outline" => e.save_outline(a(0), a(1), a(2), a(3)),
         "wrap_angle" => e.wrap_angle(a(0)),
         "mark_name" => e.mark_name(a(0)),
