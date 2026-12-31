@@ -7,8 +7,13 @@
 //!
 //! Property writes go through typed properties: a double whose new value differs from the
 //! old one by at most 1e-6 (engine units) is "no change"; any other value, including NaN,
-//! is stored unclamped. A changed value is also remembered as a user setting keyed
-//! `<engine class>.<property>` unless a document is loading.
+//! is stored unclamped. A changed value is also remembered, for the application rather than
+//! the document, keyed `<engine class>.<property>` unless a document is loading; a study
+//! created from a script does not take remembered values.
+//!
+//! New objects are labelled `<default label>.<n>` from a counter per engine class that the
+//! document keeps: a number is never given twice, even after its object is deleted or
+//! renamed.
 //!
 //! Every document change runs as one transacted request: a snapshot of the asset is taken
 //! first so that [`NestingAsset::undo`] restores the state before the request.
@@ -188,8 +193,11 @@ pub struct MaterialNesting {
 /// A material of the document.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NestMaterial {
-    /// Material id.
+    /// Material id (`<name> - <thickness>mm` unless customized).
     pub id: String,
+    /// The name of the design material it was made for (matched with the thickness).
+    #[serde(default)]
+    pub material_type: String,
     /// Thickness (mm).
     pub thickness: f64,
     /// Nesting extension (`None`: nests of this material are never linked).
@@ -338,6 +346,12 @@ pub struct NestReport {
     pub total_remnant_cost: f64,
 }
 
+/// The length and width (mm) of a new packaging.
+pub const DEFAULT_PACKAGING: (f64, f64) = (1000.0, 500.0);
+
+/// The cost of one sheet of a new packaging.
+pub const DEFAULT_PACKAGING_COST: f64 = 1.0;
+
 /// The properties of a new study (engine units), by engine name.
 pub const STUDY_DEFAULTS: [(&str, f64); 8] = [
     ("maxRunTime", 300.0),
@@ -431,9 +445,9 @@ pub struct NestingAsset {
     pub packagings: Vec<DocumentPackaging>,
     /// Studies in order.
     pub studies: Vec<StudyRecord>,
-    /// Remembered values (user settings; not stored in the document).
-    #[serde(skip)]
-    pub settings: BTreeMap<String, f64>,
+    /// The last number given to a new object's label, per engine class.
+    #[serde(default)]
+    pub label_counters: BTreeMap<String, u32>,
     /// A document is loading (remembered values are not written).
     #[serde(skip)]
     pub loading: bool,
@@ -449,6 +463,7 @@ struct NestingAssetState {
     prepared: bool,
     studies: Vec<StudyRecord>,
     packagings: Vec<DocumentPackaging>,
+    label_counters: BTreeMap<String, u32>,
 }
 
 /// Result of writing a typed property.
@@ -460,10 +475,18 @@ pub enum PropertyWrite {
     Unchanged,
 }
 
+/// The values last written to each engine property, kept for the application (keyed
+/// `<engine class>.<property>`).
+pub fn remembered_values() -> std::sync::MutexGuard<'static, BTreeMap<String, f64>> {
+    static VALUES: std::sync::Mutex<BTreeMap<String, f64>> = std::sync::Mutex::new(BTreeMap::new());
+    VALUES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Writes a double property with the engine's no-change rule.
 pub fn write_double(
     props: &mut BTreeMap<String, f64>,
-    settings: &mut BTreeMap<String, f64>,
     loading: bool,
     class: &str,
     name: &str,
@@ -477,7 +500,7 @@ pub fn write_double(
     }
     props.insert(name.to_string(), value);
     if !loading {
-        settings.insert(format!("{class}.{name}"), value);
+        remembered_values().insert(format!("{class}.{name}"), value);
     }
     PropertyWrite::Changed
 }
@@ -494,6 +517,7 @@ impl NestingAsset {
             prepared: self.prepared,
             studies: self.studies.clone(),
             packagings: self.packagings.clone(),
+            label_counters: self.label_counters.clone(),
         };
         match f(self) {
             Some(v) => {
@@ -505,6 +529,7 @@ impl NestingAsset {
                 self.prepared = saved.prepared;
                 self.studies = saved.studies;
                 self.packagings = saved.packagings;
+                self.label_counters = saved.label_counters;
                 None
             }
         }
@@ -523,6 +548,7 @@ impl NestingAsset {
                 self.prepared = s.prepared;
                 self.studies = s.studies;
                 self.packagings = s.packagings;
+                self.label_counters = s.label_counters;
                 self.transactions.pop();
                 true
             }
@@ -548,26 +574,40 @@ impl NestingAsset {
         self.studies.iter().position(|s| s.label == name)
     }
 
-    /// Creates a nest study of every source at its own quantity, with the study defaults
-    /// (each overridden by its remembered value), labelled `Nesting Study.<n>` with `n` one
-    /// past the highest in use; returns its index. The asset is prepared first; `None`
-    /// when it cannot be.
+    /// The label of a new object of an engine class: its default label and the class's
+    /// next number.
+    pub fn next_label(&mut self, class: &str, default_label: &str) -> String {
+        let n = self.label_counters.entry(class.to_string()).or_insert(0);
+        *n += 1;
+        format!("{default_label}.{n}")
+    }
+
+    /// Adds a material with a default packaging: a 1000 × 500 mm sheet costing 1, active,
+    /// labelled `Packaging.<n>`.
+    pub fn add_material(&mut self, material: NestMaterial) {
+        let name = self.next_label("MAGMatPackaging", "Packaging");
+        self.packagings.push(DocumentPackaging {
+            name,
+            material_id: material.id.clone(),
+            length: DEFAULT_PACKAGING.0,
+            width: DEFAULT_PACKAGING.1,
+            is_active: true,
+            cost: DEFAULT_PACKAGING_COST,
+            remnant_value: 0.0,
+        });
+        self.materials.push(material);
+    }
+
+    /// Creates a nest study of every source at its own quantity, with the study defaults,
+    /// labelled `Nesting Study.<n>` by the class's counter; returns its index. The asset is
+    /// prepared first; `None` when it cannot be.
     pub fn create_study(&mut self) -> Option<usize> {
         self.prepare().ok()?;
         self.transact("Create Nest Study", |a| {
-            let n = a
-                .studies
-                .iter()
-                .filter_map(|s| s.label.strip_prefix("Nesting Study.")?.parse::<u32>().ok())
-                .max()
-                .unwrap_or(0)
-                + 1;
+            let label = a.next_label("MAGNestStudy", "Nesting Study");
             let props = STUDY_DEFAULTS
                 .iter()
-                .map(|&(name, value)| {
-                    let remembered = a.settings.get(&format!("MAGNestStudy.{name}"));
-                    (name.to_string(), remembered.copied().unwrap_or(value))
-                })
+                .map(|&(name, value)| (name.to_string(), value))
                 .collect();
             let components = a
                 .sources
@@ -580,7 +620,7 @@ impl NestingAsset {
                 })
                 .collect();
             a.studies.push(StudyRecord {
-                label: format!("Nesting Study.{n}"),
+                label,
                 props,
                 comment: String::new(),
                 single_job_quantity: true,
@@ -709,22 +749,13 @@ mod tests {
     #[test]
     fn double_writes_ignore_tiny_changes_and_remember_values() {
         let mut props = BTreeMap::new();
-        let mut settings = BTreeMap::new();
         assert_eq!(
-            write_double(
-                &mut props,
-                &mut settings,
-                false,
-                "MAGNestStudy",
-                "desiredYield",
-                0.5
-            ),
+            write_double(&mut props, false, "MAGNestStudy", "desiredYield", 0.5),
             PropertyWrite::Changed
         );
         assert_eq!(
             write_double(
                 &mut props,
-                &mut settings,
                 false,
                 "MAGNestStudy",
                 "desiredYield",
@@ -733,42 +764,21 @@ mod tests {
             PropertyWrite::Unchanged
         );
         assert_eq!(props["desiredYield"], 0.5);
-        assert_eq!(settings["MAGNestStudy.desiredYield"], 0.5);
+        assert_eq!(remembered_values()["MAGNestStudy.desiredYield"], 0.5);
         // A difference of exactly 1e-6 is still no change.
         let mut p2 = BTreeMap::from([("frameWidth".to_string(), 0.0)]);
         assert_eq!(
-            write_double(
-                &mut p2,
-                &mut settings,
-                false,
-                "MAGNestFeature",
-                "frameWidth",
-                1e-6
-            ),
+            write_double(&mut p2, false, "MAGNestFeature", "frameWidth", 1e-6),
             PropertyWrite::Unchanged
         );
         assert_eq!(
-            write_double(
-                &mut props,
-                &mut settings,
-                true,
-                "MAGNestStudy",
-                "desiredYield",
-                f64::NAN
-            ),
+            write_double(&mut props, true, "MAGNestStudy", "desiredYield", f64::NAN),
             PropertyWrite::Changed
         );
         assert!(props["desiredYield"].is_nan());
-        assert_eq!(settings["MAGNestStudy.desiredYield"], 0.5);
+        assert_eq!(remembered_values()["MAGNestStudy.desiredYield"], 0.5);
         assert_eq!(
-            write_double(
-                &mut props,
-                &mut settings,
-                false,
-                "MAGNestStudy",
-                "desiredYield",
-                7.0
-            ),
+            write_double(&mut props, false, "MAGNestStudy", "desiredYield", 7.0),
             PropertyWrite::Changed
         );
         assert_eq!(props["desiredYield"], 7.0);
@@ -851,7 +861,8 @@ mod tests {
                 quantity: 2,
             });
         }
-        a.settings.insert("MAGNestStudy.minRunTime".into(), 90.0);
+        // a value remembered for the application is not taken by a study made by a script
+        remembered_values().insert("MAGNestStudy.minRunTime".into(), 90.0);
         assert_eq!(a.create_study(), Some(0));
         let s = &a.studies[0];
         assert_eq!(s.label, "Nesting Study.1");
@@ -864,13 +875,50 @@ mod tests {
         );
         assert!(s.components.iter().all(|c| c.quantity_override.is_none()));
         assert_eq!(s.props["maxRunTime"], 300.0);
-        assert_eq!(s.props["minRunTime"], 90.0);
+        assert_eq!(s.props["minRunTime"], 60.0);
         assert_eq!(s.props["stackSize"], 1.0);
         assert!(s.single_job_quantity && a.prepared);
+        // the class's counter numbers the label, whatever the labels in use
         a.studies[0].label = "Nesting Study.4".into();
         assert_eq!(a.create_study(), Some(1));
-        assert_eq!(a.studies[1].label, "Nesting Study.5");
+        assert_eq!(a.studies[1].label, "Nesting Study.2");
+        // a deleted study's number is not given again; undoing a creation takes its back
+        a.studies.pop();
+        assert_eq!(a.create_study(), Some(1));
+        assert_eq!(a.studies[1].label, "Nesting Study.3");
         assert!(a.undo());
         assert_eq!(a.studies.len(), 1);
+        assert_eq!(a.create_study(), Some(1));
+        assert_eq!(a.studies[1].label, "Nesting Study.3");
+    }
+
+    #[test]
+    fn a_new_material_comes_with_an_active_sheet() {
+        let mut a = NestingAsset::default();
+        for (id, t) in [("Steel - 2mm", 2.0), ("Steel - 3mm", 3.0)] {
+            a.add_material(NestMaterial {
+                id: id.into(),
+                material_type: "Steel".into(),
+                thickness: t,
+                nesting: None,
+            });
+        }
+        assert_eq!(
+            a.packagings,
+            [
+                ("Packaging.1", "Steel - 2mm"),
+                ("Packaging.2", "Steel - 3mm")
+            ]
+            .map(|(name, material)| DocumentPackaging {
+                name: name.into(),
+                material_id: material.into(),
+                length: 1000.0,
+                width: 500.0,
+                is_active: true,
+                cost: 1.0,
+                remnant_value: 0.0,
+            })
+        );
+        assert_eq!(a.materials.len(), 2);
     }
 }
