@@ -40,6 +40,8 @@ pub struct Options {
     pub max_runtime: Option<Duration>,
     /// Random seed.
     pub seed: u64,
+    /// Goes on past the target and the sample limit, until it is told to stop.
+    pub endless: bool,
 }
 
 /// The target noise ratio of a quality percent.
@@ -539,8 +541,12 @@ pub fn render_watched(
         stopped |= !go_on;
         go_on
     });
+    if stopped || cancel.load(Ordering::Relaxed) {
+        return None;
+    }
     let size = (opts.width, opts.height);
-    (!stopped).then(|| picture(&tiles, scene, size, opts.noise_reduction))
+    let image = picture_until(&tiles, scene, size, opts.noise_reduction, cancel);
+    (!cancel.load(Ordering::Relaxed)).then_some(image)
 }
 
 /// The samples of a render, tile by tile.
@@ -590,7 +596,7 @@ fn trace(
             1.0
         };
         let scale = 0.18 / key;
-        let (per_bin, spp) = if iteration < WARM_UP {
+        let (mut per_bin, spp) = if iteration < WARM_UP {
             #[allow(clippy::cast_precision_loss)]
             let spp = (iteration + 1) as f32;
             ([1i32; BINS], spp)
@@ -617,6 +623,12 @@ fn trace(
             conv.update(&fractions);
             (samples_per_bin(&fractions, pixels), spp)
         };
+        if opts.endless {
+            // Also a tile without noise takes its sample, so that a pass always does something.
+            for times in &mut per_bin {
+                *times = (*times).max(1);
+            }
+        }
         let rendered: u32 = tiles
             .par_iter_mut()
             .map(|t| {
@@ -644,7 +656,7 @@ fn trace(
             start.elapsed().as_secs_f32() / t.as_secs_f32().max(1.0e-6)
         });
         let fraction = by_noise.max(by_samples).max(by_time);
-        let done = fraction >= 1.0 || rendered == 0;
+        let done = !opts.endless && (fraction >= 1.0 || rendered == 0);
         let progress = Progress {
             iterations: iteration,
             samples_per_pixel: spp,
@@ -652,7 +664,10 @@ fn trace(
             fraction: fraction.min(1.0),
             elapsed: start.elapsed(),
         };
-        let go_on = report(&progress, &|noise| picture(&tiles, scene, (w, h), noise));
+        let go_on = report(&progress, &|noise| match cancel {
+            Some(c) => picture_until(&tiles, scene, (w, h), noise, c),
+            None => picture(&tiles, scene, (w, h), noise),
+        });
         if done || !go_on {
             break;
         }
@@ -661,7 +676,26 @@ fn trace(
 }
 
 /// The image the tiles' samples make, with noise reduction by the given share.
-fn picture(tiles: &[Tile], scene: &Scene, (w, h): (usize, usize), noise_reduction: f32) -> Image {
+fn picture(tiles: &[Tile], scene: &Scene, size: (usize, usize), noise_reduction: f32) -> Image {
+    picture_until(tiles, scene, size, noise_reduction, &AtomicBool::new(false))
+}
+
+/// As [`picture`], left unfinished once `cancel` is set.
+fn picture_until(
+    tiles: &[Tile],
+    scene: &Scene,
+    (w, h): (usize, usize),
+    noise_reduction: f32,
+    cancel: &AtomicBool,
+) -> Image {
+    let cancelled = || cancel.load(Ordering::Relaxed);
+    if cancelled() {
+        return Image {
+            width: w,
+            height: h,
+            rgba: vec![[0.0; 4]; w * h],
+        };
+    }
     let n = w * h;
     let tone = |c: V3| scene.tone.apply(c);
     let bg_display = match scene.background {
@@ -717,7 +751,7 @@ fn picture(tiles: &[Tile], scene: &Scene, (w, h): (usize, usize), noise_reductio
         depth: acc.iter().map(|p| p.depth / count(p)).collect(),
     };
     let color = if noise_reduction > 0.0 {
-        denoise::filter(&features, noise_reduction)
+        denoise::filter_until(&features, noise_reduction, &cancelled)
     } else {
         features.color
     };
