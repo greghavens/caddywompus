@@ -781,27 +781,19 @@ mod tests {
         let study = &cam.nesting.studies[0];
         let source = &cam.nesting.sources[0];
         assert_eq!(study.components[0].url, source.url);
-        assert_eq!(source.material_id, "Steel");
+        assert_eq!(source.material_id, "Steel - 10mm");
         assert_eq!(cam.nesting.materials[0].thickness, 10.0);
-        // nests need stock of the material
-        assert!(
-            Dialog::start(doc, nesting::GENERATE)
-                .unwrap()
-                .run(doc)
-                .is_err()
+        // the new material came with an active sheet, so the study can be nested at once
+        let sheet = &cam.nesting.packagings[0];
+        assert_eq!(
+            (
+                sheet.name.as_str(),
+                sheet.material_id.as_str(),
+                sheet.is_active
+            ),
+            ("Packaging.1", "Steel - 10mm", true)
         );
-        let cam = doc.manufacturing().unwrap().0;
-        cam.nesting
-            .packagings
-            .push(cw_cam::nesting::model::DocumentPackaging {
-                name: "Packaging.1".into(),
-                material_id: "Steel".into(),
-                length: 300.,
-                width: 200.,
-                is_active: true,
-                cost: 1.,
-                remnant_value: 0.,
-            });
+        assert_eq!((sheet.length, sheet.width), (1000., 500.));
         let status = apply(doc, nesting::GENERATE);
         assert!(status.ends_with("Nesting Study.1 · sheets: 1"), "{status}");
         assert!(doc.is_modified());
