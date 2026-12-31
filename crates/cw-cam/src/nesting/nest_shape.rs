@@ -228,7 +228,7 @@ impl Piece {
                     end: e1,
                     center: c1,
                     radius: r1,
-                    clockwise: w1,
+                    samples: a,
                     ..
                 },
                 Piece::Arc {
@@ -236,16 +236,22 @@ impl Piece {
                     end: e2,
                     center: c2,
                     radius: r2,
-                    clockwise: w2,
+                    samples: b,
                     ..
                 },
             ) => {
-                // A whole circle is the same from whichever point it starts.
-                near(*c1, *c2)
-                    && (r1 - r2).abs() <= SAME
-                    && ((s1 == e1 && s2 == e2)
-                        || (near(*s1, *s2) && near(*e1, *e2) && w1 == w2)
-                        || (near(*s1, *e2) && near(*e1, *s2) && w1 != w2))
+                if s1 == e1 || s2 == e2 {
+                    // No point of one whole circle lies farther from the other than their
+                    // centres are apart and their radii differ, together.
+                    let apart = (c1.0 - c2.0).hypot(c1.1 - c2.1) + (r1 - r2).abs();
+                    return s1 == e1 && s2 == e2 && apart <= SAME;
+                }
+                let middle = |s: &[(f64, f64)]| s.get(s.len() / 2).copied();
+                ((near(*s1, *s2) && near(*e1, *e2)) || (near(*s1, *e2) && near(*e1, *s2)))
+                    && match (middle(a), middle(b)) {
+                        (Some(p), Some(q)) => near(p, q),
+                        _ => false,
+                    }
             }
             _ => false,
         }
@@ -253,6 +259,21 @@ impl Piece {
 }
 
 impl Piece {
+    /// The area a closed piece goes round.
+    fn within(&self) -> f64 {
+        match self {
+            Piece::Arc { radius, .. } => std::f64::consts::PI * radius * radius,
+            Piece::Polyline(s) | Piece::Spline(s) => {
+                let o = s[0];
+                let twice: f64 = s
+                    .windows(2)
+                    .map(|w| (w[0].0 - o.0) * (w[1].1 - o.1) - (w[1].0 - o.0) * (w[0].1 - o.1))
+                    .sum();
+                0.5 * twice.abs()
+            }
+        }
+    }
+
     /// Whether a point lies on the piece: on its chords, or on its arc within its sweep.
     fn holds(&self, q: (f64, f64)) -> bool {
         match self {
@@ -1055,10 +1076,103 @@ impl<'a> Track<'a> {
             .is_some_and(|(p, _)| (p.0 - q.0).hypot(p.1 - q.1) <= self.slack())
     }
 
-    /// The points where the projections of two curves cross, on the curves themselves: two
-    /// crossings within one step of both are told apart from either end of the step. Where
-    /// the curves run along one another there are none.
+    /// A circle's or ellipse's projection `c + u cos t + v sin t`.
+    fn conic(&self, frame: &ShapeFrame) -> Option<[(f64, f64); 3]> {
+        let (c, a, b) = match &self.curve {
+            Curve3D::Circle(k) => {
+                let (x, n) = (k.reference_vector(), k.normal());
+                (k.center(), x * k.radius(), n.cross(x) * k.radius())
+            }
+            Curve3D::Arc(k) => {
+                let (x, n) = (k.reference_vector(), k.normal());
+                (k.center(), x * k.radius(), n.cross(x) * k.radius())
+            }
+            Curve3D::Ellipse(k) => (
+                k.center(),
+                k.major_axis() * k.major_radius(),
+                k.minor_axis() * k.minor_radius(),
+            ),
+            Curve3D::EllipticalArc(k) => (
+                k.center(),
+                k.major_axis() * k.major_radius(),
+                k.minor_axis() * k.minor_radius(),
+            ),
+            _ => return None,
+        };
+        let flat = |v: Vector3| (v.dot(frame.x), v.dot(frame.y));
+        Some([frame.project(c), flat(a), flat(b)])
+    }
+
+    /// Where a circle's or ellipse's projection crosses the line from `p` to `q`: the two
+    /// roots of a quadratic, however slight the angle.
+    fn line_crossings(
+        &self,
+        frame: &ShapeFrame,
+        p: (f64, f64),
+        q: (f64, f64),
+    ) -> Option<Vec<(f64, f64)>> {
+        let [c, u, v] = self.conic(frame)?;
+        let l = (q.0 - p.0).hypot(q.1 - p.1);
+        let d = ((q.0 - p.0) / l, (q.1 - p.1) / l);
+        // Across the line: a cos t + b sin t = h.
+        let across = |w: (f64, f64)| w.1 * d.0 - w.0 * d.1;
+        let (a, b) = (across(u), across(v));
+        let h = across((p.0 - c.0, p.1 - c.1));
+        let reach = a.hypot(b);
+        let left = (reach - h) * (reach + h);
+        if l <= SAME || reach == 0.0 || left < 0.0 {
+            return Some(Vec::new());
+        }
+        let (top, half) = (b.atan2(a), left.sqrt().atan2(h));
+        let turns = [top - half, top + half];
+        Some(
+            turns
+                .into_iter()
+                .filter_map(|t| {
+                    // Within the arc, whichever turn it is given on.
+                    let slack = SAME / u.0.hypot(u.1).max(v.0.hypot(v.1));
+                    let t = self.lo - slack + (t - self.lo + slack).rem_euclid(TAU);
+                    if t > self.hi + slack {
+                        return None;
+                    }
+                    let (sin, cos) = t.sin_cos();
+                    let o = (c.0 + u.0 * cos + v.0 * sin, c.1 + u.1 * cos + v.1 * sin);
+                    let s = (o.0 - p.0) * d.0 + (o.1 - p.1) * d.1;
+                    (s >= -SAME && s <= l + SAME).then_some(o)
+                })
+                .collect(),
+        )
+    }
+
+    /// Whether another curve that is not this one passes just beside `q` on the side
+    /// `toward` points to.
+    fn beside(&self, frame: &ShapeFrame, q: (f64, f64), toward: (f64, f64)) -> bool {
+        let here = (q.0, q.1, q.0, q.1);
+        if self.runs.iter().all(|r| apart(*r, here, SAME)) {
+            return false;
+        }
+        self.nearest(frame, q).is_some_and(|(p, _)| {
+            let w = (p.0 - q.0, p.1 - q.1);
+            w.0.hypot(w.1) <= SAME && w.0 * toward.0 + w.1 * toward.1 > 0.01 * SAME
+        })
+    }
+
+    /// The points where the projections of two curves cross, on the curves themselves: a
+    /// circle or ellipse and a line by the quadratic they make; of any others, two crossings
+    /// within one step of both are told apart from either end of the step. Where the curves
+    /// run along one another there are none.
     fn crossings(&self, other: &Track<'_>, frame: &ShapeFrame) -> Vec<(f64, f64)> {
+        let line = |t: &Track<'_>| {
+            matches!(t.curve, Curve3D::Line(_) | Curve3D::InfiniteLine(_))
+                .then(|| (t.places[0].1, t.places[t.places.len() - 1].1))
+        };
+        for (a, b) in [(self, other), (other, self)] {
+            if let Some((p, q)) = line(b)
+                && let Some(found) = a.line_crossings(frame, p, q)
+            {
+                return found;
+            }
+        }
         let mut out: Vec<(f64, f64)> = Vec::new();
         let steps =
             |track: &Track<'_>, r: usize| r * RUN..((r + 1) * RUN).min(track.places.len() - 1);
@@ -1105,7 +1219,7 @@ impl<'a> Track<'a> {
             let ((p, u), (q, v)) = (self.at(frame, s)?, other.at(frame, t)?);
             let (dx, dy) = (q.0 - p.0, q.1 - p.1);
             let det = v.0 * u.1 - u.0 * v.1;
-            if det.abs() <= 1e-7 * u.0.hypot(u.1) * v.0.hypot(v.1) {
+            if det.abs() <= 1e-13 * u.0.hypot(u.1) * v.0.hypot(v.1) {
                 return None;
             }
             let (ds, dt) = ((v.0 * dy - v.1 * dx) / det, (u.0 * dy - u.1 * dx) / det);
@@ -1124,8 +1238,24 @@ impl<'a> Track<'a> {
                 break;
             }
         }
-        let (p, q) = (self.at(frame, s)?.0, other.at(frame, t)?.0);
-        ((p.0 - q.0).hypot(p.1 - q.1) <= 1e-8).then_some(p)
+        let ((p, u), (q, v)) = (self.at(frame, s)?, other.at(frame, t)?);
+        if (p.0 - q.0).hypot(p.1 - q.1) > 1e-8 {
+            return None;
+        }
+        let sine = (v.0 * u.1 - u.0 * v.1).abs() / (u.0.hypot(u.1) * v.0.hypot(v.1));
+        if sine <= 1e-5 {
+            // All but parallel: no crossing where they stay one curve on both sides.
+            let one = [2.0 * a0 - a1, 2.0 * a1 - a0].into_iter().all(|s| {
+                let s = s.clamp(self.lo, self.hi);
+                self.at(frame, s)
+                    .and_then(|(p, _)| Some((p, other.nearest(frame, p)?.0)))
+                    .is_some_and(|(p, q)| (p.0 - q.0).hypot(p.1 - q.1) <= 0.1 * SAME)
+            });
+            if one {
+                return None;
+            }
+        }
+        Some(p)
     }
 
     /// The exact point of the projection nearest `q`, and the direction across it there.
@@ -1323,7 +1453,7 @@ fn rings(pieces: &[Piece]) -> Option<Paths> {
 }
 
 /// Whether a stretch of a piece that nothing crosses is on the outline: the body covers one
-/// side of it and not the other. Most of its probes decide, as a crossing of two sampled
+/// side of it and not the other, and no other curve runs just outside it. Most of its probes decide, as a crossing of two sampled
 /// curves is only as near as the samples.
 fn on_outline(
     frame: &ShapeFrame,
@@ -1331,6 +1461,7 @@ fn on_outline(
     region: &Paths,
     part: &Piece,
     track: &Track<'_>,
+    others: &[&Track<'_>],
 ) -> bool {
     let probes = part.probes();
     let on = probes
@@ -1346,7 +1477,12 @@ fn on_outline(
                 shadow.and_then(|shadow| shadow.covers(p).ok())
             };
             match (side(SAME), side(-SAME)) {
-                (Some(a), Some(b)) => a != b,
+                // Of curves nearer one another than the tolerance the outermost is it.
+                (Some(a), Some(b)) => {
+                    let out = if a { -1.0 } else { 1.0 };
+                    let toward = (across.0 * out, across.1 * out);
+                    a != b && !others.iter().any(|o| o.beside(frame, q, toward))
+                }
                 // The exact faces do not tell: the sampled region does.
                 _ => boundary_distance(region, q) <= NEAR_BOUNDARY,
             }
@@ -1435,10 +1571,14 @@ pub fn nest_shape(body: &BRepBody, frame: &ShapeFrame) -> NestShape {
     // straight wall project onto one another.
     let mut own: Vec<(Piece, Track<'_>)> = Vec::new();
     for c in candidates {
-        if !own
+        // Of two that are one curve the outer is the outline's.
+        let same = |o: &(Piece, Track<'_>)| o.0.same_as(&c.0) || same_course(frame, o, &c);
+        let outer = own
             .iter()
-            .any(|o| o.0.same_as(&c.0) || same_course(frame, o, &c))
-        {
+            .filter(|o| same(o))
+            .all(|o| o.0.within() < c.0.within());
+        if outer {
+            own.retain(|o| !same(o));
             own.push(c);
         }
     }
@@ -1498,12 +1638,13 @@ pub fn nest_shape(body: &BRepBody, frame: &ShapeFrame) -> NestShape {
         } else {
             piece.split(&cuts)
         };
+        let tracks: Vec<&Track<'_>> = others().map(|(_, track)| track).collect();
         let mut on: Vec<Option<bool>> = parts
             .iter()
             .map(|part| {
                 // Too short to have two sides told apart: it goes with its neighbour.
                 (part.length() > 2.0 * SAME)
-                    .then(|| on_outline(frame, shadow.as_ref(), &region, part, track))
+                    .then(|| on_outline(frame, shadow.as_ref(), &region, part, track, &tracks))
             })
             .collect();
         for k in 1..on.len() {
@@ -2337,7 +2478,7 @@ mod tests {
     fn a_silhouette_just_inside_the_edge_is_not_cut() {
         // the rod's side 0.01 mm inside the plate's edge, then nearer, down to a little more
         // than the distance the kernel takes for none
-        for inside in [1e-3, 1e-4, 1e-5, 2.5e-6, 1.2e-6] {
+        for inside in [1e-3, 1e-4, 1e-5, 2.5e-6, 1.2e-6, 5e-7] {
             let s = shape_from_below(&plate_with_rod(inside)).segments;
             assert_eq!(line_lengths(&s), [40.0; 4], "{inside}: {s:?}");
         }
@@ -2404,6 +2545,105 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn plan_view() -> ShapeFrame {
+        ShapeFrame {
+            origin: Point3::ORIGIN,
+            x: Vector3::X,
+            y: Vector3::Y,
+            normal: Vector3::Z,
+            shift: 0.0,
+        }
+    }
+
+    #[test]
+    fn a_flat_ellipse_crosses_a_line_at_the_slightest_angle() {
+        // semiaxes of 20 000 mm and 0.01 mm, and a line at y = 0.0099 mm past both its ends
+        let frame = plan_view();
+        let ellipse = Curve3D::Ellipse(
+            cw_geom::Ellipse3D::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2000.0, 1e-3)
+                .expect("an ellipse"),
+        );
+        let line = |x: f64| {
+            Curve3D::Line(
+                cw_geom::Line3D::create(
+                    Point3::new(-x, 9.9e-4, 0.0),
+                    Point3::new(2500.0, 9.9e-4, 0.0),
+                )
+                .expect("a line"),
+            )
+        };
+        let a = Track::new(&frame, &ellipse, 0.0, TAU, None).expect("a track");
+        let at = 2000.0 * (1.0 - 0.99_f64 * 0.99).sqrt();
+        for (x, count) in [(2500.0, 2), (0.0, 1)] {
+            let b = Track::new(&frame, &line(x), 0.0, 1.0, None).expect("a track");
+            for found in [a.crossings(&b, &frame), b.crossings(&a, &frame)] {
+                assert_eq!(found.len(), count, "{found:?}");
+                for p in found {
+                    assert!((p.0.abs() - at).abs() < 1e-6 && (p.1 - 9.9e-4).abs() < 1e-12);
+                }
+            }
+        }
+        // the same crossings of an arc that reaches only one of them
+        let half = Curve3D::EllipticalArc(
+            cw_geom::EllipticalArc3D::create(
+                Point3::ORIGIN,
+                Vector3::Z,
+                Vector3::X,
+                2000.0,
+                1e-3,
+                -1.0,
+                1.5,
+            )
+            .expect("an arc"),
+        );
+        let a = Track::new(&frame, &half, -1.0, 1.5, None).expect("a track");
+        let b = Track::new(&frame, &line(2500.0), 0.0, 1.0, None).expect("a track");
+        let found = a.crossings(&b, &frame);
+        assert!(
+            matches!(found[..], [p] if (p.0 - at).abs() < 1e-6),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn the_outer_of_two_rims_is_cut() {
+        // two rims of 10 and 10.000009 mm radius, 0.000008 mm apart in plan, as a solid
+        // between two discs: the larger reaches 0.000017 mm past the smaller
+        let small = rod(0.0, 0.0, 0.0, 0.2, 1.0);
+        for (radius, offset) in [(1.000_000_9, 8e-7), (1.000_000_4, 3e-7), (1.000_01, 5e-6)] {
+            let large = rod(offset, 0.0, 0.2, 0.4, radius);
+            for (first, second) in [(&small, &large), (&large, &small)] {
+                let mut body = first.clone();
+                join(&mut body, second);
+                let face = body
+                    .faces()
+                    .into_iter()
+                    .find(|&f| {
+                        ShapeFrame::of_face(&body, f).is_some_and(|fr| fr.normal.z.abs() > 0.5)
+                    })
+                    .expect("a flat face");
+                let s = nest_segments(&body, &ShapeFrame::of_face(&body, face).expect("a frame"));
+                let found = arcs(&s);
+                assert_eq!((s.len(), found.len()), (1, 1), "{radius}: {s:?}");
+                assert!((found[0].0 - 10.0 * radius).abs() < 1e-9, "{radius}: {s:?}");
+            }
+        }
+        // told apart only by both differences together
+        let ring = |x: f64, radius: f64| {
+            let c =
+                cw_geom::Circle3D::create_by_center(Point3::new(x, 0.0, 0.0), Vector3::Z, radius);
+            project_edge(
+                &plan_view(),
+                &Curve3D::Circle(c.expect("a circle")),
+                0.0,
+                TAU,
+            )
+            .expect("a piece")
+        };
+        assert!(!ring(0.0, 1.0).same_as(&ring(8e-7, 1.000_000_9)));
+        assert!(ring(0.0, 1.0).same_as(&ring(4e-7, 1.000_000_5)));
     }
 
     #[test]
