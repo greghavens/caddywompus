@@ -22,6 +22,7 @@ mod fit;
 mod inter;
 mod io;
 pub(crate) mod layout;
+mod outline;
 mod overlap;
 mod pick;
 mod segs;
@@ -428,6 +429,43 @@ pub fn dev_call(
             );
             r.int = Some(i64::from(v));
         }
+        "run_point" => {
+            let v = e.run_point(a(0), a(1), a(2), a(3), a(4), a(5), a(6));
+            r.int = Some(i64::from(v));
+        }
+        "load_shape_points" => e.load_shape_points(
+            a(0),
+            a(1),
+            a(2),
+            a(3),
+            a(4),
+            a(5),
+            a(6),
+            a(7),
+            a(8),
+            a(9),
+            a(10),
+            a(11),
+            a(12),
+            a(13),
+            a(14),
+            a(15),
+        ),
+        "grow_box" => e.grow_box(a(0), a(1), a(2), a(3), a(4)),
+        "load_kit_outlines" => e.load_kit_outlines(
+            a(0),
+            a(1),
+            a(2),
+            a(3),
+            a(4),
+            a(5),
+            a(6),
+            a(7),
+            a(8),
+            a(9),
+            a(10),
+            a(11),
+        ),
         "for_pages" => {
             let what = match args[9] {
                 0 => io::PageStep::KitSets,
