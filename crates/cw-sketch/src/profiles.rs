@@ -2224,6 +2224,9 @@ fn conic_conic(a: &Curve3D, b: &Curve3D) -> Vec<(f64, f64)> {
     let (Some((c1, a1, b1)), Some((c2, a2, b2))) = (conic_2d(a), conic_2d(b)) else {
         return Vec::new();
     };
+    // About the first centre: the determinants lose the crossings to rounding when the
+    // curves lie far from the origin, and the parameters do not depend on the place.
+    let (c1, c2) = ((0.0, 0.0), (c2.0 - c1.0, c2.1 - c1.1));
     let m1 = conic_matrix(&c1, &a1, &b1);
     let m2 = conic_matrix(&c2, &a2, &b2);
     let mut out = Vec::new();
@@ -2696,6 +2699,17 @@ mod tests {
     /// perimeter is the precise value at the upper tiers (fixture 15.865439589197788)
     /// and reads short at the lower tiers, within the spread to the lower fixture
     /// (15.86518922775601).
+    #[test]
+    fn regions_do_not_depend_on_where_the_circles_are() {
+        for (x, y) in [(0., 0.), (0., 10.), (0., 20.), (35., -60.), (-500., 900.)] {
+            let mut s = sketch();
+            for (cx, r) in [(-1., 2.), (1., 2.), (0., 1.2)] {
+                push_circle(&mut s, Point3::new(x + cx, y, 0.), r);
+            }
+            assert_eq!(s.profiles().iter().count(), 7, "at {x}, {y}");
+        }
+    }
+
     #[test]
     fn ellipse_area_and_perimeter() {
         let mut s = sketch();
