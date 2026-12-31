@@ -314,6 +314,7 @@ impl NestingAsset {
                 .copied()
                 .unwrap_or_default()
         } as i32;
+        let (to_right, to_top) = pushed_to(corner);
         let mut output = nest.clone();
         output.sheets.clear();
         let mut report = NestReport::default();
@@ -390,10 +391,10 @@ impl NestingAsset {
                                 };
                                 let mut x = f64::from(placed.x) + gap * 0.5;
                                 let mut y = f64::from(placed.y) + gap * 0.5;
-                                if corner & 1 != 0 {
+                                if to_right {
                                     x = p.length - x - xmin - xmax
                                 }
-                                if corner & 2 != 0 {
+                                if to_top {
                                     y = p.width - y - ymin - ymax
                                 }
                                 shape::Placement {
@@ -475,6 +476,7 @@ impl NestingAsset {
                         items: items.clone(),
                         result_file: result_file.clone(),
                         working_model: None,
+                        model_by_command: false,
                     };
                     report.total_cost += sheet.total_cost();
                     report.total_nested_cost += sheet.total_nested_cost();
@@ -501,6 +503,12 @@ impl NestingAsset {
         output.report = Some(report);
         Ok(output)
     }
+}
+
+/// Whether the solver pushes the parts to the right and to the top of the sheet for a corner
+/// position.
+pub(super) fn pushed_to(corner: i32) -> (bool, bool) {
+    (corner & 1 != 0, corner & 2 != 0)
 }
 
 fn fields(r: &NestReport) -> BTreeMap<&'static str, f64> {
