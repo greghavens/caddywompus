@@ -7,7 +7,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
-use super::model::{UNLIMITED_INVENTORY, remembered_values};
+use super::model::{UNLIMITED_INVENTORY, remembered_values, stored_class};
 
 /// How an unlimited inventory is shown and entered.
 pub const UNLIMITED_TEXT: &str = "∞";
@@ -192,6 +192,10 @@ pub fn load(path: &Path) {
     let stored = read(path);
     let mut values = remembered_values();
     for (key, value) in stored.values {
+        let key = match key.split_once('.') {
+            Some((class, name)) => format!("{}.{name}", stored_class(class)),
+            None => key,
+        };
         values.entry(key).or_insert(value);
     }
     drop(values);
@@ -304,14 +308,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cw-nest-settings-{}", std::process::id()));
         let path = dir.join("sub").join("nesting.json");
         let mut stored = Stored::default();
-        stored
-            .values
-            .insert("MAGNestStudy.maxRunTime".into(), 123.0);
+        stored.values.insert("NestStudy.maxRunTime".into(), 123.0);
         stored.quantity_mru = vec!["4".into()];
         stored.last_export_folder = Some(dir.clone());
         write(&path, &stored).unwrap();
         let back = read(&path);
-        assert_eq!(back.values["MAGNestStudy.maxRunTime"], 123.0);
+        assert_eq!(back.values["NestStudy.maxRunTime"], 123.0);
         assert_eq!(back.quantity_mru, ["4"]);
         assert_eq!(back.last_export_folder.as_ref(), Some(&dir));
         let text = std::fs::read_to_string(&path).unwrap();
@@ -331,6 +333,10 @@ mod tests {
         let mut stored = Stored::default();
         stored.values.insert("SettingsTest.stored".into(), 7.0);
         stored.values.insert("SettingsTest.written".into(), 1.0);
+        // under the class's earlier name
+        stored
+            .values
+            .insert("XYZNestStudy.settingsTest".into(), 4.0);
         stored.quantity_mru = vec!["6".into()];
         write(&path, &stored).unwrap();
         // a value already written this session is newer than the stored one
@@ -338,6 +344,7 @@ mod tests {
         quantity_mru().clear();
         attach(Some(path.clone()));
         assert_eq!(remembered_values()["SettingsTest.stored"], 7.0);
+        assert_eq!(remembered_values()["NestStudy.settingsTest"], 4.0);
         assert_eq!(remembered_values()["SettingsTest.written"], 2.0);
         assert_eq!(*quantity_mru(), ["6"]);
         // a property write and an entered quantity reach the file
