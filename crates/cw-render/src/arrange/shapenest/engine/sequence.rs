@@ -590,3 +590,100 @@ enum Found {
     /// None left.
     Nothing,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two orders, named 5 and 6, of 3 and 4 pieces, with `left` still to place.
+    fn orders(left: [i16; 2]) -> Engine {
+        let mut e = Engine::new();
+        e.set_i(SHEET, 1);
+        e.set_i(ORDERS + 26000, 2);
+        for (j, (name, wanted)) in (0..).zip([(5, 3), (6, 4)]) {
+            e.set_i(ORDERS + 4 * j, name);
+            e.set_h(ORDERS + 4000 + 2 * j, wanted);
+            e.set_h(ORDERS + 6000 + 8 * j, left[j as usize]);
+        }
+        e
+    }
+
+    fn allowed(e: &mut Engine, name: i32) -> bool {
+        let order = e.int(name);
+        e.order_allowed(order)
+    }
+
+    #[test]
+    fn without_limits_any_order_may_be_placed() {
+        assert!(allowed(&mut orders([1, 1]), 6));
+    }
+
+    #[test]
+    fn a_new_order_waits_while_enough_are_open() {
+        let mut e = orders([2, 4]);
+        e.set_i(OPEN_ORDERS, 1);
+        assert!(allowed(&mut e, 5), "already started");
+        assert!(!allowed(&mut e, 6), "one is open");
+        e.set_i(OPEN_ORDERS, 2);
+        assert!(allowed(&mut e, 6));
+    }
+
+    #[test]
+    fn a_closed_order_is_never_placed() {
+        let mut e = orders([2, 4]);
+        e.set_i(OPEN_ORDERS, 2);
+        e.set_i(ORDERS + 22000, 1);
+        assert!(!allowed(&mut e, 5));
+    }
+
+    #[test]
+    fn holes_come_back_last_first_across_pages() {
+        let mut e = Engine::new();
+        e.set_i(UNIT_COUNTS, 19);
+        for (page, first) in [(7, 0), (8, HOLES_PER_PAGE)] {
+            for k in 0..HOLES_PER_PAGE {
+                let at = HOLES + 2 * k as Ptr;
+                e.set_h(at, 1);
+                e.set_h(at + 682, (first + k) as i16);
+                e.set_h(at + 1364, 2);
+            }
+            e.store_page(UNIT_COUNTS, page, HOLES);
+        }
+        e.set_i(HOLES + 2052, HOLES_PER_PAGE + 2);
+        e.set_i(HOLES + 2056, 8);
+        let (shape, at, pick) = (e.alloc(4), e.alloc(4), e.alloc(4));
+        let mut got = Vec::new();
+        while e.next_hole(shape, at, pick) {
+            assert_eq!((e.i(pick), e.i(at)), (1, 2));
+            got.push(e.i(shape));
+        }
+        let want: Vec<i32> = (0..HOLES_PER_PAGE + 2).rev().collect();
+        assert_eq!(got, want);
+        assert_eq!(e.i(HOLES + 2056), 6);
+    }
+
+    #[test]
+    fn totals_kept_before_a_split_pair_come_back() {
+        let mut e = Engine::new();
+        for (at, half) in Engine::split_totals(2).map(|(_, at, half)| (at, half)) {
+            if half {
+                e.set_h(PICKS + at, at as i16);
+            } else {
+                e.set_i(PICKS + at, at as i32);
+            }
+        }
+        let before = e.clone();
+        e.keep_totals(2);
+        for (at, half) in Engine::split_totals(2).map(|(_, at, half)| (at, half)) {
+            if half {
+                e.set_h(PICKS + at, -1);
+            } else {
+                e.set_i(PICKS + at, -1);
+            }
+        }
+        e.restore_totals(2);
+        for at in (2048..2304).step_by(4) {
+            assert_eq!(e.i(PICKS + at), before.i(PICKS + at), "{at}");
+        }
+    }
+}
