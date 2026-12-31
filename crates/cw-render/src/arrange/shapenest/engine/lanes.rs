@@ -6,8 +6,9 @@
 //! - the last two points of the step before (`+0xa000` x, `+0xa020` y), of the step
 //!   being added (`+0xa040`, `+0xa060`) and of the lane's first step (`+0xa080`,
 //!   `+0xa0a0`), two `f32` a lane each;
-//! - arc centres of the step being added (`+0xa0c0` x, `+0xa0d0` y) and of the first
-//!   step (`+0xa100`, `+0xa110`), one `f32` a lane;
+//! - arc centres of the step before (`+0xa0c0` x, `+0xa0d0` y), of the step being added
+//!   (`+0xa0e0`, `+0xa0f0`) and of the first step (`+0xa100`, `+0xa110`), one `f32` a
+//!   lane;
 //! - step kinds (`i16`) before (`+0xa120`), being added (`+0xa128`) and first (`+0xa130`);
 //! - points a lane holds in the window (`+0xa138`) and records a lane's page spans
 //!   (`+0xa13c`), both `i32`;
@@ -80,6 +81,13 @@ pub(crate) fn before_cx(k: i32) -> Ptr {
 }
 pub(crate) fn before_cy(k: i32) -> Ptr {
     lane(0xa0d0, 4, k)
+}
+/// The arc centre of the step being added.
+pub(crate) fn step_cx(k: i32) -> Ptr {
+    lane(0xa0e0, 4, k)
+}
+pub(crate) fn step_cy(k: i32) -> Ptr {
+    lane(0xa0f0, 4, k)
 }
 /// The arc centre of the lane's first step.
 pub(crate) fn first_cx(k: i32) -> Ptr {
@@ -328,6 +336,118 @@ impl Engine {
             self.set_i(to + 4, v);
         }
         self.set_h(before_kind(kv), 0);
+        self.release(mark);
+    }
+
+    /// Adds to lane `*k` the arc step of kind `*kind` from (`*x0`, `*y0`) about (`*cx`,
+    /// `*cy`) to (`*x1`, `*y1`), its ends moved by (`*dx`, `*dy`) and its centre by `*dy`
+    /// in both x and y (as the nester does). The lane's first step is kept as it is; a
+    /// later one is met with the step before, and where they cross the crossing replaces
+    /// the lane's last point, otherwise the step's start follows. The centre and the end
+    /// follow in either case, and the step becomes the step before.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn lane_arc(
+        &mut self,
+        k: Ptr,
+        x0: Ptr,
+        y0: Ptr,
+        cx: Ptr,
+        cy: Ptr,
+        x1: Ptr,
+        y1: Ptr,
+        kind: Ptr,
+        dx: Ptr,
+        dy: Ptr,
+    ) {
+        let kv = self.i(k);
+        let ox = self.f(dx);
+        let sx0 = ox + self.f(x0);
+        self.set_f(step_x(kv), sx0);
+        let sx1 = ox + self.f(x1);
+        self.set_f(step_x(kv) + 4, sx1);
+        let oy = self.f(dy);
+        let sy0 = oy + self.f(y0);
+        self.set_f(step_y(kv), sy0);
+        let sy1 = oy + self.f(y1);
+        self.set_f(step_y(kv) + 4, sy1);
+        let kd = self.h(kind);
+        self.set_h(step_kind(kv), kd);
+        let scx = oy + self.f(cx);
+        self.set_f(step_cx(kv), scx);
+        let scy = oy + self.f(cy);
+        self.set_f(step_cy(kv), scy);
+        let mark = self.mark();
+        let one = self.int(1);
+        let none = self.int(0);
+        let mode = self.int(0);
+        let plain = self.alloc(4);
+        self.set_h(plain, 0);
+        let xo = self.alloc(8);
+        let yo = self.alloc(8);
+        let count = self.alloc(4);
+        let met = if self.i(lane_count(kv)) < 1 {
+            let v = self.i(step_x(kv));
+            self.set_i(first_x(kv), v);
+            self.set_f(first_x(kv) + 4, sx1);
+            let v = self.i(step_y(kv));
+            self.set_i(first_y(kv), v);
+            self.set_f(first_y(kv) + 4, sy1);
+            self.set_h(first_kind(kv), kd);
+            self.set_f(first_cx(kv), scx);
+            self.set_f(first_cy(kv), scy);
+            false
+        } else if self.h(before_kind(kv)) == 0 {
+            self.line_arc(
+                before_x(kv),
+                before_y(kv),
+                step_x(kv),
+                step_y(kv),
+                step_cx(kv),
+                step_cy(kv),
+                xo,
+                yo,
+                count,
+                mode,
+            )
+        } else {
+            self.arc_arc(
+                before_x(kv),
+                before_y(kv),
+                before_cx(kv),
+                before_cy(kv),
+                step_x(kv),
+                step_y(kv),
+                step_cx(kv),
+                step_cy(kv),
+                xo,
+                yo,
+                count,
+                mode,
+            )
+        };
+        if met {
+            self.lane_point(k, xo, yo, plain, none);
+        } else {
+            let kv = self.i(k);
+            self.lane_point(k, step_x(kv), step_y(kv), plain, one);
+        }
+        let kv = self.i(k);
+        self.lane_point(k, step_cx(kv), step_cy(kv), step_kind(kv), one);
+        let kv = self.i(k);
+        self.lane_point(k, step_x(kv) + 4, step_y(kv) + 4, plain, one);
+        let kv = self.i(k);
+        for (to, from) in [(before_x(kv), step_x(kv)), (before_y(kv), step_y(kv))] {
+            let v = self.i(from);
+            self.set_i(to, v);
+            let v = self.i(from + 4);
+            self.set_i(to + 4, v);
+        }
+        let v = self.h(kind);
+        self.set_h(before_kind(kv), v);
+        let v = self.i(step_cx(kv));
+        self.set_i(before_cx(kv), v);
+        let v = self.i(step_cy(kv));
+        self.set_i(before_cy(kv), v);
         self.release(mark);
     }
 
