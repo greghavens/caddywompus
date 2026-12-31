@@ -465,8 +465,7 @@ impl NestingAsset {
             if let Some(rest) = &rest {
                 report.number_of_remnants += layout.repeats;
                 report.remnant_area_left +=
-                    f64::from(rest.area(stock.plate.length, stock.plate.width, kerf as f32))
-                        * copies;
+                    rest.area(stock.plate.length, stock.plate.width, kerf as f32) * copies;
             }
             let marks = sheet_marks(&stock.plate, rest.as_ref());
             let result_file = serde_json::to_string(&shapes).map_err(|e| e.to_string())?;
@@ -1902,5 +1901,34 @@ mod tests {
             "{}",
             report.remnant_area_left
         );
+    }
+
+    #[test]
+    fn a_tiny_part_on_a_large_sheet_has_an_efficiency() {
+        let mut a = mixed();
+        by_rectangles(&mut a);
+        a.sources.truncate(1);
+        a.studies[0].components.truncate(1);
+        a.sources[0].segments.clear();
+        a.sources[0].outline = vec![(0., 0.), (1., 0.), (1., 1.), (0., 1.)];
+        a.sources[0].quantity = 1;
+        (a.packagings[0].length, a.packagings[0].width) = (5000., 5000.);
+        let m = a.materials[0].nesting.as_mut().unwrap();
+        (m.frame_width, m.item_separation) = (0., 0.);
+        let props = &mut a.studies[0].props;
+        props.insert("requestedMinimization".into(), 3.);
+        let nest = solved(&mut a);
+        let report = nest.report.as_ref().unwrap();
+        assert!(
+            report.remnant_area_left < report.total_plate_area,
+            "{}",
+            report.remnant_area_left
+        );
+        for v in [
+            report.nesting_remnant_efficiency,
+            report.actual_remnant_efficiency,
+        ] {
+            assert!(v.is_finite() && v > 0. && v <= 1.000_001, "{v}");
+        }
     }
 }
