@@ -562,4 +562,78 @@ impl Engine {
         self.release(mark);
         out
     }
+
+    /// Copies the next `*n` bytes of a record stream to `dst`: the stream is read from
+    /// `buf`, `*len` bytes a record, from byte `*pos`; when a record is used up the next
+    /// is read, `*step` records on with `*mode` 1, otherwise from the record number its
+    /// last four bytes hold (only the bytes before them belong to the stream).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn unpack(
+        &mut self,
+        buf: Ptr,
+        len: Ptr,
+        pos: Ptr,
+        rec: Ptr,
+        unit: Ptr,
+        dst: Ptr,
+        n: Ptr,
+        step: Ptr,
+        mode: Ptr,
+    ) {
+        let total = self.i(n);
+        if total <= 0 {
+            return;
+        }
+        let mut l = self.i(len);
+        if self.i(mode) != 1 {
+            l -= 4;
+        }
+        let q = (total + self.i(pos) - 1) / l;
+        let chunks = q + 1;
+        if chunks <= 0 {
+            return;
+        }
+        let mark = self.mark();
+        let zero = self.int(0);
+        let mut at = 1;
+        let mut c = 1;
+        loop {
+            let mut copy = true;
+            if self.i(pos) == l {
+                self.set_i(pos, 0);
+                if self.i(mode) == 1 {
+                    let r = self.i(rec).wrapping_add(self.i(step));
+                    self.set_i(rec, r);
+                } else {
+                    let r = self.i(buf + l as Ptr);
+                    self.set_i(rec, r);
+                }
+                self.read_record(unit, rec, buf, len, zero);
+                copy = c != 1;
+            }
+            if copy {
+                let end = if c == chunks {
+                    self.i(n) + self.i(pos) - at + 1
+                } else {
+                    l
+                };
+                let p = self.i(pos);
+                let mut j = p + 1;
+                while j <= end {
+                    let v = self.m.b(buf + j as Ptr - 1);
+                    self.m.set_b(dst + (at - p) as Ptr + j as Ptr - 2, v);
+                    j += 1;
+                }
+                if p < end {
+                    at = at - p + end;
+                }
+                self.set_i(pos, end);
+            }
+            if q < c {
+                break;
+            }
+            c += 1;
+        }
+        self.release(mark);
+    }
 }
