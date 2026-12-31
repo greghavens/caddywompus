@@ -87,7 +87,7 @@ impl State {
     }
 
     /// An occurrence path (relative to the root) that places a component.
-    fn path_to_component(&self, component: u64) -> Option<Vec<u64>> {
+    pub(crate) fn path_to_component(&self, component: u64) -> Option<Vec<u64>> {
         let mut path = Vec::new();
         let mut at = component;
         while at != crate::components::ROOT {
