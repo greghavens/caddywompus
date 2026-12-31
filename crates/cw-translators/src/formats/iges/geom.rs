@@ -272,6 +272,12 @@ impl<'a> Geo<'a> {
     /// Parameter `k` as a count of things the entity lists: 0 when it states none. A
     /// count the entity has no data for is refused before anything is made of its size.
     fn count(e: &Entity, k: usize) -> Result<usize> {
+        if e.real(k).is_some() && e.int(k).is_none() {
+            return Err(bad(format!(
+                "entity {} states a count that is not whole",
+                e.kind
+            )));
+        }
         let n = usize::try_from(Self::int(e, k)).unwrap_or(0);
         if n > e.params.len() {
             return Err(bad(format!(
