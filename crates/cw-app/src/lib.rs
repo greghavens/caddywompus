@@ -18,6 +18,7 @@ pub mod commands;
 mod construction_cmds;
 mod custom_graphics;
 pub mod data_panel;
+mod delete;
 mod design_cmds;
 pub mod documents;
 mod drafting;
