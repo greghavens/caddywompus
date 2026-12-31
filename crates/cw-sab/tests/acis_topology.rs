@@ -32,6 +32,7 @@ fn lines(vertices: Vec<Point3>, edges: &[(usize, usize)]) -> XBody {
         })
         .collect();
     XBody {
+        wires: Vec::new(),
         vertices,
         edges,
         lumps: Vec::new(),
@@ -348,6 +349,7 @@ fn a_reversed_cone_with_its_tip_builds() {
         cw_sab::acis::entities::geometry::trim_curve(&Curve3D::Circle(circle), rim, rim, true)
             .unwrap();
     let x = XBody {
+        wires: Vec::new(),
         vertices: vec![tip, rim],
         edges: vec![
             XEdge {
