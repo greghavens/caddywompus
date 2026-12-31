@@ -483,6 +483,11 @@ pub fn nest_sources(design: &Design, z_up: bool) -> (Vec<NestSource>, Vec<NestMa
 /// material they use is added or updated. Nesting can then be prepared.
 pub fn synchronize(asset: &mut NestingAsset, design: &Design, z_up: bool) {
     let (sources, materials) = nest_sources(design, z_up);
+    apply(asset, sources, materials);
+}
+
+/// [`synchronize`] with the design's sources and materials already listed.
+pub fn apply(asset: &mut NestingAsset, sources: Vec<NestSource>, materials: Vec<NestMaterial>) {
     asset.sources.retain(|s| s.data_file.is_some());
     asset.sources.extend(sources);
     for m in materials {
