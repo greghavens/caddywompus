@@ -27,6 +27,7 @@ const TILTED_EDGE: EntityRef = EntityRef::Edge(71);
 struct TestHost {
     assembly: StaticAssembly,
     volumes: Vec<(OccurrencePath, f64)>,
+    outlines: Vec<(OccurrencePath, Vec<Vec<ShapeSegment>>)>,
     next_id: u64,
     created: Vec<OccurrencePath>,
     removed: Vec<OccurrencePath>,
@@ -38,6 +39,7 @@ impl TestHost {
         Self {
             assembly: StaticAssembly::new("Root"),
             volumes: Vec::new(),
+            outlines: Vec::new(),
             next_id: 1000,
             created: Vec::new(),
             removed: Vec::new(),
@@ -178,6 +180,13 @@ impl ArrangeHost for TestHost {
             Matrix4::from_translation(Vector3::new(-b.base.x, -b.base.y, -b.base.z)),
         ))
     }
+    fn part_outline(&self, part: &EntityRef, _face_up: bool) -> Vec<Vec<ShapeSegment>> {
+        let path = self.owning_occurrence(part);
+        self.outlines
+            .iter()
+            .find(|(p, _)| Some(p) == path.as_ref())
+            .map_or_else(Vec::new, |(_, o)| o.clone())
+    }
     fn envelope_region(&self, entity: &EntityRef) -> Option<(f64, f64, Matrix4)> {
         match entity {
             e if *e == RECT_PROFILE => Some((20.0, 10.0, Matrix4::IDENTITY)),
@@ -270,7 +279,7 @@ fn add(
         &ctx(),
         &NoVariables,
         &mut VoxelBoxPacker,
-        &mut ShelfSheetPacker,
+        &mut NestingSheetPacker,
     )
 }
 
@@ -958,6 +967,14 @@ fn three_d_move_mode_and_envelope_placement() {
     assert_eq!(r.transform.translation(), Vector3::new(4.0, 1.0, 10.5));
 }
 
+/// Fails unless two points are the same but for rounding.
+fn assert_near(a: Point3, b: Point3) {
+    assert!(
+        (a.x - b.x).abs() < 1e-5 && (a.y - b.y).abs() < 1e-5 && (a.z - b.z).abs() < 1e-5,
+        "{a:?} is not {b:?}"
+    );
+}
+
 fn rect_input(
     host: &mut TestHost,
     part: &OccurrencePath,
@@ -1009,14 +1026,15 @@ fn two_d_plane_sheets_results_and_statistics() {
             width: 5.0
         }
     );
-    assert_eq!(
-        results[0].occurrences[1].transform.translation(),
-        Vector3::new(4.0, 0.0, 0.0)
-    );
-    assert_eq!(
-        results[1].occurrences[0].transform.translation(),
-        Vector3::new(12.0, 0.0, 0.0)
-    );
+    // Squares may be turned, so their centres tell where they are.
+    let centre = |sheet: usize, n: usize| {
+        results[sheet].occurrences[n]
+            .transform
+            .transform_point(Point3::new(2.0, 2.0, 0.0))
+    };
+    assert_near(centre(0, 0), Point3::new(2.0, 2.0, 0.0));
+    assert_near(centre(0, 1), Point3::new(6.0, 2.0, 0.0));
+    assert_near(centre(1, 0), Point3::new(14.0, 2.0, 0.0));
     let stats = f.arrange_statistics();
     assert!(stats.contains("\"type\": \"2D Rectangular\""));
     assert!(stats.contains("\"name\": \"Arrange1\""));
@@ -1059,9 +1077,12 @@ fn two_d_flip_and_profile_envelopes() {
     e.set_placement_clearance(Some(real(1.0))).unwrap();
     let i = add(&mut features, &input, &mut host, &mut names).unwrap();
     let t = features.item(i).unwrap().result_envelopes()[0].occurrences[0].transform;
-    // Flipped about the sheet's X midline: the part origin lands on the far edge (y = 5),
-    // lifted 1 cm on the other side of the plane.
-    assert_eq!(t.translation(), Vector3::new(0.0, 5.0, -1.0));
+    // Flipped about the sheet's X midline: the part lies against the far edge (y = 5), lifted
+    // 1 cm on the other side of the plane.
+    assert_near(
+        t.transform_point(Point3::new(2.0, 2.0, 0.0)),
+        Point3::new(2.0, 3.0, -1.0),
+    );
 
     let mut profile = ArrangeFeatureInput::new(ArrangeSolverType::Rectangular2D);
     profile.add_component(&host, &occ(&a)).unwrap();
@@ -1115,18 +1136,68 @@ fn true_shape_rotation_turns_the_part() {
         .unwrap();
     let i = add(&mut features, &input, &mut host, &mut names).unwrap();
     let t = features.item(i).unwrap().result_envelopes()[0].occurrences[0].transform;
-    // Turned a quarter turn: the 4×2 footprint now spans 2 along X and 4 along Y, with its
-    // minimum corner at the sheet origin.
+    // Turned back a quarter turn: the 4×2 footprint now spans 2 along X and 4 along Y, its
+    // origin at the top left.
     let corner = t.transform_point(Point3::new(4.0, 2.0, 0.0));
     assert!(
-        (corner.x - 0.0).abs() < 1e-12 && (corner.y - 4.0).abs() < 1e-12,
+        (corner.x - 2.0).abs() < 1e-6 && corner.y.abs() < 1e-6,
         "{corner:?}"
     );
     let origin = t.transform_point(Point3::new(0.0, 0.0, 0.0));
     assert!(
-        (origin.x - 2.0).abs() < 1e-12 && origin.y.abs() < 1e-12,
+        origin.x.abs() < 1e-6 && (origin.y - 4.0).abs() < 1e-6,
         "{origin:?}"
     );
+}
+
+#[test]
+fn parts_go_inside_others_only_when_allowed() {
+    let square = |at: f64, size: f64| -> Vec<ShapeSegment> {
+        let p = [
+            (at, at),
+            (at + size, at),
+            (at + size, at + size),
+            (at, at + size),
+        ];
+        (0..4)
+            .map(|k| ShapeSegment::Line {
+                from: p[k],
+                to: p[(k + 1) % 4],
+            })
+            .collect()
+    };
+    for allowed in [true, false] {
+        let mut host = TestHost::new();
+        let ring = host.part(1, "Ring", Point3::new(0.0, 0.0, 0.0), Some([8.0, 8.0, 1.0]));
+        let small = host.part(
+            2,
+            "Small",
+            Point3::new(0.0, 0.0, 0.0),
+            Some([3.0, 3.0, 1.0]),
+        );
+        host.outlines = vec![(ring.clone(), vec![square(0.0, 8.0), square(1.0, 6.0)])];
+        let mut input = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D);
+        input.add_component(&host, &occ(&ring)).unwrap();
+        input.add_component(&host, &occ(&small)).unwrap();
+        input
+            .definition_mut()
+            .set_is_part_in_part_allowed(allowed)
+            .unwrap();
+        input
+            .set_plane_envelope(&host, &XY, real(9.0), real(9.0))
+            .unwrap();
+        let h = input.current_envelope().unwrap().handle();
+        input
+            .envelope_mut(h)
+            .unwrap()
+            .set_quantity(Some(real(-1.0)))
+            .unwrap();
+        let mut features = ArrangeFeatures::default();
+        let mut names = CountingNames::default();
+        let i = add(&mut features, &input, &mut host, &mut names).unwrap();
+        let sheets = features.item(i).unwrap().result_envelopes().len();
+        assert_eq!(sheets, if allowed { 1 } else { 2 }, "allowed: {allowed}");
+    }
 }
 
 #[test]
@@ -1185,7 +1256,7 @@ fn rollback_gating_editing_and_recompute() {
         &ctx(),
         &NoVariables,
         &mut VoxelBoxPacker,
-        &mut ShelfSheetPacker,
+        &mut NestingSheetPacker,
     );
     assert!(!f.is_recompute_pending());
     assert_eq!(host.removed, vec![first_copy]);
@@ -1256,7 +1327,7 @@ fn arrange_setters_accept_what_compute_checks() {
         &ctx(),
         &NoVariables,
         &mut VoxelBoxPacker,
-        &mut ShelfSheetPacker,
+        &mut NestingSheetPacker,
     );
     let errors: Vec<_> = f.messages().iter().map(|m| (m.key, m.severity)).collect();
     assert_eq!(errors, vec![(keys::NO_SHAPES, Severity::Error)]);
