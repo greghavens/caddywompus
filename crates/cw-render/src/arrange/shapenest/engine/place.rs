@@ -489,26 +489,25 @@ impl Engine {
             let s = self.kit_page(kit);
             let order = self.i(KITS + 1700 + 4 * s);
             let stack = self.i(CONSTS + 44);
-            let hit =
-                (1..=self.i(ORDERS + 26000) as Ptr).find(|&j| self.i(ORDERS - 4 + 4 * j) == order);
+            let hit = (1..=self.i(ORDERS + 26000) as Ptr)
+                .find(|&j| self.i(ORDERS - 4 + 4 * j) == order)
+                .filter(|_| 1 <= times || split);
             if let Some(j) = hit {
-                if 1 <= times || split {
-                    let n = times.wrapping_mul(pieces).wrapping_abs();
-                    let d = (n as i16).wrapping_mul(stack as i16);
-                    let at = ORDERS + 5990 + 8 * j + 2 * side;
-                    let left = self.h(at).wrapping_sub(d);
-                    self.set_h(at, left);
-                    if 0 < n.wrapping_mul(stack) && left == 0 {
-                        self.set_i(ORDERS + 30012, 1);
-                    }
-                    let at = ORDERS + 26006 + 4 * j + 2 * side;
-                    let v = self.h(at).wrapping_add(d);
+                let n = times.wrapping_mul(pieces).wrapping_abs();
+                let d = (n as i16).wrapping_mul(stack as i16);
+                let at = ORDERS + 5990 + 8 * j + 2 * side;
+                let left = self.h(at).wrapping_sub(d);
+                self.set_h(at, left);
+                if 0 < n.wrapping_mul(stack) && left == 0 {
+                    self.set_i(ORDERS + 30012, 1);
+                }
+                let at = ORDERS + 26006 + 4 * j + 2 * side;
+                let v = self.h(at).wrapping_add(d);
+                self.set_h(at, v);
+                let at = ORDERS + 13990 + 8 * j + 2 * side;
+                if self.h(at) == 0 {
+                    let v = self.i(PICKS + 2220 + 4 * self.i(NEST_LIST) as Ptr) as i16;
                     self.set_h(at, v);
-                    let at = ORDERS + 13990 + 8 * j + 2 * side;
-                    if self.h(at) == 0 {
-                        let v = self.i(PICKS + 2220 + 4 * self.i(NEST_LIST) as Ptr) as i16;
-                        self.set_h(at, v);
-                    }
                 }
             }
         }
