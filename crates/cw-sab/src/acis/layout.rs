@@ -54,15 +54,18 @@ pub fn is_full_level(t: &Tok) -> bool {
 
 /// Reads knots stored as `count` (value, multiplicity) pairs into a clamped knot vector
 /// for `degree`, and the number of control points they imply. The stored end
-/// multiplicities are one short of a clamped vector's, so each end gains one knot.
+/// multiplicities are one short of a clamped vector's, so each end gains one knot. No knot
+/// of a spline repeats more than `degree + 1` times, so the vector stays in proportion to
+/// the data that states it.
 fn knots(c: &mut Cursor<'_>, count: i64, degree: usize) -> Result<(Vec<f64>, usize)> {
     let mut out = Vec::new();
     for _ in 0..count {
         let k = c.real()?;
         let m = usize::try_from(c.int()?).map_err(|_| bad("negative knot multiplicity"))?;
-        for _ in 0..m {
-            out.push(k);
+        if m > degree + 1 {
+            return Err(bad("knot multiplicity above the degree"));
         }
+        out.extend(std::iter::repeat_n(k, m));
     }
     let (Some(&first), Some(&last)) = (out.first(), out.last()) else {
         return Err(bad("B-spline without knots"));
@@ -207,6 +210,12 @@ pub fn read_bs3_surface(c: &mut Cursor<'_>) -> Result<Bs3Surface> {
     let (nu, nv) = (c.int()?, c.int()?);
     let (ku, cu) = knots(c, nu, du)?;
     let (kv, cv) = knots(c, nv, dv)?;
+    // Every point takes a token at least.
+    if cu.checked_mul(cv).is_none_or(|n| n > c.rest().len()) {
+        return Err(bad(
+            "B-spline surface with fewer points than its knots imply",
+        ));
+    }
     let mut points = vec![[0.0; 3]; cu * cv];
     let mut weights = if rational {
         vec![1.0; cu * cv]
@@ -463,6 +472,26 @@ mod tests {
             t.push(w("1"));
         }
         t
+    }
+
+    /// Counts far above the data are refused before room is made for them.
+    #[test]
+    fn knots_that_outrun_the_data_are_refused() {
+        let w = |s: &str| Tok::Word(s.to_string());
+        let mut toks = block("both");
+        // The first knot's multiplicity.
+        toks[11] = w("4000000000000");
+        assert!(read_bs3_surface(&mut Cursor::new(&toks, "test")).is_err());
+        // Many plain knots each way state a net the points do not fill.
+        let mut toks = [
+            "nubs", "1", "1", "open", "open", "none", "none", "3000", "3000",
+        ]
+        .map(w)
+        .to_vec();
+        for k in 0..6000 {
+            toks.extend([w(&(k % 3000).to_string()), w("1")]);
+        }
+        assert!(read_bs3_surface(&mut Cursor::new(&toks, "test")).is_err());
     }
 
     /// The word after the degrees names the rational directions; it is written back the same.
