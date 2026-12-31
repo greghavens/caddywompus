@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use super::arcs::{Consts, turn_angle};
 use super::mem::Block;
 
+mod angle;
 mod clear;
 mod clip;
 mod cross;
@@ -823,6 +824,34 @@ pub fn dev_call(
         }
         "drop_bad_shapes" => {
             e.drop_bad_shapes(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7), a(8), a(9))
+        }
+        "quadrant" => {
+            let v = angle::quadrant(e.f(a(0)), e.f(a(1)));
+            r.int = Some(i64::from(v));
+        }
+        "turns_past" => {
+            let v = angle::turns_past(e.f(a(0)), e.f(a(1)), e.f(a(2)), e.f(a(3)));
+            r.int = Some(i64::from(v));
+        }
+        "bisector" => {
+            let tol = e.f(layout::CONSTS + 0x24);
+            let (x, y) = angle::bisector(e.f(a(0)), e.f(a(1)), e.f(a(2)), e.f(a(3)), tol);
+            e.set_f(a(4), x);
+            e.set_f(a(5), y);
+        }
+        "dot_cross" => {
+            let (d, c) = angle::dot_cross(e.f(a(0)), e.f(a(1)), e.f(a(2)), e.f(a(3)), e.h(a(4)));
+            e.set_f(a(5), d);
+            e.set_f(a(6), c);
+        }
+        "line_distance" => {
+            let p = |i: usize| [e.f(a(i)), e.f(a(i + 1)), e.f(a(i + 2))];
+            r.real = Some(angle::line_distance(p(0), p(3), p(6), e.f(a(9))));
+        }
+        "sweep" => r.real = Some(e.sweep(e.f(a(0)), e.f(a(1)), e.f(a(2)), e.f(a(3)))),
+        "run_area" => {
+            let v = e.run_area(a(0), a(1), a(2), e.i(a(3)));
+            e.set_f(a(4), v);
         }
         "apply_matrix" => e.apply_matrix(a(0), a(1), a(2), a(3)),
         "save_outline" => e.save_outline(a(0), a(1), a(2), a(3)),
