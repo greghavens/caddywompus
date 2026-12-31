@@ -125,6 +125,34 @@ impl ShapeSegment {
         }
     }
 
+    /// The segment in units `by` times as small.
+    #[must_use]
+    pub fn scaled(&self, by: f64) -> Self {
+        let at = |p: &(f64, f64)| (p.0 * by, p.1 * by);
+        match self {
+            Self::Line { from, to } => Self::Line {
+                from: at(from),
+                to: at(to),
+            },
+            Self::Arc {
+                from,
+                to,
+                center,
+                clockwise,
+            } => Self::Arc {
+                from: at(from),
+                to: at(to),
+                center: at(center),
+                clockwise: *clockwise,
+            },
+            Self::Curve { from, to, between } => Self::Curve {
+                from: at(from),
+                to: at(to),
+                between: between.iter().map(at).collect(),
+            },
+        }
+    }
+
     fn reversed(&self) -> Self {
         match self.clone() {
             Self::Line { from, to } => Self::Line { from: to, to: from },
