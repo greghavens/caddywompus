@@ -124,11 +124,13 @@ fn layer_name(n: usize) -> Option<&'static str> {
         _ => None,
     }
 }
-fn layers(e: &mut Element, legacy: bool) {
-    let extended = e
+fn layers(e: &mut Element, legacy: bool, extended_setting: bool) {
+    // An extended-layer bottom (304) is written as layer 16, in place of any layer 16.
+    let bottom = e
         .children_named("layer")
         .any(|l| l.attr("number") == Some("304"));
-    if extended {
+    let extended = extended_setting || bottom;
+    if bottom {
         e.children.retain(|n|!matches!(n,Node::Element(c) if c.attr("number").and_then(|v|v.parse::<usize>().ok()).is_some_and(|v|v==16||v>255&&v!=304)));
     }
     for layer in e.elements_mut() {
@@ -663,8 +665,10 @@ const AUTOROUTER: &[Pass] = &[
 ];
 
 /// The default autorouter setup, for the sixteen signal layers: any direction on the
-/// outer layers and none on the inner ones, inner layers costing one more.
-fn autorouter() -> Element {
+/// outer layers and none on the inner ones, inner layers costing one more. With extended
+/// layers the bottom is not layer 16, which is set up as an inner layer.
+fn autorouter(extended: bool) -> Element {
+    let outer = |l: usize| l == 1 || (l == 16 && !extended);
     let param = |name: String, value: &str| {
         Element::new("param")
             .with_attr("name", name)
@@ -681,7 +685,7 @@ fn autorouter() -> Element {
         first = first.with_child(param(k.into(), v));
     }
     for l in 1..=16 {
-        let v = if l == 1 || l == 16 { "a" } else { "0" };
+        let v = if outer(l) { "a" } else { "0" };
         first = first.with_child(param(format!("PrefDir.{l}"), v));
     }
     for (k, v) in [
@@ -703,7 +707,7 @@ fn autorouter() -> Element {
         first = first.with_child(param(k.into(), v));
     }
     for l in 1..=16 {
-        let v = if l == 1 || l == 16 { "0" } else { "1" };
+        let v = if outer(l) { "0" } else { "1" };
         first = first.with_child(param(format!("cfBase.{l}"), v));
     }
     for (k, v) in [
@@ -905,6 +909,36 @@ fn legacy_labels(source: &Element, target: &mut Element) {
         }
     }
 }
+/// A yes/no setting of the drawing as a reader takes it: each `setting` attribute of that
+/// name in turn, matched exactly; a value other than `yes` or `no` leaves it as it was.
+fn setting_flag(d: &Element, name: &str) -> bool {
+    let mut on = false;
+    for s in d
+        .children_named("settings")
+        .flat_map(|s| s.children_named("setting"))
+    {
+        for (k, v) in &s.attrs {
+            if k == name {
+                match v.as_str() {
+                    "yes" => on = true,
+                    "no" => on = false,
+                    _ => {}
+                }
+            }
+        }
+    }
+    on
+}
+
+/// Whether a file version (`major.minor...`) comes before `(major, minor)`.
+fn before(version: &str, (major, minor): (u32, u32)) -> bool {
+    let mut parts = version
+        .split('.')
+        .map(|p| p.trim().parse::<u32>().unwrap_or(0));
+    let v = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+    v < (major, minor)
+}
+
 fn converted(src: &EagleFile, kind: DrawingKind) -> Result<XmlDocument, EcadError> {
     let mut doc = XmlDocument::new(src.doc.root.clone());
     doc.root.set_attr("version", "9.7.0");
@@ -941,36 +975,37 @@ fn converted(src: &EagleFile, kind: DrawingKind) -> Result<XmlDocument, EcadErro
             grid.set_attr(k, v);
         }
     }
+    let extended = setting_flag(d, "extendedlayers");
     if let Some(l) = d.child_mut("layers") {
-        layers(l, legacy)
+        layers(l, legacy, extended)
     }
     let table = d.child("board").map(drill_table);
+    // The settings are written from the drawing's own: the vector font and text direction
+    // the program holds, the old vector font kept when the file asked for it or predates
+    // 8.3; nothing else the file set is written back.
+    let keep_old = setting_flag(d, "keepoldvectorfont") || before(src.version(), (8, 3));
+    if d.child("settings").is_none() {
+        let at = d
+            .children
+            .iter()
+            .position(|n| matches!(n, Node::Element(_)))
+            .unwrap_or(d.children.len());
+        d.children
+            .insert(at, Node::Element(Element::new("settings")));
+    }
     if let Some(settings) = d.child_mut("settings") {
         settings
             .children
-            .retain(|n| !matches!(n,Node::Element(c) if c.attr("extendedlayers").is_some()));
-        if legacy {
-            for item in settings.elements_mut() {
-                if item.attr("alwaysvectorfont").is_some() {
-                    item.set_attr("alwaysvectorfont", "no")
-                }
-            }
-            if !settings
-                .elements()
-                .any(|e| e.attr("keepoldvectorfont").is_some())
-            {
-                settings.children.push(Node::Element(
-                    Element::new("setting").with_attr("keepoldvectorfont", "yes"),
-                ));
-            }
+            .retain(|n| !matches!(n, Node::Element(c) if c.name == "setting"));
+        let mut written = vec![("alwaysvectorfont", "no")];
+        if keep_old {
+            written.push(("keepoldvectorfont", "yes"));
         }
-        if !settings
-            .elements()
-            .any(|a| a.attr("verticaltext").is_some())
-        {
-            settings.children.push(Node::Element(
-                Element::new("setting").with_attr("verticaltext", "up"),
-            ))
+        written.push(("verticaltext", "up"));
+        for (i, (k, v)) in written.into_iter().enumerate() {
+            settings
+                .children
+                .insert(i, Node::Element(Element::new("setting").with_attr(k, v)));
         }
         if let Some(table) = table
             && settings.child("drillsymbolsettings").is_none()
@@ -1102,7 +1137,9 @@ fn converted(src: &EagleFile, kind: DrawingKind) -> Result<XmlDocument, EcadErro
                 })
             })
             .unwrap_or(board.children.len());
-        board.children.insert(at, Node::Element(autorouter()));
+        board
+            .children
+            .insert(at, Node::Element(autorouter(extended)));
     }
     super::spline::write_as_wires(d);
     // Opening a board pours its polygons, and the signals poured have their airwires
@@ -1394,6 +1431,83 @@ mod tests {
         let doc = converted(&file, DrawingKind::Board).unwrap();
         let router = doc.root.path(&["drawing", "board", "autorouter"]).unwrap();
         assert_eq!(router.elements().count(), 1);
+    }
+
+    #[test]
+    fn settings_are_written_from_what_the_reader_kept() {
+        let settings = |version: &str, settings: &str| {
+            let file = EagleFile::parse(&format!(
+                r#"<eagle version="{version}"><drawing>{settings}<layers><layer number="16" name="Bottom" color="1" fill="1" visible="yes" active="yes"/></layers><board/></drawing></eagle>"#
+            ))
+            .unwrap();
+            let doc = converted(&file, DrawingKind::Board).unwrap();
+            let d = doc.root.child("drawing").unwrap();
+            let names: Vec<String> = d
+                .child("settings")
+                .unwrap()
+                .elements()
+                .map(|e| match e.attrs.first() {
+                    Some((k, v)) if e.name == "setting" => format!("{k}={v}"),
+                    _ => e.name.clone(),
+                })
+                .collect();
+            let layers: Vec<&str> = d
+                .path(&["layers"])
+                .unwrap()
+                .elements()
+                .filter_map(|l| l.attr("number"))
+                .collect();
+            let pref16 = d
+                .path(&["board", "autorouter", "pass"])
+                .unwrap()
+                .children_named("param")
+                .find(|p| p.attr("name") == Some("PrefDir.16"))
+                .and_then(|p| p.attr("value"))
+                .map(str::to_owned);
+            (names, layers.join(","), pref16.unwrap())
+        };
+        let plain = |keep: bool| {
+            let mut s = vec!["alwaysvectorfont=no".to_string()];
+            if keep {
+                s.push("keepoldvectorfont=yes".into());
+            }
+            s.push("verticaltext=up".into());
+            s.push("drillsymbolsettings".into());
+            s
+        };
+        // the vector font and text direction are the program's; repeated, multi-valued,
+        // invalid and unknown settings are not written back
+        for s in [
+            r#"<settings><setting alwaysvectorfont="yes"/><setting alwaysvectorfont="no"/><setting verticaltext="up"/><setting verticaltext="down"/></settings>"#,
+            r#"<settings><setting alwaysvectorfont="yes" verticaltext="down"/><setting keepoldvectorfont="no"/></settings>"#,
+            r#"<settings><setting alwaysvectorfont="maybe"/><setting keepoldvectorfont="maybe"/></settings>"#,
+            r#"<settings><setting violationmode="no"/><setting unknownsetting="x"/></settings>"#,
+            r#"<settings/>"#,
+            "",
+        ] {
+            assert_eq!(settings("9.7.0", s).0, plain(false), "{s}");
+        }
+        // the last valid value counts, matched exactly
+        let keep = r#"<settings><setting keepoldvectorfont="no"/><setting keepoldvectorfont="yes"/><setting keepoldvectorfont="YES"/></settings>"#;
+        assert_eq!(settings("9.7.0", keep).0, plain(true));
+        let dropped = r#"<settings><setting keepoldvectorfont="yes"/><setting keepoldvectorfont="no"/></settings>"#;
+        assert_eq!(settings("9.7.0", dropped).0, plain(false));
+        // a file before 8.3 keeps the old vector font whatever it set
+        assert_eq!(settings("8.2.9", dropped).0, plain(true));
+        assert_eq!(settings("8.3.0", dropped).0, plain(false));
+        // extended layers: not written back, but layer 16 is no longer the bottom
+        let (s, layers, pref16) = settings(
+            "9.7.0",
+            r#"<settings><setting extendedlayers="yes"/></settings>"#,
+        );
+        assert_eq!(s, plain(false));
+        assert_eq!(layers, "16,255");
+        assert_eq!(pref16, "0");
+        let (_, layers, pref16) = settings(
+            "9.7.0",
+            r#"<settings><setting extendedlayers="yes"/><setting extendedlayers="Yes"/><setting extendedlayers="no"/></settings>"#,
+        );
+        assert_eq!((layers.as_str(), pref16.as_str()), ("16", "a"));
     }
     #[test]
     fn library_attributes_and_stroke_centre() {
