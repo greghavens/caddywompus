@@ -16,6 +16,8 @@ use cw_sketch::{
 };
 use serde::{Deserialize, Serialize};
 
+pub use cw_sketch::CurveKind;
+
 use crate::construction::entity::Target;
 use crate::construction::{
     ConstructionEntity, ConstructionKey, CurveGeometry, PlaneFrame, SketchCurveRef,
