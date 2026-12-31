@@ -764,6 +764,59 @@ mod tests {
         out
     }
 
+    /// A board of dimension wires joining the points, the last one with a curve.
+    fn ring(points: &[(i32, i32)], curve: i32, signals: &str) -> crate::eagle::EagleFile {
+        let n = points.len();
+        let wires: String = (0..n)
+            .map(|i| {
+                let ((x1, y1), (x2, y2)) = (points[i], points[(i + 1) % n]);
+                let c = if i + 1 == n { curve } else { 0 };
+                format!(
+                    r#"<wire x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" width="0" layer="20" curve="{c}"/>"#
+                )
+            })
+            .collect();
+        crate::eagle::EagleFile::parse(&format!(
+            "<eagle version=\"9.7.0\"><drawing><board><plain>{wires}</plain><libraries/><elements/><signals>{signals}</signals></board></drawing></eagle>"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn far_corners_leave_the_loops_that_still_enclose_something() {
+        // The far corners read as x = 0: a line and an arc between two points remain.
+        let arc = ring(&[(2010, 10), (2050, 10), (2050, 40), (2010, 40)], 120, "");
+        assert_eq!(outline_of(&arc).len(), 26);
+        // Here only a line there and back remains, or three points on one line.
+        let flat = [(-2100, 10), (2100, 10), (5, 1500)];
+        assert!(outline_of(&ring(&flat, 0, "")).is_empty());
+        let notch = [
+            (-2010, -2010),
+            (2010, -2010),
+            (2010, 2010),
+            (5, 2010),
+            (5, 0),
+            (-5, 0),
+            (-5, 2010),
+            (-2010, 2010),
+        ];
+        assert!(outline_of(&ring(&notch, 0, "")).is_empty());
+    }
+
+    #[test]
+    fn a_pour_that_crosses_itself_is_only_poured_without_a_board_outline() {
+        // The arc cuts the opposite side twice.
+        let pour = r#"<signal name="G"><polygon width="0.3" layer="1" pour="hatch" spacing="1.27" orphans="yes"><vertex x="50" y="10" curve="90"/><vertex x="10" y="10"/><vertex x="10" y="12"/><vertex x="50" y="12"/></polygon></signal>"#;
+        let copper = |far: i32| {
+            let f = ring(&[(0, 0), (far, 0), (far, 60), (0, 60)], 0, pour);
+            let sheets = per_signal_copper(&f.doc, 1, &mut Vec::new());
+            sheets.iter().map(|(_, c)| c.len()).sum::<usize>()
+        };
+        assert_eq!(copper(60), 0);
+        // This board's far side reads as x = 0, so it has no outline.
+        assert_eq!(copper(2040), 1);
+    }
+
     #[test]
     fn a_coordinate_beyond_two_metres_is_read_as_zero() {
         // 2000 mm is taken; 2040 mm is not, and the strip spans 0..2000 instead.
