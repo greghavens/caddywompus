@@ -805,9 +805,8 @@ mod tests {
             .expect("the cut succeeds");
         let mut a = asset();
         a.manufacture_ready = true;
-        a.sources[0] =
-            NestSource::from_body("p".into(), None, "m".into(), 2, &plate, None, |v| v, false)
-                .expect("the body has a nest shape");
+        a.sources[0] = NestSource::from_body("p".into(), None, "m".into(), 2, &plate, None, false)
+            .expect("the body has a nest shape");
         assert_eq!(a.sources[0].outline.len(), 4);
         a.generate_study(0);
         let study = &mut a.studies[0];
