@@ -9,6 +9,8 @@
 //! The 54 filter names are the ones `addSelectionFilter` and `selectEntity` accept; any
 //! other name is refused with code 3.
 
+use cw_design::OccurrencePath;
+
 use crate::error::{AppError, AppResult, api};
 
 /// The selection filter names, in the reference's declaration order.
@@ -171,13 +173,19 @@ impl Selection {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Selections {
     items: Vec<Selection>,
+    /// The occurrences whose browser rows an entity was picked in, by the entity's id: a
+    /// body of a component that is placed twice has a row under each.
+    rows: Vec<(String, OccurrencePath)>,
 }
 
 impl Selections {
     /// An empty set.
     #[must_use]
     pub const fn new() -> Self {
-        Self { items: Vec::new() }
+        Self {
+            items: Vec::new(),
+            rows: Vec::new(),
+        }
     }
 
     /// The number of selected entities.
@@ -203,6 +211,52 @@ impl Selections {
         self.items.iter().any(|s| &s.entity == entity)
     }
 
+    /// The occurrences whose rows `entity` was picked in; none when it was picked elsewhere.
+    pub fn rows_of<'a>(
+        &'a self,
+        entity: &'a EntityRef,
+    ) -> impl Iterator<Item = &'a OccurrencePath> {
+        self.rows
+            .iter()
+            .filter(|(id, _)| id == entity.id())
+            .map(|(_, path)| path)
+    }
+
+    /// A click on the row of `selection` under an occurrence. Alone it replaces the set;
+    /// `adding` it adds the row, or takes it out when it is in, and the entity is selected
+    /// while any of its rows is.
+    pub fn click_row(&mut self, selection: Selection, occurrence: OccurrencePath, adding: bool) {
+        let row = (selection.entity.id().to_owned(), occurrence);
+        if !adding {
+            self.replace(selection);
+            self.rows.push(row);
+            return;
+        }
+        if let Some(k) = self.rows.iter().position(|r| *r == row) {
+            self.rows.remove(k);
+            if !self.rows.iter().any(|(id, _)| *id == row.0) {
+                self.remove(&selection.entity);
+            }
+            return;
+        }
+        let elsewhere =
+            self.contains(&selection.entity) && self.rows_of(&selection.entity).next().is_none();
+        if elsewhere {
+            // Picked in the view: the click takes it out, as on any selected row.
+            self.remove(&selection.entity);
+            return;
+        }
+        self.add(selection);
+        self.rows.push(row);
+    }
+
+    /// Forgets the rows of entities no longer selected.
+    fn drop_rows(&mut self) {
+        let items = &self.items;
+        self.rows
+            .retain(|(id, _)| items.iter().any(|s| s.entity.id() == id));
+    }
+
     /// Adds an entity at the end; an entity already selected stays where it is. Returns
     /// whether the set changed.
     pub fn add(&mut self, selection: Selection) -> bool {
@@ -217,6 +271,7 @@ impl Selections {
     pub fn remove(&mut self, entity: &EntityRef) -> bool {
         let before = self.items.len();
         self.items.retain(|s| &s.entity != entity);
+        self.drop_rows();
         self.items.len() != before
     }
 
@@ -234,6 +289,7 @@ impl Selections {
     /// Replaces the whole set with one entity.
     pub fn replace(&mut self, selection: Selection) {
         self.items.clear();
+        self.rows.clear();
         self.items.push(selection);
     }
 
@@ -241,12 +297,14 @@ impl Selections {
     pub fn clear(&mut self) -> bool {
         let any = !self.items.is_empty();
         self.items.clear();
+        self.rows.clear();
         any
     }
 
     /// Removes the entities `keep` rejects (used when entities are deleted).
     pub fn retain(&mut self, mut keep: impl FnMut(&EntityRef) -> bool) {
         self.items.retain(|s| keep(&s.entity));
+        self.drop_rows();
     }
 
     /// `Selections.add` of the API: adds an entity that passes `filters` (empty: any).
@@ -302,6 +360,36 @@ mod tests {
         assert!(EntityRef::new("SketchLines", "l").matches_filter("SketchCurves"));
         assert_eq!(b.id(), "b");
         assert_eq!(b.categories().len(), 2);
+    }
+
+    #[test]
+    fn a_body_is_selected_while_a_row_of_it_is() {
+        let mut d = cw_design::Design::new_parametric();
+        let root = d.root_component_key();
+        let mut at = || {
+            OccurrencePath::from(
+                d.add_new_component(root, cw_math::Matrix4::IDENTITY.as_array())
+                    .unwrap(),
+            )
+        };
+        let (first, second) = (at(), at());
+        let body = Selection::new(EntityRef::new("SolidBodies", "b"), None);
+        let mut s = Selections::new();
+        let rows = |s: &Selections| s.rows_of(&body.entity).cloned().collect::<Vec<_>>();
+        s.click_row(body.clone(), first.clone(), false);
+        s.click_row(body.clone(), second.clone(), true);
+        assert_eq!(
+            (s.count(), rows(&s)),
+            (1, vec![first.clone(), second.clone()])
+        );
+        s.click_row(body.clone(), first, true);
+        assert_eq!((s.count(), rows(&s)), (1, vec![second.clone()]));
+        s.click_row(body.clone(), second.clone(), true);
+        assert_eq!((s.count(), rows(&s)), (0, vec![]));
+        // Picked in the view it has no row, and nothing is left of rows once it goes.
+        s.click_row(body.clone(), second, false);
+        s.replace(body.clone());
+        assert!(rows(&s).is_empty());
     }
 
     #[test]
