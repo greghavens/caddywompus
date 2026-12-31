@@ -157,7 +157,9 @@ impl Worker {
                 if wanted {
                     // A picture to rest at is a finished one.
                     let made = picture(if rests { 1.0 } else { 0.0 });
-                    lock().picture = Some(made);
+                    if let Some(made) = made {
+                        lock().picture = Some(made);
+                    }
                 }
                 wake();
                 let since = std::time::Instant::now();
@@ -198,7 +200,9 @@ pub(crate) struct InCanvas {
     settings_open: bool,
     capture: Option<CaptureDialog>,
     /// The images being written, one after the other, and what came of each.
-    saving: Vec<std::sync::mpsc::Receiver<String>>,
+    saving: Vec<std::sync::mpsc::Receiver<Result<String, String>>>,
+    /// What went wrong with those written since none was left to write.
+    unsaved: Vec<String>,
     /// The thread that writes the last of them.
     writer: Option<JoinHandle<()>>,
 }
@@ -284,6 +288,16 @@ impl CaptureDialog {
         if let Ok(v) = from.trim().parse::<u32>() {
             *to = (f64::from(v) * by).round().max(1.0).to_string();
         }
+    }
+
+    /// The size that is written unless it is a typed one: the `traced` picture's own, or what
+    /// the choice comes to. The typed one is kept for when it is chosen again.
+    fn shown(&self, traced: Option<(u32, u32)>, viewport: (u32, u32)) -> Option<(String, String)> {
+        let given = traced.or_else(|| match self.size {
+            ImageSize::Custom => None,
+            _ => self.pixels(viewport).ok(),
+        });
+        given.map(|(w, h)| (w.to_string(), h.to_string()))
     }
 
     /// The image's size in pixels.
@@ -591,10 +605,19 @@ impl Shell {
         if self.in_canvas_shown() {
             self.in_canvas_state(ctx, canvas);
         }
-        let status = &mut self.status;
+        let (status, unsaved) = (&mut self.status, &mut self.in_canvas.unsaved);
         self.in_canvas.saving.retain(|told| match told.try_recv() {
-            Ok(said) => {
-                *status = said;
+            Ok(outcome) => {
+                // A failure stays to be read beside what comes after it.
+                let mut said = unsaved.clone();
+                match outcome {
+                    Ok(saved) => said.push(saved),
+                    Err(e) => {
+                        unsaved.push(e.clone());
+                        said.push(e);
+                    }
+                }
+                *status = said.join("; ");
                 // The message is drawn with the next frame.
                 ctx.request_repaint();
                 false
@@ -734,14 +757,10 @@ impl Shell {
             return;
         };
         // A traced picture is written as it is.
-        let traced = self.in_canvas_shown() && self.in_canvas.picture.is_some();
+        let traced = (self.in_canvas.picture.as_ref())
+            .filter(|_| self.in_canvas_shown())
+            .map(|(image, _)| (image.width as u32, image.height as u32));
         let viewport = self.capture_size();
-        if d.size != ImageSize::Custom
-            && let Ok((w, h)) = d.pixels(viewport)
-        {
-            // The fields show what the choice comes to.
-            (d.width, d.height) = (w.to_string(), h.to_string());
-        }
         let (mut ok, mut cancel) = (false, false);
         let title = crate::labels::label("lclzSaveAsImageCommandText").to_uppercase();
         egui::Window::new(egui::RichText::new(title).size(11.0))
@@ -756,7 +775,7 @@ impl Shell {
                     .spacing([12.0, 6.0])
                     .show(ui, |ui| {
                         ui.label("Image Resolution");
-                        ui.add_enabled_ui(!traced, |ui| {
+                        ui.add_enabled_ui(traced.is_none(), |ui| {
                             egui::ComboBox::from_id_salt("capture-size")
                                 .selected_text(d.size.name())
                                 .show_ui(ui, |ui| {
@@ -770,10 +789,16 @@ impl Shell {
                                 });
                         });
                         ui.end_row();
-                        let typed = !traced && d.size == ImageSize::Custom;
+                        let typed = traced.is_none() && d.size == ImageSize::Custom;
+                        let mut shown = d.shown(traced, viewport);
                         for width in [true, false] {
                             ui.label(if width { "Width" } else { "Height" });
-                            let text = if width { &mut d.width } else { &mut d.height };
+                            let text = match &mut shown {
+                                Some(given) if width => &mut given.0,
+                                Some(given) => &mut given.1,
+                                None if width => &mut d.width,
+                                None => &mut d.height,
+                            };
                             let edit = egui::TextEdit::singleline(text);
                             if ui.add_enabled(typed, edit).changed() {
                                 d.follow(width, viewport);
@@ -787,10 +812,16 @@ impl Shell {
                         }
                         ui.end_row();
                         ui.label("Transparent Background");
-                        ui.add_enabled(!traced, egui::Checkbox::without_text(&mut d.transparent));
+                        ui.add_enabled(
+                            traced.is_none(),
+                            egui::Checkbox::without_text(&mut d.transparent),
+                        );
                         ui.end_row();
                         ui.label("Enable Anti-aliasing");
-                        ui.add_enabled(!traced, egui::Checkbox::without_text(&mut d.smooth));
+                        ui.add_enabled(
+                            traced.is_none(),
+                            egui::Checkbox::without_text(&mut d.smooth),
+                        );
                         ui.end_row();
                     });
                 ui.separator();
@@ -853,14 +884,19 @@ impl Shell {
         let before = self.in_canvas.writer.take();
         let wake = self.ctx.clone();
         let name = (path.file_name()).map_or_else(String::new, |n| n.to_string_lossy().into());
-        self.status = format!("Saving {name}");
+        if self.in_canvas.saving.is_empty() {
+            self.in_canvas.unsaved.clear();
+        }
+        let mut said = self.in_canvas.unsaved.clone();
+        said.push(format!("Saving {name}"));
+        self.status = said.join("; ");
         self.in_canvas.writer = Some(std::thread::spawn(move || {
             if let Some(before) = before {
                 let _ = before.join();
             }
             let _ = tell.send(match write(&path) {
-                Ok(()) => format!("{name} was saved"),
-                Err(e) => format!("{name}: {e}"),
+                Ok(()) => Ok(format!("{name} was saved")),
+                Err(e) => Err(format!("{name}: {e}")),
             });
             if let Some(ctx) = wake {
                 ctx.request_repaint();
@@ -1058,6 +1094,14 @@ mod tests {
         assert_eq!(d.pixels((800, 400)), Ok((800, 400)));
         d.size = ImageSize::Preset(8);
         assert_eq!(d.pixels((800, 400)), Ok((1920, 1080)));
+        let text = |w: &str, h: &str| Some((w.to_owned(), h.to_owned()));
+        assert_eq!(d.shown(None, (800, 400)), text("1920", "1080"));
+        // a traced picture is written as large as it is, and the typed size is kept
+        assert_eq!(
+            d.shown(Some((4800, 1800)), (4800, 1800)),
+            text("4800", "1800")
+        );
+        assert_eq!((d.width.as_str(), d.height.as_str()), ("800", "400"));
         d.size = ImageSize::Custom;
         d.width = "1000".to_owned();
         d.follow(true, (800, 400));
@@ -1172,5 +1216,13 @@ mod tests {
         until(&ctx, &mut shell, |s| s.in_canvas.saving.is_empty());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "second");
         assert_eq!(shell.status, "turn.txt was saved");
+        // a failure is not covered by the success after it, and gone with the next image
+        shell.save_image(dir.path().join("a.png"), |_| Err("no room".to_owned()));
+        shell.save_image(dir.path().join("b.png"), |_| Ok(()));
+        until(&ctx, &mut shell, |s| s.in_canvas.saving.is_empty());
+        assert_eq!(shell.status, "a.png: no room; b.png was saved");
+        shell.save_image(dir.path().join("c.png"), |_| Ok(()));
+        until(&ctx, &mut shell, |s| s.in_canvas.saving.is_empty());
+        assert_eq!(shell.status, "c.png was saved");
     }
 }
