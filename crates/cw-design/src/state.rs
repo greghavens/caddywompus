@@ -2087,10 +2087,12 @@ impl State {
                     }
                     let mut frozen = BTreeMap::new();
                     let mut forms = BTreeMap::new();
+                    let mut moved = Vec::with_capacity(old.len());
                     for (ordinal, body) in old.iter().enumerate() {
                         let slot = u32::try_from(ordinal)
                             .map_err(|_| DesignError::bad_call("too many direct bodies"))?;
                         let key = (body.source, body.ordinal);
+                        moved.push((key, (entry, slot)));
                         if let Some(shape) = self.frozen.remove(&key) {
                             frozen.insert((entry, slot), shape);
                         }
@@ -2100,6 +2102,7 @@ impl State {
                     }
                     self.frozen = frozen;
                     self.frozen_forms = forms;
+                    self.assets.rekey_bodies(&moved);
                     self.body_bulbs = bulbs;
                     self.held_owners
                         .insert(entry, old.iter().map(|b| (b.component, b.extent)).collect());
