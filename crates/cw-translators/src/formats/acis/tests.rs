@@ -593,7 +593,7 @@ fn a_history_header_does_not_rescale_the_body() {
     let (hmin, hmax) = with("3", "80");
     assert!(hmin.distance_to(min) < 1e-12 && hmax.distance_to(max) < 1e-12);
     // A value that is no unit leaves the coordinates as they are.
-    for none in ["NaN", "0", "-1", "inf"] {
+    for none in ["NaN", "0", "-1", "inf", "mm", "1O"] {
         let (nmin, nmax) = with("2", none);
         assert!(nmin.distance_to(min) < 1e-12 && nmax.distance_to(max) < 1e-12);
     }
