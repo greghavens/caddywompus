@@ -2,6 +2,7 @@
 //! packagings, generation, results (nests, sheets, placed items, statistics) and the DXF
 //! export of a result.
 
+pub mod authoring;
 pub mod dxf;
 mod export;
 pub mod generate;
