@@ -3,10 +3,11 @@
 //!
 //! The export manager resolves the geometry into the bodies to write, each with its
 //! component and its placement in the exported space. The exporter rebuilds that as a
-//! design for the translator pipeline: the bodies the export's component holds in place
-//! stay in the root, every other component it reaches becomes one part placed once per
-//! distinct placement. Each format's options go to its writer the way the export manager
-//! fills that writer's save options:
+//! design for the translator pipeline. A component goes out with its structure: every
+//! component below it is one part or assembly, placed by the occurrences that place it,
+//! and written again only where its own occurrences sit differently. An occurrence or a
+//! single body goes out as its bodies in their places. Each format's options go to its
+//! writer the way the export manager fills that writer's save options:
 //!
 //! - STEP: the two include flags and the persistent-id flag; the protocol stays at the
 //!   writer's default (AP214).
@@ -19,10 +20,10 @@
 //! - DXF sketch: the sketch's curves in its own space, in the options' units.
 //!
 //! A body's geometry comes from a [`SolidSource`]: by default the B-Rep bodies the design's
-//! computes reported. Bodies the design builds itself from its sketch profiles (new-body
-//! extrudes) take their geometry from the design's own body build, in build order.
+//! computes reported. Bodies the design builds itself take their geometry from the
+//! design's own body build.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use cw_brep::{BRepBody, TemporaryBRepManager};
@@ -32,12 +33,15 @@ use cw_design::export::{
 use cw_design::export::{ExportFormat, ExportOptions};
 use cw_design::geometry::{BodyOperation, FeatureGeometry, SketchCurve};
 use cw_design::properties::physical::{ComputedSolids, SolidSource};
-use cw_design::types::{BodyKey, ComponentKey, EntryKey, IDENTITY, Transform};
+use cw_design::types::{
+    BodyKey, ComponentKey, EntryKey, IDENTITY, OccurrenceKey, OccurrencePath, Transform,
+};
 use cw_design::{Design, DesignError, DesignResult};
 use cw_geom::{Circle3D, Curve3D, Line3D, Polyline3D};
 use cw_math::{Matrix4, Point3, Vector3};
 use cw_units::{DistanceUnits, UnitSystem};
 
+use crate::atf::model::Rgba;
 use crate::formats::sketch_dxf::{DxfSketch, DxfSketchCurve, SketchDxfOptions};
 use crate::neutron::{BodyGeometry, DesignBody, DesignComponent, DesignOccurrence, LocalDesign};
 use crate::requests::{
@@ -56,8 +60,15 @@ pub struct DesignExporter<S: SolidSource = ComputedSolids> {
     pub preferences: Preferences,
     /// The session's USD texture toggle (1024 rather than 256 pixels).
     pub high_quality_usd_textures: bool,
+    /// The display colour of a body; the design knows its appearances by name only, so
+    /// the caller that holds the libraries resolves them. Without it bodies go out
+    /// uncoloured.
+    pub body_color: Option<BodyColor>,
     source: S,
 }
+
+/// Resolves the display colour of a body.
+pub type BodyColor = fn(&Design, BodyKey) -> Option<Rgba>;
 
 impl Default for DesignExporter<ComputedSolids> {
     fn default() -> Self {
@@ -71,6 +82,7 @@ impl<S: SolidSource> DesignExporter<S> {
         Self {
             preferences: Preferences::default(),
             high_quality_usd_textures: false,
+            body_color: None,
             source,
         }
     }
@@ -78,7 +90,7 @@ impl<S: SolidSource> DesignExporter<S> {
     /// The design the translators write for a request (lengths in centimetres).
     #[must_use]
     pub fn local_design(&self, request: &ExportRequest<'_>) -> LocalDesign {
-        build_local_design(request, &self.source)
+        build_local_design(request, &self.source, self.body_color)
     }
 }
 
@@ -221,6 +233,113 @@ fn built_bodies(design: &Design) -> BTreeMap<BodyKey, BRepBody> {
     records.into_iter().zip(built.iter().cloned()).collect()
 }
 
+/// The design's own evaluated bodies, by body.
+fn evaluated_bodies(design: &Design) -> BTreeMap<BodyKey, BRepBody> {
+    let bodies = design.solid_bodies();
+    design
+        .solid_body_keys()
+        .into_iter()
+        .filter_map(|(i, key)| Some((key, bodies.get(i)?.clone())))
+        .collect()
+}
+
+/// A component as a part: its component, and where and how it holds what (the part, the
+/// bits of the placement, the occurrence and its light bulb).
+type PartKey = (ComponentKey, Vec<(usize, [u64; 16], OccurrenceKey, bool)>);
+
+/// Rebuilds the structure below an exported component.
+struct Structure<'a> {
+    design: &'a Design,
+    out: LocalDesign,
+    /// The bodies each component contributes.
+    bodies: BTreeMap<ComponentKey, Vec<DesignBody>>,
+    parts: HashMap<PartKey, usize>,
+}
+
+impl Structure<'_> {
+    /// The occurrences below `paths`, with their parts.
+    fn occurrences(&mut self, paths: Vec<OccurrencePath>) -> DesignResult<Vec<DesignOccurrence>> {
+        let mut out = Vec::with_capacity(paths.len());
+        for path in paths {
+            let transform = self.design.occurrence_parent_relative_transform(&path)?;
+            let visible = self.design.occurrence_light_bulb(&path)?;
+            let name = self.design.occurrence_name(path.leaf())?;
+            let component = self.part(&path)?;
+            out.push(DesignOccurrence {
+                name,
+                component,
+                transform: matrix(&transform),
+                visible,
+                is_external: false,
+            });
+        }
+        Ok(out)
+    }
+
+    /// The part of the component `path` places. Two placements share it when everything
+    /// below them sits alike; a position set on one path only gives that path its own.
+    fn part(&mut self, path: &OccurrencePath) -> DesignResult<usize> {
+        let component = self.design.occurrence_component(path)?;
+        let children = self.design.occurrence_child_occurrences(path)?;
+        let leaves: Vec<OccurrenceKey> = children.iter().map(OccurrencePath::leaf).collect();
+        let occurrences = self.occurrences(children)?;
+        let key = (
+            component,
+            occurrences
+                .iter()
+                .zip(leaves)
+                .map(|(o, leaf)| {
+                    let bits = o.transform.as_array().map(f64::to_bits);
+                    (o.component, bits, leaf, o.visible)
+                })
+                .collect(),
+        );
+        if let Some(part) = self.parts.get(&key) {
+            return Ok(*part);
+        }
+        let mut part = DesignComponent::new(self.design.component_name(component)?);
+        part.bodies = self.bodies.get(&component).cloned().unwrap_or_default();
+        part.occurrences = occurrences;
+        let index = self.out.add_component(part);
+        self.parts.insert(key, index);
+        Ok(index)
+    }
+}
+
+/// The exported component with everything below it.
+fn structured(
+    request: &ExportRequest<'_>,
+    root: ComponentKey,
+    body_of: &dyn Fn(&ExportBody) -> Option<DesignBody>,
+) -> DesignResult<LocalDesign> {
+    let design = request.design;
+    let mut bodies: BTreeMap<ComponentKey, Vec<DesignBody>> = BTreeMap::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for b in &request.bodies {
+        // A component reached several times lists its bodies each time.
+        if seen.insert(b.body)
+            && let Some(body) = body_of(b)
+        {
+            bodies.entry(b.component).or_default().push(body);
+        }
+    }
+    let mut out = LocalDesign::new(design.component_name(root)?);
+    out.length_unit = AtfUnit::Centimeter;
+    let mut s = Structure {
+        design,
+        out,
+        bodies,
+        parts: HashMap::new(),
+    };
+    let top = design.component_occurrences(root)?;
+    let occurrences = s.occurrences(top.into_iter().map(OccurrencePath::from).collect())?;
+    let own = s.bodies.remove(&root).unwrap_or_default();
+    let mut out = s.out;
+    out.root_mut().bodies = own;
+    out.root_mut().occurrences = occurrences;
+    Ok(out)
+}
+
 fn placed(mut body: BRepBody, t: &Transform) -> Option<BRepBody> {
     if *t != IDENTITY {
         TemporaryBRepManager::get()
@@ -230,25 +349,45 @@ fn placed(mut body: BRepBody, t: &Transform) -> Option<BRepBody> {
     Some(body)
 }
 
-fn build_local_design<S: SolidSource>(request: &ExportRequest<'_>, source: &S) -> LocalDesign {
+fn build_local_design<S: SolidSource>(
+    request: &ExportRequest<'_>,
+    source: &S,
+    color: Option<BodyColor>,
+) -> LocalDesign {
     let design = request.design;
     let root = export_root(request);
-    let mut out = LocalDesign::new(design.component_name(root).unwrap_or_default());
-    out.length_unit = AtfUnit::Centimeter;
+    let evaluated = evaluated_bodies(design);
     let built = built_bodies(design);
     let geometry_of = |key: BodyKey| {
         source
             .body_brep(design, key)
+            .or_else(|| evaluated.get(&key).cloned())
             .or_else(|| built.get(&key).cloned())
     };
     let body_of = |b: &ExportBody, geometry: BRepBody, visible: bool| {
+        let solid = geometry
+            .topology()
+            .is_solid(geometry.body_id())
+            .unwrap_or(true);
         let mut body = DesignBody::new(
             design.body_name(b.body).unwrap_or_default(),
             BodyGeometry::Brep(Box::new(geometry)),
         );
+        body.solid = solid;
         body.visible = visible;
+        body.appearance = color.and_then(|c| c(design, b.body));
         body
     };
+    if matches!(
+        request.options.geometry(),
+        Some(ExportGeometry::Component(_))
+    ) && let Ok(out) = structured(request, root, &|b| {
+        Some(body_of(b, geometry_of(b.body)?, b.is_body_shown))
+    }) {
+        return out;
+    }
+    let mut out = LocalDesign::new(design.component_name(root).unwrap_or_default());
+    out.length_unit = AtfUnit::Centimeter;
     // One part per component, one occurrence per distinct placement.
     let mut parts: BTreeMap<ComponentKey, usize> = BTreeMap::new();
     let mut part_bodies: BTreeMap<ComponentKey, Vec<BodyKey>> = BTreeMap::new();
@@ -583,6 +722,124 @@ mod tests {
         o.set_smt_version(226).unwrap();
         assert!(run(&d, &mut o));
         assert!(std::fs::metadata(&smt).unwrap().len() > 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn block(size: f64) -> BRepBody {
+        let bounds = cw_brep::OrientedBoundingBox3D::create(
+            Point3::new(0., 0., 0.),
+            Vector3::X,
+            Vector3::Y,
+            size,
+            size,
+            size,
+        )
+        .unwrap();
+        TemporaryBRepManager::get().create_box(&bounds).unwrap()
+    }
+
+    /// An arm holding a pin, placed twice in the root beside a plate; the two arms are
+    /// alike until `lift` moves the pin of the second one only.
+    fn assembly(lift: bool) -> Design {
+        use cw_design::imports::{
+            ImportedBody, ImportedComponent, ImportedModel, ImportedOccurrence,
+        };
+        let part = |name: &str, body: &str, size| ImportedComponent {
+            name: name.into(),
+            bodies: vec![ImportedBody {
+                name: body.into(),
+                shape: block(size),
+                appearance: None,
+                visible: true,
+            }],
+            occurrences: Vec::new(),
+        };
+        let at = |component, x| {
+            let mut transform = IDENTITY;
+            transform[3] = x;
+            ImportedOccurrence {
+                component,
+                transform,
+                visible: true,
+            }
+        };
+        let mut root = part("", "plate", 3.);
+        root.occurrences = vec![at(1, 10.), at(1, 20.)];
+        let mut arm = part("arm", "bar", 2.);
+        arm.occurrences = vec![at(2, 5.)];
+        let model = ImportedModel {
+            components: vec![root, arm, part("pin", "stud", 1.)],
+        };
+        let mut d = Design::from_import(NewDesignOptions::default(), &model)
+            .unwrap()
+            .0;
+        if lift {
+            let paths = d.component_all_occurrences(d.root_component_key()).unwrap();
+            let pin = paths.iter().rfind(|p| p.depth() == 2).unwrap().clone();
+            let mut t = d.occurrence_transform2(&pin).unwrap();
+            t[11] = 7.;
+            d.set_occurrence_transform2(pin, t).unwrap();
+        }
+        d
+    }
+
+    fn volume(d: &LocalDesign) -> f64 {
+        d.body_occurrences(true)
+            .iter()
+            .map(
+                |o| match &d.components[o.component].bodies[o.body].geometry {
+                    BodyGeometry::Brep(b) => b.volume(1e-6).unwrap(),
+                    _ => panic!("a B-Rep body"),
+                },
+            )
+            .sum()
+    }
+
+    #[test]
+    fn an_assembly_keeps_its_structure_names_and_colours() {
+        let dir = scratch("assembly");
+        for (lift, parts) in [(false, 3), (true, 4)] {
+            let d = assembly(lift);
+            let path = dir.join("a.step");
+            let mut o = d
+                .create_step_export_options(path.to_str().unwrap(), None)
+                .unwrap();
+            let mut exporter = DesignExporter {
+                body_color: Some(|_, _| Some(Rgba::rgb(10, 200, 30))),
+                ..DesignExporter::default()
+            };
+            let bodies = Vec::new();
+            let request = ExportRequest {
+                design: &d,
+                options: &o,
+                path: String::new(),
+                bodies,
+            };
+            assert_eq!(exporter.local_design(&request).components.len(), parts);
+            assert!(d.execute_export_with(&mut o, &mut [&mut exporter]).unwrap());
+            let back = read_brep_file(&path, ImportMode::Open, &Preferences::default()).unwrap();
+            let found = back.body_occurrences(true);
+            assert_eq!(found.len(), 5);
+            assert!((volume(&back) - 45.).abs() < 1e-6);
+            let mut names = std::collections::BTreeSet::new();
+            let mut heights = Vec::new();
+            for f in &found {
+                let c = &back.components[f.component];
+                let b = &c.bodies[f.body];
+                names.insert((c.name.clone(), b.name.clone()));
+                assert_eq!(b.appearance, Some(Rgba::rgb(10, 200, 30)));
+                if b.name == "stud" {
+                    let t = f.world.as_array();
+                    heights.push((t[3], t[11]));
+                }
+            }
+            assert!(names.contains(&("arm".into(), "bar".into())), "{names:?}");
+            assert!(names.contains(&("pin".into(), "stud".into())), "{names:?}");
+            let up = if lift { 7. } else { 0. };
+            assert_eq!(heights.len(), 2);
+            assert!((heights[0].0 - 15.).abs() < 1e-9 && heights[0].1.abs() < 1e-9);
+            assert!((heights[1].0 - 25.).abs() < 1e-9 && (heights[1].1 - up).abs() < 1e-9);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
