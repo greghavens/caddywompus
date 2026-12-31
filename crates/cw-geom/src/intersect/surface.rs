@@ -157,7 +157,16 @@ impl Surface {
         if let Some(curves) = exact(self, other, &region)? {
             return Ok(curves);
         }
-        march_all(self, other, &region, seeds)
+        // The normal jumps at a fold, and with it the curve's direction: each smooth part of a
+        // spline has curves of its own, end to end across the fold.
+        let mut out = Vec::new();
+        let (own, others) = (smooth_parts(self)?, smooth_parts(other)?);
+        for a in &own {
+            for b in &others {
+                out.extend(march_all(a, b, &region, seeds)?);
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -764,6 +773,89 @@ fn exact(
 
 // ----- marched curves -----
 
+/// The change of a surface's normal across a knot line that makes it a fold (radians).
+const FOLD: f64 = 1e-4;
+
+/// A spline surface cut at the knot lines it is folded along; any other surface whole.
+fn smooth_parts(s: &Surface) -> Result<Vec<Surface>, GeomError> {
+    let Surface::Nurbs(n) = s else {
+        return Ok(vec![s.clone()]);
+    };
+    let (ur, vr) = (n.u_range(), n.v_range());
+    let inner = |knots: &[f64], r: Interval| -> Vec<(f64, usize)> {
+        let mut out: Vec<(f64, usize)> = Vec::new();
+        for &k in knots.iter().filter(|&&k| k > r.start && k < r.end) {
+            match out.last_mut() {
+                Some(l) if (l.0 - k).abs() <= 1e-12 * r.length() => l.1 += 1,
+                _ => out.push((k, 1)),
+            }
+        }
+        out
+    };
+    let (us, vs) = (
+        inner(n.evaluation_knots_u(), ur),
+        inner(n.evaluation_knots_v(), vr),
+    );
+    let stops = |ks: &[(f64, usize)], r: Interval| -> Vec<f64> {
+        let mut out = vec![r.start];
+        out.extend(ks.iter().map(|k| k.0));
+        out.push(r.end);
+        out
+    };
+    // The knots of one direction the normal jumps at somewhere along the other.
+    let folds = |along_u: bool| -> Vec<f64> {
+        let (ks, degree, r, across) = if along_u {
+            (&us, n.degree_u(), ur, stops(&vs, vr))
+        } else {
+            (&vs, n.degree_v(), vr, stops(&us, ur))
+        };
+        let at = stops(ks, r);
+        let normal = |k: f64, o: f64| {
+            let uv = if along_u {
+                Point2::new(k, o)
+            } else {
+                Point2::new(o, k)
+            };
+            s.normal_at_parameter(uv).ok()
+        };
+        ks.iter()
+            .enumerate()
+            .filter(|(_, k)| k.1 >= degree)
+            .filter(|(i, k)| {
+                let step = 1e-7 * (at[i + 1] - at[*i]).min(at[i + 2] - at[i + 1]);
+                across.windows(2).any(|w| {
+                    (0..=8).any(|j| {
+                        let o = w[0] + (w[1] - w[0]) * (0.02 + 0.12 * f64::from(j));
+                        match (normal(k.0 - step, o), normal(k.0 + step, o)) {
+                            (Some(a), Some(b)) => a.cross(b).length() > FOLD || a.dot(b) < 0.0,
+                            _ => false,
+                        }
+                    })
+                })
+            })
+            .map(|(_, k)| k.0)
+            .collect()
+    };
+    let bounds = |r: Interval, folds: Vec<f64>| {
+        let mut out = vec![r.start];
+        out.extend(folds);
+        out.push(r.end);
+        out
+    };
+    let (us, vs) = (bounds(ur, folds(true)), bounds(vr, folds(false)));
+    if us.len() == 2 && vs.len() == 2 {
+        return Ok(vec![s.clone()]);
+    }
+    let mut out = Vec::new();
+    for u in us.windows(2) {
+        for v in vs.windows(2) {
+            let part = n.extract(u[0], u[1], v[0], v[1]).map_err(|_| LOST)?;
+            out.push(Surface::Nurbs(part));
+        }
+    }
+    Ok(out)
+}
+
 const LOST: GeomError =
     GeomError::InternalValidation("the intersection of two surfaces could not be followed");
 
@@ -1326,10 +1418,17 @@ fn march_all(
     let quadric = |s: &Surface| core_of(s).is_some() || matches!(s, Surface::Sphere(_));
     let mut out: Vec<Curve3D> = Vec::new();
     let mut fitted: Vec<Followed> = Vec::new();
-    for p in starts {
-        let covered = fitted.iter().any(|c| c.passes(p, 1e-6));
+    // Where the surfaces all but touch a point is only known so nearly: those come last, and
+    // most are on a curve found from elsewhere.
+    let sine = |p: Point3| pair.tangent(p).map_or(0.0, |t| t.1);
+    let (clear, slight): (Vec<Point3>, Vec<Point3>) =
+        starts.into_iter().partition(|&p| sine(p) >= 1e-3);
+    for p in clear.into_iter().chain(slight) {
+        let reach = 1e-6 + ON / sine(p).max(1e-5);
+        let covered = fitted.iter().any(|c| c.passes(p, reach));
         // At a meeting of branches no curve starts: its branches have seeds of their own.
-        if covered || pair.tangent(p).is_none_or(|t| t.1 < 1e-5) {
+        let off = |s: &Surface| s.offset_of(p).is_none_or(|o| o.beyond > 1e-6);
+        if covered || off(a) || off(b) || pair.tangent(p).is_none_or(|t| t.1 < 1e-5) {
             continue;
         }
         let (fwd, mut closed) = march(&pair, p, 1.0)?;
@@ -1369,9 +1468,19 @@ fn march_all(
     // Every point the search found is on a curve now, but for touches: a curve that got away
     // must not pass for none.
     let lost = found.iter().any(|&p| {
-        pair.inside(p)
-            && pair.tangent(p).is_some_and(|t| t.1 > 1e-3)
-            && !fitted.iter().any(|c| c.passes(p, 1e-5))
+        if !pair.inside(p) || pair.tangent(p).is_none_or(|t| t.1 <= 1e-3) {
+            return false;
+        }
+        // One found within the tolerance of a touch lies that far beside its curve, or by a
+        // place the surfaces only come near one another.
+        let on = |s: &Surface| s.offset_of(p).is_some_and(|o| o.distance.abs() <= 1e-8);
+        let near = pair.project(p, None);
+        let at = match near {
+            Some(q) => pair.inside(q) && pair.tangent(q).is_some_and(|t| t.1 > 1e-3),
+            None => on(a) && on(b),
+        };
+        let q = near.unwrap_or(p);
+        at && !fitted.iter().any(|c| c.passes(q, 1e-5))
     });
     if lost {
         return Err(LOST);
