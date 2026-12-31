@@ -204,6 +204,9 @@ pub struct Services {
     pub processor: Rc<TextCommandProcessor>,
     /// The Text Commands palette's mode, which `Python.Enable` and `Python.Disable` switch.
     pub palette_mode: Rc<Cell<PaletteMode>>,
+    /// Whether exported files carry the design's sketches, as the text command sets it;
+    /// the shell keeps it in the preferences.
+    pub export_sketches: Rc<Cell<bool>>,
     typescript_prompt: javascript::repl::Prompt,
     /// The backend automatic compute targets resolve to, or why selection failed.
     pub compute: Result<cw_compute::Backend, cw_compute::ComputeError>,
@@ -272,6 +275,7 @@ impl Services {
         let lent: LentDocument = Rc::new(RefCell::new(None));
         let processor = TextCommandProcessor::new();
         let palette_mode = Rc::new(Cell::new(PaletteMode::Text));
+        let export_sketches = Rc::new(Cell::new(false));
         register_text_commands(
             &processor,
             &manager,
@@ -281,6 +285,8 @@ impl Services {
             &folders,
             Rc::clone(&log),
         );
+
+        register_translator_commands(&processor, &export_sketches);
 
         install_schema(core_schema());
         let mut session = HostSession::new(Rc::clone(&manager), env!("CARGO_PKG_VERSION"));
@@ -331,6 +337,7 @@ impl Services {
             mcp,
             processor,
             palette_mode,
+            export_sketches,
             typescript_prompt: javascript::repl::Prompt::default(),
             compute,
             python,
@@ -558,6 +565,31 @@ fn register_text_commands(
         folders.data.join("tmp"),
     );
     register_palette_python_commands(processor, palette_mode);
+}
+
+/// `TranslatorOptions.ExportSketches [/on] [/off]`: whether exported files carry the
+/// design's sketches. It answers with the setting.
+fn register_translator_commands(
+    processor: &Rc<TextCommandProcessor>,
+    export_sketches: &Rc<Cell<bool>>,
+) {
+    let setting = Rc::clone(export_sketches);
+    processor.register(
+        CommandSpec::new(
+            "TranslatorOptions",
+            "ExportSketches",
+            "[/on] [/off] Turns sketches in exported files on or off.",
+        ),
+        Rc::new(move |parameters: &Parameters| {
+            if parameters.has_flag("on") {
+                setting.set(true);
+            } else if parameters.has_flag("off") {
+                setting.set(false);
+            }
+            let state = if setting.get() { "on" } else { "off" };
+            CommandResult::ok(format!("Sketches in exported files are {state}"))
+        }),
+    );
 }
 
 /// The palette's own `Python` commands: `Python.Run`, `Python.Enable`, `Python.Disable` and
