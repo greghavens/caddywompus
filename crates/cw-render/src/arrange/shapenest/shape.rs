@@ -389,24 +389,28 @@ fn encloses(
     inner: (&[ShapeSegment], &Measure),
     size: f64,
 ) -> bool {
-    let mut off = (0.0, inner.0[0].from());
-    'places: for s in inner.0 {
-        let points: &[(f64, f64)] = match s {
-            ShapeSegment::Curve { between, .. } => between,
-            _ => &[],
-        };
-        for p in [s.from(), along(s, 0.5)].iter().chain(points) {
+    let mut places = Vec::new();
+    for s in inner.0 {
+        places.extend([s.from(), along(s, 0.5)]);
+        if let ShapeSegment::Curve { between, .. } = s {
+            places.extend_from_slice(between);
+        }
+    }
+    // Some places all round tell as a rule; when they all but touch, every one is looked at.
+    for step in [places.len().div_ceil(64), 1] {
+        let mut off = (0.0, places[0]);
+        for p in places.iter().step_by(step) {
             let far = nearest(outer.0, *p).0;
             if far > off.0 {
                 off = (far, *p);
             }
             if far > size * 1e-3 {
-                break 'places;
+                break;
             }
         }
-    }
-    if off.0 > size * 1e-9 {
-        return holds(outer.0, off.1);
+        if off.0 > size * if step > 1 { 1e-7 } else { 1e-9 } {
+            return holds(outer.0, off.1);
+        }
     }
     let long = |s: &ShapeSegment| {
         (0..8).fold(0.0, |sum, k| {
@@ -757,8 +761,10 @@ mod tests {
             };
             polygon(&(0..10_000).map(at).collect::<Vec<_>>())
         };
-        let pieces = arranged(&[ring(1000.0), ring(800.0)]);
-        assert_eq!((pieces.len(), pieces[0].len()), (1, 2));
+        for hole in [800.0, 998.0, 999.9] {
+            let pieces = arranged(&[ring(1000.0), ring(hole)]);
+            assert_eq!((pieces.len(), pieces[0].len()), (1, 2), "{hole}");
+        }
         assert!(start.elapsed().as_secs() < 5);
         // A hole that shares most of a side with the outline.
         let square = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
