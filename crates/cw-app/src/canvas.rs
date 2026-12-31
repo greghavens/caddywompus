@@ -413,6 +413,8 @@ pub struct MenuContext {
     pub profile_sketch: bool,
     /// Whether a sketch is being edited.
     pub sketching: bool,
+    /// The sketch commands that take what is picked in the open sketch.
+    pub sketch_commands: Vec<&'static str>,
     /// Whether the menu is for the units setting.
     pub units: bool,
     /// Whether the menu is for the design type setting.
@@ -441,6 +443,7 @@ impl MenuContext {
             editable: false,
             profile_sketch: false,
             sketching: false,
+            sketch_commands: Vec::new(),
             units: false,
             design_type: false,
             named_views: false,
@@ -524,6 +527,7 @@ impl MenuContext {
                     && !self.sketching
             }
             "ProfileSketchActivate" => self.profile_sketch,
+            _ if crate::sketch_constraints::IDS.contains(&id) => self.sketch_commands.contains(&id),
             "FusionRollCommand" => self.any("Features"),
             "FusionSuppressCommand" => self.any("Features") && !self.suppressed,
             "FusionUnsuppressCommand" => self.any("Features") && self.suppressed,
@@ -929,6 +933,7 @@ impl Shell {
         let mut ctx = design_context(d.design(), source);
         (ctx.anything_isolated, ctx.isolated_picked) = self.isolation_state();
         ctx.sketching = self.sketch.is_some();
+        ctx.sketch_commands = self.applicable_sketch_commands();
         ctx.picks = d
             .selection
             .iter()
@@ -1255,6 +1260,11 @@ impl Shell {
             }
         }
         let form_end = prims.len();
+        let line_types = if sheet_model.is_some() {
+            std::collections::HashMap::new()
+        } else {
+            crate::sketch_constraints::line_types(doc.design())
+        };
         let sketches = match &sheet_model {
             Some(model) => crate::manufacturing::sheet_models::sketch_scene(model),
             None => crate::modeling::sketch_scene(doc.design()),
@@ -1271,6 +1281,14 @@ impl Shell {
             for (_, _, marker) in crate::modeling::plastic_positions(doc.design()) {
                 origins.push(None);
                 prims.push(marker);
+            }
+        } else if let Some(open) = doc.design().open_sketch() {
+            // The points of the open sketch, to constrain, dimension and draw from.
+            for (k, _, marker) in crate::modeling::plastic_positions(doc.design()) {
+                if k == open {
+                    origins.push(None);
+                    prims.push(marker);
+                }
             }
         }
         // A line or point under the pointer wins over a face; a face over a plane or profile.
@@ -1563,6 +1581,7 @@ impl Shell {
             prims,
             origins,
             env,
+            line_types,
         };
         overlay.paint(
             &painter,
@@ -2550,6 +2569,29 @@ pub(crate) struct Overlay {
     pub prims: Vec<Primitive>,
     pub origins: Vec<Option<OriginItem>>,
     pub env: theme::Environment,
+    /// The construction curves and centre lines, by selection id.
+    pub line_types: std::collections::HashMap<String, crate::sketch_constraints::LineType>,
+}
+
+/// The drawn pieces of a segment under a pattern of dash and gap lengths (px), `from` along
+/// the pattern.
+fn dashed(a: Pos2, b: Pos2, pattern: &[f32], from: f32) -> Vec<[Pos2; 2]> {
+    let (length, period) = (a.distance(b), pattern.iter().sum::<f32>());
+    if length <= 0.0 || period <= 0.0 || length > 1e5 {
+        return vec![[a, b]];
+    }
+    let mut out = Vec::new();
+    let mut at = -(from % period);
+    while at < length {
+        for (i, step) in pattern.iter().enumerate() {
+            let (s, e) = (at.max(0.0), (at + step).min(length));
+            if i % 2 == 0 && e > s {
+                out.push([a.lerp(b, s / length), a.lerp(b, e / length)]);
+            }
+            at += step;
+        }
+    }
+    out
 }
 
 impl Overlay {
@@ -2568,7 +2610,9 @@ impl Overlay {
             prims,
             origins,
             env,
+            line_types,
         } = self;
+        let mut run: Option<(&str, f32)> = None;
         let grid_count = prims.len() - origins.len();
         #[allow(clippy::cast_possible_truncation)]
         let to_screen = |p: Point3| {
@@ -2622,7 +2666,21 @@ impl Overlay {
                         if let Some((h, w)) = halo {
                             painter.line_segment([a, b], Stroke::new(width + 2.0 * w, h));
                         }
-                        painter.line_segment([a, b], Stroke::new(width, color));
+                        let stroke = Stroke::new(width, color);
+                        let dashes = prim
+                            .entity
+                            .as_ref()
+                            .and_then(|e| Some((e.id(), line_types.get(e.id())?.dashes())));
+                        if let Some((id, pattern)) = dashes {
+                            // The pattern runs on through the pieces of a curve.
+                            let from = run.filter(|(r, _)| *r == id).map_or(0.0, |(_, d)| d);
+                            for [p, q] in dashed(a, b, pattern, from) {
+                                painter.line_segment([p, q], stroke);
+                            }
+                            run = Some((id, from + a.distance(b)));
+                        } else {
+                            painter.line_segment([a, b], stroke);
+                        }
                     }
                 }
                 Shape::Polygon(pts) => {
@@ -2665,6 +2723,19 @@ impl Overlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dash_pattern_runs_on_through_the_pieces_of_a_curve() {
+        let pieces = |a: f32, b: f32, from: f32| {
+            dashed(pos2(a, 0.0), pos2(b, 0.0), &[6.0, 4.0], from)
+                .into_iter()
+                .map(|[p, q]| (p.x.round() as i32, q.x.round() as i32))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(pieces(0.0, 23.0, 0.0), [(0, 6), (10, 16), (20, 23)]);
+        assert_eq!(pieces(0.0, 5.0, 3.0), [(0, 3)]);
+        assert!(pieces(0.0, 2.0, 7.0).is_empty());
+    }
 
     #[test]
     fn cube_parts_look_along_their_direction() {
