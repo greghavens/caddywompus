@@ -1,6 +1,6 @@
 //! Walking the contours of merged outlines: which way to turn where runs meet.
 
-use super::angle::{dot_cross, line_distance, turns_past};
+use super::angle::{bisector, dot_cross, line_distance, turns_past};
 use super::inter::equal_within;
 use super::layout::{CLOSING_CROSSINGS, CLOSING_X, CLOSING_Y, CONSTS, LAST_TURN, POINT_OVERFLOW};
 use super::{Engine, Ptr};
@@ -13,6 +13,10 @@ const CLOSING_LIMIT: i32 = 30000;
 const NO_SWEEP: f32 = 0.001;
 /// Below this area an outline has no centroid.
 const NO_AREA: f32 = 1.0e-4;
+/// The most runs that may start, or end, at a contour's first point.
+const RUNS_AT_START: i32 = 10;
+/// The area a new contour starts out matching: none can.
+const NO_MATCH_AREA: f32 = 1.0e12;
 
 /// The place (from 1) where `v` would go in the `n` ascending values at `list`: one past
 /// the last not above it.
@@ -497,5 +501,127 @@ impl Engine {
         let v = self.run_area(xs + 4 * first, ys + 4 * first, kinds + 2 * first, e - s + 1);
         self.set_f(area, v);
         true
+    }
+
+    /// Starts a contour at the lowest leftmost first point of the untaken runs (see
+    /// [`Self::next_contour`]): the point goes to (`*px`, `*py`) and (`*cx`, `*cy`), the
+    /// heading (`*dx`, `*dy`) bisects the pair of a run ending there and a run starting
+    /// there that turns least counterclockwise, and the first run is picked from there
+    /// with `*area` matching none. Returns false when no run is left, or when more than
+    /// [`RUNS_AT_START`] runs start or end at the point (raising the overflow flag).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn first_contour(
+        &mut self,
+        xs: Ptr,
+        ys: Ptr,
+        kinds: Ptr,
+        starts: Ptr,
+        ends: Ptr,
+        count: Ptr,
+        chosen: Ptr,
+        dx: Ptr,
+        dy: Ptr,
+        px: Ptr,
+        py: Ptr,
+        cx: Ptr,
+        cy: Ptr,
+        area: Ptr,
+    ) -> bool {
+        let n = self.i(count);
+        if n <= 0 {
+            return false;
+        }
+        let tol = self.f(CONSTS + 0x24);
+        let x = |e: &Self, i: i32| e.f(xs + 4 * (i as Ptr - 1));
+        let y = |e: &Self, i: i32| e.f(ys + 4 * (i as Ptr - 1));
+        let mut from: Vec<i32> = Vec::new();
+        let mut into: Vec<i32> = Vec::new();
+        let mut none = true;
+        for i in 1..=n {
+            let s = i32::from(self.h(starts + 2 * (i as Ptr - 1)));
+            let e = i32::from(self.h(ends + 2 * (i as Ptr - 1)));
+            if s <= 0 {
+                continue;
+            }
+            let lower = if none {
+                true
+            } else if !equal_within(x(self, s), self.f(px), tol) {
+                self.f(px) > x(self, s)
+            } else if !equal_within(y(self, s), self.f(py), tol) {
+                y(self, s) > self.f(py)
+            } else {
+                if from.len() as i32 + 1 > RUNS_AT_START {
+                    self.set_i(POINT_OVERFLOW, 1);
+                    return false;
+                }
+                from.push(s);
+                false
+            };
+            if lower {
+                let v = x(self, s);
+                self.set_f(px, v);
+                let v = y(self, s);
+                self.set_f(py, v);
+                from.clear();
+                from.push(s);
+                into.clear();
+            }
+            none = false;
+            if equal_within(x(self, e), self.f(px), tol)
+                && equal_within(y(self, e), self.f(py), tol)
+            {
+                if into.len() as i32 + 1 > RUNS_AT_START {
+                    self.set_i(POINT_OVERFLOW, 1);
+                    return false;
+                }
+                into.push(e);
+            }
+        }
+        let (mut best_in, mut best_out) = ((0.0f32, 0.0f32), (0.0f32, 0.0f32));
+        let mut best = (0.9f32, -0.1f32);
+        let mut first = true;
+        for &s in &from {
+            let k = i32::from(self.h(kinds + 2 * s as Ptr));
+            let (ux, uy, _) = unit_direction(
+                x(self, s),
+                y(self, s),
+                x(self, s + 1),
+                y(self, s + 1),
+                k,
+                tol,
+            );
+            for &e in &into {
+                let k = i32::from(self.h(kinds + 2 * (e as Ptr - 2)).wrapping_neg());
+                let (vx, vy, _) = unit_direction(
+                    x(self, e - 1),
+                    y(self, e - 1),
+                    x(self, e),
+                    y(self, e),
+                    k,
+                    tol,
+                );
+                let turn = dot_cross(vx, vy, ux, uy, 0);
+                if first || turns_past(best.0, best.1, turn.0, turn.1) {
+                    best_in = (vx, vy);
+                    best_out = (ux, uy);
+                    best = turn;
+                }
+                first = false;
+            }
+        }
+        if none {
+            return false;
+        }
+        let (bx, by) = bisector(best_in.0, best_in.1, best_out.0, best_out.1, tol);
+        self.set_f(dx, bx);
+        self.set_f(dy, by);
+        let v = self.f(px);
+        self.set_f(cx, v);
+        let v = self.f(py);
+        self.set_f(cy, v);
+        self.set_f(area, NO_MATCH_AREA);
+        self.next_contour(
+            xs, ys, kinds, starts, ends, count, chosen, dx, dy, cx, cy, area,
+        )
     }
 }
