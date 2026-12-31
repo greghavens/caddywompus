@@ -980,6 +980,7 @@ impl NestSource {
         }
         let shape = nest_shape(body, &frame);
         (!shape.outline.is_empty()).then_some(NestSource {
+            label: String::new(),
             url,
             occurrence,
             data_file: None,
