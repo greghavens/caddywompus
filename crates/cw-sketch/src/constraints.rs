@@ -122,6 +122,24 @@ impl GeometricConstraint {
         }
     }
 
+    /// The same constraint with its two entities in each other's place, so that solving it
+    /// moves the other one; `None` for a constraint that is not between two entities. An
+    /// entity then may have the place of another kind of entity (a curve that of the point
+    /// on it): solving takes either.
+    #[must_use]
+    pub(crate) fn exchanged(&self) -> Option<Self> {
+        let (a, b) = match (self, self.entities().as_slice()) {
+            (Self::Polygon { .. }, _) => return None,
+            (_, [a, b, ..]) => (*a, *b),
+            _ => return None,
+        };
+        Some(self.map_entities(|e| match e {
+            e if e == a => b,
+            e if e == b => a,
+            e => e,
+        }))
+    }
+
     /// The same constraint with every referenced entity replaced through `f`.
     #[must_use]
     pub(crate) fn map_entities(&self, f: impl Fn(EntityId) -> EntityId) -> Self {
