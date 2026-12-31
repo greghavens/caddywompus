@@ -139,6 +139,63 @@ fn rotation(o: [f64; 3], d: [f64; 3], angle: f64) -> Option<[f64; 16]> {
     Some(m)
 }
 
+/// The Move Type, distances, angle and axis that give a move's transform.
+#[allow(clippy::type_complexity)]
+pub(crate) fn move_fields(
+    m: &[f64; 16],
+    unit: cw_units::ComplexUnit,
+) -> (MoveType, [String; 3], String, Option<([f64; 3], [f64; 3])>) {
+    let turned =
+        (0..3).any(|i| (0..3).any(|j| (m[4 * i + j] - f64::from(u8::from(i == j))).abs() > 1e-12));
+    let shift = [m[3], m[7], m[11]];
+    let zero = ["0", "0", "0"].map(str::to_owned);
+    if !turned {
+        return (
+            MoveType::Translate,
+            shift.map(|v| {
+                // To 15 digits, which drops the last-bit noise of the unit conversion.
+                format!("{:.14e}", unit.from_internal(v))
+                    .parse::<f64>()
+                    .unwrap_or(0.0)
+                    .to_string()
+            }),
+            "0 deg".to_owned(),
+            None,
+        );
+    }
+    let cos = ((m[0] + m[5] + m[10] - 1.0) / 2.0).clamp(-1.0, 1.0);
+    let twist = [m[9] - m[6], m[2] - m[8], m[4] - m[1]];
+    let l = twist.iter().map(|v| v * v).sum::<f64>().sqrt();
+    let axis = if l > 1e-9 {
+        twist.map(|v| v / l)
+    } else {
+        // Half a turn: the axis is the column of (R + 1) that is longest.
+        let column = (0..3)
+            .max_by(|a, b| m[5 * a].total_cmp(&m[5 * b]))
+            .unwrap_or(2);
+        let v: [f64; 3] =
+            std::array::from_fn(|i| m[4 * i + column] + f64::from(u8::from(i == column)));
+        let l = v.iter().map(|c| c * c).sum::<f64>().sqrt();
+        v.map(|c| c / l)
+    };
+    let angle = l.atan2(2.0 * cos);
+    // The axis point nearest the origin: half the shift, and its turn by a quarter about
+    // the axis scaled by the half angle's cotangent.
+    let half = (angle / 2.0).tan();
+    let across = [
+        axis[1] * shift[2] - axis[2] * shift[1],
+        axis[2] * shift[0] - axis[0] * shift[2],
+        axis[0] * shift[1] - axis[1] * shift[0],
+    ];
+    let origin = std::array::from_fn(|i| 0.5 * (shift[i] + across[i] / half));
+    (
+        MoveType::Rotate,
+        zero,
+        format!("{} deg", angle.to_degrees()),
+        Some((origin, axis)),
+    )
+}
+
 impl Shell {
     /// Runs the command `id` when it is one of [`IDS`]; returns whether it was.
     pub(crate) fn run_body_command(&mut self, id: &str) -> bool {
@@ -245,6 +302,7 @@ impl Shell {
                         [p.x, p.y, p.z]
                     })
             })
+            .or(self.held_point())
             .unwrap_or([0.0; 3])
     }
 
@@ -277,6 +335,7 @@ impl Shell {
             BodyDialog::Scale { .. } => "ModifyScale",
         };
         let title = crate::labels::label(id);
+        let heading = self.dialog_heading(&title);
         let unit = crate::grid_dialogs::active_unit(self).unit().to_string();
         let paths = if matches!(dialog, BodyDialog::Pipe { .. } | BodyDialog::Sweep { .. }) {
             self.selected_sketch_path().len()
@@ -295,7 +354,7 @@ impl Shell {
             }
         };
         let (mut ok, mut cancel) = (false, false);
-        egui::Window::new(egui::RichText::new(title.to_uppercase()).size(11.0))
+        egui::Window::new(egui::RichText::new(heading).size(11.0))
             .id(egui::Id::unique("body-dialog"))
             .collapsible(false)
             .resizable(false)
@@ -467,20 +526,15 @@ impl Shell {
             self.body_dialog = Some(dialog);
             return;
         }
-        match self.apply_body_dialog(&dialog) {
-            Ok(()) => {
-                if let Some(doc) = self.app.documents.active_mut() {
-                    doc.selection.clear();
-                }
-            }
-            Err(m) => {
-                self.status = format!("{title}: {m}");
-                self.body_dialog = Some(dialog);
-            }
+        if let Err(m) = self.apply_body_dialog(&dialog) {
+            self.status = format!("{title}: {m}");
+            self.body_dialog = Some(dialog);
         }
     }
 
-    fn apply_body_dialog(&mut self, dialog: &BodyDialog) -> Result<(), String> {
+    /// Applies a body command's dialog to the selection; the selection clears when it
+    /// succeeds. While a feature is being edited the dialog changes that feature.
+    pub(crate) fn apply_body_dialog(&mut self, dialog: &BodyDialog) -> Result<(), String> {
         let unit = crate::grid_dialogs::active_unit(self).unit();
         let with_unit = |t: &str| {
             let t = t.trim();
@@ -504,6 +558,7 @@ impl Shell {
         let faces = self.opening_faces();
         let axis = self.picked_axis();
         let point = self.picked_point();
+        let keep = self.kept_roles();
         let doc = self
             .app
             .documents
@@ -511,7 +566,7 @@ impl Shell {
             .ok_or_else(|| "no design is open".to_owned())?;
         let design = doc.design_mut();
         let message = |e: cw_design::DesignError| e.message().to_owned();
-        match dialog {
+        design.redefine_feature(&keep, |design| match dialog {
             BodyDialog::Sweep {
                 operation,
                 taper,
@@ -585,6 +640,27 @@ impl Shell {
                 if bodies.is_empty() {
                     return Err("Select bodies".to_owned());
                 }
+                if !*copy {
+                    // The distances and the angle become parameters of the move.
+                    return match kind {
+                        MoveType::Translate => {
+                            let by = distance.each_ref().map(|d| with_unit(d));
+                            design.translate_bodies(
+                                &bodies,
+                                by.each_ref().map(|d| d.as_str()),
+                                true,
+                            )
+                        }
+                        MoveType::Rotate => design.move_on_axis(
+                            &bodies,
+                            axis.unwrap_or(RevolveAxisInput::Fixed([0.; 3], [0., 0., 1.])),
+                            &with_deg(angle),
+                            true,
+                        ),
+                    }
+                    .map(drop)
+                    .map_err(message);
+                }
                 let matrix = match kind {
                     MoveType::Translate => {
                         let mut v = [0.0; 3];
@@ -618,7 +694,7 @@ impl Shell {
                     }
                 };
                 design
-                    .add_move_bodies(&bodies, matrix, *copy)
+                    .add_move_bodies(&bodies, matrix, true)
                     .map(drop)
                     .map_err(message)
             }
@@ -631,7 +707,9 @@ impl Shell {
                     .map(drop)
                     .map_err(message)
             }
-        }
+        })?;
+        doc.selection.clear();
+        Ok(())
     }
 }
 
