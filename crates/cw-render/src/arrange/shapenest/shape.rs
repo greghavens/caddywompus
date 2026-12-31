@@ -1,0 +1,321 @@
+//! The outline of a part to nest, as the nester's geometry store takes it.
+
+use super::geo::{Geo, KIND_LINE, KIND_SPLINE};
+
+/// A piece of a contour, from the end of the piece before it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ShapeSegment {
+    /// A straight line.
+    Line {
+        /// Start point.
+        from: (f64, f64),
+        /// End point.
+        to: (f64, f64),
+    },
+    /// A circular arc; one whose ends meet is a whole circle.
+    Arc {
+        /// Start point.
+        from: (f64, f64),
+        /// End point.
+        to: (f64, f64),
+        /// Centre.
+        center: (f64, f64),
+        /// Whether it turns clockwise.
+        clockwise: bool,
+    },
+    /// Any other curve, by points along it.
+    Curve {
+        /// Start point.
+        from: (f64, f64),
+        /// End point.
+        to: (f64, f64),
+        /// The points between, in order.
+        between: Vec<(f64, f64)>,
+    },
+}
+
+/// Twice the area, the area moments, the length and the box of a contour.
+#[derive(Clone, Copy, Debug, Default)]
+struct Measure {
+    area2: f64,
+    mx: f64,
+    my: f64,
+    length: f64,
+    high: (f64, f64),
+    low: (f64, f64),
+}
+
+impl Measure {
+    fn new() -> Self {
+        Self {
+            high: (f64::NEG_INFINITY, f64::NEG_INFINITY),
+            low: (f64::INFINITY, f64::INFINITY),
+            ..Self::default()
+        }
+    }
+
+    fn reach(&mut self, p: (f64, f64)) {
+        self.high = (self.high.0.max(p.0), self.high.1.max(p.1));
+        self.low = (self.low.0.min(p.0), self.low.1.min(p.1));
+    }
+
+    fn line(&mut self, a: (f64, f64), b: (f64, f64)) {
+        let cross = a.0 * b.1 - b.0 * a.1;
+        self.area2 += cross;
+        self.mx += (a.0 + b.0) * cross;
+        self.my += (a.1 + b.1) * cross;
+        self.length += (b.0 - a.0).hypot(b.1 - a.1);
+        self.reach(a);
+        self.reach(b);
+    }
+
+    fn arc(&mut self, a: (f64, f64), b: (f64, f64), c: (f64, f64), clockwise: bool) {
+        let (sweep, start, r) = turn_of(a, b, c, clockwise);
+        // The chord, then the segment between it and the arc.
+        let before = self.length;
+        self.line(a, b);
+        self.length = before + r * sweep.abs();
+        let seg2 = r * r * (sweep - sweep.sin());
+        let mid = start + sweep * 0.5;
+        if seg2 != 0.0 {
+            let far = 4.0 * r * (sweep.abs() * 0.5).sin().powi(3)
+                / (3.0 * (sweep.abs() - sweep.abs().sin()));
+            let at = (c.0 + far * mid.cos(), c.1 + far * mid.sin());
+            self.area2 += seg2;
+            self.mx += 3.0 * at.0 * seg2;
+            self.my += 3.0 * at.1 * seg2;
+        }
+        for k in 0..4 {
+            let q = f64::from(k) * std::f64::consts::FRAC_PI_2;
+            let ahead = if clockwise { start - q } else { q - start };
+            if ahead.rem_euclid(std::f64::consts::TAU) < sweep.abs() {
+                self.reach((c.0 + r * q.cos(), c.1 + r * q.sin()));
+            }
+        }
+    }
+}
+
+/// The sweep (positive counter-clockwise), start angle and radius of an arc.
+fn turn_of(a: (f64, f64), b: (f64, f64), c: (f64, f64), clockwise: bool) -> (f64, f64, f64) {
+    let start = (a.1 - c.1).atan2(a.0 - c.0);
+    let end = (b.1 - c.1).atan2(b.0 - c.0);
+    let tau = std::f64::consts::TAU;
+    let r = (a.0 - c.0).hypot(a.1 - c.1);
+    let whole = (a.0 - b.0).hypot(a.1 - b.1) <= r * 1e-6;
+    let sweep = if whole {
+        tau
+    } else if clockwise {
+        (start - end).rem_euclid(tau)
+    } else {
+        (end - start).rem_euclid(tau)
+    };
+    (if clockwise { -sweep } else { sweep }, start, r)
+}
+
+impl ShapeSegment {
+    fn from(&self) -> (f64, f64) {
+        match self {
+            Self::Line { from, .. } | Self::Arc { from, .. } | Self::Curve { from, .. } => *from,
+        }
+    }
+
+    fn to(&self) -> (f64, f64) {
+        match self {
+            Self::Line { to, .. } | Self::Arc { to, .. } | Self::Curve { to, .. } => *to,
+        }
+    }
+
+    fn reversed(&self) -> Self {
+        match self.clone() {
+            Self::Line { from, to } => Self::Line { from: to, to: from },
+            Self::Arc {
+                from,
+                to,
+                center,
+                clockwise,
+            } => Self::Arc {
+                from: to,
+                to: from,
+                center,
+                clockwise: !clockwise,
+            },
+            Self::Curve {
+                from,
+                to,
+                mut between,
+            } => {
+                between.reverse();
+                Self::Curve {
+                    from: to,
+                    to: from,
+                    between,
+                }
+            }
+        }
+    }
+}
+
+fn measure(contour: &[ShapeSegment]) -> Measure {
+    let mut m = Measure::new();
+    for s in contour {
+        match s {
+            ShapeSegment::Line { from, to } => m.line(*from, *to),
+            ShapeSegment::Arc {
+                from,
+                to,
+                center,
+                clockwise,
+            } => m.arc(*from, *to, *center, *clockwise),
+            ShapeSegment::Curve { from, to, between } => {
+                let mut at = *from;
+                for p in between.iter().chain(std::iter::once(to)) {
+                    m.line(at, *p);
+                    at = *p;
+                }
+            }
+        }
+    }
+    m
+}
+
+/// Whether `p` lies inside the contour, its curves taken by points along them.
+fn holds(contour: &[ShapeSegment], p: (f64, f64)) -> bool {
+    let mut inside = false;
+    let mut edge = |a: (f64, f64), b: (f64, f64)| {
+        if (a.1 > p.1) != (b.1 > p.1) && p.0 < (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) + a.0 {
+            inside = !inside;
+        }
+    };
+    for s in contour {
+        let mut at = s.from();
+        match s {
+            ShapeSegment::Line { .. } => {}
+            ShapeSegment::Arc {
+                from,
+                to,
+                center,
+                clockwise,
+            } => {
+                let (sweep, start, r) = turn_of(*from, *to, *center, *clockwise);
+                for k in 1..32 {
+                    let q = start + sweep * f64::from(k) / 32.0;
+                    let next = (center.0 + r * q.cos(), center.1 + r * q.sin());
+                    edge(at, next);
+                    at = next;
+                }
+            }
+            ShapeSegment::Curve { between, .. } => {
+                for next in between {
+                    edge(at, *next);
+                    at = *next;
+                }
+            }
+        }
+        edge(at, s.to());
+    }
+    inside
+}
+
+/// Orders a part's contours as the nester wants them: by piece of the part, each piece's
+/// holes, turning counter-clockwise, then its outer contour, turning clockwise. A contour
+/// inside another of a larger area is a hole of the smallest such one that is not a hole.
+pub(crate) fn arranged(contours: &[Vec<ShapeSegment>]) -> Vec<Vec<Vec<ShapeSegment>>> {
+    let contours: Vec<_> = contours.iter().filter(|c| !c.is_empty()).collect();
+    let areas: Vec<f64> = contours.iter().map(|c| measure(c).area2).collect();
+    let around = |k: usize| {
+        let p = contours[k][0].from();
+        (0..contours.len())
+            .filter(|&o| o != k && areas[k].abs() < areas[o].abs() && holds(contours[o], p))
+            .collect::<Vec<_>>()
+    };
+    let depth: Vec<usize> = (0..contours.len()).map(|k| around(k).len()).collect();
+    let turned = |k: usize, clockwise: bool| -> Vec<ShapeSegment> {
+        if (areas[k] < 0.0) == clockwise {
+            contours[k].clone()
+        } else {
+            contours[k]
+                .iter()
+                .rev()
+                .map(ShapeSegment::reversed)
+                .collect()
+        }
+    };
+    let outer: Vec<usize> = (0..contours.len())
+        .filter(|&k| depth[k].is_multiple_of(2))
+        .collect();
+    outer
+        .into_iter()
+        .map(|o| {
+            let mut piece: Vec<_> = (0..contours.len())
+                .filter(|&k| depth[k] == depth[o] + 1 && around(k).contains(&o))
+                .map(|k| turned(k, false))
+                .collect();
+            piece.push(turned(o, true));
+            piece
+        })
+        .collect()
+}
+
+/// The geometry store of one piece of a part, arranged (see [`arranged`]).
+pub(crate) fn geometry(contours: &[Vec<ShapeSegment>]) -> Geo {
+    let mut g = Geo::new();
+    let (mut seg, mut arcs, mut curves, mut points) = (0, 0, 0, 1);
+    g.set_sp_start(1, 1);
+    let last = contours.len();
+    for (j, contour) in contours.iter().enumerate() {
+        let shape = j as i32 + 1;
+        g.set_hb(0, shape, seg as i16 + 1);
+        g.set_hb(1, shape, seg as i16 + 1);
+        for s in contour {
+            seg += 1;
+            let (a, b) = (s.from(), s.to());
+            g.set_p(2 * seg - 1, a.0 as f32, a.1 as f32, 0.0);
+            g.set_p(2 * seg, b.0 as f32, b.1 as f32, 0.0);
+            g.set_kind(seg, KIND_LINE);
+            match s {
+                ShapeSegment::Line { .. } => {}
+                ShapeSegment::Arc {
+                    center, clockwise, ..
+                } => {
+                    arcs += 1;
+                    g.set_ac(arcs, center.0 as f32, center.1 as f32, 0.0);
+                    g.set_kind(seg, if *clockwise { 1 } else { -1 });
+                    g.set_sref(seg, arcs as i16);
+                }
+                ShapeSegment::Curve { between, .. } => {
+                    curves += 1;
+                    for p in between {
+                        g.set_cp_xy(points, p.0 as f32, p.1 as f32);
+                        points += 1;
+                    }
+                    g.set_sp_start(curves + 1, points as i16);
+                    g.set_kind(seg, KIND_SPLINE);
+                    g.set_sref(seg, curves as i16);
+                }
+            }
+        }
+        g.set_hb(2, shape, seg as i16 + 1);
+        let m = measure(contour);
+        let area = m.area2.abs() * 0.5;
+        g.set_area(
+            shape,
+            if shape as usize == last { area } else { -area } as f32,
+        );
+        g.set_perim(shape, m.length as f32);
+        for (k, v) in [m.high.0, m.high.1, m.low.0, m.low.1]
+            .into_iter()
+            .enumerate()
+        {
+            g.set_sbox(shape, k as isize, v as f32);
+        }
+        if m.area2 != 0.0 {
+            g.set_cx(shape, (m.mx / (3.0 * m.area2)) as f32);
+            g.set_cy(shape, (m.my / (3.0 * m.area2)) as f32);
+        }
+    }
+    g.set_hb(0, last as i32 + 1, seg as i16 + 1);
+    g.set_n_shapes(last as i32);
+    g.set_n_splines(curves);
+    g.set_n_arcs(arcs);
+    g
+}
