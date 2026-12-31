@@ -30,9 +30,10 @@ mod kernel_cone;
 mod line;
 mod nurbs;
 mod plane;
+mod seek;
 mod solve;
 mod surface;
 mod tracer;
 
 pub use hits::{Hits, MAX_HITS, PointHits, SurfaceHits, SurfaceIntersection};
-pub use surface::{CurveMeets, SurfaceOffset, curve_meets_surface};
+pub use surface::{CurveMeets, SurfaceOffset, curve_meets_surface, even_samples};
