@@ -2,7 +2,7 @@
 //! each engine property and the inventory quantities last entered in a study's packaging
 //! table.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
@@ -43,7 +43,8 @@ pub fn quantity_choices(current: i32) -> Vec<String> {
 
 /// Reads an entered inventory quantity: [`UNLIMITED_TEXT`] is unlimited and a whole number
 /// is that count, at least 1; anything else leaves the quantity as it was (`None`). A limited
-/// count not already among the recently entered quantities becomes the newest of them.
+/// count not already among the recently entered quantities becomes the newest of them, and
+/// the settings are persisted.
 #[must_use]
 pub fn accept_quantity(text: &str) -> Option<i32> {
     if text == UNLIMITED_TEXT {
@@ -58,6 +59,8 @@ pub fn accept_quantity(text: &str) -> Option<i32> {
                 mru.pop();
             }
             mru.insert(0, entry);
+            drop(mru);
+            persist();
         }
     }
     Some(count)
@@ -86,12 +89,43 @@ fn write(path: &Path, stored: &Stored) -> std::io::Result<()> {
     std::fs::write(path, text)
 }
 
-/// Replaces the settings with those stored at `path`; a missing or unreadable file leaves
-/// them empty.
+fn file() -> MutexGuard<'static, Option<PathBuf>> {
+    static FILE: Mutex<Option<PathBuf>> = Mutex::new(None);
+    FILE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Keeps the settings in the file at `path` from now on, loading them from it; `None` keeps
+/// them in memory only.
+pub fn attach(path: Option<PathBuf>) {
+    if let Some(p) = &path {
+        load(p);
+    }
+    *file() = path;
+}
+
+/// Writes the settings to the attached file, if any; a write that fails leaves the file as
+/// it was.
+pub fn persist() {
+    let path = file().clone();
+    if let Some(p) = path {
+        let _ = save(&p);
+    }
+}
+
+/// Takes the settings stored at `path` (a missing or unreadable file holds none): each
+/// stored value not already written in this session, and the stored quantities when none
+/// have been entered yet.
 pub fn load(path: &Path) {
     let stored = read(path);
-    *remembered_values() = stored.values;
-    *quantity_mru() = stored.quantity_mru;
+    let mut values = remembered_values();
+    for (key, value) in stored.values {
+        values.entry(key).or_insert(value);
+    }
+    drop(values);
+    let mut mru = quantity_mru();
+    if mru.is_empty() {
+        *mru = stored.quantity_mru;
+    }
 }
 
 /// Stores the settings at `path`, creating its folder.
@@ -110,8 +144,15 @@ pub fn save(path: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    /// The quantities are process-wide; the tests that touch them run one at a time.
+    fn guard() -> MutexGuard<'static, ()> {
+        static LOCK: Mutex<()> = Mutex::new(());
+        LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     #[test]
     fn entered_quantities_are_read_and_the_last_three_kept() {
+        let _g = guard();
         quantity_mru().clear();
         assert_eq!(quantity_choices(UNLIMITED_INVENTORY), ["∞"]);
         assert_eq!(quantity_choices(7), ["7", "∞"]);
@@ -162,6 +203,46 @@ mod tests {
         assert!(read(&dir.join("missing.json")).values.is_empty());
         std::fs::write(&path, "not json").unwrap();
         assert!(read(&path).quantity_mru.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_attached_file_is_loaded_and_kept_up_to_date() {
+        let _g = guard();
+        let dir = std::env::temp_dir().join(format!("cw-nest-attach-{}", std::process::id()));
+        let path = dir.join("nesting.json");
+        let mut stored = Stored::default();
+        stored.values.insert("SettingsTest.stored".into(), 7.0);
+        stored.values.insert("SettingsTest.written".into(), 1.0);
+        stored.quantity_mru = vec!["6".into()];
+        write(&path, &stored).unwrap();
+        // a value already written this session is newer than the stored one
+        remembered_values().insert("SettingsTest.written".into(), 2.0);
+        quantity_mru().clear();
+        attach(Some(path.clone()));
+        assert_eq!(remembered_values()["SettingsTest.stored"], 7.0);
+        assert_eq!(remembered_values()["SettingsTest.written"], 2.0);
+        assert_eq!(*quantity_mru(), ["6"]);
+        // a property write and an entered quantity reach the file
+        let mut props = std::collections::BTreeMap::new();
+        super::super::model::write_double(&mut props, false, "SettingsTest", "live", 3.5);
+        let back = read(&path);
+        assert_eq!(back.values["SettingsTest.live"], 3.5);
+        assert_eq!(back.values["SettingsTest.written"], 2.0);
+        assert_eq!(accept_quantity("8"), Some(8));
+        assert_eq!(read(&path).quantity_mru, ["8", "6"]);
+        // a write while loading is not remembered
+        super::super::model::write_double(&mut props, true, "SettingsTest", "loaded", 1.0);
+        assert!(!read(&path).values.contains_key("SettingsTest.loaded"));
+        // detached: nothing more is written
+        attach(None);
+        assert_eq!(accept_quantity("11"), Some(11));
+        assert_eq!(read(&path).quantity_mru, ["8", "6"]);
+        // quantities entered before the file is attached are kept over the stored ones
+        attach(Some(path.clone()));
+        assert_eq!(*quantity_mru(), ["11", "8", "6"]);
+        attach(None);
+        quantity_mru().clear();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
