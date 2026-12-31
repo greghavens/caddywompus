@@ -3,6 +3,7 @@ use crate::{
     CamResult,
     document::CamDocument,
     model::{DesignModel, InMemoryModel},
+    nesting::sheet_model::SheetModel,
 };
 use cw_design::{DesignError, DesignResult, Document};
 use std::borrow::Cow;
@@ -11,6 +12,8 @@ use std::borrow::Cow;
 #[derive(Debug, Default)]
 pub struct Manufacturing {
     current: Option<Box<(CamDocument, InMemoryModel)>>,
+    /// The nest sheets' models the resolved geometry holds.
+    sheets: Vec<SheetModel>,
 }
 
 impl Manufacturing {
@@ -22,8 +25,12 @@ impl Manufacturing {
     pub fn resolve(&mut self, doc: &Document) -> DesignResult<(&mut CamDocument, &InMemoryModel)> {
         let design = doc.design();
         if let Some(product) = &mut self.current {
-            if product.1.revision() != design.state_revision() {
+            if product.1.revision() != design.state_revision()
+                || self.sheets != product.0.nesting.sheet_models
+            {
                 product.1 = InMemoryModel::from_design(design)?;
+                self.sheets.clone_from(&product.0.nesting.sheet_models);
+                product.1.add_sheet_models(design, &self.sheets);
                 product.0.check_validity(&product.1);
             }
         } else {
@@ -33,7 +40,10 @@ impl Manufacturing {
                 }
                 None => CamDocument::new(),
             };
-            self.current = Some(Box::new((cam, InMemoryModel::from_design(design)?)));
+            let mut model = InMemoryModel::from_design(design)?;
+            self.sheets.clone_from(&cam.nesting.sheet_models);
+            model.add_sheet_models(design, &self.sheets);
+            self.current = Some(Box::new((cam, model)));
         }
         let (cam, model) = self.current.as_deref_mut().expect("initialised");
         Ok((cam, model))
