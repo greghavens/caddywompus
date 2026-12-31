@@ -676,6 +676,21 @@ pub fn dev_call(
             args[13] as i32,
             args[14] as i32,
         ),
+        "has_part_turns" => {
+            let v = e.has_part_turns(
+                a(0),
+                a(1),
+                a(2),
+                a(3),
+                a(4),
+                a(5),
+                a(6),
+                a(7),
+                args[8] as i32,
+                args[9] as i32,
+            );
+            r.int = Some(i64::from(v));
+        }
         "apply_matrix" => e.apply_matrix(a(0), a(1), a(2), a(3)),
         "save_outline" => e.save_outline(a(0), a(1), a(2), a(3)),
         "wrap_angle" => e.wrap_angle(a(0)),
