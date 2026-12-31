@@ -144,3 +144,5 @@ pub(crate) const CLIP_TURN: Ptr = 0x3012cc;
 pub(crate) const SAVED_STORES: Ptr = 0x301d40;
 /// The record buffer saved stores are read through (2048 bytes).
 pub(crate) const SAVE_BUFFER: Ptr = 0x981680;
+/// The saved-stream file's next free record (`i32`).
+pub(crate) const SAVE_NEXT: Ptr = 0xa0f850;
