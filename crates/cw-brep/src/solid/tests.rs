@@ -383,6 +383,38 @@ fn a_ridge_crossed_twice_between_two_patches_is_cut_off() {
 }
 
 #[test]
+fn rings_that_touch_at_a_point_do_not_cut_one_another() {
+    // rings of 12.5 and 5 mm, and 10 and 2.5 mm: the lower one's top circle touches the upper
+    // one's bottom circle from within
+    let m = TemporaryBRepManager::get();
+    let ring = |x: f64, z: f64, major: f64, minor: f64| {
+        m.create_torus(Point3::new(x, 0.0, z), Vector3::Z, major, minor)
+            .expect("a ring")
+    };
+    let (large, small) = (ring(0.0, 0.0, 1.25, 0.5), ring(0.25, 0.75, 1.0, 0.25));
+    for (a, b) in [(&large, &small), (&small, &large)] {
+        let cut = body_of(boolean(a, b, Op::Subtract).expect("nothing to cut"));
+        assert_eq!((cut.faces().len(), cut.edges().len()), (1, 0));
+        assert_eq!(
+            cut.face(cut.faces()[0]).expect("a face").surface,
+            a.face(a.faces()[0]).expect("a face").surface
+        );
+        let shared = body_of(boolean(a, b, Op::Intersect).expect("nothing shared"));
+        assert!(shared.faces().is_empty());
+        let both = body_of(boolean(a, b, Op::Union).expect("both"));
+        assert_eq!((both.faces().len(), both.edges().len()), (2, 0));
+    }
+    // a thousandth of a millimetre nearer they cross
+    let small = ring(0.25, 0.7499, 1.0, 0.25);
+    let shared = body_of(boolean(&large, &small, Op::Intersect).expect("a sliver"));
+    assert_eq!(shared.faces().len(), 2);
+    // and as far apart they do not
+    let small = ring(0.25, 0.7501, 1.0, 0.25);
+    let shared = body_of(boolean(&large, &small, Op::Intersect).expect("nothing"));
+    assert!(shared.faces().is_empty());
+}
+
+#[test]
 fn a_small_ball_on_the_side_of_a_large_body_is_found() {
     let m = TemporaryBRepManager::get();
     let at = |x: f64, y: f64, z: f64| Point3::new(x, y, z);
