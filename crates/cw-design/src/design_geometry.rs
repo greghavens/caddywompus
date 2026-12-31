@@ -336,6 +336,22 @@ impl Design {
         diameter: &str,
         depth: &str,
     ) -> DesignResult<EntryKey> {
+        self.add_hole_on(None, point, direction, diameter, depth)
+    }
+
+    /// [`Self::add_hole`] on a face, given as its body in [`Self::solid_bodies`] and its
+    /// place in that body, which the hole keeps.
+    ///
+    /// # Errors
+    /// As [`Self::add_hole`].
+    pub fn add_hole_on(
+        &mut self,
+        face: Option<(usize, usize)>,
+        point: [f64; 3],
+        direction: [f64; 3],
+        diameter: &str,
+        depth: &str,
+    ) -> DesignResult<EntryKey> {
         api(|| {
             self.timeline_check()?;
             if !exceeds(direction.iter().map(|c| c * c).sum::<f64>(), 1e-24) {
@@ -345,7 +361,12 @@ impl Design {
                 FeatureClass::Hole,
                 &["HoleDepth", "HoleDiameter", "TipAngle"],
                 &[depth, diameter, "118 deg"],
-                FeatureGeometry::Hole { point, direction },
+                FeatureGeometry::Hole {
+                    point,
+                    direction,
+                    // A face of another component's body has no place here.
+                    face: face.and_then(|(b, f)| Some((self.local_body(b).ok()?, f))),
+                },
             )
         })
     }
