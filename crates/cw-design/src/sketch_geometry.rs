@@ -16,7 +16,7 @@ use cw_sketch::{
 };
 use serde::{Deserialize, Serialize};
 
-pub use cw_sketch::{CurveKind, DimensionKind, DimensionOrientations};
+pub use cw_sketch::{CurveKind, DimensionKind, DimensionOrientations, GeometricConstraint};
 
 use crate::construction::entity::Target;
 use crate::construction::{
@@ -312,6 +312,20 @@ pub enum SketchOp {
         from: [f64; 2],
         /// Where the pointer let it go.
         to: [f64; 2],
+    },
+    /// Removes a geometric constraint; the geometry stays.
+    DeleteConstraint {
+        /// The sketch entry index.
+        sketch: u64,
+        /// Its place among the sketch's constraints now.
+        index: usize,
+    },
+    /// Removes a dimension and the parameter that drove it.
+    DeleteDimension {
+        /// The sketch entry index.
+        sketch: u64,
+        /// The parameter index.
+        parameter: u64,
     },
 }
 
@@ -828,6 +842,26 @@ impl State {
                     .map_err(|e| sketch_failure(&e))?;
                 self.edited.insert(crate::state::Node::Entry(*sketch));
             }
+            SketchOp::DeleteConstraint { sketch, index } => {
+                let g = self.sketch_geometry_mut(*sketch)?;
+                if !g.sketch.delete_constraint(*index) {
+                    return Err(DesignError::bad_call("the constraint no longer exists"));
+                }
+            }
+            SketchOp::DeleteDimension { sketch, parameter } => {
+                let g = self.sketch_geometry_mut(*sketch)?;
+                let at = g
+                    .dimensions
+                    .iter()
+                    .position(|(_, p)| p == parameter)
+                    .ok_or_else(|| DesignError::bad_call("the dimension no longer exists"))?;
+                let (id, _) = g.dimensions.remove(at);
+                g.sketch.delete_dimension(id);
+                // A parameter another expression reads stays, without the dimension.
+                self.params.release(vec![*parameter]);
+                self.edited.remove(&crate::state::Node::Param(*parameter));
+                self.edited.insert(crate::state::Node::Entry(*sketch));
+            }
             SketchOp::ClosedLines { sketch, corners } => {
                 let g = self.sketch_geometry_mut(*sketch)?;
                 let n = corners.len();
@@ -1333,6 +1367,52 @@ impl Design {
                 },
             )?;
             Ok(true)
+        })
+    }
+
+    /// `GeometricConstraint.deleteMe` of the constraint at a place in
+    /// [`Self::sketch_constraints`]: the geometry stays where it is.
+    ///
+    /// # Errors
+    /// Code 3 for a stale handle or no such constraint.
+    pub fn delete_sketch_constraint(&mut self, sketch: EntryKey, index: usize) -> DesignResult<()> {
+        api(|| {
+            let (entry, _) = self.placed_sketch(sketch)?;
+            self.sketch_op(
+                "delete constraint",
+                SketchOp::DeleteConstraint {
+                    sketch: entry,
+                    index,
+                },
+            )
+        })
+    }
+
+    /// `SketchDimension.deleteMe` of the dimension a parameter drives: the geometry stays
+    /// where it is, and the parameter goes unless another expression reads it.
+    ///
+    /// # Errors
+    /// Code 3 for a stale handle or a parameter that drives no dimension of the sketch.
+    pub fn delete_sketch_dimension(
+        &mut self,
+        sketch: EntryKey,
+        parameter: ParamKey,
+    ) -> DesignResult<()> {
+        api(|| {
+            let (entry, g) = self.placed_sketch(sketch)?;
+            let index = g
+                .dimensions
+                .iter()
+                .map(|(_, p)| *p)
+                .find(|p| self.state.param_key(*p) == parameter)
+                .ok_or_else(|| DesignError::bad_call("the dimension does not exist"))?;
+            self.sketch_op(
+                "delete dimension",
+                SketchOp::DeleteDimension {
+                    sketch: entry,
+                    parameter: index,
+                },
+            )
         })
     }
 
