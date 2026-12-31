@@ -5,6 +5,7 @@
 //! then the other of any other surface), so sides are decided where it first crosses an
 //! edge, without unwrapping loops across seams or poles.
 
+use cw_geom::intersect::even_samples;
 use cw_geom::{Circle3D, Curve3D, Ellipse3D, Surface};
 use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
 use cw_math::{BoundingBox3, Interval, Point2, Point3, Vector3};
@@ -60,14 +61,19 @@ impl Edge {
         let curve = carrier(curve);
         let n = match &curve {
             Curve3D::Line(_) | Curve3D::InfiniteLine(_) => 1,
-            Curve3D::Nurbs(c) => (c.knots().len() * 2).clamp(48, 4096),
             Curve3D::Polyline(_) | Curve3D::Projected(_) => 512,
             _ => 48,
         };
-        let mut samples = Vec::with_capacity(n + 1);
+        let at: Vec<f64> = if matches!(curve, Curve3D::Nurbs(_)) {
+            even_samples(&curve, range)
+        } else {
+            (0..=n)
+                .map(|k| range.start + range.length() * k as f64 / n as f64)
+                .collect()
+        };
+        let mut samples = Vec::with_capacity(at.len());
         let mut sag: f64 = 0.0;
-        for k in 0..=n {
-            let t = range.start + range.length() * k as f64 / n as f64;
+        for t in at {
             let p = curve.evaluate(t, 0).ok()?.point;
             if n > 1
                 && let Some(&(s, q)) = samples.last()
@@ -86,6 +92,16 @@ impl Edge {
             bounds,
             sag: 2.0 * sag,
         })
+    }
+
+    /// Parameters to follow the edge by on a surface.
+    fn stops(&self) -> Vec<f64> {
+        if self.samples.len() > 33 {
+            self.samples.iter().map(|s| s.0).collect()
+        } else {
+            // A line's two ends say too little on a curved surface.
+            (0..=32).map(|k| self.part(f64::from(k) / 32.0)).collect()
+        }
     }
 
     pub(super) fn at(&self, t: f64) -> Point3 {
@@ -323,13 +339,9 @@ impl Sheet {
                 .edges
                 .iter()
                 .map(|e| {
-                    // A line's two ends say too little on a curved surface.
-                    let n = e.samples.len().max(33) - 1;
-                    (0..=n)
-                        .map(|k| {
-                            let t = e.part(k as f64 / n as f64);
-                            (t, sheet.uv(e.at(t)))
-                        })
+                    e.stops()
+                        .into_iter()
+                        .map(|t| (t, sheet.uv(e.at(t))))
                         .collect()
                 })
                 .collect();
@@ -417,11 +429,8 @@ impl Sheet {
             let mut hits = Vec::new();
             for (k, e) in self.edges.iter().enumerate() {
                 let h = |t: f64| Some((e.at(t) - c).dot(m));
-                let n = e.samples.len().max(33) - 1;
-                let samples: Vec<(f64, Option<f64>)> = (0..=n)
-                    .map(|j| e.part(j as f64 / n as f64))
-                    .map(|t| (t, h(t)))
-                    .collect();
+                let samples: Vec<(f64, Option<f64>)> =
+                    e.stops().into_iter().map(|t| (t, h(t))).collect();
                 for (t, touch) in zeros(&h, &samples, f64::INFINITY, 1e-9 * s.radius())? {
                     let p = e.at(t);
                     if touch {
