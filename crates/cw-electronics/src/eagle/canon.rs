@@ -97,6 +97,38 @@ fn via(e: &mut Element, stop: i32) {
     e.open_close = true;
 }
 
+/// The route tag of a contact reference the way the reader takes it: `route="all"`
+/// clears it, `route="any"` without a tag of its own gives `?`, and otherwise the
+/// `routetag` read stays. Contacts with the same tag on one element count as joined.
+pub(crate) fn route_tag(e: &Element) -> String {
+    let tag = e.attr("routetag").unwrap_or_default();
+    match e.attr("route") {
+        Some("all") => String::new(),
+        Some("any") if tag.is_empty() => "?".to_owned(),
+        _ => tag.to_owned(),
+    }
+}
+
+fn contactref(e: &mut Element) {
+    let tag = route_tag(e);
+    if tag.is_empty() {
+        e.attrs.retain(|(k, _)| k != "route" && k != "routetag");
+    } else {
+        e.set_attr("route", "any");
+        e.set_attr("routetag", &tag);
+    }
+    rewrite(
+        e,
+        &[
+            ("uuid", Always),
+            ("element", Always),
+            ("pad", Always),
+            ("route", Always),
+            ("routetag", Always),
+        ],
+    );
+}
+
 fn smd(e: &mut Element) {
     let stop = mask(e, "stop").unwrap_or(true);
     let paste = cream(e).unwrap_or(true);
@@ -303,6 +335,7 @@ fn walk(e: &mut Element, parent: &str, stop: i32) {
     match e.name.as_str() {
         "via" => via(e, stop),
         "smd" => smd(e),
+        "contactref" => contactref(e),
         "text" => text(e),
         "dimension" => dimension(e),
         "polygon" => polygon(e, parent == "signal"),
@@ -540,6 +573,26 @@ mod tests {
 
     fn attrs(e: &Element) -> Vec<String> {
         e.attrs.iter().map(|(k, v)| format!("{k}={v}")).collect()
+    }
+
+    #[test]
+    fn a_contact_writes_any_route_as_its_tag() {
+        let mut e = doc(
+            r#"<signal><contactref element="A" pad="1" route="any"/><contactref pad="2" route="all" routetag="X" element="A"/><contactref element="A" pad="3" routetag="T"/><contactref element="A" pad="4" route="any" routetag="U"/><contactref element="A" pad="5" route="all"/><contactref routetag="" element="A" pad="6"/></signal>"#,
+        );
+        canonical(&mut e, 0);
+        let v: Vec<_> = e.elements().map(attrs).collect();
+        assert_eq!(
+            v,
+            [
+                vec!["element=A", "pad=1", "route=any", "routetag=?"],
+                vec!["element=A", "pad=2"],
+                vec!["element=A", "pad=3", "route=any", "routetag=T"],
+                vec!["element=A", "pad=4", "route=any", "routetag=U"],
+                vec!["element=A", "pad=5"],
+                vec!["element=A", "pad=6"],
+            ]
+        );
     }
 
     #[test]
