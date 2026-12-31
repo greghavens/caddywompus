@@ -353,7 +353,7 @@ pub const DEFAULT_PACKAGING: (f64, f64) = (1000.0, 500.0);
 pub const DEFAULT_PACKAGING_COST: f64 = 1.0;
 
 /// The properties of a new study (engine units), by engine name.
-pub const STUDY_DEFAULTS: [(&str, f64); 8] = [
+pub const STUDY_DEFAULTS: [(&str, f64); 12] = [
     ("maxRunTime", 300.0),
     ("minRunTime", 60.0),
     ("desiredYield", 0.0),
@@ -362,6 +362,10 @@ pub const STUDY_DEFAULTS: [(&str, f64); 8] = [
     ("stackSize", 1.0),
     ("jobQuantity", 0.0),
     ("packagingUsageRule", 0.0),
+    ("isAutoManageNests", 0.0),
+    ("isAutoCreateModel", 0.0),
+    ("isIncludeStock", 0.0),
+    ("isShowPartOutline", 0.0),
 ];
 
 /// Engine names of the nest properties a nest follows from its study while it does not
@@ -420,6 +424,12 @@ pub struct StudyRecord {
     pub nests: Vec<NestRecord>,
     /// Engine compute status.
     pub compute_status: i32,
+    /// Source URLs of the components left out of the nests.
+    #[serde(default)]
+    pub ignored_shapes: Vec<String>,
+    /// Packagings (name, material id) taken out of the study: never used for its nests.
+    #[serde(default)]
+    pub ignored_packagings: Vec<(String, String)>,
 }
 
 impl StudyRecord {
@@ -599,8 +609,9 @@ impl NestingAsset {
     }
 
     /// Creates a nest study of every source at its own quantity, with the study defaults,
-    /// labelled `Nesting Study.<n>` by the class's counter; returns its index. The asset is
-    /// prepared first; `None` when it cannot be.
+    /// labelled `Nesting Study.<n>` by the class's counter; returns its index. The study uses
+    /// the active packagings of its sources' materials, in document order, with unlimited
+    /// inventory. The asset is prepared first; `None` when it cannot be.
     pub fn create_study(&mut self) -> Option<usize> {
         self.prepare().ok()?;
         self.transact("Create Nest Study", |a| {
@@ -619,15 +630,29 @@ impl NestingAsset {
                     job_quantity: 1,
                 })
                 .collect();
+            let packagings = a
+                .packagings
+                .iter()
+                .filter(|p| p.is_active && a.sources.iter().any(|s| s.material_id == p.material_id))
+                .map(|p| PackagingEntry {
+                    name: p.name.clone(),
+                    material_id: p.material_id.clone(),
+                    length: p.length,
+                    width: p.width,
+                    inventory: UNLIMITED_INVENTORY,
+                })
+                .collect();
             a.studies.push(StudyRecord {
                 label,
                 props,
                 comment: String::new(),
                 single_job_quantity: true,
                 components,
-                packagings: Vec::new(),
+                packagings,
                 nests: Vec::new(),
                 compute_status: 0,
+                ignored_shapes: Vec::new(),
+                ignored_packagings: Vec::new(),
             });
             Some(a.studies.len() - 1)
         })
@@ -801,6 +826,8 @@ mod tests {
                 packagings: vec![],
                 nests: vec![],
                 compute_status: 0,
+                ignored_shapes: vec![],
+                ignored_packagings: vec![],
             });
             Some(())
         });
@@ -861,10 +888,42 @@ mod tests {
                 quantity: 2,
             });
         }
+        // the active packagings of the sources' materials, in document order
+        for (id, t) in [("other", 1.0), ("m", 2.0)] {
+            a.add_material(NestMaterial {
+                id: id.into(),
+                material_type: id.into(),
+                thickness: t,
+                nesting: None,
+            });
+        }
+        let mut idle = a.packagings[1].clone();
+        idle.name = "Packaging.3".into();
+        idle.is_active = false;
+        a.packagings.push(idle);
         // a value remembered for the application is not taken by a study made by a script
         remembered_values().insert("MAGNestStudy.minRunTime".into(), 90.0);
         assert_eq!(a.create_study(), Some(0));
         let s = &a.studies[0];
+        assert_eq!(
+            s.packagings,
+            [PackagingEntry {
+                name: "Packaging.2".into(),
+                material_id: "m".into(),
+                length: 1000.0,
+                width: 500.0,
+                inventory: UNLIMITED_INVENTORY,
+            }]
+        );
+        for flag in [
+            "isAutoManageNests",
+            "isAutoCreateModel",
+            "isIncludeStock",
+            "isShowPartOutline",
+        ] {
+            assert_eq!(s.props[flag], 0.0);
+        }
+        assert!(s.ignored_shapes.is_empty() && s.ignored_packagings.is_empty());
         assert_eq!(s.label, "Nesting Study.1");
         assert_eq!(
             s.components
