@@ -17,6 +17,8 @@ const RECT_PROFILE: EntityRef = EntityRef::Profile(1);
 const TRIANGLE_PROFILE: EntityRef = EntityRef::Profile(2);
 /// A profile whose sketch holds a second profile.
 const SHARED_PROFILE: EntityRef = EntityRef::Profile(3);
+/// An L: 10 by 10 with legs 4 wide along its left and bottom sides.
+const L_PROFILE: EntityRef = EntityRef::Profile(4);
 const FLAT_FACE: EntityRef = EntityRef::Face(50);
 const ROUND_FACE: EntityRef = EntityRef::Face(60);
 const EDGE: EntityRef = EntityRef::Edge(70);
@@ -104,6 +106,22 @@ impl AssemblyView for TestHost {
     }
 }
 
+/// The straight sides of a polygon.
+fn closed(p: &[(f64, f64)]) -> Vec<ShapeSegment> {
+    (0..p.len())
+        .map(|k| ShapeSegment::Line {
+            from: p[k],
+            to: p[(k + 1) % p.len()],
+        })
+        .collect()
+}
+
+/// The sides of a square with its lower left corner at (`at`, `at`).
+fn square(at: f64, size: f64) -> Vec<ShapeSegment> {
+    let to = at + size;
+    closed(&[(at, at), (to, at), (to, to), (at, to)])
+}
+
 fn rect_loop(l: f64, w: f64) -> Vec<Vec<(Vector3, bool)>> {
     let x = Vector3::new(l, 0.0, 0.0);
     let y = Vector3::new(0.0, w, 0.0);
@@ -122,7 +140,10 @@ impl ArrangeHost for TestHost {
         }
     }
     fn is_profile(&self, entity: &EntityRef) -> bool {
-        *entity == RECT_PROFILE || *entity == TRIANGLE_PROFILE || *entity == SHARED_PROFILE
+        *entity == RECT_PROFILE
+            || *entity == TRIANGLE_PROFILE
+            || *entity == SHARED_PROFILE
+            || *entity == L_PROFILE
     }
     fn sketch_profile_count(&self, profile: &EntityRef) -> usize {
         match profile {
@@ -187,10 +208,23 @@ impl ArrangeHost for TestHost {
             .find(|(p, _)| Some(p) == path.as_ref())
             .map_or_else(Vec::new, |(_, o)| o.clone())
     }
+    fn envelope_outline(&self, entity: &EntityRef) -> Vec<Vec<ShapeSegment>> {
+        if *entity != L_PROFILE {
+            return Vec::new();
+        }
+        vec![closed(&[
+            (0.0, 0.0),
+            (10.0, 0.0),
+            (10.0, 4.0),
+            (4.0, 4.0),
+            (4.0, 10.0),
+            (0.0, 10.0),
+        ])]
+    }
     fn envelope_region(&self, entity: &EntityRef) -> Option<(f64, f64, Matrix4)> {
         match entity {
             e if *e == RECT_PROFILE => Some((20.0, 10.0, Matrix4::IDENTITY)),
-            e if *e == TRIANGLE_PROFILE => Some((10.0, 10.0, Matrix4::IDENTITY)),
+            e if *e == TRIANGLE_PROFILE || *e == L_PROFILE => Some((10.0, 10.0, Matrix4::IDENTITY)),
             e if *e == FLAT_FACE => Some((5.0, 5.0, Matrix4::IDENTITY)),
             _ => None,
         }
@@ -1152,20 +1186,6 @@ fn true_shape_rotation_turns_the_part() {
 
 #[test]
 fn parts_go_inside_others_only_when_allowed() {
-    let square = |at: f64, size: f64| -> Vec<ShapeSegment> {
-        let p = [
-            (at, at),
-            (at + size, at),
-            (at + size, at + size),
-            (at, at + size),
-        ];
-        (0..4)
-            .map(|k| ShapeSegment::Line {
-                from: p[k],
-                to: p[(k + 1) % 4],
-            })
-            .collect()
-    };
     for allowed in [true, false] {
         let mut host = TestHost::new();
         let ring = host.part(1, "Ring", Point3::new(0.0, 0.0, 0.0), Some([8.0, 8.0, 1.0]));
@@ -1197,6 +1217,71 @@ fn parts_go_inside_others_only_when_allowed() {
         let i = add(&mut features, &input, &mut host, &mut names).unwrap();
         let sheets = features.item(i).unwrap().result_envelopes().len();
         assert_eq!(sheets, if allowed { 1 } else { 2 }, "allowed: {allowed}");
+    }
+}
+
+#[test]
+fn a_changed_hole_is_arranged_again() {
+    let mut host = TestHost::new();
+    let ring = host.part(1, "Ring", Point3::new(0.0, 0.0, 0.0), Some([8.0, 8.0, 1.0]));
+    let small = host.part(
+        2,
+        "Small",
+        Point3::new(0.0, 0.0, 0.0),
+        Some([3.0, 3.0, 1.0]),
+    );
+    host.outlines = vec![(ring.clone(), vec![square(0.0, 8.0), square(1.0, 6.0)])];
+    let mut input = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D);
+    input.add_component(&host, &occ(&ring)).unwrap();
+    input.add_component(&host, &occ(&small)).unwrap();
+    let h = input
+        .set_plane_envelope(&host, &XY, real(9.0), real(9.0))
+        .unwrap();
+    let e = input.envelope_mut(h).unwrap();
+    e.set_quantity(Some(real(-1.0))).unwrap();
+    let mut features = ArrangeFeatures::default();
+    let mut names = CountingNames::default();
+    let i = add(&mut features, &input, &mut host, &mut names).unwrap();
+    assert_eq!(features.item(i).unwrap().result_envelopes().len(), 1);
+    // The small part no longer fits the hole.
+    host.outlines[0].1[1] = square(3.0, 2.0);
+    let f = features.item_mut(i).unwrap();
+    f.compute(
+        &mut host,
+        &ctx(),
+        &NoVariables,
+        &mut VoxelBoxPacker,
+        &mut NestingSheetPacker,
+    );
+    assert_eq!(f.result_envelopes().len(), 2);
+}
+
+#[test]
+fn parts_stay_inside_an_envelope_seen_from_behind() {
+    for flipped in [false, true] {
+        let mut host = TestHost::new();
+        let bar = host.part(1, "Bar", Point3::new(0.0, 0.0, 0.0), Some([8.0, 2.0, 1.0]));
+        let mut input = ArrangeFeatureInput::new(ArrangeSolverType::TrueShape2D);
+        input.add_component(&host, &occ(&bar)).unwrap();
+        input
+            .definition_mut()
+            .set_global_rotation(ArrangeRotationType::NoRotation)
+            .unwrap();
+        let h = input.set_profile_or_face_envelope(&[L_PROFILE]).unwrap();
+        let e = input.envelope_mut(h).unwrap();
+        e.set_is_flipped(flipped).unwrap();
+        let mut features = ArrangeFeatures::default();
+        let mut names = CountingNames::default();
+        let i = add(&mut features, &input, &mut host, &mut names).unwrap();
+        let t = features.item(i).unwrap().result_envelopes()[0].occurrences[0].transform;
+        for (x, y) in [(0.0, 0.0), (8.0, 0.0), (8.0, 2.0), (0.0, 2.0)] {
+            // Only the bottom leg is long enough.
+            let p = t.transform_point(Point3::new(x, y, 0.0));
+            assert!(
+                p.x > -1e-5 && p.x < 10.0 + 1e-5 && p.y > -1e-5 && p.y < 4.0 + 1e-5,
+                "flipped {flipped}: {p:?}"
+            );
+        }
     }
 }
 
