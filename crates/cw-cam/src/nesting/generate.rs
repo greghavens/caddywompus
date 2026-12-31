@@ -1178,7 +1178,7 @@ mod tests {
         let result = a.generate_study(0).result(&a).unwrap();
         assert_eq!(result.nests.len(), 1);
         assert_eq!(result.nests[0].material_id, "m");
-        assert_eq!(a.label_counters.get("MAGNestFeature"), Some(&2));
+        assert_eq!(a.label_counters.get("Nest"), Some(&2));
         assert_eq!(a.parts_to_nest(&a.studies[0]), 4);
         a.studies[0].ignored_shapes.push("q".into());
         assert_eq!(a.parts_to_nest(&a.studies[0]), 2);
