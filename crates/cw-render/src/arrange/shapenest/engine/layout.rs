@@ -4,6 +4,8 @@ use super::Ptr;
 
 /// Set when a routine meets geometry it cannot handle; the run then stops placing.
 pub(crate) const WARNING: Ptr = 0x22e190;
+/// Set when an outline being built runs past the point limit; the merge then stops.
+pub(crate) const POINT_OVERFLOW: Ptr = WARNING + 4;
 /// The run-time constants: π in double precision (+0), then π, π/2 and 2π in single
 /// precision (+24, +28, +32), the coincident-point tolerance (+36) and the flattening
 /// base length (+40).
