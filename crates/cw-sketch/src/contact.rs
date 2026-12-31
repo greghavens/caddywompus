@@ -5,9 +5,10 @@
 //!
 //! A tangency at an end the two curves share is kept there: a line turns about the shared
 //! point, an arc keeps its two ends and changes its centre, a control-point spline moves
-//! the control point next to the end. Curves that share no end are moved straight across
-//! until they touch: a line and a circle, or two circles, which touch from outside or
-//! inside, whichever is nearer.
+//! the control point next to the end, a fitted spline takes a condition at its end fit
+//! point. Curves that share no end are moved straight across until they touch: a line and
+//! a circle or ellipse, or two of those, which touch from outside or inside, whichever is
+//! nearer.
 
 use cw_geom::Arc3D;
 use cw_math::{CurveEvaluator, Matrix4, Point3, Vector3};
@@ -15,7 +16,7 @@ use cw_math::{CurveEvaluator, Matrix4, Point3, Vector3};
 use crate::constraints::GeometricConstraint;
 use crate::dimensions::point_line_distance;
 use crate::edit_plan::EditPlan;
-use crate::entity::{CurveGeometry, CurveKind, EntityId, SketchEntity, SketchLine};
+use crate::entity::{CurveGeometry, CurveKind, EntityId, FitCondition, SketchEntity, SketchLine};
 use crate::error::SketchError;
 use crate::sketch::{Sketch, reflect_curve, scale_about_point, transform_curve};
 use crate::solve::{centre_of, features, radius_of};
@@ -113,15 +114,108 @@ fn is_spline(g: &CurveGeometry) -> bool {
     )
 }
 
+/// A circle or ellipse, whole or an arc of it: its centre and half axes as vectors.
+#[derive(Clone, Copy, Debug)]
+struct Round {
+    centre: Point3,
+    axes: [Vector3; 2],
+}
+
+impl Round {
+    fn of(g: &CurveGeometry) -> Option<Self> {
+        let of = |centre, major: Vector3, normal: Vector3, a: f64, b: f64| {
+            let u = major.normalized();
+            Self {
+                centre,
+                axes: [u * a, normal.cross(u).normalized() * b],
+            }
+        };
+        Some(match g {
+            CurveGeometry::Ellipse(e) => of(
+                e.center(),
+                e.major_axis(),
+                e.normal(),
+                e.major_radius(),
+                e.minor_radius(),
+            ),
+            CurveGeometry::EllipticalArc(e) => of(
+                e.center(),
+                e.major_axis(),
+                e.normal(),
+                e.major_radius(),
+                e.minor_radius(),
+            ),
+            _ => {
+                let r = radius_of(g)?;
+                of(centre_of(g)?, Vector3::X, Vector3::Z, r, r)
+            }
+        })
+    }
+
+    /// From the centre to the point of the curve whose outward normal is the unit `n`.
+    fn reach(&self, n: Vector3) -> Vector3 {
+        let [a, b] = self.axes;
+        let (x, y) = (a.dot(n), b.dot(n));
+        (a * x + b * y) * (1.0 / x.hypot(y))
+    }
+
+    /// The distance from the centre to the tangent line with the unit normal `n`.
+    fn extent(&self, n: Vector3) -> f64 {
+        self.axes[0].dot(n).hypot(self.axes[1].dot(n))
+    }
+}
+
+/// The shortest move of `b` that makes it touch `a`, from outside or inside.
+fn touching_shift(a: &Round, b: &Round) -> Vector3 {
+    // The points with one normal (from inside) or opposite normals (from outside) meet.
+    let shift = |t: f64, side: f64| {
+        let n = Vector3::new(t.cos(), t.sin(), 0.0);
+        (a.centre + a.reach(n)) - (b.centre + b.reach(n) * side)
+    };
+    const STEPS: u32 = 360;
+    let step = std::f64::consts::TAU / f64::from(STEPS);
+    let mut best: Option<Vector3> = None;
+    for side in [1.0, -1.0] {
+        let length = |t: f64| shift(t, side).length();
+        for i in 0..STEPS {
+            let t = f64::from(i) * step;
+            if length(t) > length(t - step) || length(t) > length(t + step) {
+                continue;
+            }
+            // Golden section about each least sample.
+            let ratio = (5_f64.sqrt() - 1.0) / 2.0;
+            let (mut low, mut high) = (t - step, t + step);
+            for _ in 0..80 {
+                let (p, q) = (high - (high - low) * ratio, low + (high - low) * ratio);
+                if length(p) <= length(q) {
+                    high = q;
+                } else {
+                    low = p;
+                }
+            }
+            let found = shift((low + high) / 2.0, side);
+            if best.is_none_or(|b| found.length() < b.length()) {
+                best = Some(found);
+            }
+        }
+    }
+    best.unwrap_or(Vector3::ZERO)
+}
+
 /// Whether two curves touch along one direction; `None` for a pair that shares no end and
-/// is not made of lines and circles.
+/// is not made of lines, circles and ellipses.
 fn tangent(a: &CurveGeometry, b: &CurveGeometry) -> Option<bool> {
     if let Some((p, q, _)) = joint(a, b) {
         return Some(sine(p.into, q.into) <= CONTACT_TOL);
     }
     let gap = match (a, b) {
         (CurveGeometry::Line(l), g) | (g, CurveGeometry::Line(l)) => {
-            (point_line_distance(centre_of(g)?, l) - radius_of(g)?).abs()
+            let round = Round::of(g)?;
+            let normal = Vector3::Z.cross(l.direction().normalized());
+            (point_line_distance(round.centre, l) - round.extent(normal)).abs()
+        }
+        (g, h) if radius_of(g).is_none() || radius_of(h).is_none() => {
+            touching_shift(&Round::of(g)?, &Round::of(h)?).length()
         }
         (g, h) => {
             let (ra, rb) = (radius_of(g)?, radius_of(h)?);
@@ -146,6 +240,46 @@ fn knot_steps(degree: usize, knots: &[f64], from_end: bool) -> Option<(f64, f64)
     (one > 0.0 && two > 0.0).then_some((one, two))
 }
 
+/// A fitted spline whose end `end` leaves along `into`, with the curvature vector
+/// `curvature` when one is given: its end fit point takes the condition.
+fn bent_fit(
+    g: &CurveGeometry,
+    end: usize,
+    into: Vector3,
+    curvature: Option<Vector3>,
+) -> Option<CurveGeometry> {
+    let CurveGeometry::FittedSpline {
+        degree,
+        fit_points,
+        conditions,
+        ..
+    } = g
+    else {
+        return None;
+    };
+    let index = if end == 0 { 0 } else { fit_points.len() - 1 };
+    let curve = crate::spline_fit::fitted_spline_curve(g)?;
+    let length = crate::spline_fit::handle_tangent(fit_points, &curve, index)?.length();
+    if !length.is_finite() || length <= JOINT_TOL {
+        return None;
+    }
+    let mut conditions = conditions.clone();
+    conditions.retain(|c| c.index != index);
+    conditions.push(FitCondition {
+        index,
+        tangent: into * if end == 0 { length } else { -length },
+        curvature,
+    });
+    conditions.sort_by_key(|c| c.index);
+    let bent = CurveGeometry::FittedSpline {
+        degree: *degree,
+        fit_points: fit_points.clone(),
+        conditions,
+        curve: None,
+    };
+    crate::spline_fit::fitted_spline_curve(&bent).map(|_| bent)
+}
+
 /// A control-point spline whose end `end` leaves along `into`, and with the curvature
 /// vector `curvature` when one is given.
 fn bent_spline(
@@ -160,7 +294,7 @@ fn bent_spline(
         knots,
     } = g
     else {
-        return None;
+        return bent_fit(g, end, into, curvature);
     };
     let n = control_points.len();
     let index = |i: usize| if end == 0 { i } else { n - 1 - i };
@@ -317,8 +451,13 @@ impl Sketch {
             GeometricConstraint::Smooth { first, second } => {
                 let a = self.contact_curve(plan, *first).ok_or(conflict())?;
                 let b = self.contact_curve(plan, *second).ok_or(conflict())?;
-                let bends =
-                    |g: &CurveGeometry| matches!(g, CurveGeometry::ControlPointSpline { .. });
+                let bends = |g: &CurveGeometry| {
+                    matches!(
+                        g,
+                        CurveGeometry::ControlPointSpline { .. }
+                            | CurveGeometry::FittedSpline { .. }
+                    )
+                };
                 let (still, moved, id) = if bends(&b) {
                     (&a, &b, *second)
                 } else if bends(&a) {
@@ -412,18 +551,20 @@ impl Sketch {
         }
         let shift = match (a, b) {
             (CurveGeometry::Line(l), g) => {
-                let centre = centre_of(g).ok_or(unsupported())?;
-                let r = radius_of(g).ok_or(unsupported())?;
-                let side = across(l, centre);
-                side.0 * (r - side.1)
+                let round = Round::of(g).ok_or(unsupported())?;
+                let side = across(l, round.centre);
+                side.0 * (round.extent(side.0) - side.1)
             }
             (g, CurveGeometry::Line(l)) => {
-                let centre = centre_of(g).ok_or(unsupported())?;
-                let r = radius_of(g).ok_or(unsupported())?;
-                let side = across(l, centre);
+                let round = Round::of(g).ok_or(unsupported())?;
+                let side = across(l, round.centre);
                 // The line moves the other way than its circle would.
-                side.0 * (side.1 - r)
+                side.0 * (side.1 - round.extent(side.0))
             }
+            (g, h) if radius_of(g).is_none() || radius_of(h).is_none() => touching_shift(
+                &Round::of(g).ok_or(unsupported())?,
+                &Round::of(h).ok_or(unsupported())?,
+            ),
             (g, h) => {
                 let (ra, rb) = (
                     radius_of(g).ok_or(unsupported())?,
@@ -888,6 +1029,94 @@ mod tests {
                 .iter()
                 .all(|c| s.contact_holds(&plan, c) == Some(true))
         );
+    }
+
+    #[test]
+    fn a_fitted_spline_takes_the_direction_and_curvature_of_its_neighbour() {
+        let mut s = sketch();
+        let l = line(&mut s, p(-3., 0.), p(0., 0.));
+        let points = [p(0., 0.), p(1., 2.), p(3., 1.)].map(crate::creators::SplinePointArg::Raw);
+        let sp = s.add_fitted_spline(&points).unwrap();
+        s.add_smooth(Some(l), Some(sp)).unwrap();
+        let [first, _] = ends(&curve(&s, sp)).unwrap();
+        assert!(first.at.distance_to(p(0., 0.)) < 1e-9);
+        assert!((first.into - Vector3::X).length() < 1e-9 && first.curvature.length() < 1e-7);
+        // The other end takes an arc's curvature; both hold.
+        let arc = s
+            .add_arc_by_center_start_sweep(
+                Some(PointArg::Raw(p(3., 3.))),
+                Some(PointArg::Raw(p(3., 1.))),
+                1.0,
+            )
+            .unwrap();
+        s.add_smooth(Some(sp), Some(arc)).unwrap();
+        let [first, last] = ends(&curve(&s, sp)).unwrap();
+        assert!(first.curvature.length() < 1e-7);
+        assert!((last.curvature - Vector3::new(0., 0.5, 0.)).length() < 1e-7);
+        assert!((last.into - Vector3::new(-1., 0., 0.)).length() < 1e-7);
+    }
+
+    #[test]
+    fn an_ellipse_touches_lines_circles_and_ellipses() {
+        let ellipse = |s: &mut Sketch, c: Point3| {
+            s.add_ellipse(
+                PointArg::Raw(c),
+                c + Vector3::new(4., 0., 0.),
+                c + Vector3::new(0., 2., 0.),
+            )
+            .unwrap()
+        };
+        let at = |s: &Sketch, id: EntityId| Round::of(&curve(s, id)).unwrap().centre;
+        // A line at 45 degrees touches it √(a² + b²)/√2 from the centre.
+        let mut s = sketch();
+        let e = ellipse(&mut s, p(0., 0.));
+        let l = line(&mut s, p(5., 0.), p(0., 5.));
+        s.add_tangent(Some(e), Some(l)).unwrap();
+        let CurveGeometry::Line(moved) = curve(&s, l) else {
+            panic!()
+        };
+        let away = point_line_distance(p(0., 0.), &moved);
+        assert!((away - 10_f64.sqrt()).abs() < 1e-9);
+        // The ellipse moves when it is picked second.
+        let mut s = sketch();
+        let l = line(&mut s, p(-9., 0.), p(9., 0.));
+        let e = ellipse(&mut s, p(1., 3.));
+        s.add_tangent(Some(l), Some(e)).unwrap();
+        assert!(at(&s, e).distance_to(p(1., 2.)) < 1e-9);
+        // Its axis lines went along, and a radius takes them with it too.
+        let radius = s
+            .add_ellipse_minor_radius_dimension(e, p(3., 3.), true)
+            .unwrap();
+        s.set_dimension_value(radius.id(), 1.).unwrap();
+        let round = Round::of(&curve(&s, e)).unwrap();
+        assert!((round.axes[1].length() - 1.).abs() < 1e-9);
+        // The ellipse dimensioned stays; the line comes to it.
+        assert!(round.centre.distance_to(p(1., 2.)) < 1e-9);
+        assert_eq!(tangent(&curve(&s, l), &curve(&s, e)), Some(true));
+        // Circles beside and inside it.
+        for (centre, r, to) in [
+            (p(7., 0.), 1., p(5., 0.)),
+            (p(0., 4.), 1., p(0., 3.)),
+            (p(0., 0.8), 1., p(0., 1.)),
+        ] {
+            let mut s = sketch();
+            let e = ellipse(&mut s, p(0., 0.));
+            let c = circle(&mut s, centre, r);
+            s.add_tangent(Some(e), Some(c)).unwrap();
+            assert!(at(&s, c).distance_to(to) < 1e-7, "{:?}", at(&s, c));
+            assert_eq!(tangent(&curve(&s, e), &curve(&s, c)), Some(true));
+            assert_eq!(tangent(&curve(&s, c), &curve(&s, e)), Some(true));
+        }
+        // One beside it on the slant, and the ellipse moving to a circle and an ellipse.
+        let mut s = sketch();
+        let c = circle(&mut s, p(5., 4.), 1.5);
+        let e = ellipse(&mut s, p(0., 0.));
+        let f = ellipse(&mut s, p(-9., -3.));
+        assert_eq!(tangent(&curve(&s, e), &curve(&s, c)), Some(false));
+        s.add_tangent(Some(c), Some(e)).unwrap();
+        s.add_tangent(Some(e), Some(f)).unwrap();
+        assert_eq!(tangent(&curve(&s, e), &curve(&s, c)), Some(true));
+        assert_eq!(tangent(&curve(&s, e), &curve(&s, f)), Some(true));
     }
 
     #[test]
