@@ -956,6 +956,7 @@ impl Shell {
             || crate::modeling::forms::IDS.contains(&id)
             || crate::body_cmds::IDS.contains(&id)
             || crate::sketch_tools::IDS.contains(&id)
+            || crate::sketch_constraints::IDS.contains(&id)
             || crate::construction_cmds::IDS.contains(&id)
             || crate::sheet_metal::is_command(id)
             || crate::plastics::is_command(id)
