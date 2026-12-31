@@ -105,9 +105,10 @@ impl Shell {
             DesignDialog::OffsetPlane { .. } => "ConstructionPlaneOffsetFromPlaneCommand",
             DesignDialog::Midplane => "ConstructionMidPlaneCommand",
         });
+        let heading = self.dialog_heading(&title);
         let unit = crate::grid_dialogs::active_unit(self).unit();
         let (mut ok, mut cancel) = (false, false);
-        egui::Window::new(egui::RichText::new(title.to_uppercase()).size(11.0))
+        egui::Window::new(egui::RichText::new(heading).size(11.0))
             .id(egui::Id::unique("design-dialog"))
             .collapsible(false)
             .resizable(false)
@@ -154,53 +155,59 @@ impl Shell {
             self.design_dialog = Some(dialog);
             return;
         }
-        let unit_text = unit.to_string();
-        let Some(doc) = self.app.documents.active_mut() else {
-            return;
-        };
-        let design = doc.design_mut();
-        let root = design.active_component();
-        let result = design
-            .create_construction_plane_input(root, None)
-            .and_then(|mut input| {
-                match &dialog {
-                    DesignDialog::OffsetPlane { distance } => {
-                        let plane = planes.first().cloned().ok_or_else(missing_plane)?;
-                        let text = if distance.trim().parse::<f64>().is_ok() {
-                            format!("{} {unit_text}", distance.trim())
-                        } else {
-                            distance.trim().to_owned()
-                        };
-                        input.set_by_offset(
-                            design,
-                            &ConstructionEntity::Construction(plane),
-                            &ValueInput::Expression(text),
-                        )?;
-                    }
-                    DesignDialog::Midplane => {
-                        let (Some(a), Some(b)) = (planes.first(), planes.get(1)) else {
-                            return Err(missing_plane());
-                        };
-                        input.set_by_two_planes(
-                            design,
-                            &ConstructionEntity::Construction(a.clone()),
-                            &ConstructionEntity::Construction(b.clone()),
-                        )?;
-                    }
-                }
-                design.add_construction_plane(&input)
-            });
-        match result {
-            Ok(_) => {
-                if let Some(doc) = self.app.documents.active_mut() {
-                    doc.selection.clear();
-                }
-            }
-            Err(e) => {
-                self.status = format!("{title}: {}", e.message());
-                self.design_dialog = Some(dialog);
-            }
+        if let Err(message) = self.apply_design_dialog(&dialog) {
+            self.status = format!("{title}: {message}");
+            self.design_dialog = Some(dialog);
         }
+    }
+
+    /// Applies an Offset Plane or Midplane dialog to the selected planes; the selection
+    /// clears when it succeeds. While a plane is being edited the dialog changes it.
+    pub(crate) fn apply_design_dialog(&mut self, dialog: &DesignDialog) -> Result<(), String> {
+        let planes = selected_constructions(self);
+        let unit = crate::grid_dialogs::active_unit(self).unit().to_string();
+        let doc = self
+            .app
+            .documents
+            .active_mut()
+            .ok_or_else(|| "no design is open".to_owned())?;
+        doc.design_mut().redefine_feature(&[], |design| {
+            let root = design.active_component();
+            design
+                .create_construction_plane_input(root, None)
+                .and_then(|mut input| {
+                    match dialog {
+                        DesignDialog::OffsetPlane { distance } => {
+                            let plane = planes.first().cloned().ok_or_else(missing_plane)?;
+                            let text = if distance.trim().parse::<f64>().is_ok() {
+                                format!("{} {unit}", distance.trim())
+                            } else {
+                                distance.trim().to_owned()
+                            };
+                            input.set_by_offset(
+                                design,
+                                &ConstructionEntity::Construction(plane),
+                                &ValueInput::Expression(text),
+                            )?;
+                        }
+                        DesignDialog::Midplane => {
+                            let (Some(a), Some(b)) = (planes.first(), planes.get(1)) else {
+                                return Err(missing_plane());
+                            };
+                            input.set_by_two_planes(
+                                design,
+                                &ConstructionEntity::Construction(a.clone()),
+                                &ConstructionEntity::Construction(b.clone()),
+                            )?;
+                        }
+                    }
+                    design.add_construction_plane(&input)
+                })
+                .map(drop)
+                .map_err(|e| e.message().to_owned())
+        })?;
+        doc.selection.clear();
+        Ok(())
     }
 }
 
