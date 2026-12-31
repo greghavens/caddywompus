@@ -408,6 +408,7 @@ pub struct ProfileCurve {
     geometry: CurveGeometry,
     start_parameter: f64,
     end_parameter: f64,
+    along: bool,
     entity: EntityId,
     parent_loop: ProfileLoopId,
     parent_profile: ProfileId,
@@ -425,6 +426,13 @@ impl ProfileCurve {
     #[must_use]
     pub fn start_parameter(&self) -> f64 {
         self.start_parameter
+    }
+
+    /// Whether the loop runs along the source curve's own direction here. The parameter
+    /// range is ascending either way; this tells on which side of the curve the profile lies.
+    #[must_use]
+    pub fn runs_along_curve(&self) -> bool {
+        self.along
     }
 
     /// The trimmed span's end parameter on the source curve.
@@ -1483,15 +1491,15 @@ impl<'a> ProfileEngine<'a> {
                     }
                 }
                 _ => {
-                    if let Some((c, lo, hi, _)) = run.take() {
-                        curves.push(self.run_curve(c, lo, hi, index, profile));
+                    if let Some((c, lo, hi, along)) = run.take() {
+                        curves.push(self.run_curve(c, (lo, hi), along, index, profile));
                     }
                     run = Some((span.curve, dtail.min(dhead), dtail.max(dhead), dart.forward));
                 }
             }
         }
-        if let Some((c, lo, hi, _)) = run {
-            curves.push(self.run_curve(c, lo, hi, index, profile));
+        if let Some((c, lo, hi, along)) = run {
+            curves.push(self.run_curve(c, (lo, hi), along, index, profile));
         }
         ProfileLoop {
             curves,
@@ -1508,8 +1516,8 @@ impl<'a> ProfileEngine<'a> {
     fn run_curve(
         &self,
         curve: usize,
-        start: f64,
-        end: f64,
+        (start, end): (f64, f64),
+        along: bool,
         index: ProfileLoopId,
         profile: ProfileId,
     ) -> ProfileCurve {
@@ -1518,6 +1526,7 @@ impl<'a> ProfileEngine<'a> {
             geometry: c.geometry.clone(),
             start_parameter: start,
             end_parameter: end,
+            along,
             entity: c.entity,
             parent_loop: index,
             parent_profile: profile,
