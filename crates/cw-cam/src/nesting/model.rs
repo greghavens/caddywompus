@@ -629,17 +629,111 @@ impl NestingAsset {
     /// Adds a material with a default packaging: a 1000 × 500 mm sheet costing 1, active,
     /// labelled `Packaging.<n>`.
     pub fn add_material(&mut self, material: NestMaterial) {
+        self.add_default_packaging(&material.id);
+        self.materials.push(material);
+    }
+
+    /// Adds a material's default packaging, a 1000 × 500 mm sheet costing 1, active,
+    /// labelled `Packaging.<n>`; returns its index.
+    fn add_default_packaging(&mut self, material_id: &str) -> usize {
         let name = self.next_label("MAGMatPackaging", "Packaging");
         self.packagings.push(DocumentPackaging {
             name,
-            material_id: material.id.clone(),
+            material_id: material_id.into(),
             length: DEFAULT_PACKAGING.0,
             width: DEFAULT_PACKAGING.1,
             is_active: true,
             cost: DEFAULT_PACKAGING_COST,
             remnant_value: 0.0,
         });
-        self.materials.push(material);
+        self.packagings.len() - 1
+    }
+
+    /// Follows nested shapes whose material changed, given as (source URL, old material id,
+    /// new material id), in each study that manages its nests. A shape that was in the nest
+    /// of its old material moves to the nest of its new one; when the study has none, a new
+    /// nest is added, uncalculated, with the study's settings and the material's first
+    /// active packaging at unlimited inventory (a new default packaging when it has none).
+    /// The nest it left is removed when no shape is left in it; otherwise it, like the nest
+    /// it joined, is out of date.
+    pub(super) fn move_to_material_nests(&mut self, moved: &[(String, String, String)]) {
+        for s in 0..self.studies.len() {
+            if self.studies[s].props.get("isAutoManageNests") != Some(&1.0) {
+                continue;
+            }
+            for (url, old, new) in moved {
+                let study = &self.studies[s];
+                if study.ignored_shapes.contains(url)
+                    || !study.components.iter().any(|c| c.url == *url)
+                    || !study.nests.iter().any(|n| n.material_id == *old)
+                {
+                    continue;
+                }
+                match study.nests.iter().position(|n| n.material_id == *new) {
+                    Some(n) => self.studies[s].nests[n].out_of_date = true,
+                    None => {
+                        let nest = self.material_change_nest(s, new);
+                        self.studies[s].nests.push(nest);
+                    }
+                }
+                let study = &self.studies[s];
+                let left = study
+                    .components
+                    .iter()
+                    .filter(|c| !study.ignored_shapes.contains(&c.url))
+                    .filter_map(|c| self.source(&c.url))
+                    .any(|source| source.material_id == *old);
+                let nests = &mut self.studies[s].nests;
+                if left {
+                    for nest in nests.iter_mut().filter(|n| n.material_id == *old) {
+                        nest.out_of_date = true;
+                    }
+                } else {
+                    nests.retain(|n| n.material_id != *old);
+                }
+            }
+            self.label_new_nests(s);
+        }
+    }
+
+    /// The nest a study makes for a material a nested shape changed to.
+    fn material_change_nest(&mut self, study: usize, material_id: &str) -> NestRecord {
+        let index = match self
+            .packagings
+            .iter()
+            .position(|p| p.is_active && p.material_id == material_id)
+        {
+            Some(i) => i,
+            None => self.add_default_packaging(material_id),
+        };
+        let p = &self.packagings[index];
+        let entry = PackagingEntry {
+            name: p.name.clone(),
+            material_id: p.material_id.clone(),
+            length: p.length,
+            width: p.width,
+            inventory: UNLIMITED_INVENTORY,
+        };
+        let study = &mut self.studies[study];
+        if !study
+            .packagings
+            .iter()
+            .any(|q| q.name == entry.name && q.material_id == entry.material_id)
+        {
+            study.packagings.push(entry.clone());
+        }
+        NestRecord {
+            label: String::new(),
+            material_id: material_id.into(),
+            props: study.props.clone(),
+            comment: String::new(),
+            packagings: vec![entry],
+            sheets: Vec::new(),
+            report: None,
+            compute_status: 3,
+            out_of_date: true,
+            autonest: false,
+        }
     }
 
     /// Creates a nest study of every source at its own quantity, with the study defaults,
@@ -1126,6 +1220,146 @@ mod tests {
             b.next_label("MAGNestStudy", "Nesting Study"),
             "Nesting Study.2"
         );
+    }
+
+    #[test]
+    fn a_managed_study_follows_a_shape_to_its_new_material() {
+        let mut a = NestingAsset {
+            manufacture_ready: true,
+            ..Default::default()
+        };
+        for (url, material) in [("a", "m"), ("b", "m"), ("c", "m")] {
+            a.sources.push(NestSource {
+                label: String::new(),
+                url: url.into(),
+                occurrence: None,
+                data_file: None,
+                material_id: material.into(),
+                kind: SourceKind::Body,
+                outline: vec![(0., 0.), (1., 0.), (1., 1.)],
+                segments: Vec::new(),
+                quantity: 1,
+            });
+        }
+        for (id, t) in [("m", 1.0), ("n", 2.0), ("o", 3.0)] {
+            a.add_material(NestMaterial {
+                id: id.into(),
+                material_type: id.into(),
+                thickness: t,
+                nesting: None,
+            });
+        }
+        // a second, active, packaging for n: the first is the one a new nest takes
+        let mut second = a.packagings[1].clone();
+        second.name = "n second".into();
+        a.packagings.push(second);
+        // o has no active packaging
+        a.packagings[2].is_active = false;
+        let managed = a
+            .create_study_with(true, |s| s.ignored_shapes.push("c".into()))
+            .unwrap();
+        let fixed = a.create_study().unwrap();
+        let fixed_before = a.studies[fixed].clone();
+        let moved = |a: &mut NestingAsset, url: &str, old: &str, new: &str| {
+            a.sources
+                .iter_mut()
+                .find(|s| s.url == url)
+                .unwrap()
+                .material_id = new.into();
+            a.move_to_material_nests(&[(url.into(), old.into(), new.into())]);
+        };
+        let materials = |a: &NestingAsset| {
+            a.studies[managed]
+                .nests
+                .iter()
+                .map(|n| (n.label.clone(), n.material_id.clone(), n.out_of_date))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            materials(&a),
+            [("Nest.1".to_string(), "m".to_string(), true)]
+        );
+        a.studies[managed].nests[0].out_of_date = false;
+        // a left-out shape is not followed
+        let before = a.studies[managed].clone();
+        moved(&mut a, "c", "m", "n");
+        assert_eq!(a.studies[managed], before);
+        // a shape moves to a new nest of its new material; the nest it left keeps a shape
+        moved(&mut a, "a", "m", "n");
+        assert_eq!(
+            materials(&a),
+            [
+                ("Nest.1".to_string(), "m".to_string(), true),
+                ("Nest.3".to_string(), "n".to_string(), true)
+            ]
+        );
+        let new = &a.studies[managed].nests[1];
+        assert_eq!(new.props, a.studies[managed].props);
+        assert!(new.sheets.is_empty() && new.compute_status == 3);
+        let entry = |name: &str, material: &str| PackagingEntry {
+            name: name.into(),
+            material_id: material.into(),
+            length: DEFAULT_PACKAGING.0,
+            width: DEFAULT_PACKAGING.1,
+            inventory: UNLIMITED_INVENTORY,
+        };
+        assert_eq!(new.packagings, [entry("Packaging.2", "n")]);
+        assert!(
+            a.studies[managed]
+                .packagings
+                .contains(&entry("Packaging.2", "n"))
+        );
+        // a study that does not manage its nests is left as it is
+        assert_eq!(a.studies[fixed], fixed_before);
+        // the last shape leaving a nest removes it; the nest it joins is out of date
+        a.studies[managed].nests[1].out_of_date = false;
+        moved(&mut a, "b", "m", "n");
+        assert_eq!(
+            materials(&a),
+            [("Nest.3".to_string(), "n".to_string(), true)]
+        );
+        // a material with no active packaging gets a new default one
+        let count = a.packagings.len();
+        moved(&mut a, "b", "n", "o");
+        assert_eq!(a.packagings.len(), count + 1);
+        let made = a.packagings.last().unwrap();
+        assert!(made.is_active && made.material_id == "o" && made.name == "Packaging.4");
+        assert_eq!(
+            a.studies[managed].nests[1].packagings,
+            [entry("Packaging.4", "o")]
+        );
+        assert_eq!(a.studies[managed].nests[1].label, "Nest.4");
+        // a shape whose old material has no nest is not followed
+        for nest in &mut a.studies[managed].nests {
+            nest.out_of_date = false;
+        }
+        let before = a.studies[managed].clone();
+        a.sources
+            .iter_mut()
+            .find(|s| s.url == "a")
+            .unwrap()
+            .material_id = "o".into();
+        a.move_to_material_nests(&[("a".into(), "m".into(), "o".into())]);
+        assert_eq!(a.studies[managed], before);
+        // a material's nest made again lists its packaging in the study once
+        a.sources
+            .iter_mut()
+            .find(|s| s.url == "a")
+            .unwrap()
+            .material_id = "n".into();
+        moved(&mut a, "a", "n", "o");
+        assert_eq!(
+            materials(&a),
+            [("Nest.4".to_string(), "o".to_string(), true)]
+        );
+        moved(&mut a, "a", "o", "n");
+        assert_eq!(a.studies[managed].nests[1].label, "Nest.5");
+        let listed = a.studies[managed]
+            .packagings
+            .iter()
+            .filter(|p| p.name == "Packaging.2")
+            .count();
+        assert_eq!(listed, 1);
     }
 
     #[test]
