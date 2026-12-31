@@ -431,6 +431,7 @@ mod tests {
             outline: vec![(0., 0.), (1200., 0.), (1200., 400.), (0., 400.)],
             segments: Vec::new(),
             quantity: 2,
+            grain: 0.0,
         });
         a.create_study_with(true, |s| {
             s.props.insert("jobQuantity".into(), 1.);
