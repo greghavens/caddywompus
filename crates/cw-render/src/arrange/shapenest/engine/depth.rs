@@ -375,4 +375,82 @@ impl Engine {
         }
         self.release(mark);
     }
+
+    /// Settles which shapes of group `*g` of store `*b` lie inside which: a shape lying
+    /// inside another of the same depth (`i16` at `depth`, by shape page slot) takes the
+    /// place of that other in the group (from 1) as its depth. The outlines are `xs`,
+    /// `ys`, `kinds` from `starts` (`i16`, by slot, the next slot's start ending them),
+    /// with areas `area` (`f32`), boxes `boxes` (four `f32`) and first points `fx`, `fy`
+    /// (`f32`) by slot; `list` is scratch for [`Self::holds`].
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn contain_depths(
+        &mut self,
+        xs: Ptr,
+        ys: Ptr,
+        kinds: Ptr,
+        area: Ptr,
+        boxes: Ptr,
+        depth: Ptr,
+        starts: Ptr,
+        fx: Ptr,
+        fy: Ptr,
+        list: Ptr,
+        g: Ptr,
+        b: Ptr,
+    ) {
+        let bv = self.i(b);
+        let gv = self.i(g);
+        let first = self.i(group_first(bv, gv));
+        let last = self.i(group_last(bv, gv));
+        let mark = self.mark();
+        let s = self.alloc(4);
+        let t = self.alloc(4);
+        let slot = self.alloc(4);
+        let n = self.alloc(4);
+        let a = self.alloc(4);
+        let bx = self.alloc(16);
+        for sv in first..=last {
+            self.set_i(s, sv);
+            self.shape_slot(s, slot, b);
+            let at = self.i(slot) as Ptr - 1;
+            let v = self.i(area + 4 * at);
+            self.set_i(a, v);
+            for k in 0..4 {
+                let v = self.i(boxes + 16 * at + 4 * k);
+                self.set_i(bx + 4 * k, v);
+            }
+            let st = self.h(starts + 2 * at);
+            self.set_i(n, i32::from(self.h(starts + 2 * (at + 1))) - i32::from(st));
+            let d = self.h(depth + 2 * at);
+            let from = Ptr::from(st) - 1;
+            for tv in first..=last {
+                self.set_i(t, tv);
+                self.shape_slot(t, slot, b);
+                if tv == sv {
+                    continue;
+                }
+                let other = self.i(slot) as Ptr - 1;
+                if self.h(depth + 2 * other) != d {
+                    continue;
+                }
+                if self.holds(
+                    xs + 4 * from,
+                    ys + 4 * from,
+                    kinds + 2 * from,
+                    n,
+                    a,
+                    bx,
+                    fx + 4 * other,
+                    fy + 4 * other,
+                    area + 4 * other,
+                    boxes + 16 * other,
+                    list,
+                ) {
+                    self.set_h(depth + 2 * other, (sv + 1 - first) as i16);
+                    self.set_i(REGION_HEAD + 0x3cc + 4 * self.i(b) as Ptr, 1);
+                }
+            }
+        }
+        self.release(mark);
+    }
 }
