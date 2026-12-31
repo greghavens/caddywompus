@@ -386,7 +386,7 @@ pub fn effective_thickness(design: &Design, component: ComponentKey, z_up: bool)
     let a = authoring(design, component);
     let mut thickness = f64::NAN;
     if a.thickness_type() == ThicknessType::Authored {
-        thickness = a.thickness().value * 10.0;
+        thickness = evaluated(design, &a.thickness(), "cm") * 10.0;
     }
     if thickness.is_nan()
         && let Some(extent) = automatic_thickness(design, component, z_up)
@@ -394,6 +394,15 @@ pub fn effective_thickness(design: &Design, component: ComponentKey, z_up: bool)
         thickness = extent * 10.0;
     }
     if thickness.is_nan() { 25.4 } else { thickness }
+}
+
+/// An authored value as nesting reads it: its expression evaluated against the design in
+/// `units`, or the stored value when there is no expression or it does not evaluate.
+fn evaluated(design: &Design, value: &super::authoring::AuthoredValue, units: &str) -> f64 {
+    match value.expression.as_deref().filter(|e| !e.is_empty()) {
+        Some(e) => design.evaluate_expression(e, units).unwrap_or(value.value),
+        None => value.value,
+    }
 }
 
 /// The extent (cm) of the component's nesting body along its nesting face's normal, for a
@@ -929,6 +938,23 @@ mod tests {
         });
         assert!((effective_thickness(&d, c, false) - 5.0).abs() < 1e-9);
         author(&mut d, c, |a| a.set_component_type(NestComponentType::Body));
+        assert!((effective_thickness(&d, c, false) - 3.0).abs() < 1e-9);
+        // an authored expression is evaluated against the design as it is now
+        let t = d
+            .add_user_parameter("t", &cw_design::ValueInput::Real(0.4), "cm", "")
+            .unwrap();
+        let expression = |e: &str| crate::nesting::authoring::AuthoredValue {
+            value: 0.3,
+            expression: Some(e.into()),
+        };
+        author(&mut d, c, |a| a.set_thickness(&expression("t")));
+        assert!((effective_thickness(&d, c, false) - 4.0).abs() < 1e-9);
+        d.set_parameter_expression(t, "6 mm").unwrap();
+        assert!((effective_thickness(&d, c, false) - 6.0).abs() < 1e-9);
+        // one that does not evaluate, or is empty, leaves the stored value
+        author(&mut d, c, |a| a.set_thickness(&expression("nosuch * 2")));
+        assert!((effective_thickness(&d, c, false) - 3.0).abs() < 1e-9);
+        author(&mut d, c, |a| a.set_thickness(&expression("")));
         assert!((effective_thickness(&d, c, false) - 3.0).abs() < 1e-9);
         // a body component that is ignored is not measured
         let (_, left) = component(&mut d, root);
