@@ -1,86 +1,670 @@
-//! Nest studies of the design's flat parts: create a study of every nestable component
-//! and generate its nests.
+//! Nest studies of the design's flat parts: the Create Nest Study dialog, which edits a new
+//! study of every nestable component and generates its nests on OK when asked, and Generate,
+//! which calculates the chosen studies and nests.
 use super::*;
 use cw_cam::nesting::design_source;
+use cw_cam::nesting::model::{NestingAsset, PackagingEntry, StudyRecord, UNLIMITED_INVENTORY};
 
 /// Create Nest Study.
 pub(super) const CREATE: &str = "MSFNestPrepareNestCmd";
 /// Generate the nests of a study.
 pub(super) const GENERATE: &str = "MSF.MAGNestCalculateCmd.Generate";
 
-pub(super) enum Action {
-    /// A new study of every nestable component, its nests generated on OK when asked.
-    Create { generate: bool },
-    /// Generate the chosen study.
-    Generate { study: usize },
+/// The corner positions a study can push its parts to, by engine value, in menu order.
+const CORNERS: [(f64, &str); 4] = [
+    (1., "Upper right"),
+    (2., "Upper left"),
+    (3., "Lower left"),
+    (4., "Lower right"),
+];
+/// The remnant optimizations, by engine value, in menu order.
+const REMNANTS: [(f64, &str); 3] = [
+    (1., "Minimize length"),
+    (2., "Minimize width"),
+    (3., "Minimize length x width"),
+];
+/// The packaging usage methods, by engine value, in menu order.
+const USAGE: [(f64, &str); 3] = [(0., "As Listed"), (1., "Best Mix"), (2., "Best Size")];
+
+/// A tab of the Create Nest Study dialog.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Tab {
+    Study,
+    Shape,
+    Packaging,
+    GlobalParameters,
+    Output,
 }
 
-impl Action {
-    pub fn start(id: &str, cam: &CamDocument) -> Option<Result<Self, String>> {
-        Some(match id {
-            CREATE => Ok(Self::Create { generate: true }),
-            GENERATE => match cam.nesting.studies.len() {
-                0 => Err("create a nest study first".into()),
-                n => Ok(Self::Generate { study: n - 1 }),
-            },
-            _ => return None,
+/// The Create Nest Study dialog: the new study as it will be made, on a copy of the asset
+/// the design's sources were brought into.
+pub(super) struct StudyDialog {
+    /// The asset with the new study made, as the dialog shows it.
+    draft: NestingAsset,
+    /// The new study, as edited.
+    pub(super) study: StudyRecord,
+    pub(super) tab: Tab,
+    /// Generate the nests on OK.
+    pub(super) calculate: bool,
+    /// Bind all shapes to sources.
+    pub(super) bind: bool,
+    /// The selected row of the packagings in the study.
+    used_row: Option<usize>,
+}
+
+/// A study or nest to generate.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Target {
+    Study(usize),
+    Nest(usize, usize),
+}
+
+pub(super) enum Action {
+    /// A new study of every nestable component.
+    Create(Box<StudyDialog>),
+    /// Generate the chosen studies and nests.
+    Generate { targets: Vec<Target> },
+}
+
+fn choice(ui: &mut egui::Ui, label: &str, value: &mut f64, items: &[(f64, &str)]) {
+    // A value no item has shows the first item and is kept until one is chosen.
+    let shown = items
+        .iter()
+        .find(|(v, _)| v == value)
+        .unwrap_or(&items[0])
+        .1;
+    ui.label(label);
+    egui::ComboBox::from_id_salt(label)
+        .selected_text(shown)
+        .show_ui(ui, |ui| {
+            for &(v, text) in items {
+                ui.selectable_value(value, v, text);
+            }
+        });
+    ui.end_row();
+}
+
+fn prop<'a>(study: &'a mut StudyRecord, name: &str) -> &'a mut f64 {
+    study.props.entry(name.into()).or_default()
+}
+
+fn flag(ui: &mut egui::Ui, study: &mut StudyRecord, label: &str, name: &str) {
+    let value = prop(study, name);
+    let mut on = *value == 1.;
+    ui.label(label);
+    if ui.checkbox(&mut on, "").changed() {
+        *value = if on { 1. } else { 0. };
+    }
+    ui.end_row();
+}
+
+/// A length (mm) as the dialog's tables show it: six significant digits, the whole part
+/// grouped by thousands (`1,000mm`).
+fn mm(v: f64) -> String {
+    let text = cw_cam::sim::format::format_g(v, 6);
+    let (sign, digits) = text
+        .strip_prefix('-')
+        .map_or(("", text.as_str()), |d| ("-", d));
+    let (whole, fraction) = digits.split_at(digits.find('.').unwrap_or(digits.len()));
+    if !whole.bytes().all(|b| b.is_ascii_digit()) {
+        return format!("{text}mm");
+    }
+    let mut grouped = String::new();
+    for (i, c) in whole.chars().enumerate() {
+        if i > 0 && (whole.len() - i) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(c);
+    }
+    format!("{sign}{grouped}{fraction}mm")
+}
+
+/// The name of the component a source path ends in (`A:1+Plate:2` → `Plate`).
+fn shape_name(path: &str) -> &str {
+    let last = path.rsplit('+').next().unwrap_or(path);
+    last.rsplit_once(':').map_or(last, |(name, _)| name)
+}
+
+/// The width and height (mm) of a closed outline's bounding box.
+fn extent(outline: &[(f64, f64)]) -> (f64, f64) {
+    if outline.is_empty() {
+        return (0., 0.);
+    }
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for &(x, y) in outline {
+        x0 = x0.min(x);
+        y0 = y0.min(y);
+        x1 = x1.max(x);
+        y1 = y1.max(y);
+    }
+    (x1 - x0, y1 - y0)
+}
+
+impl StudyDialog {
+    fn start(doc: &mut OpenDocument) -> Result<Self, String> {
+        let z_up = doc.scene.up == cw_math::Vector3::Z;
+        let (sources, materials) = design_source::nest_sources(doc.design(), z_up);
+        let (cam, _) = doc.manufacturing().map_err(|e| e.message().to_owned())?;
+        let mut draft = cam.nesting.clone();
+        design_source::apply(&mut draft, sources, materials);
+        let index = draft
+            .create_study_with(true, |_| {})
+            .ok_or("nesting cannot be prepared")?;
+        let study = draft.studies[index].clone();
+        Ok(Self {
+            draft,
+            study,
+            tab: Tab::Study,
+            calculate: true,
+            bind: true,
+            used_row: None,
         })
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, cam: &CamDocument) {
-        match self {
-            Self::Create { generate } => {
-                ui.checkbox(generate, "Generate nests");
+    /// Why OK cannot be pressed (`None`: it can).
+    pub(super) fn invalid(&self) -> Option<&'static str> {
+        let jobs = self.study.props.get("jobQuantity").copied().unwrap_or(0.);
+        if self.study.single_job_quantity && jobs < 1. {
+            return Some("the job quantity must be at least 1");
+        }
+        if !self.study.single_job_quantity
+            && self.study.components.iter().any(|c| c.job_quantity < 1)
+        {
+            return Some("every job quantity must be at least 1");
+        }
+        None
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            for (tab, text) in [
+                (Tab::Study, "Study"),
+                (Tab::Shape, "Shape"),
+                (Tab::Packaging, "Packaging"),
+                (Tab::GlobalParameters, "Global Parameters"),
+                (Tab::Output, "Output"),
+            ] {
+                ui.selectable_value(&mut self.tab, tab, text);
             }
-            Self::Generate { study } => {
-                let name = cam
-                    .nesting
-                    .studies
-                    .get(*study)
-                    .map_or("", |s| s.label.as_str());
-                egui::ComboBox::from_label("Nest study")
-                    .selected_text(name)
-                    .show_ui(ui, |ui| {
-                        for (i, s) in cam.nesting.studies.iter().enumerate() {
-                            ui.selectable_value(study, i, &s.label);
-                        }
+        });
+        ui.separator();
+        match self.tab {
+            Tab::Study => self.show_study(ui),
+            Tab::Shape => self.show_shapes(ui),
+            Tab::Packaging => self.show_packaging(ui),
+            Tab::GlobalParameters => self.show_parameters(ui),
+            Tab::Output => {
+                egui::Grid::new("nest output")
+                    .num_columns(2)
+                    .show(ui, |ui| {
+                        let s = &mut self.study;
+                        flag(ui, s, "Create manufacturing model", "isAutoCreateModel");
+                        flag(ui, s, "Include stock", "isIncludeStock");
                     });
             }
         }
     }
 
-    /// Runs the action on the document; the status line it reports.
-    pub fn run(&self, doc: &mut OpenDocument) -> Result<String, String> {
+    fn show_study(&mut self, ui: &mut egui::Ui) {
+        let draft = &self.draft;
+        let s = &mut self.study;
+        egui::Grid::new("nest study").num_columns(2).show(ui, |ui| {
+            ui.label("Comments");
+            ui.text_edit_singleline(&mut s.comment);
+            ui.end_row();
+            ui.label("Job Quantity");
+            egui::ComboBox::from_id_salt("Job Quantity")
+                .selected_text(if s.single_job_quantity {
+                    "Single value"
+                } else {
+                    "Multi-value"
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut s.single_job_quantity, true, "Single value")
+                        .on_hover_text("Creates a number of complete assemblies.");
+                    ui.selectable_value(&mut s.single_job_quantity, false, "Multi-value")
+                        .on_hover_text(
+                            "Creates specific numbers of each individual source within the nest.",
+                        );
+                });
+            ui.end_row();
+            if s.single_job_quantity {
+                ui.label("");
+                let jobs = prop(s, "jobQuantity");
+                let field = ui.add(egui::DragValue::new(jobs).speed(1).range(0..=i32::MAX));
+                if *jobs < 1. {
+                    field.highlight();
+                }
+                ui.end_row();
+            }
+        });
+        if !s.single_job_quantity {
+            egui::Grid::new("nest job quantities")
+                .num_columns(2)
+                .striped(true)
+                .show(ui, |ui| {
+                    ui.strong("Source");
+                    ui.strong("Job QTY");
+                    ui.end_row();
+                    for c in &mut s.components {
+                        let name = draft.source(&c.url).map_or("", |x| x.label.as_str());
+                        ui.label(name);
+                        ui.add(egui::DragValue::new(&mut c.job_quantity).range(1..=i32::MAX));
+                        ui.end_row();
+                    }
+                });
+        }
+        egui::Grid::new("nest study options")
+            .num_columns(2)
+            .show(ui, |ui| {
+                ui.label("Stack size");
+                ui.add(egui::DragValue::new(prop(s, "stackSize")).range(1..=i32::MAX));
+                ui.end_row();
+                ui.label("Automatically calculate nest");
+                ui.checkbox(&mut self.calculate, "").on_hover_text(
+                    "Generates the nests as soon as you click OK. Otherwise, the nests\n\
+                     will be added to the browser, and each can be generated later\n\
+                     when you choose to.",
+                );
+                ui.end_row();
+                flag(ui, s, "Automatic manage nest", "isAutoManageNests");
+            });
+    }
+
+    fn show_shapes(&mut self, ui: &mut egui::Ui) {
+        let draft = &self.draft;
+        let s = &mut self.study;
+        ui.checkbox(&mut self.bind, "Bind all shapes to sources");
+        egui::ScrollArea::horizontal().show(ui, |ui| {
+            egui::Grid::new("nest shapes")
+                .num_columns(7)
+                .striped(true)
+                .show(ui, |ui| {
+                    for head in [
+                        "",
+                        "Source",
+                        "Shape",
+                        "Material",
+                        "Thickness",
+                        "Max X",
+                        "Max Y",
+                    ] {
+                        ui.strong(head);
+                    }
+                    ui.end_row();
+                    for c in &s.components {
+                        let Some(src) = draft.source(&c.url) else {
+                            continue;
+                        };
+                        let mut on = !s.ignored_shapes.contains(&c.url);
+                        if ui.checkbox(&mut on, "").changed() {
+                            if on {
+                                s.ignored_shapes.retain(|u| *u != c.url);
+                            } else {
+                                s.ignored_shapes.push(c.url.clone());
+                            }
+                        }
+                        let shape = src.occurrence.as_deref().map_or("", shape_name);
+                        ui.label(format!("{} ({shape})", src.label));
+                        ui.label(shape);
+                        let material = draft.material(&src.material_id);
+                        ui.label(material.map_or("", |m| m.material_type.as_str()));
+                        ui.label(material.map_or(String::new(), |m| mm(m.thickness)));
+                        let (w, h) = extent(&src.outline);
+                        ui.label(mm(w));
+                        ui.label(mm(h));
+                        ui.end_row();
+                    }
+                });
+        });
+        let selected = s
+            .components
+            .iter()
+            .filter(|c| !s.ignored_shapes.contains(&c.url))
+            .count();
+        let mut all = selected == s.components.len();
+        if ui
+            .checkbox(&mut all, format!("{selected} shapes selected"))
+            .changed()
+        {
+            s.ignored_shapes = if all {
+                Vec::new()
+            } else {
+                s.components.iter().map(|c| c.url.clone()).collect()
+            };
+        }
+        ui.label(format!("{} parts to be nested", draft.parts_to_nest(s)));
+    }
+
+    fn show_packaging(&mut self, ui: &mut egui::Ui) {
+        let draft = &self.draft;
+        let s = &mut self.study;
+        ui.label("In this study");
+        let mut remove = None;
+        egui::Grid::new("nest used packaging")
+            .num_columns(6)
+            .striped(true)
+            .show(ui, |ui| {
+                for head in [
+                    "Packaging",
+                    "Material ID",
+                    "Length",
+                    "Width",
+                    "Inventory QTY",
+                    "",
+                ] {
+                    ui.strong(head);
+                }
+                ui.end_row();
+                for (i, p) in s.packagings.iter().enumerate() {
+                    if ui
+                        .selectable_label(self.used_row == Some(i), &p.name)
+                        .clicked()
+                    {
+                        self.used_row = Some(i);
+                    }
+                    ui.label(&p.material_id);
+                    ui.label(mm(p.length));
+                    ui.label(mm(p.width));
+                    ui.label(if p.inventory == UNLIMITED_INVENTORY {
+                        "∞".to_string()
+                    } else {
+                        p.inventory.to_string()
+                    });
+                    if ui.small_button("✕").clicked() {
+                        remove = Some(i);
+                    }
+                    ui.end_row();
+                }
+            });
+        if let Some(i) = remove {
+            let p = s.packagings.remove(i);
+            s.ignored_packagings.push((p.name, p.material_id));
+            self.used_row = None;
+        }
+        ui.horizontal(|ui| {
+            let row = self.used_row.filter(|&i| i < s.packagings.len());
+            if ui
+                .add_enabled(row.is_some_and(|i| i > 0), egui::Button::new("⏶"))
+                .clicked()
+                && let Some(i) = row
+            {
+                s.packagings.swap(i, i - 1);
+                self.used_row = Some(i - 1);
+            }
+            if ui
+                .add_enabled(
+                    row.is_some_and(|i| i + 1 < s.packagings.len()),
+                    egui::Button::new("⏷"),
+                )
+                .clicked()
+                && let Some(i) = row
+            {
+                s.packagings.swap(i, i + 1);
+                self.used_row = Some(i + 1);
+            }
+        });
+        ui.label("Available");
+        let materials: Vec<&str> = s
+            .components
+            .iter()
+            .filter_map(|c| draft.source(&c.url))
+            .map(|x| x.material_id.as_str())
+            .collect();
+        for p in draft
+            .packagings
+            .iter()
+            .filter(|p| p.is_active && materials.contains(&p.material_id.as_str()))
+        {
+            let text = format!("{} ({})", p.name, p.material_id);
+            if ui.selectable_label(false, text).double_clicked() {
+                add_packaging(s, p);
+            }
+        }
+        egui::Grid::new("nest usage").num_columns(2).show(ui, |ui| {
+            choice(
+                ui,
+                "Packaging usage method",
+                prop(s, "packagingUsageRule"),
+                &USAGE,
+            );
+        });
+    }
+
+    fn show_parameters(&mut self, ui: &mut egui::Ui) {
+        let s = &mut self.study;
+        egui::Grid::new("nest parameters")
+            .num_columns(2)
+            .show(ui, |ui| {
+                choice(ui, "Corner position", prop(s, "cornerPosition"), &CORNERS);
+                ui.label("Minimum compute time");
+                ui.add(egui::DragValue::new(prop(s, "minRunTime")).suffix(" s"));
+                ui.end_row();
+                ui.label("Maximum compute time");
+                ui.add(egui::DragValue::new(prop(s, "maxRunTime")).suffix(" s"));
+                ui.end_row();
+                ui.label("Desired yield (%)");
+                let fraction = prop(s, "desiredYield");
+                let mut percent = *fraction * 100.;
+                if ui
+                    .add(egui::DragValue::new(&mut percent).fixed_decimals(2))
+                    .changed()
+                {
+                    *fraction = percent / 100.;
+                }
+                ui.end_row();
+                choice(
+                    ui,
+                    "Remnant optimization",
+                    prop(s, "requestedMinimization"),
+                    &REMNANTS,
+                );
+            });
+    }
+
+    /// Makes the study on the document; the status line it reports.
+    fn run(&self, doc: &mut OpenDocument) -> Result<String, String> {
+        if let Some(reason) = self.invalid() {
+            return Err(reason.into());
+        }
         let z_up = doc.scene.up == cw_math::Vector3::Z;
         let (sources, materials) = design_source::nest_sources(doc.design(), z_up);
         let (cam, _) = doc.manufacturing().map_err(|e| e.message().to_owned())?;
         let nesting = &mut cam.nesting;
-        let study = match self {
-            Self::Create { generate } => {
-                design_source::apply(nesting, sources, materials);
-                let study = nesting.create_study().ok_or("nesting cannot be prepared")?;
-                if !generate {
-                    return Ok(format!(
-                        "{} · components: {}",
-                        nesting.studies[study].label,
-                        nesting.studies[study].components.len()
-                    ));
-                }
-                study
-            }
-            Self::Generate { study } => {
-                if *study >= nesting.studies.len() {
-                    return Err("select a nest study".into());
-                }
-                design_source::apply(nesting, sources, materials);
-                *study
-            }
-        };
+        design_source::apply(nesting, sources, materials);
+        let study = nesting
+            .create_study_with(true, |s| {
+                let label = std::mem::take(&mut s.label);
+                let nests = std::mem::take(&mut s.nests);
+                *s = self.study.clone();
+                s.label = label;
+                s.nests = nests;
+            })
+            .ok_or("nesting cannot be prepared")?;
+        let s = &nesting.studies[study];
+        if !self.calculate {
+            return Ok(format!("{} · nests: {}", s.label, s.nests.len()));
+        }
         let future = nesting.generate_study(study);
         if !future.error.is_empty() {
             return Err(future.error);
         }
         let s = &nesting.studies[study];
         Ok(format!("{} · sheets: {}", s.label, s.sheet_count()))
+    }
+}
+
+/// Puts an available packaging in the study (at the end), unless it is there already.
+fn add_packaging(study: &mut StudyRecord, p: &cw_cam::nesting::model::DocumentPackaging) {
+    if study
+        .packagings
+        .iter()
+        .any(|u| u.name == p.name && u.material_id == p.material_id)
+    {
+        return;
+    }
+    study
+        .ignored_packagings
+        .retain(|(n, m)| !(*n == p.name && *m == p.material_id));
+    study.packagings.push(PackagingEntry {
+        name: p.name.clone(),
+        material_id: p.material_id.clone(),
+        length: p.length,
+        width: p.width,
+        inventory: UNLIMITED_INVENTORY,
+    });
+}
+
+impl Action {
+    pub fn start(id: &str, doc: &mut OpenDocument) -> Option<Result<Self, String>> {
+        Some(match id {
+            CREATE => StudyDialog::start(doc).map(|d| Self::Create(Box::new(d))),
+            GENERATE => match doc.manufacturing() {
+                Err(e) => Err(e.message().to_owned()),
+                Ok((cam, _)) => match cam.nesting.studies.len() {
+                    0 => Err("create a nest study first".into()),
+                    n => Ok(Self::Generate {
+                        targets: vec![Target::Study(n - 1)],
+                    }),
+                },
+            },
+            _ => return None,
+        })
+    }
+
+    /// Why OK cannot be pressed (`None`: it can).
+    pub fn invalid(&self) -> Option<&'static str> {
+        match self {
+            Self::Create(dialog) => dialog.invalid(),
+            Self::Generate { targets } if targets.is_empty() => {
+                Some("select nest studies or nests")
+            }
+            Self::Generate { .. } => None,
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui, cam: &CamDocument) {
+        match self {
+            Self::Create(dialog) => dialog.show(ui),
+            Self::Generate { targets } => {
+                ui.label("Nest studies and nests");
+                for (i, s) in cam.nesting.studies.iter().enumerate() {
+                    toggle(ui, targets, Target::Study(i), &s.label);
+                    ui.indent(i, |ui| {
+                        for (j, n) in s.nests.iter().enumerate() {
+                            toggle(ui, targets, Target::Nest(i, j), &n.label);
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    /// Runs the action on the document; the status line it reports.
+    pub fn run(&self, doc: &mut OpenDocument) -> Result<String, String> {
+        let targets = match self {
+            Self::Create(dialog) => return dialog.run(doc),
+            Self::Generate { targets } => targets,
+        };
+        if targets.is_empty() {
+            return Err("select nest studies or nests".into());
+        }
+        let z_up = doc.scene.up == cw_math::Vector3::Z;
+        let (sources, materials) = design_source::nest_sources(doc.design(), z_up);
+        let (cam, _) = doc.manufacturing().map_err(|e| e.message().to_owned())?;
+        let nesting = &mut cam.nesting;
+        let missing = |t: &Target| match *t {
+            Target::Study(i) => i >= nesting.studies.len(),
+            Target::Nest(i, j) => nesting.studies.get(i).is_none_or(|s| j >= s.nests.len()),
+        };
+        if targets.iter().any(missing) {
+            return Err("select a nest study".into());
+        }
+        design_source::apply(nesting, sources, materials);
+        let mut done = Vec::new();
+        for &target in targets {
+            let future = match target {
+                // a nest of a study generated whole is generated with it
+                Target::Nest(i, _) if targets.contains(&Target::Study(i)) => continue,
+                Target::Study(i) => nesting.generate_study(i),
+                Target::Nest(i, j) => nesting.generate_nest(i, j),
+            };
+            if !future.error.is_empty() {
+                return Err(future.error);
+            }
+            let s = &nesting.studies[future.study];
+            done.push(match target {
+                Target::Study(_) => format!("{} · sheets: {}", s.label, s.sheet_count()),
+                Target::Nest(_, j) => {
+                    let n = &s.nests[j];
+                    format!("{} · sheets: {}", n.label, n.sheets.len())
+                }
+            });
+        }
+        Ok(done.join(" · "))
+    }
+}
+
+fn toggle(ui: &mut egui::Ui, targets: &mut Vec<Target>, target: Target, label: &str) {
+    let mut on = targets.contains(&target);
+    if ui.checkbox(&mut on, label).changed() {
+        targets.retain(|t| *t != target);
+        if on {
+            targets.push(target);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shape_is_named_by_its_component_and_measured_by_its_outline() {
+        assert_eq!(shape_name("A:1+Plate:2"), "Plate");
+        assert_eq!(shape_name("Plate:1"), "Plate");
+        assert_eq!(shape_name("Plate"), "Plate");
+        assert_eq!(
+            extent(&[(1., 2.), (41., 2.), (41., 32.), (1., 32.)]),
+            (40., 30.)
+        );
+        assert_eq!(extent(&[]), (0., 0.));
+        assert_eq!(mm(2.0), "2mm");
+        assert_eq!(mm(500.0), "500mm");
+        assert_eq!(mm(1000.0), "1,000mm");
+        assert_eq!(mm(1234.5), "1,234.5mm");
+        assert_eq!(mm(123456.0), "123,456mm");
+        assert_eq!(mm(-2540.25), "-2,540.25mm");
+        assert_eq!(mm(1e7), "1e+07mm");
+    }
+
+    #[test]
+    fn an_available_packaging_is_put_in_the_study_once() {
+        let mut study = StudyRecord {
+            label: "S".into(),
+            props: Default::default(),
+            comment: String::new(),
+            single_job_quantity: true,
+            components: vec![],
+            packagings: vec![],
+            nests: vec![],
+            compute_status: 0,
+            ignored_shapes: vec![],
+            ignored_packagings: vec![("P".into(), "m".into())],
+        };
+        let p = cw_cam::nesting::model::DocumentPackaging {
+            name: "P".into(),
+            material_id: "m".into(),
+            length: 10.,
+            width: 5.,
+            is_active: true,
+            cost: 1.,
+            remnant_value: 0.,
+        };
+        add_packaging(&mut study, &p);
+        add_packaging(&mut study, &p);
+        assert_eq!(study.packagings.len(), 1);
+        assert_eq!(study.packagings[0].inventory, UNLIMITED_INVENTORY);
+        assert!(study.ignored_packagings.is_empty());
     }
 }
