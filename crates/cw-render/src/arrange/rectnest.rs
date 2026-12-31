@@ -183,9 +183,15 @@ struct Nester {
     trace: Option<Vec<String>>,
 }
 
-/// A quantity as the nester counts it, in 16 bits: of more than 32767 only the low bits
-/// remain. One below 1, before or after, is none.
-const fn counted(quantity: i32) -> i32 {
+/// The sheets as the nester counts them, in 16 bits: of more than 32767 only the low bits
+/// remain, and less than one is none.
+const fn sheets_counted(quantity: i32) -> i32 {
+    quantity as i16 as i32
+}
+
+/// A part's copies as the nester counts them: in 16 bits too, none when fewer than one is
+/// asked for.
+const fn copies_counted(quantity: i32) -> i32 {
     if quantity < 1 {
         0
     } else {
@@ -210,8 +216,8 @@ pub fn nest_sheets_traced(
 ) -> Vec<RectLayout> {
     let mut out = Vec::new();
     let mut lines = Vec::new();
-    let mut sheets_left = counted(sheet.quantity);
-    let mut left: Vec<i32> = parts.iter().map(|p| counted(p.quantity)).collect();
+    let mut sheets_left = sheets_counted(sheet.quantity);
+    let mut left: Vec<i32> = parts.iter().map(|p| copies_counted(p.quantity)).collect();
     while sheets_left > 0 {
         // Every sheet starts afresh with only the parts that still have copies.
         let live: Vec<usize> = (0..parts.len()).filter(|&k| left[k] > 0).collect();
@@ -2050,6 +2056,7 @@ mod tests {
         assert_eq!(sheets(2, 1000), 2);
         assert_eq!(sheets(2, 65_537), 1);
         assert_eq!(sheets(2, 40_000), 0);
+        assert_eq!(sheets(2, -65_535), 1);
         assert_eq!(sheets(65_538, 100), 2);
         assert_eq!(sheets(-65_535, 100), 0);
     }
