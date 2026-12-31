@@ -192,18 +192,19 @@ mod tests {
             segments: Vec::new(),
             quantity: 2,
         });
-        doc.nesting
-            .settings
-            .insert("MAGNestStudy.minRunTime".into(), 90.);
         doc.nesting.create_study().unwrap();
+        doc.nesting.create_study().unwrap();
+        doc.nesting.studies.pop();
         let bytes = doc.to_native()?;
-        let reopened = CamDocument::from_native(&bytes)?;
+        let mut reopened = CamDocument::from_native(&bytes)?;
         assert_eq!(reopened.nesting.studies, doc.nesting.studies);
         assert_eq!(reopened.nesting.sources, doc.nesting.sources);
-        // user settings and the undo history are not part of the document
-        assert!(reopened.nesting.settings.is_empty());
+        // the undo history is not part of the document
         assert!(reopened.nesting.transactions.is_empty());
         assert_eq!(reopened.nesting.undo_depth(), 0);
+        // the label counters are: a number given before saving is not given again
+        reopened.nesting.create_study().unwrap();
+        assert_eq!(reopened.nesting.studies[1].label, "Nesting Study.3");
         // data written before nesting was stored
         let mut value: ciborium::Value =
             ciborium::from_reader(bytes.strip_prefix(FORMAT).unwrap()).unwrap();
