@@ -424,7 +424,6 @@ fn drill_table(board: &Element) -> Element {
     let mut extra = BTreeSet::new();
     for e in board.descendants() {
         if let Some(d) = e.attr("drill").and_then(mm_text_to_units)
-            && d > 0
             && !defaults.contains(&d)
         {
             extra.insert(d);
@@ -787,7 +786,7 @@ mod tests {
     #[test]
     fn board_manager_defers_validation_and_exports_a_copy() {
         let file = drawing(
-            r#"<board><designrules><param name="mlViaStopLimit" value="5mil"/><param name="maxErrors" value="30"/></designrules><signals><signal name="X"><via drill="0.81"/><via drill="0.127"/></signal></signals></board>"#,
+            r#"<board><designrules><param name="mlViaStopLimit" value="5mil"/><param name="maxErrors" value="30"/></designrules><signals><signal name="X"><via drill="0.81"/><via drill="0.127"/><via drill="-1"/></signal></signals></board>"#,
         );
         let manager = file.export_manager();
         assert!(manager.create_eagle_sch_export_options("x").is_none());
@@ -816,6 +815,14 @@ mod tests {
                 .children_named("drill")
                 .any(|n| n.attr("diameter") == Some("259200"))
         );
+        // A via whose drill the reader did not take has drill 0, which is listed too,
+        // before the larger drills.
+        let extra: Vec<_> = settings
+            .children_named("drill")
+            .skip(17)
+            .filter_map(|n| n.attr("diameter"))
+            .collect();
+        assert_eq!(extra, ["0", "40640", "259200"]);
         let vias: Vec<_> = out
             .board()
             .unwrap()
@@ -824,7 +831,7 @@ mod tests {
             .children_named("via")
             .map(|v| v.attr("alwaysstop"))
             .collect();
-        assert_eq!(vias, [Some("yes"), None]);
+        assert_eq!(vias, [Some("yes"), None, None]);
         assert!(!file.to_text("\n").contains("alwaysstop"));
     }
     #[test]
