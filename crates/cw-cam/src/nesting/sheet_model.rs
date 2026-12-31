@@ -163,7 +163,7 @@ fn placement(item: &PlacedItem) -> Matrix4 {
 }
 
 /// A segment's points in order; an arc's are 5 degrees apart and include its extremes.
-fn polyline(segment: &NestSegment) -> Vec<(f64, f64)> {
+pub(super) fn polyline(segment: &NestSegment) -> Vec<(f64, f64)> {
     const STEP: f64 = std::f64::consts::PI / 36.0;
     match segment {
         NestSegment::Line { start, end, .. } => vec![*start, *end],
@@ -458,14 +458,18 @@ impl NestingAsset {
                     lo = (lo.0.min(x), lo.1.min(y));
                     hi = (hi.0.max(x), hi.1.max(y));
                 }
+                let (lower, upper) = (sheet.lower, sheet.upper);
+                // where the nester chose the corner, the parts are nearer to it
+                let corner = self.nest_property(study, nest, "cornerPosition") as i32;
+                let pushed = pushed_to(corner).unwrap_or((
+                    upper.0 - hi.0 < lo.0 - lower.0,
+                    upper.1 - hi.1 < lo.1 - lower.1,
+                ));
                 let segments = remnant_cuts(
                     self.nest_property(study, nest, "requestedMinimization") as i32,
-                    pushed_to(self.nest_property(study, nest, "cornerPosition") as i32),
+                    pushed,
                     [lo, hi],
-                    [
-                        (sheet.lower.0, sheet.lower.1),
-                        (sheet.upper.0, sheet.upper.1),
-                    ],
+                    [(lower.0, lower.1), (upper.0, upper.1)],
                     self.nest_property(study, nest, "frameWidth"),
                 );
                 if !segments.is_empty() {
