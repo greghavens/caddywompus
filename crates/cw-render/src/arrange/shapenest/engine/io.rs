@@ -203,6 +203,8 @@ pub(crate) enum PageStep {
     ClearPlates,
     /// [`Engine::pick_totals_on_page`].
     PickTotals,
+    /// [`Engine::clearance_on_page`].
+    Clearance,
 }
 
 impl Engine {
@@ -273,6 +275,7 @@ impl Engine {
                 PageStep::MostPieces => self.most_pieces_on_page(one, items, rec, first),
                 PageStep::ClearPlates => self.clear_plate_page(one, items),
                 PageStep::PickTotals => self.pick_totals_on_page(one, items, rec, first),
+                PageStep::Clearance => self.clearance_on_page(one, items, rec, first),
             }
             let v = self.i(rec).wrapping_add(st);
             self.set_i(rec, v);
