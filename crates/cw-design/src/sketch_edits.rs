@@ -143,6 +143,8 @@ pub enum SketchCurveInput {
     SharedArc {
         /// Centre, start and end inputs.
         points: [SketchPointInput; 3],
+        /// The counterclockwise turn from the start to the end (radians).
+        sweep: f64,
     },
 }
 
@@ -258,14 +260,21 @@ impl SketchGeometry {
             SketchCurveInput::SharedLine { points } => s
                 .add_line_by_two_points(Some(points[0].resolve(s)?), Some(points[1].resolve(s)?))
                 .map(drop),
-            SketchCurveInput::SharedArc { points } => s
-                .add_arc_by_center_start_end(
+            SketchCurveInput::SharedArc { points, sweep } => {
+                // The turn says which of the two arcs between the ends it is; the shared
+                // points then take the places of the arc's own.
+                let made = s.add_arc_by_center_start_sweep(
                     Some(points[0].resolve(s)?),
                     Some(points[1].resolve(s)?),
-                    Some(points[2].resolve(s)?),
-                    None,
-                )
-                .map(drop),
+                    *sweep,
+                );
+                made.and_then(|arc| {
+                    points.iter().enumerate().try_for_each(|(slot, p)| match p {
+                        SketchPointInput::Existing(id) => s.share_arc_point(arc, slot, *id),
+                        SketchPointInput::Position(_) => Ok(()),
+                    })
+                })
+            }
             SketchCurveInput::SharedCircle { center, radius } => s
                 .add_circle_by_center_radius(
                     Some(SketchPointInput::Existing(*center).resolve(s)?),
