@@ -87,10 +87,16 @@ impl XBody {
         }
         let r = curve.parameter_range();
         let at = |t: f64| curve.evaluate(t, 0).ok().map(|d| d.point);
-        let (a, m, b) = (at(r.start)?, at((r.start + r.end) / 2.0)?, at(r.end)?);
+        let (a, b) = (at(r.start)?, at(r.end)?);
         // Ends closer than the kernel's resolution are one vertex.
         let closed = a.distance_to(b) <= 1e-6;
-        if closed && a.distance_to(m) <= 1e-6 {
+        // A closed curve may pass its start again on the way: its length tells it from a
+        // point.
+        if closed
+            && curve
+                .length_between(r.start, r.end)
+                .is_ok_and(|length| length <= 1e-6)
+        {
             return None;
         }
         Some(Self {
