@@ -317,7 +317,9 @@ pub struct StudySource {
 
 /// The components a new nest study takes: the root alone when it has something to nest;
 /// otherwise every distinct descendant that has, in descendant order, each with the path
-/// to its first occurrence and its number of occurrences.
+/// to its first occurrence and its quantity. Each occurrence of a component counts one; a
+/// component with an authored quantity override counts the override instead, once for each
+/// instance of the component it is placed in.
 #[must_use]
 pub fn study_sources(design: &Design, z_up: bool) -> Vec<StudySource> {
     let root = design.root_component_key();
@@ -335,14 +337,25 @@ pub fn study_sources(design: &Design, z_up: bool) -> Vec<StudySource> {
         path: &mut Vec<String>,
         seen: &mut Vec<(ComponentKey, Vec<String>, i32)>,
     ) {
+        // within one instance of `component`, an overridden child counts its override once
+        let mut overridden: Vec<ComponentKey> = Vec::new();
         for o in design.component_occurrences(component).unwrap_or_default() {
             let Ok(child) = design.occurrence_component(o) else {
                 continue;
             };
             path.push(design.occurrence_name(o).unwrap_or_default());
+            let authored = authoring(design, child);
+            let add = if !authored.is_quantity_override() {
+                1
+            } else if overridden.contains(&child) {
+                0
+            } else {
+                overridden.push(child);
+                authored.override_quantity()
+            };
             match seen.iter_mut().find(|(c, ..)| *c == child) {
-                Some((_, _, count)) => *count += 1,
-                None => seen.push((child, path.clone(), 1)),
+                Some((_, _, count)) => *count += add,
+                None => seen.push((child, path.clone(), add)),
             }
             walk(design, child, path, seen);
             path.pop();
@@ -811,6 +824,18 @@ mod tests {
             study_sources(&d, false),
             [source(part, &["Asm:1", "Part:1"], 4)]
         );
+        // an override counts once for each instance of the assembly it is placed in,
+        // whatever its occurrences there
+        author(&mut d, part, |a| a.set_override_quantity(Some(5)));
+        assert_eq!(
+            study_sources(&d, false),
+            [source(part, &["Asm:1", "Part:1"], 10)]
+        );
+        author(&mut d, part, |a| a.set_override_quantity(None));
+        assert_eq!(
+            study_sources(&d, false),
+            [source(part, &["Asm:1", "Part:1"], 4)]
+        );
 
         // a part placed twice beside an empty component; a sketch-only design gives nothing
         let mut d = Design::new_parametric();
@@ -823,6 +848,9 @@ mod tests {
         let (e, _) = component(&mut d, root);
         named(&mut d, e, "Empty");
         assert_eq!(study_sources(&d, false), [source(part, &["Part:1"], 2)]);
+        // a part placed twice with an override of five: five
+        author(&mut d, part, |a| a.set_override_quantity(Some(5)));
+        assert_eq!(study_sources(&d, false), [source(part, &["Part:1"], 5)]);
         let mut d = Design::new_parametric();
         let root = d.root_component_key();
         let (s, _) = component(&mut d, root);
