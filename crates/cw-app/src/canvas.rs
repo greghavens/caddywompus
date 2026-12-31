@@ -1957,6 +1957,7 @@ impl Shell {
             .into_iter()
             .map(|r| (r.depth, r.node.clone(), r.expanded))
             .collect();
+        let picked_rows = doc.selection.clone();
         let selected: Vec<String> = doc
             .selection
             .iter()
@@ -1967,9 +1968,13 @@ impl Shell {
         let isolated = self.isolated.get(&doc_id).cloned().unwrap_or_default();
         let mut base_ctx = design_context(doc.design(), MenuSource::Browser);
         (base_ctx.anything_isolated, _) = self.isolation_state();
+        let row_picked = |e: &crate::selection::EntityRef, under: Option<&_>| {
+            let mut rows = picked_rows.rows_of(e).peekable();
+            rows.peek().is_none() || rows.any(|r| Some(r) == under)
+        };
         let mut toggle: Option<String> = None;
         let mut bulb: Option<(NodeKind, bool)> = None;
-        let mut pick: Option<Selection> = None;
+        let mut pick: Option<(Selection, Option<cw_design::OccurrencePath>)> = None;
         let mut show: Option<NodeKind> = None;
         let mut acts = Vec::new();
         let mods = ui.input(|i| i.modifiers);
@@ -1991,9 +1996,13 @@ impl Shell {
                 continue;
             }
             let entity = browser_entities.resolve(&node.kind);
+            // A body has a row under every occurrence of its component.
+            let under = matches!(node.kind, NodeKind::Body(_))
+                .then(|| tree.occurrence_above(&node.key))
+                .flatten();
             let is_sel = entity
                 .as_ref()
-                .is_some_and(|e| selected.iter().any(|s| s == e.id()))
+                .is_some_and(|e| selected.iter().any(|s| s == e.id()) && row_picked(e, under))
                 && crate::manufacturing::sheet_models::is_shown(sheet_model.as_deref(), &node.kind);
             let r = ui.interact(
                 row.intersect(body),
@@ -2130,7 +2139,7 @@ impl Shell {
             if (r.clicked() || r.secondary_clicked())
                 && let Some(e) = entity.clone()
             {
-                pick = Some(Selection::new(e, None));
+                pick = Some((Selection::new(e, None), under.cloned()));
             }
             let mut node_ctx = browser_context(&base_ctx, &node.kind, entity.as_ref());
             node_ctx.isolated_picked = isolated.contains(&node.kind);
@@ -2181,7 +2190,12 @@ impl Shell {
         {
             crate::manufacturing::sheet_models::show(d, &kind);
         }
-        if let Some(s) = pick
+        if let Some((s, Some(under))) = &pick {
+            if let Some(d) = self.app.documents.get_mut(doc_id) {
+                let adding = mods.shift || mods.ctrl || mods.command;
+                d.selection.click_row(s.clone(), under.clone(), adding);
+            }
+        } else if let Some((s, _)) = pick
             && let Some(d) = self.app.documents.get_mut(doc_id)
         {
             viewport::click(
