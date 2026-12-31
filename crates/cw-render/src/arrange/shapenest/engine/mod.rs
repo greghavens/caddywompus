@@ -651,6 +651,14 @@ pub fn dev_call(
             };
             e.load_part_group(a(0), a(1), a(2), a(3), a(4), a(5), page, a(15), a(16));
         }
+        "part_name_slot" => {
+            let v = e.part_name_slot(a(0), args[1] as i32);
+            r.int = Some(i64::from(v));
+        }
+        "part_turn_slot" => {
+            let v = e.part_turn_slot(a(0), a(1), a(2), a(3), args[4] as i32);
+            r.int = Some(i64::from(v));
+        }
         "apply_matrix" => e.apply_matrix(a(0), a(1), a(2), a(3)),
         "save_outline" => e.save_outline(a(0), a(1), a(2), a(3)),
         "wrap_angle" => e.wrap_angle(a(0)),
