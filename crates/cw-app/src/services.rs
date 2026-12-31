@@ -698,6 +698,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_text_command_switches_sketches_in_exported_files() {
+        let processor = TextCommandProcessor::new();
+        let setting = Rc::new(Cell::new(false));
+        register_translator_commands(&processor, &setting);
+        // Without a flag the command only answers.
+        for (flags, on) in [("", false), (" /on", true), ("", true), (" /off", false)] {
+            let line = format!("TranslatorOptions.ExportSketches{flags}");
+            let answer = processor.execute(&line, cw_textcmd::Origin::Palette);
+            assert_eq!(setting.get(), on, "{line}: {}", answer.text);
+            assert!(answer.text.ends_with(if on { "on" } else { "off" }));
+        }
+    }
+
+    #[test]
     fn script_studies_and_desktop_share_meshes_and_persisted_cases() {
         use cw_addins::{
             core_api::{application, clear_session},
