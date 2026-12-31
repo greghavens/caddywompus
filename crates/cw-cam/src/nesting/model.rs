@@ -63,7 +63,7 @@ pub struct NestSource {
 }
 
 /// A segment of a shape's profile or of a placed result (points in mm).
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum NestSegment {
     /// A straight line from `start` to `end`.
     #[serde(rename = "line")]
@@ -91,6 +91,22 @@ pub enum NestSegment {
         center: (f64, f64),
         /// Whether the arc turns clockwise from its start.
         clockwise: bool,
+        /// Result layer the segment is cut on (1 when not given).
+        #[serde(default = "first")]
+        layer: i16,
+        /// Pen (0: none, written as pen 1; 1 when not given).
+        #[serde(default = "first")]
+        pen: i16,
+    },
+    /// A sampled curve: straight runs from `start` through `points` to `end`.
+    #[serde(rename = "spline")]
+    Spline {
+        /// Start point.
+        start: (f64, f64),
+        /// End point.
+        end: (f64, f64),
+        /// The points between, in order.
+        points: Vec<(f64, f64)>,
         /// Result layer the segment is cut on (1 when not given).
         #[serde(default = "first")]
         layer: i16,
@@ -139,6 +155,19 @@ impl NestSegment {
                 end: at(end),
                 center: at(center),
                 clockwise: clockwise != mirrored,
+                layer,
+                pen,
+            },
+            Self::Spline {
+                start,
+                end,
+                points,
+                layer,
+                pen,
+            } => Self::Spline {
+                start: at(start),
+                end: at(end),
+                points: points.into_iter().map(at).collect(),
                 layer,
                 pen,
             },
@@ -557,7 +586,7 @@ mod tests {
             pen: 3,
         };
         assert_eq!(
-            arc.placed(10., 20., 0., true),
+            arc.clone().placed(10., 20., 0., true),
             NestSegment::Arc {
                 start: (9., 20.),
                 end: (10., 21.),
@@ -574,6 +603,27 @@ mod tests {
                 end: (10., 21.),
                 center: (10., 20.),
                 clockwise: false,
+                layer: 2,
+                pen: 3,
+            }
+        );
+    }
+
+    #[test]
+    fn a_placed_spline_moves_every_point() {
+        let spline = NestSegment::Spline {
+            start: (1., 0.),
+            end: (0., 1.),
+            points: vec![(1., 1.)],
+            layer: 2,
+            pen: 3,
+        };
+        assert_eq!(
+            spline.placed(10., 20., std::f64::consts::FRAC_PI_2, true),
+            NestSegment::Spline {
+                start: (10., 19.),
+                end: (9., 20.),
+                points: vec![(9., 19.)],
                 layer: 2,
                 pen: 3,
             }
