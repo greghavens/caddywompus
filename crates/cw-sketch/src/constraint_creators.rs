@@ -19,6 +19,7 @@
 //! sketch, earlier accepted edits included, is left as it was.
 
 use crate::constraints::GeometricConstraint;
+use crate::contact::spline_kind;
 use crate::entity::{CurveKind, EntityId, SketchEntity};
 use crate::error::SketchError;
 use crate::sketch::Sketch;
@@ -206,6 +207,119 @@ impl Sketch {
         let line = line.ok_or(SketchError::InvalidArgument("value"))?;
         self.convert(line, Expect::Line, "line")?;
         self.add_solved_constraint(GeometricConstraint::Vertical { line })
+    }
+
+    /// `GeometricConstraints::addHorizontalPoints(pointOne, pointTwo)` — the second point
+    /// moves to the first one's Y.
+    pub fn add_horizontal_points(
+        &mut self,
+        point_one: Option<EntityId>,
+        point_two: Option<EntityId>,
+    ) -> Result<GeometricConstraint, SketchError> {
+        let (first, second) = self.two_points(point_one, point_two)?;
+        self.add_solved_constraint(GeometricConstraint::HorizontalPoints { first, second })
+    }
+
+    /// `GeometricConstraints::addVerticalPoints(pointOne, pointTwo)` — the second point
+    /// moves to the first one's X.
+    pub fn add_vertical_points(
+        &mut self,
+        point_one: Option<EntityId>,
+        point_two: Option<EntityId>,
+    ) -> Result<GeometricConstraint, SketchError> {
+        let (first, second) = self.two_points(point_one, point_two)?;
+        self.add_solved_constraint(GeometricConstraint::VerticalPoints { first, second })
+    }
+
+    fn two_points(
+        &self,
+        one: Option<EntityId>,
+        two: Option<EntityId>,
+    ) -> Result<(EntityId, EntityId), SketchError> {
+        let (a, b) = self.nulls_first(("value", one), ("value", two))?;
+        self.convert(a, Expect::Point, "pointOne")?;
+        self.convert(b, Expect::Point, "pointTwo")?;
+        if a == b {
+            return Err(SketchError::InvalidArgument("value"));
+        }
+        Ok((a, b))
+    }
+
+    /// `GeometricConstraints::addMidPoint(point, midPointCurve)` — the point moves to the
+    /// middle of a line or arc; another curve has no middle here (code 3).
+    pub fn add_mid_point(
+        &mut self,
+        point: Option<EntityId>,
+        curve: Option<EntityId>,
+    ) -> Result<GeometricConstraint, SketchError> {
+        let (a, b) = self.nulls_first(("value", point), ("value", curve))?;
+        self.convert(a, Expect::Point, "point")?;
+        let kind = self.convert(b, Expect::Curve, "midPointCurve")?;
+        if !matches!(kind, Some(CurveKind::Line | CurveKind::Arc)) {
+            return Err(SketchError::InvalidArgument("value"));
+        }
+        self.add_solved_constraint(GeometricConstraint::MidPoint { line: b, point: a })
+    }
+
+    /// `GeometricConstraints::addTangent(curveOne, curveTwo)` — two different curves, not
+    /// both lines.
+    pub fn add_tangent(
+        &mut self,
+        curve_one: Option<EntityId>,
+        curve_two: Option<EntityId>,
+    ) -> Result<GeometricConstraint, SketchError> {
+        let (a, b) = self.nulls_first(("value", curve_one), ("value", curve_two))?;
+        let ka = self.convert(a, Expect::Curve, "curveOne")?;
+        let kb = self.convert(b, Expect::Curve, "curveTwo")?;
+        if a == b || (ka == Some(CurveKind::Line) && kb == Some(CurveKind::Line)) {
+            return Err(SketchError::InvalidArgument("value"));
+        }
+        self.add_solved_constraint(GeometricConstraint::Tangent {
+            first: a,
+            second: b,
+        })
+    }
+
+    /// `GeometricConstraints::addSmooth(curveOne, curveTwo)` — curvature continuity where
+    /// two curves share an end; at least one of them is a spline.
+    pub fn add_smooth(
+        &mut self,
+        curve_one: Option<EntityId>,
+        curve_two: Option<EntityId>,
+    ) -> Result<GeometricConstraint, SketchError> {
+        let (a, b) = self.nulls_first(("value", curve_one), ("value", curve_two))?;
+        let ka = self.convert(a, Expect::Curve, "curveOne")?;
+        let kb = self.convert(b, Expect::Curve, "curveTwo")?;
+        if a == b || ![ka, kb].into_iter().flatten().any(spline_kind) {
+            return Err(SketchError::InvalidArgument("value"));
+        }
+        self.add_solved_constraint(GeometricConstraint::Smooth {
+            first: a,
+            second: b,
+        })
+    }
+
+    /// `GeometricConstraints::addSymmetry(entityOne, entityTwo, symmetryLine)` — two
+    /// different entities of the same kind; the second becomes the first's mirror image.
+    pub fn add_symmetry(
+        &mut self,
+        entity_one: Option<EntityId>,
+        entity_two: Option<EntityId>,
+        symmetry_line: Option<EntityId>,
+    ) -> Result<GeometricConstraint, SketchError> {
+        let (a, b) = self.nulls_first(("value", entity_one), ("value", entity_two))?;
+        let line = symmetry_line.ok_or(SketchError::InvalidArgument("value"))?;
+        let ka = self.convert(a, Expect::Entity, "entityOne")?;
+        let kb = self.convert(b, Expect::Entity, "entityTwo")?;
+        self.convert(line, Expect::Line, "symmetryLine")?;
+        if a == b || ka != kb || a == line || b == line {
+            return Err(SketchError::InvalidArgument("value"));
+        }
+        self.add_solved_constraint(GeometricConstraint::Symmetry {
+            first: a,
+            second: b,
+            line,
+        })
     }
 
     /// The null checks of a two-argument creator, in parameter order (code 3, §11.2).
