@@ -68,6 +68,8 @@ pub(crate) struct Sheet {
     pub(crate) cost: f32,
     /// Strips kept clear at the left, top, right and bottom.
     pub(crate) trims: [f32; 4],
+    /// How its offcut is cut off: 1 straight, 2 in steps, 4 off a roll.
+    pub(crate) edge: u8,
 }
 
 /// The options of a job.
@@ -100,6 +102,8 @@ pub(crate) struct Options {
     /// Smallest offcut kept: length, width and area.
     pub(crate) min_offcut: [i32; 3],
     pub(crate) offcut_cost: f32,
+    /// Sheets cut together.
+    pub(crate) stack: i32,
 }
 
 impl Default for Options {
@@ -123,6 +127,7 @@ impl Default for Options {
             offcut_use: 75,
             min_offcut: [1; 3],
             offcut_cost: 0.0,
+            stack: 1,
         }
     }
 }
@@ -396,9 +401,10 @@ impl Engine {
             (0x44, o.offcut_use),
             (0x48, 1),
             (0x4c, 1),
-            (0x50, 1),
+            (0x50, o.stack.max(1)),
             (0x54, 1),
             (0x58, 1000),
+            (0x424, (-o.stack).max(0)),
             (0x64, 200),
             (0x6c, o.min_offcut[0]),
             (0x70, o.min_offcut[1]),
@@ -572,7 +578,7 @@ impl Engine {
                 for (j, v) in sheet.trims.into_iter().enumerate() {
                     self.set_f(PLATES + 0x5a0 + 16 * s + 4 * j as Ptr, v);
                 }
-                self.m.set_b(PLATES + 0x798 + s, 1);
+                self.m.set_b(PLATES + 0x798 + s, sheet.edge);
             }
             self.put_page(UNIT_ITEMS, first + page as i32, PLATES);
         }
