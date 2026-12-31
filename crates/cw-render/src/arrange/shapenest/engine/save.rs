@@ -3,6 +3,7 @@
 //! so the same outline at the same turn is loaded back instead of built again. Entries
 //! sit on chained records of the region file, 63 to a record.
 
+use super::super::math::{cosf, sinf};
 use super::inter::equal_within;
 use super::layout::CONSTS;
 use super::layout::{
@@ -1387,6 +1388,139 @@ impl Engine {
         }
         self.release(mark);
         all
+    }
+
+    /// Product of the 3 by 3 matrices (row major) at `a` and `b`, into `c`.
+    fn multiply_matrices(&mut self, a: Ptr, b: Ptr, c: Ptr) {
+        for i in 0..3 {
+            for j in 0..3 {
+                let mut sum = 0.0f32;
+                for k in 0..3 {
+                    sum += self.f(a + 4 * (3 * i + k)) * self.f(b + 4 * (j + 3 * k));
+                }
+                self.set_f(c + 4 * (3 * i + j), sum);
+            }
+        }
+    }
+
+    /// Restores store `*b` from part `name`'s saved groups (`len1` characters), one group
+    /// per quarter turn allowed by `*mask` as [`Self::save_part_turns`] keyed them: each
+    /// group is undone from the turn and offset it was saved at and moved to the turn
+    /// wanted now (`*turn` plus the quarter turns, 720 degrees on for a mirror) and the
+    /// offset of (`*x`, `*y`) from (`*x0`, `*y0`). The store ends holding as many groups
+    /// as were loaded, its shape count that of the last.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn restore_part_turns(
+        &mut self,
+        name: Ptr,
+        turn: Ptr,
+        mirror: Ptr,
+        x0: Ptr,
+        y0: Ptr,
+        sub: Ptr,
+        base_turn: Ptr,
+        base_mirror: Ptr,
+        side: Ptr,
+        x: Ptr,
+        y: Ptr,
+        mask: Ptr,
+        b: Ptr,
+        len1: i32,
+        len2: i32,
+    ) {
+        let mark = self.mark();
+        let slot = self.int(0);
+        let v = self.part_name_slot(name, len1);
+        self.set_i(slot, v);
+        let group = self.int(0);
+        let ang = self.real(self.f(turn));
+        let d = self.alloc(4);
+        let k = self.alloc(4);
+        let flip = self.alloc(4);
+        let undo = self.alloc(36);
+        let redo = self.alloc(36);
+        let both = self.alloc(36);
+        let pi = self.f(CONSTS + 0x18);
+        for pass in 1..=2 {
+            let second = pass == 2;
+            if self.i(mask) <= 15 && second {
+                break;
+            }
+            for bit in 0..4 {
+                if self.i(mask) >> bit & 1 != 0 {
+                    let g = self.i(group) + 1;
+                    self.set_i(group, g);
+                    let v = self.f(ang) - self.f(base_turn);
+                    self.set_f(d, v);
+                    self.wrap_angle(ang);
+                    self.wrap_angle(d);
+                    if (self.i(mirror) != self.i(base_mirror)) != second {
+                        let v = 720.0 + self.f(d);
+                        self.set_f(d, v);
+                    }
+                    let v = self.part_turn_slot(sub, side, d, slot, len2);
+                    self.set_i(k, v);
+                    let kv = v as Ptr;
+                    let saved = self.f(PART_SAVES + 0x44c + 4 * kv);
+                    let dx = self.f(PART_SAVES + 0x504 + 4 * kv);
+                    let dy = self.f(PART_SAVES + 0x5bc + 4 * kv);
+                    let r = saved * pi / 180.0;
+                    let (c, s) = (cosf(r), sinf(r));
+                    let held = 719.0 <= saved;
+                    let (m0, m3, m6, m7) = if held {
+                        (-c, -s, dx * c + dy * s, dx * s - dy * c)
+                    } else {
+                        (c, s, -(dx * c) - dy * s, dx * s - dy * c)
+                    };
+                    for (o, v) in [(0, m0), (1, -s), (2, 0.0), (3, m3), (4, c), (5, 0.0)] {
+                        self.set_f(undo + 4 * o, v);
+                    }
+                    self.set_f(undo + 24, m6);
+                    self.set_f(undo + 28, m7);
+                    self.set_f(undo + 32, 1.0);
+                    let mut flipped = i32::from(held);
+                    let mut t = self.f(ang);
+                    if self.i(mirror) != i32::from(second) {
+                        t += 720.0;
+                    }
+                    let r = t * pi / 180.0;
+                    let (c, s) = (cosf(r), sinf(r));
+                    let (n0, n1) = if r < 719.0 * pi / 180.0 {
+                        (c, s)
+                    } else {
+                        flipped ^= 1;
+                        (-c, -s)
+                    };
+                    self.set_i(flip, flipped);
+                    let nx = self.f(x) - self.f(x0);
+                    let ny = self.f(y) - self.f(y0);
+                    for (o, v) in [
+                        (0, n0),
+                        (1, n1),
+                        (2, 0.0),
+                        (3, -s),
+                        (4, c),
+                        (5, 0.0),
+                        (6, nx),
+                        (7, ny),
+                        (8, 1.0),
+                    ] {
+                        self.set_f(redo + 4 * o, v);
+                    }
+                    self.multiply_matrices(undo, redo, both);
+                    let (w, page) = store_window(self.i(b));
+                    self.load_part_group(b, group, k, w, w + 0x4000, w + 0x8000, page, both, flip);
+                }
+                let v = 90.0 + self.f(ang);
+                self.set_f(ang, v);
+            }
+        }
+        let bv = self.i(b) as Ptr;
+        let g = self.i(group);
+        self.set_i(REGION_HEAD + 0x1c + 4 * bv, g);
+        let v = self.i(REGION_HEAD + 4 * (0x23 + 8 * bv + g as Ptr));
+        self.set_i(REGION_HEAD - 4 + 4 * bv, v);
+        self.release(mark);
     }
 }
 
