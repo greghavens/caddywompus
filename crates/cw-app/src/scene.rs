@@ -208,14 +208,17 @@ impl Lens {
         }
     }
 
-    /// The nearness two faces may differ by and still lie in one place: the modelling
-    /// tolerance, far above rounding and the same however the view is and the faces are cut.
-    fn tie(&self, near: f64) -> f64 {
-        if self.parallel {
-            SAME_PLACE
+    /// Whether a face at `near` is in front of one at `other` by more than the modelling
+    /// tolerance, which is far above rounding and the same however the view is and the faces
+    /// are cut.
+    fn in_front(&self, near: f64, other: f64) -> bool {
+        // The gap itself: in a perspective view nearness is one over the distance.
+        let gap = if self.parallel || other <= 0.0 {
+            near - other
         } else {
-            SAME_PLACE * near * near
-        }
+            1.0 / other - 1.0 / near
+        };
+        gap > SAME_PLACE
     }
 
     /// The nearness two spots may differ by and still count as the same place: half a pixel's
@@ -396,11 +399,7 @@ pub fn draw_rows(
     if h == 0 {
         return Vec::new();
     }
-    let mut lens = Lens::new(camera, rect, scale);
-    #[allow(clippy::cast_precision_loss)]
-    {
-        lens.middle[1] -= part.start as f64;
-    }
+    let lens = Lens::new(camera, rect, scale);
     let (mut solid, mut clear) = if look.style.faces || look.style.hides {
         triangles(meshes, &lens, look)
     } else {
@@ -425,7 +424,7 @@ pub fn draw_rows(
             let n = n as u32;
             cover(t, w, top, d.len() / w, &mut |i, near| {
                 // Of faces in one place the first stays, whatever the last digits say.
-                if near > d[i] + lens.tie(near) {
+                if lens.in_front(near, d[i]) {
                     (d[i], f[i]) = (near, n);
                     if faces {
                         c[i] = t.color;
@@ -443,7 +442,7 @@ pub fn draw_rows(
             let first = y * w;
             for (n, t) in clear.iter().enumerate() {
                 cover(t, w, top + y, STRIP.min(height - y), &mut |i, near| {
-                    if near > d[first + i] + lens.tie(near) {
+                    if lens.in_front(near, d[first + i]) {
                         #[allow(clippy::cast_possible_truncation)]
                         layers.push((i as u32, n as u32, near));
                     }
@@ -461,7 +460,7 @@ pub fn draw_rows(
                 let mut to = from + 1;
                 while to < layers.len()
                     && layers[to].0 == far.0
-                    && layers[to].2 - far.2 <= lens.tie(layers[to].2)
+                    && !lens.in_front(layers[to].2, far.2)
                 {
                     to += 1;
                 }
@@ -481,11 +480,11 @@ pub fn draw_rows(
             .zip(shown.chunks_mut(rows * w));
         for (k, ((c, d), f)) in bands.enumerate() {
             let fill = &fill;
-            s.spawn(move || fill(k * rows, c, d, f));
+            s.spawn(move || fill(part.start + k * rows, c, d, f));
         }
     });
     let hidden = |x: usize, y: usize, at: Spot| {
-        let Some(t) = solid.get(shown[y * w + x] as usize) else {
+        let Some(t) = solid.get(shown[(y - part.start) * w + x] as usize) else {
             return false;
         };
         // A quarter of a pixel forgives the rounding of places on steep faces.
@@ -497,7 +496,7 @@ pub fn draw_rows(
             let (pieces, hidden) = (&pieces, &hidden);
             s.spawn(move || {
                 for p in pieces {
-                    line(p, w, k * rows, c, hidden);
+                    line(p, w, part.start + k * rows, c, hidden);
                 }
             });
         }
@@ -863,8 +862,8 @@ mod tests {
         };
         let whole = draw(&m, &camera, rect, 1.0, &look);
         let mut parts = Vec::new();
-        for start in (0..200).step_by(33) {
-            let part = start..(start + 33).min(200);
+        for start in (0..200).step_by(7) {
+            let part = start..(start + 7).min(200);
             parts.extend(draw_rows(&m, &camera, rect, 1.0, &look, part));
         }
         assert!(whole == parts);
@@ -1007,6 +1006,34 @@ mod tests {
             let p = picture(&m, 0, perspective, 128);
             assert!(p.pixels.iter().all(|c| c.r() == 0), "{perspective}");
         }
+    }
+
+    #[test]
+    fn faces_right_before_the_eye_keep_their_order() {
+        let mut camera = view(true);
+        camera.eye = Point3::new(0.0, 0.0, 0.001);
+        camera.target = Point3::new(0.0, 0.0, 0.0);
+        let rect = ViewRect {
+            width: 100.0,
+            height: 100.0,
+        };
+        let mut m = BodyMeshes::default();
+        for depth in [3.5e-7, 2e-7] {
+            sheet(&mut m, 0.0, [0.0, 0.0]);
+            for p in m.faces.last_mut().unwrap().triangles.iter_mut().flatten() {
+                *p = Point3::new(p.x * 2.5e-4, p.y * 2.5e-4, 0.001 - depth);
+            }
+        }
+        let look = Look {
+            style: Style::of(0),
+            selected: &[],
+            hovered: None,
+            edge: EDGE,
+            dimming: 50,
+            color: &|b| Some((COLORS[b], 255)),
+        };
+        let pixels = draw(&m, &camera, rect, 1.0, &look);
+        assert!(is(pixels[50 * 100 + 50], 1), "{:?}", pixels[50 * 100 + 50]);
     }
 
     #[test]
