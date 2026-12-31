@@ -16,6 +16,9 @@ use crate::camera::{Camera, CameraType};
 use crate::modeling::{edge_id, face_id};
 use crate::viewport::{self, ViewRect};
 
+/// Faces nearer to each other than this (cm) are drawn as lying in one place.
+const SAME_PLACE: f64 = 1e-7;
+
 /// What a visual style draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Style {
@@ -82,8 +85,6 @@ struct Tri {
     color: Color32,
     /// How much nearer its plane gets by a pixel along x and along y.
     slope: [f64; 2],
-    /// How far rounding alone can put the nearness of a place on it.
-    rounding: f64,
 }
 
 impl Tri {
@@ -93,14 +94,10 @@ impl Tri {
         let det = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
         let x = ((b.near - a.near) * (c.y - a.y) - (c.near - a.near) * (b.y - a.y)) / det;
         let y = ((c.near - a.near) * (b.x - a.x) - (b.near - a.near) * (c.x - a.x)) / det;
-        let most = |f: &dyn Fn(&Spot) -> f64| at.iter().map(f).fold(0.0, f64::max);
-        // The places a nearness is worked out from, and how steeply it changes with them.
-        let reach = (x.abs() * most(&|s| s.x.abs())) + (y.abs() * most(&|s| s.y.abs()));
         (x.is_finite() && y.is_finite()).then_some(Self {
             at,
             color,
             slope: [x, y],
-            rounding: 64.0 * f64::EPSILON * (most(&|s| s.near.abs()) + reach),
         })
     }
 
@@ -208,6 +205,16 @@ impl Lens {
             (true, false) => Some([a, cut()]),
             (false, true) => Some([cut(), b]),
             (false, false) => None,
+        }
+    }
+
+    /// The nearness two faces may differ by and still lie in one place: the modelling
+    /// tolerance, far above rounding and the same however the view is and the faces are cut.
+    fn tie(&self, near: f64) -> f64 {
+        if self.parallel {
+            SAME_PLACE
+        } else {
+            SAME_PLACE * near * near
         }
     }
 
@@ -371,8 +378,29 @@ pub fn draw(
     scale: f64,
     look: &Look,
 ) -> Vec<Color32> {
-    let [w, h] = size(rect, scale);
-    let lens = Lens::new(camera, rect, scale);
+    let [_, h] = size(rect, scale);
+    draw_rows(meshes, camera, rect, scale, look, 0..h)
+}
+
+/// The given rows of the picture [`draw`] makes.
+#[must_use]
+pub fn draw_rows(
+    meshes: &BodyMeshes,
+    camera: &Camera,
+    rect: ViewRect,
+    scale: f64,
+    look: &Look,
+    part: std::ops::Range<usize>,
+) -> Vec<Color32> {
+    let ([w, _], h) = (size(rect, scale), part.len());
+    if h == 0 {
+        return Vec::new();
+    }
+    let mut lens = Lens::new(camera, rect, scale);
+    #[allow(clippy::cast_precision_loss)]
+    {
+        lens.middle[1] -= part.start as f64;
+    }
     let (mut solid, mut clear) = if look.style.faces || look.style.hides {
         triangles(meshes, &lens, look)
     } else {
@@ -397,8 +425,7 @@ pub fn draw(
             let n = n as u32;
             cover(t, w, top, d.len() / w, &mut |i, near| {
                 // Of faces in one place the first stays, whatever the last digits say.
-                let shown = solid.get(f[i] as usize).map_or(0.0, |t| t.rounding);
-                if near > d[i] + t.rounding + shown {
+                if near > d[i] + lens.tie(near) {
                     (d[i], f[i]) = (near, n);
                     if faces {
                         c[i] = t.color;
@@ -416,9 +443,7 @@ pub fn draw(
             let first = y * w;
             for (n, t) in clear.iter().enumerate() {
                 cover(t, w, top + y, STRIP.min(height - y), &mut |i, near| {
-                    let shown = solid.get(f[first + i] as usize);
-                    let shown = shown.map_or(0.0, |t| t.rounding);
-                    if near > d[first + i] + t.rounding + shown {
+                    if near > d[first + i] + lens.tie(near) {
                         #[allow(clippy::cast_possible_truncation)]
                         layers.push((i as u32, n as u32, near));
                     }
@@ -429,16 +454,14 @@ pub fn draw(
                     .then(a.2.total_cmp(&b.2))
                     .then(b.1.cmp(&a.1))
             });
-            // Clear faces in one place keep their order, whatever the last digits say: those
-            // that rounding alone could tell from the farthest of them.
+            // Clear faces in one place, that of the farthest of them, keep their order.
             let mut from = 0;
             while from < layers.len() {
                 let far = layers[from];
-                let may = |n: u32| clear[n as usize].rounding;
                 let mut to = from + 1;
                 while to < layers.len()
                     && layers[to].0 == far.0
-                    && layers[to].2 - far.2 <= may(far.1) + may(layers[to].1)
+                    && layers[to].2 - far.2 <= lens.tie(layers[to].2)
                 {
                     to += 1;
                 }
@@ -821,6 +844,33 @@ mod tests {
     }
 
     #[test]
+    fn rows_drawn_by_themselves_are_those_of_the_picture() {
+        let mut m = BodyMeshes::default();
+        sheet(&mut m, 0.0, [1.0, 1.0]);
+        sheet(&mut m, 1.0, [0.0, 0.5]);
+        let camera = view(true);
+        let rect = ViewRect {
+            width: 200.0,
+            height: 200.0,
+        };
+        let look = Look {
+            style: Style::of(1),
+            selected: &[],
+            hovered: None,
+            edge: EDGE,
+            dimming: 50,
+            color: &|b| Some((COLORS[b], 128)),
+        };
+        let whole = draw(&m, &camera, rect, 1.0, &look);
+        let mut parts = Vec::new();
+        for start in (0..200).step_by(33) {
+            let part = start..(start + 33).min(200);
+            parts.extend(draw_rows(&m, &camera, rect, 1.0, &look, part));
+        }
+        assert!(whole == parts);
+    }
+
+    #[test]
     fn hidden_edges_are_dimmed() {
         let mut m = BodyMeshes::default();
         sheet(&mut m, 0.0, [1.0, 1.0]);
@@ -933,7 +983,7 @@ mod tests {
 
     #[test]
     fn a_face_nearer_by_little_is_in_front() {
-        for gap in [1e-5, 1e-8] {
+        for gap in [1e-5, 2e-7] {
             let mut m = BodyMeshes::default();
             sheet(&mut m, 0.0, [0.0, 0.0]);
             sheet(&mut m, 0.0, [gap, gap]);
@@ -957,6 +1007,46 @@ mod tests {
             let p = picture(&m, 0, perspective, 128);
             assert!(p.pixels.iter().all(|c| c.r() == 0), "{perspective}");
         }
+    }
+
+    #[test]
+    fn faces_in_one_place_look_the_same_however_they_are_cut() {
+        // Seen from (3, 0, 4), two copies of a slanted quad cut along either diagonal.
+        let mut camera = Camera::create();
+        camera.eye = Point3::new(3.0, 0.0, 4.0);
+        camera.target = Point3::new(0.0, 0.0, 0.0);
+        camera.set_extents(100.0, 100.0).unwrap();
+        let q = [(-7.0, -30.0), (11.0, -30.0), (13.0, 30.0), (-5.0, 30.0)]
+            .map(|(t, y)| Point3::new(4.0 * t, y, -3.0 * t));
+        let mut m = BodyMeshes::default();
+        for (body, triangles) in [
+            vec![[q[0], q[1], q[2]], [q[0], q[2], q[3]]],
+            vec![[q[1], q[2], q[3]], [q[1], q[3], q[0]]],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            m.faces.push(FaceMesh {
+                body,
+                face: 0,
+                triangles,
+                plane: None,
+            });
+        }
+        let rect = ViewRect {
+            width: 200.0,
+            height: 200.0,
+        };
+        let look = Look {
+            style: Style::of(0),
+            selected: &[],
+            hovered: None,
+            edge: EDGE,
+            dimming: 50,
+            color: &|b| Some((COLORS[b], 255)),
+        };
+        let pixels = draw(&m, &camera, rect, 1.0, &look);
+        assert!(pixels.iter().any(|c| c.r() > 0) && pixels.iter().all(|c| c.b() == 0));
     }
 
     #[test]
@@ -991,14 +1081,14 @@ mod tests {
             draw(&m, &camera, rect, 1.0, &look)[100 * 200 + 100]
         };
         for wide in [100.0, 10_000.0] {
-            // A clear red sheet a tenth of a nanometre over a blue one, then opaque ones.
-            let c = draw_at(&[1e-8, 0.0], wide, [128, 255, 255]);
+            // A clear red sheet ten nanometres over a blue one, then opaque ones.
+            let c = draw_at(&[1e-6, 0.0], wide, [128, 255, 255]);
             assert!(c.r() > 60, "{wide}: {c:?}");
-            assert!(is(draw_at(&[1e-8, 0.0], wide, [255; 3]), 0), "{wide}");
-            assert!(is(draw_at(&[0.0, 1e-8], wide, [255; 3]), 1), "{wide}");
+            assert!(is(draw_at(&[1e-6, 0.0], wide, [255; 3]), 0), "{wide}");
+            assert!(is(draw_at(&[0.0, 1e-6], wide, [255; 3]), 1), "{wide}");
             // Three clear layers, the red one farthest or nearest.
-            let far = draw_at(&[0.0, 1.5e-11, 3e-11], wide, [128; 3]);
-            let near = draw_at(&[3e-11, 1.5e-11, 0.0], wide, [128; 3]);
+            let far = draw_at(&[0.0, 0.7e-7, 1.4e-7], wide, [128; 3]);
+            let near = draw_at(&[1.4e-7, 0.7e-7, 0.0], wide, [128; 3]);
             assert!(near.r() > far.r(), "{wide}: {near:?} {far:?}");
         }
     }
