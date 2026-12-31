@@ -809,7 +809,8 @@ mod tests {
         assert!(study.nests[0].sheets.is_empty());
         assert_eq!(study.props["isAutoManageNests"], 1.0);
         assert_eq!(study.props["jobQuantity"], 1.0);
-        // the new material came with an active sheet, which the study uses
+        // the new material came with an active sheet, which the study uses; the first
+        // setup took packaging number 1 for the default stock
         let sheet = &cam.nesting.packagings[0];
         assert_eq!(
             (
@@ -817,10 +818,10 @@ mod tests {
                 sheet.material_id.as_str(),
                 sheet.is_active
             ),
-            ("Packaging.1", "Steel - 10mm", true)
+            ("Packaging.2", "Steel - 10mm", true)
         );
         assert_eq!((sheet.length, sheet.width), (1000., 500.));
-        assert_eq!(study.packagings[0].name, "Packaging.1");
+        assert_eq!(study.packagings[0].name, "Packaging.2");
         let status = apply(doc, nesting::GENERATE);
         assert!(status.ends_with("Nesting Study.1 · sheets: 1"), "{status}");
         assert!(doc.is_modified());
