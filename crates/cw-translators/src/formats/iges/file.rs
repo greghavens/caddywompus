@@ -520,6 +520,9 @@ fn value(t: Option<&String>) -> Param {
     }
 }
 
+/// The type given to an entity that states a number no reader can make out.
+pub const UNREADABLE: i64 = -1;
+
 /// Parses IGES text. Directory-entry pointers in parameters stay integers; use
 /// [`resolve`] to turn a pointer into an entity index.
 ///
@@ -576,10 +579,22 @@ pub fn parse(text: &[u8]) -> Result<(IgesFile, Vec<Vec<Param>>)> {
         Param::Str(s) => s,
         _ => String::new(),
     };
-    let gr = |k: usize, d: f64| {
-        value(gt.get(k).and_then(Option::as_ref))
+    // A number that is left out has a default; text in its place has none.
+    let gn = |k: usize| match value(gt.get(k).and_then(Option::as_ref)) {
+        Param::Null => Ok(None),
+        v => v
             .real()
-            .unwrap_or(d)
+            .filter(|r| r.is_finite())
+            .map(|_| Some(v))
+            .ok_or_else(|| {
+                bad(format!(
+                    "field {} of the global section is not a number",
+                    k + 1
+                ))
+            }),
+    };
+    let gr = |k: usize, d: f64| -> Result<f64> {
+        Ok(gn(k)?.as_ref().and_then(Param::real).unwrap_or(d))
     };
     let global = Global {
         sender_id: gs(2),
@@ -587,14 +602,12 @@ pub fn parse(text: &[u8]) -> Result<(IgesFile, Vec<Vec<Param>>)> {
         native_system: gs(4),
         preprocessor: gs(5),
         receiver_id: gs(11),
-        scale: gr(12, 1.0),
-        unit_flag: value(gt.get(13).and_then(Option::as_ref))
-            .int()
-            .unwrap_or(1),
+        scale: gr(12, 1.0)?,
+        unit_flag: gn(13)?.as_ref().and_then(Param::int).unwrap_or(1),
         unit_name: gs(14),
         date: gs(17),
-        resolution: gr(18, 0.0),
-        max_coordinate: gr(19, 0.0),
+        resolution: gr(18, 0.0)?,
+        max_coordinate: gr(19, 0.0)?,
         author: gs(20),
         organization: gs(21),
         created: gs(24),
@@ -608,7 +621,12 @@ pub fn parse(text: &[u8]) -> Result<(IgesFile, Vec<Vec<Param>>)> {
             break;
         };
         let f = |l: &str, k: usize| -> String { l.chars().skip(8 * k).take(8).collect() };
-        let kind = num(&f(l1, 0));
+        // A directory field that is there and is not a number leaves the entity unread.
+        let numeric = [(l1, 0), (l1, 6), (l2, 2), (l2, 4)].iter().all(|(l, k)| {
+            let t = f(l, *k);
+            t.trim().is_empty() || t.trim().parse::<i64>().is_ok()
+        });
+        let kind = if numeric { num(&f(l1, 0)) } else { UNREADABLE };
         let pd_start = usize::try_from(num(&f(l1, 1))).unwrap_or(0);
         let transform = num(&f(l1, 6));
         let status: String = f(l1, 8);
