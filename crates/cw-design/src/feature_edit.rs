@@ -13,6 +13,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::construction::record::ConstructionOp;
 use crate::design::Design;
 use crate::error::{DesignError, DesignResult, api};
 use crate::journal::{BulbTarget, Op};
@@ -167,8 +168,8 @@ impl Design {
     /// [`Self::redefine_feature`] or [`Self::cancel_feature_edit`].
     ///
     /// # Errors
-    /// Code 3 in a direct design, for a stale handle, an entry that is not a feature, a
-    /// suppressed feature, or while another edit or an open sketch is active.
+    /// Code 3 in a direct design, for a stale handle, an entry that is neither a feature nor
+    /// a construction plane, axis or point, a suppressed one, or while another edit or an open sketch is active.
     pub fn begin_feature_edit(&mut self, feature: EntryKey) -> DesignResult<()> {
         api(|| {
             self.timeline_check()?;
@@ -176,7 +177,10 @@ impl Design {
             let Some(e) = self.state.entry(entry) else {
                 return Err(DesignError::bad_call("the feature no longer exists"));
             };
-            if !matches!(e.data, EntryData::Feature { .. }) {
+            if !matches!(
+                e.data,
+                EntryData::Feature { .. } | EntryData::Construction { .. }
+            ) {
                 return Err(DesignError::bad_call("the entry is not a feature"));
             }
             if e.suppressed {
@@ -226,7 +230,7 @@ impl Design {
                 ));
             }
             let resume = self.state.last_live();
-            let label = format!("edit {}", self.entry_name(feature)?);
+            let label = format!("Edit Feature {}", self.entry_name(feature)?);
             self.begin_transaction(&label);
             if let Err(e) = self.commit(&label, true, ops) {
                 self.abort_transaction()?;
@@ -279,11 +283,20 @@ impl Design {
             changed
         });
         let made = made.and_then(|()| {
-            if changed {
-                Ok(())
-            } else {
-                Err("the inputs do not change this feature".to_owned())
+            if !changed {
+                return Err("the inputs do not change this feature".to_owned());
             }
+            // A plane, axis or point that its new inputs do not define is refused, as a
+            // new one is.
+            let refused = matches!(
+                self.entry_kind(feature),
+                Some(crate::types::EntryKind::Construction(_))
+            ) && self.health_state(feature)
+                == Ok(crate::types::HealthState::ErrorFeatureHealthState);
+            if refused {
+                return Err(self.error_or_warning_message(feature).unwrap_or_default());
+            }
+            Ok(())
         });
         if let Err(message) = made {
             self.abort_transaction().map_err(text)?;
@@ -337,7 +350,11 @@ impl Design {
         let Some(edit) = self.feature_edit.as_mut().filter(|e| e.redirect) else {
             return Ok(ops);
         };
-        if !ops.iter().any(|o| matches!(o, Op::AddFeature { .. })) {
+        let construction = |o: &Op| matches!(o, Op::Construction(ConstructionOp::Add(_)));
+        if !ops
+            .iter()
+            .any(|o| matches!(o, Op::AddFeature { .. }) || construction(o))
+        {
             return Ok(ops);
         }
         let entry = edit.entry;
@@ -371,6 +388,12 @@ impl Design {
                         dimensions,
                         spec: geometry.clone(),
                     }
+                }
+                Op::Construction(ConstructionOp::Add(add)) => {
+                    Op::Construction(ConstructionOp::Redefine {
+                        index: entry,
+                        definition: Box::new(add.definition),
+                    })
                 }
                 Op::AttachGeometry(_) => continue,
                 Op::AddDependency {
@@ -445,14 +468,19 @@ impl Design {
         self.state.entry(index).map(|_| self.state.entry_key(index))
     }
 
-    /// The construction entity a feature's geometry names.
+    /// The construction plane, axis or point a timeline entry makes.
     #[must_use]
-    pub fn construction_at(
+    pub fn construction_of_entry(
         &self,
-        kind: crate::construction::ConstructionKind,
-        target: crate::construction::entity::Target,
-    ) -> crate::construction::ConstructionKey {
-        self.construction_key(kind, target)
+        entry: EntryKey,
+    ) -> Option<crate::construction::ConstructionKey> {
+        let index = self.entry_index(entry).ok()?;
+        match self.state.entry(index)?.data {
+            EntryData::Construction { kind } => {
+                Some(self.construction_key(kind, crate::construction::entity::Target::User(index)))
+            }
+            _ => None,
+        }
     }
 
     /// The indexes in [`Self::solid_bodies`] of a component's bodies, in the order a
