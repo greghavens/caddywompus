@@ -34,6 +34,8 @@ impl From<&G> for Relation {
             G::Equal { .. } => EQUAL,
             G::Collinear { .. } => COLLINEAR,
             G::MidPoint { .. } => "cw::fusion::MidPointConstraint",
+            G::HorizontalPoints { .. } => "cw::fusion::HorizontalPointsConstraint",
+            G::VerticalPoints { .. } => "cw::fusion::VerticalPointsConstraint",
             G::Tangent { .. } => "cw::fusion::TangentConstraint",
             G::Smooth { .. } => "cw::fusion::SmoothConstraint",
             G::Symmetry { .. } => "cw::fusion::SymmetryConstraint",
@@ -237,6 +239,14 @@ pub(super) fn classes() -> Vec<ClassDef> {
         (CONCENTRIC, ("entityOne", "entityTwo")),
         (COINCIDENT, ("point", "entity")),
         ("cw::fusion::MidPointConstraint", ("line", "point")),
+        (
+            "cw::fusion::HorizontalPointsConstraint",
+            ("pointOne", "pointTwo"),
+        ),
+        (
+            "cw::fusion::VerticalPointsConstraint",
+            ("pointOne", "pointTwo"),
+        ),
         ("cw::fusion::TangentConstraint", ("curveOne", "curveTwo")),
         ("cw::fusion::SmoothConstraint", ("curveOne", "curveTwo")),
         ("cw::fusion::SymmetryConstraint", ("entityOne", "entityTwo")),
