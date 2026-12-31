@@ -26,6 +26,7 @@ pub mod error;
 pub mod events;
 pub mod export;
 pub(crate) mod feature_bridge;
+mod feature_edit;
 mod forms;
 pub mod geometry;
 pub mod groups;
