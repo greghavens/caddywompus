@@ -278,6 +278,10 @@ pub struct SketchSession {
     pub points: Vec<[f64; 2]>,
     /// The line type of what is drawn next.
     pub line_type: LineType,
+    /// The curve or point being dragged, and where the pointer took it.
+    pub drag: Option<(cw_design::sketch_geometry::SketchItem, [f64; 2])>,
+    /// The dimension whose value is being typed, and the text.
+    pub dimension: Option<(cw_design::ParamKey, String)>,
 }
 
 /// What a new sketch is placed on.
@@ -539,6 +543,40 @@ pub(crate) fn plastic_positions(design: &cw_design::Design) -> Vec<(EntryKey, us
         }
     }
     positions
+}
+
+/// Draws sketch curves that are not in the design yet.
+pub(crate) fn paint_curves(
+    painter: &egui::Painter,
+    camera: &crate::camera::Camera,
+    rect: ViewRect,
+    origin: egui::Pos2,
+    plane: &SketchPlane,
+    curves: &[SketchCurve],
+    color: egui::Color32,
+) {
+    for curve in curves {
+        let points = match curve {
+            SketchCurve::Line { start, end } => vec![*start, *end],
+            SketchCurve::Circle { center, radius } => {
+                let mut ring = circle_points(*center, *radius);
+                ring.push(ring[0]);
+                ring
+            }
+            SketchCurve::Polyline(p) => p.clone(),
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let screen: Option<Vec<egui::Pos2>> = points
+            .iter()
+            .map(|q| {
+                viewport::project(camera, rect, p3(plane.to_world(*q)))
+                    .map(|s| egui::pos2(origin.x + s[0] as f32, origin.y + s[1] as f32))
+            })
+            .collect();
+        if let Some(s) = screen {
+            painter.add(egui::Shape::line(s, egui::Stroke::new(1.0, color)));
+        }
+    }
 }
 
 /// The curves and profiles of the visible sketches.
@@ -1355,6 +1393,8 @@ impl Shell {
                     tool: None,
                     points: Vec::new(),
                     line_type: LineType::Normal,
+                    drag: None,
+                    dimension: None,
                 });
             }
             (None, Some(_)) => {
@@ -2193,7 +2233,7 @@ fn angle_degrees(t: &str) -> Option<f64> {
 }
 
 /// A value with at most three decimals and no trailing zeros.
-fn short(v: f64) -> String {
+pub(crate) fn short(v: f64) -> String {
     format!("{v:.3}")
         .trim_end_matches('0')
         .trim_end_matches('.')
@@ -2218,7 +2258,7 @@ fn selection_text(n: usize) -> String {
 }
 
 /// Where the ray under a screen point meets a sketch plane, in sketch space.
-fn plane_point(
+pub(crate) fn plane_point(
     plane: &SketchPlane,
     camera: &crate::camera::Camera,
     rect: ViewRect,
