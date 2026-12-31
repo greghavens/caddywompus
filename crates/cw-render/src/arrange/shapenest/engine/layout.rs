@@ -167,3 +167,6 @@ pub(crate) const PART_STREAM: Ptr = 0xa3da20;
 /// +0x674) and the byte position plus one (`i16` by part from +0x78a); +0x818 is set once
 /// anything was saved.
 pub(crate) const PART_SAVES: Ptr = 0xa3e240;
+/// The first point of the next shape page while a saved part is loaded (`i32`, kept
+/// between calls).
+pub(crate) const LOAD_NEXT_FIRST: Ptr = 0x12d780;
