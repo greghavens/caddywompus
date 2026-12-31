@@ -389,4 +389,96 @@ impl Engine {
         }
         self.release(mark);
     }
+
+    /// Shell-sorts the `*n` crossings at `xs`/`ys` (with their `i16` fields `a`, `b` and
+    /// `tags`) along the outline `ox`/`oy`/`ok`: a crossing tagged `*owner` or negative is
+    /// placed by its `b` field, any other by its `a` field, and two at the same outline
+    /// point go in the direction of that point's step, by x when the step runs more along
+    /// x and by y otherwise. Crossings tagged with another positive owner are not moved
+    /// past.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn sort_crossings(
+        &mut self,
+        owner: Ptr,
+        xs: Ptr,
+        ys: Ptr,
+        a: Ptr,
+        b: Ptr,
+        tags: Ptr,
+        ox: Ptr,
+        oy: Ptr,
+        ok: Ptr,
+        n: Ptr,
+    ) {
+        let total = self.i(n);
+        if total <= 1 {
+            return;
+        }
+        let mut gap = total / 2;
+        loop {
+            let n = self.i(n);
+            let mut i = gap + 1;
+            while i <= n {
+                let mut u = i as Ptr;
+                let mut m = (i - gap) as Ptr;
+                loop {
+                    let own = self.i(owner);
+                    let tu = i32::from(self.h(tags + 2 * (u - 1)));
+                    if 0 <= tu && tu != own {
+                        break;
+                    }
+                    let tm = i32::from(self.h(tags + 2 * (m - 1)));
+                    let swap = if 0 < tm && own != tm {
+                        true
+                    } else {
+                        let km = i32::from(self.h(if own == tm { b } else { a } + 2 * (m - 1)));
+                        let ku = i32::from(self.h(if tu == own { b } else { a } + 2 * (u - 1)));
+                        if km == ku {
+                            let k = km as Ptr;
+                            let arc = Ptr::from(self.h(ok + 2 * k).wrapping_abs() == 1);
+                            let xa = self.f(ox + 4 * (k - 1));
+                            let xb = self.f(ox + 4 * (k + arc));
+                            let ya = self.f(oy + 4 * (k - 1));
+                            let yb = self.f(oy + 4 * (k + arc));
+                            let dx = (xa - xb).abs();
+                            let dy = (ya - yb).abs();
+                            if dx > dy {
+                                (self.f(xs + 4 * (m - 1)) > self.f(xs + 4 * (u - 1))) == (xb > xa)
+                            } else {
+                                (self.f(ys + 4 * (m - 1)) > self.f(ys + 4 * (u - 1))) == (yb > ya)
+                            }
+                        } else {
+                            km > ku
+                        }
+                    };
+                    if !swap {
+                        break;
+                    }
+                    for (p, w) in [(xs, 4), (ys, 4)] {
+                        let (pm, pu) = (p + w * (m - 1), p + w * (u - 1));
+                        let (vm, vu) = (self.i(pm), self.i(pu));
+                        self.set_i(pm, vu);
+                        self.set_i(pu, vm);
+                    }
+                    for p in [a, b, tags] {
+                        let (pm, pu) = (p + 2 * (m - 1), p + 2 * (u - 1));
+                        let (vm, vu) = (self.h(pm), self.h(pu));
+                        self.set_h(pm, vu);
+                        self.set_h(pu, vm);
+                    }
+                    let next = m as i32 - gap;
+                    if next <= 0 {
+                        break;
+                    }
+                    u = m;
+                    m = next as Ptr;
+                }
+                i += 1;
+            }
+            if gap <= 1 {
+                return;
+            }
+            gap /= 2;
+        }
+    }
 }
