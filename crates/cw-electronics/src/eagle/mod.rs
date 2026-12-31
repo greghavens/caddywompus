@@ -20,6 +20,7 @@ pub mod vfont;
 pub use pages::Page;
 mod layout;
 pub mod plot;
+mod ratsnest;
 pub mod xml;
 
 use std::path::Path;
