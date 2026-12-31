@@ -1761,6 +1761,17 @@ mod tests {
         let (rest, missing) = read_brep_file_reported(&p, ImportMode::Open, &prefs).unwrap();
         assert_eq!(rest.body_occurrences(true).len(), 2);
         assert_eq!(missing.len(), 1, "{missing:?}");
+        // A solid the representation names and the file does not hold.
+        let id = |line: &str| line.split('=').next().unwrap().to_owned();
+        let solid = text
+            .lines()
+            .find(|l| l.contains("=MANIFOLD_SOLID_BREP("))
+            .unwrap();
+        std::fs::write(&p, text.replacen(&format!("{solid}\n"), "", 1)).unwrap();
+        let (rest, missing) = read_brep_file_reported(&p, ImportMode::Open, &prefs).unwrap();
+        assert_eq!(rest.body_occurrences(true).len(), 2);
+        assert_eq!(missing.len(), 1, "{missing:?}");
+        assert!(missing[0].contains(&id(solid)), "{missing:?}");
         // The same for a surface of an IGES file.
         let p = dir.join("a.igs");
         export_iges(&design(), &p, &prefs).unwrap();
@@ -1785,10 +1796,9 @@ mod tests {
         d.root_mut()
             .bodies
             .push(DesignBody::new("Box", block(25.0, 25.0, 25.0)));
-        let p = dir.join("a.sat");
-        let size = |text: &str| {
-            std::fs::write(&p, text).unwrap();
-            let back = read_brep_file(&p, ImportMode::Open, &prefs).unwrap();
+        let size = |p: &Path, text: &str| {
+            std::fs::write(p, text).unwrap();
+            let back = read_brep_file(p, ImportMode::Open, &prefs).unwrap();
             let BodyGeometry::Brep(b) = &back.root().bodies[0].geometry else {
                 panic!("a B-Rep body");
             };
@@ -1805,9 +1815,108 @@ mod tests {
             let line = text.lines().nth(2).unwrap().to_owned();
             assert!(line.starts_with("10 "), "{line}");
             let with = |unit: &str| text.replacen(&line, &line.replacen("10", unit, 1), 1);
-            for (unit, want) in [("10", 25.0), ("1", 2.5), ("25.4", 63.5), ("-1", 25.0)] {
-                let got = size(&with(unit));
+            for (unit, want) in [
+                ("10", 25.0),
+                ("1", 2.5),
+                ("25.4", 63.5),
+                ("-1", 25.0),
+                ("0", 25.0),
+                ("NaN", 25.0),
+                ("inf", 25.0),
+            ] {
+                // Each version through its own entry point.
+                let got = size(&file, &with(unit));
                 assert!((got - want).abs() < 1e-6, "{name} {unit}: {got}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Damaged files: bytes changed, cut out and doubled, numbers and references put in
+    /// place of others. Each is read or refused; no reader panics or runs away.
+    #[test]
+    fn damaged_files_are_read_or_refused() {
+        let dir = scratch("damaged");
+        let prefs = Preferences::default();
+        // The name holds a character of two bytes.
+        let mut d = LocalDesign::new("B\u{e4}ll");
+        d.root_mut()
+            .bodies
+            .push(DesignBody::new("B\u{e4}ll", block(1.0, 2.0, 3.0)));
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            usize::try_from(seed % n.max(1) as u64).unwrap()
+        };
+        let odd: [&[u8]; 14] = [
+            b"@99999999999999999999 ",
+            b"@18446744073709551615 \xc3",
+            b"@3 a\xc3\xa4",
+            b"-1",
+            b"NaN",
+            b"9223372036854775807",
+            b"0",
+            b"#",
+            b"'",
+            b"\\P\\",
+            b"\\X2\\D800",
+            b".",
+            b"\"",
+            b"((((",
+        ];
+        for name in ["a.step", "a.igs", "a.sat", "a.smt"] {
+            let p = dir.join(name);
+            match name {
+                "a.step" => export_step(&d, &p, Some(&StepSaveOptions::default()), &prefs),
+                "a.igs" => export_iges(&d, &p, &prefs),
+                _ => {
+                    let version = if name == "a.sat" { 7 } else { 232 };
+                    let save = SatSaveOptions {
+                        version,
+                        ..SatSaveOptions::default()
+                    };
+                    export_sat(&d, &p, Some(&save), &prefs)
+                }
+            }
+            .unwrap();
+            let whole = std::fs::read(&p).unwrap();
+            // An IGES file takes seconds where the others take milliseconds.
+            for _ in 0..if name == "a.igs" { 60 } else { 500 } {
+                let mut bytes = whole.clone();
+                for _ in 0..=next(3) {
+                    let at = next(bytes.len());
+                    match next(5) {
+                        0 => bytes[at] = u8::try_from(next(256)).unwrap(),
+                        1 => bytes.truncate(at.max(1)),
+                        2 => {
+                            let with = odd[next(odd.len())];
+                            let end = (at + with.len()).min(bytes.len());
+                            bytes.splice(at..end, with.iter().copied());
+                        }
+                        3 => {
+                            let end = (at + 1 + next(40)).min(bytes.len());
+                            bytes.drain(at..end);
+                            bytes.push(b'\n');
+                        }
+                        // One digit for another: counts and references that name others.
+                        _ => {
+                            if let Some(k) = bytes[at..].iter().position(u8::is_ascii_digit) {
+                                bytes[at + k] = b'0' + u8::try_from(next(10)).unwrap();
+                            }
+                        }
+                    }
+                }
+                std::fs::write(&p, &bytes).unwrap();
+                let read = std::panic::catch_unwind(|| {
+                    let _ = read_brep_file(&p, ImportMode::Open, &Preferences::default());
+                });
+                if read.is_err() {
+                    let kept = std::env::temp_dir().join(format!("damaged-{name}"));
+                    std::fs::write(&kept, &bytes).unwrap();
+                    panic!("{name} panics; the file is {}", kept.display());
+                }
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
