@@ -32,9 +32,9 @@ fn lane(off: Ptr, size: Ptr, k: i32) -> Ptr {
 }
 
 /// Points a lane holds in the window.
-const PER_LANE: Ptr = LANES + 0xa138;
+pub(crate) const PER_LANE: Ptr = LANES + 0xa138;
 /// Records a lane's page spans.
-const LANE_PAGES: Ptr = LANES + 0xa13c;
+pub(crate) const LANE_PAGES: Ptr = LANES + 0xa13c;
 
 pub(crate) fn first_record(k: i32) -> Ptr {
     lane(0xa140, 4, k)
