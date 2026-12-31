@@ -37,7 +37,7 @@ const REST: std::time::Duration = std::time::Duration::from_millis(250);
 const FILES: [(&str, &str, ImageFormat); 3] = [
     ("SaveImageAsPNG", "png", ImageFormat::Png),
     ("SaveImageAsJPG", "jpg", ImageFormat::Jpeg),
-    ("SaveImageAsTIFF", "tiff", ImageFormat::Tiff),
+    ("SaveImageAsTIFF", "tif", ImageFormat::Tiff),
 ];
 
 /// What the worker has to show.
@@ -133,56 +133,41 @@ impl Worker {
             let options = Options {
                 width: size.0 as usize,
                 height: size.1 as usize,
-                // Fast mode has no end: a noise ratio no picture gets to.
-                target_pnr: if quality > 1.0 {
-                    90.0
-                } else {
-                    render::pnr_from_percent(100.0)
-                },
+                target_pnr: render::pnr_from_percent(100.0),
                 noise_reduction: 1.0,
                 max_runtime: None,
                 seed: 1,
+                endless: true,
             };
             let mut paused = std::time::Duration::ZERO;
-            let mut passes = Passes::default();
-            let image =
-                render::render_watched(&scene, &options, &told.cancel, &mut |p, picture| {
-                    let reached = (p.pnr > 0.0).then(|| quality_of(p.pnr));
-                    passes = Passes {
-                        iterations: p.iterations,
-                        reached: reached.unwrap_or(0.0),
-                        seconds: p.elapsed.saturating_sub(paused).as_secs(),
-                    };
-                    let mut rests = told.rests(reached);
-                    let wanted = {
-                        let mut s = lock();
-                        s.progress = Some(passes);
-                        s.picture.is_none() || rests
-                    };
-                    if wanted {
-                        // A picture to rest at is a finished one.
-                        let made = picture(if rests { 1.0 } else { 0.0 });
-                        lock().picture = Some(made);
-                    }
-                    wake();
-                    let since = std::time::Instant::now();
-                    while rests && !told.cancelled() {
-                        std::thread::sleep(std::time::Duration::from_millis(20));
-                        rests = told.rests(reached);
-                    }
-                    paused += since.elapsed();
-                    !told.cancelled()
-                });
-            if let Some(image) = image {
-                let mut s = lock();
-                s.picture = Some(image);
-                if quality <= 1.0 {
-                    passes.reached = 1.0;
+            // It rests or goes on; only being told to ends it.
+            render::render_watched(&scene, &options, &told.cancel, &mut |p, picture| {
+                let reached = (p.pnr > 0.0).then(|| quality_of(p.pnr));
+                let passes = Passes {
+                    iterations: p.iterations,
+                    reached: reached.unwrap_or(0.0),
+                    seconds: p.elapsed.saturating_sub(paused).as_secs(),
+                };
+                let mut rests = told.rests(reached);
+                let wanted = {
+                    let mut s = lock();
+                    s.progress = Some(passes);
+                    s.picture.is_none() || rests
+                };
+                if wanted {
+                    // A picture to rest at is a finished one.
+                    let made = picture(if rests { 1.0 } else { 0.0 });
+                    lock().picture = Some(made);
                 }
-                s.progress = Some(passes);
-                drop(s);
                 wake();
-            }
+                let since = std::time::Instant::now();
+                while rests && !told.cancelled() {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    rests = told.rests(reached);
+                }
+                paused += since.elapsed();
+                !told.cancelled()
+            });
         });
         Self {
             shared,
@@ -212,8 +197,10 @@ pub(crate) struct InCanvas {
     held: Option<Camera>,
     settings_open: bool,
     capture: Option<CaptureDialog>,
-    /// The image being written, and what came of it.
-    saving: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
+    /// The images being written, one after the other, and what came of each.
+    saving: Vec<std::sync::mpsc::Receiver<String>>,
+    /// The thread that writes the last of them.
+    writer: Option<JoinHandle<()>>,
 }
 
 impl InCanvas {
@@ -323,14 +310,9 @@ pub(crate) struct CaptureRequest {
     smooth: bool,
 }
 
-/// The format a file name asks for.
+/// The format a file name asks for: only these three endings are known.
 fn format_of(path: &Path) -> Option<ImageFormat> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    let ext = match ext.as_str() {
-        "jpeg" => "jpg",
-        "tif" => "tiff",
-        other => other,
-    };
     FILES.iter().find(|f| f.1 == ext).map(|f| f.2)
 }
 
@@ -481,6 +463,12 @@ impl Shell {
         }
     }
 
+    /// Lets go of a locked view as another viewport becomes the active one: that one is
+    /// locked as it is.
+    pub(crate) fn release_view(&mut self) {
+        self.in_canvas.held = None;
+    }
+
     /// Shows the traced picture over `canvas` when in-canvas rendering is on; starts it over
     /// when what it shows has changed. Returns whether a picture is shown.
     pub(crate) fn in_canvas_picture(
@@ -603,18 +591,16 @@ impl Shell {
         if self.in_canvas_shown() {
             self.in_canvas_state(ctx, canvas);
         }
-        if let Some(saved) = self
-            .in_canvas
-            .saving
-            .as_ref()
-            .and_then(|r| r.try_recv().ok())
-        {
-            self.in_canvas.saving = None;
-            self.status = match saved {
-                Ok(()) => "The image was saved".to_owned(),
-                Err(e) => e,
-            };
-        }
+        let status = &mut self.status;
+        self.in_canvas.saving.retain(|told| match told.try_recv() {
+            Ok(said) => {
+                *status = said;
+                // The message is drawn with the next frame.
+                ctx.request_repaint();
+                false
+            }
+            Err(e) => e == std::sync::mpsc::TryRecvError::Empty,
+        });
         if self.in_canvas.settings_open {
             self.in_canvas_settings(ctx, canvas);
         }
@@ -750,6 +736,12 @@ impl Shell {
         // A traced picture is written as it is.
         let traced = self.in_canvas_shown() && self.in_canvas.picture.is_some();
         let viewport = self.capture_size();
+        if d.size != ImageSize::Custom
+            && let Ok((w, h)) = d.pixels(viewport)
+        {
+            // The fields show what the choice comes to.
+            (d.width, d.height) = (w.to_string(), h.to_string());
+        }
         let (mut ok, mut cancel) = (false, false);
         let title = crate::labels::label("lclzSaveAsImageCommandText").to_uppercase();
         egui::Window::new(egui::RichText::new(title).size(11.0))
@@ -838,7 +830,7 @@ impl Shell {
             && let Some((image, _)) = &self.in_canvas.picture
         {
             let image = image.clone();
-            self.save_image(move || write_image(&path, &image, false));
+            self.save_image(path, move |path| write_image(path, &image, false));
             return Ok(());
         }
         self.capture_request = Some(CaptureRequest {
@@ -850,14 +842,31 @@ impl Shell {
         Ok(())
     }
 
-    /// Writes an image away from the window, which says so when it is done.
-    fn save_image(&mut self, write: impl FnOnce() -> Result<(), String> + Send + 'static) {
+    /// Writes an image to `path` away from the window, which says so when it is done. One
+    /// begins when the one before is written, so the last asked for is the one that stays.
+    fn save_image(
+        &mut self,
+        path: std::path::PathBuf,
+        write: impl FnOnce(&Path) -> Result<(), String> + Send + 'static,
+    ) {
         let (tell, told) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tell.send(write());
-        });
-        self.in_canvas.saving = Some(told);
-        self.status = "Saving the image".to_owned();
+        let before = self.in_canvas.writer.take();
+        let wake = self.ctx.clone();
+        let name = (path.file_name()).map_or_else(String::new, |n| n.to_string_lossy().into());
+        self.status = format!("Saving {name}");
+        self.in_canvas.writer = Some(std::thread::spawn(move || {
+            if let Some(before) = before {
+                let _ = before.join();
+            }
+            let _ = tell.send(match write(&path) {
+                Ok(()) => format!("{name} was saved"),
+                Err(e) => format!("{name}: {e}"),
+            });
+            if let Some(ctx) = wake {
+                ctx.request_repaint();
+            }
+        }));
+        self.in_canvas.saving.push(told);
     }
 
     /// Draws and writes the picture asked for, as `capture` shows the canvas.
@@ -871,9 +880,9 @@ impl Shell {
             self.status = "The image size must be 1 to 4096 pixels".to_owned();
             return;
         };
-        self.save_image(move || {
+        self.save_image(request.path, move |path| {
             let image = from_bytes(request.size, &ready.draw());
-            write_image(&request.path, &image, request.transparent)
+            write_image(path, &image, request.transparent)
         });
     }
 }
@@ -969,7 +978,7 @@ mod tests {
         until(&ctx, &mut shell, |s| s.in_canvas.picture.is_some());
         let (image, _) = shell.in_canvas.picture.as_ref().unwrap();
         let size = [image.width, image.height];
-        for file in ["a.png", "a.jpg", "a.tiff"] {
+        for file in ["a.png", "a.jpg", "a.tif"] {
             let path = dir.path().join(file);
             let dialog = CaptureDialog {
                 size: ImageSize::Custom,
@@ -980,8 +989,8 @@ mod tests {
                 smooth: true,
             };
             shell.capture_image(&dialog, &path).unwrap();
-            until(&ctx, &mut shell, |s| s.in_canvas.saving.is_none());
-            assert_eq!(shell.status, "The image was saved");
+            until(&ctx, &mut shell, |s| s.in_canvas.saving.is_empty());
+            assert_eq!(shell.status, format!("{file} was saved"));
             let bytes = std::fs::read(&path).unwrap();
             assert!(bytes.len() > 100, "{file}");
             if file == "a.png" {
@@ -1014,7 +1023,7 @@ mod tests {
         };
         shell.capture_image(&dialog, &path).unwrap();
         frame(&ctx, &mut shell);
-        until(&ctx, &mut shell, |s| s.in_canvas.saving.is_none());
+        until(&ctx, &mut shell, |s| s.in_canvas.saving.is_empty());
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
         assert_eq!((bytes[19], bytes[23]), (120, 80));
@@ -1129,5 +1138,39 @@ mod tests {
         let alone = doc.render_bodies(&|b, _| b == Some(key)).unwrap();
         assert_eq!(alone.len(), 1);
         assert!(alone[0].0.bounding_box().max.x < 4.1);
+    }
+
+    #[test]
+    fn a_view_without_noise_is_traced_on_in_fast_mode() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(Application::start(None));
+        let id = shell.app.documents.add(cw_design::Design::new_parametric());
+        shell.app.documents.set_workspace(id, RENDER_WORKSPACE);
+        frame(&ctx, &mut shell);
+        shell.in_canvas.session.set_limit_resolution(20.0).unwrap();
+        shell.in_canvas.session.set_advanced(false);
+        shell.start_in_canvas(0.75);
+        let passes = |s: &Shell| s.in_canvas.progress.map_or(0, |p| p.iterations);
+        until(&ctx, &mut shell, |s| passes(s) > 30);
+        shell.stop_in_canvas();
+        shell.in_canvas.session.set_advanced(true);
+    }
+
+    #[test]
+    fn images_saved_to_one_file_are_written_in_turn() {
+        let ctx = egui::Context::default();
+        let mut shell = window();
+        frame(&ctx, &mut shell);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("turn.txt");
+        for (text, wait) in [("first", 80), ("second", 0)] {
+            shell.save_image(path.clone(), move |p| {
+                std::thread::sleep(std::time::Duration::from_millis(wait));
+                std::fs::write(p, text).map_err(|e| e.to_string())
+            });
+        }
+        until(&ctx, &mut shell, |s| s.in_canvas.saving.is_empty());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "second");
+        assert_eq!(shell.status, "turn.txt was saved");
     }
 }
