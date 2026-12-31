@@ -1108,6 +1108,34 @@ pub fn dev_call(
             e.set_f(a(6), v);
         }
         "store_empty" => r.int = Some(i64::from(e.store_empty(a(0)))),
+        "duplicate_group" => {
+            let page = |k: usize| region::ShapePage {
+                a: a(k),
+                b: a(k + 1),
+                bx: a(k + 2),
+                c: a(k + 3),
+                d: a(k + 4),
+                kind: a(k + 5),
+                e: a(k + 6),
+                f: a(k + 7),
+                first: a(k + 8),
+            };
+            e.duplicate_group(
+                a(0),
+                a(1),
+                a(2),
+                page(3),
+                a(12),
+                a(13),
+                a(14),
+                a(15),
+                a(16),
+                page(17),
+                a(26),
+                a(27),
+                a(28),
+            );
+        }
         "apply_matrix" => e.apply_matrix(a(0), a(1), a(2), a(3)),
         "save_outline" => e.save_outline(a(0), a(1), a(2), a(3)),
         "wrap_angle" => e.wrap_angle(a(0)),
