@@ -10,6 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
+use cw_design::export::place::{Allowed, PlaceError, place};
 use cw_design::export::{
     ExportBody, ExportGeometry, ExportRequest, ExportTranslator, ExportWritten, MeshRefinement,
     PRESET_ASPECT_RATIO, SketchDisplay, edge_length_for, surface_deviation_for,
@@ -305,24 +306,52 @@ fn shown(design: &Design, geometry: ExportGeometry) -> AppResult<LocalDesign> {
     collect(design, geometry, &Preferences::default())
 }
 
+/// A thing picked to be exported.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pick {
+    /// The body, occurrence or component.
+    pub geometry: ExportGeometry,
+    /// The occurrence a body was picked under, when the pick says.
+    pub under: Option<OccurrencePath>,
+}
+
+impl From<ExportGeometry> for Pick {
+    fn from(geometry: ExportGeometry) -> Self {
+        Self {
+            geometry,
+            under: None,
+        }
+    }
+}
+
 /// What is shown of everything picked, ready for a writer. One body or component goes out
 /// in its own space, one occurrence in the space of its component; several picks go out
 /// where the design places them. Each instance of a body goes once.
-fn shown_picks(design: &Design, picks: &[ExportGeometry]) -> AppResult<LocalDesign> {
-    let single = match picks {
-        [ExportGeometry::Occurrence(o)] => Some(o),
-        [one] => return shown(design, one.clone()),
+fn shown_picks(design: &Design, picks: &[Pick]) -> AppResult<LocalDesign> {
+    let alone = |pick: &Pick| match &pick.geometry {
+        ExportGeometry::Occurrence(o) => Some(o.clone()),
         _ => None,
     };
+    let single = if let [one] = picks {
+        if matches!(one.geometry, ExportGeometry::Component(_)) {
+            return shown(design, one.geometry.clone());
+        }
+        alone(one)
+    } else {
+        None
+    };
+    let single = single.as_ref();
     let whole = ExportGeometry::Component(design.root_component_key());
     let placed = design.body_instances(&whole)?;
     let mut wanted: Vec<(Option<OccurrencePath>, ExportBody)> = Vec::new();
     for pick in picks {
-        let found = match pick {
-            // The body where it is first seen.
+        let found = match &pick.geometry {
+            // The body where it was picked, else where it is first seen.
             ExportGeometry::Body(b) => placed
                 .iter()
-                .find(|(_, p)| p.body == *b && p.is_visible())
+                .find(|(path, p)| {
+                    p.body == *b && p.is_visible() && (pick.under.is_none() || *path == pick.under)
+                })
                 .cloned()
                 .into_iter()
                 .collect(),
@@ -336,6 +365,15 @@ fn shown_picks(design: &Design, picks: &[ExportGeometry]) -> AppResult<LocalDesi
     }
     if wanted.is_empty() {
         return Err(AppError::bad_call("there is no visible body to export"));
+    }
+    if let [
+        Pick {
+            geometry: ExportGeometry::Body(b),
+            ..
+        },
+    ] = picks
+    {
+        return shown(design, ExportGeometry::Body(*b));
     }
     let matrix = |t: &[f64; 16]| {
         cw_math::Matrix4::from_array(t)
@@ -762,7 +800,7 @@ impl MeshSettings {
 /// Code 3 when nothing is shown or writing fails.
 pub fn save_mesh(
     design: &Design,
-    picks: &[ExportGeometry],
+    picks: &[Pick],
     settings: &MeshSettings,
     path: &Path,
 ) -> AppResult<Vec<PathBuf>> {
@@ -785,7 +823,7 @@ pub fn save_mesh(
 /// As [`save_mesh`]; code 3 when the application cannot be started.
 fn print_mesh(
     design: &Design,
-    picks: &[ExportGeometry],
+    picks: &[Pick],
     settings: &MeshSettings,
     name: &str,
     application: &Path,
@@ -894,7 +932,7 @@ pub(crate) struct ExportForm {
 #[derive(Clone, Debug)]
 pub(crate) struct MeshForm {
     document: DocId,
-    picks: Vec<ExportGeometry>,
+    picks: Vec<Pick>,
     name: String,
     bodies: usize,
     sizes: (f64, f64),
@@ -1243,8 +1281,9 @@ impl Shell {
         let mut files = write.files(doc.design());
         files.retain(|f| !allowed.contains(f) && f.exists());
         if files.is_empty() {
-            self.perform(write);
-        } else {
+            files = self.perform(&write, &allowed);
+        }
+        if !files.is_empty() {
             self.exchange.replace = Some(Replace {
                 files,
                 allowed,
@@ -1262,8 +1301,9 @@ impl Shell {
         let mut files = write.files(doc.design());
         files.retain(|f| f != path && f.exists());
         if files.is_empty() {
-            self.perform(write);
-        } else {
+            files = self.perform(&write, &[path.to_path_buf()]);
+        }
+        if !files.is_empty() {
             self.status = format!("Nothing was exported: {} already there", names(&files));
         }
     }
@@ -1276,12 +1316,66 @@ impl Shell {
         self.write(ask.write, allowed);
     }
 
-    fn perform(&mut self, write: Write) {
-        match write {
-            Write::Export(form, path) => self.export_to(form.document, &path),
-            Write::Mesh(form, path) => self.finish_mesh(&form, &path),
-            Write::Dxf(form, path) => self.finish_dxf(&form, &path),
+    /// Writes the files beside their targets and puts them in place when they are whole.
+    /// Returns the files that are in the way and not in `allowed`, one that appeared while
+    /// the export was at work among them; then nothing is replaced.
+    fn perform(&mut self, write: &Write, allowed: &[PathBuf]) -> Vec<PathBuf> {
+        let (label, path) = match write {
+            Write::Export(_, path) => ("Export", path),
+            Write::Mesh(_, path) => ("Save As Mesh", path),
+            Write::Dxf(_, path) => ("Save as DXF", path),
+        };
+        let r = match place(path, Allowed::Only(allowed), |p| self.make(write, p)) {
+            Ok(((), files)) => Ok(files),
+            Err(PlaceError::InTheWay(files)) => return files,
+            Err(PlaceError::Write(e)) => Err(e),
+            Err(e) => Err(AppError::bad_call(e.to_string())),
+        };
+        if let Some(files) = self.report_result(label, r) {
+            self.status = match (write, &files[..]) {
+                (Write::Mesh(..), many) if many.len() != 1 => {
+                    format!("Exported {} files", many.len())
+                }
+                _ => format!("Exported {}", files.first().unwrap_or(path).display()),
+            };
         }
+        Vec::new()
+    }
+
+    /// Makes the files of a write at `path`.
+    fn make(&mut self, write: &Write, path: &Path) -> AppResult<()> {
+        match write {
+            Write::Export(form, _) => self.export_to(form.document, path),
+            Write::Mesh(form, _) => {
+                let doc = self.open_document(form.document)?;
+                save_mesh(doc.design(), &form.picks, &form.settings, path).map(drop)
+            }
+            Write::Dxf(form, _) => {
+                let doc = self.open_document(form.document)?;
+                save_dxf(doc.design(), form.sketch, &form.settings, path)
+            }
+        }
+    }
+
+    fn open_document(&self, id: DocId) -> AppResult<&crate::documents::OpenDocument> {
+        self.app
+            .documents
+            .get(id)
+            .ok_or_else(|| AppError::deleted("the document is closed"))
+    }
+
+    /// The path a script gave a write, or nothing, with the reason in the status, when it
+    /// names no file: it ends in a separator, is a folder, or holds a name no file has.
+    fn scripted_path(&mut self, argument: &str) -> Option<PathBuf> {
+        let path = PathBuf::from(argument);
+        if cw_design::export::is_valid_filename(argument)
+            && path.file_name().is_some()
+            && !path.is_dir()
+        {
+            return Some(path);
+        }
+        self.status = format!("Nothing was exported: {argument} does not name a file");
+        None
     }
 
     fn replace_window(&mut self, ctx: &egui::Context, canvas: egui::Rect, ask: Replace) {
@@ -1339,43 +1433,53 @@ impl Shell {
             self.exchange.export = Some(form);
             return;
         }
-        let path = PathBuf::from(argument);
+        let Some(path) = self.scripted_path(argument) else {
+            return;
+        };
         form.kind = ExportType::of(&path).unwrap_or(form.kind);
         self.write_named(Write::Export(form, path.clone()), &path);
     }
 
-    fn export_to(&mut self, id: DocId, path: &Path) {
+    fn export_to(&mut self, id: DocId, path: &Path) -> AppResult<()> {
         let prefs = Preferences {
             export_sketches_enabled: self.export_sketches(),
             ..Preferences::default()
         };
-        let r = if ExportType::of(path) == Some(ExportType::Archive) {
-            self.app.save_as(id, path, "").map(|_| ())
-        } else {
-            match self.app.documents.get(id) {
-                Some(doc) => {
-                    let unnamed = doc.name() == crate::documents::DEFAULT_DOCUMENT_NAME;
-                    let name = if unnamed { "(Unsaved)" } else { doc.name() };
-                    export_design(doc.design(), name, path, &prefs).map(|_| ())
-                }
-                None => Err(AppError::deleted("the document is closed")),
-            }
-        };
-        if self.report_result("Export", r).is_some() {
-            self.status = format!("Exported {}", path.display());
+        if ExportType::of(path) == Some(ExportType::Archive) {
+            return self.app.save_as(id, path, "").map(|_| ());
         }
+        let doc = self.open_document(id)?;
+        let unnamed = doc.name() == crate::documents::DEFAULT_DOCUMENT_NAME;
+        let name = if unnamed { "(Unsaved)" } else { doc.name() };
+        export_design(doc.design(), name, path, &prefs).map(|_| ())
     }
 
     /// What Save As Mesh and 3D Print write: every picked body and component, else the
     /// whole design.
-    fn mesh_picks(&self) -> Option<(Vec<ExportGeometry>, String)> {
+    fn mesh_picks(&self) -> Option<(Vec<Pick>, String)> {
         let doc = self.app.documents.active()?;
         let design = doc.design();
-        let mut picks: Vec<ExportGeometry> = Vec::new();
+        let mut picks: Vec<Pick> = Vec::new();
+        let entities = crate::shell::BrowserEntities::new(design);
         for node in self.selected_nodes() {
-            let pick = match node.kind {
-                NodeKind::Body(b) => ExportGeometry::Body(b),
-                NodeKind::Occurrence(o) => ExportGeometry::Occurrence(o),
+            let found: Vec<Pick> = match node.kind {
+                NodeKind::Body(b) => {
+                    let rows: Vec<Pick> = entities
+                        .resolve(&node.kind)
+                        .iter()
+                        .flat_map(|e| doc.selection.rows_of(e))
+                        .map(|path| Pick {
+                            geometry: ExportGeometry::Body(b),
+                            under: Some(path.clone()),
+                        })
+                        .collect();
+                    if rows.is_empty() {
+                        vec![ExportGeometry::Body(b).into()]
+                    } else {
+                        rows
+                    }
+                }
+                NodeKind::Occurrence(o) => vec![ExportGeometry::Occurrence(o).into()],
                 NodeKind::Document(_) => {
                     picks.clear();
                     break;
@@ -1383,20 +1487,25 @@ impl Shell {
                 _ => continue,
             };
             // A body of a component placed twice stands in the browser twice.
-            if !picks.contains(&pick) {
-                picks.push(pick);
+            for pick in found {
+                if !picks.contains(&pick) {
+                    picks.push(pick);
+                }
             }
         }
         let name = match &picks[..] {
-            [ExportGeometry::Body(b)] => design.body_name(*b).ok()?,
-            [ExportGeometry::Occurrence(o)] => {
-                let component = design.occurrence_component(o).ok()?;
-                design.component_name(component).ok()?
-            }
+            [one] => match &one.geometry {
+                ExportGeometry::Body(b) => design.body_name(*b).ok()?,
+                ExportGeometry::Occurrence(o) => {
+                    let component = design.occurrence_component(o).ok()?;
+                    design.component_name(component).ok()?
+                }
+                _ => doc.name().to_owned(),
+            },
             _ => doc.name().to_owned(),
         };
         if picks.is_empty() {
-            picks.push(ExportGeometry::Component(design.root_component_key()));
+            picks.push(ExportGeometry::Component(design.root_component_key()).into());
         }
         Some((picks, name))
     }
@@ -1434,7 +1543,9 @@ impl Shell {
             self.exchange.mesh = Some(form);
             return;
         }
-        let path = PathBuf::from(argument);
+        let Some(path) = self.scripted_path(argument) else {
+            return;
+        };
         let mut form = form;
         form.settings.preparation = Preparation::Export;
         form.settings.format = match extension(&path).as_str() {
@@ -1443,19 +1554,6 @@ impl Shell {
             _ => MeshType::ThreeMf,
         };
         self.write_named(Write::Mesh(form, path.clone()), &path);
-    }
-
-    fn finish_mesh(&mut self, form: &MeshForm, path: &Path) {
-        let Some(doc) = self.app.documents.get(form.document) else {
-            return;
-        };
-        let r = save_mesh(doc.design(), &form.picks, &form.settings, path);
-        if let Some(files) = self.report_result("Save As Mesh", r) {
-            self.status = match &files[..] {
-                [one] => format!("Exported {}", one.display()),
-                many => format!("Exported {} files", many.len()),
-            };
-        }
     }
 
     /// Sends the mesh to the print application the dialog names.
@@ -1508,19 +1606,11 @@ impl Shell {
             self.exchange.dxf = Some(form);
         } else {
             // The file is written with the ending, so that is the file to look for.
-            let typed = PathBuf::from(argument);
+            let Some(typed) = self.scripted_path(argument) else {
+                return;
+            };
             let (path, _) = with_extension(typed.clone(), "dxf");
             self.write_named(Write::Dxf(form, path), &typed);
-        }
-    }
-
-    fn finish_dxf(&mut self, form: &DxfForm, path: &Path) {
-        let Some(doc) = self.app.documents.get(form.document) else {
-            return;
-        };
-        let r = save_dxf(doc.design(), form.sketch, &form.settings, path);
-        if self.report_result("Save as DXF", r).is_some() {
-            self.status = format!("Exported {}", path.display());
         }
     }
 
@@ -2073,13 +2163,13 @@ mod tests {
         s.format = MeshType::StlAscii;
         let root = ExportGeometry::Component(d.root_component_key());
         let path = dir.path().join("b.stl");
-        save_mesh(&d, std::slice::from_ref(&root), &s, &path).unwrap();
+        save_mesh(&d, &[root.clone().into()], &s, &path).unwrap();
         assert!(std::fs::read(&path).unwrap().starts_with(b"solid"));
         let b = mesh_box(&path);
         assert!((b.max.x - cm.max.x / 2.54).abs() < 0.01, "{b:?}");
         s.file_per_body = true;
         s.format = MeshType::Obj;
-        let files = save_mesh(&d, &[root], &s, &dir.path().join("c.obj")).unwrap();
+        let files = save_mesh(&d, &[root.into()], &s, &dir.path().join("c.obj")).unwrap();
         assert_eq!(files.len(), 5, "{files:?}");
         assert!(files.iter().all(|f| f.is_file()));
         // One body alone.
@@ -2089,7 +2179,7 @@ mod tests {
         s.unit = DistanceUnits::Millimeter;
         s.format = MeshType::StlBinary;
         let path = dir.path().join("pin.stl");
-        save_mesh(&d, &[ExportGeometry::Body(body)], &s, &path).unwrap();
+        save_mesh(&d, &[ExportGeometry::Body(body).into()], &s, &path).unwrap();
         let b = mesh_box(&path);
         assert!((b.max.z - b.min.z - 20.).abs() < 1e-3, "{b:?}");
     }
@@ -2245,7 +2335,7 @@ mod tests {
         let second = d
             .add_existing_component(d.root_component_key(), part, shift(3., 0., 0.))
             .unwrap();
-        let pick = |o| ExportGeometry::Occurrence(OccurrencePath::from(o));
+        let pick = |o| Pick::from(ExportGeometry::Occurrence(OccurrencePath::from(o)));
         let both = [pick(first), pick(second)];
         // Two occurrences at one place are two bodies, and two files.
         assert_eq!(
@@ -2270,6 +2360,70 @@ mod tests {
             shown_picks(&d, &both).unwrap().body_occurrences(true).len(),
             1
         );
+    }
+
+    #[test]
+    fn a_body_picked_in_a_row_goes_out_under_that_occurrence() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut shell = Shell::new(Application::start(None));
+        let d = shell.app.documents.active_mut().unwrap().design_mut();
+        let first = d
+            .add_new_component(d.root_component_key(), shift(3., 0., 0.))
+            .unwrap();
+        let part = d.occurrence_component(first).unwrap();
+        d.activate_occurrence(first).unwrap();
+        d.add_primitive(
+            PrimitiveShape::Box,
+            SketchPlane::XY,
+            &["10 mm", "10 mm", "10 mm"],
+            3,
+        )
+        .unwrap();
+        d.activate_root_component().unwrap();
+        let second = d
+            .add_existing_component(d.root_component_key(), part, shift(9., 0., 0.))
+            .unwrap();
+        let body = d.component_bodies(part).unwrap()[0];
+        let body = crate::select_tools::body_selection(index_of(&shell, body));
+        let click = |shell: &mut Shell, o, adding| {
+            let doc = shell.app.documents.active_mut().unwrap();
+            doc.selection
+                .click_row(body.clone(), OccurrencePath::from(o), adding);
+        };
+        // The rows of the tree stand under their occurrences.
+        let tree = shell.browser_tree().unwrap();
+        let above: Vec<_> = tree
+            .walk()
+            .into_iter()
+            .filter(|(_, n)| matches!(n.kind, NodeKind::Body(_)))
+            .map(|(_, n)| tree.occurrence_above(&n.key).cloned())
+            .collect();
+        assert_eq!(
+            above,
+            [first, second].map(|o| Some(OccurrencePath::from(o)))
+        );
+        click(&mut shell, first, false);
+        click(&mut shell, second, true);
+        let (both, _) = shell.mesh_picks().unwrap();
+        assert_eq!(both.len(), 2, "{both:?}");
+        let mut s = MeshSettings::new(DistanceUnits::Millimeter, (1., 1.));
+        s.format = MeshType::StlBinary;
+        s.file_per_body = true;
+        let d = shell.app.documents.active_mut().unwrap().design_mut();
+        let files = save_mesh(d, &both, &s, &dir.path().join("both.stl")).unwrap();
+        assert_eq!(files.len(), 2, "{files:?}");
+        // Under a hidden occurrence it stays in, though the other occurrence is shown.
+        d.set_occurrence_light_bulb(first, false).unwrap();
+        assert!(shown_picks(d, &both[..1]).is_err());
+        assert!(shown_picks(d, &both[1..]).is_ok());
+        click(&mut shell, first, false);
+        let path = dir.path().join("hidden.stl");
+        shell.run_command(
+            SAVE_MESH,
+            path.to_str().unwrap(),
+            &mut crate::shell::DesktopPrompter,
+        );
+        assert!(!path.exists(), "{}", shell.status());
     }
 
     #[test]
@@ -2485,8 +2639,8 @@ mod tests {
         );
         let root = ExportGeometry::Component(d.root_component_key());
         let missing = dir.path().join("no-such-application");
-        assert!(print_mesh(&d, std::slice::from_ref(&root), &s, "part", &missing).is_err());
-        let file = print_mesh(&d, &[root], &s, "part", Path::new("true")).unwrap();
+        assert!(print_mesh(&d, &[root.clone().into()], &s, "part", &missing).is_err());
+        let file = print_mesh(&d, &[root.into()], &s, "part", Path::new("true")).unwrap();
         assert_eq!(file.file_name().unwrap(), "part.stl");
         assert!((mesh_box(&file).max.x - cm.max.x * 10.).abs() < 0.2);
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
@@ -2586,6 +2740,25 @@ mod tests {
         shell.run_command(SAVE_DXF, bare.to_str().unwrap(), &mut ask);
         assert_eq!(std::fs::read(&path).unwrap(), b"precious");
         assert!(shell.status().contains("s.dxf"), "{}", shell.status());
+        // A folder, or a name that ends as one, names no file.
+        std::fs::create_dir(dir.path().join("exports")).unwrap();
+        for name in ["exports/", "exports", "new/", "exports/..", "a<b"] {
+            let typed = format!("{}/{name}", dir.path().display());
+            shell.run_command(SAVE_DXF, &typed, &mut ask);
+            assert!(shell.status().contains("does not name a file"), "{name}");
+        }
+        let mut names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["exports", "s.dxf"]);
+        assert_eq!(
+            std::fs::read_dir(dir.path().join("exports"))
+                .unwrap()
+                .count(),
+            0
+        );
         std::fs::remove_file(&path).unwrap();
         shell.run_command(SAVE_DXF, bare.to_str().unwrap(), &mut ask);
         assert!(path.is_file() && !bare.exists());
