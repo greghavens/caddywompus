@@ -31,6 +31,7 @@ mod forms;
 pub mod geometry;
 pub mod groups;
 pub mod health;
+pub mod imports;
 pub mod journal;
 pub mod matrix;
 pub mod occurrences;
