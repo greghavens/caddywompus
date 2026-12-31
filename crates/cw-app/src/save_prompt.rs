@@ -52,6 +52,7 @@ impl Prompter for Answered {
 impl Shell {
     /// Closes a document, asking first (in the window) when it has unsaved changes.
     pub fn request_close(&mut self, doc: DocId) {
+        self.complete_feature_edit();
         let Some(d) = self.app.documents.get(doc) else {
             return;
         };
