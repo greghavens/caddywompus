@@ -106,9 +106,12 @@ pub enum AssetOp {
     PlasticAssignment(u64, u64, String),
 }
 
+/// A body by source entry and ordinal.
+type BodyId = (u64, u32);
+
 impl AssetStore {
-    /// Moves what is assigned to bodies over to their new keys.
-    pub(crate) fn rekey_bodies(&mut self, moved: &[((u64, u32), (u64, u32))]) {
+    /// Moves what is assigned to bodies over from their old keys to their new ones.
+    pub(crate) fn rekey_bodies(&mut self, moved: &[(BodyId, BodyId)]) {
         for (old, new) in moved {
             if let Some(name) = self.body_names.remove(old) {
                 self.body_names.insert(*new, name);
