@@ -1603,7 +1603,7 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
         assert_eq!(text.matches("0\nCIRCLE\n").count(), 1);
-        assert_eq!(text.matches("0\nLINE\n").count(), 4);
+        assert_eq!(text.matches("0\nLINE\n8\n1\n").count(), 4);
         // with an authored body type and no body, only an authored sketch is nested
         author(&mut d, drawn, |a| {
             a.set_component_type(NestComponentType::Body)
