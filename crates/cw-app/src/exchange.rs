@@ -4,6 +4,9 @@
 //! An opened file becomes a new, unsaved design without history; an inserted one becomes a
 //! new occurrence of the active component. Both keep the file's components, names and body
 //! colours. An export writes what is shown and never changes the design.
+//!
+//! An opened design is worked on without history until Capture Design History starts a
+//! timeline on it; the opposite command deletes the timeline, after asking.
 
 use std::path::{Path, PathBuf};
 
@@ -15,7 +18,9 @@ use cw_design::imports::{
     ImportOutcome, ImportedBody, ImportedComponent, ImportedModel, ImportedOccurrence,
 };
 use cw_design::units::DefaultUnitsPreferences;
-use cw_design::{BodyKey, Design, DesignError, DesignResult, EntryKey, NewDesignOptions};
+use cw_design::{
+    BodyKey, Design, DesignError, DesignResult, DesignType, EntryKey, NewDesignOptions,
+};
 use cw_translators::atf::model::Rgba;
 use cw_translators::design_export::{DesignExporter, PRODUCER_TOLERANCE_SCALE, user_unit_code};
 use cw_translators::neutron::{BodyGeometry, LocalDesign};
@@ -27,7 +32,7 @@ use cw_units::DistanceUnits;
 use eframe::egui;
 
 use crate::browser::NodeKind;
-use crate::documents::DocId;
+use crate::documents::{DocId, OpenDocument};
 use crate::error::{AppError, AppResult};
 use crate::shell::Shell;
 
@@ -38,11 +43,18 @@ pub const SAVE_MESH: &str = "FusionSaveAsSTLCommand";
 /// Save as DXF, on a sketch.
 pub const SAVE_DXF: &str = "SketchExportToDXFCommand";
 
+/// Starts a timeline on a design without history.
+pub const CAPTURE_HISTORY: &str = "ConvertToPMDesignCommand";
+/// Deletes a design's timeline and goes on without one.
+pub const DROP_HISTORY: &str = "ConvertToDMDesignCommand";
+
 /// The commands of this module and the version list.
-pub const IDS: [&str; 5] = [
+pub const IDS: [&str; 7] = [
     INSERT,
     SAVE_MESH,
     SAVE_DXF,
+    CAPTURE_HISTORY,
+    DROP_HISTORY,
     crate::versions::IDS[0],
     crate::versions::IDS[1],
 ];
@@ -212,6 +224,8 @@ fn body_colour(design: &Design, body: BodyKey) -> Option<Rgba> {
 struct Collect {
     exporter: DesignExporter,
     design: Option<LocalDesign>,
+    /// The number of bodies that are shown.
+    shown: usize,
 }
 
 impl ExportTranslator for Collect {
@@ -220,6 +234,7 @@ impl ExportTranslator for Collect {
     }
 
     fn write(&mut self, request: &ExportRequest<'_>) -> DesignResult<Option<ExportWritten>> {
+        self.shown = request.bodies.iter().filter(|b| b.is_visible()).count();
         self.design = Some(self.exporter.local_design(request));
         Ok(Some(ExportWritten::default()))
     }
@@ -240,13 +255,27 @@ fn shown(design: &Design, geometry: ExportGeometry) -> AppResult<LocalDesign> {
     let mut collect = Collect {
         exporter: exporter(),
         design: None,
+        shown: 0,
     };
     design.execute_export_with(&mut options, &mut [&mut collect])?;
     let local = collect
         .design
         .ok_or_else(|| AppError::bad_call("the selection no longer exists"))?;
-    if local.body_occurrences(true).iter().all(|b| !b.visible) {
+    let ready = local
+        .body_occurrences(true)
+        .iter()
+        .filter(|b| b.visible)
+        .count();
+    if collect.shown == 0 {
         return Err(AppError::bad_call("there is no visible body to export"));
+    }
+    // A file that silently lacks a body is worse than none.
+    if ready < collect.shown {
+        return Err(AppError::bad_call(format!(
+            "{} of the {} visible bodies have no geometry to export",
+            collect.shown - ready,
+            collect.shown
+        )));
     }
     Ok(local)
 }
@@ -684,6 +713,8 @@ pub(crate) struct Exchange {
     export: Option<ExportForm>,
     mesh: Option<MeshForm>,
     dxf: Option<DxfForm>,
+    /// The design whose history is about to be deleted, while the user is asked.
+    drop_history: Option<DocId>,
     pub(crate) versions: Option<crate::versions::VersionList>,
     folder: Option<PathBuf>,
     export_type: Option<ExportType>,
@@ -759,9 +790,54 @@ impl Shell {
             INSERT => self.insert_local(argument),
             SAVE_MESH => self.save_mesh_command(argument),
             SAVE_DXF => self.save_dxf_command(argument),
+            CAPTURE_HISTORY => self.set_history(true),
+            DROP_HISTORY => {
+                let active = self.app.documents.active();
+                self.exchange.drop_history = active
+                    .filter(|d| d.design().design_type() == DesignType::Parametric)
+                    .map(OpenDocument::id);
+            }
             _ => return self.run_versions(id),
         }
         true
+    }
+
+    /// Starts or deletes the active design's timeline.
+    fn set_history(&mut self, on: bool) {
+        if self.in_drawing() || self.in_electronics() {
+            return;
+        }
+        let Some(doc) = self.app.documents.active_mut() else {
+            return;
+        };
+        let wanted = if on {
+            DesignType::Parametric
+        } else {
+            DesignType::Direct
+        };
+        let r = doc.design_mut().set_design_type(wanted);
+        self.report_result("Design history", r.map_err(Into::into));
+    }
+
+    fn drop_history_window(&mut self, ctx: &egui::Context, canvas: egui::Rect) {
+        let Some(id) = self.exchange.drop_history.take() else {
+            return;
+        };
+        if self.app.documents.active_id() != Some(id) {
+            return;
+        }
+        let title = "DELETE DESIGN HISTORY";
+        let answer = window(ctx, canvas, DROP_HISTORY, title, true, "Delete", |ui| {
+            ui.label(
+                "The timeline and every feature in it are deleted for good. The bodies stay \
+                 as they are.",
+            );
+        });
+        match answer {
+            None => self.exchange.drop_history = Some(id),
+            Some(true) => self.set_history(false),
+            Some(false) => {}
+        }
     }
 
     fn insert_local(&mut self, argument: &str) {
@@ -986,6 +1062,7 @@ impl Shell {
     /// Draws whichever of the dialogs is open.
     pub(crate) fn exchange_windows(&mut self, ctx: &egui::Context, canvas: egui::Rect) {
         self.versions_window(ctx, canvas);
+        self.drop_history_window(ctx, canvas);
         let active = self.app.documents.active_id();
         if let Some(form) = self
             .exchange
@@ -1213,7 +1290,6 @@ impl Shell {
 mod tests {
     use super::*;
     use crate::app::Application;
-    use cw_design::DesignType;
     use cw_design::assets::AppearanceOwner;
     use cw_design::geometry::{PrimitiveShape, SketchPlane};
     use cw_math::BoundingBox3;
@@ -1483,6 +1559,52 @@ mod tests {
         save_mesh(&d, ExportGeometry::Body(body), &s, &path).unwrap();
         let b = mesh_box(&path);
         assert!((b.max.z - b.min.z - 20.).abs() < 1e-3, "{b:?}");
+    }
+
+    #[test]
+    fn an_opened_file_is_worked_on_once_its_history_is_captured() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("plate.step");
+        let mut source = Design::new_parametric();
+        build(&mut source);
+        export_design(&source, "plate", &path).unwrap();
+        let mut shell = Shell::new(Application::start(None));
+        shell.app.open(&path).unwrap();
+        let mut ask = crate::shell::DesktopPrompter;
+        let design = |s: &Shell| {
+            let d = s.app.documents.active().unwrap().design();
+            (d.design_type(), measure(d))
+        };
+        let (kind, (volume, bodies, _)) = design(&shell);
+        assert_eq!(kind, DesignType::Direct);
+        // Capturing twice changes nothing more.
+        for _ in 0..2 {
+            shell.run_command(CAPTURE_HISTORY, "", &mut ask);
+            let (kind, now) = design(&shell);
+            assert_eq!((kind, now.1), (DesignType::Parametric, bodies));
+            assert!((now.0 - volume).abs() < 1e-9);
+        }
+        let doc = shell.app.documents.active_mut().unwrap();
+        solid(
+            doc.design_mut(),
+            PrimitiveShape::Box,
+            &["1 cm", "1 cm", "5 cm"],
+        );
+        let own = doc.design().component_by_name("pin").unwrap();
+        let body = doc.design().component_bodies(own).unwrap()[0];
+        assert_eq!(
+            body_colour(doc.design(), body),
+            Some(Rgba::rgb(10, 200, 30))
+        );
+        assert_eq!(design(&shell).1.1, bodies + 1);
+        // Deleting the history waits for the answer.
+        shell.run_command(DROP_HISTORY, "", &mut ask);
+        assert!(shell.exchange.drop_history.is_some());
+        assert_eq!(design(&shell).0, DesignType::Parametric);
+        shell.set_history(false);
+        let (kind, now) = design(&shell);
+        assert_eq!((kind, now.1), (DesignType::Direct, bodies + 1));
+        assert!((now.0 - volume - 5.).abs() < 1e-6);
     }
 
     #[test]
