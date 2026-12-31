@@ -393,6 +393,10 @@ pub struct Shell {
     pub(crate) placed_meshes: crate::modeling::PlacedMeshCache,
     /// The pictures of the bodies in the viewports.
     pub(crate) pictures: crate::scene::Pictures,
+    /// In-canvas rendering and its dialogs.
+    pub(crate) in_canvas: crate::in_canvas::InCanvas,
+    /// A picture of the canvas to write as it is drawn next.
+    pub(crate) capture_request: Option<crate::in_canvas::CaptureRequest>,
     /// The open designs' animations.
     pub(crate) animations: crate::animation::Animations,
     /// The open Animation dialog.
@@ -574,6 +578,8 @@ impl Shell {
             material_dialog: None,
             placed_meshes: None,
             pictures: crate::scene::Pictures::default(),
+            in_canvas: crate::in_canvas::InCanvas::default(),
+            capture_request: None,
             animations: std::collections::HashMap::new(),
             animation_dialog: None,
             sketch_edit: None,
@@ -780,6 +786,7 @@ impl Shell {
             other if self.run_body_command(other) => {}
             other if self.run_modeling_command(other) => {}
             other if self.run_canvas_command(other, argument) => {}
+            other if self.run_in_canvas_command(other) => {}
             other if self.run_menu_command(other) => {}
             other => {
                 if self.app.definitions.contains(other) {
@@ -1119,6 +1126,7 @@ impl Shell {
         self.sheet_dialog_window(&ctx, canvas);
         self.flat_export_window(&ctx, canvas);
         self.exchange_windows(&ctx, canvas);
+        self.in_canvas_windows(&ctx, canvas);
         self.plastic_window(&ctx, canvas);
         self.form_dialog_window(&ctx, canvas);
         self.machining_window(&ctx);
