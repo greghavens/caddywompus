@@ -1083,22 +1083,28 @@ fn sketch_frame_of(frame: PlaneFrame, target: &crate::construction::entity::Targ
     }
 }
 
+/// What a finished sketch draws of its curves and points.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SketchShown {
+    /// The creation indexes of the curves it keeps hidden.
+    pub hidden: std::collections::BTreeSet<usize>,
+    /// The placed points it shows: entity id and position.
+    pub points: Vec<(usize, [f64; 2])>,
+}
+
 impl Design {
     /// The creation indexes of the curves a finished sketch keeps hidden, and the points
     /// placed in it, which no curve uses, where it shows them. The open sketch hides nothing.
     ///
     /// # Errors
     /// Code 3 for a stale handle or a sketch without a plane.
-    pub fn sketch_shown(
-        &self,
-        sketch: EntryKey,
-    ) -> DesignResult<(std::collections::BTreeSet<usize>, Vec<(usize, [f64; 2])>)> {
+    pub fn sketch_shown(&self, sketch: EntryKey) -> DesignResult<SketchShown> {
         let display = self.sketch_display(sketch)?;
         api(|| {
             let (index, g) = self.placed_sketch(sketch)?;
-            let (mut hidden, mut points) = (std::collections::BTreeSet::new(), Vec::new());
+            let mut shown = SketchShown::default();
             if self.state.open_sketch.is_some_and(|o| o.sketch == index) {
-                return Ok((hidden, points));
+                return Ok(shown);
             }
             let mut used = std::collections::BTreeSet::new();
             for e in g.sketch.iter() {
@@ -1110,11 +1116,11 @@ impl Design {
                     || (c.is_projected() && !display.projected))
                     && let Some(i) = g.curves.iter().position(|id| *id == e.id())
                 {
-                    hidden.insert(i);
+                    shown.hidden.insert(i);
                 }
             }
             if display.points {
-                points.extend(g.sketch.iter().filter_map(|e| match e {
+                shown.points.extend(g.sketch.iter().filter_map(|e| match e {
                     SketchEntity::Point(p) if !p.is_projected() && !used.contains(&e.id()) => {
                         let at = p.geometry();
                         Some((e.id(), [at.x, at.y]))
@@ -1122,7 +1128,7 @@ impl Design {
                     _ => None,
                 }));
             }
-            Ok((hidden, points))
+            Ok(shown)
         })
     }
 
