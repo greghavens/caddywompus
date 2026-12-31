@@ -25,6 +25,7 @@ mod edit_feature;
 mod electronics;
 pub mod error;
 pub mod events;
+pub mod exchange;
 pub mod grid_dialogs;
 pub mod ground_dialog;
 pub mod icons;
