@@ -20,6 +20,7 @@ use cw_design::imports::{
 use cw_design::units::DefaultUnitsPreferences;
 use cw_design::{
     BodyKey, Design, DesignError, DesignResult, DesignType, EntryKey, NewDesignOptions,
+    OccurrencePath,
 };
 use cw_translators::atf::model::Rgba;
 use cw_translators::design_export::{DesignExporter, PRODUCER_TOLERANCE_SCALE, user_unit_code};
@@ -170,13 +171,9 @@ fn left_out(local: &LocalDesign) -> Vec<String> {
 /// Reads a file into a component structure, with a line for each thing the file holds and
 /// the structure lacks.
 fn read(path: &Path, mode: ImportMode) -> AppResult<(ImportedModel, Vec<String>)> {
-    // A reader that meets data it was not written for fails the file, not the program.
-    let reading = std::panic::catch_unwind(|| {
+    let (local, mut missing) =
         requests::read_brep_file_reported(path, mode, &Preferences::default())
-    });
-    let (local, mut missing) = reading
-        .map_err(|_| AppError::bad_call("the file is damaged"))?
-        .map_err(|e| failure(&e))?;
+            .map_err(|e| failure(&e))?;
     missing.extend(left_out(&local));
     let mut model = model_of(&local);
     if model.components.iter().all(|c| c.bodies.is_empty()) {
@@ -281,7 +278,6 @@ fn body_look(design: &Design, body: BodyKey) -> Option<(String, Rgba)> {
 struct Collect {
     exporter: DesignExporter,
     design: Option<LocalDesign>,
-    bodies: Vec<ExportBody>,
     /// The number of bodies that are shown.
     shown: usize,
 }
@@ -292,7 +288,6 @@ impl ExportTranslator for Collect {
     }
 
     fn write(&mut self, request: &ExportRequest<'_>) -> DesignResult<Option<ExportWritten>> {
-        self.bodies.clone_from(&request.bodies);
         self.shown = request.bodies.iter().filter(|b| b.is_visible()).count();
         self.design = Some(self.exporter.local_design(request));
         Ok(Some(ExportWritten::default()))
@@ -307,75 +302,90 @@ fn exporter() -> DesignExporter {
 
 /// What is shown of `geometry`, ready for a writer.
 fn shown(design: &Design, geometry: ExportGeometry) -> AppResult<LocalDesign> {
-    collect(design, geometry, &Preferences::default()).map(|(local, _)| local)
+    collect(design, geometry, &Preferences::default())
 }
 
-/// What is shown of everything picked, ready for a writer. One component or body goes out
-/// in its own space; several go out where the design places them.
+/// What is shown of everything picked, ready for a writer. One body or component goes out
+/// in its own space, one occurrence in the space of its component; several picks go out
+/// where the design places them. Each instance of a body goes once.
 fn shown_picks(design: &Design, picks: &[ExportGeometry]) -> AppResult<LocalDesign> {
-    if let [one] = picks {
-        return shown(design, one.clone());
-    }
-    let prefs = Preferences::default();
+    let single = match picks {
+        [ExportGeometry::Occurrence(o)] => Some(o),
+        [one] => return shown(design, one.clone()),
+        _ => None,
+    };
     let whole = ExportGeometry::Component(design.root_component_key());
-    let (_, placed) = collect(design, whole, &prefs)?;
-    let mut wanted: Vec<ExportBody> = Vec::new();
+    let placed = design.body_instances(&whole)?;
+    let mut wanted: Vec<(Option<OccurrencePath>, ExportBody)> = Vec::new();
     for pick in picks {
-        let found: Vec<ExportBody> = match pick {
+        let found = match pick {
             // The body where it is first seen.
             ExportGeometry::Body(b) => placed
                 .iter()
-                .find(|p| p.body == *b && p.is_visible())
-                .copied()
+                .find(|(_, p)| p.body == *b && p.is_visible())
+                .cloned()
                 .into_iter()
                 .collect(),
-            other => match collect(design, other.clone(), &prefs) {
-                Ok((_, bodies)) => bodies,
-                // What is hidden stays out; the rest still goes.
-                Err(_) => Vec::new(),
-            },
+            other => design.body_instances(other)?,
         };
-        for b in found.into_iter().filter(ExportBody::is_visible) {
-            let same = |w: &ExportBody| w.body == b.body && w.transform == b.transform;
-            if !wanted.iter().any(same) {
-                wanted.push(b);
+        for (path, b) in found.into_iter().filter(|(_, b)| b.is_visible()) {
+            if !wanted.iter().any(|(p, w)| *p == path && w.body == b.body) {
+                wanted.push((path, b));
             }
         }
     }
-    let mut out = LocalDesign::new("selection");
-    for b in &wanted {
+    if wanted.is_empty() {
+        return Err(AppError::bad_call("there is no visible body to export"));
+    }
+    let matrix = |t: &[f64; 16]| {
+        cw_math::Matrix4::from_array(t)
+            .map_err(|_| AppError::internal("a placement is not a matrix"))
+    };
+    let (name, back) = match single {
+        Some(o) => (
+            design.component_name(design.occurrence_component(o.clone())?)?,
+            matrix(&design.occurrence_transform2(o.clone())?)?.inverse(),
+        ),
+        None => ("selection".to_owned(), cw_math::Matrix4::IDENTITY),
+    };
+    let mut out = LocalDesign::new(name);
+    for (path, b) in &wanted {
         let alone = shown(design, ExportGeometry::Body(b.body))?;
         out.length_unit = alone.length_unit;
         let at = alone.body_occurrences(true);
         let at = at
             .first()
             .ok_or_else(|| AppError::bad_call("a selected body has no geometry to export"))?;
-        let name = design.component_name(b.component)?;
-        let mut part = DesignComponent::new(name.clone());
-        part.bodies
-            .push(alone.components[at.component].bodies[at.body].clone());
+        let body = alone.components[at.component].bodies[at.body].clone();
+        if single.is_some() && path.as_ref() == single {
+            out.root_mut().bodies.push(body);
+            continue;
+        }
+        let part = design.component_name(b.component)?;
+        let name = match path {
+            Some(p) => design.occurrence_name(p.leaf())?,
+            None => part.clone(),
+        };
+        let mut part = DesignComponent::new(part);
+        part.bodies.push(body);
         let component = out.add_component(part);
         out.root_mut().occurrences.push(DesignOccurrence {
             name,
             component,
-            transform: cw_math::Matrix4::from_array(&b.transform)
-                .map_err(|_| AppError::internal("a placement is not a matrix"))?,
+            transform: back * matrix(&b.transform)?,
             visible: true,
             is_external: false,
         });
     }
-    if wanted.is_empty() {
-        return Err(AppError::bad_call("there is no visible body to export"));
-    }
     Ok(out)
 }
 
-/// What is shown of `geometry`, and every body it reaches with its placement.
+/// What is shown of `geometry`, translated as `prefs` say.
 fn collect(
     design: &Design,
     geometry: ExportGeometry,
     prefs: &Preferences,
-) -> AppResult<(LocalDesign, Vec<ExportBody>)> {
+) -> AppResult<LocalDesign> {
     // STEP options resolve any geometry to the bodies that are shown; the format itself
     // is chosen by the caller.
     let mut options = design.create_step_export_options("export", None)?;
@@ -385,7 +395,6 @@ fn collect(
     let mut collect = Collect {
         exporter,
         design: None,
-        bodies: Vec::new(),
         shown: 0,
     };
     design.execute_export_with(&mut options, &mut [&mut collect])?;
@@ -408,7 +417,7 @@ fn collect(
             collect.shown
         )));
     }
-    Ok((local, collect.bodies))
+    Ok(local)
 }
 
 /// A file type of the Export dialog.
@@ -516,7 +525,7 @@ pub fn export_design(
     let kind = ExportType::of(path)
         .ok_or_else(|| AppError::bad_call("the file type is not one a design exports to"))?;
     let whole = ExportGeometry::Component(design.root_component_key());
-    let (mut local, _) = collect(design, whole, prefs)?;
+    let mut local = collect(design, whole, prefs)?;
     name.clone_into(&mut local.name);
     name.clone_into(&mut local.root_mut().name);
     let mesh = |format, options: MeshExportOptions| {
@@ -942,7 +951,10 @@ impl Write {
 /// A write that waits until the user lets it replace files.
 #[derive(Clone, Debug)]
 struct Replace {
+    /// The files that are in the way.
     files: Vec<PathBuf>,
+    /// The files the user already agreed to replace.
+    allowed: Vec<PathBuf>,
     write: Write,
 }
 
@@ -1222,23 +1234,27 @@ impl Shell {
         now
     }
 
-    /// Runs a write, asking first when it would replace files. `approved` is the file the
+    /// Runs a write, asking first when it would replace files. `allowed` are the files the
     /// user already agreed to replace.
-    fn write(&mut self, write: Write, approved: Option<&Path>) {
+    fn write(&mut self, write: Write, allowed: Vec<PathBuf>) {
         let Some(doc) = self.app.documents.get(write.document()) else {
             return;
         };
         let mut files = write.files(doc.design());
-        files.retain(|f| Some(f.as_path()) != approved && f.exists());
+        files.retain(|f| !allowed.contains(f) && f.exists());
         if files.is_empty() {
             self.perform(write);
         } else {
-            self.exchange.replace = Some(Replace { files, write });
+            self.exchange.replace = Some(Replace {
+                files,
+                allowed,
+                write,
+            });
         }
     }
 
-    /// Runs a write a script gave the path of: that file may be replaced, any other that is
-    /// in the way stops the write.
+    /// Runs a write a script gave the path of: the file `path` names may be replaced, any
+    /// other that is in the way, the same name with an ending among them, stops the write.
     fn write_named(&mut self, write: Write, path: &Path) {
         let Some(doc) = self.app.documents.get(write.document()) else {
             return;
@@ -1250,6 +1266,14 @@ impl Shell {
         } else {
             self.status = format!("Nothing was exported: {} already there", names(&files));
         }
+    }
+
+    /// The user agreed to replace the files listed. The targets are worked out again: one
+    /// that has appeared since was not on the list and is asked about in turn.
+    fn replace(&mut self, ask: Replace) {
+        let mut allowed = ask.allowed;
+        allowed.extend(ask.files);
+        self.write(ask.write, allowed);
     }
 
     fn perform(&mut self, write: Write) {
@@ -1282,7 +1306,7 @@ impl Shell {
         );
         match answer {
             None => self.exchange.replace = Some(ask),
-            Some(true) => self.perform(ask.write),
+            Some(true) => self.replace(ask),
             // Back to the dialog the write came from.
             Some(false) => match ask.write {
                 Write::Export(form, _) => self.exchange.export = Some(form),
@@ -1367,7 +1391,6 @@ impl Shell {
             [ExportGeometry::Body(b)] => design.body_name(*b).ok()?,
             [ExportGeometry::Occurrence(o)] => {
                 let component = design.occurrence_component(o).ok()?;
-                picks = vec![ExportGeometry::Component(component)];
                 design.component_name(component).ok()?
             }
             _ => doc.name().to_owned(),
@@ -1484,8 +1507,10 @@ impl Shell {
         if argument.is_empty() {
             self.exchange.dxf = Some(form);
         } else {
-            let path = PathBuf::from(argument);
-            self.write_named(Write::Dxf(form, path.clone()), &path);
+            // The file is written with the ending, so that is the file to look for.
+            let typed = PathBuf::from(argument);
+            let (path, _) = with_extension(typed.clone(), "dxf");
+            self.write_named(Write::Dxf(form, path), &typed);
         }
     }
 
@@ -1605,7 +1630,7 @@ impl Shell {
                 let path = form.folder.join(form.kind.named(&form.name));
                 self.exchange.folder = Some(form.folder.clone());
                 self.exchange.export_type = Some(form.kind);
-                self.write(Write::Export(form, path), None);
+                self.write(Write::Export(form, path), Vec::new());
             }
         }
     }
@@ -1737,8 +1762,8 @@ impl Shell {
                 if let Some((path, picked)) =
                     self.pick_target("Save As Mesh", filter, format.extension(), &form.name)
                 {
-                    let approved = picked.then(|| path.clone());
-                    self.write(Write::Mesh(form, path), approved.as_deref());
+                    let allowed = picked.then(|| path.clone()).into_iter().collect();
+                    self.write(Write::Mesh(form, path), allowed);
                 }
             }
         }
@@ -1772,8 +1797,8 @@ impl Shell {
                 if let Some((path, picked)) =
                     self.pick_target("Save as DXF", "DXF Files", "dxf", &form.name)
                 {
-                    let approved = picked.then(|| path.clone());
-                    self.write(Write::Dxf(form, path), approved.as_deref());
+                    let allowed = picked.then(|| path.clone()).into_iter().collect();
+                    self.write(Write::Dxf(form, path), allowed);
                 }
             }
         }
@@ -2201,6 +2226,111 @@ mod tests {
     }
 
     #[test]
+    fn each_picked_occurrence_is_an_instance_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut d = Design::new_parametric();
+        let first = d
+            .add_new_component(d.root_component_key(), shift(3., 0., 0.))
+            .unwrap();
+        let part = d.occurrence_component(first).unwrap();
+        d.activate_occurrence(first).unwrap();
+        d.add_primitive(
+            PrimitiveShape::Box,
+            SketchPlane::XY,
+            &["10 mm", "10 mm", "10 mm"],
+            3,
+        )
+        .unwrap();
+        d.activate_root_component().unwrap();
+        let second = d
+            .add_existing_component(d.root_component_key(), part, shift(3., 0., 0.))
+            .unwrap();
+        let pick = |o| ExportGeometry::Occurrence(OccurrencePath::from(o));
+        let both = [pick(first), pick(second)];
+        // Two occurrences at one place are two bodies, and two files.
+        assert_eq!(
+            shown_picks(&d, &both).unwrap().body_occurrences(true).len(),
+            2
+        );
+        let mut s = MeshSettings::new(DistanceUnits::Millimeter, (1., 1.));
+        s.format = MeshType::StlBinary;
+        s.file_per_body = true;
+        let files = save_mesh(&d, &both, &s, &dir.path().join("both.stl")).unwrap();
+        assert_eq!(files.len(), 2, "{files:?}");
+        // One goes out in its component's own space.
+        s.file_per_body = false;
+        let path = dir.path().join("one.stl");
+        save_mesh(&d, &both[..1], &s, &path).unwrap();
+        assert!(mesh_box(&path).max.x < 11., "{:?}", mesh_box(&path));
+        // A hidden one stays hidden, alone and beside another.
+        d.set_occurrence_light_bulb(first, false).unwrap();
+        assert!(save_mesh(&d, &both[..1], &s, &dir.path().join("hidden.stl")).is_err());
+        assert!(!dir.path().join("hidden.stl").exists());
+        assert_eq!(
+            shown_picks(&d, &both).unwrap().body_occurrences(true).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_sketch_goes_with_every_occurrence_that_is_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut d = Design::new_parametric();
+        let first = d
+            .add_new_component(d.root_component_key(), shift(3., 0., 0.))
+            .unwrap();
+        let part = d.occurrence_component(first).unwrap();
+        d.activate_occurrence(first).unwrap();
+        d.add_primitive(
+            PrimitiveShape::Box,
+            SketchPlane::XY,
+            &["10 mm", "10 mm", "10 mm"],
+            3,
+        )
+        .unwrap();
+        let sketch = d
+            .add_sketch_on_frame(Some("Line"), SketchPlane::XY)
+            .unwrap();
+        d.add_sketch_circle(sketch, [0., 0., 0.], 1.).unwrap();
+        d.activate_root_component().unwrap();
+        d.add_existing_component(d.root_component_key(), part, shift(9., 0., 0.))
+            .unwrap();
+        d.set_occurrence_light_bulb(first, false).unwrap();
+        let prefs = Preferences {
+            export_sketches_enabled: true,
+            ..Preferences::default()
+        };
+        let path = dir.path().join("a.step");
+        export_design(&d, "part", &path, &prefs).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("GEOMETRIC_CURVE_SET('Line'"));
+        // SAT and SMT hold the curve as a wire body where the shown occurrence stands.
+        for name in ["a.sat", "a.smt"] {
+            let path = dir.path().join(name);
+            export_design(&d, "part", &path, &Preferences::default()).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(!text.contains("\nwire "), "{name}");
+            export_design(&d, "part", &path, &prefs).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            // The circle and its centre.
+            assert_eq!(text.matches("\nwire ").count(), 2, "{name}");
+            assert_eq!(text.matches("\nbody ").count(), 3, "{name}");
+            assert!(
+                text.contains(" 9 0 0 0 0 1 1 0 0 1 I I #"),
+                "{name}: {text}"
+            );
+            // Reading it back tells of the wire, which a design cannot take.
+            let (_, missing) = open_design(&path, DefaultUnitsPreferences::default()).unwrap();
+            assert_eq!(missing.len(), 1, "{missing:?}");
+        }
+        d.set_light_bulb_on(&[cw_design::Entity::Feature(sketch)], false)
+            .unwrap();
+        export_design(&d, "part", &path, &prefs).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("GEOMETRIC_CURVE_SET"));
+    }
+
+    #[test]
     fn files_the_user_did_not_name_are_replaced_only_when_allowed() {
         let dir = tempfile::tempdir().unwrap();
         let mut shell = Shell::new(Application::start(None));
@@ -2223,12 +2353,19 @@ mod tests {
             kind: ExportType::Obj,
             folder: dir.path().to_path_buf(),
         };
-        shell.write(Write::Export(form, obj.clone()), None);
+        shell.write(Write::Export(form, obj.clone()), Vec::new());
         let asked = shell.exchange.replace.take().unwrap();
         assert_eq!(asked.files, [at("part.mtl")]);
         assert!(kept("part.mtl") && !obj.exists());
-        shell.perform(asked.write);
-        assert!(!kept("part.mtl") && obj.exists());
+        // A file that has appeared since was not on the list: it is asked about, too.
+        precious("part.obj");
+        shell.replace(asked);
+        let asked = shell.exchange.replace.take().unwrap();
+        assert_eq!(asked.files, std::slice::from_ref(&obj));
+        assert!(kept("part.mtl") && kept("part.obj"));
+        shell.replace(asked);
+        assert!(shell.exchange.replace.is_none());
+        assert!(!kept("part.mtl") && !kept("part.obj"));
         // One file for each body.
         shell.run_command(SAVE_MESH, "", &mut ask);
         let mut form = shell.exchange.mesh.take().unwrap();
@@ -2240,12 +2377,15 @@ mod tests {
         assert_eq!(files.len(), 5, "{files:?}");
         std::fs::write(&files[3], "precious").unwrap();
         // The picker's consent for the name typed says nothing of the others.
-        shell.write(Write::Mesh(form.clone(), target.clone()), Some(&target));
+        shell.write(
+            Write::Mesh(form.clone(), target.clone()),
+            vec![target.clone()],
+        );
         let asked = shell.exchange.replace.take().unwrap();
         assert_eq!(asked.files, files[3..4]);
         assert!(!files[0].exists() && std::fs::read(&files[3]).unwrap() == b"precious");
         std::fs::remove_file(&files[3]).unwrap();
-        shell.write(Write::Mesh(form, target.clone()), Some(&target));
+        shell.write(Write::Mesh(form, target.clone()), vec![target]);
         assert!(shell.exchange.replace.is_none() && files.iter().all(|f| f.is_file()));
         // An extension added after the picker names a file it did not ask about.
         assert_eq!(with_extension(at("a.dxf"), "dxf"), (at("a.dxf"), true));
@@ -2260,7 +2400,7 @@ mod tests {
             kind: ExportType::Obj,
             folder: dir.path().to_path_buf(),
         };
-        shell.write(Write::Export(form, obj), None);
+        shell.write(Write::Export(form, obj), Vec::new());
         let ctx = egui::Context::default();
         let frame = |shell: &mut Shell| {
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| shell.draw(ui));
@@ -2440,6 +2580,15 @@ mod tests {
             let text = std::fs::read_to_string(&path).unwrap();
             assert_eq!(text.contains("\r\nPOINT\r\n"), shown);
         }
+        // A name without the ending is another file, which the script did not name.
+        std::fs::write(&path, "precious").unwrap();
+        let bare = dir.path().join("s");
+        shell.run_command(SAVE_DXF, bare.to_str().unwrap(), &mut ask);
+        assert_eq!(std::fs::read(&path).unwrap(), b"precious");
+        assert!(shell.status().contains("s.dxf"), "{}", shell.status());
+        std::fs::remove_file(&path).unwrap();
+        shell.run_command(SAVE_DXF, bare.to_str().unwrap(), &mut ask);
+        assert!(path.is_file() && !bare.exists());
     }
 
     #[test]
