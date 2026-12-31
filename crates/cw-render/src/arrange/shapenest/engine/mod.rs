@@ -762,6 +762,30 @@ pub fn dev_call(
             let (one, two) = (side(0), side(10));
             e.shape_depths(&one, &two, a(20), a(21), a(22), a(23), a(24), a(25));
         }
+        "move_group" => {
+            let page = |k: usize| region::ShapePage {
+                a: a(k),
+                b: a(k + 1),
+                bx: a(k + 2),
+                c: a(k + 3),
+                d: a(k + 4),
+                kind: a(k + 5),
+                e: a(k + 6),
+                f: a(k + 7),
+                first: a(k + 8),
+            };
+            e.move_group(
+                a(0),
+                a(1),
+                a(2),
+                page(3),
+                a(12),
+                page(13),
+                a(22),
+                a(23),
+                a(24),
+            );
+        }
         "apply_matrix" => e.apply_matrix(a(0), a(1), a(2), a(3)),
         "save_outline" => e.save_outline(a(0), a(1), a(2), a(3)),
         "wrap_angle" => e.wrap_angle(a(0)),
