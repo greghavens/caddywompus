@@ -238,7 +238,7 @@ impl Sketch {
     }
 
     /// Plan a rigid transform of the curve `id` (its points follow).
-    fn plan_curve_transform(
+    pub(crate) fn plan_curve_transform(
         &self,
         plan: &mut EditPlan,
         id: EntityId,
@@ -753,31 +753,41 @@ impl Sketch {
         &mut self,
         c: GeometricConstraint,
     ) -> Result<GeometricConstraint, SketchError> {
-        let mut plan = EditPlan::default();
-        // The kinds the plan checks do not cover are met now and checked here; a later
-        // edit is not held to them.
         let holds = |plan: &EditPlan| {
             self.constraint_holds(plan, &c)
                 .or_else(|| self.contact_holds(plan, &c))
         };
-        if holds(&plan) != Some(true) {
-            self.plan_satisfy(&mut plan, &c)?;
-            self.reattach(&mut plan, None)?;
-        }
-        if holds(&plan) == Some(false) {
-            return Err(conflict());
-        }
-        self.verify_plan(&plan, Some(&c), None)?;
+        // The second entity moves; the first one does where the second is held.
+        let solve = |moves: &GeometricConstraint| {
+            let mut plan = EditPlan::default();
+            if holds(&plan) != Some(true) {
+                self.plan_satisfy(&mut plan, moves)?;
+                self.reattach(&mut plan, None)?;
+            }
+            if holds(&plan) == Some(false) {
+                return Err(conflict());
+            }
+            self.verify_plan(&plan, Some(&c), None)?;
+            Ok(plan)
+        };
+        let plan = solve(&c).or_else(|e| match crate::contact::swapped(&c) {
+            Some(other) => solve(&other).map_err(|_| e),
+            None => Err(e),
+        })?;
         // The curves that touched or mirrored each other go on doing so together with the
         // new constraint, or it is refused.
         let (before, mut contacts) = (self.clone(), self.contacts());
         let held = c.entities().first().copied().unwrap_or_default();
         self.commit_plan(plan);
         self.constraints.push(c.clone());
-        contacts.push(c.clone());
+        let after = self.clone();
+        contacts.extend(self.contact(&c));
         if !self.keep_contacts(&contacts, held) {
-            *self = before;
-            return Err(conflict());
+            if !self.replaying {
+                self.restore(before);
+                return Err(conflict());
+            }
+            self.restore(after);
         }
         Ok(c)
     }
