@@ -251,7 +251,9 @@ impl Engine {
                     self.set_i(pass, 1);
                     while self.i(pass) == 1 || (self.i(pass) == 2 && two_passes(self)) {
                         let (seq, cost) = (seqs + 2 * i, costs + 2 * j);
-                        match self.try_once(seq, cost, plate, stop, region, spent, used, pass) {
+                        let nth = j as i32 + 1;
+                        match self.try_once(seq, cost, nth, plate, stop, region, spent, used, pass)
+                        {
                             Tried::Again => continue,
                             Tried::Enough => {
                                 self.release(mark);
@@ -296,12 +298,14 @@ impl Engine {
     }
 
     /// Fills the sheet once with the kits of sequence `*seq` in turn under cost rule `*cost`,
+    /// the `nth` tried (an offcut nested from both corners steps by whether that is odd),
     /// the holes of what is placed filled when a kit no longer fits.
     #[allow(clippy::too_many_arguments)]
     fn try_once(
         &mut self,
         seq: Ptr,
         cost: Ptr,
+        nth: i32,
         plate: Ptr,
         stop: Ptr,
         region: Ptr,
@@ -331,7 +335,7 @@ impl Engine {
         let zero = self.int(0);
         let fresh = self.int(1);
         let probe = self.alloc(4);
-        let mut row = 1;
+        let mut from_plate = self.i(plate);
         let out = 'fill: loop {
             self.set_i(step, 2);
             self.set_i(at, 0);
@@ -352,10 +356,9 @@ impl Engine {
                 if self.note_kit(from, to, turns, kit) {
                     self.set_i(fresh, 1);
                 }
-                let back = self.steps_offcut(plate).then(|| self.i(plate));
-                if let Some(v) = back {
-                    let v = v + self.i(STEPS_BACK + 16);
-                    self.set_i(plate, v);
+                if self.steps_offcut(plate) {
+                    from_plate = self.i(plate);
+                    self.set_i(plate, from_plate + self.i(STEPS_BACK + 16));
                 }
                 let placed = self.place_kit(cost, from, to, turns, kit, zero, zero, plate, region);
                 if placed == 0 {
@@ -386,16 +389,17 @@ impl Engine {
                 if self.i(POINT_OVERFLOW) != 0 {
                     break 'fill Tried::Failed;
                 }
-                if let Some(v) = back {
-                    self.set_i(plate, v);
+                // The sheet stepped to decides whether to go back: when it is no offcut of its
+                // own the nest stays on it.
+                if self.steps_offcut(plate) {
+                    self.set_i(plate, from_plate);
                 }
             }
             if self.fault.is_some() {
                 break Tried::Failed;
             }
             if self.steps_offcut(plate) {
-                self.step_back_offcut(row);
-                row += 1;
+                self.step_back_offcut(nth);
                 if self.i(STEPS_BACK + 8) <= self.i(STEPS_BACK)
                     && self.i(STEPS_BACK + 12) <= self.i(STEPS_BACK + 4)
                 {
