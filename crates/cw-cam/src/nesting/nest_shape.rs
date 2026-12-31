@@ -5,7 +5,12 @@
 //! face normal: the outer boundary and every hole that goes right through. Features that stop
 //! inside the body (a pocket, a chamfer on the far side) leave nothing, and a curved edge parallel
 //! to the face stays an exact arc. The region the body covers is the union of its projected
-//! faces; an edge is part of the shape when its projection lies on that region's boundary.
+//! faces; a curved face that folds over along the view (a rod lying on its side, a dome) covers
+//! the shadow of its facets as well. An edge, or a face's silhouette seen along the normal, is
+//! part of the shape where its projection lies on that region's boundary: a piece partly
+//! hidden under the rest of the body keeps the stretches between the points where it crosses
+//! other pieces that lie on the boundary. A circle seen edge on runs straight to where it turns
+//! back.
 //! Edges projecting onto the same curve count once, the first in the body's edge order, and
 //! where outline edges overlap the outline is cut at every outline edge's end, each stretch
 //! written once.
@@ -13,6 +18,7 @@
 use super::model::{NestSegment, NestSource, SourceKind};
 use super::nesting_face::largest_area_planar_face;
 use cw_brep::BRepBody;
+use cw_brep::facet::face::{FaceMesh, FaceSettings, facet_body};
 use cw_clipper::clipper::{ClipType, Clipper, IntPoint, Path, Paths, PolyFillType, PolyType, area};
 use cw_geom::{Curve3D, Surface};
 use cw_math::eval::CurveEvaluator;
@@ -28,6 +34,16 @@ const CURVE_SAMPLES: usize = 256;
 const ON_BOUNDARY: f64 = 1e-4;
 /// Projected curves closer than this (cm) are the same curve.
 const SAME: f64 = 1e-7;
+/// The facets a folded face's shadow is made of: within this chord tolerance (cm).
+const FOLD_FACETS: FaceSettings = FaceSettings {
+    surface_tol: 1e-3,
+    normal_tol: 0.0,
+    max_edge_length: 0.0,
+    grid_aspect_ratio: 0.0,
+};
+/// How far (cm) a silhouette may lie from the boundary of a shadow made of facets and still
+/// be on it.
+const FOLD_ON_BOUNDARY: f64 = 2e-3;
 
 /// The plane a shape is drawn in: an origin and two in-plane axes.
 #[derive(Clone, Copy, Debug)]
@@ -177,6 +193,43 @@ impl Piece {
 }
 
 impl Piece {
+    /// Whether a point lies on the piece: on its chords, or on its arc within its sweep.
+    fn holds(&self, q: (f64, f64)) -> bool {
+        match self {
+            Piece::Polyline(p) | Piece::Spline(p) => p.windows(2).any(|w| {
+                let (a, b) = (w[0], w[1]);
+                let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                let len2 = dx * dx + dy * dy;
+                let t = if len2 == 0.0 {
+                    0.0
+                } else {
+                    (((q.0 - a.0) * dx + (q.1 - a.1) * dy) / len2).clamp(0.0, 1.0)
+                };
+                (q.0 - a.0 - t * dx).hypot(q.1 - a.1 - t * dy) <= SAME
+            }),
+            Piece::Arc {
+                start,
+                end,
+                center,
+                radius,
+                clockwise,
+                ..
+            } => {
+                if ((q.0 - center.0).hypot(q.1 - center.1) - radius).abs() > SAME {
+                    return false;
+                }
+                if start == end {
+                    return true;
+                }
+                let dir = if *clockwise { -1.0 } else { 1.0 };
+                let angle = |p: (f64, f64)| (p.1 - center.1).atan2(p.0 - center.0);
+                let a0 = angle(*start);
+                let along = |p: (f64, f64)| (dir * (angle(p) - a0)).rem_euclid(TAU);
+                along(q) <= along(*end) + SAME / radius
+            }
+        }
+    }
+
     /// The piece's end points (none for a whole circle).
     fn ends(&self) -> Vec<(f64, f64)> {
         match self {
@@ -347,9 +400,14 @@ fn project_edge(frame: &ShapeFrame, curve: &Curve3D, lo: f64, hi: f64) -> Option
     if matches!(
         curve,
         Curve3D::Arc(_) | Curve3D::Circle(_) | Curve3D::Ellipse(_) | Curve3D::EllipticalArc(_)
-    ) && let Some(points) = ellipse_samples(frame, curve, lo, hi)
-    {
-        return Some(Piece::Spline(points));
+    ) {
+        if let Some(points) = ellipse_samples(frame, curve, lo, hi) {
+            return Some(Piece::Spline(points));
+        }
+        // seen edge on, it runs straight to where it turns back and on to its end
+        if let Some(points) = edge_on_turns(frame, curve, lo, hi) {
+            return Some(Piece::Polyline(points));
+        }
     }
     // A free-form curve is sampled where it bends.
     if matches!(curve, Curve3D::Nurbs(_) | Curve3D::Projected(_))
@@ -417,6 +475,45 @@ fn adaptive_samples(
     sampler.halve((lo, pa), (hi, pb), 1)?;
     sampler.out.push(pb);
     Some(sampler.out)
+}
+
+/// An elliptical curve (`p(t) = c + u cos t + v sin t`) seen edge on, from `lo` to `hi`: its
+/// start, the points where it turns back along its line, and its end.
+fn edge_on_turns(frame: &ShapeFrame, curve: &Curve3D, lo: f64, hi: f64) -> Option<Vec<(f64, f64)>> {
+    let at = |t: f64| curve.evaluate(t, 0).ok().map(|d| frame.project(d.point));
+    let (a, b, c) = (
+        at(0.0)?,
+        at(std::f64::consts::FRAC_PI_2)?,
+        at(std::f64::consts::PI)?,
+    );
+    let center = ((a.0 + c.0) / 2.0, (a.1 + c.1) / 2.0);
+    let (u, v) = (
+        (a.0 - center.0, a.1 - center.1),
+        (b.0 - center.0, b.1 - center.1),
+    );
+    // the line it lies along, and where along it the curve is furthest either way
+    let d = if u.0.hypot(u.1) >= v.0.hypot(v.1) {
+        u
+    } else {
+        v
+    };
+    let (du, dv) = (u.0 * d.0 + u.1 * d.1, v.0 * d.0 + v.1 * d.1);
+    let t0 = dv.atan2(du);
+    let mut turns: Vec<f64> = (-4..=4)
+        .map(|k| t0 + f64::from(k) * std::f64::consts::PI)
+        .filter(|&t| t > lo && t < hi)
+        .collect();
+    turns.sort_by(f64::total_cmp);
+    let mut points = vec![at(lo)?];
+    for t in turns {
+        let (sin, cos) = t.sin_cos();
+        points.push((
+            center.0 + u.0 * cos + v.0 * sin,
+            center.1 + u.1 * cos + v.1 * sin,
+        ));
+    }
+    points.push(at(hi)?);
+    Some(points)
 }
 
 /// How far (cm) an ellipse's samples may stray from it.
@@ -525,6 +622,128 @@ fn face_region(frame: &ShapeFrame, body: &BRepBody, face: FaceId) -> Option<Path
     .flatten()
 }
 
+/// The shadows of a face's triangles, each turned anticlockwise; those seen edge on are left
+/// out.
+fn mesh_shadow(frame: &ShapeFrame, mesh: &FaceMesh) -> Paths {
+    let at = |i: u32| {
+        let (x, y) = frame.project(mesh.positions[i as usize]);
+        IntPoint::new((x * SCALE).round() as i64, (y * SCALE).round() as i64)
+    };
+    mesh.triangles
+        .iter()
+        .filter_map(|t| {
+            let mut tri: Path = t.iter().map(|&i| at(i)).collect();
+            let a = area(&tri);
+            if a == 0.0 {
+                return None;
+            }
+            if a < 0.0 {
+                tri.reverse();
+            }
+            Some(tri)
+        })
+        .collect()
+}
+
+/// The points where two pieces cross: exact on a circle, otherwise on the chords between
+/// their samples.
+fn crossings(a: &Piece, b: &Piece) -> Vec<(f64, f64)> {
+    let (sa, sb) = (a.samples(), b.samples());
+    let bounds = |s: &[(f64, f64)]| {
+        s.iter().fold(
+            (
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            ),
+            |(x0, y0, x1, y1), &(x, y)| (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),
+        )
+    };
+    let (ba, bb) = (bounds(sa), bounds(sb));
+    let pad = SAME + 1e-9;
+    if ba.0 > bb.2 + pad || bb.0 > ba.2 + pad || ba.1 > bb.3 + pad || bb.1 > ba.3 + pad {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    match (a, b) {
+        (
+            Piece::Arc {
+                center: c1,
+                radius: r1,
+                ..
+            },
+            Piece::Arc {
+                center: c2,
+                radius: r2,
+                ..
+            },
+        ) => {
+            let (dx, dy) = (c2.0 - c1.0, c2.1 - c1.1);
+            let d = dx.hypot(dy);
+            if d > SAME && d <= r1 + r2 + SAME && d >= (r1 - r2).abs() - SAME {
+                let along = (r1 * r1 - r2 * r2 + d * d) / (2.0 * d);
+                let h = (r1 * r1 - along * along).max(0.0).sqrt();
+                let (mx, my) = (c1.0 + along * dx / d, c1.1 + along * dy / d);
+                for sign in [1.0, -1.0] {
+                    out.push((mx - sign * h * dy / d, my + sign * h * dx / d));
+                }
+            }
+        }
+        (Piece::Arc { center, radius, .. }, other) | (other, Piece::Arc { center, radius, .. }) => {
+            for w in other.samples().windows(2) {
+                out.extend(circle_chord(*center, *radius, w[0], w[1]));
+            }
+        }
+        _ => {
+            for w in sa.windows(2) {
+                for v in sb.windows(2) {
+                    if let Some(p) = chord_chord(w[0], w[1], v[0], v[1]) {
+                        out.push(p);
+                    }
+                }
+            }
+        }
+    }
+    out.retain(|&p| a.holds(p) && b.holds(p));
+    out
+}
+
+/// Where the chord from `a` to `b` crosses the circle.
+fn circle_chord(c: (f64, f64), r: f64, a: (f64, f64), b: (f64, f64)) -> Vec<(f64, f64)> {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let (fx, fy) = (a.0 - c.0, a.1 - c.1);
+    let qa = dx * dx + dy * dy;
+    if qa == 0.0 {
+        return Vec::new();
+    }
+    let qb = 2.0 * (fx * dx + fy * dy);
+    let qc = fx * fx + fy * fy - r * r;
+    let disc = qb * qb - 4.0 * qa * qc;
+    if disc < 0.0 {
+        return Vec::new();
+    }
+    let root = disc.sqrt();
+    [(-qb - root) / (2.0 * qa), (-qb + root) / (2.0 * qa)]
+        .into_iter()
+        .filter(|t| (0.0..=1.0).contains(t))
+        .map(|t| (a.0 + t * dx, a.1 + t * dy))
+        .collect()
+}
+
+/// Where the chord from `a` to `b` crosses the chord from `c` to `d`.
+fn chord_chord(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> Option<(f64, f64)> {
+    let (rx, ry) = (b.0 - a.0, b.1 - a.1);
+    let (sx, sy) = (d.0 - c.0, d.1 - c.1);
+    let den = rx * sy - ry * sx;
+    if den == 0.0 {
+        return None;
+    }
+    let t = ((c.0 - a.0) * sy - (c.1 - a.1) * sx) / den;
+    let u = ((c.0 - a.0) * ry - (c.1 - a.1) * rx) / den;
+    ((0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u)).then_some((a.0 + t * rx, a.1 + t * ry))
+}
+
 /// The distance (cm) from a point to the nearest edge of the region boundary.
 fn boundary_distance(region: &Paths, p: (f64, f64)) -> f64 {
     let (px, py) = (p.0 * SCALE, p.1 * SCALE);
@@ -567,10 +786,46 @@ pub fn nest_segments(body: &BRepBody, frame: &ShapeFrame) -> Vec<NestSegment> {
 /// the body has no faces that cover any area.
 #[must_use]
 pub fn nest_shape(body: &BRepBody, frame: &ShapeFrame) -> NestShape {
-    let mut regions: Paths = Vec::new();
+    // the curved faces seen with a fold along the view, and the pieces of their silhouettes
+    let manager = cw_brep::TemporaryBRepManager::get();
+    let mut folded = Vec::new();
+    let mut silhouettes: Vec<Piece> = Vec::new();
     for face in body.faces() {
+        let Ok(wire) = manager.create_silhouette_curves(body, face, frame.normal, true) else {
+            continue;
+        };
+        let topo = wire.topology();
+        let mut any = false;
+        for id in wire.edges() {
+            if let Some(edge) = topo.edge(id)
+                && let Some(curve) = &edge.curve
+            {
+                let r = edge.range.unwrap_or_else(|| curve.parameter_range());
+                if let Some(piece) = project_edge(frame, curve, r.start, r.end) {
+                    silhouettes.push(piece);
+                    any = true;
+                }
+            }
+        }
+        if any {
+            folded.push(face);
+        }
+    }
+    let meshes = if folded.is_empty() {
+        Vec::new()
+    } else {
+        facet_body(body, &FOLD_FACETS).unwrap_or_default()
+    };
+    let mut regions: Paths = Vec::new();
+    for (i, face) in body.faces().into_iter().enumerate() {
         if let Some(mut paths) = face_region(frame, body, face) {
             regions.append(&mut paths);
+        }
+        // a folded face covers more than its loops enclose: its triangles' shadows
+        if folded.contains(&face)
+            && let Some(mesh) = meshes.get(i)
+        {
+            regions.extend(mesh_shadow(frame, mesh));
         }
     }
     let mut clip = Clipper::new(0);
@@ -597,7 +852,7 @@ pub fn nest_shape(body: &BRepBody, frame: &ShapeFrame) -> NestShape {
         })
         .unwrap_or_default();
     let topo = body.topology();
-    let mut kept: Vec<Piece> = Vec::new();
+    let mut candidates: Vec<(Piece, f64)> = Vec::new();
     for id in body.edges() {
         let Some(edge) = topo.edge(id) else {
             continue;
@@ -606,16 +861,48 @@ pub fn nest_shape(body: &BRepBody, frame: &ShapeFrame) -> NestShape {
             continue;
         };
         let r = edge.range.unwrap_or_else(|| curve.parameter_range());
-        let Some(piece) = project_edge(frame, curve, r.start, r.end) else {
-            continue;
+        // an edge of a folded face meets the facets' shadow within their chord tolerance
+        let tolerance = if topo.edge_faces(id).iter().any(|f| folded.contains(f)) {
+            FOLD_ON_BOUNDARY
+        } else {
+            ON_BOUNDARY
         };
-        if piece
+        if let Some(piece) = project_edge(frame, curve, r.start, r.end) {
+            candidates.push((piece, tolerance));
+        }
+    }
+    // a silhouette bounds a shadow made of triangles, so it is on the boundary within their
+    // chord tolerance
+    candidates.extend(silhouettes.into_iter().map(|p| (p, FOLD_ON_BOUNDARY)));
+    let on_boundary = |piece: &Piece, tolerance: f64| {
+        piece
             .probes()
             .into_iter()
-            .all(|q| boundary_distance(&region, q) <= ON_BOUNDARY)
-            && !kept.iter().any(|k| k.same_as(&piece))
-        {
-            kept.push(piece);
+            .all(|q| boundary_distance(&region, q) <= tolerance)
+    };
+    let mut kept: Vec<Piece> = Vec::new();
+    for (i, (piece, tolerance)) in candidates.iter().enumerate() {
+        if on_boundary(piece, *tolerance) {
+            if !kept.iter().any(|k| k.same_as(piece)) {
+                kept.push(piece.clone());
+            }
+            continue;
+        }
+        // a piece partly hidden under another part of the body keeps its stretches on the
+        // boundary, cut where the pieces cross
+        let cuts: Vec<(f64, f64)> = candidates
+            .iter()
+            .enumerate()
+            .filter(|&(j, _)| j != i)
+            .flat_map(|(_, (other, _))| crossings(piece, other))
+            .collect();
+        if cuts.is_empty() {
+            continue;
+        }
+        for part in piece.split(&cuts) {
+            if on_boundary(&part, *tolerance) && !kept.iter().any(|k| k.same_as(&part)) {
+                kept.push(part);
+            }
         }
     }
     // Where outline edges overlap (a face raised or lowered at the outline), the outline is cut
@@ -1270,5 +1557,88 @@ mod tests {
             ends,
             [((1.0, 0.0), (0.0, -1.0)), ((0.0, -1.0), (-1.0, 0.0))]
         );
+    }
+    #[test]
+    fn a_curved_face_that_overhangs_the_plate_is_cut_along_its_silhouette() {
+        // a rod of 8 mm radius lying across a 40 × 40 × 2 mm plate, its axis 6 mm above the
+        // plate and 6 mm in from its edge: the rod's side reaches 2 mm past the edge although
+        // the faces where it meets the plate are inside it
+        use cw_design::Design;
+        use cw_design::geometry::{PrimitiveShape, SketchPlane};
+        let mut d = Design::new_parametric();
+        d.add_primitive(
+            PrimitiveShape::Box,
+            SketchPlane::XY,
+            &["4 cm", "4 cm", "0.2 cm"],
+            3,
+        )
+        .unwrap();
+        d.add_primitive(
+            PrimitiveShape::Cylinder,
+            SketchPlane {
+                origin: [-1.4, 1.0, 0.8],
+                x_axis: [1., 0., 0.],
+                y_axis: [0., 0., 1.],
+            },
+            &["1.6 cm", "2 cm"],
+            0,
+        )
+        .unwrap();
+        let bodies = d.solid_bodies();
+        assert_eq!(bodies.len(), 1);
+        let plate = bodies[0].clone();
+        let joined = plate.bounding_box();
+        assert!((joined.min.x + 2.2).abs() < 1e-9, "{joined:?}");
+        let source = NestSource::from_body(
+            String::new(),
+            None,
+            String::new(),
+            1,
+            &plate,
+            None,
+            false,
+            false,
+        )
+        .expect("a shape");
+        // the outline takes in the overhang
+        let xs = source.outline.iter().map(|p| p.0);
+        let (lo, hi) = (
+            xs.clone().fold(f64::INFINITY, f64::min),
+            xs.fold(f64::NEG_INFINITY, f64::max),
+        );
+        assert!((hi - lo - 42.0).abs() < 0.05, "{lo} {hi}");
+        // the cut runs along the rod's outer side and its ends past the edge, and along the
+        // plate's edge only where it shows
+        let mut got: Vec<[i64; 4]> = source
+            .segments
+            .iter()
+            .map(|s| match s {
+                NestSegment::Line { start, end, .. } => {
+                    let (a, b) = if start <= end {
+                        (start, end)
+                    } else {
+                        (end, start)
+                    };
+                    [a.0, a.1, b.0, b.1].map(|v| (v * 1e6).round() as i64)
+                }
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        got.sort_unstable();
+        let mut want: Vec<[i64; 4]> = [
+            [-20., -20., -20., 20.],
+            [-20., -20., 20., -20.],
+            [-20., 20., 20., 20.],
+            [20., -20., 20., -10.],
+            [20., 10., 20., 20.],
+            [20., -10., 22., -10.],
+            [20., 10., 22., 10.],
+            [22., -10., 22., 10.],
+        ]
+        .iter()
+        .map(|w| w.map(|v: f64| (v * 1e6).round() as i64))
+        .collect();
+        want.sort_unstable();
+        assert_eq!(got, want);
     }
 }
