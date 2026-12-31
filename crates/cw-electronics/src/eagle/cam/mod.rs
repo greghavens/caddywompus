@@ -5,6 +5,7 @@ mod drawing;
 mod drill;
 mod gerber;
 pub mod odb;
+mod thermal;
 mod tokens;
 use super::{
     DrawingKind, EagleFile,
