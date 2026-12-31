@@ -21,7 +21,7 @@ pub struct ShapePart {
 }
 
 /// A size of sheet parts are nested on.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct ShapeSheet {
     /// Size along x and y (millimetres).
     pub length: f64,
@@ -35,6 +35,9 @@ pub struct ShapeSheet {
     pub trims: [f64; 4],
     /// Whether it comes off a roll.
     pub roll: bool,
+    /// The contours of a sheet that is no rectangle, in its own coordinates (millimetres),
+    /// `length` and `width` being those of its box; empty for a plain sheet.
+    pub contours: Vec<Vec<ShapeSegment>>,
 }
 
 /// How the next size of sheet is chosen.
@@ -192,6 +195,7 @@ pub fn nest_shapes(
                 (false, Remnant::Both) => 2,
                 (false, _) => 1,
             },
+            pieces: arranged(&s.contours),
         })
         .collect();
     let options = Options {
