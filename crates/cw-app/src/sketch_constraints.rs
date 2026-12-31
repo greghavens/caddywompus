@@ -534,6 +534,65 @@ pub(crate) fn add_tool_curves(
     })
 }
 
+/// Adds the curves of a tool that uses the sketch layer's creators. An arc shares the
+/// points it starts, ends or centres on; a tangent arc is also held tangent to the curve it
+/// leaves.
+pub(crate) fn add_creator_curves(
+    design: &mut Design,
+    sketch: EntryKey,
+    curves: &[cw_design::sketch_edits::SketchCurveInput],
+    label: &str,
+    tangent: bool,
+) -> Result<(), cw_design::DesignError> {
+    use cw_design::sketch_edits::{SketchCurveInput as I, SketchPointInput};
+    let inputs: Vec<I> = curves
+        .iter()
+        .map(|c| match c {
+            I::ArcCenterStartSweep {
+                center,
+                start,
+                sweep,
+            } if *sweep < std::f64::consts::TAU - 1e-9 => {
+                let (x, y) = (start[0] - center[0], start[1] - center[1]);
+                let (sin, cos) = sweep.sin_cos();
+                let end = [center[0] + x * cos - y * sin, center[1] + x * sin + y * cos];
+                let points = [[center[0], center[1]], [start[0], start[1]], end]
+                    .map(|p| shared(design, sketch, p));
+                if points
+                    .iter()
+                    .any(|p| matches!(p, SketchPointInput::Existing(_)))
+                {
+                    I::SharedArc { points }
+                } else {
+                    c.clone()
+                }
+            }
+            other => other.clone(),
+        })
+        .collect();
+    let first = design.sketch_curve_count(sketch)?;
+    design.add_sketch_curve_inputs(sketch, &inputs, label)?;
+    if !tangent {
+        return Ok(());
+    }
+    // The curve the arc leaves is the one whose end it shares.
+    let ends = |d: &Design, i: usize| -> Vec<usize> {
+        [SketchPointRef::Start(i), SketchPointRef::End(i)]
+            .into_iter()
+            .filter_map(|p| d.sketch_point_id(sketch, p).ok())
+            .collect()
+    };
+    let own = ends(design, first);
+    if let Some(from) = (0..first)
+        .rev()
+        .find(|i| ends(design, *i).iter().any(|p| own.contains(p)))
+    {
+        // A curve that cannot hold a tangency leaves the arc as drawn.
+        let _ = design.add_sketch_constraint(sketch, SketchConstraint::Tangent(from, first));
+    }
+    Ok(())
+}
+
 /// Runs a call that adds curves and gives them the session's line type, as one undo step.
 pub(crate) fn in_line_type(
     design: &mut Design,
@@ -1056,6 +1115,37 @@ mod tests {
         let dims = design(&mut ui).sketch_dimensions(k).unwrap().len();
         assert_eq!(dims, 6);
         assert!(dimension(&mut ui, Vec::new(), "1", Measure::Default).is_err());
+    }
+
+    #[test]
+    fn a_tangent_arc_shares_the_end_it_leaves_and_stays_tangent() {
+        let (mut ui, k) = sketching();
+        let l = line(&mut ui, k, [0., 0.], [4., 0.]);
+        let arc = crate::sketch_tools::tool_curves(
+            SketchTool::TangentArc,
+            &[[4., 0.], [4., 4.]],
+            Some([1., 0.]),
+        )
+        .unwrap();
+        add_creator_curves(design(&mut ui), k, &arc, "create arc", true).unwrap();
+        let d = design(&mut ui);
+        let end = d.sketch_point_id(k, SketchPointRef::End(l)).unwrap();
+        assert_eq!(d.sketch_point_id(k, SketchPointRef::Start(1)).unwrap(), end);
+        assert_eq!(d.sketch_constraints(k).unwrap().len(), 1);
+        // The line turns about its start; the arc goes on tangent from its end.
+        assert!(
+            d.drag_sketch_item(k, SketchItem::Point(point(end)), [4., 0.], [4., 1.])
+                .unwrap()
+        );
+        assert!(near(ends(&mut ui, k, l).1, [4., 1.]));
+        let shapes = design(&mut ui).sketch_shapes(k).unwrap();
+        let SketchCurve::Polyline(p) = &shapes.curves[1] else {
+            panic!("an arc")
+        };
+        assert!(near(p[0], [4., 1.]), "{:?}", p[0]);
+        let leaves = [p[1][0] - p[0][0], p[1][1] - p[0][1]];
+        let turn = leaves[1].atan2(leaves[0]) - 0.25_f64.atan();
+        assert!(turn > 0. && turn < 0.2, "{turn}");
     }
 
     #[test]
