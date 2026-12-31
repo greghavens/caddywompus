@@ -206,10 +206,9 @@ fn spline_surfaces_divide_and_are_divided() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// A 480 x 480 x 50 mm block whose top is one spline, flat but for a bump 1 mm high and
-/// 0.3 mm to either side of `(x, y)`, the only place its knots are close.
-fn block_with_a_bump(x: f64, y: f64) -> BRepBody {
-    use cw_geom::{NurbsSurface, NurbsSurfaceProperties as Flags, Surface};
+/// A 480 x 480 x 50 mm block with its top face on the given spline.
+fn block_under(top: cw_geom::NurbsSurface) -> BRepBody {
+    use cw_geom::Surface;
     let h = 24.0;
     let obb = OrientedBoundingBox3D::create(
         Point3::new(0.0, 0.0, -2.5),
@@ -223,6 +222,22 @@ fn block_with_a_bump(x: f64, y: f64) -> BRepBody {
     let body = TemporaryBRepManager::get()
         .create_box(&obb)
         .expect("a block");
+    let mut topo = body.topology().clone();
+    let face = topo
+        .parts_mut()
+        .faces
+        .iter_mut()
+        .find(|f| matches!(&f.surface, Surface::Plane(p) if p.unit_normal().z > 0.5))
+        .expect("the top");
+    face.surface = Surface::Nurbs(top);
+    BRepBody::from_built_topology(topo)
+}
+
+/// A 480 x 480 x 50 mm block whose top is one spline, flat but for a bump 1 mm high and
+/// 0.3 mm to either side of `(x, y)`, the only place its knots are close.
+fn block_with_a_bump(x: f64, y: f64) -> BRepBody {
+    use cw_geom::{NurbsSurface, NurbsSurfaceProperties as Flags};
+    let h = 24.0;
     let knots = |c: f64| {
         let mut k = vec![-h; 4];
         k.extend([-0.03, -0.015, 0.0, 0.015, 0.03].map(|d| c + d));
@@ -241,15 +256,7 @@ fn block_with_a_bump(x: f64, y: f64) -> BRepBody {
     }
     let top = NurbsSurface::create(3, 3, 9, 9, &net, &ku, &kv, &[], Flags::OPEN, Flags::OPEN)
         .expect("a spline");
-    let mut topo = body.topology().clone();
-    let face = topo
-        .parts_mut()
-        .faces
-        .iter_mut()
-        .find(|f| matches!(&f.surface, Surface::Plane(p) if p.unit_normal().z > 0.5))
-        .expect("the top");
-    face.surface = Surface::Nurbs(top);
-    BRepBody::from_built_topology(topo)
+    block_under(top)
 }
 
 #[test]
@@ -297,6 +304,81 @@ fn a_bump_between_close_knots_is_cut_off() {
     m.transform(Some(&mut egg), Some(stretch))
         .expect("the stretch");
     let cut = body_of(boolean(&block, &egg, Op::Subtract).expect("the cut"));
+    assert_eq!(cut.faces().len(), 7);
+}
+
+/// A 480 x 480 x 50 mm block whose top is one spline, flat but for a ridge at x = 202 mm
+/// falling straight to nothing 0.1 mm to either side. Along the ridge the top is quadratic,
+/// one span from y = 201.5 to 205.5 mm with the given control heights (cm).
+fn block_with_a_ridge(heights: [f64; 3]) -> BRepBody {
+    use cw_geom::{NurbsSurface, NurbsSurfaceProperties as Flags};
+    let xs = [-24.0, 20.19, 20.2, 20.21, 24.0];
+    let ku = [-24.0, -24.0, 20.19, 20.2, 20.21, 24.0, 24.0];
+    // Rows flat at the block's sides, falling to nothing over a span beside the ridge's.
+    let ys = [-24.0, 0.0, 20.15, 20.35, 20.55, 22.0, 24.0];
+    let kv = [
+        -24.0, -24.0, -24.0, 20.15, 20.15, 20.55, 20.55, 24.0, 24.0, 24.0,
+    ];
+    let mut net = Vec::new();
+    for (i, &x) in xs.iter().enumerate() {
+        for (j, &y) in ys.iter().enumerate() {
+            let up = if i == 2 && (2..5).contains(&j) {
+                heights[j - 2]
+            } else {
+                0.0
+            };
+            net.push(Point3::new(x, y, up));
+        }
+    }
+    let top = NurbsSurface::create(1, 2, 5, 7, &net, &ku, &kv, &[], Flags::OPEN, Flags::OPEN)
+        .expect("a spline");
+    block_under(top)
+}
+
+#[test]
+fn a_ridge_crossed_twice_between_two_patches_is_cut_off() {
+    let m = TemporaryBRepManager::get();
+    let block = block_with_a_ridge([0.04, 0.16, 0.04]);
+    let slab = |bottom: f64| {
+        let obb = OrientedBoundingBox3D::create(
+            Point3::new(0.0, 0.0, bottom + 1.0),
+            Vector3::X,
+            Vector3::Y,
+            60.0,
+            60.0,
+            2.0,
+        )
+        .expect("a box");
+        m.create_box(&obb).expect("a slab")
+    };
+    // the ridge is 0.1 cm high at its middle
+    let whole = body_of(boolean(&block, &slab(0.1001), Op::Subtract).expect("no cut"));
+    assert_eq!(whole.faces().len(), 6);
+    let cut = body_of(boolean(&block, &slab(0.07), Op::Subtract).expect("the cut"));
+    assert_eq!(cut.faces().len(), 7);
+    let level: Vec<Point3> = cut
+        .topology()
+        .parts()
+        .vertices
+        .iter()
+        .map(|v| v.point)
+        .filter(|p| p.z > 0.01)
+        .collect();
+    // the cut's outline turns where it crosses the ridge: 0.04 + 0.24 t (1 - t) = 0.07
+    assert_eq!(level.len(), 2, "{level:?}");
+    let half = 0.4 * (0.25_f64 - 0.125).sqrt();
+    for p in level {
+        assert!(
+            (p.z - 0.07).abs() < 1e-6 && (p.x - 20.2).abs() < 1e-6,
+            "{p:?}"
+        );
+        assert!(((p.y - 20.35).abs() - half).abs() < 1e-6, "{p:?}");
+    }
+    // a round tool, and a spline one
+    let ball = m
+        .create_sphere(Point3::new(20.2, 20.35, 5.07), 5.0)
+        .expect("a ball");
+    let cut = body_of(boolean(&block, &ball, Op::Subtract).expect("the cut"));
     assert_eq!(cut.faces().len(), 7);
 }
 
