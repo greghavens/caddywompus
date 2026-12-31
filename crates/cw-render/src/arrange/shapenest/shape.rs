@@ -405,7 +405,7 @@ pub(crate) fn arranged(contours: &[Vec<ShapeSegment>]) -> Vec<Vec<Vec<ShapeSegme
                 o != k
                     && areas[k].abs() < areas[o].abs()
                     && boxed(k, o)
-                    && encloses(contours[o], contours[k])
+                    && encloses(contours[o], contours[k], extent(o))
             })
             .collect::<Vec<_>>()
     };
