@@ -485,6 +485,18 @@ pub enum Op {
         /// Replacement roles on a hem, absent for a bend selection.
         dimensions: Option<Vec<(String, String)>>,
     },
+    /// Give an existing feature new inputs at its place in the timeline: its parameters
+    /// keep their names where the role stays, and its former inputs are released.
+    RedefineFeature {
+        /// Edited timeline feature.
+        entry: u64,
+        /// The feature class index, the one the feature has.
+        class: usize,
+        /// Ordered role and expression pairs.
+        dimensions: Vec<(String, String)>,
+        /// The new geometric inputs, absent for a feature that takes a sketch profile.
+        spec: Option<crate::geometry::FeatureGeometry>,
+    },
 }
 
 /// Serializes an `f32` as its bit pattern.
