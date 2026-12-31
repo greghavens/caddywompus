@@ -582,14 +582,25 @@ pub fn apply(asset: &mut NestingAsset, mut sources: Vec<NestSource>, materials: 
             None => asset.add_material(m),
         }
     }
+    let mut moved = Vec::new();
     for s in &mut sources {
         s.label = match asset.source(&s.url) {
             Some(old) if !old.label.is_empty() => old.label.clone(),
             _ => asset.next_label("MAGNestSourceFile", "Source File"),
         };
+        if let Some(old) = asset.source(&s.url)
+            && old.material_id != s.material_id
+        {
+            moved.push((
+                s.url.clone(),
+                old.material_id.clone(),
+                s.material_id.clone(),
+            ));
+        }
     }
     asset.sources.retain(|s| s.data_file.is_some());
     asset.sources.extend(sources);
+    asset.move_to_material_nests(&moved);
     asset.manufacture_ready = true;
 }
 
@@ -1113,6 +1124,66 @@ mod tests {
         assert_eq!(source.occurrence.as_deref(), Some("Panel:1"));
         assert_eq!(asset.sources.len(), 1);
     }
+    #[test]
+    fn a_managed_study_follows_a_live_thickness_change() {
+        let mut d = Design::new_parametric();
+        let root = d.root_component_key();
+        let t = d
+            .add_user_parameter("t", &cw_design::ValueInput::Real(0.4), "cm", "")
+            .unwrap();
+        let (o, plate) = component(&mut d, root);
+        named(&mut d, o, "Plate");
+        block(&mut d, &["4 cm", "3 cm", "0.4 cm"]);
+        let body = d.component_bodies(plate).unwrap()[0];
+        mark(&mut d, AttributeTarget::Body(body), BODY_MARK);
+        let (o, _) = component(&mut d, root);
+        named(&mut d, o, "Other");
+        block(&mut d, &["5 cm", "2 cm", "0.4 cm"]);
+        author(&mut d, plate, |a| {
+            a.set_component_type(NestComponentType::Body);
+            a.set_has_body(true);
+            a.set_thickness_type(crate::nesting::authoring::ThicknessType::Authored);
+            a.set_thickness(&crate::nesting::authoring::AuthoredValue {
+                value: 0.4,
+                expression: Some("t".into()),
+            });
+        });
+        let mut asset = NestingAsset::default();
+        synchronize(&mut asset, &d, false);
+        let managed = asset.create_study_with(true, |_| {}).unwrap();
+        let fixed = asset.create_study().unwrap();
+        let plate_url = source_url(&d, plate);
+        let plate_material = |a: &NestingAsset| a.source(&plate_url).unwrap().material_id.clone();
+        let materials = |a: &NestingAsset, s: usize| {
+            a.studies[s]
+                .nests
+                .iter()
+                .map(|n| n.material_id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(materials(&asset, managed).len(), 1);
+        let four = materials(&asset, managed)[0].clone();
+        assert!(asset.generate_study(managed).error.is_empty());
+        // the plate goes to 6 mm while the other part stays at 4 mm: the managed study nests
+        // it in a new nest of its new material
+        d.set_parameter_expression(t, "6 mm").unwrap();
+        synchronize(&mut asset, &d, false);
+        let six = plate_material(&asset);
+        assert_ne!(six, four);
+        assert_eq!(materials(&asset, managed), [four.clone(), six.clone()]);
+        let f = asset.generate_study(managed);
+        assert!(f.error.is_empty(), "{}", f.error);
+        // the study that does not manage its nests keeps its one nest
+        assert_eq!(materials(&asset, fixed), [four.clone()]);
+        // back at 4 mm, the plate returns to the 4 mm nest and the 6 mm nest, left empty,
+        // is removed
+        d.set_parameter_expression(t, "4 mm").unwrap();
+        synchronize(&mut asset, &d, false);
+        assert_eq!(plate_material(&asset), four);
+        assert_eq!(materials(&asset, managed), [four.clone()]);
+        assert!(asset.generate_study(managed).error.is_empty());
+    }
+
     #[test]
     fn a_study_saved_with_occurrence_path_keys_finds_its_sources() {
         let mut d = Design::new_parametric();
