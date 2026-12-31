@@ -2,7 +2,9 @@
 //! then publish all targeted nests in one undoable transaction.
 use super::model::*;
 use super::sheet_model::polyline;
-use cw_render::arrange::rectnest::{RectPart, RectSheet, nest_sheets};
+use cw_render::arrange::rectnest::{
+    RectChoice, RectJob, RectPart, RectStock, Rest, RestCut, RestShape, nest_on_stocks, sheet_rest,
+};
 use cw_render::arrange::shapenest::run::{
     Remnant, ShapePart, ShapeSettings, ShapeSheet, SheetChoice, nest_shapes,
 };
@@ -255,6 +257,7 @@ impl NestingAsset {
             .ok_or("missing nest material")?;
         let mut parts = Vec::new();
         let mut sources = Vec::new();
+        let mut turns = Vec::new();
         for c in &study.components {
             if study.ignored_shapes.contains(&c.url) {
                 continue;
@@ -265,6 +268,7 @@ impl NestingAsset {
             }
             parts.push(rectangle(src, quantity(study, c, src)?)?);
             sources.push(src);
+            turns.push(c.may_turn);
         }
         if parts.is_empty() {
             return Err("no parts for nest material".into());
@@ -325,7 +329,20 @@ impl NestingAsset {
         {
             return Err("invalid material dimensions".into());
         }
-        let corner = linked("cornerPosition") as i32;
+        let rectangular = prop("nestAlgorithm") == 1.;
+        // By rectangles the margin is the separation, once more than between parts, and
+        // everything starts at the lower left; the frame and the corner are left aside.
+        let (corner, frame) = if rectangular {
+            (0, gap)
+        } else {
+            (linked("cornerPosition") as i32, frame)
+        };
+        let remnant = match linked("requestedMinimization") as i32 {
+            1 => Remnant::Length,
+            2 => Remnant::Width,
+            3 => Remnant::Both,
+            _ => Remnant::Any,
+        };
         let limit = (prop("stackSize") as i32).max(1);
         let mut stocks = Vec::new();
         for p in packages {
@@ -344,21 +361,36 @@ impl NestingAsset {
                 .iter()
                 .find(|v| v.name == p.name && v.material_id == p.material_id)
                 .cloned();
-            let stock = Stock::new(p, stock, frame);
-            if stock.length > 0. && stock.width > 0. {
+            let stock = Stock::new(p, stock, remnant);
+            if stock.has_room(frame) {
                 stocks.push(stock);
             }
         }
-        // the rectangle nester takes only parts that are rectangles along the sheet
-        let rectangles = parts.iter().zip(&sources).all(|(p, s)| {
-            let [x, y, u, v] = p.bbox;
-            ((x - u) * (y - v) - p.area).abs() <= 1e-5 * p.area && s.grain == 0.
-        });
-        let layouts = if prop("nestAlgorithm") == 1. && rectangles {
-            for p in &mut parts {
-                p.may_turn = grain.grain_90 || grain.grain_270;
+        let allowed = [grain.grain_90, grain.grain_180, grain.grain_270];
+        let plates: Vec<RectStock> = stocks.iter().map(|s| s.plate).collect();
+        let most = |f: fn(&RectStock) -> f32| plates.iter().map(f).fold(0., f32::max) as i32;
+        let least_rest = match remnant {
+            Remnant::Width => [most(|p| p.length), 1, 1],
+            Remnant::Length => [1, most(|p| p.width), 1],
+            Remnant::Any | Remnant::Both => [1; 3],
+        };
+        let rule = prop("packagingUsageRule") as i32;
+        let layouts = if rectangular {
+            for (p, turns) in parts.iter_mut().zip(&turns) {
+                p.may_turn = turns_a_quarter([0, 1, 2].map(|k| turns[k] && allowed[k]));
             }
-            rectangle_layouts(&mut parts, &sources, &stocks, gap, corner)
+            let job = RectJob {
+                kerf: gap as f32,
+                frame: gap as f32,
+                choice: match rule {
+                    0 => RectChoice::AsListed,
+                    1 => RectChoice::BestMix,
+                    _ => RectChoice::BestSize,
+                },
+                stack: limit,
+                least_rest,
+            };
+            rectangle_layouts(&mut parts, &sources, &plates, &job)
         } else if stocks.is_empty() {
             Vec::new()
         } else {
@@ -366,37 +398,36 @@ impl NestingAsset {
                 separation: gap,
                 frame,
                 thickness: material.thickness,
-                grain_turns: [grain.grain_90, grain.grain_180, grain.grain_270],
+                grain_turns: allowed,
                 grain: Some(-grain.grain_orientation.to_degrees()),
-                choice: match prop("packagingUsageRule") as i32 {
+                choice: match rule {
                     0 => SheetChoice::AsListed,
                     1 => SheetChoice::BestMix,
                     _ => SheetChoice::BestSize,
                 },
                 corner,
                 desired_yield: linked("desiredYield"),
-                remnant: match linked("requestedMinimization") as i32 {
-                    1 => Remnant::Length,
-                    2 => Remnant::Width,
-                    3 => Remnant::Both,
-                    _ => Remnant::Any,
-                },
+                remnant,
                 stack: limit,
                 run_time: (linked("minRunTime") as i32, linked("maxRunTime") as i32),
             };
-            shape_layouts(&mut parts, &sources, &stocks, &settings)?
+            shape_layouts(&mut parts, &sources, &turns, &stocks, &settings)?
         };
         let mut output = nest.clone();
         output.sheets.clear();
         let mut report = NestReport::default();
-        let mut nested_area = 0.;
-        let mut usable = 0.;
+        let areas: Vec<(f64, f64)> = sources.iter().map(|s| covered_areas(s)).collect();
+        let (mut covered, mut cut_out) = (0., 0.);
+        let pushed = pushed_to(corner);
+        let kerf = if rectangular { gap } else { 0. };
         for layout in layouts {
             let stock = &stocks[layout.stock];
             let p = &stock.entry;
+            let copies = f64::from(layout.repeats);
             for placed in &layout.items {
-                let area = f64::from(parts[placed.0].area);
-                nested_area += area * f64::from(layout.repeats);
+                let (whole, holes) = areas[placed.0];
+                covered += whole * copies;
+                cut_out += holes * copies;
                 report.number_of_parts = report
                     .number_of_parts
                     .checked_add(layout.repeats)
@@ -406,8 +437,7 @@ impl NestingAsset {
                 .number_of_sheets
                 .checked_add(layout.repeats)
                 .ok_or("too many sheets")?;
-            report.total_plate_area += p.length * p.width * f64::from(layout.repeats);
-            usable += stock.length * stock.width * f64::from(layout.repeats);
+            report.total_plate_area += p.length * p.width * copies;
             // each item's shape: its profile's segments, placed
             let shapes: Vec<Vec<_>> = layout
                 .items
@@ -421,6 +451,21 @@ impl NestingAsset {
                         .collect()
                 })
                 .collect();
+            let size = extent(shapes.iter().flatten());
+            let rest = sheet_rest(
+                &stock.plate,
+                size,
+                (frame + kerf) as f32,
+                frame as f32,
+                pushed,
+                least_rest,
+                plates.iter().any(|p| p.cut == RestCut::Roll),
+            );
+            if let Some(rest) = &rest {
+                report.number_of_remnants += layout.repeats;
+                report.remnant_area_left += kept_area(&stock.plate, rest, kerf) * copies;
+            }
+            let marks = sheet_marks(&stock.plate, rest.as_ref());
             let result_file = serde_json::to_string(&shapes).map_err(|e| e.to_string())?;
             let items: Vec<PlacedItem> = layout.items.into_iter().map(|(_, item)| item).collect();
             let costs = BTreeMap::from([
@@ -443,6 +488,9 @@ impl NestingAsset {
                     costs: costs.clone(),
                     items: items.clone(),
                     result_file: result_file.clone(),
+                    marks: marks.clone(),
+                    frame: Some(frame),
+                    pushed_to: Some(pushed),
                     working_model: None,
                     model_by_command: false,
                 };
@@ -454,8 +502,13 @@ impl NestingAsset {
         if output.sheets.is_empty() {
             return Err("no part fits the available stock".into());
         }
-        report.actual_efficiency = nested_area / report.total_plate_area;
-        report.nesting_efficiency = nested_area / usable;
+        report.nesting_efficiency = covered / report.total_plate_area;
+        report.actual_efficiency = (covered - cut_out) / report.total_plate_area;
+        if report.number_of_remnants > 0 {
+            let used = report.total_plate_area - report.remnant_area_left;
+            report.nesting_remnant_efficiency = covered / used;
+            report.actual_remnant_efficiency = (covered - cut_out) / used;
+        }
         report.total_remnant_cost = report.total_cost - report.total_nested_cost;
         report.nesting_time = start.elapsed().as_secs_f64();
         output.compute_status = if parts.iter().any(|p| p.quantity > 0) {
@@ -469,16 +522,16 @@ impl NestingAsset {
     }
 }
 
-/// Whether a corner position pushes the parts to the right and to the top of the sheet (`None`:
-/// the nester chooses).
-pub(super) fn pushed_to(corner: i32) -> Option<(bool, bool)> {
-    match corner {
-        1 => Some((true, true)),
-        2 => Some((false, true)),
-        3 => Some((false, false)),
-        4 => Some((true, false)),
-        _ => None,
-    }
+/// Whether a corner position pushes the parts to the right and to the top of the sheet; one
+/// left to the nester is the lower left.
+pub(super) fn pushed_to(corner: i32) -> (bool, bool) {
+    (matches!(corner, 1 | 4), matches!(corner, 1 | 2))
+}
+
+/// Whether the rectangle nester may lay a part on its side, when it may be turned 90, 180 and
+/// 270 degrees. (180 and 270 alone it takes for 90 and 180 from the other end.)
+fn turns_a_quarter(turns: [bool; 3]) -> bool {
+    turns[0] || turns[2]
 }
 
 /// A size of sheet to nest on.
@@ -486,25 +539,42 @@ struct Stock {
     entry: PackagingEntry,
     /// The document's packaging it is.
     record: Option<DocumentPackaging>,
-    /// The strips kept clear at the left, top, right and bottom: the trims, and nowhere less
-    /// than the frame.
-    clear: [f64; 4],
-    /// The size left for parts.
-    length: f64,
-    width: f64,
+    /// It as the nesters take it.
+    plate: RectStock,
 }
 
 impl Stock {
-    fn new(entry: PackagingEntry, record: Option<DocumentPackaging>, frame: f64) -> Self {
-        let clear = record.as_ref().map_or([0.; 4], trims).map(|t| t.max(frame));
-        let [left, top, right, bottom] = clear;
+    fn new(entry: PackagingEntry, record: Option<DocumentPackaging>, remnant: Remnant) -> Self {
+        let form = record.as_ref().map(|r| r.details.form);
+        let cost = record.as_ref().map_or(0., |r| r.cost);
+        let plate = RectStock {
+            length: entry.length as f32,
+            width: entry.width as f32,
+            quantity: if entry.inventory == UNLIMITED_INVENTORY {
+                PLENTY
+            } else {
+                entry.inventory
+            },
+            // a square metre's
+            cost: (cost / (entry.length * entry.width) * 1e6) as f32,
+            trims: record.as_ref().map_or([0.; 4], trims).map(|t| t as f32),
+            cut: match (form, remnant) {
+                (Some(PackagingForm::Roll), _) => RestCut::Roll,
+                (_, Remnant::Both) => RestCut::Steps,
+                _ => RestCut::Straight,
+            },
+        };
         Self {
-            length: entry.length - left - right,
-            width: entry.width - top - bottom,
-            clear,
             entry,
             record,
+            plate,
         }
+    }
+
+    /// Whether the trims and a frame leave room for parts.
+    fn has_room(&self, frame: f64) -> bool {
+        let [left, top, right, bottom] = self.plate.trims.map(|t| f64::from(t).max(frame));
+        self.entry.length > left + right && self.entry.width > top + bottom
     }
 }
 
@@ -525,30 +595,23 @@ struct Layout {
 /// The parts' inventory number of a sheet that never runs out.
 const PLENTY: i32 = 999;
 
-/// The sheets of a stock, as many as the nesters are told of.
-const fn in_stock(stock: &Stock) -> i32 {
-    if stock.entry.inventory == UNLIMITED_INVENTORY {
-        PLENTY
-    } else {
-        stock.entry.inventory
-    }
-}
-
 /// Nests parts of any shape; takes the copies placed off the parts' quantities.
 fn shape_layouts(
     parts: &mut [RectPart],
     sources: &[&NestSource],
+    turns: &[[bool; 3]],
     stocks: &[Stock],
     settings: &ShapeSettings,
 ) -> Result<Vec<Layout>, String> {
     let shapes: Vec<ShapePart> = parts
         .iter()
         .zip(sources)
-        .map(|(p, s)| ShapePart {
+        .zip(turns)
+        .map(|((p, s), turns)| ShapePart {
             contours: contours(s),
             quantity: p.quantity,
             turn: -s.grain.to_degrees(),
-            may_turn: [true; 3],
+            may_turn: *turns,
             priority: p.priority,
         })
         .collect();
@@ -557,14 +620,10 @@ fn shape_layouts(
         .map(|s| ShapeSheet {
             length: s.entry.length,
             width: s.entry.width,
-            quantity: in_stock(s),
-            // a square metre's
-            cost: s.record.as_ref().map_or(0., |r| r.cost) / (s.entry.length * s.entry.width) * 1e6,
-            trims: s.record.as_ref().map_or([0.; 4], trims),
-            roll: s
-                .record
-                .as_ref()
-                .is_some_and(|r| r.details.form == PackagingForm::Roll),
+            quantity: s.plate.quantity,
+            cost: f64::from(s.plate.cost),
+            trims: s.plate.trims.map(f64::from),
+            roll: s.plate.cut == RestCut::Roll,
             contours: Vec::new(),
         })
         .collect();
@@ -596,73 +655,105 @@ fn shape_layouts(
     Ok(layouts)
 }
 
-/// Nests rectangles on each stock in turn; takes the copies placed off the parts' quantities.
+/// Nests the parts by the rectangles round them; takes the copies placed off the parts'
+/// quantities.
 fn rectangle_layouts(
     parts: &mut [RectPart],
     sources: &[&NestSource],
-    stocks: &[Stock],
-    gap: f64,
-    corner: i32,
+    plates: &[RectStock],
+    job: &RectJob,
 ) -> Vec<Layout> {
-    let (to_right, to_top) = pushed_to(corner).unwrap_or_default();
-    let mut layouts = Vec::new();
-    for (index, stock) in stocks.iter().enumerate() {
-        if parts.iter().all(|p| p.quantity <= 0) {
-            break;
-        }
-        let [left, _, _, bottom] = stock.clear;
-        let spec = RectSheet {
-            length: stock.length as f32,
-            width: stock.width as f32,
-            kerf: gap as f32,
-            // The solver expands parts by a gap and shrinks stock by a gap.
-            frame: -gap as f32,
-            strategy: b'1',
-            min_remnant_length: 1.,
-            min_remnant_width: 1.,
-            filler: None,
-            quantity: in_stock(stock),
-        };
-        for layout in nest_sheets(parts, &spec) {
-            let items = layout
+    nest_on_stocks(parts, plates, job)
+        .into_iter()
+        .map(|nest| Layout {
+            stock: nest.stock,
+            items: nest
                 .placements
                 .iter()
-                .map(|placed| {
-                    let [x1, y1, x0, y0] = parts[placed.part].bbox.map(f64::from);
-                    let (xmin, xmax, ymin, ymax) = if placed.turned {
-                        (y0, y1, -x1, -x0)
-                    } else {
-                        (x0, x1, y0, y1)
-                    };
-                    let mut x = f64::from(placed.x) + gap * 0.5;
-                    let mut y = f64::from(placed.y) + gap * 0.5;
-                    if to_right {
-                        x = stock.length - x - xmin - xmax;
-                    }
-                    if to_top {
-                        y = stock.width - y - ymin - ymax;
-                    }
+                .map(|p| {
                     let item = PlacedItem {
-                        url: sources[placed.part].url.clone(),
-                        position: (x + left, y + bottom, 0.),
-                        angle: if placed.turned {
+                        url: sources[p.part].url.clone(),
+                        position: (f64::from(p.x), f64::from(p.y), 0.),
+                        angle: if p.turned {
                             -std::f64::consts::FRAC_PI_2
                         } else {
                             0.
                         },
                         mirrored: false,
                     };
-                    (placed.part, item)
+                    (p.part, item)
                 })
-                .collect();
-            layouts.push(Layout {
-                stock: index,
-                items,
-                repeats: layout.repeats,
+                .collect(),
+            repeats: nest.copies,
+        })
+        .collect()
+}
+
+/// The length and width of the box round some segments.
+fn extent<'a>(segments: impl Iterator<Item = &'a NestSegment>) -> (f32, f32) {
+    let (mut low, mut high) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
+    for (x, y) in segments.filter(|s| s.layer() == 1).flat_map(polyline) {
+        low = (low.0.min(x), low.1.min(y));
+        high = (high.0.max(x), high.1.max(y));
+    }
+    ((high.0 - low.0) as f32, (high.1 - low.1) as f32)
+}
+
+/// The area (mm²) kept of the rest of a sheet, `kerf` lost along each cut.
+fn kept_area(plate: &RectStock, rest: &Rest, kerf: f64) -> f64 {
+    let w = f64::from(rest.high.0 - rest.low.0) - kerf;
+    let h = f64::from(rest.high.1 - rest.low.1) - kerf;
+    match rest.shape {
+        RestShape::Beside | RestShape::Along => w * h,
+        RestShape::Around => w * f64::from(plate.width) + h * f64::from(plate.length) - w * h,
+    }
+}
+
+/// The result layer of what is drawn of the sheet itself.
+const MARKS_LAYER: i16 = 251;
+/// The pens the sheet's rest, its outline and its trims are drawn with.
+const REST_PEN: i16 = 11;
+const SHEET_PEN: i16 = 9;
+const TRIM_PEN: i16 = 14;
+
+/// What is drawn of a sheet beside its parts: the rest that can be kept, the sheet's outline
+/// and a line there and back along every trim.
+fn sheet_marks(plate: &RectStock, rest: Option<&Rest>) -> Vec<NestSegment> {
+    let (w, h) = (f64::from(plate.length), f64::from(plate.width));
+    let mut marks = Vec::new();
+    let mut ring = |points: &[(f64, f64)], pen: i16| {
+        for (i, &start) in points.iter().enumerate() {
+            marks.push(NestSegment::Line {
+                start,
+                end: points[(i + 1) % points.len()],
+                layer: MARKS_LAYER,
+                pen,
             });
         }
+    };
+    if let Some(r) = rest {
+        let (x0, y0) = (f64::from(r.low.0), f64::from(r.low.1));
+        let (x1, y1) = (f64::from(r.high.0), f64::from(r.high.1));
+        if r.shape == RestShape::Around {
+            ring(&[(x1, 0.), (x1, h), (x0, h), (x0, 0.)], REST_PEN);
+            ring(&[(0., y1), (0., y0), (w, y0), (w, y1)], REST_PEN);
+        } else {
+            ring(&[(x1, y1), (x1, y0), (x0, y0), (x0, y1)], REST_PEN);
+        }
     }
-    layouts
+    ring(&[(0., 0.), (0., h), (w, h), (w, 0.)], SHEET_PEN);
+    let [left, top, right, bottom] = plate.trims.map(f64::from);
+    for (trim, line) in [
+        (left, [(left, 0.), (left, h)]),
+        (top, [(0., h - top), (w, h - top)]),
+        (right, [(w - right, 0.), (w - right, h)]),
+        (bottom, [(0., bottom), (w, bottom)]),
+    ] {
+        if trim > 0. {
+            ring(&line, TRIM_PEN);
+        }
+    }
+    marks
 }
 
 /// How far apart (mm) the ends of two segments of one contour may be.
@@ -674,6 +765,14 @@ const AROUND: f64 = 0.1;
 /// end to end, or its outline when they do not close around it. Marks (segments on other
 /// layers than the first) and open runs are left out.
 fn contours(source: &NestSource) -> Vec<Vec<ShapeSegment>> {
+    closed_contours(source)
+        .into_iter()
+        .map(|c| c.into_iter().map(nester_segment).collect())
+        .collect()
+}
+
+/// [`contours`] as the source has them.
+fn closed_contours(source: &NestSource) -> Vec<Vec<NestSegment>> {
     let mut pool = profile(source);
     pool.retain(|s| s.layer() == 1);
     let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1) <= JOINED;
@@ -720,9 +819,66 @@ fn contours(source: &NestSource) -> Vec<Vec<ShapeSegment>> {
         closed = vec![outline];
     }
     closed
-        .into_iter()
-        .map(|c| c.into_iter().map(nester_segment).collect())
-        .collect()
+}
+
+/// The area (mm²) a source's outer contours enclose, and the area of the holes in it.
+fn covered_areas(source: &NestSource) -> (f64, f64) {
+    let closed = closed_contours(source);
+    let rings: Vec<Vec<(f64, f64)>> = closed
+        .iter()
+        .map(|c| c.iter().flat_map(polyline).collect())
+        .collect();
+    let inside = |(x, y): (f64, f64), ring: &[(f64, f64)]| {
+        let next = ring.iter().cycle().skip(1);
+        let crossed = ring.iter().zip(next).filter(|(a, b)| {
+            (a.1 > y) != (b.1 > y) && x < a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0)
+        });
+        crossed.count() % 2 == 1
+    };
+    let (mut whole, mut holes) = (0., 0.);
+    for (i, contour) in closed.iter().enumerate() {
+        let around = |(j, ring): &(usize, &Vec<(f64, f64)>)| *j != i && inside(rings[i][0], ring);
+        let depth = rings.iter().enumerate().filter(around).count();
+        let area = contour_area(contour);
+        match depth {
+            0 => whole += area,
+            d if d % 2 == 1 => holes += area,
+            _ => holes -= area,
+        }
+    }
+    (whole, holes)
+}
+
+/// The area (mm²) a contour encloses.
+fn contour_area(contour: &[NestSegment]) -> f64 {
+    let run = |a: (f64, f64), b: (f64, f64)| a.0 * b.1 - b.0 * a.1;
+    let twice: f64 = contour
+        .iter()
+        .map(|s| match s {
+            NestSegment::Arc {
+                start,
+                end,
+                center,
+                clockwise,
+                ..
+            } => {
+                let angle = |p: &(f64, f64)| (p.1 - center.1).atan2(p.0 - center.0);
+                let turn = std::f64::consts::TAU;
+                let sweep = if (start.0 - end.0).hypot(start.1 - end.1) < 1e-9 {
+                    turn
+                } else if *clockwise {
+                    (angle(start) - angle(end)).rem_euclid(turn)
+                } else {
+                    (angle(end) - angle(start)).rem_euclid(turn)
+                };
+                let r = (start.0 - center.0).hypot(start.1 - center.1);
+                let bow = r * r * (sweep - sweep.sin());
+                run(*start, *end) + if *clockwise { -bow } else { bow }
+            }
+            _ => polyline(s).windows(2).map(|w| run(w[0], w[1])).sum(),
+        })
+        .sum();
+    (twice * 0.5).abs()
 }
 
 /// A segment as the nester takes it.
@@ -903,6 +1059,7 @@ mod tests {
                 quantity_override: None,
                 authored_type: None,
                 job_quantity: 1,
+                may_turn: [true; 3],
             }],
             packagings: vec![],
             nests: vec![],
@@ -1121,7 +1278,7 @@ mod tests {
             text.contains("0\nLINE\n8\n1\n62\n1\n10\n22.0000\n20\n2.0000\n"),
             "{text}"
         );
-        assert_eq!(text.matches("0\nLINE\n").count(), 4, "{text}");
+        assert_eq!(text.matches("0\nLINE\n8\n1\n").count(), 4, "{text}");
         assert!(
             text.contains(
                 "0\nCIRCLE\n8\n1\n62\n1\n10\n12.0000\n20\n7.0000\n30\n0.0000\n40\n2.0000\n"
@@ -1236,7 +1393,7 @@ mod tests {
             .unwrap();
         let text = std::fs::read_to_string(&files[0]).unwrap();
         // One plate fits the 24 x 14 stock: its four edges and its hole.
-        assert_eq!(text.matches("0\nLINE\n").count(), 4, "{text}");
+        assert_eq!(text.matches("0\nLINE\n8\n1\n").count(), 4, "{text}");
         assert_eq!(text.matches("0\nCIRCLE\n").count(), 1, "{text}");
         assert_eq!(text.matches("\n40\n2.0000\n").count(), 1, "{text}");
         std::fs::remove_dir_all(dir).unwrap();
@@ -1285,7 +1442,7 @@ mod tests {
         let text = std::fs::read_to_string(&files[0]).unwrap();
         // the four edges as lines, the hole as one closed polyline: a 0.3 cm major radius
         // within 0.001 cm takes 39 steps a turn, 40 vertices
-        assert_eq!(text.matches("0\nLINE\n").count(), 4, "{text}");
+        assert_eq!(text.matches("0\nLINE\n8\n1\n").count(), 4, "{text}");
         assert_eq!(text.matches("0\nPOLYLINE\n").count(), 1, "{text}");
         assert!(text.contains("66\n1\n70\n1\n"), "{text}");
         assert_eq!(text.matches("0\nVERTEX\n").count(), 40, "{text}");
@@ -1509,24 +1666,207 @@ mod tests {
         assert_eq!(nested(2), 2);
     }
 
+    fn by_rectangles(a: &mut NestingAsset) {
+        let props = &mut a.studies[0].nests[0].props;
+        props.insert("nestAlgorithm".into(), 1.);
+    }
+
     #[test]
-    fn rectangles_can_be_nested_by_the_rectangle_nester_in_every_corner() {
-        let mut a = ready();
-        (a.packagings[0].length, a.packagings[0].width) = (100., 60.);
-        a.studies[0].nests[0]
-            .props
-            .insert("nestAlgorithm".into(), 1.);
-        for (corner, x, y) in [(1., 98., 58.), (2., 2., 58.), (3., 2., 2.), (4., 98., 2.)] {
-            a.studies[0].props.insert("cornerPosition".into(), corner);
-            let nest = solved(&mut a);
-            assert_eq!(nest.compute_status, 0);
-            let r = check_sheet(&nest.sheets[0], [2.; 4], 1.);
-            let at = (
-                if x > 50. { r[2] } else { r[0] },
-                if y > 30. { r[3] } else { r[1] },
-            );
-            assert!((at.0 - x).abs() < 0.01 && (at.1 - y).abs() < 0.01, "{r:?}");
+    fn the_rectangle_nester_takes_the_box_of_any_part_from_the_lower_left() {
+        let mut a = mixed();
+        by_rectangles(&mut a);
+        a.materials[0].nesting.as_mut().unwrap().item_separation = 3.;
+        a.studies[0].props.insert("cornerPosition".into(), 1.);
+        for s in &mut a.sources {
+            s.grain = 0.3;
         }
+        let nest = solved(&mut a);
+        assert_eq!(nest.compute_status, 0);
+        let mut boxes = Vec::new();
+        for sheet in &nest.sheets {
+            // twice the separation is kept at the edges, whatever the frame is
+            let r = check_sheet(sheet, [6.; 4], 3.);
+            assert!(
+                (r[0] - 6.).abs() < 0.01 && (r[1] - 6.).abs() < 0.01,
+                "{r:?}"
+            );
+            assert_eq!(
+                (sheet.frame, sheet.pushed_to),
+                (Some(3.), Some((false, false)))
+            );
+            let shapes: Vec<Vec<NestSegment>> = serde_json::from_str(&sheet.result_file).unwrap();
+            for (item, shape) in sheet.items.iter().zip(&shapes) {
+                assert!([0., -std::f64::consts::FRAC_PI_2].contains(&item.angle));
+                let p: Vec<_> = shape.iter().flat_map(polyline).collect();
+                let least = |f: fn(&(f64, f64)) -> f64| p.iter().map(f).fold(f64::MAX, f64::min);
+                let most = |f: fn(&(f64, f64)) -> f64| p.iter().map(f).fold(f64::MIN, f64::max);
+                boxes.push([least(|p| p.0), least(|p| p.1), most(|p| p.0), most(|p| p.1)]);
+            }
+        }
+        // no part reaches into the box of another: a triangle leaves half of its own empty
+        assert_eq!((nest.sheets.len(), boxes.len()), (1, 11));
+        for (i, a) in boxes.iter().enumerate() {
+            for b in &boxes[..i] {
+                let apart = a[0].max(b[0]) - a[2].min(b[2]);
+                let above = a[1].max(b[1]) - a[3].min(b[3]);
+                assert!(apart.max(above) > 2.99, "{a:?} {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_usage_rule_picks_the_sheet_of_rectangles_too() {
+        let used = |rule: f64| {
+            let mut a = mixed();
+            by_rectangles(&mut a);
+            (a.packagings[0].length, a.packagings[0].width) = (2000., 1000.);
+            let mut small = a.packagings[0].clone();
+            a.packagings[0].cost = 200.;
+            small.cost = 6.;
+            small.name = "small".into();
+            (small.length, small.width) = (300., 200.);
+            a.packagings.push(small);
+            a.studies[0].nests[0]
+                .props
+                .insert("packagingUsageRule".into(), rule);
+            solved(&mut a).sheets[0].packaging.clone()
+        };
+        assert_eq!(used(0.), "stock");
+        assert_eq!(used(1.), "small");
+        assert_eq!(used(2.), "small");
+    }
+
+    #[test]
+    fn a_part_is_only_turned_as_it_allows() {
+        for algorithm in [0., 1.] {
+            // the part fits only on its side
+            let mut a = ready();
+            a.studies[0].nests[0]
+                .props
+                .insert("nestAlgorithm".into(), algorithm);
+            (a.packagings[0].length, a.packagings[0].width) = (40., 17.);
+            assert_eq!(a.generate_study(0).error, "");
+            a.studies[0].components[0].may_turn = [false, true, false];
+            assert_ne!(a.generate_study(0).error, "");
+            // nor does the part's leave help when the material gives none
+            a.studies[0].components[0].may_turn = [true; 3];
+            let m = a.materials[0].nesting.as_mut().unwrap();
+            (m.grain_90, m.grain_270) = (false, false);
+            assert_ne!(a.generate_study(0).error, "");
+        }
+    }
+
+    /// One plate on a 1000 x 500 mm sheet as recorded: 60 x 100 mm less a 20 x 20 mm corner and
+    /// an elliptical hole of 353.43 mm², with a 10 mm frame.
+    #[test]
+    fn a_sheet_is_reported_and_drawn_as_recorded() {
+        let mut a = ready();
+        a.sources[0].outline = vec![
+            (0., 0.),
+            (100., 0.),
+            (100., 40.),
+            (80., 40.),
+            (80., 60.),
+            (0., 60.),
+        ];
+        a.sources[0].quantity = 1;
+        let mut segments = profile(&a.sources[0]);
+        let at = |k: i32| {
+            let t = std::f64::consts::TAU * f64::from(k) / 720.;
+            (60. + 15. * t.cos(), 30. + 7.5 * t.sin())
+        };
+        segments.push(NestSegment::Spline {
+            start: at(0),
+            end: at(0),
+            points: (1..720).map(at).collect(),
+            layer: 1,
+            pen: 1,
+        });
+        a.sources[0].segments = segments;
+        a.studies[0].props.insert("jobQuantity".into(), 1.);
+        (a.packagings[0].length, a.packagings[0].width) = (1000., 500.);
+        let m = a.materials[0].nesting.as_mut().unwrap();
+        (m.frame_width, m.item_separation) = (10., 5.);
+        let nest = solved(&mut a);
+        let r = nest.report.as_ref().unwrap();
+        assert_eq!(
+            (r.number_of_parts, r.number_of_sheets, r.number_of_remnants),
+            (1, 1, 1)
+        );
+        assert_eq!((r.total_plate_area, r.remnant_area_left), (5e5, 4.6e5));
+        for (got, want) in [
+            (r.nesting_efficiency, 0.011_2),
+            (r.actual_efficiency, 0.010_493_14),
+            (r.nesting_remnant_efficiency, 0.14),
+            (r.actual_remnant_efficiency, 0.131_164_26),
+        ] {
+            assert!((got - want).abs() < 1e-6, "{got} {want}");
+        }
+        let marks: Vec<_> = nest.sheets[0]
+            .marks
+            .iter()
+            .map(|s| match s {
+                NestSegment::Line {
+                    start,
+                    end,
+                    layer: 251,
+                    pen,
+                } => (*start, *end, *pen),
+                _ => panic!("not a line on the marks' layer"),
+            })
+            .collect();
+        assert_eq!(
+            marks,
+            [
+                ((1000., 500.), (1000., 0.), 11),
+                ((1000., 0.), (80., 0.), 11),
+                ((80., 0.), (80., 500.), 11),
+                ((80., 500.), (1000., 500.), 11),
+                ((0., 0.), (0., 500.), 9),
+                ((0., 500.), (1000., 500.), 9),
+                ((1000., 500.), (1000., 0.), 9),
+                ((1000., 0.), (0., 0.), 9),
+            ]
+        );
+        // the file starts with them
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sheet.dxf");
+        nest.sheets[0]
+            .export_dxf(&path, cw_units::UnitSystem::MillimeterGram)
+            .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(text.contains(
+            "ENTITIES\n0\nLINE\n8\n251\n62\n11\n10\n1000.0000\n20\n500.0000\n30\n0.0000\n11\n1000.0000\n\
+             21\n0.0000\n31\n0.0000\n0\nLINE\n8\n251\n62\n11\n10\n1000.0000\n20\n0.0000\n"
+        ));
+        assert!(text.contains("0\nLAYER\n2\n251\n70\n0\n62\n251\n6\nCONTINUOUS\n"));
+    }
+
+    #[test]
+    fn a_sheet_s_trims_and_stepped_rest_are_drawn() {
+        let plate = RectStock {
+            length: 400.,
+            width: 250.,
+            quantity: 1,
+            cost: 0.,
+            trims: [9., 20., 7., 30.],
+            cut: RestCut::Steps,
+        };
+        let rest = sheet_rest(&plate, (80., 162.), 24., 12., (false, false), [1; 3], false);
+        let marks = sheet_marks(&plate, rest.as_ref());
+        let ends: Vec<_> = marks.iter().map(NestSegment::ends).collect();
+        assert_eq!(marks.len(), 8 + 4 + 8);
+        // round the nest: beside it over the full width, and above it over the full length
+        assert_eq!(ends[0], ((400., 0.), (400., 250.)));
+        assert_eq!(ends[1], ((400., 250.), (128., 250.)));
+        assert_eq!(ends[5].1.0, 400.);
+        assert_eq!(ends[12], ((9., 0.), (9., 250.)));
+        assert_eq!(ends[13], ((9., 250.), (9., 0.)));
+        assert_eq!(ends[14], ((0., 230.), (400., 230.)));
+        assert_eq!(ends[16], ((393., 0.), (393., 250.)));
+        assert_eq!(ends[18], ((0., 30.), (400., 30.)));
     }
 
     #[test]
