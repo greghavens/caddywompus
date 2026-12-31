@@ -594,6 +594,19 @@ impl Engine {
         self.release(mark);
     }
 
+    /// Whether store `*b` holds no group with points.
+    pub(crate) fn store_empty(&self, b: Ptr) -> bool {
+        let b = self.i(b);
+        let mut g = 1;
+        while g <= self.i(group_count(b)) {
+            if self.i(group_first(b, g)) <= self.i(group_last(b, g)) {
+                return false;
+            }
+            g += 1;
+        }
+        true
+    }
+
     /// Empties store `*b`, setting its flag to `*flag` and its records to the store's own
     /// stretch of the region file.
     pub(crate) fn reset_store(&mut self, b: Ptr, flag: Ptr) {
