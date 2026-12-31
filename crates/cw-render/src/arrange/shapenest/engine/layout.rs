@@ -6,6 +6,12 @@ use super::Ptr;
 pub(crate) const WARNING: Ptr = 0x22e190;
 /// Set when an outline being built runs past the point limit; the merge then stops.
 pub(crate) const POINT_OVERFLOW: Ptr = WARNING + 4;
+/// x and y (`f32`) of the closing run built to settle a turn between two outline runs.
+pub(crate) const CLOSING_X: Ptr = 0x1102c0;
+/// See [`CLOSING_X`].
+pub(crate) const CLOSING_Y: Ptr = 0xf2e00;
+/// Heights where the closing run crosses a vertical (`f32`).
+pub(crate) const CLOSING_CROSSINGS: Ptr = 0xd5940;
 /// The run-time constants: π in double precision (+0), then π, π/2 and 2π in single
 /// precision (+24, +28, +32), the coincident-point tolerance (+36) and the flattening
 /// base length (+40).
