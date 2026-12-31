@@ -994,6 +994,7 @@ pub fn dev_call(
         "lane_page" => e.lane_page(a(0), a(1)),
         "lane_point" => e.lane_point(a(0), a(1), a(2), a(3), a(4)),
         "set_lane_point" => e.set_lane_point(a(0), a(1), a(2), a(3), a(4)),
+        "lane_line" => e.lane_line(a(0), a(1), a(2), a(3), a(4), a(5), a(6)),
         "apply_matrix" => e.apply_matrix(a(0), a(1), a(2), a(3)),
         "save_outline" => e.save_outline(a(0), a(1), a(2), a(3)),
         "wrap_angle" => e.wrap_angle(a(0)),
