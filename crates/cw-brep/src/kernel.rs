@@ -1496,7 +1496,8 @@ fn segment_contacts_3d(a: Point3, b: Point3, c: Point3, d: Point3, tol: f64) -> 
 
 // ---------------------------------------------------------------------------
 // booleans (§8 `booleanOperation`): the planar engine (polyhedral operands; the prism
-// engine in `prism.rs` takes operands with cylinder faces)
+// engine in `prism.rs` takes prismatic operands with cylinder faces, the solid engine in
+// `solid/` every other pair)
 // ---------------------------------------------------------------------------
 
 /// The three boolean operations (§8 `booleanOperation`).
@@ -3256,8 +3257,25 @@ fn taper_cut(
     Some(())
 }
 
+/// Whether every face is a plane bounded by straight edges: the planar engine's class.
+fn is_polyhedral(body: &BRepBody) -> bool {
+    let topo = body.topology();
+    let flat = |face: &cw_topology::Face| matches!(face.surface, Surface::Plane(_));
+    topo.parts().faces.iter().enumerate().all(|(fi, face)| {
+        flat(face)
+            && topo
+                .face_loops(FaceId::new(fi as u32))
+                .iter()
+                .flat_map(|&l| topo.loop_coedges(l))
+                .filter_map(|&c| topo.coedge(c))
+                .filter_map(|c| topo.edge(c.edge))
+                .all(|e| matches!(e.curve, Some(Curve3D::Line(_))))
+    })
+}
+
 /// The engine for an operand pair: the prism engine when a face is a cylinder and both
-/// operands are prismatic along its axis, the planar engine otherwise.
+/// operands are prismatic along its axis, the planar engine when both are polyhedral, the
+/// solid engine for any other faces.
 fn boolean_impl(
     target: &BRepBody,
     tool: &BRepBody,
@@ -3268,13 +3286,16 @@ fn boolean_impl(
     {
         return Ok(result);
     }
+    let engine_op = match op {
+        BooleanOp::Subtract => crate::prism::Op::Subtract,
+        BooleanOp::Intersect => crate::prism::Op::Intersect,
+        BooleanOp::Union => crate::prism::Op::Union,
+    };
     if crate::prism::applies(target, tool) {
-        let op = match op {
-            BooleanOp::Subtract => crate::prism::Op::Subtract,
-            BooleanOp::Intersect => crate::prism::Op::Intersect,
-            BooleanOp::Union => crate::prism::Op::Union,
-        };
-        return crate::prism::boolean(target, tool, op);
+        return crate::prism::boolean(target, tool, engine_op);
+    }
+    if !(is_polyhedral(target) && is_polyhedral(tool)) {
+        return crate::solid::boolean(target, tool, engine_op);
     }
     Ok(crate::prism::Outcome {
         topology: planar_boolean(target, tool, op)?,
