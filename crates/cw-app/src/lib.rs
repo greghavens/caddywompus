@@ -60,6 +60,7 @@ pub mod shell;
 pub mod shortcuts;
 mod simulation;
 pub mod sketch_constraints;
+mod sketch_dims;
 pub mod sketch_tools;
 pub mod snap;
 pub mod text_palette;
