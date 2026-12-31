@@ -356,9 +356,9 @@ pub fn preview_points(curves: &[SketchCurveInput]) -> Vec<Vec<P>> {
                         cw_design::sketch_edits::SketchPointInput::Position(b),
                     ],
             } => vec![xy(*a), xy(*b)],
-            SketchCurveInput::SharedLine { .. } | SketchCurveInput::SharedCircle { .. } => {
-                Vec::new()
-            }
+            SketchCurveInput::SharedLine { .. }
+            | SketchCurveInput::SharedCircle { .. }
+            | SketchCurveInput::SharedArc { .. } => Vec::new(),
             SketchCurveInput::ArcCenterStartSweep {
                 center,
                 start,
