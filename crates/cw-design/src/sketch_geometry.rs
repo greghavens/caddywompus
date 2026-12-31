@@ -333,6 +333,9 @@ pub(crate) struct SketchGeometry {
     pub(crate) target: Option<Target>,
     /// The user construction plane entry the sketch depends on, when it is on one.
     pub(crate) plane_entry: Option<u64>,
+    /// Whether the sketch origin is the point of the plane nearest the component origin (a
+    /// redefined sketch), not the plane's own origin.
+    pub(crate) nearest_origin: bool,
     /// The sketch content.
     pub(crate) sketch: Sketch,
     /// The curves, in creation order.
@@ -456,6 +459,32 @@ impl State {
             .ok_or_else(|| DesignError::internal("sketch geometry on an unplaced sketch"))
     }
 
+    /// Places a sketch on its construction plane where that plane is now; its content keeps
+    /// its sketch-space coordinates.
+    pub(crate) fn follow_sketch_plane(&mut self, sketch: u64) {
+        let Some(g) = self.sketches.sketches.get(&sketch) else {
+            return;
+        };
+        // An origin plane does not move.
+        let (Some(target @ Target::User(_)), nearest) = (g.target, g.nearest_origin) else {
+            return;
+        };
+        let Some(crate::construction::compute::Shape::Plane(plane)) = self.target_shape(target)
+        else {
+            return;
+        };
+        let mut frame = sketch_frame_of(plane, &target);
+        if nearest {
+            frame.origin = nearest_to_origin(&frame);
+        }
+        if let Some(g) = self.sketches.sketches.get_mut(&sketch)
+            && g.frame != frame
+            && g.sketch.set_placement(placement(&frame)).is_ok()
+        {
+            g.frame = frame;
+        }
+    }
+
     /// Applies one sketch-geometry operation.
     pub(crate) fn apply_sketch_op(
         &mut self,
@@ -479,6 +508,7 @@ impl State {
                         frame: *frame,
                         target: *target,
                         plane_entry: *plane_entry,
+                        nearest_origin: false,
                         sketch: Sketch::new(name, placement(frame)),
                         curves: Vec::new(),
                         dimensions: Vec::new(),
@@ -491,7 +521,10 @@ impl State {
                 target,
                 frame,
             } => {
+                let own = matches!(self.target_shape(*target),
+                    Some(crate::construction::compute::Shape::Plane(p)) if p.origin == frame.origin);
                 let g = self.sketch_geometry_mut(*sketch)?;
+                g.nearest_origin = !own;
                 g.sketch
                     .set_placement(placement(frame))
                     .map_err(|e| sketch_failure(&e))?;
