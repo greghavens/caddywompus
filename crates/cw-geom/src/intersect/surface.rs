@@ -29,6 +29,9 @@ use crate::surface::{Plane, Surface};
 const FIT: f64 = 1e-7;
 /// Distance (cm) within which a point counts as on a surface.
 const ON: f64 = 1e-9;
+/// Distance (cm) from a surface that is no rounding: a hundredth of the distance the kernel
+/// takes two points for one within.
+const CLEAR: f64 = 1e-8;
 /// Distance (cm) and direction difference within which two axes or centres are one.
 const SAME: f64 = 1e-9;
 /// Largest turn of the curve over one marching step (radians).
@@ -916,6 +919,42 @@ impl Pair<'_> {
         self.region.contains(p) && on(self.a) && on(self.b)
     }
 
+    /// Whether the surfaces go through one another at a point they share at a slight angle,
+    /// or only touch: a little to either side along one of them the other lies to different
+    /// sides of it, or to one. The step grows until the other is clearly off; surfaces that
+    /// cross less deep than that and part again touch as far as anyone can tell.
+    fn crosses(&self, p: Point3) -> bool {
+        let Some((t, _)) = self.tangent(p) else {
+            return false;
+        };
+        let Some(n) = self.a.offset_of(p).map(|o| o.normal) else {
+            return false;
+        };
+        let aside = n.cross(t).normalized();
+        let height = |h: f64| -> Option<f64> {
+            let mut q = p + aside * h;
+            for _ in 0..10 {
+                let o = self.a.offset_of(q)?;
+                q -= o.normal * o.distance;
+                if o.distance.abs() <= 1e-14 {
+                    break;
+                }
+            }
+            Some(self.b.offset_of(q)?.distance)
+        };
+        let mut h = CLEAR;
+        while h <= 0.1 * self.scale {
+            let (Some(l), Some(r)) = (height(-h), height(h)) else {
+                return false;
+            };
+            if l.abs() > CLEAR || r.abs() > CLEAR {
+                return (l < 0.0) != (r < 0.0);
+            }
+            h *= 2.0;
+        }
+        false
+    }
+
     /// The point near `p` where the surfaces touch while meeting (branches of the
     /// intersection cross there), by Gauss–Newton on both distances and the difference of
     /// the normals; or an apex of one lying on the other.
@@ -1428,7 +1467,8 @@ fn march_all(
         let covered = fitted.iter().any(|c| c.passes(p, reach));
         // At a meeting of branches no curve starts: its branches have seeds of their own.
         let off = |s: &Surface| s.offset_of(p).is_none_or(|o| o.beyond > 1e-6);
-        if covered || off(a) || off(b) || pair.tangent(p).is_none_or(|t| t.1 < 1e-5) {
+        // Nor where they only touch.
+        if covered || off(a) || off(b) || sine(p) < 1e-3 && !pair.crosses(p) {
             continue;
         }
         let (fwd, mut closed) = march(&pair, p, 1.0)?;
