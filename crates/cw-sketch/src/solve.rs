@@ -708,8 +708,17 @@ impl Sketch {
             return Err(conflict());
         }
         self.verify_plan(&plan, Some(&c), None)?;
+        // The curves that touched or mirrored each other go on doing so together with the
+        // new constraint, or it is refused.
+        let (before, mut contacts) = (self.clone(), self.contacts());
+        let held = c.entities().first().copied().unwrap_or_default();
         self.commit_plan(plan);
         self.constraints.push(c.clone());
+        contacts.push(c.clone());
+        if !self.keep_contacts(&contacts, held) {
+            *self = before;
+            return Err(conflict());
+        }
         Ok(c)
     }
 
