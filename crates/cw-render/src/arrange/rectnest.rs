@@ -255,6 +255,513 @@ pub fn nest_sheets_traced(
     out
 }
 
+/// How the unused rest of a sheet is cut off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RestCut {
+    /// Straight across the sheet, the way that leaves more.
+    #[default]
+    Straight,
+    /// Round the nest in steps.
+    Steps,
+    /// Off a roll: nothing when it could be cut both ways.
+    Roll,
+}
+
+/// A size of sheet for [`nest_on_stocks`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RectStock {
+    /// Sheet length (along X).
+    pub length: f32,
+    /// Sheet width (along Y).
+    pub width: f32,
+    /// How many there are.
+    pub quantity: i32,
+    /// What one costs, a square metre.
+    pub cost: f32,
+    /// Strips kept clear at the left, top, right and bottom, where wider than the frame.
+    pub trims: [f32; 4],
+    /// How the rest is cut off.
+    pub cut: RestCut,
+}
+
+/// How [`nest_on_stocks`] chooses the next sheet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RectChoice {
+    /// In the order they are listed, each while it takes parts.
+    #[default]
+    AsListed,
+    /// The size used best, for every sheet anew.
+    BestMix,
+    /// The one size the whole job is used best on, however many of it there are. Sizes that
+    /// cannot take the whole job are passed over.
+    BestSize,
+}
+
+/// The settings of [`nest_on_stocks`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RectJob {
+    /// Gap kept between parts.
+    pub kerf: f32,
+    /// Margin kept at every sheet edge besides the gap.
+    pub frame: f32,
+    /// How sheets are chosen.
+    pub choice: RectChoice,
+    /// Sheets cut together.
+    pub stack: i32,
+    /// The smallest rest worth keeping: length, width and area.
+    pub least_rest: [i32; 3],
+}
+
+/// A nest of [`nest_on_stocks`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct RectNest {
+    /// The stock it is on.
+    pub stock: usize,
+    /// The placements, from the sheet's lower left corner.
+    pub placements: Vec<RectPlacement>,
+    /// How many sheets are cut alike.
+    pub copies: i32,
+}
+
+/// The way the rest of a sheet lies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestShape {
+    /// Beside the nest, over the full width of the sheet.
+    Beside,
+    /// Above or below the nest, over the full length.
+    Along,
+    /// Both, round the nest.
+    Around,
+}
+
+/// The rest of a sheet that can be kept.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rest {
+    /// The way it lies.
+    pub shape: RestShape,
+    /// Its lower left corner; of one round the nest, that of the part away from the nest.
+    pub low: (f32, f32),
+    /// Its upper right corner.
+    pub high: (f32, f32),
+    /// Its area before it is cut to size, for comparing nests.
+    raw: f32,
+}
+
+impl Rest {
+    /// The area kept of a sheet of `length` by `width` when `kerf` is lost along the cut.
+    #[must_use]
+    pub fn area(&self, length: f32, width: f32, kerf: f32) -> f32 {
+        let (w, h) = (self.high.0 - self.low.0, self.high.1 - self.low.1);
+        match self.shape {
+            RestShape::Beside | RestShape::Along => (h - kerf) * (w - kerf),
+            RestShape::Around => (w * width + h * length) - (w - kerf) * (h - kerf),
+        }
+    }
+}
+
+/// The least difference in length that counts.
+const LENGTH_TOL: f32 = 0.025_400_002;
+/// Rests are cut down to whole steps of this.
+const REST_STEP: f32 = 0.25;
+
+/// A trim, where it is wider than the frame.
+fn wide(trim: f32, frame: f32) -> Option<f32> {
+    (frame < trim && LENGTH_TOL < trim.abs()).then_some(trim)
+}
+
+/// The rest of a sheet beside a nest `nest` long and wide that keeps `edge` clear all round, in
+/// the corner to the right or left and at the top or bottom. `frame` is the margin the trims
+/// are compared with, and `all_trims` takes the trims off the rest's far side too.
+#[must_use]
+pub fn sheet_rest(
+    stock: &RectStock,
+    nest: (f32, f32),
+    edge: f32,
+    frame: f32,
+    (right, high): (bool, bool),
+    least: [i32; 3],
+    all_trims: bool,
+) -> Option<Rest> {
+    let (w, h) = (stock.length, stock.width);
+    let e2 = edge + edge;
+    let least_size = |v: f32| if 1.0 <= v { 1.0 } else { v };
+    let nw = (nest.0 + e2).max(least_size(w));
+    let nh = (nest.1 + e2).max(least_size(h));
+    let limit = |size: f32, least: i32| (size * 0.99).min(least as f32) - LENGTH_TOL;
+    let (cut_w, cut_h) = (limit(w, least[0]), limit(h, least[1]));
+    let area = least[2] as f32 - LENGTH_TOL;
+    let (rw, rh) = (w - nw, h - nh);
+    let beside = cut_w < rw && cut_h < h && area < h * rw && 0.0 < cut_w && 0.0 < area;
+    let along = !(rh <= cut_h || w <= cut_w || w * rh <= area || cut_h <= 0.0) && 0.0 < area;
+    let shape = match (beside, along, stock.cut) {
+        (false, false, _) | (true, true, RestCut::Roll) => return None,
+        (true, false, _) => RestShape::Beside,
+        (false, true, _) => RestShape::Along,
+        (true, true, RestCut::Straight) if w * rh < h * rw => RestShape::Beside,
+        (true, true, RestCut::Straight) => RestShape::Along,
+        (true, true, RestCut::Steps) => RestShape::Around,
+    };
+    let raw = match shape {
+        RestShape::Beside => rw * h,
+        RestShape::Along => rh * w,
+        RestShape::Around => (h * rw + w * rh) - rh * rw,
+    };
+    let [left, top, right_trim, bottom] = stock.trims;
+    // one side of the rest: from the nest's end to the sheet's, trimmed and in whole steps
+    let side = |size: f32, from: f32, free: bool, far_end: bool, near: f32, far: f32| {
+        let (mut lo, mut hi) = if far_end {
+            (0.0, size - from)
+        } else {
+            (from, size)
+        };
+        if free {
+            let mut cut = |trim: f32| {
+                if let Some(t) = wide(trim, frame) {
+                    if far_end {
+                        hi = (hi - t) + frame;
+                    } else {
+                        lo = (t + lo) - frame;
+                    }
+                }
+            };
+            cut(near);
+            if all_trims {
+                cut(far);
+            }
+        }
+        let mut v = hi - lo;
+        if shape == RestShape::Around || (v - size).abs() > REST_STEP {
+            v = (v / REST_STEP) as i32 as f32 * REST_STEP;
+        }
+        if far_end { (lo, lo + v) } else { (hi - v, hi) }
+    };
+    let beside = shape != RestShape::Along;
+    let along = shape != RestShape::Beside;
+    let x = side(
+        w,
+        if beside { nw } else { 0.0 },
+        beside,
+        right,
+        if right { right_trim } else { left },
+        if right { left } else { right_trim },
+    );
+    let y = side(
+        h,
+        if along { nh } else { 0.0 },
+        along,
+        high,
+        if high { top } else { bottom },
+        if high { bottom } else { top },
+    );
+    Some(Rest {
+        shape,
+        low: (x.0, y.0),
+        high: (x.1, y.1),
+        raw,
+    })
+}
+
+/// A sheet tried.
+#[derive(Clone, Debug)]
+struct Trial {
+    stock: usize,
+    placements: Vec<RectPlacement>,
+    use_share: f32,
+    cost: f32,
+    area: f32,
+    rest: f32,
+    /// Sheets it was made for at once.
+    stack: i32,
+}
+
+/// The nests of a job made so far, with the parts and sheets left.
+struct JobRun {
+    nests: Vec<RectNest>,
+    left: Vec<i32>,
+    used: Vec<i32>,
+    /// The parts' area, and the area of the sheets they take at its cost.
+    area: f32,
+    spent: f32,
+}
+
+/// Nests the parts on sheets of the stocks, chosen as the job says, until the parts or the
+/// sheets run out; decreases the parts' remaining quantities and returns the nests in order.
+/// Every nest starts at the lower left corner of its sheet.
+#[must_use]
+pub fn nest_on_stocks(
+    parts: &mut [RectPart],
+    stocks: &[RectStock],
+    job: &RectJob,
+) -> Vec<RectNest> {
+    let start = || JobRun {
+        nests: Vec::new(),
+        left: parts.iter().map(|p| copies_counted(p.quantity)).collect(),
+        used: vec![0; stocks.len()],
+        area: 0.0,
+        spent: 0.0,
+    };
+    let more = |run: &JobRun| run.left.iter().any(|&n| 0 < n);
+    let in_stock = |run: &JobRun, k: usize| run.used[k] < sheets_counted(stocks[k].quantity);
+    let mut run = start();
+    // the side of the sheet in hand a nest is tried on: ties go to the second
+    let mut sides: [Option<Trial>; 2] = [None, None];
+    let mut side = 0;
+    match job.choice {
+        RectChoice::AsListed => {
+            for k in 0..stocks.len() {
+                while more(&run) && in_stock(&run, k) {
+                    let Some(trial) = try_stock(parts, stocks, job, &run, k) else {
+                        break;
+                    };
+                    record(stocks, job, &mut run, trial, k);
+                }
+            }
+        }
+        RectChoice::BestMix => {
+            while more(&run) {
+                let mut seen: Vec<(f32, f32)> = Vec::new();
+                let mut last = 0;
+                for k in 0..stocks.len() {
+                    if !in_stock(&run, k) {
+                        continue;
+                    }
+                    let size = (stocks[k].length, stocks[k].width);
+                    let same = |a: f32, b: f32| (a - b).abs() <= LENGTH_TOL;
+                    if seen.iter().any(|s| same(s.0, size.0) && same(s.1, size.1)) {
+                        continue;
+                    }
+                    seen.push(size);
+                    last = k;
+                    let Some(trial) = try_stock(parts, stocks, job, &run, k) else {
+                        continue;
+                    };
+                    sides[side] = Some(trial);
+                    side = 1 - better_side(&sides);
+                }
+                let best = better_side(&sides);
+                let Some(trial) = sides[best].take() else {
+                    break;
+                };
+                record(stocks, job, &mut run, trial, last);
+                sides = [None, None];
+                side = best;
+            }
+        }
+        RectChoice::BestSize => {
+            let mut lists: [Option<JobRun>; 2] = [None, None];
+            let mut list = 0;
+            for k in 0..stocks.len() {
+                let mut whole = start();
+                while more(&whole) {
+                    let Some(trial) = try_stock(parts, stocks, job, &whole, k) else {
+                        break;
+                    };
+                    record(stocks, job, &mut whole, trial, k);
+                }
+                if whole.nests.is_empty() || more(&whole) {
+                    lists[list] = None;
+                    continue;
+                }
+                lists[list] = Some(whole);
+                // the list to fill next is the one that made less of its sheets
+                list = match &lists {
+                    [None, _] => 0,
+                    [_, None] => 1,
+                    [Some(a), Some(b)] => usize::from(a.spent / a.area <= b.spent / b.area),
+                };
+            }
+            if let Some(best) = lists[1 - list].take() {
+                run = best;
+            }
+        }
+    }
+    let placed = start();
+    for (k, p) in parts.iter_mut().enumerate() {
+        p.quantity -= placed.left[k] - run.left[k];
+    }
+    run.nests
+}
+
+/// Which of the two sides uses its sheet better. A nest for a lower stack counts nothing.
+fn better_side(sides: &[Option<Trial>; 2]) -> usize {
+    let stack = |k: usize| sides[k].as_ref().map_or(1, |t| t.stack);
+    let score = |k: usize| {
+        let lower = stack(k) < stack(1 - k);
+        let of = sides[k].as_ref();
+        of.map_or(-1.0, |t| t.use_share / t.cost) * if lower { 0.0 } else { 1.0 }
+    };
+    usize::from(score(0) <= score(1))
+}
+
+/// Nests what is left on one sheet of a stock.
+fn try_stock(
+    parts: &[RectPart],
+    stocks: &[RectStock],
+    job: &RectJob,
+    run: &JobRun,
+    k: usize,
+) -> Option<Trial> {
+    let stock = &stocks[k];
+    let sheets = if job.choice == RectChoice::BestSize {
+        job.stack
+    } else {
+        job.stack.min(sheets_counted(stock.quantity) - run.used[k])
+    };
+    let most = run.left.iter().copied().max().unwrap_or(0);
+    let stack = most.min(sheets).max(1);
+    let clear = |size: f32, a: f32, b: f32| {
+        let mut size = (size - (job.frame + job.frame)) - (job.kerf + job.kerf);
+        for t in [a, b] {
+            if let Some(t) = wide(t, job.frame) {
+                size = (size - t) + job.frame;
+            }
+        }
+        size
+    };
+    let [left, top, right, bottom] = stock.trims;
+    let (length, width) = (
+        clear(stock.length, left, right),
+        clear(stock.width, top, bottom),
+    );
+    let fits = |p: &RectPart| {
+        let (l, w) = (p.bbox[0] - p.bbox[2], p.bbox[1] - p.bbox[3]);
+        (l <= length && w <= width) || (w <= length && l <= width)
+    };
+    let live: Vec<usize> = (0..parts.len())
+        .filter(|&i| 0 < run.left[i] / stack && fits(&parts[i]))
+        .collect();
+    if live.is_empty() || live.len() + 2 > MAX_PARTS {
+        return None;
+    }
+    let of_sheet: Vec<RectPart> = live
+        .iter()
+        .map(|&i| RectPart {
+            quantity: run.left[i] / stack,
+            ..parts[i]
+        })
+        .collect();
+    // The trims only leave out parts too large; the nest itself has the whole sheet and is
+    // then moved clear of the left and bottom ones.
+    let sheet = RectSheet {
+        length: stock.length,
+        width: stock.width,
+        kerf: job.kerf,
+        frame: job.frame,
+        strategy: b'1',
+        min_remnant_length: job.least_rest[0] as f32,
+        min_remnant_width: job.least_rest[1] as f32,
+        filler: None,
+        quantity: 1,
+    };
+    let mut layout = Nester::new(&of_sheet, &sheet, false).nest_one_sheet()?;
+    for p in &mut layout.placements {
+        p.part = live[p.part];
+    }
+    let mut b = [f32::MIN, f32::MIN, f32::MAX, f32::MAX];
+    let mut area = 0.0;
+    for p in &layout.placements {
+        let of = parts[p.part].bbox;
+        let r = if p.turned {
+            [p.x + of[1], p.y - of[2], p.x + of[3], p.y - of[0]]
+        } else {
+            [p.x + of[0], p.y + of[1], p.x + of[2], p.y + of[3]]
+        };
+        b = [
+            b[0].max(r[0]),
+            b[1].max(r[1]),
+            b[2].min(r[2]),
+            b[3].min(r[3]),
+        ];
+        area += parts[p.part].area;
+    }
+    let edge = job.frame + job.kerf;
+    let moved = |low: f32, trim: f32| {
+        let v = edge - low;
+        wide(trim, job.frame).map_or(v, |t| (v + t) - job.frame)
+    };
+    let (dx, dy) = (moved(b[2], left), moved(b[3], bottom));
+    for p in &mut layout.placements {
+        p.x += dx;
+        p.y += dy;
+    }
+    let size = (b[0] - b[2], b[1] - b[3]);
+    let sheet_area = stock.length * stock.width;
+    let all_trims = stocks.iter().any(|s| s.cut == RestCut::Roll);
+    let rest = sheet_rest(
+        stock,
+        size,
+        edge,
+        job.frame,
+        (false, false),
+        job.least_rest,
+        all_trims,
+    );
+    let raw = rest.map_or(0.0, |r| r.raw);
+    let bonus = (((sheet_area - size.0 * size.1) * 0.001) / (sheet_area + 0.01)).min(0.001);
+    let base = sheet_area - raw;
+    let (mut use_share, mut cost) = (0.0, 1.0);
+    if 0.0 < base {
+        let extra = (if base <= raw { base } else { raw }) * 0.33;
+        let c = ((extra + base) * stock.cost) / base;
+        if 0.0 < c {
+            cost = c;
+        }
+        use_share = area / base;
+    }
+    Some(Trial {
+        stock: k,
+        placements: layout.placements,
+        use_share: bonus + use_share,
+        cost,
+        area,
+        rest: rest.map_or(0.0, |r| r.area(stock.length, stock.width, job.kerf)),
+        stack,
+    })
+}
+
+/// Adds a nest to the run, on as many sheets as the parts, the stack and the sheets allow.
+/// `last` is the stock tried last: when its rest is cut in steps or off a roll the nest is made
+/// for one stack at most.
+fn record(stocks: &[RectStock], job: &RectJob, run: &mut JobRun, trial: Trial, last: usize) {
+    let k = trial.stock;
+    let mut placed = vec![0; run.left.len()];
+    for p in &trial.placements {
+        placed[p.part] += 1;
+    }
+    let mut copies = placed
+        .iter()
+        .zip(&run.left)
+        .filter(|(n, _)| 0 < **n)
+        .map(|(n, left)| (left - n) / n)
+        .min()
+        .unwrap_or(0);
+    if job.choice == RectChoice::BestSize {
+        copies += 1;
+    } else {
+        let left = sheets_counted(stocks[k].quantity) - run.used[k];
+        copies = copies.min(left - 1) + 1;
+        if 0 < job.stack && job.stack < copies {
+            copies = copies / job.stack * job.stack;
+        }
+    }
+    if stocks[last].cut != RestCut::Straight {
+        copies = copies.min(job.stack);
+    }
+    for (left, n) in run.left.iter_mut().zip(&placed) {
+        *left -= n * copies;
+    }
+    run.used[k] += copies;
+    let n = copies as f32;
+    let sheet = stocks[k].length * stocks[k].width;
+    run.area += n * trial.area;
+    run.spent += n * trial.cost * (sheet - trial.rest);
+    run.nests.push(RectNest {
+        stock: k,
+        placements: trial.placements,
+        copies,
+    });
+}
+
 fn new_f(n: usize) -> Vec<f32> {
     vec![0.0; n]
 }
@@ -2000,7 +2507,10 @@ mod tests {
                 .iter()
                 .map(|p| (p.part + 1, p.turned, p.x + kerf * 0.5, p.y + kerf * 0.5))
                 .collect();
-            v.sort_by(|a, b| a.2.total_cmp(&b.2).then(a.3.total_cmp(&b.3)));
+            v.sort_by(|a, b| {
+                a.2.total_cmp(&b.2)
+                    .then((a.3 * 100.0).round().total_cmp(&(b.3 * 100.0).round()))
+            });
             for _ in 0..lay.repeats {
                 out.push(v.clone());
             }
@@ -2304,5 +2814,323 @@ mod tests {
             vec![(4, true, 5.0_f32, 94.0_f32), (4, true, 99.0_f32, 94.0_f32)],
         ];
         assert_eq!(got, want);
+    }
+
+    fn stock(
+        length: f32,
+        width: f32,
+        quantity: i32,
+        cost: f32,
+        trims: [f32; 4],
+        cut: RestCut,
+    ) -> RectStock {
+        RectStock {
+            length,
+            width,
+            quantity,
+            cost,
+            trims,
+            cut,
+        }
+    }
+
+    fn job(kerf: f32, choice: RectChoice, stack: i32, least_rest: [i32; 3]) -> RectJob {
+        RectJob {
+            kerf,
+            frame: kerf,
+            choice,
+            stack,
+            least_rest,
+        }
+    }
+
+    /// A nest as recorded: its stock and copies, and each part's index, turn and place, sorted.
+    type Recorded = (usize, i32, Vec<(usize, bool, f32, f32)>);
+
+    fn check(
+        parts: &[(f32, f32, i32, bool, i32)],
+        stocks: &[RectStock],
+        job: RectJob,
+        expected: &[Recorded],
+    ) {
+        let mut parts: Vec<RectPart> = parts
+            .iter()
+            .map(|&(l, w, quantity, may_turn, priority)| RectPart {
+                bbox: [l, w, 0.0, 0.0],
+                quantity,
+                priority,
+                may_turn,
+                group: 0,
+                area: l * w,
+            })
+            .collect();
+        let nests = nest_on_stocks(&mut parts, stocks, &job);
+        assert_eq!(nests.len(), expected.len());
+        for (nest, (stock, copies, places)) in nests.iter().zip(expected) {
+            assert_eq!((nest.stock, nest.copies), (*stock, *copies));
+            let mut got: Vec<_> = nest
+                .placements
+                .iter()
+                .map(|p| (p.part, p.turned, p.x, p.y))
+                .collect();
+            let order = |a: &(usize, bool, f32, f32), b: &(usize, bool, f32, f32)| {
+                (a.0, a.1)
+                    .cmp(&(b.0, b.1))
+                    .then((a.2 * 100.0).round().total_cmp(&(b.2 * 100.0).round()))
+                    .then((a.3 * 100.0).round().total_cmp(&(b.3 * 100.0).round()))
+            };
+            let mut places = places.clone();
+            places.sort_by(order);
+            got.sort_by(order);
+            assert_eq!(got.len(), places.len());
+            for (g, p) in got.iter().zip(&places) {
+                assert_eq!((g.0, g.1), (p.0, p.1));
+                assert!(
+                    (g.2 - p.2).abs() < 1e-3 && (g.3 - p.3).abs() < 1e-3,
+                    "{g:?} {p:?}"
+                );
+            }
+        }
+    }
+
+    /// Jobs on several stocks with every way of choosing sheets, trims, stacks, rolls and rests
+    /// cut in steps, against recorded nests.
+    #[test]
+    fn stocks_are_chosen_as_recorded() {
+        check(
+            &[(117.0, 95.0, 6, true, 100), (73.0, 36.0, 1, true, 0)],
+            &[
+                stock(
+                    1000.0,
+                    500.0,
+                    999,
+                    2.0,
+                    [20.0, 15.0, 0.0, 0.0],
+                    RestCut::Straight,
+                ),
+                stock(
+                    300.0,
+                    500.0,
+                    1,
+                    2.0,
+                    [0.0, 0.0, 30.0, 9.0],
+                    RestCut::Straight,
+                ),
+                stock(200.0, 500.0, 1, 5.0, [0.0, 15.0, 0.0, 0.0], RestCut::Steps),
+                stock(300.0, 300.0, 1, 0.0, [20.0, 0.0, 0.0, 0.0], RestCut::Steps),
+            ],
+            job(5.0, RectChoice::BestMix, 3, [1, 1, 1]),
+            &[
+                (0, 3, vec![(0, true, 25.0, 127.0), (0, true, 25.0, 249.0)]),
+                (3, 1, vec![(1, false, 25.0, 10.0)]),
+            ],
+        );
+        check(
+            &[(115.0, 80.0, 5, true, 0)],
+            &[
+                stock(1000.0, 200.0, 2, 9.5, [0.0, 0.0, 0.0, 9.0], RestCut::Steps),
+                stock(
+                    400.0,
+                    150.0,
+                    2,
+                    0.0,
+                    [0.0, 0.0, 30.0, 9.0],
+                    RestCut::Straight,
+                ),
+            ],
+            job(5.0, RectChoice::AsListed, 3, [1, 1, 1]),
+            &[
+                (0, 2, vec![(0, false, 10.0, 14.0), (0, false, 10.0, 99.0)]),
+                (1, 1, vec![(0, true, 10.0, 129.0)]),
+            ],
+        );
+        check(
+            &[(31.0, 54.0, 4, true, 0), (102.0, 77.0, 7, true, 0)],
+            &[
+                stock(
+                    200.0,
+                    400.0,
+                    999,
+                    9.5,
+                    [0.0, 0.0, 30.0, 0.0],
+                    RestCut::Straight,
+                ),
+                stock(
+                    500.0,
+                    200.0,
+                    1,
+                    2.0,
+                    [0.0, 15.0, 30.0, 0.0],
+                    RestCut::Straight,
+                ),
+            ],
+            job(5.0, RectChoice::BestSize, 3, [1, 1, 1]),
+            &[
+                (
+                    1,
+                    3,
+                    vec![
+                        (0, false, 117.0, 10.0),
+                        (1, false, 10.0, 10.0),
+                        (1, false, 10.0, 92.0),
+                    ],
+                ),
+                (1, 1, vec![(0, false, 10.0, 117.0), (1, true, 10.0, 112.0)]),
+            ],
+        );
+        check(
+            &[
+                (93.0, 38.0, 6, true, 0),
+                (76.0, 49.0, 3, false, 100),
+                (26.0, 57.0, 14, false, 0),
+            ],
+            &[
+                stock(
+                    1000.0,
+                    500.0,
+                    3,
+                    0.0,
+                    [0.0, 0.0, 0.0, 9.0],
+                    RestCut::Straight,
+                ),
+                stock(
+                    1000.0,
+                    400.0,
+                    999,
+                    5.0,
+                    [0.0, 0.0, 0.0, 9.0],
+                    RestCut::Straight,
+                ),
+                stock(
+                    1000.0,
+                    150.0,
+                    1,
+                    0.0,
+                    [20.0, 0.0, 0.0, 0.0],
+                    RestCut::Straight,
+                ),
+            ],
+            job(6.5, RectChoice::BestMix, 3, [1, 1, 1]),
+            &[
+                (
+                    0,
+                    3,
+                    vec![
+                        (0, false, 13.0, 15.5),
+                        (0, false, 13.0, 60.0),
+                        (1, false, 13.0, 231.5),
+                        (2, false, 13.0, 104.5),
+                        (2, false, 13.0, 168.0),
+                        (2, false, 45.5, 104.5),
+                        (2, false, 78.0, 104.5),
+                    ],
+                ),
+                (1, 2, vec![(2, false, 13.0, 15.5)]),
+            ],
+        );
+        check(
+            &[
+                (50.27, 144.8, 2, false, 100),
+                (142.93, 105.17, 3, true, 100),
+            ],
+            &[
+                stock(1000.0, 400.0, 2, 2.0, [0.0, 0.0, 0.0, 0.0], RestCut::Roll),
+                stock(1000.0, 150.0, 5, 2.0, [0.0, 0.0, 0.0, 0.0], RestCut::Steps),
+                stock(
+                    600.0,
+                    150.0,
+                    1,
+                    2.0,
+                    [0.0, 0.0, 0.0, 0.0],
+                    RestCut::Straight,
+                ),
+                stock(
+                    1250.5,
+                    250.0,
+                    2,
+                    2.0,
+                    [12.5, 0.0, 0.0, 0.0],
+                    RestCut::Straight,
+                ),
+            ],
+            job(5.0, RectChoice::AsListed, 2, [1, 1, 1]),
+            &[
+                (0, 2, vec![(0, false, 10.0, 10.0), (1, true, 10.0, 302.73)]),
+                (1, 1, vec![(1, false, 10.0, 10.0)]),
+            ],
+        );
+        check(
+            &[
+                (146.0, 97.0, 5, false, 100),
+                (174.0, 115.0, 1, true, 100),
+                (52.0, 58.0, 3, false, 100),
+            ],
+            &[
+                stock(
+                    1000.0,
+                    400.0,
+                    999,
+                    5.0,
+                    [12.5, 0.0, 0.0, 0.0],
+                    RestCut::Straight,
+                ),
+                stock(400.0, 250.0, 2, 5.0, [0.0, 0.0, 0.0, 9.0], RestCut::Roll),
+            ],
+            job(3.0, RectChoice::BestMix, 1, [1000, 1, 1]),
+            &[
+                (
+                    1,
+                    1,
+                    vec![
+                        (0, false, 183.0, 112.0),
+                        (0, false, 183.0, 12.0),
+                        (0, false, 6.0, 130.0),
+                        (1, false, 6.0, 12.0),
+                        (2, false, 332.0, 12.0),
+                        (2, false, 332.0, 134.0),
+                        (2, false, 332.0, 73.0),
+                    ],
+                ),
+                (1, 1, vec![(0, false, 155.0, 12.0), (0, false, 6.0, 12.0)]),
+            ],
+        );
+    }
+
+    #[test]
+    fn the_rest_of_a_sheet_lies_away_from_the_nest() {
+        let sheet = stock(1000.0, 500.0, 1, 1.0, [0.0; 4], RestCut::Straight);
+        let rest = |s: &RectStock, corner| {
+            sheet_rest(s, (60.0, 100.0), 10.0, 10.0, corner, [1; 3], false).unwrap()
+        };
+        let r = rest(&sheet, (false, false));
+        assert_eq!(
+            (r.shape, r.low, r.high),
+            (RestShape::Beside, (80.0, 0.0), (1000.0, 500.0))
+        );
+        let r = rest(&sheet, (true, true));
+        assert_eq!((r.low, r.high), ((0.0, 0.0), (920.0, 500.0)));
+        let steps = RectStock {
+            cut: RestCut::Steps,
+            ..sheet
+        };
+        let r = rest(&steps, (false, false));
+        assert_eq!((r.shape, r.low), (RestShape::Around, (80.0, 120.0)));
+        // off a roll nothing is kept that could be cut both ways
+        let roll = RectStock {
+            cut: RestCut::Roll,
+            ..sheet
+        };
+        assert!(
+            sheet_rest(
+                &roll,
+                (60.0, 100.0),
+                10.0,
+                10.0,
+                (false, false),
+                [1; 3],
+                true
+            )
+            .is_none()
+        );
     }
 }
