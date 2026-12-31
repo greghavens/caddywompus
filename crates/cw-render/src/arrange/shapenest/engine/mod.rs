@@ -40,7 +40,7 @@ mod pairs;
 mod pick;
 mod place;
 mod region;
-mod results;
+pub(crate) mod results;
 mod save;
 mod segs;
 mod sequence;
