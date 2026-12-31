@@ -319,6 +319,19 @@ impl NestAuthoring {
         self.object.contains_key("QuantityOverride")
     }
 
+    /// Sets the overriding quantity; `None` clears it.
+    pub fn set_override_quantity(&mut self, quantity: Option<i32>) {
+        match quantity {
+            Some(q) => {
+                self.object
+                    .insert("QuantityOverride".into(), Value::from(q));
+            }
+            None => {
+                self.object.remove("QuantityOverride");
+            }
+        }
+    }
+
     /// The type the component is nested as: the authored type, or else the detected one
     /// unless the ignore flags leave it out.
     #[must_use]
@@ -457,6 +470,24 @@ mod tests {
         assert!(a.is_empty());
         // a value that is not a number reads as zero
         assert_eq!(NestAuthoring::parse(r#"{"Offset":"a"}"#).offset(), 0.0);
+    }
+
+    #[test]
+    fn a_quantity_override_is_set_read_and_cleared() {
+        let mut a = NestAuthoring::parse("{}");
+        assert!(!a.is_quantity_override());
+        assert_eq!(a.override_quantity(), 0);
+        a.set_override_quantity(Some(5));
+        assert!(a.is_quantity_override());
+        assert_eq!(a.override_quantity(), 5);
+        assert_eq!(a.to_text(), r#"{"QuantityOverride":5}"#);
+        // a value that is not a whole number reads as 0, still as an override
+        let b = NestAuthoring::parse(r#"{"QuantityOverride":2.5}"#);
+        assert!(b.is_quantity_override());
+        assert_eq!(b.override_quantity(), 0);
+        a.set_override_quantity(None);
+        assert!(!a.is_quantity_override());
+        assert_eq!(a.to_text(), "{}");
     }
 
     #[test]
