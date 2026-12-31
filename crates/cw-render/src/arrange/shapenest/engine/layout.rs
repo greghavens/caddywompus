@@ -84,6 +84,26 @@ pub(crate) const SHAPE_PAGE: Ptr = 0x368be0;
 pub(crate) const POINT_PAGE: Ptr = 0xd6b3c0;
 /// The current placement angle in degrees (`f64` at +0) and its cosine (+8) and sine (+16).
 pub(crate) const ROTATION: Ptr = 0x38a520;
+/// The run's torch offsets (`f32` from +0), how many torches cut at once (+0x104) and the
+/// plate being filled (+0x10c).
+pub(crate) const TORCHES: Ptr = 0x301c20;
+/// The part being tried, loaded once for the clearance check: point count (`i32` at +4;
+/// the placed part's count at +0), area (+8) and box (+16, four values). Its points are
+/// at [`TRIED_X`], [`TRIED_Y`] and [`TRIED_KIND`], the placed part's after them.
+pub(crate) const TRIED: Ptr = 0x568a0;
+/// The tried part's x (`f32` by point).
+pub(crate) const TRIED_X: Ptr = 0xdf7da4;
+/// The tried part's y (`f32` by point).
+pub(crate) const TRIED_Y: Ptr = 0xe13c58;
+/// The tried part's point kinds (`i16` by point).
+pub(crate) const TRIED_KIND: Ptr = 0xe91682;
+/// Whether the shape overlap cache is valid (+0x20 and +0).
+pub(crate) const OVERLAP_CACHE: Ptr = 0x976120;
+/// When set, the clearance check measures the run's sheet size rather than the plate's
+/// (`i32`; so does [`SHEET_SIZE_ONLY`] and more than one torch).
+pub(crate) const RUN_SHEET_SIZE: Ptr = 0x1acc24;
+/// See [`RUN_SHEET_SIZE`].
+pub(crate) const SHEET_SIZE_ONLY: Ptr = 0x3032dc;
 /// The nesting options (`i32`).
 pub(crate) const NEST_OPTIONS: Ptr = 0x303b20;
 /// The open page of plate use (1024 `i16`); whether it changed (+0x800).
