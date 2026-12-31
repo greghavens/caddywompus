@@ -781,9 +781,18 @@ impl NestingAsset {
                 }
                 props.insert("isAutoManageNests".into(), 1.0);
             }
-            let components = a
-                .sources
-                .iter()
+            // Sources are listed material by material: each material in the order its first
+            // source comes, its sources in their own order.
+            let mut order: Vec<&str> = Vec::new();
+            for s in &a.sources {
+                if !order.contains(&s.material_id.as_str()) {
+                    order.push(&s.material_id);
+                }
+            }
+            let mut listed: Vec<&NestSource> = a.sources.iter().collect();
+            listed.sort_by_key(|s| order.iter().position(|m| *m == s.material_id));
+            let components = listed
+                .into_iter()
                 .map(|s| StudyComponent {
                     url: s.url.clone(),
                     quantity_override: None,
@@ -1410,6 +1419,34 @@ mod tests {
             .map(|n| (n.material_id.as_str(), n.out_of_date))
             .collect();
         assert_eq!(nests, [("n", true), ("o", true)]);
+    }
+
+    #[test]
+    fn a_new_study_lists_its_sources_material_by_material() {
+        let mut a = NestingAsset {
+            manufacture_ready: true,
+            ..Default::default()
+        };
+        for (url, material) in [("a", "m"), ("b", "n"), ("c", "m"), ("d", "n"), ("e", "o")] {
+            a.sources.push(NestSource {
+                label: String::new(),
+                url: url.into(),
+                occurrence: None,
+                data_file: None,
+                material_id: material.into(),
+                kind: SourceKind::Body,
+                outline: vec![(0., 0.), (1., 0.), (1., 1.)],
+                segments: Vec::new(),
+                quantity: 1,
+            });
+        }
+        let s = a.create_study().unwrap();
+        let urls: Vec<_> = a.studies[s]
+            .components
+            .iter()
+            .map(|c| c.url.as_str())
+            .collect();
+        assert_eq!(urls, ["a", "c", "b", "d", "e"]);
     }
 
     #[test]
