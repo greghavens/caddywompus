@@ -367,8 +367,9 @@ impl Shell {
                     depth: text(inputs, "HoleDepth"),
                 });
                 let normal = direction.map(|c| -c);
+                // A hole starts on a face, also where a construction plane lies on it.
                 Ok(self
-                    .plane_pick(*point, normal, None)
+                    .planar_face_pick(*point, normal)
                     .or_else(|| self.hold_plane(SketchPlane::from_normal(*point, normal)))
                     .into_iter()
                     .collect())
@@ -711,7 +712,6 @@ impl Shell {
         normal: [f64; 3],
         x_axis: Option<[f64; 3]>,
     ) -> Option<Selection> {
-        let meshes = self.body_meshes();
         let design = self.app.documents.active()?.design();
         let same = |plane: &SketchPlane| {
             close(plane.origin, origin)
@@ -733,6 +733,12 @@ impl Shell {
         if !SketchPlane::from_normal(origin, normal).is_some_and(|p| same(&p)) {
             return None;
         }
+        self.planar_face_pick(origin, normal)
+    }
+
+    /// The planar face at a point with a normal.
+    fn planar_face_pick(&mut self, origin: [f64; 3], normal: [f64; 3]) -> Option<Selection> {
+        let meshes = self.body_meshes();
         meshes.faces.iter().find_map(|f| {
             let (on, n) = f.plane?;
             let n = [n.x, n.y, n.z];
@@ -752,15 +758,12 @@ impl Shell {
     fn guide_picks(&self, count: usize) -> Option<Vec<Selection>> {
         let session = self.feature_edit.as_ref()?;
         let design = self.app.documents.active()?.design();
-        let scene = viewport::construction_scene(design);
         (0..count)
             .map(|i| match design.pattern_input(session.entry, i).ok()?? {
                 PatternInput::Line(k, j) => Some(curve_pick(k, j)),
-                PatternInput::Construction(k) => scene
-                    .iter()
-                    .find(|p| p.source == Source::Construction(k.clone()))
-                    .and_then(|p| p.entity.clone())
-                    .map(|e| Selection::new(e, None)),
+                PatternInput::Construction(k) => {
+                    Some(Selection::new(viewport::construction_entity(&k), None))
+                }
             })
             .collect()
     }
@@ -1409,6 +1412,78 @@ mod tests {
         );
         assert_eq!(design(ui).feature_expressions(feature), before.2, "{name}");
         assert_eq!(design(ui).entries(), before.3, "{name}");
+    }
+
+    #[test]
+    fn a_hole_reopens_with_its_face_where_a_plane_lies_on_it() {
+        let mut ui = shell();
+        block(&mut ui);
+        let d = design(&mut ui);
+        let root = d.root_component_key();
+        let xy = d
+            .origin_construction(root, cw_design::construction::OriginItem::XyPlane)
+            .unwrap();
+        let mut input = d.create_construction_plane_input(root, None).unwrap();
+        input
+            .set_by_offset(
+                d,
+                &cw_design::construction::ConstructionEntity::Construction(xy),
+                &cw_design::ValueInput::Expression("10 mm".to_owned()),
+            )
+            .unwrap();
+        let plane = d.add_construction_plane(&input).unwrap();
+        let at = d.construction_plane_geometry(&plane).unwrap().origin;
+        assert!(close(at, [0., 0., 1.]));
+        // The plane's origin is a corner of the block: drill where both meet inside it.
+        let hole = d.add_hole(at, [0., 0., -1.], "3 mm", "5 mm").unwrap();
+        run(&mut ui, "EditFeatureCommand", &timeline_entity_id(hole));
+        let doc = ui.app.documents.active().unwrap();
+        let picks: Vec<_> = doc.selection.iter().collect();
+        assert!(picks.len() == 1 && picks[0].entity.id().starts_with("face:"));
+        if let Some(FeatureDialog::Hole { depth, .. }) = ui.feature_dialog.as_mut() {
+            *depth = "6 mm".to_owned();
+        }
+        ok(&mut ui).unwrap();
+        let depths = design(&mut ui).feature_expressions(hole);
+        assert!(depths.iter().any(|(_, e)| e == "6 mm"), "{depths:?}");
+    }
+
+    #[test]
+    fn a_plane_reopens_with_the_hidden_plane_it_comes_from() {
+        let mut ui = shell();
+        let d = design(&mut ui);
+        let root = d.root_component_key();
+        let xy = d
+            .origin_construction(root, cw_design::construction::OriginItem::XyPlane)
+            .unwrap();
+        let offset = |d: &mut Design, from: &cw_design::construction::ConstructionKey, by: &str| {
+            let mut input = d.create_construction_plane_input(root, None).unwrap();
+            input
+                .set_by_offset(
+                    d,
+                    &cw_design::construction::ConstructionEntity::Construction(from.clone()),
+                    &cw_design::ValueInput::Expression(by.to_owned()),
+                )
+                .unwrap();
+            d.add_construction_plane(&input).unwrap()
+        };
+        let first = offset(d, &xy, "10 mm");
+        let second = offset(d, &first, "20 mm");
+        d.set_construction_light_bulb(&first, false).unwrap();
+        let entry = d.entries()[1];
+        run(&mut ui, "EditFeatureCommand", &timeline_entity_id(entry));
+        frame(&mut ui);
+        let Some(crate::design_cmds::DesignDialog::OffsetPlane { distance }) =
+            ui.design_dialog.as_mut()
+        else {
+            panic!("{}", ui.status)
+        };
+        *distance = "30 mm".to_owned();
+        ok(&mut ui).unwrap();
+        let d = design(&mut ui);
+        let at = d.construction_plane_geometry(&second).unwrap().origin;
+        assert!(close(at, [0., 0., 4.]), "{at:?}");
+        assert!(!d.construction_is_visible(&first).unwrap());
     }
 
     #[test]
