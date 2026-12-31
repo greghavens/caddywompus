@@ -31,16 +31,22 @@ mod io;
 mod lanes;
 pub(crate) mod layout;
 mod merge;
+mod nest;
 mod offset;
 mod outline;
 mod overlap;
+mod pairs;
 mod pick;
+mod place;
 mod region;
 mod save;
 mod segs;
+mod sequence;
+mod sheets;
 mod side;
 mod slide;
 mod split;
+mod text;
 mod untangle;
 
 /// An offset into the engine memory.
@@ -74,6 +80,8 @@ pub(crate) struct Engine {
     /// What the nester leaves in the stack words a contour start reads without
     /// setting (see [`Engine::first_contour`]).
     pub(crate) contour_leftover: contour::Leftover,
+    /// The sheet (its name in the string pool) whose saved outlines are open.
+    pub(crate) outlines_of: Option<i32>,
 }
 
 impl Default for Engine {
@@ -91,6 +99,7 @@ impl Engine {
             files: HashMap::new(),
             fault: None,
             contour_leftover: contour::Leftover::default(),
+            outlines_of: None,
         }
     }
 
@@ -237,6 +246,7 @@ pub fn dev_call(
         files: std::mem::take(files),
         fault: None,
         contour_leftover: contour::Leftover::default(),
+        outlines_of: None,
     };
     let a = |i: usize| args[i];
     let mut r = DevResult::default();
@@ -511,6 +521,7 @@ pub fn dev_call(
                 2 => io::PageStep::ClearPlates,
                 3 => io::PageStep::PickTotals,
                 4 => io::PageStep::Clearance,
+                5 => io::PageStep::UnionPicks,
                 v => panic!("page routine {v} not ported"),
             };
             e.for_pages(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7), a(8), what);
@@ -1125,6 +1136,31 @@ pub fn dev_call(
             e.set_f(a(6), v);
         }
         "store_empty" => r.int = Some(i64::from(e.store_empty(a(0)))),
+        "pair_region" => e.pair_region(
+            pairs::Placed {
+                turn: a(2),
+                x: a(3),
+                y: a(4),
+                mirror: a(5),
+                name: a(6),
+            },
+            pairs::Placed {
+                turn: a(8),
+                x: a(9),
+                y: a(10),
+                mirror: a(11),
+                name: a(12),
+            },
+            a(0),
+            a(1),
+            a(7),
+            a(13),
+            a(14),
+        ),
+        "union_picks_on_page" => e.union_picks_on_page(a(0), a(1), a(2), a(3), a(4)),
+        "place_part_shapes" => {
+            e.place_part_shapes(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7), a(8), a(9))
+        }
         "build_shape" => {
             let outline = |k: usize| build::Outline {
                 xs: a(k),
@@ -1137,7 +1173,6 @@ pub fn dev_call(
             };
             e.build_shape(outline(0), outline(7), a(14), a(15), a(16), a(19), a(20));
         }
-        "string_text" => e.string_text(a(0), a(1), args[2] as i32),
         "untangle_lanes" => {
             let page = |k: usize| region::ShapePage {
                 a: a(k),
@@ -1164,6 +1199,38 @@ pub fn dev_call(
                 a(26),
             );
         }
+        "next_sheet" => e.next_sheet(a(0), a(1)),
+        "more_to_place" => r.int = Some(i64::from(e.more_to_place())),
+        "size_seen" => r.int = Some(i64::from(e.size_seen(a(0), a(1), a(2), a(3), a(4)))),
+        "restart_list" => e.restart_list(a(0)),
+        "stack_height" => r.int = Some(i64::from(e.stack_height(a(0)))),
+        "open_sheet" => e.open_sheet(a(0), a(1), a(2)),
+        "offcut_numbers" => r.int = Some(i64::from(e.offcut_numbers(a(0)))),
+        "record_nest" => e.record_nest(a(0)),
+        "trim_offcut" => e.trim_offcut(a(0), a(1), a(2), a(3), a(4)),
+        "whole_steps" => e.whole_steps(a(0), a(1)),
+        "keep_better_nest" => r.int = Some(i64::from(e.keep_better_nest(a(0), a(1), a(2), a(3)))),
+        "offcut_named" => r.int = Some(i64::from(e.offcut_named(a(0)))),
+        "is_offcut" => r.int = Some(i64::from(e.is_offcut(a(0)))),
+        "order_allowed" => r.int = Some(i64::from(e.order_allowed(a(0)))),
+        "split_partner" => r.int = Some(i64::from(e.split_partner(a(0)))),
+        "undo_split" => e.undo_split(),
+        "next_kit" => e.next_kit(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7)),
+        "add_holes" => e.add_holes(a(0), a(1), a(2)),
+        "next_hole" => r.int = Some(i64::from(e.next_hole(a(0), a(1), a(2)))),
+        "drop_long_orders" => r.int = Some(i64::from(e.drop_long_orders())),
+        "record_pick" => e.record_pick(a(0), a(1), a(2)),
+        "place_kit" => {
+            let v = e.place_kit(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7), a(8));
+            r.int = Some(i64::from(v));
+        }
+        "fill_holes" => e.fill_holes(a(0), a(1), a(2)),
+        "enough_tried" => r.int = Some(i64::from(e.enough_tried(a(0), a(1), a(2)))),
+        "fewer" => r.int = Some(i64::from(e.fewer(a(0), a(1), a(2)))),
+        "nest_sheet" => {
+            r.int = Some(i64::from(e.nest_sheet(a(0), a(1), a(2), a(3), a(4), a(5))));
+        }
+        "nest_sheets" => e.nest_sheets(a(0), a(1), a(2), a(3), a(4)),
         "duplicate_group" => {
             let page = |k: usize| region::ShapePage {
                 a: a(k),
