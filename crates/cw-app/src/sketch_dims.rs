@@ -44,6 +44,68 @@ fn unit(a: P) -> Option<P> {
     (l > 1e-12).then(|| [a[0] / l, a[1] / l])
 }
 
+/// Makes or changes a dimension, and takes that back when the sketch cannot have its value.
+pub(crate) fn taken(
+    design: &mut Design,
+    change: impl FnOnce(&mut Design) -> Result<ParamKey, cw_design::DesignError>,
+) -> Result<(), String> {
+    let message = |e: cw_design::DesignError| e.message().to_owned();
+    design.begin_transaction("dimension");
+    let done = change(design).map_err(message).and_then(|p| {
+        if design.sketch_dimension_is_met(p).map_err(message)? {
+            Ok(())
+        } else {
+            Err("the sketch cannot take this value".to_owned())
+        }
+    });
+    if done.is_ok() {
+        design.commit_transaction();
+    } else {
+        design.abort_transaction().map_err(message)?;
+    }
+    done
+}
+
+/// The arc of an angle at `v` between the lines along `one` and `two`, through the sector
+/// `text` lies in and at its distance, with a line out to the arc from an end of a line
+/// that stops short of it.
+fn angle_lines(v: P, one: P, two: P, text: P) -> Option<Vec<[P; 2]>> {
+    let (u, w) = (unit(sub(one, v))?, unit(sub(two, v))?);
+    let out = sub(text, v);
+    let radius = out[0].hypot(out[1]);
+    let across = u[0] * w[1] - u[1] * w[0];
+    if across.abs() < 1e-9 || radius < 1e-9 {
+        return None;
+    }
+    // The place of the text along the two directions says which way each side runs.
+    let along = (
+        (out[0] * w[1] - out[1] * w[0]) / across,
+        (u[0] * out[1] - u[1] * out[0]) / across,
+    );
+    let side = |d: P, k: f64| if k < 0.0 { [-d[0], -d[1]] } else { d };
+    let (u, w) = (side(u, along.0), side(w, along.1));
+    let start = u[1].atan2(u[0]);
+    let sweep = (u[0] * w[1] - u[1] * w[0]).atan2(dot(u, w));
+    let steps = (sweep.abs().to_degrees() / 5.0).ceil().max(1.0);
+    let at = |k: f64| {
+        let (sin, cos) = (start + sweep * k / steps).sin_cos();
+        [v[0] + radius * cos, v[1] + radius * sin]
+    };
+    let mut lines = Vec::new();
+    let mut k = 0.0;
+    while k < steps {
+        lines.push([at(k), at(k + 1.0)]);
+        k += 1.0;
+    }
+    for (end, dir) in [(one, u), (two, w)] {
+        let reach = dot(sub(end, v), dir);
+        if reach < radius {
+            lines.push([add(v, dir, reach.max(0.0)), add(v, dir, radius)]);
+        }
+    }
+    Some(lines)
+}
+
 /// The lines of a distance from `p` to `q` along `dir`, the dimension line through `text`.
 fn distance_lines(p: P, q: P, dir: P, text: P) -> Vec<[P; 2]> {
     let across = [-dir[1], dir[0]];
@@ -147,10 +209,15 @@ pub(crate) fn drawn(
                         .map(|(p, q)| vec![[p, at], [q, at]]);
                     (format!("{}°", number(value.to_degrees())), lines)
                 }
-                DimensionKind::AngularPoints { first, second, .. } => {
-                    let lines = point(*first)
-                        .zip(point(*second))
-                        .map(|(p, q)| vec![[p, at], [q, at]]);
+                DimensionKind::AngularPoints {
+                    vertex,
+                    first,
+                    second,
+                    ..
+                } => {
+                    let lines = point(*vertex)
+                        .zip(point(*first).zip(point(*second)))
+                        .and_then(|(v, (p, q))| angle_lines(v, p, q, at));
                     (format!("{}°", number(value.to_degrees())), lines)
                 }
                 DimensionKind::ConcentricCircle { circle_one, .. } => {
@@ -565,10 +632,10 @@ impl Shell {
         } else {
             text.to_owned()
         };
-        design
-            .set_parameter_expression(parameter, &text)
-            .map(drop)
-            .map_err(message)
+        taken(design, |design| {
+            design.set_parameter_expression(parameter, &text)?;
+            Ok(parameter)
+        })
     }
 
     /// Draws the Edit Dimension field: Enter or OK takes the value, Escape leaves it.
@@ -686,6 +753,46 @@ mod tests {
     }
 
     #[test]
+    fn a_three_point_angle_draws_the_sector_it_measures() {
+        let mut ui = Shell::new(Application::start(None));
+        let d = ui.app.documents.active_mut().unwrap().design_mut();
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        let (sin, cos) = 60_f64.to_radians().sin_cos();
+        let points = [[4., 0.], [0., 0.], [4. * cos, 4. * sin]]
+            .map(|p| SketchPointRef::Entity(d.add_sketch_point(k, [p[0], p[1], 0.]).unwrap()));
+        // Inside the angle, and in the sector beside it.
+        for (text, wanted, from) in [([2., 1.], 60., 0.), ([-1., 1.], 120., 60.)] {
+            d.add_sketch_dimension_between(
+                k,
+                SketchDimensionInput::AngularPoints {
+                    points,
+                    text: [text[0], text[1], 0.],
+                },
+                "",
+            )
+            .unwrap();
+            let length = crate::grid_dialogs::active_unit(&Shell::new(Application::start(None)));
+            let all = drawn(d, k, length.unit());
+            assert_eq!(all[0].text, format!("{wanted}°"));
+            let radius = text[0].hypot(text[1]);
+            let arc: Vec<P> = all[0]
+                .lines
+                .iter()
+                .filter(|l| l.iter().all(|p| (p[0].hypot(p[1]) - radius).abs() < 1e-9))
+                .flatten()
+                .copied()
+                .collect();
+            let turns = arc
+                .iter()
+                .map(|p| (p[1].atan2(p[0]).to_degrees() + 90.).rem_euclid(360.) - 90.);
+            let low = turns.clone().fold(f64::MAX, f64::min);
+            let high = turns.fold(f64::MIN, f64::max);
+            assert!((low - from).abs() < 1e-6 && (high - from - wanted).abs() < 1e-6);
+            d.undo().unwrap();
+        }
+    }
+
+    #[test]
     fn a_radius_the_circle_cannot_have_is_refused() {
         let mut ui = Shell::new(Application::start(None));
         let d = ui.app.documents.active_mut().unwrap().design_mut();
@@ -717,6 +824,17 @@ mod tests {
             assert!(ui.apply_dimension(radius, wrong).is_err(), "{wrong}");
             assert_eq!(steps(&ui), before);
         }
+        // Nor does a fixed circle take another one.
+        ui.app
+            .documents
+            .active_mut()
+            .unwrap()
+            .design_mut()
+            .set_sketch_item_fixed(k, cw_design::sketch_geometry::SketchItem::Curve(c), true)
+            .unwrap();
+        let before = steps(&ui);
+        assert!(ui.apply_dimension(radius, "15").is_err());
+        assert_eq!(steps(&ui), before);
     }
 
     #[test]
