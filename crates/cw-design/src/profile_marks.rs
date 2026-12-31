@@ -6,13 +6,15 @@
 //! sides of a curve apart, and with the crossings each piece lies between, which tell the
 //! regions of the same curves apart. After every change to the sketch the place is set again
 //! to the profile with the same outer curves, or to the one that has most of them; between
-//! equals the one that passes them in the same order and between the same crossings wins. A profile none of whose outer curves is left is a lost reference:
-//! the feature fails instead of taking another region, and finds the profile again when the
-//! sketch has it again.
+//! equals the one that passes them in the same order and between the same crossings wins. A
+//! crossing is known by the curves that cross, which way, and its place in their order along
+//! the curve, so that it does not matter where on a curve it moves to. A profile none of
+//! whose outer curves is left is a lost reference: the feature fails instead of taking
+//! another region, and finds the profile again when the sketch has it again.
 //!
 //! The notes follow from the history, so they are not stored.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cw_math::CurveEvaluator;
 use cw_sketch::{CurveGeometry, EntityId, ProfileCurve, Sketch};
@@ -33,54 +35,110 @@ pub(crate) struct Mark {
     outer: Vec<Piece>,
     /// The curves of the inner loops.
     inner: BTreeSet<Side>,
+    /// The crossings of the outer loop's curves, in order along each one.
+    crossings: BTreeMap<EntityId, Vec<Crossing>>,
 }
 
 /// A curve, and whether the loop runs along its direction.
 type Side = (EntityId, bool);
 
+/// Which curve crosses another one, and whether it does so towards the left of it.
+type Crossing = (EntityId, bool);
+
 /// The part of a curve between two crossings that a loop runs along.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Piece {
     side: Side,
-    /// The crossings it lies between, as fractions of the whole curve: they stay the same
-    /// while the curves move together.
+    /// Where it starts and ends along the curve, as parts of the whole curve; the end of a
+    /// piece over the seam of a closed curve is past 1.
     span: [f64; 2],
+    /// The places of its two crossings in the order of the curve's crossings.
+    ends: [Option<usize>; 2],
     /// Whether the curve closes on itself, its end being its start.
     closed: bool,
 }
 
+/// The parameters at which a curve starts and ends, and whether it closes on itself.
+fn extents(g: &CurveGeometry) -> (f64, f64, bool) {
+    if matches!(g, CurveGeometry::Circle(_) | CurveGeometry::Ellipse(_)) {
+        return (0.0, std::f64::consts::TAU, true);
+    }
+    let (low, high) = g
+        .to_curve3d()
+        .and_then(|g| g.parameter_extents())
+        .unwrap_or((0.0, 1.0));
+    (low, high, false)
+}
+
+/// The distance of two places on a curve, the shorter way round a closed one.
+fn gap(a: f64, b: f64, closed: bool) -> f64 {
+    let d = (a - b).abs();
+    if closed {
+        let d = d.rem_euclid(1.0);
+        d.min(1.0 - d)
+    } else {
+        d
+    }
+}
+
+/// Places on a curve nearer than this are one crossing.
+const SAME_PLACE: f64 = 1e-7;
+
 impl Piece {
     fn of(c: &ProfileCurve) -> Self {
-        let g = c.geometry();
-        let closed = matches!(g, CurveGeometry::Circle(_) | CurveGeometry::Ellipse(_));
-        let (low, high) = if closed {
-            (0.0, std::f64::consts::TAU)
-        } else {
-            g.to_curve3d()
-                .and_then(|g| g.parameter_extents())
-                .unwrap_or((0.0, 1.0))
-        };
+        let (low, high, closed) = extents(c.geometry());
         let part = |t: f64| (t - low) / (high - low);
         Self {
             side: (c.sketch_entity(), c.runs_along_curve()),
             span: [part(c.start_parameter()), part(c.end_parameter())],
+            ends: [None; 2],
             closed,
         }
     }
 
-    /// How far the crossings of two pieces of one curve are apart.
-    fn apart(&self, other: &Self) -> f64 {
-        let gap = |i: usize| {
-            let d = (self.span[i] - other.span[i]).abs();
-            if self.closed {
-                let d = d.rem_euclid(1.0);
-                d.min(1.0 - d)
-            } else {
-                d
-            }
-        };
-        gap(0) + gap(1)
+    /// The end the loop leaves the piece at (true), or comes to it at.
+    fn place(&self, leaving: bool) -> f64 {
+        self.span[usize::from(self.side.1 == leaving)]
     }
+
+    /// How far the ends of two pieces of one curve are apart.
+    fn apart(&self, other: &Self) -> f64 {
+        gap(self.span[0], other.span[0], self.closed)
+            + gap(self.span[1], other.span[1], self.closed)
+    }
+}
+
+/// The pieces of a loop; the two a closed curve's seam cuts one piece into are joined.
+fn pieces<'a>(curves: impl Iterator<Item = &'a ProfileCurve>) -> Vec<Piece> {
+    let mut out: Vec<Piece> = curves.map(Piece::of).collect();
+    if let [first, .., last] = out.as_slice()
+        && first.closed
+        && first.side == last.side
+        && gap(last.place(true), first.place(false), true) <= SAME_PLACE
+    {
+        let more = first.span[1] - first.span[0];
+        let mut joined = *last;
+        if joined.side.1 {
+            joined.span[1] += more;
+        } else {
+            joined.span[0] -= more;
+        }
+        out.pop();
+        out[0] = joined;
+    }
+    for p in out.iter_mut().filter(|p| p.closed) {
+        let turns = p.span[0].floor();
+        p.span = p.span.map(|t| t - turns);
+    }
+    out
+}
+
+/// The direction of a curve at a place on it.
+fn direction(g: &CurveGeometry, place: f64) -> Option<cw_math::Vector3> {
+    let (low, high, closed) = extents(g);
+    let place = if closed { place.rem_euclid(1.0) } else { place };
+    let curve = g.to_curve3d()?;
+    Some(curve.evaluate(low + (high - low) * place, 1).ok()?.d1)
 }
 
 /// A profile a feature takes.
@@ -92,31 +150,120 @@ pub(crate) struct Taken {
 
 /// The marks of a sketch's profiles, in the order features number them.
 fn marks(sketch: &Sketch) -> Vec<Mark> {
-    sketch
-        .profiles()
-        .iter()
-        .filter(|p| {
-            p.profile_loops()
-                .iter()
-                .all(|l| loop_shape(l.profile_curves().iter()).is_some())
-        })
-        .map(|p| {
-            let mut mark = Mark {
-                outer: Vec::new(),
-                inner: BTreeSet::new(),
-            };
-            for l in p.profile_loops().iter() {
-                let pieces = l.profile_curves();
-                let pieces = pieces.iter().map(Piece::of);
-                if l.is_outer() {
-                    mark.outer.extend(pieces);
-                } else {
-                    mark.inner.extend(pieces.map(|p| p.side));
+    let mut geometry: BTreeMap<EntityId, CurveGeometry> = BTreeMap::new();
+    // Where each curve is crossed: the place, the other curve and its sense.
+    let mut crossed: BTreeMap<EntityId, Vec<(f64, Crossing)>> = BTreeMap::new();
+    let mut out = Vec::new();
+    for p in sketch.profiles().iter() {
+        let mut mark = Mark {
+            outer: Vec::new(),
+            inner: BTreeSet::new(),
+            crossings: BTreeMap::new(),
+        };
+        let mut usable = true;
+        for l in p.profile_loops().iter() {
+            let curves = l.profile_curves();
+            usable &= loop_shape(curves.iter()).is_some();
+            for c in curves.iter() {
+                geometry
+                    .entry(c.sketch_entity())
+                    .or_insert_with(|| c.geometry().clone());
+            }
+            let run = pieces(curves.iter());
+            for (i, a) in run.iter().enumerate() {
+                let b = &run[(i + 1) % run.len()];
+                let (at, to) = (a.place(true), b.place(false));
+                let (Some(u), Some(v)) = (
+                    direction(&geometry[&a.side.0], at),
+                    direction(&geometry[&b.side.0], to),
+                ) else {
+                    continue;
+                };
+                if a.side.0 == b.side.0 {
+                    continue;
+                }
+                let left = u.cross(v).z > 0.0;
+                for (own, place, closed, other) in [
+                    (a.side.0, at, a.closed, (b.side.0, left)),
+                    (b.side.0, to, b.closed, (a.side.0, !left)),
+                ] {
+                    let list = crossed.entry(own).or_default();
+                    if !list
+                        .iter()
+                        .any(|(t, c)| c.0 == other.0 && gap(*t, place, closed) <= SAME_PLACE)
+                    {
+                        let place = if closed { place.rem_euclid(1.0) } else { place };
+                        list.push((place, other));
+                    }
                 }
             }
-            mark
-        })
-        .collect()
+            if l.is_outer() {
+                mark.outer = run;
+            } else {
+                mark.inner.extend(run.iter().map(|p| p.side));
+            }
+        }
+        if usable {
+            out.push(mark);
+        }
+    }
+    for list in crossed.values_mut() {
+        list.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    }
+    for mark in &mut out {
+        let run = mark.outer.clone();
+        let n = run.len();
+        for (i, p) in mark.outer.iter_mut().enumerate() {
+            let Some(list) = crossed.get(&p.side.0) else {
+                continue;
+            };
+            // The neighbour in the loop at each end says which curve crosses there.
+            let (before, after) = (run[(i + n - 1) % n].side.0, run[(i + 1) % n].side.0);
+            let others = if p.side.1 {
+                [before, after]
+            } else {
+                [after, before]
+            };
+            p.ends = [0, 1].map(|e| {
+                list.iter().position(|(t, c)| {
+                    c.0 == others[e] && gap(*t, p.span[e], p.closed) <= SAME_PLACE
+                })
+            });
+            mark.crossings
+                .insert(p.side.0, list.iter().map(|(_, c)| *c).collect());
+        }
+    }
+    out
+}
+
+/// Whether piece `p` of `a` and piece `q` of `b`, on one curve, lie between the same of the
+/// crossings that the curve has in both, counted along it from its start or, round a closed
+/// curve, from any of them.
+fn same_crossings(a: &Mark, p: &Piece, b: &Mark, q: &Piece) -> bool {
+    let (Some(old), Some(new)) = (a.crossings.get(&p.side.0), b.crossings.get(&q.side.0)) else {
+        return false;
+    };
+    let kept = |own: &[Crossing], other: &[Crossing]| -> Vec<usize> {
+        (0..own.len())
+            .filter(|i| other.iter().any(|c| c.0 == own[*i].0))
+            .collect()
+    };
+    let (ours, theirs) = (kept(old, new), kept(new, old));
+    let n = ours.len();
+    if n == 0 || n != theirs.len() {
+        return false;
+    }
+    let places = |kept: &[usize], ends: [Option<usize>; 2]| {
+        let [s, e] = ends.map(|end| kept.iter().position(|i| Some(*i) == end));
+        Some([s?, e?])
+    };
+    let (Some(from), Some(to)) = (places(&ours, p.ends), places(&theirs, q.ends)) else {
+        return false;
+    };
+    (0..if p.closed { n } else { 1 }).any(|turn| {
+        (0..n).all(|i| old[ours[i]] == new[theirs[(i + turn) % n]])
+            && from.map(|i| (i + turn) % n) == to
+    })
 }
 
 /// Whether two loops pass the curves they have in common in one order, wherever each starts.
@@ -140,7 +287,8 @@ fn same_order(a: &[Piece], b: &[Piece]) -> bool {
 
 /// The place of the profile `wanted` among `all`: the one with most of its curves, then the
 /// one that has its inner curves, passes the curves in its order and lies between its
-/// crossings.
+/// crossings. Regions alike in all that, which a sketch of equal parts can have, are told
+/// apart by how far their ends are from where they were.
 fn place(wanted: &Mark, all: &[Mark]) -> Option<usize> {
     let sides = |m: &Mark| m.outer.iter().map(|p| p.side).collect::<BTreeSet<_>>();
     let own = sides(wanted);
@@ -149,31 +297,34 @@ fn place(wanted: &Mark, all: &[Mark]) -> Option<usize> {
         let theirs = sides(m);
         let common = own.intersection(&theirs).count();
         let either = own.union(&theirs).count();
-        let apart: f64 = wanted
-            .outer
-            .iter()
-            .filter_map(|p| {
-                let same = m.outer.iter().filter(|q| q.side == p.side);
-                same.map(|q| p.apart(q)).min_by(f64::total_cmp)
-            })
-            .sum();
+        let (mut between, mut apart) = (0, 0.0);
+        for p in &wanted.outer {
+            let same = || m.outer.iter().filter(|q| q.side == p.side);
+            between += usize::from(same().any(|q| same_crossings(wanted, p, m, q)));
+            apart += same()
+                .map(|q| p.apart(q))
+                .min_by(f64::total_cmp)
+                .unwrap_or(0.0);
+        }
         (common > 0).then(|| {
             (
                 common as f64 / either as f64,
-                m.inner == wanted.inner,
-                same_order(&wanted.outer, &m.outer),
+                (
+                    m.inner == wanted.inner,
+                    same_order(&wanted.outer, &m.outer),
+                    between,
+                ),
                 -apart,
             )
         })
     };
-    let mut best: Option<(usize, (f64, bool, bool, f64))> = None;
+    let mut best: Option<(usize, (f64, (bool, bool, usize), f64))> = None;
     for (i, m) in all.iter().enumerate() {
         if let Some(l) = likeness(m) {
             let better = best.as_ref().is_none_or(|(_, b)| {
                 l.0.total_cmp(&b.0)
                     .then(l.1.cmp(&b.1))
-                    .then(l.2.cmp(&b.2))
-                    .then(l.3.total_cmp(&b.3))
+                    .then(l.2.total_cmp(&b.2))
                     .is_gt()
             });
             if better {
@@ -497,6 +648,104 @@ mod tests {
                     d.sketch_shapes(k).unwrap().curves
                 );
             }
+        }
+    }
+
+    /// Extrudes the lobe on the right or left of a lens of two circles that a small circle,
+    /// made first, cuts in two, turns the lens about the small circle in `steps` equal
+    /// steps by `turn`, and checks after each one that the lobe went along.
+    fn turned_lobe(right: bool, turn: f64, steps: usize) {
+        use crate::sketch_geometry::SketchItem;
+        let mut d = Design::new_parametric();
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        for (y, r) in [(10., 1.2), (11., 2.), (9., 2.)] {
+            d.add_sketch_circle(k, [10., y, 0.], r).unwrap();
+        }
+        // The mean direction of a profile's points from the small circle.
+        let bearing = |d: &Design, i: usize| {
+            let p = d.sketch_shapes(k).unwrap().profiles[i].outer.points();
+            let n = p.len() as f64;
+            let [x, y] = [0, 1].map(|c| p.iter().map(|q| q[c]).sum::<f64>() / n - 10.);
+            (y.atan2(x), x.hypot(y))
+        };
+        let lobe = 0.4559;
+        let wanted = (0..d.sketch_profile_count(k).unwrap())
+            .find(|i| {
+                (d.sketch_profile_area(k, *i).unwrap() - lobe).abs() < 1e-3
+                    && (bearing(&d, *i).0.abs() < 1.) == right
+            })
+            .unwrap();
+        let start = bearing(&d, wanted).0;
+        let f = d.add_extrude_simple(k, wanted, "1 cm", 3).unwrap();
+        for step in 1..=steps {
+            d.edit_sketch_entry(k).unwrap();
+            let centre =
+                |angle: f64, side: f64| [10. - side * angle.sin(), 10. + side * angle.cos()];
+            let angle = |s: usize| turn * s as f64 / steps as f64;
+            for (curve, side) in [(1, 1.), (2, -1.)] {
+                let item = SketchItem::Point(SketchPointRef::Center(curve));
+                d.drag_sketch_item(
+                    k,
+                    item,
+                    centre(angle(step - 1), side),
+                    centre(angle(step), side),
+                )
+                .unwrap();
+            }
+            d.finish_sketch().unwrap();
+            let (_, now, _) = d.feature_profile_input(f).unwrap().unwrap();
+            assert!((d.sketch_profile_area(k, now).unwrap() - lobe).abs() < 1e-3);
+            let off = bearing(&d, now).0 - start - angle(step);
+            assert!(off.cos() > 0.9, "step {step} of {steps} by {turn}: {off}");
+        }
+    }
+
+    #[test]
+    fn a_lobe_is_kept_all_the_way_round_a_circle() {
+        use std::f64::consts::{PI, TAU};
+        for right in [true, false] {
+            // Halfway round at once, either way, and all the way in steps.
+            turned_lobe(right, PI, 1);
+            turned_lobe(right, -PI, 1);
+            turned_lobe(right, PI / 2., 1);
+            turned_lobe(right, TAU, 24);
+            turned_lobe(right, -TAU, 7);
+        }
+    }
+
+    #[test]
+    fn regions_along_a_line_keep_their_place_in_its_order() {
+        // A strip that a circle, taller than it, crosses four times.
+        let mut d = Design::new_parametric();
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        d.add_sketch_line(k, [-9., 0., 0.], [9., 0., 0.]).unwrap();
+        d.add_sketch_line(k, [9., 0., 0.], [9., 3., 0.]).unwrap();
+        d.add_sketch_line(k, [9., 3., 0.], [-9., 3., 0.]).unwrap();
+        d.add_sketch_line(k, [-9., 3., 0.], [-9., 0., 0.]).unwrap();
+        d.add_sketch_circle(k, [0., 1.5, 0.], 2.5).unwrap();
+        let areas = |d: &Design| -> Vec<f64> {
+            (0..d.sketch_profile_count(k).unwrap())
+                .map(|i| d.sketch_profile_area(k, i).unwrap())
+                .collect()
+        };
+        // Which side of the circle a region lies on, and above or below.
+        let place = |d: &Design, i: usize, x: f64| {
+            let p = d.sketch_shapes(k).unwrap().profiles[i].outer.points();
+            let n = p.len() as f64;
+            let [a, b] = [0, 1].map(|c| p.iter().map(|q| q[c]).sum::<f64>() / n);
+            [a - x, b - 1.5].map(|v| if v.abs() < 1. { 0. } else { v.signum() })
+        };
+        assert_eq!(areas(&d).len(), 5);
+        for i in 0..areas(&d).len() {
+            let (before, was) = (areas(&d)[i], place(&d, i, 0.));
+            let f = d.add_extrude_simple(k, i, "1 cm", 3).unwrap();
+            let centre = crate::sketch_geometry::SketchItem::Point(SketchPointRef::Center(4));
+            let moved = d.drag_sketch_item(k, centre, [0., 1.5], [1., 1.5]);
+            assert!(moved.unwrap());
+            let (_, now, _) = d.feature_profile_input(f).unwrap().unwrap();
+            assert_eq!(place(&d, now, 1.), was, "region of {before}");
+            d.undo().unwrap();
+            d.undo().unwrap();
         }
     }
 
