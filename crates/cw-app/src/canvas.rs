@@ -995,6 +995,7 @@ impl Shell {
             self.nav_bar(ui, canvas, &mut acts);
         }
         self.message_tray(ui, inner);
+        self.dimension_window(ui.ctx(), canvas);
         self.marking_menu(ui, &mut acts);
         self.apply(acts);
     }
@@ -1332,7 +1333,49 @@ impl Shell {
                 },
             );
         }
+        // With no tool in use a drag moves the open sketch's geometry.
+        let mut drag_preview = None;
+        if let Some(session) = self.sketch.as_mut().filter(|_| selecting) {
+            if response.drag_started_by(egui::PointerButton::Primary)
+                && let Some(p) = ui.input(|i| i.pointer.press_origin())
+                && let Some(at) =
+                    crate::modeling::plane_point(&session.plane, &camera, rect, local(p))
+            {
+                session.drag = pick_at(local(p))
+                    .and_then(|hit| {
+                        crate::sketch_constraints::sketch_item(session.sketch, hit.entity.id())
+                    })
+                    .map(|item| (item, at));
+            }
+            if let Some((item, from)) = session.drag {
+                let to = response.interact_pointer_pos().and_then(|p| {
+                    crate::modeling::plane_point(&session.plane, &camera, rect, local(p))
+                });
+                match to {
+                    Some(to) if response.dragged_by(egui::PointerButton::Primary) => {
+                        drag_preview = doc
+                            .design()
+                            .sketch_drag_preview(session.sketch, item, from, to)
+                            .ok()
+                            .flatten()
+                            .map(|curves| (session.plane, curves));
+                    }
+                    Some(to) => {
+                        session.drag = None;
+                        if let Err(e) =
+                            doc.design_mut()
+                                .drag_sketch_item(session.sketch, item, from, to)
+                        {
+                            self.status = e.message().to_owned();
+                        }
+                    }
+                    None => session.drag = None,
+                }
+            }
+        }
+        let dragging = self.sketch.as_ref().is_some_and(|s| s.drag.is_some());
         if response.drag_started_by(egui::PointerButton::Primary)
+            && !dragging
             && let Some(p) = response.interact_pointer_pos()
             && (selecting || nav_mode == Some(NavMode::ZoomWindow))
         {
@@ -1593,6 +1636,18 @@ impl Shell {
             hovered.as_deref(),
             model_edge,
         );
+        self.sketch_dimensions(ui, &painter, &camera, rect, origin, env.sketch_line);
+        if let Some((plane, curves)) = drag_preview {
+            crate::modeling::paint_curves(
+                &painter,
+                &camera,
+                rect,
+                origin,
+                &plane,
+                &curves,
+                sketch_preview_color,
+            );
+        }
         if let Some(services) = &self.services
             && let Ok(mut server) = services.mcp.try_borrow_mut()
             && server.settings.enabled
