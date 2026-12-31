@@ -535,6 +535,9 @@ fn compute_edited(
             .get(&index)
             .cloned()
             .unwrap_or_default();
+        if matches!(entry.data, EntryData::Sketch { .. }) {
+            state.follow_sketch_plane(index);
+        }
         computer.pre_compute(key);
         let started = std::time::Instant::now();
         let construction = matches!(entry.data, EntryData::Construction { .. });
