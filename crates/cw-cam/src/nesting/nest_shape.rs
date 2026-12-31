@@ -474,7 +474,8 @@ fn ellipse_samples(
     )
 }
 
-/// A face's projected region: its loops' projections combined even-odd.
+/// A face's projected region: its loops' projections combined even-odd. Each edge is taken
+/// at the points its cut profile is made of, so a profile edge lies on the region's boundary.
 fn face_region(frame: &ShapeFrame, body: &BRepBody, face: FaceId) -> Option<Paths> {
     let topo = body.topology();
     let f = body.face(face)?;
@@ -488,17 +489,15 @@ fn face_region(frame: &ShapeFrame, body: &BRepBody, face: FaceId) -> Option<Path
                 continue;
             };
             let r = edge.range.unwrap_or_else(|| curve.parameter_range());
-            let n = if matches!(curve, Curve3D::Line(_)) {
-                1
-            } else {
-                CURVE_SAMPLES
+            let mut pts = match project_edge(frame, curve, r.start, r.end) {
+                Some(piece) => piece.samples().to_vec(),
+                // an edge seen end on is a point
+                None => vec![frame.project(curve.evaluate(r.start, 0).ok()?.point)],
             };
-            let mut pts = edge_points(curve, r.start, r.end, n)?;
             if edge.reversed == coedge.forward {
                 pts.reverse();
             }
-            for p in pts {
-                let (x, y) = frame.project(p);
+            for (x, y) in pts {
                 ring.push(IntPoint::new(
                     (x * SCALE).round() as i64,
                     (y * SCALE).round() as i64,
@@ -840,8 +839,9 @@ mod tests {
         );
     }
 
-    /// Asserts a spline's points lie on the ellipse of the given radii (mm) about their
-    /// box's centre, its axes along the plane's, and returns its interior point count.
+    /// Asserts a closed spline sampled over a whole turn lies on the ellipse of the given
+    /// radii (mm) about the samples' mean, its axes along the plane's, and returns its
+    /// interior point count.
     fn on_ellipse(s: &NestSegment, a: f64, b: f64) -> usize {
         let NestSegment::Spline {
             start, end, points, ..
@@ -854,9 +854,12 @@ mod tests {
         let hi = |k: fn(&(f64, f64)) -> f64| all.iter().map(|p| k(p)).fold(f64::MIN, f64::max);
         let (w, h) = (hi(|p| p.0) - lo(|p| p.0), hi(|p| p.1) - lo(|p| p.1));
         let (a, b) = if w > h { (a, b) } else { (b, a) };
+        // a whole turn in equal steps: the samples before the closing one average to the centre
+        let turn = &all[..all.len() - 1];
+        let n = turn.len() as f64;
         let c = (
-            (hi(|p| p.0) + lo(|p| p.0)) / 2.0,
-            (hi(|p| p.1) + lo(|p| p.1)) / 2.0,
+            turn.iter().map(|p| p.0).sum::<f64>() / n,
+            turn.iter().map(|p| p.1).sum::<f64>() / n,
         );
         for p in &all {
             let e = ((p.0 - c.0) / a).powi(2) + ((p.1 - c.1) / b).powi(2);
@@ -865,41 +868,48 @@ mod tests {
         points.len()
     }
 
-    #[test]
-    fn an_elliptical_hole_is_one_spline_sampled_as_an_ellipse_is() {
-        // a 10 x 6 cm sheet with a 2 x 1 cm elliptical hole
+    /// A planar sheet `w` x `h` cm about the origin with an elliptical hole of radii `a` and
+    /// `b` cm.
+    fn sheet_with_elliptical_hole(w: f64, h: f64, a: f64, b: f64) -> BRepBody {
         let m = TemporaryBRepManager::get();
-        let corners = [(-5.0, -3.0), (5.0, -3.0), (5.0, 3.0), (-5.0, 3.0)];
+        let (x, y) = (w / 2.0, h / 2.0);
+        let corners = [(-x, -y), (x, -y), (x, y), (-x, y)];
         let sides: Vec<Curve3D> = (0..4)
             .map(|i| {
-                let (a, b) = (corners[i], corners[(i + 1) % 4]);
+                let (p, q) = (corners[i], corners[(i + 1) % 4]);
                 Curve3D::Line(
-                    cw_geom::Line3D::create(Point3::new(a.0, a.1, 0.0), Point3::new(b.0, b.1, 0.0))
+                    cw_geom::Line3D::create(Point3::new(p.0, p.1, 0.0), Point3::new(q.0, q.1, 0.0))
                         .expect("a line"),
                 )
             })
             .collect();
         let hole = Curve3D::Ellipse(
-            cw_geom::Ellipse3D::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0)
+            cw_geom::Ellipse3D::create(Point3::ORIGIN, Vector3::Z, Vector3::X, a, b)
                 .expect("an ellipse"),
         );
         let outer = m.create_wire_from_curves(&sides, false).expect("a wire").0;
         let inner = m.create_wire_from_curves(&[hole], false).expect("a wire").0;
-        let plate = m
-            .create_face_from_planar_wires(&[outer, inner])
-            .expect("the face builds");
-        let s = shape(&plate);
-        let splines: Vec<_> = s
-            .iter()
-            .filter(|g| matches!(g, NestSegment::Spline { .. }))
-            .collect();
-        assert_eq!((s.len(), splines.len()), (5, 1), "{s:?}");
-        // a 2 cm major radius within 0.001 cm: steps of 2 acos(0.9995), 100 runs a turn
-        assert_eq!(on_ellipse(splines[0], 20.0, 10.0), 99);
-        let NestSegment::Spline { start, end, .. } = splines[0] else {
-            unreachable!()
-        };
-        assert!((start.0 - end.0).hypot(start.1 - end.1) < 1e-9);
+        m.create_face_from_planar_wires(&[outer, inner])
+            .expect("the face builds")
+    }
+
+    #[test]
+    fn an_elliptical_hole_is_one_spline_sampled_as_an_ellipse_is() {
+        // (sheet, hole radii in cm, inner points): a 2 cm major radius within 0.001 cm takes
+        // steps of 2 acos(0.9995), 100 runs a turn; a 20 cm one 2 acos(0.99995), 315 runs
+        for (w, h, a, b, inner) in [(10.0, 6.0, 2.0, 1.0, 99), (60.0, 40.0, 20.0, 10.0, 314)] {
+            let s = shape(&sheet_with_elliptical_hole(w, h, a, b));
+            let splines: Vec<_> = s
+                .iter()
+                .filter(|g| matches!(g, NestSegment::Spline { .. }))
+                .collect();
+            assert_eq!((s.len(), splines.len()), (5, 1), "{s:?}");
+            assert_eq!(on_ellipse(splines[0], a * 10.0, b * 10.0), inner);
+            let NestSegment::Spline { start, end, .. } = splines[0] else {
+                unreachable!()
+            };
+            assert!((start.0 - end.0).hypot(start.1 - end.1) < 1e-9);
+        }
     }
 
     #[test]
