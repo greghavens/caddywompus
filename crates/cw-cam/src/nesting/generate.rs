@@ -540,6 +540,7 @@ mod tests {
         let mut a = NestingAsset::default();
         a.materials.push(NestMaterial {
             id: "m".into(),
+            material_type: "m".into(),
             thickness: 2.,
             nesting: Some(MaterialNesting {
                 frame_width: 2.,
