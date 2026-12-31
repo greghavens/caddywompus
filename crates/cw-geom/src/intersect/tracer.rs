@@ -340,7 +340,7 @@ fn curvature3(a: Point3, b: Point3, c: Point3) -> f64 {
 
 /// The C1 cubic Hermite NURBS through `pts` with the unit section tangents `tangents`,
 /// parameterised by cumulative chord length from 0; a closed curve returns to the first point.
-fn hermite(pts: &[Point3], tangents: &[Vector3], closed: bool) -> Option<NurbsCurve3> {
+pub(crate) fn hermite(pts: &[Point3], tangents: &[Vector3], closed: bool) -> Option<NurbsCurve3> {
     let n = pts.len();
     let segs = if closed { n } else { n.checked_sub(1)? };
     if segs < 1 {
