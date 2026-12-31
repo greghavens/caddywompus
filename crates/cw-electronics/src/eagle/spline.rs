@@ -13,7 +13,7 @@
 //! more than 512 samples are replaced by 512 evenly spaced in the parameter. Samples
 //! are rounded to whole internal units, halves away from zero.
 
-use super::number::{UNITS_PER_MM, mm_text_to_units, units_to_mm_text};
+use super::number::{UNITS_PER_MM, local_mm_text_to_units, mm_text_to_units, units_to_mm_text};
 use super::xml::{Element, Node};
 
 /// The layer the reader puts every spline on: dimension.
@@ -40,12 +40,15 @@ const CHECK_AT: f64 = 0.689_736_281_928_7;
 /// Applies the reader's rules to a `<spline>`: width, layer and vertices. `false` when
 /// no vertex is left and the spline is not read.
 pub(crate) fn read(e: &mut Element) -> bool {
-    let width_ok = e
+    // The width is a length, read with a comma for the decimals too, and kept in the
+    // form it is written.
+    match e
         .attr("width")
-        .and_then(mm_text_to_units)
-        .is_some_and(|u| (0..=crate::units::WIDTH_LIMIT_U).contains(&u));
-    if !width_ok {
-        e.set_attr("width", DEFAULT_WIDTH);
+        .and_then(local_mm_text_to_units)
+        .filter(|u| (0..=crate::units::WIDTH_LIMIT_U).contains(u))
+    {
+        Some(u) => e.set_attr("width", &units_to_mm_text(u)),
+        None => e.set_attr("width", DEFAULT_WIDTH),
     }
     e.set_attr("layer", LAYER);
     e.children.retain(|n| match n {
@@ -336,6 +339,13 @@ mod tests {
         let mut e = spline(&[("width", "0")], &four);
         assert!(read(&mut e));
         assert_eq!(e.attr("width"), Some("0"));
+        // a comma decimal is read too, and the width is kept as it is written
+        let mut e = spline(&[("width", "0,2")], &four);
+        assert!(read(&mut e));
+        assert_eq!(e.attr("width"), Some("0.2"));
+        let mut e = spline(&[("width", "0.20")], &four);
+        assert!(read(&mut e));
+        assert_eq!(e.attr("width"), Some("0.2"));
     }
 
     #[test]
