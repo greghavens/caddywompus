@@ -4,14 +4,16 @@
 //! A component's nest authoring is kept as an entity value on the component; the authored
 //! body, nesting face and sketches carry their own marks.
 
-use cw_brep::BRepBody;
+use cw_brep::{BRepBody, BRepEntity, TemporaryBRepManager};
 use cw_design::attributes::AttributeTarget;
 use cw_design::types::{BodyKey, ComponentKey, EntryKey};
 use cw_design::{Design, DesignResult, EntryKind};
 use cw_topology::FaceId;
 
 use super::authoring::{ComponentContents, NestAuthoring, NestComponentType, detected_type};
+use super::nest_shape::ShapeFrame;
 use super::nesting_face::largest_area_planar_face;
+use cw_math::{Matrix4, Point3};
 
 /// The key of a component's nest authoring, and the mark of an authored sketch.
 pub const AUTHORING_KEY: &str = "nest.authoring";
@@ -300,6 +302,106 @@ pub fn set_authoring(
     )
 }
 
+/// A design component a new nest study takes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StudySource {
+    /// The component.
+    pub component: ComponentKey,
+    /// The names of the occurrences on the path to its first occurrence, from the root
+    /// (empty for the root itself).
+    pub first_path: Vec<String>,
+    /// The number of its occurrences in the design.
+    pub quantity: i32,
+}
+
+/// The components a new nest study takes: the root alone when it has something to nest;
+/// otherwise every distinct descendant that has, in descendant order, each with the path
+/// to its first occurrence and its number of occurrences.
+#[must_use]
+pub fn study_sources(design: &Design, z_up: bool) -> Vec<StudySource> {
+    let root = design.root_component_key();
+    if has_nestable_geometry(design, root, z_up) {
+        return vec![StudySource {
+            component: root,
+            first_path: Vec::new(),
+            quantity: 1,
+        }];
+    }
+    // every occurrence path, depth first in occurrence order
+    fn walk(
+        design: &Design,
+        component: ComponentKey,
+        path: &mut Vec<String>,
+        seen: &mut Vec<(ComponentKey, Vec<String>, i32)>,
+    ) {
+        for o in design.component_occurrences(component).unwrap_or_default() {
+            let Ok(child) = design.occurrence_component(o) else {
+                continue;
+            };
+            path.push(design.occurrence_name(o).unwrap_or_default());
+            match seen.iter_mut().find(|(c, ..)| *c == child) {
+                Some((_, _, count)) => *count += 1,
+                None => seen.push((child, path.clone(), 1)),
+            }
+            walk(design, child, path, seen);
+            path.pop();
+        }
+    }
+    let mut seen = Vec::new();
+    walk(design, root, &mut Vec::new(), &mut seen);
+    descendants(design, root)
+        .into_iter()
+        .filter(|&c| has_nestable_geometry(design, c, z_up))
+        .filter_map(|c| {
+            let (_, first_path, quantity) = seen.iter().find(|(k, ..)| *k == c)?.clone();
+            Some(StudySource {
+                component: c,
+                first_path,
+                quantity,
+            })
+        })
+        .collect()
+}
+
+/// The thickness (mm) nesting gives the component: the authored thickness when the
+/// authoring says so, or else the extent of its nesting body along its nesting face's
+/// normal; 25.4 when neither is known.
+#[must_use]
+pub fn effective_thickness(design: &Design, component: ComponentKey, z_up: bool) -> f64 {
+    use super::authoring::ThicknessType;
+    let a = authoring(design, component);
+    let mut thickness = f64::NAN;
+    if a.thickness_type() == ThicknessType::Authored {
+        thickness = a.thickness().value * 10.0;
+    }
+    if thickness.is_nan()
+        && let Some(extent) = automatic_thickness(design, component, z_up)
+    {
+        thickness = extent * 10.0;
+    }
+    if thickness.is_nan() { 25.4 } else { thickness }
+}
+
+/// The extent (cm) of the component's nesting body along its nesting face's normal, for a
+/// body or sheet-metal component.
+fn automatic_thickness(design: &Design, component: ComponentKey, z_up: bool) -> Option<f64> {
+    if !matches!(
+        effective_type(design, component),
+        NestComponentType::Body | NestComponentType::SheetMetal
+    ) {
+        return None;
+    }
+    let (body, face) = effective_face(design, component, z_up)?;
+    let (x, y, normal) = ShapeFrame::of_face(&body.brep, face)?.axes();
+    // a copy turned so the normal is the z axis: its exact extent along z is the thickness
+    let manager = TemporaryBRepManager::get();
+    let mut turned = manager.copy(BRepEntity::Body(&body.brep)).ok()?;
+    let to_frame = Matrix4::from_coordinate_system(Point3::ORIGIN, x, y, normal).inverse();
+    manager.transform(Some(&mut turned), Some(to_frame)).ok()?;
+    let b = turned.bounding_box();
+    Some(b.max.z - b.min.z)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -527,5 +629,135 @@ mod tests {
             a.set_ignored_automatic_types(crate::nesting::authoring::IGNORE_SHEET_METAL);
         });
         assert_eq!(effective_type(&d, root), NestComponentType::Ignore);
+    }
+    fn named(d: &mut Design, o: OccurrenceKey, name: &str) -> ComponentKey {
+        let c = d.occurrence_component(o).unwrap();
+        d.set_component_name(c, name).unwrap();
+        c
+    }
+
+    fn source(c: ComponentKey, path: &[&str], quantity: i32) -> StudySource {
+        StudySource {
+            component: c,
+            first_path: path.iter().map(|p| (*p).to_owned()).collect(),
+            quantity,
+        }
+    }
+
+    #[test]
+    fn a_study_takes_the_root_alone_or_its_nestable_descendants_counted() {
+        // a body at the root: the root, once
+        let mut d = Design::new_parametric();
+        let root = d.root_component_key();
+        block(&mut d, &["4 cm", "3 cm", "0.5 cm"]);
+        assert_eq!(study_sources(&d, false), [source(root, &[], 1)]);
+        // with a child the root's own body is left out
+        let (o, _) = component(&mut d, root);
+        let plate = named(&mut d, o, "Plate");
+        block(&mut d, &["5 cm", "2 cm", "0.5 cm"]);
+        assert_eq!(study_sources(&d, false), [source(plate, &["Plate:1"], 1)]);
+        let (o, _) = component(&mut d, root);
+        let other = named(&mut d, o, "Other");
+        block(&mut d, &["5 cm", "2 cm", "0.5 cm"]);
+        assert_eq!(
+            study_sources(&d, false),
+            [
+                source(plate, &["Plate:1"], 1),
+                source(other, &["Other:1"], 1)
+            ]
+        );
+
+        // a part placed twice in an assembly, beside a sketch-only component
+        let mut d = Design::new_parametric();
+        let root = d.root_component_key();
+        let (a, _) = component(&mut d, root);
+        let asm = named(&mut d, a, "Asm");
+        let (p, _) = component(&mut d, asm);
+        let part = named(&mut d, p, "Part");
+        let p = d.create_occurrence_for_assembly_context(p, a).unwrap();
+        d.activate_occurrence(p).unwrap();
+        block(&mut d, &["3 cm", "2 cm", "0.4 cm"]);
+        d.add_existing_component(asm, part, translation(0., 0., 0.))
+            .unwrap();
+        let (s, _) = component(&mut d, asm);
+        named(&mut d, s, "SketchOnly");
+        let s = d.create_occurrence_for_assembly_context(s, a).unwrap();
+        d.activate_occurrence(s).unwrap();
+        sketch(&mut d);
+        assert_eq!(
+            study_sources(&d, false),
+            [source(part, &["Asm:1", "Part:1"], 2)]
+        );
+        // the assembly placed twice doubles the count
+        d.add_existing_component(root, asm, translation(0., 0., 0.))
+            .unwrap();
+        assert_eq!(
+            study_sources(&d, false),
+            [source(part, &["Asm:1", "Part:1"], 4)]
+        );
+
+        // a part placed twice beside an empty component; a sketch-only design gives nothing
+        let mut d = Design::new_parametric();
+        let root = d.root_component_key();
+        let (p, _) = component(&mut d, root);
+        let part = named(&mut d, p, "Part");
+        block(&mut d, &["3 cm", "2 cm", "0.4 cm"]);
+        d.add_existing_component(root, part, translation(0., 0., 0.))
+            .unwrap();
+        let (e, _) = component(&mut d, root);
+        named(&mut d, e, "Empty");
+        assert_eq!(study_sources(&d, false), [source(part, &["Part:1"], 2)]);
+        let mut d = Design::new_parametric();
+        let root = d.root_component_key();
+        let (s, _) = component(&mut d, root);
+        named(&mut d, s, "SketchOnly");
+        sketch(&mut d);
+        assert!(study_sources(&d, false).is_empty());
+    }
+
+    #[test]
+    fn the_thickness_is_authored_or_the_body_extent_along_the_face_normal() {
+        let mut d = Design::new_parametric();
+        let root = d.root_component_key();
+        let (_, c) = component(&mut d, root);
+        block(&mut d, &["4 cm", "3 cm", "0.5 cm"]);
+        assert!((effective_thickness(&d, c, false) - 5.0).abs() < 1e-9);
+        // an authored thickness counts for an authored component that says so
+        author(&mut d, c, |a| {
+            a.set_thickness(&crate::nesting::authoring::AuthoredValue {
+                value: 0.3,
+                expression: None,
+            });
+            a.set_thickness_type(crate::nesting::authoring::ThicknessType::Authored);
+        });
+        assert!((effective_thickness(&d, c, false) - 5.0).abs() < 1e-9);
+        author(&mut d, c, |a| a.set_component_type(NestComponentType::Body));
+        assert!((effective_thickness(&d, c, false) - 3.0).abs() < 1e-9);
+        // a body component that is ignored is not measured
+        let (_, left) = component(&mut d, root);
+        block(&mut d, &["4 cm", "3 cm", "0.5 cm"]);
+        author(&mut d, left, |a| {
+            a.set_ignored_automatic_types(crate::nesting::authoring::IGNORE_BODY);
+        });
+        assert_eq!(effective_thickness(&d, left, false), 25.4);
+        // nothing to measure
+        let (_, ball) = component(&mut d, root);
+        d.add_primitive(PrimitiveShape::Sphere, SketchPlane::XY, &["2 cm"], 3)
+            .unwrap();
+        assert_eq!(effective_thickness(&d, ball, false), 25.4);
+        // a plate stood on its side is measured across its largest face
+        let (_, side) = component(&mut d, root);
+        d.add_primitive(
+            PrimitiveShape::Box,
+            SketchPlane {
+                origin: [0., 0., 0.],
+                x_axis: [0., 1., 0.],
+                y_axis: [0.6, 0., 0.8],
+            },
+            &["4 cm", "3 cm", "0.7 cm"],
+            3,
+        )
+        .unwrap();
+        assert!((effective_thickness(&d, side, false) - 7.0).abs() < 1e-9);
     }
 }
