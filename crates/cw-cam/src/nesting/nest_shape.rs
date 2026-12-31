@@ -10,7 +10,8 @@
 //! where outline edges overlap the outline is cut at every outline edge's end, each stretch
 //! written once.
 
-use super::model::NestSegment;
+use super::model::{NestSegment, NestSource, SourceKind};
+use super::nesting_face::largest_area_planar_face;
 use cw_brep::BRepBody;
 use cw_clipper::clipper::{ClipType, Clipper, IntPoint, Path, Paths, PolyFillType, PolyType, area};
 use cw_geom::{Curve3D, Surface};
@@ -379,10 +380,26 @@ fn boundary_distance(region: &Paths, p: (f64, f64)) -> f64 {
     best / SCALE
 }
 
+/// A body's nest shape in millimetres, in the frame of its nesting face.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NestShape {
+    /// The shape's profile as it is cut: every outline and through-hole edge, once.
+    pub segments: Vec<NestSegment>,
+    /// The outer boundary of the area the body covers, a closed polygon.
+    pub outline: Vec<(f64, f64)>,
+}
+
 /// The body's nest shape on the face `frame` was taken from, in millimetres; empty when the
 /// body has no faces that cover any area.
 #[must_use]
 pub fn nest_segments(body: &BRepBody, frame: &ShapeFrame) -> Vec<NestSegment> {
+    nest_shape(body, frame).segments
+}
+
+/// The body's nest shape (profile and outline) on the face `frame` was taken from; empty when
+/// the body has no faces that cover any area.
+#[must_use]
+pub fn nest_shape(body: &BRepBody, frame: &ShapeFrame) -> NestShape {
     let mut regions: Paths = Vec::new();
     for face in body.faces() {
         if let Some(mut paths) = face_region(frame, body, face) {
@@ -391,18 +408,27 @@ pub fn nest_segments(body: &BRepBody, frame: &ShapeFrame) -> Vec<NestSegment> {
     }
     let mut clip = Clipper::new(0);
     if clip.add_paths(&regions, PolyType::Subject, true).is_err() {
-        return Vec::new();
+        return NestShape::default();
     }
     let Ok(Some(region)) = clip.execute(
         ClipType::Union,
         PolyFillType::NonZero,
         PolyFillType::NonZero,
     ) else {
-        return Vec::new();
+        return NestShape::default();
     };
     if region.iter().map(area).sum::<f64>() == 0.0 {
-        return Vec::new();
+        return NestShape::default();
     }
+    let outline: Vec<(f64, f64)> = region
+        .iter()
+        .max_by(|a, b| area(a).abs().total_cmp(&area(b).abs()))
+        .map(|p| {
+            p.iter()
+                .map(|q| (q.x as f64 / SCALE * 10.0, q.y as f64 / SCALE * 10.0))
+                .collect()
+        })
+        .unwrap_or_default();
     let topo = body.topology();
     let mut kept: Vec<Piece> = Vec::new();
     for id in body.edges() {
@@ -442,17 +468,17 @@ pub fn nest_segments(body: &BRepBody, frame: &ShapeFrame) -> Vec<NestSegment> {
         layer: 1,
         pen: 1,
     };
-    let mut out = Vec::new();
+    let mut segments = Vec::new();
     for piece in kept {
         match piece {
-            Piece::Polyline(p) => out.extend(p.windows(2).map(|w| line(w[0], w[1]))),
+            Piece::Polyline(p) => segments.extend(p.windows(2).map(|w| line(w[0], w[1]))),
             Piece::Arc {
                 start,
                 end,
                 center,
                 clockwise,
                 ..
-            } => out.push(NestSegment::Arc {
+            } => segments.push(NestSegment::Arc {
                 start: mm(start),
                 end: mm(end),
                 center: mm(center),
@@ -462,13 +488,46 @@ pub fn nest_segments(body: &BRepBody, frame: &ShapeFrame) -> Vec<NestSegment> {
             }),
         }
     }
-    out
+    NestShape { segments, outline }
+}
+
+impl NestSource {
+    /// A design body as a nest source: its shape on its nesting face (`face`, or the body's
+    /// largest planar face by the nesting-face rule, seen through `to_world` in a scene that
+    /// is Z up or not). `None` when the body has no planar face or covers no area.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_body(
+        url: String,
+        occurrence: Option<String>,
+        material_id: String,
+        quantity: i32,
+        body: &BRepBody,
+        face: Option<FaceId>,
+        to_world: impl Fn(Vector3) -> Vector3,
+        z_up: bool,
+    ) -> Option<Self> {
+        let face = match face {
+            Some(f) => f,
+            None => largest_area_planar_face(body, to_world, z_up)?,
+        };
+        let shape = nest_shape(body, &ShapeFrame::of_face(body, face)?);
+        (!shape.outline.is_empty()).then_some(NestSource {
+            url,
+            occurrence,
+            data_file: None,
+            material_id,
+            kind: SourceKind::Body,
+            outline: shape.outline,
+            segments: shape.segments,
+            quantity,
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::nesting::nesting_face::largest_area_planar_face;
     use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
 
     fn block(center: Point3, l: f64, w: f64, h: f64) -> BRepBody {
