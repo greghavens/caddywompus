@@ -34,6 +34,9 @@ use crate::uitree::{DEFAULT_LAYOUT, parse};
 /// The name of the recent-files list in the data folder.
 pub const RECENT_FILE: &str = "MRU.xml";
 
+/// The nesting settings file, in the data folder.
+pub const NESTING_SETTINGS_FILE: &str = "nesting-settings.json";
+
 /// The native workspaces: (environment id, name, product type, asset toolbar).
 pub const NATIVE_WORKSPACES: [(&str, &str, &str, &str); 6] = [
     (
@@ -81,6 +84,8 @@ pub struct UserFiles {
     pub preferences: PathBuf,
     /// The recent-files list.
     pub recent: PathBuf,
+    /// The nesting settings: remembered property values and entered quantities.
+    pub nesting: PathBuf,
 }
 
 impl UserFiles {
@@ -90,16 +95,19 @@ impl UserFiles {
         Self {
             preferences: dir.join(preferences::OPTIONS_FILE),
             recent: dir.join(RECENT_FILE),
+            nesting: dir.join(NESTING_SETTINGS_FILE),
         }
     }
 
-    /// The user's files: the options in the configuration folder, the recent list in the
-    /// data folder. `None` when neither folder can be found.
+    /// The user's files: the options in the configuration folder, the recent list and the
+    /// nesting settings in the data folder. `None` when neither folder can be found.
     #[must_use]
     pub fn for_user() -> Option<Self> {
+        let data = preferences::data_dir()?;
         Some(Self {
             preferences: preferences::config_dir()?.join(preferences::OPTIONS_FILE),
-            recent: preferences::data_dir()?.join(RECENT_FILE),
+            recent: data.join(RECENT_FILE),
+            nesting: data.join(NESTING_SETTINGS_FILE),
         })
     }
 }
@@ -238,13 +246,16 @@ pub fn default_layout() -> Layout {
 
 impl Application {
     /// Starts the application with the user's files (none: defaults, nothing written) and
-    /// one new design.
+    /// one new design. With files, the nesting settings are loaded from and kept in theirs.
     #[must_use]
     pub fn start(files: Option<UserFiles>) -> Self {
         let (preferences, recent) = files.as_ref().map_or_else(
             || (Preferences::default(), RecentFiles::new()),
             |f| (Preferences::load(&f.preferences), load_recent(&f.recent)),
         );
+        if let Some(f) = &files {
+            cw_cam::nesting::settings::attach(Some(f.nesting.clone()));
+        }
         let mut app = Self {
             documents: Documents::new(),
             recent,
@@ -644,6 +655,11 @@ mod tests {
         assert!(app.undo().is_ok());
         app.store_user_files().unwrap();
         assert!(d.join(preferences::OPTIONS_FILE).is_file());
+        // the nesting settings are kept in the user's files
+        let mut props = std::collections::BTreeMap::new();
+        cw_cam::nesting::model::write_double(&mut props, false, "AppTest", "kept", 4.5);
+        let stored = std::fs::read_to_string(d.join(NESTING_SETTINGS_FILE)).unwrap();
+        assert!(stored.contains("\"AppTest.kept\": 4.5"), "{stored}");
     }
 
     #[test]
