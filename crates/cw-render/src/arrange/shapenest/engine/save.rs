@@ -1335,6 +1335,59 @@ impl Engine {
         }
         self.release(mark);
     }
+
+    /// Whether part `name` (`len1` characters) already has a saved group for every
+    /// quarter turn allowed by `*mask`, looked up as [`Self::save_part_turns`] keys them
+    /// (a missing key is added to the turn list on the way).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn has_part_turns(
+        &mut self,
+        name: Ptr,
+        turn: Ptr,
+        mirror: Ptr,
+        sub: Ptr,
+        base_turn: Ptr,
+        base_mirror: Ptr,
+        side: Ptr,
+        mask: Ptr,
+        len1: i32,
+        len2: i32,
+    ) -> bool {
+        let mark = self.mark();
+        let slot = self.int(0);
+        let v = self.part_name_slot(name, len1);
+        self.set_i(slot, v);
+        let ang = self.real(self.f(turn));
+        let d = self.alloc(4);
+        let mut all = true;
+        'passes: for pass in 1..=2 {
+            let second = pass == 2;
+            if self.i(mask) <= 15 && second {
+                break;
+            }
+            for bit in 0..4 {
+                if self.i(mask) >> bit & 1 != 0 {
+                    let v = self.f(ang) - self.f(base_turn);
+                    self.set_f(d, v);
+                    self.wrap_angle(ang);
+                    self.wrap_angle(d);
+                    if (self.i(mirror) != self.i(base_mirror)) != second {
+                        let v = 720.0 + self.f(d);
+                        self.set_f(d, v);
+                    }
+                    let k = self.part_turn_slot(sub, side, d, slot, len2) as Ptr;
+                    if self.i(PART_SAVES + 0x674 + 4 * k) <= 0 {
+                        all = false;
+                        break 'passes;
+                    }
+                }
+                let v = 90.0 + self.f(ang);
+                self.set_f(ang, v);
+            }
+        }
+        self.release(mark);
+        all
+    }
 }
 
 /// Compares the `la` characters at `a` with the `lb` at `b` as blank-padded text: the
