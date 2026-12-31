@@ -350,11 +350,14 @@ pub struct Rest {
 impl Rest {
     /// The area kept of a sheet of `length` by `width` when `kerf` is lost along the cut.
     #[must_use]
-    pub fn area(&self, length: f32, width: f32, kerf: f32) -> f32 {
-        let (w, h) = (self.high.0 - self.low.0, self.high.1 - self.low.1);
+    pub fn area(&self, length: f32, width: f32, kerf: f32) -> f64 {
+        let side = |a: f32, b: f32| f64::from(a) - f64::from(b);
+        let (w, h) = (side(self.high.0, self.low.0), side(self.high.1, self.low.1));
+        let kerf = f64::from(kerf);
+        let cut = (w - kerf) * (h - kerf);
         match self.shape {
-            RestShape::Beside | RestShape::Along => (h - kerf) * (w - kerf),
-            RestShape::Around => (w * width + h * length) - (w - kerf) * (h - kerf),
+            RestShape::Beside | RestShape::Along => cut,
+            RestShape::Around => w * f64::from(width) + h * f64::from(length) - cut,
         }
     }
 }
@@ -714,7 +717,7 @@ fn try_stock(
         use_share: bonus + use_share,
         cost,
         area,
-        rest: rest.map_or(0.0, |r| r.area(stock.length, stock.width, job.kerf)),
+        rest: rest.map_or(0.0, |r| r.area(stock.length, stock.width, job.kerf) as f32),
         stack,
     })
 }
