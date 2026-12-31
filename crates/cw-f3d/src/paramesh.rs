@@ -391,7 +391,7 @@ mod tests {
         let mut triangles = Vec::new();
         legacy_polygons(&raw, &vertices, &mut triangles).unwrap();
         assert_eq!(triangles.len(), 6);
-        for (face, sign) in triangles.chunks_exact(3).zip([1., -1.]) {
+        for (face, sign) in triangles.as_chunks::<3>().0.iter().zip([1., -1.]) {
             let mut area = 0.;
             for tri in face {
                 let [a, b, c] = tri.map(|i| vertices[i as usize]);
