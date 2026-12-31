@@ -147,13 +147,13 @@ impl State {
         for (at, entry) in self.entries.iter().enumerate() {
             let after = self.slots_before(at + 1);
             let geometry = self.feature_geometry.get(&entry.index);
-            let given: Vec<Option<Slot>> = geometry
+            let slots = geometry
                 .map(FeatureGeometry::body_slots)
-                .unwrap_or_default()
-                .into_iter()
+                .unwrap_or_default();
+            let given: Vec<Option<Slot>> = (slots.iter())
                 .map(|slot| {
                     let mut own = before.iter().filter(|b| b.0 == entry.component);
-                    own.nth(slot).copied()
+                    own.nth(*slot).copied()
                 })
                 .collect();
             if along && !doomed.contains(&entry.index) && !entry.is_group() {
@@ -178,9 +178,13 @@ impl State {
                     let own: Vec<&Slot> = kept.iter().filter(|b| b.0 == entry.component).collect();
                     let places: Vec<usize> = given
                         .iter()
-                        .map(|b| own.iter().position(|k| Some(**k) == *b).unwrap_or(GONE))
+                        .zip(&slots)
+                        .map(|(b, old)| match b {
+                            Some(b) => own.iter().position(|k| *k == b).unwrap_or(GONE),
+                            None => *old,
+                        })
                         .collect();
-                    if geometry.is_some_and(|g| g.body_slots() != places) {
+                    if slots != places {
                         plan.moved.push((entry.index, places));
                     }
                 }
@@ -263,19 +267,27 @@ impl State {
 }
 
 impl Design {
-    /// Runs `with` while the marker is at the end, where every feature has its bodies, and
-    /// puts it back unless `with` changed the design for good.
+    /// Runs `with` while the marker is at the end and nothing is suppressed, where every
+    /// feature has the bodies it was given, and puts both back.
     fn at_end<T>(&mut self, with: impl FnOnce(&State) -> T) -> DesignResult<T> {
-        if self.state.marker == self.state.entries.len() {
-            return Ok(with(&self.state));
-        }
         self.begin_transaction("delete");
-        let end = self.state.entries.len();
-        let result = self
-            .commit("delete", true, vec![Op::SetMarker(end)])
-            .map(|()| with(&self.state));
+        let result = self.show_all().map(|_| with(&self.state));
         self.abort_transaction()?;
         result
+    }
+
+    /// Moves the marker to the end and lets nothing be suppressed; the entries that were.
+    fn show_all(&mut self) -> DesignResult<Vec<u64>> {
+        self.move_marker(self.state.entries.len())?;
+        let suppressed: Vec<u64> = (self.state.entries.iter())
+            .filter(|e| e.suppressed)
+            .map(|e| e.index)
+            .collect();
+        if !suppressed.is_empty() {
+            let op = Op::SetSuppressed(suppressed.clone(), false);
+            self.commit("delete", true, vec![op])?;
+        }
+        Ok(suppressed)
     }
 
     fn deletable_entries(&self, keys: &[EntryKey]) -> DesignResult<BTreeSet<u64>> {
@@ -315,7 +327,8 @@ impl Design {
         let gone_before = (self.state.entries.iter().take(marker))
             .filter(|e| picked.contains(&e.index))
             .count();
-        self.move_marker(self.state.entries.len())?;
+        let mut suppressed = self.show_all()?;
+        suppressed.retain(|e| !picked.contains(e));
         // What the features were given.
         let stay: Vec<(usize, u64)> = (self.state.entries.iter().enumerate())
             .filter(|(_, e)| !picked.contains(&e.index))
@@ -349,6 +362,14 @@ impl Design {
                 .map(|(body, edge, item)| {
                     let slot = *order.get(*body)?;
                     let shape = own.iter().find(|(s, _)| **s == slot)?.1.clone();
+                    let count = if *edge {
+                        shape.edges().len()
+                    } else {
+                        shape.faces().len()
+                    };
+                    if *item >= count {
+                        return None;
+                    }
                     Some((slot, shape, *edge, *item))
                 })
                 .collect();
@@ -372,23 +393,29 @@ impl Design {
         let mut lost = Vec::new();
         for (entry, picks) in shapes {
             let now = self.bodies_before(entry)?;
+            let old = self.state.feature_geometry[&entry].picks();
             let items: Vec<usize> = (picks.iter())
-                .map(|pick| {
-                    let (slot, was, edge, item) = pick.as_ref()?;
-                    same_item(was, *item, now.get(slot)?, *edge)
+                .zip(&old)
+                .map(|(pick, old)| match pick {
+                    Some((slot, was, edge, item)) => (now.get(slot))
+                        .and_then(|now| same_item(was, *item, now, *edge))
+                        .unwrap_or(GONE),
+                    // What was not there before was not lost now.
+                    None => old.2,
                 })
-                .map(|item| item.unwrap_or(GONE))
                 .collect();
-            if items.contains(&GONE) {
+            if (picks.iter().zip(&items)).any(|(pick, item)| pick.is_some() && *item == GONE) {
                 lost.push(entry);
             }
-            let old = self.state.feature_geometry[&entry].picks();
             if old.iter().map(|p| p.2).ne(items.iter().copied()) {
                 self.commit("delete", true, vec![Op::SetPicks { entry, items }])?;
             }
         }
         self.move_marker(self.state.entries.len())?;
         self.follow_bodies(&given)?;
+        if !suppressed.is_empty() {
+            self.commit("delete", true, vec![Op::SetSuppressed(suppressed, true)])?;
+        }
         self.move_marker(marker - gone_before)?;
         Ok(lost)
     }
@@ -404,10 +431,14 @@ impl Design {
             let own: Vec<Slot> = (self.state.slots_before(at).into_iter())
                 .filter(|b| b.0 == component)
                 .collect();
-            let places: Vec<usize> = (bodies.iter())
-                .map(|b| own.iter().position(|k| Some(*k) == *b).unwrap_or(GONE))
+            let old = self.state.feature_geometry[entry].body_slots();
+            let places: Vec<usize> = (bodies.iter().zip(&old))
+                .map(|(b, old)| match b {
+                    Some(b) => own.iter().position(|k| k == b).unwrap_or(GONE),
+                    None => *old,
+                })
                 .collect();
-            if self.state.feature_geometry[entry].body_slots() != places {
+            if old != places {
                 let entry = *entry;
                 self.commit("delete", true, vec![Op::SetBodySlots { entry, places }])?;
             }
@@ -780,6 +811,29 @@ mod tests {
         let fillet = d.blend_solid_edges(&[group(1, made)], false, true).unwrap();
         assert_ne!(copy, fillet);
         assert_eq!(d.deletion_dependents(&[chamfer]).unwrap(), [fillet]);
+    }
+
+    #[test]
+    fn suppressed_features_are_neither_dependents_nor_changed() {
+        let (mut d, keys) = boxes(&["2 cm", "4 cm"]);
+        let group = crate::EdgeGroup {
+            slots: vec![(1, 0)],
+            size: "2 mm".to_owned(),
+            tangent: false,
+        };
+        let fillet = d.blend_solid_edges(&[group], false, true).unwrap();
+        let whole = volumes(&d)[1];
+        for key in [fillet, keys[1]] {
+            d.set_entry_suppressed(key, true).unwrap();
+        }
+        assert_eq!(d.deletion_dependents(&[keys[0]]).unwrap(), []);
+        assert!(d.delete_object(keys[0]).unwrap());
+        assert!(volumes(&d).is_empty());
+        for key in [keys[1], fillet] {
+            assert!(d.is_suppressed(key).unwrap());
+            d.set_entry_suppressed(key, false).unwrap();
+        }
+        assert_eq!(volumes(&d), [whole]);
     }
 
     #[test]
