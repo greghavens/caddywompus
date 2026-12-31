@@ -937,6 +937,58 @@ impl Documents {
         })
     }
 
+    /// Opens version `ordinal` of a design's file as a new, unsaved document.
+    ///
+    /// # Errors
+    /// Code 4 for a closed document; code 3 for a document without a file or a version the
+    /// file does not hold.
+    pub fn open_version(&mut self, id: DocId, ordinal: usize) -> AppResult<DocId> {
+        api(|| {
+            let source = self
+                .get(id)
+                .ok_or_else(|| AppError::deleted("the document is closed"))?;
+            let copy = source.doc.copy_of_version(ordinal)?;
+            let name = format!("{} v{ordinal}", source.name);
+            let new = self.push(copy);
+            if let Some(d) = self.get_mut(new) {
+                d.name = name;
+            }
+            self.notices.push(DocumentNotice::Created(new));
+            self.switch_to(Some(new));
+            Ok(new)
+        })
+    }
+
+    /// Makes version `ordinal` of a design's file current again, as a new version. Returns
+    /// the new version's number. Undo goes on in that version's own history.
+    ///
+    /// # Errors
+    /// Code 4 for a closed document; code 3 for a document that is modified or has no
+    /// file, or a version the file does not hold.
+    pub fn restore_version(&mut self, id: DocId, ordinal: usize) -> AppResult<usize> {
+        api(|| {
+            let d = self
+                .get_mut(id)
+                .ok_or_else(|| AppError::deleted("the document is closed"))?;
+            if d.is_modified() {
+                return Err(AppError::bad_call(
+                    "save or undo the changes before restoring a version",
+                ));
+            }
+            let version = d.doc.restore_version(ordinal)?;
+            d.manufacturing = Manufacturing::default();
+            d.shown_model = None;
+            d.simulation = crate::simulation::Product::default();
+            d.graphics.clear();
+            d.selection.clear();
+            d.form = None;
+            d.steps.clear();
+            d.redo_steps.clear();
+            self.notices.push(DocumentNotice::Saved(id));
+            Ok(version)
+        })
+    }
+
     /// `Document.close(save_changes)`: an unmodified document closes; a modified one is
     /// discarded when `save_changes` is false and prompts otherwise. Closing the last
     /// document leaves a new empty design. Returns the path of a first save made through the
