@@ -8,6 +8,8 @@ pub mod engine;
 pub(crate) mod geo;
 pub(crate) mod math;
 pub(crate) mod mem;
+#[cfg(test)]
+mod nest_tests;
 pub(crate) mod prims;
 pub mod run;
 pub mod shape;
