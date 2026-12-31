@@ -37,6 +37,7 @@ pub mod chunk;
 pub mod container;
 pub mod error;
 pub mod layout;
+pub mod place;
 
 pub use container::{Container, FileView};
 pub use error::{Error, Result};
