@@ -680,6 +680,40 @@ mod tests {
     }
 
     #[test]
+    fn a_radius_the_circle_cannot_have_is_refused() {
+        let mut ui = Shell::new(Application::start(None));
+        let d = ui.app.documents.active_mut().unwrap().design_mut();
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        d.edit_sketch_entry(k).unwrap();
+        let c = d.add_sketch_circle(k, [0.; 3], 1.).unwrap();
+        let radius = d
+            .add_sketch_dimension_between(
+                k,
+                SketchDimensionInput::Radial {
+                    curve: c,
+                    text: [2., 2., 0.],
+                },
+                "",
+            )
+            .unwrap();
+        ui.sync_sketch();
+        ui.apply_dimension(radius, "12").unwrap();
+        let steps = |ui: &Shell| {
+            let d = ui.app.documents.active().unwrap().design();
+            (
+                d.undo_labels().len(),
+                d.parameter_expression(radius).unwrap(),
+                d.sketch_shapes(k).unwrap().curves,
+            )
+        };
+        let before = steps(&ui);
+        for wrong in ["0", "-5", "0 mm"] {
+            assert!(ui.apply_dimension(radius, wrong).is_err(), "{wrong}");
+            assert_eq!(steps(&ui), before);
+        }
+    }
+
+    #[test]
     fn selected_constraints_and_dimensions_are_deleted_in_one_step() {
         use crate::selection::{EntityRef, Selection};
         use cw_design::sketch_geometry::SketchConstraint;
