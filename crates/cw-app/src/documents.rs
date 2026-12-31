@@ -534,6 +534,8 @@ pub struct Documents {
     active: Option<DocId>,
     next_id: u64,
     notices: Vec<DocumentNotice>,
+    /// The units of designs made from exchange files.
+    pub new_units: cw_design::units::DefaultUnitsPreferences,
     /// The scene orientation new designs get.
     pub new_scene: Option<SceneOrientation>,
     /// The documents that remember the render workspace, by creation id.
@@ -738,8 +740,8 @@ impl Documents {
         })
     }
 
-    /// Opens a local file: `.f3d` is imported as a new unsaved document, anything else is
-    /// opened as a design file. A file already open is activated instead. Returns the
+    /// Opens a local file: `.f3d` and exchange files are imported as a new unsaved document,
+    /// anything else is opened as a design file. A file already open is activated instead. Returns the
     /// document and whether a new one was opened.
     ///
     /// # Errors
@@ -779,13 +781,18 @@ impl Documents {
             let is_f3d = path
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("f3d"));
-            let doc = if is_f3d {
+            let exchange = crate::exchange::opens(path);
+            let doc = if exchange {
+                Document::new(crate::exchange::open_design(path, self.new_units)?.0)
+            } else if is_f3d {
                 Document::import_f3d(path)?
             } else {
                 Document::open(path)?
             };
             let id = self.push(doc);
-            if is_f3d && let Some(d) = self.get_mut(id) {
+            if (is_f3d || exchange)
+                && let Some(d) = self.get_mut(id)
+            {
                 d.name = file_name(path);
             }
             self.switch_to(Some(id));
