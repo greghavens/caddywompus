@@ -344,6 +344,8 @@ pub enum FeatureDialog {
         value: String,
         /// What is measured, where the selection leaves a choice.
         measure: Measure,
+        /// Where the text was placed in the sketch; it picks the sector of an angle.
+        text: Option<[f64; 2]>,
     },
     /// A circular pattern of sketch curves about a point of the sketch.
     SketchCircularPattern {
@@ -714,6 +716,7 @@ impl Shell {
                 self.feature_dialog = Some(FeatureDialog::SketchDimension {
                     value: String::new(),
                     measure: Measure::Default,
+                    text: None,
                 });
             }
             other if SketchTool::of(other).is_some() => {
@@ -824,6 +827,19 @@ impl Shell {
             }
         }
         true
+    }
+
+    /// Where a click at a screen point places the text of the dimension being made: once
+    /// what is picked can be measured.
+    pub(crate) fn dimension_place(&self, rect: ViewRect, px: [f64; 2]) -> Option<[f64; 2]> {
+        let Some(FeatureDialog::SketchDimension { measure, .. }) = &self.feature_dialog else {
+            return None;
+        };
+        crate::sketch_constraints::dimension(&self.picked_items(), *measure, &self.centerlines())
+            .ok()?;
+        let session = self.sketch.as_ref()?;
+        let doc = self.app.documents.active()?;
+        plane_point(&session.plane, &doc.camera, rect, px)
     }
 
     /// The sketch tool takes a click at a screen point; returns whether it did.
@@ -1537,7 +1553,7 @@ impl Shell {
                             });
                             ui.end_row();
                         }
-                        FeatureDialog::SketchDimension { value, measure } => {
+                        FeatureDialog::SketchDimension { value, measure, .. } => {
                             ui.label("Sketch Geometry");
                             ui.label(selection_text(items.len()));
                             ui.end_row();
@@ -1998,7 +2014,11 @@ impl Shell {
                     })
                 }
             }
-            FeatureDialog::SketchDimension { value, measure } => {
+            FeatureDialog::SketchDimension {
+                value,
+                measure,
+                text: placed,
+            } => {
                 let key = sketch_key.ok_or_else(|| "edit a sketch first".to_owned())?;
                 let found = crate::sketch_constraints::dimension(&items, *measure, &centerlines)
                     .map_err(|need| format!("Select {need}"))?;
@@ -2008,7 +2028,13 @@ impl Shell {
                     t => with_unit(t),
                 };
                 design
-                    .add_sketch_dimension_between(key, found.input, &text)
+                    .add_sketch_dimension_between(
+                        key,
+                        placed.map_or(found.input, |at| {
+                            crate::sketch_constraints::placed(found.input, at)
+                        }),
+                        &text,
+                    )
                     .map(|_| ())
                     .map_err(|e| e.message().to_owned())
             }
