@@ -1166,6 +1166,7 @@ impl Shell {
             }
         }
         // The scene.
+        let sheet_model = crate::manufacturing::sheet_models::geometry(doc);
         let camera = doc.camera;
         let root = doc.design().root_component_key();
         let origin_of = |k: &ConstructionKey| {
@@ -1208,7 +1209,11 @@ impl Shell {
             }
         }
         let form_end = prims.len();
-        for p in crate::modeling::sketch_scene(doc.design()) {
+        let sketches = match &sheet_model {
+            Some(model) => crate::manufacturing::sheet_models::sketch_scene(model),
+            None => crate::modeling::sketch_scene(doc.design()),
+        };
+        for p in sketches {
             origins.push(None);
             prims.push(p);
         }
@@ -1465,6 +1470,9 @@ impl Shell {
             .filter_map(|(i, name)| Some((i, crate::materials::recipe_color(name)?)))
             .collect();
         let color = |b: usize| {
+            if let Some(model) = &sheet_model {
+                return crate::manufacturing::sheet_models::color(model, b, body_color);
+            }
             if let Some(owners) = &owners {
                 let owner = owners.get(b)?;
                 let n = owners.iter().position(|o| o == owner)?;
@@ -1741,12 +1749,14 @@ impl Shell {
             .map(|s| s.entity.id().to_owned())
             .collect();
         let browser_entities = crate::shell::BrowserEntities::new(doc.design());
+        let sheet_model = crate::manufacturing::sheet_models::shown(doc);
         let isolated = self.isolated.get(&doc_id).cloned().unwrap_or_default();
         let mut base_ctx = design_context(doc.design(), MenuSource::Browser);
         (base_ctx.anything_isolated, _) = self.isolation_state();
         let mut toggle: Option<String> = None;
         let mut bulb: Option<(NodeKind, bool)> = None;
         let mut pick: Option<Selection> = None;
+        let mut show: Option<NodeKind> = None;
         let mut acts = Vec::new();
         let mods = ui.input(|i| i.modifiers);
         let painter = ui.painter_at(body);
@@ -1769,7 +1779,8 @@ impl Shell {
             let entity = browser_entities.resolve(&node.kind);
             let is_sel = entity
                 .as_ref()
-                .is_some_and(|e| selected.iter().any(|s| s == e.id()));
+                .is_some_and(|e| selected.iter().any(|s| s == e.id()))
+                && crate::manufacturing::sheet_models::is_shown(sheet_model.as_deref(), &node.kind);
             let r = ui.interact(
                 row.intersect(body),
                 ui.scope_id().with(("row", &node.key)),
@@ -1844,7 +1855,9 @@ impl Shell {
                 NodeKind::Units | NodeKind::DesignType => Icon::Feature,
                 NodeKind::NamedViews | NodeKind::Folder(..) | NodeKind::BendLines => Icon::Folder,
                 NodeKind::NamedView(_) => Icon::NamedView,
-                NodeKind::Body(_) | NodeKind::FlatLines(..) => Icon::Body,
+                NodeKind::Body(_) | NodeKind::FlatLines(..) | NodeKind::SheetModelBody(..) => {
+                    Icon::Body
+                }
                 NodeKind::Sketch(_) => Icon::Sketch,
                 NodeKind::Construction(k) => match k.kind() {
                     cw_design::construction::ConstructionKind::Plane => Icon::Plane,
@@ -1856,7 +1869,7 @@ impl Shell {
                     Icon::Folder
                 }
                 NodeKind::Nest(..) => Icon::Viewports,
-                NodeKind::NestSheet(..) => Icon::Plane,
+                NodeKind::NestSheet(..) | NodeKind::SheetModel(_) => Icon::Plane,
                 NodeKind::CamObject(_) => Icon::Gear,
             };
             icons::paint(
@@ -1889,6 +1902,9 @@ impl Shell {
             {
                 acts.push(Act::Run("NamedViewCommand".to_owned(), v.clone()));
             }
+            if r.clicked() || r.secondary_clicked() {
+                show = Some(node.kind.clone());
+            }
             if (r.clicked() || r.secondary_clicked())
                 && let Some(e) = entity.clone()
             {
@@ -1896,7 +1912,7 @@ impl Shell {
             }
             let mut node_ctx = browser_context(&base_ctx, &node.kind, entity.as_ref());
             node_ctx.isolated_picked = isolated.contains(&node.kind);
-            let nest_menu = crate::manufacturing::browser::menu(&node.kind);
+            let nest_menu = crate::manufacturing::browser::menu(node);
             r.context_menu(|ui| {
                 for &cmd in nest_menu {
                     if ui.button(crate::labels::menu_label(cmd)).clicked() {
@@ -1932,6 +1948,11 @@ impl Shell {
                 self.refresh_flat_view();
             }
             self.report_result("Visibility", r);
+        }
+        if let Some(kind) = show
+            && let Some(d) = self.app.documents.get_mut(doc_id)
+        {
+            crate::manufacturing::sheet_models::show(d, &kind);
         }
         if let Some(s) = pick
             && let Some(d) = self.app.documents.get_mut(doc_id)
@@ -2506,7 +2527,7 @@ impl Overlay {
                 .flatten();
             let base = match (&prim.source, &prim.shape, origin_item) {
                 (Source::Grid, _, _) => env.grid,
-                (Source::Sketch(_), _, _) => env.sketch_line,
+                (Source::Sketch(_) | Source::SheetModel, _, _) => env.sketch_line,
                 (Source::Profile(..), _, _) => env.sketch_profile,
                 (_, _, Some(OriginItem::XAxis)) => highlight::AXIS_X,
                 (_, _, Some(OriginItem::YAxis)) => highlight::AXIS_Y,
