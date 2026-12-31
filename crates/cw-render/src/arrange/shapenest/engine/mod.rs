@@ -590,6 +590,20 @@ pub fn dev_call(
             };
             e.save_store(a(0), a(1), a(2), page);
         }
+        "save_store_regions" => {
+            let page = region::ShapePage {
+                a: a(4),
+                b: a(5),
+                bx: a(6),
+                c: a(7),
+                d: a(8),
+                kind: a(9),
+                e: a(10),
+                f: a(11),
+                first: a(12),
+            };
+            e.save_store_regions(a(0), a(1), a(2), a(3), page);
+        }
         "load_store" => {
             let page = region::ShapePage {
                 a: a(3),
