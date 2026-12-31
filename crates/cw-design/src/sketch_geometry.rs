@@ -175,6 +175,13 @@ pub enum SketchDimensionInput {
         /// Label position.
         text: [f64; 3],
     },
+    /// Angle at the second of three points, between the rays to the others, in radians.
+    AngularPoints {
+        /// The three points, the vertex in the middle.
+        points: [SketchPointRef; 3],
+        /// Label location selecting the angle.
+        text: [f64; 3],
+    },
 }
 
 /// One journalled sketch-geometry operation.
@@ -759,7 +766,8 @@ impl State {
                     | SketchDimensionInput::ConcentricCircles { .. }
                     | SketchDimensionInput::LinearDiameter { .. }
                     | SketchDimensionInput::Distance { .. } => SketchDimensionKind::Linear,
-                    SketchDimensionInput::Angular { .. } => SketchDimensionKind::Angular,
+                    SketchDimensionInput::Angular { .. }
+                    | SketchDimensionInput::AngularPoints { .. } => SketchDimensionKind::Angular,
                     SketchDimensionInput::Radial { .. }
                     | SketchDimensionInput::EllipseRadius { .. } => SketchDimensionKind::Radial,
                     SketchDimensionInput::Diameter { .. } => SketchDimensionKind::Diameter,
@@ -804,6 +812,16 @@ impl State {
                     } => g.sketch.add_angular_dimension(
                         g.curve_id(a)?,
                         g.curve_id(b)?,
+                        p3(text),
+                        true,
+                    ),
+                    SketchDimensionInput::AngularPoints {
+                        points: [a, vertex, b],
+                        text,
+                    } => g.sketch.add_three_point_angular_dimension(
+                        g.point_id(a)?,
+                        g.point_id(vertex)?,
+                        g.point_id(b)?,
                         p3(text),
                         true,
                     ),
