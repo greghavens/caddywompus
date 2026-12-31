@@ -2211,7 +2211,7 @@ pub(crate) fn build_bodies<'a>(
                 // The hole starts on its face as the face is now.
                 let (point, direction) = face
                     .and_then(|(body, face)| face_plane(bodies.get(body)?, face))
-                    .and_then(|plane| drill_on(&plane, *point, *direction))
+                    .map(|plane| drill_on(&plane, *point))
                     .unwrap_or((*point, *direction));
                 let Some(tool) = make_drill(point, direction, diameter, depth, tip) else {
                     continue;
@@ -3371,25 +3371,15 @@ fn face_plane(body: &BRepBody, face: usize) -> Option<([f64; 3], [f64; 3])> {
     Some(([o.x, o.y, o.z], [n.x, n.y, n.z]))
 }
 
-/// Where a drill placed at `point` along `direction` starts on the face with this plane, and
-/// which way it goes: the point projected onto the plane, against its normal. `None` for a
-/// face that looks another way than the one the drill was placed on.
+/// Where a drill placed at `point` starts on the face with this plane, and which way it
+/// goes: the point projected onto the plane, against its normal, however the face turned.
 #[must_use]
-pub fn drill_on(
-    (origin, normal): &([f64; 3], [f64; 3]),
-    point: [f64; 3],
-    direction: [f64; 3],
-) -> Option<([f64; 3], [f64; 3])> {
-    let dot = |a: &[f64; 3], b: &[f64; 3]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
-    let length = dot(&direction, &direction).sqrt();
-    if dot(normal, &direction) >= -0.5 * length {
-        return None;
-    }
-    let off = dot(&std::array::from_fn(|i| point[i] - origin[i]), normal);
-    Some((
+pub fn drill_on((origin, normal): &([f64; 3], [f64; 3]), point: [f64; 3]) -> ([f64; 3], [f64; 3]) {
+    let off: f64 = (0..3).map(|i| (point[i] - origin[i]) * normal[i]).sum();
+    (
         std::array::from_fn(|i| point[i] - normal[i] * off),
         normal.map(|c| -c),
-    ))
+    )
 }
 
 /// Resolve a straight boundary together with points on the material side
