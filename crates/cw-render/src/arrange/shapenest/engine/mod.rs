@@ -16,10 +16,13 @@ use std::collections::HashMap;
 use super::arcs::{Consts, turn_angle};
 use super::mem::Block;
 
+mod cross;
 mod fit;
 pub(crate) mod layout;
+mod pick;
 mod segs;
 mod side;
+mod slide;
 
 /// An offset into the engine memory.
 pub(crate) type Ptr = isize;
@@ -201,7 +204,7 @@ pub fn dev_call(name: &str, mem: &mut Vec<u8>, args: &[isize], sp: isize) -> Dev
         files: HashMap::new(),
     };
     let a = |i: usize| args[i];
-    let r = DevResult::default();
+    let mut r = DevResult::default();
     match name {
         "polyline_area" => e.polyline_area(a(0), a(1), a(2), a(3), a(4)),
         "box_corner" => e.box_corner(a(0), a(1), a(2), a(3)),
@@ -248,6 +251,66 @@ pub fn dev_call(name: &str, mem: &mut Vec<u8>, args: &[isize], sp: isize) -> Dev
             a(22),
             a(23),
         ),
+        "cross_at" => {
+            let v = e.cross_at(a(0), a(1), a(2), a(3), a(4), a(5), a(6));
+            r.int = Some(i64::from(v));
+        }
+        "arc_cross" => e.arc_cross(a(0), a(1), a(2), a(3), a(4), a(5)),
+        "best_on_stretch" => e.best_on_stretch(
+            a(0),
+            a(1),
+            a(2),
+            a(3),
+            a(4),
+            a(5),
+            a(6),
+            a(7),
+            a(8),
+            [
+                a(9),
+                a(10),
+                a(11),
+                a(12),
+                a(13),
+                a(14),
+                a(15),
+                a(16),
+                a(17),
+                a(18),
+                a(19),
+                a(20),
+            ],
+            a(21),
+            a(22),
+            a(23),
+            a(24),
+            a(25),
+        ),
+        "best_on_segment" => e.best_on_segment(
+            a(0),
+            a(1),
+            a(2),
+            a(3),
+            a(4),
+            a(5),
+            a(6),
+            a(7),
+            a(8),
+            a(9),
+            a(10),
+            a(11),
+            a(12),
+            a(13),
+            a(14),
+            a(15),
+            a(16),
+            a(17),
+            a(18),
+        ),
+        "pick_best_position" => {
+            let v = e.pick_best_position(a(0), a(1));
+            r.int = Some(i64::from(v));
+        }
         "chop_segment" => e.chop_segment(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7)),
         _ => panic!("unknown routine {name}"),
     }
