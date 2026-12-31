@@ -22,7 +22,7 @@ use cw_brep::facet::face::{FaceMesh, FaceSettings, facet_body};
 use cw_clipper::clipper::{ClipType, Clipper, IntPoint, Path, Paths, PolyFillType, PolyType, area};
 use cw_geom::{Curve3D, Surface};
 use cw_math::eval::CurveEvaluator;
-use cw_math::{Point3, Vector3};
+use cw_math::{Matrix4, Point3, Vector3};
 use cw_topology::FaceId;
 use std::f64::consts::TAU;
 
@@ -112,6 +112,21 @@ impl ShapeFrame {
     #[must_use]
     pub fn axes(&self) -> (Vector3, Vector3, Vector3) {
         (self.x, self.y, self.normal)
+    }
+
+    /// The transform into the frame's space (cm): in-plane x and y, and the height above
+    /// the frame's plane.
+    pub(super) fn matrix(&self) -> Matrix4 {
+        let row = |axis: Vector3, shift: f64| {
+            let origin = self.origin - Point3::ORIGIN;
+            [axis.x, axis.y, axis.z, shift - origin.dot(axis)]
+        };
+        Matrix4::from_rows([
+            row(self.x, self.shift),
+            row(self.y, 0.0),
+            row(self.normal, 0.0),
+            [0.0, 0.0, 0.0, 1.0],
+        ])
     }
 
     /// A point's in-plane coordinates (cm).
