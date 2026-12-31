@@ -269,7 +269,13 @@ fn decode(meta: &[u8], journal: &[u8], state: &[u8]) -> DesignResult<Design> {
     if let Some(id) = meta.root_id {
         design.set_root_id(id);
     }
+    // A feature may compute with another result than when the design was saved, such as one
+    // whose profile is now known to be gone: the design opens and shows its state.
     let rebuilt = Snapshot::of(&design);
+    let mut stored = stored;
+    for (was, is) in stored.entries.iter_mut().zip(&rebuilt.entries) {
+        was.health.clone_from(&is.health);
+    }
     if rebuilt != stored {
         return Err(DesignError::internal(
             "the design history does not reproduce the stored design",
@@ -948,6 +954,111 @@ mod tests {
         assert!(cw_f3d::blob::is_guid(a.as_bytes()), "{a}");
         assert_ne!(a, b);
         assert_eq!(&a[14..15], "4");
+    }
+
+    /// The design's sections, with the journal and snapshot changed as JSON, opened again.
+    fn reopened(
+        d: &Design,
+        change: impl Fn(&mut serde_json::Value, &mut serde_json::Value),
+    ) -> DesignResult<Design> {
+        let p = encode(d).unwrap();
+        let mut journal = serde_json::from_slice(&p.journal).unwrap();
+        let mut state = serde_json::from_slice(&p.state).unwrap();
+        change(&mut journal, &mut state);
+        decode(
+            &p.meta,
+            &serde_json::to_vec(&journal).unwrap(),
+            &serde_json::to_vec(&state).unwrap(),
+        )
+    }
+
+    /// Takes the field `name` out of every object of a JSON value; how many had it.
+    fn without(v: &mut serde_json::Value, name: &str) -> usize {
+        match v {
+            serde_json::Value::Object(o) => {
+                usize::from(o.remove(name).is_some())
+                    + o.values_mut().map(|v| without(v, name)).sum::<usize>()
+            }
+            serde_json::Value::Array(a) => a.iter_mut().map(|v| without(v, name)).sum(),
+            _ => 0,
+        }
+    }
+
+    #[test]
+    fn arcs_saved_without_their_turn_open_as_they_were_made() {
+        use crate::geometry::{SketchCurve, SketchPlane};
+        use crate::sketch_edits::{SketchCurveInput, SketchPointInput as I};
+        let mut d = Design::new_parametric();
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        let end = d.add_sketch_point(k, [0., 1., 0.]).unwrap();
+        let arc = SketchCurveInput::SharedArc {
+            points: [
+                I::Position([0.; 3]),
+                I::Position([1., 0., 0.]),
+                I::Existing(end),
+            ],
+            sweep: Some(std::f64::consts::FRAC_PI_2),
+        };
+        d.add_sketch_curve_inputs(k, &[arc], "arc").unwrap();
+        let old = reopened(&d, |journal, _| assert_eq!(without(journal, "sweep"), 1)).unwrap();
+        let curves = old.sketch_shapes(k_of(&old)).unwrap().curves;
+        let [SketchCurve::Polyline(p)] = curves.as_slice() else {
+            panic!("an arc: {curves:?}")
+        };
+        assert!(p.iter().all(|q| q[0] > -1e-9 && q[1] > -1e-9));
+        assert!((p[p.len() - 1][1] - 1.).abs() < 1e-9);
+    }
+
+    fn k_of(d: &Design) -> crate::EntryKey {
+        d.entries()[0]
+    }
+
+    #[test]
+    fn a_design_saved_healthy_opens_with_the_failure_found_now() {
+        use crate::geometry::SketchPlane;
+        let mut d = Design::new_parametric();
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        for x in [0., 10., 20.] {
+            d.add_sketch_two_point_rectangle(k, [x, 0.], [x + 1., 1.])
+                .unwrap();
+        }
+        d.add_extrude_simple(k, 1, "1 cm", 3).unwrap();
+        d.set_sketch_curve_construction(k, 4, true).unwrap();
+        let old = reopened(&d, |_, state| {
+            state["entries"][1]["health"] = "HealthyFeatureHealthState".into();
+        })
+        .unwrap();
+        assert_eq!(
+            old.health_state(old.entries()[1]).unwrap(),
+            HealthState::ErrorFeatureHealthState
+        );
+        // Anything else that does not come out as stored is still refused.
+        assert!(reopened(&d, |_, state| state["entries"][1]["name"] = "Other".into()).is_err());
+    }
+
+    #[test]
+    fn a_recorded_constraint_that_broke_a_tangency_still_opens() {
+        use crate::geometry::SketchPlane;
+        use crate::sketch_geometry::{SketchConstraint, SketchOp};
+        let mut d = Design::new_parametric();
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        let a = d.add_sketch_circle(k, [0.; 3], 1.).unwrap();
+        let b = d.add_sketch_circle(k, [3., 0., 0.], 2.).unwrap();
+        d.add_sketch_constraint(k, SketchConstraint::Tangent(a, b))
+            .unwrap();
+        let concentric = SketchConstraint::Concentric(a, b);
+        assert!(d.add_sketch_constraint(k, concentric).is_err());
+        // The earlier build recorded it all the same.
+        let mut journal = d.history().to_vec();
+        let mut last = journal.last().unwrap().clone();
+        for op in &mut last.ops {
+            if let crate::journal::Op::Sketch(SketchOp::Constraint { constraint, .. }) = op {
+                *constraint = concentric;
+            }
+        }
+        journal.push(last);
+        let old = Design::from_history(*d.seed(), journal).unwrap();
+        assert_eq!(old.sketch_constraints(old.entries()[0]).unwrap().len(), 2);
     }
 
     #[test]
