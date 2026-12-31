@@ -201,28 +201,34 @@ pub fn insert_file(design: &mut Design, path: &Path) -> AppResult<ImportOutcome>
 // ---------------------------------------------------------------------------
 // Writing.
 
-/// The display colour of a body: its own appearance, else the design's, else the one of
-/// its material.
-fn body_colour(design: &Design, body: BodyKey) -> Option<Rgba> {
+/// The look of a body: its own appearance, else the design's, else its material's, with
+/// the colour as the appearance states it.
+fn body_look(design: &Design, body: BodyKey) -> Option<(String, Rgba)> {
     use cw_design::assets::AppearanceOwner;
     let own = design
         .appearance(&AppearanceOwner::Body(body.source(), body.ordinal()))
         .ok()
         .flatten();
     let look = own.or_else(|| design.appearance(&AppearanceOwner::Root).ok().flatten());
-    let (rgb, alpha) = match look.as_deref().and_then(crate::materials::recipe_color) {
-        Some(c) => c,
-        None => {
-            let material = design.body_material(body).ok()?;
-            let colour = crate::materials::libraries().body_color(&material, look.as_deref())?;
-            (colour, 255)
-        }
-    };
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let [r, g, b] = rgb.map(|c| {
-        (cw_render::render::light_color::srgb_encode(c).clamp(0., 1.) * 255.).round() as u8
-    });
-    Some(Rgba { r, g, b, a: alpha })
+    let byte = |c: f32| (c.clamp(0., 1.) * 255.).round() as u8;
+    if let Some(name) = &look
+        && let Some((rgb, a)) = crate::materials::recipe_color(name)
+    {
+        let [r, g, b] = rgb.map(|c| byte(cw_render::render::light_color::srgb_encode(c)));
+        return Some((name.clone(), Rgba { r, g, b, a }));
+    }
+    let libraries = crate::materials::libraries();
+    let entry = look
+        .as_deref()
+        .and_then(|name| libraries.appearance(name))
+        .or_else(|| {
+            let material = libraries.material(&design.body_material(body).ok()?)?;
+            let own = material.appearance.as_deref();
+            own.and_then(|a| libraries.appearance(a)).or(Some(material))
+        })?;
+    let [r, g, b] = entry.color.map(byte);
+    Some((entry.name.clone(), Rgba::rgb(r, g, b)))
 }
 
 /// Collects the translated design of an export without writing it.
@@ -247,7 +253,7 @@ impl ExportTranslator for Collect {
 
 fn exporter() -> DesignExporter {
     let mut exporter = DesignExporter::default();
-    exporter.body_color = Some(body_colour);
+    exporter.body_color = Some(body_look);
     exporter
 }
 
@@ -993,7 +999,11 @@ impl Shell {
             self.app.save_as(id, path, "").map(|_| ())
         } else {
             match self.app.documents.get(id) {
-                Some(doc) => export_design(doc.design(), doc.name(), path).map(|_| ()),
+                Some(doc) => {
+                    let unnamed = doc.name() == crate::documents::DEFAULT_DOCUMENT_NAME;
+                    let name = if unnamed { "(Unsaved)" } else { doc.name() };
+                    export_design(doc.design(), name, path).map(|_| ())
+                }
                 None => Err(AppError::deleted("the document is closed")),
             }
         };
@@ -1541,10 +1551,10 @@ mod tests {
                 assert_eq!(d.component_occurrences(bracket).unwrap().len(), 2);
                 let own = d.component_by_name("bracket (1)").expect("its own bodies");
                 assert_eq!(d.component_bodies(own).unwrap().len(), 1);
-                assert!(d.component_by_name("Untitled").is_some());
+                assert!(d.component_by_name("(Unsaved)").is_some());
                 let body = d.component_bodies(pin).unwrap()[0];
                 assert_eq!(d.body_name(body).unwrap(), "Body1");
-                assert_eq!(body_colour(d, body), Some(Rgba::rgb(10, 200, 30)));
+                assert_eq!(body_look(d, body).unwrap().1, Rgba::rgb(10, 200, 30));
                 // The opened design saves and opens again as a design file.
                 let file = dir.path().join("copy.c3d");
                 shell.app.save_as(id, &file, "").unwrap();
@@ -1722,8 +1732,8 @@ mod tests {
         let own = doc.design().component_by_name("pin").unwrap();
         let body = doc.design().component_bodies(own).unwrap()[0];
         assert_eq!(
-            body_colour(doc.design(), body),
-            Some(Rgba::rgb(10, 200, 30))
+            body_look(doc.design(), body).unwrap().1,
+            Rgba::rgb(10, 200, 30)
         );
         assert_eq!(design(&shell).1.1, bodies + 1);
         // Deleting the history waits for the answer.
@@ -1734,6 +1744,41 @@ mod tests {
         let (kind, now) = design(&shell);
         assert_eq!((kind, now.1), (DesignType::Direct, bodies + 1));
         assert!((now.0 - volume - 5.).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_step_file_names_the_appearance_and_states_its_colour() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut d = Design::new_parametric();
+        for _ in 0..5 {
+            solid(&mut d, PrimitiveShape::Box, &["1 cm", "1 cm", "1 cm"]);
+        }
+        let looks = [
+            "Carbon Fiber - Plain",
+            "Aluminum - Anodized Glossy (Blue)",
+            "Iron - Cast",
+            "ABS (White)",
+        ];
+        let bodies = d.component_bodies(d.root_component_key()).unwrap();
+        for (b, look) in bodies[1..].iter().zip(looks) {
+            d.set_appearance(&AppearanceOwner::Body(b.source(), b.ordinal()), Some(look))
+                .unwrap();
+        }
+        let path = dir.path().join("looks.step");
+        export_design(&d, "looks", &path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        // A body without its own appearance shows its material's.
+        for line in [
+            "'Steel - Satin',0.627450980392157,0.627450980392157,0.627450980392157",
+            "'Carbon Fiber - Plain',0.0980392156862745,0.0980392156862745,0.0980392156862745",
+            "'Aluminum - Anodized Glossy (Blue)',0.349019607843137,0.584313725490196,\
+             0.854901960784314",
+            "'Iron - Cast',0.749019607843137,0.741176470588235,0.733333333333333",
+            "'ABS (White)',0.964705882352941,0.964705882352941,0.952941176470588",
+        ] {
+            let colours: Vec<_> = text.lines().filter(|l| l.contains("COLOUR_RGB")).collect();
+            assert!(text.contains(line), "{line}: {colours:#?}");
+        }
     }
 
     #[test]
