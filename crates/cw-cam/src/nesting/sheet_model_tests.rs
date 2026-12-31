@@ -229,3 +229,26 @@ fn a_setup_can_machine_the_model_of_a_sheet() {
     assert_eq!(cam.nesting.sheet_models[0].id, id);
     assert_eq!(model.sheet_model_bodies(&id), bodies);
 }
+
+#[test]
+fn remnant_cuts_keep_the_frame_and_corner_the_sheet_was_nested_with() {
+    let (_, mut asset, frames) = plates(SketchPlane::XY, false);
+    set(&mut asset, "isIncludeStock", 1.0);
+    set(&mut asset, "requestedMinimization", 1.0);
+    set(&mut asset, "cornerPosition", 3.0);
+    generate(&mut asset);
+    let cut = |asset: &mut NestingAsset| {
+        let (id, _) = asset.create_sheet_model((0, 0, 0), &frames).unwrap();
+        let model = asset.sheet_model(&id).unwrap().clone();
+        asset.undo();
+        model.sketches
+    };
+    let before = cut(&mut asset);
+    assert_eq!(before.len(), 1);
+    // a frame as wide as the rest would leave no cut, and another corner would move it
+    let id = asset.studies[0].nests[0].material_id.clone();
+    let material = asset.materials.iter_mut().find(|m| m.id == id).unwrap();
+    material.nesting.as_mut().unwrap().frame_width = 2000.0;
+    set(&mut asset, "cornerPosition", 1.0);
+    assert_eq!(cut(&mut asset), before);
+}
