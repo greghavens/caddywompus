@@ -380,22 +380,22 @@ pub enum FeatureDialog {
 }
 
 /// The selection id of a sketch curve.
-fn curve_id(sketch: EntryKey, index: usize) -> String {
+pub(crate) fn curve_id(sketch: EntryKey, index: usize) -> String {
     format!("curve:{sketch:?}:{index}")
 }
 
 /// The selection id of a sketch profile.
-fn profile_id(sketch: EntryKey, index: usize) -> String {
+pub(crate) fn profile_id(sketch: EntryKey, index: usize) -> String {
     format!("profile:{sketch:?}:{index}")
 }
 
 /// The selection id of a body face.
-fn face_id(body: usize, face: usize) -> String {
+pub(crate) fn face_id(body: usize, face: usize) -> String {
     format!("face:{body}:{face}")
 }
 
 /// The selection id of a body edge.
-fn edge_id(body: usize, edge: usize) -> String {
+pub(crate) fn edge_id(body: usize, edge: usize) -> String {
     format!("edge:{body}:{edge}")
 }
 
@@ -503,7 +503,7 @@ fn loop_points(l: &ProfileLoop) -> Vec<[f64; 2]> {
 }
 
 /// The sketches of the design before the marker that are visible.
-fn live_sketches(design: &cw_design::Design) -> Vec<EntryKey> {
+pub(crate) fn live_sketches(design: &cw_design::Design) -> Vec<EntryKey> {
     crate::timeline::bar(design)
         .items
         .iter()
@@ -669,7 +669,7 @@ impl Shell {
         }
         match id {
             "SketchCreate" => self.feature_dialog = Some(FeatureDialog::CreateSketch),
-            "SketchStop" => self.sketch = None,
+            "SketchStop" => self.finish_sketch(),
             "ConstraintHorizontalVertical"
             | "ConstraintParallel"
             | "ConstraintPerpendicular"
@@ -1188,6 +1188,7 @@ impl Shell {
         faces
             .first()
             .and_then(|(at, n)| SketchPlane::from_normal(*at, *n))
+            .or(self.held_plane())
             .map(PlaceOn::Face)
     }
 
@@ -1318,37 +1319,102 @@ impl Shell {
         out
     }
 
-    /// Starts editing a new sketch on `plane`, looking at it.
+    /// Starts editing a new sketch on `plane`, looking at it: one undo step.
     fn start_sketch(&mut self, on: PlaceOn) {
         let Some(doc) = self.app.documents.active_mut() else {
             return;
         };
         let design = doc.design_mut();
+        design.begin_transaction("create sketch");
         let added = match &on {
             PlaceOn::Plane(k) => design.add_sketch_on_plane(None, k),
             PlaceOn::Face(plane) => design.add_sketch_on_frame(None, *plane),
         }
-        .and_then(|key| Ok((key, design.sketch_shapes(key)?.plane)));
+        .and_then(|key| design.edit_sketch_entry(key).map(|()| key));
         match added {
-            Ok((key, plane)) => {
+            Ok(key) => {
+                design.commit_transaction();
                 doc.selection.clear();
+                self.enter_sketch(key);
+            }
+            Err(e) => {
+                let _ = design.abort_transaction();
+                self.status = e.message().to_owned();
+            }
+        }
+    }
+
+    /// Opens a finished sketch for editing, looking at it. The timeline rolls so that the
+    /// sketch is the last live item.
+    pub(crate) fn edit_sketch(&mut self, key: EntryKey) -> Result<(), String> {
+        if self.sketch.as_ref().is_some_and(|s| s.sketch == key) {
+            return Ok(());
+        }
+        let doc = self
+            .app
+            .documents
+            .active_mut()
+            .ok_or_else(|| "no design is open".to_owned())?;
+        doc.design_mut()
+            .edit_sketch_entry(key)
+            .map_err(|e| e.message().to_owned())?;
+        doc.selection.clear();
+        self.sketch = None;
+        self.enter_sketch(key);
+        Ok(())
+    }
+
+    /// The session of the sketch the design has open, looking at it.
+    fn enter_sketch(&mut self, key: EntryKey) {
+        self.sync_sketch();
+        let Some(session) = self.sketch.as_mut().filter(|s| s.sketch == key) else {
+            return;
+        };
+        session.tool = self.pending_tool.take();
+        let n = session.plane.normal();
+        let normal = Vector3::new(n[0], n[1], n[2]);
+        let look_at = self.app.preferences.design.auto_look_at_sketch
+            != cw_design::preferences::AutoLookAtSketch::Off;
+        if look_at && let Some(doc) = self.app.documents.active() {
+            let to = crate::canvas::look_along(&doc.camera, &doc.scene, normal);
+            self.transition_to(to);
+        }
+    }
+
+    /// Makes the sketch session the active design's open sketch.
+    pub(crate) fn sync_sketch(&mut self) {
+        let open = self.app.documents.active().and_then(|d| {
+            let key = d.design().open_sketch()?;
+            Some((key, d.design().sketch_shapes(key).ok()?.plane))
+        });
+        match (open, self.sketch.as_mut()) {
+            (Some((key, plane)), Some(s)) if s.sketch == key => s.plane = plane,
+            (Some((key, plane)), _) => {
                 self.sketch = Some(SketchSession {
                     sketch: key,
                     plane,
-                    tool: self.pending_tool.take(),
+                    tool: None,
                     points: Vec::new(),
                 });
-                let n = plane.normal();
-                let normal = Vector3::new(n[0], n[1], n[2]);
-                let look_at = self.app.preferences.design.auto_look_at_sketch
-                    != cw_design::preferences::AutoLookAtSketch::Off;
-                if look_at {
-                    let to = crate::canvas::look_along(&doc.camera, &doc.scene, normal);
-                    self.transition_to(to);
-                }
             }
-            Err(e) => self.status = e.message().to_owned(),
+            (None, Some(_)) => {
+                self.sketch = None;
+                self.sketch_edit = None;
+                self.click_edit = None;
+            }
+            (None, None) => {}
         }
+    }
+
+    /// Finish Sketch: the timeline rolls back to where it was before the sketch opened, and
+    /// the features after the sketch compute.
+    pub(crate) fn finish_sketch(&mut self) {
+        if let Some(doc) = self.app.documents.active_mut()
+            && let Err(e) = doc.design_mut().finish_sketch()
+        {
+            self.status = e.message().to_owned();
+        }
+        self.sync_sketch();
     }
 
     /// Draws the open feature command in the command dialog palette and applies it on OK.
@@ -1369,8 +1435,6 @@ impl Shell {
             self.feature_dialog = Some(dialog);
             return;
         }
-        let profiles = self.selected_profiles();
-        let faces = self.selected_planar_faces();
         // The product sizes a hole when a face is picked while its diameter is zero: the
         // model length of a tenth of the main window's width in pixels at the picked point,
         // rounded to the snap increment; the depth takes the rounded diameter; a diameter
@@ -1388,118 +1452,23 @@ impl Shell {
             *diameter = short(unit.unit().from_internal(d));
             depth.clone_from(diameter);
         }
-        let pattern = patterns::Selection::capture(self);
-        let picked_bodies = self.selected_bodies();
-        // Split Body: a selected construction plane is the tool, else the last selected
-        // planar face; the body is the first selected one apart from that face's.
-        let (split_body, split_plane) = {
-            let tool_face = if matches!(self.selected_sketch_plane(), Some(PlaceOn::Plane(_))) {
-                None
-            } else {
-                self.app.documents.active().and_then(|d| {
-                    d.selection
-                        .iter()
-                        .filter(|s| s.entity.id().starts_with("face:"))
-                        .last()
-                        .map(|s| s.entity.id().to_owned())
-                })
-            };
-            let plane = match self.selected_sketch_plane() {
-                Some(PlaceOn::Plane(k)) => self.app.documents.active().and_then(|d| {
-                    d.design()
-                        .construction_plane_geometry(&k)
-                        .ok()
-                        .map(|f| SketchPlane {
-                            origin: f.origin,
-                            x_axis: f.u_direction,
-                            y_axis: f.v_direction,
-                        })
-                }),
-                _ => self
-                    .selected_planar_faces()
-                    .last()
-                    .and_then(|(at, n)| SketchPlane::from_normal(*at, *n)),
-            };
-            let bodies: Vec<usize> = self
-                .app
-                .documents
-                .active()
-                .map(|d| {
-                    let mut out = Vec::new();
-                    for s in d.selection.iter() {
-                        let id = s.entity.id();
-                        if Some(id) == tool_face.as_deref()
-                            && out.is_empty()
-                            && d.selection.iter().count() > 1
-                        {
-                            continue;
-                        }
-                        if let Some(b) = crate::select_tools::body_of(id)
-                            && !out.contains(&b)
-                        {
-                            out.push(b);
-                        }
-                    }
-                    out
-                })
-                .unwrap_or_default();
-            (bodies, plane)
-        };
-        let curves = self.selected_curves();
-        let sketch_key = self.sketch.as_ref().map(|s| s.sketch);
-        let curve_shapes = self.curve_shapes(&curves);
-        let edges: Vec<String> = self
-            .app
-            .documents
-            .active()
-            .map(|d| {
-                d.selection
-                    .iter()
-                    .filter(|s| s.entity.categories().iter().any(|c| c == "Edges"))
-                    .map(|s| s.entity.id().to_owned())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let selected_plane = self.selected_sketch_plane();
-        let placement: Option<SketchPlane> = match &selected_plane {
-            Some(PlaceOn::Face(plane)) => Some(*plane),
-            Some(PlaceOn::Plane(k)) => self.app.documents.active().and_then(|d| {
-                d.design()
-                    .construction_plane_geometry(k)
-                    .ok()
-                    .map(|f| SketchPlane {
-                        origin: f.origin,
-                        x_axis: f.u_direction,
-                        y_axis: f.v_direction,
-                    })
-            }),
-            None => None,
-        };
-        let length_unit = crate::grid_dialogs::active_unit(self).unit();
-        let unit = length_unit.to_string();
-        let title = crate::labels::label(match &dialog {
-            FeatureDialog::Extrude { .. } => "Extrude",
-            FeatureDialog::Hole { .. } => "FusionHoleCommand",
-            FeatureDialog::Fillet { .. } => "FusionFilletEdgesCommand",
-            FeatureDialog::Chamfer { .. } => "FusionChamferCommand",
-            FeatureDialog::RectangularPattern { .. } => "PatternRectangular",
-            FeatureDialog::Mirror => "MirrorCommand",
-            FeatureDialog::SketchCircularPattern { .. } => "CircularSketchPatternCommand",
-            FeatureDialog::SketchRectangularPattern { .. } => "RectangularSketchPatternCommand",
-            FeatureDialog::SketchMirror => "MirrorSketchCommand",
-            FeatureDialog::SplitBody => "FusionSplitBodyCommand",
-            FeatureDialog::Combine { .. } => "FusionCombineCommand",
-            FeatureDialog::SketchDimension { .. } => "SketchDimension",
-            FeatureDialog::Primitive { shape, .. } => match shape {
-                PrimitiveShape::Box => "PrimitiveBox",
-                PrimitiveShape::Cylinder => "PrimitiveCylinder",
-                PrimitiveShape::Sphere => "PrimitiveSphere",
-                PrimitiveShape::Torus => "PrimitiveTorus",
-            },
-            _ => "PatternCircular",
-        });
+        let DialogInputs {
+            profiles,
+            faces,
+            pattern,
+            picked_bodies,
+            split_body,
+            split_plane,
+            curves,
+            edges,
+            placement,
+            ..
+        } = self.dialog_inputs();
+        let unit = crate::grid_dialogs::active_unit(self).unit().to_string();
+        let title = dialog_title(&dialog);
+        let heading = self.dialog_heading(&title);
         let (mut ok, mut cancel) = (false, false);
-        egui::Window::new(egui::RichText::new(title.to_uppercase()).size(11.0))
+        egui::Window::new(egui::RichText::new(heading).size(11.0))
             .id(egui::Id::unique("feature-dialog"))
             .collapsible(false)
             .resizable(false)
@@ -1776,6 +1745,145 @@ impl Shell {
             self.feature_dialog = Some(dialog);
             return;
         }
+        if let Err(message) = self.apply_feature_dialog(&dialog) {
+            self.status = format!("{title}: {message}");
+            self.feature_dialog = Some(dialog);
+        }
+    }
+
+    /// What the open feature command reads from the selection.
+    fn dialog_inputs(&mut self) -> DialogInputs {
+        let profiles = self.selected_profiles();
+        let mut faces = self.selected_planar_faces();
+        if faces.is_empty()
+            && let Some(plane) = self.held_plane()
+        {
+            faces.push((plane.origin, plane.normal()));
+        }
+        let pattern = patterns::Selection::capture(self);
+        let picked_bodies = self.selected_bodies();
+        // Split Body: a selected construction plane is the tool, else the last selected
+        // planar face; the body is the first selected one apart from that face's.
+        let (split_body, split_plane) = {
+            let tool_face = if matches!(self.selected_sketch_plane(), Some(PlaceOn::Plane(_))) {
+                None
+            } else {
+                self.app.documents.active().and_then(|d| {
+                    d.selection
+                        .iter()
+                        .filter(|s| s.entity.id().starts_with("face:"))
+                        .last()
+                        .map(|s| s.entity.id().to_owned())
+                })
+            };
+            let plane = match self.selected_sketch_plane() {
+                Some(PlaceOn::Plane(k)) => self.app.documents.active().and_then(|d| {
+                    d.design()
+                        .construction_plane_geometry(&k)
+                        .ok()
+                        .map(|f| SketchPlane {
+                            origin: f.origin,
+                            x_axis: f.u_direction,
+                            y_axis: f.v_direction,
+                        })
+                }),
+                _ => self
+                    .selected_planar_faces()
+                    .last()
+                    .and_then(|(at, n)| SketchPlane::from_normal(*at, *n))
+                    .or(self.held_plane()),
+            };
+            let bodies: Vec<usize> = self
+                .app
+                .documents
+                .active()
+                .map(|d| {
+                    let mut out = Vec::new();
+                    for s in d.selection.iter() {
+                        let id = s.entity.id();
+                        if Some(id) == tool_face.as_deref()
+                            && out.is_empty()
+                            && d.selection.iter().count() > 1
+                        {
+                            continue;
+                        }
+                        if let Some(b) = crate::select_tools::body_of(id)
+                            && !out.contains(&b)
+                        {
+                            out.push(b);
+                        }
+                    }
+                    out
+                })
+                .unwrap_or_default();
+            (bodies, plane)
+        };
+        let curves = self.selected_curves();
+        let sketch_key = self.sketch.as_ref().map(|s| s.sketch);
+        let curve_shapes = self.curve_shapes(&curves);
+        let edges: Vec<String> = self
+            .app
+            .documents
+            .active()
+            .map(|d| {
+                d.selection
+                    .iter()
+                    .filter(|s| s.entity.categories().iter().any(|c| c == "Edges"))
+                    .map(|s| s.entity.id().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let selected_plane = self.selected_sketch_plane();
+        let placement: Option<SketchPlane> = match &selected_plane {
+            Some(PlaceOn::Face(plane)) => Some(*plane),
+            Some(PlaceOn::Plane(k)) => self.app.documents.active().and_then(|d| {
+                d.design()
+                    .construction_plane_geometry(k)
+                    .ok()
+                    .map(|f| SketchPlane {
+                        origin: f.origin,
+                        x_axis: f.u_direction,
+                        y_axis: f.v_direction,
+                    })
+            }),
+            None => None,
+        };
+        DialogInputs {
+            profiles,
+            faces,
+            pattern,
+            picked_bodies,
+            split_body,
+            split_plane,
+            curves,
+            sketch_key,
+            curve_shapes,
+            edges,
+            selected_plane,
+            placement,
+        }
+    }
+
+    /// Applies a feature command's dialog to the selection; the selection clears when it
+    /// succeeds. While a feature is being edited the dialog changes that feature.
+    pub(crate) fn apply_feature_dialog(&mut self, dialog: &FeatureDialog) -> Result<(), String> {
+        let DialogInputs {
+            profiles,
+            faces,
+            pattern,
+            picked_bodies,
+            split_body,
+            split_plane,
+            curves: _,
+            sketch_key,
+            curve_shapes,
+            edges,
+            selected_plane,
+            placement,
+        } = self.dialog_inputs();
+        let length_unit = crate::grid_dialogs::active_unit(self).unit();
+        let unit = length_unit.to_string();
+        let keep = self.kept_roles();
         let with_unit = |t: &str| {
             let t = t.trim();
             if t.parse::<f64>().is_ok() {
@@ -1785,7 +1893,7 @@ impl Shell {
             }
         };
         let Some(doc) = self.app.documents.active_mut() else {
-            return;
+            return Err("no design is open".to_owned());
         };
         let design = doc.design_mut();
         let blend = |design: &mut cw_design::Design, chamfer: bool, size: &str| {
@@ -1810,7 +1918,7 @@ impl Shell {
                 .map(|_| ())
                 .map_err(|e| e.message().to_owned())
         };
-        let result: Result<(), String> = match &dialog {
+        design.redefine_feature(&keep, |design| match dialog {
             FeatureDialog::Extrude {
                 distance,
                 operation,
@@ -2000,7 +2108,7 @@ impl Shell {
             FeatureDialog::Mirror
             | FeatureDialog::RectangularPattern { .. }
             | FeatureDialog::CircularPattern { .. } => pattern
-                .apply(design, &dialog, selected_plane, placement, with_unit)
+                .apply(design, dialog, selected_plane, placement, with_unit)
                 .map(|_| ()),
             FeatureDialog::Primitive {
                 shape,
@@ -2020,19 +2128,63 @@ impl Shell {
             FeatureDialog::Fillet { radius } => blend(design, false, &with_unit(radius)),
             FeatureDialog::Chamfer { distance } => blend(design, true, &with_unit(distance)),
             FeatureDialog::CreateSketch => Ok(()),
-        };
-        match result {
-            Ok(()) => {
-                if let Some(doc) = self.app.documents.active_mut() {
-                    doc.selection.clear();
-                }
-            }
-            Err(message) => {
-                self.status = format!("{title}: {message}");
-                self.feature_dialog = Some(dialog);
-            }
-        }
+        })?;
+        doc.selection.clear();
+        Ok(())
     }
+}
+
+/// What the open feature command reads from the selection.
+struct DialogInputs {
+    /// The sketch profiles.
+    profiles: Vec<(EntryKey, usize)>,
+    /// The planar faces: point and outward normal.
+    faces: Vec<([f64; 3], [f64; 3])>,
+    /// The objects and directions of a pattern or mirror.
+    pattern: patterns::Selection,
+    /// The bodies of the selected faces, edges and vertices.
+    picked_bodies: Vec<usize>,
+    /// The bodies Split Body splits.
+    split_body: Vec<usize>,
+    /// The plane it splits them by.
+    split_plane: Option<SketchPlane>,
+    /// The curves of the open sketch.
+    curves: Vec<usize>,
+    /// The open sketch.
+    sketch_key: Option<EntryKey>,
+    /// The shapes of the curves.
+    curve_shapes: Vec<(usize, SketchCurve)>,
+    /// The ids of the selected body edges.
+    edges: Vec<String>,
+    /// The selected plane or planar face.
+    selected_plane: Option<PlaceOn>,
+    /// The frame of that plane.
+    placement: Option<SketchPlane>,
+}
+
+/// The title of a feature command's dialog.
+fn dialog_title(dialog: &FeatureDialog) -> String {
+    crate::labels::label(match dialog {
+        FeatureDialog::Extrude { .. } => "Extrude",
+        FeatureDialog::Hole { .. } => "FusionHoleCommand",
+        FeatureDialog::Fillet { .. } => "FusionFilletEdgesCommand",
+        FeatureDialog::Chamfer { .. } => "FusionChamferCommand",
+        FeatureDialog::RectangularPattern { .. } => "PatternRectangular",
+        FeatureDialog::Mirror => "MirrorCommand",
+        FeatureDialog::SketchCircularPattern { .. } => "CircularSketchPatternCommand",
+        FeatureDialog::SketchRectangularPattern { .. } => "RectangularSketchPatternCommand",
+        FeatureDialog::SketchMirror => "MirrorSketchCommand",
+        FeatureDialog::SplitBody => "FusionSplitBodyCommand",
+        FeatureDialog::Combine { .. } => "FusionCombineCommand",
+        FeatureDialog::SketchDimension { .. } => "SketchDimension",
+        FeatureDialog::Primitive { shape, .. } => match shape {
+            PrimitiveShape::Box => "PrimitiveBox",
+            PrimitiveShape::Cylinder => "PrimitiveCylinder",
+            PrimitiveShape::Sphere => "PrimitiveSphere",
+            PrimitiveShape::Torus => "PrimitiveTorus",
+        },
+        _ => "PatternCircular",
+    })
 }
 
 /// A sketch curve with its points moved by `f` (a circle keeps its radius; `f` must keep
