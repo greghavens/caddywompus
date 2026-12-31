@@ -4,6 +4,7 @@
 pub(crate) mod arcs;
 pub(crate) mod bbox;
 pub(crate) mod compress;
+pub mod engine;
 pub(crate) mod geo;
 pub(crate) mod math;
 pub(crate) mod mem;
