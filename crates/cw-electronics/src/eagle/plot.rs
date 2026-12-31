@@ -103,6 +103,18 @@ impl Placement<'_> {
                 edge(&mut v, p1, p2, n(e, "curve"));
                 out.push((l, Shape::Path(v.into_iter().map(pos).collect(), w, false)))
             }
+            "spline" => {
+                if let Some(c) = super::spline::Curve::of(e) {
+                    let mm = |(x, y): (i32, i32)| {
+                        (
+                            f64::from(x) / super::number::UNITS_PER_MM,
+                            f64::from(y) / super::number::UNITS_PER_MM,
+                        )
+                    };
+                    let v = c.drawn_samples().into_iter().map(|q| pos(mm(q)));
+                    out.push((l, Shape::Path(v.collect(), w, false)))
+                }
+            }
             "polygon" | "polygonshape" => {
                 let v: Vec<_> = e
                     .descendants()
