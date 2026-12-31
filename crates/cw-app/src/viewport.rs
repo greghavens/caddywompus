@@ -216,6 +216,8 @@ pub enum Source {
     Grid,
     /// A curve of a sketch.
     Sketch(cw_design::EntryKey),
+    /// A curve in the manufacturing model of a nest sheet (not selectable).
+    SheetModel,
     /// A profile of a sketch, by its index in the sketch's profile order.
     Profile(cw_design::EntryKey, usize),
 }
