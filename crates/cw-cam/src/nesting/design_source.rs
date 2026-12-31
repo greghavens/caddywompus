@@ -415,6 +415,18 @@ pub fn effective_thickness(design: &Design, component: ComponentKey, z_up: bool)
     if thickness.is_nan() { 25.4 } else { thickness }
 }
 
+/// The direction (radians) of the component's grain in its nested shape: the authored one for
+/// an authored component, or else 0.
+#[must_use]
+pub fn effective_grain(design: &Design, component: ComponentKey) -> f64 {
+    let a = authoring(design, component);
+    if a.component_type() == NestComponentType::Automatic {
+        return 0.0;
+    }
+    let grain = evaluated(design, &a.grain_orientation(), "rad");
+    if grain.is_nan() { 0.0 } else { grain }
+}
+
 /// An authored value as nesting reads it: its expression evaluated against the design in
 /// `units`, or the stored value when there is no expression or it does not evaluate.
 fn evaluated(design: &Design, value: &super::authoring::AuthoredValue, units: &str) -> f64 {
@@ -531,9 +543,11 @@ pub fn nest_sources(design: &Design, z_up: bool) -> (Vec<NestSource>, Vec<NestMa
                     outline: shape.outline,
                     segments: shape.segments,
                     quantity: s.quantity,
+                    grain: 0.0,
                 })
         };
         if let Some(mut source) = source {
+            source.grain = effective_grain(design, s.component);
             source.kind = match kind {
                 NestComponentType::SheetMetal => SourceKind::SheetMetalWithFlatPattern,
                 NestComponentType::Sketch => SourceKind::Sketch,
@@ -1497,6 +1511,7 @@ mod tests {
             outline: vec![(0., 0.), (1., 0.), (1., 1.)],
             segments: Vec::new(),
             quantity: 1,
+            grain: 0.0,
         };
         asset.sources.push(file.clone());
         // a document material of the same name within 0.001 mm is used under its own id
