@@ -593,6 +593,7 @@ mod tests {
             }),
         });
         a.sources.push(NestSource {
+            label: String::new(),
             url: "p".into(),
             occurrence: None,
             data_file: None,
