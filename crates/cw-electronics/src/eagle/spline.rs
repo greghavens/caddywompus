@@ -216,9 +216,32 @@ impl Curve {
     }
 }
 
-/// Millimetres to whole internal units, halves away from zero.
+/// Millimetres to whole internal units, halves away from zero; a value beyond the
+/// integer range becomes the integer the conversion gives for it, the smallest one.
 fn to_units(mm: f64) -> i32 {
-    (mm * UNITS_PER_MM).round() as i32
+    let v = mm * UNITS_PER_MM;
+    let r = if v >= 0.0 {
+        (v + 0.5).floor()
+    } else {
+        (v - 0.5).ceil()
+    };
+    if r >= f64::from(i32::MIN) && r <= f64::from(i32::MAX) {
+        r as i32
+    } else {
+        i32::MIN
+    }
+}
+
+/// The first and last vertices of a spline in whole internal units: the ends it keeps.
+pub fn ends(e: &Element) -> Option<((i32, i32), (i32, i32))> {
+    let mut v = e.elements().filter(|v| v.name == "vertex").map(|v| {
+        (
+            to_units(number(v.attr("x")).unwrap_or(UNSET)),
+            to_units(number(v.attr("y")).unwrap_or(UNSET)),
+        )
+    });
+    let first = v.next()?;
+    Some((first, v.last().unwrap_or(first)))
 }
 
 /// The wires the board writer puts in place of a spline: one per pair of successive
@@ -491,6 +514,23 @@ mod tests {
             ))
             .is_none()
         );
+    }
+
+    #[test]
+    fn units_are_rounded_halves_away_and_the_ends_are_the_outer_vertices() {
+        assert_eq!(to_units(1.1650390625), 372_813);
+        assert_eq!(to_units(-1.1650390625), -372_813);
+        // 0.49999999999999994 units: adding a half rounds it up, as the reference does.
+        assert_eq!(to_units(0.499_999_999_999_999_94 / UNITS_PER_MM), 1);
+        assert_eq!(to_units(-0.499_999_999_999_999_94 / UNITS_PER_MM), -1);
+        assert_eq!(to_units(UNSET), i32::MIN);
+        assert_eq!(to_units(-UNSET), i32::MIN);
+        assert_eq!(to_units(6710.8863), 2_147_483_616);
+        let e = spline(&[], &[("1", "2"), ("5", "5"), ("3", "4")]);
+        assert_eq!(ends(&e), Some(((320_000, 640_000), (960_000, 1_280_000))));
+        let e = spline(&[], &[("1", "2")]);
+        assert_eq!(ends(&e), Some(((320_000, 640_000), (320_000, 640_000))));
+        assert_eq!(ends(&spline(&[], &[])), None);
     }
 
     #[test]
