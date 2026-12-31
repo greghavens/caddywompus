@@ -438,7 +438,9 @@ impl NestingAsset {
                 .number_of_sheets
                 .checked_add(layout.repeats)
                 .ok_or("too many sheets")?;
-            report.total_plate_area += p.length * p.width * copies;
+            // of the sheet as the nesters take it, as the area left over is measured on that
+            let plate = &stock.plate;
+            report.total_plate_area += f64::from(plate.length) * f64::from(plate.width) * copies;
             // each item's shape: its profile's segments, placed
             let shapes: Vec<Vec<_>> = layout
                 .items
@@ -1905,30 +1907,32 @@ mod tests {
 
     #[test]
     fn a_tiny_part_on_a_large_sheet_has_an_efficiency() {
-        let mut a = mixed();
-        by_rectangles(&mut a);
-        a.sources.truncate(1);
-        a.studies[0].components.truncate(1);
-        a.sources[0].segments.clear();
-        a.sources[0].outline = vec![(0., 0.), (1., 0.), (1., 1.), (0., 1.)];
-        a.sources[0].quantity = 1;
-        (a.packagings[0].length, a.packagings[0].width) = (5000., 5000.);
-        let m = a.materials[0].nesting.as_mut().unwrap();
-        (m.frame_width, m.item_separation) = (0., 0.);
-        let props = &mut a.studies[0].props;
-        props.insert("requestedMinimization".into(), 3.);
-        let nest = solved(&mut a);
-        let report = nest.report.as_ref().unwrap();
-        assert!(
-            report.remnant_area_left < report.total_plate_area,
-            "{}",
-            report.remnant_area_left
-        );
-        for v in [
-            report.nesting_remnant_efficiency,
-            report.actual_remnant_efficiency,
-        ] {
-            assert!(v.is_finite() && v > 0. && v <= 1.000_001, "{v}");
+        for side in [5000., 5000.22, 4999.87] {
+            let mut a = mixed();
+            by_rectangles(&mut a);
+            a.sources.truncate(1);
+            a.studies[0].components.truncate(1);
+            a.sources[0].segments.clear();
+            a.sources[0].outline = vec![(0., 0.), (1., 0.), (1., 1.), (0., 1.)];
+            a.sources[0].quantity = 1;
+            (a.packagings[0].length, a.packagings[0].width) = (side, side);
+            let m = a.materials[0].nesting.as_mut().unwrap();
+            (m.frame_width, m.item_separation) = (0., 0.);
+            let props = &mut a.studies[0].props;
+            props.insert("requestedMinimization".into(), 3.);
+            let nest = solved(&mut a);
+            let report = nest.report.as_ref().unwrap();
+            assert!(
+                report.remnant_area_left < report.total_plate_area,
+                "{}",
+                report.remnant_area_left
+            );
+            for v in [
+                report.nesting_remnant_efficiency,
+                report.actual_remnant_efficiency,
+            ] {
+                assert!(v.is_finite() && v > 0. && v <= 1.000_001, "{side}: {v}");
+            }
         }
     }
 }
