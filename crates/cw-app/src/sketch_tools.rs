@@ -118,7 +118,7 @@ fn at(c: P, r: f64, a: f64) -> P {
 }
 
 /// The centre of the circle through three points.
-fn circumcenter(a: P, b: P, c: P) -> Option<P> {
+pub(crate) fn circumcenter(a: P, b: P, c: P) -> Option<P> {
     let d = 2.0 * (a[0] * (b[1] - c[1]) + b[0] * (c[1] - a[1]) + c[0] * (a[1] - b[1]));
     if d.abs() <= 1e-12 {
         return None;
