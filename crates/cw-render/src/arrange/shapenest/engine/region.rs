@@ -51,10 +51,10 @@ fn shape_held(b: i32) -> Ptr {
 fn group_count(b: i32) -> Ptr {
     REGION_HEAD + 0x1c + 4 * b as Ptr
 }
-fn group_first(b: i32, g: i32) -> Ptr {
+pub(crate) fn group_first(b: i32, g: i32) -> Ptr {
     REGION_HEAD + 0xc + 32 * b as Ptr + 4 * g as Ptr
 }
-fn group_last(b: i32, g: i32) -> Ptr {
+pub(crate) fn group_last(b: i32, g: i32) -> Ptr {
     REGION_HEAD + 0x8c + 32 * b as Ptr + 4 * g as Ptr
 }
 /// A group's box: x high, y high, x low, y low (`f32` each).
