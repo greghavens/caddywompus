@@ -26,7 +26,6 @@ use crate::chrome::{CLOUD_COMMANDS, Chrome, is_chrome_command};
 use crate::documents::{DocId, Prompter, SaveChoice};
 use crate::shortcuts::{self, KeyOutcome};
 use crate::theme::{Palette, Theme, size};
-use crate::timeline::{self, Action};
 use crate::viewport::{self, DEFAULT_VISUAL_STYLE, Primitive, Source, VISUAL_STYLES, ViewRect};
 
 /// The commands the shell runs itself.
@@ -414,6 +413,8 @@ pub struct Shell {
     pub(crate) sheet_dialog: Option<crate::sheet_metal::Flange>,
     /// The dialogs of exchange files.
     pub(crate) exchange: crate::exchange::Exchange,
+    /// What Delete asks and has not been told.
+    pub(crate) delete_question: Option<crate::delete::Question>,
     /// The open Export Flat Pattern dialog.
     pub(crate) flat_export: Option<crate::sheet_metal::FlatExport>,
     pub(crate) flat_view: Option<crate::sheet_metal::FlatView>,
@@ -591,6 +592,7 @@ impl Shell {
             flat_view: None,
             sheet_dialog: None,
             exchange: crate::exchange::Exchange::default(),
+            delete_question: None,
             flat_export: None,
             plastic_dialog: None,
             feature_edit: None,
@@ -861,87 +863,6 @@ impl Shell {
         self.report("Workspace", r);
     }
 
-    /// Deletes what is selected: construction entities and timeline items.
-    fn delete_selected(&mut self) {
-        if self.delete_selected_curves() {
-            return;
-        }
-        let nodes = self.selected_nodes();
-        let Some(doc) = self.app.documents.active_mut() else {
-            return;
-        };
-        let picked: Vec<String> = doc
-            .selection
-            .iter()
-            .map(|s| s.entity.id().to_owned())
-            .collect();
-        if picked.is_empty() {
-            self.status = "Nothing is selected".to_owned();
-            return;
-        }
-        let prims = viewport::construction_scene(doc.design());
-        let mut failures = Vec::new();
-        // A component's instance goes by itself, a body with the feature that made it.
-        let (mut makers, mut loose) = (Vec::new(), Vec::new());
-        for node in &nodes {
-            let gone = match &node.kind {
-                crate::browser::NodeKind::Occurrence(path) => {
-                    doc.design_mut().delete_occurrence(path.clone()).map(|_| ())
-                }
-                crate::browser::NodeKind::Body(key) => {
-                    match doc.design().body_timeline_object(*key) {
-                        Ok(Some(maker)) if !makers.contains(&maker) => makers.push(maker),
-                        // Without history the body itself goes.
-                        Ok(None) => loose.push(*key),
-                        _ => {}
-                    }
-                    Ok(())
-                }
-                _ => Ok(()),
-            };
-            if let Err(e) = gone {
-                failures.push(e.message().to_owned());
-            }
-        }
-        for maker in makers {
-            if let Err(e) = timeline::apply(doc.design_mut(), &Action::Delete(maker)) {
-                failures.push(e.message().to_owned());
-            }
-        }
-        let bodies: Vec<usize> = (doc.design().solid_body_keys().iter())
-            .filter(|(_, k)| loose.contains(k))
-            .map(|(i, _)| *i)
-            .collect();
-        if !bodies.is_empty()
-            && let Err(e) = doc.design_mut().add_remove_bodies(&bodies)
-        {
-            failures.push(e.message().to_owned());
-        }
-        for id in &picked {
-            if let Some(Source::Construction(k)) = prims
-                .iter()
-                .find(|p| p.entity.as_ref().is_some_and(|e| e.id() == id))
-                .map(|p| p.source.clone())
-            {
-                if let Err(e) = doc.design_mut().delete_construction(&k) {
-                    failures.push(e.message().to_owned());
-                }
-            } else if let Some(key) = timeline::bar(doc.design())
-                .items
-                .iter()
-                .find(|i| timeline_entity_id(i.key) == *id)
-                .map(|i| i.key)
-                && let Err(e) = timeline::apply(doc.design_mut(), &Action::Delete(key))
-            {
-                failures.push(e.message().to_owned());
-            }
-        }
-        doc.selection.clear();
-        if !failures.is_empty() {
-            self.status = format!("Delete: {}", failures.join("; "));
-        }
-    }
-
     fn handle_keys(&mut self, ctx: &egui::Context) {
         if ctx.egui_wants_keyboard_input() {
             return;
@@ -1166,6 +1087,7 @@ impl Shell {
         self.sheet_dialog_window(&ctx, canvas);
         self.flat_export_window(&ctx, canvas);
         self.exchange_windows(&ctx, canvas);
+        self.delete_window(&ctx);
         self.in_canvas_windows(&ctx, canvas);
         self.plastic_window(&ctx, canvas);
         self.form_dialog_window(&ctx, canvas);
@@ -1317,60 +1239,6 @@ mod tests {
     }
 
     #[test]
-    fn delete_takes_out_picked_bodies_and_components() {
-        use crate::selection::{EntityRef, Selection};
-        use cw_design::geometry::{BodyOperation, PrimitiveShape, SketchPlane};
-        let mut s = Shell::new(Application::start(None));
-        let d = s.app.documents.active_mut().unwrap().design_mut();
-        let root = d.root_component_key();
-        d.add_new_component(root, cw_design::types::IDENTITY)
-            .unwrap();
-        for x in ["2 cm", "3 cm"] {
-            d.add_primitive(
-                PrimitiveShape::Box,
-                SketchPlane::XY,
-                &[x, "2 cm", "1 cm"],
-                BodyOperation::NewBody.api_value(),
-            )
-            .unwrap();
-        }
-        let ctx = egui::Context::default();
-        let pick = |s: &mut Shell, wanted: &dyn Fn(&crate::browser::NodeKind) -> bool| {
-            let tree = s.browser_tree().unwrap();
-            let doc = s.app.documents.active_mut().unwrap();
-            let entities = BrowserEntities::new(doc.design());
-            let node = tree
-                .walk()
-                .into_iter()
-                .map(|(_, n)| n)
-                .find(|n| wanted(&n.kind));
-            let entity: EntityRef = entities.resolve(&node.unwrap().kind).unwrap();
-            doc.selection.clear();
-            doc.selection.add(Selection {
-                entity,
-                point: None,
-            });
-        };
-        let left = |s: &Shell| {
-            let d = s.app.documents.active().unwrap().design();
-            let occurrences = d.component_occurrences(d.root_component_key()).unwrap();
-            (d.solid_bodies().len(), occurrences.len())
-        };
-        assert_eq!(left(&s), (2, 1));
-        pick(&mut s, &|k| matches!(k, crate::browser::NodeKind::Body(_)));
-        s.run_command("FusionDeleteCommand", "", &mut NoAnswers);
-        assert_eq!((left(&s), s.status.as_str()), ((1, 1), ""));
-        pick(&mut s, &|k| {
-            matches!(k, crate::browser::NodeKind::Occurrence(_))
-        });
-        s.run_command("FusionDeleteCommand", "", &mut NoAnswers);
-        assert_eq!((left(&s), s.status.as_str()), ((1, 0), ""));
-        s.app.undo().unwrap();
-        assert_eq!(left(&s), (1, 1));
-        drop(ctx);
-    }
-
-    #[test]
     fn labels_from_ids() {
         assert_eq!(display_label("SolidCreatePanel"), "Solid Create");
         assert_eq!(display_label("FusionPressPullCommand"), "Fusion Press Pull");
@@ -1460,7 +1328,7 @@ mod tests {
         ));
         s.run_command("FusionDeleteCommand", "", &mut NoAnswers);
         assert_eq!(
-            timeline::bar(s.app.documents.active().unwrap().design())
+            crate::timeline::bar(s.app.documents.active().unwrap().design())
                 .items
                 .len(),
             0
