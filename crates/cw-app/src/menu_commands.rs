@@ -576,7 +576,7 @@ mod tests {
         d.edit_sketch_entry(k).unwrap();
         assert_eq!(ui.displayed_sketch(), None);
         let open = ui.app.documents.active().unwrap().design();
-        assert!(open.sketch_shown(k).unwrap().0.is_empty());
+        assert!(open.sketch_shown(k).unwrap().hidden.is_empty());
     }
 
     #[test]
