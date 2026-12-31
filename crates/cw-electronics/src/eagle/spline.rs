@@ -47,7 +47,7 @@ pub(crate) fn read(e: &mut Element) -> bool {
         .and_then(local_mm_text_to_units)
         .filter(|u| (0..=crate::units::WIDTH_LIMIT_U).contains(u))
     {
-        Some(u) => e.set_attr("width", &units_to_mm_text(u)),
+        Some(u) => e.set_attr("width", units_to_mm_text(u)),
         None => e.set_attr("width", DEFAULT_WIDTH),
     }
     e.set_attr("layer", LAYER);
