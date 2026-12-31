@@ -145,6 +145,35 @@ pub fn exchange_bodies(d: &Decoded) -> Vec<Result<XBody>> {
         .collect()
 }
 
+/// A body read from a file, with the colour set on it.
+#[derive(Clone, Debug)]
+pub struct ReadBody {
+    /// The body, in centimetres.
+    pub body: BRepBody,
+    /// Its red, green, blue and alpha (0 to 1).
+    pub color: Option<[f64; 4]>,
+}
+
+/// The bodies of decoded records with their colours, in file order; bodies without faces
+/// are left out.
+///
+/// # Errors
+/// A body that holds geometry this reader refuses.
+pub fn colored_bodies(d: &Decoded) -> Result<Vec<ReadBody>> {
+    let r = read::Reader::new(d);
+    let mut out = Vec::new();
+    for b in r.bodies() {
+        let x = r.body(b).map_err(acis_err)?;
+        if !x.lumps.is_empty() {
+            out.push(ReadBody {
+                body: to_body(&x)?,
+                color: r.color(b),
+            });
+        }
+    }
+    Ok(out)
+}
+
 /// The bodies of text or binary ACIS data, in file order; bodies without faces are left
 /// out.
 ///
