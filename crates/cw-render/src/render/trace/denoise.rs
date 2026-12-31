@@ -53,103 +53,97 @@ fn safe_mul(a: V3, b: V3) -> V3 {
 /// Filters the image; `strength` in [0, 1] blends the filtered result over the input.
 #[must_use]
 pub fn filter(f: &Features, strength: f32) -> Vec<V3> {
-    filter_until(f, strength, &|| false)
+    filter_until(f, strength, &|| false).unwrap_or_default()
 }
 
-/// As [`filter`], but the rest is left black once `stop` says so.
+/// What `make` gives for each of `n` places, or `None` as soon as `stop` says so.
+pub(super) fn each<T: Send>(
+    n: usize,
+    stop: &(dyn Fn() -> bool + Sync),
+    make: impl Fn(usize) -> T + Sync,
+) -> Option<Vec<T>> {
+    use rayon::prelude::*;
+    (0..n)
+        .into_par_iter()
+        .map(|i| (!stop()).then(|| make(i)))
+        .collect()
+}
+
+/// As [`filter`], or `None` as soon as `stop` says so.
 pub(super) fn filter_until(
     f: &Features,
     strength: f32,
     stop: &(dyn Fn() -> bool + Sync),
-) -> Vec<V3> {
-    use rayon::prelude::*;
+) -> Option<Vec<V3>> {
     let (w, h) = (f.width, f.height);
     if w == 0 || h == 0 || strength <= 0.0 {
-        return f.color.clone();
+        return Some(f.color.clone());
     }
-    let demod: Vec<V3> = f
-        .color
-        .iter()
-        .zip(&f.albedo)
-        .map(|(c, a)| safe_div(*c, *a))
-        .collect();
-    let var: Vec<V3> = f
-        .variance
-        .iter()
-        .zip(&f.albedo)
-        .map(|(v, a)| safe_div(safe_div(*v, *a), *a))
-        .collect();
-    (0..w * h)
-        .into_par_iter()
-        .map(|i| {
-            if stop() {
-                return V3::ZERO;
-            }
-            #[allow(clippy::cast_possible_wrap)]
-            let (x, y) = ((i % w) as isize, (i / w) as isize);
-            let (np, ap, dp) = (f.normal[i], f.albedo[i], f.depth[i]);
-            let mut sum = V3::ZERO;
-            let mut wsum = 0.0f32;
-            for dy in -RADIUS..=RADIUS {
-                for dx in -RADIUS..=RADIUS {
-                    let (qx, qy) = (x + dx, y + dy);
-                    #[allow(clippy::cast_possible_wrap)]
-                    if qx < 0 || qy < 0 || qx >= w as isize || qy >= h as isize {
-                        continue;
-                    }
-                    #[allow(clippy::cast_sign_loss)]
-                    let j = qy as usize * w + qx as usize;
-                    let cq = demod[j];
-                    // Patch distance relative to the noise (non-local means): the expected
-                    // noise is subtracted, so two equal but noisy patches are near zero apart.
-                    let mut dc = 0.0f32;
-                    let mut taps = 0.0f32;
-                    for py in -PATCH..=PATCH {
-                        for px in -PATCH..=PATCH {
-                            let (ax, ay) = (x + px, y + py);
-                            let (bx, by) = (qx + px, qy + py);
-                            #[allow(clippy::cast_possible_wrap)]
-                            let inside = |u: isize, v: isize| {
-                                u >= 0 && v >= 0 && u < w as isize && v < h as isize
-                            };
-                            if !inside(ax, ay) || !inside(bx, by) {
-                                continue;
-                            }
-                            #[allow(clippy::cast_sign_loss)]
-                            let (a, b) =
-                                (ay as usize * w + ax as usize, by as usize * w + bx as usize);
-                            let d = demod[a] - demod[b];
-                            let (va, vb) = (var[a], var[b]);
-                            let chan = |d: f32, p: f32, q: f32| {
-                                (d * d - (p + p.min(q))) / (1.0e-4 + K_COLOR * K_COLOR * (p + q))
-                            };
-                            dc += (chan(d.x, va.x, vb.x)
-                                + chan(d.y, va.y, vb.y)
-                                + chan(d.z, va.z, vb.z))
-                                / 3.0;
-                            taps += 1.0;
-                        }
-                    }
-                    let dc = dc / taps.max(1.0);
-                    let dn =
-                        (np - f.normal[j]).dot(np - f.normal[j]) / (SIGMA_NORMAL * SIGMA_NORMAL);
-                    let da =
-                        (ap - f.albedo[j]).dot(ap - f.albedo[j]) / (SIGMA_ALBEDO * SIGMA_ALBEDO);
-                    let dd = if dp > 0.0 {
-                        let r = (dp - f.depth[j]) / (SIGMA_DEPTH * dp);
-                        r * r
-                    } else {
-                        if f.depth[j] > 0.0 { 1.0e6 } else { 0.0 }
-                    };
-                    let wgt = (-(dc.max(0.0) + dn + da + dd) * 0.5).exp();
-                    sum += cq * wgt;
-                    wsum += wgt;
+    let demod = each(w * h, stop, |i| safe_div(f.color[i], f.albedo[i]))?;
+    let var = each(w * h, stop, |i| {
+        safe_div(safe_div(f.variance[i], f.albedo[i]), f.albedo[i])
+    })?;
+    each(w * h, stop, |i| {
+        #[allow(clippy::cast_possible_wrap)]
+        let (x, y) = ((i % w) as isize, (i / w) as isize);
+        let (np, ap, dp) = (f.normal[i], f.albedo[i], f.depth[i]);
+        let mut sum = V3::ZERO;
+        let mut wsum = 0.0f32;
+        for dy in -RADIUS..=RADIUS {
+            for dx in -RADIUS..=RADIUS {
+                let (qx, qy) = (x + dx, y + dy);
+                #[allow(clippy::cast_possible_wrap)]
+                if qx < 0 || qy < 0 || qx >= w as isize || qy >= h as isize {
+                    continue;
                 }
+                #[allow(clippy::cast_sign_loss)]
+                let j = qy as usize * w + qx as usize;
+                let cq = demod[j];
+                // Patch distance relative to the noise (non-local means): the expected
+                // noise is subtracted, so two equal but noisy patches are near zero apart.
+                let mut dc = 0.0f32;
+                let mut taps = 0.0f32;
+                for py in -PATCH..=PATCH {
+                    for px in -PATCH..=PATCH {
+                        let (ax, ay) = (x + px, y + py);
+                        let (bx, by) = (qx + px, qy + py);
+                        #[allow(clippy::cast_possible_wrap)]
+                        let inside = |u: isize, v: isize| {
+                            u >= 0 && v >= 0 && u < w as isize && v < h as isize
+                        };
+                        if !inside(ax, ay) || !inside(bx, by) {
+                            continue;
+                        }
+                        #[allow(clippy::cast_sign_loss)]
+                        let (a, b) = (ay as usize * w + ax as usize, by as usize * w + bx as usize);
+                        let d = demod[a] - demod[b];
+                        let (va, vb) = (var[a], var[b]);
+                        let chan = |d: f32, p: f32, q: f32| {
+                            (d * d - (p + p.min(q))) / (1.0e-4 + K_COLOR * K_COLOR * (p + q))
+                        };
+                        dc +=
+                            (chan(d.x, va.x, vb.x) + chan(d.y, va.y, vb.y) + chan(d.z, va.z, vb.z))
+                                / 3.0;
+                        taps += 1.0;
+                    }
+                }
+                let dc = dc / taps.max(1.0);
+                let dn = (np - f.normal[j]).dot(np - f.normal[j]) / (SIGMA_NORMAL * SIGMA_NORMAL);
+                let da = (ap - f.albedo[j]).dot(ap - f.albedo[j]) / (SIGMA_ALBEDO * SIGMA_ALBEDO);
+                let dd = if dp > 0.0 {
+                    let r = (dp - f.depth[j]) / (SIGMA_DEPTH * dp);
+                    r * r
+                } else {
+                    if f.depth[j] > 0.0 { 1.0e6 } else { 0.0 }
+                };
+                let wgt = (-(dc.max(0.0) + dn + da + dd) * 0.5).exp();
+                sum += cq * wgt;
+                wsum += wgt;
             }
-            let filtered = safe_mul(sum / wsum.max(1.0e-12), ap);
-            f.color[i].lerp(filtered, strength.clamp(0.0, 1.0))
-        })
-        .collect()
+        }
+        let filtered = safe_mul(sum / wsum.max(1.0e-12), ap);
+        f.color[i].lerp(filtered, strength.clamp(0.0, 1.0))
+    })
 }
 
 #[cfg(test)]
