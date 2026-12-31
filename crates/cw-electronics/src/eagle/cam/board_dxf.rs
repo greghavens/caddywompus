@@ -1109,8 +1109,10 @@ pub(crate) fn signal_copper(
                 .collect();
             let width = poly.attr("width").and_then(u).unwrap_or(0);
             let mut ring = pour_contour(&vs);
-            // An outline that crosses itself is not poured.
-            if self_crossing(&ring) {
+            // An outline that crosses itself is not poured inside a board outline; on a board
+            // without one its closed contour is.
+            let (outs, _) = dimension_loops(doc);
+            if !outs.is_empty() && self_crossing(&ring) {
                 continue;
             }
             if !crate::clipper::orientation(&ring) {
@@ -1122,7 +1124,6 @@ pub(crate) fn signal_copper(
             // then it is kept inside the board outline.
             let d = f64::from(width) / 2.0;
             let mut area = closing(&ring, d);
-            let (outs, _) = dimension_loops(doc);
             if !outs.is_empty() {
                 let mut c = Clipper::new(0);
                 c.add_paths(&area, PolyType::Subject, true).unwrap();
@@ -2069,7 +2070,11 @@ pub(crate) fn dimension_shape(doc: &XmlDocument) -> (Loops, Loops, Loops) {
                     .and_then(|c| c.parse::<f64>().ok())
                     .map(|c| (c * 1e6).round() as i64)
                     .unwrap_or(0);
-                wires.push(((g("x1"), g("y1")), (g("x2"), g("y2")), cu));
+                let ends = ((g("x1"), g("y1")), (g("x2"), g("y2")));
+                // A wire without length joins nothing.
+                if ends.0 != ends.1 {
+                    wires.push((ends.0, ends.1, cu));
+                }
             }
             "circle" => {
                 let c = outline::circle(
@@ -2095,7 +2100,16 @@ pub(crate) fn dimension_shape(doc: &XmlDocument) -> (Loops, Loops, Loops) {
         }
     }
     circles.extend(splines);
-    (graph_loops(&wires), circles, outline_candidates(&wires))
+    // A loop flat on a line encloses no board.
+    let enclosing = |mut loops: Loops| {
+        loops.retain(|l| area2(l) != 0);
+        loops
+    };
+    (
+        enclosing(graph_loops(&wires)),
+        circles,
+        enclosing(outline_candidates(&wires)),
+    )
 }
 
 /// The loop a spline whose ends meet makes in the board shape: its samples taken as
