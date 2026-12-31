@@ -222,3 +222,7 @@ pub(crate) const LOAD_NEXT_FIRST: Ptr = 0x12d780;
 /// (+0x808), the held record's place in the chain (+0x80c), the saved-stream file's next
 /// free record (+0x810) and its unit (+0x814).
 pub(crate) const PART_NAMES: Ptr = 0xa0f040;
+/// The sweep under way: the corner direction turned by the sweep angle (x at +0, y at +8,
+/// `f32`, two for an arc), the swept step's offsets turned (x at +16, y at +28, `f32`,
+/// three for an arc) and the kind of step swept (+40, `i32`: 2 a line, 3 an arc).
+pub(crate) const SWEEP: Ptr = 0xd6bbe0;
