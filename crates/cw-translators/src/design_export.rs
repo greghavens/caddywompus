@@ -645,16 +645,21 @@ fn write_sketch_dxf(
     };
     let o = sketch_dxf_options(request.design, options)?;
     let sketch: EntryKey = *sketch;
-    let shapes = request.design.sketch_shapes(sketch)?;
-    let dxf = DxfSketch {
-        points: Vec::new(),
-        curves: shapes
-            .curves
-            .iter()
-            .filter_map(sketch_curve)
-            .map(DxfSketchCurve::new)
-            .collect(),
-        text: Vec::new(),
+    let dxf = match request.design.exported_sketch(sketch) {
+        Ok(sketch) => crate::formats::sketch_save_dxf::dxf_sketch(sketch),
+        // A sketch without a plane has its drawn shapes only.
+        Err(_) => DxfSketch {
+            points: Vec::new(),
+            curves: request
+                .design
+                .sketch_shapes(sketch)?
+                .curves
+                .iter()
+                .filter_map(sketch_curve)
+                .map(DxfSketchCurve::new)
+                .collect(),
+            text: Vec::new(),
+        },
     };
     let ok = crate::formats::sketch_dxf::export_sketch_dxf(path, &[dxf], &o)
         .map_err(|e| DesignError::bad_call(format!("the DXF sketch export failed: {e}")))?;
