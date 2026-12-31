@@ -140,7 +140,7 @@ fn remember_edits(before: &BTreeMap<String, f64>, study: &mut StudyRecord) {
             Some(old) => study.props.insert(name.clone(), *old),
             None => study.props.remove(&name),
         };
-        write_double(&mut study.props, false, "MAGNestStudy", &name, value);
+        write_double(&mut study.props, false, "NestStudy", &name, value);
     }
 }
 
@@ -863,7 +863,7 @@ mod tests {
     #[test]
     fn a_property_the_dialog_changes_is_remembered() {
         use cw_cam::nesting::model::remembered_values;
-        remembered_values().insert("MAGNestStudy.dialogTestKept".into(), -1.);
+        remembered_values().insert("NestStudy.dialogTestKept".into(), -1.);
         let mut study = StudyRecord {
             label: "S".into(),
             props: BTreeMap::from([
@@ -887,10 +887,10 @@ mod tests {
         assert_eq!(study.props["dialogTestAdded"], 2.);
         assert_eq!(study.props["dialogTestKept"], 5.);
         let remembered = remembered_values();
-        assert_eq!(remembered["MAGNestStudy.dialogTestChanged"], 123.);
-        assert_eq!(remembered["MAGNestStudy.dialogTestAdded"], 2.);
+        assert_eq!(remembered["NestStudy.dialogTestChanged"], 123.);
+        assert_eq!(remembered["NestStudy.dialogTestAdded"], 2.);
         // an unchanged value is not written
-        assert_eq!(remembered["MAGNestStudy.dialogTestKept"], -1.);
+        assert_eq!(remembered["NestStudy.dialogTestKept"], -1.);
     }
 
     #[test]
@@ -924,7 +924,7 @@ mod tests {
             });
         });
         out.textures_delta.clear();
-        assert_eq!(remembered_values()["MAGNestStudy.dialogShowTest"], 9.);
+        assert_eq!(remembered_values()["NestStudy.dialogShowTest"], 9.);
         assert_eq!(dialog.study.props["dialogShowTest"], 9.);
     }
 
