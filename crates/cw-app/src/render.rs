@@ -129,6 +129,54 @@ impl OpenDocument {
         Ok(result)
     }
 
+    /// The view of the viewport, for a camera `distance` from its target (the viewport's own
+    /// by default).
+    fn render_view(&self, distance: Option<f64>, viewport: (u32, u32)) -> RenderView {
+        let c = &self.camera;
+        let orthographic = c.camera_type == CameraType::Orthographic;
+        let perspective_angle = if orthographic {
+            let distance = distance.unwrap_or_else(|| c.distance());
+            2. * (c.raw_extents().1 / (2. * distance)).atan()
+        } else {
+            c.perspective_angle()
+        };
+        RenderView {
+            eye: c.eye,
+            target: c.target,
+            up: c.up_vector,
+            orthographic,
+            perspective_angle,
+            viewport,
+        }
+    }
+
+    /// The visible solids as the viewport shows them, ready to trace at `size`.
+    pub(crate) fn traced_scene(
+        &self,
+        viewport: (u32, u32),
+        size: (u32, u32),
+    ) -> ApiResult<cw_render::render::trace::scene::Scene> {
+        let bodies = self.render_bodies()?;
+        let scene = bodies
+            .iter()
+            .map(|(body, material)| SceneBody {
+                body,
+                material: material.clone(),
+                level: None,
+            })
+            .collect();
+        let lights = cw_render::render::job_scene::scene_lights(&self.render.lights)?;
+        cw_render::render::job_scene::build(
+            scene,
+            &self.render.scene,
+            &self.render_view(None, viewport),
+            size.0,
+            size.1,
+            lights,
+        )
+        .map_err(failure)
+    }
+
     /// Render the visible solids at the current viewport framing, using the
     /// request's camera pose when supplied. The queue can outlive this document.
     ///
@@ -141,25 +189,11 @@ impl OpenDocument {
         viewport: (u32, u32),
         now: Duration,
     ) -> ApiResult<RenderFuture> {
-        let c = &self.camera;
-        let orthographic = c.camera_type == CameraType::Orthographic;
-        let perspective_angle = if orthographic {
-            let distance = request
-                .camera
-                .as_ref()
-                .map_or_else(|| c.distance(), |p| p.eye.distance_to(p.target));
-            2. * (c.raw_extents().1 / (2. * distance)).atan()
-        } else {
-            c.perspective_angle()
-        };
-        let view = RenderView {
-            eye: c.eye,
-            target: c.target,
-            up: c.up_vector,
-            orthographic,
-            perspective_angle,
-            viewport,
-        };
+        let distance = request
+            .camera
+            .as_ref()
+            .map(|p| p.eye.distance_to(p.target));
+        let view = self.render_view(distance, viewport);
         let (bodies, materials): (Vec<_>, Vec<_>) = self.render_bodies()?.into_iter().unzip();
         let scene = bodies
             .iter()
