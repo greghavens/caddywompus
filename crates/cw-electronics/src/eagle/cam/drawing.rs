@@ -179,10 +179,7 @@ pub(super) fn render_at(
     out.group(0, "SECTION");
     out.group(2, "ENTITIES");
     // The board shape: one outline and the loops inside it, or nothing at all.
-    let (loops, circles, cycles) = dimension_shape(doc);
-    let offered: Vec<Vec<Pt>> = cycles.into_iter().chain(circles.iter().cloned()).collect();
-    let loops: Vec<Vec<Pt>> = loops.into_iter().chain(circles).collect();
-    if let Some((outline, mut holes)) = board_shape(&loops, &offered) {
+    if let Some((outline, mut holes)) = detected_shape(doc) {
         holes.extend(drilled_holes(doc));
         out.polyline("outline", outline.iter().copied());
         for p in &holes {
@@ -483,6 +480,14 @@ fn bounds(p: &[Pt]) -> (i64, i64, i64, i64) {
         .fold((i64::MAX, i64::MAX, i64::MIN, i64::MIN), |b, q| {
             (b.0.min(q.0), b.1.min(q.1), b.2.max(q.0), b.3.max(q.1))
         })
+}
+
+/// The outline and holes of a board, when it has a shape.
+pub(super) fn detected_shape(doc: &XmlDocument) -> Option<(Vec<Pt>, Vec<Vec<Pt>>)> {
+    let (loops, circles, cycles) = dimension_shape(doc);
+    let offered: Vec<Vec<Pt>> = cycles.into_iter().chain(circles.iter().cloned()).collect();
+    let loops: Vec<Vec<Pt>> = loops.into_iter().chain(circles).collect();
+    board_shape(&loops, &offered)
 }
 
 /// The board shape from the dimension loops, as the CAM processor detects it.
@@ -815,6 +820,48 @@ mod tests {
         assert_eq!(copper(60), 0);
         // This board's far side reads as x = 0, so it has no outline.
         assert_eq!(copper(2040), 1);
+    }
+
+    /// The bounds of the copper of a pour, given by its vertices, on a board of the squares
+    /// given by their corners and sides (mm).
+    fn poured(squares: &[(i32, i32, i32)], vertices: &str) -> Vec<[i64; 4]> {
+        let wires: String = squares
+            .iter()
+            .flat_map(|&(x, y, s)| {
+                let p = [(x, y), (x + s, y), (x + s, y + s), (x, y + s)];
+                (0..4).map(move |k| {
+                    let ((a, b), (c, d)) = (p[k], p[(k + 1) % 4]);
+                    format!(r#"<wire x1="{a}" y1="{b}" x2="{c}" y2="{d}" width="0" layer="20"/>"#)
+                })
+            })
+            .collect();
+        let f = crate::eagle::EagleFile::parse(&format!(
+            "<eagle version=\"9.7.0\"><drawing><board><plain>{wires}</plain><libraries/><elements/><signals><signal name=\"G\"><polygon width=\"0.3\" layer=\"1\" pour=\"hatch\" spacing=\"1.27\" orphans=\"yes\">{vertices}</polygon></signal></signals></board></drawing></eagle>"
+        ))
+        .unwrap();
+        per_signal_copper(&f.doc, 1, &mut Vec::new())
+            .iter()
+            .flat_map(|(_, c)| c)
+            .map(|c| {
+                let p: Vec<Pt> = c.iter().map(|q| (q.x, q.y)).collect();
+                let b = bounds(&p);
+                [b.0, b.1, b.2, b.3].map(|v| (v + 160_000).div_euclid(320_000))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn pours_follow_the_detected_board_and_not_its_loops() {
+        let crossed = r#"<vertex x="50" y="40" curve="90"/><vertex x="10" y="40"/><vertex x="10" y="42"/><vertex x="50" y="42"/>"#;
+        let square = r#"<vertex x="40" y="40"/><vertex x="50" y="40"/><vertex x="50" y="50"/><vertex x="40" y="50"/>"#;
+        // Two boards side by side are none.
+        let two = [(0, 0, 10), (20, 0, 10)];
+        assert_eq!(poured(&two, crossed).len(), 1);
+        assert_eq!(poured(&two, square), [[40, 40, 50, 50]]);
+        // A pour is cut off at the board (and stays clear of its edge), but one with nothing
+        // on it is kept.
+        assert_eq!(poured(&[(0, 0, 45)], square), [[40, 40, 44, 44]]);
+        assert_eq!(poured(&[(0, 0, 20)], square), [[40, 40, 50, 50]]);
     }
 
     #[test]
