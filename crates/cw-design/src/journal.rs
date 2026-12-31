@@ -364,6 +364,15 @@ pub enum Op {
     },
     /// Delete entries (and their features and owned parameters).
     DeleteEntries(Vec<u64>),
+    /// Tell a feature the places its bodies have after entries before it were deleted.
+    SetBodySlots {
+        /// The feature entry.
+        entry: u64,
+        /// The component-local place of each body it was given.
+        places: Vec<usize>,
+    },
+    /// Delete bodies of a direct design by the feature that made each and its ordinal.
+    DeleteDirectBodies(Vec<(u64, u32)>),
     /// Suppress or unsuppress entries.
     SetSuppressed(Vec<u64>, bool),
     /// Rename an entry (and its entity).
