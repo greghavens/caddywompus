@@ -609,4 +609,121 @@ impl Engine {
         self.set_i(point_count(bv), points);
         self.release(mark);
     }
+
+    /// Saves store `*b` as saved store `*save`, the counterpart of [`Self::load_store`]:
+    /// its header, every shape page and every point of its window, streamed through the
+    /// save buffer one record after another.
+    pub(crate) fn save_store(&mut self, save: Ptr, b: Ptr, window: Ptr, page: ShapePage) {
+        let mark = self.mark();
+        let sv = self.i(save);
+        if self.i(SAVED_STORES + 4) < sv {
+            self.set_i(SAVED_STORES + 4, sv);
+        }
+        let rec = self.int(sv + self.i(SAVED_STORES) - 1);
+        let len = self.int(RECORD);
+        let zero = self.int(0);
+        let one = self.int(1);
+        let bv = self.i(b);
+        let shapes = self.i(shape_count(bv));
+        let v = self.i(point_count(bv));
+        self.set_i(SAVE_BUFFER + 4, v);
+        let v = self.i(group_count(bv));
+        self.set_i(SAVE_BUFFER + 8, v);
+        let v = self.i(REGION_HEAD + 0x32c + 4 * bv as Ptr);
+        self.set_i(SAVE_BUFFER + 12, v);
+        self.set_i(SAVE_BUFFER, shapes);
+        for g in 1..=8i32 {
+            let v = self.i(group_first(bv, g));
+            self.set_i(SAVE_BUFFER + 0x10 + 4 * (g as Ptr - 1), v);
+            let v = self.i(group_last(bv, g));
+            self.set_i(SAVE_BUFFER + 0x30 + 4 * (g as Ptr - 1), v);
+        }
+        for g in 1..=8 {
+            for k in 0..4 {
+                let v = self.i(group_box(bv, g) + 4 * k);
+                self.set_i(SAVE_BUFFER + 0x50 + 16 * (g as Ptr - 1) + 4 * k, v);
+            }
+        }
+        let pos = self.int(0xd0);
+        let at = self.int(1);
+        let slot = self.alloc(4);
+        let n = self.alloc(4);
+        let step = SAVED_STORES + 0x1c;
+        let write = |e: &mut Self, src: Ptr| {
+            e.pack(SAVE_BUFFER, len, pos, rec, UNIT_ITEMS, src, n, step, one);
+        };
+        let q = (shapes - 1) / SHAPES_PER_PAGE;
+        let pages = q + 1;
+        if 0 < pages {
+            let mut c = 1;
+            loop {
+                self.shape_slot(at, slot, b);
+                let v = self.i(at) + SHAPES_PER_PAGE;
+                self.set_i(at, v);
+                if c < pages {
+                    self.set_i(n, 0x1000);
+                    write(self, window + SHAPE_PAGE);
+                } else {
+                    let all = self.i(shape_count(self.i(b)));
+                    let mut cnt = all % SHAPES_PER_PAGE;
+                    if 0 < all && cnt < 1 {
+                        cnt = SHAPES_PER_PAGE;
+                    }
+                    self.set_i(n, cnt << 4);
+                    write(self, page.bx);
+                    let v = self.i(n);
+                    self.set_i(n, v / 4);
+                    for src in [page.a, page.b, page.c, page.d, page.e, page.f] {
+                        write(self, src);
+                    }
+                    let v = self.i(n);
+                    self.set_i(n, v / 2);
+                    write(self, page.kind);
+                    let v = self.i(n);
+                    self.set_i(n, v + 2);
+                    write(self, page.first);
+                }
+                if q < c {
+                    break;
+                }
+                c += 1;
+            }
+        }
+        self.set_i(at, 1);
+        let points = self.i(point_count(self.i(b)));
+        let q = (points - 1) / WINDOW;
+        let pages = q + 1;
+        if 0 < pages {
+            let mut c = 1;
+            loop {
+                self.point_slot(at, slot, b);
+                let v = self.i(at) + WINDOW;
+                self.set_i(at, v);
+                if c < pages {
+                    self.set_i(n, 0xa000);
+                    write(self, window);
+                } else {
+                    let all = self.i(point_count(self.i(b)));
+                    let mut cnt = all % WINDOW;
+                    if 0 < all && cnt < 1 {
+                        cnt = WINDOW;
+                    }
+                    self.set_i(n, cnt << 2);
+                    write(self, window);
+                    write(self, window + 0x4000);
+                    let v = self.i(n);
+                    self.set_i(n, v / 2);
+                    write(self, window + 0x8000);
+                }
+                if q < c {
+                    break;
+                }
+                c += 1;
+            }
+        }
+        if 0 < self.i(pos) {
+            self.write_record(UNIT_ITEMS, rec, SAVE_BUFFER, len, zero);
+        }
+        self.release(mark);
+    }
 }
