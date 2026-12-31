@@ -1,5 +1,10 @@
 //! Plastic part features in the design workspace.
-use crate::{documents::DocId, shell::Shell};
+use crate::{
+    documents::DocId,
+    edit_feature::{Inputs, body_pick, curve_pick, entry_of, point_pick, profile_pick},
+    selection::Selection,
+    shell::Shell,
+};
 use cw_design::{
     Design, EntryKey, HoleEntry,
     plastic_rules::{PlasticRule, PlasticRuleLibraryStore, PlasticRules},
@@ -80,6 +85,93 @@ impl Side {
             turn: "0 deg".into(),
             sweep: "360 deg".into(),
         }
+    }
+    /// The side a boss feature has, from its parameters (`Boss1…` or `Boss2…`).
+    fn of(inputs: &mut Inputs, index: usize) -> Self {
+        const ROLES: [[&str; 17]; 2] = [
+            [
+                "Boss1Diameter",
+                "Boss1Clearance",
+                "Boss1HoleDiameter",
+                "Boss1Depth",
+                "Boss1Wall",
+                "Boss1SeatDiameter",
+                "Boss1SeatDepth",
+                "Boss1SeatAngle",
+                "Boss1RibCount",
+                "Boss1RibLength",
+                "Boss1RibThickness",
+                "Boss1RibOffset",
+                "Boss1RibRotation",
+                "Boss1RibAngle",
+                "Boss1DraftAngle",
+                "Boss1HoleDraftAngle",
+                "Boss1SeatDraftAngle",
+            ],
+            [
+                "Boss2Diameter",
+                "Boss2Clearance",
+                "Boss2HoleDiameter",
+                "Boss2Depth",
+                "Boss2Wall",
+                "Boss2SeatDiameter",
+                "Boss2SeatDepth",
+                "Boss2SeatAngle",
+                "Boss2RibCount",
+                "Boss2RibLength",
+                "Boss2RibThickness",
+                "Boss2RibOffset",
+                "Boss2RibRotation",
+                "Boss2RibAngle",
+                "Boss2DraftAngle",
+                "Boss2HoleDraftAngle",
+                "Boss2SeatDraftAngle",
+            ],
+        ];
+        let roles = &ROLES[index];
+        let mut side = Self::new(inputs.has(roles[0]));
+        side.drill = inputs.has(roles[2]);
+        side.stop = if inputs.has(roles[4]) {
+            Stop::Wall
+        } else if inputs.has(roles[3]) {
+            Stop::Depth
+        } else {
+            Stop::Through
+        };
+        side.seat = if inputs.has(roles[7]) {
+            Seat::Cone
+        } else if inputs.has(roles[6]) {
+            Seat::Flat
+        } else {
+            Seat::Plain
+        };
+        side.reinforce = inputs.has(roles[8]);
+        let mut wall = String::new();
+        for (role, field) in roles.iter().zip([
+            &mut side.diameter,
+            &mut side.clearance,
+            &mut side.bore,
+            &mut side.depth,
+            &mut wall,
+            &mut side.major,
+            &mut side.shoulder,
+            &mut side.angle,
+            &mut side.count,
+            &mut side.length,
+            &mut side.width,
+            &mut side.recess,
+            &mut side.turn,
+            &mut side.sweep,
+            &mut side.draft.shank,
+            &mut side.draft.pilot,
+            &mut side.draft.seat,
+        ]) {
+            inputs.fill(field, role);
+        }
+        if side.stop == Stop::Wall {
+            side.depth = wall;
+        }
+        side
     }
     fn form(&mut self, ui: &mut egui::Ui, receiver: bool) {
         field(ui, "Diameter", &mut self.diameter);
@@ -848,9 +940,139 @@ impl PlasticDialog {
         matches!(self.form, Form::Boss(_) | Form::Snap { .. })
     }
 }
+/// Whether an id is one of the plastic part commands.
+pub(crate) fn is_command(id: &str) -> bool {
+    matches!(id, MANAGE | ASSIGN | BOSS | REST | LIP | SNAP)
+}
 impl Shell {
+    /// Applies a plastic dialog to the selection; the selection clears when it succeeds.
+    /// While a feature is being edited the dialog changes that feature.
+    pub(crate) fn apply_plastic_dialog(
+        &mut self,
+        dialog: &mut PlasticDialog,
+    ) -> Result<(), String> {
+        let picks = Picks::capture(self);
+        let unit = crate::grid_dialogs::active_unit(self).unit().to_string();
+        let keep = self.kept_roles();
+        let doc = self.app.documents.active_mut().ok_or("Open a design")?;
+        doc.design_mut()
+            .redefine_feature(&keep, |d| dialog.form.apply(d, &picks, &unit))?;
+        doc.selection.clear();
+        Ok(())
+    }
+
+    /// Opens the plastic dialog with the inputs of a plastic feature: the entities it was
+    /// made from, or `None` for geometry that is not a plastic feature's.
+    pub(crate) fn refill_plastic(
+        &mut self,
+        geometry: &cw_design::geometry::FeatureGeometry,
+        inputs: &mut Inputs,
+    ) -> Result<Option<Vec<Selection>>, String> {
+        use cw_design::geometry::FeatureGeometry as G;
+        let doc = self.app.documents.active().ok_or("Open a design")?;
+        let document = doc.id();
+        let sketch = |index| entry_of(doc.design(), index);
+        let mut text = |role: &'static str| inputs.text(role).unwrap_or_default();
+        let (form, picks) = match geometry {
+            G::Boss {
+                sketch: k,
+                points,
+                reverse,
+            } => {
+                let k = sketch(*k)?;
+                let offset = text("BossOffset");
+                let sides = [Side::of(inputs, 0), Side::of(inputs, 1)];
+                (
+                    Form::Boss(Box::new(BossDialog {
+                        offset,
+                        flip: *reverse,
+                        sides,
+                        tab: 0,
+                    })),
+                    points.iter().map(|p| point_pick(k, *p)).collect::<Vec<_>>(),
+                )
+            }
+            G::Rest {
+                body,
+                sketch: k,
+                profile,
+            } => (
+                Form::Rest(
+                    [
+                        "RestHeight",
+                        "PlatformThickness",
+                        "WallThickness",
+                        "PlatformDraft",
+                        "ClearanceDraft",
+                        "RestOffset",
+                    ]
+                    .map(&mut text),
+                ),
+                vec![
+                    body_pick(inputs.body(*body)?),
+                    profile_pick(sketch(*k)?, *profile),
+                ],
+            ),
+            G::Lip {
+                body,
+                path,
+                groove,
+                reverse,
+            } => {
+                let mut values = [
+                    "LipHeight",
+                    "LipWidth",
+                    "Shoulder",
+                    "LipInsideAngle",
+                    "LipOutsideAngle",
+                    "GrooveClearance",
+                ]
+                .map(&mut text);
+                if values[5].is_empty() {
+                    values[5] = "0.1 mm".into();
+                }
+                let mut picks = vec![body_pick(inputs.body(*body)?)];
+                for (k, i) in path {
+                    picks.push(curve_pick(sketch(*k)?, *i));
+                }
+                (
+                    Form::Lip {
+                        values,
+                        groove: *groove,
+                        flip: *reverse,
+                    },
+                    picks,
+                )
+            }
+            G::SnapFit {
+                body,
+                sketch: k,
+                points,
+                style,
+                reverse,
+            } => {
+                let values = style.roles().iter().map(|r| text(r)).collect();
+                // The roles of the other styles go when the style changes.
+                let mut picks = vec![body_pick(inputs.body(*body)?)];
+                let k = sketch(*k)?;
+                picks.extend(points.iter().map(|p| point_pick(k, *p)));
+                (
+                    Form::Snap {
+                        style: *style,
+                        flip: *reverse,
+                        values,
+                    },
+                    picks,
+                )
+            }
+            _ => return Ok(None),
+        };
+        self.plastic_dialog = Some(PlasticDialog { document, form });
+        Ok(Some(picks))
+    }
+
     pub(crate) fn run_plastic_command(&mut self, id: &str) -> bool {
-        if !matches!(id, MANAGE | ASSIGN | BOSS | REST | LIP | SNAP) {
+        if !is_command(id) {
             return false;
         }
         let Some(doc) = self.app.documents.active() else {
@@ -924,9 +1146,10 @@ impl Shell {
         let picks = Picks::capture(self);
         let command = dialog.form.command();
         let title = crate::labels::label(command);
+        let heading = self.dialog_heading(&title);
         let mut cancel = false;
         let mut accept = false;
-        egui::Window::new(egui::RichText::new(title.to_uppercase()).size(11.))
+        egui::Window::new(egui::RichText::new(heading).size(11.))
             .id(egui::Id::unique(command))
             .collapsible(false)
             .resizable(false)
@@ -947,15 +1170,9 @@ impl Shell {
             return;
         }
         if accept {
-            let unit = crate::grid_dialogs::active_unit(self).unit().to_string();
-            if let Some(doc) = self.app.documents.active_mut() {
-                match dialog.form.apply(doc.design_mut(), &picks, &unit) {
-                    Ok(()) => {
-                        doc.selection.clear();
-                        return;
-                    }
-                    Err(e) => self.status = format!("{title}: {e}"),
-                }
+            match self.apply_plastic_dialog(&mut dialog) {
+                Ok(()) => return,
+                Err(e) => self.status = format!("{title}: {e}"),
             }
         }
         self.plastic_dialog = Some(dialog);
