@@ -40,6 +40,8 @@ use crate::shell::Shell;
 pub const INSERT: &str = "FusionImportFromLocalDiskCommand";
 /// Save As Mesh, on a component or a body.
 pub const SAVE_MESH: &str = "FusionSaveAsSTLCommand";
+/// 3D Print: the mesh goes to a print application, a file or the Manufacture workspace.
+pub const PRINT: &str = "ThreeDprintCmdDef";
 /// Save as DXF, on a sketch.
 pub const SAVE_DXF: &str = "SketchExportToDXFCommand";
 
@@ -49,9 +51,10 @@ pub const CAPTURE_HISTORY: &str = "ConvertToPMDesignCommand";
 pub const DROP_HISTORY: &str = "ConvertToDMDesignCommand";
 
 /// The commands of this module and the version list.
-pub const IDS: [&str; 7] = [
+pub const IDS: [&str; 8] = [
     INSERT,
     SAVE_MESH,
+    PRINT,
     SAVE_DXF,
     CAPTURE_HISTORY,
     DROP_HISTORY,
@@ -482,6 +485,24 @@ const REFINEMENTS: [(MeshRefinement, &str); 4] = [
     (MeshRefinement::Custom, "Custom"),
 ];
 
+/// What the mesh dialog prepares a mesh for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Preparation {
+    /// Additive setups in the Manufacture workspace.
+    Manufacture,
+    /// A file.
+    #[default]
+    Export,
+    /// A print application, which gets the file.
+    Print,
+}
+
+const PREPARATIONS: [(Preparation, &str); 3] = [
+    (Preparation::Manufacture, "Manufacturing"),
+    (Preparation::Export, "Export"),
+    (Preparation::Print, "Print Utility"),
+];
+
 /// The settings of the Save As Mesh dialog.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MeshSettings {
@@ -489,8 +510,10 @@ pub struct MeshSettings {
     pub format: MeshType,
     /// The unit one step of the file's numbers stands for.
     pub unit: DistanceUnits,
-    /// Every body in a file of its own.
+    /// Every body in a file of its own (not for a print application).
     pub file_per_body: bool,
+    /// What the mesh is for.
+    pub preparation: Preparation,
     /// The preset the tolerances come from.
     pub refinement: MeshRefinement,
     /// Surface deviation (cm).
@@ -515,6 +538,7 @@ impl MeshSettings {
                 .find(|(u, _)| *u == unit)
                 .map_or(DistanceUnits::Millimeter, |(u, _)| *u),
             file_per_body: false,
+            preparation: Preparation::Export,
             refinement: MeshRefinement::Medium,
             surface: 0.,
             normal: 15.,
@@ -540,9 +564,20 @@ impl MeshSettings {
         self.aspect = PRESET_ASPECT_RATIO;
     }
 
+    /// Prepares for a print application: binary STL in millimetres, which every one takes.
+    fn prepare(&mut self, preparation: Preparation) {
+        self.preparation = preparation;
+        if preparation == Preparation::Print {
+            self.format = MeshType::StlBinary;
+            self.unit = DistanceUnits::Millimeter;
+        }
+    }
+
     fn save_options(&self) -> (MeshFormat, MeshExportOptions) {
+        let printing = self.preparation == Preparation::Print;
         let mesh = MeshSaveOptions {
-            want_one_file_per_instance: self.file_per_body,
+            want_one_file_per_instance: self.file_per_body && !printing,
+            print_3d_op: i32::from(printing),
             want_asm_tessellation: true,
             want_user_unit: true,
             user_unit: user_unit_code(self.unit).unwrap_or(0),
@@ -604,6 +639,36 @@ pub fn save_mesh(
         &Preferences::default(),
     )
     .map_err(|e| failure(&e))
+}
+
+/// Writes a mesh to a new folder for temporary files and starts `application` on it.
+/// Returns the file.
+///
+/// # Errors
+/// As [`save_mesh`]; code 3 when the application cannot be started.
+fn print_mesh(
+    design: &Design,
+    geometry: ExportGeometry,
+    settings: &MeshSettings,
+    name: &str,
+    application: &Path,
+) -> AppResult<PathBuf> {
+    let io = |e: std::io::Error| AppError::bad_call(format!("the mesh cannot be sent: {e}"));
+    // The application reads the file in its own time, so the folder stays.
+    let folder = tempfile::Builder::new()
+        .prefix("print-")
+        .tempdir()
+        .map_err(io)?
+        .keep();
+    let path = folder.join(format!("{name}.{}", settings.format.extension()));
+    save_mesh(design, geometry, settings, &path)?;
+    let mut started = std::process::Command::new(application)
+        .arg(&path)
+        .stdin(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| AppError::bad_call(format!("{} cannot start: {e}", application.display())))?;
+    std::thread::spawn(move || started.wait());
+    Ok(path)
 }
 
 /// The settings of the Save as DXF dialog.
@@ -698,6 +763,8 @@ pub(crate) struct MeshForm {
     bodies: usize,
     sizes: (f64, f64),
     settings: MeshSettings,
+    /// The print application.
+    application: String,
 }
 
 /// The Save as DXF dialog.
@@ -721,6 +788,7 @@ pub(crate) struct Exchange {
     folder: Option<PathBuf>,
     export_type: Option<ExportType>,
     mesh_type: MeshType,
+    application: String,
 }
 
 /// A name a file can have.
@@ -790,7 +858,8 @@ impl Shell {
     pub(crate) fn run_exchange(&mut self, id: &str, argument: &str) -> bool {
         match id {
             INSERT => self.insert_local(argument),
-            SAVE_MESH => self.save_mesh_command(argument),
+            SAVE_MESH => self.save_mesh_command(argument, Preparation::Export),
+            PRINT => self.save_mesh_command(argument, Preparation::Print),
             SAVE_DXF => self.save_dxf_command(argument),
             CAPTURE_HISTORY => self.set_history(true),
             DROP_HISTORY => {
@@ -957,7 +1026,10 @@ impl Shell {
         Some(picked.unwrap_or_else(whole))
     }
 
-    fn save_mesh_command(&mut self, argument: &str) {
+    fn save_mesh_command(&mut self, argument: &str, preparation: Preparation) {
+        if self.in_drawing() || self.in_electronics() {
+            return;
+        }
         let Some((target, name)) = self.mesh_target() else {
             return;
         };
@@ -973,6 +1045,7 @@ impl Shell {
         let sizes = requests::body_size_range(&local).unwrap_or((1., 1.));
         let mut settings = MeshSettings::new(unit, sizes);
         settings.format = self.exchange.mesh_type;
+        settings.prepare(preparation);
         let form = MeshForm {
             document,
             target,
@@ -980,6 +1053,7 @@ impl Shell {
             bodies: local.body_occurrences(true).len(),
             sizes,
             settings,
+            application: self.exchange.application.clone(),
         };
         if argument.is_empty() {
             self.exchange.mesh = Some(form);
@@ -987,6 +1061,7 @@ impl Shell {
         }
         let path = PathBuf::from(argument);
         let mut form = form;
+        form.settings.preparation = Preparation::Export;
         form.settings.format = match extension(&path).as_str() {
             "stl" => MeshType::StlBinary,
             "obj" => MeshType::Obj,
@@ -1005,6 +1080,24 @@ impl Shell {
                 [one] => format!("Exported {}", one.display()),
                 many => format!("Exported {} files", many.len()),
             };
+        }
+    }
+
+    /// Sends the mesh to the print application the dialog names.
+    fn send_mesh(&mut self, form: &MeshForm) {
+        let Some(doc) = self.app.documents.get(form.document) else {
+            return;
+        };
+        let application = Path::new(&form.application);
+        let sent = print_mesh(
+            doc.design(),
+            form.target.clone(),
+            &form.settings,
+            &form.name,
+            application,
+        );
+        if self.report_result("3D Print", sent).is_some() {
+            self.status = format!("Sent {} to {}", form.name, stem(application));
         }
     }
 
@@ -1159,14 +1252,36 @@ impl Shell {
         let unit = form.settings.unit;
         let per = cw_translators::design_export::centimeters_per(unit);
         let s = form.settings;
-        let valid = s.surface >= 0. && s.normal > 0. && s.edge > 0. && s.aspect > 0.;
+        let printing = s.preparation == Preparation::Print;
+        let valid = (s.surface >= 0. && s.normal > 0. && s.edge > 0. && s.aspect > 0.)
+            && (!printing || !form.application.is_empty());
         let bodies = form.bodies;
-        let answer = window(ctx, canvas, SAVE_MESH, "SAVE AS MESH", valid, "OK", |ui| {
+        let mut browse = false;
+        let title = if printing { "3D PRINT" } else { "SAVE AS MESH" };
+        let answer = window(ctx, canvas, SAVE_MESH, title, valid, "OK", |ui| {
             let s = &mut form.settings;
             egui::Grid::new("mesh-form")
                 .num_columns(2)
                 .spacing([12., 6.])
                 .show(ui, |ui| {
+                    ui.label("Preparation Type");
+                    let mut preparation = s.preparation;
+                    combo(ui, "mesh-for", true, &mut preparation, &PREPARATIONS);
+                    if preparation != s.preparation {
+                        s.prepare(preparation);
+                    }
+                    ui.end_row();
+                    if s.preparation == Preparation::Manufacture {
+                        return;
+                    }
+                    if s.preparation == Preparation::Print {
+                        ui.label("Application");
+                        ui.horizontal(|ui| {
+                            browse = ui.button("...").clicked();
+                            ui.text_edit_singleline(&mut form.application);
+                        });
+                        ui.end_row();
+                    }
                     ui.label("Object");
                     ui.label(&form.name);
                     ui.end_row();
@@ -1179,7 +1294,8 @@ impl Shell {
                     ui.end_row();
                     ui.label("Structure");
                     let files = [(false, "One File"), (true, "One Body Per File")];
-                    combo(ui, "mesh-files", bodies > 1, &mut s.file_per_body, &files);
+                    let several = bodies > 1 && s.preparation == Preparation::Export;
+                    combo(ui, "mesh-files", several, &mut s.file_per_body, &files);
                     ui.end_row();
                     ui.label("Refinement");
                     let mut refinement = s.refinement;
@@ -1235,9 +1351,20 @@ impl Shell {
                     }
                 });
         });
+        if browse && let Some(file) = rfd::FileDialog::new().set_title("3D Print").pick_file() {
+            form.application = file.to_string_lossy().into_owned();
+        }
         match answer {
             None => self.exchange.mesh = Some(form),
             Some(false) => {}
+            Some(true) if form.settings.preparation == Preparation::Manufacture => {
+                let r = self.app.activate_workspace("CAMEnvironment");
+                self.report_result("3D Print", r);
+            }
+            Some(true) if printing => {
+                self.exchange.application.clone_from(&form.application);
+                self.send_mesh(&form);
+            }
             Some(true) => {
                 let format = form.settings.format;
                 self.exchange.mesh_type = format;
@@ -1610,6 +1737,28 @@ mod tests {
     }
 
     #[test]
+    fn a_print_application_gets_one_binary_file_in_millimetres() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut d = Design::new_parametric();
+        build(&mut d);
+        let cm = measure(&d).2;
+        let mut s = MeshSettings::new(DistanceUnits::Inch, (1., 5.));
+        s.file_per_body = true;
+        s.prepare(Preparation::Print);
+        assert_eq!(
+            (s.format, s.unit),
+            (MeshType::StlBinary, DistanceUnits::Millimeter)
+        );
+        let root = ExportGeometry::Component(d.root_component_key());
+        let missing = dir.path().join("no-such-application");
+        assert!(print_mesh(&d, root.clone(), &s, "part", &missing).is_err());
+        let file = print_mesh(&d, root, &s, "part", Path::new("true")).unwrap();
+        assert_eq!(file.file_name().unwrap(), "part.stl");
+        assert!((mesh_box(&file).max.x - cm.max.x * 10.).abs() < 0.2);
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn a_design_without_shown_bodies_exports_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("none.step");
@@ -1710,6 +1859,14 @@ mod tests {
         shell.app.new_design();
         frame(&mut shell);
         assert_eq!(open(&shell), (false, false, false));
+        shell.run_command(PRINT, "", &mut ask);
+        assert!(shell.exchange.mesh.is_none(), "there is nothing to print");
+        let doc = shell.app.documents.active_mut().unwrap();
+        build(doc.design_mut());
+        shell.run_command(PRINT, "", &mut ask);
+        frame(&mut shell);
+        let form = shell.exchange.mesh.as_ref().unwrap();
+        assert_eq!(form.settings.preparation, Preparation::Print);
     }
 
     #[test]
