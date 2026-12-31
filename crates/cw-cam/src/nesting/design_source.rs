@@ -1164,6 +1164,10 @@ mod tests {
         assert_eq!(materials(&asset, managed).len(), 1);
         let four = materials(&asset, managed)[0].clone();
         assert!(asset.generate_study(managed).error.is_empty());
+        // a synchronization that changes no material leaves the studies as they are
+        let studies = asset.studies.clone();
+        synchronize(&mut asset, &d, false);
+        assert_eq!(asset.studies, studies);
         // the plate goes to 6 mm while the other part stays at 4 mm: the managed study nests
         // it in a new nest of its new material
         d.set_parameter_expression(t, "6 mm").unwrap();
@@ -1174,13 +1178,13 @@ mod tests {
         let f = asset.generate_study(managed);
         assert!(f.error.is_empty(), "{}", f.error);
         // the study that does not manage its nests keeps its one nest
-        assert_eq!(materials(&asset, fixed), [four.clone()]);
+        assert_eq!(materials(&asset, fixed), std::slice::from_ref(&four));
         // back at 4 mm, the plate returns to the 4 mm nest and the 6 mm nest, left empty,
         // is removed
         d.set_parameter_expression(t, "4 mm").unwrap();
         synchronize(&mut asset, &d, false);
         assert_eq!(plate_material(&asset), four);
-        assert_eq!(materials(&asset, managed), [four.clone()]);
+        assert_eq!(materials(&asset, managed), std::slice::from_ref(&four));
         assert!(asset.generate_study(managed).error.is_empty());
     }
 
