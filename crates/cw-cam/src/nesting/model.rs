@@ -445,6 +445,14 @@ pub struct StudyComponent {
     pub authored_type: Option<i32>,
     /// Per-source job quantity.
     pub job_quantity: i32,
+    /// Whether the nest may turn it 90, 180 and 270 degrees, where the material allows it too.
+    #[serde(default = "any_turn")]
+    pub may_turn: [bool; 3],
+}
+
+/// The turns a component is allowed when nothing else is said: all.
+fn any_turn() -> [bool; 3] {
+    [true; 3]
 }
 
 /// A placed item of a result sheet.
@@ -483,6 +491,16 @@ pub struct ResultSheet {
     pub items: Vec<PlacedItem>,
     /// Stored result file (the engine's text form of the sheet).
     pub result_file: String,
+    /// The sheet's outline, the rest of it that can be kept and its trims, as marks.
+    #[serde(default)]
+    pub marks: Vec<NestSegment>,
+    /// The margin (mm) it was nested with (`None`: a sheet saved without it).
+    #[serde(default)]
+    pub frame: Option<f64>,
+    /// Whether its parts are pushed to the right and to the top (`None`: a sheet saved
+    /// without it).
+    #[serde(default)]
+    pub pushed_to: Option<(bool, bool)>,
     /// The id of its manufacturing model.
     pub working_model: Option<String>,
     /// The model was made by command: synchronization leaves it as it is.
@@ -1063,6 +1081,7 @@ impl NestingAsset {
                     quantity_override: None,
                     authored_type: None,
                     job_quantity: 1,
+                    may_turn: any_turn(),
                 })
                 .collect();
             let packagings = a
@@ -1345,6 +1364,9 @@ mod tests {
             costs: BTreeMap::from([(1, 10.0), (4, 2.5)]),
             items: vec![],
             result_file: String::new(),
+            marks: Vec::new(),
+            frame: None,
+            pushed_to: None,
             working_model: None,
             model_by_command: false,
         };
