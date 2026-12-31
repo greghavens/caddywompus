@@ -378,7 +378,8 @@ fn along(s: &ShapeSegment, k: f64) -> (f64, f64) {
 /// not cross; `size` is the outer one's extent.
 ///
 /// A place of the inner contour off the outer one is inside it or not, and so is the whole;
-/// of the ends and middles of its segments the farthest from the outer contour is taken. When
+/// of the ends and middles of its segments the first well clear of the outer contour is taken,
+/// or else the farthest from it. When
 /// they all lie on it, the two run along each other all the way, and the inner one lies
 /// inside when both have their insides on the same side. Only a corner of the outer contour
 /// would not tell that, so of one more places than it has corners the one farthest from them
@@ -389,7 +390,7 @@ fn encloses(
     size: f64,
 ) -> bool {
     let mut off = (0.0, inner.0[0].from());
-    for s in inner.0 {
+    'places: for s in inner.0 {
         let points: &[(f64, f64)] = match s {
             ShapeSegment::Curve { between, .. } => between,
             _ => &[],
@@ -398,6 +399,9 @@ fn encloses(
             let far = nearest(outer.0, *p).0;
             if far > off.0 {
                 off = (far, *p);
+            }
+            if far > size * 1e-3 {
+                break 'places;
             }
         }
     }
@@ -744,6 +748,17 @@ mod tests {
         let start = std::time::Instant::now();
         let pieces = arranged(&contours);
         assert_eq!((pieces.len(), pieces[0].len()), (1, 101));
+        // A ring of ten thousand facets inside and out.
+        let ring = |r: f64| {
+            let at = |i: u32| {
+                let a = f64::from(i) * std::f64::consts::TAU / 1e4;
+                let r = r + 0.2 * f64::from(i % 2);
+                (r * a.cos(), r * a.sin())
+            };
+            polygon(&(0..10_000).map(at).collect::<Vec<_>>())
+        };
+        let pieces = arranged(&[ring(1000.0), ring(800.0)]);
+        assert_eq!((pieces.len(), pieces[0].len()), (1, 2));
         assert!(start.elapsed().as_secs() < 5);
         // A hole that shares most of a side with the outline.
         let square = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
