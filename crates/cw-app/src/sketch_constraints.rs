@@ -1256,6 +1256,49 @@ mod tests {
     }
 
     #[test]
+    fn fitted_splines_bend_and_ellipses_touch_through_the_commands() {
+        use cw_design::sketch_edits::SketchCurveInput as I;
+        let (mut ui, k) = sketching();
+        let l = line(&mut ui, k, [-3., 0.], [0., 0.]);
+        let first = design(&mut ui).sketch_curve_count(k).unwrap();
+        design(&mut ui)
+            .add_sketch_curve_inputs(
+                k,
+                &[
+                    I::FittedSpline {
+                        points: vec![[0., 0., 0.], [1., 2., 0.], [3., 1., 0.]],
+                    },
+                    I::Ellipse {
+                        center: [0., 9., 0.],
+                        major: [4., 9., 0.],
+                        point: [0., 11., 0.],
+                    },
+                ],
+                "curves",
+            )
+            .unwrap();
+        let kinds = design(&mut ui).sketch_curves(k).unwrap();
+        let of = |kind: CurveKind| kinds.iter().find(|c| c.2 == kind).unwrap().1;
+        let (spline, ellipse) = (of(CurveKind::FittedSpline), of(CurveKind::Ellipse));
+        assert!(spline >= first);
+        let picks = |a: usize, b: usize| vec![curve_pick(k, a), curve_pick(k, b)];
+        assert_eq!(run(&mut ui, "ConstraintSmooth", picks(l, spline)), "");
+        assert_eq!(run(&mut ui, "ConstraintTangent", picks(l, ellipse)), "");
+        let c = design(&mut ui)
+            .add_sketch_circle(k, [9., 2., 0.], 1.)
+            .unwrap();
+        assert_eq!(run(&mut ui, "ConstraintTangent", picks(ellipse, c)), "");
+        assert_eq!(design(&mut ui).sketch_constraints(k).unwrap().len(), 3 + 4);
+        // On the line's own row: 2 above it, a half height of the ellipse.
+        let shapes = design(&mut ui).sketch_shapes(k).unwrap();
+        let SketchCurve::Polyline(points) = &shapes.curves[ellipse] else {
+            panic!("an ellipse")
+        };
+        let low = points.iter().map(|p| p[1]).fold(f64::MAX, f64::min);
+        assert!(low.abs() < 1e-3, "{low}");
+    }
+
+    #[test]
     fn the_text_place_picks_the_angle_and_three_points_make_one() {
         let (mut ui, k) = sketching();
         let (sin, cos) = 60_f64.to_radians().sin_cos();
