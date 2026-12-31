@@ -325,17 +325,15 @@ impl Design {
             .map(|(at, e)| (*e, self.state.given_bodies(*at)))
             .filter(|(_, bodies)| !bodies.is_empty())
             .collect();
-        let changed: BTreeSet<(u64, u32)> = (picked.iter())
-            .flat_map(|e| self.state.modified_bodies(*e))
+        // Whatever was made of a changed body, a copy as well, may have changed with it.
+        let first = (self.state.entries.iter())
+            .position(|e| picked.contains(&e.index))
+            .unwrap_or(0);
+        let held: Vec<_> = (given.iter())
+            .filter(|(entry, _)| self.state.pos(*entry).is_some_and(|at| at > first))
+            .map(|(entry, _)| (*entry, self.state.feature_geometry[entry].picks()))
+            .filter(|(_, picks)| !picks.is_empty())
             .collect();
-        let mut held = Vec::new();
-        for (entry, bodies) in &given {
-            let picks = self.state.feature_geometry[entry].picks();
-            let touched = |b: &Option<Slot>| b.is_some_and(|b| changed.contains(&(b.1, b.2)));
-            if !picks.is_empty() && bodies.iter().any(touched) {
-                held.push((*entry, picks));
-            }
-        }
         let mut shapes = Vec::new();
         for (entry, picks) in held {
             let component = (self.state.entry(entry)).map_or(0, |e| e.component);
@@ -759,6 +757,29 @@ mod tests {
         };
         assert_eq!(groups, [[(0, before)]]);
         assert!(volumes(&d)[0] < 8.0);
+    }
+
+    #[test]
+    fn a_fillet_on_a_copy_goes_with_the_chamfer_that_was_copied() {
+        let (mut d, _) = boxes(&["4 cm"]);
+        let group = |body, slot| crate::EdgeGroup {
+            slots: vec![(body, slot)],
+            size: "2 mm".to_owned(),
+            tangent: false,
+        };
+        let square = d.solid_bodies()[0].clone();
+        let chamfer = d.blend_solid_edges(&[group(0, 0)], true, true).unwrap();
+        let away = [
+            1., 0., 0., 50., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+        ];
+        let copy = d.add_move_bodies(&[0], away, true).unwrap();
+        let beveled = d.solid_bodies()[0].clone();
+        let made = (0..beveled.edges().len())
+            .find(|e| same_item(&beveled, *e, &square, true).is_none())
+            .unwrap();
+        let fillet = d.blend_solid_edges(&[group(1, made)], false, true).unwrap();
+        assert_ne!(copy, fillet);
+        assert_eq!(d.deletion_dependents(&[chamfer]).unwrap(), [fillet]);
     }
 
     #[test]
