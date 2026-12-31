@@ -308,6 +308,51 @@ mod tests {
         assert!(lost.iter().any(|m| m.contains("entity 128")), "{lost:?}");
     }
 
+    /// Text where a number belongs, in a surface's coordinates and in a matrix.
+    #[test]
+    fn text_in_place_of_a_number_loses_the_entity() {
+        let text = write_with(
+            &universe(AtfUnit::Millimeter, true),
+            &IgesConsumerOptions::default(),
+        );
+        let (whole, _) = parse(text.as_bytes()).unwrap();
+        let lost = |f: &super::super::file::IgesFile| {
+            let mut ev = EventManager::default();
+            let options = IgesProducerOptions::default();
+            let back = read(f.write().as_bytes(), "t", &options, &mut ev).unwrap();
+            let lost: Vec<String> = ev
+                .events()
+                .iter()
+                .filter(|e| e.severity == Severity::Error)
+                .map(|e| e.message.clone())
+                .collect();
+            (breps(&back).len(), lost)
+        };
+        let (all, none) = lost(&whole);
+        assert!(none.is_empty(), "{none:?}");
+        let mut f = whole.clone();
+        let surface = f.entities.iter_mut().find(|e| e.kind == 128).unwrap();
+        let int = |k: usize| usize::try_from(surface.int(k).unwrap()).unwrap();
+        let (k1, k2, m1, m2) = (int(0), int(1), int(2), int(3));
+        let last = 9 + (k1 + m1 + 2) + (k2 + m2 + 2) + 4 * (k1 + 1) * (k2 + 1) - 1;
+        surface.params[last] = Param::Str("abc".into());
+        let (_, lines) = lost(&f);
+        assert!(lines[0].contains("type 128") && lines[0].contains("not a number"));
+        assert!(
+            lines.len() > 1,
+            "what uses the surface is lost, too: {lines:?}"
+        );
+        // An entity placed by a matrix that cannot be read is not put anywhere.
+        let mut f = whole;
+        let solid = f.entities.iter().position(|e| e.kind == 186).unwrap();
+        let mut matrix = vec![Param::Real(1.0); 12];
+        matrix[3] = Param::Str("1.2.3".into());
+        f.entities.push(Entity::new(124, 0, matrix));
+        f.entities[solid].transform = Some(f.entities.len() - 1);
+        let (rest, lines) = lost(&f);
+        assert_eq!(rest, all - 1, "{lines:?}");
+    }
+
     #[test]
     fn solids_round_trip_as_brep_objects_in_each_unit() {
         let originals = bodies();
