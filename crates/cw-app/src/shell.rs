@@ -395,6 +395,8 @@ pub struct Shell {
     pub(crate) pictures: crate::scene::Pictures,
     /// In-canvas rendering and its dialogs.
     pub(crate) in_canvas: crate::in_canvas::InCanvas,
+    /// Whether the viewport being drawn is the active one of Multiple Views.
+    pub(crate) pane_active: bool,
     /// A picture of the canvas to write as it is drawn next.
     pub(crate) capture_request: Option<crate::in_canvas::CaptureRequest>,
     /// The open designs' animations.
@@ -579,6 +581,7 @@ impl Shell {
             placed_meshes: None,
             pictures: crate::scene::Pictures::default(),
             in_canvas: crate::in_canvas::InCanvas::default(),
+            pane_active: true,
             capture_request: None,
             animations: std::collections::HashMap::new(),
             animation_dialog: None,
@@ -1246,7 +1249,7 @@ mod tests {
         let ([r, g, b], a) = crate::materials::recipe_color(appearances[&0]).unwrap();
         assert!(r > 0.99 && (0.21..0.22).contains(&g) && b < 0.001 && a == 255);
         assert!(matches!(
-            doc.render_bodies().unwrap()[0].1,
+            doc.render_bodies(&|_, _| true).unwrap()[0].1,
             cw_render::render::trace::material::Material::Opaque(_)
         ));
         std::fs::write(&path, b"bad archive").unwrap();
