@@ -183,6 +183,7 @@ mod tests {
         let mut doc = CamDocument::new();
         doc.nesting.manufacture_ready = true;
         doc.nesting.sources.push(NestSource {
+            label: String::new(),
             url: "D:1+P:1".into(),
             occurrence: Some("P:1".into()),
             data_file: None,
