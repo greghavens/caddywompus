@@ -4,7 +4,7 @@
 use super::super::math::{cosf, sinf};
 use super::corners::reach_along;
 use super::inter::equal_within;
-use super::layout::{CONSTS, POINT_OVERFLOW, STRING_ENDS, STRING_POOL};
+use super::layout::{CONSTS, POINT_OVERFLOW};
 use super::merge::Store;
 use super::region::{group_count, store_window};
 use super::{Engine, Ptr};
@@ -39,7 +39,7 @@ impl Engine {
     }
 
     /// Store number `b` with its window and page, its number held at a new word.
-    fn store_ref(&mut self, b: i32) -> Store {
+    pub(crate) fn store_ref(&mut self, b: i32) -> Store {
         let (w, page) = store_window(b);
         Store {
             b: self.int(b),
@@ -255,25 +255,6 @@ impl Engine {
             if self.i(flag) != 0 && self.store_empty(b) && !more {
                 break;
             }
-        }
-    }
-
-    /// Copies string number `*idx` to the `len` bytes at `to`, padded with spaces; a
-    /// longer string gives its last `len` characters. An unused number gives spaces.
-    pub(crate) fn string_text(&mut self, idx: Ptr, to: Ptr, len: i32) {
-        for j in 0..len.max(0) as Ptr {
-            self.m.set_b(to + j, b' ');
-        }
-        let k = self.i(idx);
-        if !(1..=0x13fff).contains(&k) {
-            return;
-        }
-        let end = self.i(STRING_ENDS + 4 * k as Ptr);
-        let held = end - self.i(STRING_ENDS + 4 * (k as Ptr - 1));
-        let n = held.min(len);
-        for j in (1..=n.max(0) as Ptr).rev() {
-            let v = self.m.b(STRING_POOL + (end - n) as Ptr + j);
-            self.m.set_b(to + j - 1, v);
         }
     }
 }
