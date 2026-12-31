@@ -661,7 +661,7 @@ impl NestingAsset {
             if self.studies[s].props.get("isAutoManageNests") != Some(&1.0) {
                 continue;
             }
-            for (url, old, new) in moved {
+            for (i, (url, old, new)) in moved.iter().enumerate() {
                 let study = &self.studies[s];
                 if study.ignored_shapes.contains(url)
                     || !study.components.iter().any(|c| c.url == *url)
@@ -676,13 +676,20 @@ impl NestingAsset {
                         self.studies[s].nests.push(nest);
                     }
                 }
+                // Shapes are moved one at a time: one still to move in this batch is still in
+                // the nest of its old material.
                 let study = &self.studies[s];
+                let nested = |u: &String| {
+                    !study.ignored_shapes.contains(u)
+                        && study.components.iter().any(|c| c.url == *u)
+                };
                 let left = study
                     .components
                     .iter()
                     .filter(|c| !study.ignored_shapes.contains(&c.url))
                     .filter_map(|c| self.source(&c.url))
-                    .any(|source| source.material_id == *old);
+                    .any(|source| source.material_id == *old)
+                    || moved[i + 1..].iter().any(|(u, o, _)| o == old && nested(u));
                 let nests = &mut self.studies[s].nests;
                 if left {
                     for nest in nests.iter_mut().filter(|n| n.material_id == *old) {
@@ -1360,6 +1367,49 @@ mod tests {
             .filter(|p| p.name == "Packaging.2")
             .count();
         assert_eq!(listed, 1);
+    }
+
+    #[test]
+    fn shapes_moved_in_one_synchronization_each_reach_the_nest_of_their_material() {
+        let mut a = NestingAsset {
+            manufacture_ready: true,
+            ..Default::default()
+        };
+        for url in ["a", "b"] {
+            a.sources.push(NestSource {
+                label: String::new(),
+                url: url.into(),
+                occurrence: None,
+                data_file: None,
+                material_id: "m".into(),
+                kind: SourceKind::Body,
+                outline: vec![(0., 0.), (1., 0.), (1., 1.)],
+                segments: Vec::new(),
+                quantity: 1,
+            });
+        }
+        for (id, t) in [("m", 4.0), ("n", 6.0), ("o", 8.0)] {
+            a.add_material(NestMaterial {
+                id: id.into(),
+                material_type: id.into(),
+                thickness: t,
+                nesting: None,
+            });
+        }
+        let s = a.create_study_with(true, |_| {}).unwrap();
+        // both shapes leave the 4 mm material before either is followed
+        a.sources[0].material_id = "n".into();
+        a.sources[1].material_id = "o".into();
+        a.move_to_material_nests(&[
+            ("a".into(), "m".into(), "n".into()),
+            ("b".into(), "m".into(), "o".into()),
+        ]);
+        let nests: Vec<_> = a.studies[s]
+            .nests
+            .iter()
+            .map(|n| (n.material_id.as_str(), n.out_of_date))
+            .collect();
+        assert_eq!(nests, [("n", true), ("o", true)]);
     }
 
     #[test]
