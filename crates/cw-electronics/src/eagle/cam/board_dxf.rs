@@ -2207,19 +2207,20 @@ pub(crate) fn walk(wires: &[(Pt, Pt, i64)], ch: &[usize]) -> Vec<Pt> {
     pts
 }
 
-/// Closed loops of dimension wires (layer 20), plus dimension circles.
+/// Closed loops of dimension wires (layer 20), plus dimension circles and closed splines.
 pub fn dimension_loops(doc: &XmlDocument) -> (Vec<Vec<Pt>>, Vec<Vec<Pt>>) {
     let (l, c, _) = dimension_shape(doc);
     (l, c)
 }
 
-/// The dimension loops and circles, plus every cycle of the dimension wires in the order
-/// the board shape offers them as the outline.
+/// The dimension loops, the circles followed by the closed splines, and every cycle of
+/// the dimension wires in the order the board shape offers them as the outline.
 pub(crate) fn dimension_shape(doc: &XmlDocument) -> (Loops, Loops, Loops) {
     let board = doc.root.child("drawing").unwrap().child("board").unwrap();
     let plain = board.child("plain").unwrap();
     let mut wires: Vec<(Pt, Pt, i64)> = Vec::new();
     let mut circles = Vec::new();
+    let mut splines = Vec::new();
     for e in plain.elements() {
         if e.attr("layer") != Some("20") {
             continue;
@@ -2252,10 +2253,47 @@ pub(crate) fn dimension_shape(doc: &XmlDocument) -> (Loops, Loops, Loops) {
                 v.push(f);
                 circles.push(v);
             }
+            "spline" => splines.extend(spline_loop(e)),
             _ => {}
         }
     }
+    circles.extend(splines);
     (graph_loops(&wires), circles, outline_candidates(&wires))
+}
+
+/// The loop a spline whose ends meet makes in the board shape: its samples taken as
+/// the outline engine takes vertices, turned counter-clockwise; none when its ends
+/// differ, it has too few distinct samples or it crosses itself.
+fn spline_loop(e: &E) -> Option<Vec<Pt>> {
+    let (first, last) = crate::eagle::spline::ends(e)?;
+    if first != last {
+        return None;
+    }
+    let curve = crate::eagle::spline::Curve::of(e)?;
+    let mut pts = Vec::new();
+    for q in curve.samples() {
+        outline::push_point(&mut pts, q);
+    }
+    let c = outline::finish(pts)?;
+    let path: Path = c
+        .points
+        .iter()
+        .map(|&(x, y)| IntPoint::new(x.into(), y.into()))
+        .collect();
+    if self_crossing(&path) {
+        return None;
+    }
+    let mut v: Vec<Pt> = c
+        .points
+        .iter()
+        .map(|&(x, y)| (x.into(), y.into()))
+        .collect();
+    if c.clockwise {
+        v[1..].reverse();
+    }
+    let f = v[0];
+    v.push(f);
+    Some(v)
 }
 
 /// Drilled holes (board holes, then element holes) as the holes layer has them.
@@ -2740,6 +2778,63 @@ mod tests {
         assert!(crate::clipper::orientation(&big));
         assert!(!crate::clipper::orientation(&own_hole));
         assert_eq!(kept_holes(&area, &vec![big]), vec![big_hole, own_hole]);
+    }
+
+    #[test]
+    fn a_closed_spline_is_a_loop_of_the_board_shape_after_the_circles() {
+        let doc = crate::eagle::EagleFile::parse(
+            r#"<eagle version="9.7.0"><drawing><board><plain>
+<spline width="0.1"><vertex x="0" y="0"/><vertex x="0" y="10"/><vertex x="10" y="10"/><vertex x="0" y="0"/></spline>
+<spline width="0.1"><vertex x="0" y="0"/><vertex x="10" y="0"/><vertex x="10" y="10"/><vertex x="0" y="0"/></spline>
+<spline width="0.1"><vertex x="0" y="0"/><vertex x="0" y="10"/><vertex x="10" y="10"/><vertex x="0.01" y="0"/></spline>
+<spline width="0.1"><vertex x="0" y="0"/><vertex x="10" y="0"/><vertex x="0" y="10"/><vertex x="10" y="10"/><vertex x="0" y="0"/></spline>
+<spline width="0.1" degree="1" knots="0 0 1 2 3 4 4"><vertex x="0" y="0"/><vertex x="10" y="10"/><vertex x="10" y="0"/><vertex x="0" y="10"/><vertex x="0" y="0"/></spline>
+<spline width="0.1" degree="1" knots="0 0 1 2 3 3"><vertex x="0" y="0"/><vertex x="10" y="0"/><vertex x="10" y="10"/><vertex x="0" y="0"/></spline>
+<spline width="0.1"><vertex x="1" y="1"/><vertex x="1" y="1"/><vertex x="1" y="1"/><vertex x="1" y="1"/></spline>
+<circle x="50" y="50" radius="5" width="0.1" layer="20"/>
+</plain></board></drawing></eagle>"#,
+        )
+        .unwrap();
+        let (loops, closed, _) = dimension_shape(&doc.doc);
+        assert!(loops.is_empty());
+        // The circle first, then the two splines whose ends meet, either way round, both
+        // counter-clockwise, and the closed triangle; the open one, the knotless one of
+        // five vertices, the one that crosses itself and the one that is a point are left
+        // out.
+        assert_eq!(closed.len(), 4);
+        assert!(closed[0][0].0 > 40 * 320_000);
+        // The triangle of straight spans is sampled like any curve: its corners are cut
+        // to within the tolerance, and its samples are on its sides.
+        let t = &closed[3];
+        assert_eq!((t[0], t[t.len() - 1]), ((0, 0), (0, 0)));
+        assert!(area2(t) > 0);
+        assert!(t.len() > 4);
+        // Samples running on along one side are taken as one edge.
+        assert_eq!(t[1], (3_196_875, 0));
+        for &(x, y) in t {
+            let on = y.abs() <= 3200 || (x - 3_200_000).abs() <= 3200 || (x - y).abs() <= 6400;
+            assert!(on && (0..=3_200_000).contains(&x), "{x} {y}");
+        }
+        let first = |l: &Vec<Pt>| l[0];
+        assert_eq!(first(&closed[1]), (0, 0));
+        assert_eq!(first(&closed[2]), (0, 0));
+        for l in &closed[1..3] {
+            assert_eq!(l.first(), l.last());
+            assert!(area2(l) > 0);
+        }
+        // One was sampled clockwise and turned round, keeping its first point.
+        let mut a = closed[1].clone();
+        let n = a.len();
+        a[1..n - 1].reverse();
+        let b = &closed[2];
+        assert_eq!(a.len(), b.len());
+        assert_eq!(
+            &a[1..a.len() - 1]
+                .iter()
+                .map(|p| (p.1, p.0))
+                .collect::<Vec<_>>()[..],
+            &b[1..b.len() - 1]
+        );
     }
 
     /// A perimeter of thousands of consecutive dimension wires is one cycle: the search
