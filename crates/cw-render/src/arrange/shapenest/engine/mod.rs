@@ -875,6 +875,21 @@ pub fn dev_call(
             let v = e.steps_past(x1, y1, x2, y2, a(4), a(5), a(7), a(8), a(9), a(10));
             r.int = Some(i64::from(v));
         }
+        "measure_outline" => e.measure_outline(
+            a(0),
+            a(1),
+            a(2),
+            a(3),
+            a(4),
+            a(5),
+            a(6),
+            a(7),
+            a(8),
+            a(9),
+            a(10),
+            a(11),
+            a(12),
+        ),
         "apply_matrix" => e.apply_matrix(a(0), a(1), a(2), a(3)),
         "save_outline" => e.save_outline(a(0), a(1), a(2), a(3)),
         "wrap_angle" => e.wrap_angle(a(0)),
