@@ -1372,7 +1372,11 @@ mod tests {
         let path = dir.path().join("unit.step");
         let mut source = Design::new_parametric();
         build(&mut source);
-        export_design(&source, "unit", &path).unwrap();
+        let named = dir.path().join("named.step");
+        export_design(&source, "unit", &named).unwrap();
+        // Another program's file names its bodies.
+        let text = std::fs::read_to_string(&named).unwrap();
+        std::fs::write(&path, text.replace("BREP('Body1'", "BREP('stud'")).unwrap();
         let mut shell = Shell::new(Application::start(None));
         let steps = |s: &Shell| s.app.documents.active().unwrap().undo_label();
         assert!(steps(&shell).is_none());
@@ -1386,6 +1390,9 @@ mod tests {
         assert_eq!(d.design_type(), DesignType::Parametric);
         let top = d.component_occurrences(d.root_component_key()).unwrap();
         assert_eq!(top.len(), 1);
+        let tree = shell.browser_tree().unwrap();
+        let labels: Vec<_> = tree.walk().iter().map(|(_, n)| n.label.clone()).collect();
+        assert!(labels.iter().any(|l| l == "stud"), "{labels:?}");
         assert!((measure(d).0 - 12. - 2. * (PIN + RING)).abs() < 1e-4);
         assert!(steps(&shell).is_some());
         assert!(shell.app.undo().unwrap());
