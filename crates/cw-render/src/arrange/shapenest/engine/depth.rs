@@ -223,4 +223,156 @@ impl Engine {
         }
         self.release(mark);
     }
+
+    /// Settles the depths (`i16` at `depth`, by shape page slot) of group `*g` of store
+    /// `*b` after a merge, the areas at `area`. Starting from depth 0 at level `*level`,
+    /// each shape inside one being visited gets that one's level plus one when its area
+    /// is positive and minus one otherwise; tiny shapes, and with `*flag` set any shape
+    /// below the top, get -2. Shapes whose level does not suit the sign of their area
+    /// (a positive outline must sit at level 1, a hole at level 0) are dropped: they get
+    /// depth -1 and the others are renumbered past them, their parents followed past any
+    /// dropped one. `levels`, `depths` (`i16`), `list` (`i16`) and `areas` (`f32`) are
+    /// scratch by shape of the group.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn drop_bad_shapes(
+        &mut self,
+        b: Ptr,
+        g: Ptr,
+        area: Ptr,
+        depth: Ptr,
+        levels: Ptr,
+        depths: Ptr,
+        list: Ptr,
+        areas: Ptr,
+        flag: Ptr,
+        level: Ptr,
+    ) {
+        let mut lev = self.i(level);
+        let bv = self.i(b);
+        let gv = self.i(g);
+        let first = self.i(group_first(bv, gv));
+        let last = self.i(group_last(bv, gv));
+        let tol = self.f(CONSTS + 0x24);
+        let mark = self.mark();
+        let s = self.alloc(4);
+        let slot = self.alloc(4);
+        let count = self.alloc(4);
+        let mut n: i16 = 0;
+        if first <= last {
+            self.set_i(s, first);
+            loop {
+                n = n.wrapping_add(1);
+                self.shape_slot(s, slot, b);
+                let sl = self.i(slot) as Ptr - 1;
+                let at = Ptr::from(n) - 1;
+                let v = self.h(depth + 2 * sl);
+                self.set_h(depths + 2 * at, v);
+                let v = self.i(area + 4 * sl);
+                self.set_i(areas + 4 * at, v);
+                let v = self.i(s) + 1;
+                self.set_i(s, v);
+                if last < v {
+                    break;
+                }
+            }
+        }
+        let total = i32::from(n);
+        let mut top: i32 = 1;
+        let mut d: i32 = 0;
+        loop {
+            if 0 < total {
+                let up = lev.wrapping_add(1);
+                let down = lev.wrapping_sub(1);
+                for i in 1..=total {
+                    let ip = i as Ptr - 1;
+                    if i32::from(self.h(depths + 2 * ip)) != d {
+                        continue;
+                    }
+                    self.set_h(list + 2 * (top as Ptr - 1), i as i16);
+                    top += 1;
+                    let v = if self.i(flag) != 0 && d != 0 {
+                        -2
+                    } else {
+                        let a = self.f(areas + 4 * ip);
+                        if tol > a.abs() {
+                            -2
+                        } else if a > 0.0 {
+                            up
+                        } else {
+                            down
+                        }
+                    };
+                    self.set_h(levels + 2 * ip, v as i16);
+                }
+            }
+            top -= 1;
+            if top < 1 {
+                break;
+            }
+            d = i32::from(self.h(list + 2 * (top as Ptr - 1)));
+            lev = i32::from(self.h(levels + 2 * (d as Ptr - 1)));
+        }
+        self.set_i(count, top);
+        if 0 < total {
+            let mut dropped: i32 = 0;
+            let mut any = false;
+            let mut c = top;
+            for i in 1..=total {
+                let ip = i as Ptr - 1;
+                let a = self.f(areas + 4 * ip);
+                let lv = self.h(levels + 2 * ip);
+                let bad = (0.0 > a) == (lv != 0) || (a >= 0.0) == (lv != 1);
+                if bad {
+                    self.set_h(list + 2 * c as Ptr, i as i16);
+                    dropped += 1;
+                    c += 1;
+                    any = true;
+                }
+                self.set_h(levels + 2 * ip, (i - dropped) as i16);
+            }
+            if any {
+                self.set_i(count, c);
+            }
+            for i in 1..=total {
+                let at = depths + 2 * (i as Ptr - 1);
+                loop {
+                    let v = self.h(at);
+                    let n = self.i(count);
+                    if list_place(self, v, list, n) > n {
+                        break;
+                    }
+                    let up = self.h(depths + 2 * (v as Ptr - 1));
+                    self.set_h(at, up);
+                }
+            }
+        }
+        if first <= last {
+            let mut k: i16 = 0;
+            self.set_i(s, first);
+            loop {
+                k = k.wrapping_add(1);
+                self.shape_slot(s, slot, b);
+                let at = depth + 2 * (self.i(slot) as Ptr - 1);
+                let n = self.i(count);
+                if list_place(self, k, list, n) > n {
+                    let dv = self.h(depths + 2 * (Ptr::from(k) - 1));
+                    if dv <= 0 {
+                        self.set_h(at, dv);
+                    } else {
+                        let v = self.h(levels + 2 * (dv as Ptr - 1));
+                        self.set_h(at, v);
+                    }
+                } else {
+                    self.set_h(at, -1);
+                }
+                self.set_i(REGION_HEAD + 0x3cc + 4 * self.i(b) as Ptr, 1);
+                let v = self.i(s) + 1;
+                self.set_i(s, v);
+                if last < v {
+                    break;
+                }
+            }
+        }
+        self.release(mark);
+    }
 }
