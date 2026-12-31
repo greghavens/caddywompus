@@ -30,6 +30,8 @@ pub enum SourceKind {
     SheetMetalWithFlatPattern,
     /// A folded or plain body (authored type 2).
     Body,
+    /// A sketch (authored type 3).
+    Sketch,
 }
 
 impl SourceKind {
@@ -39,6 +41,7 @@ impl SourceKind {
         match self {
             SourceKind::SheetMetalWithFlatPattern => 1,
             SourceKind::Body => 2,
+            SourceKind::Sketch => 3,
         }
     }
 }
