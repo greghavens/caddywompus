@@ -23,7 +23,7 @@ pub(crate) fn shape_count(b: i32) -> Ptr {
 pub(crate) fn point_count(b: i32) -> Ptr {
     REGION_HEAD + 0xc + 4 * b as Ptr
 }
-fn sub_dirty(b: i32, k: i32) -> Ptr {
+pub(crate) fn sub_dirty(b: i32, k: i32) -> Ptr {
     REGION_HEAD + 0x32c + 16 * b as Ptr + 4 * k as Ptr
 }
 fn window_page(b: i32) -> Ptr {
