@@ -269,88 +269,194 @@ fn library(lib: &mut Element) {
         }
     }
 }
-// A polygon shape stores the outer boundary, whereas the exchange polygon
-// is drawn with a finite stroke centred on its vertices.
-fn inset_stroke(p: &mut Element) -> Result<(), EcadError> {
-    use super::number::units_to_mm_text;
-    use crate::clipper::{ClipType, Clipper, IntPoint, PolyFillType, PolyType};
-    let bad = || EcadError::validation("cannot represent polygon as a single stroked boundary");
-    let width = p.attr("width").and_then(mm_text_to_units).ok_or_else(bad)?;
-    if width <= 0 {
-        return Ok(());
+type Xy = (i32, i32);
+
+fn bad_polygon() -> EcadError {
+    EcadError::validation("cannot represent polygon as a single stroked boundary")
+}
+
+fn units(v: &Element, k: &str) -> Result<i32, EcadError> {
+    v.attr(k).and_then(mm_text_to_units).ok_or_else(bad_polygon)
+}
+
+/// A run of points made into a contour the way the outline engine stores one:
+/// each point appended by [`crate::outline::push_point`], then closed.
+fn contour(points: impl IntoIterator<Item = Xy>) -> Option<crate::outline::Contour> {
+    let mut run = Vec::new();
+    for q in points {
+        crate::outline::push_point(&mut run, q);
     }
-    let path = p
-        .children_named("vertex")
-        .map(|v| {
-            let read = |k| {
-                v.attr(k)
-                    .and_then(mm_text_to_units)
-                    .map(i64::from)
-                    .ok_or_else(bad)
-            };
-            Ok(IntPoint::new(read("x")?, read("y")?))
-        })
-        .collect::<Result<Vec<_>, EcadError>>()?;
-    if path.len() < 3 {
-        return Err(bad());
-    }
-    let mut clip = Clipper::new(0);
-    // Align each circular cap with its segment. A single pen orientation
-    // changes the stroke width on diagonal edges.
-    let pair = |q: IntPoint| -> Result<(i32, i32), EcadError> {
-        let safe = |v: i64| {
-            i32::try_from(v)
-                .ok()
-                .filter(|v| v.unsigned_abs() < (i32::MAX - width) as u32)
-                .ok_or_else(bad)
+    crate::outline::finish(run)
+}
+
+fn path(points: impl IntoIterator<Item = Xy>) -> crate::clipper::Path {
+    points
+        .into_iter()
+        .map(|(x, y)| crate::clipper::IntPoint::new(x.into(), y.into()))
+        .collect()
+}
+
+fn xy(q: crate::clipper::IntPoint) -> Result<Xy, EcadError> {
+    Ok((
+        i32::try_from(q.x).map_err(|_| bad_polygon())?,
+        i32::try_from(q.y).map_err(|_| bad_polygon())?,
+    ))
+}
+
+/// The boundary a drawn polygon is stored as when it is read: its edges (a
+/// curved edge as the points of its arc) are walked into one closed run, each
+/// edge turned round when its far end lies nearer the run so far; the run is
+/// turned counter-clockwise and grown outwards by half the pen width with
+/// mitred corners, and the first contour of the simplified result is kept.
+/// `None` when nothing is left.
+fn read_outline(vs: &[(Xy, i32)], width: i32) -> Result<Option<Vec<Xy>>, EcadError> {
+    use crate::clipper::{ClipperOffset, EndType, JoinType, PolyFillType};
+    let mut run: Vec<Xy> = Vec::new();
+    for (i, &(p, cu)) in vs.iter().enumerate() {
+        let (q, _) = vs[(i + 1) % vs.len()];
+        let mut edge: Vec<Xy> = if cu == 0 {
+            vec![p, q]
+        } else {
+            super::cam::board_dxf::arc_points(p, q, cu)
+                .into_iter()
+                .map(xy)
+                .collect::<Result<_, _>>()?
         };
-        Ok((safe(q.x)?, safe(q.y)?))
-    };
-    for (&a, &b) in path.iter().zip(path.iter().cycle().skip(1)) {
-        if a == b {
-            continue;
+        if let Some(&(lx, ly)) = run.last() {
+            let d = |(x, y): Xy| {
+                ((f64::from(ly) - f64::from(y)).powi(2) + (f64::from(lx) - f64::from(x)).powi(2))
+                    .sqrt()
+            };
+            if d(edge[0]) > d(edge[edge.len() - 1]) {
+                edge.reverse();
+            }
         }
-        if (a.x - b.x).abs() > i64::from(i32::MAX) || (a.y - b.y).abs() > i64::from(i32::MAX) {
-            return Err(bad());
+        for e in edge {
+            if run.last() != Some(&e) {
+                run.push(e);
+            }
         }
-        let stroke = crate::outline::thick_line(pair(a)?, pair(b)?, width, 0, 3, -4);
-        let ring = stroke
-            .points
-            .into_iter()
-            .map(|(x, y)| IntPoint::new(x.into(), y.into()))
-            .collect();
-        clip.add_path(&ring, PolyType::Subject, true)
-            .map_err(|_| bad())?;
     }
-    let paths = clip
+    if let (Some(&first), Some(&last)) = (run.first(), run.last())
+        && first != last
+    {
+        run.push(first);
+    }
+    let mut ring = path(run);
+    if !crate::clipper::orientation(&ring) {
+        ring.reverse();
+    }
+    let mut off = ClipperOffset::new(2.0, 0.25);
+    off.add_path(&ring, JoinType::Miter, EndType::ClosedPolygon);
+    let grown = off
+        .execute(f64::from(width) * 0.5)
+        .map_err(|_| bad_polygon())?;
+    let simple = crate::clipper::simplify_polygons(&grown, PolyFillType::NonZero)
+        .map_err(|_| bad_polygon())?;
+    let Some(first) = simple.into_iter().next() else {
+        return Ok(None);
+    };
+    Ok(Some(first.into_iter().map(xy).collect::<Result<_, _>>()?))
+}
+
+/// The pen line a stored boundary is written as: every edge is stroked with a
+/// round-ended line as wide as the pen, the strokes are merged, and of the
+/// merged contours (largest area first) the second, the inner edge of the
+/// stroke, is taken when there is more than one; it is written
+/// counter-clockwise from its own first point.
+fn inset(outline: &[Xy], width: i32) -> Result<Option<Vec<Xy>>, EcadError> {
+    use crate::clipper::{ClipType, Clipper, PolyFillType, PolyType};
+    let pen = 2 * (width / 2);
+    let mut clip = Clipper::new(0);
+    for (i, &a) in outline.iter().enumerate() {
+        let b = outline[(i + 1) % outline.len()];
+        let mut stroke = crate::outline::thick_line(a, b, pen, 0, 3, -4);
+        if stroke.clockwise {
+            stroke.points[1..].reverse();
+        }
+        let Some(c) = contour(stroke.points) else {
+            continue;
+        };
+        let mut ring = path(c.points.iter().copied().chain(c.points.first().copied()));
+        if !crate::clipper::orientation(&ring) {
+            ring.reverse();
+        }
+        clip.add_path(&ring, PolyType::Subject, true)
+            .map_err(|_| bad_polygon())?;
+    }
+    let merged = clip
         .execute(
             ClipType::Union,
             PolyFillType::NonZero,
             PolyFillType::NonZero,
         )
-        .map_err(|_| bad())?
-        .ok_or_else(bad)?;
-    let mut rings = paths
-        .into_iter()
-        .filter(|p| !crate::clipper::orientation(p));
-    let mut inner = rings.next().ok_or_else(bad)?;
-    if rings.next().is_some() {
-        return Err(bad());
+        .map_err(|_| bad_polygon())?
+        .unwrap_or_default();
+    let mut rings = Vec::new();
+    for p in merged {
+        if let Some(c) = contour(p.into_iter().map(xy).collect::<Result<Vec<_>, _>>()?) {
+            rings.push(c);
+        }
     }
-    // Preserve the first point of the inner contour when reversing winding.
-    inner[1..].reverse();
+    let area =
+        |c: &crate::outline::Contour| crate::clipper::area(&path(c.points.iter().copied())).abs();
+    crate::stdsort::sort_by(&mut rings, |a, b| area(a) > area(b));
+    let pick = if rings.len() > 1 { 1 } else { 0 };
+    let Some(mut c) = rings.into_iter().nth(pick) else {
+        return Ok(None);
+    };
+    if c.clockwise {
+        c.points[1..].reverse();
+    }
+    Ok(Some(c.points))
+}
+
+fn set_vertices(p: &mut Element, points: &[Xy]) {
+    use super::number::units_to_mm_text;
     p.children.clear();
-    for q in inner {
-        let mm = |v| i32::try_from(v).map(units_to_mm_text).map_err(|_| bad());
+    for &(x, y) in points {
         p.children.push(Node::Element(
             Element::new("vertex")
-                .with_attr("x", mm(q.x)?)
-                .with_attr("y", mm(q.y)?),
+                .with_attr("x", units_to_mm_text(x))
+                .with_attr("y", units_to_mm_text(y)),
         ));
     }
-    Ok(())
 }
-fn convert_nodes(e: &mut Element) -> Result<(), EcadError> {
+
+/// A polygon (a signal pour or a drawn shape) is kept as the boundary it is read as and
+/// written back as a pen line inside it. `false` when it does not survive.
+fn shape(p: &mut Element) -> Result<bool, EcadError> {
+    let width = p.attr("width").map_or(Ok(0), |_| units(p, "width"))?;
+    let mut vs: Vec<(Xy, i32)> = Vec::new();
+    for v in p.children_named("vertex") {
+        let at = (units(v, "x")?, units(v, "y")?);
+        let cu = v
+            .attr("curve")
+            .and_then(|c| c.parse::<f64>().ok())
+            .map_or(0, |c| crate::outline::round(c * 1e6));
+        vs.push((at, cu));
+    }
+    // An edge of no length that is not curved is dropped first.
+    let n = vs.len();
+    let kept: Vec<(Xy, i32)> = (0..n)
+        .filter(|&i| vs[i].1 != 0 || vs[i].0 != vs[(i + 1) % n].0)
+        .map(|i| vs[i])
+        .collect();
+    if kept.len() < 3 && !(kept.len() > 1 && kept.iter().any(|v| v.1 != 0)) {
+        return Ok(false);
+    }
+    let Some(outline) = read_outline(&kept, width)? else {
+        return Ok(false);
+    };
+    let Some(line) = inset(&outline, width)? else {
+        return Ok(false);
+    };
+    set_vertices(p, &line);
+    Ok(true)
+}
+
+/// Converts `e` in place; `false` when it is not written at all.
+fn convert_nodes(e: &mut Element) -> Result<bool, EcadError> {
     if e.attr("layer") == Some("304") {
         e.set_attr("layer", "16")
     }
@@ -361,6 +467,10 @@ fn convert_nodes(e: &mut Element) -> Result<(), EcadError> {
         return Err(EcadError::validation(
             "drawing uses a layer outside the EAGLE layer range",
         ));
+    }
+    // Signal pours and drawn shapes alike are read as a boundary.
+    if e.name == "polygon" && !shape(e)? {
+        return Ok(false);
     }
     match e.name.as_str() {
         "library" => {
@@ -396,17 +506,111 @@ fn convert_nodes(e: &mut Element) -> Result<(), EcadError> {
                 p.children.pop();
             }
             if points.name == "polygonoutlinesegments" {
-                inset_stroke(&mut p)?
+                let width = units(&p, "width")?;
+                let outline = p
+                    .children_named("vertex")
+                    .map(|v| Ok((units(v, "x")?, units(v, "y")?)))
+                    .collect::<Result<Vec<_>, EcadError>>()?;
+                if outline.len() < 3 {
+                    return Err(bad_polygon());
+                }
+                let line = inset(&outline, width)?.ok_or_else(bad_polygon)?;
+                set_vertices(&mut p, &line);
             }
             *e = p;
         }
         _ => {}
     }
-    for child in e.elements_mut() {
-        convert_nodes(child)?
-    }
-    Ok(())
+    let mut err = None;
+    e.children.retain_mut(|n| match n {
+        Node::Element(c) if err.is_none() => match convert_nodes(c) {
+            Ok(keep) => keep,
+            Err(x) => {
+                err = Some(x);
+                true
+            }
+        },
+        _ => true,
+    });
+    err.map_or(Ok(true), Err)
 }
+/// How many of [`RULE_ORDER`] are written ahead of the descriptions.
+const RULES_FIRST: usize = 15;
+/// The design-rule parameters in the order the writer emits them.
+const RULE_ORDER: [&str; 72] = [
+    "mdWireWire",
+    "mdWirePad",
+    "mdWireVia",
+    "mdPadPad",
+    "mdPadVia",
+    "mdViaVia",
+    "mdSmdPad",
+    "mdSmdVia",
+    "mdSmdSmd",
+    "mdCopperDimension",
+    "mdDrill",
+    "msWidth",
+    "msDrill",
+    "dpMaxLengthDifference",
+    "dpGapFactor",
+    "layerSetup",
+    "mtCopper",
+    "mtIsolate",
+    "mdViaViaSameLayer",
+    "mnLayersViaInSmd",
+    "mdSmdStop",
+    "msMicroVia",
+    "msBlindViaRatio",
+    "rvPadTop",
+    "rvPadInner",
+    "rvPadBottom",
+    "rvViaOuter",
+    "rvViaInner",
+    "rvMicroViaOuter",
+    "rvMicroViaInner",
+    "rlMinPadTop",
+    "rlMaxPadTop",
+    "rlMinPadInner",
+    "rlMaxPadInner",
+    "rlMinPadBottom",
+    "rlMaxPadBottom",
+    "rlMinViaOuter",
+    "rlMaxViaOuter",
+    "rlMinViaInner",
+    "rlMaxViaInner",
+    "rlMinMicroViaOuter",
+    "rlMaxMicroViaOuter",
+    "rlMinMicroViaInner",
+    "rlMaxMicroViaInner",
+    "psTop",
+    "psBottom",
+    "psFirst",
+    "psElongationLong",
+    "psElongationOffset",
+    "mvStopFrame",
+    "mvCreamFrame",
+    "mlMinStopFrame",
+    "mlMaxStopFrame",
+    "mlMinCreamFrame",
+    "mlMaxCreamFrame",
+    "mlViaStopLimit",
+    "srRoundness",
+    "srMinRoundness",
+    "srMaxRoundness",
+    "slThermalIsolate",
+    "slThermalsForVias",
+    "checkAngle",
+    "checkRestrict",
+    "checkStop",
+    "checkValues",
+    "checkNames",
+    "checkWireStubs",
+    "checkPolygonWidth",
+    "useDiameter",
+    "removeAnnularRing",
+    "flattenRefDes",
+    "maxErrors",
+];
 fn drill_table(board: &Element) -> Element {
     let mut table = Element::new("drillsymbolsettings")
         .with_attr("symboldiameter", "650240")
@@ -708,6 +912,29 @@ fn converted(src: &EagleFile, kind: DrawingKind) -> Result<XmlDocument, EcadErro
                 ),
             );
         }
+        // The rules are written in one fixed order, and only those the writer knows.
+        let rank = |n: &Node| match n {
+            Node::Element(p) if p.name == "param" => p
+                .attr("name")
+                .and_then(|k| RULE_ORDER.iter().position(|o| *o == k)),
+            _ => Some(usize::MAX),
+        };
+        rules.children.retain(|n| rank(n).is_some());
+        let mut params: Vec<Node> = Vec::new();
+        let mut rest: Vec<Node> = Vec::new();
+        for n in rules.children.drain(..) {
+            if rank(&n) == Some(usize::MAX) {
+                rest.push(n);
+            } else {
+                params.push(n);
+            }
+        }
+        params.sort_by_key(|n| rank(n));
+        // The clearance and size rules come before the descriptions, the rest after.
+        let after = params.split_off(params.partition_point(|n| rank(n) < Some(RULES_FIRST)));
+        rules.children = params;
+        rules.children.extend(rest);
+        rules.children.extend(after);
     }
     if let Some(board) = d.child_mut("board")
         && board.child("mfgpreviewcolors").is_none()
@@ -838,6 +1065,126 @@ mod tests {
             .collect();
         assert_eq!(vias, [Some("yes"), None, None]);
         assert!(!file.to_text("\n").contains("alwaysstop"));
+    }
+    fn vertices(p: &Element) -> Vec<(&str, &str)> {
+        p.elements()
+            .map(|v| (v.attr("x").unwrap(), v.attr("y").unwrap()))
+            .collect()
+    }
+    #[test]
+    fn a_drawn_polygon_is_grown_by_half_its_pen_and_written_as_the_pen_line_inside() {
+        let file = drawing(
+            r#"<library><packages><package name="P"><polygon width="0.1016" layer="51">
+ <vertex x="-1.149996875" y="-0.800003125"/><vertex x="-0.85" y="-1.1"/><vertex x="-0.85" y="1.1"/>
+ <vertex x="-1.149996875" y="0.800003125"/><vertex x="-1.35" y="0.299996875"/><vertex x="-1.35" y="-0.299996875"/>
+ </polygon><polygon width="0.2032" layer="21"><vertex x="-2.15" y="2.1"/>
+ <vertex x="-2.15" y="-2.1" curve="-41.039434"/><vertex x="-3" y="0.1" curve="-41.67409"/>
+ </polygon><polygon width="0.1" layer="21"><vertex x="0" y="0"/><vertex x="1" y="0"/><vertex x="1" y="0"/></polygon>
+ </package></packages></library>"#,
+        );
+        let doc = converted(&file, DrawingKind::Library).unwrap();
+        let package = doc
+            .root
+            .path(&["drawing", "library", "packages", "package"])
+            .unwrap();
+        let polys: Vec<_> = package.children_named("polygon").collect();
+        // Two distinct points are no polygon.
+        assert_eq!(polys.len(), 2);
+        assert_eq!(
+            vertices(polys[0]),
+            [
+                ("-1.14999375", "-0.80000625"),
+                ("-0.85", "-1.1"),
+                ("-0.85", "1.1"),
+                ("-1.14999375", "0.80000625"),
+                ("-1.35", "0.29999375"),
+                ("-1.35", "-0.29999375"),
+            ]
+        );
+        assert_eq!(
+            vertices(polys[1]),
+            [
+                ("-2.4434", "-1.718196875"),
+                ("-2.150003125", "-2.1"),
+                ("-2.15", "-2.1"),
+                ("-2.15", "2.1"),
+                ("-2.43356875", "1.75838125"),
+                ("-2.6646125", "1.379275"),
+                ("-2.8382625", "0.9706875"),
+                ("-2.950853125", "0.5412375"),
+                ("-3.000003125", "0.099996875"),
+                ("-2.960471875", "-0.3798875"),
+                ("-2.85283125", "-0.84924375"),
+                ("-2.679290625", "-1.29839375"),
+            ]
+        );
+    }
+    #[test]
+    fn a_signal_pour_is_read_and_written_as_a_boundary_too() {
+        let file = drawing(
+            r#"<board><signals><signal name="S"><polygon width="0.2032" layer="16" spacing="0.6096" isolate="0.3556" rank="2">
+ <vertex x="0.635" y="52.705"/><vertex x="101.6" y="52.705"/><vertex x="102.235" y="52.07"/>
+ <vertex x="102.235" y="0.635"/><vertex x="1.27" y="0.635"/><vertex x="0.635" y="1.27"/>
+ <vertex x="0.635" y="29.845"/><vertex x="10.795" y="29.845"/><vertex x="10.795" y="46.355"/>
+ <vertex x="0.635" y="46.355"/></polygon></signal></signals></board>"#,
+        );
+        let doc = converted(&file, DrawingKind::Board).unwrap();
+        let poly = doc
+            .root
+            .path(&["drawing", "board", "signals", "signal", "polygon"])
+            .unwrap();
+        assert_eq!(
+            vertices(poly),
+            [
+                ("10.77953125", "29.889046875"),
+                ("10.750953125", "29.86046875"),
+                ("10.713609375", "29.845"),
+                ("0.635", "29.845"),
+                ("0.635", "1.27"),
+                ("1.27", "0.635"),
+                ("102.235", "0.635"),
+                ("102.235", "52.07"),
+                ("101.6", "52.705"),
+                ("0.635", "52.705"),
+                ("0.635", "46.355"),
+                ("10.713609375", "46.355"),
+                ("10.750953125", "46.33953125"),
+                ("10.77953125", "46.310953125"),
+                ("10.795", "46.273609375"),
+                ("10.795", "29.926390625"),
+            ]
+        );
+    }
+    #[test]
+    fn design_rules_are_written_in_the_writer_order() {
+        let file = drawing(
+            r#"<board><designrules name="R"><param name="layerSetup" value="(1*16)"/><param name="checkGrid" value="0"/>
+ <param name="mdWireWire" value="8mil"/><description language="en">D</description><param name="maxErrors" value="50"/>
+ <param name="dpGapFactor" value="2.5"/><param name="useDiameter" value="13"/></designrules></board>"#,
+        );
+        let doc = converted(&file, DrawingKind::Board).unwrap();
+        let rules = doc.root.path(&["drawing", "board", "designrules"]).unwrap();
+        let names: Vec<_> = rules
+            .elements()
+            .map(|e| e.attr("name").unwrap_or(e.name.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "mdWireWire",
+                "dpGapFactor",
+                "description",
+                "layerSetup",
+                "checkStop",
+                "checkValues",
+                "checkNames",
+                "checkWireStubs",
+                "checkPolygonWidth",
+                "useDiameter",
+                "flattenRefDes",
+                "maxErrors",
+            ]
+        );
     }
     #[test]
     fn library_attributes_and_stroke_centre() {
