@@ -52,6 +52,51 @@ pub(crate) fn lane_count(k: i32) -> Ptr {
 pub(crate) fn take_as_is(k: i32) -> Ptr {
     lane(0xa190, 1, k)
 }
+/// The step before's two points (x, y).
+pub(crate) fn before_x(k: i32) -> Ptr {
+    lane(0xa000, 8, k)
+}
+pub(crate) fn before_y(k: i32) -> Ptr {
+    lane(0xa020, 8, k)
+}
+/// The step being added's two points.
+pub(crate) fn step_x(k: i32) -> Ptr {
+    lane(0xa040, 8, k)
+}
+pub(crate) fn step_y(k: i32) -> Ptr {
+    lane(0xa060, 8, k)
+}
+/// The lane's first step's two points.
+pub(crate) fn first_x(k: i32) -> Ptr {
+    lane(0xa080, 8, k)
+}
+pub(crate) fn first_y(k: i32) -> Ptr {
+    lane(0xa0a0, 8, k)
+}
+/// The arc centre of the step before.
+pub(crate) fn before_cx(k: i32) -> Ptr {
+    lane(0xa0c0, 4, k)
+}
+pub(crate) fn before_cy(k: i32) -> Ptr {
+    lane(0xa0d0, 4, k)
+}
+/// The arc centre of the lane's first step.
+pub(crate) fn first_cx(k: i32) -> Ptr {
+    lane(0xa100, 4, k)
+}
+pub(crate) fn first_cy(k: i32) -> Ptr {
+    lane(0xa110, 4, k)
+}
+/// Step kinds (`i16`): before, being added, first.
+pub(crate) fn before_kind(k: i32) -> Ptr {
+    lane(0xa120, 2, k)
+}
+pub(crate) fn step_kind(k: i32) -> Ptr {
+    lane(0xa128, 2, k)
+}
+pub(crate) fn first_kind(k: i32) -> Ptr {
+    lane(0xa130, 2, k)
+}
 
 impl Engine {
     /// Splits the window into `*n` lanes, each empty with its pages from its own first
@@ -184,5 +229,104 @@ impl Engine {
         self.set_i(page_changed(kv), 1);
         let at = self.lane_slot(kv, self.i(n));
         self.put_lane_point(at, x, y, kind);
+    }
+
+    /// Adds to lane `*k` the line step from (`xs[0]`, `ys[0]`) to (`xs[1]`, `ys[1]`)
+    /// moved by (`*dx0`, `*dy0`) at its start and (`*dx1`, `*dy1`) at its end. The lane's
+    /// first step is kept as it is; a later one is met with the step before: where they
+    /// cross (and the corner is not to be taken as it is) the crossing replaces the lane's
+    /// last point and the step's end follows, otherwise both of the step's points follow.
+    /// The step then becomes the step before.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn lane_line(
+        &mut self,
+        k: Ptr,
+        xs: Ptr,
+        ys: Ptr,
+        dx0: Ptr,
+        dy0: Ptr,
+        dx1: Ptr,
+        dy1: Ptr,
+    ) {
+        let kv = self.i(k);
+        let x0 = self.f(xs) + self.f(dx0);
+        self.set_f(step_x(kv), x0);
+        let x1 = self.f(xs + 4) + self.f(dx1);
+        self.set_f(step_x(kv) + 4, x1);
+        let y0 = self.f(ys) + self.f(dy0);
+        self.set_f(step_y(kv), y0);
+        let y1 = self.f(ys + 4) + self.f(dy1);
+        self.set_f(step_y(kv) + 4, y1);
+        self.set_h(step_kind(kv), 0);
+        let mark = self.mark();
+        let one = self.int(1);
+        let none = self.int(0);
+        let mode = self.int(0);
+        let xo = self.alloc(8);
+        let yo = self.alloc(8);
+        let count = self.alloc(4);
+        let end_only = if self.i(lane_count(kv)) <= 0 {
+            self.set_f(first_x(kv), x0);
+            self.set_f(first_x(kv) + 4, x1);
+            self.set_f(first_y(kv), y0);
+            self.set_f(first_y(kv) + 4, y1);
+            self.set_h(first_kind(kv), 0);
+            false
+        } else {
+            let met = if self.h(before_kind(kv)) != 0 {
+                self.line_arc(
+                    step_x(kv),
+                    step_y(kv),
+                    before_x(kv),
+                    before_y(kv),
+                    before_cx(kv),
+                    before_cy(kv),
+                    xo,
+                    yo,
+                    count,
+                    mode,
+                )
+            } else {
+                self.line_cross(
+                    before_x(kv),
+                    before_y(kv),
+                    step_x(kv),
+                    step_y(kv),
+                    xo,
+                    yo,
+                    count,
+                    mode,
+                )
+            };
+            if met {
+                let kv = self.i(k);
+                let as_is = self.m.b(take_as_is(kv));
+                self.m.set_b(take_as_is(kv), 0);
+                if as_is == 0 {
+                    self.lane_point(k, xo, yo, step_kind(kv), none);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        };
+        if !end_only {
+            let kv = self.i(k);
+            self.m.set_b(take_as_is(kv), 0);
+            self.lane_point(k, step_x(kv), step_y(kv), step_kind(kv), one);
+        }
+        let kv = self.i(k);
+        self.lane_point(k, step_x(kv) + 4, step_y(kv) + 4, step_kind(kv), one);
+        let kv = self.i(k);
+        for (to, from) in [(before_x(kv), step_x(kv)), (before_y(kv), step_y(kv))] {
+            let v = self.i(from);
+            self.set_i(to, v);
+            let v = self.i(from + 4);
+            self.set_i(to + 4, v);
+        }
+        self.set_h(before_kind(kv), 0);
+        self.release(mark);
     }
 }
