@@ -2,7 +2,8 @@
 //! recorded document becomes, to the bit, and the whole DXF file, byte for byte.
 
 use super::export2d::{
-    Document, DocumentEntity, Entity, Export2DUnit, GeometryCategory, LayerTemplate,
+    BUILTIN_TEMPLATES, Document, DocumentEntity, Entity, Export2DUnit, GeometryCategory,
+    LayerTemplate,
 };
 use cw_geom::Curve3D;
 use cw_math::{Point3, Vector3};
@@ -121,8 +122,14 @@ fn build(c: &Value) -> Document {
     match (c.get("js").and_then(Value::as_str), c.get("tpl")) {
         (Some(js), _) => d.apply_template(&LayerTemplate::from_json(js).unwrap()),
         (None, Some(Value::Null)) => {}
-        (None, Some(t)) => d.apply_template(&LayerTemplate::builtin(t.as_str().unwrap()).unwrap()),
-        (None, None) => d.apply_template(&LayerTemplate::builtin("Fusion Default").unwrap()),
+        (None, t) => {
+            let name = match t.and_then(Value::as_str) {
+                None | Some("Default") => BUILTIN_TEMPLATES[0],
+                Some("Compatible") => BUILTIN_TEMPLATES[2],
+                Some(name) => name,
+            };
+            d.apply_template(&LayerTemplate::builtin(name).unwrap());
+        }
     }
     let mut layer = None;
     let z = Vector3::new(0.0, 0.0, 1.0);
