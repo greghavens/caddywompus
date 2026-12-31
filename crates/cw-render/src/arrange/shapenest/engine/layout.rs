@@ -115,3 +115,16 @@ pub(crate) const PAIR_TOGGLE_PLATE: Ptr = 0x1bf10;
 /// The open page of picks: the part picked (`i16` by one-based pick) and its pieces
 /// (`i16` from +0x5a).
 pub(crate) const PICKS: Ptr = 0x301300;
+/// The region file's unit number.
+pub(crate) const UNIT_REGIONS: Ptr = 0x12f900 + 0x220;
+/// The region stores' header: by one-based store `b`, the shapes held (`i32` at
+/// `4 * (b - 1)`), the points held (`+0xc + 4b`), the changed flags of the point window's
+/// sub-pages (`+0x32c + 16b + 4k`), the window's page (`+0x37c + 4b`) and first point
+/// (`+0x38c + 4b`), the first point record (`+0x39c + 4b`), the records between pages
+/// (`+0x3ac + 4b`), the sub-pages of the window (`+0x3bc + 4b`), whether the shape page
+/// changed (`+0x3cc + 4b`), the first shape record (`+0x3dc + 4b`) and the shape record
+/// held (`+0x3ec + 4b`).
+pub(crate) const REGION_HEAD: Ptr = 0x9761a0;
+/// The region stores: each holds x (`f32` from +0), y (`f32` from +0x4000) and kind (`i16`
+/// from +0x8000) of 4096 window points, then its shape page (two records from +0xa000).
+pub(crate) const REGION_STORES: [Ptr; 4] = [0x369400, 0xa3eaa0, 0x32fb80, 0x9765a0];
