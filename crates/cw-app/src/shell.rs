@@ -391,6 +391,8 @@ pub struct Shell {
     pub(crate) material_dialog: Option<crate::material_dialogs::MaterialDialog>,
     /// The placed body meshes.
     pub(crate) placed_meshes: crate::modeling::PlacedMeshCache,
+    /// The pictures of the bodies in the viewports.
+    pub(crate) pictures: crate::scene::Pictures,
     /// The open designs' animations.
     pub(crate) animations: crate::animation::Animations,
     /// The open Animation dialog.
@@ -571,6 +573,7 @@ impl Shell {
             data_folder: None,
             material_dialog: None,
             placed_meshes: None,
+            pictures: crate::scene::Pictures::default(),
             animations: std::collections::HashMap::new(),
             animation_dialog: None,
             sketch_edit: None,
