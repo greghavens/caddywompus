@@ -285,6 +285,11 @@ fn same_order(a: &[Piece], b: &[Piece]) -> bool {
         })
 }
 
+/// How like a wanted profile another one is, the weightier first: the part of the curves they
+/// share; whether they have the same inner curves and pass the outer ones in one order, and
+/// how many pieces lie between the same crossings; how near their ends are.
+type Likeness = (f64, (bool, bool, usize), f64);
+
 /// The place of the profile `wanted` among `all`: the one with most of its curves, then the
 /// one that has its inner curves, passes the curves in its order and lies between its
 /// crossings. Regions alike in all that, which a sketch of equal parts can have, are told
@@ -318,7 +323,7 @@ fn place(wanted: &Mark, all: &[Mark]) -> Option<usize> {
             )
         })
     };
-    let mut best: Option<(usize, (f64, (bool, bool, usize), f64))> = None;
+    let mut best: Option<(usize, Likeness)> = None;
     for (i, m) in all.iter().enumerate() {
         if let Some(l) = likeness(m) {
             let better = best.as_ref().is_none_or(|(_, b)| {
