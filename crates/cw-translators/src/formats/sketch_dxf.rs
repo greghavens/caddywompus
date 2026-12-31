@@ -686,8 +686,12 @@ pub fn export_sketch_dxf(
     let Some(text) = write_sketch_dxf(sketches, options) else {
         return Ok(false);
     };
-    std::fs::write(path, text.replace('\n', "\r\n"))
-        .map_err(|e| TranslatorError::io(path, &e, true))?;
+    let text = text.replace('\n', "\r\n");
+    cw_design::export::place::place(path, cw_design::export::place::Allowed::Any, |p| {
+        std::fs::write(p, &text)
+    })
+    .map(drop)
+    .map_err(|e| TranslatorError::io(path, &e.into(), true))?;
     Ok(true)
 }
 
