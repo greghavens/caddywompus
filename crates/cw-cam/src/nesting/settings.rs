@@ -41,6 +41,71 @@ pub fn quantity_choices(current: i32) -> Vec<String> {
         .collect()
 }
 
+/// How the inventory editor's validator judges a text. An edit that makes the text
+/// [`Invalid`](QuantityInput::Invalid) is refused, and only an
+/// [`Acceptable`](QuantityInput::Acceptable) text is complete.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuantityInput {
+    /// Not the start of a quantity.
+    Invalid,
+    /// Could become a quantity.
+    Intermediate,
+    /// A quantity: [`UNLIMITED_TEXT`] or a whole number from 1 to `i32::MAX`.
+    Acceptable,
+}
+
+/// Judges an inventory text as the editor's validator does: [`UNLIMITED_TEXT`] is
+/// acceptable; any other text is judged as a whole number from 1 to `i32::MAX`. Such a
+/// number may start with a sign and group its digits with commas, each after a digit; the
+/// commas do not count as digits. A minus sign, or any other character, is invalid. A number
+/// in range is acceptable when its commas group its digits by three; a number below 1 is
+/// intermediate, as is one above the maximum unless it has more digits than the maximum.
+#[must_use]
+pub fn quantity_input(text: &str) -> QuantityInput {
+    use QuantityInput::{Acceptable, Intermediate, Invalid};
+    if text == UNLIMITED_TEXT {
+        return Acceptable;
+    }
+    let mut number = String::new();
+    let mut last = None;
+    for c in text.chars() {
+        match c {
+            '0'..='9' => number.push(c),
+            '+' | '-' if last.is_none() => number.push(c),
+            ',' if last.is_some_and(|l: char| l.is_ascii_digit()) => {}
+            _ => return Invalid,
+        }
+        last = Some(c);
+    }
+    if number.is_empty() {
+        return Intermediate;
+    }
+    if number.starts_with('-') {
+        return Invalid;
+    }
+    let digits = number.strip_prefix('+').unwrap_or(&number);
+    if digits.is_empty() {
+        return Intermediate;
+    }
+    let Ok(entered) = digits.parse::<i64>() else {
+        return Invalid;
+    };
+    if (1..=i64::from(i32::MAX)).contains(&entered) {
+        let whole = text.strip_prefix('+').unwrap_or(text);
+        let mut groups = whole.split(',');
+        let first = groups.next().unwrap_or_default().len();
+        let grouped =
+            !whole.contains(',') || ((1..=3).contains(&first) && groups.all(|g| g.len() == 3));
+        return if grouped { Acceptable } else { Intermediate };
+    }
+    let max_digits = i32::MAX.to_string().len();
+    if entered > i64::from(i32::MAX) && digits.len() > max_digits {
+        Invalid
+    } else {
+        Intermediate
+    }
+}
+
 /// Reads an entered inventory quantity: [`UNLIMITED_TEXT`] is unlimited and a whole number
 /// is that count, at least 1; anything else leaves the quantity as it was (`None`). A limited
 /// count not already among the recently entered quantities becomes the newest of them, and
@@ -148,6 +213,43 @@ mod tests {
     fn guard() -> MutexGuard<'static, ()> {
         static LOCK: Mutex<()> = Mutex::new(());
         LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[test]
+    fn the_editor_judges_a_quantity_as_its_validator_does() {
+        use QuantityInput::{Acceptable, Intermediate, Invalid};
+        for (text, state) in [
+            (UNLIMITED_TEXT, Acceptable),
+            ("12", Acceptable),
+            ("+12", Acceptable),
+            ("2147483647", Acceptable),
+            ("00012", Acceptable),
+            ("1,000", Acceptable),
+            ("12,345,678", Acceptable),
+            ("", Intermediate),
+            ("+", Intermediate),
+            ("0", Intermediate),
+            ("1,00", Intermediate),
+            ("1234,567", Intermediate),
+            ("2147483648", Intermediate),
+            ("9999999999", Intermediate),
+            ("00000000000", Intermediate),
+            ("21474836480", Invalid),
+            ("99999999999999999999", Invalid),
+            ("1x2", Invalid),
+            ("-1", Invalid),
+            ("-", Invalid),
+            ("1-", Invalid),
+            ("++1", Invalid),
+            (",1", Invalid),
+            ("1,,000", Invalid),
+            ("+,1", Invalid),
+            (" 1", Invalid),
+            ("1.0", Invalid),
+            ("∞1", Invalid),
+        ] {
+            assert_eq!(quantity_input(text), state, "{text:?}");
+        }
     }
 
     #[test]
