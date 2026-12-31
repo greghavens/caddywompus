@@ -22,6 +22,41 @@ pub struct SavedView {
     pub camera: Camera,
 }
 
+/// A kind of sketch geometry shown or hidden by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Points,
+    Projected,
+    Construction,
+}
+
+/// What a sketch display command does: the kind, and whether it shows it.
+fn display_command(id: &str) -> Option<(Kind, bool)> {
+    Some(match id {
+        "ShowSketchPoints" => (Kind::Points, true),
+        "HideSketchPoints" => (Kind::Points, false),
+        "ShowProjectedGeometries" => (Kind::Projected, true),
+        "HideProjectedGeometries" => (Kind::Projected, false),
+        "ShowConstructionGeometries" => (Kind::Construction, true),
+        "HideConstructionGeometries" => (Kind::Construction, false),
+        _ => return None,
+    })
+}
+
+fn kind_of(display: &mut cw_design::export::SketchDisplay, kind: Kind) -> &mut bool {
+    match kind {
+        Kind::Points => &mut display.points,
+        Kind::Projected => &mut display.projected,
+        Kind::Construction => &mut display.construction,
+    }
+}
+
+/// Whether a menu offers the display command `id` for a sketch with this display: Show what
+/// is hidden, Hide what is shown.
+pub(crate) fn offers_display(id: &str, mut display: cw_design::export::SketchDisplay) -> bool {
+    display_command(id).is_some_and(|(kind, on)| *kind_of(&mut display, kind) != on)
+}
+
 impl Shell {
     /// The active document's browser tree.
     pub(crate) fn browser_tree(&self) -> Option<Node> {
@@ -116,7 +151,48 @@ impl Shell {
                     self.isolated.remove(&id);
                 }
             }
-            _ => return false,
+            _ => return self.run_sketch_display(id),
+        }
+        true
+    }
+
+    /// The finished sketch the selection names, by itself, a curve, a point or a profile.
+    pub(crate) fn displayed_sketch(&self) -> Option<cw_design::EntryKey> {
+        let design = self.app.documents.active()?.design();
+        let selection = &self.app.documents.active()?.selection;
+        let id = selection.iter().next()?.entity.id();
+        let sketches = crate::modeling::placed_sketches(design);
+        let nodes = crate::shell::BrowserEntities::new(design);
+        let key = sketches.into_iter().find(|k| {
+            let own = format!(":{k:?}:");
+            id == crate::shell::timeline_entity_id(*k)
+                || id.contains(&own)
+                || nodes
+                    .resolve(&NodeKind::Sketch(*k))
+                    .is_some_and(|e| e.id() == id)
+        })?;
+        (design.open_sketch() != Some(key)).then_some(key)
+    }
+
+    /// Runs a command that shows or hides one kind of a sketch's geometry.
+    fn run_sketch_display(&mut self, id: &str) -> bool {
+        let Some((kind, on)) = display_command(id) else {
+            return false;
+        };
+        let Some(sketch) = self.displayed_sketch() else {
+            "Select a sketch".clone_into(&mut self.status);
+            return true;
+        };
+        let Some(doc) = self.app.documents.active_mut() else {
+            return true;
+        };
+        let design = doc.design_mut();
+        let done = design.sketch_display(sketch).and_then(|mut display| {
+            *kind_of(&mut display, kind) = on;
+            design.set_sketch_display(sketch, display)
+        });
+        if let Err(e) = done {
+            self.status = e.message().to_owned();
         }
         true
     }
@@ -460,6 +536,47 @@ mod tests {
                 BodyOperation::NewBody.api_value(),
             )
             .unwrap();
+    }
+
+    #[test]
+    fn a_sketch_shows_and_hides_its_kinds_of_geometry() {
+        use crate::canvas::MenuSource;
+        let mut ui = Shell::new(Application::start(None));
+        let doc = ui.app.documents.active_mut().unwrap();
+        let d = doc.design_mut();
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        d.add_sketch_line(k, [0.; 3], [4., 0., 0.]).unwrap();
+        d.add_sketch_line(k, [0., 1., 0.], [4., 1., 0.]).unwrap();
+        d.set_sketch_curve_construction(k, 1, true).unwrap();
+        d.add_sketch_point(k, [2., 3., 0.]).unwrap();
+        doc.selection.replace(Selection::new(
+            EntityRef::new("SketchCurves", crate::modeling::curve_id(k, 0)),
+            None,
+        ));
+        // The curves and the placed point.
+        let count = |ui: &Shell| {
+            crate::modeling::sketch_scene(ui.app.documents.active().unwrap().design()).len()
+        };
+        assert_eq!(count(&ui), 3);
+        for (hide, show) in [
+            ("HideConstructionGeometries", "ShowConstructionGeometries"),
+            ("HideSketchPoints", "ShowSketchPoints"),
+        ] {
+            let offered = |ui: &Shell, id: &str| ui.menu_context(MenuSource::Canvas).applies(id);
+            assert!(offered(&ui, hide) && !offered(&ui, show));
+            assert!(ui.run_menu_command(hide));
+            assert_eq!(count(&ui), 2, "{hide}");
+            assert!(!offered(&ui, hide) && offered(&ui, show));
+            assert!(ui.run_menu_command(show));
+            assert_eq!(count(&ui), 3, "{show}");
+        }
+        // The sketch being edited shows everything, and none of the commands is for it.
+        assert!(ui.run_menu_command("HideConstructionGeometries"));
+        let d = ui.app.documents.active_mut().unwrap().design_mut();
+        d.edit_sketch_entry(k).unwrap();
+        assert_eq!(ui.displayed_sketch(), None);
+        let open = ui.app.documents.active().unwrap().design();
+        assert!(open.sketch_shown(k).unwrap().0.is_empty());
     }
 
     #[test]
