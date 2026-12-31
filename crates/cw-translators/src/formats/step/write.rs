@@ -71,9 +71,9 @@ pub const TOOLKIT: &str = "caddywompus";
 /// The model's fixed distance uncertainty, 0.001 cm, written in the file's unit.
 pub const UNCERTAINTY_CM: f64 = 0.001;
 
-/// Writes a number with 15 decimals, trailing zeros removed (colour fractions).
+/// Writes a number to 15 significant digits (colour fractions).
 fn fraction(v: f64) -> String {
-    format!("{v:.15}").trim_end_matches('0').to_string()
+    real(format!("{v:.14e}").parse().unwrap_or(v))
 }
 
 /// The entity text of a length unit and its id (conversion-based units add their own
@@ -622,8 +622,11 @@ impl Out<'_> {
             fraction(g),
             fraction(b)
         ));
-        let fasc = self.w.add(format!("FILL_AREA_STYLE_COLOUR('',{})", r(c)));
-        let fas = self.w.add(format!("FILL_AREA_STYLE('',({}))", r(fasc)));
+        let name = string(name);
+        let fasc = self
+            .w
+            .add(format!("FILL_AREA_STYLE_COLOUR({name},{})", r(c)));
+        let fas = self.w.add(format!("FILL_AREA_STYLE({name},({}))", r(fasc)));
         let ssfa = self.w.add(format!("SURFACE_STYLE_FILL_AREA({})", r(fas)));
         let sss = self.w.add(format!("SURFACE_SIDE_STYLE('',({}))", r(ssfa)));
         let ssu = self
