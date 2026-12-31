@@ -34,6 +34,33 @@ pub(crate) fn corner_gap(
     ((ys[1] - ys[0]) * a - b * (xs[1] - xs[0]), len)
 }
 
+/// How far the end of the segment from (`xs[0]`, `ys[0]`) to (`xs[1]`, `ys[1]`) must
+/// move along (`c`, `d`) to reach the line through its start along (`a`, `b`): 0 for a
+/// segment shorter than `tol`, `default` when the two directions are within `tol` of
+/// parallel.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reach_along(
+    xs: [f32; 2],
+    ys: [f32; 2],
+    a: f32,
+    b: f32,
+    c: f32,
+    d: f32,
+    default: f32,
+    tol: f32,
+) -> f32 {
+    let dx = xs[1] - xs[0];
+    let dy = ys[1] - ys[0];
+    if tol * tol > dx * dx + dy * dy {
+        return 0.0;
+    }
+    let det = b * c - a * d;
+    if tol > det.abs() {
+        return default;
+    }
+    (a * dy - b * dx) / det
+}
+
 impl Engine {
     /// Whether the corner gap of the step `xs`/`ys` for offsets (`*ux`, `*uy`) and
     /// (`vx`, `vy`) is small next to the gap's length (a straight run on).
