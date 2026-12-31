@@ -52,6 +52,7 @@ pub mod recovery;
 pub mod recovery_ui;
 pub mod render;
 pub mod save_prompt;
+pub mod scene;
 mod select_tools;
 pub mod selection;
 pub mod services;
