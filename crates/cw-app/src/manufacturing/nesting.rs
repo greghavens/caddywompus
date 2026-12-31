@@ -1,18 +1,22 @@
 //! Nest studies of the design's flat parts: the Create Nest Study dialog, which edits a new
 //! study of every nestable component and generates its nests on OK when asked, and Generate,
-//! which calculates the chosen studies and nests.
+//! which calculates the studies and nests selected in the browser.
 use super::*;
 use cw_cam::nesting::design_source;
+use cw_cam::nesting::dxf::sheet_file_names;
 use cw_cam::nesting::model::{
     NestingAsset, PackagingEntry, StudyRecord, UNLIMITED_INVENTORY, write_double,
 };
 use cw_cam::nesting::settings;
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 /// Create Nest Study.
 pub(super) const CREATE: &str = "MSFNestPrepareNestCmd";
 /// Generate the nests of a study.
 pub(super) const GENERATE: &str = "MSF.MAGNestCalculateCmd.Generate";
+/// Export the result sheets selected in the browser.
+pub(super) const EXPORT: &str = "SDK.MAGNestExportCmd.FusionExport";
 
 /// The corner positions a study can push its parts to, by engine value, in menu order.
 const CORNERS: [(f64, &str); 4] = [
@@ -85,8 +89,6 @@ pub(super) enum Target {
 pub(super) enum Action {
     /// A new study of every nestable component.
     Create(Box<StudyDialog>),
-    /// Generate the chosen studies and nests.
-    Generate { targets: Vec<Target> },
 }
 
 fn choice(ui: &mut egui::Ui, label: &str, value: &mut f64, items: &[(f64, &str)]) {
@@ -638,15 +640,6 @@ impl Action {
     pub fn start(id: &str, doc: &mut OpenDocument) -> Option<Result<Self, String>> {
         Some(match id {
             CREATE => StudyDialog::start(doc).map(|d| Self::Create(Box::new(d))),
-            GENERATE => match doc.manufacturing() {
-                Err(e) => Err(e.message().to_owned()),
-                Ok((cam, _)) => match cam.nesting.studies.len() {
-                    0 => Err("create a nest study first".into()),
-                    n => Ok(Self::Generate {
-                        targets: vec![Target::Study(n - 1)],
-                    }),
-                },
-            },
             _ => return None,
         })
     }
@@ -655,106 +648,144 @@ impl Action {
     pub fn invalid(&self) -> Option<&'static str> {
         match self {
             Self::Create(dialog) => dialog.invalid(),
-            Self::Generate { targets } if targets.is_empty() => {
-                Some("select nest studies or nests")
-            }
-            Self::Generate { .. } => None,
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, cam: &CamDocument) {
+    pub fn show(&mut self, ui: &mut egui::Ui) {
         match self {
             Self::Create(dialog) => dialog.show(ui),
-            Self::Generate { targets } => {
-                ui.label("Nest studies and nests");
-                for (i, s) in cam.nesting.studies.iter().enumerate() {
-                    toggle(ui, targets, Target::Study(i), &s.label);
-                    ui.indent(i, |ui| {
-                        for (j, n) in s.nests.iter().enumerate() {
-                            toggle(ui, targets, Target::Nest(i, j), &n.label);
-                        }
-                    });
-                }
-            }
         }
     }
 
     /// Runs the action on the document; the status line it reports.
     pub fn run(&self, doc: &mut OpenDocument) -> Result<String, String> {
-        let targets = match self {
-            Self::Create(dialog) => return dialog.run(doc),
-            Self::Generate { targets } => targets,
-        };
-        if targets.is_empty() {
-            return Err("select nest studies or nests".into());
+        match self {
+            Self::Create(dialog) => dialog.run(doc),
         }
-        let z_up = doc.scene.up == cw_math::Vector3::Z;
-        let (sources, materials) = design_source::nest_sources(doc.design(), z_up);
-        let (cam, _) = doc.manufacturing().map_err(|e| e.message().to_owned())?;
-        let nesting = &mut cam.nesting;
-        let missing = |t: &Target| match *t {
-            Target::Study(i) => i >= nesting.studies.len(),
-            Target::Nest(i, j) => nesting.studies.get(i).is_none_or(|s| j >= s.nests.len()),
-        };
-        if targets.iter().any(missing) {
-            return Err("select a nest study".into());
-        }
-        // The selection names nest objects: a nest is found again by its label once the
-        // sources are synchronized, which can add and remove nests; one that is gone is
-        // not calculated.
-        let labels: Vec<Option<String>> = targets
-            .iter()
-            .map(|t| match *t {
-                Target::Nest(i, j) => Some(nesting.studies[i].nests[j].label.clone()),
-                Target::Study(_) => None,
-            })
-            .collect();
-        design_source::apply(nesting, sources, materials);
-        let mut done = Vec::new();
-        for (&target, label) in targets.iter().zip(&labels) {
-            let target = match (target, label) {
-                (Target::Nest(i, _), Some(label)) => {
-                    match nesting.studies[i]
-                        .nests
-                        .iter()
-                        .position(|n| n.label == *label)
-                    {
-                        Some(j) => Target::Nest(i, j),
-                        None => continue,
-                    }
-                }
-                _ => target,
-            };
-            let future = match target {
-                // a nest of a study generated whole is generated with it
-                Target::Nest(i, _) if targets.contains(&Target::Study(i)) => continue,
-                Target::Study(i) => nesting.generate_study(i),
-                Target::Nest(i, j) => nesting.generate_nest(i, j),
-            };
-            if !future.error.is_empty() {
-                return Err(future.error);
-            }
-            let s = &nesting.studies[future.study];
-            done.push(match target {
-                Target::Study(_) => format!("{} · sheets: {}", s.label, s.sheet_count()),
-                Target::Nest(_, j) => {
-                    let n = &s.nests[j];
-                    format!("{} · sheets: {}", n.label, n.sheets.len())
-                }
-            });
-        }
-        Ok(done.join(" · "))
     }
 }
 
-fn toggle(ui: &mut egui::Ui, targets: &mut Vec<Target>, target: Target, label: &str) {
-    let mut on = targets.contains(&target);
-    if ui.checkbox(&mut on, label).changed() {
-        targets.retain(|t| *t != target);
-        if on {
-            targets.push(target);
-        }
+/// Generates the nest studies and nests selected in the browser; the status line it reports.
+pub(super) fn generate_selected(doc: &mut OpenDocument) -> Result<String, String> {
+    let selection: Vec<_> = doc.selection.iter().cloned().collect();
+    let (cam, _) = doc.manufacturing().map_err(|e| e.message().to_owned())?;
+    let targets = super::browser::selected_targets(&cam.nesting, selection.iter());
+    if targets.is_empty() {
+        return Err("select nest studies or nests in the browser".into());
     }
+    let done = generate(doc, &targets)?;
+    // the sheets a nest had are gone; the studies and nests stay selected
+    doc.selection
+        .retain(|e| e.category() != super::browser::SHEET);
+    Ok(done)
+}
+
+/// Exports the result sheets selected in the browser as DXF files in the document's units;
+/// the status line it reports. One sheet is saved to the file `save` picks, offered in the
+/// folder last exported to under the sheet's name; several are saved in the folder `folder`
+/// picks, each under its own name.
+pub(super) fn export_selected(
+    doc: &mut OpenDocument,
+    save: impl FnOnce(Option<&Path>, &str) -> Option<PathBuf>,
+    folder: impl FnOnce(Option<&Path>) -> Option<PathBuf>,
+) -> Result<String, String> {
+    let units = doc.design().unit_system();
+    let selection: Vec<_> = doc.selection.iter().cloned().collect();
+    let (cam, _) = doc.manufacturing().map_err(|e| e.message().to_owned())?;
+    let sheets = super::browser::selected_sheets(&cam.nesting, selection.iter());
+    let names = sheet_file_names(&sheets.iter().map(|s| s.label.clone()).collect::<Vec<_>>());
+    let last = settings::last_export_folder().clone();
+    let paths: Vec<PathBuf> = match names.as_slice() {
+        [] => return Err("select nest sheets in the browser".into()),
+        [name] => save(last.as_deref(), name)
+            .map(|p| {
+                if p.extension().is_none() {
+                    p.with_extension("dxf")
+                } else {
+                    p
+                }
+            })
+            .into_iter()
+            .collect(),
+        _ => folder(last.as_deref()).map_or_else(Vec::new, |f| {
+            names.iter().map(|name| f.join(name)).collect()
+        }),
+    };
+    if paths.is_empty() {
+        return Err("no file was exported".into());
+    }
+    for (sheet, path) in sheets.iter().zip(&paths) {
+        sheet
+            .export_dxf(path, units)
+            .map_err(|e| format!("{}: {}", path.display(), e.message))?;
+    }
+    *settings::last_export_folder() = paths[0].parent().map(Path::to_path_buf);
+    settings::persist();
+    Ok(paths
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join(" · "))
+}
+
+/// Generates studies and nests of the document; the status line it reports.
+pub(super) fn generate(doc: &mut OpenDocument, targets: &[Target]) -> Result<String, String> {
+    let z_up = doc.scene.up == cw_math::Vector3::Z;
+    let (sources, materials) = design_source::nest_sources(doc.design(), z_up);
+    let (cam, _) = doc.manufacturing().map_err(|e| e.message().to_owned())?;
+    let nesting = &mut cam.nesting;
+    let missing = |t: &Target| match *t {
+        Target::Study(i) => i >= nesting.studies.len(),
+        Target::Nest(i, j) => nesting.studies.get(i).is_none_or(|s| j >= s.nests.len()),
+    };
+    if targets.iter().any(missing) {
+        return Err("select a nest study".into());
+    }
+    // The selection names nest objects: a nest is found again by its label once the
+    // sources are synchronized, which can add and remove nests; one that is gone is
+    // not calculated.
+    let labels: Vec<Option<String>> = targets
+        .iter()
+        .map(|t| match *t {
+            Target::Nest(i, j) => Some(nesting.studies[i].nests[j].label.clone()),
+            Target::Study(_) => None,
+        })
+        .collect();
+    design_source::apply(nesting, sources, materials);
+    let mut done = Vec::new();
+    for (&target, label) in targets.iter().zip(&labels) {
+        let target = match (target, label) {
+            (Target::Nest(i, _), Some(label)) => {
+                match nesting.studies[i]
+                    .nests
+                    .iter()
+                    .position(|n| n.label == *label)
+                {
+                    Some(j) => Target::Nest(i, j),
+                    None => continue,
+                }
+            }
+            _ => target,
+        };
+        let future = match target {
+            // a nest of a study generated whole is generated with it
+            Target::Nest(i, _) if targets.contains(&Target::Study(i)) => continue,
+            Target::Study(i) => nesting.generate_study(i),
+            Target::Nest(i, j) => nesting.generate_nest(i, j),
+        };
+        if !future.error.is_empty() {
+            return Err(future.error);
+        }
+        let s = &nesting.studies[future.study];
+        done.push(match target {
+            Target::Study(_) => format!("{} · sheets: {}", s.label, s.sheet_count()),
+            Target::Nest(_, j) => {
+                let n = &s.nests[j];
+                format!("{} · sheets: {}", n.label, n.sheets.len())
+            }
+        });
+    }
+    Ok(done.join(" · "))
 }
 
 #[cfg(test)]
