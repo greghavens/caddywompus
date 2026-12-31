@@ -872,8 +872,9 @@ fn crossings(a: &Piece, b: &Piece) -> Vec<(f64, f64)> {
         ) => {
             let (dx, dy) = (c2.0 - c1.0, c2.1 - c1.1);
             let d = dx.hypot(dy);
-            if d > SAME && d <= r1 + r2 + SAME && d >= (r1 - r2).abs() - SAME {
-                let along = (r1 * r1 - r2 * r2 + d * d) / (2.0 * d);
+            // Two circles that are not one cross, however near their centres.
+            if d > 0.0 && d <= r1 + r2 + SAME && d >= (r1 - r2).abs() - SAME {
+                let along = ((r1 - r2) * (r1 + r2) + d * d) / (2.0 * d);
                 let h = (r1 * r1 - along * along).max(0.0).sqrt();
                 let (mx, my) = (c1.0 + along * dx / d, c1.1 + along * dy / d);
                 for sign in [1.0, -1.0] {
@@ -1249,7 +1250,7 @@ impl<'a> Track<'a> {
                 let s = s.clamp(self.lo, self.hi);
                 self.at(frame, s)
                     .and_then(|(p, _)| Some((p, other.nearest(frame, p)?.0)))
-                    .is_some_and(|(p, q)| (p.0 - q.0).hypot(p.1 - q.1) <= 0.1 * SAME)
+                    .is_some_and(|(p, q)| (p.0 - q.0).hypot(p.1 - q.1) <= 1e-3 * SAME)
             });
             if one {
                 return None;
@@ -2644,6 +2645,71 @@ mod tests {
         };
         assert!(!ring(0.0, 1.0).same_as(&ring(8e-7, 1.000_000_9)));
         assert!(ring(0.0, 1.0).same_as(&ring(4e-7, 1.000_000_5)));
+    }
+
+    #[test]
+    fn two_rims_that_cross_leave_one_outline() {
+        // two flanges of 10 and 10.000004 mm radius on a stem, their centres 0.000008 mm
+        // apart in plan and their rims' seams at the given angles from that offset
+        let m = TemporaryBRepManager::get();
+        let flange = |x: f64, z: f64, radius: f64, seam: f64| {
+            let mut disc = rod(0.0, 0.0, z, z + 0.2, radius);
+            let start = disc
+                .topology()
+                .parts()
+                .vertices
+                .first()
+                .expect("a seam")
+                .point;
+            let turn = seam.to_radians() - start.y.atan2(start.x);
+            let mut place = Matrix4::rotation(turn, Vector3::Z, Point3::ORIGIN);
+            place.set_translation(Vector3::new(x, 0.0, 0.0));
+            m.transform(Some(&mut disc), Some(place)).expect("a move");
+            disc
+        };
+        let (r1, r2, d) = (1.0, 1.000_000_4, 8e-7);
+        for (one, two) in [(315.0, 135.0), (135.0, 315.0), (0.0, 0.0), (90.0, 200.0)] {
+            for swap in [false, true] {
+                let (a, b) = (flange(0.0, 0.0, r1, one), flange(d, 0.8, r2, two));
+                let (mut body, last) = if swap { (b, a) } else { (a, b) };
+                join(&mut body, &rod(0.0, 0.0, 0.2, 0.8, 0.5));
+                join(&mut body, &last);
+                let face = body
+                    .faces()
+                    .into_iter()
+                    .find(|&f| ShapeFrame::of_face(&body, f).is_some_and(|fr| fr.normal.z > 0.5))
+                    .expect("a flat face");
+                let shape = nest_shape(&body, &ShapeFrame::of_face(&body, face).expect("a frame"));
+                let mut ends = Vec::new();
+                let mut whole = 0.0;
+                for s in &shape.segments {
+                    let NestSegment::Arc {
+                        start,
+                        end,
+                        center,
+                        clockwise,
+                        ..
+                    } = s
+                    else {
+                        panic!("{s:?}");
+                    };
+                    let angle = |p: &(f64, f64)| (p.1 - center.1).atan2(p.0 - center.0);
+                    let turn = (angle(end) - angle(start)) * if *clockwise { -1.0 } else { 1.0 };
+                    let turn = turn.rem_euclid(TAU);
+                    whole += if start == end { TAU } else { turn };
+                    if start != end {
+                        ends.extend([*start, *end]);
+                    }
+                }
+                let what = format!("{one} {two} {swap}: {:?}", shape.segments);
+                assert_eq!(shape.segments.len(), 2, "{what}");
+                assert!((whole - TAU).abs() < 1e-5, "{whole} {what}");
+                for e in &ends {
+                    let near = |o: &&(f64, f64)| (o.0 - e.0).hypot(o.1 - e.1) < 1e-5;
+                    assert_eq!(ends.iter().filter(near).count(), 2, "{what}");
+                }
+            }
+        }
     }
 
     #[test]
