@@ -1086,6 +1086,7 @@ impl Shell {
     #[allow(clippy::too_many_lines)]
     fn viewport(&mut self, ui: &mut Ui, canvas: Rect, slot: usize) -> bool {
         self.step_transition(ui);
+        self.hold_view();
         let theme = self.theme(ui.ctx());
         let env = theme::environment(&self.chrome.environment, theme);
         let sketch_preview_color = env.sketch_preview;
@@ -1620,7 +1621,9 @@ impl Shell {
                     .active()
                     .is_some_and(|doc| session.paint(doc, &painter, &camera, rect, origin))
             });
-        if !study_view && !stock_view {
+        let traced =
+            !study_view && !stock_view && self.in_canvas_picture(&painter, canvas, &meshes);
+        if !study_view && !stock_view && !traced {
             let look = crate::scene::Look {
                 style,
                 selected: &selected,
@@ -1664,6 +1667,33 @@ impl Shell {
                 &curves,
                 sketch_preview_color,
             );
+        }
+        if let Some(request) = self.capture_request.take()
+            && let Some(doc) = self.app.documents.active()
+        {
+            use cw_ai_automation::screenshot::GraphicsView;
+            let count = (meshes.faces.iter().map(|face| face.body + 1).max()).unwrap_or(0);
+            let mut capture = crate::mcp_view::Capture {
+                meshes: meshes.clone(),
+                scene: doc.scene,
+                original: camera,
+                camera,
+                rect,
+                selected: Vec::new(),
+                overlay: None,
+                graphics: doc.graphics_instances(),
+                background: env.background,
+                edge: model_edge,
+                style,
+                dimming,
+                colors: (0..count).map(&color).collect(),
+            };
+            let (w, h) = request.size();
+            let image = capture.capture(w, h, request.smooth, request.transparent());
+            self.status = match request.write(&image) {
+                Ok(()) => "The image was saved".to_owned(),
+                Err(e) => e,
+            };
         }
         if let Some(services) = &self.services
             && let Ok(mut server) = services.mcp.try_borrow_mut()
