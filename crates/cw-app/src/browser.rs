@@ -308,7 +308,9 @@ pub(crate) fn add_component(
                     f.children.push(Node::new(
                         &f.key,
                         &format!("b{i}"),
-                        format!("Body{}", i + 1),
+                        design
+                            .body_name(b)
+                            .unwrap_or_else(|_| format!("Body{}", i + 1)),
                         NodeKind::Body(b),
                         on,
                     ));
