@@ -241,16 +241,7 @@ impl ObjConsumer {
     }
 
     fn emit(&mut self, path: PathBuf, items: &[MeshItem]) -> Result<()> {
-        // The MTL file: the target path up to its last '.', plus ".mtl".
-        let mtl_path = {
-            let t = path.to_string_lossy();
-            let base = match (t.rfind('.'), t.rfind(['/', '\\'])) {
-                (Some(d), Some(sep)) if d > sep => &t[..d],
-                (Some(d), None) => &t[..d],
-                _ => &t[..],
-            };
-            PathBuf::from(format!("{base}.mtl"))
-        };
+        let mtl_path = mtl_path(&path);
         let mtl_name = mtl_path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -270,6 +261,18 @@ impl ObjConsumer {
         }
         Ok(())
     }
+}
+
+/// The material file of an OBJ file: its path up to the last '.', plus ".mtl".
+#[must_use]
+pub fn mtl_path(obj: &std::path::Path) -> PathBuf {
+    let t = obj.to_string_lossy();
+    let base = match (t.rfind('.'), t.rfind(['/', '\\'])) {
+        (Some(d), Some(sep)) if d > sep => &t[..d],
+        (Some(d), None) => &t[..d],
+        _ => &t[..],
+    };
+    PathBuf::from(format!("{base}.mtl"))
 }
 
 impl Consumer for ObjConsumer {
