@@ -369,6 +369,19 @@ fn write(path: &Path, data: &str) -> io::Result<()> {
     result
 }
 
+impl ResultSheet {
+    /// Writes the sheet to a DXF file with the default options, in the units of the
+    /// document's unit system, as the desktop's export of a selected sheet does.
+    ///
+    /// # Errors
+    /// The stored result cannot be read, or the file cannot be written.
+    pub fn export_dxf(&self, path: &Path, unit_system: UnitSystem) -> CamResult<()> {
+        let layer_map = NestDxfExportOptions::create().to_settings().layer_map;
+        let text = convert(self, dxf_units(unit_system), &layer_map).map_err(CamError::bad_call)?;
+        write(path, &text).map_err(|e| CamError::bad_call(e.to_string()))
+    }
+}
+
 impl StudyRecord {
     /// Write one DXF for each stored layout. Retain earlier files if a later sheet fails.
     /// A missing legacy-export preference disables the synchronous exporter.
