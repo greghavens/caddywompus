@@ -328,7 +328,10 @@ fn distance(contour: &[ShapeSegment], p: (f64, f64)) -> f64 {
 
 /// Whether `outer` holds `inner`, two contours that may touch but do not cross. Any point
 /// of the inner one that is not on the outer one tells; the one farthest from it is taken.
+/// The points tried lie at uneven places of each segment, so that a regular shape set into
+/// another (a circle in a square) does not touch it at all of them.
 fn encloses(outer: &[ShapeSegment], inner: &[ShapeSegment]) -> bool {
+    const PLACES: [f64; 7] = [0.07, 0.19, 0.31, 0.43, 0.59, 0.73, 0.89];
     let mut best = (-1.0, inner[0].from());
     let mut look = |p: (f64, f64)| {
         let far = distance(outer, p);
@@ -336,15 +339,20 @@ fn encloses(outer: &[ShapeSegment], inner: &[ShapeSegment]) -> bool {
             best = (far, p);
         }
     };
-    let middle = |a: (f64, f64), b: (f64, f64)| ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5);
+    let along =
+        |a: (f64, f64), b: (f64, f64), k: f64| (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k);
     for s in inner {
         look(s.from());
         match s {
-            ShapeSegment::Line { from, to } => look(middle(*from, *to)),
+            ShapeSegment::Line { from, to } => {
+                for k in PLACES {
+                    look(along(*from, *to, k));
+                }
+            }
             ShapeSegment::Curve { from, to, between } => {
                 let mut a = *from;
                 for &b in between.iter().chain([to]) {
-                    look(middle(a, b));
+                    look(along(a, b, PLACES[2]));
                     look(b);
                     a = b;
                 }
@@ -356,7 +364,7 @@ fn encloses(outer: &[ShapeSegment], inner: &[ShapeSegment]) -> bool {
                 clockwise,
             } => {
                 let (sweep, start, r) = turn_of(*from, *to, *center, *clockwise);
-                for k in [0.25, 0.5, 0.75] {
+                for k in PLACES {
                     let (y, x) = (start + sweep * k).sin_cos();
                     look((center.0 + r * x, center.1 + r * y));
                 }
@@ -565,6 +573,15 @@ mod tests {
             (4000.0, -0.007),
         ]);
         assert_eq!(arranged(&[slotted, tongue]).len(), 2);
+        // A circle that touches all four sides of a square, from wherever it starts.
+        let around = polygon(&[(8.0, 8.0), (24.0, 8.0), (24.0, 24.0), (8.0, 24.0)]);
+        for quarter in [0.0, 1.0, 2.0, 3.0, 0.5] {
+            let round = whole(8.0, (16.0, 16.0), quarter * std::f64::consts::FRAC_PI_2);
+            assert_eq!(arranged(&[around.clone(), round]).len(), 1, "{quarter}");
+        }
+        // And a square set into a square by its corners.
+        let set = [(16.0, 8.0), (24.0, 16.0), (16.0, 24.0), (8.0, 16.0)];
+        assert_eq!(arranged(&[around, polygon(&set)]).len(), 1);
         // A hole that shares most of a side with the outline.
         let square = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
         let along = [(0.0, 1.0), (5.0, 5.0), (0.0, 9.0)];
