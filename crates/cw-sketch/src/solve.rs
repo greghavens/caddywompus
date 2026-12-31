@@ -15,6 +15,7 @@ use cw_geom::Ellipse3D;
 use cw_math::{Matrix4, Point3, Vector3};
 
 use crate::constraints::GeometricConstraint;
+use crate::contact::middle_of;
 use crate::dimensions::{
     DimensionId, DimensionKind, DimensionOrientations, concentric_value, offset_between_lines,
     point_line_distance,
@@ -120,7 +121,7 @@ pub(crate) fn centre_of(g: &CurveGeometry) -> Option<Point3> {
 }
 
 /// The radius of a circle or arc.
-fn radius_of(g: &CurveGeometry) -> Option<f64> {
+pub(crate) fn radius_of(g: &CurveGeometry) -> Option<f64> {
     match g {
         CurveGeometry::Arc(a) => Some(a.radius()),
         CurveGeometry::Circle(c) => Some(c.radius()),
@@ -155,7 +156,7 @@ impl Sketch {
 
     /// Plan new geometry for the curve `id`: the sketch points sitting on its defining
     /// points follow them. A fixed curve refuses to change.
-    fn plan_reshape(
+    pub(crate) fn plan_reshape(
         &self,
         plan: &mut EditPlan,
         id: EntityId,
@@ -267,10 +268,12 @@ impl Sketch {
                 Some(a.distance_to(b) <= SOLVE_TOL)
             }
             GeometricConstraint::MidPoint { line, point } => {
-                let l = self.planned_line(plan, *line)?;
+                let middle = middle_of(&self.planned_curve(plan, *line)?.curve)?;
                 let p = self.planned_point(plan, *point)?;
-                Some(p.distance_to(l.start() + l.direction() * 0.5) <= SOLVE_TOL)
+                Some(p.distance_to(middle) <= SOLVE_TOL)
             }
+            GeometricConstraint::HorizontalPoints { .. }
+            | GeometricConstraint::VerticalPoints { .. } => self.contact_holds(plan, c),
             GeometricConstraint::Coincident { first, second } => {
                 let p = self.planned_point(plan, *first)?;
                 match plan.current(self, *second)? {
@@ -357,6 +360,7 @@ impl Sketch {
                     changed = true;
                 }
             }
+            changed |= self.follow_pairs(plan)?;
             if !changed {
                 return Ok(());
             }
@@ -533,9 +537,15 @@ impl Sketch {
             }
             GeometricConstraint::MidPoint { line, point } => {
                 // The point moves to the line's middle.
-                let l = self.planned_line(plan, *line).ok_or(conflict())?;
-                self.plan_point(plan, *point, l.start() + l.direction() * 0.5)
+                let curve = self.planned_curve(plan, *line).ok_or(conflict())?;
+                let middle = middle_of(&curve.curve).ok_or(conflict())?;
+                self.plan_point(plan, *point, middle)
             }
+            GeometricConstraint::Tangent { .. }
+            | GeometricConstraint::Smooth { .. }
+            | GeometricConstraint::Symmetry { .. }
+            | GeometricConstraint::HorizontalPoints { .. }
+            | GeometricConstraint::VerticalPoints { .. } => self.plan_contact(plan, c),
             _ => Ok(()),
         }
     }
@@ -684,11 +694,17 @@ impl Sketch {
         c: GeometricConstraint,
     ) -> Result<GeometricConstraint, SketchError> {
         let mut plan = EditPlan::default();
-        if self.constraint_holds(&plan, &c) != Some(true) {
+        // The kinds the plan checks do not cover are met now and checked here; a later
+        // edit is not held to them.
+        let holds = |plan: &EditPlan| {
+            self.constraint_holds(plan, &c)
+                .or_else(|| self.contact_holds(plan, &c))
+        };
+        if holds(&plan) != Some(true) {
             self.plan_satisfy(&mut plan, &c)?;
             self.reattach(&mut plan, None)?;
         }
-        if self.constraint_holds(&plan, &c) == Some(false) {
+        if holds(&plan) == Some(false) {
             return Err(conflict());
         }
         self.verify_plan(&plan, Some(&c), None)?;
