@@ -16,7 +16,7 @@ use cw_sketch::{
 };
 use serde::{Deserialize, Serialize};
 
-pub use cw_sketch::CurveKind;
+pub use cw_sketch::{CurveKind, DimensionKind, DimensionOrientations};
 
 use crate::construction::entity::Target;
 use crate::construction::{
@@ -301,6 +301,17 @@ pub enum SketchOp {
         entity: SketchItem,
         /// The new state.
         fixed: bool,
+    },
+    /// A curve or point dragged with the pointer.
+    Drag {
+        /// The sketch entry index.
+        sketch: u64,
+        /// The curve or point.
+        entity: SketchItem,
+        /// Where the pointer took it, in sketch space.
+        from: [f64; 2],
+        /// Where the pointer let it go.
+        to: [f64; 2],
     },
 }
 
@@ -804,6 +815,19 @@ impl State {
                     .set_is_fixed(id, *fixed)
                     .map_err(|e| sketch_failure(&e))?;
             }
+            SketchOp::Drag {
+                sketch,
+                entity,
+                from,
+                to,
+            } => {
+                let g = self.sketch_geometry_mut(*sketch)?;
+                let id = g.item_id(*entity)?;
+                g.sketch
+                    .drag(id, p3([from[0], from[1], 0.0]), p3([to[0], to[1], 0.0]))
+                    .map_err(|e| sketch_failure(&e))?;
+                self.edited.insert(crate::state::Node::Entry(*sketch));
+            }
             SketchOp::ClosedLines { sketch, corners } => {
                 let g = self.sketch_geometry_mut(*sketch)?;
                 let n = corners.len();
@@ -1233,6 +1257,82 @@ impl Design {
                     centerline,
                 },
             )
+        })
+    }
+
+    /// The sketch as it is after a drag of a curve or point; `None` when the drag moves
+    /// nothing.
+    fn dragged(
+        &self,
+        sketch: EntryKey,
+        entity: SketchItem,
+        from: [f64; 2],
+        to: [f64; 2],
+    ) -> DesignResult<Option<(&SketchGeometry, Sketch)>> {
+        let (_, g) = self.placed_sketch(sketch)?;
+        let id = g.item_id(entity)?;
+        let mut moved = g.sketch.clone();
+        Ok(moved
+            .drag(id, p3([from[0], from[1], 0.0]), p3([to[0], to[1], 0.0]))
+            .map_err(|e| sketch_failure(&e))?
+            .then_some((g, moved)))
+    }
+
+    /// The curves of a sketch while one of its curves or points is dragged, before the
+    /// drag ends; `None` when its constraints and dimensions let nothing move.
+    ///
+    /// # Errors
+    /// Code 3 for a stale handle or an unknown curve or point.
+    pub fn sketch_drag_preview(
+        &self,
+        sketch: EntryKey,
+        entity: SketchItem,
+        from: [f64; 2],
+        to: [f64; 2],
+    ) -> DesignResult<Option<Vec<crate::geometry::SketchCurve>>> {
+        api(|| {
+            Ok(self.dragged(sketch, entity, from, to)?.map(|(g, moved)| {
+                g.curves
+                    .iter()
+                    .filter_map(|id| match moved.entity_by_id(*id) {
+                        Some(SketchEntity::Curve(c)) => {
+                            Some(crate::geometry::curve_shape(c.geometry()))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            }))
+        })
+    }
+
+    /// Drags a curve or point of a sketch with the pointer from one place to another, as
+    /// one undo step: what is tied to it follows, and fixed geometry, constraints and
+    /// dimensions hold. False, without a step, when they let nothing move.
+    ///
+    /// # Errors
+    /// Code 3 for a stale handle or an unknown curve or point.
+    pub fn drag_sketch_item(
+        &mut self,
+        sketch: EntryKey,
+        entity: SketchItem,
+        from: [f64; 2],
+        to: [f64; 2],
+    ) -> DesignResult<bool> {
+        api(|| {
+            if self.dragged(sketch, entity, from, to)?.is_none() {
+                return Ok(false);
+            }
+            let index = self.entry_index(sketch)?;
+            self.sketch_op(
+                "drag",
+                SketchOp::Drag {
+                    sketch: index,
+                    entity,
+                    from,
+                    to,
+                },
+            )?;
+            Ok(true)
         })
     }
 
