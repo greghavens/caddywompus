@@ -377,15 +377,33 @@ fn along(s: &ShapeSegment, k: f64) -> (f64, f64) {
 /// Whether `outer` holds `inner`, two contours that may touch or run along each other but do
 /// not cross; `size` is the outer one's extent.
 ///
-/// One place of the inner contour tells. Off the outer contour, it is inside or not. On it,
-/// the two run along each other there, and the inner one lies inside when both have their
-/// insides on the same side. Only a corner of the outer contour would not tell, so of one
-/// more places than it has corners the one farthest from them is taken.
+/// A place of the inner contour off the outer one is inside it or not, and so is the whole;
+/// of the ends and middles of its segments the farthest from the outer contour is taken. When
+/// they all lie on it, the two run along each other all the way, and the inner one lies
+/// inside when both have their insides on the same side. Only a corner of the outer contour
+/// would not tell that, so of one more places than it has corners the one farthest from them
+/// is taken.
 fn encloses(
     outer: (&[ShapeSegment], &Measure),
     inner: (&[ShapeSegment], &Measure),
     size: f64,
 ) -> bool {
+    let mut off = (0.0, inner.0[0].from());
+    for s in inner.0 {
+        let points: &[(f64, f64)] = match s {
+            ShapeSegment::Curve { between, .. } => between,
+            _ => &[],
+        };
+        for p in [s.from(), along(s, 0.5)].iter().chain(points) {
+            let far = nearest(outer.0, *p).0;
+            if far > off.0 {
+                off = (far, *p);
+            }
+        }
+    }
+    if off.0 > size * 1e-9 {
+        return holds(outer.0, off.1);
+    }
     let long = |s: &ShapeSegment| {
         (0..8).fold(0.0, |sum, k| {
             let (a, b) = (
@@ -693,6 +711,40 @@ mod tests {
             assert_eq!(arranged(&[insert.clone(), frame.clone()]).len(), 2);
             assert_eq!(arranged(&[reversed(&insert), frame]).len(), 2);
         }
+        // A wedge whose tip alone touches a frame, beside which it lies.
+        let mut frame = vec![
+            (0.0, -50.0),
+            (1e4, -50.0),
+            (1e4, 0.0),
+            (20.0, 0.0),
+            (20.0, 50.0),
+            (1e4, 50.0),
+            (1e4, 100.0),
+        ];
+        let teeth = |i: u32| (1e4 - 10.0 * f64::from(i), 100.0 + f64::from(i % 2));
+        frame.extend((1..=999).map(teeth));
+        frame.push((0.0, 100.0));
+        let mut wedge = [(200.0, 0.0), (100.0, 0.02), (100.0, 0.005)];
+        for _ in 0..3 {
+            wedge.rotate_left(1);
+            let contours = [polygon(&frame), polygon(&wedge)];
+            assert_eq!(arranged(&contours).len(), 2);
+            assert_eq!(
+                arranged(&[contours[0].clone(), reversed(&contours[1])]).len(),
+                2
+            );
+        }
+        // A hundred holes near an edge of two thousand facets.
+        let mut panel: Vec<(f64, f64)> = (0..=2000_u32)
+            .map(|i| (f64::from(i), 0.05 * f64::from(i % 2)))
+            .collect();
+        panel.extend([(2000.0, 1000.0), (0.0, 1000.0)]);
+        let mut contours = vec![polygon(&panel)];
+        contours.extend((0..100).map(|i| whole(0.2, (10.0 + 10.0 * f64::from(i), 1.0), 0.0)));
+        let start = std::time::Instant::now();
+        let pieces = arranged(&contours);
+        assert_eq!((pieces.len(), pieces[0].len()), (1, 101));
+        assert!(start.elapsed().as_secs() < 5);
         // A hole that shares most of a side with the outline.
         let square = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
         let along = [(0.0, 1.0), (5.0, 5.0), (0.0, 9.0)];
