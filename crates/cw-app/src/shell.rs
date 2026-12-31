@@ -624,6 +624,7 @@ impl Shell {
             || crate::exchange::IDS.contains(&id)
             || crate::select_tools::IDS.contains(&id)
             || crate::sketch_tools::IDS.contains(&id)
+            || crate::sketch_constraints::IDS.contains(&id)
             || crate::body_cmds::IDS.contains(&id)
             || crate::modeling::forms::IDS.contains(&id)
             || id == crate::params_dialog::ID
@@ -766,6 +767,7 @@ impl Shell {
                 self.chrome.component_drag = !self.chrome.component_drag;
             }
             other if self.run_edit_command(other, argument) => {}
+            other if self.run_sketch_constraint_command(other) => {}
             other if self.run_sketch_tool_command(other) => {}
             other if self.run_manufacturing(other) => {}
             other if self.run_simulation(other, argument) => {}
