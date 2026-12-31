@@ -510,10 +510,19 @@ impl Tile {
 /// the combined noise ratio ([`Convergence`]) reaches the target, the mean samples per pixel
 /// reach the limit, or time runs out, whichever comes first.
 pub fn render(scene: &Scene, opts: &Options, report: &mut dyn FnMut(&Progress) -> bool) -> Image {
+    render_watched(scene, opts, &mut |p, _| report(p))
+}
+
+/// As [`render`]; `report` also gets a function that makes the picture so far, before noise
+/// reduction.
+pub fn render_watched(
+    scene: &Scene,
+    opts: &Options,
+    report: &mut dyn FnMut(&Progress, &dyn Fn() -> Image) -> bool,
+) -> Image {
     let start = Instant::now();
     let (w, h) = (opts.width, opts.height);
     let n = w * h;
-    let tone = |c: V3| scene.tone.apply(c);
     #[allow(clippy::cast_possible_truncation)]
     let white = 10f32.powf(LOG_MAX as f32) * SHIFT / scene.tone.factor();
     let clamp = outlier_clamp(opts.target_pnr) * white;
@@ -610,14 +619,25 @@ pub fn render(scene: &Scene, opts: &Options, report: &mut dyn FnMut(&Progress) -
             fraction: fraction.min(1.0),
             elapsed: start.elapsed(),
         };
-        let go_on = report(&progress);
+        let go_on = report(&progress, &|| picture(&tiles, scene, (w, h), 0.0));
         if done || !go_on {
             break;
         }
     }
+    picture(&tiles, scene, (w, h), opts.noise_reduction)
+}
+
+/// The image the tiles' samples make, with noise reduction by the given share.
+fn picture(tiles: &[Tile], scene: &Scene, (w, h): (usize, usize), noise_reduction: f32) -> Image {
+    let n = w * h;
+    let tone = |c: V3| scene.tone.apply(c);
+    let bg_display = match scene.background {
+        Background::Color(c) => c,
+        Background::Environment => V3::ZERO,
+    };
     // Back to image order.
     let mut acc = vec![PixelAcc::default(); n];
-    for t in &tiles {
+    for t in tiles {
         for ty in 0..t.h {
             for tx in 0..t.w {
                 acc[(t.y0 + ty) * w + t.x0 + tx] = t.px[ty * t.w + tx];
@@ -663,8 +683,8 @@ pub fn render(scene: &Scene, opts: &Options, report: &mut dyn FnMut(&Progress) -
         normal: acc.iter().map(|p| p.normal.normalize()).collect(),
         depth: acc.iter().map(|p| p.depth / count(p)).collect(),
     };
-    let color = if opts.noise_reduction > 0.0 {
-        denoise::filter(&features, opts.noise_reduction)
+    let color = if noise_reduction > 0.0 {
+        denoise::filter(&features, noise_reduction)
     } else {
         features.color
     };
