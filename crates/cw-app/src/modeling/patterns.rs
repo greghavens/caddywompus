@@ -1,9 +1,6 @@
 //! Capture pattern seeds separately from the selected direction and plane geometry.
-use super::{FeatureDialog, PlaceOn, SketchPlane, curve_id, live_sketches};
-use crate::{
-    shell::Shell,
-    viewport::{self, Source},
-};
+use super::{FeatureDialog, PlaceOn, SketchPlane, curve_id, placed_sketches};
+use crate::{shell::Shell, viewport};
 use cw_design::{Design, EntryKey, PatternInput, geometry::BodyPattern};
 
 struct Direction {
@@ -42,7 +39,6 @@ impl Selection {
             picked.features = shell.selected_features();
         }
         let mut edges = None;
-        let mut constructions = None;
         let mut curves = None;
         for obj in doc.selection.iter() {
             let id = obj.entity.id();
@@ -59,7 +55,7 @@ impl Selection {
             if for_pattern && id.starts_with("curve:") {
                 let ids = curves.get_or_insert_with(|| {
                     let mut ids = std::collections::HashMap::new();
-                    for key in live_sketches(design) {
+                    for key in placed_sketches(design) {
                         if let Ok(items) = design.sketch_curves(key) {
                             for (_, i, _, _) in items {
                                 ids.insert(curve_id(key, i), (key, i));
@@ -91,18 +87,13 @@ impl Selection {
                     });
                 }
             } else {
-                let scene =
-                    constructions.get_or_insert_with(|| viewport::construction_scene(design));
-                if let Some(Source::Construction(k)) = scene
-                    .iter()
-                    .find(|p| p.entity.as_ref().is_some_and(|e| e.id() == id))
-                    .map(|p| &p.source)
-                    && let Ok(a) = design.construction_axis_geometry(k)
+                if let Some(k) = viewport::construction_of(design, &obj.entity)
+                    && let Ok(a) = design.construction_axis_geometry(&k)
                 {
                     picked.directions.push(Direction {
                         origin: a.origin,
                         vector: a.direction,
-                        guide: Some(PatternInput::Construction(k.clone())),
+                        guide: Some(PatternInput::Construction(k)),
                     });
                 }
             }
