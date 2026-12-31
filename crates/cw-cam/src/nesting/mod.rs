@@ -7,6 +7,7 @@ pub mod design_source;
 pub mod dxf;
 mod export;
 pub mod generate;
+pub mod library;
 pub mod model;
 pub mod nest_shape;
 pub mod nesting_face;
