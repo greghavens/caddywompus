@@ -192,6 +192,7 @@ mod tests {
             outline: vec![(0., 0.), (4., 0.), (4., 3.)],
             segments: Vec::new(),
             quantity: 2,
+            grain: 0.0,
         });
         doc.nesting.create_study().unwrap();
         doc.nesting.create_study().unwrap();
