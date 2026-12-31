@@ -442,6 +442,8 @@ pub(crate) struct SketchStore {
     pub(crate) profile_inputs: BTreeMap<u64, ProfileInput>,
     /// The profiles each feature takes, as they were last found, by entry index.
     pub(crate) taken: BTreeMap<u64, Vec<Option<crate::profile_marks::Taken>>>,
+    /// Whether the history is being applied again: what it holds was accepted once.
+    pub(crate) replaying: bool,
 }
 
 fn p3(p: [f64; 3]) -> Point3 {
@@ -680,7 +682,9 @@ impl State {
                 }
             }
             SketchOp::Constraint { sketch, constraint } => {
+                let replaying = self.sketches.replaying;
                 let g = self.sketch_geometry_mut(*sketch)?;
+                g.sketch.set_replaying(replaying);
                 let result = match *constraint {
                     SketchConstraint::CoincidentPoints(a, b) => {
                         let (a, b) = (g.point_id(a)?, g.point_id(b)?);
@@ -753,6 +757,7 @@ impl State {
                         g.sketch.add_symmetry(Some(a), Some(b), Some(line))
                     }
                 };
+                g.sketch.set_replaying(false);
                 result.map_err(|e| sketch_failure(&e))?;
             }
             SketchOp::Dimension {
@@ -1075,6 +1080,65 @@ fn sketch_frame_of(frame: PlaneFrame, target: &crate::construction::entity::Targ
             v_direction: frame.u_direction,
         },
         _ => frame,
+    }
+}
+
+impl Design {
+    /// The creation indexes of the curves a finished sketch keeps hidden, and the points
+    /// placed in it, which no curve uses, where it shows them. The open sketch hides nothing.
+    ///
+    /// # Errors
+    /// Code 3 for a stale handle or a sketch without a plane.
+    pub fn sketch_shown(
+        &self,
+        sketch: EntryKey,
+    ) -> DesignResult<(std::collections::BTreeSet<usize>, Vec<(usize, [f64; 2])>)> {
+        let display = self.sketch_display(sketch)?;
+        api(|| {
+            let (index, g) = self.placed_sketch(sketch)?;
+            let (mut hidden, mut points) = (std::collections::BTreeSet::new(), Vec::new());
+            if self.state.open_sketch.is_some_and(|o| o.sketch == index) {
+                return Ok((hidden, points));
+            }
+            let mut used = std::collections::BTreeSet::new();
+            for e in g.sketch.iter() {
+                let SketchEntity::Curve(c) = e else {
+                    continue;
+                };
+                used.extend(c.point_refs().iter().copied());
+                if ((c.is_construction() && !display.construction)
+                    || (c.is_projected() && !display.projected))
+                    && let Some(i) = g.curves.iter().position(|id| *id == e.id())
+                {
+                    hidden.insert(i);
+                }
+            }
+            if display.points {
+                points.extend(g.sketch.iter().filter_map(|e| match e {
+                    SketchEntity::Point(p) if !p.is_projected() && !used.contains(&e.id()) => {
+                        let at = p.geometry();
+                        Some((e.id(), [at.x, at.y]))
+                    }
+                    _ => None,
+                }));
+            }
+            Ok((hidden, points))
+        })
+    }
+
+    /// Whether the geometry has the value of the sketch dimension a parameter drives; true
+    /// for any other parameter.
+    ///
+    /// # Errors
+    /// Code 3 for a stale parameter.
+    pub fn sketch_dimension_is_met(&self, parameter: ParamKey) -> DesignResult<bool> {
+        let index = self.param_index(parameter)?;
+        Ok(self.state.sketches.sketches.values().all(|g| {
+            g.dimensions
+                .iter()
+                .filter(|(_, p)| *p == index)
+                .all(|(dim, _)| g.sketch.dimension_is_met(*dim))
+        }))
     }
 }
 
