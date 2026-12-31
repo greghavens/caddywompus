@@ -128,7 +128,17 @@ impl ShapeSegment {
     /// The segment in units `by` times as small.
     #[must_use]
     pub fn scaled(&self, by: f64) -> Self {
-        let at = |p: &(f64, f64)| (p.0 * by, p.1 * by);
+        self.mapped(|p| (p.0 * by, p.1 * by), false)
+    }
+
+    /// The segment upside down: `y` becomes `width - y`.
+    #[must_use]
+    pub fn flipped(&self, width: f64) -> Self {
+        self.mapped(|p| (p.0, width - p.1), true)
+    }
+
+    /// The segment with its points moved by `at`, which mirrors them when `mirrors`.
+    fn mapped(&self, at: impl Fn(&(f64, f64)) -> (f64, f64), mirrors: bool) -> Self {
         match self {
             Self::Line { from, to } => Self::Line {
                 from: at(from),
@@ -143,7 +153,7 @@ impl ShapeSegment {
                 from: at(from),
                 to: at(to),
                 center: at(center),
-                clockwise: *clockwise,
+                clockwise: *clockwise != mirrors,
             },
             Self::Curve { from, to, between } => Self::Curve {
                 from: at(from),
