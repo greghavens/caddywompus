@@ -21,6 +21,7 @@ pub mod data_panel;
 mod design_cmds;
 pub mod documents;
 mod drafting;
+mod edit_feature;
 mod electronics;
 pub mod error;
 pub mod events;
