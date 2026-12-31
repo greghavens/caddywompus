@@ -566,6 +566,18 @@ fn profile_span(
                 to,
             }
         }
+        // The part of a circle between the curves that cross it.
+        CurveGeometry::Circle(circle) => {
+            let c = circle.center();
+            ProfileSpan::Arc {
+                center: [c.x, c.y],
+                normal_up: (circle.normal().z > 0.0) == forward,
+                reference: xy(circle.reference_vector()),
+                radius: circle.radius(),
+                from,
+                to,
+            }
+        }
         CurveGeometry::EllipticalArc(arc) => {
             let c = arc.center();
             ProfileSpan::EllipticalArc {
@@ -600,7 +612,7 @@ fn profile_span(
 const ARC_SPAN_POINTS: usize = 16;
 
 /// The shape of one profile loop from its curve spans.
-fn loop_shape<'a>(
+pub(crate) fn loop_shape<'a>(
     curves: impl Iterator<Item = &'a cw_sketch::ProfileCurve>,
 ) -> Option<ProfileLoop> {
     let curves: Vec<_> = curves.collect();
