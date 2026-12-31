@@ -78,8 +78,8 @@ pub struct ShapeSettings {
     pub thickness: f64,
     /// Whether the material may be turned 90, 180 and 270 degrees against its grain.
     pub grain_turns: [bool; 3],
-    /// The direction of the grain in whole degrees (one with a fraction counts as 0); `None`
-    /// when it is not minded.
+    /// The direction of the grain in degrees; `None` when it is not minded. Only whole degrees
+    /// count: one that still has a fraction when written with six digits is taken as 0.
     pub grain: Option<f64>,
     /// How sheets are chosen.
     pub choice: SheetChoice,
