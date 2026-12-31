@@ -139,3 +139,8 @@ pub(crate) const LIMIT_ON: Ptr = 0x1acc6c;
 pub(crate) const LIMIT_BOX: Ptr = 0x301300 + 0x8fc;
 /// The part's turn while its outlines are clipped for the region (`f32` degrees).
 pub(crate) const CLIP_TURN: Ptr = 0x3012cc;
+/// The first record of the saved region stores, less one (`i32`), and the records between
+/// saved pages (`i32` at +0x1c).
+pub(crate) const SAVED_STORES: Ptr = 0x301d40;
+/// The record buffer saved stores are read through (2048 bytes).
+pub(crate) const SAVE_BUFFER: Ptr = 0x981680;
