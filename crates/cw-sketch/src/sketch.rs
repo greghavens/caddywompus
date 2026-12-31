@@ -244,6 +244,8 @@ pub struct Sketch {
     /// The design parameters and units that value expressions (pattern quantities and
     /// distances, offset distances) are evaluated against.
     pub(crate) parameters: cw_expr::ParameterTable,
+    /// Whether recorded edits are being applied again (see [`Self::set_replaying`]).
+    pub(crate) replaying: bool,
 }
 
 impl Clone for Sketch {
@@ -263,6 +265,7 @@ impl Clone for Sketch {
             next_id: self.next_id,
             next_dimension_id: self.next_dimension_id,
             parameters: self.parameters.clone(),
+            replaying: self.replaying,
         }
     }
 }
@@ -283,6 +286,7 @@ impl Sketch {
             next_id: 0,
             next_dimension_id: 0,
             parameters: cw_expr::ParameterTable::new(cw_units::UnitContext::default()),
+            replaying: false,
         };
         // The origin point is always projected: invisible, reference, fixed.
         let origin = SketchPoint {
@@ -1016,6 +1020,19 @@ impl Sketch {
             vec![center_id, end_id, given_start_id]
         };
         Ok(self.push_curve(CurveKind::Arc, CurveGeometry::Arc(arc), point_refs))
+    }
+
+    /// Takes the state of `to`, a clone of this sketch, and stays the same sketch.
+    pub(crate) fn restore(&mut self, mut to: Self) {
+        to.id = self.id;
+        *self = to;
+    }
+
+    /// Says that recorded edits are being applied again. A constraint that was accepted when
+    /// it was recorded is then taken also where it breaks a contact, which is refused in a
+    /// new edit.
+    pub fn set_replaying(&mut self, replaying: bool) {
+        self.replaying = replaying;
     }
 
     /// Makes `point` the centre (0), start (1) or end (2) point of the arc `arc`, in place
