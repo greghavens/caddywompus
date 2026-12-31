@@ -374,12 +374,45 @@ fn along(s: &ShapeSegment, k: f64) -> (f64, f64) {
     }
 }
 
+/// Whether no part of a contour is as near to a point as `gap`.
+fn clear(contour: &[ShapeSegment], p: (f64, f64), gap: f64) -> bool {
+    let near = |a: f64, b: f64, v: f64| v >= a.min(b) - gap && v <= a.max(b) + gap;
+    let beside = |a: (f64, f64), b: (f64, f64)| near(a.0, b.0, p.0) && near(a.1, b.1, p.1);
+    contour.iter().all(|s| {
+        let close = match s {
+            ShapeSegment::Line { from, to } => beside(*from, *to),
+            ShapeSegment::Curve { from, to, between } => {
+                let ends = std::iter::once(from).chain(between);
+                let next = between.iter().chain([to]);
+                ends.zip(next).any(|(a, b)| beside(*a, *b))
+            }
+            ShapeSegment::Arc { from, center, .. } => {
+                let r = (from.0 - center.0).hypot(from.1 - center.1);
+                ((p.0 - center.0).hypot(p.1 - center.1) - r).abs() <= gap
+            }
+        };
+        !close || nearest(std::slice::from_ref(s), p).0 > gap
+    })
+}
+
+/// A step that leads through `n` things to every one of them, far apart one after the other.
+fn scattered(n: usize) -> usize {
+    let shared = |mut a: usize, mut b: usize| {
+        while b > 0 {
+            (a, b) = (b, a % b);
+        }
+        a
+    };
+    let golden = (n as f64 * 0.618_033_988_75) as usize;
+    (golden.max(1)..).find(|&k| shared(k, n) == 1).unwrap_or(1)
+}
+
 /// Whether `outer` holds `inner`, two contours that may touch or run along each other but do
 /// not cross; `size` is the outer one's extent.
 ///
 /// A place of the inner contour off the outer one is inside it or not, and so is the whole;
 /// of the ends and middles of its segments the first clear of the outer contour is taken, or
-/// else the farthest from it. When
+/// else the farthest from it of some. When
 /// they all lie on it, the two run along each other all the way, and the inner one lies
 /// inside when both have their insides on the same side. Only a corner of the outer contour
 /// would not tell that, so of one more places than it has corners the one farthest from them
@@ -396,17 +429,19 @@ fn encloses(
             places.extend_from_slice(between);
         }
     }
-    // As a rule the first one tells already.
-    let mut off = (0.0, places[0]);
-    for p in &places {
-        let far = nearest(outer.0, *p).0;
-        if far > off.0 {
-            off = (far, *p);
-        }
-        if far > size * 1e-7 {
-            break;
-        }
+    // Taken from all round in turn, so that a stretch along the outer contour is soon left.
+    let step = scattered(places.len());
+    let turn = |i: usize| places[i * step % places.len()];
+    if let Some(p) = (0..places.len())
+        .map(turn)
+        .find(|p| clear(outer.0, *p, size * 1e-7))
+    {
+        return holds(outer.0, p);
     }
+    // The whole contour all but lies on the outer one.
+    let off = (0..places.len().min(64))
+        .map(|i| (nearest(outer.0, turn(i)).0, turn(i)))
+        .fold((0.0, places[0]), |a, b| if b.0 > a.0 { b } else { a });
     if off.0 > size * 1e-9 {
         return holds(outer.0, off.1);
     }
@@ -762,6 +797,25 @@ mod tests {
         for hole in [800.0, 998.0, 999.9] {
             let pieces = arranged(&[ring(1000.0), ring(hole)]);
             assert_eq!((pieces.len(), pieces[0].len()), (1, 2), "{hole}");
+        }
+        // Three quarters of the hole hug the outline, or all of it.
+        for hugging in [7500, 10_000] {
+            let round = |r: &dyn Fn(u32) -> f64| {
+                let at = |i: u32| {
+                    let a = f64::from(i) * std::f64::consts::TAU / 1e4;
+                    (r(i) * a.cos(), r(i) * a.sin())
+                };
+                polygon(&(0..10_000).map(at).collect::<Vec<_>>())
+            };
+            let outer = |i: u32| 10_000.0 + 0.2 * f64::from(i % 2);
+            let hole = |i: u32| outer(i) - if i < hugging { 0.002 } else { 50.0 };
+            let pieces = arranged(&[round(&outer), round(&hole)]);
+            assert_eq!((pieces.len(), pieces[0].len()), (1, 2), "{hugging}");
+        }
+        for n in [1, 2, 3, 10, 64, 1000, 20_000] {
+            let mut seen: Vec<usize> = (0..n).map(|i| i * scattered(n) % n).collect();
+            seen.sort_unstable();
+            assert!(seen.iter().copied().eq(0..n));
         }
         assert!(start.elapsed().as_secs() < 5);
         // A hole that shares most of a side with the outline.
