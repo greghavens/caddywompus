@@ -330,6 +330,43 @@ pub fn grid(scene: &SceneOrientation, step: f64, count: i32) -> Vec<Primitive> {
     out
 }
 
+/// The selection entity of a construction entity, shown or not.
+#[must_use]
+pub fn construction_entity(key: &ConstructionKey) -> EntityRef {
+    let category = match key.kind() {
+        ConstructionKind::Point => "ConstructionPoints",
+        ConstructionKind::Axis => "ConstructionLines",
+        ConstructionKind::Plane => "ConstructionPlanes",
+    };
+    EntityRef::new(category, format!("{key:?}"))
+}
+
+/// The construction entity a selection names, shown or not.
+#[must_use]
+pub fn construction_of(design: &Design, entity: &EntityRef) -> Option<ConstructionKey> {
+    if !matches!(
+        entity.category(),
+        "ConstructionPoints" | "ConstructionLines" | "ConstructionPlanes"
+    ) {
+        return None;
+    }
+    let mut keys = design.all_components().into_iter().flat_map(|c| {
+        let listed = [
+            ConstructionKind::Point,
+            ConstructionKind::Axis,
+            ConstructionKind::Plane,
+        ]
+        .into_iter()
+        .flat_map(move |kind| design.constructions(c, kind).unwrap_or_default());
+        listed.chain(
+            OriginItem::PLANES
+                .into_iter()
+                .filter_map(move |item| design.origin_construction(c, item).ok()),
+        )
+    });
+    keys.find(|k| format!("{k:?}") == entity.id())
+}
+
 /// The visible construction geometry of every component of a design.
 #[must_use]
 pub fn construction_scene(design: &Design) -> Vec<Primitive> {
