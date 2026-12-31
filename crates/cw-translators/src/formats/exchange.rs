@@ -5,10 +5,9 @@
 //! Conventions of the form: a face's material normal is its surface normal when
 //! `same_sense` is true and the opposite otherwise; every loop runs with the face on its
 //! left seen against the material normal (the outer loop counter-clockwise, holes
-//! clockwise). The kernel itself has no face-sense flag (its surface normals point out of
-//! the material), so building a face with `same_sense` false swaps its surface for the
-//! reversed one: a plane with the opposite normal, or the exact NURBS form of a curved
-//! surface with its parameter directions exchanged.
+//! clockwise). The kernel marks a face whose material normal is opposite its surface's
+//! normal as reversed, so `same_sense` false becomes a reversed face on the same surface;
+//! a plane is turned over instead.
 
 use std::collections::HashMap;
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
@@ -138,7 +137,8 @@ fn sample_edge(e: &XEdge, vertices: &[Point3]) -> Vec<Point3> {
 }
 
 /// The exchange form of a kernel body. Loops are re-oriented to have the face on their
-/// left (the kernel's own loop direction is not uniform), every face has `same_sense`.
+/// left (the kernel's own loop direction is not uniform) and edges to run along their
+/// curves; a face the kernel marks reversed has `same_sense` false.
 ///
 /// # Errors
 /// A dangling reference or a loop whose side cannot be found.
@@ -159,6 +159,8 @@ pub fn from_body(body: &BRepBody) -> Result<XBody> {
             let mut faces = Vec::new();
             for &face in &s.faces {
                 let f = topo.face(face).ok_or_else(dangling)?;
+                // Left is found against the surface normal; a reversed face lies on the
+                // right of that.
                 let senses = crate::tess::loop_senses(body, face)?;
                 let mut loops = Vec::new();
                 for (k, &lp) in f.loops.iter().enumerate() {
@@ -178,9 +180,21 @@ pub fn from_body(body: &BRepBody) -> Result<XBody> {
                                     vmap.insert(v, x.vertices.len() - 1);
                                     Ok(x.vertices.len() - 1)
                                 };
-                                let (s0, s1) = (vi(e.start)?, vi(e.end)?);
+                                // A reversed edge starts at the high end of its curve.
+                                let (low, high) = if e.reversed {
+                                    (e.end, e.start)
+                                } else {
+                                    (e.start, e.end)
+                                };
+                                let (s0, s1) = (vi(low)?, vi(high)?);
                                 x.edges.push(XEdge {
                                     curve: match &e.curve {
+                                        Some(c) if e.range.is_some() => trim_curve(
+                                            c,
+                                            x.vertices[s0],
+                                            x.vertices[s1],
+                                            low == high,
+                                        )?,
                                         Some(c) => c.clone(),
                                         // A pole edge has no curve; the neutral form keeps a stand-in line
                                         // through its vertex.
@@ -207,12 +221,13 @@ pub fn from_body(body: &BRepBody) -> Result<XBody> {
                                 x.edges.len() - 1
                             }
                         };
+                        let against = topo.edge(co.edge).is_some_and(|e| e.reversed);
                         cs.push(XCoedge {
                             edge: ei,
-                            forward: co.forward,
+                            forward: co.forward != against,
                         });
                     }
-                    if !senses.get(k).copied().unwrap_or(true) {
+                    if senses.get(k).copied().unwrap_or(true) == f.reversed {
                         cs.reverse();
                         for c in &mut cs {
                             c.forward = !c.forward;
@@ -222,7 +237,7 @@ pub fn from_body(body: &BRepBody) -> Result<XBody> {
                 }
                 faces.push(XFace {
                     surface: f.surface.clone(),
-                    same_sense: true,
+                    same_sense: !f.reversed,
                     loops,
                 });
             }
@@ -306,13 +321,16 @@ pub fn to_body(x: &XBody) -> Result<BRepBody> {
             let sh = t.add_shell(l, shell.closed).map_err(topo_err)?;
             for face in &shell.faces {
                 let fp = x.face_points(face);
-                let surface = if face.same_sense {
-                    face.surface.clone()
-                } else {
+                let turned = !face.same_sense && matches!(face.surface, Surface::Plane(_));
+                let surface = if turned {
                     reversed_surface(&face.surface, &fp)?
+                } else {
+                    face.surface.clone()
                 };
                 points.extend(fp);
                 let f = t.add_face(surface, sh).map_err(topo_err)?;
+                t.set_face_reversed(f, !face.same_sense && !turned)
+                    .map_err(topo_err)?;
                 for lp in &face.loops {
                     let lid = t.add_loop(f).map_err(topo_err)?;
                     for c in lp {
@@ -408,8 +426,7 @@ pub fn to_body(x: &XBody) -> Result<BRepBody> {
 /// with `points` (vertices and edge samples).
 #[must_use]
 pub fn finish_body(t: Topology, points: &[Point3]) -> BRepBody {
-    let mut out = BRepBody::new_empty();
-    *out.topology_mut() = t;
+    let mut out = BRepBody::from_built_topology(t);
     let mut bb = out.exact_extent();
     for p in points {
         bb.expand(*p);
@@ -1027,6 +1044,64 @@ mod tests {
             .unwrap()
             .point;
         assert!((mid.distance_to(Point3::new(0.0, 0.0, 0.0)) - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_hole_keeps_its_wall_facing_the_axis() {
+        let m = TemporaryBRepManager::get();
+        let obb = OrientedBoundingBox3D::create(
+            Point3::new(0.0, 0.0, 1.0),
+            Vector3::X,
+            Vector3::Y,
+            4.0,
+            4.0,
+            2.0,
+        )
+        .unwrap();
+        let mut plate = m.create_box(&obb).unwrap();
+        let drill = m
+            .create_cylinder_or_cone(
+                Point3::new(0.0, 0.0, -1.0),
+                0.5,
+                Point3::new(0.0, 0.0, 3.0),
+                0.5,
+            )
+            .unwrap();
+        assert!(
+            m.boolean_operation(
+                Some(&mut plate),
+                Some(&drill),
+                cw_brep::BooleanType::Difference as i32
+            )
+            .unwrap()
+        );
+        let want = 32.0 - PI * 0.5;
+        assert!((plate.volume(1e-7).unwrap() - want).abs() < 1e-6);
+        let x = from_body(&plate).unwrap();
+        let mut uses: HashMap<usize, i32> = HashMap::new();
+        for f in &x.lumps[0][0].faces {
+            for c in f.loops.iter().flatten() {
+                *uses.entry(c.edge).or_default() += if c.forward { 1 } else { -1 };
+            }
+            // The wall's material normal runs against the cylinder's own.
+            if let Surface::Cylinder(c) = &f.surface {
+                assert_eq!(f.same_sense, c.is_inward());
+            }
+        }
+        assert!(uses.values().all(|n| *n == 0), "{uses:?}");
+        let back = to_body(&x).unwrap();
+        assert!(back.validate().is_empty(), "{:?}", back.validate());
+        assert!((back.volume(1e-7).unwrap() - want).abs() < 1e-6);
+        let kinds = |b: &BRepBody| {
+            face_walk(b)
+                .iter()
+                .filter(|f| {
+                    let face = b.topology().face(**f).unwrap();
+                    matches!(face.surface, Surface::Cylinder(_))
+                })
+                .count()
+        };
+        assert_eq!((kinds(&plate), kinds(&back)), (1, 1));
     }
 
     #[test]
