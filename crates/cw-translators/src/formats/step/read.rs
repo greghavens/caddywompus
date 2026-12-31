@@ -3096,9 +3096,17 @@ pub fn read_with_options(
         }
         let p = &st.products[&pd];
         let mut items = Vec::new();
+        // References to records the file does not hold: what they stood for is missing.
+        let mut dangling = std::collections::BTreeSet::new();
         for &rep in &p.reps {
             for r in related_reps(st.ex, rep) {
+                if st.ex.get(r).is_none() {
+                    dangling.insert(r);
+                }
                 for it in rep_items(st.ex, r) {
+                    if st.ex.get(it).is_none() {
+                        dangling.insert(it);
+                    }
                     let wanted = st.ex.get(it).is_some_and(|v| {
                         v.iter().any(|x| {
                             let n = x.name.as_str();
@@ -3112,6 +3120,13 @@ pub fn read_with_options(
                     }
                 }
             }
+        }
+        for id in dangling {
+            events.object(
+                Severity::Error,
+                None,
+                format!("item #{id}: the file refers to it and does not hold it"),
+            );
         }
         let part_data = || AtfData::Part {
             children: Vec::new(),
