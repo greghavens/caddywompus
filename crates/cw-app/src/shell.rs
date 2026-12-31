@@ -863,6 +863,7 @@ impl Shell {
         if self.delete_selected_curves() {
             return;
         }
+        let nodes = self.selected_nodes();
         let Some(doc) = self.app.documents.active_mut() else {
             return;
         };
@@ -877,6 +878,42 @@ impl Shell {
         }
         let prims = viewport::construction_scene(doc.design());
         let mut failures = Vec::new();
+        // A component's instance goes by itself, a body with the feature that made it.
+        let (mut makers, mut loose) = (Vec::new(), Vec::new());
+        for node in &nodes {
+            let gone = match &node.kind {
+                crate::browser::NodeKind::Occurrence(path) => {
+                    doc.design_mut().delete_occurrence(path.clone()).map(|_| ())
+                }
+                crate::browser::NodeKind::Body(key) => {
+                    match doc.design().body_timeline_object(*key) {
+                        Ok(Some(maker)) if !makers.contains(&maker) => makers.push(maker),
+                        // Without history the body itself goes.
+                        Ok(None) => loose.push(*key),
+                        _ => {}
+                    }
+                    Ok(())
+                }
+                _ => Ok(()),
+            };
+            if let Err(e) = gone {
+                failures.push(e.message().to_owned());
+            }
+        }
+        for maker in makers {
+            if let Err(e) = timeline::apply(doc.design_mut(), &Action::Delete(maker)) {
+                failures.push(e.message().to_owned());
+            }
+        }
+        let bodies: Vec<usize> = (doc.design().solid_body_keys().iter())
+            .filter(|(_, k)| loose.contains(k))
+            .map(|(i, _)| *i)
+            .collect();
+        if !bodies.is_empty()
+            && let Err(e) = doc.design_mut().add_remove_bodies(&bodies)
+        {
+            failures.push(e.message().to_owned());
+        }
         for id in &picked {
             if let Some(Source::Construction(k)) = prims
                 .iter()
@@ -1274,6 +1311,60 @@ mod tests {
         s.show_preferences = true;
         ctx.run_ui(input(), |ui| s.draw(ui)).textures_delta.clear();
         assert!(s.show_preferences);
+    }
+
+    #[test]
+    fn delete_takes_out_picked_bodies_and_components() {
+        use crate::selection::{EntityRef, Selection};
+        use cw_design::geometry::{BodyOperation, PrimitiveShape, SketchPlane};
+        let mut s = Shell::new(Application::start(None));
+        let d = s.app.documents.active_mut().unwrap().design_mut();
+        let root = d.root_component_key();
+        d.add_new_component(root, cw_design::types::IDENTITY)
+            .unwrap();
+        for x in ["2 cm", "3 cm"] {
+            d.add_primitive(
+                PrimitiveShape::Box,
+                SketchPlane::XY,
+                &[x, "2 cm", "1 cm"],
+                BodyOperation::NewBody.api_value(),
+            )
+            .unwrap();
+        }
+        let ctx = egui::Context::default();
+        let pick = |s: &mut Shell, wanted: &dyn Fn(&crate::browser::NodeKind) -> bool| {
+            let tree = s.browser_tree().unwrap();
+            let doc = s.app.documents.active_mut().unwrap();
+            let entities = BrowserEntities::new(doc.design());
+            let node = tree
+                .walk()
+                .into_iter()
+                .map(|(_, n)| n)
+                .find(|n| wanted(&n.kind));
+            let entity: EntityRef = entities.resolve(&node.unwrap().kind).unwrap();
+            doc.selection.clear();
+            doc.selection.add(Selection {
+                entity,
+                point: None,
+            });
+        };
+        let left = |s: &Shell| {
+            let d = s.app.documents.active().unwrap().design();
+            let occurrences = d.component_occurrences(d.root_component_key()).unwrap();
+            (d.solid_bodies().len(), occurrences.len())
+        };
+        assert_eq!(left(&s), (2, 1));
+        pick(&mut s, &|k| matches!(k, crate::browser::NodeKind::Body(_)));
+        s.run_command("FusionDeleteCommand", "", &mut NoAnswers);
+        assert_eq!((left(&s), s.status.as_str()), ((1, 1), ""));
+        pick(&mut s, &|k| {
+            matches!(k, crate::browser::NodeKind::Occurrence(_))
+        });
+        s.run_command("FusionDeleteCommand", "", &mut NoAnswers);
+        assert_eq!((left(&s), s.status.as_str()), ((1, 0), ""));
+        s.app.undo().unwrap();
+        assert_eq!(left(&s), (1, 1));
+        drop(ctx);
     }
 
     #[test]
