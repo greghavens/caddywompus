@@ -1,7 +1,13 @@
 //! Merging outlines: walking an outline from crossing to crossing into new shapes.
 
 use super::inter::equal_within;
-use super::layout::{CONSTS, POINT_OVERFLOW};
+use super::layout::{
+    CONSTS, MERGE_CONTOUR, MERGE_CROSSINGS, MERGE_ENDS, MERGE_KIND, MERGE_RUNS, MERGE_STARTS,
+    MERGE_X, MERGE_Y, POINT_OVERFLOW,
+};
+use super::region::{
+    group_box, group_count, group_first, group_last, point_count, shape_count, shape_dirty,
+};
 use super::{Engine, Ptr};
 
 /// The most points a merged outline may hold.
@@ -327,6 +333,261 @@ impl Engine {
                 self.set_i(out.y + 4 * at, first_y);
             }
             self.set_i(shapes, sh as i32 - 1);
+        }
+    }
+
+    /// Rebuilds the merge scratch's runs into shapes of store `*b`, as a new group: each
+    /// traced contour (see [`Self::trace_contour`]) becomes a shape, its points added
+    /// with straight runs joined (when a contour comes back to its first point, that
+    /// point closes it), measured (`area`, `length`, `boxes`, centroid `cx`, `cy`) and
+    /// given depth 0 and a first point inside it (`fx`, `fy`: off its longest step for a
+    /// large shape, else on a vertical through its middle, else its first point), the
+    /// group's box grown over it and `starts` (`i16`, by shape page slot) set. When no
+    /// contour is left the group is closed and its shapes' containment settled (see
+    /// [`Self::contain_depths`]), unless the point limit was passed.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn rebuild_contours(
+        &mut self,
+        b: Ptr,
+        xs: Ptr,
+        ys: Ptr,
+        kinds: Ptr,
+        area: Ptr,
+        length: Ptr,
+        boxes: Ptr,
+        cx: Ptr,
+        cy: Ptr,
+        depth: Ptr,
+        fx: Ptr,
+        fy: Ptr,
+        starts: Ptr,
+    ) {
+        let bv = self.i(b);
+        let tol = self.f(CONSTS + 0x24);
+        let g = self.i(group_count(bv)) + 1;
+        self.set_i(group_count(bv), g);
+        let v = if g <= 1 {
+            1
+        } else {
+            self.i(group_last(bv, g - 1)) + 1
+        };
+        self.set_i(group_first(bv, g), v);
+        let mark = self.mark();
+        let q = self.alloc(4);
+        let at_point = self.alloc(4);
+        let sh = self.alloc(4);
+        let slot = self.alloc(4);
+        let runs = self.alloc(4);
+        let xb = self.alloc(8);
+        let yb = self.alloc(8);
+        let held = self.alloc(4);
+        let near = self.alloc(4);
+        let len = self.alloc(4);
+        let longest_at = self.alloc(4);
+        let longest = self.alloc(4);
+        let crossings = self.alloc(4);
+        let dist = self.alloc(4);
+        let group = self.alloc(4);
+        let one = self.alloc(4);
+        let back = self.alloc(4);
+        self.set_i(one, 1);
+        self.set_i(back, -1);
+        self.set_i(q, self.i(point_count(bv)) + 1);
+        self.point_slot(q, at_point, b);
+        self.set_i(sh, self.i(shape_count(bv)) + 1);
+        self.shape_slot(sh, slot, b);
+        let mut mark_count = 0i32;
+        let mut saved = (0i32, 0i32);
+        let mut opening = true;
+        loop {
+            if !self.trace_contour(
+                MERGE_CONTOUR,
+                runs,
+                MERGE_X,
+                MERGE_Y,
+                MERGE_KIND,
+                MERGE_STARTS,
+                MERGE_ENDS,
+                MERGE_RUNS,
+            ) {
+                if self.i(POINT_OVERFLOW) == 0 {
+                    let v = self.i(shape_count(bv));
+                    self.set_i(group_last(bv, g), v);
+                    self.set_i(group, g);
+                    self.contain_depths(
+                        xs,
+                        ys,
+                        kinds,
+                        area,
+                        boxes,
+                        depth,
+                        starts,
+                        fx,
+                        fy,
+                        MERGE_CROSSINGS,
+                        group,
+                        b,
+                    );
+                }
+                self.release(mark);
+                return;
+            }
+            let sv = self.i(slot) as Ptr;
+            let sp = starts + 2 * sv;
+            self.set_h(sp - 2, (self.i(point_count(bv)) + 1) as i16);
+            let nr = self.i(runs);
+            let mut closing = false;
+            for m in 1..=nr {
+                let run = Ptr::from(self.h(MERGE_CONTOUR + 2 * (m as Ptr - 1)));
+                let st = self.h(MERGE_STARTS + 2 * (run - 1)).wrapping_abs();
+                let e = i32::from(self.h(MERGE_ENDS + 2 * (run - 1)));
+                let last = nr == m;
+                let mut i = i32::from(st);
+                if m == 1 {
+                    let at = Ptr::from(st.wrapping_sub(1));
+                    let v = self.i(MERGE_X + 4 * at);
+                    self.set_i(xb, v);
+                    let v = self.i(MERGE_Y + 4 * at);
+                    self.set_i(yb, v);
+                    self.set_i(held, 1);
+                    opening = true;
+                    closing = false;
+                } else {
+                    i += 1;
+                    if closing && last {
+                        let at = e as Ptr - 1;
+                        self.set_i(MERGE_X + 4 * at, saved.0);
+                        self.set_i(MERGE_Y + 4 * at, saved.1);
+                    }
+                }
+                while i <= e {
+                    let at = i as Ptr - 1;
+                    let (px, py, pk) = (MERGE_X + 4 * at, MERGE_Y + 4 * at, MERGE_KIND + 2 * at);
+                    if opening {
+                        mark_count = self.i(point_count(bv));
+                    } else {
+                        self.set_f(near, 10.0 * tol);
+                        if !self.run_point(px, py, pk, xb, yb, held, near) {
+                            let v = self.i(point_count(bv)) - 1;
+                            self.set_i(point_count(bv), v);
+                            self.next_point(at_point, back, b);
+                            if self.i(point_count(bv)) == mark_count {
+                                if last {
+                                    let end = e as Ptr - 1;
+                                    let v = self.i(px);
+                                    self.set_i(MERGE_X + 4 * end, v);
+                                    let v = self.i(py);
+                                    self.set_i(MERGE_Y + 4 * end, v);
+                                } else {
+                                    saved = (self.i(px), self.i(py));
+                                }
+                                closing = true;
+                            }
+                        }
+                    }
+                    self.add_point(px, py, pk, at_point, b);
+                    self.next_point(at_point, one, b);
+                    i += 1;
+                    opening = false;
+                }
+            }
+            let q0 = i32::from(self.h(sp - 2));
+            self.set_i(q, q0);
+            self.point_slot(q, at_point, b);
+            self.set_i(len, self.i(point_count(bv)) - q0 + 1);
+            let at = sv - 1;
+            let xv = self.i(at_point);
+            let p0 = xv as Ptr - 1;
+            self.measure_outline(
+                xs + 4 * p0,
+                ys + 4 * p0,
+                kinds + 2 * p0,
+                len,
+                one,
+                len,
+                area + 4 * at,
+                length + 4 * at,
+                boxes + 16 * at,
+                cx + 4 * at,
+                cy + 4 * at,
+                longest_at,
+                longest,
+            );
+            // One past the longest step's first point, in the store.
+            let past = xv + self.i(longest_at);
+            self.set_h(depth + 2 * at, 0);
+            let a = self.f(area + 4 * at).abs();
+            let bx = boxes + 16 * at;
+            if tol * 100.0 > a {
+                let mut inside = false;
+                if !(tol > a) {
+                    let v = (self.f(bx + 8) + self.f(bx)) * 0.5;
+                    self.set_f(fx + 4 * at, v);
+                    self.vertical_crossings(
+                        xs + 4 * p0,
+                        ys + 4 * p0,
+                        kinds + 2 * p0,
+                        len,
+                        fx + 4 * at,
+                        MERGE_CROSSINGS,
+                        crossings,
+                    );
+                    if self.i(crossings) > 1 {
+                        let v = (self.f(MERGE_CROSSINGS) + self.f(MERGE_CROSSINGS + 4)) * 0.5;
+                        self.set_f(fy + 4 * at, v);
+                        inside = true;
+                    }
+                }
+                if !inside {
+                    let v = self.i(xs + 4 * p0);
+                    self.set_i(fx + 4 * at, v);
+                    let v = self.i(ys + 4 * p0);
+                    self.set_i(fy + 4 * at, v);
+                }
+            } else {
+                let w = self.f(bx) - self.f(bx + 8);
+                let h = self.f(bx + 4) - self.f(bx + 12);
+                let mut d = if h < w { h } else { w };
+                let ll = self.f(longest);
+                d = if d < ll { d } else { ll };
+                d /= 100.0;
+                let floor = tol * 10.0;
+                self.set_f(dist, if d > floor { d } else { floor });
+                let from = past as Ptr - 2;
+                self.side_point(
+                    fx + 4 * at,
+                    fy + 4 * at,
+                    area + 4 * at,
+                    xs + 4 * from,
+                    ys + 4 * from,
+                    kinds + 2 * (past as Ptr - 1),
+                    dist,
+                );
+            }
+            self.next_point(at_point, len, b);
+            self.set_h(sp, (self.i(point_count(bv)) + 1) as i16);
+            let ns = self.i(shape_count(bv)) + 1;
+            self.set_i(shape_count(bv), ns);
+            self.set_i(shape_dirty(bv), 1);
+            let gb = group_box(bv, g);
+            if ns == self.i(group_first(bv, g)) {
+                for k in 0..4 {
+                    let v = self.i(bx + 4 * k);
+                    self.set_i(gb + 4 * k, v);
+                }
+            } else {
+                for k in 0..2 {
+                    let v = self.f(bx + 4 * k);
+                    if v > self.f(gb + 4 * k) {
+                        self.set_f(gb + 4 * k, v);
+                    }
+                    let v = self.f(bx + 8 + 4 * k);
+                    if self.f(gb + 8 + 4 * k) > v {
+                        self.set_f(gb + 8 + 4 * k, v);
+                    }
+                }
+            }
+            self.next_shape(slot, one, b);
         }
     }
 }
