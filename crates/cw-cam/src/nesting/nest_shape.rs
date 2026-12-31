@@ -83,6 +83,12 @@ impl ShapeFrame {
         }
     }
 
+    /// The frame's in-plane axes and its normal.
+    #[must_use]
+    pub fn axes(&self) -> (Vector3, Vector3, Vector3) {
+        (self.x, self.y, self.normal)
+    }
+
     /// A point's in-plane coordinates (cm).
     fn project(&self, p: Point3) -> (f64, f64) {
         let d = p - self.origin;
