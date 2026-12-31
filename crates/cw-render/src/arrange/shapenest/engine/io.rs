@@ -205,6 +205,8 @@ pub(crate) enum PageStep {
     PickTotals,
     /// [`Engine::clearance_on_page`].
     Clearance,
+    /// [`Engine::union_picks_on_page`].
+    UnionPicks,
 }
 
 impl Engine {
@@ -276,6 +278,7 @@ impl Engine {
                 PageStep::ClearPlates => self.clear_plate_page(one, items),
                 PageStep::PickTotals => self.pick_totals_on_page(one, items, rec, first),
                 PageStep::Clearance => self.clearance_on_page(one, items, rec, first),
+                PageStep::UnionPicks => self.union_picks_on_page(one, items, rec, first, last),
             }
             let v = self.i(rec).wrapping_add(st);
             self.set_i(rec, v);
@@ -494,7 +497,7 @@ impl Engine {
     }
 
     /// Brings the quantity page holding part `*pos` in and returns the part's slot on it.
-    fn qty_page(&mut self, pos: Ptr) -> Ptr {
+    pub(crate) fn qty_page(&mut self, pos: Ptr) -> Ptr {
         let mark = self.mark();
         let rec = self.alloc(4);
         let slot = self.alloc(4);
