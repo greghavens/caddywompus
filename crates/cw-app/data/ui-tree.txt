@@ -3376,7 +3376,7 @@ Panel Id="UIDemo"
       Tab Id="AdditiveTab" Environment="CAMEnvironment" Panels="CAMAdditiveJobPanel;CAMAdditivePositioningPanel;CAMAdditiveModifyPanel;CAMSupportsPanel;CAMDEDPanel;CAMTemplatePanel;CAMAdditiveEditPanel;CAMAdditiveProcessSimPanel;CAMAdditiveActionPanel;CAMAdditiveManagePanel;CAMInspectPanel;SelectPanel"
       Tab Id="AdditiveResultsTab" Environment="CAMEnvironment" ContextualFinishId="AdditiveResultsStop" Panels="CAMAdditiveProcessSimResultsPanel;CAMAdditiveProcessSimActionPanel;CAMAdditiveProcessSimFinishPanel"
       Tab Id="ProbingTab" Environment="CAMEnvironment" Panels="CAMJobPanel;CAMProbingPanel;CAMCMMPanel;CAMManualInspectionPanel;CAMTemplatePanel;CAMProbingActionPanel;CAMManagePanel;CAMInspectPanel;SelectPanel"
-      Tab Id="FabricationTab" Environment="CAMEnvironment" Panels="ManufacturingSourcesPanel;CAMJobPanel;CAMWLPCPanel;CAMTemplatePanel;CAMFabricationEditPanel;CAMActionPanel;FabricationManagePanel;CAMInspectPanel;SelectPanel"
+      Tab Id="FabricationTab" Environment="CAMEnvironment" Panels="ManufacturingSourcesPanel;NESTPanel;CAMJobPanel;CAMWLPCPanel;CAMTemplatePanel;CAMFabricationEditPanel;CAMActionPanel;FabricationManagePanel;CAMInspectPanel;SelectPanel"
       Tab Id="UtilitiesTab" Environment="CAMEnvironment" Panels="CAMInProcessStockPanel;CAMManagePanel;CAMInspectPanel;CAMScriptsAddinsPanel;SelectPanel"
       Tab Id="AutomationTab" Environment="CAMEnvironment" Panels="AutomationScriptsAddinsPanel"
       Tab Id="PartAlignmentTab" Environment="CAMEnvironment" ContextualFinishId="PartAlignmentStop_Delayed" Panels="CAMPartAlignmentEditPanel;CAMPartAlignmentInspectPanel;CAMPartAlignmentPostPanel;CAMPartAlignmentResultsPanel;CAMPartAlignmentPostAndExitPanel;CAMPartAlignmentFinishPanel"
@@ -3902,6 +3902,12 @@ Panel Id="UIDemo"
           Button Id="MSFWmdComponentLibraryCmd"
         PanelDropdown
           Button Id="MSFWmdComponentLibraryCmd"
+      Panel Id="NESTPanel" Environment="CAMEnvironment"
+        Controls
+          Button Id="MSFNestPrepareNestCmd"
+        PanelDropdown
+          Button Id="MSFNestPrepareNestCmd"
+          Button Id="MSF.MAGNestCalculateCmd.Generate"
       Panel Id="FabricationManagePanel" Environment="CAMEnvironment"
         Controls
           Button Id="IronToolLibrary"
