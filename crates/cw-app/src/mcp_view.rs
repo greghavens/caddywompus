@@ -20,6 +20,8 @@ pub(crate) struct Capture {
     pub selected: Vec<String>,
     pub background: Color32,
     pub edge: Color32,
+    pub style: crate::scene::Style,
+    pub dimming: i32,
     pub colors: Vec<Option<([f32; 3], u8)>>,
 }
 
@@ -71,17 +73,6 @@ impl GraphicsView for Capture {
         };
         ctx.tessellation_options_mut(|o| o.feathering = false);
         let mut frame = ctx.run_ui(input, |ui| {
-            crate::modeling::paint_bodies(
-                ui.painter(),
-                &self.meshes,
-                &self.camera,
-                rect,
-                Pos2::ZERO,
-                &self.selected,
-                None,
-                self.edge,
-                &|i| self.colors.get(i).copied().flatten(),
-            );
             self.graphics
                 .paint(ui.painter(), &self.camera, rect, Pos2::ZERO, self.edge);
             if let Some(overlay) = &self.overlay {
@@ -108,7 +99,18 @@ impl GraphicsView for Capture {
         } else {
             self.background
         };
-        let mut pixels = vec![clear; w * h];
+        let look = crate::scene::Look {
+            style: self.style,
+            selected: &self.selected,
+            hovered: None,
+            edge: self.edge,
+            dimming: self.dimming,
+            color: &|i| self.colors.get(i).copied().flatten(),
+        };
+        let mut pixels = crate::scene::draw(&self.meshes, &self.camera, rect, scale as f64, &look);
+        for p in &mut pixels {
+            *p = clear.blend(*p);
+        }
         let mut atlas = None;
         for clipped in ctx.tessellate(frame.shapes, frame.pixels_per_point) {
             if let egui::epaint::Primitive::Mesh(mesh) = clipped.primitive {
@@ -249,6 +251,8 @@ mod tests {
             selected: vec![],
             background: Color32::WHITE,
             edge: Color32::BLACK,
+            style: crate::scene::Style::of(2),
+            dimming: 50,
             colors: vec![],
         };
         assert!(view.set_camera_direction("top"));
