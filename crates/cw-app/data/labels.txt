@@ -753,11 +753,14 @@ ModelingTogglePanel	MODELING TOOLS
 ModifyPanel	Modify
 ModifyScale	Scale
 MotionPanel	Motion
+MSF.MAGNestCalculateCmd.Generate	Generate
+MSFNestPrepareNestCmd	Create Nest Study
 MSFWmdComponentLibraryCmd	Component Sources
 MSFWmdCreateAggregationAssetWorkingModelCmd	Create Manufacturing Model
 MTextCmd	Text
 MultiViewCmd	Multiple Views
 MyCloudCommand	My Cloud
+NESTPanel	Nest
 NewAssemblyFromPartCommand	Add To Assembly
 NewDocumentCommand	New Design
 NewDrawingMenuCommand	New Drawing
