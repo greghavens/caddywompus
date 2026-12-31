@@ -550,6 +550,7 @@ impl Sketch {
         self.propagate_coincident(plan)?;
         let mut replacements = Vec::new();
         let mut point_moves: Vec<(EntityId, Point3)> = Vec::new();
+        let mut again = false;
         for entity in self.iter() {
             let SketchEntity::Curve(c) = entity else {
                 continue;
@@ -573,6 +574,24 @@ impl Sketch {
                 && c.point_refs.iter().all(|r| plan.moves_point(*r))
             {
                 replacements.push(transform_entity(entity, m)?);
+                continue;
+            }
+            // A curve whose centre moves goes along as it is, and so do its own ends.
+            if let [centre] = hits.as_slice()
+                && c.point_refs.first() == Some(centre)
+                && crate::solve::centre_of(&c.curve).is_some()
+            {
+                let (old, new) = plan.moved_points[centre];
+                let shift = Matrix4::from_translation(new - old);
+                let mut moved = c.clone();
+                moved.curve = crate::sketch::transform_curve(&c.curve, &shift)?;
+                replacements.push(SketchEntity::Curve(moved));
+                for r in c.point_refs.iter().skip(1) {
+                    if let Some(p) = self.point_now(plan, *r) {
+                        point_moves.push((*r, p + (new - old)));
+                        again = true;
+                    }
+                }
                 continue;
             }
             if let CurveGeometry::Arc(arc) = &c.curve {
@@ -607,7 +626,7 @@ impl Sketch {
         }
         // The middle of a line that was stretched, or a mirrored point, takes its point
         // along, and the curves on that point follow it.
-        if self.follow_pairs(plan)? {
+        if self.follow_pairs(plan)? || again {
             return self.reattach(plan, None);
         }
         Ok(())
