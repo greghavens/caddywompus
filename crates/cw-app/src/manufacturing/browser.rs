@@ -466,7 +466,7 @@ mod tests {
         assert_eq!(status, written.display().to_string());
         let text = std::fs::read_to_string(&written).unwrap();
         assert!(text.contains("$INSUNITS\n70\n4\n"), "{text}");
-        assert_eq!(text.matches("0\nLINE\n").count(), 4);
+        assert_eq!(text.matches("0\nLINE\n8\n1\n").count(), 4);
         // cancelled: nothing is written
         assert!(nesting::export_selected(doc, |_, _| None, none).is_err());
         // several sheets: a folder, each sheet under its own name
@@ -527,14 +527,23 @@ mod tests {
         let file = folder.path().join("plate.dxf");
         nesting::export_selected(doc, |_, _| Some(file.clone()), |_| None).unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
-        // the plate, turned across the sheet, keeps the new material's 10 mm frame
+        // the sheet is drawn with the plate
         assert!(
-            text.contains("$EXTMIN\n10\n10.0000\n20\n10.0000\n"),
+            text.contains("$EXTMAX\n10\n2500.0000\n20\n1250.0000\n"),
             "{text}"
         );
-        assert!(
-            text.contains("$EXTMAX\n10\n610.0000\n20\n1210.0000\n"),
-            "{text}"
+        // the plate, turned across the sheet, keeps the new material's 10 mm frame
+        let lines = text.split("0\nLINE\n8\n1\n62\n1\n10\n").skip(1);
+        let mut starts: Vec<&str> = lines.map(|l| l.split("\n30\n").next().unwrap()).collect();
+        starts.sort_unstable();
+        assert_eq!(
+            starts,
+            [
+                "10.0000\n20\n10.0000",
+                "10.0000\n20\n1210.0000",
+                "610.0000\n20\n10.0000",
+                "610.0000\n20\n1210.0000",
+            ]
         );
     }
 
