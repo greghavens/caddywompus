@@ -294,6 +294,7 @@ impl Shell {
         }
         let r = self.app.open(path);
         self.report_result("Open", r);
+        self.tell_missing();
     }
 
     /// Draws the Recovered Documents dialog while open.
