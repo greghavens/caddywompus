@@ -3,11 +3,14 @@
 //! The 3D solver packs axis-aligned part boxes into the usable region of one box envelope
 //! with the voxel engine ([`super::voxel`]); it works in millimetres (centimetre values ×
 //! 10) and keeps every part's orientation, using only the translation the engine returns.
-//! The 2D solvers nest part footprints onto sheets. The derivation of the engine
+//! The 2D solvers nest part footprints or outlines onto sheets ([`super::packer`]). The
+//! derivation of the engine
 //! parameters, the usable region, the sheet estimate and the rectangularity test are fixed
 //! rules; the placements are whatever the engine returns.
 
 use cw_math::{Tolerance, Vector3};
+
+use super::shapenest::shape::ShapeSegment;
 
 /// The validation and solve keys reported on a feature (error-table keys).
 pub mod keys {
@@ -168,177 +171,81 @@ pub struct Rect2 {
     pub width: f64,
 }
 
-/// One part copy submitted to the 2D engine.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A part submitted to the 2D engine.
+#[derive(Clone, Debug, PartialEq)]
 pub struct SheetPart {
-    /// Index of the item copy in the solve.
-    pub item: usize,
     /// Footprint along the zero direction, cm.
     pub length: f64,
     /// Footprint across it, cm.
     pub width: f64,
-    /// Whether a quarter turn is allowed.
-    pub may_turn: bool,
-    /// Placement priority; higher goes first.
+    /// Copies wanted.
+    pub quantity: i32,
+    /// The outline and its holes (cm), the footprint's minimum corner at the origin; empty
+    /// for the footprint itself. Used by the true-shape solver.
+    pub outline: Vec<Vec<ShapeSegment>>,
+    /// The part's angle from the sheet's X (radians): it is turned back by it to begin with.
+    pub angle: f64,
+    /// Whether it may be turned 90, 180 and 270 degrees from there.
+    pub may_turn: [bool; 3],
+    /// Placement priority; lower goes first, negative last.
     pub priority: i32,
 }
 
-/// A 2D packing job: the sheets in order (usable areas after the frame) and the parts.
+/// Sheets of one size.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SheetStock {
+    /// Size along X, cm.
+    pub length: f64,
+    /// Size along Y, cm.
+    pub width: f64,
+    /// How many there are; `None` for no limit.
+    pub quantity: Option<usize>,
+    /// The outline of a sheet that is no rectangle (cm); empty for a plain one.
+    pub outline: Vec<Vec<ShapeSegment>>,
+}
+
+/// A 2D packing job.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SheetPackingJob {
     /// The available sheets in order.
-    pub sheets: Vec<Rect2>,
-    /// Whether the last sheet may be repeated without limit.
-    pub repeat_last: bool,
+    pub sheets: Vec<SheetStock>,
+    /// Margin kept at the sheets' edges, cm.
+    pub frame: f64,
     /// Gap between parts, cm.
     pub spacing: f64,
-    /// The part copies.
+    /// The direction of the grain, radians (true shape).
+    pub grain: f64,
+    /// Whether sheets are filled from another corner than the nester likes (true shape); a
+    /// flipped envelope asks for it.
+    pub fill_from_far_corner: bool,
+    /// Whether parts are nested by their outlines, not their footprints.
+    pub true_shape: bool,
+    /// The parts.
     pub parts: Vec<SheetPart>,
 }
 
 /// One placed 2D part copy.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SheetPlacement {
-    /// Index of the item copy.
-    pub item: usize,
-    /// Sheet index (sheets past the listed ones repeat the last).
+    /// Index of the part.
+    pub part: usize,
+    /// The sheet, counting every sheet of every stock in order.
     pub sheet: usize,
-    /// Position of the footprint's minimum corner on the sheet, cm.
+    /// Where the part's origin (its footprint's minimum corner) goes on the sheet, cm.
     pub x: f64,
-    /// Position of the footprint's minimum corner on the sheet, cm.
+    /// See [`Self::x`].
     pub y: f64,
-    /// Whether the part was turned a quarter turn.
-    pub turned: bool,
+    /// The turn about the origin, radians, counter-clockwise.
+    pub turn: f64,
 }
 
 /// A 2D packing engine.
 pub trait SheetPackingEngine {
-    /// Packs the parts; returns one placement per placed part.
-    fn pack(&mut self, job: &SheetPackingJob) -> Vec<SheetPlacement>;
-}
-
-/// The local 2D engine: shelf packing of footprints, higher priority first (input order
-/// among equal priorities), first fit over the open sheets, then a new shelf, then a new
-/// sheet.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ShelfSheetPacker;
-
-#[derive(Clone, Debug)]
-struct OpenSheet {
-    area: Rect2,
-    /// (y, height, next free x) per shelf.
-    shelves: Vec<(f64, f64, f64)>,
-    next_y: f64,
-}
-
-impl OpenSheet {
-    fn new(area: Rect2) -> Self {
-        Self {
-            area,
-            shelves: Vec::new(),
-            next_y: area.y,
-        }
-    }
-
-    fn try_place(&mut self, l: f64, w: f64, gap: f64) -> Option<(f64, f64)> {
-        let tol = 1e-9;
-        let right = self.area.x + self.area.length;
-        let top = self.area.y + self.area.width;
-        for shelf in &mut self.shelves {
-            if w <= shelf.1 + tol && shelf.2 + l <= right + tol {
-                let at = (shelf.2, shelf.0);
-                shelf.2 += l + gap;
-                return Some(at);
-            }
-        }
-        if self.next_y + w <= top + tol && self.area.x + l <= right + tol {
-            let at = (self.area.x, self.next_y);
-            self.shelves.push((self.next_y, w, self.area.x + l + gap));
-            self.next_y += w + gap;
-            return Some(at);
-        }
-        None
-    }
-}
-
-impl SheetPackingEngine for ShelfSheetPacker {
-    fn pack(&mut self, job: &SheetPackingJob) -> Vec<SheetPlacement> {
-        let mut order: Vec<&SheetPart> = job.parts.iter().collect();
-        order.sort_by_key(|p| std::cmp::Reverse(p.priority));
-        let mut open: Vec<OpenSheet> = Vec::new();
-        let mut out = Vec::new();
-        let gap = job.spacing.max(0.0);
-        for part in order {
-            let orientations: &[bool] = if part.may_turn {
-                &[false, true]
-            } else {
-                &[false]
-            };
-            let mut done = false;
-            'sheets: for (index, sheet) in open.iter_mut().enumerate() {
-                for &turned in orientations {
-                    let (l, w) = if turned {
-                        (part.width, part.length)
-                    } else {
-                        (part.length, part.width)
-                    };
-                    if let Some((x, y)) = sheet.try_place(l, w, gap) {
-                        out.push(SheetPlacement {
-                            item: part.item,
-                            sheet: index,
-                            x,
-                            y,
-                            turned,
-                        });
-                        done = true;
-                        break 'sheets;
-                    }
-                }
-            }
-            // Open further sheets in order. A listed sheet stays open even when this part
-            // does not fit it (a later, smaller part may); a repeated sheet is opened only
-            // for a part that fits it, since every later repeat is the same.
-            while !done {
-                let next = open.len();
-                let (area, listed) = match job.sheets.get(next) {
-                    Some(a) => (*a, true),
-                    None if job.repeat_last && !job.sheets.is_empty() => {
-                        (*job.sheets.last().expect("non-empty"), false)
-                    }
-                    None => break,
-                };
-                let mut sheet = OpenSheet::new(area);
-                let mut placed = None;
-                for &turned in orientations {
-                    let (l, w) = if turned {
-                        (part.width, part.length)
-                    } else {
-                        (part.length, part.width)
-                    };
-                    if let Some((x, y)) = sheet.try_place(l, w, gap) {
-                        placed = Some((x, y, turned));
-                        break;
-                    }
-                }
-                match placed {
-                    Some((x, y, turned)) => {
-                        open.push(sheet);
-                        out.push(SheetPlacement {
-                            item: part.item,
-                            sheet: next,
-                            x,
-                            y,
-                            turned,
-                        });
-                        done = true;
-                    }
-                    None if listed => open.push(sheet),
-                    None => break,
-                }
-            }
-        }
-        out
-    }
+    /// Packs the parts; returns one placement per placed copy.
+    ///
+    /// # Errors
+    /// When the engine cannot work the job out.
+    fn pack(&mut self, job: &SheetPackingJob) -> Result<Vec<SheetPlacement>, String>;
 }
 
 /// The sheet estimate handed to the 2D engine: starting from the total part area, each
@@ -423,126 +330,6 @@ mod tests {
         assert!(!region_is_usable(min, max));
         let (min, max) = usable_region(f64::NAN, 20.0, 30.0, 0.0, 0.0, 0.0);
         assert!(!region_is_usable(min, max));
-    }
-
-    #[test]
-    fn shelf_packer_opens_sheets_and_turns_parts() {
-        let sheet = Rect2 {
-            x: 0.0,
-            y: 0.0,
-            length: 10.0,
-            width: 4.0,
-        };
-        let job = SheetPackingJob {
-            sheets: vec![sheet],
-            repeat_last: true,
-            spacing: 0.0,
-            parts: vec![
-                SheetPart {
-                    item: 0,
-                    length: 6.0,
-                    width: 4.0,
-                    may_turn: false,
-                    priority: 2,
-                },
-                SheetPart {
-                    item: 1,
-                    length: 4.0,
-                    width: 6.0,
-                    may_turn: true,
-                    priority: 2,
-                },
-                SheetPart {
-                    item: 2,
-                    length: 6.0,
-                    width: 4.0,
-                    may_turn: false,
-                    priority: 2,
-                },
-            ],
-        };
-        let out = ShelfSheetPacker.pack(&job);
-        assert_eq!(out.len(), 3);
-        assert_eq!(
-            out[0],
-            SheetPlacement {
-                item: 0,
-                sheet: 0,
-                x: 0.0,
-                y: 0.0,
-                turned: false
-            }
-        );
-        assert_eq!(
-            out[1],
-            SheetPlacement {
-                item: 1,
-                sheet: 1,
-                x: 0.0,
-                y: 0.0,
-                turned: true
-            }
-        );
-        assert_eq!(
-            out[2],
-            SheetPlacement {
-                item: 2,
-                sheet: 2,
-                x: 0.0,
-                y: 0.0,
-                turned: false
-            }
-        );
-    }
-
-    #[test]
-    fn shelf_packer_respects_a_finite_sheet_list_and_priorities() {
-        let sheet = Rect2 {
-            x: 1.0,
-            y: 1.0,
-            length: 5.0,
-            width: 5.0,
-        };
-        let job = SheetPackingJob {
-            sheets: vec![sheet],
-            repeat_last: false,
-            spacing: 1.0,
-            parts: vec![
-                SheetPart {
-                    item: 0,
-                    length: 4.0,
-                    width: 4.0,
-                    may_turn: true,
-                    priority: 0,
-                },
-                SheetPart {
-                    item: 1,
-                    length: 3.0,
-                    width: 3.0,
-                    may_turn: true,
-                    priority: 4,
-                },
-                SheetPart {
-                    item: 2,
-                    length: 9.0,
-                    width: 1.0,
-                    may_turn: true,
-                    priority: 4,
-                },
-            ],
-        };
-        let out = ShelfSheetPacker.pack(&job);
-        // The high-priority 3×3 goes first; the 9×1 fits no way; the 4×4 no longer fits.
-        assert_eq!(
-            out,
-            vec![SheetPlacement {
-                item: 1,
-                sheet: 0,
-                x: 1.0,
-                y: 1.0,
-                turned: false
-            }]
-        );
     }
 
     #[test]
