@@ -1027,6 +1027,20 @@ impl Design {
         })
     }
 
+    /// The timeline entry of the feature that made a body; `None` when it was made without
+    /// history.
+    ///
+    /// # Errors
+    /// As [`Design::body_name`].
+    pub fn body_timeline_object(&self, body: BodyKey) -> DesignResult<Option<EntryKey>> {
+        self.body_name(body)?;
+        let source = body.source();
+        Ok(self
+            .state
+            .entry(source)
+            .map(|_| self.state.entry_key(source)))
+    }
+
     /// `Occurrence.timelineObject`: the entry that created the native occurrence.
     ///
     /// # Errors
