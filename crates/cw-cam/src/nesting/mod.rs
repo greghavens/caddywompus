@@ -6,5 +6,6 @@ pub mod dxf;
 mod export;
 pub mod generate;
 pub mod model;
+pub mod nesting_face;
 pub mod post;
 mod shape;
