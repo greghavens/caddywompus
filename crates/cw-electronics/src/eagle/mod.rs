@@ -107,7 +107,12 @@ const LENGTHS: [(&str, &str, i32, Option<&str>); 21] = [
         crate::units::WIDTH_LIMIT_U,
         Some("0.1524"),
     ),
-    ("polygon", "spacing", crate::units::WIDTH_LIMIT_U, Some("1.27")),
+    (
+        "polygon",
+        "spacing",
+        crate::units::WIDTH_LIMIT_U,
+        Some("1.27"),
+    ),
     ("polygon", "isolate", crate::units::WIDTH_LIMIT_U, None),
 ];
 
