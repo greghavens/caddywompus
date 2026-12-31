@@ -698,26 +698,20 @@ fn picture_until(
         Background::Color(c) => c,
         Background::Environment => V3::ZERO,
     };
-    // Back to image order.
-    let none = PixelAcc::default();
-    let mut acc = vec![&none; n];
-    for t in tiles {
-        if stop() {
-            return None;
-        }
-        for ty in 0..t.h {
-            for tx in 0..t.w {
-                acc[(t.y0 + ty) * w + t.x0 + tx] = &t.px[ty * t.w + tx];
-            }
-        }
-    }
+    // The tiles come row by row; a pixel's sums by its place in the image.
+    let across = w.div_ceil(TILE);
+    let acc = |i: usize| {
+        let (x, y) = (i % w, i / w);
+        let t = &tiles[y / TILE * across + x / TILE];
+        &t.px[y % TILE * t.w + x % TILE]
+    };
     #[allow(clippy::cast_precision_loss)]
     let count = |p: &PixelAcc| p.n.max(1) as f32;
     // The pixel colours: the samples' own radiance plus the background composited in display
     // space (its mean factor times the background colour), turned back into radiance.
     #[allow(clippy::cast_precision_loss)]
     let composite = denoise::each(n, &stop, |i| {
-        let p = acc[i];
+        let p = acc(i);
         let k = count(p);
         let mut c = p.model / k;
         if p.matte_n > 0 {
@@ -735,15 +729,15 @@ fn picture_until(
             height: h,
             color: composite,
             variance: denoise::each(n, &stop, |i| {
-                let p = acc[i];
+                let p = acc(i);
                 let k = count(p);
                 let m = p.sum / k;
                 let v = p.sq / k - m * m;
                 v.map(|x| x.max(0.0)) / k
             })?,
-            albedo: denoise::each(n, &stop, |i| acc[i].albedo / count(acc[i]))?,
-            normal: denoise::each(n, &stop, |i| acc[i].normal.normalize())?,
-            depth: denoise::each(n, &stop, |i| acc[i].depth / count(acc[i]))?,
+            albedo: denoise::each(n, &stop, |i| acc(i).albedo / count(acc(i)))?,
+            normal: denoise::each(n, &stop, |i| acc(i).normal.normalize())?,
+            depth: denoise::each(n, &stop, |i| acc(i).depth / count(acc(i)))?,
         };
         denoise::filter_until(&features, noise_reduction, &stop)?
     } else {
@@ -751,7 +745,7 @@ fn picture_until(
     };
     let rgba = denoise::each(n, &stop, |i| {
         let d = scene.tone.apply(color[i]);
-        let alpha = (acc[i].alpha / count(acc[i])).clamp(0.0, 1.0);
+        let alpha = (acc(i).alpha / count(acc(i))).clamp(0.0, 1.0);
         [d.x, d.y, d.z, alpha]
     })?;
     Some(Image {
