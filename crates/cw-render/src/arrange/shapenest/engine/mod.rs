@@ -19,6 +19,7 @@ use super::mem::Block;
 mod clear;
 mod clip;
 mod cross;
+mod depth;
 mod fit;
 mod inter;
 mod io;
@@ -745,6 +746,22 @@ pub fn dev_call(
             a(17),
             a(18),
         ),
+        "shape_depths" => {
+            let side = |o: usize| depth::DepthSide {
+                xs: a(o),
+                ys: a(o + 1),
+                kinds: a(o + 2),
+                area: a(o + 3),
+                bx: a(o + 4),
+                depth: a(o + 5),
+                first: a(o + 6),
+                fx: a(o + 7),
+                fy: a(o + 8),
+                b: a(o + 9),
+            };
+            let (one, two) = (side(0), side(10));
+            e.shape_depths(&one, &two, a(20), a(21), a(22), a(23), a(24), a(25));
+        }
         "apply_matrix" => e.apply_matrix(a(0), a(1), a(2), a(3)),
         "save_outline" => e.save_outline(a(0), a(1), a(2), a(3)),
         "wrap_angle" => e.wrap_angle(a(0)),
