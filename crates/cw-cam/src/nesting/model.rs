@@ -679,7 +679,7 @@ pub struct NestingAsset {
     #[serde(default)]
     pub sheet_models: Vec<super::sheet_model::SheetModel>,
     /// The last number given to a new object's label, per engine class.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "stored_counters")]
     pub label_counters: BTreeMap<String, u32>,
     /// A document is loading (remembered values are not written).
     #[serde(skip)]
@@ -712,6 +712,38 @@ pub enum PropertyWrite {
     Changed,
     /// The value was within 1e-6 of the stored one.
     Unchanged,
+}
+
+/// The class a stored key names. Classes were once stored with three capitals before them and
+/// under longer names.
+pub(super) fn stored_class(key: &str) -> &str {
+    let Some((head, rest)) = key.split_at_checked(3) else {
+        return key;
+    };
+    if !head.bytes().all(|b| b.is_ascii_uppercase()) {
+        return key;
+    }
+    match rest {
+        "NestStudy" => "NestStudy",
+        "NestFeature" => "Nest",
+        "NestSourceFile" => "NestSource",
+        "MatPackaging" => "Packaging",
+        "MatMaterial" => "Material",
+        _ => key,
+    }
+}
+
+/// Reads the label counters, each under its class's present name.
+fn stored_counters<'de, D: serde::Deserializer<'de>>(
+    from: D,
+) -> Result<BTreeMap<String, u32>, D::Error> {
+    let stored: BTreeMap<String, u32> = serde::Deserialize::deserialize(from)?;
+    let mut counters = BTreeMap::new();
+    for (key, n) in stored {
+        let counter = counters.entry(stored_class(&key).to_owned()).or_insert(0);
+        *counter = n.max(*counter);
+    }
+    Ok(counters)
 }
 
 /// The values last written to each engine property, kept for the application (keyed
@@ -882,16 +914,16 @@ impl NestingAsset {
     /// The labels of the asset's objects of an engine class.
     fn labels_of(&self, class: &str) -> Box<dyn Iterator<Item = &str> + '_> {
         match class {
-            "MAGNestStudy" => Box::new(self.studies.iter().map(|s| s.label.as_str())),
-            "MAGNestFeature" => Box::new(
+            "NestStudy" => Box::new(self.studies.iter().map(|s| s.label.as_str())),
+            "Nest" => Box::new(
                 self.studies
                     .iter()
                     .flat_map(|s| &s.nests)
                     .map(|n| n.label.as_str()),
             ),
-            "MAGNestSourceFile" => Box::new(self.sources.iter().map(|s| s.label.as_str())),
-            "MAGMatPackaging" => Box::new(self.packagings.iter().map(|p| p.name.as_str())),
-            "MAGMatMaterial" => Box::new(self.materials.iter().map(|m| m.details.label.as_str())),
+            "NestSource" => Box::new(self.sources.iter().map(|s| s.label.as_str())),
+            "Packaging" => Box::new(self.packagings.iter().map(|p| p.name.as_str())),
+            "Material" => Box::new(self.materials.iter().map(|m| m.details.label.as_str())),
             _ => Box::new(std::iter::empty()),
         }
     }
@@ -901,7 +933,7 @@ impl NestingAsset {
     pub fn add_material(&mut self, mut material: NestMaterial) {
         self.add_default_packaging(&material.id);
         // every material made takes a number, also one named after a design material
-        self.next_label("MAGMatMaterial", "Material");
+        self.next_label("Material", "Material");
         material.details.color.get_or_insert_with(random_color);
         self.materials.push(material);
     }
@@ -918,7 +950,7 @@ impl NestingAsset {
     /// Adds a material's default packaging, a 1000 × 500 mm sheet costing 1, active,
     /// labelled `Packaging.<n>`; returns its index.
     fn add_default_packaging(&mut self, material_id: &str) -> usize {
-        let name = self.next_label("MAGMatPackaging", "Packaging");
+        let name = self.next_label("Packaging", "Packaging");
         self.packagings.push(DocumentPackaging {
             name,
             material_id: material_id.into(),
@@ -1050,7 +1082,7 @@ impl NestingAsset {
     ) -> Option<usize> {
         self.prepare().ok()?;
         self.transact("Create Nest Study", |a| {
-            let label = a.next_label("MAGNestStudy", "Nesting Study");
+            let label = a.next_label("NestStudy", "Nesting Study");
             let mut props: BTreeMap<String, f64> = STUDY_DEFAULTS
                 .iter()
                 .map(|&(name, value)| (name.to_string(), value))
@@ -1058,7 +1090,7 @@ impl NestingAsset {
             if from_command {
                 let remembered = remembered_values();
                 for (name, value) in &mut props {
-                    if let Some(v) = remembered.get(&format!("MAGNestStudy.{name}")) {
+                    if let Some(v) = remembered.get(&format!("NestStudy.{name}")) {
                         *value = *v;
                     }
                 }
@@ -1154,7 +1186,7 @@ impl NestingAsset {
 
     fn label_nests(&mut self, nests: &mut [NestRecord]) {
         for nest in nests.iter_mut().filter(|n| n.label.is_empty()) {
-            nest.label = self.next_label("MAGNestFeature", "Nest");
+            nest.label = self.next_label("Nest", "Nest");
         }
     }
 
@@ -1275,35 +1307,29 @@ mod tests {
     fn double_writes_ignore_tiny_changes_and_remember_values() {
         let mut props = BTreeMap::new();
         assert_eq!(
-            write_double(&mut props, false, "MAGNestStudy", "desiredYield", 0.5),
+            write_double(&mut props, false, "NestStudy", "desiredYield", 0.5),
             PropertyWrite::Changed
         );
         assert_eq!(
-            write_double(
-                &mut props,
-                false,
-                "MAGNestStudy",
-                "desiredYield",
-                0.5 + 0.9e-6
-            ),
+            write_double(&mut props, false, "NestStudy", "desiredYield", 0.5 + 0.9e-6),
             PropertyWrite::Unchanged
         );
         assert_eq!(props["desiredYield"], 0.5);
-        assert_eq!(remembered_values()["MAGNestStudy.desiredYield"], 0.5);
+        assert_eq!(remembered_values()["NestStudy.desiredYield"], 0.5);
         // A difference of exactly 1e-6 is still no change.
         let mut p2 = BTreeMap::from([("frameWidth".to_string(), 0.0)]);
         assert_eq!(
-            write_double(&mut p2, false, "MAGNestFeature", "frameWidth", 1e-6),
+            write_double(&mut p2, false, "Nest", "frameWidth", 1e-6),
             PropertyWrite::Unchanged
         );
         assert_eq!(
-            write_double(&mut props, true, "MAGNestStudy", "desiredYield", f64::NAN),
+            write_double(&mut props, true, "NestStudy", "desiredYield", f64::NAN),
             PropertyWrite::Changed
         );
         assert!(props["desiredYield"].is_nan());
-        assert_eq!(remembered_values()["MAGNestStudy.desiredYield"], 0.5);
+        assert_eq!(remembered_values()["NestStudy.desiredYield"], 0.5);
         assert_eq!(
-            write_double(&mut props, false, "MAGNestStudy", "desiredYield", 7.0),
+            write_double(&mut props, false, "NestStudy", "desiredYield", 7.0),
             PropertyWrite::Changed
         );
         assert_eq!(props["desiredYield"], 7.0);
@@ -1409,7 +1435,7 @@ mod tests {
         idle.is_active = false;
         a.packagings.push(idle);
         // a value remembered for the application is not taken by a study made by a script
-        remembered_values().insert("MAGNestStudy.minRunTime".into(), 90.0);
+        remembered_values().insert("NestStudy.minRunTime".into(), 90.0);
         assert_eq!(a.create_study(), Some(0));
         let s = &a.studies[0];
         assert_eq!(
@@ -1518,15 +1544,12 @@ mod tests {
             details: MaterialDetails::default(),
         });
         assert_eq!(b.packagings[2].name, "Packaging.6");
-        assert_eq!(
-            b.next_label("MAGNestSourceFile", "Source File"),
-            "Source File.5"
-        );
+        assert_eq!(b.next_label("NestSource", "Source File"), "Source File.5");
         // an unknown class, and a counted class, are plain counters
         assert_eq!(b.next_label("Other", "Nesting Study"), "Nesting Study.1");
-        b.label_counters.insert("MAGNestStudy".into(), 1);
+        b.label_counters.insert("NestStudy".into(), 1);
         assert_eq!(
-            b.next_label("MAGNestStudy", "Nesting Study"),
+            b.next_label("NestStudy", "Nesting Study"),
             "Nesting Study.2"
         );
     }
@@ -1794,7 +1817,7 @@ mod tests {
         assert!(n.sheets.is_empty() && n.report.is_none() && n.out_of_date);
         assert_eq!(a.studies[0].props["isAutoManageNests"], 0.0);
         // a script's study ignores the values remembered for the application
-        remembered_values().insert("MAGNestStudy.stackSize".into(), 4.0);
+        remembered_values().insert("NestStudy.stackSize".into(), 4.0);
         assert_eq!(a.create_study(), Some(1));
         assert_eq!(a.studies[1].props["stackSize"], 1.0);
         assert_eq!(nests(&a, 1), pairs(&[("Nest.3", "m"), ("Nest.4", "n")]));
@@ -1871,5 +1894,24 @@ mod tests {
             })
         );
         assert_eq!(a.materials.len(), 2);
+    }
+
+    #[test]
+    fn keys_stored_under_earlier_class_names_are_read() {
+        assert_eq!(stored_class("Nest"), "Nest");
+        assert_eq!(stored_class("Material"), "Material");
+        let old = |rest: &str| format!("XYZ{rest}");
+        assert_eq!(stored_class(&old("NestFeature")), "Nest");
+        assert_eq!(stored_class(&old("Other")), "XYZOther");
+        let mut text = serde_json::to_value(NestingAsset::default()).unwrap();
+        text["label_counters"] = serde_json::json!({
+            old("NestStudy"): 3, old("MatPackaging"): 7, "Packaging": 2,
+        });
+        let mut a: NestingAsset = serde_json::from_value(text).unwrap();
+        assert_eq!(
+            a.next_label("NestStudy", "Nesting Study"),
+            "Nesting Study.4"
+        );
+        assert_eq!(a.next_label("Packaging", "Packaging"), "Packaging.8");
     }
 }
