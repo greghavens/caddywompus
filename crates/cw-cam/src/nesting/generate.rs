@@ -525,6 +525,15 @@ struct Layout {
 /// The parts' inventory number of a sheet that never runs out.
 const PLENTY: i32 = 999;
 
+/// The sheets of a stock, as many as the nesters are told of.
+const fn in_stock(stock: &Stock) -> i32 {
+    if stock.entry.inventory == UNLIMITED_INVENTORY {
+        PLENTY
+    } else {
+        stock.entry.inventory
+    }
+}
+
 /// Nests parts of any shape; takes the copies placed off the parts' quantities.
 fn shape_layouts(
     parts: &mut [RectPart],
@@ -548,11 +557,7 @@ fn shape_layouts(
         .map(|s| ShapeSheet {
             length: s.entry.length,
             width: s.entry.width,
-            quantity: if s.entry.inventory == UNLIMITED_INVENTORY {
-                PLENTY
-            } else {
-                s.entry.inventory
-            },
+            quantity: in_stock(s),
             // a square metre's
             cost: s.record.as_ref().map_or(0., |r| r.cost) / (s.entry.length * s.entry.width) * 1e6,
             trims: s.record.as_ref().map_or([0.; 4], trims),
@@ -616,7 +621,7 @@ fn rectangle_layouts(
             min_remnant_length: 1.,
             min_remnant_width: 1.,
             filler: None,
-            quantity: stock.entry.inventory,
+            quantity: in_stock(stock),
         };
         for layout in nest_sheets(parts, &spec) {
             let items = layout
@@ -1521,6 +1526,23 @@ mod tests {
                 if y > 30. { r[3] } else { r[1] },
             );
             assert!((at.0 - x).abs() < 0.01 && (at.1 - y).abs() < 0.01, "{r:?}");
+        }
+    }
+
+    #[test]
+    fn unlimited_stock_never_runs_out_for_either_nester() {
+        for algorithm in [0., 1.] {
+            let mut a = ready();
+            (a.packagings[0].length, a.packagings[0].width) = (100., 60.);
+            a.studies[0].nests[0]
+                .props
+                .insert("nestAlgorithm".into(), algorithm);
+            for p in &mut a.studies[0].nests[0].packagings {
+                p.inventory = UNLIMITED_INVENTORY;
+            }
+            let nest = solved(&mut a);
+            assert_eq!(nest.compute_status, 0, "algorithm {algorithm}");
+            assert!(!nest.sheets.is_empty());
         }
     }
 }
