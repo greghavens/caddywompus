@@ -285,7 +285,7 @@ impl Shell {
 
     /// The selected body vertex, or the design origin.
     fn picked_point(&mut self) -> [f64; 3] {
-        let meshes = self.body_meshes();
+        let meshes = self.selectable_meshes();
         let Some(doc) = self.app.documents.active() else {
             return [0.0; 3];
         };
