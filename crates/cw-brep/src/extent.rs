@@ -134,6 +134,13 @@ fn face_interior_extremes(topo: &Topology, face_id: FaceId, reversed: bool) -> V
     if candidates.is_empty() || face.loops.is_empty() || full_bezier_domain(topo, face_id) {
         return candidates;
     }
+    // Loops round a sphere's pole or a torus's seam have no plain polygon in the parameter
+    // plane: the points are placed along the surface itself.
+    if matches!(surface, Surface::Sphere(_) | Surface::Torus(_))
+        && let Some(on) = crate::solid::points_on_face(topo, face_id, reversed, &candidates)
+    {
+        return on;
+    }
     let Some(region) = FaceRegion::new(topo, face_id, reversed) else {
         return Vec::new();
     };
@@ -147,7 +154,7 @@ fn face_interior_extremes(topo: &Topology, face_id: FaceId, reversed: bool) -> V
 /// `O + R·r̂` and tube normal `cos ψ·r̂ + sin ψ·a`, the height along `d` is
 /// `O·d + R(r̂·d) + r(cos ψ (r̂·d) + sin ψ (a·d))`; both terms grow with `r̂·d`, so the
 /// extreme takes `r̂` along the part of `d` across the axis and `ψ = atan2(a·d, r̂·d)`.
-fn torus_extreme(t: &Torus, d: Vector3) -> Option<Point3> {
+pub(crate) fn torus_extreme(t: &Torus, d: Vector3) -> Option<Point3> {
     let (origin, axis, major, minor) = t.get_data();
     let a = axis.normalized();
     let across = d - a * d.dot(a);
