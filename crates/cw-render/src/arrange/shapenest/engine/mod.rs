@@ -515,6 +515,31 @@ pub fn dev_call(
             let v = e.part_quantity(a(0));
             r.int = Some(i64::from(v));
         }
+        "copy_group" => {
+            let page = |k: usize| region::ShapePage {
+                a: a(k),
+                b: a(k + 1),
+                bx: a(k + 2),
+                c: a(k + 3),
+                d: a(k + 4),
+                kind: a(k + 5),
+                e: a(k + 6),
+                f: a(k + 7),
+                first: a(k + 8),
+            };
+            e.copy_group(
+                page(0),
+                a(9),
+                a(10),
+                a(11),
+                a(12),
+                page(13),
+                a(22),
+                a(23),
+                a(24),
+                a(25),
+            );
+        }
         "chop_segment" => e.chop_segment(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7)),
         _ => panic!("unknown routine {name}"),
     }
