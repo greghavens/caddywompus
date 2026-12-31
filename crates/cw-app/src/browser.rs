@@ -131,7 +131,26 @@ impl Node {
         }
     }
 
+    /// The occurrence the node with `key` stands under, however deep; `None` for one that
+    /// belongs to the root component.
+    #[must_use]
+    pub fn occurrence_above(&self, key: &str) -> Option<&OccurrencePath> {
+        let mut found = None;
+        let mut at = self;
+        while let Some(next) = at.children.iter().find(|c| {
+            key.strip_prefix(c.key.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+        }) {
+            if let NodeKind::Occurrence(p) = &next.kind {
+                found = Some(p);
+            }
+            at = next;
+        }
+        found
+    }
+
     /// Every node in display order (depth first), with its depth.
+    #[must_use]
     pub fn walk(&self) -> Vec<(usize, &Self)> {
         let mut out = Vec::new();
         let mut stack = vec![(0usize, self)];
