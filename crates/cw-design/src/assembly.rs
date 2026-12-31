@@ -615,29 +615,17 @@ impl Design {
     /// sketch's component.
     pub fn sketch_is_visible(&self, sketch: EntryKey) -> DesignResult<bool> {
         api(|| {
-            let i = self.entry_index(sketch)?;
-            let entry = self
+            let shown = self.sketch_is_shown(sketch)?;
+            let component = self
                 .state
-                .entry(i)
-                .ok_or_else(|| DesignError::bad_call("the sketch no longer exists"))?;
-            let crate::state::EntryData::Sketch { light_bulb, .. } = entry.data else {
-                return Err(DesignError::bad_call("the entity is not a sketch"));
-            };
-            let component = entry.component;
+                .entry(self.entry_index(sketch)?)
+                .ok_or_else(|| DesignError::bad_call("the sketch no longer exists"))?
+                .component;
             let path = self
                 .state
                 .first_path_to(component)
                 .ok_or_else(|| DesignError::internal("no occurrence places the component"))?;
-            Ok(light_bulb
-                && self.state.path_visible(&path)
-                && self
-                    .state
-                    .enclosing_groups_on(crate::journal::GroupMember::Sketch(i))
-                && self
-                    .state
-                    .components
-                    .get(&component)
-                    .is_some_and(|c| c.folder_bulb(ComponentFolder::Sketches)))
+            Ok(shown && self.state.path_visible(&path))
         })
     }
 
