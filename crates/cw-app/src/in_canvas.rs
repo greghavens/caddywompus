@@ -179,6 +179,15 @@ impl Worker {
     }
 }
 
+/// An image that is being written.
+struct Saving {
+    number: u64,
+    /// What the status says meanwhile.
+    says: String,
+    /// What came of it.
+    told: std::sync::mpsc::Receiver<Result<String, String>>,
+}
+
 /// The in-canvas rendering of the window.
 #[derive(Default)]
 pub(crate) struct InCanvas {
@@ -201,7 +210,9 @@ pub(crate) struct InCanvas {
     capture: Option<CaptureDialog>,
     /// The images being written, one after the other: what the status says of each until it
     /// is told what came of it.
-    saving: Vec<(String, std::sync::mpsc::Receiver<Result<String, String>>)>,
+    saving: Vec<Saving>,
+    /// The number of the last image asked for.
+    asked: u64,
     /// What went wrong with images, shown until it is closed.
     unsaved: Vec<String>,
     /// The thread that writes the last of them.
@@ -608,29 +619,30 @@ impl Shell {
         }
         let (status, unsaved) = (&mut self.status, &mut self.in_canvas.unsaved);
         // The status speaks of the last one asked for.
-        let mut later = self.in_canvas.saving.len();
-        self.in_canvas.saving.retain(|(saving, told)| {
-            later -= 1;
-            match told.try_recv() {
-                Ok(outcome) => {
-                    let said = match outcome {
-                        Ok(saved) => saved,
-                        Err(e) => {
-                            unsaved.push(e.clone());
-                            e
+        let last = self.in_canvas.asked;
+        self.in_canvas
+            .saving
+            .retain(|Saving { number, says, told }| {
+                match told.try_recv() {
+                    Ok(outcome) => {
+                        let said = match outcome {
+                            Ok(saved) => saved,
+                            Err(e) => {
+                                unsaved.push(e.clone());
+                                e
+                            }
+                        };
+                        // Another command's message stays.
+                        if *number == last && (status.is_empty() || status == says) {
+                            *status = said;
                         }
-                    };
-                    // Another command's message stays.
-                    if later == 0 && (status.is_empty() || status == saving) {
-                        *status = said;
+                        // The message is drawn with the next frame.
+                        ctx.request_repaint();
+                        false
                     }
-                    // The message is drawn with the next frame.
-                    ctx.request_repaint();
-                    false
+                    Err(e) => e == std::sync::mpsc::TryRecvError::Empty,
                 }
-                Err(e) => e == std::sync::mpsc::TryRecvError::Empty,
-            }
-        });
+            });
         self.unsaved_images(ctx, canvas);
         if self.in_canvas.settings_open {
             self.in_canvas_settings(ctx, canvas);
@@ -931,7 +943,13 @@ impl Shell {
                 ctx.request_repaint();
             }
         }));
-        self.in_canvas.saving.push((self.status.clone(), told));
+        self.in_canvas.asked += 1;
+        let waiting = Saving {
+            number: self.in_canvas.asked,
+            says: self.status.clone(),
+            told,
+        };
+        self.in_canvas.saving.push(waiting);
     }
 
     /// Draws and writes the picture asked for, as `capture` shows the canvas.
@@ -1281,6 +1299,15 @@ mod tests {
         shell.status.clear();
         until(&ctx, &mut shell, |s| s.in_canvas.saving.is_empty());
         assert_eq!(shell.status, "b.png: no room");
+        // also when the older one is heard of last
+        shell.save_image(dir.path().join("a.png"), |_| Ok(()));
+        shell.save_image(dir.path().join("b.png"), |_| Err("no room".to_owned()));
+        let older = shell.in_canvas.saving.remove(0);
+        until(&ctx, &mut shell, |s| s.in_canvas.saving.is_empty());
+        shell.status.clear();
+        shell.in_canvas.saving.push(older);
+        until(&ctx, &mut shell, |s| s.in_canvas.saving.is_empty());
+        assert_eq!(shell.status, "");
         shell.save_image(dir.path().join("a.png"), |_| Err("no room".to_owned()));
         shell.status = "Click the point".to_owned();
         until(&ctx, &mut shell, |s| s.in_canvas.saving.is_empty());
