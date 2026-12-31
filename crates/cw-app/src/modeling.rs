@@ -601,8 +601,8 @@ pub fn sketch_scene(design: &cw_design::Design) -> Vec<Primitive> {
         };
         let plane = geometry.plane;
         let world = |p: [f64; 2]| p3(plane.to_world(p));
-        let (hidden, points) = design.sketch_shown(key).unwrap_or_default();
-        for (id, at) in points {
+        let shown = design.sketch_shown(key).unwrap_or_default();
+        for (id, at) in shown.points {
             out.push(Primitive {
                 shape: Shape::Point(world(at)),
                 source: Source::Sketch(key),
@@ -623,7 +623,7 @@ pub fn sketch_scene(design: &cw_design::Design) -> Vec<Primitive> {
             }
         }
         for (i, curve) in geometry.curves.iter().enumerate() {
-            if hidden.contains(&i) {
+            if shown.hidden.contains(&i) {
                 continue;
             }
             let entity = Some(EntityRef::new("SketchCurves", curve_id(key, i)));
