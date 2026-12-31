@@ -8,6 +8,7 @@ pub mod auto_constrain;
 pub mod collections;
 pub mod constraint_creators;
 pub mod constraints;
+mod contact;
 pub mod creators;
 mod dimension_form;
 pub mod dimensions;
