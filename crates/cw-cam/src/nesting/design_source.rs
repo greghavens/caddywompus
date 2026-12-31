@@ -497,13 +497,21 @@ pub fn synchronize(asset: &mut NestingAsset, design: &Design, z_up: bool) {
 
 /// [`synchronize`] with the design's sources and their materials (in step) already listed.
 /// A source is nested in the document material that is [`same_material`] as its own, under
-/// that material's id; when there is none its own is added, with a default packaging.
+/// that material's id; when there is none its own is added, with a default packaging. A
+/// source keeps the label it had; a new one is labelled `Source File.<n>` by the source
+/// class's counter.
 pub fn apply(asset: &mut NestingAsset, mut sources: Vec<NestSource>, materials: Vec<NestMaterial>) {
     for (s, m) in sources.iter_mut().zip(materials) {
         match asset.materials.iter().find(|n| same_material(n, &m)) {
             Some(n) => s.material_id.clone_from(&n.id),
             None => asset.add_material(m),
         }
+    }
+    for s in &mut sources {
+        s.label = match asset.source(&s.url) {
+            Some(old) if !old.label.is_empty() => old.label.clone(),
+            _ => asset.next_label("MAGNestSourceFile", "Source File"),
+        };
     }
     asset.sources.retain(|s| s.data_file.is_some());
     asset.sources.extend(sources);
@@ -1042,6 +1050,7 @@ mod tests {
         block(&mut d, &["4 cm", "3 cm", "0.5 cm"]);
         let mut asset = NestingAsset::default();
         let file = NestSource {
+            label: String::new(),
             url: "file".into(),
             occurrence: None,
             data_file: Some("file".into()),
@@ -1064,11 +1073,13 @@ mod tests {
         assert_eq!(asset.sources.len(), 2);
         assert_eq!(asset.sources[0], file);
         assert_eq!(asset.sources[1].material_id, "Plate stock");
+        assert_eq!(asset.sources[1].label, "Source File.1");
         assert_eq!(asset.materials.len(), 1);
         assert!(asset.packagings.is_empty());
-        // a second pass does not repeat the design's source
+        // a second pass does not repeat the design's source, which keeps its label
         synchronize(&mut asset, &d, false);
         assert_eq!(asset.sources.len(), 2);
+        assert_eq!(asset.sources[1].label, "Source File.1");
         assert_eq!(asset.create_study(), Some(0));
         assert_eq!(asset.studies[0].components.len(), 2);
         // another thickness is another material, made with its sheet
@@ -1078,6 +1089,7 @@ mod tests {
         assert_eq!(asset.materials.len(), 2);
         assert_eq!(asset.materials[1].id, "Steel - 3mm");
         assert_eq!(asset.sources[1].material_id, "Steel - 3mm");
+        assert_eq!(asset.sources[1].label, "Source File.2");
         assert_eq!(
             asset
                 .packagings
