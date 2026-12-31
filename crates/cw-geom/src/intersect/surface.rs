@@ -897,7 +897,8 @@ fn march(pair: &Pair<'_>, start: Point3, sign: f64) -> Result<(Vec<Point3>, bool
                         .into_iter()
                         .min_by(|a, b| a.1.total_cmp(&b.1))
                         .unwrap_or((cur, 0.0));
-                    if least >= 0.6 * sine(cur).min(sine(q)) {
+                    let (a, b) = (sine(cur), sine(q));
+                    if least >= 0.6 * a.min(b) && a.min(b) >= 0.4 * a.max(b) {
                         break (q, t);
                     }
                     if let Some(m) = pair.meeting(mid, h) {
@@ -943,10 +944,8 @@ fn march(pair: &Pair<'_>, start: Point3, sign: f64) -> Result<(Vec<Point3>, bool
 fn fit(pair: &Pair<'_>, mut pts: Vec<Point3>, closed: bool) -> Result<NurbsCurve3, GeomError> {
     for _ in 0..40 {
         let n = pts.len();
-        let mut tangents: Vec<Option<Vector3>> = pts
-            .iter()
-            .map(|&p| pair.tangent(p).filter(|t| t.1 > 1e-7).map(|t| t.0))
-            .collect();
+        let mut tangents: Vec<Option<Vector3>> =
+            pts.iter().map(|&p| pair.tangent(p).map(|t| t.0)).collect();
         for i in 0..n {
             let chord = if i + 1 < n {
                 pts[i + 1] - pts[i]
@@ -973,6 +972,12 @@ fn fit(pair: &Pair<'_>, mut pts: Vec<Point3>, closed: bool) -> Result<NurbsCurve
                 .normalized();
                 let t = tangents[j].unwrap_or(chord);
                 tangents[i] = Some((chord * (2.0 * chord.dot(t)) - t).normalized());
+            }
+        }
+        // Where the surfaces all but touch along the way, between its neighbours'.
+        for i in 1..n.saturating_sub(1) {
+            if tangents[i].is_none() {
+                tangents[i] = (pts[i + 1] - pts[i - 1]).try_normalized();
             }
         }
         let tangents: Vec<Vector3> = tangents.into_iter().collect::<Option<_>>().ok_or(LOST)?;
@@ -1250,16 +1255,20 @@ fn march_all(
         if covered || pair.tangent(p).is_none_or(|t| t.1 < 1e-5) {
             continue;
         }
-        let (fwd, closed) = march(&pair, p, 1.0)?;
-        let pts = if closed {
-            fwd
-        } else {
-            let (mut back, _) = march(&pair, p, -1.0)?;
-            back.reverse();
-            back.pop();
-            back.extend(fwd);
-            back
-        };
+        let (fwd, mut closed) = march(&pair, p, 1.0)?;
+        let mut pts = fwd;
+        if !closed {
+            let (mut back, round) = march(&pair, p, -1.0)?;
+            if round {
+                // One way it left the region by less than a step, the other it came round.
+                (pts, closed) = (back, true);
+            } else {
+                back.reverse();
+                back.pop();
+                back.extend(pts);
+                pts = back;
+            }
+        }
         let length: f64 = pts.windows(2).map(|w| w[0].distance_to(w[1])).sum();
         if pts.len() < 2 || length <= 1e-6 {
             continue;
