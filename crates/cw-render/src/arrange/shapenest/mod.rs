@@ -9,6 +9,8 @@ pub(crate) mod geo;
 pub(crate) mod math;
 pub(crate) mod mem;
 pub(crate) mod prims;
+pub mod run;
+pub mod shape;
 pub(crate) mod store;
 
 /// Development tap: runs one stage on raw working blocks (comparison tooling only).
