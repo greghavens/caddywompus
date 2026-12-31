@@ -605,6 +605,11 @@ impl Sketch {
         for (id, to) in point_moves {
             plan.move_point(self, id, to)?;
         }
+        // The middle of a line that was stretched, or a mirrored point, takes its point
+        // along, and the curves on that point follow it.
+        if self.follow_pairs(plan)? {
+            return self.reattach(plan, None);
+        }
         Ok(())
     }
 
