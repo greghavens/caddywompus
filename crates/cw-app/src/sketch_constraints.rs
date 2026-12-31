@@ -347,6 +347,23 @@ fn beside(a: P, b: P) -> [f64; 3] {
     ]
 }
 
+/// A dimension with its text at a place of the sketch.
+pub(crate) fn placed(mut input: SketchDimensionInput, at: P) -> SketchDimensionInput {
+    use SketchDimensionInput as D;
+    let (D::Offset { text, .. }
+    | D::Diameter { text, .. }
+    | D::Distance { text, .. }
+    | D::PointOffset { text, .. }
+    | D::Angular { text, .. }
+    | D::Radial { text, .. }
+    | D::EllipseRadius { text, .. }
+    | D::ConcentricCircles { text, .. }
+    | D::LinearDiameter { text, .. }
+    | D::AngularPoints { text, .. }) = &mut input;
+    *text = [at[0], at[1], 0.0];
+    input
+}
+
 /// The dimension of the picked entities, or what the command needs picked. A distance from
 /// one of the `centerlines` can be a diameter about it.
 pub(crate) fn dimension(
@@ -355,7 +372,7 @@ pub(crate) fn dimension(
     centerlines: &[usize],
 ) -> Result<Dimension, &'static str> {
     use SketchDimensionInput as D;
-    let need = "a line, circle or arc, or two points, lines or circles";
+    let need = "a line, circle or arc, two points, lines or circles, or three points";
     let distance = |a: SketchPointRef, p: P, b: SketchPointRef, q: P| Dimension {
         input: D::Distance {
             points: [a, b],
@@ -521,6 +538,28 @@ pub(crate) fn dimension(
                 (Some((p, at)), Some((q, to))) if a != b => Ok(distance(p, at, q, to)),
                 _ => Err(need),
             }
+        }
+        // The angle at the second of three points.
+        [a, v, b] => {
+            let (Some((p, at)), Some((vertex, o)), Some((q, to))) = (place(a), place(v), place(b))
+            else {
+                return Err(need);
+            };
+            if a == v || b == v || a == b {
+                return Err(need);
+            }
+            Ok(Dimension {
+                input: D::AngularPoints {
+                    points: [p, vertex, q],
+                    text: [
+                        (at[0] + to[0]) / 2.0 + (at[0] + to[0] - 2.0 * o[0]) * 0.1,
+                        (at[1] + to[1]) / 2.0 + (at[1] + to[1] - 2.0 * o[1]) * 0.1,
+                        0.0,
+                    ],
+                },
+                angle: true,
+                choices: &[],
+            })
         }
         _ => Err(need),
     }
@@ -1014,6 +1053,7 @@ mod tests {
         ui.apply_feature_dialog(&crate::modeling::FeatureDialog::SketchDimension {
             value: value.to_owned(),
             measure,
+            text: None,
         })
     }
 
@@ -1213,6 +1253,65 @@ mod tests {
         dimension(&mut ui, picks, "60", Measure::Other).unwrap();
         assert!((ends(&mut ui, k, side).0[0] - 53.).abs() < 1e-7);
         assert!(dimension(&mut ui, Vec::new(), "1", Measure::Default).is_err());
+    }
+
+    #[test]
+    fn the_text_place_picks_the_angle_and_three_points_make_one() {
+        let (mut ui, k) = sketching();
+        let (sin, cos) = 60_f64.to_radians().sin_cos();
+        let a = line(&mut ui, k, [0., 0.], [4., 0.]);
+        let b = line(&mut ui, k, [0., 0.], [4. * cos, 4. * sin]);
+        // The sector the segments span, and the one beside it by a click placed there.
+        for (text, wanted) in [
+            (None, 60.),
+            (Some([-1., 1.]), 120.),
+            (Some([1., -1.]), 120.),
+        ] {
+            run(
+                &mut ui,
+                "SketchDimension",
+                vec![curve_pick(k, a), curve_pick(k, b)],
+            );
+            let rect = crate::viewport::ViewRect {
+                width: 800.,
+                height: 600.,
+            };
+            assert!(ui.dimension_place(rect, [400., 300.]).is_some());
+            ui.feature_dialog = None;
+            ui.apply_feature_dialog(&crate::modeling::FeatureDialog::SketchDimension {
+                value: String::new(),
+                measure: Measure::Default,
+                text,
+            })
+            .unwrap();
+            let d = design(&mut ui);
+            let value = d.sketch_dimensions(k).unwrap()[0].1.value().to_degrees();
+            assert!((value - wanted).abs() < 1e-9, "{value}");
+            d.undo().unwrap();
+        }
+        // Three points of a sketch without lines between them, the second the vertex.
+        let points: Vec<usize> = [[10., 0.], [8., 0.], [8., 3.]]
+            .into_iter()
+            .map(|p| {
+                design(&mut ui)
+                    .add_sketch_point(k, [p[0], p[1], 0.])
+                    .unwrap()
+            })
+            .collect();
+        let picks: Vec<_> = points
+            .iter()
+            .map(|p| crate::edit_feature::point_pick(k, *p))
+            .collect();
+        dimension(&mut ui, picks, "30", Measure::Default).unwrap();
+        let d = design(&mut ui);
+        let at = |i: usize| {
+            let g = d.sketch_point(k, points[i]).unwrap().geometry();
+            [g.x, g.y]
+        };
+        let (p, v, q) = (at(0), at(1), at(2));
+        let (u, w) = ([p[0] - v[0], p[1] - v[1]], [q[0] - v[0], q[1] - v[1]]);
+        let turn = (u[0] * w[1] - u[1] * w[0]).atan2(u[0] * w[0] + u[1] * w[1]);
+        assert!((turn.to_degrees() - 30.).abs() < 1e-6, "{p:?} {v:?} {q:?}");
     }
 
     #[test]
