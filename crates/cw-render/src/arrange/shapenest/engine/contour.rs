@@ -9,6 +9,10 @@ use super::{Engine, Ptr};
 const NEAR_DIRECTION: f32 = 0.05;
 /// The most points two runs may hold together for a closing run between them.
 const CLOSING_LIMIT: i32 = 30000;
+/// Arc sweeps within this of zero count as full circles when measuring.
+const NO_SWEEP: f32 = 0.001;
+/// Below this area an outline has no centroid.
+const NO_AREA: f32 = 1.0e-4;
 
 /// The place (from 1) where `v` would go in the `n` ascending values at `list`: one past
 /// the last not above it.
@@ -199,5 +203,142 @@ impl Engine {
             }
         }
         turns_past(x1, y1, x2, y2)
+    }
+
+    /// Measures the `*n` points `xs`, `ys` (`f32`, kinds `kinds`, `i16`; an arc is a
+    /// point of kind ±1, its centre, then its end): the box (`f32` x max, y max, x min,
+    /// y min at `bx`), the length round (`*length`), the longest step (`*longest`, from
+    /// point `*longest_at`), and over the steps ending at points `*lo + 1` to `*hi` the
+    /// signed area (`*area`) and its centroid (`*sx`, `*sy`, left as first moments when the
+    /// area is near zero).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn measure_outline(
+        &mut self,
+        xs: Ptr,
+        ys: Ptr,
+        kinds: Ptr,
+        n: Ptr,
+        lo: Ptr,
+        hi: Ptr,
+        area: Ptr,
+        length: Ptr,
+        bx: Ptr,
+        sx: Ptr,
+        sy: Ptr,
+        longest_at: Ptr,
+        longest: Ptr,
+    ) {
+        let v = self.f(xs);
+        self.set_f(bx, v);
+        self.set_f(bx + 8, v);
+        let v = self.f(ys);
+        self.set_f(bx + 4, v);
+        self.set_f(bx + 12, v);
+        self.set_f(length, 0.0);
+        self.set_i(longest_at, 1);
+        self.set_f(longest, 0.0);
+        self.set_f(area, 0.0);
+        self.set_f(sx, 0.0);
+        self.set_f(sy, 0.0);
+        let n = self.i(n);
+        if n <= 1 {
+            return;
+        }
+        let full = self.f(CONSTS + 0x20);
+        let (mut pdx, mut pdy) = (0.0f32, 0.0f32);
+        for i in 2..=n {
+            let at = i as Ptr - 1;
+            let (x0, x1) = (self.f(xs + 4 * (at - 1)), self.f(xs + 4 * at));
+            let (y0, y1) = (self.f(ys + 4 * (at - 1)), self.f(ys + 4 * at));
+            let dx = x1 - x0;
+            let dy = y1 - y0;
+            let sq = dx * dx + dy * dy;
+            let len = sq.sqrt();
+            let counted = self.i(lo) < i && i <= self.i(hi);
+            if counted {
+                let v = (y1 + y0) * 0.5 * dx + self.f(area);
+                self.set_f(area, v);
+                let m = ((y1 + y1 + y0) * x1 * x1 - (y1 + y0 + y0) * x0 * x0 - dy * x1 * x0) / 6.0;
+                let v = m + self.f(sx);
+                self.set_f(sx, v);
+                let m =
+                    (dx * y1 * y0 + ((x1 + x0 + x0) * y0 * y0 - (x1 + x1 + x0) * y1 * y1)) / 6.0;
+                let v = m + self.f(sy);
+                self.set_f(sy, v);
+            }
+            if self.h(kinds + 2 * at).wrapping_abs() != 1 {
+                if x1 > self.f(bx) {
+                    self.set_f(bx, x1);
+                } else if self.f(bx + 8) > x1 {
+                    self.set_f(bx + 8, x1);
+                }
+                if y1 > self.f(bx + 4) {
+                    self.set_f(bx + 4, y1);
+                } else if self.f(bx + 12) > y1 {
+                    self.set_f(bx + 12, y1);
+                }
+                let s = self.h(kinds + 2 * (at - 1));
+                if s.wrapping_abs() != 1 {
+                    let v = len + self.f(length);
+                    self.set_f(length, v);
+                    if len > self.f(longest) {
+                        self.set_i(longest_at, i - 1);
+                        self.set_f(longest, len);
+                    }
+                } else {
+                    let ccw = s > 0;
+                    let turn = |e: &Self, x: f32, y: f32| {
+                        if ccw {
+                            e.sweep(pdx, pdy, x, y)
+                        } else {
+                            e.sweep(x, y, pdx, pdy)
+                        }
+                    };
+                    let mut sweep = turn(self, dx, dy);
+                    if equal_within(sweep, 0.0, NO_SWEEP) {
+                        sweep = full;
+                    }
+                    if len + x0 > self.f(bx) && sweep > turn(self, len, 0.0) {
+                        self.set_f(bx, x0 + len);
+                    }
+                    if self.f(bx + 8) > x0 - len && sweep > turn(self, -len, 0.0) {
+                        self.set_f(bx + 8, x0 - len);
+                    }
+                    if len + y0 > self.f(bx + 4) && sweep > turn(self, 0.0, len) {
+                        self.set_f(bx + 4, y0 + len);
+                    }
+                    if self.f(bx + 12) > y0 - len && sweep > turn(self, 0.0, -len) {
+                        self.set_f(bx + 12, y0 - len);
+                    }
+                    let arc = len * sweep;
+                    let v = arc + self.f(length);
+                    self.set_f(length, v);
+                    if arc > self.f(longest) {
+                        self.set_i(longest_at, i - 2);
+                        self.set_f(longest, arc);
+                    }
+                    if counted {
+                        let s = f32::from(s);
+                        let v = sweep * sq * s * 0.5 + self.f(area);
+                        self.set_f(area, v);
+                        let m = ((pdy + dy) / 3.0 - sweep * x0 * s * 0.5) * sq;
+                        let v = self.f(sx) - m;
+                        self.set_f(sx, v);
+                        let m = (sweep * y0 * s * 0.5 + (pdx + dx) / 3.0) * sq;
+                        let v = m + self.f(sy);
+                        self.set_f(sy, v);
+                    }
+                }
+            }
+            pdx = dx;
+            pdy = dy;
+        }
+        let a = self.f(area);
+        if a.abs() > NO_AREA {
+            let v = self.f(sx) / a;
+            self.set_f(sx, v);
+            let v = self.f(sy) / a;
+            self.set_f(sy, v);
+        }
     }
 }
