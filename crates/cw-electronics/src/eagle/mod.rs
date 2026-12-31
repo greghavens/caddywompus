@@ -68,23 +68,42 @@ impl std::fmt::Display for EagleFileError {
 
 impl std::error::Error for EagleFileError {}
 
+/// The attributes the reader takes as coordinates.
+const COORDINATES: [&str; 8] = ["x", "y", "x1", "y1", "x2", "y2", "x3", "y3"];
+
+/// Applies the reader's coordinate rule to every element: a coordinate that is not a number,
+/// or lies beyond ±2000 mm, is not taken and the object keeps its zero.
+fn read_coordinates(e: &mut Element) {
+    for k in COORDINATES {
+        if let Some(v) = e.attr(k)
+            && !number::mm_text_to_units(v).is_some_and(crate::units::coord_ok)
+        {
+            e.set_attr(k, "0");
+        }
+    }
+    for c in e.elements_mut() {
+        read_coordinates(c);
+    }
+}
+
 impl EagleFile {
     /// Parses EAGLE XML text.
     pub fn parse(text: &str) -> Result<Self, EagleFileError> {
-        let doc = XmlDocument::parse(text).map_err(EagleFileError::Xml)?;
-        if doc.root.name != "eagle" {
-            return Err(EagleFileError::NotEagle(doc.root.name.clone()));
-        }
-        Ok(Self { doc })
+        Self::read(XmlDocument::parse(text).map_err(EagleFileError::Xml)?)
     }
 
     /// Reads and parses a file.
     pub fn load(path: &Path) -> Result<Self, EagleFileError> {
         let bytes = std::fs::read(path).map_err(EagleFileError::Io)?;
-        let doc = XmlDocument::parse_bytes(&bytes).map_err(EagleFileError::Xml)?;
+        Self::read(XmlDocument::parse_bytes(&bytes).map_err(EagleFileError::Xml)?)
+    }
+
+    /// Takes a parsed document as the reader takes it.
+    fn read(mut doc: XmlDocument) -> Result<Self, EagleFileError> {
         if doc.root.name != "eagle" {
             return Err(EagleFileError::NotEagle(doc.root.name.clone()));
         }
+        read_coordinates(&mut doc.root);
         Ok(Self { doc })
     }
 
