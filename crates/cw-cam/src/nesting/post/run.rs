@@ -356,6 +356,7 @@ mod tests {
             items: vec![],
             result_file: "[[[0,0],[1,0],[1,1]]]".into(),
             working_model: None,
+            model_by_command: false,
         }
     }
     fn config() -> Value {
