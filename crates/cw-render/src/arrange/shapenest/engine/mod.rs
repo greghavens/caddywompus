@@ -573,6 +573,22 @@ pub fn dev_call(
             a(13),
         ),
         "clip_turns" => e.clip_turns(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7)),
+        "reset_store" => e.reset_store(a(0), a(1)),
+        "unpack" => e.unpack(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7), a(8)),
+        "load_store" => {
+            let page = region::ShapePage {
+                a: a(3),
+                b: a(4),
+                bx: a(5),
+                c: a(6),
+                d: a(7),
+                kind: a(8),
+                e: a(9),
+                f: a(10),
+                first: a(11),
+            };
+            e.load_store(a(0), a(1), a(2), page);
+        }
         "chop_segment" => e.chop_segment(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7)),
         _ => panic!("unknown routine {name}"),
     }
