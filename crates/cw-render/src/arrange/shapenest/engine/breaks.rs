@@ -272,4 +272,222 @@ impl Engine {
         self.set_i(bn, kept);
         self.release(mark);
     }
+
+    /// Finds where the step `sx`/`sy` (kind `*kind`; an arc's points run start, centre,
+    /// end) crosses the outline `ox`/`oy`/`okinds` over the segments starting at slots
+    /// `*from` to `*to` − 1, and appends the crossings to `bx`/`by`/`bkinds` from `*bn`
+    /// on, each with the negated slot as its kind. A crossing that lands on an end of
+    /// the step or of the segment takes that end's exact position. A step lying on a
+    /// segment (the same line, or the same arc) is not broken at all. Where the step
+    /// runs along a segment it touches only at its ends, those ends stay unbroken: the
+    /// crossings there are dropped, and so, at the close, is every break on such an end
+    /// whose kind is negative or `*group`. An arc step's centre and end trade places
+    /// while it is examined (and are left traded when it lies on an arc segment).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn find_breaks(
+        &mut self,
+        sx: Ptr,
+        sy: Ptr,
+        kind: Ptr,
+        group: Ptr,
+        ox: Ptr,
+        oy: Ptr,
+        okinds: Ptr,
+        from: Ptr,
+        to: Ptr,
+        bx: Ptr,
+        by: Ptr,
+        bkinds: Ptr,
+        bn: Ptr,
+    ) {
+        let tol = self.f(CONSTS + 0x24);
+        let eq = |e: &Self, a: Ptr, b: Ptr| equal_within(e.f(a), e.f(b), tol);
+        let at = |e: &Self, ax: Ptr, ay: Ptr, px: Ptr, py: Ptr| eq(e, ax, px) && eq(e, ay, py);
+        let is_arc = |e: &Self, p: Ptr| e.h(p).wrapping_abs() == 1;
+        let arc_step = is_arc(self, kind);
+        let mark = self.mark();
+        let ends_x = self.alloc(8);
+        let ends_y = self.alloc(8);
+        let count = self.alloc(4);
+        let checked = self.int(0);
+        let mut kept = [false; 2];
+        if arc_step {
+            self.swap_words(sx + 4, sx + 8);
+            self.swap_words(sy + 4, sy + 8);
+        }
+        let first = self.i(from);
+        let stop = self.i(to);
+        let mut i = first;
+        while i < stop {
+            let s = i as Ptr;
+            let (px, py) = (ox + 4 * (s - 1), oy + 4 * (s - 1));
+            if is_arc(self, okinds + 2 * (s - 1)) {
+                i += 1;
+                continue;
+            }
+            let seg_arc = is_arc(self, okinds + 2 * s);
+            let n0 = self.i(bn) as Ptr;
+            let (xo, yo) = (bx + 4 * n0, by + 4 * n0);
+            let (cx, cy) = (ox + 4 * s, oy + 4 * s);
+            if seg_arc {
+                for (d, k) in [(ends_x, ox), (ends_y, oy)] {
+                    let v = self.i(k + 4 * (s - 1));
+                    self.set_i(d, v);
+                    let v = self.i(k + 4 * (s + 1));
+                    self.set_i(d + 4, v);
+                }
+            }
+            let hit = match (arc_step, seg_arc) {
+                (true, true) => self.arc_arc(
+                    sx,
+                    sy,
+                    sx + 8,
+                    sy + 8,
+                    ends_x,
+                    ends_y,
+                    cx,
+                    cy,
+                    xo,
+                    yo,
+                    count,
+                    checked,
+                ),
+                (true, false) => {
+                    self.line_arc(px, py, sx, sy, sx + 8, sy + 8, xo, yo, count, checked)
+                }
+                (false, true) => {
+                    self.line_arc(sx, sy, ends_x, ends_y, cx, cy, xo, yo, count, checked)
+                }
+                (false, false) => self.line_cross(sx, sy, px, py, xo, yo, count, checked),
+            };
+            let span: Ptr = if seg_arc { 2 } else { 1 };
+            if !hit {
+                i += 1;
+                continue;
+            }
+            let pair_same = |e: &Self| {
+                let n = e.i(bn) as Ptr;
+                at(
+                    e,
+                    bx + 4 * n,
+                    by + 4 * n,
+                    bx + 4 * (n + 1),
+                    by + 4 * (n + 1),
+                )
+            };
+            let mut record = true;
+            if arc_step && seg_arc && self.i(count) == 2 {
+                if eq(self, sx + 8, cx) && eq(self, sy + 8, cy) {
+                    let (ex0, ex1, ey0, ey1) = (ends_x, ends_x + 4, ends_y, ends_y + 4);
+                    let forward = eq(self, sx, ex0)
+                        && eq(self, sx + 4, ex1)
+                        && eq(self, sy, ey0)
+                        && eq(self, sy + 4, ey1);
+                    let backward = eq(self, sx, ex1)
+                        && eq(self, sx + 4, ex0)
+                        && eq(self, sy, ey1)
+                        && eq(self, sy + 4, ey0);
+                    if forward || backward {
+                        self.release(mark);
+                        return;
+                    }
+                }
+                if !pair_same(self) {
+                    self.set_i(count, 0);
+                    let n = self.i(bn) as Ptr;
+                    for (k, flag) in kept.iter_mut().enumerate() {
+                        let k = k as Ptr;
+                        for j in 1..=2 {
+                            if !*flag {
+                                let q = j + n - 1;
+                                *flag = at(self, bx + 4 * q, by + 4 * q, sx + 4 * k, sy + 4 * k);
+                            }
+                        }
+                    }
+                    record = false;
+                }
+            } else if !arc_step && !seg_arc && self.i(count) == 2 {
+                let mut on = [false; 4];
+                for k in 0..2 {
+                    for m in 0..2 {
+                        on[(k + 2 * m) as usize] =
+                            at(self, sx + 4 * k, sy + 4 * k, px + 4 * m, py + 4 * m);
+                    }
+                }
+                if (on[0] && on[3]) || (on[2] && on[1]) {
+                    self.release(mark);
+                    return;
+                }
+                if !pair_same(self) {
+                    for k in 0..2usize {
+                        if !(on[k] || on[k + 2]) {
+                            continue;
+                        }
+                        let (ex, ey) = (sx + 4 * k as Ptr, sy + 4 * k as Ptr);
+                        let c = self.i(count);
+                        let n = self.i(bn) as Ptr;
+                        let q = c as Ptr + n - 1;
+                        if at(self, bx + 4 * q, by + 4 * q, ex, ey) {
+                            self.set_i(count, c - 1);
+                            kept[k] = true;
+                        } else if c == 2 && at(self, bx + 4 * n, by + 4 * n, ex, ey) {
+                            let v = self.i(bx + 4 * (n + 1));
+                            self.set_i(bx + 4 * n, v);
+                            let v = self.i(by + 4 * (n + 1));
+                            self.set_i(by + 4 * n, v);
+                            self.set_i(count, 1);
+                            kept[k] = true;
+                        }
+                    }
+                }
+            }
+            if record {
+                let c = self.i(count);
+                let (qx, qy) = (ox + 4 * (s - 1 + span), oy + 4 * (s - 1 + span));
+                for _ in 0..c.max(0) {
+                    let j = self.i(bn);
+                    self.set_i(bn, j.wrapping_add(1));
+                    let j = j as Ptr;
+                    self.set_h(bkinds + 2 * j, (i as i16).wrapping_neg());
+                    let (tx, ty) = (bx + 4 * j, by + 4 * j);
+                    let snap = [(sx, sy), (sx + 4, sy + 4), (px, py), (qx, qy)]
+                        .into_iter()
+                        .find(|&(ax, ay)| at(self, ax, ay, tx, ty));
+                    if let Some((ax, ay)) = snap {
+                        let v = self.i(ax);
+                        self.set_i(tx, v);
+                        let v = self.i(ay);
+                        self.set_i(ty, v);
+                    }
+                }
+            }
+            i += 1;
+        }
+        if kept[0] || kept[1] {
+            let n = self.i(bn);
+            let g = self.i(group);
+            let mut out: Ptr = 0;
+            for j in 0..n.max(0) as Ptr {
+                let bk = self.h(bkinds + 2 * j);
+                let (tx, ty) = (bx + 4 * j, by + 4 * j);
+                let ours = bk < 0 || i32::from(bk) == g;
+                let on_end = |e: &Self, k: Ptr| at(e, tx, ty, sx + 4 * k, sy + 4 * k);
+                if ours && ((kept[0] && on_end(self, 0)) || (kept[1] && on_end(self, 1))) {
+                    continue;
+                }
+                let v = self.i(tx);
+                self.set_i(bx + 4 * out, v);
+                let v = self.i(ty);
+                self.set_i(by + 4 * out, v);
+                self.set_h(bkinds + 2 * out, bk);
+                out += 1;
+            }
+            self.set_i(bn, out as i32);
+        }
+        if is_arc(self, kind) {
+            self.swap_words(sx + 4, sx + 8);
+            self.swap_words(sy + 4, sy + 8);
+        }
+        self.release(mark);
+    }
 }
