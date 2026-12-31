@@ -14,6 +14,7 @@
 
 pub mod feature;
 pub mod input;
+pub mod packer;
 pub mod rectnest;
 pub mod report;
 #[doc(hidden)]
@@ -32,14 +33,15 @@ pub use input::{
     ArrangeComponent, ArrangeComponentMut, ArrangeComponents, ArrangeDefinitionInput,
     ArrangeEnvelopeInput, ArrangeFeatureInput, ComponentContext, EnvelopeHandle, EnvelopeInputKind,
 };
+pub use packer::NestingSheetPacker;
 pub use report::{
     Envelope2DStats, QtJson, Remnants, Stats2D, Stats3D, format_number, statistics_2d,
     statistics_3d,
 };
 pub use solver::{
     BoxPackingEngine, BoxPackingJob, BoxPart, EngineParameters, Rect2, SheetPackingEngine,
-    SheetPackingJob, SheetPart, SheetPlacement, ShelfSheetPacker, engine_parameters,
-    is_rectangular, keys, region_is_usable, sheet_estimate, usable_region,
+    SheetPackingJob, SheetPart, SheetPlacement, SheetStock, engine_parameters, is_rectangular,
+    keys, region_is_usable, sheet_estimate, usable_region,
 };
 pub use voxel::VoxelBoxPacker;
 
@@ -48,6 +50,7 @@ use cw_features::ValueInput;
 use cw_math::{Matrix4, Point3, Vector3};
 use cw_units::UnitContext;
 
+use self::shapenest::shape::ShapeSegment;
 use crate::error::{ApiError, ApiResult};
 use crate::host::{AssemblyView, EntityRef, OccurrencePath};
 
@@ -92,6 +95,16 @@ pub trait ArrangeHost: AssemblyView {
     /// the zero direction along +X and the bottom at Z = 0. `None` when no planar face can
     /// carry it.
     fn part_layout(&self, part: &EntityRef, face_up: bool) -> Option<(f64, f64, Matrix4)>;
+    /// The outline of a part laid flat by [`Self::part_layout`], then its holes, in that frame
+    /// (cm); empty to nest its footprint.
+    fn part_outline(&self, _part: &EntityRef, _face_up: bool) -> Vec<Vec<ShapeSegment>> {
+        Vec::new()
+    }
+    /// The outline and holes of a profile or face envelope in the frame
+    /// [`Self::envelope_region`] gives (cm); empty for a plain rectangle.
+    fn envelope_outline(&self, _entity: &EntityRef) -> Vec<Vec<ShapeSegment>> {
+        Vec::new()
+    }
     /// The size (length along the envelope X, width along Y, cm) and frame of a profile or
     /// planar face envelope; `None` when it does not resolve.
     fn envelope_region(&self, entity: &EntityRef) -> Option<(f64, f64, Matrix4)>;
