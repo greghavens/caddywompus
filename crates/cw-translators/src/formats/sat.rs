@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use cw_brep::{BRepBody, TemporaryBRepManager};
 
 use super::acis;
-use crate::atf::model::{AtfData, AtfNode, Universe};
+use crate::atf::model::{AtfData, AtfNode, RenderStyle, Rgba, Universe};
 use crate::atf::processor::{
     ConsumeContext, Consumer, ConsumptionReturn, EventManager, Producer, Severity,
 };
@@ -191,7 +191,17 @@ impl Producer for SatProducer {
     fn load_universe(&mut self, _e: &mut EventManager) -> Result<Universe> {
         let data = std::fs::read(&self.path)
             .map_err(|e| TranslatorError::parse(format!("{}: {e}", self.path.display())))?;
-        let bodies = acis::read_bodies(&data)?;
+        // The coordinates are in the header's unit; a header that states none leaves the
+        // file in the backup unit, and an override stands before both.
+        let mut decoded = acis::decode(&data)?;
+        let of =
+            |code: i32| AtfUnit::from_code(code).map_or(10.0, |u| u.factor_to(AtfUnit::Millimeter));
+        if self.options.override_length_unit != 0 {
+            decoded.header.units = of(self.options.override_length_unit);
+        } else if decoded.header.units <= 0.0 {
+            decoded.header.units = of(self.options.backup_part_length_unit);
+        }
+        let bodies = acis::colored_bodies(&decoded)?;
         if bodies.is_empty() {
             return Err(TranslatorError::file(
                 crate::error::FileErrorCode::EmptyFile,
@@ -204,18 +214,26 @@ impl Producer for SatProducer {
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
         let mut u = Universe::new(name, self.length_unit(), false);
-        for (i, b) in bodies.into_iter().enumerate() {
+        for (i, read) in bodies.into_iter().enumerate() {
+            let b = read.body;
             let solid = b.topology().is_solid(b.body_id()).unwrap_or(false);
-            u.add_child(
-                u.root(),
-                AtfNode::new(
-                    format!("Body{}", i + 1),
-                    AtfData::Brep {
-                        body: Box::new(b),
-                        solid,
-                    },
-                ),
+            let mut node = AtfNode::new(
+                format!("Body{}", i + 1),
+                AtfData::Brep {
+                    body: Box::new(b),
+                    solid,
+                },
             );
+            if let Some(c) = read.color {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let [r, g, b, a] = c.map(|v| (v * 255.0).round() as u8);
+                let style = RenderStyle {
+                    color: Rgba { r, g, b, a },
+                    texture: None,
+                };
+                node.style = Some(u.add(AtfNode::new("colour", AtfData::RenderStyle(style))));
+            }
+            u.add_child(u.root(), node);
         }
         Ok(u)
     }
