@@ -594,6 +594,241 @@ impl Engine {
         self.release(mark);
     }
 
+    /// Adds to store `*b` a copy of its group `*g` moved by (`*dx`, `*dy`), as a new
+    /// group after the store's last. The group's points (`xs`/`ys`/`kinds`, the store's
+    /// window) and shapes (`page`) go through store `*t` (window `txs`/`tys`/`tkinds`,
+    /// shape page `tmp`), moved on the way out, and come back at the end of the store,
+    /// shapes moved on the way back.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn duplicate_group(
+        &mut self,
+        xs: Ptr,
+        ys: Ptr,
+        kinds: Ptr,
+        page: ShapePage,
+        b: Ptr,
+        g: Ptr,
+        txs: Ptr,
+        tys: Ptr,
+        tkinds: Ptr,
+        tmp: ShapePage,
+        t: Ptr,
+        dx: Ptr,
+        dy: Ptr,
+    ) {
+        let bv = self.i(b);
+        let ng = self.i(group_count(bv)).wrapping_add(1);
+        self.set_i(group_count(bv), ng);
+        let s0 = self.i(shape_count(bv)).wrapping_add(1);
+        self.set_i(group_first(bv, ng), s0);
+        let gv = self.i(g);
+        let f0 = self.i(group_first(bv, gv));
+        let last_new = s0.wrapping_add(self.i(group_last(bv, gv))).wrapping_sub(f0);
+        self.set_i(group_last(bv, ng), last_new);
+        let (mx, my) = (self.f(dx), self.f(dy));
+        for k in 0..4 {
+            let m = if k % 2 == 0 { mx } else { my };
+            let v = m + self.f(group_box(bv, gv) + 4 * k);
+            self.set_f(group_box(bv, ng) + 4 * k, v);
+        }
+        if s0 > last_new {
+            return;
+        }
+        let mark = self.mark();
+        let slot = self.alloc(4);
+        let n = self.alloc(4);
+        let start = self.alloc(4);
+        let src = self.alloc(4);
+        let tslot = self.alloc(4);
+        let one = self.int(1);
+        let back = self.int(-1);
+        self.shape_slot(group_last(bv, gv), slot, b);
+        let end = i32::from(self.h(page.first + 2 * self.i(slot) as Ptr));
+        self.set_i(n, f0);
+        self.shape_slot(n, slot, b);
+        let first_slot = self.i(slot);
+        let p0 = i32::from(self.h(page.first + 2 * (first_slot as Ptr - 1)));
+        self.set_i(start, p0);
+        let npts = end.wrapping_sub(p0);
+        let shift = self
+            .i(point_count(self.i(b)))
+            .wrapping_add(1)
+            .wrapping_sub(p0);
+        self.point_slot(start, src, b);
+        self.point_slot(one, tslot, t);
+        let page_of = |v: i32| v.wrapping_sub(1) / 4096;
+        let (tv, bv) = (self.i(t), self.i(b));
+        let top = page_of(npts.wrapping_mul(self.i(subs(bv)))).min(self.i(subs(tv)));
+        for k in 0..=top {
+            self.set_i(sub_dirty(tv, k + 1), 1);
+        }
+        if npts > 0 {
+            let mut i = 1;
+            loop {
+                let d = self.i(src) as Ptr - 1;
+                let ts = self.i(tslot);
+                let ti = ts as Ptr - 1;
+                let v = self.f(xs + 4 * d) + self.f(dx);
+                self.set_f(txs + 4 * ti, v);
+                let v = self.f(ys + 4 * d) + self.f(dy);
+                self.set_f(tys + 4 * ti, v);
+                let v = self.h(kinds + 2 * d);
+                self.set_h(tkinds + 2 * ti, v);
+                if ts > 0xfff {
+                    let c = self.i(t);
+                    let last = self.i(subs(c));
+                    self.set_i(sub_dirty(c, last), 1);
+                }
+                self.next_point(tslot, one, t);
+                self.next_point(src, one, b);
+                i += 1;
+                if i > npts {
+                    break;
+                }
+            }
+        }
+        let bv = self.i(b);
+        self.set_i(n, npts.wrapping_add(self.i(point_count(bv))));
+        self.point_slot(n, src, b);
+        let bv = self.i(b);
+        let v = self.i(n);
+        self.set_i(point_count(bv), v);
+        let sb = self.i(subs(bv));
+        let sl = self.i(src);
+        let hi = page_of(sb.wrapping_mul(sl));
+        let span = sl.wrapping_sub(npts).wrapping_add(1);
+        let lo = if span > 0 {
+            page_of(sb.wrapping_mul(span))
+        } else {
+            0
+        };
+        for k in lo..=hi {
+            self.set_i(sub_dirty(bv, k + 1), 1);
+        }
+        if npts > 0 {
+            let mut i = 1;
+            loop {
+                self.next_point(tslot, back, t);
+                let d = self.i(tslot) as Ptr - 1;
+                let dv = self.i(src);
+                let di = dv as Ptr - 1;
+                let v = self.i(txs + 4 * d);
+                self.set_i(xs + 4 * di, v);
+                let v = self.i(tys + 4 * d);
+                self.set_i(ys + 4 * di, v);
+                let v = self.h(tkinds + 2 * d);
+                self.set_h(kinds + 2 * di, v);
+                if dv > 1 {
+                    self.next_point(src, back, b);
+                } else if npts != i {
+                    self.next_point(src, back, b);
+                    let bv = self.i(b);
+                    self.set_i(sub_dirty(bv, 1), 1);
+                }
+                i += 1;
+                if i > npts {
+                    break;
+                }
+            }
+        }
+        let (bv, gv) = (self.i(b), self.i(g));
+        let span = self
+            .i(group_last(bv, gv))
+            .wrapping_sub(self.i(group_first(bv, gv)));
+        let shapes = span.wrapping_add(1);
+        self.set_i(src, first_slot);
+        self.shape_slot(one, tslot, t);
+        if shapes > 0 {
+            let copy = |e: &mut Self, d: Ptr, s: Ptr| {
+                let v = e.i(s);
+                e.set_i(d, v);
+            };
+            let mut i = 0;
+            loop {
+                let ss = self.i(src) as Ptr;
+                let ts = self.i(tslot) as Ptr;
+                let (so, to) = (4 * (ss - 1), 4 * (ts - 1));
+                copy(self, tmp.a + to, page.a + so);
+                copy(self, tmp.b + to, page.b + so);
+                copy(self, tmp.c + to, page.c + so);
+                copy(self, tmp.d + to, page.d + so);
+                copy(self, tmp.e + to, page.e + so);
+                copy(self, tmp.f + to, page.f + so);
+                let v = self.h(page.kind + 2 * (ss - 1));
+                self.set_h(tmp.kind + 2 * (ts - 1), v);
+                for k in 0..4 {
+                    copy(
+                        self,
+                        tmp.bx + 16 * (ts - 1) + 4 * k,
+                        page.bx + 16 * (ss - 1) + 4 * k,
+                    );
+                }
+                let v = (shift as i16).wrapping_add(self.h(page.first + 2 * (ss - 1)));
+                self.set_h(tmp.first + 2 * (ts - 1), v);
+                let v = (shift as i16).wrapping_add(self.h(page.first + 2 * ss));
+                self.set_h(tmp.first + 2 * ts, v);
+                let tv = self.i(t);
+                self.set_i(shape_dirty(tv), 1);
+                self.next_shape(tslot, one, t);
+                self.next_shape(src, one, b);
+                i += 1;
+                if i > span {
+                    break;
+                }
+            }
+        }
+        let bv = self.i(b);
+        self.set_i(n, shapes.wrapping_add(self.i(shape_count(bv))));
+        self.shape_slot(n, src, b);
+        let bv = self.i(b);
+        let v = self.i(n);
+        self.set_i(shape_count(bv), v);
+        if shapes > 0 {
+            let mut i = 1;
+            loop {
+                self.next_shape(tslot, back, t);
+                let ts = self.i(tslot) as Ptr;
+                let ds = self.i(src) as Ptr;
+                let (so, to) = (4 * (ts - 1), 4 * (ds - 1));
+                let v = self.i(tmp.a + so);
+                self.set_i(page.a + to, v);
+                let v = self.i(tmp.b + so);
+                self.set_i(page.b + to, v);
+                let mx = self.f(dx);
+                let v = mx + self.f(tmp.c + so);
+                self.set_f(page.c + to, v);
+                let my = self.f(dy);
+                let v = my + self.f(tmp.d + so);
+                self.set_f(page.d + to, v);
+                let v = mx + self.f(tmp.e + so);
+                self.set_f(page.e + to, v);
+                let v = my + self.f(tmp.f + so);
+                self.set_f(page.f + to, v);
+                let v = self.h(tmp.kind + 2 * (ts - 1));
+                self.set_h(page.kind + 2 * (ds - 1), v);
+                for k in 0..4 {
+                    let m = if k % 2 == 0 { mx } else { my };
+                    let v = m + self.f(tmp.bx + 16 * (ts - 1) + 4 * k);
+                    self.set_f(page.bx + 16 * (ds - 1) + 4 * k, v);
+                }
+                let v = self.h(tmp.first + 2 * (ts - 1));
+                self.set_h(page.first + 2 * (ds - 1), v);
+                let v = self.h(tmp.first + 2 * ts);
+                self.set_h(page.first + 2 * ds, v);
+                let bv = self.i(b);
+                self.set_i(shape_dirty(bv), 1);
+                if shapes != i {
+                    self.next_shape(src, back, b);
+                }
+                i += 1;
+                if i == shapes.wrapping_add(1) {
+                    break;
+                }
+            }
+        }
+        self.release(mark);
+    }
+
     /// Whether store `*b` holds no group with points.
     pub(crate) fn store_empty(&self, b: Ptr) -> bool {
         let b = self.i(b);
