@@ -365,6 +365,10 @@ impl SketchError {
                 "constraint_conflict" => {
                     "failed to create the constraint: the sketch cannot satisfy it together with its existing constraints and driving dimensions"
                 }
+                "contact_unsupported" => {
+                    "these curves cannot be brought together: a line, circle, arc or control-point spline has to give way"
+                }
+                "smooth_needs_joint" => "the two curves must share an end point",
                 "dimension_conflict" => {
                     "the dimension value cannot be reached together with the sketch's constraints and other driving dimensions"
                 }
