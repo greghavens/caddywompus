@@ -60,6 +60,8 @@ pub struct DesignBody {
     pub flagged_for_export: bool,
     /// The appearance colour, when one is assigned.
     pub appearance: Option<Rgba>,
+    /// The appearance's name, when it is known.
+    pub appearance_name: Option<String>,
     /// The physical material name, when one is assigned.
     pub material: Option<String>,
     /// The body's physical material definition (its own, or its component's), when known.
@@ -82,6 +84,7 @@ impl DesignBody {
             visible: true,
             flagged_for_export: false,
             appearance: None,
+            appearance_name: None,
             material: None,
             physical_material: None,
             attributes: Vec::new(),
@@ -655,7 +658,9 @@ impl<'a> NeutronProducer<'a> {
                         texture: None,
                     };
                     let mut appearance = AtfNode::new(
-                        format!("{} appearance", b.name),
+                        b.appearance_name
+                            .clone()
+                            .unwrap_or_else(|| format!("{} appearance", b.name)),
                         AtfData::RenderStyle(style.clone()),
                     );
                     if self.options.output_materialx_extension_data
