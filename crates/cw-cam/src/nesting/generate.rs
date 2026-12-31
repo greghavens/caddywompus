@@ -330,6 +330,24 @@ impl NestingAsset {
             {
                 return Err("invalid packaging".into());
             }
+            // Parts keep the frame's distance from each edge of the sheet, or the edge's trim
+            // when that is more: the sheet is packed without the strips the trims take beyond
+            // the frame, then the layouts are moved past the left and bottom ones.
+            let stock = self
+                .packagings
+                .iter()
+                .find(|v| v.material_id == p.material_id && v.name == p.name);
+            let trims = stock.map(|v| &v.details);
+            let strip = |trim: f64| (trim - frame).max(0.);
+            let [left, right, top, bottom] = trims.map_or([0.; 4], |t| {
+                [t.left_trim, t.right_trim, t.top_trim, t.bottom_trim].map(strip)
+            });
+            let sheet = p;
+            let p = &PackagingEntry {
+                length: sheet.length - left - right,
+                width: sheet.width - top - bottom,
+                ..sheet.clone()
+            };
             if p.length <= 2. * frame || p.width <= 2. * frame {
                 continue;
             }
@@ -345,13 +363,9 @@ impl NestingAsset {
                 filler: None,
                 quantity: p.inventory,
             };
-            let cost = self
-                .packagings
-                .iter()
-                .find(|v| v.material_id == p.material_id && v.name == p.name);
             let costs = BTreeMap::from([
-                (1, cost.map_or(0., |v| v.cost)),
-                (4, cost.map_or(0., |v| v.remnant_value)),
+                (1, stock.map_or(0., |v| v.cost)),
+                (4, stock.map_or(0., |v| v.remnant_value)),
             ]);
             let non_rectangular = parts.iter().any(|p| {
                 let [x, y, u, v] = p.bbox;
@@ -407,7 +421,7 @@ impl NestingAsset {
                     let part = &parts[placed.part];
                     items.push(PlacedItem {
                         url: sources[placed.part].url.clone(),
-                        position: (placed.x, placed.y, 0.),
+                        position: (placed.x + left, placed.y + bottom, 0.),
                         angle: placed.angle,
                         mirrored: false,
                     });
@@ -421,7 +435,7 @@ impl NestingAsset {
                     .number_of_sheets
                     .checked_add(layout.repeats)
                     .ok_or("too many sheets")?;
-                report.total_plate_area += p.length * p.width * f64::from(layout.repeats);
+                report.total_plate_area += sheet.length * sheet.width * f64::from(layout.repeats);
                 usable +=
                     (p.length - 2. * frame) * (p.width - 2. * frame) * f64::from(layout.repeats);
                 // each item's shape: its profile's segments, placed
@@ -453,7 +467,7 @@ impl NestingAsset {
                         label: format!("{}-{}", p.name, output.sheets.len() + 1),
                         packaging: p.name.clone(),
                         lower: (0., 0., 0.),
-                        upper: (p.length, p.width, material.thickness),
+                        upper: (sheet.length, sheet.width, material.thickness),
                         thickness: material.thickness,
                         stack,
                         quantity,
@@ -602,7 +616,9 @@ mod tests {
             nesting: Some(MaterialNesting {
                 frame_width: 2.,
                 item_separation: 1.,
+                ..Default::default()
             }),
+            details: MaterialDetails::default(),
         });
         a.sources.push(NestSource {
             label: String::new(),
@@ -623,6 +639,7 @@ mod tests {
             is_active: true,
             cost: 5.,
             remnant_value: 1.,
+            details: PackagingDetails::default(),
         });
         a.studies.push(StudyRecord {
             label: "study".into(),
@@ -704,6 +721,7 @@ mod tests {
             material_type: "n".into(),
             thickness: 1.,
             nesting: None,
+            details: MaterialDetails::default(),
         });
         let mut c = a.studies[0].components[0].clone();
         c.url = "q".into();
@@ -746,6 +764,7 @@ mod tests {
             is_active: true,
             cost: 1.,
             remnant_value: 0.,
+            details: PackagingDetails::default(),
         });
         let result = a.generate_study(0).result(&a).unwrap();
         assert_eq!(result.nests.len(), 1);
