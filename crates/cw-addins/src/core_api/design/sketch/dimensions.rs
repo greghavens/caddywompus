@@ -17,7 +17,7 @@ pub(super) fn kind(dim: &SketchDimension) -> &'static str {
     match dim.kind() {
         DimensionKind::Linear { .. } => LINEAR,
         DimensionKind::Offset { .. } => OFFSET,
-        DimensionKind::Angular { .. } => ANGLE,
+        DimensionKind::Angular { .. } | DimensionKind::AngularPoints { .. } => ANGLE,
         DimensionKind::Diameter { .. } => DIAMETER,
         DimensionKind::Radial { .. } => RADIAL,
         DimensionKind::EllipseMajorRadius { .. } => MAJOR,
