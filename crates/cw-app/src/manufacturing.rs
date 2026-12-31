@@ -15,6 +15,7 @@ use cw_cam::{
 use eframe::egui;
 mod additive;
 pub(crate) mod browser;
+mod library;
 mod nesting;
 mod output;
 mod preview;
@@ -77,7 +78,10 @@ pub(crate) fn available(id: &str) -> bool {
         SETUP | GENERATE | TIME | FOLDER | SIMULATE | PROGRAM | POST | SHEET
     ) || strategy(id).is_some()
         || additive::Action::start(id).is_some()
-        || matches!(id, nesting::CREATE | nesting::GENERATE | nesting::EXPORT)
+        || matches!(
+            id,
+            nesting::CREATE | nesting::GENERATE | nesting::EXPORT | library::LIBRARY
+        )
 }
 fn field(p: &mut CamParameters, name: &str, text: &str) -> Result<(), String> {
     if text.trim().is_empty() {
@@ -853,7 +857,7 @@ mod tests {
         assert_eq!(study.components[0].url, source.url);
         assert_eq!(source.label, "Source File.1");
         assert_eq!(source.material_id, "Steel - 10mm");
-        assert_eq!(cam.nesting.materials[0].thickness, 10.0);
+        assert_eq!(cam.nesting.materials[1].thickness, 10.0);
         // the study's nest is there, not calculated, and the study manages its nests
         assert_eq!(study.nests[0].label, "Nest.1");
         assert!(study.nests[0].sheets.is_empty());
@@ -861,7 +865,7 @@ mod tests {
         assert_eq!(study.props["jobQuantity"], 1.0);
         // the new material came with an active sheet, which the study uses; the first
         // setup took packaging number 1 for the default stock
-        let sheet = &cam.nesting.packagings[0];
+        let sheet = &cam.nesting.packagings[1];
         assert_eq!(
             (
                 sheet.name.as_str(),
