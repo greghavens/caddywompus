@@ -84,15 +84,24 @@ impl OpenDocument {
             .ok_or_else(|| ApiError::not_implemented("body appearance has no local shader"))
     }
 
-    pub(crate) fn render_bodies(&self) -> ApiResult<Vec<(BRepBody, Material)>> {
+    /// The visible bodies in place with their materials. `shown` tells which of them the
+    /// viewport shows, by body and path of occurrences.
+    pub(crate) fn render_bodies(
+        &self,
+        shown: &dyn Fn(Option<BodyKey>, &[u64]) -> bool,
+    ) -> ApiResult<Vec<(BRepBody, Material)>> {
         let d = self.design();
         let root = d.root_component_key();
         let mut instances = vec![(root, Matrix4::IDENTITY, AppearanceOwner::Root)];
-        for path in d.component_all_occurrences(root).map_err(failure)? {
-            if d.occurrence_is_visible(&path).map_err(failure)? {
-                let matrix = d.occurrence_transform2(&path).map_err(failure)?;
+        let paths = d.component_all_occurrences(root).map_err(failure)?;
+        let isolated = (paths.iter()).find(|p| d.occurrence_is_isolated(*p).unwrap_or(false));
+        for path in &paths {
+            if isolated.is_none_or(|p| path.indices().starts_with(p.indices()))
+                && d.occurrence_is_visible(path).map_err(failure)?
+            {
+                let matrix = d.occurrence_transform2(path).map_err(failure)?;
                 instances.push((
-                    d.occurrence_component(&path).map_err(failure)?,
+                    d.occurrence_component(path).map_err(failure)?,
                     Matrix4::from_array(&matrix).map_err(failure)?,
                     AppearanceOwner::Occurrence(path.indices().to_vec()),
                 ));
@@ -113,6 +122,13 @@ impl OpenDocument {
                 if let Some(b) = key
                     && !d.body_shown_in_component(b).map_err(failure)?
                 {
+                    continue;
+                }
+                let path = match &owner {
+                    AppearanceOwner::Occurrence(p) => p.as_slice(),
+                    _ => &[],
+                };
+                if (path.is_empty() && isolated.is_some()) || !shown(key, path) {
                     continue;
                 }
                 let mat = self.render_material(component, key, &owner)?;
@@ -157,8 +173,9 @@ impl OpenDocument {
         &self,
         viewport: (u32, u32),
         size: (u32, u32),
+        shown: &dyn Fn(Option<BodyKey>, &[u64]) -> bool,
     ) -> ApiResult<impl FnOnce() -> Result<Scene, String> + Send + 'static> {
-        let bodies = self.render_bodies()?;
+        let bodies = self.render_bodies(shown)?;
         let lights = cw_render::render::job_scene::scene_lights(&self.render.lights)?;
         let settings = self.render.scene.clone();
         let view = self.render_view(None, viewport);
@@ -190,7 +207,8 @@ impl OpenDocument {
     ) -> ApiResult<RenderFuture> {
         let distance = request.camera.as_ref().map(|p| p.eye.distance_to(p.target));
         let view = self.render_view(distance, viewport);
-        let (bodies, materials): (Vec<_>, Vec<_>) = self.render_bodies()?.into_iter().unzip();
+        let (bodies, materials): (Vec<_>, Vec<_>) =
+            self.render_bodies(&|_, _| true)?.into_iter().unzip();
         let scene = bodies
             .iter()
             .zip(materials)
@@ -248,7 +266,7 @@ mod tests {
             let mut docs = Documents::new();
             docs.add(design);
             let doc = docs.active().unwrap();
-            let snapshot = doc.render_bodies().unwrap();
+            let snapshot = doc.render_bodies(&|_, _| true).unwrap();
             if hidden {
                 assert!(snapshot.is_empty());
             } else {
@@ -277,7 +295,7 @@ mod tests {
         docs.add(design);
         let doc = docs.active_mut().unwrap();
         doc.render.scene.set_ground_displayed(false);
-        assert_eq!(doc.render_bodies().unwrap().len(), 1);
+        assert_eq!(doc.render_bodies(&|_, _| true).unwrap().len(), 1);
         let ui = FixedView {
             width: 108,
             height: 108,
