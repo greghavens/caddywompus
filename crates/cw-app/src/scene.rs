@@ -3,8 +3,8 @@
 //!
 //! The picture is made here rather than in the window system's own drawing so that the
 //! viewport and its captures show the same thing. Faces hide what lies behind them, however
-//! they cross. An edge lies on the faces it bounds, so it counts as hidden only where every
-//! face around the pixel is clearly nearer.
+//! they cross. An edge is hidden where the face the pixel shows, carried on to the edge's own
+//! place, is nearer than the edge; the faces it bounds pass through it and so never hide it.
 
 use std::rc::Rc;
 
@@ -80,6 +80,29 @@ struct Spot {
 struct Tri {
     at: [Spot; 3],
     color: Color32,
+    /// How much nearer its plane gets by a pixel along x and along y.
+    slope: [f64; 2],
+}
+
+impl Tri {
+    /// `None` for one seen edge-on.
+    fn new(at: [Spot; 3], color: Color32) -> Option<Self> {
+        let [a, b, c] = at;
+        let det = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+        let x = ((b.near - a.near) * (c.y - a.y) - (c.near - a.near) * (b.y - a.y)) / det;
+        let y = ((c.near - a.near) * (b.x - a.x) - (b.near - a.near) * (c.x - a.x)) / det;
+        (x.is_finite() && y.is_finite()).then_some(Self {
+            at,
+            color,
+            slope: [x, y],
+        })
+    }
+
+    /// How near its plane is at a place of the picture.
+    fn near(&self, x: f64, y: f64) -> f64 {
+        let a = self.at[0];
+        a.near + self.slope[0] * (x - a.x) + self.slope[1] * (y - a.y)
+    }
 }
 
 /// A straight piece of an edge.
@@ -87,46 +110,64 @@ struct Piece {
     ends: [Spot; 2],
     color: Color32,
     width: f64,
-    /// Whether it shows through faces.
-    through: bool,
+    /// The share of its strength left where it is hidden.
+    kept: f64,
 }
 
 /// Where the model's points go on the picture.
-struct Lens<'a> {
-    camera: &'a Camera,
-    rect: ViewRect,
-    scale: f64,
-    parallel: bool,
+struct Lens {
+    target: Point3,
+    right: cw_math::Vector3,
+    up: cw_math::Vector3,
     back: cw_math::Vector3,
+    /// From the eye to the target.
+    distance: f64,
+    parallel: bool,
+    /// The model's size of a pixel at the target.
+    pixel: f64,
+    middle: [f64; 2],
     /// The nearest depth that is drawn.
     front: f64,
 }
 
-impl<'a> Lens<'a> {
-    fn new(camera: &'a Camera, rect: ViewRect, scale: f64) -> Self {
+impl Lens {
+    fn new(camera: &Camera, rect: ViewRect, scale: f64) -> Self {
+        let (right, up, back) = camera.basis();
+        let distance = camera.distance();
         Self {
-            camera,
-            rect,
-            scale,
+            target: camera.target,
+            right,
+            up,
+            back,
+            distance,
             parallel: camera.camera_type == CameraType::Orthographic,
-            back: camera.basis().2,
-            front: camera.distance() * 1e-4,
+            pixel: viewport::pixel_size(camera, rect) / scale,
+            middle: [rect.width * 0.5 * scale, rect.height * 0.5 * scale],
+            front: distance * 1e-4,
         }
     }
 
     /// How far a point is from the eye, along the view.
     fn depth(&self, p: Point3) -> f64 {
-        self.camera.distance() - self.camera.target.vector_to(p).dot(self.back)
+        self.distance - self.target.vector_to(p).dot(self.back)
     }
 
-    fn spot(&self, p: Point3) -> Option<Spot> {
-        let [x, y] = viewport::project(self.camera, self.rect, p)?;
-        let depth = self.depth(p);
-        Some(Spot {
-            x: x * self.scale,
-            y: y * self.scale,
-            near: if self.parallel { -depth } else { 1.0 / depth },
-        })
+    /// Where a point in front of the eye goes. In a parallel view its nearness counts from
+    /// the target, which keeps its digits however far the eye is.
+    fn spot(&self, p: Point3) -> Spot {
+        let d = self.target.vector_to(p);
+        let towards = d.dot(self.back);
+        let (near, k) = if self.parallel {
+            (towards, 1.0)
+        } else {
+            let depth = self.distance - towards;
+            (1.0 / depth, self.distance / depth)
+        };
+        Spot {
+            x: self.middle[0] + d.dot(self.right) * k / self.pixel,
+            y: self.middle[1] - d.dot(self.up) * k / self.pixel,
+            near,
+        }
     }
 
     /// The part of a closed outline in front of the eye.
@@ -166,11 +207,10 @@ impl<'a> Lens<'a> {
     /// The nearness two spots may differ by and still count as the same place: half a pixel's
     /// size in the model, at that depth.
     fn slack(&self, near: f64) -> f64 {
-        let pixel = viewport::pixel_size(self.camera, self.rect) / self.scale;
         if self.parallel {
-            pixel * 0.5
+            self.pixel * 0.5
         } else {
-            0.5 * pixel / self.camera.distance() * near
+            0.5 * self.pixel / self.distance * near
         }
     }
 }
@@ -189,7 +229,7 @@ fn shaded(color: Option<([f32; 3], u8)>, light: f64) -> Color32 {
 #[must_use]
 pub fn size(rect: ViewRect, scale: f64) -> [usize; 2] {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let side = |v: f64| (v * scale).round().clamp(1.0, 16_384.0) as usize;
+    let side = |v: f64| (v * scale).round().clamp(1.0, 32_768.0).max(1.0) as usize;
     [side(rect.width), side(rect.height)]
 }
 
@@ -203,7 +243,9 @@ struct Kept {
     key: String,
     /// The bodies drawn; held so that another set cannot take their place in memory.
     meshes: Rc<BodyMeshes>,
-    texture: egui::TextureHandle,
+    /// The picture, in parts no larger than a texture may be: each with its place, in
+    /// shares of the whole.
+    parts: Vec<(egui::TextureHandle, egui::Rect)>,
 }
 
 impl Pictures {
@@ -241,28 +283,55 @@ impl Pictures {
             } else {
                 draw(meshes, camera, rect, pixels, look)
             };
-            let image = egui::ColorImage::new(size, image);
-            let options = egui::TextureOptions::NEAREST;
-            if let Some(i) = at {
-                let k = &mut self.0[i];
-                k.texture.set(image, options);
-                k.key = key;
-                k.meshes = Rc::clone(meshes);
-            } else {
-                let texture = painter.ctx().load_texture("bodies", image, options);
-                self.0.push(Kept {
-                    slot,
-                    key,
-                    meshes: Rc::clone(meshes),
-                    texture,
-                });
+            let most = painter.ctx().input(|i| i.max_texture_side).max(64);
+            let parts = tiles(size, most)
+                .into_iter()
+                .map(|[x, y, w, h]| {
+                    let rows = (y..y + h).map(|r| r * size[0] + x);
+                    let pixels = rows.flat_map(|i| image[i..i + w].iter().copied()).collect();
+                    let tile = egui::ColorImage::new([w, h], pixels);
+                    let options = egui::TextureOptions::NEAREST;
+                    let texture = painter.ctx().load_texture("bodies", tile, options);
+                    #[allow(clippy::cast_precision_loss)]
+                    let share = |i: usize, n: usize| i as f32 / n as f32;
+                    let place = egui::Rect::from_min_max(
+                        egui::pos2(share(x, size[0]), share(y, size[1])),
+                        egui::pos2(share(x + w, size[0]), share(y + h, size[1])),
+                    );
+                    (texture, place)
+                })
+                .collect();
+            let kept = Kept {
+                slot,
+                key,
+                meshes: Rc::clone(meshes),
+                parts,
+            };
+            match at {
+                Some(i) => self.0[i] = kept,
+                None => self.0.push(kept),
             }
         }
         if let Some(k) = self.0.iter().find(|k| k.slot == slot) {
             let whole = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-            painter.image(k.texture.id(), area, whole, Color32::WHITE);
+            for (texture, place) in &k.parts {
+                let at = |p: egui::Pos2| area.min + p.to_vec2() * area.size();
+                let place = egui::Rect::from_min_max(at(place.min), at(place.max));
+                painter.image(texture.id(), place, whole, Color32::WHITE);
+            }
         }
     }
+}
+
+/// Divides a picture into parts at most `most` pixels wide and high: x, y, width, height.
+fn tiles([w, h]: [usize; 2], most: usize) -> Vec<[usize; 4]> {
+    let mut out = Vec::new();
+    for y in (0..h).step_by(most) {
+        for x in (0..w).step_by(most) {
+            out.push([x, y, most.min(w - x), most.min(h - y)]);
+        }
+    }
+    out
 }
 
 /// A picture of size `to` from one twice as fine.
@@ -297,65 +366,76 @@ pub fn draw(
 ) -> Vec<Color32> {
     let [w, h] = size(rect, scale);
     let lens = Lens::new(camera, rect, scale);
-    let (mut solid, clear) = if look.style.faces || look.style.hides {
+    let (mut solid, mut clear) = if look.style.faces || look.style.hides {
         triangles(meshes, &lens, look)
     } else {
         (Vec::new(), Vec::new())
     };
     // Where the picture shows no faces they still hide the edges behind them, clear bodies'
     // too.
-    let mut clear = clear;
     if !look.style.faces {
         solid.append(&mut clear);
     }
-    clear.sort_by(|a, b| {
-        let near = |t: &Tri| t.at.iter().map(|s| s.near).sum::<f64>();
-        near(a).total_cmp(&near(b))
-    });
-    let pieces = pieces(meshes, &lens, look);
+    let pieces = pieces(meshes, &lens, scale, look);
     let mut colors = vec![Color32::TRANSPARENT; w * h];
     let mut depths = vec![f64::NEG_INFINITY; w * h];
+    // The opaque face each pixel shows.
+    let mut shown = vec![u32::MAX; w * h];
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(16));
     let rows = h.div_ceil(threads).max(16);
     let faces = look.style.faces;
-    let fill = |top: usize, c: &mut [Color32], d: &mut [f64]| {
-        for t in &solid {
+    let fill = |top: usize, c: &mut [Color32], d: &mut [f64], f: &mut [u32]| {
+        for (n, t) in solid.iter().enumerate() {
+            #[allow(clippy::cast_possible_truncation)]
+            let n = n as u32;
             cover(t, w, top, d.len() / w, &mut |i, near| {
-                if near > d[i] {
-                    d[i] = near;
+                // Of faces in one place the first stays, whatever the last digits say.
+                if near > d[i] + lens.slack(near).abs() * 1e-3 {
+                    (d[i], f[i]) = (near, n);
                     if faces {
                         c[i] = t.color;
                     }
                 }
             });
         }
+        // Clear faces: every pixel's own, laid over each other from the farthest.
+        let mut layers: Vec<(usize, f64, Color32)> = Vec::new();
         for t in &clear {
             cover(t, w, top, d.len() / w, &mut |i, near| {
                 if near > d[i] {
-                    c[i] = c[i].blend(t.color);
+                    layers.push((i, near, t.color));
                 }
             });
         }
+        layers.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        for (i, _, color) in layers {
+            c[i] = c[i].blend(color);
+        }
     };
     std::thread::scope(|s| {
-        let bands = colors.chunks_mut(rows * w).zip(depths.chunks_mut(rows * w));
-        for (k, (c, d)) in bands.enumerate() {
+        let bands = colors
+            .chunks_mut(rows * w)
+            .zip(depths.chunks_mut(rows * w))
+            .zip(shown.chunks_mut(rows * w));
+        for (k, ((c, d), f)) in bands.enumerate() {
             let fill = &fill;
-            s.spawn(move || fill(k * rows, c, d));
+            s.spawn(move || fill(k * rows, c, d, f));
         }
     });
-    let depths = &depths;
-    let (pieces, lens) = (&pieces, &lens);
-    let kept = if look.style.hidden {
-        1.0 - f64::from(look.dimming.clamp(0, 100)) / 100.0
-    } else {
-        0.0
+    let hidden = |x: usize, y: usize, at: Spot| {
+        let Some(t) = solid.get(shown[y * w + x] as usize) else {
+            return false;
+        };
+        // A quarter of a pixel forgives the rounding of places on steep faces.
+        let steep = (t.slope[0].abs() + t.slope[1].abs()) * 0.25;
+        t.near(at.x, at.y) > at.near + lens.slack(at.near) + steep
     };
     std::thread::scope(|s| {
         for (k, c) in colors.chunks_mut(rows * w).enumerate() {
+            let (pieces, hidden) = (&pieces, &hidden);
             s.spawn(move || {
                 for p in pieces {
-                    line(p, w, k * rows, c, depths, lens, kept);
+                    line(p, w, k * rows, c, hidden);
                 }
             });
         }
@@ -384,15 +464,10 @@ fn triangles(meshes: &BodyMeshes, lens: &Lens, look: &Look) -> (Vec<Tri>, Vec<Tr
             if let Some(o) = overlay {
                 color = color.blend(o);
             }
-            let spots: Vec<Spot> = lens
-                .clipped(t)
-                .into_iter()
-                .filter_map(|p| lens.spot(p))
-                .collect();
+            let spots: Vec<Spot> = lens.clipped(t).into_iter().map(|p| lens.spot(p)).collect();
             for k in 1..spots.len().saturating_sub(1) {
-                let tri = Tri {
-                    at: [spots[0], spots[k], spots[k + 1]],
-                    color,
+                let Some(tri) = Tri::new([spots[0], spots[k], spots[k + 1]], color) else {
+                    continue;
                 };
                 if color.is_opaque() {
                     solid.push(tri);
@@ -406,17 +481,24 @@ fn triangles(meshes: &BodyMeshes, lens: &Lens, look: &Look) -> (Vec<Tri>, Vec<Tr
 }
 
 /// The edges to draw, marked ones last.
-fn pieces(meshes: &BodyMeshes, lens: &Lens, look: &Look) -> Vec<Piece> {
+fn pieces(meshes: &BodyMeshes, lens: &Lens, scale: f64, look: &Look) -> Vec<Piece> {
     use crate::theme::highlight;
     let (mut plain, mut marked) = (Vec::new(), Vec::new());
     for (i, polyline) in meshes.edges.iter().enumerate() {
         let id = edge_id(meshes.edge_bodies[i], meshes.edge_ids[i]);
-        let mark = if look.selected.contains(&id) {
-            Some(highlight::SELECTED_EDGE)
+        // A selected edge shows through dimmed; one under the pointer only as its style does.
+        let dimmed = 1.0 - f64::from(look.dimming.clamp(0, 100)) / 100.0;
+        let plain_kept = match (look.style.hides, look.style.hidden) {
+            (false, _) => 1.0,
+            (true, true) => dimmed,
+            (true, false) => 0.0,
+        };
+        let (mark, kept) = if look.selected.contains(&id) {
+            (Some(highlight::SELECTED_EDGE), dimmed.max(plain_kept))
         } else if look.hovered == Some(id.as_str()) {
-            Some(highlight::HOVER_EDGE)
+            (Some(highlight::HOVER_EDGE), plain_kept)
         } else {
-            None
+            (None, plain_kept)
         };
         if mark.is_none() && !look.style.edges {
             continue;
@@ -425,14 +507,11 @@ fn pieces(meshes: &BodyMeshes, lens: &Lens, look: &Look) -> Vec<Piece> {
             let Some([a, b]) = lens.clipped_line(q[0], q[1]) else {
                 continue;
             };
-            let (Some(a), Some(b)) = (lens.spot(a), lens.spot(b)) else {
-                continue;
-            };
             let piece = Piece {
-                ends: [a, b],
+                ends: [lens.spot(a), lens.spot(b)],
                 color: mark.unwrap_or(look.edge),
-                width: if mark.is_some() { 2.0 } else { 1.0 } * lens.scale,
-                through: mark.is_some() || !look.style.hides,
+                width: if mark.is_some() { 2.0 } else { 1.0 } * scale,
+                kept,
             };
             if mark.is_some() {
                 marked.push(piece);
@@ -457,12 +536,6 @@ fn cover(t: &Tri, w: usize, top: usize, rows: usize, put: &mut dyn FnMut(usize, 
     let mut p = t.at;
     p.sort_by(|a, b| a.y.total_cmp(&b.y));
     let [a, b, c] = p;
-    let det = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
-    if det == 0.0 || !det.is_finite() {
-        return;
-    }
-    let along_x = ((b.near - a.near) * (c.y - a.y) - (c.near - a.near) * (b.y - a.y)) / det;
-    let along_y = ((c.near - a.near) * (b.x - a.x) - (b.near - a.near) * (c.x - a.x)) / det;
     let bottom = top + rows;
     for row in first(a.y, bottom).max(top)..first(c.y, bottom) {
         #[allow(clippy::cast_precision_loss)]
@@ -473,22 +546,20 @@ fn cover(t: &Tri, w: usize, top: usize, rows: usize, put: &mut dyn FnMut(usize, 
         let (lo, hi) = (first(long.min(short), w), first(long.max(short), w));
         for x in lo..hi {
             #[allow(clippy::cast_precision_loss)]
-            let near = a.near + along_x * (x as f64 + 0.5 - a.x) + along_y * (y - a.y);
+            let near = t.near(x as f64 + 0.5, y);
             put((row - top) * w + x, near);
         }
     }
 }
 
 /// Draws a piece of an edge over the rows of `colors` that start at row `top`, its sides
-/// smoothed. Where it is hidden the share `kept` of its strength is left.
+/// smoothed, weaker where `hidden` says a pixel does not show that place of it.
 fn line(
     p: &Piece,
     w: usize,
     top: usize,
     colors: &mut [Color32],
-    depths: &[f64],
-    lens: &Lens,
-    kept: f64,
+    hidden: &(dyn Fn(usize, usize, Spot) -> bool + Sync),
 ) {
     let [a, b] = p.ends;
     let (dx, dy) = (b.x - a.x, b.y - a.y);
@@ -496,7 +567,6 @@ fn line(
     if !long.is_finite() {
         return;
     }
-    let h = depths.len() / w;
     let reach = p.width * 0.5 + 0.5;
     let rows = colors.len() / w;
     let (y0, y1) = (a.y.min(b.y) - reach, a.y.max(b.y) + reach);
@@ -523,14 +593,14 @@ fn line(
             if strength <= 0.0 {
                 continue;
             }
-            if !p.through {
-                let near = a.near + (b.near - a.near) * t;
-                let limit = near + lens.slack(near);
-                let hidden = (row.saturating_sub(1)..(row + 2).min(h)).all(|r| {
-                    (x.saturating_sub(1)..(x + 2).min(w)).all(|c| depths[r * w + c] > limit)
-                });
-                if hidden {
-                    strength *= kept;
+            if p.kept < 1.0 {
+                let at = Spot {
+                    x: a.x + dx * t,
+                    y: a.y + dy * t,
+                    near: a.near + (b.near - a.near) * t,
+                };
+                if hidden(x, row, at) {
+                    strength *= p.kept;
                 }
             }
             let i = (row - top) * w + x;
@@ -762,5 +832,150 @@ mod tests {
         let pixels = draw(&m, &camera, rect, 1.0, &look);
         assert!(pixels[99 * 100 + 50].a() == 255);
         assert_eq!(pixels[50].a(), 0);
+    }
+
+    #[test]
+    fn a_wall_seen_almost_edge_on_hides_what_is_behind_it() {
+        // A wall that leans away over two pixels, and an edge right behind it.
+        let mut m = BodyMeshes::default();
+        let pixel = viewport::pixel_size(
+            &view(false),
+            ViewRect {
+                width: 200.0,
+                height: 200.0,
+            },
+        );
+        for x in [0.0, 0.31, 0.77] {
+            m.faces.clear();
+            let p = |i: f64, y: f64, z: f64| Point3::new((x + i) * pixel, y, z);
+            let c = [
+                p(-1.0, -2.0, 0.0),
+                p(1.0, -2.0, 3.0),
+                p(1.0, 2.0, 3.0),
+                p(-1.0, 2.0, 0.0),
+            ];
+            m.faces.push(FaceMesh {
+                body: 0,
+                face: 0,
+                triangles: vec![[c[0], c[1], c[2]], [c[0], c[2], c[3]]],
+                plane: None,
+            });
+            m.edges = vec![vec![p(0.0, -1.0, -4.0), p(0.0, 1.0, -4.0)]];
+            m.edge_bodies = vec![1];
+            m.edge_ids = vec![0];
+            let with = picture(&m, 2, false, 255).pixels;
+            // Only the pixels beside the wall may show it, faintly.
+            let dark = with.iter().filter(|c| c.a() == 255 && c.r() < 60).count();
+            assert_eq!(dark, 0, "{x}");
+            // Its own edges stay in sight.
+            m.edges = vec![vec![c[0], c[3]], vec![c[1], c[2]]];
+            m.edge_bodies = vec![0, 0];
+            m.edge_ids = vec![0, 1];
+            let own = picture(&m, 2, false, 255).pixels;
+            let lines = own.iter().filter(|c| c.r() < 150 && c.a() > 60).count();
+            assert!(lines > 60, "{x}: {lines}");
+        }
+    }
+
+    #[test]
+    fn faces_in_one_place_do_not_mix() {
+        let mut m = BodyMeshes::default();
+        sheet(&mut m, 0.0, [0.3, 1.1]);
+        sheet(&mut m, 0.0, [0.3, 1.1]);
+        // The second one cut along the other diagonal.
+        let t = &mut m.faces[1].triangles;
+        let (a, b, c, d) = (t[0][0], t[0][1], t[0][2], t[1][2]);
+        *t = vec![[b, c, d], [b, d, a]];
+        for perspective in [false, true] {
+            let p = picture(&m, 0, perspective, 255);
+            assert!(p.pixels.iter().all(|c| c.b() == 0), "{perspective}");
+        }
+    }
+
+    #[test]
+    fn clear_faces_that_cross_change_order_at_the_crossing() {
+        let mut m = BodyMeshes::default();
+        sheet(&mut m, 0.0, [-1.0, 1.0]);
+        sheet(&mut m, 0.0, [1.0, -1.0]);
+        let camera = view(false);
+        let rect = ViewRect {
+            width: 200.0,
+            height: 200.0,
+        };
+        let look = Look {
+            style: Style::of(0),
+            selected: &[],
+            hovered: None,
+            edge: EDGE,
+            dimming: 50,
+            color: &|b| Some((COLORS[b], 128)),
+        };
+        let p = Picture {
+            pixels: draw(&m, &camera, rect, 1.0, &look),
+            camera,
+            rect,
+        };
+        for y in [-1.5, 0.3, 1.5] {
+            let (right, left) = (p.at(1.0, y, 0.5), p.at(-1.0, y, 0.5));
+            assert!(right.r() > right.b() && left.b() > left.r(), "{y}");
+        }
+    }
+
+    #[test]
+    fn pictures_are_cut_to_the_size_a_texture_may_have() {
+        assert_eq!(tiles([100, 50], 8192), [[0, 0, 100, 50]]);
+        assert_eq!(
+            tiles([9000, 8193], 8192),
+            [
+                [0, 0, 8192, 8192],
+                [8192, 0, 808, 8192],
+                [0, 8192, 8192, 1],
+                [8192, 8192, 808, 1]
+            ]
+        );
+        let odd = ViewRect {
+            width: f64::NAN,
+            height: 10.0,
+        };
+        assert_eq!(size(odd, 1.0), [1, 10]);
+    }
+
+    #[test]
+    fn an_edge_under_the_pointer_stays_behind_faces() {
+        let mut m = BodyMeshes::default();
+        sheet(&mut m, 0.0, [1.0, 1.0]);
+        sheet(&mut m, 0.0, [0.0, 0.0]);
+        let camera = view(false);
+        let rect = ViewRect {
+            width: 200.0,
+            height: 200.0,
+        };
+        let id = edge_id(1, 0);
+        let shows = |selected: &[String], hovered: Option<&str>| {
+            // Moved to the middle, well behind the first sheet.
+            let mut m = BodyMeshes {
+                faces: m.faces.clone(),
+                ..BodyMeshes::default()
+            };
+            m.edges = vec![vec![
+                Point3::new(0.0, -1.0, 0.0),
+                Point3::new(0.0, 1.0, 0.0),
+            ]];
+            m.edge_bodies = vec![1];
+            m.edge_ids = vec![0];
+            let look = Look {
+                style: Style::of(2),
+                selected,
+                hovered,
+                edge: EDGE,
+                dimming: 50,
+                color: &|b| Some((COLORS[b], 255)),
+            };
+            let pixels = draw(&m, &camera, rect, 1.0, &look);
+            pixels.iter().any(|c| c.a() == 255 && !is(*c, 0))
+        };
+        assert!(!shows(&[], None));
+        assert!(!shows(&[], Some(&id)));
+        assert!(shows(std::slice::from_ref(&id), None));
     }
 }
