@@ -402,6 +402,7 @@ pub struct Shell {
     /// The open body command.
     pub(crate) body_dialog: Option<crate::body_cmds::BodyDialog>,
     pub(crate) plastic_dialog: Option<crate::plastics::PlasticDialog>,
+    pub(crate) feature_edit: Option<crate::edit_feature::EditSession>,
     pub(crate) sheet_dialog: Option<crate::sheet_metal::Flange>,
     /// The open Export Flat Pattern dialog.
     pub(crate) flat_export: Option<crate::sheet_metal::FlatExport>,
@@ -577,6 +578,7 @@ impl Shell {
             sheet_dialog: None,
             flat_export: None,
             plastic_dialog: None,
+            feature_edit: None,
             stock_preview: None,
             machining_input: None,
             study_input: None,
@@ -611,6 +613,7 @@ impl Shell {
             || crate::simulation::IDS.contains(&id)
             || SHELL_COMMANDS.contains(&id)
             || crate::modeling::IDS.contains(&id)
+            || crate::edit_feature::IDS.contains(&id)
             || crate::material_dialogs::IDS.contains(&id)
             || crate::animation::IDS.contains(&id)
             || crate::construction_cmds::IDS.contains(&id)
@@ -653,6 +656,9 @@ impl Shell {
             return;
         }
         if self.run_electronics(id, argument) || self.run_drawing(id, argument) {
+            return;
+        }
+        if self.before_command(id) {
             return;
         }
         match id {
@@ -723,12 +729,14 @@ impl Shell {
                 if self.report("Undo", r) == Some(false) {
                     self.status = "Nothing to undo".to_owned();
                 }
+                self.settle_edits();
             }
             "RedoCommand" => {
                 let r = self.app.redo();
                 if self.report("Redo", r) == Some(false) {
                     self.status = "Nothing to redo".to_owned();
                 }
+                self.settle_edits();
             }
             "PreferencesCommand" => self.show_preferences = true,
             "NotifyAutoSaveFilesCommand" => self.open_recovery_dialog(),
@@ -772,6 +780,7 @@ impl Shell {
             "FusionDragCompControlsCmd" => {
                 self.chrome.component_drag = !self.chrome.component_drag;
             }
+            other if self.run_edit_command(other, argument) => {}
             other if self.run_sketch_tool_command(other) => {}
             other if self.run_manufacturing(other) => {}
             other if self.run_simulation(other, argument) => {}
@@ -801,6 +810,9 @@ impl Shell {
     }
 
     fn cancel(&mut self) {
+        if self.abandon_feature_edit() {
+            return;
+        }
         if self.plastic_dialog.take().is_some() {
             return;
         }
