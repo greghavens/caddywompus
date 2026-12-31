@@ -436,8 +436,8 @@ impl Design {
         })
     }
 
-    /// `BRepBody.name`: `Body` and the body's position among its component's bodies,
-    /// counting from 1.
+    /// `BRepBody.name`: the name the body was given, else `Body` and the body's position
+    /// among its component's bodies, counting from 1.
     ///
     /// # Errors
     /// Code 3 for a body of another design or one that no longer exists.
@@ -454,6 +454,14 @@ impl Design {
                 .find(|b| b.source == body.source && b.ordinal == body.ordinal)
                 .map(|b| b.component)
                 .ok_or_else(|| DesignError::bad_call("the body no longer exists"))?;
+            if let Some(name) = self
+                .state
+                .assets
+                .body_names
+                .get(&(body.source, body.ordinal))
+            {
+                return Ok(name.clone());
+            }
             let n = bodies
                 .iter()
                 .filter(|b| b.component == component)
