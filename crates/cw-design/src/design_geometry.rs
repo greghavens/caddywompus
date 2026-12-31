@@ -286,16 +286,10 @@ impl Design {
                 return Err(DesignError::bad_call("two corners coincide"));
             }
         }
-        let ops = (0..n)
-            .map(|i| {
-                let (s, e) = (corners[i], corners[(i + 1) % n]);
-                Op::Sketch(SketchOp::Line {
-                    sketch: index,
-                    start: [s[0], s[1], 0.0],
-                    end: [e[0], e[1], 0.0],
-                })
-            })
-            .collect();
+        let ops = vec![Op::Sketch(SketchOp::ClosedLines {
+            sketch: index,
+            corners: corners.to_vec(),
+        })];
         self.commit(label, true, ops)?;
         Ok(first)
     }
