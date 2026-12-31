@@ -393,6 +393,117 @@ impl Engine {
         }
     }
 
+    /// Grows box `bx` (`[x max, y max, x min, y min]`) to take point (`*x`, `*y`).
+    pub(crate) fn grow_to(&mut self, bx: Ptr, x: Ptr, y: Ptr) {
+        let x = self.f(x);
+        if x > self.f(bx) {
+            self.set_f(bx, x);
+        } else if self.f(bx + 8) > x {
+            self.set_f(bx + 8, x);
+        }
+        let y = self.f(y);
+        if y > self.f(bx + 4) {
+            self.set_f(bx + 4, y);
+        } else if self.f(bx + 12) > y {
+            self.set_f(bx + 12, y);
+        }
+    }
+
+    /// Grows box `bx` (`[x max, y max, x min, y min]`) to take the arc from (`*x0`,
+    /// `*y0`) to (`*x1`, `*y1`) about (`*cx`, `*cy`), counterclockwise when `*kind` is
+    /// positive: each side of the box moves out to the circle where the circle's point
+    /// on that side lies within the arc's sweep (a sweep of almost nothing counting as
+    /// the whole circle).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn grow_by_arc(
+        &mut self,
+        bx: Ptr,
+        x0: Ptr,
+        y0: Ptr,
+        cx: Ptr,
+        cy: Ptr,
+        x1: Ptr,
+        y1: Ptr,
+        kind: Ptr,
+    ) {
+        let full = self.f(CONSTS + 0x20);
+        let (cxv, cyv) = (self.f(cx), self.f(cy));
+        let a = cxv - self.f(x0);
+        let b = cyv - self.f(y0);
+        let c = self.f(x1) - cxv;
+        let d = self.f(y1) - cyv;
+        let r = (a * a + b * b).sqrt();
+        let ccw = self.i(kind) > 0;
+        // The sweep from the arc's start to direction (x, y), as the arc runs.
+        let to = |e: &Self, x: f32, y: f32| {
+            let t = if ccw {
+                e.sweep(a, b, x, y)
+            } else {
+                e.sweep(x, y, a, b)
+            };
+            if 0.0 > t { t + full } else { t }
+        };
+        let mut span = if ccw {
+            self.sweep(a, b, c, d)
+        } else {
+            self.sweep(c, d, a, b)
+        };
+        if 0.001 >= span.abs() {
+            span = full;
+        }
+        if 0.0 > span {
+            span += full;
+        }
+        if r + cxv > self.f(bx) && span > to(self, r, 0.0) {
+            self.set_f(bx, cxv + r);
+        }
+        if self.f(bx + 8) > cxv - r && span > to(self, -r, 0.0) {
+            self.set_f(bx + 8, cxv - r);
+        }
+        if r + cyv > self.f(bx + 4) && span > to(self, 0.0, r) {
+            self.set_f(bx + 4, cyv + r);
+        }
+        if self.f(bx + 12) > cyv - r && span > to(self, 0.0, -r) {
+            self.set_f(bx + 12, cyv - r);
+        }
+    }
+
+    /// Sets box `bx` (`[x max, y max, x min, y min]`) to the `*n` points of `xs`/`ys`,
+    /// arcs (a point of nonzero kind being the centre of the arc through its neighbours)
+    /// taken whole.
+    pub(crate) fn outline_box(&mut self, xs: Ptr, ys: Ptr, kinds: Ptr, n: Ptr, bx: Ptr) {
+        let (x, y) = (self.f(xs), self.f(ys));
+        self.set_f(bx, x);
+        self.set_f(bx + 4, y);
+        self.set_f(bx + 8, x);
+        self.set_f(bx + 12, y);
+        let mark = self.mark();
+        let kind = self.alloc(4);
+        let n = self.i(n);
+        let mut l = 2;
+        while l <= n {
+            let i = (l - 1) as Ptr;
+            let k = self.h(kinds + 2 * i);
+            if k == 0 {
+                self.grow_to(bx, xs + 4 * i, ys + 4 * i);
+            } else {
+                self.set_i(kind, i32::from(k));
+                self.grow_by_arc(
+                    bx,
+                    xs + 4 * (i - 1),
+                    ys + 4 * (i - 1),
+                    xs + 4 * i,
+                    ys + 4 * i,
+                    xs + 4 * (i + 1),
+                    ys + 4 * (i + 1),
+                    kind,
+                );
+            }
+            l += 1;
+        }
+        self.release(mark);
+    }
+
     /// Loads kit `*kit`'s outlines turned by `*angle` degrees (mirrored first when
     /// `*mirror` is set) and moved by (`*dx`, `*dy`) into `xs`/`ys`/`kinds` (`*count`
     /// points, at most `*max`), each outline opening with a break (kind 10); its area goes
