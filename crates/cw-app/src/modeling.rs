@@ -515,7 +515,9 @@ pub(crate) fn live_sketches(design: &cw_design::Design) -> Vec<EntryKey> {
             i.kind == Some(cw_design::types::EntryKind::Sketch)
                 && !i.is_rolled_back
                 && !i.is_suppressed
-                && design.sketch_is_visible(i.key).unwrap_or(true)
+                // The open sketch shows even when it is hidden.
+                && (design.open_sketch() == Some(i.key)
+                    || design.sketch_is_visible(i.key).unwrap_or(true))
         })
         .map(|i| i.key)
         .collect()
@@ -1002,7 +1004,15 @@ impl Shell {
                 key,
                 line_type,
                 label,
-                |d| d.add_sketch_curve_inputs(key, &curves, label).map(drop),
+                |d| {
+                    crate::sketch_constraints::add_creator_curves(
+                        d,
+                        key,
+                        &curves,
+                        label,
+                        tool == SketchTool::TangentArc,
+                    )
+                },
             )
         {
             self.status = e;
