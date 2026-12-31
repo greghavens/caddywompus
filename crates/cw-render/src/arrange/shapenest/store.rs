@@ -199,7 +199,7 @@ impl Store {
     /// The outline mark of shape slot `l`: points added since the shape's first point.
     fn mark(&self, l: i32) -> i16 {
         let first = self.shapes.h(at(SH_FIRST, l, 4));
-        (self.pt_count() as i16 + 1).wrapping_sub(first)
+        (self.pt_count() as i16).wrapping_add(1).wrapping_sub(first)
     }
 }
 
