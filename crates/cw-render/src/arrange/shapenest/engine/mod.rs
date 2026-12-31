@@ -16,12 +16,14 @@ use std::collections::HashMap;
 use super::arcs::{Consts, turn_angle};
 use super::mem::Block;
 
+mod clear;
 mod clip;
 mod cross;
 mod fit;
 mod inter;
 mod io;
 pub(crate) mod layout;
+mod offset;
 mod outline;
 mod overlap;
 mod pick;
@@ -466,12 +468,32 @@ pub fn dev_call(
             a(10),
             a(11),
         ),
+        "ray_gauge" => e.ray_gauge(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7)),
+        "push_point" => e.push_point(a(0), a(1), a(2), a(3), a(4)),
+        "drop_repeats" => e.drop_repeats(a(0), a(1), a(2), a(3)),
+        "offset_meet" => e.offset_meet(
+            a(0),
+            a(1),
+            a(2),
+            a(3),
+            a(4),
+            a(5),
+            a(6),
+            a(7),
+            a(8),
+            a(9),
+            a(10),
+            a(11),
+        ),
+        "offset_outline" => e.offset_outline(a(0), a(1), a(2), a(3), a(4), a(5)),
+        "clearance_on_page" => e.clearance_on_page(a(0), a(1), a(2), a(3)),
         "for_pages" => {
             let what = match args[9] {
                 0 => io::PageStep::KitSets,
                 1 => io::PageStep::MostPieces,
                 2 => io::PageStep::ClearPlates,
                 3 => io::PageStep::PickTotals,
+                4 => io::PageStep::Clearance,
                 v => panic!("page routine {v} not ported"),
             };
             e.for_pages(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7), a(8), what);
