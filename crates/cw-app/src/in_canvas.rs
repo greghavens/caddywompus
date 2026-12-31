@@ -610,7 +610,10 @@ impl Shell {
             Ok(outcome) => {
                 match outcome {
                     Ok(saved) => *status = saved,
-                    Err(e) => unsaved.push(e),
+                    Err(e) => {
+                        status.clone_from(&e);
+                        unsaved.push(e);
+                    }
                 }
                 // The message is drawn with the next frame.
                 ctx.request_repaint();
@@ -1237,6 +1240,10 @@ mod tests {
         shell.save_image(dir.path().join("b.png"), |_| Ok(()));
         until(&ctx, &mut shell, |s| s.in_canvas.saving.is_empty());
         assert_eq!(shell.status, "b.png was saved");
+        shell.save_image(dir.path().join("a.png"), |_| Err("no room".to_owned()));
+        until(&ctx, &mut shell, |s| s.in_canvas.saving.is_empty());
+        assert_eq!(shell.status, "a.png: no room");
+        shell.in_canvas.unsaved.truncate(1);
         shell.status.clear();
         frame(&ctx, &mut shell);
         assert_eq!(shell.in_canvas.unsaved, ["a.png: no room"]);
