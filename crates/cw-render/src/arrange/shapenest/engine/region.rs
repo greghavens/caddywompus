@@ -483,6 +483,117 @@ impl Engine {
         self.release(mark);
     }
 
+    /// Appends group `*g` of store `*from` to store `*to` as that store's group `*g` (the
+    /// group starting after group `*g - 1`), shapes of negative kind left out and positive
+    /// kinds raised by `*raise`. `dst` and `src` are the two stores' shape pages, `xs`,
+    /// `ys`, `kinds` the source's point window.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn move_group(
+        &mut self,
+        xs: Ptr,
+        ys: Ptr,
+        kinds: Ptr,
+        src: ShapePage,
+        from: Ptr,
+        dst: ShapePage,
+        to: Ptr,
+        g: Ptr,
+        raise: Ptr,
+    ) {
+        let tb = self.i(to);
+        let gv = self.i(g);
+        let start = if gv < 2 {
+            1
+        } else {
+            self.i(group_last(tb, gv - 1)).wrapping_add(1)
+        };
+        self.set_i(group_first(tb, gv), start);
+        let mark = self.mark();
+        let dst_point = self.alloc(4);
+        let dst_shape = self.alloc(4);
+        let src_shape = self.alloc(4);
+        let src_point = self.alloc(4);
+        let src_slot = self.alloc(4);
+        let one = self.int(1);
+        let n = self.int(self.i(point_count(tb)).wrapping_add(1));
+        self.point_slot(n, dst_point, to);
+        self.set_i(n, self.i(shape_count(tb)).wrapping_add(1));
+        self.shape_slot(n, dst_shape, to);
+        let fb = self.i(from);
+        let shape = self.int(self.i(group_first(fb, gv)));
+        let last = self.i(group_last(fb, gv));
+        while self.i(shape) <= last {
+            self.shape_slot(shape, src_shape, from);
+            let ss = self.i(src_shape) as Ptr;
+            let mut kind = self.h(src.kind + 2 * (ss - 1));
+            if 0 <= kind {
+                let ds = self.i(dst_shape) as Ptr;
+                let copy = |e: &mut Self, d: Ptr, s: Ptr| {
+                    let v = e.i(s);
+                    e.set_i(d, v);
+                };
+                copy(self, dst.a + 4 * (ds - 1), src.a + 4 * (ss - 1));
+                copy(self, dst.b + 4 * (ds - 1), src.b + 4 * (ss - 1));
+                let db = dst.bx + 16 * (ds - 1);
+                for k in 0..4 {
+                    copy(self, db + 4 * k, src.bx + 16 * (ss - 1) + 4 * k);
+                }
+                copy(self, dst.c + 4 * (ds - 1), src.c + 4 * (ss - 1));
+                copy(self, dst.d + 4 * (ds - 1), src.d + 4 * (ss - 1));
+                if 0 < kind {
+                    kind = kind.wrapping_add(self.h(raise));
+                }
+                self.set_h(dst.kind + 2 * (ds - 1), kind);
+                copy(self, dst.e + 4 * (ds - 1), src.e + 4 * (ss - 1));
+                copy(self, dst.f + 4 * (ds - 1), src.f + 4 * (ss - 1));
+                let tb = self.i(to);
+                let begin = (self.i(point_count(tb)) as i16).wrapping_add(1);
+                self.set_h(dst.first + 2 * (ds - 1), begin);
+                let p1 = self.h(src.first + 2 * ss);
+                let p0 = self.h(src.first + 2 * (ss - 1));
+                self.set_h(dst.first + 2 * ds, begin.wrapping_add(p1).wrapping_sub(p0));
+                let c = self.i(shape_count(tb)).wrapping_add(1);
+                self.set_i(shape_count(tb), c);
+                self.set_i(shape_dirty(tb), 1);
+                let gb = group_box(tb, gv);
+                if c == self.i(group_first(tb, gv)) {
+                    for k in 0..4 {
+                        copy(self, gb + 4 * k, db + 4 * k);
+                    }
+                } else {
+                    for k in 0..2 {
+                        let hi = self.f(db + 4 * k);
+                        if hi > self.f(gb + 4 * k) {
+                            self.set_f(gb + 4 * k, hi);
+                        }
+                        let lo = self.f(db + 8 + 4 * k);
+                        if self.f(gb + 8 + 4 * k) > lo {
+                            self.set_f(gb + 8 + 4 * k, lo);
+                        }
+                    }
+                }
+                self.set_i(src_point, i32::from(p0));
+                self.point_slot(src_point, src_slot, from);
+                let end = i32::from(self.h(src.first + 2 * ss));
+                let mut p = self.i(src_point);
+                while p < end {
+                    let sp = self.i(src_slot) as Ptr - 1;
+                    self.add_point(xs + 4 * sp, ys + 4 * sp, kinds + 2 * sp, dst_point, to);
+                    self.next_point(dst_point, one, to);
+                    self.next_point(src_slot, one, from);
+                    p += 1;
+                }
+                self.next_shape(dst_shape, one, to);
+            }
+            let v = self.i(shape) + 1;
+            self.set_i(shape, v);
+        }
+        let tb = self.i(to);
+        let v = self.i(shape_count(tb));
+        self.set_i(group_last(tb, gv), v);
+        self.release(mark);
+    }
+
     /// Empties store `*b`, setting its flag to `*flag` and its records to the store's own
     /// stretch of the region file.
     pub(crate) fn reset_store(&mut self, b: Ptr, flag: Ptr) {
