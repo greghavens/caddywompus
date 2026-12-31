@@ -14,6 +14,7 @@ use cw_cam::{
 };
 use eframe::egui;
 mod additive;
+mod nesting;
 mod output;
 mod preview;
 
@@ -54,6 +55,7 @@ pub(crate) fn available(id: &str) -> bool {
         SETUP | GENERATE | TIME | FOLDER | SIMULATE | PROGRAM | POST | SHEET
     ) || strategy(id).is_some()
         || additive::Action::start(id).is_some()
+        || matches!(id, nesting::CREATE | nesting::GENERATE)
 }
 fn field(p: &mut CamParameters, name: &str, text: &str) -> Result<(), String> {
     if text.trim().is_empty() {
@@ -217,6 +219,7 @@ enum Request {
         platform: Option<[f64; 3]>,
     },
     Print(additive::Action),
+    Nest(nesting::Action),
     Folder,
     Cut {
         strategy: Strategy,
@@ -242,6 +245,16 @@ fn container(cam: &CamDocument) -> Option<ObjectId> {
 impl Dialog {
     fn start(doc: &mut OpenDocument, id: &str) -> Result<Self, String> {
         let (cam, _) = doc.manufacturing().map_err(|e| e.message().to_string())?;
+        if let Some(action) = nesting::Action::start(id, cam) {
+            return Ok(Self {
+                target: None,
+                request: Request::Nest(action?),
+                doc: doc.id(),
+                revision: doc.design().state_revision(),
+                name: String::new(),
+                title: crate::shell::display_label(id),
+            });
+        }
         let print = additive::Action::start(id);
         let mut request = match id {
             SETUP => Request::Setup {
@@ -300,6 +313,9 @@ impl Dialog {
         if self.doc != doc.id() || self.revision != doc.design().state_revision() {
             return Err("the design changed during setup".into());
         }
+        if let Request::Nest(action) = &self.request {
+            return Ok(format!("{} · {}", self.title, action.run(doc)?));
+        }
         let picks: Vec<_> = doc
             .selection
             .iter()
@@ -307,6 +323,7 @@ impl Dialog {
             .collect();
         let (cam, model) = doc.manufacturing().map_err(|e| e.message().to_owned())?;
         let result = match &self.request {
+            Request::Nest(_) => unreachable!("nest requests run on the document"),
             Request::Print(action) => action.run(
                 cam,
                 model,
@@ -467,6 +484,10 @@ fn folder_choices(
 
 impl Dialog {
     fn show(&mut self, ui: &mut egui::Ui, cam: &CamDocument) {
+        if let Request::Nest(action) = &mut self.request {
+            action.show(ui, cam);
+            return;
+        }
         if !matches!(self.request, Request::Setup { .. }) {
             let name = self
                 .target
@@ -521,7 +542,7 @@ impl Dialog {
             });
         }
         match &mut self.request {
-            Request::Folder => {}
+            Request::Folder | Request::Nest(_) => {}
             Request::Program(program) => program.show(ui),
             Request::Post(post) => post.show(ui),
             Request::Sheet => {}
@@ -741,6 +762,55 @@ mod tests {
         let restored = CamDocument::from_native(&cam.to_native().unwrap()).unwrap();
         assert_eq!(restored.nc_programs(), [program]);
         assert!(restored.output_operations(program).is_err());
+    }
+
+    #[test]
+    fn a_nest_study_of_the_design_is_created_generated_and_saved() {
+        let mut docs = part();
+        let doc = docs.active_mut().unwrap();
+        assert!(available(nesting::CREATE) && available(nesting::GENERATE));
+        assert!(Dialog::start(doc, nesting::GENERATE).is_err());
+        let mut create = Dialog::start(doc, nesting::CREATE).unwrap();
+        create.request = Request::Nest(nesting::Action::Create { generate: false });
+        let status = create.run(doc).unwrap();
+        assert!(
+            status.ends_with("Nesting Study.1 · components: 1"),
+            "{status}"
+        );
+        let cam = doc.manufacturing().unwrap().0;
+        let study = &cam.nesting.studies[0];
+        let source = &cam.nesting.sources[0];
+        assert_eq!(study.components[0].url, source.url);
+        assert_eq!(source.material_id, "Steel");
+        assert_eq!(cam.nesting.materials[0].thickness, 10.0);
+        // nests need stock of the material
+        assert!(
+            Dialog::start(doc, nesting::GENERATE)
+                .unwrap()
+                .run(doc)
+                .is_err()
+        );
+        let cam = doc.manufacturing().unwrap().0;
+        cam.nesting
+            .packagings
+            .push(cw_cam::nesting::model::DocumentPackaging {
+                name: "Packaging.1".into(),
+                material_id: "Steel".into(),
+                length: 300.,
+                width: 200.,
+                is_active: true,
+                cost: 1.,
+                remnant_value: 0.,
+            });
+        let status = apply(doc, nesting::GENERATE);
+        assert!(status.ends_with("Nesting Study.1 · sheets: 1"), "{status}");
+        assert!(doc.is_modified());
+        let cam = doc.manufacturing().unwrap().0;
+        let reopened = CamDocument::from_native(&cam.to_native().unwrap()).unwrap();
+        assert_eq!(reopened.nesting.studies, cam.nesting.studies);
+        // a second study, generated on OK
+        let status = apply(doc, nesting::CREATE);
+        assert!(status.ends_with("Nesting Study.2 · sheets: 1"), "{status}");
     }
 
     #[test]
