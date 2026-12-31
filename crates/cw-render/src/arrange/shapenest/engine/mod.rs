@@ -66,6 +66,9 @@ pub(crate) struct Engine {
     /// The first error that ends the run (a record past the end of its file and the like);
     /// the run's results are not used once it is set.
     pub(crate) fault: Option<String>,
+    /// What the reference leaves in the stack words a contour start reads without
+    /// setting (see [`Engine::first_contour`]).
+    pub(crate) contour_leftover: contour::Leftover,
 }
 
 impl Default for Engine {
@@ -82,6 +85,7 @@ impl Engine {
             sp: MEM_LEN as Ptr,
             files: HashMap::new(),
             fault: None,
+            contour_leftover: contour::Leftover::default(),
         }
     }
 
@@ -227,6 +231,7 @@ pub fn dev_call(
         sp,
         files: std::mem::take(files),
         fault: None,
+        contour_leftover: contour::Leftover::default(),
     };
     let a = |i: usize| args[i];
     let mut r = DevResult::default();
@@ -944,6 +949,21 @@ pub fn dev_call(
             a(9),
             a(10),
             a(11),
+        ),
+        "rebuild_contours" => e.rebuild_contours(
+            a(0),
+            a(1),
+            a(2),
+            a(3),
+            a(4),
+            a(5),
+            a(6),
+            a(7),
+            a(8),
+            a(9),
+            a(10),
+            a(11),
+            a(12),
         ),
         "apply_matrix" => e.apply_matrix(a(0), a(1), a(2), a(3)),
         "save_outline" => e.save_outline(a(0), a(1), a(2), a(3)),
