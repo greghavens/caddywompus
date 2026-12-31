@@ -756,6 +756,7 @@ MotionPanel	Motion
 MSF.MAGMatLibraryCmd.FusionNesting	Process Material Library
 MSF.MAGNestCalculateCmd.Generate	Generate
 MSFNestPrepareNestCmd	Create Nest Study
+MSFNestShowSheetItemsCmd	Create Manufacturing Model
 MSFWmdComponentLibraryCmd	Component Sources
 MSFWmdCreateAggregationAssetWorkingModelCmd	Create Manufacturing Model
 MTextCmd	Text
