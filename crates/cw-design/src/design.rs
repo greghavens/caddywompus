@@ -87,6 +87,8 @@ pub struct Design {
     /// Whether the design was loaded from a file holding a configuration table (that
     /// makes it a configured design for good).
     pub(crate) config_loaded: bool,
+    /// The feature edit in progress.
+    pub(crate) feature_edit: Option<crate::feature_edit::FeatureEdit>,
 }
 
 impl Design {
@@ -173,6 +175,7 @@ impl Design {
             first_ground_to_parent: crate::preferences::ProductPreferences::default()
                 .is_first_component_ground_to_parent,
             config_loaded: false,
+            feature_edit: None,
         };
         design.set_root_id(crate::document::random_guid());
         design
@@ -239,6 +242,7 @@ impl Design {
 
     /// Applies and records one transaction, then recomputes and delivers the events.
     pub(crate) fn commit(&mut self, label: &str, undoable: bool, ops: Vec<Op>) -> DesignResult<()> {
+        let ops = self.redirected(ops)?;
         let mut events = Vec::new();
         for op in &ops {
             match self.state.apply(op) {
