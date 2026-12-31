@@ -19,7 +19,7 @@ use cw_geom::{Curve3D, Surface};
 use eframe::egui;
 
 use crate::shell::Shell;
-use crate::viewport::{self, Source};
+use crate::viewport;
 
 /// What a construction makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -422,7 +422,6 @@ impl Shell {
             return Vec::new();
         };
         let design = doc.design();
-        let scene = viewport::construction_scene(design);
         let bodies = design.solid_bodies();
         let find = |wanted: &ConstructionEntity| {
             bodies.iter().enumerate().find_map(|(b, body)| {
@@ -444,11 +443,9 @@ impl Shell {
         inputs
             .iter()
             .filter_map(|input| match input {
-                ConstructionEntity::Construction(k) => scene
-                    .iter()
-                    .find(|p| p.source == Source::Construction(k.clone()))
-                    .and_then(|p| p.entity.clone())
-                    .map(|e| Selection::new(e, None)),
+                ConstructionEntity::Construction(k) => {
+                    Some(Selection::new(viewport::construction_entity(k), None))
+                }
                 ConstructionEntity::Path(members) => match members.as_slice() {
                     [PathMember::Edge(e)] => find(&ConstructionEntity::Edge(e.clone())),
                     _ => None,
@@ -561,20 +558,12 @@ pub(crate) fn selected_entities(shell: &Shell) -> Vec<ConstructionEntity> {
         return Vec::new();
     };
     let design = doc.design();
-    let prims = viewport::construction_scene(design);
     let bodies = design.solid_bodies();
     doc.selection
         .iter()
         .filter_map(|s| {
             let id = s.entity.id();
-            if let Some(k) = prims
-                .iter()
-                .find(|p| p.entity.as_ref().is_some_and(|e| e.id() == id))
-                .and_then(|p| match &p.source {
-                    Source::Construction(k) => Some(k.clone()),
-                    _ => None,
-                })
-            {
+            if let Some(k) = viewport::construction_of(design, &s.entity) {
                 return Some(ConstructionEntity::Construction(k));
             }
             body_entity(&bodies, id)
