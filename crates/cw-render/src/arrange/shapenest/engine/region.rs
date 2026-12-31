@@ -17,10 +17,10 @@ const RECORD: i32 = 2048;
 const SHAPE_PAGE: Ptr = 0xa000;
 
 /// Byte offsets of the per-store fields of the region header, by one-based store.
-fn shape_count(b: i32) -> Ptr {
+pub(crate) fn shape_count(b: i32) -> Ptr {
     REGION_HEAD + 4 * (b as Ptr - 1)
 }
-fn point_count(b: i32) -> Ptr {
+pub(crate) fn point_count(b: i32) -> Ptr {
     REGION_HEAD + 0xc + 4 * b as Ptr
 }
 fn sub_dirty(b: i32, k: i32) -> Ptr {
@@ -41,7 +41,7 @@ fn record_stride(b: i32) -> Ptr {
 fn subs(b: i32) -> Ptr {
     REGION_HEAD + 0x3bc + 4 * b as Ptr
 }
-fn shape_dirty(b: i32) -> Ptr {
+pub(crate) fn shape_dirty(b: i32) -> Ptr {
     REGION_HEAD + 0x3cc + 4 * b as Ptr
 }
 fn shape_base(b: i32) -> Ptr {
@@ -50,7 +50,7 @@ fn shape_base(b: i32) -> Ptr {
 fn shape_held(b: i32) -> Ptr {
     REGION_HEAD + 0x3ec + 4 * b as Ptr
 }
-fn group_count(b: i32) -> Ptr {
+pub(crate) fn group_count(b: i32) -> Ptr {
     REGION_HEAD + 0x1c + 4 * b as Ptr
 }
 pub(crate) fn group_first(b: i32, g: i32) -> Ptr {
@@ -60,7 +60,7 @@ pub(crate) fn group_last(b: i32, g: i32) -> Ptr {
     REGION_HEAD + 0x8c + 32 * b as Ptr + 4 * g as Ptr
 }
 /// A group's box: x high, y high, x low, y low (`f32` each).
-fn group_box(b: i32, g: i32) -> Ptr {
+pub(crate) fn group_box(b: i32, g: i32) -> Ptr {
     REGION_HEAD + 0xa0 + 16 * (g as Ptr + 8 * b as Ptr)
 }
 
