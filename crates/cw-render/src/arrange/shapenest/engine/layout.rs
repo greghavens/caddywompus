@@ -12,6 +12,9 @@ pub(crate) const CLOSING_X: Ptr = 0x1102c0;
 pub(crate) const CLOSING_Y: Ptr = 0xf2e00;
 /// Heights where the closing run crosses a vertical (`f32`).
 pub(crate) const CLOSING_CROSSINGS: Ptr = 0xd5940;
+/// Which way the last decided contour turn went (1 the least counterclockwise run,
+/// 0 the most).
+pub(crate) const LAST_TURN: Ptr = 0xd58f0;
 /// The run-time constants: π in double precision (+0), then π, π/2 and 2π in single
 /// precision (+24, +28, +32), the coincident-point tolerance (+36) and the flattening
 /// base length (+40).
