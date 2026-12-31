@@ -49,6 +49,18 @@ pub(crate) fn contact_flags(own: Option<&str>, element: Option<&str>) -> u16 {
     t | if mo != me { 0x1000 } else { 0 }
 }
 
+/// The package an element of `board` places, from the library it names; `None` when
+/// the board has no such library or package.
+pub(crate) fn package<'a>(board: &'a E, el: &E) -> Option<&'a E> {
+    board
+        .child("libraries")?
+        .children_named("library")
+        .find(|l| l.attr("name") == el.attr("library"))?
+        .child("packages")?
+        .children_named("package")
+        .find(|k| k.attr("name") == el.attr("package"))
+}
+
 pub fn params(board: &E) -> std::collections::HashMap<String, String> {
     let mut m = std::collections::HashMap::new();
     if let Some(dr) = board.child("designrules") {
@@ -141,12 +153,12 @@ pub fn plain_copper(
     if let Some(plain) = board.child("plain") {
         for r in plain.children_named("rectangle").filter(|e| on(e)) {
             let a = (
-                u(r.attr("x1").unwrap()).unwrap(),
-                u(r.attr("y1").unwrap()).unwrap(),
+                r.attr("x1").and_then(u).unwrap_or(0),
+                r.attr("y1").and_then(u).unwrap_or(0),
             );
             let b = (
-                u(r.attr("x2").unwrap()).unwrap(),
-                u(r.attr("y2").unwrap()).unwrap(),
+                r.attr("x2").and_then(u).unwrap_or(0),
+                r.attr("y2").and_then(u).unwrap_or(0),
             );
             add(
                 clip,
@@ -156,12 +168,12 @@ pub fn plain_copper(
         }
         for c in plain.children_named("circle").filter(|e| on(e)) {
             let at = (
-                u(c.attr("x").unwrap()).unwrap(),
-                u(c.attr("y").unwrap()).unwrap(),
+                c.attr("x").and_then(u).unwrap_or(0),
+                c.attr("y").and_then(u).unwrap_or(0),
             );
             let (rr, cw) = (
-                u(c.attr("radius").unwrap()).unwrap(),
-                u(c.attr("width").unwrap()).unwrap(),
+                c.attr("radius").and_then(u).unwrap_or(0),
+                c.attr("width").and_then(u).unwrap_or(0),
             );
             if off != 0 && cw != 0 {
                 let code = outline::flag_code(flags);
@@ -252,14 +264,14 @@ pub fn plain_copper(
                 .unwrap_or(0.0);
             let shape = crate::outline::WireShape {
                 start: (
-                    u(w.attr("x1").unwrap()).unwrap(),
-                    u(w.attr("y1").unwrap()).unwrap(),
+                    w.attr("x1").and_then(u).unwrap_or(0),
+                    w.attr("y1").and_then(u).unwrap_or(0),
                 ),
                 end: (
-                    u(w.attr("x2").unwrap()).unwrap(),
-                    u(w.attr("y2").unwrap()).unwrap(),
+                    w.attr("x2").and_then(u).unwrap_or(0),
+                    w.attr("y2").and_then(u).unwrap_or(0),
                 ),
-                width: u(w.attr("width").unwrap()).unwrap(),
+                width: w.attr("width").and_then(u).unwrap_or(0),
                 curve: (curve * 1e6).round() as i32,
                 styles: crate::outline::CapStyles {
                     end_cap: 1,
@@ -328,24 +340,20 @@ pub fn plain_copper(
             }
         }
     }
-    let libs = board.child("libraries").unwrap();
-    for el in board.child("elements").unwrap().children_named("element") {
-        let lib = libs
-            .children_named("library")
-            .find(|l| l.attr("name") == el.attr("library"))
-            .unwrap();
-        let pkg = lib
-            .child("packages")
-            .unwrap()
-            .children_named("package")
-            .find(|k| k.attr("name") == el.attr("package"))
-            .unwrap();
+    for el in board
+        .child("elements")
+        .into_iter()
+        .flat_map(|e| e.children_named("element"))
+    {
+        let Some(pkg) = package(board, el) else {
+            continue;
+        };
         let ef = rot_flags(el.attr("rot"));
         let t = Transform::new(
             ef,
             (
-                u(el.attr("x").unwrap()).unwrap(),
-                u(el.attr("y").unwrap()).unwrap(),
+                el.attr("x").and_then(u).unwrap_or(0),
+                el.attr("y").and_then(u).unwrap_or(0),
             ),
             None,
         );
@@ -353,12 +361,12 @@ pub fn plain_copper(
         let pon = |e: &E| e.attr("layer").and_then(|v| v.parse::<i32>().ok()) == Some(want);
         for c in pkg.children_named("circle").filter(|e| pon(e)) {
             let at = t.apply((
-                u(c.attr("x").unwrap()).unwrap(),
-                u(c.attr("y").unwrap()).unwrap(),
+                c.attr("x").and_then(u).unwrap_or(0),
+                c.attr("y").and_then(u).unwrap_or(0),
             ));
             let (rr, cw) = (
-                u(c.attr("radius").unwrap()).unwrap(),
-                u(c.attr("width").unwrap()).unwrap(),
+                c.attr("radius").and_then(u).unwrap_or(0),
+                c.attr("width").and_then(u).unwrap_or(0),
             );
 
             if off != 0 && cw != 0 {
@@ -384,12 +392,12 @@ pub fn plain_copper(
         }
         for r in pkg.children_named("rectangle").filter(|e| pon(e)) {
             let a = t.apply((
-                u(r.attr("x1").unwrap()).unwrap(),
-                u(r.attr("y1").unwrap()).unwrap(),
+                r.attr("x1").and_then(u).unwrap_or(0),
+                r.attr("y1").and_then(u).unwrap_or(0),
             ));
             let b = t.apply((
-                u(r.attr("x2").unwrap()).unwrap(),
-                u(r.attr("y2").unwrap()).unwrap(),
+                r.attr("x2").and_then(u).unwrap_or(0),
+                r.attr("y2").and_then(u).unwrap_or(0),
             ));
             add(clip, outline::rectangle_outline(a, b, 0, off, flags), false);
         }
@@ -407,7 +415,7 @@ pub fn plain_copper(
             crate::eagle::vfont::VectorFont::standard()
         };
         for tx in pkg.children_named("text").filter(|e| pon(e)) {
-            let uu = |k: &str| u(tx.attr(k).unwrap()).unwrap();
+            let uu = |k: &str| tx.attr(k).and_then(u).unwrap_or(0);
             let align = match tx.attr("align").unwrap_or("bottom-left") {
                 "bottom-left" => 0,
                 "bottom-center" => 1,
@@ -477,14 +485,14 @@ pub fn plain_copper(
                 .unwrap_or(0.0);
             let shape = crate::outline::WireShape {
                 start: t.apply((
-                    u(w.attr("x1").unwrap()).unwrap(),
-                    u(w.attr("y1").unwrap()).unwrap(),
+                    w.attr("x1").and_then(u).unwrap_or(0),
+                    w.attr("y1").and_then(u).unwrap_or(0),
                 )),
                 end: t.apply((
-                    u(w.attr("x2").unwrap()).unwrap(),
-                    u(w.attr("y2").unwrap()).unwrap(),
+                    w.attr("x2").and_then(u).unwrap_or(0),
+                    w.attr("y2").and_then(u).unwrap_or(0),
                 )),
-                width: u(w.attr("width").unwrap()).unwrap(),
+                width: w.attr("width").and_then(u).unwrap_or(0),
                 curve: (curve * 1e6).round() as i32,
                 styles: crate::outline::CapStyles {
                     end_cap: 1,
@@ -517,7 +525,7 @@ pub fn text_wires(
     t: &E,
     _parent: Option<&Transform>,
 ) -> Vec<crate::eagle::vfont::Stroke> {
-    let uu = |k: &str| u(t.attr(k).unwrap()).unwrap();
+    let uu = |k: &str| t.attr(k).and_then(u).unwrap_or(0);
     let align = match t.attr("align").unwrap_or("bottom-left") {
         "bottom-left" => 0,
         "bottom-center" => 1,
@@ -571,13 +579,12 @@ pub fn contact_signals(doc: &XmlDocument) -> std::collections::HashMap<(String, 
     if let Some(sigs) = board.child("signals") {
         for s in sigs.children_named("signal") {
             for c in s.children_named("contactref") {
-                m.insert(
-                    (
-                        c.attr("element").unwrap().to_string(),
-                        c.attr("pad").unwrap().to_string(),
-                    ),
-                    s.attr("name").unwrap().to_string(),
-                );
+                if let (Some(e), Some(p)) = (c.attr("element"), c.attr("pad")) {
+                    m.insert(
+                        (e.to_string(), p.to_string()),
+                        s.attr("name").unwrap_or_default().to_string(),
+                    );
+                }
             }
         }
     }
@@ -604,31 +611,30 @@ pub fn contacts_off(
     let board = doc.root.child("drawing").unwrap().child("board").unwrap();
     let p = params(board);
     let rules = PadShapeRules::default();
-    let libs = board.child("libraries").unwrap();
-    for el in board.child("elements").unwrap().children_named("element") {
-        let ename = el.attr("name").unwrap();
+    for el in board
+        .child("elements")
+        .into_iter()
+        .flat_map(|e| e.children_named("element"))
+    {
+        let ename = el.attr("name").unwrap_or_default();
         let ok = |c: &E| {
             sigmap
-                .get(&(ename.to_string(), c.attr("name").unwrap().to_string()))
+                .get(&(
+                    ename.to_string(),
+                    c.attr("name").unwrap_or_default().to_string(),
+                ))
                 .map(String::as_str)
                 == want
         };
-        let lib = libs
-            .children_named("library")
-            .find(|l| l.attr("name") == el.attr("library"))
-            .unwrap();
-        let pkg = lib
-            .child("packages")
-            .unwrap()
-            .children_named("package")
-            .find(|k| k.attr("name") == el.attr("package"))
-            .unwrap();
+        let Some(pkg) = package(board, el) else {
+            continue;
+        };
         let ef = rot_flags(el.attr("rot"));
         let t = Transform::new(
             ef,
             (
-                u(el.attr("x").unwrap()).unwrap(),
-                u(el.attr("y").unwrap()).unwrap(),
+                el.attr("x").and_then(u).unwrap_or(0),
+                el.attr("y").and_then(u).unwrap_or(0),
             ),
             None,
         );
@@ -641,7 +647,7 @@ pub fn contacts_off(
             maximum: len(&p, "srMaxRoundness", 0.0),
         };
         for smd in pkg.children_named("smd") {
-            let sl: i32 = smd.attr("layer").unwrap().parse().unwrap();
+            let sl: i32 = smd.attr("layer").and_then(|v| v.parse().ok()).unwrap_or(1);
             let on = if ef & 0x1000 != 0 {
                 if sl == 1 { 16 } else { 1 }
             } else {
@@ -651,12 +657,12 @@ pub fn contacts_off(
                 continue;
             }
             let pos = (
-                u(smd.attr("x").unwrap()).unwrap(),
-                u(smd.attr("y").unwrap()).unwrap(),
+                smd.attr("x").and_then(u).unwrap_or(0),
+                smd.attr("y").and_then(u).unwrap_or(0),
             );
             let (dx, dy) = (
-                u(smd.attr("dx").unwrap()).unwrap(),
-                u(smd.attr("dy").unwrap()).unwrap(),
+                smd.attr("dx").and_then(u).unwrap_or(0),
+                smd.attr("dy").and_then(u).unwrap_or(0),
             );
             let own: u8 = smd
                 .attr("roundness")
@@ -696,10 +702,10 @@ pub fn contacts_off(
                 continue;
             }
             let pos = (
-                u(pad.attr("x").unwrap()).unwrap(),
-                u(pad.attr("y").unwrap()).unwrap(),
+                pad.attr("x").and_then(u).unwrap_or(0),
+                pad.attr("y").and_then(u).unwrap_or(0),
             );
-            let drill = u(pad.attr("drill").unwrap()).unwrap();
+            let drill = pad.attr("drill").and_then(u).unwrap_or(0);
             let own = pad.attr("diameter").and_then(u).unwrap_or(0);
             let shape = match pad.attr("shape").unwrap_or("round") {
                 "square" => 0,
@@ -1001,6 +1007,20 @@ pub fn per_signal_copper(
     layer: i32,
     pours: &mut Vec<PourEntry>,
 ) -> Vec<(String, Paths)> {
+    signal_copper(doc, layer, pours, None)
+}
+
+/// A polygon's poured copper on one layer: its signal, its place among the signal's
+/// polygons, and the copper's contours (islands counter-clockwise, holes clockwise).
+pub(crate) type PourIslands = (String, usize, Paths);
+
+/// As [`per_signal_copper`], each polygon's own poured copper also pushed to `islands`.
+pub(crate) fn signal_copper(
+    doc: &XmlDocument,
+    layer: i32,
+    pours: &mut Vec<PourEntry>,
+    mut islands: Option<&mut Vec<PourIslands>>,
+) -> Vec<(String, Paths)> {
     let board = doc.root.child("drawing").unwrap().child("board").unwrap();
     let p = params(board);
     let mut all = Vec::new();
@@ -1017,12 +1037,12 @@ pub fn per_signal_copper(
         let ends = |w: &E| {
             (
                 (
-                    u(w.attr("x1").unwrap()).unwrap(),
-                    u(w.attr("y1").unwrap()).unwrap(),
+                    w.attr("x1").and_then(u).unwrap_or(0),
+                    w.attr("y1").and_then(u).unwrap_or(0),
                 ),
                 (
-                    u(w.attr("x2").unwrap()).unwrap(),
-                    u(w.attr("y2").unwrap()).unwrap(),
+                    w.attr("x2").and_then(u).unwrap_or(0),
+                    w.attr("y2").and_then(u).unwrap_or(0),
                 ),
             )
         };
@@ -1044,14 +1064,14 @@ pub fn per_signal_copper(
             let cap = if w.attr("cap") == Some("flat") { 0 } else { 1 };
             let shape = crate::outline::WireShape {
                 start: (
-                    u(w.attr("x1").unwrap()).unwrap(),
-                    u(w.attr("y1").unwrap()).unwrap(),
+                    w.attr("x1").and_then(u).unwrap_or(0),
+                    w.attr("y1").and_then(u).unwrap_or(0),
                 ),
                 end: (
-                    u(w.attr("x2").unwrap()).unwrap(),
-                    u(w.attr("y2").unwrap()).unwrap(),
+                    w.attr("x2").and_then(u).unwrap_or(0),
+                    w.attr("y2").and_then(u).unwrap_or(0),
                 ),
-                width: u(w.attr("width").unwrap()).unwrap(),
+                width: w.attr("width").and_then(u).unwrap_or(0),
                 curve: (curve * 1e6).round() as i32,
                 styles: crate::outline::CapStyles {
                     end_cap: cap,
@@ -1081,15 +1101,15 @@ pub fn per_signal_copper(
             let Some(d) = via_diameter(&p, v, layer) else {
                 continue;
             };
-            let drill = u(v.attr("drill").unwrap()).unwrap();
+            let drill = v.attr("drill").and_then(u).unwrap_or(0);
             let shape = match v.attr("shape").unwrap_or("round") {
                 "square" => 0,
                 "octagon" => 2,
                 _ => 1,
             };
             let at = (
-                u(v.attr("x").unwrap()).unwrap(),
-                u(v.attr("y").unwrap()).unwrap(),
+                v.attr("x").and_then(u).unwrap_or(0),
+                v.attr("y").and_then(u).unwrap_or(0),
             );
             for piece in outline::via_outline(at, drill, ContactLayer::Copper, d, shape, 0, 0) {
                 if let Piece::Contour(c) = piece {
@@ -1099,17 +1119,18 @@ pub fn per_signal_copper(
                 }
             }
         }
-        for poly in sig
+        for (pi, poly) in sig
             .children_named("polygon")
-            .filter(|g| g.attr("layer").and_then(|v| v.parse::<i32>().ok()) == Some(layer))
+            .enumerate()
+            .filter(|(_, g)| g.attr("layer").and_then(|v| v.parse::<i32>().ok()) == Some(layer))
         {
             let vs: Vec<((i32, i32), i32)> = poly
                 .children_named("vertex")
                 .map(|v| {
                     (
                         (
-                            u(v.attr("x").unwrap()).unwrap(),
-                            u(v.attr("y").unwrap()).unwrap(),
+                            v.attr("x").and_then(u).unwrap_or(0),
+                            v.attr("y").and_then(u).unwrap_or(0),
                         ),
                         v.attr("curve")
                             .and_then(|c| c.parse::<f64>().ok())
@@ -1117,7 +1138,7 @@ pub fn per_signal_copper(
                     )
                 })
                 .collect();
-            let width = u(poly.attr("width").unwrap()).unwrap();
+            let width = poly.attr("width").and_then(u).unwrap_or(0);
             let mut ring = pour_contour(&vs);
             // An outline that crosses itself is not poured.
             if self_crossing(&ring) {
@@ -1168,14 +1189,14 @@ pub fn per_signal_copper(
                         .unwrap_or(0.0);
                     let shape = crate::outline::WireShape {
                         start: (
-                            u(w.attr("x1").unwrap()).unwrap(),
-                            u(w.attr("y1").unwrap()).unwrap(),
+                            w.attr("x1").and_then(u).unwrap_or(0),
+                            w.attr("y1").and_then(u).unwrap_or(0),
                         ),
                         end: (
-                            u(w.attr("x2").unwrap()).unwrap(),
-                            u(w.attr("y2").unwrap()).unwrap(),
+                            w.attr("x2").and_then(u).unwrap_or(0),
+                            w.attr("y2").and_then(u).unwrap_or(0),
                         ),
-                        width: u(w.attr("width").unwrap()).unwrap(),
+                        width: w.attr("width").and_then(u).unwrap_or(0),
                         curve: (curve * 1e6).round() as i32,
                         styles: crate::outline::CapStyles {
                             end_cap: 1,
@@ -1204,10 +1225,10 @@ pub fn per_signal_copper(
                     let Some(d) = via_diameter(&p, v, layer) else {
                         continue;
                     };
-                    let drill = u(v.attr("drill").unwrap()).unwrap();
+                    let drill = v.attr("drill").and_then(u).unwrap_or(0);
                     let at = (
-                        u(v.attr("x").unwrap()).unwrap(),
-                        u(v.attr("y").unwrap()).unwrap(),
+                        v.attr("x").and_then(u).unwrap_or(0),
+                        v.attr("y").and_then(u).unwrap_or(0),
                     );
                     let vshape = {
                         match v.attr("shape").unwrap_or("round") {
@@ -1269,14 +1290,14 @@ pub fn per_signal_copper(
                         .unwrap_or(0.0);
                     let shape = crate::outline::WireShape {
                         start: (
-                            u(w.attr("x1").unwrap()).unwrap(),
-                            u(w.attr("y1").unwrap()).unwrap(),
+                            w.attr("x1").and_then(u).unwrap_or(0),
+                            w.attr("y1").and_then(u).unwrap_or(0),
                         ),
                         end: (
-                            u(w.attr("x2").unwrap()).unwrap(),
-                            u(w.attr("y2").unwrap()).unwrap(),
+                            w.attr("x2").and_then(u).unwrap_or(0),
+                            w.attr("y2").and_then(u).unwrap_or(0),
                         ),
-                        width: u(w.attr("width").unwrap()).unwrap(),
+                        width: w.attr("width").and_then(u).unwrap_or(0),
                         curve: (curve * 1e6).round() as i32,
                         styles: crate::outline::CapStyles {
                             end_cap: 1,
@@ -1307,50 +1328,42 @@ pub fn per_signal_copper(
             let mut hs: Vec<((i32, i32), i32)> = Vec::new();
             for h in board
                 .child("plain")
-                .unwrap()
-                .elements()
+                .into_iter()
+                .flat_map(|p| p.elements())
                 .filter(|e| e.name == "hole")
             {
                 hs.push((
                     (
-                        u(h.attr("x").unwrap()).unwrap(),
-                        u(h.attr("y").unwrap()).unwrap(),
+                        h.attr("x").and_then(u).unwrap_or(0),
+                        h.attr("y").and_then(u).unwrap_or(0),
                     ),
-                    u(h.attr("drill").unwrap()).unwrap(),
+                    h.attr("drill").and_then(u).unwrap_or(0),
                 ));
             }
-            let libs = board.child("libraries").unwrap();
             for el in board
                 .child("elements")
-                .unwrap()
-                .elements()
+                .into_iter()
+                .flat_map(|e| e.elements())
                 .filter(|e| e.name == "element")
             {
-                let lib = libs
-                    .elements()
-                    .find(|l| l.attr("name") == el.attr("library"))
-                    .unwrap();
-                let pkg = lib
-                    .child("packages")
-                    .unwrap()
-                    .elements()
-                    .find(|k| k.attr("name") == el.attr("package"))
-                    .unwrap();
+                let Some(pkg) = package(board, el) else {
+                    continue;
+                };
                 let t = Transform::new(
                     rot_flags(el.attr("rot")),
                     (
-                        u(el.attr("x").unwrap()).unwrap(),
-                        u(el.attr("y").unwrap()).unwrap(),
+                        el.attr("x").and_then(u).unwrap_or(0),
+                        el.attr("y").and_then(u).unwrap_or(0),
                     ),
                     None,
                 );
                 for h in pkg.elements().filter(|e| e.name == "hole") {
                     hs.push((
                         t.apply((
-                            u(h.attr("x").unwrap()).unwrap(),
-                            u(h.attr("y").unwrap()).unwrap(),
+                            h.attr("x").and_then(u).unwrap_or(0),
+                            h.attr("y").and_then(u).unwrap_or(0),
                         )),
-                        u(h.attr("drill").unwrap()).unwrap(),
+                        h.attr("drill").and_then(u).unwrap_or(0),
                     ));
                 }
             }
@@ -1443,7 +1456,7 @@ pub fn per_signal_copper(
                     let shape = crate::outline::WireShape {
                         start: a,
                         end: b,
-                        width: u(w.attr("width").unwrap()).unwrap(),
+                        width: w.attr("width").and_then(u).unwrap_or(0),
                         curve: 0,
                         styles: crate::outline::CapStyles {
                             end_cap: 1,
@@ -1467,10 +1480,10 @@ pub fn per_signal_copper(
                     let Some(d) = via_diameter(&p, v, layer) else {
                         continue;
                     };
-                    let drill = u(v.attr("drill").unwrap()).unwrap();
+                    let drill = v.attr("drill").and_then(u).unwrap_or(0);
                     let at = (
-                        u(v.attr("x").unwrap()).unwrap(),
-                        u(v.attr("y").unwrap()).unwrap(),
+                        v.attr("x").and_then(u).unwrap_or(0),
+                        v.attr("y").and_then(u).unwrap_or(0),
                     );
                     for piece in outline::via_outline(at, drill, ContactLayer::Copper, d, 1, 0, 0) {
                         if let Piece::Contour(cc) = piece {
@@ -1552,13 +1565,21 @@ pub fn per_signal_copper(
                 let rank: i32 = poly.attr("rank").and_then(|v| v.parse().ok()).unwrap_or(1);
                 pours.retain(|e| !(Some(e.0.as_str()) == sig.attr("name") && e.1 == layer));
                 pours.push((
-                    sig.attr("name").unwrap().to_string(),
+                    sig.attr("name").unwrap_or_default().to_string(),
                     layer,
                     rank,
                     area.clone(),
                     width,
                 ));
-                for q in co.execute(1.0).unwrap() {
+                let grown = co.execute(1.0).unwrap();
+                if let Some(s) = islands.as_deref_mut() {
+                    s.push((
+                        sig.attr("name").unwrap_or_default().to_string(),
+                        pi,
+                        grown.clone(),
+                    ));
+                }
+                for q in grown {
                     clip.add_path(&q, PolyType::Subject, true).unwrap();
                     n += 1;
                 }
@@ -1591,12 +1612,19 @@ pub fn per_signal_copper(
             let keep = area.clone();
             pours.retain(|e| !(Some(e.0.as_str()) == sig.attr("name") && e.1 == layer));
             pours.push((
-                sig.attr("name").unwrap().to_string(),
+                sig.attr("name").unwrap_or_default().to_string(),
                 layer,
                 rank,
                 keep,
                 width,
             ));
+            if let Some(s) = islands.as_deref_mut() {
+                s.push((
+                    sig.attr("name").unwrap_or_default().to_string(),
+                    pi,
+                    outp.clone(),
+                ));
+            }
             for q in outp {
                 clip.add_path(&q, PolyType::Subject, true).unwrap();
                 n += 1;
@@ -2227,20 +2255,20 @@ pub fn dimension_loops(doc: &XmlDocument) -> (Vec<Vec<Pt>>, Vec<Vec<Pt>>) {
 /// the dimension wires in the order the board shape offers them as the outline.
 pub(crate) fn dimension_shape(doc: &XmlDocument) -> (Loops, Loops, Loops) {
     let board = doc.root.child("drawing").unwrap().child("board").unwrap();
-    let plain = board.child("plain").unwrap();
     let mut wires: Vec<(Pt, Pt, i64)> = Vec::new();
     let mut circles = Vec::new();
     let mut splines = Vec::new();
-    for e in plain.elements() {
+    for e in board.child("plain").into_iter().flat_map(|p| p.elements()) {
         if e.attr("layer") != Some("20") {
             continue;
         }
-        let g = |k: &str| i64::from(u(e.attr(k).unwrap()).unwrap());
+        let g = |k: &str| i64::from(e.attr(k).and_then(u).unwrap_or(0));
         match e.name.as_str() {
             "wire" => {
                 let cu = e
                     .attr("curve")
-                    .map(|c| (c.parse::<f64>().unwrap() * 1e6).round() as i64)
+                    .and_then(|c| c.parse::<f64>().ok())
+                    .map(|c| (c * 1e6).round() as i64)
                     .unwrap_or(0);
                 wires.push(((g("x1"), g("y1")), (g("x2"), g("y2")), cu));
             }
@@ -2323,58 +2351,50 @@ pub fn drilled_holes(doc: &XmlDocument) -> Vec<Vec<Pt>> {
     };
     for h in board
         .child("plain")
-        .unwrap()
-        .elements()
+        .into_iter()
+        .flat_map(|p| p.elements())
         .filter(|e| e.name == "hole")
     {
         push(
             &mut out,
             (
-                u(h.attr("x").unwrap()).unwrap(),
-                u(h.attr("y").unwrap()).unwrap(),
+                h.attr("x").and_then(u).unwrap_or(0),
+                h.attr("y").and_then(u).unwrap_or(0),
             ),
-            u(h.attr("drill").unwrap()).unwrap(),
+            h.attr("drill").and_then(u).unwrap_or(0),
             0.0,
         );
     }
-    let libs = board.child("libraries").unwrap();
     for el in board
         .child("elements")
-        .unwrap()
-        .elements()
+        .into_iter()
+        .flat_map(|e| e.elements())
         .filter(|e| e.name == "element")
     {
-        let lib = libs
-            .elements()
-            .find(|l| l.attr("name") == el.attr("library"))
-            .unwrap();
-        let pkg = lib
-            .child("packages")
-            .unwrap()
-            .elements()
-            .find(|k| k.attr("name") == el.attr("package"))
-            .unwrap();
+        let Some(pkg) = package(board, el) else {
+            continue;
+        };
         let t = Transform::new(
             rot_flags(el.attr("rot")),
             (
-                u(el.attr("x").unwrap()).unwrap(),
-                u(el.attr("y").unwrap()).unwrap(),
+                el.attr("x").and_then(u).unwrap_or(0),
+                el.attr("y").and_then(u).unwrap_or(0),
             ),
             None,
         );
         for h in pkg.elements().filter(|e| e.name == "hole") {
             let (hx, hy) = (
-                f64::from(u(h.attr("x").unwrap()).unwrap()),
-                f64::from(u(h.attr("y").unwrap()).unwrap()),
+                f64::from(h.attr("x").and_then(u).unwrap_or(0)),
+                f64::from(h.attr("y").and_then(u).unwrap_or(0)),
             );
             let (_ox, _oy) = (
-                f64::from(u(el.attr("x").unwrap()).unwrap()),
-                f64::from(u(el.attr("y").unwrap()).unwrap()),
+                f64::from(el.attr("x").and_then(u).unwrap_or(0)),
+                f64::from(el.attr("y").and_then(u).unwrap_or(0)),
             );
             let c = outline::circle(
                 hx as i32,
                 hy as i32,
-                u(h.attr("drill").unwrap()).unwrap(),
+                h.attr("drill").and_then(u).unwrap_or(0),
                 -1,
                 0.0,
                 0,
@@ -2411,30 +2431,22 @@ pub(crate) struct Drill {
 /// by the pad and its element.
 pub(crate) fn slot_contours(doc: &XmlDocument) -> Vec<Vec<Pt>> {
     let board = doc.root.child("drawing").unwrap().child("board").unwrap();
-    let libs = board.child("libraries").unwrap();
     let mut slots: Vec<(i32, Vec<Pt>)> = Vec::new();
     for el in board
         .child("elements")
-        .unwrap()
-        .elements()
+        .into_iter()
+        .flat_map(|e| e.elements())
         .filter(|e| e.name == "element")
     {
-        let lib = libs
-            .elements()
-            .find(|l| l.attr("name") == el.attr("library"))
-            .unwrap();
-        let pkg = lib
-            .child("packages")
-            .unwrap()
-            .elements()
-            .find(|k| k.attr("name") == el.attr("package"))
-            .unwrap();
+        let Some(pkg) = package(board, el) else {
+            continue;
+        };
         let ef = rot_flags(el.attr("rot"));
         let t = Transform::new(
             ef,
             (
-                u(el.attr("x").unwrap()).unwrap(),
-                u(el.attr("y").unwrap()).unwrap(),
+                el.attr("x").and_then(u).unwrap_or(0),
+                el.attr("y").and_then(u).unwrap_or(0),
             ),
             None,
         );
@@ -2442,12 +2454,12 @@ pub(crate) fn slot_contours(doc: &XmlDocument) -> Vec<Vec<Pt>> {
             .children_named("pad")
             .filter(|e| e.attr("shape") == Some("slot"))
         {
-            let drill = u(pad.attr("drill").unwrap()).unwrap();
+            let drill = pad.attr("drill").and_then(u).unwrap_or(0);
             let flags = contact_flags(pad.attr("rot"), el.attr("rot"));
             let g = PadGeometry {
                 at: t.apply((
-                    u(pad.attr("x").unwrap()).unwrap(),
-                    u(pad.attr("y").unwrap()).unwrap(),
+                    pad.attr("x").and_then(u).unwrap_or(0),
+                    pad.attr("y").and_then(u).unwrap_or(0),
                 )),
                 drill,
                 shape: 5,
@@ -2485,50 +2497,42 @@ pub(crate) fn drill_sources(doc: &XmlDocument) -> (Vec<Drill>, Vec<Drill>, Vec<D
     let mut plain_h = Vec::new();
     for h in board
         .child("plain")
-        .unwrap()
-        .elements()
+        .into_iter()
+        .flat_map(|p| p.elements())
         .filter(|e| e.name == "hole")
     {
         plain_h.push(Drill {
             kind: "NPTH",
-            x: u(h.attr("x").unwrap()).unwrap().into(),
-            y: u(h.attr("y").unwrap()).unwrap().into(),
-            d: u(h.attr("drill").unwrap()).unwrap().into(),
+            x: h.attr("x").and_then(u).unwrap_or(0).into(),
+            y: h.attr("y").and_then(u).unwrap_or(0).into(),
+            d: h.attr("drill").and_then(u).unwrap_or(0).into(),
             from: 1,
             to: 16,
         });
     }
-    let libs = board.child("libraries").unwrap();
     let (mut pads, mut pkg_h) = (Vec::new(), Vec::new());
     for el in board
         .child("elements")
-        .unwrap()
-        .elements()
+        .into_iter()
+        .flat_map(|e| e.elements())
         .filter(|e| e.name == "element")
     {
-        let lib = libs
-            .elements()
-            .find(|l| l.attr("name") == el.attr("library"))
-            .unwrap();
-        let pkg = lib
-            .child("packages")
-            .unwrap()
-            .elements()
-            .find(|k| k.attr("name") == el.attr("package"))
-            .unwrap();
+        let Some(pkg) = package(board, el) else {
+            continue;
+        };
         let t = Transform::new(
             rot_flags(el.attr("rot")),
             (
-                u(el.attr("x").unwrap()).unwrap(),
-                u(el.attr("y").unwrap()).unwrap(),
+                el.attr("x").and_then(u).unwrap_or(0),
+                el.attr("y").and_then(u).unwrap_or(0),
             ),
             None,
         );
         for e in pkg.elements() {
             let at = |e: &E| {
                 let q = t.apply((
-                    u(e.attr("x").unwrap()).unwrap(),
-                    u(e.attr("y").unwrap()).unwrap(),
+                    e.attr("x").and_then(u).unwrap_or(0),
+                    e.attr("y").and_then(u).unwrap_or(0),
                 ));
                 (i64::from(q.0), i64::from(q.1))
             };
@@ -2538,7 +2542,7 @@ pub(crate) fn drill_sources(doc: &XmlDocument) -> (Vec<Drill>, Vec<Drill>, Vec<D
                     kind: "PTH",
                     x,
                     y,
-                    d: u(e.attr("drill").unwrap()).unwrap().into(),
+                    d: e.attr("drill").and_then(u).unwrap_or(0).into(),
                     from: 1,
                     to: 16,
                 });
@@ -2549,7 +2553,7 @@ pub(crate) fn drill_sources(doc: &XmlDocument) -> (Vec<Drill>, Vec<Drill>, Vec<D
                     kind: "NPTH",
                     x,
                     y,
-                    d: u(e.attr("drill").unwrap()).unwrap().into(),
+                    d: e.attr("drill").and_then(u).unwrap_or(0).into(),
                     from: 1,
                     to: 16,
                 });
@@ -2560,15 +2564,17 @@ pub(crate) fn drill_sources(doc: &XmlDocument) -> (Vec<Drill>, Vec<Drill>, Vec<D
     if let Some(sigs) = board.child("signals") {
         for s in sigs.elements() {
             for v in s.elements().filter(|e| e.name == "via") {
-                let ext = v.attr("extent").unwrap_or("1-16");
-                let (a, b) = ext.split_once('-').unwrap();
+                let (a, b) = v
+                    .attr("extent")
+                    .and_then(|e| e.split_once('-'))
+                    .unwrap_or(("1", "16"));
                 vias.push(Drill {
                     kind: "via",
-                    x: u(v.attr("x").unwrap()).unwrap().into(),
-                    y: u(v.attr("y").unwrap()).unwrap().into(),
-                    d: u(v.attr("drill").unwrap()).unwrap().into(),
-                    from: a.parse().unwrap(),
-                    to: b.parse().unwrap(),
+                    x: v.attr("x").and_then(u).unwrap_or(0).into(),
+                    y: v.attr("y").and_then(u).unwrap_or(0).into(),
+                    d: v.attr("drill").and_then(u).unwrap_or(0).into(),
+                    from: a.parse().unwrap_or(1),
+                    to: b.parse().unwrap_or(16),
                 });
             }
         }
@@ -2581,20 +2587,29 @@ pub(crate) fn drill_sources(doc: &XmlDocument) -> (Vec<Drill>, Vec<Drill>, Vec<D
 /// run, or the end of the list when its bucket is empty; growing rehashes walk the list
 /// and move each key to the front of its new bucket's run unless that bucket is new.
 pub(crate) fn msvc_order(keys: &[Pt]) -> Vec<Pt> {
-    let h = |p: Pt| ((p.1 * 2) ^ p.0) as u64;
+    msvc_order_by(keys, |p: Pt| ((p.1 * 2) ^ p.0) as u64, 0)
+}
+
+/// As [`msvc_order`], for any key with hash `h`, the table first reserved for `reserve`
+/// keys (its buckets the power of two at least `reserve`, never fewer than eight).
+pub(crate) fn msvc_order_by<K: Copy + Eq + std::hash::Hash>(
+    keys: &[K],
+    h: impl Fn(K) -> u64,
+    reserve: usize,
+) -> Vec<K> {
     const NONE: usize = usize::MAX;
     // The element list, linked both ways through node indices, and each bucket's first
     // node: a key joins its bucket in front of that node, or the list's end when the
     // bucket is empty.
-    struct List {
-        key: Vec<Pt>,
+    struct List<K> {
+        key: Vec<K>,
         prev: Vec<usize>,
         next: Vec<usize>,
         head: usize,
         tail: usize,
         first: Vec<usize>,
     }
-    impl List {
+    impl<K> List<K> {
         fn place(&mut self, n: usize, b: usize) {
             let f = self.first[b];
             if f == NONE {
@@ -2629,16 +2644,16 @@ pub(crate) fn msvc_order(keys: &[Pt]) -> Vec<Pt> {
             out
         }
     }
-    let mut buckets: u64 = 8;
+    let mut buckets: u64 = (reserve.max(8) as u64).next_power_of_two();
     let mut l = List {
         key: Vec::new(),
         prev: Vec::new(),
         next: Vec::new(),
         head: NONE,
         tail: NONE,
-        first: vec![NONE; 8],
+        first: vec![NONE; buckets as usize],
     };
-    let mut seen: std::collections::HashSet<Pt> = std::collections::HashSet::new();
+    let mut seen: std::collections::HashSet<K> = std::collections::HashSet::new();
     for &k in keys {
         if !seen.insert(k) {
             continue;
