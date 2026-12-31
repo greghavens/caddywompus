@@ -205,14 +205,13 @@ impl NestingAsset {
     }
 
     fn solve(&mut self, study: usize, target: Option<usize>) -> Result<(), String> {
+        // the study's nests are calculated as they stand: a material whose nest was removed
+        // is not nested again
         let mut snapshot = self
             .studies
             .get(study)
             .ok_or("missing nesting study")?
             .clone();
-        if target.is_none() {
-            self.add_missing_nests(&mut snapshot)?;
-        }
         let targets = target.map_or_else(
             || (0..snapshot.nests.len()).collect::<Vec<_>>(),
             |i| vec![i],
@@ -644,6 +643,13 @@ mod tests {
         });
         a
     }
+    /// [`asset`] ready for generation, with its study's nest.
+    fn ready() -> NestingAsset {
+        let mut a = asset();
+        a.manufacture_ready = true;
+        assert_eq!(a.create_study_nests(0), Ok(1));
+        a
+    }
     #[test]
     fn rotated_stock_and_partial_inventory() {
         let mut a = asset();
@@ -651,6 +657,9 @@ mod tests {
         assert!(f.is_generation_completed() && f.result(&a).is_none());
         assert_eq!(f.progress(), 100.);
         a.manufacture_ready = true;
+        // a study without nests has nothing to calculate
+        assert!(a.generate_study(0).result(&a).is_none());
+        assert_eq!(a.create_study_nests(0), Ok(1));
         let f = a.generate_study(0);
         assert!(f.error.is_empty(), "{}", f.error);
         let study = f.result(&a).unwrap();
@@ -726,7 +735,7 @@ mod tests {
             (nest.label.as_str(), nest.material_id.as_str()),
             ("Nest.2", "n")
         );
-        // a generation labels the nests it adds
+        // a generation calculates the nests as they stand: a removed nest is not made again
         a.studies[0].nests.truncate(1);
         a.studies[0].props.insert("jobQuantity".into(), 1.);
         a.packagings.push(DocumentPackaging {
@@ -739,7 +748,9 @@ mod tests {
             remnant_value: 0.,
         });
         let result = a.generate_study(0).result(&a).unwrap();
-        assert_eq!(result.nests[1].label, "Nest.3");
+        assert_eq!(result.nests.len(), 1);
+        assert_eq!(result.nests[0].material_id, "m");
+        assert_eq!(a.label_counters.get("MAGNestFeature"), Some(&2));
         assert_eq!(a.parts_to_nest(&a.studies[0]), 4);
         a.studies[0].ignored_shapes.push("q".into());
         assert_eq!(a.parts_to_nest(&a.studies[0]), 2);
@@ -756,13 +767,11 @@ mod tests {
         a.studies[0]
             .ignored_packagings
             .push(("stock".into(), "m".into()));
-        a.studies[0].nests.clear();
         assert!(a.generate_study(0).result(&a).is_none());
     }
     #[test]
     fn two_triangles_share_an_envelope() {
-        let mut a = asset();
-        a.manufacture_ready = true;
+        let mut a = ready();
         a.sources[0].outline = vec![(0., 0.), (20., 0.), (0., 10.)];
         a.materials[0].nesting.as_mut().unwrap().item_separation = 0.;
         let f = a.generate_study(0);
@@ -780,9 +789,8 @@ mod tests {
     }
     #[test]
     fn stack_remainder_and_costs() {
-        let mut a = asset();
-        a.manufacture_ready = true;
-        a.studies[0].props.insert("stackSize".into(), 3.);
+        let mut a = ready();
+        a.studies[0].nests[0].props.insert("stackSize".into(), 3.);
         let result = a.generate_study(0).result(&a).unwrap();
         let sheets = &result.nests[0].sheets;
         assert_eq!(sheets.len(), 2);
@@ -797,8 +805,7 @@ mod tests {
     fn dxf_writes_a_profile_s_arcs_and_circles() {
         use crate::nesting::dxf::NestDxfExportOptions;
         use cw_units::UnitSystem;
-        let mut a = asset();
-        a.manufacture_ready = true;
+        let mut a = ready();
         let edges = [(1., 2.), (11., 2.), (11., 22.), (1., 22.)];
         let mut segments: Vec<NestSegment> = (0..4)
             .map(|i| NestSegment::Line {
@@ -860,9 +867,8 @@ mod tests {
     fn dxf_keeps_earlier_sheets_and_reads_saved_outlines() {
         use crate::nesting::dxf::NestDxfExportOptions;
         use cw_units::UnitSystem;
-        let mut a = asset();
-        a.manufacture_ready = true;
-        a.studies[0].props.insert("stackSize".into(), 3.);
+        let mut a = ready();
+        a.studies[0].nests[0].props.insert("stackSize".into(), 3.);
         a.generate_study(0);
         a.sources.clear();
         let study = &mut a.studies[0];
@@ -942,8 +948,7 @@ mod tests {
             .expect("the cylinder builds");
         m.boolean_operation(Some(&mut plate), Some(&rod), 0)
             .expect("the cut succeeds");
-        let mut a = asset();
-        a.manufacture_ready = true;
+        let mut a = ready();
         a.sources[0] =
             NestSource::from_body("p".into(), None, "m".into(), 2, &plate, None, false, true)
                 .expect("the body has a nest shape");
@@ -993,8 +998,7 @@ mod tests {
         let sheet = m
             .create_face_from_planar_wires(&[outer, inner])
             .expect("the face builds");
-        let mut a = asset();
-        a.manufacture_ready = true;
+        let mut a = ready();
         a.sources[0] =
             NestSource::from_body("p".into(), None, "m".into(), 2, &sheet, None, false, true)
                 .expect("the body has a nest shape");
