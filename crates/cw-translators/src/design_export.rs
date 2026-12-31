@@ -34,7 +34,7 @@ use cw_design::export::{ExportFormat, ExportOptions};
 use cw_design::geometry::{BodyOperation, FeatureGeometry, SketchCurve};
 use cw_design::properties::physical::{ComputedSolids, SolidSource};
 use cw_design::types::{
-    BodyKey, ComponentKey, EntryKey, IDENTITY, OccurrenceKey, OccurrencePath, Transform,
+    BodyKey, ComponentKey, EntryKey, EntryKind, IDENTITY, OccurrenceKey, OccurrencePath, Transform,
 };
 use cw_design::{Design, DesignError, DesignResult};
 use cw_geom::{Circle3D, Curve3D, Line3D, Polyline3D};
@@ -43,7 +43,9 @@ use cw_units::{DistanceUnits, UnitSystem};
 
 use crate::atf::model::Rgba;
 use crate::formats::sketch_dxf::{DxfSketch, DxfSketchCurve, SketchDxfOptions};
-use crate::neutron::{BodyGeometry, DesignBody, DesignComponent, DesignOccurrence, LocalDesign};
+use crate::neutron::{
+    BodyGeometry, DesignBody, DesignComponent, DesignOccurrence, DesignSketch, LocalDesign,
+};
 use crate::requests::{
     C3mfSaveOptions, MeshExportOptions, MeshFormat, ObjSaveOptions, Preferences, SatSaveOptions,
     StepSaveOptions, StlSaveOptions, TranslatorSaveOptions,
@@ -89,7 +91,8 @@ impl<S: SolidSource> DesignExporter<S> {
     /// The design the translators write for a request (lengths in centimetres).
     #[must_use]
     pub fn local_design(&self, request: &ExportRequest<'_>) -> LocalDesign {
-        build_local_design(request, &self.source, self.body_color)
+        let sketches = self.preferences.export_sketches_enabled;
+        build_local_design(request, &self.source, self.body_color, sketches)
     }
 }
 
@@ -269,7 +272,50 @@ struct Structure<'a> {
     out: LocalDesign,
     /// The bodies each component contributes.
     bodies: BTreeMap<ComponentKey, Vec<DesignBody>>,
+    /// Whether sketches go along.
+    sketches: bool,
     parts: HashMap<PartKey, usize>,
+}
+
+/// The sketches of a component in its own space: every curve and the points the user
+/// placed, each sketch shown as the design shows it.
+fn component_sketches(design: &Design, component: ComponentKey) -> Vec<DesignSketch> {
+    let mut out = Vec::new();
+    for entry in design.component_entries(component).unwrap_or_default() {
+        if design.entry_kind(entry) != Some(EntryKind::Sketch) {
+            continue;
+        }
+        let Ok(sketch) = design.exported_sketch(entry) else {
+            continue;
+        };
+        let at = |x, y, z| sketch.sketch_to_model_space(Point3::new(x, y, z));
+        let o = at(0.0, 0.0, 0.0);
+        let axes = [at(1.0, 0.0, 0.0), at(0.0, 1.0, 0.0), at(0.0, 0.0, 1.0)].map(|p| p - o);
+        let mut m = Matrix4::IDENTITY.as_array();
+        for (k, a) in axes.iter().enumerate() {
+            (m[k], m[4 + k], m[8 + k]) = (a.x, a.y, a.z);
+        }
+        (m[3], m[7], m[11]) = (o.x, o.y, o.z);
+        let placement = Matrix4::from_array(&m).unwrap_or(Matrix4::IDENTITY);
+        let drawn = crate::formats::sketch_save_dxf::dxf_sketch(sketch);
+        let curves = drawn.curves.into_iter().filter_map(|c| {
+            let mut curve = c.curve;
+            curve.transform_by(&placement).ok().map(|_| curve)
+        });
+        out.push(DesignSketch {
+            name: design.entry_name(entry).unwrap_or_default(),
+            transform: Matrix4::IDENTITY,
+            curves: curves.collect(),
+            points: drawn
+                .points
+                .iter()
+                .filter(|p| p.user)
+                .map(|p| placement.transform_point(p.point))
+                .collect(),
+            visible: design.sketch_is_visible(entry).unwrap_or(false),
+        });
+    }
+    out
 }
 
 impl Structure<'_> {
@@ -316,6 +362,9 @@ impl Structure<'_> {
         let mut part = DesignComponent::new(self.design.component_name(component)?);
         part.bodies = self.bodies.get(&component).cloned().unwrap_or_default();
         part.occurrences = occurrences;
+        if self.sketches {
+            part.sketches = component_sketches(self.design, component);
+        }
         let index = self.out.add_component(part);
         self.parts.insert(key, index);
         Ok(index)
@@ -326,6 +375,7 @@ impl Structure<'_> {
 fn structured(
     request: &ExportRequest<'_>,
     root: ComponentKey,
+    sketches: bool,
     body_of: &dyn Fn(&ExportBody) -> Option<DesignBody>,
 ) -> DesignResult<LocalDesign> {
     let design = request.design;
@@ -345,6 +395,7 @@ fn structured(
         design,
         out,
         bodies,
+        sketches,
         parts: HashMap::new(),
     };
     let top = design.component_occurrences(root)?;
@@ -352,6 +403,9 @@ fn structured(
     let own = s.bodies.remove(&root).unwrap_or_default();
     let mut out = s.out;
     out.root_mut().bodies = own;
+    if sketches {
+        out.root_mut().sketches = component_sketches(design, root);
+    }
     out.root_mut().occurrences = occurrences;
     Ok(out)
 }
@@ -369,6 +423,7 @@ fn build_local_design<S: SolidSource>(
     request: &ExportRequest<'_>,
     source: &S,
     color: Option<BodyColor>,
+    sketches: bool,
 ) -> LocalDesign {
     let design = request.design;
     let root = export_root(request);
@@ -400,7 +455,7 @@ fn build_local_design<S: SolidSource>(
     if matches!(
         request.options.geometry(),
         Some(ExportGeometry::Component(_))
-    ) && let Ok(out) = structured(request, root, &|b| {
+    ) && let Ok(out) = structured(request, root, sketches, &|b| {
         Some(body_of(b, geometry_of(b.body)?, b.is_body_shown))
     }) {
         return out;
