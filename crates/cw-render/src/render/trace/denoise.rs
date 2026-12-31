@@ -53,6 +53,15 @@ fn safe_mul(a: V3, b: V3) -> V3 {
 /// Filters the image; `strength` in [0, 1] blends the filtered result over the input.
 #[must_use]
 pub fn filter(f: &Features, strength: f32) -> Vec<V3> {
+    filter_until(f, strength, &|| false)
+}
+
+/// As [`filter`], but the rest is left black once `stop` says so.
+pub(super) fn filter_until(
+    f: &Features,
+    strength: f32,
+    stop: &(dyn Fn() -> bool + Sync),
+) -> Vec<V3> {
     use rayon::prelude::*;
     let (w, h) = (f.width, f.height);
     if w == 0 || h == 0 || strength <= 0.0 {
@@ -73,6 +82,9 @@ pub fn filter(f: &Features, strength: f32) -> Vec<V3> {
     (0..w * h)
         .into_par_iter()
         .map(|i| {
+            if stop() {
+                return V3::ZERO;
+            }
             #[allow(clippy::cast_possible_wrap)]
             let (x, y) = ((i % w) as isize, (i / w) as isize);
             let (np, ap, dp) = (f.normal[i], f.albedo[i], f.depth[i]);
