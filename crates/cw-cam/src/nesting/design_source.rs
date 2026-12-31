@@ -11,6 +11,7 @@ use cw_design::{Design, DesignResult, EntryKind};
 use cw_topology::FaceId;
 
 use super::authoring::{ComponentContents, NestAuthoring, NestComponentType, detected_type};
+use super::model::{NestMaterial, NestSource, SourceKind};
 use super::nest_shape::ShapeFrame;
 use super::nesting_face::largest_area_planar_face;
 use cw_math::{Matrix4, Point3};
@@ -402,6 +403,81 @@ fn automatic_thickness(design: &Design, component: ComponentKey, z_up: bool) -> 
     Some(b.max.z - b.min.z)
 }
 
+/// The material a component is nested in: the nesting body's material (the component's for
+/// a flat pattern), at the component's effective thickness (mm).
+#[must_use]
+pub fn nest_material(design: &Design, component: ComponentKey, z_up: bool) -> NestMaterial {
+    let name = effective_body(design, component)
+        .and_then(|b| b.key)
+        .and_then(|k| design.body_material(k).ok())
+        .or_else(|| design.component_material(component).ok())
+        .unwrap_or_default();
+    NestMaterial {
+        id: name,
+        thickness: effective_thickness(design, component, z_up),
+        nesting: None,
+    }
+}
+
+/// The nest sources of a design, as [`study_sources`] lists them, and the materials they
+/// use (one per material and thickness, in first-use order). A source is named by the
+/// path of its first occurrence from the design's own occurrence (`<root>:1`); a
+/// component with no shape to nest is left out.
+#[must_use]
+pub fn nest_sources(design: &Design, z_up: bool) -> (Vec<NestSource>, Vec<NestMaterial>) {
+    let root = design.root_component_key();
+    let top = format!("{}:1", design.component_name(root).unwrap_or_default());
+    let mut sources = Vec::new();
+    let mut materials: Vec<NestMaterial> = Vec::new();
+    let mut keys: Vec<(String, u64)> = Vec::new();
+    for s in study_sources(design, z_up) {
+        let Some((body, face)) = effective_face(design, s.component, z_up) else {
+            continue;
+        };
+        let mut material = nest_material(design, s.component, z_up);
+        // the same material at another thickness is another material
+        let key = (material.id.clone(), material.thickness.to_bits());
+        match keys.iter().position(|k| *k == key) {
+            Some(i) => material.id = materials[i].id.clone(),
+            None => {
+                let same_name = keys.iter().filter(|k| k.0 == key.0).count();
+                if same_name > 0 {
+                    material.id = format!("{} ({})", material.id, same_name + 1);
+                }
+                keys.push(key);
+                materials.push(material.clone());
+            }
+        }
+        let flipped = effective_type(design, s.component) != NestComponentType::SheetMetal
+            && authoring(design, s.component).is_flipped();
+        let url = std::iter::once(top.clone())
+            .chain(s.first_path.iter().cloned())
+            .collect::<Vec<_>>()
+            .join("+");
+        let occurrence = if s.first_path.is_empty() {
+            top.clone()
+        } else {
+            s.first_path.join("+")
+        };
+        if let Some(mut source) = NestSource::from_body(
+            url,
+            Some(occurrence),
+            material.id,
+            s.quantity,
+            &body.brep,
+            Some(face),
+            z_up,
+            flipped,
+        ) {
+            if effective_type(design, s.component) == NestComponentType::SheetMetal {
+                source.kind = SourceKind::SheetMetalWithFlatPattern;
+            }
+            sources.push(source);
+        }
+    }
+    (sources, materials)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -759,5 +835,142 @@ mod tests {
         )
         .unwrap();
         assert!((effective_thickness(&d, side, false) - 7.0).abs() < 1e-9);
+    }
+    fn area(outline: &[(f64, f64)]) -> f64 {
+        let n = outline.len();
+        (0..n)
+            .map(|i| {
+                let (a, b) = (outline[i], outline[(i + 1) % n]);
+                a.0 * b.1 - a.1 * b.0
+            })
+            .sum::<f64>()
+            .abs()
+            / 2.0
+    }
+
+    #[test]
+    fn the_design_gives_one_source_per_nestable_component_with_its_material() {
+        let mut d = Design::new_parametric();
+        let root = d.root_component_key();
+        let top = format!("{}:1", d.component_name(root).unwrap());
+        let (a, _) = component(&mut d, root);
+        let asm = named(&mut d, a, "Asm");
+        let (p, _) = component(&mut d, asm);
+        let part = named(&mut d, p, "Part");
+        let p = d.create_occurrence_for_assembly_context(p, a).unwrap();
+        d.activate_occurrence(p).unwrap();
+        block(&mut d, &["4 cm", "3 cm", "0.5 cm"]);
+        // a tab on one side, so a mirror shows
+        d.add_primitive(
+            PrimitiveShape::Box,
+            SketchPlane {
+                origin: [3., 0., 0.],
+                x_axis: [1., 0., 0.],
+                y_axis: [0., 1., 0.],
+            },
+            &["2 cm", "1 cm", "0.5 cm"],
+            0,
+        )
+        .unwrap();
+        d.add_existing_component(asm, part, translation(0., 0., 0.))
+            .unwrap();
+        d.activate_occurrence(a).unwrap();
+        let (t, _) = component(&mut d, root);
+        let thick = named(&mut d, t, "Thick");
+        block(&mut d, &["2 cm", "1 cm", "0.8 cm"]);
+        let (sources, materials) = nest_sources(&d, false);
+        assert_eq!(sources.len(), 2);
+        let (s, other) = (&sources[0], &sources[1]);
+        assert_eq!(s.url, format!("{top}+Asm:1+Part:1"));
+        assert_eq!(s.occurrence.as_deref(), Some("Asm:1+Part:1"));
+        assert_eq!((s.quantity, s.kind), (2, SourceKind::Body));
+        assert!((area(&s.outline) - 1400.0).abs() < 1e-6);
+        assert_eq!(other.url, format!("{top}+Thick:1"));
+        // one material per thickness
+        assert_eq!(materials.len(), 2);
+        assert_eq!(
+            (s.material_id.as_str(), materials[0].thickness),
+            ("Steel", 5.0)
+        );
+        assert_eq!(other.material_id, "Steel (2)");
+        assert!((materials[1].thickness - 8.0).abs() < 1e-9);
+        // a third at an earlier thickness shares its material
+        let (t, _) = component(&mut d, root);
+        named(&mut d, t, "Thick2");
+        block(&mut d, &["2 cm", "1 cm", "0.8 cm"]);
+        let (sources, materials) = nest_sources(&d, false);
+        assert_eq!(sources[2].material_id, "Steel (2)");
+        assert_eq!(materials.len(), 2);
+        // a body's own material is used
+        let body = d.component_bodies(thick).unwrap()[0];
+        d.set_body_material(body, "Aluminum").unwrap();
+        let (sources, materials) = nest_sources(&d, false);
+        assert_eq!(sources[1].material_id, "Aluminum");
+        assert_eq!(sources[2].material_id, "Steel (2)");
+        assert_eq!(materials.len(), 3);
+        // a component left unflipped is seen from its face's side
+        let (body, face) = effective_face(&d, part, false).unwrap();
+        let seen = |flipped: bool| {
+            NestSource::from_body(
+                String::new(),
+                None,
+                String::new(),
+                1,
+                &body.brep,
+                Some(face),
+                false,
+                flipped,
+            )
+            .unwrap()
+            .outline
+        };
+        assert_ne!(seen(true), seen(false));
+        assert_eq!(sources[0].outline, seen(true));
+        author(&mut d, part, |a| a.set_flipped(false));
+        let (sources, _) = nest_sources(&d, false);
+        assert_eq!(sources[0].outline, seen(false));
+        // the root alone, named by the design's own occurrence
+        let mut d = Design::new_parametric();
+        block(&mut d, &["4 cm", "3 cm", "0.5 cm"]);
+        let (sources, _) = nest_sources(&d, false);
+        assert_eq!(sources[0].url, top);
+        assert_eq!(sources[0].occurrence.as_deref(), Some(top.as_str()));
+    }
+    #[test]
+    fn a_sheet_metal_source_is_its_flat_pattern_never_flipped() {
+        let mut d = Design::new_parametric();
+        let root = d.root_component_key();
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        let l = [[0., 0.], [10., 0.], [10., 2.], [4., 2.], [4., 6.], [0., 6.]];
+        for i in 0..l.len() {
+            let (a, b) = (l[i], l[(i + 1) % l.len()]);
+            d.add_sketch_line(k, [a[0], a[1], 0.], [b[0], b[1], 0.])
+                .unwrap();
+        }
+        d.add_base_flange(k, 0, "2 mm", "2 mm", SheetSide::Positive)
+            .unwrap();
+        let sheet = d.component_bodies(root).unwrap()[0];
+        d.create_flat_pattern(sheet, None).unwrap();
+        let (sources, materials) = nest_sources(&d, false);
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].kind, SourceKind::SheetMetalWithFlatPattern);
+        assert!((materials[0].thickness - 2.0).abs() < 1e-9);
+        let (flat, face) = effective_face(&d, root, false).unwrap();
+        let seen = |flipped: bool| {
+            NestSource::from_body(
+                String::new(),
+                None,
+                String::new(),
+                1,
+                &flat.brep,
+                Some(face),
+                false,
+                flipped,
+            )
+            .unwrap()
+            .outline
+        };
+        assert_ne!(seen(true), seen(false));
+        assert_eq!(sources[0].outline, seen(false));
     }
 }
