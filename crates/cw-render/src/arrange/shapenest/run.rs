@@ -33,6 +33,8 @@ pub struct ShapeSheet {
     pub cost: f64,
     /// Strips kept clear at the left, top, right and bottom (millimetres).
     pub trims: [f64; 4],
+    /// Whether it comes off a roll.
+    pub roll: bool,
 }
 
 /// How the next size of sheet is chosen.
@@ -45,6 +47,20 @@ pub enum SheetChoice {
     BestMix,
     /// The one size the whole job is used best on.
     BestSize,
+}
+
+/// What the unused rest of a sheet is kept for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Remnant {
+    /// Nothing in particular.
+    #[default]
+    Any,
+    /// The least length used, the rest cut off over the full width.
+    Length,
+    /// The least width used, the rest cut off over the full length.
+    Width,
+    /// The least length and width used, the rest cut off in steps.
+    Both,
 }
 
 /// The settings of a nest.
@@ -64,6 +80,15 @@ pub struct ShapeSettings {
     pub choice: SheetChoice,
     /// The corner sheets are filled from: 0 as the nester likes, else 1 to 4.
     pub corner: i32,
+    /// The share of a sheet that must be used (0 to 1).
+    pub desired_yield: f64,
+    /// What the unused rest is kept for.
+    pub remnant: Remnant,
+    /// Sheets cut together.
+    pub stack: i32,
+    /// The least and most seconds spent on a sheet: no more orders and cost rules are tried
+    /// once the most is reached.
+    pub run_time: (i32, i32),
 }
 
 /// A nest: a sheet and the parts on it.
@@ -90,6 +115,17 @@ pub struct ShapePlaced {
     pub turn: f64,
     /// Whether it is mirrored.
     pub mirrored: bool,
+}
+
+/// Whole seconds since the first call.
+fn seconds() -> i32 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs()
+        .try_into()
+        .unwrap_or(i32::MAX)
 }
 
 fn turns(v: [bool; 3]) -> i32 {
@@ -137,6 +173,12 @@ pub fn nest_shapes(
             priority: p.priority,
         });
     }
+    let most = |f: fn(&ShapeSheet) -> f64| sheets.iter().map(f).fold(0.0, f64::max) as i32;
+    let min_offcut = match settings.remnant {
+        Remnant::Width => [most(|s| s.length), 1, 1],
+        Remnant::Length => [1, most(|s| s.width), 1],
+        Remnant::Any | Remnant::Both => [1; 3],
+    };
     let sheets: Vec<Sheet> = sheets
         .iter()
         .map(|s| Sheet {
@@ -145,6 +187,11 @@ pub fn nest_shapes(
             quantity: s.quantity,
             cost: s.cost as f32,
             trims: s.trims.map(|v| v as f32),
+            edge: match (s.roll, settings.remnant) {
+                (true, _) => 4,
+                (false, Remnant::Both) => 2,
+                (false, _) => 1,
+            },
         })
         .collect();
     let options = Options {
@@ -160,10 +207,16 @@ pub fn nest_shapes(
             SheetChoice::BestSize => 3,
         },
         corner: settings.corner,
+        sheet_use: (settings.desired_yield * 100.0) as i32,
+        min_offcut,
+        stack: settings.stack,
+        min_time: settings.run_time.0,
+        max_time: settings.run_time.1,
         ..Options::default()
     };
     let mut e = Engine::new();
     e.set_up(&kits, &sheets, &options);
+    e.clock = Some(seconds);
     e.run_job();
     if let Some(fault) = e.fault.take() {
         return Err(fault);
