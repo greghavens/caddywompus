@@ -699,9 +699,32 @@ impl Action {
         if targets.iter().any(missing) {
             return Err("select a nest study".into());
         }
+        // The selection names nest objects: a nest is found again by its label once the
+        // sources are synchronized, which can add and remove nests; one that is gone is
+        // not calculated.
+        let labels: Vec<Option<String>> = targets
+            .iter()
+            .map(|t| match *t {
+                Target::Nest(i, j) => Some(nesting.studies[i].nests[j].label.clone()),
+                Target::Study(_) => None,
+            })
+            .collect();
         design_source::apply(nesting, sources, materials);
         let mut done = Vec::new();
-        for &target in targets {
+        for (&target, label) in targets.iter().zip(&labels) {
+            let target = match (target, label) {
+                (Target::Nest(i, _), Some(label)) => {
+                    match nesting.studies[i]
+                        .nests
+                        .iter()
+                        .position(|n| n.label == *label)
+                    {
+                        Some(j) => Target::Nest(i, j),
+                        None => continue,
+                    }
+                }
+                _ => target,
+            };
             let future = match target {
                 // a nest of a study generated whole is generated with it
                 Target::Nest(i, _) if targets.contains(&Target::Study(i)) => continue,
