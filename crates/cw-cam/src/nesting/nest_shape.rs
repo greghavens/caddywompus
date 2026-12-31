@@ -6,23 +6,24 @@
 //! inside the body (a pocket, a chamfer on the far side) leave nothing, and a curved edge parallel
 //! to the face stays an exact arc. The region the body covers is the union of its projected
 //! faces; a curved face that folds over along the view (a rod lying on its side, a dome) covers
-//! the shadow of its facets as well. An edge, or a face's silhouette seen along the normal, is
-//! part of the shape where its projection lies on that region's boundary: a piece partly
-//! hidden under the rest of the body keeps the stretches between the points where it crosses
-//! other pieces that lie on the boundary. A circle seen edge on runs straight to where it turns
-//! back.
+//! what lies under it as well, out to its silhouette. An edge, or a face's silhouette seen along the normal, is part
+//! of the shape where the body covers one side of its projection and not the other, told from
+//! the exact faces: a silhouette lying just inside another part of the body is no edge of the
+//! shape however near the boundary it runs. A piece partly hidden under the rest of the body
+//! keeps its stretches between the points where it crosses other pieces. A circle seen edge on
+//! runs straight to where it turns back.
 //! Edges projecting onto the same curve count once, the first in the body's edge order, and
 //! where outline edges overlap the outline is cut at every outline edge's end, each stretch
 //! written once.
 
 use super::model::{NestSegment, NestSource, SourceKind};
 use super::nesting_face::largest_area_planar_face;
-use cw_brep::BRepBody;
 use cw_brep::facet::face::{FaceMesh, FaceSettings, facet_body};
+use cw_brep::{BRepBody, Shadow};
 use cw_clipper::clipper::{ClipType, Clipper, IntPoint, Path, Paths, PolyFillType, PolyType, area};
 use cw_geom::{Curve3D, Surface};
-use cw_math::eval::CurveEvaluator;
-use cw_math::{Matrix4, Point3, Vector3};
+use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
+use cw_math::{Matrix4, Point2, Point3, Vector3};
 use cw_topology::FaceId;
 use std::f64::consts::TAU;
 
@@ -30,8 +31,9 @@ use std::f64::consts::TAU;
 const SCALE: f64 = 1e7;
 /// Samples along a curved edge.
 const CURVE_SAMPLES: usize = 256;
-/// How far (cm) a projected edge may lie from the region boundary and still be on it.
-const ON_BOUNDARY: f64 = 1e-4;
+/// How far (cm) either side of a piece the body's shadow is asked for: beyond the rounding of
+/// an edge's curve, and nearer than any two outlines that count as apart.
+const BESIDE: f64 = 5e-6;
 /// Projected curves closer than this (cm) are the same curve.
 const SAME: f64 = 1e-7;
 /// The facets a folded face's shadow is made of: within this chord tolerance (cm).
@@ -41,9 +43,9 @@ const FOLD_FACETS: FaceSettings = FaceSettings {
     max_edge_length: 0.0,
     grid_aspect_ratio: 0.0,
 };
-/// How far (cm) a silhouette may lie from the boundary of a shadow made of facets and still
-/// be on it.
-const FOLD_ON_BOUNDARY: f64 = 2e-3;
+/// How far (cm) the exact outline may lie from the boundary of the region its samples and
+/// facets make: only a piece this near it is worth asking the exact faces about.
+const NEAR_BOUNDARY: f64 = 5e-3;
 
 /// The plane a shape is drawn in: an origin and two in-plane axes.
 #[derive(Clone, Copy, Debug)]
@@ -129,6 +131,11 @@ impl ShapeFrame {
         ])
     }
 
+    /// The point of the plane with these in-plane coordinates (cm).
+    fn lift(&self, q: (f64, f64)) -> Point3 {
+        self.origin + self.x * (q.0 - self.shift) + self.y * q.1
+    }
+
     /// A point's in-plane coordinates (cm).
     fn project(&self, p: Point3) -> (f64, f64) {
         let d = p - self.origin;
@@ -162,21 +169,44 @@ impl Piece {
         }
     }
 
-    /// Points a quarter of the way apart along the piece, its ends included.
-    fn probes(&self) -> Vec<(f64, f64)> {
+    /// The points a quarter, half and three quarters of the way along the piece, each with
+    /// the direction across it.
+    fn probes(&self) -> Vec<((f64, f64), (f64, f64))> {
         let s = self.samples();
-        if let [a, b] = s {
-            return (0..=4)
-                .map(|k| {
-                    let t = f64::from(k) / 4.0;
-                    (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
-                })
-                .collect();
-        }
-        [0, s.len() / 4, s.len() / 2, 3 * s.len() / 4, s.len() - 1]
-            .iter()
-            .map(|&k| s[k])
+        let lengths: Vec<f64> = s
+            .windows(2)
+            .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+            .collect();
+        let whole: f64 = lengths.iter().sum();
+        [0.25, 0.5, 0.75]
+            .into_iter()
+            .filter_map(|f| {
+                let mut left = f * whole;
+                let mut k = 0;
+                while k + 1 < lengths.len() && left > lengths[k] {
+                    left -= lengths[k];
+                    k += 1;
+                }
+                let l = *lengths.get(k).filter(|l| **l > 0.0)?;
+                let (a, b) = (s[k], s[k + 1]);
+                let d = ((b.0 - a.0) / l, (b.1 - a.1) / l);
+                let q = (a.0 + d.0 * left, a.1 + d.1 * left);
+                if let Piece::Arc { center, radius, .. } = self {
+                    let (x, y) = (q.0 - center.0, q.1 - center.1);
+                    let r = x.hypot(y);
+                    let n = (x / r, y / r);
+                    return Some(((center.0 + n.0 * radius, center.1 + n.1 * radius), n));
+                }
+                Some((q, (-d.1, d.0)))
+            })
             .collect()
+    }
+
+    fn length(&self) -> f64 {
+        self.samples()
+            .windows(2)
+            .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+            .sum()
     }
 
     fn same_as(&self, other: &Piece) -> bool {
@@ -229,7 +259,7 @@ impl Piece {
                 } else {
                     (((q.0 - a.0) * dx + (q.1 - a.1) * dy) / len2).clamp(0.0, 1.0)
                 };
-                (q.0 - a.0 - t * dx).hypot(q.1 - a.1 - t * dy) <= SAME
+                (q.0 - a.0 - t * dx).hypot(q.1 - a.1 - t * dy) <= self.reach()
             }),
             Piece::Arc {
                 start,
@@ -263,37 +293,131 @@ impl Piece {
         }
     }
 
+    /// How far (cm) from its samples a point may lie and still be on the piece: a curve
+    /// sampled within a tolerance passes that far from its chords.
+    fn reach(&self) -> f64 {
+        match self {
+            Piece::Spline(_) => 1.5 * ELLIPSE_TOLERANCE,
+            Piece::Polyline(_) | Piece::Arc { .. } => SAME,
+        }
+    }
+
+    /// Parts of the piece that follow one another, as one: without the points it was only
+    /// cut at.
+    fn rejoined(&self, parts: &[Piece]) -> Piece {
+        let own = self.samples();
+        let mut all: Vec<(f64, f64)> = Vec::new();
+        for (k, part) in parts.iter().enumerate() {
+            let s = part.samples();
+            if k == 0 {
+                all.extend(s);
+                continue;
+            }
+            let joint = s[0];
+            if !own
+                .iter()
+                .any(|q| (q.0 - joint.0).hypot(q.1 - joint.1) <= SAME)
+            {
+                all.pop();
+            }
+            all.extend(&s[1..]);
+        }
+        match (self, parts.first(), parts.last()) {
+            (Piece::Polyline(_), ..) => Piece::Polyline(all),
+            (Piece::Spline(_), ..) => Piece::Spline(all),
+            (
+                Piece::Arc {
+                    center,
+                    radius,
+                    clockwise,
+                    ..
+                },
+                Some(Piece::Arc { start, .. }),
+                Some(Piece::Arc { end, .. }),
+            ) => Piece::Arc {
+                start: *start,
+                end: *end,
+                center: *center,
+                radius: *radius,
+                clockwise: *clockwise,
+                samples: all,
+            },
+            _ => self.clone(),
+        }
+    }
+
     /// The piece cut at every point of `cuts` that lies inside it, in order along it.
     fn split(&self, cuts: &[(f64, f64)]) -> Vec<Piece> {
         let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1) <= SAME;
         match self {
             Piece::Polyline(p) | Piece::Spline(p) => {
-                let mut runs = vec![vec![p[0]]];
-                for w in p.windows(2) {
-                    let (a, b) = (w[0], w[1]);
-                    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-                    let len2 = dx * dx + dy * dy;
-                    let mut at: Vec<(f64, (f64, f64))> = cuts
-                        .iter()
-                        .filter(|&&c| !near(c, a) && !near(c, b))
-                        .filter_map(|&c| {
-                            let t = ((c.0 - a.0) * dx + (c.1 - a.1) * dy) / len2;
+                let last = p.len() - 1;
+                // The chords each cut is on and how far along: every chord of straight
+                // runs, which can double back, and the nearest of a sampled curve's.
+                let mut at: Vec<(usize, f64, (f64, f64))> = cuts
+                    .iter()
+                    .flat_map(|&c| {
+                        let feet = (0..last).map(move |k| {
+                            let (a, b) = (p[k], p[k + 1]);
+                            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                            let len2 = dx * dx + dy * dy;
+                            let t = if len2 > 0.0 {
+                                (((c.0 - a.0) * dx + (c.1 - a.1) * dy) / len2).clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
                             let foot = (a.0 + t * dx, a.1 + t * dy);
-                            (t > 0.0 && t < 1.0 && near(foot, c)).then_some((t, c))
-                        })
-                        .collect();
-                    at.sort_by(|x, y| x.0.total_cmp(&y.0));
-                    at.dedup_by(|x, y| near(x.1, y.1));
-                    for (_, c) in at {
-                        runs.last_mut().expect("a run").push(c);
+                            (k, t, (foot.0 - c.0).hypot(foot.1 - c.1))
+                        });
+                        let on: Vec<(usize, f64, f64)> = if matches!(self, Piece::Spline(_)) {
+                            // Where it crosses itself two chords hold the point exactly.
+                            let feet: Vec<_> = feet.collect();
+                            let exact: Vec<_> =
+                                feet.iter().copied().filter(|f| f.2 <= SAME).collect();
+                            if exact.len() > 1 {
+                                exact
+                            } else {
+                                feet.into_iter()
+                                    .min_by(|x, y| x.2.total_cmp(&y.2))
+                                    .into_iter()
+                                    .collect()
+                            }
+                        } else {
+                            feet.collect()
+                        };
+                        on.into_iter()
+                            .filter(move |&(k, t, d)| {
+                                let start = k == 0 && near(c, p[0]) && t < 0.5;
+                                let end = k + 1 == last && near(c, p[last]) && t > 0.5;
+                                let inside = (k > 0 || t > 0.0) && (k + 1 < last || t < 1.0);
+                                d <= self.reach() && inside && !start && !end
+                            })
+                            .map(move |(k, t, _)| (k, t, c))
+                    })
+                    .collect();
+                at.sort_by(|x, y| x.0.cmp(&y.0).then(x.1.total_cmp(&y.1)));
+                // A cut at an inner vertex is on both its chords.
+                at.dedup_by(|x, y| {
+                    near(x.2, y.2) && (x.0 == y.0 || (x.0 == y.0 + 1 && x.1 < 0.5 && y.1 > 0.5))
+                });
+                let mut runs = vec![vec![p[0]]];
+                let mut cut = at.into_iter().peekable();
+                for (k, &b) in p.iter().enumerate().skip(1) {
+                    while let Some((_, _, c)) = cut.next_if(|c| c.0 < k) {
+                        let run = runs.last_mut().expect("a run");
+                        // A cut at an inner vertex takes the vertex's place.
+                        if run.len() > 1 && near(run[run.len() - 1], c) {
+                            run.pop();
+                        }
+                        run.push(c);
                         runs.push(vec![c]);
                     }
-                    runs.last_mut().expect("a run").push(b);
-                    // A cut at an inner vertex of the polyline.
-                    if b != p[p.len() - 1] && cuts.iter().any(|&c| near(c, b)) {
-                        runs.push(vec![b]);
+                    let run = runs.last_mut().expect("a run");
+                    if !near(run[run.len() - 1], b) {
+                        run.push(b);
                     }
                 }
+                runs.retain(|r| r.len() > 1);
                 let kind = if matches!(self, Piece::Spline(_)) {
                     Piece::Spline
                 } else {
@@ -733,6 +857,34 @@ fn crossings(a: &Piece, b: &Piece) -> Vec<(f64, f64)> {
     out
 }
 
+/// Where a sampled curve crosses itself: the silhouette of a ring seen aslant does.
+fn self_crossings(piece: &Piece) -> Vec<(f64, f64)> {
+    let Piece::Spline(p) = piece else {
+        return Vec::new();
+    };
+    let last = p.len() - 1;
+    let closed = (p[0].0 - p[last].0).hypot(p[0].1 - p[last].1) <= SAME;
+    let mut out = Vec::new();
+    for i in 0..last {
+        let (a, b) = (p[i], p[i + 1]);
+        let (x0, x1) = (a.0.min(b.0), a.0.max(b.0));
+        let (y0, y1) = (a.1.min(b.1), a.1.max(b.1));
+        for j in i + 2..last {
+            let (c, d) = (p[j], p[j + 1]);
+            if (closed && i == 0 && j + 1 == last)
+                || c.0.min(d.0) > x1
+                || c.0.max(d.0) < x0
+                || c.1.min(d.1) > y1
+                || c.1.max(d.1) < y0
+            {
+                continue;
+            }
+            out.extend(chord_chord(a, b, c, d));
+        }
+    }
+    out
+}
+
 /// Where the chord from `a` to `b` crosses the circle.
 fn circle_chord(c: (f64, f64), r: f64, a: (f64, f64), b: (f64, f64)) -> Vec<(f64, f64)> {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
@@ -768,6 +920,106 @@ fn chord_chord(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> Op
     ((0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u)).then_some((a.0 + t * rx, a.1 + t * ry))
 }
 
+/// The curve a piece is the projection of, for finding the exact place of a point its samples
+/// only come near.
+struct Track<'a> {
+    curve: Curve3D,
+    lo: f64,
+    hi: f64,
+    /// The surface whose silhouette the curve follows, when it is one.
+    fold: Option<&'a Surface>,
+    /// The projection at even steps of the parameter.
+    places: Vec<(f64, f64)>,
+}
+
+impl<'a> Track<'a> {
+    fn new(
+        frame: &ShapeFrame,
+        curve: &Curve3D,
+        lo: f64,
+        hi: f64,
+        fold: Option<&'a Surface>,
+    ) -> Option<Self> {
+        let places = edge_points(curve, lo, hi, 4 * CURVE_SAMPLES)?
+            .into_iter()
+            .map(|p| frame.project(p))
+            .collect();
+        Some(Self {
+            curve: curve.clone(),
+            lo,
+            hi,
+            fold,
+            places,
+        })
+    }
+
+    /// The exact point of the projection nearest `q`, and the direction across it there.
+    fn nearest(&self, frame: &ShapeFrame, q: (f64, f64)) -> Option<((f64, f64), (f64, f64))> {
+        let at = |t: f64| {
+            self.curve
+                .evaluate(t, 0)
+                .ok()
+                .map(|d| frame.project(d.point))
+        };
+        let off = |t: f64| at(t).map_or(f64::INFINITY, |p| (p.0 - q.0).hypot(p.1 - q.1));
+        let step = (self.hi - self.lo) / (self.places.len() - 1) as f64;
+        let away = |p: &(f64, f64)| (p.0 - q.0).hypot(p.1 - q.1);
+        let k = (0..self.places.len())
+            .min_by(|&a, &b| away(&self.places[a]).total_cmp(&away(&self.places[b])))?;
+        let mid = self.lo + step * k as f64;
+        let (mut a, mut b) = ((mid - step).max(self.lo), (mid + step).min(self.hi));
+        for _ in 0..60 {
+            let (c, d) = (a + (b - a) * 0.382, a + (b - a) * 0.618);
+            if off(c) < off(d) {
+                b = d;
+            } else {
+                a = c;
+            }
+        }
+        let t = 0.5 * (a + b);
+        let h = 1e-3 * step;
+        let (p, r) = (at((t - h).max(self.lo))?, at((t + h).min(self.hi))?);
+        let l = (r.0 - p.0).hypot(r.1 - p.1);
+        (l > 0.0).then_some(())?;
+        let mut point = self.curve.evaluate(t, 0).ok()?.point;
+        if let Some(surface) = self.fold {
+            point = onto_fold(surface, frame.normal, point).unwrap_or(point);
+        }
+        Some((frame.project(point), (-(r.1 - p.1) / l, (r.0 - p.0) / l)))
+    }
+}
+
+/// The point of a surface near `p` where its normal is at right angles to the view: a
+/// silhouette followed through samples only comes near it.
+fn onto_fold(surface: &Surface, view: Vector3, p: Point3) -> Option<Point3> {
+    let mut uv = match surface {
+        Surface::Nurbs(s) => s.closest_parameters(p),
+        s => s.parameter_at_point(p).ok()?,
+    };
+    let lean = |uv: Point2| surface.normal_at_parameter(uv).ok().map(|n| n.dot(view));
+    for _ in 0..20 {
+        let d = surface.evaluate(uv, 1).ok()?;
+        let (lu, lv) = (d.du.length(), d.dv.length());
+        let (hu, hv) = (1e-6 / lu.max(1e-12), 1e-6 / lv.max(1e-12));
+        let g = lean(uv)?;
+        // How the lean changes per unit of length along each parameter.
+        let gu = (lean(Point2::new(uv.x + hu, uv.y))? - lean(Point2::new(uv.x - hu, uv.y))?)
+            / (2.0 * hu * lu);
+        let gv = (lean(Point2::new(uv.x, uv.y + hv))? - lean(Point2::new(uv.x, uv.y - hv))?)
+            / (2.0 * hv * lv);
+        let slope = gu * gu + gv * gv;
+        if slope < 1e-12 {
+            return None;
+        }
+        uv = Point2::new(uv.x - g * gu / slope / lu, uv.y - g * gv / slope / lv);
+        if g.abs() < 1e-12 {
+            break;
+        }
+    }
+    let q = surface.point_at(uv).ok()?;
+    (q.distance_to(p) < 0.1).then_some(q)
+}
+
 /// The distance (cm) from a point to the nearest edge of the region boundary.
 fn boundary_distance(region: &Paths, p: (f64, f64)) -> f64 {
     let (px, py) = (p.0 * SCALE, p.1 * SCALE);
@@ -788,6 +1040,117 @@ fn boundary_distance(region: &Paths, p: (f64, f64)) -> f64 {
         }
     }
     best / SCALE
+}
+
+/// The region paths cover, taken together.
+fn union_of(paths: &Paths) -> Option<Paths> {
+    let mut clip = Clipper::new(0);
+    clip.add_paths(paths, PolyType::Subject, true).ok()?;
+    clip.execute(
+        ClipType::Union,
+        PolyFillType::NonZero,
+        PolyFillType::NonZero,
+    )
+    .ok()
+    .flatten()
+}
+
+/// The largest ring of a region, in millimetres.
+fn outer_ring(region: &Paths) -> Vec<(f64, f64)> {
+    region
+        .iter()
+        .max_by(|a, b| area(a).abs().total_cmp(&area(b).abs()))
+        .map(|p| {
+            p.iter()
+                .map(|q| (q.x as f64 / SCALE * 10.0, q.y as f64 / SCALE * 10.0))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The closed rings the outline's pieces make end to end, all turned one way; `None` when
+/// one of them does not close.
+fn rings(pieces: &[Piece]) -> Option<Paths> {
+    // Two sampled curves cross within their sampling tolerance of the exact place.
+    const JOIN: f64 = 4.0 * ELLIPSE_TOLERANCE;
+    let gap = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1);
+    let mut left: Vec<Vec<(f64, f64)>> = pieces.iter().map(|p| p.samples().to_vec()).collect();
+    let mut out = Paths::new();
+    while let Some(mut ring) = left.pop() {
+        while let (Some(&first), Some(&end)) = (ring.first(), ring.last()) {
+            let closed = gap(first, end);
+            let next = left
+                .iter()
+                .enumerate()
+                .flat_map(|(k, p)| {
+                    [(false, p.first()), (true, p.last())]
+                        .map(|(back, q)| (k, back, q.map_or(f64::INFINITY, |&q| gap(end, q))))
+                })
+                .min_by(|a, b| a.2.total_cmp(&b.2));
+            match next {
+                Some((k, back, d)) if d <= JOIN && (ring.len() < 3 || d < closed) => {
+                    let mut p = left.swap_remove(k);
+                    if back {
+                        p.reverse();
+                    }
+                    ring.extend(p.into_iter().skip(1));
+                }
+                _ => {
+                    if closed > JOIN || ring.len() < 3 {
+                        return None;
+                    }
+                    let mut path: Path = ring
+                        .iter()
+                        .map(|q| {
+                            IntPoint::new(
+                                (q.0 * SCALE).round() as i64,
+                                (q.1 * SCALE).round() as i64,
+                            )
+                        })
+                        .collect();
+                    if area(&path) < 0.0 {
+                        path.reverse();
+                    }
+                    out.push(path);
+                    break;
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Whether a stretch of a piece that nothing crosses is on the outline: the body covers one
+/// side of it and not the other. Most of its probes decide, as a crossing of two sampled
+/// curves is only as near as the samples.
+fn on_outline(
+    frame: &ShapeFrame,
+    shadow: Option<&Shadow>,
+    region: &Paths,
+    part: &Piece,
+    track: &Track<'_>,
+) -> bool {
+    let probes = part.probes();
+    let on = probes
+        .iter()
+        .filter(|&&(q, across)| {
+            let (q, across) = if matches!(part, Piece::Spline(_)) || track.fold.is_some() {
+                track.nearest(frame, q).unwrap_or((q, across))
+            } else {
+                (q, across)
+            };
+            let side = |s: f64| {
+                let p = frame.lift((q.0 + across.0 * s, q.1 + across.1 * s));
+                shadow.and_then(|shadow| shadow.covers(p).ok())
+            };
+            match (side(BESIDE), side(-BESIDE)) {
+                (Some(a), Some(b)) => a != b,
+                // The exact faces do not tell: the sampled region does.
+                _ => boundary_distance(region, q) <= NEAR_BOUNDARY,
+            }
+        })
+        .count();
+    2 * on > probes.len()
 }
 
 /// A body's nest shape in millimetres, in the frame of its nesting face.
@@ -813,7 +1176,7 @@ pub fn nest_shape(body: &BRepBody, frame: &ShapeFrame) -> NestShape {
     // the curved faces seen with a fold along the view, and the pieces of their silhouettes
     let manager = cw_brep::TemporaryBRepManager::get();
     let mut folded = Vec::new();
-    let mut silhouettes: Vec<Piece> = Vec::new();
+    let mut silhouettes: Vec<(Piece, Track<'_>)> = Vec::new();
     for face in body.faces() {
         let Ok(wire) = manager.create_silhouette_curves(body, face, frame.normal, true) else {
             continue;
@@ -825,8 +1188,11 @@ pub fn nest_shape(body: &BRepBody, frame: &ShapeFrame) -> NestShape {
                 && let Some(curve) = &edge.curve
             {
                 let r = edge.range.unwrap_or_else(|| curve.parameter_range());
-                if let Some(piece) = project_edge(frame, curve, r.start, r.end) {
-                    silhouettes.push(piece);
+                let fold = body.face(face).map(|f| &f.surface);
+                if let Some(piece) = project_edge(frame, curve, r.start, r.end)
+                    && let Some(track) = Track::new(frame, curve, r.start, r.end, fold)
+                {
+                    silhouettes.push((piece, track));
                     any = true;
                 }
             }
@@ -835,48 +1201,19 @@ pub fn nest_shape(body: &BRepBody, frame: &ShapeFrame) -> NestShape {
             folded.push(face);
         }
     }
-    let meshes = if folded.is_empty() {
-        Vec::new()
-    } else {
-        facet_body(body, &FOLD_FACETS).unwrap_or_default()
-    };
-    let mut regions: Paths = Vec::new();
-    for (i, face) in body.faces().into_iter().enumerate() {
-        if let Some(mut paths) = face_region(frame, body, face) {
-            regions.append(&mut paths);
-        }
-        // a folded face covers more than its loops enclose: its triangles' shadows
-        if folded.contains(&face)
-            && let Some(mesh) = meshes.get(i)
-        {
-            regions.extend(mesh_shadow(frame, mesh));
-        }
-    }
-    let mut clip = Clipper::new(0);
-    if clip.add_paths(&regions, PolyType::Subject, true).is_err() {
+    // The faces' projected loops: the whole covered region when no face folds over.
+    let regions: Paths = body
+        .faces()
+        .into_iter()
+        .filter_map(|face| face_region(frame, body, face))
+        .flatten()
+        .collect();
+    let region = union_of(&regions).unwrap_or_default();
+    if folded.is_empty() && region.iter().map(area).sum::<f64>() == 0.0 {
         return NestShape::default();
     }
-    let Ok(Some(region)) = clip.execute(
-        ClipType::Union,
-        PolyFillType::NonZero,
-        PolyFillType::NonZero,
-    ) else {
-        return NestShape::default();
-    };
-    if region.iter().map(area).sum::<f64>() == 0.0 {
-        return NestShape::default();
-    }
-    let outline: Vec<(f64, f64)> = region
-        .iter()
-        .max_by(|a, b| area(a).abs().total_cmp(&area(b).abs()))
-        .map(|p| {
-            p.iter()
-                .map(|q| (q.x as f64 / SCALE * 10.0, q.y as f64 / SCALE * 10.0))
-                .collect()
-        })
-        .unwrap_or_default();
     let topo = body.topology();
-    let mut candidates: Vec<(Piece, f64)> = Vec::new();
+    let mut candidates: Vec<(Piece, Track<'_>)> = Vec::new();
     for id in body.edges() {
         let Some(edge) = topo.edge(id) else {
             continue;
@@ -885,48 +1222,94 @@ pub fn nest_shape(body: &BRepBody, frame: &ShapeFrame) -> NestShape {
             continue;
         };
         let r = edge.range.unwrap_or_else(|| curve.parameter_range());
-        // an edge of a folded face meets the facets' shadow within their chord tolerance
-        let tolerance = if topo.edge_faces(id).iter().any(|f| folded.contains(f)) {
-            FOLD_ON_BOUNDARY
-        } else {
-            ON_BOUNDARY
-        };
-        if let Some(piece) = project_edge(frame, curve, r.start, r.end) {
-            candidates.push((piece, tolerance));
+        if let Some(piece) = project_edge(frame, curve, r.start, r.end)
+            && let Some(track) = Track::new(frame, curve, r.start, r.end, None)
+        {
+            candidates.push((piece, track));
         }
     }
-    // a silhouette bounds a shadow made of triangles, so it is on the boundary within their
-    // chord tolerance
-    candidates.extend(silhouettes.into_iter().map(|p| (p, FOLD_ON_BOUNDARY)));
-    let on_boundary = |piece: &Piece, tolerance: f64| {
-        piece
-            .probes()
-            .into_iter()
-            .all(|q| boundary_distance(&region, q) <= tolerance)
-    };
+    candidates.extend(silhouettes);
+    // A surface split into faces gives its silhouette once for each, and the rims of a
+    // straight wall project onto one another.
+    let mut own: Vec<(Piece, Track<'_>)> = Vec::new();
+    for c in candidates {
+        if !own.iter().any(|o| o.0.same_as(&c.0)) {
+            own.push(c);
+        }
+    }
+    let candidates = own;
+    let shadow = body.shadow(frame.normal).ok();
     let mut kept: Vec<Piece> = Vec::new();
-    for (i, (piece, tolerance)) in candidates.iter().enumerate() {
-        if on_boundary(piece, *tolerance) {
-            if !kept.iter().any(|k| k.same_as(piece)) {
-                kept.push(piece.clone());
-            }
+    for (i, (piece, track)) in candidates.iter().enumerate() {
+        if folded.is_empty()
+            && piece
+                .samples()
+                .iter()
+                .chain(piece.probes().iter().map(|p| &p.0))
+                .all(|&q| boundary_distance(&region, q) > NEAR_BOUNDARY)
+        {
             continue;
         }
-        // a piece partly hidden under another part of the body keeps its stretches on the
-        // boundary, cut where the pieces cross
-        let cuts: Vec<(f64, f64)> = candidates
-            .iter()
-            .enumerate()
-            .filter(|&(j, _)| j != i)
-            .flat_map(|(_, (other, _))| crossings(piece, other))
+        // Whether a stretch is on the outline changes only where another piece crosses it
+        // or ends on it.
+        let others = || {
+            candidates
+                .iter()
+                .enumerate()
+                .filter(|&(j, _)| j != i)
+                .map(|(_, (other, _))| other)
+        };
+        let mut cuts: Vec<(f64, f64)> = others()
+            .flat_map(Piece::ends)
+            .filter(|&e| piece.holds(e))
             .collect();
-        if cuts.is_empty() {
+        let exact = cuts.len();
+        // A crossing beside an end is that end, found on the samples.
+        for c in others()
+            .flat_map(|other| crossings(piece, other))
+            .chain(self_crossings(piece))
+        {
+            let beside = |e: &(f64, f64)| (e.0 - c.0).hypot(e.1 - c.1) <= 2.0 * piece.reach();
+            if !cuts[..exact].iter().any(beside) {
+                cuts.push(c);
+            }
+        }
+        let parts = if cuts.is_empty() {
+            vec![piece.clone()]
+        } else {
+            piece.split(&cuts)
+        };
+        let mut on: Vec<Option<bool>> = parts
+            .iter()
+            .map(|part| {
+                // Too short to have two sides told apart: it goes with its neighbour.
+                (part.length() > 2.0 * BESIDE)
+                    .then(|| on_outline(frame, shadow.as_ref(), &region, part, track))
+            })
+            .collect();
+        for k in 1..on.len() {
+            on[k] = on[k].or(on[k - 1]);
+        }
+        for k in (1..on.len()).rev() {
+            on[k - 1] = on[k - 1].or(on[k]);
+        }
+        let mut add = |piece: Piece| {
+            if !kept.iter().any(|k| k.same_as(&piece)) {
+                kept.push(piece);
+            }
+        };
+        if on.iter().all(|o| *o == Some(true)) {
+            add(piece.clone());
             continue;
         }
-        for part in piece.split(&cuts) {
-            if on_boundary(&part, *tolerance) && !kept.iter().any(|k| k.same_as(&part)) {
-                kept.push(part);
+        // The stretches on the outline, whole between the points where it leaves it.
+        let mut k = 0;
+        while k < parts.len() {
+            let run = on[k..].iter().take_while(|o| **o == Some(true)).count();
+            if run > 0 {
+                add(piece.rejoined(&parts[k..k + run]));
             }
+            k += run.max(1);
         }
     }
     // Where outline edges overlap (a face raised or lowered at the outline), the outline is cut
@@ -939,6 +1322,21 @@ pub fn nest_shape(body: &BRepBody, frame: &ShapeFrame) -> NestShape {
         }
     }
     let kept = pieces;
+    let outline = if folded.is_empty() {
+        outer_ring(&region)
+    } else {
+        // The covered region reaches past the faces' loops: its boundary is what was kept.
+        let closed = rings(&kept)
+            .and_then(|r| union_of(&r))
+            .filter(|r| r.iter().map(area).sum::<f64>() != 0.0);
+        outer_ring(&closed.unwrap_or_else(|| {
+            let mut all = regions;
+            for mesh in facet_body(body, &FOLD_FACETS).unwrap_or_default() {
+                all.extend(mesh_shadow(frame, &mesh));
+            }
+            union_of(&all).unwrap_or_default()
+        }))
+    };
     let mm = |(x, y): (f64, f64)| (x * 10.0, y * 10.0);
     let line = |a, b| NestSegment::Line {
         start: mm(a),
@@ -1666,5 +2064,176 @@ mod tests {
         .collect();
         want.sort_unstable();
         assert_eq!(got, want);
+    }
+
+    fn join(target: &mut BRepBody, tool: &BRepBody) {
+        TemporaryBRepManager::get()
+            .boolean_operation(Some(target), Some(tool), 2)
+            .expect("the union succeeds");
+    }
+
+    /// The shape seen on the plate's bottom.
+    fn shape_from_below(body: &BRepBody) -> NestShape {
+        let bottom = body
+            .faces()
+            .into_iter()
+            .find(|&f| {
+                ShapeFrame::of_face(body, f)
+                    .is_some_and(|fr| fr.normal.z < -0.5 && fr.origin.z.abs() < 1e-9)
+            })
+            .expect("the bottom face");
+        nest_shape(body, &ShapeFrame::of_face(body, bottom).expect("a plane"))
+    }
+
+    /// A 40 x 40 x 2 mm plate with a rod of 8 mm radius lying across part of it, its side
+    /// `inside` cm in from the plate's edge.
+    fn plate_with_rod(inside: f64) -> BRepBody {
+        let mut plate = block(Point3::new(0.0, 0.0, 0.1), 4.0, 4.0, 0.2);
+        let x = -2.0 + inside + 0.8;
+        let rod = TemporaryBRepManager::get()
+            .create_cylinder_or_cone(
+                Point3::new(x, -1.0, 0.8),
+                0.8,
+                Point3::new(x, 1.0, 0.8),
+                0.8,
+            )
+            .expect("the rod builds");
+        join(&mut plate, &rod);
+        plate
+    }
+
+    #[test]
+    fn a_silhouette_just_inside_the_edge_is_not_cut() {
+        // the rod's side 0.01 mm inside the plate's edge, then ten times nearer
+        for inside in [1e-3, 1e-4, 1e-5] {
+            let s = shape_from_below(&plate_with_rod(inside)).segments;
+            assert_eq!(line_lengths(&s), [40.0; 4], "{inside}: {s:?}");
+        }
+        // as far past the edge it is the outline, and the edge behind it is not
+        let s = shape_from_below(&plate_with_rod(-1e-3)).segments;
+        assert_eq!(
+            line_lengths(&s),
+            [0.01, 0.01, 10.0, 10.0, 20.0, 40.0, 40.0, 40.0],
+            "{s:?}"
+        );
+    }
+
+    #[test]
+    fn a_ball_that_overhangs_the_plate_is_cut_along_its_arc() {
+        // a ball of 8 mm radius centred 6 mm above the plate and 6 mm in from its edge
+        let mut plate = block(Point3::new(0.0, 0.0, 0.1), 4.0, 4.0, 0.2);
+        let ball = TemporaryBRepManager::get()
+            .create_sphere(Point3::new(-1.4, 0.0, 0.8), 0.8)
+            .expect("the ball builds");
+        join(&mut plate, &ball);
+        let shape = shape_from_below(&plate);
+        // the edge is hidden where the ball passes it, 2 sqrt(8² - 6²) mm long
+        let hidden = 2.0 * 28.0_f64.sqrt();
+        let lines: Vec<NestSegment> = shape
+            .segments
+            .iter()
+            .filter(|s| matches!(s, NestSegment::Line { .. }))
+            .cloned()
+            .collect();
+        let part = ((20.0 - 0.5 * hidden) * 1e6).round() / 1e6;
+        assert_eq!(line_lengths(&lines), [part, part, 40.0, 40.0, 40.0]);
+        let round = arcs(&shape.segments);
+        assert_eq!((round.len(), shape.segments.len()), (1, 6), "{shape:?}");
+        assert!((round[0].0 - 8.0).abs() < 1e-9);
+        assert!((round[0].1.hypot(round[0].2) - hidden).abs() < 1e-6);
+        let xs = shape.outline.iter().map(|p| p.0);
+        let wide = xs.clone().fold(f64::NEG_INFINITY, f64::max) - xs.fold(f64::INFINITY, f64::min);
+        assert!((wide - 42.0).abs() < 0.02, "{wide}");
+    }
+
+    #[test]
+    fn a_ball_just_inside_the_edge_leaves_the_plate_alone() {
+        let mut plate = block(Point3::new(0.0, 0.0, 0.1), 4.0, 4.0, 0.2);
+        let ball = TemporaryBRepManager::get()
+            .create_sphere(Point3::new(-1.199, 0.3, 0.8), 0.8)
+            .expect("the ball builds");
+        join(&mut plate, &ball);
+        let s = shape_from_below(&plate).segments;
+        assert_eq!(line_lengths(&s), [40.0; 4], "{s:?}");
+    }
+
+    #[test]
+    fn a_ring_lying_over_the_edge_is_cut_along_both_its_silhouettes() {
+        // a ring of 15 and 3 mm radii lying on the plate, its hole reaching past the edge
+        let mut plate = block(Point3::new(0.0, 0.0, 0.1), 4.0, 4.0, 0.2);
+        let ring = TemporaryBRepManager::get()
+            .create_torus(Point3::new(-2.0, 0.0, 0.3), Vector3::Z, 1.5, 0.3)
+            .expect("the ring builds");
+        join(&mut plate, &ring);
+        let s = shape_from_below(&plate).segments;
+        let mut radii: Vec<f64> = arcs(&s).iter().map(|a| (a.0 * 1e6).round() / 1e6).collect();
+        radii.sort_by(f64::total_cmp);
+        assert_eq!(radii, [12.0, 18.0], "{s:?}");
+        assert_eq!(
+            line_lengths(
+                &s.iter()
+                    .filter(|s| matches!(s, NestSegment::Line { .. }))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            ),
+            [2.0, 2.0, 24.0, 40.0, 40.0, 40.0],
+            "{s:?}"
+        );
+    }
+
+    #[test]
+    fn slanted_solids_over_the_edge_leave_a_closed_outline() {
+        // balls, rods, tapers and rings at slants, joined to the plate where they reach past
+        // its edge: the pieces kept close end to end round just what the body covers
+        let m = TemporaryBRepManager::get();
+        let at = |x: f64, y: f64, z: f64| Point3::new(x, y, z);
+        let ring = |x: f64, y: f64, z: f64, axis: Vector3| {
+            m.create_torus(at(x, y, z), axis, 1.0, 0.35)
+                .expect("a ring")
+        };
+        let rod = |a: Point3, ra: f64, b: Point3, rb: f64| {
+            m.create_cylinder_or_cone(a, ra, b, rb).expect("a rod")
+        };
+        let tools = [
+            m.create_sphere(at(1.7, -1.6, 0.6), 0.8).expect("a ball"),
+            rod(at(1.1, 0.4, 0.1), 0.5, at(2.9, 1.0, 0.8), 0.5),
+            rod(at(-1.0, 1.2, 0.4), 0.7, at(-2.4, 2.3, 0.9), 0.3),
+            ring(-1.9, 0.3, 0.5, Vector3::new(0.3, 0.2, 0.9)),
+            // seen almost, and not quite, across its axis
+            ring(0.93, 1.8, 0.69, Vector3::new(0.78, -0.3, -0.011)),
+        ];
+        for (k, tool) in tools.iter().enumerate() {
+            let mut plate = block(at(0.0, 0.0, 0.1), 4.0, 4.0, 0.2);
+            join(&mut plate, tool);
+            let shape = shape_from_below(&plate);
+            let ends: Vec<(f64, f64)> = shape
+                .segments
+                .iter()
+                .flat_map(|s| match s {
+                    NestSegment::Line { start, end, .. }
+                    | NestSegment::Arc { start, end, .. }
+                    | NestSegment::Spline { start, end, .. } => [*start, *end],
+                })
+                .collect();
+            for e in &ends {
+                let here = ends
+                    .iter()
+                    .filter(|o| (o.0 - e.0).hypot(o.1 - e.1) < 0.02)
+                    .count();
+                assert_eq!(here % 2, 0, "{k}: an open end at {e:?}: {shape:?}");
+            }
+            let size = |f: fn(&(f64, f64)) -> f64| {
+                let v = shape.outline.iter().map(f);
+                v.clone().fold(f64::NEG_INFINITY, f64::max) - v.fold(f64::INFINITY, f64::min)
+            };
+            let mut got = [size(|p| p.0), size(|p| p.1)];
+            let b = plate.bounding_box();
+            let mut want = [(b.max.x - b.min.x) * 10.0, (b.max.y - b.min.y) * 10.0];
+            got.sort_by(f64::total_cmp);
+            want.sort_by(f64::total_cmp);
+            for (g, w) in got.iter().zip(want) {
+                assert!((g - w).abs() < 0.03, "{k}: {got:?} against {want:?}");
+            }
+        }
     }
 }
