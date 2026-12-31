@@ -205,3 +205,123 @@ fn spline_surfaces_divide_and_are_divided() {
     wrong.extend(check_pair("rod", &rod, &egg, &mut r, 60));
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// A 480 x 480 x 50 mm block whose top is one spline, flat but for a bump 1 mm high and
+/// 0.3 mm to either side of `(x, y)`, the only place its knots are close.
+fn block_with_a_bump(x: f64, y: f64) -> BRepBody {
+    use cw_geom::{NurbsSurface, NurbsSurfaceProperties as Flags, Surface};
+    let h = 24.0;
+    let obb = OrientedBoundingBox3D::create(
+        Point3::new(0.0, 0.0, -2.5),
+        Vector3::X,
+        Vector3::Y,
+        2.0 * h,
+        2.0 * h,
+        5.0,
+    )
+    .expect("a box");
+    let body = TemporaryBRepManager::get()
+        .create_box(&obb)
+        .expect("a block");
+    let knots = |c: f64| {
+        let mut k = vec![-h; 4];
+        k.extend([-0.03, -0.015, 0.0, 0.015, 0.03].map(|d| c + d));
+        k.extend([h; 4]);
+        k
+    };
+    let (ku, kv) = (knots(x), knots(y));
+    // Control points over the averages of their knots keep the parameters x and y.
+    let mean = |k: &[f64], i: usize| (k[i + 1] + k[i + 2] + k[i + 3]) / 3.0;
+    let mut net = Vec::new();
+    for i in 0..9 {
+        for j in 0..9 {
+            let up = if (i, j) == (4, 4) { 0.225 } else { 0.0 };
+            net.push(Point3::new(mean(&ku, i), mean(&kv, j), up));
+        }
+    }
+    let top = NurbsSurface::create(3, 3, 9, 9, &net, &ku, &kv, &[], Flags::OPEN, Flags::OPEN)
+        .expect("a spline");
+    let mut topo = body.topology().clone();
+    let face = topo
+        .parts_mut()
+        .faces
+        .iter_mut()
+        .find(|f| matches!(&f.surface, Surface::Plane(p) if p.unit_normal().z > 0.5))
+        .expect("the top");
+    face.surface = Surface::Nurbs(top);
+    BRepBody::from_built_topology(topo)
+}
+
+#[test]
+fn a_bump_between_close_knots_is_cut_off() {
+    let m = TemporaryBRepManager::get();
+    let (x, y) = (20.2, 20.35);
+    let block = block_with_a_bump(x, y);
+    let slab = |bottom: f64| {
+        let obb = OrientedBoundingBox3D::create(
+            Point3::new(0.0, 0.0, bottom + 1.0),
+            Vector3::X,
+            Vector3::Y,
+            60.0,
+            60.0,
+            2.0,
+        )
+        .expect("a box");
+        m.create_box(&obb).expect("a slab")
+    };
+    let cut = body_of(boolean(&block, &slab(0.05), Op::Subtract).expect("the cut"));
+    assert_eq!(cut.faces().len(), 7);
+    let edge = cut
+        .edges()
+        .into_iter()
+        .filter_map(|e| cut.edge(e))
+        .find(|e| e.start == e.end)
+        .expect("the closed edge of the cut");
+    let at = edge.curve.as_ref().expect("a curve");
+    let r = edge.parameter_range().expect("a range");
+    for k in 0..=100 {
+        use cw_math::eval::CurveEvaluator;
+        let t = r.start + r.length() * f64::from(k) / 100.0;
+        let p = at.point_at(t).expect("a point");
+        assert!((p.z - 0.05).abs() < 1e-6);
+        assert!((p.x - x).hypot(p.y - y) < 0.03, "{p:?}");
+    }
+    // Above the bump there is nothing to cut.
+    let whole = body_of(boolean(&block, &slab(0.101), Op::Subtract).expect("no cut"));
+    assert_eq!(whole.faces().len(), 6);
+    // A spline tool finds it too.
+    let mut egg = m.create_sphere(Point3::ORIGIN, 2.0).expect("a ball");
+    let mut stretch = Matrix4::IDENTITY;
+    stretch.set_cell(0, 0, 1.5).expect("a cell");
+    stretch.set_translation(Vector3::new(x + 0.3, y, 2.04));
+    m.transform(Some(&mut egg), Some(stretch))
+        .expect("the stretch");
+    let cut = body_of(boolean(&block, &egg, Op::Subtract).expect("the cut"));
+    assert_eq!(cut.faces().len(), 7);
+}
+
+#[test]
+fn a_small_ball_on_the_side_of_a_large_body_is_found() {
+    let m = TemporaryBRepManager::get();
+    let at = |x: f64, y: f64, z: f64| Point3::new(x, y, z);
+    let (c, s) = (0.731_f64.cos(), 0.731_f64.sin());
+    let drum = m
+        .create_cylinder_or_cone(at(0.0, 0.0, -30.0), 20.0, at(0.0, 0.0, 30.0), 20.0)
+        .expect("a drum");
+    let horn = m
+        .create_cylinder_or_cone(at(0.0, 0.0, -30.0), 26.0, at(0.0, 0.0, 30.0), 14.0)
+        .expect("a horn");
+    let globe = m.create_sphere(Point3::ORIGIN, 20.0).expect("a globe");
+    let ring = m
+        .create_torus(Point3::ORIGIN, Vector3::Z, 15.0, 5.0)
+        .expect("a ring");
+    for (k, body) in [drum, horn, globe, ring].iter().enumerate() {
+        let ball = m
+            .create_sphere(at(20.005 * c, 20.005 * s, 0.013), 0.02)
+            .expect("a ball");
+        let union = body_of(boolean(body, &ball, Op::Union).expect("the union"));
+        assert_eq!(union.faces().len(), body.faces().len() + 1, "{k}");
+        let cut = body_of(boolean(body, &ball, Op::Subtract).expect("the cut"));
+        assert_eq!(cut.faces().len(), body.faces().len() + 1, "{k}");
+    }
+}
