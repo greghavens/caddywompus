@@ -292,6 +292,35 @@ impl SolverContext {
                     .ok()
                     .map(|c| (c, sign))
             }
+            DimensionKind::AngularPoints {
+                vertex,
+                first,
+                second,
+                supplementary,
+            } => {
+                // The angle between helper lines through the vertex and each other point.
+                let (vb, _) = self.point(*vertex)?;
+                let v = self.point_now(*vertex)?;
+                let mut ray = |id: EntityId| {
+                    let (b, _) = self.point(id)?;
+                    let p = self.point_now(id)?;
+                    let (dx, dy) = (p.0 - v.0, p.1 - v.1);
+                    let l = dx.hypot(dy);
+                    let dir = (l > EQUAL_POINT).then_some((dx / l, dy / l))?;
+                    let h = self.iface.create_rbody(v, 0.0);
+                    self.iface.dist_pt_ln(vb, v, h, v, dir, 0.0).ok()?;
+                    self.iface.dist_pt_ln(b, p, h, v, dir, 0.0).ok()?;
+                    Some((h, dir))
+                };
+                let (h1, d1) = ray(*first)?;
+                let (h2, d2) = ray(*second)?;
+                let d1 = if *supplementary { (-d1.0, -d1.1) } else { d1 };
+                let sign = turn_sign(d1, d2);
+                self.iface
+                    .ang_vec_vec(h1, d1, h2, d2, 3, value.abs() * sign, 0)
+                    .ok()
+                    .map(|c| (c, sign))
+            }
             _ => None,
         }
     }
@@ -882,11 +911,12 @@ impl Sketch {
     /// tried before its end point; `None` for other dimensions and for lines with no
     /// common end point.
     fn angle_vertex(&self, kind: &DimensionKind) -> Option<EntityId> {
-        let DimensionKind::Angular {
-            line_one, line_two, ..
-        } = kind
-        else {
-            return None;
+        let (line_one, line_two) = match kind {
+            DimensionKind::AngularPoints { vertex, .. } => return Some(*vertex),
+            DimensionKind::Angular {
+                line_one, line_two, ..
+            } => (line_one, line_two),
+            _ => return None,
         };
         let ends = |id: &EntityId| match self.entity_by_id(*id) {
             Some(SketchEntity::Curve(c)) if matches!(c.curve, CurveGeometry::Line(_)) => {
