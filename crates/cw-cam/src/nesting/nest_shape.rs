@@ -57,6 +57,15 @@ pub struct ShapeFrame {
 }
 
 impl ShapeFrame {
+    /// The frame of a sketch, for curves already in its space.
+    pub(super) const SKETCH: Self = Self {
+        origin: Point3::ORIGIN,
+        x: Vector3::X,
+        y: Vector3::Y,
+        normal: Vector3::Z,
+        shift: 0.0,
+    };
+
     /// The frame of a planar face: its plane's origin, the face's outward normal, and in-plane
     /// axes by the arbitrary-axis rule (`x` from world Y or Z crossed with the normal, `y`
     /// completing a right-handed frame). `None` for a face that is not planar.
@@ -114,7 +123,7 @@ impl ShapeFrame {
 
 /// A projected edge.
 #[derive(Clone, Debug)]
-enum Piece {
+pub(super) enum Piece {
     /// A polyline of in-plane points (a straight edge has two).
     Polyline(Vec<(f64, f64)>),
     /// An elliptical edge sampled into one spline of in-plane points.
@@ -131,7 +140,7 @@ enum Piece {
 }
 
 impl Piece {
-    fn samples(&self) -> &[(f64, f64)] {
+    pub(super) fn samples(&self) -> &[(f64, f64)] {
         match self {
             Piece::Polyline(p) | Piece::Spline(p) => p,
             Piece::Arc { samples, .. } => samples,
@@ -356,7 +365,7 @@ fn edge_points(curve: &Curve3D, lo: f64, hi: f64, n: usize) -> Option<Vec<Point3
 }
 
 /// The edge's projection, or `None` for an edge that projects to a point or cannot be evaluated.
-fn project_edge(frame: &ShapeFrame, curve: &Curve3D, lo: f64, hi: f64) -> Option<Piece> {
+pub(super) fn project_edge(frame: &ShapeFrame, curve: &Curve3D, lo: f64, hi: f64) -> Option<Piece> {
     let pts = edge_points(curve, lo, hi, CURVE_SAMPLES)?;
     let samples: Vec<_> = pts.iter().map(|&p| frame.project(p)).collect();
     let extent = samples
