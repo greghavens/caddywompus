@@ -14,7 +14,7 @@ use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
 use cw_math::{Matrix4, Point2, Point3, Vector3};
 use cw_nurbs::Direction;
 
-use super::file::{Colour, Entity, Param, parse, resolve};
+use super::file::{Colour, Entity, IgesFile, Param, UNREADABLE, parse, resolve};
 use super::geom::{Geo, ISurf, UvMap, join_curves};
 use crate::atf::extension::ExtensionData;
 use crate::atf::model::{AtfData, AtfNode, NodeId, RenderStyle, Rgba, Universe};
@@ -154,6 +154,84 @@ fn own_len(e: &Entity) -> Option<usize> {
         514 => 1 + 2 * int(0)?,
         _ => return None,
     })
+}
+
+/// The first parameter of an entity that is there and is not a number where the entity
+/// holds nothing but numbers and pointers.
+fn unreadable_value(e: &Entity) -> Option<usize> {
+    let text = |k: usize| match e.kind {
+        // The text of each string of a note, and a definition's name.
+        212 => k > 0 && k.is_multiple_of(12),
+        308 => k == 1,
+        _ => false,
+    };
+    if !matches!(e.kind, 100..=200 | 202..=222 | 308 | 402 | 408 | 502..=514) {
+        return None;
+    }
+    let own = own_len(e).unwrap_or(e.params.len());
+    e.params.iter().take(own).enumerate().position(|(k, p)| {
+        !text(k)
+            && match p {
+                Param::Str(_) => true,
+                Param::Real(r) => !r.is_finite(),
+                _ => false,
+            }
+    })
+}
+
+/// Takes out of use every entity with a value that is not a number where one belongs, or
+/// with a matrix that has one: what refers to such an entity then fails as it would for
+/// an entity that is not there.
+fn refuse_unreadable(f: &mut IgesFile, events: &mut EventManager) {
+    let count = f.entities.len();
+    let mut broken: Vec<bool> = Vec::with_capacity(count);
+    for (i, e) in f.entities.iter().enumerate() {
+        let value = unreadable_value(e);
+        broken.push(value.is_some() || e.kind == UNREADABLE);
+        let at = 2 * i + 1;
+        if let Some(k) = value {
+            lost(
+                events,
+                format!(
+                    "entity {at} (type {}) is not read: its value {} is not a number",
+                    e.kind,
+                    k + 1
+                ),
+            );
+        } else if e.kind == UNREADABLE {
+            lost(
+                events,
+                format!("entity {at} is not read: its directory entry holds no numbers"),
+            );
+        }
+    }
+    // Matrices may be placed by matrices.
+    loop {
+        let mut more = false;
+        for i in 0..count {
+            let by = f.entities[i].transform;
+            if !broken[i] && by.is_some_and(|t| broken.get(t).copied().unwrap_or(false)) {
+                broken[i] = true;
+                more = true;
+                lost(
+                    events,
+                    format!(
+                        "entity {} (type {}) is not read: its matrix is not",
+                        2 * i + 1,
+                        f.entities[i].kind
+                    ),
+                );
+            }
+        }
+        if !more {
+            break;
+        }
+    }
+    for (e, broken) in f.entities.iter_mut().zip(broken) {
+        if broken {
+            e.kind = UNREADABLE;
+        }
+    }
 }
 
 /// Parameter `k` as a count of members, never more than the entity has parameters.
@@ -982,7 +1060,9 @@ pub fn read(
     options: &IgesProducerOptions,
     events: &mut EventManager,
 ) -> Result<Universe> {
-    let (f, _) = parse(bytes)?;
+    let (mut f, _) = parse(bytes)?;
+    refuse_unreadable(&mut f, events);
+    let f = f;
     let flag = (f.global.unit_flag != 0).then_some(f.global.unit_flag);
     let (unit, s) = file_unit(flag);
     let res = f.global.resolution * s;
@@ -1055,6 +1135,10 @@ pub fn read(
     let mut any = false;
     for &i in &roots {
         let kind = f.entities[i].kind;
+        if kind == UNREADABLE {
+            // Told already.
+            continue;
+        }
         let parent = if kind == 408 { u.root() } else { loose };
         match read_entity(&mut r, &mut u, i, parent, events) {
             Ok(made) => any |= !made.is_empty(),
