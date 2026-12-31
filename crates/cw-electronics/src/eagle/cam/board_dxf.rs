@@ -15,8 +15,6 @@ const OBSTACLE_FLAGS: u32 = 4;
 pub(crate) struct Contacts {
     /// Centre and the half sizes along x and y as placed.
     pub centres: Vec<((i32, i32), i32, i32)>,
-    /// Rotation in 4096ths of a turn, and the lesser size.
-    pub angles: Vec<(u16, i32)>,
     /// The contact's own outline pieces.
     pub outlines: Vec<Paths>,
 }
@@ -598,6 +596,52 @@ pub fn contacts(doc: &XmlDocument, layer: i32, clip: &mut Clipper, want: Option<
     contacts_off(doc, layer, clip, want, 0, 0, &mut Contacts::default())
 }
 
+/// A contact as placed on a layer.
+struct Contact {
+    at: (i32, i32),
+    /// The half sizes along x and y.
+    half: (i32, i32),
+    /// Rotation in 4096ths of a turn.
+    rotation: u16,
+    /// The lesser size.
+    size: i32,
+    kind: ContactKind,
+}
+
+enum ContactKind {
+    Smd(crate::outline::SmdGeometry),
+    /// With its diameter on the layer.
+    Pad(PadGeometry, i32),
+}
+
+impl Contact {
+    /// The contact's outline pieces grown by `off` with `tolerance`.
+    fn outline(&self, off: i32, tolerance: u32) -> Paths {
+        #[cfg(test)]
+        tests::OUTLINES.with(|n| n.set(n.get() + 1));
+        let tolerance = if off != 0 { tolerance } else { 0 };
+        let pieces = match &self.kind {
+            ContactKind::Smd(g) => outline::smd_outline(g, ContactLayer::Copper, off, tolerance),
+            ContactKind::Pad(g, d) => outline::pad_outline(
+                g,
+                &PadShapeRules::default(),
+                ContactLayer::Copper,
+                *d,
+                g.shape,
+                off,
+                tolerance,
+            ),
+        };
+        pieces
+            .into_iter()
+            .filter_map(|p| match p {
+                Piece::Contour(c) => Some(path_of(&c)),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
 /// As [`contacts`], each outline grown by `off` with `tolerance`; pushes each contact's centre and its half size.
 pub fn contacts_off(
     doc: &XmlDocument,
@@ -608,11 +652,27 @@ pub fn contacts_off(
     tolerance: u32,
     info: &mut Contacts,
 ) -> usize {
-    let sigmap = contact_signals(doc);
     let mut added = 0;
+    each_contact(doc, layer, want, |c| {
+        info.centres.push((c.at, c.half.0, c.half.1));
+        let outline = c.outline(off, tolerance);
+        clip.add_paths(&outline, PolyType::Subject, true).unwrap();
+        added += outline.len();
+        info.outlines.push(outline);
+    });
+    added
+}
+
+/// Calls `visit` with each contact on `layer` whose signal is `want` (None: no signal).
+fn each_contact(
+    doc: &XmlDocument,
+    layer: i32,
+    want: Option<&str>,
+    mut visit: impl FnMut(&Contact),
+) {
+    let sigmap = contact_signals(doc);
     let board = doc.root.child("drawing").unwrap().child("board").unwrap();
     let p = params(board);
-    let rules = PadShapeRules::default();
     for el in board
         .child("elements")
         .into_iter()
@@ -678,26 +738,17 @@ pub fn contacts_off(
                 flags: contact_flags(smd.attr("rot"), el.attr("rot")),
             };
             let quarter = (g.flags & 0xfff) % 2048 == 1024;
-            info.centres.push((
-                g.at,
-                if quarter { dy / 2 } else { dx / 2 },
-                if quarter { dx / 2 } else { dy / 2 },
-            ));
-            info.angles.push((g.flags & 0xfff, dx.min(dy)));
-            info.outlines.push(Vec::new());
-            for piece in outline::smd_outline(
-                &g,
-                ContactLayer::Copper,
-                off,
-                if off != 0 { tolerance } else { 0 },
-            ) {
-                if let Piece::Contour(c) = piece {
-                    info.outlines.last_mut().unwrap().push(path_of(&c));
-                    clip.add_path(&path_of(&c), PolyType::Subject, true)
-                        .unwrap();
-                    added += 1;
-                }
-            }
+            visit(&Contact {
+                at: g.at,
+                half: if quarter {
+                    (dy / 2, dx / 2)
+                } else {
+                    (dx / 2, dy / 2)
+                },
+                rotation: g.flags & 0xfff,
+                size: dx.min(dy),
+                kind: ContactKind::Smd(g),
+            });
         }
         for pad in pkg.children_named("pad") {
             if !ok(pad) {
@@ -731,40 +782,23 @@ pub fn contacts_off(
             let e = if shape == 5 {
                 slot_length.wrapping_sub(drill)
             } else {
-                outline::pad_elongation(&rules, shape, d)
+                outline::pad_elongation(&PadShapeRules::default(), shape, d)
             };
             let quarter = (flags & 0xfff) % 2048 == 1024;
             let (lx, sy) = (d / 2 + e / 2, d / 2);
-            if shape == 3 || shape == 5 {
-                info.centres.push((
-                    g.at,
-                    if quarter { sy } else { lx },
-                    if quarter { lx } else { sy },
-                ));
-            } else {
-                info.centres.push((g.at, d / 2, d / 2));
-            }
-            info.angles.push((flags & 0xfff, d));
-            info.outlines.push(Vec::new());
-            for piece in outline::pad_outline(
-                &g,
-                &rules,
-                ContactLayer::Copper,
-                d,
-                shape,
-                off,
-                if off != 0 { tolerance } else { 0 },
-            ) {
-                if let Piece::Contour(c) = piece {
-                    info.outlines.last_mut().unwrap().push(path_of(&c));
-                    clip.add_path(&path_of(&c), PolyType::Subject, true)
-                        .unwrap();
-                    added += 1;
-                }
-            }
+            visit(&Contact {
+                at: g.at,
+                half: match (shape == 3 || shape == 5, quarter) {
+                    (false, _) => (d / 2, d / 2),
+                    (true, true) => (sy, lx),
+                    (true, false) => (lx, sy),
+                },
+                rotation: flags & 0xfff,
+                size: d,
+                kind: ContactKind::Pad(g, d),
+            });
         }
     }
-    added
 }
 
 /// The holes of `area` to keep: each hole belongs to the smallest island of `area` that
@@ -793,55 +827,18 @@ pub(crate) fn kept_holes(area: &Paths, islands: &Paths) -> Paths {
     out
 }
 
-/// The thermal reliefs signal `name`'s contacts on `layer` get in a pour of the given
-/// `width`: the legs begin past the gap `gap` by `start` of a leg's width and must reach
-/// past it by half a leg's width.
-fn reliefs(
-    doc: &XmlDocument,
-    layer: i32,
-    name: Option<&str>,
-    gap: i32,
-    width: i32,
-    start: impl Fn(i32) -> i32,
-) -> Vec<Relief> {
-    let grown = |by: i32| {
-        let mut c = Contacts::default();
-        contacts_off(
-            doc,
-            layer,
-            &mut Clipper::new(0),
-            name,
-            by,
-            OBSTACLE_FLAGS,
-            &mut c,
-        );
-        c
-    };
-    let bare = grown(0);
-    let mut out: Vec<Option<Relief>> = bare.centres.iter().map(|_| None).collect();
-    let legs: Vec<i32> = bare.angles.iter().map(|a| a.1.min(width)).collect();
-    for leg in legs
-        .iter()
-        .copied()
-        .collect::<std::collections::BTreeSet<_>>()
-    {
-        if leg <= 0 {
-            continue;
-        }
-        let (mut from, mut to) = (grown(gap + start(leg)), grown(gap + leg / 2));
-        for k in (0..legs.len()).filter(|&k| legs[k] == leg) {
-            let (x, y) = bare.centres[k].0;
-            out[k] = Some(Relief {
-                at: IntPoint::new(x.into(), y.into()),
-                rotation: bare.angles[k].0,
-                width: leg,
-                bare: bare.outlines[k].clone(),
-                from: std::mem::take(&mut from.outlines[k]),
-                to: std::mem::take(&mut to.outlines[k]),
-            });
-        }
-    }
-    out.into_iter().flatten().collect()
+/// The thermal relief contact `c` gets in a pour of the given `width`, or `None` when
+/// that leaves its legs no width: they begin past the gap `gap` by `start` of a leg's
+/// width and must reach past it by half a leg's width.
+fn relief(c: &Contact, gap: i32, width: i32, start: impl Fn(i32) -> i32) -> Option<Relief> {
+    let leg = c.size.min(width);
+    (leg > 0).then(|| Relief {
+        at: IntPoint::new(c.at.0.into(), c.at.1.into()),
+        rotation: c.rotation,
+        width: leg,
+        from: c.outline(gap + start(leg), OBSTACLE_FLAGS),
+        to: c.outline(gap + leg / 2, OBSTACLE_FLAGS),
+    })
 }
 
 /// Adds the copper on `layer` that a pour of signal `me` keeps clear of: the other
@@ -1246,6 +1243,7 @@ pub(crate) fn signal_copper(
             }
             let ti = len(&p, "slThermalIsolate", 0.254);
             let thermals = poly.attr("thermals") != Some("no");
+            let orphans = poly.attr("orphans") == Some("yes");
             if thermals {
                 obs.extend(grown_contacts(doc, layer, me, ti + w2, OBSTACLE_FLAGS));
             }
@@ -1299,30 +1297,38 @@ pub(crate) fn signal_copper(
             if hatch {
                 grown = crate::clipper::simplify_polygons(&grown, PolyFillType::NonZero).unwrap();
                 shapes = thermal::shapes(&grown, ClipType::Difference);
-                if thermals {
-                    for r in reliefs(doc, layer, me, ti + w2, width, |_| 0) {
-                        own.extend(r.lines(r.reach(&grown)));
-                    }
+                // The legs only tell which islands are joined to the signal.
+                if thermals && !orphans {
+                    each_contact(doc, layer, me, |c| {
+                        if let Some(r) = relief(c, ti + w2, width, |_| 0) {
+                            own.extend(r.lines(r.reach(&grown)));
+                        }
+                    });
                 }
             } else {
                 shapes = thermal::shapes(&grown, ClipType::Union);
-                let all = if thermals {
-                    reliefs(doc, layer, me, ti, width, |leg| leg / 4)
-                } else {
-                    Vec::new()
-                };
-                if !all.is_empty() {
+                if thermals {
                     let grown = thermal::contours(&shapes);
-                    let foreign = leg_obstacles(doc, layer, me, iso, pours);
-                    let meets = |leg: &Path| thermal::overlap(&vec![leg.clone()], &foreign);
-                    let legs = all
-                        .iter()
-                        .filter_map(|r| r.legs(r.reach(&grown), meets))
-                        .collect();
-                    shapes = thermal::join(&grown, &legs);
+                    let foreign = std::cell::OnceCell::new();
+                    let meets = |leg: &Path| {
+                        let foreign =
+                            foreign.get_or_init(|| leg_obstacles(doc, layer, me, iso, pours));
+                        thermal::overlap(&vec![leg.clone()], foreign)
+                    };
+                    let mut relieved = false;
+                    let mut legs = Paths::new();
+                    each_contact(doc, layer, me, |c| {
+                        if let Some(r) = relief(c, ti, width, |leg| leg / 4) {
+                            relieved = true;
+                            legs.extend(r.legs(r.reach(&grown), || c.outline(0, 0), meets));
+                        }
+                    });
+                    if relieved {
+                        shapes = thermal::join(&grown, &legs);
+                    }
                 }
             }
-            if poly.attr("orphans") != Some("yes") {
+            if !orphans {
                 for w in sig
                     .children_named("wire")
                     .filter(|w| w.attr("layer").and_then(|v| v.parse::<i32>().ok()) == Some(layer))
@@ -2596,6 +2602,46 @@ mod tests {
         assert!(crate::clipper::orientation(&big));
         assert!(!crate::clipper::orientation(&own_hole));
         assert_eq!(kept_holes(&area, &vec![big]), vec![big_hole, own_hole]);
+    }
+
+    thread_local! {
+        /// How many contact outlines this thread has built.
+        pub(super) static OUTLINES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn a_pour_builds_a_bounded_number_of_outlines_per_contact() {
+        // SMDs of the pour's own signal, each of its own size.
+        let built = |n: usize, attrs: &str| {
+            let (mut smds, mut refs) = (String::new(), String::new());
+            for k in 0..n {
+                let size = 0.5 + 0.001 * k as f64;
+                smds += &format!(
+                    r#"<smd name="{k}" x="{}" y="0" dx="{size}" dy="{size}" layer="1"/>"#,
+                    3 * k
+                );
+                refs += &format!(r#"<contactref element="E" pad="{k}"/>"#);
+            }
+            let text = format!(
+                r#"<eagle version="9.7.0"><drawing><board><plain/><libraries><library name="L"><packages><package name="P">{smds}</package></packages></library></libraries><elements><element name="E" library="L" package="P" x="5" y="5"/></elements><signals><signal name="GND"><polygon width="1" layer="1" {attrs}><vertex x="0" y="0"/><vertex x="{}" y="0"/><vertex x="{}" y="10"/><vertex x="0" y="10"/></polygon>{refs}</signal></signals></board></drawing></eagle>"#,
+                3 * n + 10,
+                3 * n + 10,
+            );
+            let doc = crate::eagle::EagleFile::parse(&text).unwrap().doc;
+            let before = OUTLINES.with(std::cell::Cell::get);
+            per_signal_copper(&doc, 1, &mut Vec::new());
+            OUTLINES.with(std::cell::Cell::get) - before
+        };
+        for n in [10, 40] {
+            // The gap cut out of the pour and the contact's own copper.
+            assert_eq!(built(n, r#"pour="hatch" orphans="yes""#), 2 * n);
+            // And the two outlines its legs lie between, and its copper to find what is
+            // joined.
+            assert_eq!(built(n, r#"pour="hatch""#), 5 * n);
+            assert_eq!(built(n, r#"orphans="yes""#), 4 * n);
+            assert_eq!(built(n, ""), 5 * n);
+            assert_eq!(built(n, r#"pour="hatch" thermals="no" orphans="yes""#), n);
+        }
     }
 
     #[test]
