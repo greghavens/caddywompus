@@ -17,6 +17,7 @@ use std::path::Path;
 
 use cw_units::{DistanceUnits, UnitSystem};
 
+use crate::attributes::AttributeTarget;
 use crate::components::ROOT;
 use crate::design::Design;
 use crate::error::{DesignError, DesignResult, api};
@@ -250,6 +251,20 @@ pub struct DxfSketchSettings {
     /// `isProjectedGeometryExported`.
     pub is_projected_geometry_exported: bool,
 }
+
+/// Which kinds of a sketch's geometry are shown; new sketches show them all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SketchDisplay {
+    /// The points the user placed.
+    pub points: bool,
+    /// Geometry projected from elsewhere.
+    pub projected: bool,
+    /// Construction geometry.
+    pub construction: bool,
+}
+
+/// The key a sketch keeps its hidden kinds of geometry under.
+const SKETCH_HIDDEN: &str = "sketch.hidden";
 
 /// An export options object (`ExportOptions` and its format-specific members).
 #[derive(Clone, Debug, PartialEq)]
@@ -1038,6 +1053,51 @@ impl Design {
         })
     }
 
+    /// What a sketch shows of itself.
+    ///
+    /// # Errors
+    /// Code 3 for a stale handle.
+    pub fn sketch_display(&self, sketch: EntryKey) -> DesignResult<SketchDisplay> {
+        let hidden = self
+            .entity_value(&AttributeTarget::Entry(sketch), SKETCH_HIDDEN)?
+            .unwrap_or_default();
+        let shows = |kind: &str| !hidden.split(' ').any(|h| h == kind);
+        Ok(SketchDisplay {
+            points: shows("points"),
+            projected: shows("projected"),
+            construction: shows("construction"),
+        })
+    }
+
+    /// Shows or hides kinds of a sketch's geometry, as one undo step.
+    ///
+    /// # Errors
+    /// Code 3 for a stale handle or an entry that is not a sketch.
+    pub fn set_sketch_display(
+        &mut self,
+        sketch: EntryKey,
+        display: SketchDisplay,
+    ) -> DesignResult<()> {
+        if self.entry_kind(sketch) != Some(EntryKind::Sketch) {
+            return Err(DesignError::bad_call("the entity is not a sketch"));
+        }
+        let hidden: Vec<&str> = [
+            (display.points, "points"),
+            (display.projected, "projected"),
+            (display.construction, "construction"),
+        ]
+        .into_iter()
+        .filter_map(|(shown, kind)| (!shown).then_some(kind))
+        .collect();
+        let hidden = hidden.join(" ");
+        self.set_entity_value(
+            "sketch display",
+            &AttributeTarget::Entry(sketch),
+            SKETCH_HIDDEN,
+            (!hidden.is_empty()).then_some(hidden.as_str()),
+        )
+    }
+
     /// `ExportManager.execute(options)` with the built-in translators: the `.f3d`
     /// archive and the native `.c3d` file.
     ///
@@ -1174,6 +1234,26 @@ impl Design {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sketch_keeps_what_it_shows() {
+        let mut d = Design::new_parametric();
+        let sketch = d.add_sketch(None).unwrap();
+        let all = d.sketch_display(sketch).unwrap();
+        assert!(all.points && all.projected && all.construction);
+        let some = SketchDisplay {
+            points: false,
+            construction: false,
+            ..all
+        };
+        d.set_sketch_display(sketch, some).unwrap();
+        let bytes = crate::document::export_f3d_bytes(&d).unwrap();
+        let copy = crate::document::import_f3d_bytes(&bytes).unwrap();
+        let again = copy.entries()[0];
+        assert_eq!(copy.sketch_display(again).unwrap(), some);
+        assert!(d.undo().unwrap());
+        assert_eq!(d.sketch_display(sketch).unwrap(), all);
+    }
 
     #[test]
     fn file_names_follow_the_acceptance_rules() {
