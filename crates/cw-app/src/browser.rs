@@ -82,6 +82,10 @@ pub enum NodeKind {
     Nest(String, String),
     /// A nest's result sheet, by its study's and nest's labels and its own.
     NestSheet(String, String, String),
+    /// The manufacturing model of a sheet that is gone, by its id.
+    SheetModel(String),
+    /// A body of a nest sheet's manufacturing model, by the model's id and its place there.
+    SheetModelBody(String, usize),
     /// The setups folder.
     Setups,
     /// A setup, folder or operation of the Manufacture workspace.
