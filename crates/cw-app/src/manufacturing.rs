@@ -244,8 +244,7 @@ fn container(cam: &CamDocument) -> Option<ObjectId> {
 }
 impl Dialog {
     fn start(doc: &mut OpenDocument, id: &str) -> Result<Self, String> {
-        let (cam, _) = doc.manufacturing().map_err(|e| e.message().to_string())?;
-        if let Some(action) = nesting::Action::start(id, cam) {
+        if let Some(action) = nesting::Action::start(id, doc) {
             return Ok(Self {
                 target: None,
                 request: Request::Nest(action?),
@@ -255,6 +254,7 @@ impl Dialog {
                 title: crate::shell::display_label(id),
             });
         }
+        let (cam, _) = doc.manufacturing().map_err(|e| e.message().to_string())?;
         let print = additive::Action::start(id);
         let mut request = match id {
             SETUP => Request::Setup {
@@ -673,7 +673,14 @@ impl Shell {
                         cancel = ui.button("Close").clicked();
                         return;
                     }
-                    apply = ui.button("OK").clicked();
+                    let invalid = match &input.request {
+                        Request::Nest(action) => action.invalid(),
+                        _ => None,
+                    };
+                    apply = ui
+                        .add_enabled(invalid.is_none(), egui::Button::new("OK"))
+                        .on_disabled_hover_text(invalid.unwrap_or_default())
+                        .clicked();
                     cancel = ui.button("Cancel").clicked();
                 });
             });
@@ -770,20 +777,39 @@ mod tests {
         let doc = docs.active_mut().unwrap();
         assert!(available(nesting::CREATE) && available(nesting::GENERATE));
         assert!(Dialog::start(doc, nesting::GENERATE).is_err());
-        let mut create = Dialog::start(doc, nesting::CREATE).unwrap();
-        create.request = Request::Nest(nesting::Action::Create { generate: false });
-        let status = create.run(doc).unwrap();
-        assert!(
-            status.ends_with("Nesting Study.1 · components: 1"),
-            "{status}"
-        );
+        let study_dialog = |doc: &mut OpenDocument, jobs: f64, calculate: bool| {
+            let mut create = Dialog::start(doc, nesting::CREATE).unwrap();
+            let Request::Nest(nesting::Action::Create(dialog)) = &mut create.request else {
+                panic!("not the study dialog");
+            };
+            dialog.study.props.insert("jobQuantity".into(), jobs);
+            dialog.calculate = calculate;
+            create
+        };
+        // the dialog opens on a job quantity of 0, which OK refuses
+        let create = study_dialog(doc, 0., false);
+        let Request::Nest(action) = &create.request else {
+            unreachable!()
+        };
+        assert!(action.invalid().is_some());
+        assert!(create.run(doc).is_err());
+        // closing the dialog leaves the document as it was
+        assert!(doc.manufacturing().unwrap().0.nesting.studies.is_empty());
+        let status = study_dialog(doc, 1., false).run(doc).unwrap();
+        assert!(status.ends_with("Nesting Study.1 · nests: 1"), "{status}");
         let cam = doc.manufacturing().unwrap().0;
         let study = &cam.nesting.studies[0];
         let source = &cam.nesting.sources[0];
         assert_eq!(study.components[0].url, source.url);
+        assert_eq!(source.label, "Source File.1");
         assert_eq!(source.material_id, "Steel - 10mm");
         assert_eq!(cam.nesting.materials[0].thickness, 10.0);
-        // the new material came with an active sheet, so the study can be nested at once
+        // the study's nest is there, not calculated, and the study manages its nests
+        assert_eq!(study.nests[0].label, "Nest.1");
+        assert!(study.nests[0].sheets.is_empty());
+        assert_eq!(study.props["isAutoManageNests"], 1.0);
+        assert_eq!(study.props["jobQuantity"], 1.0);
+        // the new material came with an active sheet, which the study uses
         let sheet = &cam.nesting.packagings[0];
         assert_eq!(
             (
@@ -794,15 +820,44 @@ mod tests {
             ("Packaging.1", "Steel - 10mm", true)
         );
         assert_eq!((sheet.length, sheet.width), (1000., 500.));
+        assert_eq!(study.packagings[0].name, "Packaging.1");
         let status = apply(doc, nesting::GENERATE);
         assert!(status.ends_with("Nesting Study.1 · sheets: 1"), "{status}");
         assert!(doc.is_modified());
+        // a nest is generated on its own: the study's other nests are left as they are
+        let cam = doc.manufacturing().unwrap().0;
+        let mut other = cam.nesting.studies[0].nests[0].clone();
+        other.label = "Nest.other".into();
+        other.sheets.clear();
+        cam.nesting.studies[0].nests.push(other);
+        let mut generate = Dialog::start(doc, nesting::GENERATE).unwrap();
+        generate.request = Request::Nest(nesting::Action::Generate {
+            targets: vec![nesting::Target::Nest(0, 0)],
+        });
+        let status = generate.run(doc).unwrap();
+        assert!(status.ends_with("Nest.1 · sheets: 1"), "{status}");
+        let cam = doc.manufacturing().unwrap().0;
+        assert!(cam.nesting.studies[0].nests[1].sheets.is_empty());
+        cam.nesting.studies[0].nests.pop();
+        generate.request = Request::Nest(nesting::Action::Generate { targets: vec![] });
+        assert!(generate.run(doc).is_err());
+        // a nest of a study that is generated whole is not generated again
+        generate.request = Request::Nest(nesting::Action::Generate {
+            targets: vec![nesting::Target::Study(0), nesting::Target::Nest(0, 0)],
+        });
+        let status = generate.run(doc).unwrap();
+        assert!(
+            status.ends_with("Nesting Study.1 · sheets: 1") && !status.contains("Nest.1"),
+            "{status}"
+        );
         let cam = doc.manufacturing().unwrap().0;
         let reopened = CamDocument::from_native(&cam.to_native().unwrap()).unwrap();
         assert_eq!(reopened.nesting.studies, cam.nesting.studies);
         // a second study, generated on OK
-        let status = apply(doc, nesting::CREATE);
+        let status = study_dialog(doc, 2., true).run(doc).unwrap();
         assert!(status.ends_with("Nesting Study.2 · sheets: 1"), "{status}");
+        let cam = doc.manufacturing().unwrap().0;
+        assert_eq!(cam.nesting.studies[1].nests[0].label, "Nest.2");
     }
 
     #[test]
