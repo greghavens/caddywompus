@@ -1190,6 +1190,30 @@ mod tests {
     }
 
     #[test]
+    fn a_line_held_by_a_joint_stays_and_the_free_one_turns() {
+        for free_first in [true, false] {
+            let mut s = sketch();
+            let l = line(&mut s, p(-3., -1.), p(0., 0.));
+            let points =
+                [p(0., 0.), p(1., 2.), p(3., 1.)].map(crate::creators::SplinePointArg::Raw);
+            let sp = s.add_fitted_spline(&points).unwrap();
+            s.add_smooth(Some(l), Some(sp)).unwrap();
+            s.set_is_fixed(sp, true).unwrap();
+            let held = s.positions();
+            let free = line(&mut s, p(5., 5.), p(9., 5.));
+            let (a, b) = if free_first { (free, l) } else { (l, free) };
+            s.add_parallel(Some(a), Some(b)).unwrap();
+            assert_eq!(s.positions()[..held.len()], held);
+            let (CurveGeometry::Line(g), CurveGeometry::Line(h)) = (curve(&s, l), curve(&s, free))
+            else {
+                panic!("lines")
+            };
+            assert!(sine(g.direction().normalized(), h.direction().normalized()) < 1e-9);
+            assert!(s.contacts().len() == 1 && s.constraints().len() == 2);
+        }
+    }
+
+    #[test]
     fn the_free_curve_moves_whichever_is_picked_first() {
         for line_first in [true, false] {
             let mut s = sketch();
