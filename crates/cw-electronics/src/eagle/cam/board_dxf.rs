@@ -1,3 +1,4 @@
+use super::thermal::{self, Relief, Shape};
 use crate::clipper::{ClipType, Clipper, IntPoint, Path, Paths, PolyFillType, PolyType};
 use crate::eagle::number::mm_text_to_units as u;
 use crate::eagle::xml::{Element as E, XmlDocument};
@@ -5,8 +6,6 @@ use crate::outline::{self, ContactLayer, PadGeometry, PadShapeRules, Piece, Tran
 
 /// A pour as collected: signal, layer, rank, filled outline, width.
 pub(crate) type PourEntry = (String, i32, i32, Paths, i32);
-/// A spoke ray: its two end points and its direction.
-type Ray = ([(i64, i64); 2], (i64, i64));
 
 /// Tolerance flags for pour obstacle outlines: the coarse arc tolerance.
 const OBSTACLE_FLAGS: u32 = 4;
@@ -16,8 +15,8 @@ const OBSTACLE_FLAGS: u32 = 4;
 pub(crate) struct Contacts {
     /// Centre and the half sizes along x and y as placed.
     pub centres: Vec<((i32, i32), i32, i32)>,
-    /// Spoke rotation (4096ths of a turn) and the half sizes along it.
-    pub angles: Vec<(u16, i32, i32)>,
+    /// Rotation in 4096ths of a turn, and the lesser size.
+    pub angles: Vec<(u16, i32)>,
     /// The contact's own outline pieces.
     pub outlines: Vec<Paths>,
 }
@@ -104,17 +103,11 @@ pub(crate) fn path_of(c: &outline::Contour) -> Path {
     p
 }
 
-/// Signal-less copper drawn in the board's plain section and in packages on `layer`, grown by `off`.
-pub fn plain_copper(
-    doc: &XmlDocument,
-    layer: i32,
-    clip: &mut Clipper,
-    off: i32,
-    flags: u32,
-) -> usize {
+/// The signal-less copper drawn in the board's plain section and in packages on `layer`,
+/// grown by `off`, put in `out`.
+pub fn plain_copper(doc: &XmlDocument, layer: i32, out: &mut Paths, off: i32, flags: u32) {
     let board = doc.root.child("drawing").unwrap().child("board").unwrap();
-    let mut n = 0;
-    let mut add = |clip: &mut Clipper, pieces: Vec<Piece>, keep: bool| {
+    let add = |out: &mut Paths, pieces: Vec<Piece>, keep: bool| {
         if keep {
             let mut k = Clipper::new(0);
             for piece in pieces {
@@ -136,16 +129,13 @@ pub fn plain_copper(
                 .unwrap()
                 .unwrap_or_default()
             {
-                clip.add_path(&q, PolyType::Subject, true).unwrap();
-                n += 1;
+                out.push(q);
             }
             return;
         }
         for piece in pieces {
             if let Piece::Contour(c) = piece {
-                clip.add_path(&path_of(&c), PolyType::Subject, true)
-                    .unwrap();
-                n += 1;
+                out.push(path_of(&c));
             }
         }
     };
@@ -161,7 +151,7 @@ pub fn plain_copper(
                 r.attr("y2").and_then(u).unwrap_or(0),
             );
             add(
-                clip,
+                out,
                 outline::rectangle_outline(a, b, rot_flags(r.attr("rot")), off, flags),
                 false,
             );
@@ -251,11 +241,11 @@ pub fn plain_copper(
                     .unwrap()
                     .unwrap_or_default()
                 {
-                    clip.add_path(&q, PolyType::Subject, true).unwrap();
+                    out.push(q);
                 }
                 continue;
             }
-            add(clip, outline::circle_outline(at, rr, cw, off, flags), true);
+            add(out, outline::circle_outline(at, rr, cw, off, flags), true);
         }
         for w in plain.children_named("wire").filter(|e| on(e)) {
             let curve = w
@@ -281,7 +271,7 @@ pub fn plain_copper(
             };
             let caps = crate::outline::wire_caps(1, 1, 16, None, curve);
             add(
-                clip,
+                out,
                 outline::wire_outline(
                     &shape,
                     off,
@@ -324,7 +314,7 @@ pub fn plain_copper(
                 let caps = crate::outline::wire_caps(1, 1, 16, None, w.curve);
                 let tfl = flags;
                 add(
-                    clip,
+                    out,
                     outline::wire_outline(
                         &shape,
                         off,
@@ -371,11 +361,11 @@ pub fn plain_copper(
 
             if off != 0 && cw != 0 {
                 for q in circle_arc_obstacle(at, rr, cw, off, flags) {
-                    clip.add_path(&q, PolyType::Subject, true).unwrap();
+                    out.push(q);
                 }
             } else if off != 0 {
                 add(
-                    clip,
+                    out,
                     vec![Piece::Contour(outline::circle(
                         at.0,
                         at.1,
@@ -387,7 +377,7 @@ pub fn plain_copper(
                     false,
                 );
             } else {
-                add(clip, outline::circle_outline(at, rr, cw, off, flags), true);
+                add(out, outline::circle_outline(at, rr, cw, off, flags), true);
             }
         }
         for r in pkg.children_named("rectangle").filter(|e| pon(e)) {
@@ -399,7 +389,7 @@ pub fn plain_copper(
                 r.attr("x2").and_then(u).unwrap_or(0),
                 r.attr("y2").and_then(u).unwrap_or(0),
             ));
-            add(clip, outline::rectangle_outline(a, b, 0, off, flags), false);
+            add(out, outline::rectangle_outline(a, b, 0, off, flags), false);
         }
         let keep = doc
             .root
@@ -463,7 +453,7 @@ pub fn plain_copper(
                 };
                 let caps = crate::outline::wire_caps(1, 1, 16, None, w.curve);
                 add(
-                    clip,
+                    out,
                     outline::wire_outline(
                         &shape,
                         off,
@@ -502,7 +492,7 @@ pub fn plain_copper(
             };
             let caps = crate::outline::wire_caps(1, 1, 16, None, curve);
             add(
-                clip,
+                out,
                 outline::wire_outline(
                     &shape,
                     off,
@@ -517,7 +507,6 @@ pub fn plain_copper(
             );
         }
     }
-    n
 }
 
 pub fn text_wires(
@@ -591,19 +580,32 @@ pub fn contact_signals(doc: &XmlDocument) -> std::collections::HashMap<(String, 
     m
 }
 
+/// The outlines of the contacts on `layer` whose signal is `name`, grown by `off`.
+fn grown_contacts(
+    doc: &XmlDocument,
+    layer: i32,
+    name: Option<&str>,
+    off: i32,
+    flags: u32,
+) -> Paths {
+    let mut c = Contacts::default();
+    contacts_off(doc, layer, &mut Clipper::new(0), name, off, flags, &mut c);
+    c.outlines.concat()
+}
+
 /// Adds the contacts on `layer` whose signal is `want` (None: no signal).
 pub fn contacts(doc: &XmlDocument, layer: i32, clip: &mut Clipper, want: Option<&str>) -> usize {
     contacts_off(doc, layer, clip, want, 0, 0, &mut Contacts::default())
 }
 
-/// As [`contacts`], each outline grown by `off` (SMDs by `off_smd`); pushes each contact's centre and its half size.
+/// As [`contacts`], each outline grown by `off` with `tolerance`; pushes each contact's centre and its half size.
 pub fn contacts_off(
     doc: &XmlDocument,
     layer: i32,
     clip: &mut Clipper,
     want: Option<&str>,
     off: i32,
-    off_smd: i32,
+    tolerance: u32,
     info: &mut Contacts,
 ) -> usize {
     let sigmap = contact_signals(doc);
@@ -681,13 +683,13 @@ pub fn contacts_off(
                 if quarter { dy / 2 } else { dx / 2 },
                 if quarter { dx / 2 } else { dy / 2 },
             ));
-            info.angles.push((g.flags & 0xfff, dx / 2, dy / 2));
+            info.angles.push((g.flags & 0xfff, dx.min(dy)));
             info.outlines.push(Vec::new());
             for piece in outline::smd_outline(
                 &g,
                 ContactLayer::Copper,
-                off_smd,
-                if off_smd != 0 { OBSTACLE_FLAGS } else { 0 },
+                off,
+                if off != 0 { tolerance } else { 0 },
             ) {
                 if let Piece::Contour(c) = piece {
                     info.outlines.last_mut().unwrap().push(path_of(&c));
@@ -742,11 +744,7 @@ pub fn contacts_off(
             } else {
                 info.centres.push((g.at, d / 2, d / 2));
             }
-            if shape == 3 || shape == 5 {
-                info.angles.push((flags & 0xfff, lx, sy));
-            } else {
-                info.angles.push((0, d / 2, d / 2));
-            }
+            info.angles.push((flags & 0xfff, d));
             info.outlines.push(Vec::new());
             for piece in outline::pad_outline(
                 &g,
@@ -755,7 +753,7 @@ pub fn contacts_off(
                 d,
                 shape,
                 off,
-                if off != 0 { OBSTACLE_FLAGS } else { 0 },
+                if off != 0 { tolerance } else { 0 },
             ) {
                 if let Piece::Contour(c) = piece {
                     info.outlines.last_mut().unwrap().push(path_of(&c));
@@ -767,18 +765,6 @@ pub fn contacts_off(
         }
     }
     added
-}
-
-/// A pour outline grown by half the pour width, the outer edge of its copper.
-pub(crate) fn grown_outline(ring: &Path, width: i32) -> Paths {
-    let mut co = crate::clipper::ClipperOffset::new(2.0, 0.25);
-    co.arc_tolerance = 0.02 * f64::from(width) / 2.0;
-    co.add_path(
-        ring,
-        crate::clipper::JoinType::Round,
-        crate::clipper::EndType::ClosedPolygon,
-    );
-    co.execute(f64::from(width) / 2.0).unwrap()
 }
 
 /// The holes of `area` to keep: each hole belongs to the smallest island of `area` that
@@ -807,192 +793,200 @@ pub(crate) fn kept_holes(area: &Paths, islands: &Paths) -> Paths {
     out
 }
 
-/// The kept thermal spoke pen lines of signal `name`'s contacts on `layer`.
-///
-/// Every such contact has spokes, inside the pour or not. A spoke is kept when, cut by
-/// the outline and the obstacles, it reaches strictly past the contact's half size plus
-/// the thermal gap plus half the pour width. The copper drawn (`drawn`) then runs from
-/// the contact's centre to a quarter of the pour width past the gap; the orphan test
-/// takes the spokes whole.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn spokes(
+/// The thermal reliefs signal `name`'s contacts on `layer` get in a pour of the given
+/// `width`: the legs begin past the gap `gap` by `start` of a leg's width and must reach
+/// past it by half a leg's width.
+fn reliefs(
     doc: &XmlDocument,
     layer: i32,
     name: Option<&str>,
-    ti: i32,
+    gap: i32,
     width: i32,
-    ring: &Path,
-    obstacles: &Paths,
-    drawn: bool,
-) -> Paths {
-    let mut out = Paths::new();
-    let mut bare = Contacts::default();
-    contacts_off(doc, layer, &mut Clipper::new(0), name, 0, 0, &mut bare);
-    let mut gap = Contacts::default();
-    contacts_off(doc, layer, &mut Clipper::new(0), name, ti, ti, &mut gap);
-    let (c2, angs, gapped) = (bare.centres, bare.angles, gap.outlines);
-    let grown = grown_outline(ring, width);
-    for (ci, ((x, y), hx, hy)) in c2.into_iter().enumerate() {
-        let (lx, ly) = { (i64::from(hx + ti + width), i64::from(hy + ti + width)) };
-        let (x, y) = (i64::from(x), i64::from(y));
-        let (a12, ux, uy) = angs[ci];
-        let general = a12 % 1024 != 0;
-        let rays: Vec<Ray> = if general {
-            let th = f64::from(a12) / 4096.0 * std::f64::consts::TAU;
-            let (c, s) = (th.cos(), th.sin());
-            let (lu, lv) = { (f64::from(ux + ti + width), f64::from(uy + ti + width)) };
-            let mut v = Vec::new();
-            for (dxl, dyl, l, h) in [
-                (1.0, 0.0, lu, f64::from(ux)),
-                (-1.0, 0.0, lu, f64::from(ux)),
-                (0.0, 1.0, lv, f64::from(uy)),
-                (0.0, -1.0, lv, f64::from(uy)),
-            ] {
-                let (ex, ey) = (dxl * c - dyl * s, dxl * s + dyl * c);
-                let rr = |v: f64| v.round() as i64;
-                v.push((
-                    [(x, y), (x + rr(ex * l), y + rr(ey * l))],
-                    (x + rr(ex * h), y + rr(ey * h)),
-                ));
-            }
-            v
-        } else {
-            vec![
-                ([(x, y), (x + lx, y)], (x + lx - i64::from(ti + width), y)),
-                ([(x, y), (x - lx, y)], (x - lx + i64::from(ti + width), y)),
-                ([(x, y), (x, y + ly)], (x, y + ly - i64::from(ti + width))),
-                ([(x, y), (x, y - ly)], (x, y - ly + i64::from(ti + width))),
-            ]
-        };
-        for (ri, (seg, start)) in rays.into_iter().enumerate() {
-            {
-                let mut k = Clipper::new(0);
-                let piece: Path = {
-                    let (ddx, ddy) = ((seg[1].0 - seg[0].0) as f64, (seg[1].1 - seg[0].1) as f64);
-                    let dl = ddx.hypot(ddy);
-                    let o = f64::from(ti);
-                    let s2 = (
-                        start.0 + (ddx / dl * o).round() as i64,
-                        start.1 + (ddy / dl * o).round() as i64,
-                    );
-                    vec![IntPoint::new(s2.0, s2.1), IntPoint::new(seg[1].0, seg[1].1)]
-                };
-                k.add_path(&piece, PolyType::Subject, false).unwrap();
-                for (j, q) in gapped.iter().enumerate() {
-                    if j != ci {
-                        k.add_paths(q, PolyType::Clip, true).unwrap();
-                    }
-                }
-                let hit = {
-                    !k.execute_tree(
-                        ClipType::Intersection,
-                        PolyFillType::NonZero,
-                        PolyFillType::NonZero,
-                    )
-                    .map(|t| t.open_paths())
-                    .unwrap_or_default()
-                    .is_empty()
-                };
-                if hit {
-                    continue;
-                }
-            }
+    start: impl Fn(i32) -> i32,
+) -> Vec<Relief> {
+    let grown = |by: i32| {
+        let mut c = Contacts::default();
+        contacts_off(
+            doc,
+            layer,
+            &mut Clipper::new(0),
+            name,
+            by,
+            OBSTACLE_FLAGS,
+            &mut c,
+        );
+        c
+    };
+    let bare = grown(0);
+    let mut out: Vec<Option<Relief>> = bare.centres.iter().map(|_| None).collect();
+    let legs: Vec<i32> = bare.angles.iter().map(|a| a.1.min(width)).collect();
+    for leg in legs
+        .iter()
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        if leg <= 0 {
+            continue;
+        }
+        let (mut from, mut to) = (grown(gap + start(leg)), grown(gap + leg / 2));
+        for k in (0..legs.len()).filter(|&k| legs[k] == leg) {
+            let (x, y) = bare.centres[k].0;
+            out[k] = Some(Relief {
+                at: IntPoint::new(x.into(), y.into()),
+                rotation: bare.angles[k].0,
+                width: leg,
+                bare: bare.outlines[k].clone(),
+                from: std::mem::take(&mut from.outlines[k]),
+                to: std::mem::take(&mut to.outlines[k]),
+            });
+        }
+    }
+    out.into_iter().flatten().collect()
+}
 
-            // The spoke within the pour's outline, less the other signals' obstacles.
-            let line: Path = seg.iter().map(|&(a, b)| IntPoint::new(a, b)).collect();
-            let mut k = Clipper::new(0);
-            k.add_path(&line, PolyType::Subject, false).unwrap();
-            k.add_paths(&grown, PolyType::Clip, true).unwrap();
-            let inside = k
-                .execute_tree(
-                    ClipType::Intersection,
-                    PolyFillType::NonZero,
-                    PolyFillType::NonZero,
-                )
-                .map(|t| t.open_paths())
-                .unwrap_or_default();
-            // A spoke lying along the grown outline does not count as inside it.
-            let inside: Paths = inside
-                .into_iter()
-                .filter(|q| {
-                    q.len() != 2
-                        || crate::clipper::point_in_polygon(
-                            IntPoint::new((q[0].x + q[1].x) / 2, (q[0].y + q[1].y) / 2),
-                            &grown[0],
-                        ) != -1
-                })
-                .collect();
-            let pieces: Paths = {
-                let mut k = Clipper::new(0);
-                k.add_paths(&inside, PolyType::Subject, false).unwrap();
-                k.add_paths(obstacles, PolyType::Clip, true).unwrap();
-
-                k.execute_tree(
-                    ClipType::Difference,
-                    PolyFillType::NonZero,
-                    PolyFillType::NonZero,
-                )
-                .map(|t| t.open_paths())
-                .unwrap_or_default()
+/// Adds the copper on `layer` that a pour of signal `me` keeps clear of: the other
+/// signals' wires, vias and contacts and the contacts of no signal, each grown by its
+/// clearance (never less than `isolate`) and `extra`.
+fn foreign_copper(
+    doc: &XmlDocument,
+    layer: i32,
+    me: Option<&str>,
+    isolate: i32,
+    extra: i32,
+    flags: u32,
+    out: &mut Paths,
+) {
+    let board = doc.root.child("drawing").unwrap().child("board").unwrap();
+    let p = params(board);
+    let ww = len(&p, "mdWireWire", 0.0);
+    let wv = len(&p, "mdWireVia", 0.0);
+    let wp = len(&p, "mdWirePad", 0.0);
+    let Some(sigs) = board.child("signals") else {
+        return;
+    };
+    for other in sigs
+        .children_named("signal")
+        .filter(|t| t.attr("name") != me)
+    {
+        for w in other
+            .children_named("wire")
+            .filter(|w| w.attr("layer").and_then(|v| v.parse::<i32>().ok()) == Some(layer))
+        {
+            let curve = w
+                .attr("curve")
+                .and_then(|v| v.parse::<f64>().ok())
+                .unwrap_or(0.0);
+            let shape = crate::outline::WireShape {
+                start: (
+                    w.attr("x1").and_then(u).unwrap_or(0),
+                    w.attr("y1").and_then(u).unwrap_or(0),
+                ),
+                end: (
+                    w.attr("x2").and_then(u).unwrap_or(0),
+                    w.attr("y2").and_then(u).unwrap_or(0),
+                ),
+                width: w.attr("width").and_then(u).unwrap_or(0),
+                curve: (curve * 1e6).round() as i32,
+                styles: crate::outline::CapStyles {
+                    end_cap: 1,
+                    join: 1,
+                    setting: 16,
+                },
             };
-            for pc in pieces {
-                {
-                    let horiz = seg[0].1 == seg[1].1;
-                    let along_x = if general { ri < 2 } else { horiz };
-                    let reach = if general {
-                        pc.iter()
-                            .map(|q| (((q.x - x) as f64).hypot((q.y - y) as f64)).round() as i64)
-                            .max()
-                            .unwrap_or(0)
-                    } else {
-                        pc.iter()
-                            .map(|q| {
-                                if horiz {
-                                    (q.x - x).abs()
-                                } else {
-                                    (q.y - y).abs()
-                                }
-                            })
-                            .max()
-                            .unwrap_or(0)
-                    };
-                    let need = if general {
-                        i64::from(if along_x { ux } else { uy } + ti + width / 2)
-                    } else {
-                        i64::from(if horiz { hx } else { hy } + ti + width / 2)
-                    };
-                    if reach <= need {
-                        continue;
-                    }
-                }
-                // The drawn spoke reaches a quarter of the pour width past the gap.
-                let lim = if general {
-                    f64::from(if ri < 2 { ux } else { uy } + ti + width / 4)
+            let caps = crate::outline::wire_caps(1, 1, 16, None, curve);
+            for piece in outline::wire_outline(
+                &shape,
+                isolate.max(ww) + extra,
+                (if curve != 0.0 {
+                    outline::ARC_BY_COUNT
                 } else {
-                    f64::from(if seg[0].1 == seg[1].1 { hx } else { hy } + ti + width / 4)
-                };
-                let (ddx, ddy) = ((seg[1].0 - seg[0].0) as f64, (seg[1].1 - seg[0].1) as f64);
-                let dl = ddx.hypot(ddy);
-                let along = |q: &IntPoint| ((q.x - x) as f64 * ddx + (q.y - y) as f64 * ddy) / dl;
-                let end = IntPoint::new(
-                    x + (ddx / dl * lim).round() as i64,
-                    y + (ddy / dl * lim).round() as i64,
-                );
-                let mut pc = pc;
-                if drawn && pc.len() == 2 {
-                    let far = usize::from(along(&pc[1]) > along(&pc[0]));
-                    if along(&pc[far]) > lim {
-                        pc[far] = end;
-                    }
-                    if along(&pc[1 - far]) >= lim {
-                        continue;
-                    }
-                    // The drawn spoke starts at the contact's centre, so it reaches the
-                    // contact even where the contact lies outside the pour.
-                    pc[1 - far] = IntPoint::new(x, y);
+                    0
+                }) | flags,
+                caps,
+            ) {
+                if let Piece::Contour(cc) = piece {
+                    out.push(path_of(&cc));
                 }
-                out.push(pc);
             }
+        }
+        for v in other.children_named("via") {
+            let Some(d) = via_diameter(&p, v, layer) else {
+                continue;
+            };
+            let drill = v.attr("drill").and_then(u).unwrap_or(0);
+            let at = (
+                v.attr("x").and_then(u).unwrap_or(0),
+                v.attr("y").and_then(u).unwrap_or(0),
+            );
+            let vshape = {
+                match v.attr("shape").unwrap_or("round") {
+                    "square" => 0,
+                    "octagon" => 2,
+                    _ => 1,
+                }
+            };
+            for piece in outline::via_outline(
+                at,
+                drill,
+                ContactLayer::Copper,
+                d,
+                vshape,
+                isolate.max(wv) + extra,
+                flags,
+            ) {
+                if let Piece::Contour(cc) = piece {
+                    out.push(path_of(&cc));
+                }
+            }
+        }
+    }
+    let others = sigs
+        .children_named("signal")
+        .map(|t| t.attr("name"))
+        .filter(|&name| name != me);
+    for name in others.chain([None]) {
+        out.extend(grown_contacts(
+            doc,
+            layer,
+            name,
+            isolate.max(wp) + extra,
+            flags,
+        ));
+    }
+}
+
+/// Closed contours grown by `by` with round corners, as a pour's pen grows them.
+fn grown_round(area: &Paths, by: i32) -> Paths {
+    if by == 0 {
+        return area.clone();
+    }
+    let mut co = crate::clipper::ClipperOffset::new(2.0, 0.25);
+    co.arc_tolerance = 0.02 * f64::from(by);
+    co.add_paths(
+        area,
+        crate::clipper::JoinType::Round,
+        crate::clipper::EndType::ClosedPolygon,
+    );
+    co.execute(f64::from(by)).unwrap()
+}
+
+/// What the thermal legs of a pour of signal `me` must not touch: foreign copper with
+/// its clearance and a little more, and the copper of the other signals' `pours`.
+fn leg_obstacles(
+    doc: &XmlDocument,
+    layer: i32,
+    me: Option<&str>,
+    isolate: i32,
+    pours: &[PourEntry],
+) -> Paths {
+    let board = doc.root.child("drawing").unwrap().child("board").unwrap();
+    let ww = len(&params(board), "mdWireWire", 0.0);
+    let mut out = Paths::new();
+    foreign_copper(doc, layer, me, isolate, 5, 0, &mut out);
+    plain_copper(doc, layer, &mut out, isolate.max(ww) + 5, 0);
+    for (name, on, _, area, width) in pours {
+        if Some(name.as_str()) != me && *on == layer {
+            out.extend(grown_round(area, width / 2));
         }
     }
     out
@@ -1097,28 +1091,6 @@ pub(crate) fn signal_copper(
                 }
             }
         }
-        for v in sig.children_named("via") {
-            let Some(d) = via_diameter(&p, v, layer) else {
-                continue;
-            };
-            let drill = v.attr("drill").and_then(u).unwrap_or(0);
-            let shape = match v.attr("shape").unwrap_or("round") {
-                "square" => 0,
-                "octagon" => 2,
-                _ => 1,
-            };
-            let at = (
-                v.attr("x").and_then(u).unwrap_or(0),
-                v.attr("y").and_then(u).unwrap_or(0),
-            );
-            for piece in outline::via_outline(at, drill, ContactLayer::Copper, d, shape, 0, 0) {
-                if let Piece::Contour(c) = piece {
-                    clip.add_path(&path_of(&c), PolyType::Subject, true)
-                        .unwrap();
-                    n += 1;
-                }
-            }
-        }
         for (pi, poly) in sig
             .children_named("polygon")
             .enumerate()
@@ -1172,112 +1144,11 @@ pub(crate) fn signal_copper(
             }
             let iso = poly.attr("isolate").and_then(u).unwrap_or(0);
             let ww = len(&p, "mdWireWire", 0.0);
-            let wv = len(&p, "mdWireVia", 0.0);
-            let mut obs = Clipper::new(0);
+            // Half the pour's pen, rounded up for a hatched pour.
+            let w2 = if hatch { (width + 1) / 2 } else { width / 2 };
+            let mut obs = Paths::new();
             let me = sig.attr("name");
-            for other in sigs
-                .children_named("signal")
-                .filter(|t| t.attr("name") != me)
-            {
-                for w in other
-                    .children_named("wire")
-                    .filter(|w| w.attr("layer").and_then(|v| v.parse::<i32>().ok()) == Some(layer))
-                {
-                    let curve = w
-                        .attr("curve")
-                        .and_then(|v| v.parse::<f64>().ok())
-                        .unwrap_or(0.0);
-                    let shape = crate::outline::WireShape {
-                        start: (
-                            w.attr("x1").and_then(u).unwrap_or(0),
-                            w.attr("y1").and_then(u).unwrap_or(0),
-                        ),
-                        end: (
-                            w.attr("x2").and_then(u).unwrap_or(0),
-                            w.attr("y2").and_then(u).unwrap_or(0),
-                        ),
-                        width: w.attr("width").and_then(u).unwrap_or(0),
-                        curve: (curve * 1e6).round() as i32,
-                        styles: crate::outline::CapStyles {
-                            end_cap: 1,
-                            join: 1,
-                            setting: 16,
-                        },
-                    };
-                    let caps = crate::outline::wire_caps(1, 1, 16, None, curve);
-                    for piece in outline::wire_outline(
-                        &shape,
-                        iso.max(ww) + width / 2,
-                        (if curve != 0.0 {
-                            outline::ARC_BY_COUNT
-                        } else {
-                            0
-                        }) | OBSTACLE_FLAGS,
-                        caps,
-                    ) {
-                        if let Piece::Contour(cc) = piece {
-                            obs.add_path(&path_of(&cc), PolyType::Subject, true)
-                                .unwrap();
-                        }
-                    }
-                }
-                for v in other.children_named("via") {
-                    let Some(d) = via_diameter(&p, v, layer) else {
-                        continue;
-                    };
-                    let drill = v.attr("drill").and_then(u).unwrap_or(0);
-                    let at = (
-                        v.attr("x").and_then(u).unwrap_or(0),
-                        v.attr("y").and_then(u).unwrap_or(0),
-                    );
-                    let vshape = {
-                        match v.attr("shape").unwrap_or("round") {
-                            "square" => 0,
-                            "octagon" => 2,
-                            _ => 1,
-                        }
-                    };
-                    for piece in outline::via_outline(
-                        at,
-                        drill,
-                        ContactLayer::Copper,
-                        d,
-                        vshape,
-                        iso.max(wv) + width / 2,
-                        OBSTACLE_FLAGS,
-                    ) {
-                        if let Piece::Contour(cc) = piece {
-                            obs.add_path(&path_of(&cc), PolyType::Subject, true)
-                                .unwrap();
-                        }
-                    }
-                }
-            }
-            let w2 = width / 2;
-            let wp = len(&p, "mdWirePad", 0.0);
-            for other in sigs
-                .children_named("signal")
-                .filter(|t| t.attr("name") != me)
-            {
-                contacts_off(
-                    doc,
-                    layer,
-                    &mut obs,
-                    other.attr("name"),
-                    iso.max(wp) + w2,
-                    iso.max(wp) + w2,
-                    &mut Contacts::default(),
-                );
-            }
-            contacts_off(
-                doc,
-                layer,
-                &mut obs,
-                None,
-                iso.max(wp) + w2,
-                iso.max(wp) + w2,
-                &mut Contacts::default(),
-            );
+            foreign_copper(doc, layer, me, iso, w2, OBSTACLE_FLAGS, &mut obs);
             let cd = len(&p, "mdCopperDimension", 1.016);
             if let Some(plain) = board.child("plain") {
                 for w in plain
@@ -1317,8 +1188,7 @@ pub(crate) fn signal_copper(
                         caps,
                     ) {
                         if let Piece::Contour(cc) = piece {
-                            obs.add_path(&path_of(&cc), PolyType::Subject, true)
-                                .unwrap();
+                            obs.push(path_of(&cc));
                         }
                     }
                 }
@@ -1370,32 +1240,14 @@ pub(crate) fn signal_copper(
             for (at, d) in hs {
                 for piece in outline::hole_outline(at, d, cd + w2, OBSTACLE_FLAGS) {
                     if let Piece::Contour(cc) = piece {
-                        obs.add_path(&path_of(&cc), PolyType::Subject, true)
-                            .unwrap();
+                        obs.push(path_of(&cc));
                     }
                 }
             }
             let ti = len(&p, "slThermalIsolate", 0.254);
-            // The other signals' obstacles, before this signal's thermal gaps.
-            let others = obs
-                .clone()
-                .execute(
-                    ClipType::Union,
-                    PolyFillType::NonZero,
-                    PolyFillType::NonZero,
-                )
-                .unwrap()
-                .unwrap_or_default();
-            if poly.attr("thermals") != Some("no") {
-                contacts_off(
-                    doc,
-                    layer,
-                    &mut obs,
-                    me,
-                    ti + w2,
-                    ti + w2,
-                    &mut Contacts::default(),
-                );
+            let thermals = poly.attr("thermals") != Some("no");
+            if thermals {
+                obs.extend(grown_contacts(doc, layer, me, ti + w2, OBSTACLE_FLAGS));
             }
             let rank: i32 = poly.attr("rank").and_then(|v| v.parse().ok()).unwrap_or(1);
             let cl = 320.0;
@@ -1420,22 +1272,15 @@ pub(crate) fn signal_copper(
                         crate::clipper::JoinType::Round,
                         crate::clipper::EndType::ClosedPolygon,
                     );
-                    for q in g.execute(f64::from(iso.max(ww) + w2)).unwrap() {
-                        obs.add_path(&q, PolyType::Subject, true).unwrap();
-                    }
+                    obs.extend(g.execute(f64::from(iso.max(ww) + w2)).unwrap());
                 }
             }
-            let ob = obs
-                .execute(
-                    ClipType::Union,
-                    PolyFillType::NonZero,
-                    PolyFillType::NonZero,
-                )
-                .unwrap()
-                .unwrap_or_default();
+            // Every obstacle is cut out on its own: two that only touch leave a line of
+            // copper no wider than the pen between them.
             let mut cut = Clipper::new(0);
+            cut.set_strictly_simple(true);
             cut.add_paths(&area, PolyType::Subject, true).unwrap();
-            cut.add_paths(&ob, PolyType::Clip, true).unwrap();
+            cut.add_paths(&obs, PolyType::Clip, true).unwrap();
             area = cut
                 .execute(
                     ClipType::Difference,
@@ -1444,10 +1289,40 @@ pub(crate) fn signal_copper(
                 )
                 .unwrap()
                 .unwrap_or_default();
+            // The copper: the area grown by half the pen, or for a hatched pour the area
+            // its pen may cover grown by one unit, without strokes and legs.
+            let by = if hatch { 1 } else { width / 2 };
+            let mut grown = grown_round(&area, by);
+            let mut shapes: Vec<Shape>;
+            // Own copper on this layer: everything but the polygon itself.
+            let mut own = Paths::new();
+            if hatch {
+                grown = crate::clipper::simplify_polygons(&grown, PolyFillType::NonZero).unwrap();
+                shapes = thermal::shapes(&grown, ClipType::Difference);
+                if thermals {
+                    for r in reliefs(doc, layer, me, ti + w2, width, |_| 0) {
+                        own.extend(r.lines(r.reach(&grown)));
+                    }
+                }
+            } else {
+                shapes = thermal::shapes(&grown, ClipType::Union);
+                let all = if thermals {
+                    reliefs(doc, layer, me, ti, width, |leg| leg / 4)
+                } else {
+                    Vec::new()
+                };
+                if !all.is_empty() {
+                    let grown = thermal::contours(&shapes);
+                    let foreign = leg_obstacles(doc, layer, me, iso, pours);
+                    let meets = |leg: &Path| thermal::overlap(&vec![leg.clone()], &foreign);
+                    let legs = all
+                        .iter()
+                        .filter_map(|r| r.legs(r.reach(&grown), meets))
+                        .collect();
+                    shapes = thermal::join(&grown, &legs);
+                }
+            }
             if poly.attr("orphans") != Some("yes") {
-                // Own copper on this layer: everything but the polygon itself.
-                let mut own = Clipper::new(0);
-                let mut any = false;
                 for w in sig
                     .children_named("wire")
                     .filter(|w| w.attr("layer").and_then(|v| v.parse::<i32>().ok()) == Some(layer))
@@ -1471,8 +1346,7 @@ pub(crate) fn signal_copper(
                         crate::outline::wire_caps(1, 1, 16, None, 0.0),
                     ) {
                         if let Piece::Contour(cc) = piece {
-                            own.add_path(&path_of(&cc), PolyType::Clip, true).unwrap();
-                            any = true;
+                            own.push(path_of(&cc));
                         }
                     }
                 }
@@ -1487,8 +1361,7 @@ pub(crate) fn signal_copper(
                     );
                     for piece in outline::via_outline(at, drill, ContactLayer::Copper, d, 1, 0, 0) {
                         if let Piece::Contour(cc) = piece {
-                            own.add_path(&path_of(&cc), PolyType::Clip, true).unwrap();
-                            any = true;
+                            own.push(path_of(&cc));
                         }
                     }
                 }
@@ -1503,133 +1376,53 @@ pub(crate) fn signal_copper(
                         .unwrap()
                         .unwrap_or_default()
                     {
-                        own.add_path(&q, PolyType::Clip, true).unwrap();
-                        any = true;
+                        own.push(q);
                     }
                 }
-                if poly.attr("thermals") != Some("no") {
-                    let mut t = crate::clipper::ClipperOffset::new(2.0, 0.25);
-                    for pc in spokes(
-                        doc,
-                        layer,
-                        me,
-                        len(&p, "slThermalIsolate", 0.254),
-                        width,
-                        &ring,
-                        &others,
-                        false,
-                    ) {
-                        t.add_path(
-                            &pc,
-                            crate::clipper::JoinType::Square,
-                            crate::clipper::EndType::OpenButt,
-                        );
-                    }
-                    for q in t.execute(2.0).unwrap() {
-                        own.add_path(&q, PolyType::Clip, true).unwrap();
-                        any = true;
-                    }
-                }
-                if any {
-                    let mut keep = Paths::new();
-                    for island in area.iter().filter(|q| crate::clipper::orientation(q)) {
-                        let mut t = own.clone();
-                        t.add_path(island, PolyType::Subject, true).unwrap();
-                        let hit = t
-                            .execute(
-                                ClipType::Intersection,
-                                PolyFillType::NonZero,
-                                PolyFillType::NonZero,
-                            )
-                            .unwrap()
-                            .unwrap_or_default();
-
-                        if !hit.is_empty() {
-                            keep.push(island.clone());
-                        }
-                    }
-                    let holes = kept_holes(&area, &keep);
-                    keep.extend(holes);
-                    area = keep;
-                }
+                shapes = thermal::joined(shapes, &own);
+                let kept = thermal::contours(&shapes);
+                let islands: Paths = area
+                    .iter()
+                    .filter(|q| {
+                        crate::clipper::orientation(q)
+                            && thermal::overlap(&vec![(*q).clone()], &kept)
+                    })
+                    .cloned()
+                    .collect();
+                let holes = kept_holes(&area, &islands);
+                area = islands;
+                area.extend(holes);
             }
-            if hatch {
-                // A hatched pour is written as the area its pen may cover, grown by
-                // one unit, without the stroke or thermal spokes.
-                let mut co = crate::clipper::ClipperOffset::new(2.0, 0.25);
-                co.add_paths(
-                    &area,
-                    crate::clipper::JoinType::Round,
-                    crate::clipper::EndType::ClosedPolygon,
-                );
-                let rank: i32 = poly.attr("rank").and_then(|v| v.parse().ok()).unwrap_or(1);
-                pours.retain(|e| !(Some(e.0.as_str()) == sig.attr("name") && e.1 == layer));
-                pours.push((
-                    sig.attr("name").unwrap_or_default().to_string(),
-                    layer,
-                    rank,
-                    area.clone(),
-                    width,
-                ));
-                let grown = co.execute(1.0).unwrap();
-                if let Some(s) = islands.as_deref_mut() {
-                    s.push((
-                        sig.attr("name").unwrap_or_default().to_string(),
-                        pi,
-                        grown.clone(),
-                    ));
-                }
-                for q in grown {
-                    clip.add_path(&q, PolyType::Subject, true).unwrap();
+            pours.retain(|e| !(Some(e.0.as_str()) == me && e.1 == layer));
+            pours.push((me.unwrap_or_default().to_string(), layer, rank, area, width));
+            let copper = thermal::contours(&shapes);
+            n += copper.len();
+            clip.add_paths(&copper, PolyType::Subject, true).unwrap();
+            if let Some(s) = islands.as_deref_mut() {
+                s.push((me.unwrap_or_default().to_string(), pi, copper));
+            }
+        }
+        for v in sig.children_named("via") {
+            let Some(d) = via_diameter(&p, v, layer) else {
+                continue;
+            };
+            let drill = v.attr("drill").and_then(u).unwrap_or(0);
+            let shape = match v.attr("shape").unwrap_or("round") {
+                "square" => 0,
+                "octagon" => 2,
+                _ => 1,
+            };
+            let at = (
+                v.attr("x").and_then(u).unwrap_or(0),
+                v.attr("y").and_then(u).unwrap_or(0),
+            );
+            for piece in outline::via_outline(at, drill, ContactLayer::Copper, d, shape, 0, 0) {
+                if let Piece::Contour(c) = piece {
+                    clip.add_path(&path_of(&c), PolyType::Subject, true)
+                        .unwrap();
                     n += 1;
                 }
-                continue;
             }
-            let mut co = crate::clipper::ClipperOffset::new(2.0, 0.25);
-            co.arc_tolerance = 0.02 * f64::from(width) / 2.0;
-            co.add_paths(
-                &area,
-                crate::clipper::JoinType::Round,
-                crate::clipper::EndType::ClosedPolygon,
-            );
-            if poly.attr("thermals") != Some("no") {
-                let et = crate::clipper::EndType::OpenButt;
-                for pc in spokes(
-                    doc,
-                    layer,
-                    sig.attr("name"),
-                    len(&p, "slThermalIsolate", 0.254),
-                    width,
-                    &ring,
-                    &others,
-                    true,
-                ) {
-                    co.add_path(&pc, crate::clipper::JoinType::Round, et);
-                }
-            }
-            let outp = co.execute(f64::from(width) / 2.0).unwrap();
-            let rank: i32 = poly.attr("rank").and_then(|v| v.parse().ok()).unwrap_or(1);
-            let keep = area.clone();
-            pours.retain(|e| !(Some(e.0.as_str()) == sig.attr("name") && e.1 == layer));
-            pours.push((
-                sig.attr("name").unwrap_or_default().to_string(),
-                layer,
-                rank,
-                keep,
-                width,
-            ));
-            if let Some(s) = islands.as_deref_mut() {
-                s.push((
-                    sig.attr("name").unwrap_or_default().to_string(),
-                    pi,
-                    outp.clone(),
-                ));
-            }
-            for q in outp {
-                clip.add_path(&q, PolyType::Subject, true).unwrap();
-                n += 1;
-            }
-            continue;
         }
         n += contacts(doc, layer, &mut clip, sig.attr("name"));
         if n == 0 {
@@ -2803,6 +2596,25 @@ mod tests {
         assert!(crate::clipper::orientation(&big));
         assert!(!crate::clipper::orientation(&own_hole));
         assert_eq!(kept_holes(&area, &vec![big]), vec![big_hole, own_hole]);
+    }
+
+    #[test]
+    fn copper_one_pen_wide_stays_between_clearances_that_touch() {
+        // A trace and a via above it whose clearances meet in one line: the pen just fits
+        // between them.
+        let fits = |via: f64| {
+            let text = format!(
+                r#"<eagle version="9.7.0"><drawing><board><plain/><signals><signal name="GND"><polygon width="0.2032" isolate="0.3556" layer="1"><vertex x="1" y="1"/><vertex x="25" y="1"/><vertex x="25" y="25"/><vertex x="1" y="25"/></polygon></signal><signal name="A"><wire x1="8.956" y1="15.212" x2="20.513" y2="15.212" width="0.3048" layer="1"/><via x="8.194" y="15.847" extent="1-16" drill="0.4064" diameter="0.9144" shape="octagon"/></signal><signal name="B"><via x="10.48" y="{via}" extent="1-16" drill="0.4064" diameter="0.9144" shape="octagon"/></signal></signals></board></drawing></eagle>"#
+            );
+            let doc = crate::eagle::EagleFile::parse(&text).unwrap().doc;
+            let copper = per_signal_copper(&doc, 1, &mut Vec::new());
+            // Halfway between the two, 15.8216 mm up: in the outer contour and in no hole.
+            let at = IntPoint::new(3_353_600, 5_062_912);
+            let around = |q: &&Path| crate::clipper::point_in_polygon(at, q) != 0;
+            copper[0].1.iter().filter(around).count() == 1
+        };
+        assert!(fits(16.736));
+        assert!(!fits(16.735));
     }
 
     #[test]
