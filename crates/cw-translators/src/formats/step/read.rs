@@ -1561,6 +1561,51 @@ fn rep_items(ex: &Exchange, rep: u64) -> Vec<u64> {
         .unwrap_or_default()
 }
 
+/// The records that tie an assembly together: the products, their shapes, where one is
+/// used in another and how it is placed there.
+const STRUCTURE: [&str; 13] = [
+    "PRODUCT_DEFINITION",
+    "PRODUCT_DEFINITION_FORMATION",
+    "PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE",
+    "PRODUCT_DEFINITION_SHAPE",
+    "SHAPE_DEFINITION_REPRESENTATION",
+    "SHAPE_REPRESENTATION_RELATIONSHIP",
+    "CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP",
+    "REPRESENTATION_RELATIONSHIP",
+    "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION",
+    "NEXT_ASSEMBLY_USAGE_OCCURRENCE",
+    "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION",
+    "ITEM_DEFINED_TRANSFORMATION",
+    "AXIS2_PLACEMENT_3D",
+];
+
+/// The records the assembly structure refers to and the file does not hold, each with a
+/// record that refers to it.
+fn missing_structure(ex: &Exchange) -> std::collections::BTreeMap<u64, u64> {
+    fn references(p: &Param, out: &mut Vec<u64>) {
+        match p {
+            Param::List(l) => l.iter().for_each(|p| references(p, out)),
+            Param::Typed(_, p) => references(p, out),
+            p => out.extend(p.as_ref()),
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    for kind in STRUCTURE {
+        for id in ex.all(kind) {
+            let mut named = Vec::new();
+            for r in ex.get(id).into_iter().flatten() {
+                r.params.iter().for_each(|p| references(p, &mut named));
+            }
+            for n in named {
+                if ex.get(n).is_none() {
+                    out.entry(n).or_insert(id);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The nodes the reader made, by source entity.
 struct Links<'l> {
     /// Product definition -> part or assembly node.
@@ -2705,8 +2750,20 @@ pub fn read_with_options(
             p.reps.push(rep);
         }
     }
+    let lost = |events: &mut EventManager, message: String| {
+        events.object(Severity::Error, None, message);
+    };
+    for (id, by) in missing_structure(&ex) {
+        lost(
+            events,
+            format!(
+                "item #{id}: #{by} of the assembly structure refers to it and the file does not hold it"
+            ),
+        );
+    }
     // The representation each product's placements live in.
     let mut used_as_child = Vec::new();
+    let mut placed_usages = std::collections::HashSet::new();
     for cdsr in ex.all("CONTEXT_DEPENDENT_SHAPE_REPRESENTATION") {
         let Some(r) = ex.record(cdsr, "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION") else {
             continue;
@@ -2744,21 +2801,50 @@ pub fn read_with_options(
             .record(rel, "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")
             .and_then(|r| r.params.first())
             .and_then(Param::as_ref)
-            && let Some(idt) = ex.record(t, "ITEM_DEFINED_TRANSFORMATION")
-            && let (Some(a), Some(b)) = (
-                idt.params.get(2).and_then(Param::as_ref),
-                idt.params.get(3).and_then(Param::as_ref),
-            )
         {
-            let fa = rd.placement(a)?.matrix();
-            let fb = rd.placement(b)?.matrix();
-            if let Some(inv) = super::super::invert(&fa) {
-                m = mul(&fb, &inv);
+            let between = || -> Result<Matrix4> {
+                let idt = ex
+                    .record(t, "ITEM_DEFINED_TRANSFORMATION")
+                    .ok_or_else(|| bad("the transformation is of a kind that is not read"))?;
+                let (Some(a), Some(b)) = (
+                    idt.params.get(2).and_then(Param::as_ref),
+                    idt.params.get(3).and_then(Param::as_ref),
+                ) else {
+                    return Err(bad("the transformation names no placements"));
+                };
+                let fa = rd.placement(a)?.matrix();
+                let fb = rd.placement(b)?.matrix();
+                let inv = super::super::invert(&fa)
+                    .ok_or_else(|| bad("the transformation cannot be turned round"))?;
+                Ok(mul(&fb, &inv))
+            };
+            match between() {
+                Ok(t) => m = t,
+                Err(e) => lost(
+                    events,
+                    format!("the placement of component {iname} (#{nauo}): {}", e.detail),
+                ),
             }
         }
+        placed_usages.insert(nauo);
         if let Some(p) = products.get_mut(&parent) {
             p.children.push((child, iname, m, nauo));
             used_as_child.push(child);
+        }
+    }
+    // A use without a placement leaves its component beside the assembly.
+    for id in ex.all("NEXT_ASSEMBLY_USAGE_OCCURRENCE") {
+        let known = |k: usize| {
+            ex.record(id, "NEXT_ASSEMBLY_USAGE_OCCURRENCE")
+                .and_then(|n| n.params.get(k))
+                .and_then(Param::as_ref)
+                .is_some_and(|pd| products.contains_key(&pd))
+        };
+        if known(3) && known(4) && !placed_usages.contains(&id) {
+            lost(
+                events,
+                format!("the placement of the component use #{id} is not in the file"),
+            );
         }
     }
     // Materials (name and density property definitions).
@@ -2893,6 +2979,24 @@ pub fn read_with_options(
         .copied()
         .filter(|pd| !used_as_child.contains(pd))
         .collect();
+    // Bodies no product comes to: the record that gives them to one is missing, or of a
+    // kind that is not read.
+    if !products.is_empty() {
+        let held: std::collections::HashSet<u64> = products
+            .values()
+            .flat_map(|p| &p.reps)
+            .flat_map(|&rep| related_reps(&ex, rep))
+            .flat_map(|rep| rep_items(&ex, rep))
+            .collect();
+        for id in BODY_ITEMS.iter().flat_map(|kind| ex.all(kind)) {
+            if !held.contains(&id) {
+                lost(
+                    events,
+                    format!("item #{id}: no component of the file holds this body"),
+                );
+            }
+        }
+    }
     let any_assembly = products.values().any(|p| !p.children.is_empty());
     let mut u = Universe::new(
         file_name,
@@ -3096,13 +3200,11 @@ pub fn read_with_options(
         }
         let p = &st.products[&pd];
         let mut items = Vec::new();
-        // References to records the file does not hold: what they stood for is missing.
+        // References to items the file does not hold: what they stood for is missing. The
+        // representations themselves are looked for with the assembly structure.
         let mut dangling = std::collections::BTreeSet::new();
         for &rep in &p.reps {
             for r in related_reps(st.ex, rep) {
-                if st.ex.get(r).is_none() {
-                    dangling.insert(r);
-                }
                 for it in rep_items(st.ex, r) {
                     if st.ex.get(it).is_none() {
                         dangling.insert(it);
