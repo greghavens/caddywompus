@@ -585,9 +585,18 @@ fn encloses(
     // parallel tells.
     let places = avoid.len() + 1;
     let step = scattered(places);
+    let place = |i: usize| along(side, ((i * step % places) as f64 + 0.5) / places as f64);
+    let marks: Vec<_> = avoid
+        .iter()
+        .map(|&c| ShapeSegment::Line { from: c, to: c })
+        .collect();
+    let marks = Track::new(&marks);
+    // Places that cannot be told from a corner are asked only when there are no others.
+    let (off, at): (Vec<_>, Vec<_>) = (0..places)
+        .map(place)
+        .partition(|p| marks.clear(*p, size * 4e-9));
     let mut best = (f64::INFINITY, false);
-    for i in 0..places {
-        let p = along(side, ((i * step % places) as f64 + 0.5) / places as f64);
+    for p in if off.is_empty() { at } else { off } {
         let (far, theirs) = track.nearest(p);
         if far > size * 1e-9 {
             return holds(outer.0, p);
@@ -990,6 +999,16 @@ mod tests {
             (-4400.0, 2199.9),
         ]);
         let insert = [(0.0, 0.0), (0.0, 0.03), (0.1, 0.03), (0.1, 0.0)];
+        assert_eq!(arranged(&[polygon(&panel), polygon(&insert)]).len(), 2);
+        // The same with an edge that goes on from the pocket's corner.
+        let mut panel = vec![(-4400.0, -0.1), (0.09, -0.1), (0.09, 0.0), (0.0, 0.0)];
+        panel.extend((0..=10_000).map(|i| (1e-5 * f64::from(i), 0.03)));
+        panel.extend([
+            (0.1, 0.0),
+            (4400.0, 0.0),
+            (4400.0, 2199.9),
+            (-4400.0, 2199.9),
+        ]);
         assert_eq!(arranged(&[polygon(&panel), polygon(&insert)]).len(), 2);
         // The same with a shorter roof and a slanted wall.
         let mut panel = vec![(-4400.0, -0.1), (0.09, -0.1), (0.09, 0.0), (0.0, 0.0)];
