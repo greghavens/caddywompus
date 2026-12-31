@@ -281,10 +281,11 @@ fn apart(n: usize, i: usize, j: usize) -> bool {
     j >= i + 2 && !(i == 0 && j == n - 1)
 }
 
-/// The pairs of non-neighbouring edges `(i, j)`, `i < j`, whose boxes share a cell of a
-/// square grid over the loop: every pair that can cross is among them. `None` when the
-/// loop is small, or its edges would fill too many cells, and every pair has to be tested.
-fn candidate_pairs(p: &[Pt]) -> Option<Vec<(usize, usize)>> {
+/// The edges of a closed loop sorted into the cells of a square grid over it, each edge in
+/// every cell its box touches, so every pair of edges that can cross shares a cell. `None`
+/// when the loop is small, or its edges would fill too many cells, and every pair has to be
+/// tested.
+fn grid_cells(p: &[Pt]) -> Option<Vec<Vec<usize>>> {
     let n = p.len().saturating_sub(1);
     if n < 64 {
         return None;
@@ -311,28 +312,43 @@ fn candidate_pairs(p: &[Pt]) -> Option<Vec<(usize, usize)>> {
             }
         }
     }
-    let mut pairs = Vec::new();
-    for edges in cells.values() {
-        for (k, &i) in edges.iter().enumerate() {
-            for &j in &edges[k + 1..] {
-                let (i, j) = (i.min(j), i.max(j));
-                if apart(n, i, j) {
-                    pairs.push((i, j));
-                }
+    Some(cells.into_values().collect())
+}
+
+/// Calls `f` with each pair of non-neighbouring edges `(i, j)`, `i < j`, of one grid cell
+/// whose x ranges overlap, and stops at the first pair `f` accepts. The cell's edges are
+/// swept in order of their left ends, so a crowded cell of edges side by side costs about as
+/// many tests as it has edges, and nothing is collected first.
+fn sweep_cell(p: &[Pt], edges: &[usize], mut f: impl FnMut(usize, usize) -> bool) -> bool {
+    let n = p.len() - 1;
+    let span = |i: usize| (p[i].0.min(p[i + 1].0), p[i].0.max(p[i + 1].0));
+    let mut order: Vec<usize> = edges.to_vec();
+    order.sort_by_key(|&i| span(i).0);
+    for (k, &a) in order.iter().enumerate() {
+        let right = span(a).1;
+        for &b in &order[k + 1..] {
+            if span(b).0 > right {
+                break;
+            }
+            let (i, j) = (a.min(b), a.max(b));
+            if apart(n, i, j) && f(i, j) {
+                return true;
             }
         }
     }
-    Some(pairs)
+    false
 }
 
 /// Whether a closed loop crosses itself (two edges that are not neighbours cross).
 ///
-/// Only the edge pairs that share a grid cell are tested, which gives the same answer as
-/// testing every pair.
+/// Only the edge pairs that share a grid cell and overlap in x are tested, which gives the
+/// same answer as testing every pair.
 fn crosses_itself(p: &[Pt]) -> bool {
     let n = p.len().saturating_sub(1);
-    match candidate_pairs(p) {
-        Some(pairs) => pairs.iter().any(|&(i, j)| edges_cross(p, i, j)),
+    match grid_cells(p) {
+        Some(cells) => cells
+            .iter()
+            .any(|edges| sweep_cell(p, edges, |i, j| edges_cross(p, i, j))),
         None => (0..n).any(|i| (i + 2..n).any(|j| apart(n, i, j) && edges_cross(p, i, j))),
     }
 }
@@ -609,9 +625,16 @@ mod tests {
             }
             // Every pair whose boxes overlap, so every pair that can cross, is among the
             // grid's candidates.
-            let Some(pairs) = candidate_pairs(&p) else {
+            let Some(cells) = grid_cells(&p) else {
                 continue;
             };
+            let mut pairs = std::collections::HashSet::new();
+            for edges in &cells {
+                sweep_cell(&p, edges, |i, j| {
+                    pairs.insert((i, j));
+                    false
+                });
+            }
             gridded += 1;
             let m = p.len() - 1;
             for i in 0..m {
@@ -648,6 +671,19 @@ mod tests {
             }
         }
         p.push(p[0]);
+        let t = std::time::Instant::now();
+        assert!(!crosses_itself(&p));
+        assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn a_crowded_zigzag_is_tested_quickly() {
+        // A 1,000 mm square whose first 3 mm of one edge are 30,000 wires stepping 0.0001 mm
+        // forward and alternating between two heights: every zigzag edge falls in one cell.
+        let step = 32;
+        let side = 320_000_000;
+        let mut p: Vec<Pt> = (0..30_000).map(|k| (k * step, (k % 2) * step)).collect();
+        p.extend([(side, 0), (side, side), (0, side), (0, 0)]);
         let t = std::time::Instant::now();
         assert!(!crosses_itself(&p));
         assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
