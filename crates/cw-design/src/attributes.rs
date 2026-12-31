@@ -120,11 +120,21 @@ pub(crate) struct AttributeRecord {
     pub value: String,
 }
 
-/// The attributes of a design, in creation order.
+/// One entity value: a keyed text the design's own tools keep on an object. Unlike an
+/// attribute it is not listed among the object's attributes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct EntityValueRecord {
+    pub owner: StoredOwner,
+    pub key: String,
+    pub value: String,
+}
+
+/// The attributes of a design, in creation order, and its entity values.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct AttributeStore {
     pub items: Vec<AttributeRecord>,
     pub counter: u64,
+    pub values: Vec<EntityValueRecord>,
 }
 
 /// The attribute operations of the history.
@@ -146,6 +156,15 @@ pub enum AttributeOp {
     SetValue(u64, String),
     /// Deletes an attribute.
     Delete(u64),
+    /// Sets an object's entity value under a key, or removes it.
+    SetEntityValue {
+        /// The owner.
+        owner: StoredOwner,
+        /// The key.
+        key: String,
+        /// The value; `None` removes it.
+        value: Option<String>,
+    },
 }
 
 impl State {
@@ -192,6 +211,24 @@ impl State {
                     .position(|a| a.id == *id)
                     .ok_or_else(missing)?;
                 store.items.remove(i);
+            }
+            AttributeOp::SetEntityValue { owner, key, value } => {
+                let at = store
+                    .values
+                    .iter()
+                    .position(|v| v.key == *key && same_owner(&v.owner, owner));
+                match (at, value) {
+                    (Some(i), Some(value)) => store.values[i].value.clone_from(value),
+                    (Some(i), None) => {
+                        store.values.remove(i);
+                    }
+                    (None, Some(value)) => store.values.push(EntityValueRecord {
+                        owner: owner.clone(),
+                        key: key.clone(),
+                        value: value.clone(),
+                    }),
+                    (None, None) => {}
+                }
             }
         }
         Ok(())
@@ -563,20 +600,7 @@ impl Design {
             .attributes
             .items
             .iter()
-            .filter(move |a| match (&a.owner, &owner) {
-                (
-                    StoredOwner::Tracked { edge: e1, tag: t1 },
-                    StoredOwner::Tracked { edge: e2, tag: t2 },
-                ) => {
-                    e1 == e2
-                        && (t1 == t2
-                            || matches!(
-                                (restored_tag(t1), restored_tag(t2)),
-                                (Some(x), Some(y)) if same_naming(&x, &y)
-                            ))
-                }
-                (a, b) => a == b,
-            })
+            .filter(move |a| same_owner(&a.owner, &owner))
     }
 
     /// `Attributes`: an object's attributes, in creation order (`count` and `item`).
@@ -818,5 +842,106 @@ impl Design {
                 .map(|a| self.attribute_key(a.id))
                 .collect())
         })
+    }
+
+    /// An object's entity value under `key`, when it has one.
+    ///
+    /// # Errors
+    /// Code 3 for an object that is no longer valid.
+    pub fn entity_value(
+        &self,
+        target: &AttributeTarget,
+        key: &str,
+    ) -> DesignResult<Option<String>> {
+        api(|| {
+            let owner = self.stored_owner(target)?;
+            Ok(self
+                .state()
+                .attributes
+                .values
+                .iter()
+                .find(|v| v.key == key && same_owner(&v.owner, &owner))
+                .map(|v| v.value.clone()))
+        })
+    }
+
+    /// Sets an object's entity value under `key` (`None` removes it), as one undo step
+    /// named `label`. Nothing is committed when the value would not change.
+    ///
+    /// # Errors
+    /// Code 3 for an object that is no longer valid or an empty key.
+    pub fn set_entity_value(
+        &mut self,
+        label: &str,
+        target: &AttributeTarget,
+        key: &str,
+        value: Option<&str>,
+    ) -> DesignResult<()> {
+        api(|| {
+            if key.is_empty() {
+                return Err(bad("the key is empty"));
+            }
+            let owner = self.stored_owner(target)?;
+            let stored = self
+                .state()
+                .attributes
+                .values
+                .iter()
+                .find(|v| v.key == key && same_owner(&v.owner, &owner))
+                .map(|v| v.value.as_str());
+            if stored == value {
+                return Ok(());
+            }
+            self.commit(
+                label,
+                true,
+                vec![Op::Attribute(AttributeOp::SetEntityValue {
+                    owner,
+                    key: key.to_owned(),
+                    value: value.map(str::to_owned),
+                })],
+            )
+        })
+    }
+
+    /// The live objects holding an entity value under `key`, in the order the values were
+    /// first set; a tracked face or edge that was split is held by each of its pieces.
+    #[must_use]
+    pub fn entity_value_holders(&self, key: &str) -> Vec<AttributeTarget> {
+        let mut found = Vec::new();
+        for v in self
+            .state()
+            .attributes
+            .values
+            .iter()
+            .filter(|v| v.key == key)
+        {
+            match &v.owner {
+                StoredOwner::Tracked { edge, tag } => {
+                    found.extend(self.tracked_holders(*edge, tag));
+                }
+                owner => found.extend(self.owner_target(owner)),
+            }
+        }
+        found
+    }
+}
+
+/// Whether two stored owners name the same object: equal, or tracked tags that name the
+/// same entity.
+fn same_owner(a: &StoredOwner, b: &StoredOwner) -> bool {
+    match (a, b) {
+        (
+            StoredOwner::Tracked { edge: e1, tag: t1 },
+            StoredOwner::Tracked { edge: e2, tag: t2 },
+        ) => {
+            e1 == e2
+                && (t1 == t2
+                    || matches!(
+                        (restored_tag(t1), restored_tag(t2)),
+                        (Some(x), Some(y)) if same_naming(&x, &y)
+                    ))
+        }
+        (a, b) => a == b,
     }
 }
