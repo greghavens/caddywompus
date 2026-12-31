@@ -90,6 +90,23 @@ fn store(b: i32) -> Ptr {
     }
 }
 
+/// Store `b`'s point window and its shape page fields.
+pub(crate) fn store_window(b: i32) -> (Ptr, ShapePage) {
+    let w = store(b);
+    let page = ShapePage {
+        a: w + 0xa000,
+        b: w + 0xa174,
+        bx: w + 0xa2e8,
+        c: w + 0xa8b8,
+        d: w + 0xaa2c,
+        kind: w + 0xae88,
+        e: w + 0xaba0,
+        f: w + 0xad14,
+        first: w + 0xaf42,
+    };
+    (w, page)
+}
+
 impl Engine {
     /// Stores point (`*x`, `*y`) of kind `*kind` in slot `*slot` of store `*b`'s window,
     /// counts it and marks its sub-page for writing back.
