@@ -1013,6 +1013,7 @@ impl NestSource {
             outline: shape.outline,
             segments: shape.segments,
             quantity,
+            grain: 0.0,
         })
     }
 }
