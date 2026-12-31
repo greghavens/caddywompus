@@ -1820,6 +1820,7 @@ impl State {
             self.record_dependency(sketch, index, crate::recompute::DEP_INPUT, events)?;
         }
         self.feature_geometry.insert(index, geometry.clone());
+        self.note_profiles(index);
         Ok(())
     }
 
@@ -2456,6 +2457,7 @@ impl State {
             self.edited.insert(Node::Entry(c));
         }
         self.lost_references.remove(&index);
+        self.sketches.taken.remove(&index);
         self.deps
             .retain(|d| d.supplier != index && d.consumer != index);
         self.results.remove(&index);
