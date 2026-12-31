@@ -82,6 +82,9 @@ pub(crate) struct Engine {
     pub(crate) contour_leftover: contour::Leftover,
     /// The sheet (its name in the string pool) whose saved outlines are open.
     pub(crate) outlines_of: Option<i32>,
+    /// The clock the run's time limits go by (seconds). Without one no time passes and every
+    /// try is made, whatever the limits.
+    pub(crate) clock: Option<fn() -> i32>,
 }
 
 impl Default for Engine {
@@ -100,6 +103,7 @@ impl Engine {
             fault: None,
             contour_leftover: contour::Leftover::default(),
             outlines_of: None,
+            clock: None,
         }
     }
 
@@ -247,6 +251,7 @@ pub fn dev_call(
         fault: None,
         contour_leftover: contour::Leftover::default(),
         outlines_of: None,
+        clock: None,
     };
     let a = |i: usize| args[i];
     let mut r = DevResult::default();
