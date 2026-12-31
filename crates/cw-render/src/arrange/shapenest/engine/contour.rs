@@ -727,4 +727,44 @@ impl Engine {
             }
         }
     }
+
+    /// A point beside the middle of a step, `*d` off to the left (or to the right for a
+    /// negative `*side`; on the step for a `*side` within tolerance of zero): the step
+    /// runs over points 1 and 2 of `xs`, `ys` (`f32`), or for an arc (`*kind` ±1) from
+    /// point 1 round centre 2 to 3, its middle taken off the centre by the radius.
+    /// Written to (`*x`, `*y`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn side_point(
+        &mut self,
+        x: Ptr,
+        y: Ptr,
+        side: Ptr,
+        xs: Ptr,
+        ys: Ptr,
+        kind: Ptr,
+        d: Ptr,
+    ) {
+        let tol = self.f(CONSTS + 0x24);
+        let s = self.f(side);
+        let mut off = 0.0f32;
+        if !(tol > s.abs()) {
+            off = if s > 0.0 { self.f(d) } else { -self.f(d) };
+        }
+        let p = |e: &Self, i: Ptr| (e.f(xs + 4 * i), e.f(ys + 4 * i));
+        let (x0, y0) = p(self, 0);
+        let (x1, y1) = p(self, 1);
+        let k = self.h(kind);
+        let (ux, uy, bx, by) = if k.wrapping_abs() == 1 {
+            let r = ((x0 - x1) * (x0 - x1) + (y0 - y1) * (y0 - y1)).sqrt();
+            let (x2, y2) = p(self, 2);
+            let (ux, uy, _) = unit_direction(x0, y0, x2, y2, 0, tol);
+            off = if k == 1 { off - r } else { off + r };
+            (ux, uy, x1, y1)
+        } else {
+            let (ux, uy, _) = unit_direction(x0, y0, x1, y1, 0, tol);
+            (ux, uy, (x0 + x1) * 0.5, (y0 + y1) * 0.5)
+        };
+        self.set_f(x, off * uy + bx);
+        self.set_f(y, by - off * ux);
+    }
 }
