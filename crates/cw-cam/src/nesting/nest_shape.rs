@@ -311,12 +311,24 @@ impl Piece {
         }
     }
 
-    /// The piece's end points (none for a whole circle).
+    /// The piece's end points (none for a closed one, whose seam is a point like any other).
     fn ends(&self) -> Vec<(f64, f64)> {
         match self {
+            _ if self.is_closed() => Vec::new(),
             Piece::Polyline(p) | Piece::Spline(p) => vec![p[0], p[p.len() - 1]],
-            Piece::Arc { start, end, .. } if start == end => Vec::new(),
             Piece::Arc { start, end, .. } => vec![*start, *end],
+        }
+    }
+
+    /// Whether the piece ends where it starts.
+    fn is_closed(&self) -> bool {
+        match self {
+            Piece::Polyline(_) => false,
+            Piece::Spline(p) => {
+                let (a, b) = (p[0], p[p.len() - 1]);
+                p.len() > 3 && (a.0 - b.0).hypot(a.1 - b.1) <= SAME
+            }
+            Piece::Arc { start, end, .. } => start == end,
         }
     }
 
@@ -373,12 +385,15 @@ impl Piece {
         }
     }
 
-    /// The piece cut at every point of `cuts` that lies inside it, in order along it.
+    /// The piece cut at every point of `cuts` that lies inside it, in order along it. A point
+    /// at the seam of a closed piece is inside it like any other; one at an end of an open
+    /// piece is not.
     fn split(&self, cuts: &[(f64, f64)]) -> Vec<Piece> {
         let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1) <= SAME;
         match self {
             Piece::Polyline(p) | Piece::Spline(p) => {
                 let last = p.len() - 1;
+                let closed = self.is_closed();
                 // The chords each cut is on and how far along: every chord of straight
                 // runs, which can double back, and the nearest of a sampled curve's.
                 let mut at: Vec<(usize, f64, (f64, f64))> = cuts
@@ -416,7 +431,8 @@ impl Piece {
                             .filter(move |&(k, t, d)| {
                                 let start = k == 0 && near(c, p[0]) && t < 0.5;
                                 let end = k + 1 == last && near(c, p[last]) && t > 0.5;
-                                let inside = (k > 0 || t > 0.0) && (k + 1 < last || t < 1.0);
+                                let inside =
+                                    closed || (k > 0 || t > 0.0) && (k + 1 < last || t < 1.0);
                                 d <= self.reach() && inside && !start && !end
                             })
                             .map(move |(k, t, _)| (k, t, c))
@@ -444,6 +460,20 @@ impl Piece {
                         run.push(b);
                     }
                 }
+                // A closed piece runs from cut to cut: its seam is an end only where a cut is.
+                if closed {
+                    if let Some(&c) = cuts.iter().find(|&&c| near(c, p[0])) {
+                        runs[0][0] = c;
+                        if let Some(end) = runs.last_mut().and_then(|r| r.last_mut()) {
+                            *end = c;
+                        }
+                    } else if runs.len() > 1 {
+                        let first = runs.remove(0);
+                        if let Some(run) = runs.last_mut() {
+                            run.extend(&first[1..]);
+                        }
+                    }
+                }
                 runs.retain(|r| r.len() > 1);
                 let kind = if matches!(self, Piece::Spline(_)) {
                     Piece::Spline
@@ -468,19 +498,30 @@ impl Piece {
                 let sweep = if whole { TAU } else { along(*end) };
                 let mut at: Vec<(f64, (f64, f64))> = cuts
                     .iter()
-                    .filter(|&&c| !near(c, *start) && !near(c, *end))
+                    .filter(|&&c| whole || !near(c, *start) && !near(c, *end))
                     .filter(|&&c| ((c.0 - center.0).hypot(c.1 - center.1) - radius).abs() <= SAME)
                     .map(|&c| (along(c), c))
-                    .filter(|&(t, _)| t > 0.0 && t < sweep)
+                    .filter(|&(t, _)| whole || t > 0.0 && t < sweep)
                     .collect();
                 at.sort_by(|x, y| x.0.total_cmp(&y.0));
                 at.dedup_by(|x, y| near(x.1, y.1));
                 if at.is_empty() {
                     return vec![self.clone()];
                 }
-                let mut stops: Vec<(f64, (f64, f64))> = vec![(0.0, *start)];
-                stops.extend(at);
-                stops.push((sweep, *end));
+                let stops: Vec<(f64, (f64, f64))> = if whole {
+                    // A whole circle runs from cut to cut: its seam is no end.
+                    if at.len() > 1 && near(at[0].1, at[at.len() - 1].1) {
+                        at.pop();
+                    }
+                    let first = at[0];
+                    at.push((first.0 + TAU, first.1));
+                    at
+                } else {
+                    let mut stops = vec![(0.0, *start)];
+                    stops.extend(at);
+                    stops.push((sweep, *end));
+                    stops
+                };
                 let arc = |t0: f64, p0: (f64, f64), t1: f64, p1: (f64, f64)| {
                     let samples = (0..=CURVE_SAMPLES)
                         .map(|k| {
@@ -497,22 +538,10 @@ impl Piece {
                         samples,
                     }
                 };
-                let mut out: Vec<Piece> = stops
+                stops
                     .windows(2)
                     .map(|w| arc(w[0].0, w[0].1, w[1].0, w[1].1))
-                    .collect();
-                if whole {
-                    // A whole circle cut at points starts at its first cut, not at its seam.
-                    let first = out.remove(0);
-                    let last = out.pop().expect("two pieces");
-                    if let (Piece::Arc { start: s, .. }, Piece::Arc { end: e, .. }) =
-                        (&last, &first)
-                    {
-                        let t = stops[stops.len() - 2].0;
-                        out.push(arc(t, *s, sweep + stops[1].0, *e));
-                    }
-                }
-                out
+                    .collect()
             }
         }
     }
@@ -1243,6 +1272,17 @@ impl<'a> Track<'a> {
         if (p.0 - q.0).hypot(p.1 - q.1) > 1e-8 {
             return None;
         }
+        // It has to have arrived, unless it is on its way past an end of either curve.
+        let (dx, dy) = (q.0 - p.0, q.1 - p.1);
+        let det = v.0 * u.1 - u.0 * v.1;
+        if det != 0.0 {
+            let (ds, dt) = ((v.0 * dy - v.1 * dx) / det, (u.0 * dy - u.1 * dx) / det);
+            let inside = (self.lo..=self.hi).contains(&(s + ds))
+                && (other.lo..=other.hi).contains(&(t + dt));
+            if inside && (ds * u.0.hypot(u.1)).abs().max((dt * v.0.hypot(v.1)).abs()) > SAME {
+                return None;
+            }
+        }
         let sine = (v.0 * u.1 - u.0 * v.1).abs() / (u.0.hypot(u.1) * v.0.hypot(v.1));
         if sine <= 1e-5 {
             // All but parallel: no crossing where they stay one curve on both sides.
@@ -1492,6 +1532,43 @@ fn on_outline(
     2 * on > probes.len()
 }
 
+/// Whether a point lies on a candidate: on its samples, and for a sampled curve on the curve.
+fn on_course(frame: &ShapeFrame, c: &(Piece, Track<'_>), q: (f64, f64)) -> bool {
+    c.0.holds(q) && (!matches!(c.0, Piece::Spline(_)) || c.1.passes(frame, q))
+}
+
+/// Every crossing of two candidates, found once for both, so that each is cut at the very
+/// point the other is. One beside an end that lies on both is that end.
+fn shared_crossings(
+    frame: &ShapeFrame,
+    all: &[(Piece, Track<'_>)],
+) -> Vec<(usize, usize, (f64, f64))> {
+    let sampled = |c: &(Piece, Track<'_>)| matches!(c.0, Piece::Spline(_));
+    let ends: Vec<(f64, f64)> = all.iter().flat_map(|(p, _)| p.ends()).collect();
+    let mut out = Vec::new();
+    for (i, a) in all.iter().enumerate() {
+        for (j, b) in all.iter().enumerate().skip(i + 1) {
+            let (found, along) = if sampled(a) || sampled(b) {
+                let mut found = a.1.crossings(&b.1, frame);
+                found.retain(|&c| a.0.holds(c) && b.0.holds(c));
+                (found, ALONG.max(a.1.slack()).max(b.1.slack()))
+            } else {
+                (crossings(&a.0, &b.0), 2.0 * SAME)
+            };
+            for c in found {
+                let away = |e: &(f64, f64)| (e.0 - c.0).hypot(e.1 - c.1);
+                let end = ends
+                    .iter()
+                    .filter(|e| away(e) <= along)
+                    .filter(|e| on_course(frame, a, **e) && on_course(frame, b, **e))
+                    .min_by(|x, y| away(x).total_cmp(&away(y)));
+                out.push((i, j, end.copied().unwrap_or(c)));
+            }
+        }
+    }
+    out
+}
+
 /// A body's nest shape in millimetres, in the frame of its nesting face.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NestShape {
@@ -1584,6 +1661,7 @@ pub fn nest_shape(body: &BRepBody, frame: &ShapeFrame) -> NestShape {
         }
     }
     let candidates = own;
+    let shared = shared_crossings(frame, &candidates);
     let shadow = body.shadow(frame.normal).ok();
     let mut kept: Vec<(Piece, usize)> = Vec::new();
     for (i, (piece, track)) in candidates.iter().enumerate() {
@@ -1605,36 +1683,13 @@ pub fn nest_shape(body: &BRepBody, frame: &ShapeFrame) -> NestShape {
                 .filter(|&(j, _)| j != i)
                 .map(|(_, other)| other)
         };
-        let sampled = |p: &Piece| matches!(p, Piece::Spline(_));
         let mut cuts: Vec<(f64, f64)> = others()
             .flat_map(|(other, _)| other.ends())
-            .filter(|&e| piece.holds(e) && (!sampled(piece) || track.passes(frame, e)))
+            .filter(|&e| on_course(frame, &candidates[i], e))
             .collect();
-        let exact = cuts.len();
-        // A crossing beside an end is that end.
-        let along = if sampled(piece) {
-            ALONG.max(track.slack())
-        } else {
-            2.0 * SAME
-        };
-        for c in others()
-            .flat_map(|(other, way)| {
-                if sampled(piece) || sampled(other) {
-                    let mut own = track.crossings(way, frame);
-                    own.retain(|&c| piece.holds(c));
-                    own
-                } else {
-                    crossings(piece, other)
-                }
-            })
-            .chain(self_crossings(piece))
-        {
-            let beside = |e: &(f64, f64)| (e.0 - c.0).hypot(e.1 - c.1) <= along;
-            if !cuts[..exact].iter().any(beside) {
-                cuts.push(c);
-            }
-        }
-        let parts = if cuts.is_empty() {
+        cuts.extend(shared.iter().filter(|c| c.0 == i || c.1 == i).map(|c| c.2));
+        cuts.extend(self_crossings(piece));
+        let mut parts = if cuts.is_empty() {
             vec![piece.clone()]
         } else {
             piece.split(&cuts)
@@ -1663,7 +1718,14 @@ pub fn nest_shape(body: &BRepBody, frame: &ShapeFrame) -> NestShape {
             add(piece.clone());
             continue;
         }
-        // The stretches on the outline, whole between the points where it leaves it.
+        // The stretches on the outline, whole between the points where it leaves it: a closed
+        // piece's go on past where its parts begin.
+        if piece.is_closed()
+            && let Some(off) = on.iter().position(|o| *o != Some(true))
+        {
+            on.rotate_left(off);
+            parts.rotate_left(off);
+        }
         let mut k = 0;
         while k < parts.len() {
             let run = on[k..].iter().take_while(|o| **o == Some(true)).count();
@@ -2647,10 +2709,19 @@ mod tests {
         assert!(ring(0.0, 1.0).same_as(&ring(4e-7, 1.000_000_5)));
     }
 
-    #[test]
-    fn two_rims_that_cross_leave_one_outline() {
-        // two flanges of 10 and 10.000004 mm radius on a stem, their centres 0.000008 mm
-        // apart in plan and their rims' seams at the given angles from that offset
+    /// The shape of a body in the frame of a flat face looking up.
+    fn shape_from_above(body: &BRepBody) -> NestShape {
+        let face = body
+            .faces()
+            .into_iter()
+            .find(|&f| ShapeFrame::of_face(body, f).is_some_and(|fr| fr.normal.z > 0.5))
+            .expect("a flat face");
+        nest_shape(body, &ShapeFrame::of_face(body, face).expect("a frame"))
+    }
+
+    /// Two flanges of 10 and 10.000004 mm radius on a stem, their centres 0.000008 mm apart in
+    /// plan and their rims' seams at the given angles from that offset, leave one outline.
+    fn check_round_rims((one, two, swap): (f64, f64, bool)) {
         let m = TemporaryBRepManager::get();
         let flange = |x: f64, z: f64, radius: f64, seam: f64| {
             let mut disc = rod(0.0, 0.0, z, z + 0.2, radius);
@@ -2668,45 +2739,177 @@ mod tests {
             disc
         };
         let (r1, r2, d) = (1.0, 1.000_000_4, 8e-7);
-        for (one, two) in [(315.0, 135.0), (135.0, 315.0), (0.0, 0.0), (90.0, 200.0)] {
-            for swap in [false, true] {
-                let (a, b) = (flange(0.0, 0.0, r1, one), flange(d, 0.8, r2, two));
-                let (mut body, last) = if swap { (b, a) } else { (a, b) };
-                join(&mut body, &rod(0.0, 0.0, 0.2, 0.8, 0.5));
-                join(&mut body, &last);
-                let face = body
-                    .faces()
-                    .into_iter()
-                    .find(|&f| ShapeFrame::of_face(&body, f).is_some_and(|fr| fr.normal.z > 0.5))
-                    .expect("a flat face");
-                let shape = nest_shape(&body, &ShapeFrame::of_face(&body, face).expect("a frame"));
-                let mut ends = Vec::new();
-                let mut whole = 0.0;
-                for s in &shape.segments {
-                    let NestSegment::Arc {
-                        start,
-                        end,
-                        center,
-                        clockwise,
-                        ..
-                    } = s
-                    else {
-                        panic!("{s:?}");
-                    };
-                    let angle = |p: &(f64, f64)| (p.1 - center.1).atan2(p.0 - center.0);
-                    let turn = (angle(end) - angle(start)) * if *clockwise { -1.0 } else { 1.0 };
-                    let turn = turn.rem_euclid(TAU);
-                    whole += if start == end { TAU } else { turn };
-                    if start != end {
-                        ends.extend([*start, *end]);
-                    }
+        let (a, b) = (flange(0.0, 0.0, r1, one), flange(d, 0.8, r2, two));
+        let (mut body, last) = if swap { (b, a) } else { (a, b) };
+        join(&mut body, &rod(0.0, 0.0, 0.2, 0.8, 0.5));
+        join(&mut body, &last);
+        let shape = shape_from_above(&body);
+        let mut ends = Vec::new();
+        let mut whole = 0.0;
+        for s in &shape.segments {
+            let NestSegment::Arc {
+                start,
+                end,
+                center,
+                clockwise,
+                ..
+            } = s
+            else {
+                panic!("{s:?}");
+            };
+            let angle = |p: &(f64, f64)| (p.1 - center.1).atan2(p.0 - center.0);
+            let turn = (angle(end) - angle(start)) * if *clockwise { -1.0 } else { 1.0 };
+            whole += if start == end {
+                TAU
+            } else {
+                turn.rem_euclid(TAU)
+            };
+            if start != end {
+                ends.extend([*start, *end]);
+            }
+        }
+        let what = format!("{one} {two} {swap}: {:?}", shape.segments);
+        assert_eq!(shape.segments.len(), 2, "{what}");
+        assert!((whole - TAU).abs() < 1e-5, "{whole} {what}");
+        for e in &ends {
+            let near = |o: &&(f64, f64)| (o.0 - e.0).hypot(o.1 - e.1) < 1e-5;
+            assert_eq!(ends.iter().filter(near).count(), 2, "{what}");
+        }
+    }
+
+    #[test]
+    fn two_rims_that_cross_leave_one_outline() {
+        // the rims cross at 120 and 240 degrees
+        let seams = [
+            (315.0, 135.0),
+            (135.0, 315.0),
+            (0.0, 0.0),
+            (90.0, 200.0),
+            (120.0, 0.0),
+            (0.0, 120.0),
+            (120.0, 240.0),
+            (119.999_99, 240.000_01),
+        ];
+        std::thread::scope(|scope| {
+            for (one, two) in seams {
+                for swap in [false, true] {
+                    scope.spawn(move || check_round_rims((one, two, swap)));
                 }
-                let what = format!("{one} {two} {swap}: {:?}", shape.segments);
-                assert_eq!(shape.segments.len(), 2, "{what}");
-                assert!((whole - TAU).abs() < 1e-5, "{whole} {what}");
-                for e in &ends {
-                    let near = |o: &&(f64, f64)| (o.0 - e.0).hypot(o.1 - e.1) < 1e-5;
-                    assert_eq!(ends.iter().filter(near).count(), 2, "{what}");
+            }
+        });
+    }
+
+    /// Two equal ovals on a stem, the upper one moved off by `off` and its seam at the far end
+    /// of the long axis when `turned`, leave one outline of two stretches.
+    fn check_oval_rims((off, turned, splines): ((f64, f64), bool, bool)) {
+        let m = TemporaryBRepManager::get();
+        let oval = |x: f64, y: f64, z: f64, axis: Vector3| {
+            let (bottom, top) = (Point3::new(x, y, z), Point3::new(x, y, z + 0.2));
+            m.create_elliptical_cylinder_or_cone(bottom, 1.0, 0.6, top, 1.0, axis)
+                .expect("an oval")
+        };
+        let mut body = oval(0.0, 0.0, 0.0, Vector3::X);
+        join(&mut body, &rod(off.0 / 2.0, off.1 / 2.0, 0.2, 0.8, 0.1));
+        let axis = Vector3::X * if turned { -1.0 } else { 1.0 };
+        join(&mut body, &oval(off.0, off.1, 0.8, axis));
+        if splines {
+            let mut topo = body.topology().clone();
+            for e in &mut topo.parts_mut().edges {
+                if let Some(c @ Curve3D::Ellipse(_)) = &e.curve {
+                    e.curve = Some(Curve3D::Nurbs(c.as_nurbs_curve().expect("a spline")));
+                }
+            }
+            body = BRepBody::from_built_topology(topo);
+        }
+        let shape = shape_from_above(&body);
+        let mut ends = Vec::new();
+        let mut length = 0.0;
+        for s in &shape.segments {
+            let NestSegment::Spline {
+                start, end, points, ..
+            } = s
+            else {
+                panic!("{s:?}");
+            };
+            let mut all = vec![*start];
+            all.extend(points);
+            all.push(*end);
+            length += all
+                .windows(2)
+                .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+                .sum::<f64>();
+            ends.extend([*start, *end]);
+        }
+        let what = format!("{off:?} {turned} {splines}: {length} {ends:?}");
+        assert_eq!(ends.len(), 4, "{what}");
+        for e in &ends {
+            let near = |o: &&(f64, f64)| (o.0 - e.0).hypot(o.1 - e.1) < 2e-5;
+            assert_eq!(ends.iter().filter(near).count(), 2, "{what}");
+        }
+        // Once round one oval, and out to the other and back, with a notch where they cross.
+        let around = 51.054;
+        let far = 22.0 * off.0.hypot(off.1);
+        assert!(
+            length > around - 0.05 && length < around + far + 0.05,
+            "{what}"
+        );
+    }
+
+    /// The offset that takes an oval's point at `degrees` to the other's seam, and `by` past it.
+    fn onto_seam(degrees: f64, by: f64) -> (f64, f64) {
+        let t = degrees.to_radians();
+        (1.0 - t.cos(), by - 0.6 * t.sin())
+    }
+
+    #[test]
+    fn two_oval_rims_that_cross_at_a_seam_leave_one_outline() {
+        // moved along the short axis by less than a tolerance or two, they cross at both seams
+        let offs = [
+            (0.0, 3e-6),
+            (0.2, 0.0),
+            onto_seam(30.0, 0.0),
+            onto_seam(-60.0, 4e-7),
+        ];
+        std::thread::scope(|scope| {
+            for off in offs {
+                for (turned, splines) in [(false, false), (true, true)] {
+                    scope.spawn(move || check_oval_rims((off, turned, splines)));
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn a_closed_piece_is_cut_at_its_seam_like_anywhere() {
+        let at = |t: f64| (t.cos(), t.sin());
+        for step in 0..72 {
+            let seam = (5.0 * f64::from(step)).to_radians();
+            let round = |k: i32| at(seam + TAU * f64::from(k) / 720.0);
+            let mut samples: Vec<_> = (0..720).map(round).collect();
+            samples.push(round(0));
+            let circle = |clockwise| Piece::Arc {
+                start: round(0),
+                end: round(0),
+                center: (0.0, 0.0),
+                radius: 1.0,
+                clockwise,
+                samples: samples.clone(),
+            };
+            let pieces = [circle(false), circle(true), Piece::Spline(samples.clone())];
+            for (which, piece) in pieces.iter().enumerate() {
+                assert!(piece.ends().is_empty());
+                for by in [
+                    0.0, 4e-7, -4e-7, 9e-7, -9e-7, 1.1e-6, -1.1e-6, 3e-6, -3e-6, 1.0,
+                ] {
+                    let cuts = [at(seam + by), at(seam + 2.0)];
+                    let parts = piece.split(&cuts);
+                    let what = format!("{which} {step} {by}: {parts:?}");
+                    assert_eq!(parts.len(), 2, "{what}");
+                    let ends: Vec<_> = parts.iter().flat_map(Piece::ends).collect();
+                    assert_eq!((ends[1], ends[3]), (ends[2], ends[0]), "{what}");
+                    assert!(cuts.iter().all(|c| ends.contains(c)), "{what}");
+                    let length: f64 = parts.iter().map(Piece::length).sum();
+                    assert!((length - TAU).abs() < 1e-4, "{length} {what}");
                 }
             }
         }
