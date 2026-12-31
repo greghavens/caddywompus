@@ -404,6 +404,8 @@ pub struct Shell {
     pub(crate) plastic_dialog: Option<crate::plastics::PlasticDialog>,
     pub(crate) feature_edit: Option<crate::edit_feature::EditSession>,
     pub(crate) sheet_dialog: Option<crate::sheet_metal::Flange>,
+    /// The dialogs of exchange files.
+    pub(crate) exchange: crate::exchange::Exchange,
     /// The open Export Flat Pattern dialog.
     pub(crate) flat_export: Option<crate::sheet_metal::FlatExport>,
     pub(crate) flat_view: Option<crate::sheet_metal::FlatView>,
@@ -576,6 +578,7 @@ impl Shell {
             body_dialog: None,
             flat_view: None,
             sheet_dialog: None,
+            exchange: crate::exchange::Exchange::default(),
             flat_export: None,
             plastic_dialog: None,
             feature_edit: None,
@@ -618,6 +621,7 @@ impl Shell {
             || crate::animation::IDS.contains(&id)
             || crate::construction_cmds::IDS.contains(&id)
             || crate::inspect::IDS.contains(&id)
+            || crate::exchange::IDS.contains(&id)
             || crate::select_tools::IDS.contains(&id)
             || crate::sketch_tools::IDS.contains(&id)
             || crate::body_cmds::IDS.contains(&id)
@@ -666,12 +670,13 @@ impl Shell {
                 self.app.new_design();
             }
             "OpenCommand" | "OpenDocumentCommand" => {
+                let own = ["c3d", "f3d", "f2d", "f2t", "sch", "brd", "lbr"];
+                let exchange = crate::exchange::OPEN_EXTENSIONS;
                 if let Some(path) = rfd::FileDialog::new()
                     .set_title("Open")
-                    .add_filter(
-                        "Designs, drawings and electronics",
-                        &["c3d", "f3d", "f2d", "f2t", "sch", "brd", "lbr"],
-                    )
+                    .add_filter("All Supported Files", &[&own[..], &exchange[..]].concat())
+                    .add_filter("Designs, drawings and electronics", &own)
+                    .add_filter("Exchange files", &exchange)
                     .pick_file()
                 {
                     self.open_file(&path, prompter);
@@ -697,28 +702,7 @@ impl Shell {
                 }
             }
             "ExportFlatPatternCmd" => self.export_flat_command(argument),
-            "ExportCommand" => {
-                if let Some(doc) = self.app.documents.active_id() {
-                    let name = self
-                        .app
-                        .documents
-                        .get(doc)
-                        .map(|d| d.name().to_owned())
-                        .unwrap_or_default();
-                    if let Some(path) = rfd::FileDialog::new()
-                        .set_title("Export")
-                        .add_filter("Fusion archive", &["f3d"])
-                        .set_file_name(format!("{name}.f3d"))
-                        .save_file()
-                    {
-                        let path = path.with_extension("f3d");
-                        let r = self.app.save_as(doc, &path, "");
-                        if self.report("Export", r).is_some() {
-                            self.status = format!("Exported {}", path.display());
-                        }
-                    }
-                }
-            }
+            "ExportCommand" => self.export_command(argument),
             "CloseCommand" => {
                 if let Some(doc) = self.app.documents.active_id() {
                     self.request_close(doc);
@@ -768,6 +752,7 @@ impl Shell {
                     crate::labels::label(other)
                 );
             }
+            other if self.run_exchange(other, argument) => {}
             other if self.run_material_command(other) => {}
             other if self.run_animation_command(other) => {}
             other if self.run_design_command(other) => {}
@@ -1128,6 +1113,7 @@ impl Shell {
         self.body_dialog_window(&ctx, canvas);
         self.sheet_dialog_window(&ctx, canvas);
         self.flat_export_window(&ctx, canvas);
+        self.exchange_windows(&ctx, canvas);
         self.plastic_window(&ctx, canvas);
         self.form_dialog_window(&ctx, canvas);
         self.machining_window(&ctx);
