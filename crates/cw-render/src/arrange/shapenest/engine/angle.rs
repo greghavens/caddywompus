@@ -80,7 +80,7 @@ pub(crate) fn dot_cross(x1: f32, y1: f32, x2: f32, y2: f32, kind: i16) -> (f32, 
     (dot, x1 * y2 - y1 * x2)
 }
 
-/// The distance from point `c` to the line through `a` and `b` (in three dimensions),
+/// The distance from point `b` to the line through `a` and `c` (in three dimensions),
 /// or from `a` to `b` when `c` lies within `tol` of `a`.
 pub(crate) fn line_distance(a: [f32; 3], b: [f32; 3], c: [f32; 3], tol: f32) -> f32 {
     let u = [
