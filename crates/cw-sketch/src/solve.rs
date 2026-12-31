@@ -605,6 +605,21 @@ impl Sketch {
                     theta
                 })
             }
+            DimensionKind::AngularPoints {
+                vertex,
+                first,
+                second,
+                supplementary,
+            } => {
+                let v = self.planned_point(plan, *vertex)?;
+                let theta = (self.planned_point(plan, *first)? - v)
+                    .angle_to(self.planned_point(plan, *second)? - v);
+                Some(if *supplementary {
+                    std::f64::consts::PI - theta
+                } else {
+                    theta
+                })
+            }
             DimensionKind::Diameter { entity } => {
                 Some(2.0 * radius_of(&self.planned_curve(plan, *entity)?.curve)?)
             }
@@ -908,6 +923,32 @@ impl Sketch {
                     }
                 }
                 self.plan_reshape(&mut plan, *line_two, CurveGeometry::Line(turned))?;
+            }
+            DimensionKind::AngularPoints {
+                vertex,
+                first,
+                second,
+                supplementary,
+            } => {
+                let at = |id: &EntityId| self.planned_point(&plan, *id).ok_or(conflict());
+                let (v, p, q) = (at(vertex)?, at(first)?, at(second)?);
+                let wanted = if *supplementary {
+                    std::f64::consts::PI - value
+                } else {
+                    value
+                };
+                let (ray, reach) = ((p - v).normalized(), q - v);
+                let spatial = !crate::entity::line_is_in_sketch_plane(v, p)
+                    || !crate::entity::line_is_in_sketch_plane(v, q);
+                let across = if spatial {
+                    spatial_perp(ray, reach)
+                } else if ray.cross(reach).z < 0. {
+                    -perp(ray)
+                } else {
+                    perp(ray)
+                };
+                let to = v + (ray * wanted.cos() + across * wanted.sin()) * reach.length();
+                self.plan_point(&mut plan, *second, to)?;
             }
             DimensionKind::Diameter { entity } | DimensionKind::Radial { entity } => {
                 let curve = self.planned_curve(&plan, *entity).ok_or(conflict())?;
