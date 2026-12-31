@@ -1705,6 +1705,17 @@ impl Sketch {
     }
 }
 
+/// A curve mirrored about a line of the sketch plane, turned back to a +Z normal; `None`
+/// for one that cannot be built.
+pub(crate) fn reflect_curve(
+    g: &CurveGeometry,
+    axis_point: Point3,
+    axis_dir: Vector3,
+) -> Option<CurveGeometry> {
+    let n = axis_dir.cross(Vector3::Z).normalized();
+    upright(transform_curve(g, &reflection_matrix(axis_point, n)).ok()?)
+}
+
 /// Mirror one entity about the line (axis_point, axis_dir) in the sketch plane: reflection
 /// through the vertical plane containing the line (in-plane components reflect, z is kept).
 /// The mirrored curve copies the source's construction and centerline flags and is
