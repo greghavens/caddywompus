@@ -623,7 +623,10 @@ pub(crate) fn add_creator_curves(
                     .iter()
                     .any(|p| matches!(p, SketchPointInput::Existing(_)))
                 {
-                    I::SharedArc { points }
+                    I::SharedArc {
+                        points,
+                        sweep: *sweep,
+                    }
                 } else {
                     c.clone()
                 }
@@ -1210,6 +1213,44 @@ mod tests {
         dimension(&mut ui, picks, "60", Measure::Other).unwrap();
         assert!((ends(&mut ui, k, side).0[0] - 53.).abs() < 1e-7);
         assert!(dimension(&mut ui, Vec::new(), "1", Measure::Default).is_err());
+    }
+
+    #[test]
+    fn an_arc_of_more_than_half_a_turn_shares_points_and_keeps_its_turn() {
+        // A shared centre, a shared end, and both.
+        for (centre, end) in [(true, false), (false, true), (true, true)] {
+            let (mut ui, k) = sketching();
+            let d = design(&mut ui);
+            // Off the origin, which is itself a point of the sketch.
+            let o = [5., 5.];
+            let shared: Vec<usize> = [(centre, o), (end, [5., 4.])]
+                .into_iter()
+                .filter(|(on, _)| *on)
+                .map(|(_, p)| d.add_sketch_point(k, [p[0], p[1], 0.]).unwrap())
+                .collect();
+            let arc = crate::sketch_tools::tool_curves(
+                SketchTool::ThreePointArc,
+                &[[6., 5.], [5., 4.], [4., 5.]],
+                None,
+            )
+            .unwrap();
+            add_creator_curves(d, k, &arc, "create arc", false).unwrap();
+            let SketchCurve::Polyline(p) = &d.sketch_shapes(k).unwrap().curves[0] else {
+                panic!("an arc")
+            };
+            assert!(near(p[0], [6., 5.]) && near(p[p.len() - 1], [5., 4.]));
+            // It passes the point picked on it.
+            assert!(p.iter().any(|q| q[0] < 4.05), "{p:?}");
+            let own: Vec<usize> = [
+                SketchPointRef::Center(0),
+                SketchPointRef::Start(0),
+                SketchPointRef::End(0),
+            ]
+            .into_iter()
+            .map(|r| d.sketch_point_id(k, r).unwrap())
+            .collect();
+            assert!(shared.iter().all(|p| own.contains(p)));
+        }
     }
 
     #[test]
