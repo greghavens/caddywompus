@@ -1024,6 +1024,20 @@ impl Design {
         })
     }
 
+    /// The sketch an export writes: its points and curves in its own space.
+    ///
+    /// # Errors
+    /// Code 3 for a stale handle or a sketch without a plane.
+    pub fn exported_sketch(&self, sketch: EntryKey) -> DesignResult<&cw_sketch::Sketch> {
+        api(|| {
+            let index = self.entry_index(sketch)?;
+            let placed = self.state.sketches.sketches.get(&index);
+            Ok(&placed
+                .ok_or_else(|| DesignError::bad_call("the sketch has no plane"))?
+                .sketch)
+        })
+    }
+
     /// `ExportManager.execute(options)` with the built-in translators: the `.f3d`
     /// archive and the native `.c3d` file.
     ///
