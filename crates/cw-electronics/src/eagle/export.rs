@@ -78,17 +78,7 @@ impl ExportOptions for EagleExportOptions {
             ));
         }
         let doc = converted(file, options.kind)?;
-        let text = doc
-            .write("\n")
-            .split_inclusive('\n')
-            .map(|line| {
-                if line.starts_with("<drill diameter=") && line.ends_with("/>\n") {
-                    line.replace("/>", " />")
-                } else {
-                    line.to_owned()
-                }
-            })
-            .collect::<String>();
+        let text = super::written(&doc, "\n");
         std::fs::write(&options.output_path, text).map_err(|e| {
             EcadError::engine(EngineStatus::GenericException as i32, Some(&e.to_string()))
         })?;
