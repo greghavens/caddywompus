@@ -618,7 +618,13 @@ fn upgrade_legacy_urls(asset: &mut NestingAsset, sources: &[NestSource]) {
 /// source keeps the label it had; a new one is labelled `Source File.<n>` by the source
 /// class's counter. A source an earlier version keyed by occurrence path is first renamed,
 /// wherever the asset names it, to the key of the source now at that path.
+///
+/// The first time a document is set up for nesting, its default stock is made before
+/// any material's, and takes the first packaging number.
 pub fn apply(asset: &mut NestingAsset, mut sources: Vec<NestSource>, materials: Vec<NestMaterial>) {
+    if !asset.manufacture_ready {
+        asset.next_label("MAGMatPackaging", "Packaging");
+    }
     upgrade_legacy_urls(asset, &sources);
     for (s, m) in sources.iter_mut().zip(materials) {
         match asset.materials.iter().find(|n| same_material(n, &m)) {
@@ -1454,7 +1460,8 @@ mod tests {
                 .iter()
                 .map(|p| (p.name.as_str(), p.material_id.as_str(), p.is_active))
                 .collect::<Vec<_>>(),
-            [("Packaging.1", "Steel - 3mm", true)]
+            // The first setup took number 1 for the default stock.
+            [("Packaging.2", "Steel - 3mm", true)]
         );
         // and not made again
         synchronize(&mut asset, &d, false);
