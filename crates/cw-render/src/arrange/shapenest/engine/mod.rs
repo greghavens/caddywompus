@@ -19,6 +19,7 @@ use super::mem::Block;
 mod angle;
 mod clear;
 mod clip;
+mod contour;
 mod cross;
 mod depth;
 mod fit;
@@ -852,6 +853,27 @@ pub fn dev_call(
         "run_area" => {
             let v = e.run_area(a(0), a(1), a(2), e.i(a(3)));
             e.set_f(a(4), v);
+        }
+        "sorted_place" => {
+            let v = contour::sorted_place(&e, e.f(a(0)), a(1), e.i(a(2)));
+            r.int = Some(i64::from(v));
+        }
+        "unit_direction" => {
+            let tol = e.f(layout::CONSTS + 0x24);
+            let (x, y, len) =
+                contour::unit_direction(e.f(a(0)), e.f(a(1)), e.f(a(2)), e.f(a(3)), e.i(a(4)), tol);
+            e.set_f(a(7), len);
+            e.set_f(a(5), x);
+            e.set_f(a(6), y);
+        }
+        "closing_turn" => {
+            let v = e.closing_turn(a(0), a(1), a(3), a(4), a(5), a(6), a(7));
+            r.int = Some(i64::from(v));
+        }
+        "steps_past" => {
+            let (x1, y1, x2, y2) = (e.f(a(0)), e.f(a(1)), e.f(a(2)), e.f(a(3)));
+            let v = e.steps_past(x1, y1, x2, y2, a(4), a(5), a(7), a(8), a(9), a(10));
+            r.int = Some(i64::from(v));
         }
         "apply_matrix" => e.apply_matrix(a(0), a(1), a(2), a(3)),
         "save_outline" => e.save_outline(a(0), a(1), a(2), a(3)),
