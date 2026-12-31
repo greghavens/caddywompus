@@ -5,6 +5,9 @@
 use std::path::{Path, PathBuf};
 
 use cw_brep::{BRepBody, TemporaryBRepManager};
+use cw_geom::Curve3D;
+use cw_math::Point3;
+use cw_sab::acis::entities::form::XBody;
 
 use super::acis;
 use crate::atf::model::{AtfData, AtfNode, RenderStyle, Rgba, Universe};
@@ -103,12 +106,22 @@ pub fn export_error_message(path: &Path) -> &'static str {
     }
 }
 
-/// `ATF::SATConsumer`: collects the B-Rep bodies in world space and writes them.
+/// `ATF::SATConsumer`: collects the B-Rep bodies in world space and writes them. Curves and
+/// points, a sketch's among them, go out as wire bodies, one each.
 #[derive(Debug)]
 pub struct SatConsumer {
     path: PathBuf,
     options: SatConsumerOptions,
-    bodies: Vec<BRepBody>,
+    bodies: Vec<Saved>,
+}
+
+/// One body of the output, in the order it was met.
+#[derive(Debug)]
+enum Saved {
+    /// A body with faces.
+    Body(Box<BRepBody>),
+    /// A wire body: a curve, or a point.
+    Wire(Box<XBody>),
 }
 
 impl SatConsumer {
@@ -120,6 +133,24 @@ impl SatConsumer {
             options,
             bodies: Vec::new(),
         }
+    }
+
+    /// Keeps a curve as a wire body in world space; one of no length is left out.
+    fn curve(&mut self, c: &Curve3D, ctx: &ConsumeContext, events: &mut EventManager) {
+        let mut c = c.clone();
+        let placed = c.transform_by(&ctx.world).is_ok();
+        if !placed || matches!(c, Curve3D::Polyline(_)) {
+            events.object(Severity::Error, Some(ctx.node), "a curve cannot be written");
+            return;
+        }
+        let wire = XBody::wire(&c).map(|x| Saved::Wire(Box::new(x)));
+        self.bodies.extend(wire);
+    }
+
+    /// Keeps a point as a wire body in world space.
+    fn point(&mut self, p: Point3, ctx: &ConsumeContext) {
+        let wire = XBody::wire_point(ctx.world.transform_point(p));
+        self.bodies.extend(wire.map(|x| Saved::Wire(Box::new(x))));
     }
 }
 
@@ -135,7 +166,21 @@ impl Consumer for SatConsumer {
         ctx: &ConsumeContext,
         events: &mut EventManager,
     ) -> ConsumptionReturn {
-        if let AtfData::Brep { body, .. } = &u.node(ctx.node).data {
+        let node = u.node(ctx.node);
+        match &node.data {
+            AtfData::Sketch { curves, points, .. } => {
+                for c in curves {
+                    self.curve(c, ctx, events);
+                }
+                for p in points {
+                    self.point(*p, ctx);
+                }
+            }
+            AtfData::Curve(c) => self.curve(c, ctx, events),
+            AtfData::Point(p) => self.point(*p, ctx),
+            _ => {}
+        }
+        if let AtfData::Brep { body, .. } = &node.data {
             let mut b = (**body).clone();
             if ctx.world != cw_math::Matrix4::IDENTITY
                 && let Err(e) = TemporaryBRepManager::get().transform(Some(&mut b), Some(ctx.world))
@@ -143,7 +188,7 @@ impl Consumer for SatConsumer {
                 events.object(Severity::Error, Some(ctx.node), e.to_string());
                 return ConsumptionReturn::Release;
             }
-            self.bodies.push(b);
+            self.bodies.push(Saved::Body(Box::new(b)));
         }
         ConsumptionReturn::Release
     }
@@ -153,7 +198,16 @@ impl Consumer for SatConsumer {
             TranslatorError::failed(e).with_message_id(export_error_message(&self.path))
         };
         let options = acis::SaveOptions::now(self.options.sat_version);
-        let text = acis::sat_text(&self.bodies, &options).map_err(|e| fail(e.to_string()))?;
+        let forms: Vec<XBody> = self
+            .bodies
+            .iter()
+            .map(|b| match b {
+                Saved::Body(b) => acis::from_body(b),
+                Saved::Wire(x) => Ok((**x).clone()),
+            })
+            .collect::<Result<_>>()
+            .map_err(|e| fail(e.to_string()))?;
+        let text = acis::sat_text_of_forms(&forms, &options).map_err(|e| fail(e.to_string()))?;
         std::fs::write(&self.path, text).map_err(|e| fail(format!("{}: {e}", self.path.display())))
     }
 }
@@ -188,7 +242,7 @@ impl SatProducer {
 }
 
 impl Producer for SatProducer {
-    fn load_universe(&mut self, _e: &mut EventManager) -> Result<Universe> {
+    fn load_universe(&mut self, events: &mut EventManager) -> Result<Universe> {
         let data = std::fs::read(&self.path)
             .map_err(|e| TranslatorError::parse(format!("{}: {e}", self.path.display())))?;
         // The coordinates are in the header's unit; a header that states none leaves the
@@ -198,10 +252,17 @@ impl Producer for SatProducer {
             |code: i32| AtfUnit::from_code(code).map_or(10.0, |u| u.factor_to(AtfUnit::Millimeter));
         if self.options.override_length_unit != 0 {
             decoded.header.units = of(self.options.override_length_unit);
-        } else if decoded.header.units <= 0.0 {
+        } else if !(decoded.header.units.is_finite() && decoded.header.units > 0.0) {
             decoded.header.units = of(self.options.backup_part_length_unit);
         }
-        let bodies = acis::colored_bodies(&decoded)?;
+        let (bodies, wires) = acis::colored_bodies(&decoded)?;
+        if wires > 0 {
+            events.object(
+                Severity::Error,
+                None,
+                format!("the wires of {wires} bodies are not read"),
+            );
+        }
         if bodies.is_empty() {
             return Err(TranslatorError::file(
                 crate::error::FileErrorCode::EmptyFile,
