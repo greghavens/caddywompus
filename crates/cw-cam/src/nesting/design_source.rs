@@ -53,23 +53,22 @@ pub fn sketches(design: &Design, component: ComponentKey) -> Vec<EntryKey> {
         .collect()
 }
 
-/// The component's distinct descendant components, each once, depth first in occurrence
-/// order.
+/// The component's distinct descendant components, each once: every child in occurrence
+/// order, each new one followed by its own descendants.
 #[must_use]
 pub fn descendants(design: &Design, component: ComponentKey) -> Vec<ComponentKey> {
-    let mut found = Vec::new();
-    let mut stack = vec![component];
-    while let Some(c) = stack.pop() {
-        let children = design.component_occurrences(c).unwrap_or_default();
-        for o in children.into_iter().rev() {
+    fn walk(design: &Design, component: ComponentKey, found: &mut Vec<ComponentKey>) {
+        for o in design.component_occurrences(component).unwrap_or_default() {
             if let Ok(child) = design.occurrence_component(o)
                 && !found.contains(&child)
             {
                 found.push(child);
-                stack.push(child);
+                walk(design, child, found);
             }
         }
     }
+    let mut found = Vec::new();
+    walk(design, component, &mut found);
     found
 }
 
@@ -405,10 +404,14 @@ mod tests {
         }
         assert!(!is_assembly(&d, part, false));
         assert!(has_nestable_geometry_in_descendants(&d, part, false));
-        // a component placed twice is one descendant
+        // a component placed twice is one descendant; each child is followed by its own
         d.add_existing_component(sub, part, translation(5., 0., 0.))
             .unwrap();
-        assert_eq!(descendants(&d, asm), [sub, part]);
+        let (_, other) = component(&mut d, asm);
+        d.add_existing_component(other, part, translation(5., 0., 0.))
+            .unwrap();
+        assert_eq!(descendants(&d, asm), [sub, part, other]);
+        assert_eq!(descendants(&d, root), [asm, sub, part, other]);
         // a body beside children is left out, the root having children
         d.activate_occurrence(s).unwrap();
         block(&mut d, &["2 cm", "3 cm", "1 cm"]);
