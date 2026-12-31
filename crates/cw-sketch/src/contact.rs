@@ -43,29 +43,6 @@ pub(crate) struct Contact {
     joined: Option<[usize; 2]>,
 }
 
-/// A constraint between two entities of equal standing with the two exchanged: the other
-/// one moves.
-pub(crate) fn swapped(c: &GeometricConstraint) -> Option<GeometricConstraint> {
-    use GeometricConstraint as C;
-    macro_rules! swap {
-        ($($kind:ident)*) => {
-            match c {
-                $(C::$kind { first, second } => Some(C::$kind {
-                    first: *second,
-                    second: *first,
-                }),)*
-                C::Symmetry { first, second, line } => Some(C::Symmetry {
-                    first: *second,
-                    second: *first,
-                    line: *line,
-                }),
-                _ => None,
-            }
-        };
-    }
-    swap!(Tangent Smooth HorizontalPoints VerticalPoints Parallel Equal Collinear Concentric)
-}
-
 /// How a curve leaves one of its ends: the end, the unit direction into the curve and the
 /// curvature vector.
 #[derive(Clone, Copy, Debug)]
@@ -730,7 +707,7 @@ impl Sketch {
             self.plan_curve_transform(&mut plan, id, &Matrix4::from_translation(by))?;
         }
         if self.contact_holds(&plan, c) != Some(true) {
-            let other = move_first.then(|| swapped(c)).flatten();
+            let other = move_first.then(|| c.exchanged()).flatten();
             self.plan_contact(&mut plan, other.as_ref().unwrap_or(c))?;
         }
         self.reattach(&mut plan, None)?;
@@ -1210,6 +1187,175 @@ mod tests {
             };
             assert!(sine(g.direction().normalized(), h.direction().normalized()) < 1e-9);
             assert!(s.contacts().len() == 1 && s.constraints().len() == 2);
+        }
+    }
+
+    #[test]
+    fn every_constraint_of_two_entities_turns_to_the_free_one() {
+        use GeometricConstraint as C;
+        // A fixed arc from (6, 8) to (-8, 6) mm with a line tangent to its start.
+        let base = || {
+            let mut s = sketch();
+            let arc = s
+                .add_arc_by_center_start_sweep(
+                    Some(PointArg::Raw(p(0., 0.))),
+                    Some(PointArg::Raw(p(0.6, 0.8))),
+                    std::f64::consts::FRAC_PI_2,
+                )
+                .unwrap();
+            let held = line(&mut s, p(1.4, 0.2), p(0.6, 0.8));
+            s.add_tangent(Some(arc), Some(held)).unwrap();
+            s.set_is_fixed(arc, true).unwrap();
+            (s, arc, held)
+        };
+        type Make = fn(&mut Sketch) -> EntityId;
+        let free_line: Make = |s| line(s, p(3., 3.), p(5., 3.));
+        let free_circle: Make = |s| circle(s, p(3., 3.), 0.7);
+        let free_point: Make = |s| s.add_raw_point(p(2., 2.5));
+        // The entities as they are picked, and the kind they make.
+        type Kind = fn(EntityId, EntityId) -> C;
+        let end = |s: &Sketch, l: EntityId| refs(s, l)[0];
+        let kinds: [(&str, Make, bool, Kind); 9] = [
+            ("parallel", free_line, false, |a, b| C::Parallel {
+                first: a,
+                second: b,
+            }),
+            ("perpendicular", free_line, false, |a, b| C::Perpendicular {
+                first: a,
+                second: b,
+            }),
+            ("collinear", free_line, false, |a, b| C::Collinear {
+                first: a,
+                second: b,
+            }),
+            ("equal", free_line, false, |a, b| C::Equal {
+                first: a,
+                second: b,
+            }),
+            ("tangent", free_circle, false, |a, b| C::Tangent {
+                first: a,
+                second: b,
+            }),
+            ("coincident points", free_point, true, |a, b| {
+                C::Coincident {
+                    first: a,
+                    second: b,
+                }
+            }),
+            ("level points", free_point, true, |a, b| {
+                C::HorizontalPoints {
+                    first: a,
+                    second: b,
+                }
+            }),
+            ("plumb points", free_point, true, |a, b| C::VerticalPoints {
+                first: a,
+                second: b,
+            }),
+            ("symmetric points", free_point, true, |a, b| C::Symmetry {
+                first: a,
+                second: b,
+                line: 0,
+            }),
+        ];
+        let check = |name: &str, s: &mut Sketch, arc: EntityId, c: C| {
+            let before = features(&curve(s, arc));
+            let c = match c {
+                C::Symmetry { first, second, .. } => {
+                    let axis = line(s, p(0., -9.), p(0., 9.));
+                    s.set_is_fixed(axis, true).unwrap();
+                    C::Symmetry {
+                        first,
+                        second,
+                        line: axis,
+                    }
+                }
+                c => c,
+            };
+            s.add_solved_constraint(c.clone())
+                .unwrap_or_else(|e| panic!("{name} {c:?}: {e:?}"));
+            assert_eq!(features(&curve(s, arc)), before, "{name}");
+            assert_eq!(s.contacts().first().map(|c| c.joined), Some(Some([0, 1])));
+            let plan = EditPlan::default();
+            let met = s.verify_plan_without(&plan, None, None, &[], &[]);
+            assert!(met.is_ok() && s.constraints().len() == 2, "{name}");
+            assert!(s.holds_now(&c), "{name} {c:?}");
+        };
+        for (name, make, points, kind) in kinds {
+            for free_first in [true, false] {
+                let (mut s, arc, held) = base();
+                let free = make(&mut s);
+                let tied = if points { end(&s, held) } else { held };
+                let c = if free_first {
+                    kind(free, tied)
+                } else {
+                    kind(tied, free)
+                };
+                check(name, &mut s, arc, c);
+            }
+        }
+        // The kinds whose two entities differ, with the joint on either side.
+        let (mut s, arc, held) = base();
+        let free = free_point(&mut s);
+        check(
+            "point on the line",
+            &mut s,
+            arc,
+            C::Coincident {
+                first: free,
+                second: held,
+            },
+        );
+        let (mut s, arc, held) = base();
+        let (tied, free) = (end(&s, held), free_line(&mut s));
+        let c = C::Coincident {
+            first: tied,
+            second: free,
+        };
+        check("line on the point", &mut s, arc, c);
+        let (mut s, arc, held) = base();
+        let free = free_point(&mut s);
+        let c = C::MidPoint {
+            line: held,
+            point: free,
+        };
+        check("point in the middle", &mut s, arc, c);
+        let (mut s, arc, held) = base();
+        let (tied, free) = (end(&s, held), free_line(&mut s));
+        let c = C::MidPoint {
+            line: free,
+            point: tied,
+        };
+        check("line about the point", &mut s, arc, c);
+        let (mut s, arc, held) = base();
+        let free = free_circle(&mut s);
+        let c = C::Perpendicular {
+            first: held,
+            second: free,
+        };
+        check("circle on the line", &mut s, arc, c);
+        let (mut s, arc, _) = base();
+        let free = free_line(&mut s);
+        let c = C::Perpendicular {
+            first: free,
+            second: arc,
+        };
+        check("line through the centre", &mut s, arc, c);
+        for free_first in [true, false] {
+            let (mut s, arc, _) = base();
+            let free = free_circle(&mut s);
+            let (first, second) = if free_first { (free, arc) } else { (arc, free) };
+            check("concentric", &mut s, arc, C::Concentric { first, second });
+            let (mut s, arc, held) = base();
+            let points =
+                [p(1.4, 0.2), p(3., 1.), p(4., 0.)].map(crate::creators::SplinePointArg::Raw);
+            let free = s.add_fitted_spline(&points).unwrap();
+            let (first, second) = if free_first {
+                (free, held)
+            } else {
+                (held, free)
+            };
+            check("smooth", &mut s, arc, C::Smooth { first, second });
         }
     }
 
