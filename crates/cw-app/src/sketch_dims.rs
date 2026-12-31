@@ -128,7 +128,12 @@ pub(crate) fn drawn(
                         let foot = add(s, along, dot(sub(q, s), along));
                         Some(distance_lines(foot, q, unit(sub(q, foot))?, at))
                     });
-                    (shown, lines)
+                    let mark = if matches!(d.kind(), DimensionKind::LinearDiameter { .. }) {
+                        "Ø"
+                    } else {
+                        ""
+                    };
+                    (format!("{mark}{shown}"), lines)
                 }
                 DimensionKind::Angular {
                     line_one, line_two, ..
@@ -141,6 +146,16 @@ pub(crate) fn drawn(
                         .zip(middle(*line_two))
                         .map(|(p, q)| vec![[p, at], [q, at]]);
                     (format!("{}°", number(value.to_degrees())), lines)
+                }
+                DimensionKind::ConcentricCircle { circle_one, .. } => {
+                    let lines = curve(*circle_one).and_then(|c| match c {
+                        SketchCurve::Circle { center, radius } => {
+                            let out = unit(sub(at, *center))?;
+                            Some(vec![[add(*center, out, *radius), at]])
+                        }
+                        _ => None,
+                    });
+                    (shown, lines)
                 }
                 kind => {
                     let (mark, entity) = match kind {
