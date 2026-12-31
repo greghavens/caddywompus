@@ -1002,7 +1002,7 @@ impl BrowserEntities {
                 "Occurrences",
                 format!("{p:?}"),
             )),
-            _ => None,
+            other => crate::manufacturing::browser::entity(other),
         }
     }
 }
