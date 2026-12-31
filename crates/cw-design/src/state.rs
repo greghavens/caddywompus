@@ -1291,6 +1291,7 @@ impl State {
                 self.sync_component_marker();
             }
             Op::SetBodySlots { entry, places } => self.set_body_slots(*entry, places)?,
+            Op::SetPicks { entry, items } => self.set_picks(*entry, items)?,
             Op::DeleteDirectBodies(bodies) => self.remove_direct_bodies(bodies),
             Op::SetSuppressed(list, suppressed) => {
                 for index in list {
