@@ -1,0 +1,1529 @@
+//! Exchange files: opening and inserting STEP, IGES, SAT and SMT files, the Export dialog,
+//! the Save As Mesh dialog of a component or body, and Save as DXF for a sketch.
+//!
+//! An opened file becomes a new, unsaved design without history; an inserted one becomes a
+//! new occurrence of the active component. Both keep the file's components, names and body
+//! colours. An export writes what is shown and never changes the design.
+
+use std::path::{Path, PathBuf};
+
+use cw_design::export::{
+    ExportGeometry, ExportRequest, ExportTranslator, ExportWritten, MeshRefinement,
+    PRESET_ASPECT_RATIO, edge_length_for, surface_deviation_for,
+};
+use cw_design::imports::{
+    ImportOutcome, ImportedBody, ImportedComponent, ImportedModel, ImportedOccurrence,
+};
+use cw_design::units::DefaultUnitsPreferences;
+use cw_design::{BodyKey, Design, DesignError, DesignResult, EntryKey, NewDesignOptions};
+use cw_translators::atf::model::Rgba;
+use cw_translators::design_export::{DesignExporter, PRODUCER_TOLERANCE_SCALE, user_unit_code};
+use cw_translators::neutron::{BodyGeometry, LocalDesign};
+use cw_translators::requests::{
+    self, BrepFormat, C3mfSaveOptions, ImportMode, MeshExportOptions, MeshFormat, MeshSaveOptions,
+    ObjSaveOptions, Preferences, SatSaveOptions, StepSaveOptions, StlSaveOptions,
+};
+use cw_units::DistanceUnits;
+use eframe::egui;
+
+use crate::browser::NodeKind;
+use crate::documents::DocId;
+use crate::error::{AppError, AppResult};
+use crate::shell::Shell;
+
+/// Insert Local: places the contents of local files in the design.
+pub const INSERT: &str = "FusionImportFromLocalDiskCommand";
+/// Save As Mesh, on a component or a body.
+pub const SAVE_MESH: &str = "FusionSaveAsSTLCommand";
+/// Save as DXF, on a sketch.
+pub const SAVE_DXF: &str = "SketchExportToDXFCommand";
+
+/// The commands of this module.
+pub const IDS: [&str; 3] = [INSERT, SAVE_MESH, SAVE_DXF];
+
+/// The files that open as a new design through a translator.
+pub const OPEN_EXTENSIONS: [&str; 6] = ["stp", "step", "igs", "iges", "sat", "smt"];
+
+/// The mesh files a design cannot take yet.
+const MESH_EXTENSIONS: [&str; 3] = ["stl", "obj", "3mf"];
+
+/// The SMT version an export writes: the current one.
+const SMT_VERSION: i32 = cw_design::export::SMT_CURRENT_VERSION;
+
+fn extension(path: &Path) -> String {
+    path.extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+fn stem(path: &Path) -> String {
+    path.file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn failure(e: &cw_translators::error::TranslatorError) -> AppError {
+    AppError::bad_call(e.detail.clone())
+}
+
+// ---------------------------------------------------------------------------
+// Reading.
+
+/// Whether `path` is a file a translator opens as a design.
+#[must_use]
+pub fn opens(path: &Path) -> bool {
+    BrepFormat::from_path(path).is_some()
+}
+
+/// The name of the appearance made for an imported colour; one that lets light through
+/// keeps its opacity in the name's four hexadecimal pairs.
+fn colour_name(c: Rgba) -> String {
+    if c.a == 255 {
+        format!("Opaque({},{},{})", c.r, c.g, c.b)
+    } else {
+        format!("#{:02x}{:02x}{:02x}{:02x}", c.r, c.g, c.b, c.a)
+    }
+}
+
+/// The component structure of a translated file.
+fn model_of(local: &LocalDesign) -> ImportedModel {
+    let component = |c: &cw_translators::neutron::DesignComponent| ImportedComponent {
+        name: c.name.clone(),
+        bodies: c
+            .bodies
+            .iter()
+            .filter_map(|b| match &b.geometry {
+                BodyGeometry::Brep(shape) => Some(ImportedBody {
+                    name: b.name.clone(),
+                    shape: (**shape).clone(),
+                    appearance: b.appearance.map(colour_name),
+                    visible: b.visible,
+                }),
+                _ => None,
+            })
+            .collect(),
+        occurrences: c
+            .occurrences
+            .iter()
+            .map(|o| ImportedOccurrence {
+                component: o.component,
+                transform: o.transform.as_array(),
+                visible: o.visible,
+            })
+            .collect(),
+    };
+    ImportedModel {
+        components: local.components.iter().map(component).collect(),
+    }
+}
+
+fn read(path: &Path, mode: ImportMode) -> AppResult<ImportedModel> {
+    let local =
+        requests::read_brep_file(path, mode, &Preferences::default()).map_err(|e| failure(&e))?;
+    let mut model = model_of(&local);
+    if model.components.iter().all(|c| c.bodies.is_empty()) {
+        return Err(AppError::bad_call(
+            "the file holds no solid or surface body",
+        ));
+    }
+    if mode == ImportMode::Import {
+        // The inserted component stands for the file, whatever the file calls its top
+        // part.
+        let file = stem(path);
+        if let [top] = model.components[0].occurrences[..]
+            && let Some(c) = model.components.get_mut(top.component)
+            && c.name.is_empty()
+        {
+            c.name = file;
+        }
+    }
+    Ok(model)
+}
+
+fn complete(outcome: ImportOutcome) -> AppResult<ImportOutcome> {
+    if outcome.bodies == 0 {
+        return Err(AppError::bad_call("no body of the file could be stored"));
+    }
+    Ok(outcome)
+}
+
+/// Reads an exchange file into a new design without history.
+///
+/// # Errors
+/// Code 3 when the file cannot be read or holds no body.
+pub fn open_design(
+    path: &Path,
+    units: DefaultUnitsPreferences,
+) -> AppResult<(Design, ImportOutcome)> {
+    let model = read(path, ImportMode::Open)?;
+    let options = NewDesignOptions {
+        units,
+        ..NewDesignOptions::default()
+    };
+    let (design, outcome) = Design::from_import(options, &model)?;
+    Ok((design, complete(outcome)?))
+}
+
+/// Inserts an exchange file into the active component of `design`.
+///
+/// # Errors
+/// Code 3 when the file cannot be read or holds no body.
+pub fn insert_file(design: &mut Design, path: &Path) -> AppResult<ImportOutcome> {
+    if MESH_EXTENSIONS.contains(&extension(path).as_str()) {
+        return Err(AppError::bad_call("a design cannot hold mesh bodies yet"));
+    }
+    complete(design.insert_import(&read(path, ImportMode::Import)?)?)
+}
+
+// ---------------------------------------------------------------------------
+// Writing.
+
+/// The display colour of a body: its own appearance, else the design's, else the one of
+/// its material.
+fn body_colour(design: &Design, body: BodyKey) -> Option<Rgba> {
+    use cw_design::assets::AppearanceOwner;
+    let own = design
+        .appearance(&AppearanceOwner::Body(body.source(), body.ordinal()))
+        .ok()
+        .flatten();
+    let look = own.or_else(|| design.appearance(&AppearanceOwner::Root).ok().flatten());
+    let (rgb, alpha) = match look.as_deref().and_then(crate::materials::recipe_color) {
+        Some(c) => c,
+        None => {
+            let material = design.body_material(body).ok()?;
+            let colour = crate::materials::libraries().body_color(&material, look.as_deref())?;
+            (colour, 255)
+        }
+    };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let [r, g, b] = rgb.map(|c| {
+        (cw_render::render::light_color::srgb_encode(c).clamp(0., 1.) * 255.).round() as u8
+    });
+    Some(Rgba { r, g, b, a: alpha })
+}
+
+/// Collects the translated design of an export without writing it.
+struct Collect {
+    exporter: DesignExporter,
+    design: Option<LocalDesign>,
+}
+
+impl ExportTranslator for Collect {
+    fn writes(&self, _: cw_design::export::ExportFormat) -> bool {
+        true
+    }
+
+    fn write(&mut self, request: &ExportRequest<'_>) -> DesignResult<Option<ExportWritten>> {
+        self.design = Some(self.exporter.local_design(request));
+        Ok(Some(ExportWritten::default()))
+    }
+}
+
+fn exporter() -> DesignExporter {
+    let mut exporter = DesignExporter::default();
+    exporter.body_color = Some(body_colour);
+    exporter
+}
+
+/// What is shown of `geometry`, ready for a writer.
+fn shown(design: &Design, geometry: ExportGeometry) -> AppResult<LocalDesign> {
+    // STEP options resolve any geometry to the bodies that are shown; the format itself
+    // is chosen by the caller.
+    let mut options = design.create_step_export_options("export", None)?;
+    design.set_export_geometry(&mut options, Some(geometry))?;
+    let mut collect = Collect {
+        exporter: exporter(),
+        design: None,
+    };
+    design.execute_export_with(&mut options, &mut [&mut collect])?;
+    let local = collect
+        .design
+        .ok_or_else(|| AppError::bad_call("the selection no longer exists"))?;
+    if local.body_occurrences(true).iter().all(|b| !b.visible) {
+        return Err(AppError::bad_call("there is no visible body to export"));
+    }
+    Ok(local)
+}
+
+/// A file type of the Export dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportType {
+    /// The design archive.
+    Archive,
+    /// 3MF.
+    ThreeMf,
+    /// IGES.
+    Iges,
+    /// OBJ.
+    Obj,
+    /// SAT, always version 7.
+    Sat,
+    /// SMT, in the current version.
+    Smt,
+    /// STEP.
+    Step,
+    /// STL.
+    Stl,
+    /// USDZ.
+    Usd,
+}
+
+/// The types in the order the dialog lists them: the archive, then by caption.
+pub const EXPORT_TYPES: [ExportType; 9] = [
+    ExportType::Archive,
+    ExportType::ThreeMf,
+    ExportType::Iges,
+    ExportType::Obj,
+    ExportType::Sat,
+    ExportType::Smt,
+    ExportType::Step,
+    ExportType::Stl,
+    ExportType::Usd,
+];
+
+impl ExportType {
+    const fn caption(self) -> &'static str {
+        match self {
+            Self::Archive => "Fusion archive",
+            Self::ThreeMf => "3MF Files",
+            Self::Iges => "IGES Files",
+            Self::Obj => "OBJ Files",
+            Self::Sat => "SAT Files",
+            Self::Smt => "SMT Files",
+            Self::Step => "STEP Files",
+            Self::Stl => "STL Files",
+            Self::Usd => "USD Files",
+        }
+    }
+
+    /// The accepted extensions, the one added to a bare name first.
+    const fn extensions(self) -> &'static [&'static str] {
+        match self {
+            Self::Archive => &["f3d"],
+            Self::ThreeMf => &["3mf"],
+            Self::Iges => &["igs", "iges"],
+            Self::Obj => &["obj"],
+            Self::Sat => &["sat"],
+            Self::Smt => &["smt"],
+            Self::Step => &["step", "stp"],
+            Self::Stl => &["stl"],
+            Self::Usd => &["usdz"],
+        }
+    }
+
+    /// The type a file name's extension stands for.
+    #[must_use]
+    pub fn of(path: &Path) -> Option<Self> {
+        let ext = extension(path);
+        EXPORT_TYPES
+            .into_iter()
+            .find(|t| t.extensions().contains(&ext.as_str()))
+    }
+
+    /// `name` with this type's extension, unless it has an accepted one.
+    fn named(self, name: &str) -> String {
+        if Self::of(Path::new(name)) == Some(self) {
+            name.to_owned()
+        } else {
+            format!("{name}.{}", self.extensions()[0])
+        }
+    }
+
+    fn label(self) -> String {
+        let patterns: Vec<_> = self.extensions().iter().map(|e| format!("*.{e}")).collect();
+        format!("{} ({})", self.caption(), patterns.join(" "))
+    }
+}
+
+/// Writes the shown bodies of a design to an exchange file with the defaults of the
+/// Export dialog; the file's top component is called `name`. The archive is not a
+/// translated file and is refused here.
+///
+/// # Errors
+/// Code 3 when nothing is shown, the type is not known, or writing fails.
+pub fn export_design(design: &Design, name: &str, path: &Path) -> AppResult<Vec<PathBuf>> {
+    let kind = ExportType::of(path)
+        .ok_or_else(|| AppError::bad_call("the file type is not one a design exports to"))?;
+    let mut local = shown(
+        design,
+        ExportGeometry::Component(design.root_component_key()),
+    )?;
+    name.clone_into(&mut local.name);
+    name.clone_into(&mut local.root_mut().name);
+    let prefs = Preferences::default();
+    let mesh = |format, options: MeshExportOptions| {
+        requests::export_mesh(&local, path, format, Some(&options), &prefs)
+    };
+    let one = |r: cw_translators::error::Result<()>| r.map(|()| vec![path.to_path_buf()]);
+    let written = match kind {
+        ExportType::Archive => {
+            return Err(AppError::bad_call("an archive is saved, not translated"));
+        }
+        ExportType::Step => one(requests::export_step(
+            &local,
+            path,
+            Some(&StepSaveOptions::default()),
+            &prefs,
+        )),
+        ExportType::Iges => one(requests::export_iges(&local, path, &prefs)),
+        ExportType::Sat => one(requests::export_sat(
+            &local,
+            path,
+            Some(&SatSaveOptions::default()),
+            &prefs,
+        )),
+        ExportType::Smt => one(requests::export_sat(
+            &local,
+            path,
+            Some(&SatSaveOptions {
+                version: SMT_VERSION,
+                ..SatSaveOptions::default()
+            }),
+            &prefs,
+        )),
+        ExportType::Usd => one(requests::export_usd(&local, path, false, &prefs)),
+        ExportType::Stl => mesh(
+            MeshFormat::Stl,
+            MeshExportOptions::Stl(StlSaveOptions::default()),
+        ),
+        ExportType::Obj => mesh(
+            MeshFormat::Obj,
+            MeshExportOptions::Obj(ObjSaveOptions::default()),
+        ),
+        ExportType::ThreeMf => mesh(
+            MeshFormat::ThreeMf,
+            MeshExportOptions::ThreeMf(C3mfSaveOptions::default()),
+        ),
+    };
+    written.map_err(|e| failure(&e))
+}
+
+/// The file formats of the Save As Mesh dialog, in its order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MeshType {
+    /// 3MF, which carries its own unit.
+    #[default]
+    ThreeMf,
+    /// Binary STL.
+    StlBinary,
+    /// Text STL.
+    StlAscii,
+    /// OBJ.
+    Obj,
+}
+
+const MESH_TYPES: [(MeshType, &str); 4] = [
+    (MeshType::ThreeMf, "3MF"),
+    (MeshType::StlBinary, "STL (Binary)"),
+    (MeshType::StlAscii, "STL (ASCII)"),
+    (MeshType::Obj, "OBJ"),
+];
+
+impl MeshType {
+    const fn extension(self) -> &'static str {
+        match self {
+            Self::ThreeMf => "3mf",
+            Self::StlBinary | Self::StlAscii => "stl",
+            Self::Obj => "obj",
+        }
+    }
+}
+
+/// The units a mesh is written in.
+const MESH_UNITS: [(DistanceUnits, &str); 5] = [
+    (DistanceUnits::Millimeter, "Millimeter"),
+    (DistanceUnits::Centimeter, "Centimeter"),
+    (DistanceUnits::Meter, "Meter"),
+    (DistanceUnits::Inch, "Inch"),
+    (DistanceUnits::Foot, "Foot"),
+];
+
+const REFINEMENTS: [(MeshRefinement, &str); 4] = [
+    (MeshRefinement::High, "High"),
+    (MeshRefinement::Medium, "Medium"),
+    (MeshRefinement::Low, "Low"),
+    (MeshRefinement::Custom, "Custom"),
+];
+
+/// The settings of the Save As Mesh dialog.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MeshSettings {
+    /// The file format.
+    pub format: MeshType,
+    /// The unit one step of the file's numbers stands for.
+    pub unit: DistanceUnits,
+    /// Every body in a file of its own.
+    pub file_per_body: bool,
+    /// The preset the tolerances come from.
+    pub refinement: MeshRefinement,
+    /// Surface deviation (cm).
+    pub surface: f64,
+    /// Normal deviation (degrees).
+    pub normal: f64,
+    /// Longest edge (cm).
+    pub edge: f64,
+    /// Aspect ratio.
+    pub aspect: f64,
+}
+
+impl MeshSettings {
+    /// The dialog's first settings for bodies whose smallest and largest diagonals (cm)
+    /// are `sizes`, in a design that shows `unit`.
+    #[must_use]
+    pub fn new(unit: DistanceUnits, sizes: (f64, f64)) -> Self {
+        let mut s = Self {
+            format: MeshType::default(),
+            unit: MESH_UNITS
+                .iter()
+                .find(|(u, _)| *u == unit)
+                .map_or(DistanceUnits::Millimeter, |(u, _)| *u),
+            file_per_body: false,
+            refinement: MeshRefinement::Medium,
+            surface: 0.,
+            normal: 15.,
+            edge: 0.,
+            aspect: PRESET_ASPECT_RATIO,
+        };
+        s.refine(MeshRefinement::Medium, sizes);
+        s
+    }
+
+    /// Chooses a preset; Custom keeps the tolerances.
+    pub fn refine(&mut self, refinement: MeshRefinement, (small, large): (f64, f64)) {
+        self.refinement = refinement;
+        let (level, normal) = match refinement {
+            MeshRefinement::High => (35., 10.),
+            MeshRefinement::Medium => (60., 15.),
+            MeshRefinement::Low => (80., 30.),
+            MeshRefinement::Custom => return,
+        };
+        self.surface = surface_deviation_for(small, large, level);
+        self.edge = edge_length_for(small, large, 100.);
+        self.normal = normal;
+        self.aspect = PRESET_ASPECT_RATIO;
+    }
+
+    fn save_options(&self) -> (MeshFormat, MeshExportOptions) {
+        let mesh = MeshSaveOptions {
+            want_one_file_per_instance: self.file_per_body,
+            want_asm_tessellation: true,
+            want_user_unit: true,
+            user_unit: user_unit_code(self.unit).unwrap_or(0),
+            surface_tolerance: self.surface,
+            normal_tolerance: self.normal,
+            max_edge_length: self.edge,
+            grid_aspect_ratio: self.aspect,
+            producer_surface_tolerance: self.surface * PRODUCER_TOLERANCE_SCALE,
+            output_tspline_as_mesh: false,
+            ..MeshSaveOptions::default()
+        };
+        match self.format {
+            MeshType::ThreeMf => (
+                MeshFormat::ThreeMf,
+                MeshExportOptions::ThreeMf(C3mfSaveOptions {
+                    mesh,
+                    recalc_tessellation_in_export_request: false,
+                }),
+            ),
+            MeshType::StlBinary | MeshType::StlAscii => (
+                MeshFormat::Stl,
+                MeshExportOptions::Stl(StlSaveOptions {
+                    use_default_stl_options: false,
+                    want_binary: self.format == MeshType::StlBinary,
+                    mesh,
+                }),
+            ),
+            MeshType::Obj => (
+                MeshFormat::Obj,
+                MeshExportOptions::Obj(ObjSaveOptions {
+                    mesh: MeshSaveOptions {
+                        want_convert_materials_to_color: true,
+                        ..mesh
+                    },
+                }),
+            ),
+        }
+    }
+}
+
+/// Writes the shown bodies of a component, occurrence or body as a mesh file, or as one
+/// file for each body beside `path`. Returns the files.
+///
+/// # Errors
+/// Code 3 when nothing is shown or writing fails.
+pub fn save_mesh(
+    design: &Design,
+    geometry: ExportGeometry,
+    settings: &MeshSettings,
+    path: &Path,
+) -> AppResult<Vec<PathBuf>> {
+    let local = shown(design, geometry)?;
+    let (format, options) = settings.save_options();
+    requests::export_mesh(
+        &local,
+        path,
+        format,
+        Some(&options),
+        &Preferences::default(),
+    )
+    .map_err(|e| failure(&e))
+}
+
+/// The settings of the Save as DXF dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxfSettings {
+    /// The unit written.
+    pub unit: DistanceUnits,
+    /// Write the points the user placed.
+    pub points: bool,
+    /// Write projected geometry.
+    pub projected: bool,
+    /// Write construction geometry.
+    pub construction: bool,
+}
+
+/// The units a DXF file can be written in, in the dialog's order.
+const DXF_UNITS: [(DistanceUnits, &str); 10] = [
+    (DistanceUnits::Millimeter, "Millimeter"),
+    (DistanceUnits::Centimeter, "Centimeter"),
+    (DistanceUnits::Meter, "Meter"),
+    (DistanceUnits::Inch, "Inch"),
+    (DistanceUnits::Foot, "Foot"),
+    (DistanceUnits::Yard, "Yard"),
+    (DistanceUnits::Micron, "Micron"),
+    (DistanceUnits::Hectometer, "Hectometer"),
+    (DistanceUnits::Mile, "Mile"),
+    (DistanceUnits::Mil, "Mil"),
+];
+
+impl DxfSettings {
+    /// The dialog's first settings in a design that shows `unit`: everything written, in
+    /// that unit, or in millimetres when DXF has no such unit.
+    #[must_use]
+    pub fn new(unit: DistanceUnits) -> Self {
+        Self {
+            unit: DXF_UNITS
+                .iter()
+                .find(|(u, _)| *u == unit)
+                .map_or(DistanceUnits::Millimeter, |(u, _)| *u),
+            points: true,
+            projected: true,
+            construction: true,
+        }
+    }
+}
+
+/// Writes a sketch to a DXF file.
+///
+/// # Errors
+/// Code 3 for a stale sketch or when writing fails.
+pub fn save_dxf(
+    design: &Design,
+    sketch: EntryKey,
+    settings: &DxfSettings,
+    path: &Path,
+) -> AppResult<()> {
+    let name = path.to_string_lossy();
+    let mut options = design.create_dxf_sketch_export_options(&name, Some(sketch))?;
+    options.dxf_sketch = Some(cw_design::export::DxfSketchSettings {
+        units: settings.unit,
+        is_construction_exported: settings.construction,
+        is_points_exported: settings.points,
+        is_projected_geometry_exported: settings.projected,
+    });
+    if design.execute_export_with(&mut options, &mut [&mut exporter()])? {
+        Ok(())
+    } else {
+        Err(DesignError::bad_call("the sketch could not be exported").into())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The dialogs.
+
+/// The Export dialog.
+#[derive(Clone, Debug)]
+pub(crate) struct ExportForm {
+    document: DocId,
+    name: String,
+    kind: ExportType,
+    folder: PathBuf,
+    /// The existing file the user was asked about.
+    asked: Option<PathBuf>,
+}
+
+/// The Save As Mesh dialog.
+#[derive(Clone, Debug)]
+pub(crate) struct MeshForm {
+    document: DocId,
+    target: ExportGeometry,
+    name: String,
+    bodies: usize,
+    sizes: (f64, f64),
+    settings: MeshSettings,
+}
+
+/// The Save as DXF dialog.
+#[derive(Clone, Debug)]
+pub(crate) struct DxfForm {
+    document: DocId,
+    sketch: EntryKey,
+    name: String,
+    settings: DxfSettings,
+}
+
+/// The open dialog and what the dialogs remember between uses.
+#[derive(Debug, Default)]
+pub(crate) struct Exchange {
+    export: Option<ExportForm>,
+    mesh: Option<MeshForm>,
+    dxf: Option<DxfForm>,
+    folder: Option<PathBuf>,
+    export_type: Option<ExportType>,
+    mesh_type: MeshType,
+}
+
+/// A name a file can have.
+fn file_name(name: &str) -> String {
+    name.replace(['/', '\\', '<', '>', ':', '"', '|', '?', '*'], "_")
+}
+
+/// Runs a dialog window at the canvas corner; returns whether OK or Cancel was chosen.
+fn window(
+    ctx: &egui::Context,
+    canvas: egui::Rect,
+    id: &str,
+    title: &str,
+    valid: bool,
+    accept: &str,
+    contents: impl FnOnce(&mut egui::Ui),
+) -> Option<bool> {
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        return Some(false);
+    }
+    let mut answer = None;
+    egui::Window::new(egui::RichText::new(title).size(11.))
+        .id(egui::Id::unique(id))
+        .collapsible(false)
+        .resizable(false)
+        .fixed_pos(egui::pos2(canvas.right() - 344., canvas.top() + 4.))
+        .default_width(340.)
+        .show(ctx, |ui| {
+            contents(ui);
+            ui.horizontal(|ui| {
+                if ui.add_enabled(valid, egui::Button::new(accept)).clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+    answer
+}
+
+fn combo<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    id: &str,
+    enabled: bool,
+    value: &mut T,
+    items: &[(T, &str)],
+) {
+    let text = items
+        .iter()
+        .find(|(v, _)| v == value)
+        .map_or("", |(_, t)| *t);
+    ui.add_enabled_ui(enabled, |ui| {
+        egui::ComboBox::from_id_salt(id)
+            .selected_text(text)
+            .show_ui(ui, |ui| {
+                for (v, t) in items {
+                    ui.selectable_value(value, *v, *t);
+                }
+            });
+    });
+}
+
+impl Shell {
+    /// Runs one of this module's commands; returns whether `id` is one. With a path
+    /// argument no dialog is shown.
+    pub(crate) fn run_exchange(&mut self, id: &str, argument: &str) -> bool {
+        match id {
+            INSERT => self.insert_local(argument),
+            SAVE_MESH => self.save_mesh_command(argument),
+            SAVE_DXF => self.save_dxf_command(argument),
+            _ => return false,
+        }
+        true
+    }
+
+    fn insert_local(&mut self, argument: &str) {
+        if self.in_drawing() || self.in_electronics() {
+            "Insert Local needs a design".clone_into(&mut self.status);
+            return;
+        }
+        let files = if argument.is_empty() {
+            let mut dialog = rfd::FileDialog::new()
+                .set_title("Insert Local")
+                .add_filter("All Supported Files", &OPEN_EXTENSIONS);
+            if let Some(folder) = &self.exchange.folder {
+                dialog = dialog.set_directory(folder);
+            }
+            dialog.pick_files().unwrap_or_default()
+        } else {
+            vec![PathBuf::from(argument)]
+        };
+        let Some(doc) = self.app.documents.active_mut() else {
+            return;
+        };
+        let mut done = 0;
+        let mut failed = Vec::new();
+        for file in &files {
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            match insert_file(doc.design_mut(), file) {
+                Ok(outcome) => {
+                    done += 1;
+                    if !outcome.failed.is_empty() {
+                        failed.push(format!(
+                            "{name} ({} of its bodies could not be stored)",
+                            outcome.failed.len()
+                        ));
+                    }
+                }
+                Err(e) => failed.push(format!("{name} ({})", e.message())),
+            }
+        }
+        if let Some(folder) = files.first().and_then(|f| f.parent()) {
+            self.exchange.folder = Some(folder.to_path_buf());
+        }
+        if !failed.is_empty() {
+            self.status = format!("These files could not be inserted: {}", failed.join(", "));
+        } else if done > 0 {
+            self.status = format!(
+                "Inserted {done} {}",
+                if done == 1 { "file" } else { "files" }
+            );
+            self.fit();
+        }
+    }
+
+    /// File → Export: with a path the design is written there, otherwise the dialog opens.
+    pub(crate) fn export_command(&mut self, argument: &str) {
+        let Some(doc) = self.app.documents.active() else {
+            return;
+        };
+        if !argument.is_empty() {
+            let id = doc.id();
+            self.export_to(id, Path::new(argument));
+            return;
+        }
+        let folder = self
+            .exchange
+            .folder
+            .clone()
+            .or_else(|| doc.path().and_then(Path::parent).map(Path::to_path_buf))
+            .or_else(|| self.data_folder.clone())
+            .or_else(|| std::env::home_dir())
+            .unwrap_or_default();
+        self.exchange.export = Some(ExportForm {
+            document: doc.id(),
+            name: file_name(doc.name()),
+            kind: self.exchange.export_type.unwrap_or(ExportType::Archive),
+            folder,
+            asked: None,
+        });
+    }
+
+    fn export_to(&mut self, id: DocId, path: &Path) {
+        let r = if ExportType::of(path) == Some(ExportType::Archive) {
+            self.app.save_as(id, path, "").map(|_| ())
+        } else {
+            match self.app.documents.get(id) {
+                Some(doc) => export_design(doc.design(), doc.name(), path).map(|_| ()),
+                None => Err(AppError::deleted("the document is closed")),
+            }
+        };
+        if self.report_result("Export", r).is_some() {
+            self.status = format!("Exported {}", path.display());
+        }
+    }
+
+    /// What Save As Mesh writes: the picked body or component, else the whole design.
+    fn mesh_target(&self) -> Option<(ExportGeometry, String)> {
+        let design = self.app.documents.active()?.design();
+        let whole = || {
+            let root = design.root_component_key();
+            let name = self.app.documents.active().map(|d| d.name().to_owned());
+            (ExportGeometry::Component(root), name.unwrap_or_default())
+        };
+        let picked = self
+            .selected_nodes()
+            .into_iter()
+            .find_map(|n| match n.kind {
+                NodeKind::Body(b) => Some((ExportGeometry::Body(b), design.body_name(b).ok()?)),
+                NodeKind::Occurrence(o) => {
+                    let c = design.occurrence_component(o).ok()?;
+                    let name = design.component_name(c).ok()?;
+                    Some((ExportGeometry::Component(c), name))
+                }
+                NodeKind::Document(_) => Some(whole()),
+                _ => None,
+            });
+        Some(picked.unwrap_or_else(whole))
+    }
+
+    fn save_mesh_command(&mut self, argument: &str) {
+        let Some((target, name)) = self.mesh_target() else {
+            return;
+        };
+        let Some(doc) = self.app.documents.active() else {
+            return;
+        };
+        let document = doc.id();
+        let local = shown(doc.design(), target.clone());
+        let unit = doc.design().distance_display_units();
+        let Some(local) = self.report_result("Save As Mesh", local) else {
+            return;
+        };
+        let sizes = requests::body_size_range(&local).unwrap_or((1., 1.));
+        let mut settings = MeshSettings::new(unit, sizes);
+        settings.format = self.exchange.mesh_type;
+        let form = MeshForm {
+            document,
+            target,
+            name: file_name(&name),
+            bodies: local.body_occurrences(true).len(),
+            sizes,
+            settings,
+        };
+        if argument.is_empty() {
+            self.exchange.mesh = Some(form);
+            return;
+        }
+        let path = PathBuf::from(argument);
+        let mut form = form;
+        form.settings.format = match extension(&path).as_str() {
+            "stl" => MeshType::StlBinary,
+            "obj" => MeshType::Obj,
+            _ => MeshType::ThreeMf,
+        };
+        self.finish_mesh(&form, &path);
+    }
+
+    fn finish_mesh(&mut self, form: &MeshForm, path: &Path) {
+        let Some(doc) = self.app.documents.get(form.document) else {
+            return;
+        };
+        let r = save_mesh(doc.design(), form.target.clone(), &form.settings, path);
+        if let Some(files) = self.report_result("Save As Mesh", r) {
+            self.status = match &files[..] {
+                [one] => format!("Exported {}", one.display()),
+                many => format!("Exported {} files", many.len()),
+            };
+        }
+    }
+
+    fn save_dxf_command(&mut self, argument: &str) {
+        let picked = self
+            .selected_nodes()
+            .into_iter()
+            .find_map(|n| match n.kind {
+                NodeKind::Sketch(s) => Some(s),
+                _ => None,
+            })
+            .or_else(|| self.sketch.as_ref().map(|s| s.sketch));
+        let Some((sketch, doc)) = picked.zip(self.app.documents.active()) else {
+            "Save as DXF: select a sketch".clone_into(&mut self.status);
+            return;
+        };
+        let form = DxfForm {
+            document: doc.id(),
+            sketch,
+            name: doc.design().entry_name(sketch).unwrap_or_default(),
+            settings: DxfSettings::new(doc.design().distance_display_units()),
+        };
+        if argument.is_empty() {
+            self.exchange.dxf = Some(form);
+        } else {
+            self.finish_dxf(&form, Path::new(argument));
+        }
+    }
+
+    fn finish_dxf(&mut self, form: &DxfForm, path: &Path) {
+        let Some(doc) = self.app.documents.get(form.document) else {
+            return;
+        };
+        let r = save_dxf(doc.design(), form.sketch, &form.settings, path);
+        if self.report_result("Save as DXF", r).is_some() {
+            self.status = format!("Exported {}", path.display());
+        }
+    }
+
+    /// Asks where a file of the given type goes, starting from the last folder used.
+    fn pick_target(&mut self, title: &str, filter: &str, ext: &str, name: &str) -> Option<PathBuf> {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title(title)
+            .add_filter(filter, &[ext])
+            .set_file_name(format!("{}.{ext}", file_name(name)));
+        if let Some(folder) = &self.exchange.folder {
+            dialog = dialog.set_directory(folder);
+        }
+        let mut path = dialog.save_file()?;
+        if extension(&path) != ext {
+            path.as_mut_os_string().push(format!(".{ext}"));
+        }
+        self.exchange.folder = path.parent().map(Path::to_path_buf);
+        Some(path)
+    }
+
+    /// Draws whichever of the dialogs is open.
+    pub(crate) fn exchange_windows(&mut self, ctx: &egui::Context, canvas: egui::Rect) {
+        let active = self.app.documents.active_id();
+        if let Some(form) = self
+            .exchange
+            .export
+            .take()
+            .filter(|f| Some(f.document) == active)
+        {
+            self.export_window(ctx, canvas, form);
+        }
+        if let Some(form) = self
+            .exchange
+            .mesh
+            .take()
+            .filter(|f| Some(f.document) == active)
+        {
+            self.mesh_window(ctx, canvas, form);
+        }
+        if let Some(form) = self
+            .exchange
+            .dxf
+            .take()
+            .filter(|f| Some(f.document) == active)
+        {
+            self.dxf_window(ctx, canvas, form);
+        }
+    }
+
+    fn export_window(&mut self, ctx: &egui::Context, canvas: egui::Rect, mut form: ExportForm) {
+        let types: Vec<(ExportType, String)> =
+            EXPORT_TYPES.iter().map(|t| (*t, t.label())).collect();
+        let items: Vec<(ExportType, &str)> = types.iter().map(|(t, l)| (*t, l.as_str())).collect();
+        let valid = cw_design::export::is_valid_filename(&form.name) && form.folder.is_dir();
+        let replacing = form.asked.is_some();
+        let mut browse = false;
+        let label = if replacing { "Replace" } else { "Export" };
+        let answer = window(ctx, canvas, "ExportCommand", "EXPORT", valid, label, |ui| {
+            let before = (form.name.clone(), form.kind);
+            egui::Grid::new("export-form")
+                .num_columns(2)
+                .spacing([12., 6.])
+                .show(ui, |ui| {
+                    ui.label("Name");
+                    ui.text_edit_singleline(&mut form.name);
+                    ui.end_row();
+                    ui.label("Type");
+                    combo(ui, "export-type", true, &mut form.kind, &items);
+                    ui.end_row();
+                    ui.label("Location");
+                    ui.horizontal(|ui| {
+                        browse = ui.button("...").clicked();
+                        ui.add(egui::Label::new(form.folder.to_string_lossy()).truncate());
+                    });
+                    ui.end_row();
+                });
+            if before != (form.name.clone(), form.kind) {
+                form.asked = None;
+            }
+            if let Some(file) = &form.asked {
+                ui.label(format!(
+                    "{} already exists.",
+                    file.file_name().unwrap_or_default().to_string_lossy()
+                ));
+            }
+        });
+        if browse
+            && let Some(folder) = rfd::FileDialog::new()
+                .set_title("Export")
+                .set_directory(&form.folder)
+                .pick_folder()
+        {
+            form.folder = folder;
+            form.asked = None;
+        }
+        match answer {
+            None => self.exchange.export = Some(form),
+            Some(false) => {}
+            Some(true) => {
+                let path = form.folder.join(form.kind.named(&form.name));
+                if path.exists() && form.asked.as_ref() != Some(&path) {
+                    form.asked = Some(path);
+                    self.exchange.export = Some(form);
+                    return;
+                }
+                self.exchange.folder = Some(form.folder);
+                self.exchange.export_type = Some(form.kind);
+                self.export_to(form.document, &path);
+            }
+        }
+    }
+
+    fn mesh_window(&mut self, ctx: &egui::Context, canvas: egui::Rect, mut form: MeshForm) {
+        let unit = form.settings.unit;
+        let per = cw_translators::design_export::centimeters_per(unit);
+        let s = form.settings;
+        let valid = s.surface >= 0. && s.normal > 0. && s.edge > 0. && s.aspect > 0.;
+        let bodies = form.bodies;
+        let answer = window(ctx, canvas, SAVE_MESH, "SAVE AS MESH", valid, "OK", |ui| {
+            let s = &mut form.settings;
+            egui::Grid::new("mesh-form")
+                .num_columns(2)
+                .spacing([12., 6.])
+                .show(ui, |ui| {
+                    ui.label("Object");
+                    ui.label(&form.name);
+                    ui.end_row();
+                    ui.label("Format");
+                    combo(ui, "mesh-format", true, &mut s.format, &MESH_TYPES);
+                    ui.end_row();
+                    ui.label("Unit Type");
+                    let has_unit = s.format != MeshType::ThreeMf;
+                    combo(ui, "mesh-unit", has_unit, &mut s.unit, &MESH_UNITS);
+                    ui.end_row();
+                    ui.label("Structure");
+                    let files = [(false, "One File"), (true, "One Body Per File")];
+                    combo(ui, "mesh-files", bodies > 1, &mut s.file_per_body, &files);
+                    ui.end_row();
+                    ui.label("Refinement");
+                    let mut refinement = s.refinement;
+                    combo(ui, "mesh-refinement", true, &mut refinement, &REFINEMENTS);
+                    if refinement != s.refinement {
+                        s.refine(refinement, form.sizes);
+                    }
+                    ui.end_row();
+                    let length = |ui: &mut egui::Ui, text: &str, value: &mut f64| {
+                        ui.label(text);
+                        let mut shown = *value / per;
+                        let step = shown.abs().max(1e-6) * 0.01;
+                        let drag = egui::DragValue::new(&mut shown)
+                            .speed(step)
+                            .range(0.0..=10. / per)
+                            .max_decimals(6)
+                            .suffix(format!(" {}", unit.unit()));
+                        let changed = ui.add(drag).changed();
+                        if changed {
+                            *value = shown * per;
+                        }
+                        ui.end_row();
+                        changed
+                    };
+                    let mut custom = length(ui, "Surface Deviation", &mut s.surface);
+                    ui.label("Normal Deviation");
+                    let normal = egui::DragValue::new(&mut s.normal)
+                        .range(1.0..=90.)
+                        .suffix(" deg");
+                    custom |= ui.add(normal).changed();
+                    ui.end_row();
+                    let mut edge = s.edge;
+                    ui.label("Maximum Edge Length");
+                    let mut shown = edge / per;
+                    let step = shown.abs().max(1e-6) * 0.01;
+                    let drag = egui::DragValue::new(&mut shown)
+                        .speed(step)
+                        .range(1e-6..=f64::MAX)
+                        .max_decimals(6)
+                        .suffix(format!(" {}", unit.unit()));
+                    if ui.add(drag).changed() {
+                        edge = shown * per;
+                        custom = true;
+                    }
+                    s.edge = edge;
+                    ui.end_row();
+                    ui.label("Aspect Ratio");
+                    let aspect = egui::DragValue::new(&mut s.aspect).range(1e-3..=f64::MAX);
+                    custom |= ui.add(aspect).changed();
+                    ui.end_row();
+                    if custom {
+                        s.refinement = MeshRefinement::Custom;
+                    }
+                });
+        });
+        match answer {
+            None => self.exchange.mesh = Some(form),
+            Some(false) => {}
+            Some(true) => {
+                let format = form.settings.format;
+                self.exchange.mesh_type = format;
+                let filter = MESH_TYPES
+                    .iter()
+                    .find(|(t, _)| *t == format)
+                    .map_or("", |(_, t)| *t);
+                if let Some(path) =
+                    self.pick_target("Save As Mesh", filter, format.extension(), &form.name)
+                {
+                    self.finish_mesh(&form, &path);
+                }
+            }
+        }
+    }
+
+    fn dxf_window(&mut self, ctx: &egui::Context, canvas: egui::Rect, mut form: DxfForm) {
+        let answer = window(ctx, canvas, SAVE_DXF, "SAVE AS DXF", true, "OK", |ui| {
+            egui::Grid::new("dxf-form")
+                .num_columns(2)
+                .spacing([12., 6.])
+                .show(ui, |ui| {
+                    ui.label("Sketch");
+                    ui.label(&form.name);
+                    ui.end_row();
+                    ui.label("Units");
+                    combo(ui, "dxf-unit", true, &mut form.settings.unit, &DXF_UNITS);
+                    ui.end_row();
+                });
+            egui::CollapsingHeader::new("Visible Geometry")
+                .default_open(true)
+                .show(ui, |ui| {
+                    ui.checkbox(&mut form.settings.points, "Points");
+                    ui.checkbox(&mut form.settings.projected, "Projected Geometry");
+                    ui.checkbox(&mut form.settings.construction, "Construction Geometry");
+                });
+        });
+        match answer {
+            None => self.exchange.dxf = Some(form),
+            Some(false) => {}
+            Some(true) => {
+                if let Some(path) = self.pick_target("Save as DXF", "DXF Files", "dxf", &form.name)
+                {
+                    self.finish_dxf(&form, &path);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::Application;
+    use cw_design::DesignType;
+    use cw_design::assets::AppearanceOwner;
+    use cw_design::geometry::{PrimitiveShape, SketchPlane};
+    use cw_math::BoundingBox3;
+
+    fn shift(x: f64, y: f64, z: f64) -> [f64; 16] {
+        let mut t = cw_math::Matrix4::IDENTITY.as_array();
+        (t[3], t[7], t[11]) = (x, y, z);
+        t
+    }
+
+    fn solid(d: &mut Design, shape: PrimitiveShape, sizes: &[&str]) {
+        d.add_primitive(shape, SketchPlane::XY, sizes, 3).unwrap();
+    }
+
+    /// A plate and a hidden block in the root, a named bracket (a drilled block from a
+    /// sketch, with a pin component on it) placed twice, and a component left empty.
+    fn build(d: &mut Design) -> EntryKey {
+        solid(d, PrimitiveShape::Box, &["4 cm", "3 cm", "1 cm"]);
+        solid(d, PrimitiveShape::Box, &["9 cm", "9 cm", "9 cm"]);
+        let root = d.root_component_key();
+        let hidden = d.component_bodies(root).unwrap()[1];
+        d.set_light_bulb_on(&[cw_design::Entity::Body(hidden)], false)
+            .unwrap();
+        let bracket = d.add_new_component(root, shift(10., 0., 0.)).unwrap();
+        let owner = d.occurrence_component(bracket).unwrap();
+        d.set_component_name(owner, "bracket").unwrap();
+        d.activate_occurrence(bracket).unwrap();
+        let sketch = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        d.add_sketch_two_point_rectangle(sketch, [0., 0.], [2., 2.])
+            .unwrap();
+        d.add_sketch_circle(sketch, [1., 1., 0.], 0.5).unwrap();
+        // The square without its hole.
+        let ring = (0..d.sketch_profile_count(sketch).unwrap())
+            .find(|i| d.sketch_profile_area(sketch, *i).unwrap() > 3.)
+            .unwrap();
+        d.add_extrude_simple(sketch, ring, "2 cm", 3).unwrap();
+        let pin = d.add_new_component(owner, shift(0., 0., 5.)).unwrap();
+        let pin_component = d.occurrence_component(pin).unwrap();
+        d.set_component_name(pin_component, "pin").unwrap();
+        let path = d
+            .create_occurrence_for_assembly_context(pin, bracket)
+            .unwrap();
+        d.activate_occurrence(path).unwrap();
+        solid(d, PrimitiveShape::Cylinder, &["1 cm", "2 cm"]);
+        d.activate_root_component().unwrap();
+        d.add_existing_component(root, owner, shift(20., 0., 0.))
+            .unwrap();
+        d.add_new_component(root, shift(0., 0., 0.)).unwrap();
+        let body = d.component_bodies(pin_component).unwrap()[0];
+        d.set_appearance(
+            &AppearanceOwner::Body(body.source(), body.ordinal()),
+            Some("Opaque(10,200,30)"),
+        )
+        .unwrap();
+        sketch
+    }
+
+    const PIN: f64 = std::f64::consts::PI * 0.25 * 2.;
+    const RING: f64 = 8. - std::f64::consts::PI * 0.25 * 2.;
+
+    /// The placed volume of a design's shown bodies, their number and their box.
+    fn measure(d: &Design) -> (f64, usize, BoundingBox3) {
+        let local = shown(d, ExportGeometry::Component(d.root_component_key())).unwrap();
+        let mut out = (0., 0, BoundingBox3::EMPTY);
+        for o in local.body_occurrences(true).iter().filter(|o| o.visible) {
+            let BodyGeometry::Brep(b) = &local.components[o.component].bodies[o.body].geometry
+            else {
+                panic!("a B-Rep body");
+            };
+            out.0 += b.volume(1e-7).unwrap();
+            out.1 += 1;
+            let local = b.bounding_box();
+            // The placements only move, so the extreme corners stay the extremes.
+            for p in [local.min, local.max] {
+                out.2.expand(o.world.transform_point(p));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn brep_files_keep_volume_structure_names_and_colours() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut shell = Shell::new(Application::start(None));
+        let doc = shell.app.documents.active_mut().unwrap();
+        build(doc.design_mut());
+        let whole = 12. + 2. * (PIN + RING);
+        let (v, n, bounds) = measure(doc.design());
+        assert!((v - whole).abs() < 1e-5 && n == 5, "{v} {n}");
+        let source = doc.id();
+        for name in ["part.step", "part.igs", "part.sat", "part.smt"] {
+            let path = dir.path().join(name);
+            shell.app.documents.activate(source).unwrap();
+            shell.run_command(
+                "ExportCommand",
+                path.to_str().unwrap(),
+                &mut crate::shell::DesktopPrompter,
+            );
+            assert!(shell.status().starts_with("Exported"), "{}", shell.status());
+            let id = shell.app.open(&path).unwrap();
+            let doc = shell.app.documents.get(id).unwrap();
+            assert_eq!(doc.name(), "part");
+            assert!(!doc.is_saved() && doc.is_modified(), "{name}");
+            let d = doc.design();
+            assert_eq!(d.design_type(), DesignType::Direct);
+            let (v, n, b) = measure(d);
+            assert!((v - whole).abs() < 1e-4, "{name}: {v} for {whole}");
+            assert_eq!(n, 5, "{name}");
+            assert!(b.min.distance_to(bounds.min) < 1e-3, "{name}: {b:?}");
+            assert!(b.max.distance_to(bounds.max) < 1e-3, "{name}: {b:?}");
+            if name == "part.step" {
+                let bracket = d.component_by_name("bracket").expect("the bracket");
+                let pin = d.component_by_name("pin").expect("the pin");
+                let places = d
+                    .component_all_occurrences_by_component(d.root_component_key(), pin)
+                    .unwrap();
+                assert_eq!(places.len(), 2);
+                // Bodies beside occurrences sit in a part of their own, once for both
+                // placements of the assembly.
+                assert_eq!(d.component_occurrences(bracket).unwrap().len(), 2);
+                let own = d.component_by_name("bracket (1)").expect("its own bodies");
+                assert_eq!(d.component_bodies(own).unwrap().len(), 1);
+                assert!(d.component_by_name("Untitled").is_some());
+                let body = d.component_bodies(pin).unwrap()[0];
+                assert_eq!(d.body_name(body).unwrap(), "Body1");
+                assert_eq!(body_colour(d, body), Some(Rgba::rgb(10, 200, 30)));
+                // The opened design saves and opens again as a design file.
+                let file = dir.path().join("copy.c3d");
+                shell.app.save_as(id, &file, "").unwrap();
+                shell
+                    .app
+                    .documents
+                    .close(id, false, &mut NoAnswers, &Design::new_direct)
+                    .unwrap();
+                let again = shell.app.open(&file).unwrap();
+                let d = shell.app.documents.get(again).unwrap().design();
+                assert!((measure(d).0 - whole).abs() < 1e-4);
+                assert!(d.component_by_name("pin").is_some());
+            }
+        }
+    }
+
+    struct NoAnswers;
+    impl crate::documents::Prompter for NoAnswers {
+        fn save_changes(&mut self, _: &str) -> crate::documents::SaveChoice {
+            crate::documents::SaveChoice::DontSave
+        }
+        fn save_path(&mut self, _: &str) -> Option<PathBuf> {
+            None
+        }
+    }
+
+    #[test]
+    fn an_inserted_file_is_one_occurrence_and_one_undo_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("unit.step");
+        let mut source = Design::new_parametric();
+        build(&mut source);
+        export_design(&source, "unit", &path).unwrap();
+        let mut shell = Shell::new(Application::start(None));
+        let steps = |s: &Shell| s.app.documents.active().unwrap().undo_label();
+        assert!(steps(&shell).is_none());
+        shell.run_command(
+            INSERT,
+            path.to_str().unwrap(),
+            &mut crate::shell::DesktopPrompter,
+        );
+        assert_eq!(shell.status(), "Inserted 1 file");
+        let d = shell.app.documents.active().unwrap().design();
+        assert_eq!(d.design_type(), DesignType::Parametric);
+        let top = d.component_occurrences(d.root_component_key()).unwrap();
+        assert_eq!(top.len(), 1);
+        assert!((measure(d).0 - 12. - 2. * (PIN + RING)).abs() < 1e-4);
+        assert!(steps(&shell).is_some());
+        assert!(shell.app.undo().unwrap());
+        let d = shell.app.documents.active().unwrap().design();
+        assert!(d.solid_bodies().is_empty() && steps(&shell).is_none());
+        shell.run_command(
+            INSERT,
+            dir.path().join("mesh.stl").to_str().unwrap(),
+            &mut crate::shell::DesktopPrompter,
+        );
+        assert!(shell.status().contains("mesh.stl"), "{}", shell.status());
+    }
+
+    fn mesh_box(path: &Path) -> BoundingBox3 {
+        let local = requests::read_mesh_file(
+            path,
+            ImportMode::Open,
+            requests::StlImportOptions::default(),
+            &Preferences::default(),
+        )
+        .unwrap();
+        let mut out = BoundingBox3::EMPTY;
+        for o in local.body_occurrences(true) {
+            let BodyGeometry::Mesh(m) = &local.components[o.component].bodies[o.body].geometry
+            else {
+                panic!("a mesh body");
+            };
+            let local = m.bounding_box().unwrap();
+            for p in [local.min, local.max] {
+                out.expand(o.world.transform_point(p));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn mesh_files_are_written_in_the_unit_of_their_dialog() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut d = Design::new_parametric();
+        build(&mut d);
+        let (_, _, cm) = measure(&d);
+        // The Export dialog writes STL in millimetres and OBJ in centimetres; a 3MF file
+        // says its unit.
+        for (name, scale) in [("a.stl", 10.), ("a.obj", 1.), ("a.3mf", 1.)] {
+            let path = dir.path().join(name);
+            assert_eq!(export_design(&d, "part", &path).unwrap(), [path.clone()]);
+            let b = mesh_box(&path);
+            assert!((b.max.x - cm.max.x * scale).abs() < 0.02 * scale, "{name}");
+            assert!((b.max.z - cm.max.z * scale).abs() < 0.02 * scale, "{name}");
+        }
+        export_design(&d, "part", &dir.path().join("a.usdz")).unwrap();
+        assert!(dir.path().join("a.usdz").metadata().unwrap().len() > 0);
+        assert!(export_design(&d, "part", &dir.path().join("a.xyz")).is_err());
+
+        let local = shown(&d, ExportGeometry::Component(d.root_component_key())).unwrap();
+        let sizes = requests::body_size_range(&local).unwrap();
+        let mut s = MeshSettings::new(DistanceUnits::Inch, sizes);
+        assert_eq!(
+            (s.format, s.normal, s.aspect),
+            (MeshType::ThreeMf, 15., 21.5)
+        );
+        assert_eq!(s.edge, sizes.1.max(1.));
+        let (medium, normal) = (s.surface, s.normal);
+        s.refine(MeshRefinement::High, sizes);
+        assert!(s.surface < medium && s.normal < normal);
+        s.format = MeshType::StlAscii;
+        let root = ExportGeometry::Component(d.root_component_key());
+        let path = dir.path().join("b.stl");
+        save_mesh(&d, root.clone(), &s, &path).unwrap();
+        assert!(std::fs::read(&path).unwrap().starts_with(b"solid"));
+        let b = mesh_box(&path);
+        assert!((b.max.x - cm.max.x / 2.54).abs() < 0.01, "{b:?}");
+        s.file_per_body = true;
+        s.format = MeshType::Obj;
+        let files = save_mesh(&d, root, &s, &dir.path().join("c.obj")).unwrap();
+        assert_eq!(files.len(), 5, "{files:?}");
+        assert!(files.iter().all(|f| f.is_file()));
+        // One body alone.
+        let pin = d.component_by_name("pin").unwrap();
+        let body = d.component_bodies(pin).unwrap()[0];
+        s.file_per_body = false;
+        s.unit = DistanceUnits::Millimeter;
+        s.format = MeshType::StlBinary;
+        let path = dir.path().join("pin.stl");
+        save_mesh(&d, ExportGeometry::Body(body), &s, &path).unwrap();
+        let b = mesh_box(&path);
+        assert!((b.max.z - b.min.z - 20.).abs() < 1e-3, "{b:?}");
+    }
+
+    #[test]
+    fn a_design_without_shown_bodies_exports_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("none.step");
+        assert!(export_design(&Design::new_parametric(), "none", &path).is_err());
+        assert!(!path.exists());
+        let garbage = dir.path().join("bad.step");
+        std::fs::write(&garbage, "not a STEP file").unwrap();
+        assert!(open_design(&garbage, DefaultUnitsPreferences::default()).is_err());
+        let mut app = Application::start(None);
+        let before = app.documents.count();
+        assert!(app.open(&garbage).is_err());
+        assert_eq!(app.documents.count(), before);
+    }
+
+    #[test]
+    fn a_sketch_is_saved_as_dxf_in_the_chosen_unit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut d = Design::new_parametric();
+        let sketch = build(&mut d);
+        let mut s = DxfSettings::new(DistanceUnits::NauticalMile);
+        assert_eq!(s.unit, DistanceUnits::Millimeter);
+        let path = dir.path().join("s.dxf");
+        let read = |s: &DxfSettings| {
+            save_dxf(&d, sketch, s, &path).unwrap();
+            std::fs::read_to_string(&path).unwrap()
+        };
+        let text = read(&s);
+        assert!(text.contains("LWPOLYLINE") && text.contains("CIRCLE"));
+        assert!(text.contains("\r\n40\r\n5\r\n") || text.contains("\r\n40\r\n5.0"));
+        s.unit = DistanceUnits::Centimeter;
+        assert_ne!(read(&s), text);
+    }
+
+    #[test]
+    fn export_names_and_types() {
+        assert_eq!(ExportType::Step.named("a"), "a.step");
+        assert_eq!(ExportType::Step.named("a.STP"), "a.STP");
+        assert_eq!(ExportType::Stl.named("a.step"), "a.step.stl");
+        assert_eq!(ExportType::Usd.label(), "USD Files (*.usdz)");
+        // After the archive the list runs by caption.
+        let captions: Vec<_> = EXPORT_TYPES[1..].iter().map(|t| t.caption()).collect();
+        assert!(captions.is_sorted());
+        assert_eq!(colour_name(Rgba::rgb(1, 2, 3)), "Opaque(1,2,3)");
+        assert_eq!(
+            colour_name(Rgba {
+                r: 1,
+                g: 2,
+                b: 255,
+                a: 128
+            }),
+            "#0102ff80"
+        );
+        assert_eq!(
+            crate::materials::recipe_color("Opaque(255,0,0)"),
+            Some(([1., 0., 0.], 255))
+        );
+        assert_eq!(crate::materials::recipe_color("Opaque(255,0)"), None);
+    }
+}
