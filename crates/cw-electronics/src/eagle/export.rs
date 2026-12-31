@@ -611,6 +611,137 @@ const RULE_ORDER: [&str; 72] = [
     "flattenRefDes",
     "maxErrors",
 ];
+/// A pass: its name, the pass it refers to, and the parameters it changes.
+type Pass = (
+    &'static str,
+    Option<&'static str>,
+    &'static [(&'static str, &'static str)],
+);
+
+/// The autorouter passes a board without its own setup is written with: the first
+/// pass with every parameter, each later one with what it changes from the pass it
+/// refers to.
+const AUTOROUTER: &[Pass] = &[
+    ("Default", None, &[]),
+    ("Follow-me", Some("Default"), &[]),
+    (
+        "Busses",
+        Some("Default"),
+        &[
+            ("cfNonPref", "4"),
+            ("cfBusImpact", "4"),
+            ("cfHugging", "0"),
+            ("mnVias", "0"),
+        ],
+    ),
+    ("Route", Some("Default"), &[]),
+    (
+        "Optimize1",
+        Some("Default"),
+        &[
+            ("cfVia", "99"),
+            ("cfExtdStep", "10"),
+            ("cfHugging", "1"),
+            ("mnExtdSteps", "1"),
+            ("mnRipupLevel", "0"),
+        ],
+    ),
+    (
+        "Optimize2",
+        Some("Optimize1"),
+        &[
+            ("cfNonPref", "0"),
+            ("cfChangeDir", "6"),
+            ("cfExtdStep", "0"),
+            ("cfBonusStep", "2"),
+            ("cfMalusStep", "2"),
+            ("cfPadImpact", "2"),
+            ("cfSmdImpact", "2"),
+            ("cfHugging", "0"),
+        ],
+    ),
+    (
+        "Optimize3",
+        Some("Optimize2"),
+        &[
+            ("cfChangeDir", "8"),
+            ("cfPadImpact", "0"),
+            ("cfSmdImpact", "0"),
+        ],
+    ),
+    ("Optimize4", Some("Optimize3"), &[("cfChangeDir", "25")]),
+];
+
+/// The default autorouter setup, for the sixteen signal layers: any direction on the
+/// outer layers and none on the inner ones, inner layers costing one more.
+fn autorouter() -> Element {
+    let param = |name: String, value: &str| {
+        Element::new("param")
+            .with_attr("name", name)
+            .with_attr("value", value)
+    };
+    let mut first = Element::new("pass").with_attr("name", "Default");
+    for (k, v) in [
+        ("RoutingGrid", "50mil"),
+        ("AutoGrid", "1"),
+        ("Efforts", "0"),
+        ("TopRouterVariant", "1"),
+        ("tpViaShape", "round"),
+    ] {
+        first = first.with_child(param(k.into(), v));
+    }
+    for l in 1..=16 {
+        let v = if l == 1 || l == 16 { "a" } else { "0" };
+        first = first.with_child(param(format!("PrefDir.{l}"), v));
+    }
+    for (k, v) in [
+        ("cfVia", "8"),
+        ("cfNonPref", "5"),
+        ("cfChangeDir", "2"),
+        ("cfOrthStep", "2"),
+        ("cfDiagStep", "3"),
+        ("cfExtdStep", "0"),
+        ("cfBonusStep", "1"),
+        ("cfMalusStep", "1"),
+        ("cfPadImpact", "4"),
+        ("cfSmdImpact", "4"),
+        ("cfBusImpact", "0"),
+        ("cfHugging", "3"),
+        ("cfAvoid", "4"),
+        ("cfPolygon", "10"),
+    ] {
+        first = first.with_child(param(k.into(), v));
+    }
+    for l in 1..=16 {
+        let v = if l == 1 || l == 16 { "0" } else { "1" };
+        first = first.with_child(param(format!("cfBase.{l}"), v));
+    }
+    for (k, v) in [
+        ("mnVias", "20"),
+        ("mnSegments", "9999"),
+        ("mnExtdSteps", "9999"),
+        ("mnRipupLevel", "10"),
+        ("mnRipupSteps", "100"),
+        ("mnRipupTotal", "100"),
+    ] {
+        first = first.with_child(param(k.into(), v));
+    }
+    let mut out = Element::new("autorouter").with_child(first);
+    for (name, refer, changes) in &AUTOROUTER[1..] {
+        let mut pass = Element::new("pass")
+            .with_attr("name", *name)
+            .with_attr("refer", refer.unwrap_or_default())
+            .with_attr("active", "yes");
+        for (k, v) in *changes {
+            pass = pass.with_child(param((*k).into(), v));
+        }
+        // A pass is written open and closed even when it changes nothing.
+        pass.open_close = true;
+        out = out.with_child(pass);
+    }
+    out
+}
+
 fn drill_table(board: &Element) -> Element {
     let mut table = Element::new("drillsymbolsettings")
         .with_attr("symboldiameter", "650240")
@@ -965,6 +1096,24 @@ fn converted(src: &EagleFile, kind: DrawingKind) -> Result<XmlDocument, EcadErro
             .unwrap_or(board.children.len());
         board.children.insert(at, Node::Element(colors));
     }
+    if kind == DrawingKind::Board
+        && let Some(board) = d.child_mut("board")
+        && board.child("autorouter").is_none()
+    {
+        let at = board
+            .children
+            .iter()
+            .position(|n| matches!(n, Node::Element(e) if e.name == "designrules"))
+            .map(|i| i + 1)
+            .or_else(|| {
+                board.children.iter().position(|n| {
+                    matches!(n, Node::Element(e) if matches!(e.name.as_str(),
+                        "elements" | "signals" | "mfgpreviewcolors" | "errors"))
+                })
+            })
+            .unwrap_or(board.children.len());
+        board.children.insert(at, Node::Element(autorouter()));
+    }
     super::spline::write_as_wires(d);
     // Opening a board pours its polygons, and the signals poured have their airwires
     // worked out again.
@@ -1197,6 +1346,64 @@ mod tests {
                 "maxErrors",
             ]
         );
+    }
+    #[test]
+    fn a_board_without_an_autorouter_setup_gets_the_default_one_after_its_rules() {
+        let file = drawing(
+            r#"<board><plain/><designrules name="R"><param name="maxErrors" value="50"/></designrules><elements/><signals/></board>"#,
+        );
+        let doc = converted(&file, DrawingKind::Board).unwrap();
+        let board = doc.root.path(&["drawing", "board"]).unwrap();
+        let names: Vec<_> = board.elements().map(|e| e.name.as_str()).collect();
+        assert_eq!(
+            names[..4],
+            ["plain", "designrules", "autorouter", "elements"]
+        );
+        let router = board.child("autorouter").unwrap();
+        let passes: Vec<_> = router
+            .elements()
+            .map(|p| {
+                (
+                    p.attr("name").unwrap(),
+                    p.attr("refer").unwrap_or(""),
+                    p.elements().count(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            passes,
+            [
+                ("Default", "", 57),
+                ("Follow-me", "Default", 0),
+                ("Busses", "Default", 4),
+                ("Route", "Default", 0),
+                ("Optimize1", "Default", 5),
+                ("Optimize2", "Optimize1", 8),
+                ("Optimize3", "Optimize2", 3),
+                ("Optimize4", "Optimize3", 1),
+            ]
+        );
+        let first = router.child("pass").unwrap();
+        let value = |k: &str| {
+            first
+                .children_named("param")
+                .find(|p| p.attr("name") == Some(k))
+                .and_then(|p| p.attr("value"))
+        };
+        assert_eq!(value("RoutingGrid"), Some("50mil"));
+        assert_eq!(value("PrefDir.1"), Some("a"));
+        assert_eq!(value("PrefDir.8"), Some("0"));
+        assert_eq!(value("cfBase.16"), Some("0"));
+        assert_eq!(value("cfBase.2"), Some("1"));
+        assert!(router.elements().nth(1).unwrap().open_close);
+
+        // A board with its own setup keeps it.
+        let file = drawing(
+            r#"<board><designrules name="R"/><autorouter><pass name="Default"><param name="cfVia" value="3"/></pass></autorouter></board>"#,
+        );
+        let doc = converted(&file, DrawingKind::Board).unwrap();
+        let router = doc.root.path(&["drawing", "board", "autorouter"]).unwrap();
+        assert_eq!(router.elements().count(), 1);
     }
     #[test]
     fn library_attributes_and_stroke_centre() {
