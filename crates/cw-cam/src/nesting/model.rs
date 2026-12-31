@@ -338,6 +338,18 @@ pub struct NestReport {
     pub total_remnant_cost: f64,
 }
 
+/// The properties of a new study (engine units), by engine name.
+pub const STUDY_DEFAULTS: [(&str, f64); 8] = [
+    ("maxRunTime", 300.0),
+    ("minRunTime", 60.0),
+    ("desiredYield", 0.0),
+    ("cornerPosition", 0.0),
+    ("requestedMinimization", 0.0),
+    ("stackSize", 1.0),
+    ("jobQuantity", 0.0),
+    ("packagingUsageRule", 0.0),
+];
+
 /// Engine names of the nest properties a nest follows from its study while it does not
 /// override study parameters.
 pub const STUDY_LINKED: [&str; 5] = [
@@ -530,6 +542,51 @@ impl NestingAsset {
     #[must_use]
     pub fn study_index_by_name(&self, name: &str) -> Option<usize> {
         self.studies.iter().position(|s| s.label == name)
+    }
+
+    /// Creates a nest study of every source at its own quantity, with the study defaults
+    /// (each overridden by its remembered value), labelled `Nesting Study.<n>` with `n` one
+    /// past the highest in use; returns its index. The asset is prepared first; `None`
+    /// when it cannot be.
+    pub fn create_study(&mut self) -> Option<usize> {
+        self.prepare().ok()?;
+        self.transact("Create Nest Study", |a| {
+            let n = a
+                .studies
+                .iter()
+                .filter_map(|s| s.label.strip_prefix("Nesting Study.")?.parse::<u32>().ok())
+                .max()
+                .unwrap_or(0)
+                + 1;
+            let props = STUDY_DEFAULTS
+                .iter()
+                .map(|&(name, value)| {
+                    let remembered = a.settings.get(&format!("MAGNestStudy.{name}"));
+                    (name.to_string(), remembered.copied().unwrap_or(value))
+                })
+                .collect();
+            let components = a
+                .sources
+                .iter()
+                .map(|s| StudyComponent {
+                    url: s.url.clone(),
+                    quantity_override: None,
+                    authored_type: None,
+                    job_quantity: 1,
+                })
+                .collect();
+            a.studies.push(StudyRecord {
+                label: format!("Nesting Study.{n}"),
+                props,
+                comment: String::new(),
+                single_job_quantity: true,
+                components,
+                packagings: Vec::new(),
+                nests: Vec::new(),
+                compute_status: 0,
+            });
+            Some(a.studies.len() - 1)
+        })
     }
 
     /// Prepares nesting for the document: fails when the Manufacture workspace was never
@@ -771,5 +828,45 @@ mod tests {
         assert_eq!(s.total_cost(), 60.0);
         assert_eq!(s.single_nested_cost(), 7.5);
         assert_eq!(s.total_nested_cost(), 45.0);
+    }
+
+    #[test]
+    fn a_new_study_takes_every_source_with_the_defaults() {
+        let mut a = NestingAsset::default();
+        assert_eq!(a.create_study(), None);
+        a.manufacture_ready = true;
+        for url in ["a", "b"] {
+            a.sources.push(NestSource {
+                url: url.into(),
+                occurrence: None,
+                data_file: None,
+                material_id: "m".into(),
+                kind: SourceKind::Body,
+                outline: vec![(0., 0.), (1., 0.), (1., 1.)],
+                segments: Vec::new(),
+                quantity: 2,
+            });
+        }
+        a.settings.insert("MAGNestStudy.minRunTime".into(), 90.0);
+        assert_eq!(a.create_study(), Some(0));
+        let s = &a.studies[0];
+        assert_eq!(s.label, "Nesting Study.1");
+        assert_eq!(
+            s.components
+                .iter()
+                .map(|c| c.url.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "b"]
+        );
+        assert!(s.components.iter().all(|c| c.quantity_override.is_none()));
+        assert_eq!(s.props["maxRunTime"], 300.0);
+        assert_eq!(s.props["minRunTime"], 90.0);
+        assert_eq!(s.props["stackSize"], 1.0);
+        assert!(s.single_job_quantity && a.prepared);
+        a.studies[0].label = "Nesting Study.4".into();
+        assert_eq!(a.create_study(), Some(1));
+        assert_eq!(a.studies[1].label, "Nesting Study.5");
+        assert!(a.undo());
+        assert_eq!(a.studies.len(), 1);
     }
 }
