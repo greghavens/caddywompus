@@ -79,5 +79,14 @@ pub fn encode(dib: &Dib, format: ImageFormat) -> Vec<u8> {
     }
 }
 
+/// As [`encode`], for an image whose colours are not multiplied by their alpha.
+#[must_use]
+pub fn encode_straight(dib: &Dib, format: ImageFormat) -> Vec<u8> {
+    match format {
+        ImageFormat::Tiff => tiff::encode_straight(dib),
+        other => encode(dib, other),
+    }
+}
+
 #[cfg(test)]
 mod tests;
