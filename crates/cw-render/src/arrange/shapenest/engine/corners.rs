@@ -5,7 +5,7 @@ use super::angle::{dot_cross, turns_past};
 use super::contour::unit_direction;
 use super::inter::equal_within;
 use super::lanes::take_as_is;
-use super::layout::CONSTS;
+use super::layout::{CONSTS, SWEEP};
 use super::{Engine, Ptr};
 
 /// How near two products count as the same turn.
@@ -422,5 +422,148 @@ impl Engine {
             self.lane_arc_pieces(lane_c, xs, ys, kind, ex, ey, count, a, b, c, d);
         }
         self.release(mark);
+    }
+
+    /// The lanes to fill for `*mode`: one for each side asked for (bits 1 and 4, bits 2
+    /// and 8).
+    fn sweep_lanes(&self, mode: Ptr) -> i32 {
+        let m = self.i(mode);
+        i32::from(m & 5 != 0) + 1 - i32::from(m & 10 == 0)
+    }
+
+    /// Sweeps the outline `xs`/`ys`/`kinds` (`*n` points, step directions `ux`/`uy`, arc
+    /// radii `r`) along a line step of the other shape: the step's offsets `sx`/`sy` (two
+    /// each) and the corner direction (`*dx`, `*dy`) are turned by the angle with cosine
+    /// `*c` and sine `*s` into [`SWEEP`], the lanes are reset (doubled above mode 16 unless
+    /// the corner runs along an axis or, with both sides asked for, a diagonal), every
+    /// line step not after an arc centre is offset as a line or, when the next point is an
+    /// arc centre, as an arc, and the lanes are closed.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn sweep_along_line(
+        &mut self,
+        xs: Ptr,
+        ys: Ptr,
+        kinds: Ptr,
+        ux: Ptr,
+        uy: Ptr,
+        r: Ptr,
+        n: Ptr,
+        sx: Ptr,
+        sy: Ptr,
+        dx: Ptr,
+        dy: Ptr,
+        c: Ptr,
+        s: Ptr,
+        mode: Ptr,
+    ) {
+        self.set_i(SWEEP + 40, 2);
+        let (sn, cs) = (self.f(s), self.f(c));
+        let (ax, ay) = (self.f(dx), self.f(dy));
+        self.set_f(SWEEP, cs * ax - sn * ay);
+        let cy = ax * sn + ay * cs;
+        self.set_f(SWEEP + 8, cy);
+        let (x0, y0) = (self.f(sx), self.f(sy));
+        self.set_f(SWEEP + 16, cs * x0 - sn * y0);
+        let (x1, y1) = (self.f(sx + 4), self.f(sy + 4));
+        self.set_f(SWEEP + 20, cs * x1 - sn * y1);
+        self.set_f(SWEEP + 28, x0 * sn + y0 * cs);
+        self.set_f(SWEEP + 32, sn * x1 + cs * y1);
+        let mut lanes = self.sweep_lanes(mode);
+        if self.i(mode) > 16 {
+            let cx = self.f(SWEEP);
+            let cy = self.f(SWEEP + 8);
+            if !equal_within(cx, 0.0, NEAR_ZERO) && !equal_within(cy, 0.0, NEAR_ZERO) {
+                let diagonal = equal_within(cx, cy, NEAR_ZERO) || equal_within(cx, -cy, NEAR_ZERO);
+                if !diagonal || lanes != 2 {
+                    lanes <<= 1;
+                }
+            }
+        }
+        let mark = self.mark();
+        let lanes = self.int(lanes);
+        self.reset_lanes(lanes);
+        self.release(mark);
+        let count = self.i(n);
+        if count > 1 {
+            for i in 0..(count - 1) as Ptr {
+                if self.h(kinds + 2 * i).wrapping_abs() == 1 {
+                    continue;
+                }
+                let (x, y) = (xs + 4 * i, ys + 4 * i);
+                let (u, v) = (ux + 4 * i, uy + 4 * i);
+                if self.h(kinds + 2 * i + 2).wrapping_abs() == 1 {
+                    self.offset_arc_step(
+                        x,
+                        y,
+                        kinds + 2 * i + 2,
+                        u,
+                        v,
+                        r + 4 * i,
+                        SWEEP + 16,
+                        SWEEP + 28,
+                        SWEEP,
+                        SWEEP + 8,
+                        mode,
+                    );
+                } else {
+                    self.offset_line_step(
+                        x,
+                        y,
+                        u,
+                        v,
+                        SWEEP + 16,
+                        SWEEP + 28,
+                        SWEEP,
+                        SWEEP + 8,
+                        mode,
+                    );
+                }
+            }
+        }
+        self.close_lanes();
+    }
+
+    /// Sweeps an outline along an arc step of the other shape: the step's offsets
+    /// `sx`/`sy` (three each) and the corner directions `cx`/`cy` (two each) are turned by
+    /// the angle with cosine `*c` and sine `*s` into [`SWEEP`] and the lanes are reset
+    /// (doubled above mode 16) and closed. The nester offsets no step into the lanes on
+    /// this path.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn sweep_along_arc(
+        &mut self,
+        sx: Ptr,
+        sy: Ptr,
+        cx: Ptr,
+        cy: Ptr,
+        c: Ptr,
+        s: Ptr,
+        mode: Ptr,
+    ) {
+        self.set_i(SWEEP + 40, 3);
+        let (sn, cs) = (self.f(s), self.f(c));
+        let (a0, b0) = (self.f(cx), self.f(cy));
+        self.set_f(SWEEP, cs * a0 - sn * b0);
+        let (a1, b1) = (self.f(cx + 4), self.f(cy + 4));
+        self.set_f(SWEEP + 4, cs * a1 - sn * b1);
+        self.set_f(SWEEP + 8, a0 * sn + cs * b0);
+        self.set_f(SWEEP + 12, a1 * sn + cs * b1);
+        let (x0, y0) = (self.f(sx), self.f(sy));
+        self.set_f(SWEEP + 16, cs * x0 - sn * y0);
+        let (x1, y1) = (self.f(sx + 4), self.f(sy + 4));
+        self.set_f(SWEEP + 20, cs * x1 - sn * y1);
+        let (x2, y2) = (self.f(sx + 8), self.f(sy + 8));
+        self.set_f(SWEEP + 24, cs * x2 - sn * y2);
+        self.set_f(SWEEP + 28, x0 * sn + cs * y0);
+        self.set_f(SWEEP + 32, x1 * sn + cs * y1);
+        self.set_f(SWEEP + 36, sn * x2 + cs * y2);
+        let mut lanes = self.sweep_lanes(mode);
+        if self.i(mode) > 16 {
+            lanes <<= 1;
+        }
+        let mark = self.mark();
+        let lanes = self.int(lanes);
+        self.reset_lanes(lanes);
+        self.release(mark);
+        self.close_lanes();
     }
 }
