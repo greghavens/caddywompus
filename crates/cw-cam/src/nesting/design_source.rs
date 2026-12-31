@@ -527,11 +527,23 @@ fn legacy_url(top: &str, occurrence: &str) -> String {
     }
 }
 
+/// The occurrence numbers along a key an earlier version made of occurrence names
+/// (`Name:N`), which a rename leaves as they are.
+fn legacy_shape(url: &str) -> Vec<&str> {
+    url.split('+')
+        .map(|segment| segment.rsplit_once(':').map_or("", |(_, n)| n))
+        .collect()
+}
+
 /// Renames the design sources an earlier version keyed by occurrence path to the key of the
 /// source now at that path, everywhere the asset names them (studies, their left-out shapes
-/// and placed items), so a study saved then still finds its components.
+/// and placed items), so a study saved then still finds its components. A key whose path no
+/// longer exists, because an occurrence or the design was renamed since, goes to the one
+/// source not yet taken whose path has the same depth and occurrence numbers, when no other
+/// such key shares that shape.
 fn upgrade_legacy_urls(asset: &mut NestingAsset, sources: &[NestSource]) {
     let mut renames: Vec<(String, String)> = Vec::new();
+    let mut unresolved = Vec::new();
     for old in &asset.sources {
         if old.data_file.is_some() || old.url.contains("?componentId=") {
             continue;
@@ -542,9 +554,41 @@ fn upgrade_legacy_urls(asset: &mut NestingAsset, sources: &[NestSource]) {
                 .as_deref()
                 .is_some_and(|o| legacy_url(top, o) == old.url)
         }) else {
+            unresolved.push(old.url.as_str());
             continue;
         };
         renames.push((old.url.clone(), new.url.clone()));
+    }
+    for &old in &unresolved {
+        let shape = legacy_shape(old);
+        if unresolved
+            .iter()
+            .filter(|&&other| legacy_shape(other) == shape)
+            .count()
+            > 1
+        {
+            continue;
+        }
+        let mut candidates = sources.iter().filter(|s| {
+            // the root's own source is keyed by the design's occurrence alone, whatever the
+            // design is called now
+            let root = s
+                .url
+                .split_once("?componentId=")
+                .is_some_and(|(r, c)| r == c);
+            !renames.iter().any(|(_, new)| *new == s.url)
+                && s.occurrence.as_deref().is_some_and(|o| {
+                    let current = if root {
+                        o.to_owned()
+                    } else {
+                        format!("top:1+{o}")
+                    };
+                    legacy_shape(&current) == shape
+                })
+        });
+        if let (Some(new), None) = (candidates.next(), candidates.next()) {
+            renames.push((old.to_owned(), new.url.clone()));
+        }
     }
     if renames.is_empty() {
         return;
@@ -1248,13 +1292,76 @@ mod tests {
         assert!(asset.generate_study(0).error.is_empty());
         // the root's own body was keyed by the design's occurrence alone
         assert_eq!(legacy_url(&top, &top), top);
+        // a path no current source has the shape of is left alone
         let mut a = NestingAsset::default();
+        gone.url = format!("{top}+Gone:2");
         a.sources = vec![file.clone(), gone.clone()];
         let mut renamed = asset.sources[0].clone();
         renamed.occurrence = Some("Plate:1".into());
-        upgrade_legacy_urls(&mut a, &[renamed]);
+        upgrade_legacy_urls(&mut a, std::slice::from_ref(&renamed));
         assert_eq!(a.sources[0].url, file.url);
         assert_eq!(a.sources[1].url, gone.url);
+        // a renamed occurrence is the one source not taken with its path's shape
+        gone.url = format!("{top}+Gone:1");
+        a.sources = vec![file.clone(), gone.clone()];
+        upgrade_legacy_urls(&mut a, std::slice::from_ref(&renamed));
+        assert_eq!(a.sources[1].url, renamed.url);
+        // but not when two such keys, or two such sources, could be it
+        let mut twin = gone.clone();
+        twin.url = format!("{top}+Twin:1");
+        a.sources = vec![gone.clone(), twin.clone()];
+        upgrade_legacy_urls(&mut a, std::slice::from_ref(&renamed));
+        assert_eq!(a.sources[0].url, gone.url);
+        assert_eq!(a.sources[1].url, twin.url);
+        let mut other = asset.sources[1].clone();
+        other.occurrence = Some("Other:1".into());
+        a.sources = vec![gone.clone()];
+        upgrade_legacy_urls(&mut a, &[renamed.clone(), other.clone()]);
+        assert_eq!(a.sources[0].url, gone.url);
+        // a source the exact path took is not taken again
+        let mut plate = gone.clone();
+        plate.url = format!("{top}+Plate:1");
+        a.sources = vec![plate, gone.clone()];
+        upgrade_legacy_urls(&mut a, &[renamed.clone(), other.clone()]);
+        assert_eq!(a.sources[0].url, renamed.url);
+        assert_eq!(a.sources[1].url, other.url);
+    }
+
+    #[test]
+    fn a_study_saved_with_occurrence_path_keys_survives_a_rename() {
+        let mut d = Design::new_parametric();
+        let root = d.root_component_key();
+        let (o, plate) = component(&mut d, root);
+        named(&mut d, o, "Plate");
+        block(&mut d, &["4 cm", "3 cm", "0.2 cm"]);
+        let mut asset = NestingAsset::default();
+        synchronize(&mut asset, &d, false);
+        asset.create_study().unwrap();
+        let current = asset.sources[0].url.clone();
+        // as an earlier version saved it while the design had another name; the occurrence
+        // renamed since
+        let legacy = "Untitled:1+Plate:1".to_string();
+        assert_ne!(d.component_name(root).unwrap(), "Untitled");
+        asset.sources[0].url.clone_from(&legacy);
+        asset.studies[0].components[0].url.clone_from(&legacy);
+        d.set_component_name(plate, "Board").unwrap();
+        synchronize(&mut asset, &d, false);
+        assert_eq!(asset.studies[0].components[0].url, current);
+        assert!(asset.generate_study(0).error.is_empty());
+        // the root's own body, keyed by the design's occurrence alone
+        let mut d = Design::new_parametric();
+        let root = d.root_component_key();
+        block(&mut d, &["4 cm", "3 cm", "0.2 cm"]);
+        let mut asset = NestingAsset::default();
+        synchronize(&mut asset, &d, false);
+        asset.create_study().unwrap();
+        let current = asset.sources[0].url.clone();
+        assert_ne!(d.component_name(root).unwrap(), "Untitled");
+        let legacy = "Untitled:1".to_string();
+        asset.sources[0].url.clone_from(&legacy);
+        asset.studies[0].components[0].url.clone_from(&legacy);
+        synchronize(&mut asset, &d, false);
+        assert_eq!(asset.studies[0].components[0].url, current);
     }
 
     #[test]
