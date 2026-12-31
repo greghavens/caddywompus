@@ -571,7 +571,7 @@ impl Engine {
                 if nests == limit {
                     self.set_i(NEST_LIMIT, limit + 1);
                 }
-                self.set_h(started, nests as i16 + 1);
+                self.set_h(started, (nests as i16).wrapping_add(1));
                 self.set_i(WARNING, 1);
             } else {
                 self.set_i(ORDERS + 21996 + 4 * j, 1);
