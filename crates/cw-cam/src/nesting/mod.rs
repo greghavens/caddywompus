@@ -11,4 +11,5 @@ pub mod model;
 pub mod nest_shape;
 pub mod nesting_face;
 pub mod post;
+pub mod settings;
 mod shape;
