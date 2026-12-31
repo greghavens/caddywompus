@@ -39,6 +39,7 @@ mod pairs;
 mod pick;
 mod place;
 mod region;
+mod results;
 mod save;
 mod segs;
 mod sequence;
@@ -1236,6 +1237,21 @@ pub fn dev_call(
             r.int = Some(i64::from(e.nest_sheet(a(0), a(1), a(2), a(3), a(4), a(5))));
         }
         "nest_sheets" => e.nest_sheets(a(0), a(1), a(2), a(3), a(4)),
+        // The run, then its nests as text lines in a file of their own.
+        "nests" => {
+            e.nest_sheets(a(0), a(1), a(2), a(3), a(4));
+            let one = e.int(1);
+            e.restart_list(one);
+            let mut t = String::new();
+            for n in e.nests() {
+                t += &format!("nest {} {}\n", n.sheet, n.copies);
+                for p in n.picks {
+                    let m = i32::from(p.mirrored);
+                    t += &format!("{} {:.4} {:.4} {:.4} {m}\n", p.part, p.turn, p.x, p.y);
+                }
+            }
+            e.files.insert(i32::MIN, t.into_bytes());
+        }
         "duplicate_group" => {
             let page = |k: usize| region::ShapePage {
                 a: a(k),
