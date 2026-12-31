@@ -510,6 +510,17 @@ fn loop_points(l: &ProfileLoop) -> Vec<[f64; 2]> {
 
 /// The sketches of the design before the marker that are visible.
 pub(crate) fn live_sketches(design: &cw_design::Design) -> Vec<EntryKey> {
+    placed_sketches(design)
+        .into_iter()
+        // The open sketch shows even when it is hidden.
+        .filter(|k| {
+            design.open_sketch() == Some(*k) || design.sketch_is_visible(*k).unwrap_or(true)
+        })
+        .collect()
+}
+
+/// The sketches of the design before the marker, shown or not: what a selection can name.
+pub(crate) fn placed_sketches(design: &cw_design::Design) -> Vec<EntryKey> {
     crate::timeline::bar(design)
         .items
         .iter()
@@ -517,9 +528,6 @@ pub(crate) fn live_sketches(design: &cw_design::Design) -> Vec<EntryKey> {
             i.kind == Some(cw_design::types::EntryKind::Sketch)
                 && !i.is_rolled_back
                 && !i.is_suppressed
-                // The open sketch shows even when it is hidden.
-                && (design.open_sketch() == Some(i.key)
-                    || design.sketch_is_visible(i.key).unwrap_or(true))
         })
         .map(|i| i.key)
         .collect()
@@ -593,6 +601,17 @@ pub fn sketch_scene(design: &cw_design::Design) -> Vec<Primitive> {
         };
         let plane = geometry.plane;
         let world = |p: [f64; 2]| p3(plane.to_world(p));
+        let (hidden, points) = design.sketch_shown(key).unwrap_or_default();
+        for (id, at) in points {
+            out.push(Primitive {
+                shape: Shape::Point(world(at)),
+                source: Source::Sketch(key),
+                entity: Some(EntityRef::new(
+                    "SketchPoints",
+                    format!("point:{key:?}:{id}"),
+                )),
+            });
+        }
         for (i, profile) in geometry.profiles.iter().enumerate() {
             let pts: Vec<Point3> = loop_points(&profile.outer).into_iter().map(world).collect();
             if pts.len() >= 3 {
@@ -604,6 +623,9 @@ pub fn sketch_scene(design: &cw_design::Design) -> Vec<Primitive> {
             }
         }
         for (i, curve) in geometry.curves.iter().enumerate() {
+            if hidden.contains(&i) {
+                continue;
+            }
             let entity = Some(EntityRef::new("SketchCurves", curve_id(key, i)));
             match curve {
                 SketchCurve::Line { start, end } => out.push(Primitive {
@@ -686,6 +708,43 @@ impl Shell {
         let meshes = Rc::new(raw.placed(&placements));
         self.placed_meshes = Some((raw, placements, meshes.clone()));
         meshes
+    }
+
+    /// [`Self::body_meshes`] with the hidden bodies too, for what a selection names: the
+    /// inputs of a feature stay its inputs while their body is hidden.
+    pub(crate) fn selectable_meshes(&mut self) -> Rc<BodyMeshes> {
+        let shown = self.body_meshes();
+        let raw = self.raw_body_meshes();
+        let mut placements = self.body_placements(&raw);
+        // The flat pattern and the sheet models show other bodies than the design's.
+        let replaced = self
+            .placed_meshes
+            .as_ref()
+            .is_none_or(|(of, _, placed)| !Rc::ptr_eq(of, &raw) || !Rc::ptr_eq(placed, &shown));
+        if replaced || !placements.iter().any(Vec::is_empty) {
+            return shown;
+        }
+        let Some(doc) = self.app.documents.active() else {
+            return shown;
+        };
+        let design = doc.design();
+        let root = design.root_component_key();
+        let paths = design.component_all_occurrences(root).unwrap_or_default();
+        for (at, owner) in placements.iter_mut().zip(design.solid_body_components()) {
+            if !at.is_empty() {
+                continue;
+            }
+            if owner == root {
+                at.push(cw_math::Matrix4::IDENTITY.as_array());
+            } else if let Some(t) = paths
+                .iter()
+                .find(|p| design.occurrence_component(*p) == Ok(owner))
+                .and_then(|p| design.occurrence_transform2(p).ok())
+            {
+                at.push(t);
+            }
+        }
+        Rc::new(raw.placed(&placements))
     }
 
     /// The meshes of the active design's bodies in their own coordinates.
@@ -1117,11 +1176,12 @@ impl Shell {
             return Vec::new();
         };
         let mut selected = Vec::new();
-        for (k, id, p) in plastic_positions(doc.design()) {
-            if p.entity
-                .is_some_and(|e| doc.selection.iter().any(|s| s.entity.id() == e.id()))
-            {
-                selected.push((k, id));
+        for k in placed_sketches(doc.design()) {
+            for id in doc.design().sketch_point_ids(k).unwrap_or_default() {
+                let name = format!("point:{k:?}:{id}");
+                if doc.selection.iter().any(|s| s.entity.id() == name) {
+                    selected.push((k, id));
+                }
             }
         }
         for (k, i) in self.selected_sketch_path() {
@@ -1143,7 +1203,7 @@ impl Shell {
             return Vec::new();
         };
         let mut by_id = std::collections::HashMap::new();
-        for key in live_sketches(doc.design()) {
+        for key in placed_sketches(doc.design()) {
             if let Ok(curves) = doc.design().sketch_curves(key) {
                 for (_, index, _, _) in curves {
                     by_id.insert(curve_id(key, index), (key, index));
@@ -1161,21 +1221,44 @@ impl Shell {
         let Some(doc) = self.app.documents.active() else {
             return Vec::new();
         };
-        let prims = sketch_scene(doc.design());
+        let mut by_id = std::collections::HashMap::new();
+        for key in placed_sketches(doc.design()) {
+            for i in 0..doc
+                .design()
+                .sketch_shapes(key)
+                .map_or(0, |g| g.profiles.len())
+            {
+                by_id.insert(profile_id(key, i), (key, i));
+            }
+        }
+        doc.selection
+            .iter()
+            .filter_map(|s| by_id.get(s.entity.id()).copied())
+            .collect()
+    }
+
+    /// The body and face of each selected planar face, in the order of
+    /// [`Self::selected_planar_faces`].
+    fn selected_face_places(&mut self) -> Vec<(usize, usize)> {
+        let meshes = self.selectable_meshes();
+        let Some(doc) = self.app.documents.active() else {
+            return Vec::new();
+        };
         doc.selection
             .iter()
             .filter_map(|s| {
-                prims.iter().find_map(|p| match (&p.source, &p.entity) {
-                    (Source::Profile(k, i), Some(e)) if e.id() == s.entity.id() => Some((*k, *i)),
-                    _ => None,
-                })
+                meshes
+                    .faces
+                    .iter()
+                    .find(|f| f.plane.is_some() && face_id(f.body, f.face) == s.entity.id())
+                    .map(|f| (f.body, f.face))
             })
             .collect()
     }
 
     /// The selected planar faces: (hit point, outward normal).
     fn selected_planar_faces(&mut self) -> Vec<([f64; 3], [f64; 3])> {
-        let meshes = self.body_meshes();
+        let meshes = self.selectable_meshes();
         let Some(doc) = self.app.documents.active() else {
             return Vec::new();
         };
@@ -1251,13 +1334,8 @@ impl Shell {
     fn selected_sketch_plane(&mut self) -> Option<PlaceOn> {
         let faces = self.selected_planar_faces();
         let doc = self.app.documents.active()?;
-        let prims = viewport::construction_scene(doc.design());
         for s in doc.selection.iter() {
-            let Some(Source::Construction(k)) = prims
-                .iter()
-                .find(|p| p.entity.as_ref().is_some_and(|e| e.id() == s.entity.id()))
-                .map(|p| &p.source)
-            else {
+            let Some(k) = viewport::construction_of(doc.design(), &s.entity) else {
                 continue;
             };
             if k.kind() == cw_design::construction::ConstructionKind::Plane {
@@ -1942,6 +2020,7 @@ impl Shell {
         let keep = self.kept_roles();
         let items = self.picked_items();
         let centerlines = self.centerlines();
+        let face_places = self.selected_face_places();
         let with_unit = |t: &str| {
             let t = t.trim();
             if t.parse::<f64>().is_ok() {
@@ -2001,9 +2080,10 @@ impl Shell {
                 if faces.is_empty() {
                     Err("Select a planar face".to_owned())
                 } else {
-                    faces.iter().try_for_each(|(at, n)| {
+                    faces.iter().enumerate().try_for_each(|(i, (at, n))| {
                         design
-                            .add_hole(
+                            .add_hole_on(
+                                face_places.get(i).copied(),
                                 *at,
                                 [-n[0], -n[1], -n[2]],
                                 &with_unit(diameter),
@@ -2027,16 +2107,12 @@ impl Shell {
                     t if found.angle && t.parse::<f64>().is_ok() => format!("{t} deg"),
                     t => with_unit(t),
                 };
-                design
-                    .add_sketch_dimension_between(
-                        key,
-                        placed.map_or(found.input, |at| {
-                            crate::sketch_constraints::placed(found.input, at)
-                        }),
-                        &text,
-                    )
-                    .map(|_| ())
-                    .map_err(|e| e.message().to_owned())
+                let input = placed.map_or(found.input, |at| {
+                    crate::sketch_constraints::placed(found.input, at)
+                });
+                crate::sketch_dims::taken(design, |design| {
+                    design.add_sketch_dimension_between(key, input, &text)
+                })
             }
             FeatureDialog::Combine {
                 operation,
