@@ -89,6 +89,7 @@ fn render(color: [u8; 3], exposure: f64, ground: bool) -> Image {
         noise_reduction: 1.0,
         max_runtime: None,
         seed: 1,
+        endless: false,
     };
     render::render(&scene, &opts, &mut |_| true)
 }
