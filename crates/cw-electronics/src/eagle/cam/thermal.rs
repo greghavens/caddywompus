@@ -153,8 +153,6 @@ pub(super) struct Relief {
     pub(super) rotation: u16,
     /// The width of the legs: the pour's, but no more than the contact's lesser size.
     pub(super) width: i32,
-    /// The contact's own outline.
-    pub(super) bare: Paths,
     /// The contact grown to where the legs may begin and to where they must reach.
     pub(super) from: Paths,
     pub(super) to: Paths,
@@ -240,8 +238,14 @@ impl Relief {
     /// The outline of the legs, which reach from the contact's centre as far as `reach`
     /// says, or `None` when there are none. A leg that `meets` something foreign is left
     /// out; so are all of them when they are not one simple outline. When the square in the
-    /// middle meets something, only its part within the contact is taken.
-    pub(super) fn legs(&self, reach: [i32; 4], meets: impl Fn(&Path) -> bool) -> Option<Path> {
+    /// middle meets something, only its part within the contact's own outline, `bare`, is
+    /// taken.
+    pub(super) fn legs(
+        &self,
+        reach: [i32; 4],
+        bare: impl FnOnce() -> Paths,
+        meets: impl Fn(&Path) -> bool,
+    ) -> Option<Path> {
         let a = angle(self.rotation);
         let turn = |p: Path| -> Path { p.into_iter().map(|p| turned(p, self.at, a)).collect() };
         let h = i64::from(self.width / 2);
@@ -285,10 +289,11 @@ impl Relief {
         let (outline, rule) = if blocked {
             alone.push(alone[0]);
             let mut middle = vec![square];
-            if self.bare.iter().any(|p| !p.is_empty()) {
+            let bare = bare();
+            if bare.iter().any(|p| !p.is_empty()) {
                 let mut k = Clipper::new(0);
                 add(&mut k, &middle, PolyType::Subject);
-                add(&mut k, &self.bare, PolyType::Clip);
+                add(&mut k, &bare, PolyType::Clip);
                 middle = run(&mut k, ClipType::Intersection);
             }
             let mut k = Clipper::new(0);
@@ -341,25 +346,26 @@ mod tests {
         rectangle((x0, y0, x1, y1))
     }
 
+    /// The contact [`relief`] is for, grown by `by`.
+    fn grown(rotation: u16, by: i64) -> Paths {
+        let c = IntPoint::new(5000, 5000);
+        let (w, h) = (1000 + by, 500 + by);
+        let p = block(c.x - w, c.y - h, c.x + w, c.y + h);
+        vec![
+            p.into_iter()
+                .map(|p| turned(p, c, angle(rotation)))
+                .collect(),
+        ]
+    }
+
     /// A contact of 2000 by 1000 units at (5000, 5000) with a gap of 400 units.
     fn relief(rotation: u16) -> Relief {
-        let c = IntPoint::new(5000, 5000);
-        let grown = |by: i64| {
-            let (w, h) = (1000 + by, 500 + by);
-            let p = block(c.x - w, c.y - h, c.x + w, c.y + h);
-            vec![
-                p.into_iter()
-                    .map(|p| turned(p, c, angle(rotation)))
-                    .collect(),
-            ]
-        };
         Relief {
-            at: c,
+            at: IntPoint::new(5000, 5000),
             rotation,
             width: 400,
-            bare: grown(0),
-            from: grown(500),
-            to: grown(600),
+            from: grown(rotation, 500),
+            to: grown(rotation, 600),
         }
     }
 
@@ -368,7 +374,7 @@ mod tests {
         let copper = vec![block(0, 0, 10_000, 10_000)];
         let r = relief(0);
         assert_eq!(r.reach(&copper), [1500, 1000, 1500, 1000]);
-        let legs = r.legs(r.reach(&copper), |_| false).unwrap();
+        let legs = r.legs(r.reach(&copper), Paths::new, |_| false).unwrap();
         assert_eq!(legs.len(), 12);
         assert_eq!(
             bounds([&legs]),
@@ -387,10 +393,12 @@ mod tests {
         // Something foreign beside the upper leg touches its edge, not its middle line.
         let foreign = vec![block(5150, 5900, 5300, 6200)];
         let legs = r
-            .legs(reach, |leg| overlap(&vec![leg.clone()], &foreign))
+            .legs(reach, Paths::new, |leg| {
+                overlap(&vec![leg.clone()], &foreign)
+            })
             .unwrap();
         assert_eq!(bounds([&legs]), Some((3500, 4000, 5200, 5200)));
-        assert_eq!(r.legs([0; 4], |_| false), None);
+        assert_eq!(r.legs([0; 4], Paths::new, |_| false), None);
     }
 
     #[test]
@@ -402,12 +410,12 @@ mod tests {
         let a = angle(512);
         assert!((a - std::f64::consts::FRAC_PI_4).abs() < 1e-12);
         let want: Path = straight
-            .legs(reach, |_| false)
+            .legs(reach, Paths::new, |_| false)
             .unwrap()
             .into_iter()
             .map(|p| turned(p, r.at, a))
             .collect();
-        assert_eq!(r.legs(reach, |_| false), Some(want));
+        assert_eq!(r.legs(reach, Paths::new, |_| false), Some(want));
         // The angle is taken to a tenth of a degree: 1/4096 of a turn is 0.0879 degrees.
         assert!((angle(1).to_degrees() - 0.1).abs() < 1e-12);
     }
@@ -418,7 +426,7 @@ mod tests {
         let meets = |p: &Path| {
             *p == block(4800, 4800, 5200, 5200) || bounds([p]) == Some((4800, 4800, 5200, 5200))
         };
-        let legs = r.legs([1500, 0, 0, 0], meets).unwrap();
+        let legs = r.legs([1500, 0, 0, 0], || grown(0, 0), meets).unwrap();
         assert_eq!(bounds([&legs]), Some((4800, 4800, 6500, 5200)));
     }
 
