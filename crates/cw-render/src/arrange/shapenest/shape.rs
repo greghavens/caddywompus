@@ -326,49 +326,55 @@ fn distance(contour: &[ShapeSegment], p: (f64, f64)) -> f64 {
     nearest
 }
 
-/// Whether `outer` holds `inner`, two contours that may touch but do not cross. Any point
-/// of the inner one that is not on the outer one tells; the one farthest from it is taken.
-/// The points tried lie at uneven places of each segment, so that a regular shape set into
-/// another (a circle in a square) does not touch it at all of them.
-fn encloses(outer: &[ShapeSegment], inner: &[ShapeSegment]) -> bool {
-    const PLACES: [f64; 7] = [0.07, 0.19, 0.31, 0.43, 0.59, 0.73, 0.89];
-    let mut best = (-1.0, inner[0].from());
-    let mut look = |p: (f64, f64)| {
-        let far = distance(outer, p);
-        if far > best.0 {
-            best = (far, p);
-        }
-    };
-    let along =
+/// The point a share `k` along a segment.
+fn along(s: &ShapeSegment, k: f64) -> (f64, f64) {
+    let between =
         |a: (f64, f64), b: (f64, f64), k: f64| (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k);
-    for s in inner {
-        look(s.from());
-        match s {
-            ShapeSegment::Line { from, to } => {
-                for k in PLACES {
-                    look(along(*from, *to, k));
+    match s {
+        ShapeSegment::Line { from, to } => between(*from, *to, k),
+        ShapeSegment::Curve {
+            from,
+            to,
+            between: points,
+        } => {
+            let at = |i: usize| match i {
+                0 => *from,
+                i => points.get(i - 1).copied().unwrap_or(*to),
+            };
+            let place = k * (points.len() + 1) as f64;
+            let i = (place as usize).min(points.len());
+            between(at(i), at(i + 1), place - i as f64)
+        }
+        ShapeSegment::Arc {
+            from,
+            to,
+            center,
+            clockwise,
+        } => {
+            let (sweep, start, r) = turn_of(*from, *to, *center, *clockwise);
+            let (y, x) = (start + sweep * k).sin_cos();
+            (center.0 + r * x, center.1 + r * y)
+        }
+    }
+}
+
+/// Whether `outer` holds `inner`, two contours that may touch but do not cross. Any point
+/// of the inner one that is not on the outer one tells. Its segments are looked over at more
+/// and more places until there is one: two different contours cannot touch everywhere.
+fn encloses(outer: &[ShapeSegment], inner: &[ShapeSegment], size: f64) -> bool {
+    let mut best = (-1.0, inner[0].from());
+    for places in [2_u32, 7, 61, 1021, 16_381] {
+        for s in inner {
+            for k in 0..places {
+                let p = along(s, (f64::from(k) + 0.5) / f64::from(places));
+                let far = distance(outer, p);
+                if far > best.0 {
+                    best = (far, p);
                 }
             }
-            ShapeSegment::Curve { from, to, between } => {
-                let mut a = *from;
-                for &b in between.iter().chain([to]) {
-                    look(along(a, b, PLACES[2]));
-                    look(b);
-                    a = b;
-                }
-            }
-            ShapeSegment::Arc {
-                from,
-                to,
-                center,
-                clockwise,
-            } => {
-                let (sweep, start, r) = turn_of(*from, *to, *center, *clockwise);
-                for k in PLACES {
-                    let (y, x) = (start + sweep * k).sin_cos();
-                    look((center.0 + r * x, center.1 + r * y));
-                }
-            }
+        }
+        if best.0 > size * 1e-9 {
+            break;
         }
     }
     holds(outer, best.1)
@@ -381,9 +387,13 @@ pub(crate) fn arranged(contours: &[Vec<ShapeSegment>]) -> Vec<Vec<Vec<ShapeSegme
     let contours: Vec<_> = contours.iter().filter(|c| !c.is_empty()).collect();
     let sizes: Vec<Measure> = contours.iter().map(|c| measure(c)).collect();
     let areas: Vec<f64> = sizes.iter().map(|m| m.area2).collect();
+    let extent = |o: usize| {
+        let b = &sizes[o];
+        b.high.0 - b.low.0 + b.high.1 - b.low.1
+    };
     let boxed = |k: usize, o: usize| {
         let (a, b) = (&sizes[k], &sizes[o]);
-        let slack = 1e-9 * (b.high.0 - b.low.0 + b.high.1 - b.low.1);
+        let slack = 1e-9 * extent(o);
         a.low.0 >= b.low.0 - slack
             && a.low.1 >= b.low.1 - slack
             && a.high.0 <= b.high.0 + slack
@@ -582,6 +592,31 @@ mod tests {
         // And a square set into a square by its corners.
         let set = [(16.0, 8.0), (24.0, 16.0), (16.0, 24.0), (8.0, 16.0)];
         assert_eq!(arranged(&[around, polygon(&set)]).len(), 1);
+        // A square touched along its sides at many places, by an outline that bulges between.
+        let corners = [(128.0, 0.0), (128.0, 128.0), (0.0, 128.0), (0.0, 0.0)];
+        let marks = [
+            vec![0.0, 0.07, 0.19, 0.31, 0.43, 0.59, 0.73, 0.89, 1.0],
+            (0..=14).map(|k| f64::from(k) / 14.0).collect(),
+        ];
+        for marks in marks {
+            let mut outline = Vec::new();
+            for (n, a) in corners.iter().enumerate() {
+                let b = corners[(n + 1) % 4];
+                let (dx, dy) = ((b.0 - a.0) / 128.0, (b.1 - a.1) / 128.0);
+                for q in marks.windows(2) {
+                    let at = |k: f64, out: f64| {
+                        (
+                            a.0 + dx * 128.0 * k + dy * out,
+                            a.1 + dy * 128.0 * k - dx * out,
+                        )
+                    };
+                    outline.push(at(q[0], 0.0));
+                    outline.push(at((q[0] + q[1]) * 0.5, 16.0));
+                }
+            }
+            let pieces = arranged(&[polygon(&outline), polygon(&corners)]);
+            assert_eq!((pieces.len(), pieces[0].len()), (1, 2));
+        }
         // A hole that shares most of a side with the outline.
         let square = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
         let along = [(0.0, 1.0), (5.0, 5.0), (0.0, 9.0)];
