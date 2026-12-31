@@ -27,6 +27,7 @@ mod offset;
 mod outline;
 mod overlap;
 mod pick;
+mod region;
 mod segs;
 mod side;
 mod slide;
@@ -502,6 +503,18 @@ pub fn dev_call(
         "most_pieces_on_page" => e.most_pieces_on_page(a(0), a(1), a(2), a(3)),
         "pick_totals_on_page" => e.pick_totals_on_page(a(0), a(1), a(2), a(3)),
         "clear_plate_page" => e.clear_plate_page(a(0), a(1)),
+        "add_point" => e.add_point(a(0), a(1), a(2), a(3), a(4)),
+        "shape_slot" => e.shape_slot(a(0), a(1), a(2)),
+        "next_shape" => e.next_shape(a(0), a(1), a(2)),
+        "write_point_pages" => e.write_point_pages(a(0), a(1), a(2)),
+        "read_point_pages" => e.read_point_pages(a(0), a(1), a(2)),
+        "shift_points" => e.shift_points(a(0), a(1), a(2)),
+        "point_slot" => e.point_slot(a(0), a(1), a(2)),
+        "next_point" => e.next_point(a(0), a(1), a(2)),
+        "part_quantity" => {
+            let v = e.part_quantity(a(0));
+            r.int = Some(i64::from(v));
+        }
         "chop_segment" => e.chop_segment(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7)),
         _ => panic!("unknown routine {name}"),
     }
