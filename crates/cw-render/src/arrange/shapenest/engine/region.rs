@@ -498,25 +498,63 @@ impl Engine {
         let rec = self.int(self.i(SAVED_STORES) + self.i(save) - 1);
         let len = self.int(RECORD);
         let zero = self.int(0);
-        let one = self.int(1);
         self.read_record(UNIT_ITEMS, rec, SAVE_BUFFER, len, zero);
         self.reset_store(b, zero);
-        let shapes = self.i(SAVE_BUFFER);
-        let points = self.i(SAVE_BUFFER + 4);
+        let step = SAVED_STORES + 0x1c;
+        self.fill_store(b, SAVE_BUFFER, UNIT_ITEMS, rec, step, window, page);
+        self.release(mark);
+    }
+
+    /// Loads store `*b` from the region file at record `*rec`, the counterpart of
+    /// [`Self::save_store_regions`]; the store is not emptied first.
+    pub(crate) fn load_store_regions(&mut self, b: Ptr, rec: Ptr, window: Ptr, page: ShapePage) {
+        let mark = self.mark();
+        let at = self.int(self.i(rec));
+        let len = self.int(RECORD);
+        let zero = self.int(0);
+        let one = self.int(1);
+        let buf = REGION_STORES[2];
+        self.read_record(UNIT_REGIONS + 4, at, buf, len, zero);
+        let v = self.i(rec);
+        self.set_i(at, v);
+        self.fill_store(b, buf, UNIT_REGIONS + 4, at, one, window, page);
+        self.release(mark);
+    }
+
+    /// Fills store `*b` from the record just read into `buf`: its header (counts, groups
+    /// and their boxes), then every shape page and every point of its window streamed from
+    /// the records that follow on `unit`, `*step` apart, all marked changed so they reach
+    /// the region file.
+    #[allow(clippy::too_many_arguments)]
+    fn fill_store(
+        &mut self,
+        b: Ptr,
+        buf: Ptr,
+        unit: Ptr,
+        rec: Ptr,
+        step: Ptr,
+        window: Ptr,
+        page: ShapePage,
+    ) {
+        let mark = self.mark();
+        let len = self.int(RECORD);
+        let one = self.int(1);
+        let shapes = self.i(buf);
+        let points = self.i(buf + 4);
         let bv = self.i(b);
-        let v = self.i(SAVE_BUFFER + 8);
+        let v = self.i(buf + 8);
         self.set_i(group_count(bv), v);
-        let v = self.i(SAVE_BUFFER + 12);
+        let v = self.i(buf + 12);
         self.set_i(REGION_HEAD + 0x32c + 4 * bv as Ptr, v);
         for g in 1..=8i32 {
-            let v = self.i(SAVE_BUFFER + 0x10 + 4 * (g as Ptr - 1));
+            let v = self.i(buf + 0x10 + 4 * (g as Ptr - 1));
             self.set_i(group_first(bv, g), v);
-            let v = self.i(SAVE_BUFFER + 0x30 + 4 * (g as Ptr - 1));
+            let v = self.i(buf + 0x30 + 4 * (g as Ptr - 1));
             self.set_i(group_last(bv, g), v);
         }
         for g in 1..=8 {
             for k in 0..4 {
-                let v = self.i(SAVE_BUFFER + 0x50 + 16 * (g as Ptr - 1) + 4 * k);
+                let v = self.i(buf + 0x50 + 16 * (g as Ptr - 1) + 4 * k);
                 self.set_i(group_box(bv, g) + 4 * k, v);
             }
         }
@@ -524,7 +562,6 @@ impl Engine {
         let at = self.int(1);
         let slot = self.alloc(4);
         let n = self.alloc(4);
-        let step = SAVED_STORES + 0x1c;
         let q = (shapes - 1) / SHAPES_PER_PAGE;
         let pages = q + 1;
         if 0 < pages {
@@ -537,7 +574,7 @@ impl Engine {
                 self.set_i(at, v);
                 self.set_i(shape_dirty(self.i(b)), 1);
                 let read = |e: &mut Self, dst: Ptr| {
-                    e.unpack(SAVE_BUFFER, len, pos, rec, UNIT_ITEMS, dst, n, step, one);
+                    e.unpack(buf, len, pos, rec, unit, dst, n, step, one);
                 };
                 if c < pages {
                     self.set_i(n, 0x1000);
@@ -578,7 +615,7 @@ impl Engine {
                 let v = self.i(at) + WINDOW;
                 self.set_i(at, v);
                 let read = |e: &mut Self, dst: Ptr| {
-                    e.unpack(SAVE_BUFFER, len, pos, rec, UNIT_ITEMS, dst, n, step, one);
+                    e.unpack(buf, len, pos, rec, unit, dst, n, step, one);
                 };
                 let marked = if c < pages {
                     self.set_i(n, 0xa000);
