@@ -2197,7 +2197,9 @@ pub(crate) fn build_bodies<'a>(
                 }
             }
             FeatureGeometry::Hole {
-                point, direction, ..
+                point,
+                direction,
+                face,
             } => {
                 let (Some(diameter), Some(depth)) = (
                     role(&f.parameters, "HoleDiameter"),
@@ -2206,7 +2208,12 @@ pub(crate) fn build_bodies<'a>(
                     continue;
                 };
                 let tip = role(&f.parameters, "TipAngle").unwrap_or(std::f64::consts::PI);
-                let Some(tool) = make_drill(*point, *direction, diameter, depth, tip) else {
+                // The hole starts on its face as the face is now.
+                let (point, direction) = face
+                    .and_then(|(body, face)| face_plane(bodies.get(body)?, face))
+                    .and_then(|plane| drill_on(&plane, *point, *direction))
+                    .unwrap_or((*point, *direction));
+                let Some(tool) = make_drill(point, direction, diameter, depth, tip) else {
                     continue;
                 };
                 apply_tool(&mut bodies, &tool, changes);
@@ -3350,6 +3357,39 @@ fn primitive_body(shape: PrimitiveShape, plane: &SketchPlane, v: &[f64]) -> Opti
             manager.create_torus(point3v(o), n, major, minor).ok()
         }
     }
+}
+
+/// The plane of a body's planar face, by its place among the faces: origin and outward
+/// normal.
+fn face_plane(body: &BRepBody, face: usize) -> Option<([f64; 3], [f64; 3])> {
+    let id = *body.faces().get(face)?;
+    let Surface::Plane(plane) = &body.topology().face(id)?.surface else {
+        return None;
+    };
+    let (o, n) = (plane.origin(), plane.normal());
+    let n = if body.is_param_reversed(id) { -n } else { n };
+    Some(([o.x, o.y, o.z], [n.x, n.y, n.z]))
+}
+
+/// Where a drill placed at `point` along `direction` starts on the face with this plane, and
+/// which way it goes: the point projected onto the plane, against its normal. `None` for a
+/// face that looks another way than the one the drill was placed on.
+#[must_use]
+pub fn drill_on(
+    (origin, normal): &([f64; 3], [f64; 3]),
+    point: [f64; 3],
+    direction: [f64; 3],
+) -> Option<([f64; 3], [f64; 3])> {
+    let dot = |a: &[f64; 3], b: &[f64; 3]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+    let length = dot(&direction, &direction).sqrt();
+    if dot(normal, &direction) >= -0.5 * length {
+        return None;
+    }
+    let off = dot(&std::array::from_fn(|i| point[i] - origin[i]), normal);
+    Some((
+        std::array::from_fn(|i| point[i] - normal[i] * off),
+        normal.map(|c| -c),
+    ))
 }
 
 /// Resolve a straight boundary together with points on the material side
