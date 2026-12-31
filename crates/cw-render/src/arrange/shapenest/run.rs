@@ -27,7 +27,7 @@ pub struct ShapeSheet {
     pub length: f64,
     /// See [`Self::length`].
     pub width: f64,
-    /// How many there are.
+    /// How many there are; a negative number for no limit.
     pub quantity: i32,
     /// What one costs, a square metre.
     pub cost: f64,
@@ -77,7 +77,8 @@ pub struct ShapeSettings {
     pub thickness: f64,
     /// Whether the material may be turned 90, 180 and 270 degrees against its grain.
     pub grain_turns: [bool; 3],
-    /// The direction of the grain in degrees; `None` when it is not minded.
+    /// The direction of the grain in whole degrees (one with a fraction counts as 0); `None`
+    /// when it is not minded.
     pub grain: Option<f64>,
     /// How sheets are chosen.
     pub choice: SheetChoice,
@@ -90,7 +91,8 @@ pub struct ShapeSettings {
     /// Sheets cut together.
     pub stack: i32,
     /// The least and most seconds spent on a sheet: no more orders and cost rules are tried
-    /// once the most is reached.
+    /// once the most is reached. A most below the least has each order and rule tried on the
+    /// whole job by itself first.
     pub run_time: (i32, i32),
 }
 
@@ -129,6 +131,20 @@ fn seconds() -> i32 {
         .as_secs()
         .try_into()
         .unwrap_or(i32::MAX)
+}
+
+/// Sheets counted for a stock without a limit.
+const PLENTY: i32 = 999;
+
+/// A grain angle as the nester takes it: written with six digits and read as a whole number,
+/// which one with a fraction left is not; that is none.
+fn whole_degrees(angle: f64) -> f64 {
+    let written: f64 = format!("{angle:.5e}").parse().unwrap_or(0.0);
+    if written.fract() == 0.0 && written.abs() < 1e6 {
+        written
+    } else {
+        0.0
+    }
 }
 
 fn turns(v: [bool; 3]) -> i32 {
@@ -187,7 +203,7 @@ pub fn nest_shapes(
         .map(|s| Sheet {
             length: s.length as f32,
             width: s.width as f32,
-            quantity: s.quantity,
+            quantity: if s.quantity < 0 { PLENTY } else { s.quantity },
             cost: s.cost as f32,
             trims: s.trims.map(|v| v as f32),
             edge: match (s.roll, settings.remnant) {
@@ -203,7 +219,7 @@ pub fn nest_shapes(
         frame: settings.frame as f32,
         thickness: settings.thickness as f32,
         turns: turns(settings.grain_turns),
-        grain_turn: settings.grain.unwrap_or(0.0) as f32,
+        grain_turn: whole_degrees(settings.grain.unwrap_or(0.0)) as f32,
         grain_control: settings.grain.is_some(),
         sheet_choice: match settings.choice {
             SheetChoice::AsListed => 1,
@@ -222,10 +238,14 @@ pub fn nest_shapes(
     e.set_up(&kits, &sheets, &options);
     e.clock = Some(seconds);
     e.run_job();
+    let nests = e.nests();
     if let Some(fault) = e.fault.take() {
         return Err(fault);
     }
-    Ok(e.nests()
+    if e.ran_out_of_points() {
+        return Err("an outline has too many points to nest".into());
+    }
+    Ok(nests
         .into_iter()
         .map(|n| ShapeNest {
             sheet: n.sheet,
@@ -243,4 +263,176 @@ pub fn nest_shapes(
                 .collect(),
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn polygon(points: &[(f64, f64)]) -> Vec<ShapeSegment> {
+        let n = points.len();
+        (0..n)
+            .map(|k| ShapeSegment::Line {
+                from: points[k],
+                to: points[(k + 1) % n],
+            })
+            .collect()
+    }
+
+    fn rectangle(l: f64, w: f64) -> Vec<ShapeSegment> {
+        polygon(&[(0.0, 0.0), (l, 0.0), (l, w), (0.0, w)])
+    }
+
+    /// A polygon with `n` corners on a circle of radius `r`.
+    fn round(n: u32, r: f64) -> Vec<ShapeSegment> {
+        let at = |k: u32| {
+            let a = std::f64::consts::TAU * f64::from(k) / f64::from(n);
+            (r * a.cos(), r * a.sin())
+        };
+        polygon(&(0..n).map(at).collect::<Vec<_>>())
+    }
+
+    fn part(contour: Vec<ShapeSegment>, quantity: i32) -> ShapePart {
+        ShapePart {
+            contours: vec![contour],
+            quantity,
+            turn: 0.0,
+            may_turn: [false; 3],
+            priority: 1,
+        }
+    }
+
+    fn sheet(l: f64, w: f64, quantity: i32) -> ShapeSheet {
+        ShapeSheet {
+            length: l,
+            width: w,
+            quantity,
+            cost: 0.0,
+            trims: [0.0; 4],
+            roll: false,
+            contours: Vec::new(),
+        }
+    }
+
+    fn settings() -> ShapeSettings {
+        ShapeSettings {
+            separation: 2.0,
+            frame: 2.0,
+            thickness: 1.0,
+            grain_turns: [true; 3],
+            grain: None,
+            choice: SheetChoice::AsListed,
+            corner: 0,
+            desired_yield: 0.0,
+            remnant: Remnant::Any,
+            stack: 1,
+            run_time: (60, 300),
+        }
+    }
+
+    fn copies(nests: &[ShapeNest]) -> i32 {
+        nests
+            .iter()
+            .map(|n| n.copies * i32::try_from(n.parts.len()).expect("few parts"))
+            .sum()
+    }
+
+    #[test]
+    fn a_grain_angle_with_a_fraction_is_none() {
+        for (grain, turn) in [
+            (0.5, 0.0),
+            (-30.25, 0.0),
+            (90.0, 270.0),
+            (89.999_999_99, 270.0),
+        ] {
+            let nests = nest_shapes(
+                &[part(rectangle(50.0, 20.0), 1)],
+                &[sheet(200.0, 200.0, 1)],
+                &ShapeSettings {
+                    grain: Some(grain),
+                    ..settings()
+                },
+            )
+            .expect("nests");
+            let got = nests[0].parts[0].turn.rem_euclid(360.0);
+            assert!((got - turn).abs() < 1e-3, "{grain}: {got}");
+        }
+    }
+
+    #[test]
+    fn sheets_below_none_never_run_out() {
+        let parts = [part(rectangle(80.0, 80.0), 3)];
+        let nests = nest_shapes(&parts, &[sheet(100.0, 100.0, -1)], &settings()).expect("nests");
+        assert_eq!(copies(&nests), 3);
+    }
+
+    #[test]
+    fn copies_count_in_sixteen_bits() {
+        let nests = |quantity: i32| {
+            let parts = [
+                part(rectangle(80.0, 80.0), quantity),
+                part(rectangle(70.0, 70.0), i32::MAX),
+                part(rectangle(60.0, 60.0), i32::MAX),
+            ];
+            let sheets = [sheet(100.0, 100.0, 5)];
+            copies(&nest_shapes(&parts, &sheets, &settings()).expect("nests"))
+        };
+        assert_eq!(nests(65_537), 1);
+        assert_eq!(nests(2), 2);
+    }
+
+    #[test]
+    fn a_job_may_hold_more_points_than_sixteen_bits_count() {
+        let parts: Vec<ShapePart> = (0..34)
+            .map(|k| part(round(1023, 40.0 + 0.01 * f64::from(k)), 1))
+            .collect();
+        let one = ShapeSettings {
+            run_time: (0, 1),
+            ..settings()
+        };
+        let nests = nest_shapes(&parts, &[sheet(90.0, 90.0, 2)], &one).expect("nests");
+        assert_eq!(copies(&nests), 2);
+    }
+
+    #[test]
+    fn an_outline_too_long_to_nest_is_an_error() {
+        // Four of them placed side by side merge into one outline.
+        let nests = |points: u32| {
+            // Teeth all round keep the merged outline long.
+            let mut comb = Vec::new();
+            for k in 0..points {
+                let a = std::f64::consts::TAU * f64::from(k) / f64::from(points);
+                let r = if k % 2 == 0 { 100.0 } else { 80.0 };
+                comb.push((r * a.cos(), r * a.sin()));
+            }
+            let parts = [part(polygon(&comb), 4)];
+            let quick = ShapeSettings {
+                run_time: (0, 1),
+                ..settings()
+            };
+            nest_shapes(&parts, &[sheet(2000.0, 206.0, 1)], &quick)
+        };
+        assert_eq!(copies(&nests(40).expect("nests")), 4);
+        let long = nests(300);
+        assert!(long.is_err(), "{:?}", long.map(|n| copies(&n)));
+    }
+
+    #[test]
+    fn every_order_and_rule_is_tried_alone_when_the_times_are_swapped() {
+        let parts = [
+            part(rectangle(70.0, 30.0), 5),
+            part(rectangle(40.0, 45.0), 6),
+        ];
+        let sheets = [sheet(160.0, 120.0, 9)];
+        let nests = |run_time| {
+            let s = ShapeSettings {
+                run_time,
+                ..settings()
+            };
+            nest_shapes(&parts, &sheets, &s).expect("nests")
+        };
+        let (plain, swapped) = (nests((60, 300)), nests((300, 60)));
+        assert_eq!(copies(&swapped), 11);
+        assert!(swapped.len() <= plain.len());
+    }
 }
