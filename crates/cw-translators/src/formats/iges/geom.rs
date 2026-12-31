@@ -269,6 +269,32 @@ impl<'a> Geo<'a> {
         e.int(k).unwrap_or(0)
     }
 
+    /// Parameter `k` as a count of things the entity lists: 0 when it states none. A
+    /// count the entity has no data for is refused before anything is made of its size.
+    fn count(e: &Entity, k: usize) -> Result<usize> {
+        let n = usize::try_from(Self::int(e, k)).unwrap_or(0);
+        if n > e.params.len() {
+            return Err(bad(format!(
+                "entity {} states {n} members and holds {} parameters",
+                e.kind,
+                e.params.len()
+            )));
+        }
+        Ok(n)
+    }
+
+    /// Checks that the entity holds `needed` parameters; the last two may be left out, as
+    /// a file may drop zeros that end its data.
+    fn holds(e: &Entity, needed: Option<usize>) -> Result<()> {
+        match needed {
+            Some(n) if n <= e.params.len() + 2 => Ok(()),
+            _ => Err(bad(format!(
+                "entity {} ends before the data its counts state",
+                e.kind
+            ))),
+        }
+    }
+
     /// A 124 matrix itself (with the matrices it is placed by), translation scaled by
     /// `s`.
     fn m124(&self, t: usize, s: f64, depth: usize) -> Matrix4 {
@@ -365,7 +391,7 @@ impl<'a> Geo<'a> {
         let mut out = match e.kind {
             100 => vec![self.arc(e, s)?],
             102 => {
-                let n = usize::try_from(Self::int(e, 0)).unwrap_or(0);
+                let n = Self::count(e, 0)?;
                 let mut parts = Vec::new();
                 for k in 0..n {
                     let c = self
@@ -529,7 +555,16 @@ impl<'a> Geo<'a> {
     /// A form this reader does not take.
     pub fn copious_points(&self, e: &Entity, s: f64) -> Result<Vec<Point3>> {
         let ip = Self::int(e, 0);
-        let n = usize::try_from(Self::int(e, 1)).unwrap_or(0);
+        let n = Self::count(e, 1)?;
+        Self::holds(
+            e,
+            Some(match ip {
+                1 => 3 + 2 * n,
+                2 => 2 + 3 * n,
+                3 => 2 + 6 * n,
+                _ => 2,
+            }),
+        )?;
         let r = |k: usize| Self::real(e, k) * s;
         Ok(match ip {
             1 => {
@@ -582,10 +617,11 @@ impl<'a> Geo<'a> {
 
     fn spline_curve(&self, e: &Entity, s: f64) -> Result<Curve3D> {
         let ndim = Self::int(e, 2);
-        let n = usize::try_from(Self::int(e, 3)).unwrap_or(0);
+        let n = Self::count(e, 3)?;
         if n == 0 {
             return Err(bad("parametric spline without segments"));
         }
+        Self::holds(e, Some(5 + n + 12 * n))?;
         let t: Vec<f64> = (0..=n).map(|k| Self::real(e, 4 + k)).collect();
         let base = 5 + n;
         let mut pts: Vec<Point3> = Vec::new();
@@ -618,10 +654,10 @@ impl<'a> Geo<'a> {
     }
 
     fn nurbs_curve(&self, e: &Entity, s: f64) -> Result<NurbsCurve3> {
-        let k = usize::try_from(Self::int(e, 0)).map_err(|_| bad("B-spline upper index"))?;
-        let m = usize::try_from(Self::int(e, 1)).map_err(|_| bad("B-spline degree"))?;
+        let (k, m) = (Self::count(e, 0)?, Self::count(e, 1)?);
         let n = k + 1;
         let nk = n + m + 1;
+        Self::holds(e, Some(6 + nk + 4 * n))?;
         let knots: Vec<f64> = (0..nk).map(|j| Self::real(e, 6 + j)).collect();
         let wb = 6 + nk;
         let weights: Vec<f64> = (0..n).map(|j| Self::real(e, wb + j)).collect();
@@ -821,11 +857,13 @@ impl<'a> Geo<'a> {
 
     fn spline_surface(&self, e: &Entity) -> Result<ISurf> {
         let s = self.s;
-        let m = usize::try_from(Self::int(e, 2)).unwrap_or(0);
-        let n = usize::try_from(Self::int(e, 3)).unwrap_or(0);
+        let (m, n) = (Self::count(e, 2)?, Self::count(e, 3)?);
         if m == 0 || n == 0 {
             return Err(bad("parametric spline surface without patches"));
         }
+        // The values after the last row of patches are not used, so they may be missing.
+        let patches = (48 * m).checked_mul(n + 1).map(|p| p - 48);
+        Self::holds(e, patches.and_then(|p| p.checked_add(6 + m + n)))?;
         let tu: Vec<f64> = (0..=m).map(|k| Self::real(e, 4 + k)).collect();
         let tv: Vec<f64> = (0..=n).map(|k| Self::real(e, 5 + m + k)).collect();
         let mut at = 6 + m + n;
@@ -904,10 +942,12 @@ impl<'a> Geo<'a> {
 
     fn nurbs_surface(&self, e: &Entity) -> Result<cw_nurbs::NurbsSurface> {
         let s = self.s;
-        let int = |k| usize::try_from(Self::int(e, k)).map_err(|_| bad("B-spline surface index"));
-        let (k1, k2, m1, m2) = (int(0)?, int(1)?, int(2)?, int(3)?);
+        let (k1, k2) = (Self::count(e, 0)?, Self::count(e, 1)?);
+        let (m1, m2) = (Self::count(e, 2)?, Self::count(e, 3)?);
         let (n1, n2) = (k1 + 1, k2 + 1);
         let (a, b) = (n1 + m1 + 1, n2 + m2 + 1);
+        let net = n1.checked_mul(n2).and_then(|n| n.checked_mul(4));
+        Self::holds(e, net.and_then(|n| n.checked_add(9 + a + b)))?;
         let mut at = 9;
         let ku: Vec<f64> = (0..a).map(|j| Self::real(e, at + j)).collect();
         at += a;
@@ -1250,6 +1290,39 @@ mod tests {
             f,
             s: 0.1,
             tol: 1e-6,
+        }
+    }
+
+    /// Counts far above an entity's data fail the entity; nothing is made of their size.
+    #[test]
+    fn counts_that_outrun_the_data_are_refused() {
+        let huge = 9.0e15;
+        for (kind, counts) in [
+            (128, vec![huge, huge, 3.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            (128, vec![50.0, 50.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            (128, vec![3.0, 3.0, huge, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            (126, vec![huge, 3.0, 0.0, 0.0, 0.0, 0.0]),
+            (126, vec![3.0, huge, 0.0, 0.0, 0.0, 0.0]),
+            (114, vec![3.0, 1.0, huge, huge]),
+            (114, vec![3.0, 1.0, 9.0, 9.0]),
+            (112, vec![3.0, 1.0, 3.0, huge]),
+            (106, vec![2.0, huge]),
+            (102, vec![huge]),
+        ] {
+            let mut p = reals(&counts);
+            p.extend(reals(&[0.5; 60]));
+            let form = if kind == 106 { 12 } else { 0 };
+            let f = IgesFile {
+                entities: vec![Entity::new(kind, form, p)],
+                ..IgesFile::default()
+            };
+            let g = geo(&f);
+            let failed = if matches!(kind, 114 | 128) {
+                g.surface(0).is_err()
+            } else {
+                g.curve(0).is_err()
+            };
+            assert!(failed, "{kind} {counts:?}");
         }
     }
 
