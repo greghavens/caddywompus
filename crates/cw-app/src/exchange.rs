@@ -830,7 +830,7 @@ impl Shell {
             .clone()
             .or_else(|| doc.path().and_then(Path::parent).map(Path::to_path_buf))
             .or_else(|| self.data_folder.clone())
-            .or_else(|| std::env::home_dir())
+            .or_else(std::env::home_dir)
             .unwrap_or_default();
         self.exchange.export = Some(ExportForm {
             document: doc.id(),
@@ -1431,7 +1431,10 @@ mod tests {
         // says its unit.
         for (name, scale) in [("a.stl", 10.), ("a.obj", 1.), ("a.3mf", 1.)] {
             let path = dir.path().join(name);
-            assert_eq!(export_design(&d, "part", &path).unwrap(), [path.clone()]);
+            assert_eq!(
+                export_design(&d, "part", &path).unwrap(),
+                std::slice::from_ref(&path)
+            );
             let b = mesh_box(&path);
             assert!((b.max.x - cm.max.x * scale).abs() < 0.02 * scale, "{name}");
             assert!((b.max.z - cm.max.z * scale).abs() < 0.02 * scale, "{name}");
@@ -1539,7 +1542,7 @@ mod tests {
         assert!(path.is_file(), "{}", shell.status());
 
         let ctx = egui::Context::default();
-        let mut frame = |shell: &mut Shell| {
+        let frame = |shell: &mut Shell| {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
