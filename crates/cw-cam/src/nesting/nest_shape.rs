@@ -329,7 +329,72 @@ fn project_edge(frame: &ShapeFrame, curve: &Curve3D, lo: f64, hi: f64) -> Option
     {
         return Some(Piece::Spline(points));
     }
+    // A free-form curve is sampled where it bends.
+    if matches!(curve, Curve3D::Nurbs(_) | Curve3D::Projected(_))
+        && let Some(points) = adaptive_samples(frame, curve, lo, hi)
+    {
+        return Some(Piece::Spline(points));
+    }
     Some(Piece::Polyline(samples))
+}
+
+/// The most times an interval is halved.
+const MOST_HALVINGS: u32 = 20;
+/// The narrowest parameter interval that is halved.
+const NARROWEST: f64 = 1e-9;
+/// Where, besides its middle, an interval is checked against its chord.
+const CHECK_AT: f64 = 0.689_736_281_928_7;
+
+/// The in-plane samples of a curve from `lo` to `hi`, as a free-form curve is sampled: an
+/// interval is halved, at most twenty times over, until the curve at its middle and at
+/// 0.31 and 0.69 of the way along lies within the tolerance of its chord.
+fn adaptive_samples(
+    frame: &ShapeFrame,
+    curve: &Curve3D,
+    lo: f64,
+    hi: f64,
+) -> Option<Vec<(f64, f64)>> {
+    struct Sampler<'a> {
+        at: &'a dyn Fn(f64) -> Option<(f64, f64)>,
+        out: Vec<(f64, f64)>,
+    }
+    impl Sampler<'_> {
+        fn halve(
+            &mut self,
+            (a, pa): (f64, (f64, f64)),
+            (b, pb): (f64, (f64, f64)),
+            depth: u32,
+        ) -> Option<()> {
+            if depth > MOST_HALVINGS || b - a < NARROWEST {
+                return Some(());
+            }
+            let off = |q: (f64, f64), t: f64| {
+                let chord = (pa.0 + (pb.0 - pa.0) * t, pa.1 + (pb.1 - pa.1) * t);
+                (q.0 - chord.0).hypot(q.1 - chord.1)
+            };
+            let m = (a + b) * 0.5;
+            let pm = (self.at)(m)?;
+            let flat = off(pm, 0.5) < ELLIPSE_TOLERANCE
+                && off((self.at)(a + (b - a) * (1.0 - CHECK_AT))?, 1.0 - CHECK_AT)
+                    < ELLIPSE_TOLERANCE
+                && off((self.at)(a + (b - a) * CHECK_AT)?, CHECK_AT) < ELLIPSE_TOLERANCE;
+            if !flat {
+                self.halve((a, pa), (m, pm), depth + 1)?;
+                self.out.push(pm);
+                self.halve((m, pm), (b, pb), depth + 1)?;
+            }
+            Some(())
+        }
+    }
+    let at = |t: f64| curve.evaluate(t, 0).ok().map(|d| frame.project(d.point));
+    let (pa, pb) = (at(lo)?, at(hi)?);
+    let mut sampler = Sampler {
+        at: &at,
+        out: vec![pa],
+    };
+    sampler.halve((lo, pa), (hi, pb), 1)?;
+    sampler.out.push(pb);
+    Some(sampler.out)
 }
 
 /// How far (cm) an ellipse's samples may stray from it.
@@ -886,6 +951,93 @@ mod tests {
             panic!("not a spline");
         };
         assert_eq!(p.len(), 4);
+    }
+
+    #[test]
+    fn a_free_form_edge_is_sampled_where_it_bends() {
+        let frame = ShapeFrame {
+            origin: Point3::ORIGIN,
+            x: Vector3::X,
+            y: Vector3::Y,
+            normal: Vector3::Z,
+        };
+        let bezier = Curve3D::Nurbs(
+            cw_geom::NurbsCurve3::create_non_rational(
+                &[
+                    Point3::new(0.0, 0.0, 0.0),
+                    Point3::new(1.0, 2.0, 1.0),
+                    Point3::new(3.0, -2.0, 2.0),
+                    Point3::new(4.0, 0.0, 0.0),
+                ],
+                3,
+                &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                false,
+            )
+            .expect("a curve"),
+        );
+        let Some(Piece::Spline(p)) = project_edge(&frame, &bezier, 0.0, 1.0) else {
+            panic!("not a spline");
+        };
+        // halved until flat to 0.001 cm at the middle and at 0.31 and 0.69 of each interval:
+        // 62 intervals, the first ending at 1/128 of the way
+        assert_eq!(p.len(), 63);
+        let at = |t: f64| {
+            let u = 1.0 - t;
+            (
+                3.0 * u * u * t + 9.0 * u * t * t + 4.0 * t * t * t,
+                6.0 * u * u * t - 6.0 * u * t * t,
+            )
+        };
+        let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1) < 1e-12;
+        assert!(near(p[0], at(0.0)) && near(p[1], at(1.0 / 128.0)));
+        assert!(near(p[62], at(1.0)));
+        // nearly straight curves whose middles stay near their chords are halved for what
+        // lies 0.31 or 0.69 of the way along
+        for (p1, p2, n) in [
+            ((1.49, -0.002), (1.95, 0.0115), 25),
+            ((1.62, 0.0049), (1.84, -0.0017), 28),
+            ((1.48, 0.0098), (1.92, 0.0059), 27),
+        ] {
+            let curve = Curve3D::Nurbs(
+                cw_geom::NurbsCurve3::create_non_rational(
+                    &[
+                        Point3::ORIGIN,
+                        Point3::new(p1.0, p1.1, 0.0),
+                        Point3::new(p2.0, p2.1, 0.0),
+                        Point3::new(3.0, 0.0, 0.0),
+                    ],
+                    3,
+                    &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                    false,
+                )
+                .expect("a curve"),
+            );
+            let Some(Piece::Spline(p)) = project_edge(&frame, &curve, 0.0, 1.0) else {
+                panic!("not a spline");
+            };
+            assert_eq!(p.len(), n, "{p1:?} {p2:?}");
+        }
+        // a corner a third of the way along is halved towards twenty times over, and no
+        // interval narrower than 1e-9 is halved
+        for (range, size, n) in [(1.0, 1e4, 22), (1e-6, 1.0, 12)] {
+            let corner = Curve3D::Nurbs(
+                cw_geom::NurbsCurve3::create_non_rational(
+                    &[
+                        Point3::ORIGIN,
+                        Point3::new(size, size, 0.0),
+                        Point3::new(2.0 * size, 0.0, 0.0),
+                    ],
+                    1,
+                    &[0.0, 0.0, range / 3.0, range, range],
+                    false,
+                )
+                .expect("a curve"),
+            );
+            let Some(Piece::Spline(p)) = project_edge(&frame, &corner, 0.0, range) else {
+                panic!("not a spline");
+            };
+            assert_eq!(p.len(), n, "{range} {size}");
+        }
     }
 
     #[test]
