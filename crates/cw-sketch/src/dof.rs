@@ -84,6 +84,12 @@ impl Sketch {
             DimensionKind::Angular {
                 line_one, line_two, ..
             } => vec![*line_one, *line_two],
+            DimensionKind::AngularPoints {
+                vertex,
+                first,
+                second,
+                ..
+            } => vec![*vertex, *first, *second],
             DimensionKind::Diameter { entity } | DimensionKind::Radial { entity } => {
                 vec![*entity]
             }
