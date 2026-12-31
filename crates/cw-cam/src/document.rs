@@ -776,6 +776,18 @@ impl CamDocument {
         out
     }
 
+    /// The ids of the nest sheets' manufacturing models that setups machine, cut from or hold
+    /// parts with.
+    #[must_use]
+    pub fn sheet_models_in_use(&self) -> std::collections::BTreeSet<String> {
+        self.objects
+            .values()
+            .flat_map(|o| o.models.iter().chain(&o.stock_solids).chain(&o.fixtures))
+            .filter_map(crate::model::sheet_model_of)
+            .map(str::to_owned)
+            .collect()
+    }
+
     fn by_name(&self, ids: &[ObjectId], name: &str) -> CamResult<ObjectId> {
         if name.is_empty() {
             return Err(bad("the name is empty"));
