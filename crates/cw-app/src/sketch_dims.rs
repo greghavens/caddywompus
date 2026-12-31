@@ -1,11 +1,13 @@
-//! The dimensions of the open sketch in the canvas: each one's value at its text position
-//! with the lines that show what it measures, and Edit Dimension, a double-click on the
-//! value that types a new expression for the dimension's parameter.
+//! The dimensions and constraints of the open sketch in the canvas: each dimension's value
+//! at its text position with the lines that show what it measures, and Edit Dimension, a
+//! double-click on the value that types a new expression for the dimension's parameter; a
+//! symbol for each constraint beside the geometry it holds. A click selects a dimension or
+//! a constraint, and Delete removes it.
 
 use std::collections::BTreeMap;
 
 use cw_design::geometry::SketchCurve;
-use cw_design::sketch_geometry::{DimensionKind, DimensionOrientations};
+use cw_design::sketch_geometry::{DimensionKind, DimensionOrientations, GeometricConstraint};
 use cw_design::{Design, EntryKey, ParamKey};
 use eframe::egui;
 
@@ -166,7 +168,272 @@ pub(crate) fn drawn(
         .collect()
 }
 
+/// A line in a symbol's unit square, Y down.
+type Stroke = [[f32; 2]; 2];
+/// A circle in a symbol's unit square: centre and radius.
+type Ring = ([f32; 2], f32);
+
+/// The strokes and circles of a constraint's symbol.
+fn strokes(command: &str) -> (Vec<Stroke>, Vec<Ring>) {
+    match command {
+        "ConstraintHorizontal" => (vec![[[0.1, 0.5], [0.9, 0.5]]], vec![]),
+        "ConstraintVertical" => (vec![[[0.5, 0.1], [0.5, 0.9]]], vec![]),
+        "ConstraintParallel" => (
+            vec![[[0.2, 0.9], [0.5, 0.1]], [[0.5, 0.9], [0.8, 0.1]]],
+            vec![],
+        ),
+        "ConstraintPerpendicular" => (
+            vec![[[0.1, 0.85], [0.9, 0.85]], [[0.5, 0.85], [0.5, 0.1]]],
+            vec![],
+        ),
+        "ConstraintCollinear" => (
+            vec![[[0.05, 0.5], [0.4, 0.5]], [[0.6, 0.5], [0.95, 0.5]]],
+            vec![],
+        ),
+        "ConstraintEqual" => (
+            vec![[[0.15, 0.35], [0.85, 0.35]], [[0.15, 0.65], [0.85, 0.65]]],
+            vec![],
+        ),
+        "ConstraintTangent" => (vec![[[0.05, 0.9], [0.95, 0.9]]], vec![([0.5, 0.55], 0.35)]),
+        "ConstraintConcentric" => (vec![], vec![([0.5, 0.5], 0.42), ([0.5, 0.5], 0.18)]),
+        "ConstraintMidPoint" => (
+            vec![
+                [[0.1, 0.85], [0.9, 0.85]],
+                [[0.9, 0.85], [0.5, 0.15]],
+                [[0.5, 0.15], [0.1, 0.85]],
+            ],
+            vec![],
+        ),
+        "ConstraintSymmetry" => (
+            vec![
+                [[0.5, 0.05], [0.5, 0.95]],
+                [[0.3, 0.2], [0.1, 0.5]],
+                [[0.1, 0.5], [0.3, 0.8]],
+                [[0.7, 0.2], [0.9, 0.5]],
+                [[0.9, 0.5], [0.7, 0.8]],
+            ],
+            vec![],
+        ),
+        "ConstraintSmooth" => (
+            vec![
+                [[0.05, 0.8], [0.3, 0.7]],
+                [[0.3, 0.7], [0.5, 0.5]],
+                [[0.5, 0.5], [0.7, 0.3]],
+                [[0.7, 0.3], [0.95, 0.2]],
+            ],
+            vec![],
+        ),
+        // Coincident, and a polygon: a point on lines.
+        _ => (
+            vec![[[0.1, 0.9], [0.5, 0.5]], [[0.5, 0.5], [0.9, 0.9]]],
+            vec![([0.5, 0.5], 0.16)],
+        ),
+    }
+}
+
+/// A constraint's symbol: the command that makes it, and where it stands.
+pub(crate) fn symbols(design: &Design, sketch: EntryKey) -> Vec<(&'static str, P)> {
+    use GeometricConstraint as C;
+    let (Ok(constraints), Ok(shapes)) = (
+        design.sketch_constraints(sketch),
+        design.sketch_shapes(sketch),
+    ) else {
+        return Vec::new();
+    };
+    let slots: BTreeMap<usize, usize> = design
+        .sketch_curves(sketch)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(id, i, _, _)| (id, i))
+        .collect();
+    // On a curve, or at a point.
+    let place = |id: usize| -> Option<P> {
+        if let Some(i) = slots.get(&id) {
+            return match shapes.curves.get(*i)? {
+                SketchCurve::Line { start, end } => {
+                    Some([(start[0] + end[0]) / 2.0, (start[1] + end[1]) / 2.0])
+                }
+                SketchCurve::Circle { center, radius } => Some([center[0], center[1] + radius]),
+                SketchCurve::Polyline(p) => p.get(p.len() / 2).copied(),
+            };
+        }
+        let p = design.sketch_point(sketch, id).ok()?.geometry();
+        Some([p.x, p.y])
+    };
+    constraints
+        .iter()
+        .map(|c| {
+            let command = match c {
+                C::Coincident { .. } | C::CoincidentToSurface { .. } => "ConstraintCoincident",
+                C::Concentric { .. } => "ConstraintConcentric",
+                C::Collinear { .. } => "ConstraintCollinear",
+                C::Tangent { .. } => "ConstraintTangent",
+                C::Smooth { .. } => "ConstraintSmooth",
+                C::Parallel { .. } => "ConstraintParallel",
+                C::Perpendicular { .. } => "ConstraintPerpendicular",
+                C::Equal { .. } => "ConstraintEqual",
+                C::Symmetry { .. } => "ConstraintSymmetry",
+                C::MidPoint { .. } => "ConstraintMidPoint",
+                C::Polygon { .. } => "ShapePolygonInscribed",
+                C::Horizontal { .. } | C::HorizontalPoints { .. } => "ConstraintHorizontal",
+                C::Vertical { .. } | C::VerticalPoints { .. } => "ConstraintVertical",
+            };
+            let entities = c.entities();
+            // Beside the entity that gave way: the second one.
+            let at = entities
+                .get(1)
+                .or_else(|| entities.first())
+                .and_then(|id| place(*id))
+                .unwrap_or([f64::NAN; 2]);
+            (command, at)
+        })
+        .collect()
+}
+
+/// The selection id of a constraint or dimension of a sketch.
+fn mark_id(kind: &str, sketch: EntryKey, which: &str) -> String {
+    format!("{kind}:{sketch:?}:{which}")
+}
+
 impl Shell {
+    /// Deletes the selected constraints and dimensions of the open sketch as one undo step;
+    /// whether any was selected.
+    pub(crate) fn delete_selected_marks(&mut self) -> bool {
+        let Some(sketch) = self.sketch.as_ref().map(|s| s.sketch) else {
+            return false;
+        };
+        let Some(doc) = self.app.documents.active_mut() else {
+            return false;
+        };
+        let picked: Vec<String> = doc
+            .selection
+            .iter()
+            .map(|s| s.entity.id().to_owned())
+            .collect();
+        let design = doc.design();
+        let constraints: Vec<usize> = (0..design
+            .sketch_constraints(sketch)
+            .map_or(0, <[GeometricConstraint]>::len))
+            .filter(|i| picked.contains(&mark_id("constraint", sketch, &i.to_string())))
+            .collect();
+        let dimensions: Vec<ParamKey> = design
+            .sketch_dimensions(sketch)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(p, _)| p)
+            .filter(|p| picked.contains(&mark_id("dimension", sketch, &format!("{p:?}"))))
+            .collect();
+        if constraints.is_empty() && dimensions.is_empty() {
+            return false;
+        }
+        let design = doc.design_mut();
+        design.begin_transaction("delete constraints");
+        // From the last one, so the places of the others stay.
+        let result = constraints
+            .iter()
+            .rev()
+            .try_for_each(|i| design.delete_sketch_constraint(sketch, *i))
+            .and_then(|()| {
+                dimensions
+                    .iter()
+                    .try_for_each(|p| design.delete_sketch_dimension(sketch, *p))
+            });
+        match result {
+            Ok(()) => {
+                design.commit_transaction();
+                doc.selection.clear();
+            }
+            Err(e) => {
+                let _ = design.abort_transaction();
+                self.status = format!("Delete: {}", e.message());
+            }
+        }
+        true
+    }
+
+    /// Selects a constraint or dimension clicked in the canvas.
+    fn pick_mark(&mut self, ui: &egui::Ui, category: &str, id: String) {
+        let m = ui.input(|i| i.modifiers);
+        if let Some(doc) = self.app.documents.active_mut() {
+            crate::viewport::click(
+                &mut doc.selection,
+                Some(crate::selection::Selection::new(
+                    crate::selection::EntityRef::new(category, id),
+                    None,
+                )),
+                crate::viewport::Modifiers {
+                    shift: m.shift,
+                    ctrl: m.ctrl || m.command,
+                },
+            );
+        }
+    }
+
+    /// Draws the open sketch's constraint symbols, those at one place side by side.
+    fn constraint_symbols(
+        &mut self,
+        ui: &egui::Ui,
+        painter: &egui::Painter,
+        screen: &dyn Fn(P) -> Option<egui::Pos2>,
+        sketch: EntryKey,
+        color: egui::Color32,
+    ) {
+        let Some(doc) = self.app.documents.active() else {
+            return;
+        };
+        let marks = symbols(doc.design(), sketch);
+        let selected: Vec<String> = doc
+            .selection
+            .iter()
+            .map(|s| s.entity.id().to_owned())
+            .collect();
+        let mut taken: Vec<(egui::Pos2, f32)> = Vec::new();
+        let mut picked = None;
+        for (i, (command, at)) in marks.into_iter().enumerate() {
+            let Some(at) = screen(at).filter(|p| p.x.is_finite() && p.y.is_finite()) else {
+                continue;
+            };
+            let step = match taken.iter_mut().find(|(p, _)| p.distance(at) < 4.0) {
+                Some((_, n)) => {
+                    *n += 1.0;
+                    *n
+                }
+                None => {
+                    taken.push((at, 0.0));
+                    0.0
+                }
+            };
+            let area = egui::Rect::from_min_size(
+                at + egui::vec2(6.0 + 16.0 * step, 6.0),
+                egui::vec2(14.0, 14.0),
+            );
+            let id = mark_id("constraint", sketch, &i.to_string());
+            let response = ui.interact(area, ui.scope_id().with(&id), egui::Sense::click());
+            let color = if selected.contains(&id) {
+                crate::theme::highlight::SELECTED_EDGE
+            } else if response.hovered() {
+                crate::theme::highlight::HOVER_EDGE
+            } else {
+                color
+            };
+            let at = |p: [f32; 2]| area.min + area.size() * egui::vec2(p[0], p[1]);
+            let stroke = egui::Stroke::new(1.2, color);
+            let (lines, circles) = strokes(command);
+            for [a, b] in lines {
+                painter.line_segment([at(a), at(b)], stroke);
+            }
+            for (centre, r) in circles {
+                painter.circle_stroke(at(centre), r * area.width(), stroke);
+            }
+            if response.clicked() {
+                picked = Some(id);
+            }
+        }
+        if let Some(id) = picked {
+            self.pick_mark(ui, "SketchConstraints", id);
+        }
+    }
+
     /// Draws the open sketch's dimensions; a double-click on one opens Edit Dimension.
     pub(crate) fn sketch_dimensions(
         &mut self,
@@ -190,8 +457,20 @@ impl Shell {
             crate::viewport::project(camera, rect, cw_math::Point3::new(w[0], w[1], w[2]))
                 .map(|q| egui::pos2(origin.x + q[0] as f32, origin.y + q[1] as f32))
         };
+        let selected: Vec<String> = doc
+            .selection
+            .iter()
+            .map(|s| s.entity.id().to_owned())
+            .collect();
         let mut open = None;
+        let mut picked = None;
         for d in drawn(doc.design(), sketch, length) {
+            let id = mark_id("dimension", sketch, &format!("{:?}", d.parameter));
+            let color = if selected.contains(&id) {
+                crate::theme::highlight::SELECTED_EDGE
+            } else {
+                color
+            };
             for [a, b] in &d.lines {
                 if let (Some(a), Some(b)) = (screen(*a), screen(*b)) {
                     painter.line_segment([a, b], egui::Stroke::new(1.0, color.gamma_multiply(0.6)));
@@ -215,7 +494,13 @@ impl Shell {
             painter.galley(area.min + egui::vec2(3.0, 3.0), galley, color);
             if response.double_clicked() {
                 open = Some(d.parameter);
+            } else if response.clicked() {
+                picked = Some(id);
             }
+        }
+        self.constraint_symbols(ui, painter, &screen, sketch, color);
+        if let Some(id) = picked {
+            self.pick_mark(ui, "SketchDimensions", id);
         }
         if let Some(parameter) = open {
             self.edit_dimension(parameter);
@@ -377,5 +662,60 @@ mod tests {
         assert!(ui.apply_dimension(width, "no such name").is_err());
         let texts: Vec<String> = shown(&ui).into_iter().map(|d| d.text).collect();
         assert_eq!(texts, ["55", "30°", "Ø30"]);
+    }
+
+    #[test]
+    fn selected_constraints_and_dimensions_are_deleted_in_one_step() {
+        use crate::selection::{EntityRef, Selection};
+        use cw_design::sketch_geometry::SketchConstraint;
+        let mut ui = Shell::new(Application::start(None));
+        let d = ui.app.documents.active_mut().unwrap().design_mut();
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        d.edit_sketch_entry(k).unwrap();
+        let a = d.add_sketch_line(k, [0.; 3], [4., 0., 0.]).unwrap();
+        let b = d.add_sketch_line(k, [0., 2., 0.], [4., 2., 0.]).unwrap();
+        d.add_sketch_constraint(k, SketchConstraint::Horizontal(a))
+            .unwrap();
+        d.add_sketch_constraint(k, SketchConstraint::Parallel(a, b))
+            .unwrap();
+        let width = d
+            .add_sketch_dimension_between(
+                k,
+                SketchDimensionInput::Distance {
+                    points: [SketchPointRef::Start(a), SketchPointRef::End(a)],
+                    axis: SketchDistanceAxis::Aligned,
+                    text: [2., -1., 0.],
+                },
+                "",
+            )
+            .unwrap();
+        ui.sync_sketch();
+        let doc = ui.app.documents.active_mut().unwrap();
+        assert_eq!(
+            symbols(doc.design(), k),
+            [
+                ("ConstraintHorizontal", [2., 0.]),
+                ("ConstraintParallel", [2., 2.])
+            ]
+        );
+        let steps = doc.design().undo_labels().len();
+        for id in [
+            mark_id("constraint", k, "0"),
+            mark_id("dimension", k, &format!("{width:?}")),
+        ] {
+            doc.selection.add(Selection::new(
+                EntityRef::new("SketchConstraints", id),
+                None,
+            ));
+        }
+        assert!(ui.delete_selected_curves());
+        let d = ui.app.documents.active_mut().unwrap().design_mut();
+        assert_eq!(d.sketch_constraints(k).unwrap().len(), 1);
+        assert!(d.sketch_dimensions(k).unwrap().is_empty());
+        assert!(d.parameter_expression(width).is_err());
+        assert_eq!(d.undo_labels().len(), steps + 1);
+        assert!(d.undo().unwrap());
+        assert_eq!(d.sketch_constraints(k).unwrap().len(), 2);
+        assert_eq!(d.sketch_dimensions(k).unwrap().len(), 1);
     }
 }
