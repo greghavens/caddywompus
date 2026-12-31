@@ -624,4 +624,107 @@ impl Engine {
             xs, ys, kinds, starts, ends, count, chosen, dx, dy, cx, cy, area,
         )
     }
+
+    /// Traces the contour through the runs of [`Self::next_contour`] from its first run
+    /// until it comes back to its start, listing the runs taken (`i16`, by number) in
+    /// `list` and their count in `*n`. When the contour closes on the start of a run taken
+    /// earlier, the runs before that one are given back and only the loop kept; when no
+    /// run carries it on, the trace stops where it is. Returns false when no contour can
+    /// be started.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn trace_contour(
+        &mut self,
+        list: Ptr,
+        n: Ptr,
+        xs: Ptr,
+        ys: Ptr,
+        kinds: Ptr,
+        starts: Ptr,
+        ends: Ptr,
+        count: Ptr,
+    ) -> bool {
+        let mark = self.mark();
+        let chosen = self.alloc(4);
+        let dx = self.alloc(4);
+        let dy = self.alloc(4);
+        let px = self.alloc(4);
+        let py = self.alloc(4);
+        let cx = self.alloc(4);
+        let cy = self.alloc(4);
+        let area = self.alloc(4);
+        let found = self.first_contour(
+            xs, ys, kinds, starts, ends, count, chosen, dx, dy, px, py, cx, cy, area,
+        );
+        if found {
+            let state = [chosen, dx, dy, px, py, cx, cy, area];
+            self.close_contour(list, n, xs, ys, kinds, starts, ends, count, state);
+        }
+        self.release(mark);
+        found
+    }
+
+    /// The tracing loop of [`Self::trace_contour`] once its first run is taken; `state`
+    /// holds the run taken, the heading, the start, the current point and the area.
+    #[allow(clippy::too_many_arguments)]
+    fn close_contour(
+        &mut self,
+        list: Ptr,
+        n: Ptr,
+        xs: Ptr,
+        ys: Ptr,
+        kinds: Ptr,
+        starts: Ptr,
+        ends: Ptr,
+        count: Ptr,
+        state: [Ptr; 8],
+    ) {
+        let [chosen, dx, dy, px, py, cx, cy, area] = state;
+        let tol = self.f(CONSTS + 0x24);
+        self.set_i(n, 1);
+        let v = self.i(chosen) as i16;
+        self.set_h(list, v);
+        loop {
+            if equal_within(self.f(px), self.f(cx), tol)
+                && equal_within(self.f(py), self.f(cy), tol)
+            {
+                return;
+            }
+            if !self.next_contour(
+                xs, ys, kinds, starts, ends, count, chosen, dx, dy, cx, cy, area,
+            ) {
+                return;
+            }
+            let old = self.i(n);
+            self.set_i(n, old + 1);
+            let v = self.i(chosen) as i16;
+            self.set_h(list + 2 * old as Ptr, v);
+            let mut j = old;
+            while j > 1 {
+                let run = Ptr::from(self.h(list + 2 * (j as Ptr - 1)));
+                let s = self.h(starts + 2 * (run - 1)).wrapping_abs();
+                let at = Ptr::from(s.wrapping_sub(1));
+                if equal_within(self.f(cx), self.f(xs + 4 * at), tol)
+                    && equal_within(self.f(cy), self.f(ys + 4 * at), tol)
+                {
+                    for t in 0..(j - 1) as Ptr {
+                        let run = Ptr::from(self.h(list + 2 * t));
+                        let v = self.h(starts + 2 * (run - 1)).wrapping_abs();
+                        self.set_h(starts + 2 * (run - 1), v);
+                    }
+                    let total = self.i(n);
+                    if total < j {
+                        self.set_i(n, 0);
+                    } else {
+                        for t in j..=total {
+                            let v = self.h(list + 2 * (t as Ptr - 1));
+                            self.set_h(list + 2 * (t - j) as Ptr, v);
+                        }
+                        self.set_i(n, total - j + 1);
+                    }
+                    return;
+                }
+                j -= 1;
+            }
+        }
+    }
 }
