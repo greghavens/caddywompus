@@ -824,4 +824,55 @@ mod tests {
         assert_eq!(text.matches("\n40\n2.0000\n").count(), 1, "{text}");
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    #[test]
+    fn an_elliptical_hole_is_cut_as_one_polyline() {
+        use crate::nesting::dxf::NestDxfExportOptions;
+        use cw_brep::TemporaryBRepManager;
+        use cw_geom::{Curve3D, Ellipse3D, Line3D};
+        use cw_math::{Point3, Vector3};
+        use cw_units::UnitSystem;
+        // A 10 x 20 mm sheet with a 3 x 2 mm elliptical hole (centimetre model).
+        let m = TemporaryBRepManager::get();
+        let corners = [(-0.5, -1.0), (0.5, -1.0), (0.5, 1.0), (-0.5, 1.0)];
+        let sides: Vec<Curve3D> = (0..4)
+            .map(|i| {
+                let (a, b) = (corners[i], corners[(i + 1) % 4]);
+                Curve3D::Line(
+                    Line3D::create(Point3::new(a.0, a.1, 0.0), Point3::new(b.0, b.1, 0.0))
+                        .expect("a line"),
+                )
+            })
+            .collect();
+        let hole = Curve3D::Ellipse(
+            Ellipse3D::create(Point3::new(0.0, 0.5, 0.0), Vector3::Z, Vector3::Y, 0.3, 0.2)
+                .expect("an ellipse"),
+        );
+        let outer = m.create_wire_from_curves(&sides, false).expect("a wire").0;
+        let inner = m.create_wire_from_curves(&[hole], false).expect("a wire").0;
+        let sheet = m
+            .create_face_from_planar_wires(&[outer, inner])
+            .expect("the face builds");
+        let mut a = asset();
+        a.manufacture_ready = true;
+        a.sources[0] = NestSource::from_body("p".into(), None, "m".into(), 2, &sheet, None, false)
+            .expect("the body has a nest shape");
+        a.generate_study(0);
+        let study = &mut a.studies[0];
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let options = NestDxfExportOptions::create();
+        options.set_directory_path(&dir.to_string_lossy());
+        let files = study
+            .export_dxf(&options, Some(false), UnitSystem::MillimeterGram)
+            .unwrap();
+        let text = std::fs::read_to_string(&files[0]).unwrap();
+        // the four edges as lines, the hole as one closed polyline: a 0.3 cm major radius
+        // within 0.001 cm takes 39 steps a turn, 40 vertices
+        assert_eq!(text.matches("0\nLINE\n").count(), 4, "{text}");
+        assert_eq!(text.matches("0\nPOLYLINE\n").count(), 1, "{text}");
+        assert!(text.contains("66\n1\n70\n1\n"), "{text}");
+        assert_eq!(text.matches("0\nVERTEX\n").count(), 40, "{text}");
+        assert_eq!(text.matches("0\nSEQEND\n").count(), 1, "{text}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
