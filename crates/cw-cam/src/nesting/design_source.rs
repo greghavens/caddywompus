@@ -456,12 +456,13 @@ pub fn nest_material(design: &Design, component: ComponentKey, z_up: bool) -> Ne
         .or_else(|| design.component_material(component).ok())
         .unwrap_or_default();
     let thickness = effective_thickness(design, component, z_up);
-    NestMaterial {
-        id: format!("{name} - {}mm", crate::sim::format::format_g(thickness, 6)),
+    let mut material = NestMaterial {
         material_type: name,
         thickness,
-        nesting: None,
-    }
+        ..NestMaterial::new_default()
+    };
+    material.update_id();
+    material
 }
 
 /// Whether a document material is the one a design material at a thickness is nested in:
@@ -665,12 +666,11 @@ fn upgrade_legacy_urls(asset: &mut NestingAsset, sources: &[NestSource]) {
 /// class's counter. A source an earlier version keyed by occurrence path is first renamed,
 /// wherever the asset names it, to the key of the source now at that path.
 ///
-/// The first time a document is set up for nesting, its default stock is made before
-/// any material's, and takes the first packaging number.
+/// The first time a document is set up for nesting, its default stock (see
+/// [`NestingAsset::initialize`]) is made before any material's, and takes the first packaging
+/// number.
 pub fn apply(asset: &mut NestingAsset, mut sources: Vec<NestSource>, materials: Vec<NestMaterial>) {
-    if !asset.manufacture_ready {
-        asset.next_label("MAGMatPackaging", "Packaging");
-    }
+    asset.initialize();
     upgrade_legacy_urls(asset, &sources);
     for (s, m) in sources.iter_mut().zip(materials) {
         match asset.materials.iter().find(|n| same_material(n, &m)) {
@@ -697,7 +697,6 @@ pub fn apply(asset: &mut NestingAsset, mut sources: Vec<NestSource>, materials: 
     asset.sources.retain(|s| s.data_file.is_some());
     asset.sources.extend(sources);
     asset.move_to_material_nests(&moved);
-    asset.manufacture_ready = true;
 }
 
 #[cfg(test)]
@@ -1506,6 +1505,7 @@ mod tests {
             material_type: "Steel".into(),
             thickness: 5.0009,
             nesting: None,
+            details: Default::default(),
         });
         synchronize(&mut asset, &d, false);
         assert!(asset.manufacture_ready);
@@ -1513,8 +1513,10 @@ mod tests {
         assert_eq!(asset.sources[0], file);
         assert_eq!(asset.sources[1].material_id, "Plate stock");
         assert_eq!(asset.sources[1].label, "Source File.1");
-        assert_eq!(asset.materials.len(), 1);
-        assert!(asset.packagings.is_empty());
+        // the first setup made the default stock
+        assert_eq!(asset.materials.len(), 2);
+        assert_eq!(asset.materials[1].id, "Generic - 0.5mm");
+        assert_eq!(asset.packagings.len(), 1);
         // a second pass does not repeat the design's source, which keeps its label
         synchronize(&mut asset, &d, false);
         assert_eq!(asset.sources.len(), 2);
@@ -1525,8 +1527,8 @@ mod tests {
         let mut d = Design::new_parametric();
         block(&mut d, &["4 cm", "3 cm", "0.3 cm"]);
         synchronize(&mut asset, &d, false);
-        assert_eq!(asset.materials.len(), 2);
-        assert_eq!(asset.materials[1].id, "Steel - 3mm");
+        assert_eq!(asset.materials.len(), 3);
+        assert_eq!(asset.materials[2].id, "Steel - 3mm");
         assert_eq!(asset.sources[1].material_id, "Steel - 3mm");
         assert_eq!(asset.sources[1].label, "Source File.2");
         assert_eq!(
@@ -1535,12 +1537,14 @@ mod tests {
                 .iter()
                 .map(|p| (p.name.as_str(), p.material_id.as_str(), p.is_active))
                 .collect::<Vec<_>>(),
-            // The first setup took number 1 for the default stock.
-            [("Packaging.2", "Steel - 3mm", true)]
+            [
+                ("Packaging.1", "Generic - 0.5mm", true),
+                ("Packaging.2", "Steel - 3mm", true)
+            ]
         );
         // and not made again
         synchronize(&mut asset, &d, false);
-        assert_eq!((asset.materials.len(), asset.packagings.len()), (2, 1));
+        assert_eq!((asset.materials.len(), asset.packagings.len()), (3, 2));
     }
 
     #[test]
