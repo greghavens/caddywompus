@@ -19,6 +19,7 @@ mod library;
 mod nesting;
 mod output;
 mod preview;
+pub(crate) mod sheet_models;
 
 /// The Manufacture workspace.
 pub(crate) const WORKSPACE: &str = "CAMEnvironment";
@@ -47,10 +48,17 @@ pub(crate) fn browser_tree(
         manufacturing,
         ..
     } = doc;
-    let (cam, _) = manufacturing
+    let (cam, model) = manufacturing
         .resolve(file)
         .map_err(|e| e.message().to_owned())?;
-    Ok(browser::build(file.design(), cam, name, units, named_views))
+    Ok(browser::build(
+        file.design(),
+        cam,
+        model,
+        name,
+        units,
+        named_views,
+    ))
 }
 
 fn strategy(id: &str) -> Option<Strategy> {
@@ -80,7 +88,11 @@ pub(crate) fn available(id: &str) -> bool {
         || additive::Action::start(id).is_some()
         || matches!(
             id,
-            nesting::CREATE | nesting::GENERATE | nesting::EXPORT | library::LIBRARY
+            nesting::CREATE
+                | nesting::GENERATE
+                | nesting::EXPORT
+                | library::LIBRARY
+                | sheet_models::CREATE
         )
 }
 fn field(p: &mut CamParameters, name: &str, text: &str) -> Result<(), String> {
@@ -90,14 +102,37 @@ fn field(p: &mut CamParameters, name: &str, text: &str) -> Result<(), String> {
     p.set_expression(name, text, EditContext::default())
         .map_err(|e| e.message)
 }
-fn stock_body(model: &InMemoryModel, index: usize) -> Result<EntityRef, String> {
+/// The body behind a viewport slot: of the nest sheet's model `shown`, or of the design.
+fn stock_body(
+    model: &InMemoryModel,
+    shown: Option<&str>,
+    index: usize,
+) -> Result<EntityRef, String> {
+    if let Some(id) = shown {
+        return model
+            .sheet_model_bodies(id)
+            .get(index)
+            .cloned()
+            .ok_or_else(|| "the selected solid is no longer present".to_owned());
+    }
     match model.solid_instances(index) {
         [one] => Ok(one.clone()),
         [] => Err("the selected solid is no longer present".to_owned()),
         _ => Err("select an individual occurrence for machining".into()),
     }
 }
-fn model_selection(model: &InMemoryModel, picks: &[String]) -> Result<Vec<EntityRef>, String> {
+fn model_selection(
+    model: &InMemoryModel,
+    shown: Option<&str>,
+    picks: &[String],
+) -> Result<Vec<EntityRef>, String> {
+    if let Some(id) = shown
+        && !picks
+            .iter()
+            .any(|p| crate::select_tools::body_of(p).is_some())
+    {
+        return Ok(sheet_models::parts(model, id));
+    }
     if picks.is_empty() {
         return Ok(model
             .entities_of_kind(EntityKind::BRepBody)
@@ -107,7 +142,7 @@ fn model_selection(model: &InMemoryModel, picks: &[String]) -> Result<Vec<Entity
     let mut refs = Vec::new();
     for selection in picks {
         let slot = crate::select_tools::body_of(selection).ok_or("select setup solids")?;
-        let body = stock_body(model, slot)?;
+        let body = stock_body(model, shown, slot)?;
         if !refs.contains(&body) {
             refs.push(body);
         }
@@ -118,6 +153,7 @@ fn assign_geometry(
     cam: &CamDocument,
     root: ObjectId,
     model: &InMemoryModel,
+    shown: Option<&str>,
     params: &mut CamParameters,
     picks: &[String],
 ) -> Result<(), String> {
@@ -135,7 +171,7 @@ fn assign_geometry(
         let Some((body, index)) = rest.split_once(':') else {
             return Err("select a face or an edge".into());
         };
-        let body = stock_body(model, body.parse().map_err(|_| "missing solid")?)?;
+        let body = stock_body(model, shown, body.parse().map_err(|_| "missing solid")?)?;
         if !setup.models.contains(&body) {
             return Err("the selected solid is outside this setup".into());
         }
@@ -277,7 +313,7 @@ impl Dialog {
                 doc: doc.id(),
                 revision: doc.design().state_revision(),
                 name: String::new(),
-                title: crate::shell::display_label(id),
+                title: crate::labels::label(id),
             });
         }
         let (cam, _) = doc.manufacturing().map_err(|e| e.message().to_string())?;
@@ -347,6 +383,8 @@ impl Dialog {
             .iter()
             .map(|s| s.entity.id().to_owned())
             .collect();
+        let shown = sheet_models::shown(doc);
+        let shown = shown.as_deref();
         let (cam, model) = doc.manufacturing().map_err(|e| e.message().to_owned())?;
         let result = match &self.request {
             Request::Nest(_) => unreachable!("nest requests run on the document"),
@@ -365,7 +403,7 @@ impl Dialog {
                 } else {
                     OperationTypes::MillingOperation
                 });
-                setup.models = model_selection(model, &picks)?;
+                setup.models = model_selection(model, shown, &picks)?;
                 if setup.models.is_empty() {
                     return Err("select a model body".into());
                 }
@@ -414,7 +452,7 @@ impl Dialog {
                 ] {
                     field(&mut operation.parameters, key, &format!("{n} mm"))?;
                 }
-                assign_geometry(cam, setup, model, &mut operation.parameters, &picks)?;
+                assign_geometry(cam, setup, model, shown, &mut operation.parameters, &picks)?;
                 let id = cam
                     .add_operation(parent, operation, model)
                     .map_err(|e| e.message)?;
@@ -665,7 +703,14 @@ impl Shell {
         }
         if id == nesting::GENERATE {
             self.status = match nesting::generate_selected(doc) {
-                Ok(done) => format!("{} · {done}", crate::shell::display_label(id)),
+                Ok(done) => format!("{} · {done}", crate::labels::label(id)),
+                Err(reason) => reason,
+            };
+            return true;
+        }
+        if id == sheet_models::CREATE {
+            self.status = match sheet_models::create_selected(doc) {
+                Ok(done) => format!("{} · {done}", crate::labels::label(id)),
                 Err(reason) => reason,
             };
             return true;
