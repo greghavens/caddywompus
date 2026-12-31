@@ -10,7 +10,7 @@ use cw_design::{DesignError, ErrorCode, ValueInput};
 use eframe::egui;
 
 use crate::shell::Shell;
-use crate::viewport::{self, Source};
+use crate::viewport;
 
 /// An open Offset Plane or Midplane dialog.
 #[derive(Clone, Debug, PartialEq)]
@@ -229,18 +229,9 @@ fn selected_constructions(shell: &Shell) -> Vec<ConstructionKey> {
     let Some(doc) = shell.app.documents.active() else {
         return Vec::new();
     };
-    let prims = viewport::construction_scene(doc.design());
     doc.selection
         .iter()
-        .filter_map(|s| {
-            prims
-                .iter()
-                .find(|p| p.entity.as_ref().is_some_and(|e| e.id() == s.entity.id()))
-                .and_then(|p| match &p.source {
-                    Source::Construction(k) => Some(k.clone()),
-                    _ => None,
-                })
-        })
+        .filter_map(|s| viewport::construction_of(doc.design(), &s.entity))
         .collect()
 }
 
