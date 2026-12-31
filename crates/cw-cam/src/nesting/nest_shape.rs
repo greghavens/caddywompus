@@ -79,6 +79,8 @@ impl ShapeFrame {
 enum Piece {
     /// A polyline of in-plane points (a straight edge has two).
     Polyline(Vec<(f64, f64)>),
+    /// An elliptical edge sampled into one spline of in-plane points.
+    Spline(Vec<(f64, f64)>),
     /// An arc about `center` from `start` to `end` (equal for a whole circle).
     Arc {
         start: (f64, f64),
@@ -93,7 +95,7 @@ enum Piece {
 impl Piece {
     fn samples(&self) -> &[(f64, f64)] {
         match self {
-            Piece::Polyline(p) => p,
+            Piece::Polyline(p) | Piece::Spline(p) => p,
             Piece::Arc { samples, .. } => samples,
         }
     }
@@ -118,7 +120,9 @@ impl Piece {
     fn same_as(&self, other: &Piece) -> bool {
         let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1) <= SAME;
         match (self, other) {
-            (Piece::Polyline(a), Piece::Polyline(b)) if a.len() == b.len() => {
+            (Piece::Polyline(a), Piece::Polyline(b)) | (Piece::Spline(a), Piece::Spline(b))
+                if a.len() == b.len() =>
+            {
                 a.iter().zip(b).all(|(p, q)| near(*p, *q))
                     || a.iter().zip(b.iter().rev()).all(|(p, q)| near(*p, *q))
             }
@@ -154,7 +158,7 @@ impl Piece {
     /// The piece's end points (none for a whole circle).
     fn ends(&self) -> Vec<(f64, f64)> {
         match self {
-            Piece::Polyline(p) => vec![p[0], p[p.len() - 1]],
+            Piece::Polyline(p) | Piece::Spline(p) => vec![p[0], p[p.len() - 1]],
             Piece::Arc { start, end, .. } if start == end => Vec::new(),
             Piece::Arc { start, end, .. } => vec![*start, *end],
         }
@@ -164,7 +168,7 @@ impl Piece {
     fn split(&self, cuts: &[(f64, f64)]) -> Vec<Piece> {
         let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1) <= SAME;
         match self {
-            Piece::Polyline(p) => {
+            Piece::Polyline(p) | Piece::Spline(p) => {
                 let mut runs = vec![vec![p[0]]];
                 for w in p.windows(2) {
                     let (a, b) = (w[0], w[1]);
@@ -191,7 +195,12 @@ impl Piece {
                         runs.push(vec![b]);
                     }
                 }
-                runs.into_iter().map(Piece::Polyline).collect()
+                let kind = if matches!(self, Piece::Spline(_)) {
+                    Piece::Spline
+                } else {
+                    Piece::Polyline
+                };
+                runs.into_iter().map(kind).collect()
             }
             Piece::Arc {
                 start,
@@ -309,7 +318,79 @@ fn project_edge(frame: &ShapeFrame, curve: &Curve3D, lo: f64, hi: f64) -> Option
         Curve3D::Circle(c) => circular(c.center(), c.normal(), c.radius(), true),
         _ => None,
     };
-    Some(arc.unwrap_or(Piece::Polyline(samples)))
+    if let Some(arc) = arc {
+        return Some(arc);
+    }
+    // A circle seen at a slant and an ellipse project to an ellipse.
+    if matches!(
+        curve,
+        Curve3D::Arc(_) | Curve3D::Circle(_) | Curve3D::Ellipse(_) | Curve3D::EllipticalArc(_)
+    ) && let Some(points) = ellipse_samples(frame, curve, lo, hi)
+    {
+        return Some(Piece::Spline(points));
+    }
+    Some(Piece::Polyline(samples))
+}
+
+/// How far (cm) an ellipse's samples may stray from it.
+const ELLIPSE_TOLERANCE: f64 = 0.001;
+/// The most runs an ellipse is sampled into.
+const ELLIPSE_MOST_RUNS: i32 = 1500;
+
+/// The in-plane samples of an elliptical curve (`p(t) = c + u cos t + v sin t`) from `lo` to
+/// `hi`, as an ellipse is sampled: equal parameter steps, each turning no more than a third
+/// of a turn and no more than the major radius allows within the tolerance. `None` for a
+/// curve that projects to a line.
+fn ellipse_samples(
+    frame: &ShapeFrame,
+    curve: &Curve3D,
+    lo: f64,
+    hi: f64,
+) -> Option<Vec<(f64, f64)>> {
+    let at = |t: f64| curve.evaluate(t, 0).ok().map(|d| frame.project(d.point));
+    let (a, b, c) = (
+        at(0.0)?,
+        at(std::f64::consts::FRAC_PI_2)?,
+        at(std::f64::consts::PI)?,
+    );
+    let center = ((a.0 + c.0) / 2.0, (a.1 + c.1) / 2.0);
+    let u = (a.0 - center.0, a.1 - center.1);
+    let v = (b.0 - center.0, b.1 - center.1);
+    // the radii: the square roots of the extremes of |u cos t + v sin t|²
+    let (uu, vv, uv) = (
+        u.0 * u.0 + u.1 * u.1,
+        v.0 * v.0 + v.1 * v.1,
+        u.0 * v.0 + u.1 * v.1,
+    );
+    let spread = ((uu - vv) * (uu - vv) + 4.0 * uv * uv).sqrt();
+    let major = ((uu + vv + spread) / 2.0).sqrt();
+    let minor = ((uu + vv - spread) / 2.0).max(0.0).sqrt();
+    if minor <= SAME {
+        return None;
+    }
+    let mut tolerance = ELLIPSE_TOLERANCE;
+    if tolerance < 0.0 || major + major < tolerance {
+        tolerance = major * 0.5;
+    }
+    let half = ((major - tolerance) / major).clamp(-1.0, 1.0).acos();
+    let step = (half + half).min(TAU / 3.0);
+    #[allow(clippy::cast_possible_truncation)]
+    let mut runs = ((hi - lo) / step) as i32 + 1;
+    if !(1..=ELLIPSE_MOST_RUNS).contains(&runs) {
+        runs = ELLIPSE_MOST_RUNS;
+    }
+    let dt = (hi - lo) / f64::from(runs);
+    Some(
+        (0..=runs)
+            .map(|k| {
+                let (sin, cos) = (lo + dt * f64::from(k)).sin_cos();
+                (
+                    center.0 + u.0 * cos + v.0 * sin,
+                    center.1 + u.1 * cos + v.1 * sin,
+                )
+            })
+            .collect(),
+    )
 }
 
 /// A face's projected region: its loops' projections combined even-odd.
@@ -472,6 +553,13 @@ pub fn nest_shape(body: &BRepBody, frame: &ShapeFrame) -> NestShape {
     for piece in kept {
         match piece {
             Piece::Polyline(p) => segments.extend(p.windows(2).map(|w| line(w[0], w[1]))),
+            Piece::Spline(p) => segments.push(NestSegment::Spline {
+                start: mm(p[0]),
+                end: mm(p[p.len() - 1]),
+                points: p[1..p.len() - 1].iter().map(|&q| mm(q)).collect(),
+                layer: 1,
+                pen: 1,
+            }),
             Piece::Arc {
                 start,
                 end,
@@ -559,19 +647,19 @@ mod tests {
     fn length(s: &NestSegment) -> f64 {
         match *s {
             NestSegment::Line { start, end, .. } => (end.0 - start.0).hypot(end.1 - start.1),
-            NestSegment::Arc { .. } => 0.0,
+            NestSegment::Arc { .. } | NestSegment::Spline { .. } => 0.0,
         }
     }
 
     fn arcs(segments: &[NestSegment]) -> Vec<(f64, f64, f64)> {
         segments
             .iter()
-            .filter_map(|s| match *s {
+            .filter_map(|s| match s {
                 NestSegment::Arc {
                     start, end, center, ..
                 } => Some((start.0 - center.0).hypot(start.1 - center.1))
                     .map(|r| (r, start.0 - end.0, start.1 - end.1)),
-                NestSegment::Line { .. } => None,
+                NestSegment::Line { .. } | NestSegment::Spline { .. } => None,
             })
             .collect()
     }
@@ -631,7 +719,7 @@ mod tests {
             .iter()
             .map(|s| match s {
                 NestSegment::Line { .. } => (length(s) * 1e6).round() / 1e6,
-                NestSegment::Arc { .. } => f64::NAN,
+                NestSegment::Arc { .. } | NestSegment::Spline { .. } => f64::NAN,
             })
             .collect();
         l.sort_by(f64::total_cmp);
@@ -663,6 +751,143 @@ mod tests {
         );
     }
 
+    /// Asserts a spline's points lie on the ellipse of the given radii (mm) about their
+    /// box's centre, its axes along the plane's, and returns its interior point count.
+    fn on_ellipse(s: &NestSegment, a: f64, b: f64) -> usize {
+        let NestSegment::Spline {
+            start, end, points, ..
+        } = s
+        else {
+            panic!("not a spline: {s:?}");
+        };
+        let all: Vec<_> = std::iter::once(start).chain(points).chain([end]).collect();
+        let lo = |k: fn(&(f64, f64)) -> f64| all.iter().map(|p| k(p)).fold(f64::MAX, f64::min);
+        let hi = |k: fn(&(f64, f64)) -> f64| all.iter().map(|p| k(p)).fold(f64::MIN, f64::max);
+        let (w, h) = (hi(|p| p.0) - lo(|p| p.0), hi(|p| p.1) - lo(|p| p.1));
+        let (a, b) = if w > h { (a, b) } else { (b, a) };
+        let c = (
+            (hi(|p| p.0) + lo(|p| p.0)) / 2.0,
+            (hi(|p| p.1) + lo(|p| p.1)) / 2.0,
+        );
+        for p in &all {
+            let e = ((p.0 - c.0) / a).powi(2) + ((p.1 - c.1) / b).powi(2);
+            assert!((e - 1.0).abs() < 1e-9, "{p:?} off the ellipse ({e})");
+        }
+        points.len()
+    }
+
+    #[test]
+    fn an_elliptical_hole_is_one_spline_sampled_as_an_ellipse_is() {
+        // a 10 x 6 cm sheet with a 2 x 1 cm elliptical hole
+        let m = TemporaryBRepManager::get();
+        let corners = [(-5.0, -3.0), (5.0, -3.0), (5.0, 3.0), (-5.0, 3.0)];
+        let sides: Vec<Curve3D> = (0..4)
+            .map(|i| {
+                let (a, b) = (corners[i], corners[(i + 1) % 4]);
+                Curve3D::Line(
+                    cw_geom::Line3D::create(Point3::new(a.0, a.1, 0.0), Point3::new(b.0, b.1, 0.0))
+                        .expect("a line"),
+                )
+            })
+            .collect();
+        let hole = Curve3D::Ellipse(
+            cw_geom::Ellipse3D::create(Point3::ORIGIN, Vector3::Z, Vector3::X, 2.0, 1.0)
+                .expect("an ellipse"),
+        );
+        let outer = m.create_wire_from_curves(&sides, false).expect("a wire").0;
+        let inner = m.create_wire_from_curves(&[hole], false).expect("a wire").0;
+        let plate = m
+            .create_face_from_planar_wires(&[outer, inner])
+            .expect("the face builds");
+        let s = shape(&plate);
+        let splines: Vec<_> = s
+            .iter()
+            .filter(|g| matches!(g, NestSegment::Spline { .. }))
+            .collect();
+        assert_eq!((s.len(), splines.len()), (5, 1), "{s:?}");
+        // a 2 cm major radius within 0.001 cm: steps of 2 acos(0.9995), 100 runs a turn
+        assert_eq!(on_ellipse(splines[0], 20.0, 10.0), 99);
+        let NestSegment::Spline { start, end, .. } = splines[0] else {
+            unreachable!()
+        };
+        assert!((start.0 - end.0).hypot(start.1 - end.1) < 1e-9);
+    }
+
+    #[test]
+    fn a_circle_seen_at_a_slant_is_sampled_as_an_ellipse() {
+        let frame = ShapeFrame {
+            origin: Point3::ORIGIN,
+            x: Vector3::X,
+            y: Vector3::Y,
+            normal: Vector3::Z,
+        };
+        // tilted 60 degrees about X: radius 3 across X, 1.5 along Y
+        let tilt = std::f64::consts::FRAC_PI_3;
+        let normal = Vector3::new(0.0, -tilt.sin(), tilt.cos());
+        let circle = Curve3D::Circle(
+            cw_geom::Circle3D::create_by_center(Point3::new(1.0, 2.0, 3.0), normal, 3.0)
+                .expect("a circle"),
+        );
+        let Some(Piece::Spline(p)) = project_edge(&frame, &circle, 0.0, TAU) else {
+            panic!("not a spline");
+        };
+        let mm: Vec<_> = p.iter().map(|q| (q.0 * 10.0, q.1 * 10.0)).collect();
+        let segment = NestSegment::Spline {
+            start: mm[0],
+            end: mm[mm.len() - 1],
+            points: mm[1..mm.len() - 1].to_vec(),
+            layer: 1,
+            pen: 1,
+        };
+        // a 3 cm major radius: steps of 2 acos(2999/3000), 122 runs a turn
+        assert_eq!(on_ellipse(&segment, 30.0, 15.0), 121);
+        // seen square on, it stays an exact circle
+        let flat = Curve3D::Circle(
+            cw_geom::Circle3D::create_by_center(Point3::ORIGIN, Vector3::Z, 3.0).expect("a circle"),
+        );
+        assert!(matches!(
+            project_edge(&frame, &flat, 0.0, TAU),
+            Some(Piece::Arc { .. })
+        ));
+        // seen edge on, it is no ellipse
+        let edge_on = Curve3D::Circle(
+            cw_geom::Circle3D::create_by_center(Point3::ORIGIN, Vector3::X, 3.0).expect("a circle"),
+        );
+        assert!(matches!(
+            project_edge(&frame, &edge_on, 0.0, TAU),
+            Some(Piece::Polyline(_))
+        ));
+    }
+
+    #[test]
+    fn a_tiny_ellipse_turns_at_most_a_third_of_a_turn_a_step() {
+        let frame = ShapeFrame {
+            origin: Point3::ORIGIN,
+            x: Vector3::X,
+            y: Vector3::Y,
+            normal: Vector3::Z,
+        };
+        // a major radius of 0.0015 cm would allow steps of 2 acos(1/3) within the tolerance;
+        // three quarters of a turn takes three steps, not two
+        let arc = Curve3D::EllipticalArc(
+            cw_geom::EllipticalArc3D::create(
+                Point3::ORIGIN,
+                Vector3::Z,
+                Vector3::X,
+                0.0015,
+                0.001,
+                0.0,
+                1.5 * std::f64::consts::PI,
+            )
+            .expect("an elliptical arc"),
+        );
+        let Some(Piece::Spline(p)) = project_edge(&frame, &arc, 0.0, 1.5 * std::f64::consts::PI)
+        else {
+            panic!("not a spline");
+        };
+        assert_eq!(p.len(), 4);
+    }
+
     #[test]
     fn a_boss_inside_the_outline_leaves_only_the_outline() {
         let mut bossed = block(Point3::ORIGIN, 10.0, 6.0, 1.0);
@@ -688,7 +913,7 @@ mod tests {
             .iter()
             .map(|p| match p {
                 Piece::Arc { start, end, .. } => (*start, *end),
-                Piece::Polyline(_) => unreachable!(),
+                _ => unreachable!(),
             })
             .collect();
         assert_eq!(ends, [((0.0, 1.0), (0.0, -1.0)), ((0.0, -1.0), (0.0, 1.0))]);
@@ -702,7 +927,7 @@ mod tests {
             .into_iter()
             .map(|q| match q {
                 Piece::Polyline(v) => v,
-                Piece::Arc { .. } => unreachable!(),
+                _ => unreachable!(),
             })
             .collect();
         assert_eq!(
@@ -731,7 +956,7 @@ mod tests {
             .iter()
             .map(|p| match p {
                 Piece::Arc { start, end, .. } => (*start, *end),
-                Piece::Polyline(_) => unreachable!(),
+                _ => unreachable!(),
             })
             .collect();
         assert_eq!(
