@@ -255,7 +255,7 @@ impl Shell {
                 self.run_form_command("TSplineBaseFeatureCreationCommand");
                 Ok(())
             }
-            Some(EntryKind::Feature(_)) => self.edit_feature(entry),
+            Some(EntryKind::Feature(_) | EntryKind::Construction(_)) => self.edit_feature(entry),
             _ => Err("this item has no inputs to edit".to_owned()),
         }
     }
@@ -274,7 +274,13 @@ impl Shell {
         let design = doc.design_mut();
         let geometry = design.feature_geometry(entry).map_err(text)?;
         let profile = design.feature_profile_input(entry).map_err(text)?;
-        if geometry.is_none() && profile.is_none() {
+        // Read now: a rolled back plane, axis or point does not give its definition.
+        let construction = design
+            .construction_of_entry(entry)
+            .map(|k| design.construction_definition(&k))
+            .transpose()
+            .map_err(text)?;
+        if geometry.is_none() && profile.is_none() && construction.is_none() {
             return Err("the feature has no inputs to edit".to_owned());
         }
         design.begin_feature_edit(entry).map_err(text)?;
@@ -302,7 +308,10 @@ impl Shell {
                 });
                 Ok(vec![profile_pick(sketch, profile)])
             }
-            (None, None) => Err("the feature has no inputs to edit".to_owned()),
+            (None, None) => match &construction {
+                Some(definition) => self.refill_construction(&definition.setting),
+                None => Err("the feature has no inputs to edit".to_owned()),
+            },
         };
         let picks = match picks {
             Ok(picks) => picks,
@@ -866,6 +875,8 @@ impl Shell {
         self.body_dialog = None;
         self.sheet_dialog = None;
         self.plastic_dialog = None;
+        self.design_dialog = None;
+        self.construction_dialog = None;
     }
 
     /// Cancels the feature edit in progress; false when there is none.
@@ -903,6 +914,10 @@ impl Shell {
             let _ = self.apply_sheet_dialog(&mut dialog);
         } else if let Some(mut dialog) = self.plastic_dialog.take() {
             let _ = self.apply_plastic_dialog(&mut dialog);
+        } else if let Some(dialog) = self.design_dialog.take() {
+            let _ = self.apply_design_dialog(&dialog);
+        } else if let Some(dialog) = self.construction_dialog.take() {
+            let _ = self.apply_construction_dialog(&dialog);
         }
         self.abandon_feature_edit();
     }
@@ -915,7 +930,9 @@ impl Shell {
                 && (self.feature_dialog.is_some()
                     || self.body_dialog.is_some()
                     || self.sheet_dialog.is_some()
-                    || self.plastic_dialog.is_some());
+                    || self.plastic_dialog.is_some()
+                    || self.design_dialog.is_some()
+                    || self.construction_dialog.is_some());
             let done = self
                 .app
                 .documents
@@ -958,6 +975,7 @@ impl Shell {
             || crate::sketch_tools::IDS.contains(&id)
             || crate::sketch_constraints::IDS.contains(&id)
             || crate::construction_cmds::IDS.contains(&id)
+            || crate::design_cmds::IDS.contains(&id)
             || crate::sheet_metal::is_command(id)
             || crate::plastics::is_command(id)
             || id == crate::params_dialog::ID
@@ -1089,6 +1107,10 @@ mod tests {
             ui.apply_sheet_dialog(&mut d)
         } else if let Some(mut d) = ui.plastic_dialog.take() {
             ui.apply_plastic_dialog(&mut d)
+        } else if let Some(d) = ui.design_dialog.take() {
+            ui.apply_design_dialog(&d)
+        } else if let Some(d) = ui.construction_dialog.take() {
+            ui.apply_construction_dialog(&d)
         } else {
             Err(format!("no dialog is open: {}", ui.status))
         };
@@ -1863,6 +1885,110 @@ mod tests {
             })
         ));
         unchanged(&mut ui, "snap fit", snap, true);
+    }
+
+    #[test]
+    fn construction_entities_reopen_with_their_inputs() {
+        use cw_design::construction::OriginItem;
+        let mut ui = shell();
+        let d = design(&mut ui);
+        d.add_primitive(
+            PrimitiveShape::Cylinder,
+            SketchPlane::XY,
+            &["2 cm", "3 cm"],
+            3,
+        )
+        .unwrap();
+        let root = d.root_component_key();
+        let origin = |ui: &mut Shell, item: OriginItem| {
+            let d = design(ui);
+            let k = d.origin_construction(root, item).unwrap();
+            let entity = crate::shell::BrowserEntities::new(d)
+                .resolve(&crate::browser::NodeKind::Construction(k))
+                .unwrap();
+            Selection::new(entity, None)
+        };
+        let xy = origin(&mut ui, OriginItem::XyPlane);
+        let xz = origin(&mut ui, OriginItem::XzPlane);
+        let cylinder = crate::bodies::BodyMeshes::build(&design(&mut ui).solid_bodies())
+            .faces
+            .iter()
+            .find(|f| f.plane.is_none())
+            .unwrap()
+            .face;
+        for (id, picks, value) in [
+            (
+                "ConstructionPlaneOffsetFromPlaneCommand",
+                vec![xy.clone()],
+                "25",
+            ),
+            (
+                "ConstructionAxisFromTwoPlanesCommand",
+                vec![xy.clone(), xz.clone()],
+                "0",
+            ),
+            (
+                "ConstructionAxisThroughCylinderCommand",
+                vec![face_pick(0, cylinder)],
+                "0",
+            ),
+            (
+                "ConstructionTangentPlaneCommand",
+                vec![face_pick(0, cylinder)],
+                "30",
+            ),
+        ] {
+            select(&mut ui, picks.clone());
+            run(&mut ui, id, "");
+            if let Some(crate::design_cmds::DesignDialog::OffsetPlane { distance }) =
+                ui.design_dialog.as_mut()
+            {
+                *distance = value.to_owned();
+            }
+            if let Some(dialog) = ui.construction_dialog.as_mut() {
+                dialog.set_value(value);
+            }
+            ok(&mut ui).unwrap();
+            let entry = *design(&mut ui).entries().last().unwrap();
+            let shape = |ui: &mut Shell| {
+                let d = design(ui);
+                let k = d.construction_of_entry(entry).unwrap();
+                (
+                    d.construction_plane_geometry(&k).ok(),
+                    d.construction_axis_geometry(&k).ok(),
+                )
+            };
+            let before = (shape(&mut ui), design(&mut ui).feature_expressions(entry));
+            run(&mut ui, "EditFeatureCommand", &timeline_entity_id(entry));
+            assert!(ui.feature_edit.is_some(), "{id}: {}", ui.status);
+            let doc = ui.app.documents.active().unwrap();
+            let picked: Vec<_> = doc.selection.iter().map(|s| s.entity.id()).collect();
+            let wanted: Vec<_> = picks.iter().map(|s| s.entity.id()).collect();
+            assert_eq!(picked, wanted, "{id}");
+            ok(&mut ui).unwrap_or_else(|e| panic!("{id}: {e}"));
+            let after = (shape(&mut ui), design(&mut ui).feature_expressions(entry));
+            assert_eq!(after, before, "{id}");
+        }
+        // The offset plane moves, and what stands on it follows.
+        let entry = design(&mut ui).entries()[1];
+        let key = design(&mut ui).construction_of_entry(entry).unwrap();
+        let sketch = design(&mut ui).add_sketch_on_plane(None, &key).unwrap();
+        run(&mut ui, "EditFeatureCommand", &timeline_entity_id(entry));
+        assert_eq!(
+            ui.design_dialog,
+            Some(crate::design_cmds::DesignDialog::OffsetPlane {
+                distance: "25 mm".to_owned()
+            })
+        );
+        ui.design_dialog = Some(crate::design_cmds::DesignDialog::OffsetPlane {
+            distance: "40 mm".to_owned(),
+        });
+        ok(&mut ui).unwrap();
+        let d = design(&mut ui);
+        let at = d.construction_plane_geometry(&key).unwrap().origin;
+        assert!((at[2] - 4.).abs() < 1e-9);
+        let above = design(&mut ui).sketch_to_model(sketch, [0.; 3]).unwrap();
+        assert!((above[2] - 4.).abs() < 1e-9, "{above:?}");
     }
 
     #[test]
