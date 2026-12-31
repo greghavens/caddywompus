@@ -1,6 +1,10 @@
 //! Clipping outline steps to boxes.
 
-use super::layout::{GRID_MODE, REGION_KIND, REGION_START, REGION_X, REGION_Y};
+use super::layout::{
+    CLIP_TURN, CORNER_SIDES, GRID_MODE, LIMIT_BOX, LIMIT_ON, NEST_OPTIONS, PICK, PLATE_PAGE,
+    PLATES, REGION_KIND, REGION_RANGE, REGION_START, REGION_X, REGION_Y, RUN_SHEET_SIZE, SHEET,
+    SHEET_FREE, SHEET_PLACED, SHEET_SIZE_ONLY, START_CORNER, TORCHES, UNIT_ITEMS,
+};
 use super::region::{group_first, group_last};
 use super::{CONSTS, Engine, Ptr};
 
@@ -341,4 +345,243 @@ impl Engine {
     fn grid_mode(&self) -> bool {
         self.i(GRID_MODE) != 0
     }
+
+    /// Clips the part's outlines (group by group of region store `*b`, one group a turn)
+    /// to where the part could go on plate `*plate`, for each quarter turn the pick allows
+    /// and, when it allows mirrored turns, for each of those too. The pick's box is turned
+    /// with the part, and each turn's outline count goes to the region's ranges. With
+    /// `*mode` set every outline is kept whole.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn clip_turns(
+        &mut self,
+        mode: Ptr,
+        plate: Ptr,
+        xs: Ptr,
+        ys: Ptr,
+        kinds: Ptr,
+        boxes: Ptr,
+        firsts: Ptr,
+        b: Ptr,
+    ) {
+        let mark = self.mark();
+        let rec = self.alloc(4);
+        let slot = self.alloc(4);
+        let per = self.int(24);
+        let len = self.int(2048);
+        let one = self.int(1);
+        self.page_to(
+            plate,
+            rec,
+            slot,
+            PLATE_PAGE + 4,
+            PLATE_PAGE,
+            PLATE_PAGE + 8,
+            UNIT_ITEMS,
+            per,
+            len,
+            PLATES,
+            one,
+        );
+        let tol = self.f(CONSTS + 36);
+        let (width, height) = if self.i(TORCHES + 0x104) > 1
+            || self.i(RUN_SHEET_SIZE) != 0
+            || self.i(SHEET_SIZE_ONLY) != 0
+        {
+            let frame = self.f(NEST_OPTIONS + 12);
+            let gap = self.f(NEST_OPTIONS + 8);
+            (
+                (self.f(NEST_OPTIONS + 0x94) - frame) - gap,
+                (self.f(NEST_OPTIONS + 0x98) - frame) - gap,
+            )
+        } else {
+            let s = self.i(slot) as Ptr;
+            let frame = self.f(NEST_OPTIONS + 12);
+            let frame2 = frame + frame;
+            let gap = self.f(NEST_OPTIONS + 8);
+            let gap2 = gap + gap;
+            let floor = self.f(NEST_OPTIONS + 0x88);
+            let margin = |e: &Self, k: Ptr| e.f(PLATES + 0x5a0 + 16 * (s - 1) + 4 * k);
+            let counts = |m: f32| m > floor && m.abs() > tol;
+            let mut w = (self.f(PLATES + 0xc0 + 4 * (s - 1)) - frame2) - gap2;
+            for k in [0, 2] {
+                let m = margin(self, k);
+                if counts(m) {
+                    w = (w - m) + floor;
+                }
+            }
+            let mut h = (self.f(PLATES + 0x120 + 4 * (s - 1)) - frame2) - gap2;
+            for k in [1, 3] {
+                let m = margin(self, k);
+                if counts(m) {
+                    h = (h - m) + floor;
+                }
+            }
+            (w, h)
+        };
+        let sh = self.i(SHEET) as Ptr;
+        let free = SHEET_FREE + 16 * (sh - 1);
+        let free_w = self.f(free) - self.f(free + 8);
+        let free_h = self.f(free + 4) - self.f(free + 12);
+        self.set_i(REGION_RANGE + 4, 1);
+        self.set_h(REGION_START + 2, 1);
+        let count = self.int(1);
+        let next = self.int(1);
+        let group = self.int(0);
+        let keep = self.alloc(4);
+        let lim = self.alloc(16);
+        let (x_hi, x_lo, y_hi, y_lo) = (PICK + 0x1c, PICK + 0x24, PICK + 0x20, PICK + 0x28);
+        let mut pass = 1;
+        loop {
+            if self.i(PICK + 0x34) <= 15 && pass == 2 {
+                let (a, c) = (self.f(x_hi), self.f(x_lo));
+                self.set_f(x_hi, -c);
+                self.set_f(x_lo, -a);
+                break;
+            }
+            for turn in 0..4 {
+                if (self.i(PICK + 0x34) >> turn) & 1 != 0 {
+                    let g = self.i(group) + 1;
+                    self.set_i(group, g);
+                    let clip = if self.i(mode) != 0 {
+                        self.set_i(keep, 1);
+                        true
+                    } else {
+                        self.limits(width, height, free_w, free_h, keep, lim)
+                    };
+                    if clip {
+                        self.clip_group(
+                            xs,
+                            ys,
+                            kinds,
+                            boxes,
+                            firsts,
+                            keep,
+                            group,
+                            b,
+                            count,
+                            next,
+                            lim,
+                            lim + 4,
+                            lim + 8,
+                            lim + 12,
+                        );
+                    }
+                    let g = self.i(group) as Ptr;
+                    let c = self.i(count);
+                    self.set_i(REGION_RANGE + 4 + 4 * g, c);
+                }
+                let (a, bb, c, d) = (self.f(x_hi), self.f(y_hi), self.f(x_lo), self.f(y_lo));
+                if pass == 2 {
+                    self.set_f(y_hi, -c);
+                    self.set_f(y_lo, -a);
+                    let t = 90.0 + self.f(CLIP_TURN);
+                    self.set_f(CLIP_TURN, t);
+                    self.set_f(x_hi, bb);
+                    self.set_f(x_lo, d);
+                } else {
+                    self.set_f(y_hi, a);
+                    self.set_f(x_hi, -d);
+                    self.set_f(y_lo, c);
+                    self.set_f(x_lo, -bb);
+                    let t = 90.0 + self.f(CLIP_TURN);
+                    self.set_f(CLIP_TURN, t);
+                }
+            }
+            let (a, c) = (self.f(x_hi), self.f(x_lo));
+            self.set_f(x_hi, -c);
+            self.set_f(x_lo, -a);
+            if pass == 2 {
+                break;
+            }
+            pass += 1;
+        }
+        self.release(mark);
+    }
+
+    /// The box the part's outlines are clipped to at the pick's current turn, written to
+    /// `lim` (x high, x low, y high, y low), and in `*keep` whether the part fits the
+    /// usable `width` by `height` whole. False when the part cannot go there at all.
+    fn limits(
+        &mut self,
+        width: f32,
+        height: f32,
+        free_w: f32,
+        free_h: f32,
+        keep: Ptr,
+        lim: Ptr,
+    ) -> bool {
+        let (x1, x2) = (self.f(PICK + 0x1c), self.f(PICK + 0x24));
+        let mut w = x1 - x2;
+        if w > width {
+            return false;
+        }
+        let (y1, y2) = (self.f(PICK + 0x20), self.f(PICK + 0x28));
+        let mut h = y1 - y2;
+        if h > height {
+            return false;
+        }
+        let sh = self.i(SHEET) as Ptr;
+        let (mut xh, mut xl, mut yh, mut yl);
+        if self.i(SHEET_PLACED + 4 * sh) <= 0 {
+            xh = width - w;
+            xl = w - width;
+            yh = height - h;
+            yl = h - height;
+        } else {
+            let gap = self.f(NEST_OPTIONS + 8);
+            w = (w + free_w) + gap;
+            h = (h + free_h) + gap;
+            let f = SHEET_FREE + 16 * (sh - 1);
+            let (f0, f1, f2, f3) = (self.f(f), self.f(f + 4), self.f(f + 8), self.f(f + 12));
+            xh = (f2 - x1) + width;
+            xl = (f0 - x2) - width;
+            yh = (f3 - y1) + height;
+            yl = (f1 - y2) - height;
+            let sides = self.i(CORNER_SIDES);
+            let on = self.i(TORCHES + 0x108) > 1 || {
+                let d = if sides < 0 { sides + 3 } else { sides };
+                d & 4 == 0
+            };
+            if sides % 2 == 1 && on {
+                let c = self.i(START_CORNER);
+                if (c + i32::from(c < 0)) & 2 == 0 {
+                    xh = f0 - x1;
+                }
+                if (c / 2) % 2 == 1 {
+                    xl = f2 - x2;
+                }
+            }
+            if (sides / 2) % 2 == 1 && on {
+                let c = self.i(START_CORNER).wrapping_add(1) / 2;
+                if c % 2 == 1 {
+                    yh = f1 - y1;
+                }
+                if c & 1 == 0 {
+                    yl = f3 - y2;
+                }
+            }
+            if self.i(LIMIT_ON) != 0 {
+                xh = min_ss(self.f(LIMIT_BOX) - x1, xh);
+                yh = min_ss(self.f(LIMIT_BOX + 4) - y1, yh);
+                xl = max_ss(self.f(LIMIT_BOX + 8) - x2, xl);
+                yl = max_ss(self.f(LIMIT_BOX + 12) - y2, yl);
+            }
+        }
+        self.set_f(lim, xh);
+        self.set_f(lim + 4, xl);
+        self.set_f(lim + 8, yh);
+        self.set_f(lim + 12, yl);
+        self.set_i(keep, i32::from(w <= width && h <= height));
+        !(xl > xh || yl > yh)
+    }
+}
+
+/// The smaller of `a` and `b` as the single-precision min instruction picks it.
+fn min_ss(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+/// The larger of `a` and `b` as the single-precision max instruction picks it.
+fn max_ss(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
 }
