@@ -1510,6 +1510,63 @@ mod tests {
     }
 
     #[test]
+    fn the_dialogs_open_on_the_selection_and_close_with_their_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut shell = Shell::new(Application::start(None));
+        let mut ask = crate::shell::DesktopPrompter;
+        let doc = shell.app.documents.active_mut().unwrap();
+        let sketch = build(doc.design_mut());
+        for id in IDS.iter().chain(&["ExportCommand"]) {
+            assert!(shell.is_available(id), "{id}");
+        }
+        shell.run_command(SAVE_DXF, "", &mut ask);
+        assert!(shell.exchange.dxf.is_none(), "no sketch is picked");
+        shell.run_command("ExportCommand", "", &mut ask);
+        shell.run_command(SAVE_MESH, "", &mut ask);
+        let form = shell.exchange.mesh.as_ref().unwrap();
+        assert_eq!((form.name.as_str(), form.bodies), ("Untitled", 5));
+        assert_eq!(form.settings.unit, DistanceUnits::Millimeter);
+        let doc = shell.app.documents.active_mut().unwrap();
+        let entity =
+            crate::selection::EntityRef::new("Sketches", crate::shell::timeline_entity_id(sketch));
+        doc.selection
+            .add(crate::selection::Selection::new(entity, None));
+        shell.run_command(SAVE_DXF, "", &mut ask);
+        let form = shell.exchange.dxf.as_ref().unwrap();
+        assert_eq!((form.sketch, form.name.as_str()), (sketch, "Sketch1"));
+        let path = dir.path().join("picked.dxf");
+        shell.run_command(SAVE_DXF, path.to_str().unwrap(), &mut ask);
+        assert!(path.is_file(), "{}", shell.status());
+
+        let ctx = egui::Context::default();
+        let mut frame = |shell: &mut Shell| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280., 800.),
+                )),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| shell.draw(ui))
+                .textures_delta
+                .clear();
+        };
+        for _ in 0..2 {
+            frame(&mut shell);
+        }
+        let open = |s: &Shell| {
+            let x = &s.exchange;
+            (x.export.is_some(), x.mesh.is_some(), x.dxf.is_some())
+        };
+        assert_eq!(open(&shell), (true, true, true));
+        let mesh = shell.exchange.mesh.as_ref().unwrap();
+        assert_eq!(mesh.settings.refinement, MeshRefinement::Medium);
+        shell.app.new_design();
+        frame(&mut shell);
+        assert_eq!(open(&shell), (false, false, false));
+    }
+
+    #[test]
     fn export_names_and_types() {
         assert_eq!(ExportType::Step.named("a"), "a.step");
         assert_eq!(ExportType::Step.named("a.STP"), "a.STP");
