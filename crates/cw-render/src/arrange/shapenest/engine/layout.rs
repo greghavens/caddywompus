@@ -158,3 +158,12 @@ pub(crate) const STRING_COUNT: Ptr = STRING_ENDS + 0x140000;
 pub(crate) const OUTLINE_SAVES: Ptr = 0x389500;
 /// The character added to saved outline names (`i32`; none when not positive).
 pub(crate) const NAME_MARK: Ptr = 0x303fa0;
+/// The part save stream: its record buffer (2048 bytes), then the record held (+0x800),
+/// whether it changed (+0x804), the byte position (+0x808), the position and record the
+/// next save starts from (+0x80c, +0x810) and whether the stream must start afresh
+/// (+0x814).
+pub(crate) const PART_STREAM: Ptr = 0xa3da20;
+/// Where each saved part starts in the part save stream: the record (`i32` by part from
+/// +0x674) and the byte position plus one (`i16` by part from +0x78a); +0x818 is set once
+/// anything was saved.
+pub(crate) const PART_SAVES: Ptr = 0xa3e240;
