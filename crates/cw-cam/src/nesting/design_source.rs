@@ -508,12 +508,65 @@ pub fn synchronize(asset: &mut NestingAsset, design: &Design, z_up: bool) {
     apply(asset, sources, materials);
 }
 
+/// The key an earlier version named a design source by: its design's own occurrence
+/// (`<root>:1`), followed for a descendant by the path of its first occurrence.
+fn legacy_url(top: &str, occurrence: &str) -> String {
+    if occurrence == top {
+        top.to_owned()
+    } else {
+        format!("{top}+{occurrence}")
+    }
+}
+
+/// Renames the design sources an earlier version keyed by occurrence path to the key of the
+/// source now at that path, everywhere the asset names them (studies, their left-out shapes
+/// and placed items), so a study saved then still finds its components.
+fn upgrade_legacy_urls(asset: &mut NestingAsset, sources: &[NestSource]) {
+    let mut renames: Vec<(String, String)> = Vec::new();
+    for old in &asset.sources {
+        if old.data_file.is_some() || old.url.contains("?componentId=") {
+            continue;
+        }
+        let top = old.url.split('+').next().unwrap_or_default();
+        let Some(new) = sources.iter().find(|s| {
+            s.occurrence
+                .as_deref()
+                .is_some_and(|o| legacy_url(top, o) == old.url)
+        }) else {
+            continue;
+        };
+        renames.push((old.url.clone(), new.url.clone()));
+    }
+    if renames.is_empty() {
+        return;
+    }
+    let rename = |url: &mut String| {
+        if let Some((_, new)) = renames.iter().find(|(old, _)| old == url) {
+            url.clone_from(new);
+        }
+    };
+    for source in &mut asset.sources {
+        rename(&mut source.url);
+    }
+    for study in &mut asset.studies {
+        study.components.iter_mut().for_each(|c| rename(&mut c.url));
+        study.ignored_shapes.iter_mut().for_each(rename);
+        for nest in &mut study.nests {
+            for sheet in &mut nest.sheets {
+                sheet.items.iter_mut().for_each(|i| rename(&mut i.url));
+            }
+        }
+    }
+}
+
 /// [`synchronize`] with the design's sources and their materials (in step) already listed.
 /// A source is nested in the document material that is [`same_material`] as its own, under
 /// that material's id; when there is none its own is added, with a default packaging. A
 /// source keeps the label it had; a new one is labelled `Source File.<n>` by the source
-/// class's counter.
+/// class's counter. A source an earlier version keyed by occurrence path is first renamed,
+/// wherever the asset names it, to the key of the source now at that path.
 pub fn apply(asset: &mut NestingAsset, mut sources: Vec<NestSource>, materials: Vec<NestMaterial>) {
+    upgrade_legacy_urls(asset, &sources);
     for (s, m) in sources.iter_mut().zip(materials) {
         match asset.materials.iter().find(|n| same_material(n, &m)) {
             Some(n) => s.material_id.clone_from(&n.id),
@@ -1034,6 +1087,75 @@ mod tests {
         assert_eq!(source.occurrence.as_deref(), Some("Panel:1"));
         assert_eq!(asset.sources.len(), 1);
     }
+    #[test]
+    fn a_study_saved_with_occurrence_path_keys_finds_its_sources() {
+        let mut d = Design::new_parametric();
+        let root = d.root_component_key();
+        let (o, _) = component(&mut d, root);
+        named(&mut d, o, "Plate");
+        block(&mut d, &["4 cm", "3 cm", "0.2 cm"]);
+        let (o, _) = component(&mut d, root);
+        named(&mut d, o, "Other");
+        block(&mut d, &["5 cm", "2 cm", "0.2 cm"]);
+        let mut asset = NestingAsset::default();
+        synchronize(&mut asset, &d, false);
+        asset.create_study().unwrap();
+        assert!(asset.generate_study(0).error.is_empty());
+        let current: Vec<String> = asset.sources.iter().map(|s| s.url.clone()).collect();
+        let labels: Vec<String> = asset.sources.iter().map(|s| s.label.clone()).collect();
+        // as an earlier version saved it: sources keyed by occurrence path
+        let top = format!("{}:1", d.component_name(root).unwrap());
+        let legacy = |url: &str| {
+            let i = current.iter().position(|u| u == url).unwrap();
+            let occ = ["Plate:1", "Other:1"][i];
+            format!("{top}+{occ}")
+        };
+        for s in &mut asset.sources {
+            s.url = legacy(&s.url);
+        }
+        let study = &mut asset.studies[0];
+        for c in &mut study.components {
+            c.url = legacy(&c.url);
+        }
+        study.ignored_shapes = vec![legacy(&current[1])];
+        for sheet in study.nests.iter_mut().flat_map(|n| &mut n.sheets) {
+            for item in &mut sheet.items {
+                item.url = legacy(&item.url);
+            }
+        }
+        // a file source and an unknown path are left alone
+        let mut file = asset.sources[0].clone();
+        file.url = format!("{top}+Plate:1");
+        file.data_file = Some("file:///plate.dxf".into());
+        let mut gone = asset.sources[0].clone();
+        gone.url = format!("{top}+Gone:1");
+        synchronize(&mut asset, &d, false);
+        let study = &asset.studies[0];
+        let urls: Vec<&str> = study.components.iter().map(|c| c.url.as_str()).collect();
+        assert_eq!(urls, [current[0].as_str(), current[1].as_str()]);
+        assert_eq!(study.ignored_shapes, [current[1].clone()]);
+        assert!(
+            study
+                .nests
+                .iter()
+                .flat_map(|n| &n.sheets)
+                .flat_map(|s| &s.items)
+                .all(|i| current.contains(&i.url))
+        );
+        let kept: Vec<&str> = asset.sources.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(kept, [labels[0].as_str(), labels[1].as_str()]);
+        assert!(asset.generate_study(0).error.is_empty());
+        // the root's own body was keyed by the design's occurrence alone
+        assert_eq!(legacy_url(&top, &top), top);
+        let mut a = NestingAsset::default();
+        a.sources = vec![file.clone(), gone.clone()];
+        let mut renamed = asset.sources[0].clone();
+        renamed.occurrence = Some("Plate:1".into());
+        upgrade_legacy_urls(&mut a, &[renamed]);
+        assert_eq!(a.sources[0].url, file.url);
+        assert_eq!(a.sources[1].url, gone.url);
+    }
+
     #[test]
     fn a_sheet_metal_source_is_its_flat_pattern_never_flipped() {
         let mut d = Design::new_parametric();
