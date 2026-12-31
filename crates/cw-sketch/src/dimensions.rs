@@ -1172,7 +1172,7 @@ impl Sketch {
         }
         let mut solved = self.clone();
         match solved.solve_dimension_value(id, value) {
-            Some(Ok(())) => *self = solved,
+            Some(Ok(())) => self.restore(solved),
             // A value the sketch cannot reach is still taken: the geometry stays where it
             // is, unsolved.
             Some(Err(SketchError::InvalidGeometry("failed_to_solve"))) => {}
@@ -1183,7 +1183,7 @@ impl Sketch {
                 // Curves that touched go on touching, or the value is refused.
                 let held = geometries(&kind).first().copied().unwrap_or_default();
                 if !self.keep_contacts(&contacts, held) {
-                    *self = before;
+                    self.restore(before);
                     return Err(SketchError::InvalidGeometry("dimension_conflict"));
                 }
             }
@@ -1192,6 +1192,17 @@ impl Sketch {
             d.value = value;
         }
         Ok(())
+    }
+
+    /// Whether the geometry has the value of the dimension `id`; true for the kinds that are
+    /// not measured again.
+    #[must_use]
+    pub fn dimension_is_met(&self, id: DimensionId) -> bool {
+        self.dimensions.iter().find(|d| d.id == id).is_none_or(|d| {
+            let plan = crate::edit_plan::EditPlan::default();
+            self.measure_dimension(&plan, &d.kind, d.text_position)
+                .is_none_or(|v| (v - d.value).abs() <= 1e-6 * d.value.abs().max(1.0))
+        })
     }
 
     /// §10.1 `isDriving` setter. Setting the value the dimension already has succeeds
