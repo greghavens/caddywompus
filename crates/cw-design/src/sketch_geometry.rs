@@ -254,6 +254,13 @@ pub enum SketchOp {
         /// Position in sketch coordinates.
         position: [f64; 3],
     },
+    /// Open a sketch for editing: the timeline rolls so that it is the last live entry.
+    Open {
+        /// The sketch entry index.
+        sketch: u64,
+    },
+    /// Close the open sketch: the timeline rolls to where it was.
+    Close,
 }
 
 /// The geometry of one sketch entry.
@@ -635,6 +642,8 @@ impl State {
                     .add_point(Some(p3(*position)))
                     .map_err(|e| sketch_failure(&e))?;
             }
+            SketchOp::Open { sketch } => self.open_sketch(*sketch)?,
+            SketchOp::Close => self.close_sketch()?,
             SketchOp::Curve { sketch, curve } => {
                 self.sketch_geometry_mut(*sketch)?
                     .apply_curve_input(curve)?;
