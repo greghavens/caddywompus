@@ -1,17 +1,34 @@
 //! Merging outlines: walking an outline from crossing to crossing into new shapes.
 
+use super::depth::{DepthSide, list_place};
+use super::inter::boxes_meet;
 use super::inter::equal_within;
 use super::layout::{
     CONSTS, MERGE_CONTOUR, MERGE_CROSSINGS, MERGE_ENDS, MERGE_KIND, MERGE_RUNS, MERGE_STARTS,
     MERGE_X, MERGE_Y, POINT_OVERFLOW,
 };
+use super::layout::{
+    MERGE_CROSS_COUNT, MERGE_CROSS_FROM, MERGE_CROSS_OWNER, MERGE_CROSS_STEP, MERGE_CROSS_X,
+    MERGE_CROSS_Y, MERGE_TICKS, REGION_HEAD,
+};
 use super::region::{
-    group_box, group_count, group_first, group_last, point_count, shape_count, shape_dirty,
+    ShapePage, group_box, group_count, group_first, group_last, point_count, shape_count,
+    shape_dirty,
 };
 use super::{Engine, Ptr};
 
 /// The most points a merged outline may hold.
 const POINT_LIMIT: i32 = 4000;
+
+/// A store as a merge sees it: its number (`i32`), point window and shape page fields.
+#[derive(Clone, Copy)]
+pub(crate) struct Store {
+    pub(crate) b: Ptr,
+    pub(crate) xs: Ptr,
+    pub(crate) ys: Ptr,
+    pub(crate) kinds: Ptr,
+    pub(crate) page: ShapePage,
+}
 
 /// An outline: x and y (`f32`) and kind (`i16`) by point.
 #[derive(Clone, Copy)]
@@ -589,5 +606,331 @@ impl Engine {
             }
             self.next_shape(slot, one, b);
         }
+    }
+
+    /// Steps the merge counter, starting it again past 63.
+    pub(crate) fn tick_merges(&mut self) {
+        let n = self.i(MERGE_TICKS);
+        let n = if n > 63 { 0 } else { n };
+        self.set_i(MERGE_TICKS, n.wrapping_add(1));
+    }
+
+    /// Merges the groups of store `one` with the same groups of store `two`, leaving the
+    /// result in `two`, with `out` as the working store.
+    ///
+    /// `mode` picks which of `*a` and `*b` give each group's settling flag (one listed
+    /// for each of its bits 1, 2, 4 and 8 that is set: `a`, `b`, `a`, `b`; above 16 the
+    /// list is repeated once). `out` is emptied first, flagged like `one` when that is
+    /// flagged and otherwise by whether `two` is. Then group by group:
+    /// - when the two groups' boxes are clear of each other (by a tolerance), both groups
+    ///   are moved into a new group of `out`, kinds raised by `out`'s point count word;
+    /// - otherwise every shape of `one`'s group that reaches `two`'s group box is split
+    ///   where the shapes of `two`'s group cross it, each shape of `two` its own owner,
+    ///   and when it is crossed its outline is walked into new runs (owner one past
+    ///   `two`'s group) and its area cleared; then each shape of `two` that any crossing
+    ///   came from is walked the same way, owned by its own number. The runs are rebuilt
+    ///   into contours of `out`, the depths of both groups settled against them and the
+    ///   uncrossed shapes of both moved in.
+    ///
+    /// Either way the new group's shapes are then settled ([`Self::drop_bad_shapes`])
+    /// with the group's flag and the number of the two stores that are flagged. Last,
+    /// `two` is emptied (flagged like `out`) and every group of `out` copied into it.
+    /// When the point limit is passed the merge stops where it is. Flag list entries the
+    /// mode leaves unset start at zero here (the nester reads whatever its stack held).
+    pub(crate) fn merge_groups(
+        &mut self,
+        one: Store,
+        two: Store,
+        out: Store,
+        a: Ptr,
+        b: Ptr,
+        mode: Ptr,
+    ) {
+        let mark = self.mark();
+        // The flag list: the count of flagged stores, then the flag of each group.
+        let flags = self.alloc(4 * 12);
+        let m = self.i(mode);
+        let mut n = 0usize;
+        let mut push = |e: &mut Self, v: Ptr| {
+            let x = e.i(v);
+            e.set_i(flags + 4 * (n as Ptr + 1), x);
+            n += 1;
+        };
+        if m % 2 == 1 {
+            push(self, a);
+        }
+        if m & 2 != 0 {
+            push(self, b);
+        }
+        if m & 4 != 0 {
+            push(self, a);
+        }
+        if m & 8 != 0 {
+            push(self, b);
+        }
+        if m > 16 {
+            for k in 0..n as Ptr {
+                let x = self.i(flags + 4 * (k + 1));
+                self.set_i(flags + 4 * (k + 1 + n as Ptr), x);
+            }
+        }
+        self.tick_merges();
+        let b1 = self.i(one.b);
+        let b2 = self.i(two.b);
+        let flag_of = |e: &Self, bv: i32| e.i(REGION_HEAD + 0x32c + 4 * bv as Ptr);
+        let f = match flag_of(self, b1) {
+            0 => i32::from(flag_of(self, b2) != 0),
+            v => v,
+        };
+        let flag = self.int(f);
+        self.reset_store(out.b, flag);
+
+        let g = self.alloc(4);
+        let unit = self.int(1);
+        let nothing = self.int(0);
+        let zero = self.real(0.0);
+        let s_slot = self.alloc(4);
+        let f_slot = self.alloc(4);
+        let s_first = self.alloc(4);
+        let f_first = self.alloc(4);
+        let owner = self.alloc(4);
+        let past = self.alloc(4);
+        let first = self.alloc(4);
+        let count = self.alloc(4);
+        let last = self.alloc(4);
+        let at = self.alloc(4);
+        let back = self.alloc(4);
+        let tol = self.f(CONSTS + 0x24);
+        let quad = |e: &Self, p: Ptr| [e.f(p + 8), e.f(p + 12), e.f(p), e.f(p + 4)];
+        // Store `two`'s group box, widened by the tolerance.
+        let widen = |e: &Self, gv: i32| {
+            let bx = group_box(e.i(two.b), gv);
+            [
+                e.f(bx + 8) - tol,
+                e.f(bx + 12) - tol,
+                tol + e.f(bx),
+                tol + e.f(bx + 4),
+            ]
+        };
+        let groups = self.i(group_count(b1));
+        for gv in 1..=groups {
+            self.set_i(g, gv);
+            self.set_i(MERGE_CROSS_COUNT, 0);
+            self.set_i(MERGE_RUNS, 0);
+            self.set_h(MERGE_STARTS, 1);
+            let wb = widen(self, gv);
+            let ob = self.i(out.b);
+            if !boxes_meet(quad(self, group_box(b1, gv)), wb) {
+                let v = self.i(group_count(ob)) + 1;
+                self.set_i(group_count(ob), v);
+                let raise = point_count(ob);
+                self.move_group(
+                    one.xs, one.ys, one.kinds, one.page, one.b, out.page, out.b, g, raise,
+                );
+                self.move_group(
+                    two.xs, two.ys, two.kinds, two.page, two.b, out.page, out.b, g, raise,
+                );
+            } else {
+                self.set_i(s_first, self.i(group_first(b1, gv)));
+                self.set_i(f_first, self.i(group_first(b2, gv)));
+                self.shape_slot(s_first, s_slot, one.b);
+                let s0 = self.i(s_first);
+                let s_last = self.i(group_last(b1, gv));
+                let mut sn = s0;
+                while sn <= s_last {
+                    let wb = widen(self, gv);
+                    let sv = self.i(s_slot) as Ptr;
+                    let box1 = one.page.bx + 16 * (sv - 1);
+                    if boxes_meet(quad(self, box1), wb) {
+                        let before = self.i(MERGE_CROSS_COUNT) + 1;
+                        self.set_i(first, before);
+                        self.shape_slot(f_first, f_slot, two.b);
+                        let f_last = self.i(group_last(b2, gv));
+                        let rec1 = one.page.first + 2 * (sv - 1);
+                        self.set_i(owner, self.i(f_first));
+                        while self.i(owner) <= f_last {
+                            let fv = self.i(f_slot) as Ptr;
+                            self.split_shape(
+                                box1,
+                                rec1,
+                                one.xs,
+                                one.ys,
+                                one.kinds,
+                                one.b,
+                                owner,
+                                two.page.bx + 16 * (fv - 1),
+                                two.page.first + 2 * (fv - 1),
+                                two.xs,
+                                two.ys,
+                                two.kinds,
+                                two.b,
+                                MERGE_CROSS_X,
+                                MERGE_CROSS_Y,
+                                MERGE_CROSS_STEP,
+                                MERGE_CROSS_FROM,
+                                MERGE_CROSS_OWNER,
+                                MERGE_CROSS_COUNT,
+                            );
+                            self.next_shape(f_slot, unit, two.b);
+                            self.set_i(owner, self.i(owner) + 1);
+                        }
+                        if before <= self.i(MERGE_CROSS_COUNT) {
+                            self.set_i(past, self.i(group_last(b2, gv)) + 1);
+                            if !self.walk_shape(&one, sv, first, past, count, last, at, back) {
+                                self.release(mark);
+                                return;
+                            }
+                        }
+                    }
+                    self.next_shape(s_slot, unit, one.b);
+                    sn += 1;
+                }
+                self.shape_slot(f_first, f_slot, two.b);
+                let f0 = self.i(f_first);
+                let f_last = self.i(group_last(b2, gv));
+                self.set_i(owner, f0);
+                while self.i(owner) <= f_last {
+                    let n = self.i(MERGE_CROSS_COUNT);
+                    let place = list_place(self, self.i(owner) as i16, MERGE_CROSS_OWNER, n);
+                    self.set_i(first, place);
+                    if place <= self.i(MERGE_CROSS_COUNT) {
+                        let fv = self.i(f_slot) as Ptr;
+                        if !self.walk_shape(&two, fv, first, owner, count, last, at, back) {
+                            self.release(mark);
+                            return;
+                        }
+                    }
+                    self.next_shape(f_slot, unit, two.b);
+                    self.set_i(owner, self.i(owner) + 1);
+                }
+                self.rebuild_contours(
+                    out.b,
+                    out.xs,
+                    out.ys,
+                    out.kinds,
+                    out.page.a,
+                    out.page.b,
+                    out.page.bx,
+                    out.page.c,
+                    out.page.d,
+                    out.page.kind,
+                    out.page.e,
+                    out.page.f,
+                    out.page.first,
+                );
+                if self.i(POINT_OVERFLOW) != 0 {
+                    self.release(mark);
+                    return;
+                }
+                for side in [&one, &two] {
+                    let depth_side = |s: &Store| DepthSide {
+                        xs: s.xs,
+                        ys: s.ys,
+                        kinds: s.kinds,
+                        area: s.page.a,
+                        bx: s.page.bx,
+                        depth: s.page.kind,
+                        first: s.page.first,
+                        fx: s.page.e,
+                        fy: s.page.f,
+                        b: s.b,
+                    };
+                    self.shape_depths(
+                        &depth_side(side),
+                        &depth_side(&out),
+                        g,
+                        MERGE_CROSS_X,
+                        MERGE_CROSS_STEP,
+                        MERGE_CROSS_FROM,
+                        MERGE_CROSS_OWNER,
+                        MERGE_CROSS_Y,
+                    );
+                    self.move_group(
+                        side.xs, side.ys, side.kinds, side.page, side.b, out.page, out.b, g,
+                        nothing,
+                    );
+                }
+            }
+            let both = i32::from(flag_of(self, b1) != 0) + i32::from(flag_of(self, b2) != 0);
+            self.set_i(flags, both);
+            self.drop_bad_shapes(
+                out.b,
+                g,
+                out.page.a,
+                out.page.kind,
+                MERGE_CROSS_STEP,
+                MERGE_CROSS_FROM,
+                MERGE_CROSS_OWNER,
+                MERGE_CROSS_X,
+                flags + 4 * gv as Ptr,
+                flags,
+            );
+        }
+        let ob = self.i(out.b);
+        self.reset_store(two.b, REGION_HEAD + 0x32c + 4 * ob as Ptr);
+        let groups = self.i(group_count(ob));
+        for gv in 1..=groups {
+            self.set_i(g, gv);
+            self.copy_group(
+                two.page, two.b, out.xs, out.ys, out.kinds, out.page, out.b, g, zero, zero,
+            );
+        }
+        self.release(mark);
+    }
+
+    /// Walks the outline of the shape in slot `sv` of store `side` into runs from the
+    /// crossings `*first` on, owned by `*owner`, and clears its area; false when the
+    /// point limit was passed. `count`, `last`, `at` and `back` are scratch.
+    #[allow(clippy::too_many_arguments)]
+    fn walk_shape(
+        &mut self,
+        side: &Store,
+        sv: Ptr,
+        first: Ptr,
+        owner: Ptr,
+        count: Ptr,
+        last: Ptr,
+        at: Ptr,
+        back: Ptr,
+    ) -> bool {
+        let end = i32::from(self.h(side.page.first + 2 * sv)) - 1;
+        self.set_i(last, end);
+        self.point_slot(last, at, side.b);
+        let start = i32::from(self.h(side.page.first + 2 * (sv - 1)));
+        self.set_i(back, start - end);
+        self.next_point(at, back, side.b);
+        self.set_i(count, end - start + 1);
+        let p = self.i(at) as Ptr - 1;
+        self.trace_outline(
+            Points {
+                x: side.xs + 4 * p,
+                y: side.ys + 4 * p,
+                k: side.kinds + 2 * p,
+            },
+            count,
+            Crossings {
+                x: MERGE_CROSS_X,
+                y: MERGE_CROSS_Y,
+                a: MERGE_CROSS_STEP,
+                b: MERGE_CROSS_FROM,
+                tag: MERGE_CROSS_OWNER,
+            },
+            first,
+            MERGE_CROSS_COUNT,
+            Points {
+                x: MERGE_X,
+                y: MERGE_Y,
+                k: MERGE_KIND,
+            },
+            MERGE_STARTS,
+            MERGE_ENDS,
+            MERGE_RUNS,
+            owner,
+        );
+        if self.i(POINT_OVERFLOW) != 0 {
+            return false;
+        }
+        self.set_i(side.page.a + 4 * (sv - 1), 0);
+        true
     }
 }
