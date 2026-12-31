@@ -68,6 +68,7 @@ pub mod toolbars;
 pub mod uitree;
 pub mod units_dialog;
 pub mod values;
+mod versions;
 pub mod viewport;
 
 pub use error::{AppError, AppResult, ErrorCode, last_error};
