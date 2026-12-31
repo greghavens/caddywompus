@@ -282,6 +282,35 @@ fn c3d_error(what: &str, e: &cw_c3d::Error) -> DesignError {
     DesignError::bad_call(format!("{what}: {e}"))
 }
 
+/// Another product's section, as its owner stored it.
+type ProductData = Option<std::sync::Arc<[u8]>>;
+
+/// The design, the simulation product and the manufacturing product of a version.
+fn contents(
+    container: &Container,
+    commit: &cw_c3d::Commit,
+) -> DesignResult<(Design, ProductData, ProductData)> {
+    let read = |id: &str| {
+        container
+            .read_section(commit, id)
+            .map_err(|e| DesignError::internal(format!("cannot read {id}: {e}")))
+    };
+    let product = |id: &str| -> DesignResult<ProductData> {
+        let held = commit.sections.contains_key(id);
+        Ok(held.then(|| read(id)).transpose()?.map(Into::into))
+    };
+    let design = decode(
+        &read(META_SECTION)?,
+        &read(JOURNAL_SECTION)?,
+        &read(STATE_SECTION)?,
+    )?;
+    Ok((
+        design,
+        product(SIMULATION_SECTION)?,
+        product(MANUFACTURING_SECTION)?,
+    ))
+}
+
 /// A design with its file.
 pub struct Document {
     design: Design,
@@ -415,30 +444,9 @@ impl Document {
     }
 
     fn load(container: Container, commit: &cw_c3d::Commit, path: &Path) -> DesignResult<Self> {
-        let read = |id: &str| {
-            container
-                .read_section(commit, id)
-                .map_err(|e| DesignError::internal(format!("cannot read {id}: {e}")))
-        };
-        let mut design = decode(
-            &read(META_SECTION)?,
-            &read(JOURNAL_SECTION)?,
-            &read(STATE_SECTION)?,
-        )?;
+        let (mut design, simulation, manufacturing) = contents(&container, commit)?;
         design.set_root_name_from(path);
         design.deliver(&[DesignEvent::DocumentOpened]);
-        let simulation = commit
-            .sections
-            .contains_key(SIMULATION_SECTION)
-            .then(|| read(SIMULATION_SECTION))
-            .transpose()?
-            .map(std::sync::Arc::<[u8]>::from);
-        let manufacturing = commit
-            .sections
-            .contains_key(MANUFACTURING_SECTION)
-            .then(|| read(MANUFACTURING_SECTION))
-            .transpose()?
-            .map(std::sync::Arc::<[u8]>::from);
         let saved = Some(design.history().to_vec());
         Ok(Self {
             design,
@@ -449,6 +457,98 @@ impl Document {
             simulation,
             saved_manufacturing: manufacturing.clone(),
             manufacturing,
+        })
+    }
+
+    /// When each saved version of the document's file was written, in milliseconds since
+    /// 1970, oldest first.
+    ///
+    /// # Errors
+    /// Code 3 when the document has no file.
+    pub fn version_times(&self) -> DesignResult<Vec<u64>> {
+        api(|| {
+            let commits = self
+                .file()?
+                .versions()
+                .map_err(|e| c3d_error("cannot list the versions", &e))?;
+            Ok(commits.into_iter().map(|c| c.wall_ms).collect())
+        })
+    }
+
+    fn file(&self) -> DesignResult<&Container> {
+        self.container
+            .as_ref()
+            .ok_or_else(|| DesignError::bad_call("the document has not been saved"))
+    }
+
+    /// Version `ordinal` of the document's file as a new, unsaved document; this
+    /// document is left alone.
+    ///
+    /// # Errors
+    /// Code 3 when the document has no file or the file does not hold the version.
+    pub fn copy_of_version(&self, ordinal: usize) -> DesignResult<Self> {
+        api(|| {
+            let container = self.file()?;
+            let commit = container
+                .commit_at(ordinal)
+                .map_err(|e| c3d_error("no such version", &e))?;
+            let (design, simulation, manufacturing) = contents(container, &commit)?;
+            Ok(Self {
+                simulation,
+                manufacturing,
+                ..Self::new(design)
+            })
+        })
+    }
+
+    /// Makes version `ordinal` current again: its contents become a new version after the
+    /// latest one, and nothing saved is lost. Returns the new version number.
+    ///
+    /// # Errors
+    /// Code 3 when the document has unsaved changes or no file, the file does not hold
+    /// the version, or it cannot be written.
+    pub fn restore_version(&mut self, ordinal: usize) -> DesignResult<usize> {
+        api(|| {
+            if self.is_dirty() {
+                return Err(DesignError::bad_call("the document has unsaved changes"));
+            }
+            let copy = self.copy_of_version(ordinal)?;
+            let fail = |e: cw_c3d::Error| c3d_error("cannot restore the version", &e);
+            let container = self
+                .container
+                .as_mut()
+                .ok_or_else(|| DesignError::bad_call("the document has not been saved"))?;
+            container.restore(ordinal).map_err(fail)?;
+            let version = container.versions().map_err(fail)?.len();
+            self.restore_contents(copy);
+            if let Some(path) = &self.path {
+                self.design.set_root_name_from(path);
+            }
+            self.saved_history = Some(self.design.history().to_vec());
+            self.saved_simulation.clone_from(&self.simulation);
+            self.saved_manufacturing.clone_from(&self.manufacturing);
+            self.design
+                .deliver(&[DesignEvent::DocumentSaved { version }]);
+            Ok(version)
+        })
+    }
+
+    /// Rewrites the document's file with its latest version only, which gives back the
+    /// space of the earlier ones.
+    ///
+    /// # Errors
+    /// Code 3 when the document has no file or the file cannot be rewritten (it is then
+    /// left as it was).
+    pub fn discard_earlier_versions(&mut self) -> DesignResult<()> {
+        api(|| {
+            let fail = |e: cw_c3d::Error| c3d_error("cannot compact the file", &e);
+            let container = self
+                .container
+                .as_mut()
+                .ok_or_else(|| DesignError::bad_call("the document has not been saved"))?;
+            let latest = container.versions().map_err(fail)?.len();
+            container.compact(latest).map_err(fail)?;
+            Ok(())
         })
     }
 
@@ -848,6 +948,42 @@ mod tests {
         assert!(cw_f3d::blob::is_guid(a.as_bytes()), "{a}");
         assert_ne!(a, b);
         assert_eq!(&a[14..15], "4");
+    }
+
+    #[test]
+    fn versions_open_as_copies_restore_and_are_discarded() {
+        let dir = std::env::temp_dir().join(format!("cw_versions_{}", random_guid()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("part.c3d");
+        let mut doc = Document::new(Design::new_parametric());
+        assert!(doc.copy_of_version(1).is_err() && doc.version_times().is_err());
+        doc.save_as(&path, "empty").unwrap();
+        doc.design_mut().add_sketch(Some("first")).unwrap();
+        doc.save("one").unwrap();
+        doc.design_mut().add_sketch(Some("second")).unwrap();
+        // Unsaved work is not thrown away.
+        assert_eq!(doc.restore_version(1).unwrap_err().code().value(), 3);
+        doc.save("two").unwrap();
+        let old = doc.copy_of_version(2).unwrap();
+        assert_eq!(old.design().entries().len(), 1);
+        assert!(old.path().is_none() && old.is_dirty());
+        assert_eq!(doc.design().entries().len(), 2);
+        assert!(doc.copy_of_version(4).is_err());
+        assert_eq!(doc.restore_version(2).unwrap(), 4);
+        assert!(!doc.is_dirty());
+        assert_eq!(doc.design().entries().len(), 1);
+        assert_eq!(doc.versions().unwrap().len(), 4);
+        let times = doc.version_times().unwrap();
+        assert!(times.len() == 4 && times.is_sorted());
+        // Work goes on from the restored version.
+        doc.design_mut().add_sketch(Some("third")).unwrap();
+        assert_eq!(doc.save("three").unwrap(), 5);
+        doc.discard_earlier_versions().unwrap();
+        assert_eq!(doc.versions().unwrap().len(), 1);
+        drop(doc);
+        let again = Document::open(&path).unwrap();
+        assert_eq!(again.design().entries().len(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
