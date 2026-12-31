@@ -411,6 +411,8 @@ pub struct MenuContext {
     /// Whether the picked timeline item takes its profile from a sketch that can be
     /// edited.
     pub profile_sketch: bool,
+    /// What the picked sketch shows, when it is not the one being edited.
+    pub sketch_display: Option<cw_design::export::SketchDisplay>,
     /// Whether a sketch is being edited.
     pub sketching: bool,
     /// The sketch commands that take what is picked in the open sketch.
@@ -444,6 +446,7 @@ impl MenuContext {
             group: false,
             editable: false,
             profile_sketch: false,
+            sketch_display: None,
             sketching: false,
             sketch_commands: Vec::new(),
             units: false,
@@ -471,6 +474,10 @@ impl MenuContext {
                 if shown && let Some(pick) = self.picks.last_mut() {
                     pick.push("Sketches".to_owned());
                 }
+                self.sketch_display = document
+                    .map(crate::documents::OpenDocument::design)
+                    .filter(|d| shown && d.open_sketch() != Some(key))
+                    .and_then(|d| d.sketch_display(key).ok());
             }
             Some(cw_design::EntryKind::Construction(_)) => self.editable = true,
             Some(cw_design::EntryKind::Feature(_)) => {
@@ -531,6 +538,14 @@ impl MenuContext {
                     && !self.sketching
             }
             "ProfileSketchActivate" => self.profile_sketch,
+            "ShowSketchPoints"
+            | "HideSketchPoints"
+            | "ShowProjectedGeometries"
+            | "HideProjectedGeometries"
+            | "ShowConstructionGeometries"
+            | "HideConstructionGeometries" => self
+                .sketch_display
+                .is_some_and(|d| crate::menu_commands::offers_display(id, d)),
             _ if crate::sketch_constraints::IDS.contains(&id) => self.sketch_commands.contains(&id),
             "FusionRollCommand" => self.any("Features"),
             "FusionSuppressCommand" => self.any("Features") && !self.suppressed,
@@ -947,6 +962,9 @@ impl Shell {
         (ctx.anything_isolated, ctx.isolated_picked) = self.isolation_state();
         ctx.sketching = self.sketch.is_some();
         ctx.sketch_commands = self.applicable_sketch_commands();
+        ctx.sketch_display = self
+            .displayed_sketch()
+            .and_then(|k| d.design().sketch_display(k).ok());
         ctx.picks = d
             .selection
             .iter()
