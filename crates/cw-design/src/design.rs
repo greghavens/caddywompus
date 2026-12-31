@@ -1501,7 +1501,7 @@ impl Design {
         })
     }
 
-    fn deletable(&self, index: u64) -> bool {
+    pub(crate) fn deletable(&self, index: u64) -> bool {
         let Some(e) = self.state.entry(index) else {
             return false;
         };
@@ -1515,14 +1515,7 @@ impl Design {
     /// # Errors
     /// Code 3 for a stale or foreign object.
     pub fn delete_object(&mut self, key: EntryKey) -> DesignResult<bool> {
-        api(|| {
-            let i = self.entry_index(key)?;
-            if !self.deletable(i) {
-                return Ok(false);
-            }
-            self.commit("delete", true, vec![Op::DeleteEntries(vec![i])])?;
-            Ok(true)
-        })
+        self.delete_objects(&[key])
     }
 
     /// The edit gate of timeline-based objects (§2.4): the marker is never moved here.
