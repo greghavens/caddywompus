@@ -5,7 +5,7 @@ use super::super::arcs::Consts;
 use super::super::bbox::{Angles, Fan, Step};
 use super::super::math::sincos_d;
 use super::super::mem::Block;
-use super::super::shape::{ShapeSegment, geometry};
+use super::super::shape::{ShapeSegment, geometry, reversed};
 use super::super::store::{AddCtx, PartSums, Store};
 use super::layout::{
     ADDED_AGAIN, CONSTS, FIT_EDGE_MODE, KITS, LAST_PAIR, NEST_OPTIONS, OFFCUT_NUMBERS, PART_NAMES,
@@ -60,7 +60,7 @@ pub(crate) struct Kit {
 }
 
 /// A size of sheet.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Sheet {
     pub(crate) length: f32,
     pub(crate) width: f32,
@@ -70,6 +70,18 @@ pub(crate) struct Sheet {
     pub(crate) trims: [f32; 4],
     /// How its offcut is cut off: 1 straight, 2 in steps, 4 off a roll.
     pub(crate) edge: u8,
+    /// The pieces of a sheet of another shape than a rectangle, arranged as a part's; none
+    /// for a plain one.
+    pub(crate) pieces: Vec<Vec<Vec<ShapeSegment>>>,
+}
+
+/// What a sheet's shapes come to: area, length and centre; the box of its outer contour; and
+/// the shapes stored up to it.
+struct SheetShape {
+    sums: PartSums,
+    high: [f32; 2],
+    low: [f32; 2],
+    shapes: i32,
 }
 
 /// The options of a job.
@@ -281,8 +293,8 @@ impl Engine {
         self.set_options(o);
         self.set_kits(kits, o);
         self.set_sheets(sheets, kits.len());
-        self.load_kits(kits);
-        self.finish_sheets(sheets.len());
+        let shapes = self.load_shapes(kits, sheets);
+        self.finish_sheets(sheets, &shapes);
         self.set_sequences(kits.len());
         self.set_picks();
     }
@@ -557,11 +569,16 @@ impl Engine {
                 let s = k as Ptr;
                 let number = page * PLATES_PER_PAGE + k + 1;
                 let id = self.string(&format!("sheet {number}"));
+                let shape = if sheet.pieces.is_empty() {
+                    self.string("")
+                } else {
+                    self.string(&format!("sheet shape {number}"))
+                };
                 let blank = self.string("");
                 for (at, v) in [
                     (0x1e0, id),
-                    (0x240, blank),
-                    (0x2a0, blank),
+                    (0x240, shape),
+                    (0x2a0, shape),
                     (0x300, blank),
                     (0x360, blank),
                 ] {
@@ -578,7 +595,14 @@ impl Engine {
                 for (j, v) in sheet.trims.into_iter().enumerate() {
                     self.set_f(PLATES + 0x5a0 + 16 * s + 4 * j as Ptr, v);
                 }
-                self.m.set_b(PLATES + 0x798 + s, sheet.edge);
+                self.m.set_b(
+                    PLATES + 0x798 + s,
+                    if sheet.pieces.is_empty() {
+                        sheet.edge
+                    } else {
+                        sheet.edge.max(2)
+                    },
+                );
             }
             self.put_page(UNIT_ITEMS, first + page as i32, PLATES);
         }
@@ -600,8 +624,9 @@ impl Engine {
     }
 
     /// Loads every kit's shapes: arcs and splines made straight, the shapes and their points
-    /// stored, the kit's areas, lengths, centres and boxes by orientation worked out.
-    fn load_kits(&mut self, kits: &[Kit]) {
+    /// stored, the kit's areas, lengths, centres and boxes by orientation worked out. The
+    /// sheets' own shapes, the other way round, follow them.
+    fn load_shapes(&mut self, kits: &[Kit], sheets: &[Sheet]) -> Vec<Option<SheetShape>> {
         let k = Consts {
             pi: self.f(CONSTS + 24),
             two_pi: self.f(CONSTS + 32),
@@ -769,6 +794,44 @@ impl Engine {
             }
             self.put_page(UNIT_ITEMS, page as i32 + 1, KITS);
         }
+        let mut shaped = Vec::new();
+        for sheet in sheets {
+            let mut shape = None;
+            for piece in &sheet.pieces {
+                let turned: Vec<_> = piece.iter().map(|c| reversed(c)).collect();
+                let mut geo = geometry(&turned);
+                let n = geo.n_shapes();
+                let edge = [0, 1, 2, 3].map(|k| geo.sbox(n, k));
+                geo.compact_tables();
+                geo.flatten_arcs(&k, &mut size);
+                let half = k.tol * 0.5;
+                geo.compress_splines(&k, half, k.tol, half, k.tol);
+                let mut fan_block = Block::new(3424);
+                let mut sums = PartSums::default();
+                let mut cx = AddCtx {
+                    k,
+                    ang,
+                    step,
+                    step_boxes: &mut [0.0f32; 60],
+                    steps: STEPS,
+                    boxes: false,
+                    fan: Fan {
+                        blk: &mut fan_block,
+                    },
+                    text_lines: &text,
+                    drop_small: false,
+                    small_area: 0.0,
+                };
+                geo.add_shapes(&mut store, &mut cx, &mut sums, &mut true);
+                shape = Some(SheetShape {
+                    sums,
+                    high: [edge[0], edge[1]],
+                    low: [edge[2], edge[3]],
+                    shapes: store.shapes.i(0x80c),
+                });
+            }
+            shaped.push(shape);
+        }
         self.set_f(NEST_OPTIONS + 0x90, size);
         // The pages still open go to their files; the engine's copies are kept.
         let shape_rec = store.shapes.i(0x804);
@@ -795,36 +858,64 @@ impl Engine {
                 self.m.set_b(to + k as Ptr, *b);
             }
         }
+        shaped
     }
 
-    /// Works out the sheets' areas, outlines and centres; a plain sheet has no shapes.
-    fn finish_sheets(&mut self, sheets: usize) {
+    /// Works out the sheets' areas, outlines and centres, and where each one's shapes start.
+    fn finish_sheets(&mut self, sheets: &[Sheet], shapes: &[Option<SheetShape>]) {
         let first = self.i(PLATES + 0x800);
-        let next = self.i(SHAPE_PAGE + 0x80c) as i16 + 1;
-        for page in 0..pages(sheets, PLATES_PER_PAGE) {
+        let own: i32 = self.i(SHAPE_PAGE + 0x80c);
+        let mut stored = shapes
+            .iter()
+            .flatten()
+            .next()
+            .map_or(own, |_| self.kit_shapes());
+        for (page, list) in shapes.chunks(PLATES_PER_PAGE).enumerate() {
+            let page = page as i32;
             self.get_page(UNIT_ITEMS, first + page, PLATES);
-            let n = (sheets - page as usize * PLATES_PER_PAGE).min(PLATES_PER_PAGE);
             self.set_i(PLATES + 0x808, 1);
-            self.set_h(PLATES + 0x7b0, next);
-            for s in 0..n as Ptr {
+            self.set_h(PLATES + 0x7b0, stored as i16 + 1);
+            for (s, shape) in list.iter().enumerate() {
+                let s = s as Ptr;
                 let l = self.f(PLATES + 0xc0 + 4 * s);
                 let w = self.f(PLATES + 0x120 + 4 * s);
-                for (at, v) in [
+                let mut fields = vec![
                     (0, l * w),
                     (0x60, l + w + l + w),
                     (0x420, l * 0.5),
                     (0x480, w * 0.5),
-                ] {
+                ];
+                if let Some(v) = shape {
+                    stored = v.shapes;
+                    fields = vec![
+                        (0, v.sums.area),
+                        (0x60, v.sums.perim),
+                        (0x420, v.sums.cx),
+                        (0x480, v.sums.cy),
+                        (0xc0, v.high[0] - v.low[0]),
+                        (0x120, v.high[1] - v.low[1]),
+                        (0x4e0, v.low[0]),
+                        (0x540, v.low[1]),
+                    ];
+                }
+                for (at, v) in fields {
                     self.set_f(PLATES + at + 4 * s, v);
                 }
-                self.set_h(PLATES + 0x7b2 + 2 * s, next);
+                self.set_h(PLATES + 0x7b2 + 2 * s, stored as i16 + 1);
             }
             self.set_i(PLATES + 0x804, first + page);
             // The last page stays open, to be written when another is wanted.
-            if page + 1 < pages(sheets, PLATES_PER_PAGE) {
+            if page + 1 < pages(sheets.len(), PLATES_PER_PAGE) {
                 self.put_page(UNIT_ITEMS, first + page, PLATES);
             }
         }
+    }
+
+    /// The shapes of all kits.
+    fn kit_shapes(&self) -> i32 {
+        let parts = self.i(PART_PAGE + 0x80c);
+        let last = (parts - 1) % PARTS_PER_PAGE as i32;
+        i32::from(self.h(PART_PAGE + 0x750 + 2 * last as Ptr)) - 1
     }
 
     /// The box of a kit (its boxes at `boxes`) over the turns from `*from` on: the end of
