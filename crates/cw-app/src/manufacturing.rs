@@ -14,9 +14,13 @@ use cw_cam::{
 };
 use eframe::egui;
 mod additive;
+pub(crate) mod browser;
 mod nesting;
 mod output;
 mod preview;
+
+/// The Manufacture workspace.
+pub(crate) const WORKSPACE: &str = "CAMEnvironment";
 
 const PROGRAM: &str = "IronNcProgram";
 const POST: &str = "IronPostProcess";
@@ -29,6 +33,24 @@ const GENERATE: &str = "IronGenerateToolpath";
 const TIME: &str = "IronMachiningTime";
 const FOLDER: &str = "IronFolder";
 const PREFIX: &str = "IronStrategy_";
+
+/// The Manufacture workspace's browser tree of a document.
+pub(crate) fn browser_tree(
+    doc: &mut OpenDocument,
+    name: &str,
+    units: &str,
+    named_views: &[String],
+) -> Result<crate::browser::Node, String> {
+    let OpenDocument {
+        doc: file,
+        manufacturing,
+        ..
+    } = doc;
+    let (cam, _) = manufacturing
+        .resolve(file)
+        .map_err(|e| e.message().to_owned())?;
+    Ok(browser::build(file.design(), cam, name, units, named_views))
+}
 
 fn strategy(id: &str) -> Option<Strategy> {
     let key = id.strip_prefix(PREFIX)?;
@@ -55,7 +77,7 @@ pub(crate) fn available(id: &str) -> bool {
         SETUP | GENERATE | TIME | FOLDER | SIMULATE | PROGRAM | POST | SHEET
     ) || strategy(id).is_some()
         || additive::Action::start(id).is_some()
-        || matches!(id, nesting::CREATE | nesting::GENERATE)
+        || matches!(id, nesting::CREATE | nesting::GENERATE | nesting::EXPORT)
 }
 fn field(p: &mut CamParameters, name: &str, text: &str) -> Result<(), String> {
     if text.trim().is_empty() {
@@ -485,7 +507,7 @@ fn folder_choices(
 impl Dialog {
     fn show(&mut self, ui: &mut egui::Ui, cam: &CamDocument) {
         if let Request::Nest(action) = &mut self.request {
-            action.show(ui, cam);
+            action.show(ui);
             return;
         }
         if !matches!(self.request, Request::Setup { .. }) {
@@ -637,6 +659,34 @@ impl Shell {
             }
             return true;
         }
+        if id == nesting::GENERATE {
+            self.status = match nesting::generate_selected(doc) {
+                Ok(done) => format!("{} · {done}", crate::shell::display_label(id)),
+                Err(reason) => reason,
+            };
+            return true;
+        }
+        if id == nesting::EXPORT {
+            let dialog = |folder: Option<&std::path::Path>| {
+                let dialog = rfd::FileDialog::new()
+                    .set_title("Export")
+                    .add_filter("AutoCAD DXF Files", &["dxf"]);
+                match folder {
+                    Some(f) => dialog.set_directory(f),
+                    None => dialog,
+                }
+            };
+            let done = nesting::export_selected(
+                doc,
+                |folder, name| dialog(folder).set_file_name(name).save_file(),
+                |folder| dialog(folder).pick_folder(),
+            );
+            self.status = match done {
+                Ok(files) => format!("Exported {files}"),
+                Err(reason) => reason,
+            };
+            return true;
+        }
         match Dialog::start(doc, id) {
             Ok(input) => self.machining_input = Some(input),
             Err(reason) => self.status = reason,
@@ -776,7 +826,7 @@ mod tests {
         let mut docs = part();
         let doc = docs.active_mut().unwrap();
         assert!(available(nesting::CREATE) && available(nesting::GENERATE));
-        assert!(Dialog::start(doc, nesting::GENERATE).is_err());
+        assert!(nesting::generate_selected(doc).is_err());
         let study_dialog = |doc: &mut OpenDocument, jobs: f64, calculate: bool| {
             let mut create = Dialog::start(doc, nesting::CREATE).unwrap();
             let Request::Nest(nesting::Action::Create(dialog)) = &mut create.request else {
@@ -822,7 +872,7 @@ mod tests {
         );
         assert_eq!((sheet.length, sheet.width), (1000., 500.));
         assert_eq!(study.packagings[0].name, "Packaging.2");
-        let status = apply(doc, nesting::GENERATE);
+        let status = nesting::generate(doc, &[nesting::Target::Study(0)]).unwrap();
         assert!(status.ends_with("Nesting Study.1 · sheets: 1"), "{status}");
         assert!(doc.is_modified());
         // a nest is generated on its own: the study's other nests are left as they are
@@ -831,22 +881,18 @@ mod tests {
         other.label = "Nest.other".into();
         other.sheets.clear();
         cam.nesting.studies[0].nests.push(other);
-        let mut generate = Dialog::start(doc, nesting::GENERATE).unwrap();
-        generate.request = Request::Nest(nesting::Action::Generate {
-            targets: vec![nesting::Target::Nest(0, 0)],
-        });
-        let status = generate.run(doc).unwrap();
+        let status = nesting::generate(doc, &[nesting::Target::Nest(0, 0)]).unwrap();
         assert!(status.ends_with("Nest.1 · sheets: 1"), "{status}");
         let cam = doc.manufacturing().unwrap().0;
         assert!(cam.nesting.studies[0].nests[1].sheets.is_empty());
         cam.nesting.studies[0].nests.pop();
-        generate.request = Request::Nest(nesting::Action::Generate { targets: vec![] });
-        assert!(generate.run(doc).is_err());
+        assert!(nesting::generate(doc, &[nesting::Target::Nest(0, 5)]).is_err());
         // a nest of a study that is generated whole is not generated again
-        generate.request = Request::Nest(nesting::Action::Generate {
-            targets: vec![nesting::Target::Study(0), nesting::Target::Nest(0, 0)],
-        });
-        let status = generate.run(doc).unwrap();
+        let status = nesting::generate(
+            doc,
+            &[nesting::Target::Study(0), nesting::Target::Nest(0, 0)],
+        )
+        .unwrap();
         assert!(
             status.ends_with("Nesting Study.1 · sheets: 1") && !status.contains("Nest.1"),
             "{status}"
@@ -904,12 +950,7 @@ mod tests {
         doc.design_mut()
             .set_parameter_expression(t, "8 mm")
             .unwrap();
-        let mut generate = Dialog::start(doc, nesting::GENERATE).unwrap();
-        let Request::Nest(nesting::Action::Generate { targets }) = &mut generate.request else {
-            panic!("not the generate dialog");
-        };
-        *targets = vec![nesting::Target::Nest(0, six)];
-        generate.run(doc).unwrap();
+        nesting::generate(doc, &[nesting::Target::Nest(0, six)]).unwrap();
         let after = nests(doc);
         let calculated: Vec<_> = after
             .iter()
