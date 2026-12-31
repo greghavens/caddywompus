@@ -14,6 +14,7 @@ pub mod number;
 mod pages;
 pub mod pdf;
 pub mod route;
+pub mod spline;
 pub mod vfont;
 pub use pages::Page;
 mod layout;
@@ -22,7 +23,7 @@ pub mod xml;
 
 use std::path::Path;
 
-use xml::{Element, XmlDocument, XmlError};
+use xml::{Element, Node, XmlDocument, XmlError};
 
 /// What an EAGLE file holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,7 +120,8 @@ const LENGTHS: [(&str, &str, i32, Option<&str>); 21] = [
 /// Applies the reader's value rules to every element: a coordinate that is not a number,
 /// or lies beyond ±2000 mm, is not taken and the object keeps its zero; a checked length
 /// that is not a number, is below zero or above its limit is not taken and the object
-/// keeps its own value.
+/// keeps its own value. Splines follow their own rules ([`spline::read`]); one the
+/// reader does not take is removed.
 fn read_coordinates(e: &mut Element) {
     for k in COORDINATES {
         if let Some(v) = e.attr(k)
@@ -143,7 +145,11 @@ fn read_coordinates(e: &mut Element) {
             }
         }
     }
-    for c in e.elements_mut() {
+    e.children.retain_mut(|n| match n {
+        Node::Element(s) if s.name == "spline" => spline::read(s),
+        _ => true,
+    });
+    for c in e.elements_mut().filter(|c| c.name != "spline") {
         read_coordinates(c);
     }
 }
@@ -235,6 +241,34 @@ impl EagleFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn splines_follow_their_own_reading_rules() {
+        let f = EagleFile::parse(
+            r#"<eagle version="9.7.0"><drawing><board><plain>
+<spline width="250" layer="21"><vertex x="3000" y="1"/><vertex x="q" y="2"/><vertex x="2" y="z"/></spline>
+<spline width="1"><vertex y="1"/></spline>
+<spline width="1"></spline>
+<wire x1="3000" y1="1" x2="2" y2="1" width="1" layer="21"/>
+</plain></board></drawing></eagle>"#,
+        )
+        .unwrap();
+        let plain = f.board().unwrap().child("plain").unwrap();
+        let names: Vec<_> = plain.elements().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["spline", "wire"]);
+        let s = plain.child("spline").unwrap();
+        assert_eq!(
+            (s.attr("width"), s.attr("layer")),
+            (Some("0.1524"), Some("20"))
+        );
+        let v: Vec<_> = s
+            .elements()
+            .map(|v| (v.attr("x").unwrap(), v.attr("y").unwrap()))
+            .collect();
+        // Vertices are plain numbers: beyond the coordinate range they are kept.
+        assert_eq!(v, [("3000", "1"), ("2", "2147483647")]);
+        assert_eq!(plain.child("wire").unwrap().attr("x1"), Some("0"));
+    }
 
     #[test]
     fn a_length_out_of_range_is_not_taken() {
