@@ -19,10 +19,10 @@ const RUNS_AT_START: i32 = 10;
 const NO_MATCH_AREA: f32 = 1.0e12;
 
 /// The four words a contour start reads as the incoming and outgoing directions it
-/// bisects (in-x, in-y, out-x, out-y) when no run ends at its point: the reference never
+/// bisects (in-x, in-y, out-x, out-y) when no run ends at its point: the nester never
 /// sets them then, so they hold what the last contour start, or the contour steps taken
 /// since at the same depth, left in that stack storage. Two other writers reach that
-/// storage in the reference and are not followed here: an arc's sweep measured while a
+/// storage in the nester and are not followed here: an arc's sweep measured while a
 /// rebuilt shape is sized (shapes reach the merge flattened, so none is measured) and
 /// a store page read or written while points are added.
 #[derive(Clone, Copy, Default, Debug)]
