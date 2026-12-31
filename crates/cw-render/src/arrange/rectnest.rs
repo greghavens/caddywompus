@@ -184,9 +184,13 @@ struct Nester {
 }
 
 /// A quantity as the nester counts it, in 16 bits: of more than 32767 only the low bits
-/// remain, and a negative rest is none.
+/// remain. One below 1, before or after, is none.
 const fn counted(quantity: i32) -> i32 {
-    quantity as i16 as i32
+    if quantity < 1 {
+        0
+    } else {
+        quantity as i16 as i32
+    }
 }
 
 /// Nests the parts on the sheets: lays out sheet after sheet until the parts or the sheets run
@@ -2047,6 +2051,7 @@ mod tests {
         assert_eq!(sheets(2, 65_537), 1);
         assert_eq!(sheets(2, 40_000), 0);
         assert_eq!(sheets(65_538, 100), 2);
+        assert_eq!(sheets(-65_535, 100), 0);
     }
 
     #[test]
