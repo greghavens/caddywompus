@@ -38,8 +38,14 @@ pub const SAVE_MESH: &str = "FusionSaveAsSTLCommand";
 /// Save as DXF, on a sketch.
 pub const SAVE_DXF: &str = "SketchExportToDXFCommand";
 
-/// The commands of this module.
-pub const IDS: [&str; 3] = [INSERT, SAVE_MESH, SAVE_DXF];
+/// The commands of this module and the version list.
+pub const IDS: [&str; 5] = [
+    INSERT,
+    SAVE_MESH,
+    SAVE_DXF,
+    crate::versions::IDS[0],
+    crate::versions::IDS[1],
+];
 
 /// The files that open as a new design through a translator.
 pub const OPEN_EXTENSIONS: [&str; 6] = ["stp", "step", "igs", "iges", "sat", "smt"];
@@ -678,6 +684,7 @@ pub(crate) struct Exchange {
     export: Option<ExportForm>,
     mesh: Option<MeshForm>,
     dxf: Option<DxfForm>,
+    pub(crate) versions: Option<crate::versions::VersionList>,
     folder: Option<PathBuf>,
     export_type: Option<ExportType>,
     mesh_type: MeshType,
@@ -752,7 +759,7 @@ impl Shell {
             INSERT => self.insert_local(argument),
             SAVE_MESH => self.save_mesh_command(argument),
             SAVE_DXF => self.save_dxf_command(argument),
-            _ => return false,
+            _ => return self.run_versions(id),
         }
         true
     }
@@ -978,6 +985,7 @@ impl Shell {
 
     /// Draws whichever of the dialogs is open.
     pub(crate) fn exchange_windows(&mut self, ctx: &egui::Context, canvas: egui::Rect) {
+        self.versions_window(ctx, canvas);
         let active = self.app.documents.active_id();
         if let Some(form) = self
             .exchange
