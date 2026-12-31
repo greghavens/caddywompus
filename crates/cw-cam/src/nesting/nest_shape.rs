@@ -18,12 +18,14 @@
 
 use super::model::{NestSegment, NestSource, SourceKind};
 use super::nesting_face::largest_area_planar_face;
+use cw_brep::conventions::KERNEL_POINT_TOL;
 use cw_brep::facet::face::{FaceMesh, FaceSettings, facet_body};
 use cw_brep::{BRepBody, Shadow};
 use cw_clipper::clipper::{ClipType, Clipper, IntPoint, Path, Paths, PolyFillType, PolyType, area};
+use cw_geom::intersect::even_samples;
 use cw_geom::{Curve3D, Surface};
 use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
-use cw_math::{Matrix4, Point2, Point3, Vector3};
+use cw_math::{Interval, Matrix4, Point2, Point3, Vector3};
 use cw_topology::FaceId;
 use std::f64::consts::TAU;
 
@@ -31,11 +33,13 @@ use std::f64::consts::TAU;
 const SCALE: f64 = 1e7;
 /// Samples along a curved edge.
 const CURVE_SAMPLES: usize = 256;
-/// How far (cm) either side of a piece the body's shadow is asked for: beyond the rounding of
-/// an edge's curve, and nearer than any two outlines that count as apart.
-const BESIDE: f64 = 5e-6;
-/// Projected curves closer than this (cm) are the same curve.
-const SAME: f64 = 1e-7;
+/// Projected curves closer than this (cm) are the same curve: the distance within which the
+/// kernel takes two points for one. The body's shadow is asked for this far to either side
+/// of a piece, so a piece is off the outline as soon as it is another curve than the outline.
+const SAME: f64 = KERNEL_POINT_TOL;
+/// How far (cm) a crossing found where two curves all but touch may lie along them from the
+/// end of a curve that is the same point.
+const ALONG: f64 = 5e-5;
 /// The facets a folded face's shadow is made of: within this chord tolerance (cm).
 const FOLD_FACETS: FaceSettings = FaceSettings {
     surface_tol: 1e-3,
@@ -236,9 +240,11 @@ impl Piece {
                     ..
                 },
             ) => {
+                // A whole circle is the same from whichever point it starts.
                 near(*c1, *c2)
                     && (r1 - r2).abs() <= SAME
-                    && ((near(*s1, *s2) && near(*e1, *e2) && w1 == w2)
+                    && ((s1 == e1 && s2 == e2)
+                        || (near(*s1, *s2) && near(*e1, *e2) && w1 == w2)
                         || (near(*s1, *e2) && near(*e1, *s2) && w1 != w2))
             }
             _ => false,
@@ -793,24 +799,40 @@ fn mesh_shadow(frame: &ShapeFrame, mesh: &FaceMesh) -> Paths {
         .collect()
 }
 
-/// The points where two pieces cross: exact on a circle, otherwise on the chords between
-/// their samples.
+/// A box in the plane: least x and y, greatest x and y.
+type Box2 = (f64, f64, f64, f64);
+
+fn box_of(s: &[(f64, f64)]) -> Box2 {
+    s.iter().fold(
+        (
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ),
+        |(x0, y0, x1, y1), &(x, y)| (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),
+    )
+}
+
+fn apart(a: Box2, b: Box2, pad: f64) -> bool {
+    a.0 > b.2 + pad || b.0 > a.2 + pad || a.1 > b.3 + pad || b.1 > a.3 + pad
+}
+
+/// The points where two pieces made of lines and arcs cross.
 fn crossings(a: &Piece, b: &Piece) -> Vec<(f64, f64)> {
     let (sa, sb) = (a.samples(), b.samples());
-    let bounds = |s: &[(f64, f64)]| {
-        s.iter().fold(
-            (
-                f64::INFINITY,
-                f64::INFINITY,
-                f64::NEG_INFINITY,
-                f64::NEG_INFINITY,
-            ),
-            |(x0, y0, x1, y1), &(x, y)| (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),
-        )
+    // Samples of an arc stop short of its farthest points: its circle's box does not.
+    let bounds = |piece: &Piece| match piece {
+        Piece::Arc { center, radius, .. } => (
+            center.0 - radius,
+            center.1 - radius,
+            center.0 + radius,
+            center.1 + radius,
+        ),
+        Piece::Polyline(s) | Piece::Spline(s) => box_of(s),
     };
-    let (ba, bb) = (bounds(sa), bounds(sb));
-    let pad = SAME + 1e-9;
-    if ba.0 > bb.2 + pad || bb.0 > ba.2 + pad || ba.1 > bb.3 + pad || bb.1 > ba.3 + pad {
+    let (ba, bb) = (bounds(a), bounds(b));
+    if apart(ba, bb, SAME) {
         return Vec::new();
     }
     let mut out = Vec::new();
@@ -928,9 +950,14 @@ struct Track<'a> {
     hi: f64,
     /// The surface whose silhouette the curve follows, when it is one.
     fold: Option<&'a Surface>,
-    /// The projection at even steps of the parameter.
-    places: Vec<(f64, f64)>,
+    /// The projection at close steps of the parameter, each with its parameter.
+    places: Vec<(f64, (f64, f64))>,
+    /// The box of each run of [`RUN`] steps, the curve's bulge past them included.
+    runs: Vec<Box2>,
 }
+
+/// Steps of a track boxed together.
+const RUN: usize = 32;
 
 impl<'a> Track<'a> {
     fn new(
@@ -940,17 +967,165 @@ impl<'a> Track<'a> {
         hi: f64,
         fold: Option<&'a Surface>,
     ) -> Option<Self> {
-        let places = edge_points(curve, lo, hi, 4 * CURVE_SAMPLES)?
-            .into_iter()
-            .map(|p| frame.project(p))
+        // A line needs its ends, a spline steps between every two knots.
+        let stops = match curve {
+            Curve3D::Line(_) | Curve3D::InfiniteLine(_) => vec![lo, hi],
+            curve => even_samples(curve, Interval::new(lo, hi)),
+        };
+        let each = if stops.len() == 2 {
+            1
+        } else {
+            (4 * CURVE_SAMPLES).div_ceil(stops.len() - 1)
+        };
+        let mut params: Vec<f64> = stops
+            .windows(2)
+            .flat_map(|w| {
+                let (a, b) = (w[0], w[1]);
+                (0..each).map(move |k| a + (b - a) * k as f64 / each as f64)
+            })
             .collect();
-        Some(Self {
+        params.push(hi);
+        let places = params
+            .into_iter()
+            .map(|t| {
+                let p = curve.evaluate(t, 0).ok()?.point;
+                Some((t, frame.project(p)))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let mut track = Self {
             curve: curve.clone(),
             lo,
             hi,
             fold,
             places,
-        })
+            runs: Vec::new(),
+        };
+        let steps = track.places.len() - 1;
+        track.runs = (0..steps.div_ceil(RUN))
+            .map(|r| {
+                let of = |k: usize| track.step_box(k);
+                (r * RUN..((r + 1) * RUN).min(steps))
+                    .map(of)
+                    .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+                    .unwrap_or((0.0, 0.0, 0.0, 0.0))
+            })
+            .collect();
+        Some(track)
+    }
+
+    /// The box of the curve over step `k`: the chord's, wider by more than a curve that
+    /// turns as it does between the steps beside it can bulge.
+    fn step_box(&self, k: usize) -> Box2 {
+        let p = |i: usize| self.places[i].1;
+        let last = self.places.len() - 1;
+        let bend = |i: usize| {
+            if i == 0 || i >= last {
+                return 0.0;
+            }
+            let (a, b, c) = (p(i - 1), p(i), p(i + 1));
+            (a.0 - 2.0 * b.0 + c.0).hypot(a.1 - 2.0 * b.1 + c.1)
+        };
+        let bulge = 0.5 * (bend(k) + bend(k + 1)) + 1e-9;
+        let b = box_of(&[p(k), p(k + 1)]);
+        (b.0 - bulge, b.1 - bulge, b.2 + bulge, b.3 + bulge)
+    }
+
+    /// The projection at a parameter and its rate.
+    fn at(&self, frame: &ShapeFrame, t: f64) -> Option<((f64, f64), (f64, f64))> {
+        let d = self.curve.evaluate(t, 1).ok()?;
+        Some((
+            frame.project(d.point),
+            (d.d1.dot(frame.x), d.d1.dot(frame.y)),
+        ))
+    }
+
+    /// How far (cm) the curve may lie from the one it stands for: a spline surface's
+    /// silhouette is followed by straight steps.
+    fn slack(&self) -> f64 {
+        if matches!(self.fold, Some(Surface::Nurbs(_))) {
+            1.5 * ELLIPSE_TOLERANCE
+        } else {
+            10.0 * SAME
+        }
+    }
+
+    /// Whether the curve passes through a point.
+    fn passes(&self, frame: &ShapeFrame, q: (f64, f64)) -> bool {
+        self.nearest(frame, q)
+            .is_some_and(|(p, _)| (p.0 - q.0).hypot(p.1 - q.1) <= self.slack())
+    }
+
+    /// The points where the projections of two curves cross, on the curves themselves: two
+    /// crossings within one step of both are told apart from either end of the step. Where
+    /// the curves run along one another there are none.
+    fn crossings(&self, other: &Track<'_>, frame: &ShapeFrame) -> Vec<(f64, f64)> {
+        let mut out: Vec<(f64, f64)> = Vec::new();
+        let steps =
+            |track: &Track<'_>, r: usize| r * RUN..((r + 1) * RUN).min(track.places.len() - 1);
+        for (i, a) in self.runs.iter().enumerate() {
+            for (j, b) in other.runs.iter().enumerate() {
+                if apart(*a, *b, SAME) {
+                    continue;
+                }
+                for k in steps(self, i) {
+                    let a = self.step_box(k);
+                    if apart(a, *b, SAME) {
+                        continue;
+                    }
+                    for l in steps(other, j) {
+                        if apart(a, other.step_box(l), SAME) {
+                            continue;
+                        }
+                        for (f, g) in [(0.0, 0.0), (0.0, 1.0), (1.0, 0.0), (1.0, 1.0), (0.5, 0.5)] {
+                            if let Some(q) = self.meet(other, frame, (k, f), (l, g))
+                                && !out.iter().any(|o| (o.0 - q.0).hypot(o.1 - q.1) <= 1e-9)
+                            {
+                                out.push(q);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The crossing Newton's method finds from a fraction of the way along a step of each.
+    fn meet(
+        &self,
+        other: &Track<'_>,
+        frame: &ShapeFrame,
+        (k, f): (usize, f64),
+        (l, g): (usize, f64),
+    ) -> Option<(f64, f64)> {
+        let span = |track: &Track<'_>, k: usize| (track.places[k].0, track.places[k + 1].0);
+        let ((a0, a1), (b0, b1)) = (span(self, k), span(other, l));
+        let (mut s, mut t) = (a0 + (a1 - a0) * f, b0 + (b1 - b0) * g);
+        for _ in 0..40 {
+            let ((p, u), (q, v)) = (self.at(frame, s)?, other.at(frame, t)?);
+            let (dx, dy) = (q.0 - p.0, q.1 - p.1);
+            let det = v.0 * u.1 - u.0 * v.1;
+            if det.abs() <= 1e-7 * u.0.hypot(u.1) * v.0.hypot(v.1) {
+                return None;
+            }
+            let (ds, dt) = ((v.0 * dy - v.1 * dx) / det, (u.0 * dy - u.1 * dx) / det);
+            // Not beyond the steps beside these.
+            let hold = |x: f64, a: f64, b: f64, lo: f64, hi: f64| {
+                x.clamp((2.0 * a - b).max(lo), (2.0 * b - a).min(hi))
+            };
+            let (ns, nt) = (
+                hold(s + ds, a0, a1, self.lo, self.hi),
+                hold(t + dt, b0, b1, other.lo, other.hi),
+            );
+            let still = (ns - s).abs() <= 1e-14 * (1.0 + s.abs())
+                && (nt - t).abs() <= 1e-14 * (1.0 + t.abs());
+            (s, t) = (ns, nt);
+            if still {
+                break;
+            }
+        }
+        let (p, q) = (self.at(frame, s)?.0, other.at(frame, t)?.0);
+        ((p.0 - q.0).hypot(p.1 - q.1) <= 1e-8).then_some(p)
     }
 
     /// The exact point of the projection nearest `q`, and the direction across it there.
@@ -962,12 +1137,17 @@ impl<'a> Track<'a> {
                 .map(|d| frame.project(d.point))
         };
         let off = |t: f64| at(t).map_or(f64::INFINITY, |p| (p.0 - q.0).hypot(p.1 - q.1));
-        let step = (self.hi - self.lo) / (self.places.len() - 1) as f64;
-        let away = |p: &(f64, f64)| (p.0 - q.0).hypot(p.1 - q.1);
-        let k = (0..self.places.len())
-            .min_by(|&a, &b| away(&self.places[a]).total_cmp(&away(&self.places[b])))?;
-        let mid = self.lo + step * k as f64;
-        let (mut a, mut b) = ((mid - step).max(self.lo), (mid + step).min(self.hi));
+        let away = |k: usize| {
+            let p = self.places[k].1;
+            (p.0 - q.0).hypot(p.1 - q.1)
+        };
+        let last = self.places.len() - 1;
+        let k = (0..=last).min_by(|&a, &b| away(a).total_cmp(&away(b)))?;
+        let (mut a, mut b) = (
+            self.places[k.saturating_sub(1)].0,
+            self.places[(k + 1).min(last)].0,
+        );
+        let step = b - a;
         for _ in 0..60 {
             let (c, d) = (a + (b - a) * 0.382, a + (b - a) * 0.618);
             if off(c) < off(d) {
@@ -987,6 +1167,28 @@ impl<'a> Track<'a> {
         }
         Some((frame.project(point), (-(r.1 - p.1) / l, (r.0 - p.0) / l)))
     }
+}
+
+/// Whether two sampled curves are one, sampled from different points or the other way round.
+fn same_course(frame: &ShapeFrame, a: &(Piece, Track<'_>), b: &(Piece, Track<'_>)) -> bool {
+    let (Piece::Spline(p), Piece::Spline(q)) = (&a.0, &b.0) else {
+        return false;
+    };
+    let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1) <= SAME;
+    let ends = |s: &[(f64, f64)]| (s[0], s[s.len() - 1]);
+    let ((p0, p1), (q0, q1)) = (ends(p), ends(q));
+    if !((near(p0, p1) && near(q0, q1))
+        || (near(p0, q0) && near(p1, q1))
+        || (near(p0, q1) && near(p1, q0)))
+    {
+        return false;
+    }
+    let on = |s: &[(f64, f64)], track: &Track<'_>| {
+        s.iter()
+            .step_by((s.len() / 16).max(1))
+            .all(|&c| track.nearest(frame, c).is_some_and(|(p, _)| near(p, c)))
+    };
+    on(p, &b.1) && on(q, &a.1)
 }
 
 /// The point of a surface near `p` where its normal is at right angles to the view: a
@@ -1143,7 +1345,7 @@ fn on_outline(
                 let p = frame.lift((q.0 + across.0 * s, q.1 + across.1 * s));
                 shadow.and_then(|shadow| shadow.covers(p).ok())
             };
-            match (side(BESIDE), side(-BESIDE)) {
+            match (side(SAME), side(-SAME)) {
                 (Some(a), Some(b)) => a != b,
                 // The exact faces do not tell: the sampled region does.
                 _ => boundary_distance(region, q) <= NEAR_BOUNDARY,
@@ -1233,13 +1435,16 @@ pub fn nest_shape(body: &BRepBody, frame: &ShapeFrame) -> NestShape {
     // straight wall project onto one another.
     let mut own: Vec<(Piece, Track<'_>)> = Vec::new();
     for c in candidates {
-        if !own.iter().any(|o| o.0.same_as(&c.0)) {
+        if !own
+            .iter()
+            .any(|o| o.0.same_as(&c.0) || same_course(frame, o, &c))
+        {
             own.push(c);
         }
     }
     let candidates = own;
     let shadow = body.shadow(frame.normal).ok();
-    let mut kept: Vec<Piece> = Vec::new();
+    let mut kept: Vec<(Piece, usize)> = Vec::new();
     for (i, (piece, track)) in candidates.iter().enumerate() {
         if folded.is_empty()
             && piece
@@ -1257,19 +1462,33 @@ pub fn nest_shape(body: &BRepBody, frame: &ShapeFrame) -> NestShape {
                 .iter()
                 .enumerate()
                 .filter(|&(j, _)| j != i)
-                .map(|(_, (other, _))| other)
+                .map(|(_, other)| other)
         };
+        let sampled = |p: &Piece| matches!(p, Piece::Spline(_));
         let mut cuts: Vec<(f64, f64)> = others()
-            .flat_map(Piece::ends)
-            .filter(|&e| piece.holds(e))
+            .flat_map(|(other, _)| other.ends())
+            .filter(|&e| piece.holds(e) && (!sampled(piece) || track.passes(frame, e)))
             .collect();
         let exact = cuts.len();
-        // A crossing beside an end is that end, found on the samples.
+        // A crossing beside an end is that end.
+        let along = if sampled(piece) {
+            ALONG.max(track.slack())
+        } else {
+            2.0 * SAME
+        };
         for c in others()
-            .flat_map(|other| crossings(piece, other))
+            .flat_map(|(other, way)| {
+                if sampled(piece) || sampled(other) {
+                    let mut own = track.crossings(way, frame);
+                    own.retain(|&c| piece.holds(c));
+                    own
+                } else {
+                    crossings(piece, other)
+                }
+            })
             .chain(self_crossings(piece))
         {
-            let beside = |e: &(f64, f64)| (e.0 - c.0).hypot(e.1 - c.1) <= 2.0 * piece.reach();
+            let beside = |e: &(f64, f64)| (e.0 - c.0).hypot(e.1 - c.1) <= along;
             if !cuts[..exact].iter().any(beside) {
                 cuts.push(c);
             }
@@ -1283,7 +1502,7 @@ pub fn nest_shape(body: &BRepBody, frame: &ShapeFrame) -> NestShape {
             .iter()
             .map(|part| {
                 // Too short to have two sides told apart: it goes with its neighbour.
-                (part.length() > 2.0 * BESIDE)
+                (part.length() > 2.0 * SAME)
                     .then(|| on_outline(frame, shadow.as_ref(), &region, part, track))
             })
             .collect();
@@ -1294,8 +1513,8 @@ pub fn nest_shape(body: &BRepBody, frame: &ShapeFrame) -> NestShape {
             on[k - 1] = on[k - 1].or(on[k]);
         }
         let mut add = |piece: Piece| {
-            if !kept.iter().any(|k| k.same_as(&piece)) {
-                kept.push(piece);
+            if !kept.iter().any(|(k, _)| k.same_as(&piece)) {
+                kept.push((piece, i));
             }
         };
         if on.iter().all(|o| *o == Some(true)) {
@@ -1314,9 +1533,21 @@ pub fn nest_shape(body: &BRepBody, frame: &ShapeFrame) -> NestShape {
     }
     // Where outline edges overlap (a face raised or lowered at the outline), the outline is cut
     // at every kept edge's end and each stretch is written once.
-    let cuts: Vec<(f64, f64)> = kept.iter().flat_map(Piece::ends).collect();
+    let cuts: Vec<(f64, f64)> = kept.iter().flat_map(|(p, _)| p.ends()).collect();
     let mut pieces: Vec<Piece> = Vec::new();
-    for piece in kept.iter().flat_map(|p| p.split(&cuts)) {
+    for piece in kept.iter().flat_map(|(p, i)| {
+        if matches!(p, Piece::Spline(_)) {
+            // An end that only lies near the samples is another curve's.
+            let own: Vec<(f64, f64)> = cuts
+                .iter()
+                .copied()
+                .filter(|&c| p.holds(c) && candidates[*i].1.passes(frame, c))
+                .collect();
+            p.split(&own)
+        } else {
+            p.split(&cuts)
+        }
+    }) {
         if !pieces.iter().any(|k| k.same_as(&piece)) {
             pieces.push(piece);
         }
@@ -2104,8 +2335,9 @@ mod tests {
 
     #[test]
     fn a_silhouette_just_inside_the_edge_is_not_cut() {
-        // the rod's side 0.01 mm inside the plate's edge, then ten times nearer
-        for inside in [1e-3, 1e-4, 1e-5] {
+        // the rod's side 0.01 mm inside the plate's edge, then nearer, down to a little more
+        // than the distance the kernel takes for none
+        for inside in [1e-3, 1e-4, 1e-5, 2.5e-6, 1.2e-6] {
             let s = shape_from_below(&plate_with_rod(inside)).segments;
             assert_eq!(line_lengths(&s), [40.0; 4], "{inside}: {s:?}");
         }
@@ -2116,6 +2348,86 @@ mod tests {
             [0.01, 0.01, 10.0, 10.0, 20.0, 40.0, 40.0, 40.0],
             "{s:?}"
         );
+    }
+
+    #[test]
+    fn an_overhang_between_two_samples_is_found() {
+        // a ball past the plate's edge by 0.0004 mm, its farthest point halfway between two
+        // of its silhouette's samples; and a tapered pin whose slanted end is past it as little
+        let m = TemporaryBRepManager::get();
+        let reach = 4e-5;
+        for degrees in [45.703_125_f64, 0.0, 30.0, 44.296_875] {
+            let turn = degrees.to_radians();
+            let out = Vector3::new(turn.cos(), turn.sin(), 0.0);
+            let along = Vector3::new(-turn.sin(), turn.cos(), 0.0);
+            let obb = OrientedBoundingBox3D::create(
+                Point3::new(0.0, 0.0, 0.1),
+                out,
+                along,
+                4.0,
+                4.0,
+                0.2,
+            )
+            .expect("a box");
+            let plate = m.create_box(&obb).expect("a plate");
+            let up = Vector3::new(0.0, 0.0, 1.0);
+            let ball = m
+                .create_sphere(Point3::new(0.0, 0.0, 0.8) + out * (2.0 + reach - 0.8), 0.8)
+                .expect("a ball");
+            // The pin's axis leans out by 0.6 to 0.8 up: its end reaches 0.8 r past its
+            // centre, and nothing else of it as far.
+            let lean = out * 0.6 + up * 0.8;
+            let tip = Point3::new(0.0, 0.0, 1.0) + out * (2.0 + reach - 0.8 * 0.3);
+            let pin = m
+                .create_cylinder_or_cone(tip - lean * 1.2, 0.2, tip, 0.3)
+                .expect("a pin");
+            for (k, (tool, half)) in [
+                (ball, (2.0 * 0.8 * reach).sqrt()),
+                (pin, 0.3 * (2.0 * reach / 0.24_f64).sqrt()),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let mut body = plate.clone();
+                join(&mut body, tool);
+                let s = shape_from_below(&body).segments;
+                let lines: Vec<NestSegment> = s
+                    .iter()
+                    .filter(|s| matches!(s, NestSegment::Line { .. }))
+                    .cloned()
+                    .collect();
+                assert_eq!((lines.len(), s.len()), (5, 6), "{degrees} {k}: {s:?}");
+                let total: f64 = lines.iter().map(length).sum();
+                assert!(
+                    (160.0 - total - 20.0 * half).abs() < 1e-3 * half * 20.0 + 1e-6,
+                    "{degrees} {k}: {total} {half}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_wall_seen_end_on_is_cut_once() {
+        // a round disc's two rims start opposite one another
+        let disc = rod(0.3, 0.2, 0.0, 0.4, 1.5);
+        let s = shape(&disc);
+        assert_eq!((s.len(), arcs(&s).len()), (1, 1), "{s:?}");
+        // and a hole through a plate leaves one circle as well
+        let mut plate = block(Point3::ORIGIN, 10.0, 6.0, 1.0);
+        cut(&mut plate, &rod(1.0, 0.5, -1.0, 1.0, 0.75));
+        assert_eq!(arcs(&shape(&plate)).len(), 1);
+        // an elliptical one too
+        let oval = TemporaryBRepManager::get()
+            .create_elliptical_cylinder_or_cone(
+                Point3::ORIGIN,
+                2.0,
+                1.0,
+                Point3::new(0.0, 0.0, 0.4),
+                2.0,
+                Vector3::X,
+            )
+            .expect("an oval disc");
+        assert_eq!(shape(&oval).len(), 1);
     }
 
     #[test]
