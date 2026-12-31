@@ -725,6 +725,85 @@ mod tests {
         })
     }
 
+    /// A rectangle on the board's dimension layer from `x0` to `x1` mm, 30 mm tall, read as a
+    /// saved board is read.
+    fn strip(x0: &str, x1: &str) -> crate::eagle::EagleFile {
+        let w = |a: (&str, &str), b: (&str, &str)| {
+            format!(
+                r#"<wire x1="{}" y1="{}" x2="{}" y2="{}" width="0" layer="20"/>"#,
+                a.0, a.1, b.0, b.1
+            )
+        };
+        let (a, b, c, d) = ((x0, "0"), (x1, "0"), (x1, "30"), (x0, "30"));
+        crate::eagle::EagleFile::parse(&format!(
+            "<eagle version=\"9.7.0\"><drawing><board><plain>{}{}{}{}</plain><libraries/><elements/><signals/></board></drawing></eagle>",
+            w(a, b),
+            w(b, c),
+            w(c, d),
+            w(d, a)
+        ))
+        .unwrap()
+    }
+
+    /// The vertices of the drawing's outline.
+    fn outline_of(f: &crate::eagle::EagleFile) -> Vec<(String, String)> {
+        let fmt = Format {
+            inch: false,
+            integer: 3,
+            decimal: 4,
+        };
+        let o = serde_json::json!({ "signals_on_individual_layers": false });
+        let text = render_at(&f.doc, "b", &fmt, &o, 0).unwrap();
+        let lines: Vec<&str> = text.split('\n').collect();
+        let mut out = Vec::new();
+        for (i, l) in lines.iter().enumerate() {
+            if *l == "AcDbVertex" && lines[i - 2] == "outline" {
+                out.push((lines[i + 2].to_string(), lines[i + 4].to_string()));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_coordinate_beyond_two_metres_is_read_as_zero() {
+        // 2000 mm is taken; 2040 mm is not, and the strip spans 0..2000 instead.
+        assert_eq!(
+            outline_of(&strip("2000", "2040")),
+            [
+                ("0", "0"),
+                ("2000", "0"),
+                ("2000", "30"),
+                ("0", "30"),
+                ("0", "0")
+            ]
+            .map(|(x, y)| (x.to_string(), y.to_string()))
+        );
+        assert_eq!(
+            outline_of(&strip("-2000", "-1960")),
+            [
+                ("-2000", "0"),
+                ("-1960", "0"),
+                ("-1960", "30"),
+                ("-2000", "30"),
+                ("-2000", "0")
+            ]
+            .map(|(x, y)| (x.to_string(), y.to_string()))
+        );
+        // Both ends lie beyond the limit: the strip has no width and no board shape.
+        assert!(outline_of(&strip("2000.5", "2040.5")).is_empty());
+        assert!(outline_of(&strip("-2045", "-2005")).is_empty());
+        // Text that is not a number is not taken either.
+        let f = strip("abc", "40");
+        let wire = f
+            .board()
+            .unwrap()
+            .child("plain")
+            .unwrap()
+            .child("wire")
+            .unwrap();
+        assert_eq!((wire.attr("x1"), wire.attr("x2")), (Some("0"), Some("40")));
+    }
+
     /// Probe boards and the drawings the reference CAM processor wrote for them, in
     /// millimetres and (where recorded) inches, with the creation date masked.
     #[test]
