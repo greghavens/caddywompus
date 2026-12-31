@@ -780,4 +780,49 @@ mod tests {
         assert!(files[0].exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    #[test]
+    fn a_design_body_nests_with_its_through_hole_cut_as_a_circle() {
+        use crate::nesting::dxf::NestDxfExportOptions;
+        use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
+        use cw_math::{Point3, Vector3};
+        use cw_units::UnitSystem;
+        // A 10 x 20 x 2 mm plate with a round through hole of radius 2 mm (centimetre model).
+        let m = TemporaryBRepManager::get();
+        let obb =
+            OrientedBoundingBox3D::create(Point3::ORIGIN, Vector3::X, Vector3::Y, 1.0, 2.0, 0.2)
+                .expect("a valid box");
+        let mut plate = m.create_box(&obb).expect("the box builds");
+        let rod = m
+            .create_cylinder_or_cone(
+                Point3::new(0.0, 0.5, -1.0),
+                0.2,
+                Point3::new(0.0, 0.5, 1.0),
+                0.2,
+            )
+            .expect("the cylinder builds");
+        m.boolean_operation(Some(&mut plate), Some(&rod), 0)
+            .expect("the cut succeeds");
+        let mut a = asset();
+        a.manufacture_ready = true;
+        a.sources[0] =
+            NestSource::from_body("p".into(), None, "m".into(), 2, &plate, None, |v| v, false)
+                .expect("the body has a nest shape");
+        assert_eq!(a.sources[0].outline.len(), 4);
+        a.generate_study(0);
+        let study = &mut a.studies[0];
+        assert!(!study.nests.is_empty());
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let options = NestDxfExportOptions::create();
+        options.set_directory_path(&dir.to_string_lossy());
+        let files = study
+            .export_dxf(&options, Some(false), UnitSystem::MillimeterGram)
+            .unwrap();
+        let text = std::fs::read_to_string(&files[0]).unwrap();
+        // One plate fits the 24 x 14 stock: its four edges and its hole.
+        assert_eq!(text.matches("0\nLINE\n").count(), 4, "{text}");
+        assert_eq!(text.matches("0\nCIRCLE\n").count(), 1, "{text}");
+        assert_eq!(text.matches("\n40\n2.0000\n").count(), 1, "{text}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
