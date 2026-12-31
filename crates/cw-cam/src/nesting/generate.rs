@@ -330,10 +330,11 @@ impl NestingAsset {
             return Err("invalid material dimensions".into());
         }
         let rectangular = prop("nestAlgorithm") == 1.;
-        // By rectangles the margin is the separation, once more than between parts, and
-        // everything starts at the lower left; the frame and the corner are left aside.
-        let (corner, frame) = if rectangular {
-            (0, gap)
+        // The rectangle nester takes any part by the box round it, turned by whole quarters
+        // only: everything starts at the lower left and the corner is left aside. It adds the
+        // gap to its margin, which is therefore the frame less the gap.
+        let (corner, margin) = if rectangular {
+            (0, frame - gap)
         } else {
             (linked("cornerPosition") as i32, frame)
         };
@@ -381,7 +382,7 @@ impl NestingAsset {
             }
             let job = RectJob {
                 kerf: gap as f32,
-                frame: gap as f32,
+                frame: margin as f32,
                 choice: match rule {
                     0 => RectChoice::AsListed,
                     1 => RectChoice::BestMix,
@@ -455,8 +456,8 @@ impl NestingAsset {
             let rest = sheet_rest(
                 &stock.plate,
                 size,
-                (frame + kerf) as f32,
                 frame as f32,
+                margin as f32,
                 pushed,
                 least_rest,
                 plates.iter().any(|p| p.cut == RestCut::Roll),
@@ -1684,15 +1685,15 @@ mod tests {
         assert_eq!(nest.compute_status, 0);
         let mut boxes = Vec::new();
         for sheet in &nest.sheets {
-            // twice the separation is kept at the edges, whatever the frame is
-            let r = check_sheet(sheet, [6.; 4], 3.);
+            // the frame is kept at the edges
+            let r = check_sheet(sheet, [2.; 4], 3.);
             assert!(
-                (r[0] - 6.).abs() < 0.01 && (r[1] - 6.).abs() < 0.01,
+                (r[0] - 2.).abs() < 0.01 && (r[1] - 2.).abs() < 0.01,
                 "{r:?}"
             );
             assert_eq!(
                 (sheet.frame, sheet.pushed_to),
-                (Some(3.), Some((false, false)))
+                (Some(2.), Some((false, false)))
             );
             let shapes: Vec<Vec<NestSegment>> = serde_json::from_str(&sheet.result_file).unwrap();
             for (item, shape) in sheet.items.iter().zip(&shapes) {
