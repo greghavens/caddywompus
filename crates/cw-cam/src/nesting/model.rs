@@ -493,7 +493,7 @@ pub enum PropertyWrite {
 }
 
 /// The values last written to each engine property, kept for the application (keyed
-/// `<engine class>.<property>`).
+/// `<engine class>.<property>`) and persisted with the nesting settings.
 pub fn remembered_values() -> std::sync::MutexGuard<'static, BTreeMap<String, f64>> {
     static VALUES: std::sync::Mutex<BTreeMap<String, f64>> = std::sync::Mutex::new(BTreeMap::new());
     VALUES
@@ -518,6 +518,7 @@ pub fn write_double(
     props.insert(name.to_string(), value);
     if !loading {
         remembered_values().insert(format!("{class}.{name}"), value);
+        super::settings::persist();
     }
     PropertyWrite::Changed
 }
