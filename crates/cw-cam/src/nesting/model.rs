@@ -49,6 +49,10 @@ impl SourceKind {
 pub struct NestSource {
     /// Source URL (unique).
     pub url: String,
+    /// Label (`Source File.<n>`, numbered by the source class's counter when the source is
+    /// first added; empty until then).
+    #[serde(default)]
+    pub label: String,
     /// Reference path of the first occurrence of the source component (`None` for a file
     /// shape that has no occurrence in this design).
     pub occurrence: Option<String>,
@@ -939,6 +943,7 @@ mod tests {
         a.manufacture_ready = true;
         for url in ["a", "b"] {
             a.sources.push(NestSource {
+                label: String::new(),
                 url: url.into(),
                 occurrence: None,
                 data_file: None,
@@ -1020,6 +1025,7 @@ mod tests {
         };
         for (url, material) in [("a", "m"), ("b", "n"), ("c", "m")] {
             a.sources.push(NestSource {
+                label: String::new(),
                 url: url.into(),
                 occurrence: None,
                 data_file: None,
