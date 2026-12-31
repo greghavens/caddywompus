@@ -428,4 +428,57 @@ mod tests {
             assert!(folder.path().join(format!("{label}.dxf")).is_file());
         }
     }
+
+    #[test]
+    fn a_plate_larger_than_the_default_sheet_is_nested_on_stock_from_the_library() {
+        let mut d = Design::new_parametric();
+        let size = ["120 cm", "60 cm", "4 mm"];
+        d.add_primitive(PrimitiveShape::Box, SketchPlane::XY, &size, 3)
+            .unwrap();
+        let mut docs = Documents::new();
+        docs.add(d);
+        let doc = docs.active_mut().unwrap();
+        let mut create = Dialog::start(doc, nesting::CREATE).unwrap();
+        let Request::Nest(nesting::Action::Create(dialog)) = &mut create.request else {
+            panic!("not the study dialog");
+        };
+        dialog.study.props.insert("jobQuantity".into(), 1.);
+        dialog.calculate = false;
+        create.run(doc).unwrap();
+        select(doc, "Nest.1");
+        assert!(nesting::generate_selected(doc).is_err());
+        assert!(super::super::available(super::super::library::LIBRARY));
+        let mut library = Dialog::start(doc, super::super::library::LIBRARY).unwrap();
+        let Request::Nest(nesting::Action::Library(dialog)) = &mut library.request else {
+            panic!("not the material library");
+        };
+        let steel = &mut dialog.library_mut().materials[1];
+        assert_eq!(steel.material.id, "Steel - 4mm");
+        let sheet = &mut steel.packagings[0].packaging;
+        (sheet.length, sheet.width) = (2500., 1250.);
+        library.run(doc).unwrap();
+        assert!(doc.is_modified());
+        assert_eq!(
+            nesting::generate_selected(doc).unwrap(),
+            "Nest.1 · sheets: 1"
+        );
+        let label = tree(doc).children[4].children[0].children[0].children[0]
+            .label
+            .clone();
+        doc.selection.clear();
+        select(doc, &label);
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("plate.dxf");
+        nesting::export_selected(doc, |_, _| Some(file.clone()), |_| None).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        // the plate, turned across the sheet, keeps the new material's 10 mm frame
+        assert!(
+            text.contains("$EXTMIN\n10\n10.0000\n20\n10.0000\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("$EXTMAX\n10\n610.0000\n20\n1210.0000\n"),
+            "{text}"
+        );
+    }
 }
