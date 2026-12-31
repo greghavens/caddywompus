@@ -7,6 +7,7 @@
 //! - [`edb`]: board export to a layout database for field simulation.
 
 pub mod cam;
+mod canon;
 pub mod dotnet;
 pub mod edb;
 pub mod export;
