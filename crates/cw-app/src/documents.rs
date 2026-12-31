@@ -138,6 +138,9 @@ pub struct OpenDocument {
     pub(crate) drawing: Option<Box<crate::drafting::Product>>,
     pub(crate) electronics: Option<Box<crate::electronics::Product>>,
     pub(crate) manufacturing: Manufacturing,
+    /// The nest sheet's manufacturing model the Manufacture workspace shows instead of the
+    /// design.
+    pub(crate) shown_model: Option<crate::manufacturing::sheet_models::Shown>,
     pub(crate) simulation: crate::simulation::Product,
     name: String,
     creation_id: String,
@@ -196,6 +199,7 @@ impl OpenDocument {
             drawing: None,
             electronics: None,
             manufacturing: Manufacturing::default(),
+            shown_model: None,
             simulation: crate::simulation::Product::default(),
             name,
             creation_id,
