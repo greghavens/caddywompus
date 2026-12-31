@@ -696,7 +696,7 @@ pub fn apply(asset: &mut NestingAsset, mut sources: Vec<NestSource>, materials: 
     for s in &mut sources {
         s.label = match asset.source(&s.url) {
             Some(old) if !old.label.is_empty() => old.label.clone(),
-            _ => asset.next_label("MAGNestSourceFile", "Source File"),
+            _ => asset.next_label("NestSource", "Source File"),
         };
         if let Some(old) = asset.source(&s.url)
             && old.material_id != s.material_id
