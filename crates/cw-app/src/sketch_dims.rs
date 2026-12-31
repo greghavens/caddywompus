@@ -66,24 +66,24 @@ pub(crate) fn taken(
     done
 }
 
-/// The arc of an angle at `v` between the lines along `one` and `two`, through the sector
-/// `text` lies in and at its distance, with a line out to the arc from an end of a line
-/// that stops short of it.
-fn angle_lines(v: P, one: P, two: P, text: P) -> Option<Vec<[P; 2]>> {
+/// The arc of an angle at `v` between the lines along `one` and `two`, at the distance of
+/// `text`, with a line out to the arc from an end of a line that stops short of it. The
+/// angle is the one between the rays to the two points, or the one beside it; of the two
+/// sectors that have it the arc takes the one nearer the text.
+fn angle_lines(v: P, one: P, two: P, beside: bool, text: P) -> Option<Vec<[P; 2]>> {
     let (u, w) = (unit(sub(one, v))?, unit(sub(two, v))?);
     let out = sub(text, v);
     let radius = out[0].hypot(out[1]);
-    let across = u[0] * w[1] - u[1] * w[0];
-    if across.abs() < 1e-9 || radius < 1e-9 {
+    if (u[0] * w[1] - u[1] * w[0]).abs() < 1e-9 || radius < 1e-9 {
         return None;
     }
-    // The place of the text along the two directions says which way each side runs.
-    let along = (
-        (out[0] * w[1] - out[1] * w[0]) / across,
-        (u[0] * out[1] - u[1] * out[0]) / across,
-    );
-    let side = |d: P, k: f64| if k < 0.0 { [-d[0], -d[1]] } else { d };
-    let (u, w) = (side(u, along.0), side(w, along.1));
+    let back = |d: P| [-d[0], -d[1]];
+    let w = if beside { back(w) } else { w };
+    let (u, w) = if dot(out, add(u, w, 1.0)) < 0.0 {
+        (back(u), back(w))
+    } else {
+        (u, w)
+    };
     let start = u[1].atan2(u[0]);
     let sweep = (u[0] * w[1] - u[1] * w[0]).atan2(dot(u, w));
     let steps = (sweep.abs().to_degrees() / 5.0).ceil().max(1.0);
@@ -213,11 +213,11 @@ pub(crate) fn drawn(
                     vertex,
                     first,
                     second,
-                    ..
+                    supplementary,
                 } => {
                     let lines = point(*vertex)
                         .zip(point(*first).zip(point(*second)))
-                        .and_then(|(v, (p, q))| angle_lines(v, p, q, at));
+                        .and_then(|(v, (p, q))| angle_lines(v, p, q, *supplementary, at));
                     (format!("{}°", number(value.to_degrees())), lines)
                 }
                 DimensionKind::ConcentricCircle { circle_one, .. } => {
@@ -790,6 +790,52 @@ mod tests {
             assert!((low - from).abs() < 1e-6 && (high - from - wanted).abs() < 1e-6);
             d.undo().unwrap();
         }
+    }
+
+    #[test]
+    fn a_changed_angle_draws_the_sector_it_measures_not_the_one_of_its_text() {
+        use cw_design::sketch_geometry::SketchItem;
+        let mut ui = Shell::new(Application::start(None));
+        let d = ui.app.documents.active_mut().unwrap().design_mut();
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        d.edit_sketch_entry(k).unwrap();
+        let (sin, cos) = 60_f64.to_radians().sin_cos();
+        let points = [[4., 0.], [0., 0.], [4. * cos, 4. * sin]]
+            .map(|p| SketchPointRef::Entity(d.add_sketch_point(k, [p[0], p[1], 0.]).unwrap()));
+        for held in &points[..2] {
+            d.set_sketch_item_fixed(k, SketchItem::Point(*held), true)
+                .unwrap();
+        }
+        let (sin, cos) = 30_f64.to_radians().sin_cos();
+        let angle = d
+            .add_sketch_dimension_between(
+                k,
+                SketchDimensionInput::AngularPoints {
+                    points,
+                    text: [2. * cos, 2. * sin, 0.],
+                },
+                "",
+            )
+            .unwrap();
+        ui.sync_sketch();
+        ui.apply_dimension(angle, "20").unwrap();
+        let length = crate::grid_dialogs::active_unit(&ui).unit();
+        let d = ui.app.documents.active().unwrap().design();
+        let all = drawn(d, k, length);
+        assert_eq!(all[0].text, "20°");
+        let turns: Vec<f64> = all[0]
+            .lines
+            .iter()
+            .filter(|l| l.iter().all(|p| (p[0].hypot(p[1]) - 2.).abs() < 1e-9))
+            .flatten()
+            .map(|p| p[1].atan2(p[0]).to_degrees())
+            .collect();
+        let low = turns.iter().copied().fold(f64::MAX, f64::min);
+        let high = turns.iter().copied().fold(f64::MIN, f64::max);
+        assert!(
+            low.abs() < 1e-6 && (high - 20.).abs() < 1e-6,
+            "{low} {high}"
+        );
     }
 
     #[test]
