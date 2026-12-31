@@ -155,6 +155,24 @@ pub(crate) const CLIP_TURN: Ptr = 0x3012cc;
 pub(crate) const SAVED_STORES: Ptr = 0x301d40;
 /// The record buffer saved stores are read through (2048 bytes).
 pub(crate) const SAVE_BUFFER: Ptr = 0x981680;
+/// The merge scratch, over the record buffer: points (x and y `f32`, kind `i16`, 4000
+/// each), the crossing heights, the runs of a traced contour (`i16`), the runs' first and
+/// last points (`i16`) and the run count (`i32`).
+pub(crate) const MERGE_X: Ptr = SAVE_BUFFER;
+/// See [`MERGE_X`].
+pub(crate) const MERGE_Y: Ptr = SAVE_BUFFER + 0x3e80;
+/// See [`MERGE_X`].
+pub(crate) const MERGE_KIND: Ptr = SAVE_BUFFER + 0x7d00;
+/// See [`MERGE_X`].
+pub(crate) const MERGE_CROSSINGS: Ptr = SAVE_BUFFER + 0x9c40;
+/// See [`MERGE_X`].
+pub(crate) const MERGE_CONTOUR: Ptr = SAVE_BUFFER + 0x445c0;
+/// See [`MERGE_X`].
+pub(crate) const MERGE_STARTS: Ptr = SAVE_BUFFER + 0x704e0;
+/// See [`MERGE_X`].
+pub(crate) const MERGE_ENDS: Ptr = SAVE_BUFFER + 0x7ef40;
+/// See [`MERGE_X`].
+pub(crate) const MERGE_RUNS: Ptr = SAVE_BUFFER + 0x8d9a4;
 /// The saved-stream file's next free record (`i32`).
 pub(crate) const SAVE_NEXT: Ptr = 0xa0f850;
 /// The string pool's strings in sorted order (one-based string numbers, `i32`).
