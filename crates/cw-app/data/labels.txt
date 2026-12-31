@@ -753,6 +753,7 @@ ModelingTogglePanel	MODELING TOOLS
 ModifyPanel	Modify
 ModifyScale	Scale
 MotionPanel	Motion
+MSF.MAGMatLibraryCmd.FusionNesting	Process Material Library
 MSF.MAGNestCalculateCmd.Generate	Generate
 MSFNestPrepareNestCmd	Create Nest Study
 MSFWmdComponentLibraryCmd	Component Sources
@@ -906,6 +907,7 @@ SaveComputedStateCommand	Save Computed State
 SaveDocumentAsCommand	Save As...
 SaveDocumentCommand	Save Local
 SaveMigratedDocumentsCmd	Save Migrated Documents
+SDK.MAGNestExportCmd.FusionExport	Export
 ScanSurface	Scan Surface
 ScriptsManagerCommand	Scripts and Add-Ins...
 SearchCommand	Search
