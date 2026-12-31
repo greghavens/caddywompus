@@ -406,6 +406,13 @@ pub struct MenuContext {
     pub suppressed: bool,
     /// Whether the picked timeline item is a group.
     pub group: bool,
+    /// Whether the picked timeline item has a dialog that edits it.
+    pub editable: bool,
+    /// Whether the picked timeline item takes its profile from a sketch that can be
+    /// edited.
+    pub profile_sketch: bool,
+    /// Whether a sketch is being edited.
+    pub sketching: bool,
     /// Whether the menu is for the units setting.
     pub units: bool,
     /// Whether the menu is for the design type setting.
@@ -431,11 +438,41 @@ impl MenuContext {
             active_picked: false,
             suppressed: false,
             group: false,
+            editable: false,
+            profile_sketch: false,
+            sketching: false,
             units: false,
             design_type: false,
             named_views: false,
             anything_isolated: false,
             isolated_picked: false,
+        }
+    }
+
+    /// Adds what the menu of a timeline item asks: a sketch opens for editing, a feature
+    /// opens its dialog or the sketch of its profile. A sketch that is rolled back or
+    /// suppressed is not offered.
+    pub(crate) fn timeline_item(
+        &mut self,
+        key: cw_design::EntryKey,
+        kind: Option<&cw_design::EntryKind>,
+        document: Option<&crate::documents::OpenDocument>,
+    ) {
+        match kind {
+            Some(cw_design::EntryKind::Sketch) => {
+                let shown = document
+                    .is_some_and(|d| crate::edit_feature::usable(d.design(), key).is_some());
+                if shown && let Some(pick) = self.picks.last_mut() {
+                    pick.push("Sketches".to_owned());
+                }
+            }
+            Some(cw_design::EntryKind::Feature(_)) => {
+                self.editable = true;
+                self.profile_sketch = document.is_some_and(|d| {
+                    crate::edit_feature::profile_sketch(d.design(), key).is_some()
+                });
+            }
+            _ => {}
         }
     }
 
@@ -478,15 +515,22 @@ impl MenuContext {
             "AppearanceCommand" => {
                 self.any("Occurrences") || self.any("Bodies") || self.any("Faces")
             }
-            "SketchActivate" => self.any("Sketches") && !self.direct_modeling,
+            "SketchActivate" => {
+                self.picks.len() == 1
+                    && ["Sketches", "SketchCurves", "SketchPoints", "Profiles"]
+                        .iter()
+                        .any(|c| self.any(c))
+                    && !self.direct_modeling
+                    && !self.sketching
+            }
+            "ProfileSketchActivate" => self.profile_sketch,
             "FusionRollCommand" => self.any("Features"),
             "FusionSuppressCommand" => self.any("Features") && !self.suppressed,
             "FusionUnsuppressCommand" => self.any("Features") && self.suppressed,
             "FusionCreateGroupFeatureCommand" => self.any("Features") && !self.group,
             "FusionExpandGroupFeatureCommand" => self.any("Features") && self.group,
-            "FusionEditFeatureCommand" | "FusionRenameTimelineEntryCommand" => {
-                self.source == MenuSource::Timeline
-            }
+            "FusionEditFeatureCommand" => self.source == MenuSource::Timeline && self.editable,
+            "FusionRenameTimelineEntryCommand" => self.source == MenuSource::Timeline,
             "FusionChangeDesignDocTypeCmd" => self.design_type,
             "FusionChangeActiveUnitsCommand" => self.units,
             "AddNamedViewCommand" => self.named_views,
@@ -884,6 +928,7 @@ impl Shell {
         };
         let mut ctx = design_context(d.design(), source);
         (ctx.anything_isolated, ctx.isolated_picked) = self.isolation_state();
+        ctx.sketching = self.sketch.is_some();
         ctx.picks = d
             .selection
             .iter()
@@ -931,6 +976,7 @@ impl Shell {
 
     /// The canvas: background, grid, geometry and highlights, then what floats over it.
     pub(crate) fn canvas(&mut self, ui: &mut Ui) {
+        self.settle_edits();
         let mut acts = Vec::new();
         let full = ui.max_rect();
         let canvas = self.split_viewports(ui, full);
@@ -1902,6 +1948,14 @@ impl Shell {
             {
                 acts.push(Act::Run("NamedViewCommand".to_owned(), v.clone()));
             }
+            if r.double_clicked()
+                && let NodeKind::Sketch(k) = &node.kind
+            {
+                acts.push(Act::Run(
+                    "SketchActivate".to_owned(),
+                    crate::shell::timeline_entity_id(*k),
+                ));
+            }
             if r.clicked() || r.secondary_clicked() {
                 show = Some(node.kind.clone());
             }
@@ -1928,7 +1982,12 @@ impl Shell {
                     }
                     for cmd in group {
                         if ui.button(crate::labels::menu_label(cmd)).clicked() {
-                            acts.push(Act::Run(cmd.to_owned(), String::new()));
+                            // Edit Sketch works on the node its menu opened on.
+                            let argument = entity
+                                .as_ref()
+                                .filter(|_| crate::edit_feature::IDS.contains(&cmd))
+                                .map_or(String::new(), |e| e.id().to_owned());
+                            acts.push(Act::Run(cmd.to_owned(), argument));
                         }
                     }
                 }
