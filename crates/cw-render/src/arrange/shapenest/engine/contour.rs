@@ -1,0 +1,203 @@
+//! Walking the contours of merged outlines: which way to turn where runs meet.
+
+use super::angle::{line_distance, turns_past};
+use super::inter::equal_within;
+use super::layout::{CLOSING_CROSSINGS, CLOSING_X, CLOSING_Y, CONSTS, POINT_OVERFLOW};
+use super::{Engine, Ptr};
+
+/// How near two directions must be, each way, before the runs behind them decide.
+const NEAR_DIRECTION: f32 = 0.05;
+/// The most points two runs may hold together for a closing run between them.
+const CLOSING_LIMIT: i32 = 30000;
+
+/// The place (from 1) where `v` would go in the `n` ascending values at `list`: one past
+/// the last not above it.
+pub(crate) fn sorted_place(e: &Engine, v: f32, list: Ptr, n: i32) -> i32 {
+    let (mut lo, mut hi) = (1, n);
+    while lo <= hi {
+        let mid = (hi + lo) / 2;
+        if e.f(list + 4 * (mid as Ptr - 1)) > v {
+            hi = mid - 1;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    lo
+}
+
+/// The unit direction from (`x1`, `y1`) to (`x2`, `y2`), turned a quarter (counterclockwise
+/// for `k` 1, clockwise for -1) when `k` is ±1, and the distance between them; (1, 0)
+/// when the two lie within `tol`.
+pub(crate) fn unit_direction(
+    x1: f32,
+    y1: f32,
+    x2: f32,
+    y2: f32,
+    k: i32,
+    tol: f32,
+) -> (f32, f32, f32) {
+    let dx = x2 - x1;
+    let dy = y2 - y1;
+    let len = (dx * dx + dy * dy).sqrt();
+    if !(tol < len) {
+        return (1.0, 0.0, len);
+    }
+    if k.wrapping_abs() == 1 {
+        let s = k as f32;
+        return (-(dy * s / len), dx * s / len, len);
+    }
+    (dx / len, dy / len, len)
+}
+
+impl Engine {
+    /// Settles which of two runs of points in `xs`, `ys` (`f32`) that leave the same
+    /// point turns further, from the area of the run closing them: the first run is the
+    /// `*na` points from `*a`, the second the `*nb` from `*b`. Returns whether the closing
+    /// run turns counterclockwise and sets `*settled` when the area decides, or when the
+    /// start falls inside or outside the closing run as the area says. Runs shorter than
+    /// three points, or closing on their own start, decide nothing; past the point limit
+    /// the overflow flag is raised.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn closing_turn(
+        &mut self,
+        xs: Ptr,
+        ys: Ptr,
+        a: Ptr,
+        na: Ptr,
+        b: Ptr,
+        nb: Ptr,
+        settled: Ptr,
+    ) -> bool {
+        self.set_i(settled, 0);
+        let na = self.i(na);
+        if na <= 2 {
+            return false;
+        }
+        let nb = self.i(nb);
+        if nb <= 2 {
+            return false;
+        }
+        if na + nb > CLOSING_LIMIT {
+            self.set_i(POINT_OVERFLOW, 1);
+            return false;
+        }
+        let tol = self.f(CONSTS + 0x24);
+        let x = |e: &Self, i: i32| e.f(xs + 4 * (i as Ptr - 1));
+        let y = |e: &Self, i: i32| e.f(ys + 4 * (i as Ptr - 1));
+        let a = self.i(a);
+        let end_a = na + a - 1;
+        let (ax, ay) = (x(self, a), y(self, a));
+        if equal_within(ax, x(self, end_a), tol) && equal_within(ay, y(self, end_a), tol) {
+            return false;
+        }
+        let b = self.i(b);
+        let end_b = nb + b - 1;
+        if equal_within(ax, x(self, end_b), tol) && equal_within(ay, y(self, end_b), tol) {
+            return false;
+        }
+        let mark = self.mark();
+        let kinds = self.alloc(2 * (na + nb) as usize);
+        let count = self.alloc(4);
+        let build = |e: &mut Self, with_start: bool| {
+            let mut c: Ptr = 0;
+            let mut put = |e: &mut Self, i: i32| {
+                let (px, py) = (x(e, i), y(e, i));
+                e.set_f(CLOSING_X + 4 * c, px);
+                e.set_f(CLOSING_Y + 4 * c, py);
+                e.set_h(kinds + 2 * c, 0);
+                c += 1;
+            };
+            for i in (a + 1..=end_a).rev() {
+                put(e, i);
+            }
+            if with_start {
+                put(e, a);
+            }
+            put(e, b + 1);
+            for i in b + 2..end_b + 1 {
+                put(e, i);
+            }
+            put(e, end_a);
+            e.set_i(count, c as i32);
+        };
+        build(self, false);
+        let area = self.run_area(CLOSING_X, CLOSING_Y, kinds, self.i(count));
+        let turn = if area.abs() >= tol {
+            let n = self.alloc(4);
+            self.vertical_crossings(
+                CLOSING_X,
+                CLOSING_Y,
+                kinds,
+                count,
+                xs + 4 * (a as Ptr - 1),
+                CLOSING_CROSSINGS,
+                n,
+            );
+            let n = self.i(n);
+            let place = sorted_place(self, ay, CLOSING_CROSSINGS, n);
+            let inside = n >= place
+                && (place & 1 == 0
+                    || equal_within(ay, self.f(CLOSING_CROSSINGS + 4 * (place as Ptr - 1)), tol));
+            self.set_i(settled, 1);
+            if area > 0.0 && !inside {
+                true
+            } else {
+                0.0 > area && inside
+            }
+        } else {
+            build(self, true);
+            let area = self.run_area(CLOSING_X, CLOSING_Y, kinds, self.i(count));
+            if area.abs() >= tol {
+                self.set_i(settled, 1);
+            }
+            area > 0.0
+        };
+        self.release(mark);
+        turn
+    }
+
+    /// Whether direction (`x1`, `y1`) lies at or past (`x2`, `y2`) counterclockwise from
+    /// +x, the two leaving point `*i` and point `*j` of `xs`, `ys` (`f32`). When the two
+    /// are near the same and either run doubles back on the other's line, the area of the
+    /// run closing the `*ni` points from `*i` and `*nj` from `*j` decides if it can.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn steps_past(
+        &mut self,
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+        xs: Ptr,
+        ys: Ptr,
+        i: Ptr,
+        ni: Ptr,
+        j: Ptr,
+        nj: Ptr,
+    ) -> bool {
+        if equal_within(x1, x2, NEAR_DIRECTION) && equal_within(y1, y2, NEAR_DIRECTION) {
+            let r = f64::from((x1 * y2 - x2 * y1) / (y2 * y1 + x1 * x2));
+            if f64::from(NEAR_DIRECTION) > r.abs() {
+                let tol = self.f(CONSTS + 0x24);
+                let p = |e: &Self, k: i32| {
+                    let at = k as Ptr - 1;
+                    [e.f(xs + 4 * at), e.f(ys + 4 * at), 0.0]
+                };
+                let (iv, jv) = (self.i(i), self.i(j));
+                let d1 = line_distance(p(self, iv), p(self, jv + 1), p(self, iv + 1), tol);
+                let d2 = line_distance(p(self, jv), p(self, iv + 1), p(self, jv + 1), tol);
+                let near = if d1 < d2 { d1 } else { d2 };
+                if !(near > 10.0 * tol) {
+                    let mark = self.mark();
+                    let settled = self.alloc(4);
+                    let turn = self.closing_turn(xs, ys, i, ni, j, nj, settled);
+                    let done = self.i(settled) != 0;
+                    self.release(mark);
+                    if done {
+                        return turn;
+                    }
+                }
+            }
+        }
+        turns_past(x1, y1, x2, y2)
+    }
+}
