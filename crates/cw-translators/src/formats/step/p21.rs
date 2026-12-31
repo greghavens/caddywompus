@@ -319,9 +319,14 @@ pub const fn logical(b: bool) -> &'static str {
     if b { ".T." } else { ".F." }
 }
 
+/// The deepest nesting of parameters a file may have.
+const MAX_NESTING: usize = 128;
+
 struct Lexer<'a> {
     s: &'a [u8],
     i: usize,
+    /// How many parameters hold the one being read.
+    depth: usize,
 }
 
 fn perr(msg: impl Into<String>) -> TranslatorError {
@@ -399,7 +404,19 @@ impl Lexer<'_> {
         decode_string(&raw)
     }
 
+    /// One parameter. Lists and typed values nest a few deep in any real file; a file that
+    /// nests without end is refused before the stack is used up.
     fn param(&mut self) -> Result<Param> {
+        if self.depth >= MAX_NESTING {
+            return Err(perr(format!("lists nest too deeply at byte {}", self.i)));
+        }
+        self.depth += 1;
+        let read = self.param_inside();
+        self.depth -= 1;
+        read
+    }
+
+    fn param_inside(&mut self) -> Result<Param> {
         match self.peek().ok_or_else(|| perr("unexpected end of data"))? {
             b'$' => {
                 self.i += 1;
@@ -596,7 +613,11 @@ fn decode_string(raw: &[u8]) -> Result<String> {
 /// # Errors
 /// Text that is not a clear-text exchange structure.
 pub fn parse(text: &[u8]) -> Result<Exchange> {
-    let mut lx = Lexer { s: text, i: 0 };
+    let mut lx = Lexer {
+        s: text,
+        i: 0,
+        depth: 0,
+    };
     let kw = lx.keyword()?;
     if kw != "ISO-10303-21" {
         return Err(perr("not an ISO 10303-21 file"));
