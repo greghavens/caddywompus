@@ -77,7 +77,7 @@ pub fn descendants(design: &Design, component: ComponentKey) -> Vec<ComponentKey
 }
 
 /// A body's exact shape.
-fn brep(design: &Design, body: BodyKey) -> Option<BRepBody> {
+pub(super) fn body_shape(design: &Design, body: BodyKey) -> Option<BRepBody> {
     let index = design
         .solid_body_keys()
         .into_iter()
@@ -136,7 +136,7 @@ pub fn automatic_body(design: &Design, component: ComponentKey) -> Option<NestBo
             let key = *design.component_bodies(component).ok()?.first()?;
             Some(NestBody {
                 key: Some(key),
-                brep: brep(design, key)?,
+                brep: body_shape(design, key)?,
             })
         }
     }
@@ -162,7 +162,7 @@ pub fn authored_body(design: &Design, component: ComponentKey) -> Option<NestBod
         })?;
     Some(NestBody {
         key: Some(key),
-        brep: brep(design, key)?,
+        brep: body_shape(design, key)?,
     })
 }
 
