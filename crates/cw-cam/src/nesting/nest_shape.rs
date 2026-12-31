@@ -36,6 +36,8 @@ pub struct ShapeFrame {
     x: Vector3,
     y: Vector3,
     normal: Vector3,
+    /// Added to every in-plane x (cm).
+    shift: f64,
 }
 
 impl ShapeFrame {
@@ -64,13 +66,27 @@ impl ShapeFrame {
             x,
             y: normal.cross(x),
             normal,
+            shift: 0.0,
         })
+    }
+
+    /// The frame turned half a turn about its y axis through the point at the origin's world
+    /// x and y and a world z of zero, as a flipped body is seen: from the side away from the
+    /// face. In-plane x becomes twice that point's x less the unflipped x; y is kept.
+    #[must_use]
+    pub fn flipped(self) -> Self {
+        Self {
+            x: -self.x,
+            normal: -self.normal,
+            shift: 2.0 * self.origin.x - self.shift,
+            ..self
+        }
     }
 
     /// A point's in-plane coordinates (cm).
     fn project(&self, p: Point3) -> (f64, f64) {
         let d = p - self.origin;
-        (d.dot(self.x), d.dot(self.y))
+        (d.dot(self.x) + self.shift, d.dot(self.y))
     }
 }
 
@@ -646,9 +662,12 @@ pub fn nest_shape(body: &BRepBody, frame: &ShapeFrame) -> NestShape {
 
 impl NestSource {
     /// A design body as a nest source: its shape on its nesting face (`face`, or the body's
-    /// largest planar face by the nesting-face rule, in a scene that is Z up or not). `None`
+    /// largest planar face by the nesting-face rule, in a scene that is Z up or not), seen
+    /// from the side away from the face when `flipped` (see
+    /// [`NestAuthoring::is_flipped`](super::authoring::NestAuthoring::is_flipped)). `None`
     /// when the body has no planar face or covers no area.
     #[must_use]
+    #[allow(clippy::too_many_arguments)]
     pub fn from_body(
         url: String,
         occurrence: Option<String>,
@@ -657,12 +676,17 @@ impl NestSource {
         body: &BRepBody,
         face: Option<FaceId>,
         z_up: bool,
+        flipped: bool,
     ) -> Option<Self> {
         let face = match face {
             Some(f) => f,
             None => largest_area_planar_face(body, z_up)?,
         };
-        let shape = nest_shape(body, &ShapeFrame::of_face(body, face)?);
+        let mut frame = ShapeFrame::of_face(body, face)?;
+        if flipped {
+            frame = frame.flipped();
+        }
+        let shape = nest_shape(body, &frame);
         (!shape.outline.is_empty()).then_some(NestSource {
             url,
             occurrence,
@@ -885,6 +909,7 @@ mod tests {
             x: Vector3::X,
             y: Vector3::Y,
             normal: Vector3::Z,
+            shift: 0.0,
         };
         // tilted 60 degrees about X: radius 3 across X, 1.5 along Y
         let tilt = std::f64::consts::FRAC_PI_3;
@@ -931,6 +956,7 @@ mod tests {
             x: Vector3::X,
             y: Vector3::Y,
             normal: Vector3::Z,
+            shift: 0.0,
         };
         // a major radius of 0.0015 cm would allow steps of 2 acos(1/3) within the tolerance;
         // three quarters of a turn takes three steps, not two
@@ -960,6 +986,7 @@ mod tests {
             x: Vector3::X,
             y: Vector3::Y,
             normal: Vector3::Z,
+            shift: 0.0,
         };
         let bezier = Curve3D::Nurbs(
             cw_geom::NurbsCurve3::create_non_rational(
@@ -1038,6 +1065,118 @@ mod tests {
             };
             assert_eq!(p.len(), n, "{range} {size}");
         }
+    }
+
+    #[test]
+    fn a_flipped_body_is_seen_from_the_side_away_from_its_face() {
+        // a plate off the origin with a notch at one corner and a round hole
+        let mut plate = block(Point3::new(7.0, 4.0, 0.5), 10.0, 6.0, 1.0);
+        cut(
+            &mut plate,
+            &block(Point3::new(3.0, 6.0, 0.5), 2.0, 2.0, 2.0),
+        );
+        cut(&mut plate, &rod(9.0, 4.0, -1.0, 2.0, 1.0));
+        let face = largest_area_planar_face(&plate, false).expect("a nesting face");
+        let frame = ShapeFrame::of_face(&plate, face).expect("a planar face");
+        let flipped = frame.flipped();
+        assert_eq!(flipped.normal, -frame.normal);
+        assert_eq!(flipped.flipped().shift, 0.0);
+        let mirror = |(x, y): (f64, f64)| (20.0 * frame.origin.x - x, y);
+        let seen = nest_segments(&plate, &frame);
+        let expected: Vec<NestSegment> = seen
+            .iter()
+            .map(|s| match s.clone() {
+                NestSegment::Line {
+                    start,
+                    end,
+                    layer,
+                    pen,
+                } => NestSegment::Line {
+                    start: mirror(start),
+                    end: mirror(end),
+                    layer,
+                    pen,
+                },
+                NestSegment::Arc {
+                    start,
+                    end,
+                    center,
+                    clockwise,
+                    layer,
+                    pen,
+                } => NestSegment::Arc {
+                    start: mirror(start),
+                    end: mirror(end),
+                    center: mirror(center),
+                    clockwise: !clockwise,
+                    layer,
+                    pen,
+                },
+                NestSegment::Spline { .. } => unreachable!(),
+            })
+            .collect();
+        let got = nest_segments(&plate, &flipped);
+        assert_eq!(got.len(), expected.len());
+        let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1) < 1e-9;
+        for (g, e) in got.iter().zip(&expected) {
+            match (g, e) {
+                (
+                    NestSegment::Line { start, end, .. },
+                    NestSegment::Line {
+                        start: s2, end: e2, ..
+                    },
+                ) => assert!(near(*start, *s2) && near(*end, *e2), "{g:?} {e:?}"),
+                (
+                    NestSegment::Arc {
+                        start,
+                        end,
+                        center,
+                        clockwise,
+                        ..
+                    },
+                    NestSegment::Arc {
+                        start: s2,
+                        end: e2,
+                        center: c2,
+                        clockwise: w2,
+                        ..
+                    },
+                ) => assert!(
+                    near(*start, *s2) && near(*end, *e2) && near(*center, *c2) && clockwise == w2,
+                    "{g:?} {e:?}"
+                ),
+                _ => panic!("{g:?} {e:?}"),
+            }
+        }
+        assert!(seen.iter().any(|s| matches!(s, NestSegment::Arc { .. })));
+        // a source from the body takes the flip it is given
+        let source = |flip| {
+            NestSource::from_body(
+                String::new(),
+                None,
+                String::new(),
+                1,
+                &plate,
+                None,
+                false,
+                flip,
+            )
+            .expect("a nest source")
+            .segments
+        };
+        assert_eq!(source(false), seen);
+        assert_eq!(source(true), got);
+        // the turn is about the point at the origin's world x
+        let off = ShapeFrame {
+            origin: Point3::new(3.0, 1.0, 2.0),
+            x: Vector3::X,
+            y: Vector3::Y,
+            normal: Vector3::Z,
+            shift: 0.0,
+        };
+        let p = Point3::new(5.0, 2.0, 2.0);
+        assert_eq!(off.project(p), (2.0, 1.0));
+        assert_eq!(off.flipped().project(p), (4.0, 1.0));
     }
 
     #[test]
