@@ -186,9 +186,54 @@ impl Sketch {
                 }
             }
         }
+        if let (CurveGeometry::Ellipse(from), CurveGeometry::Ellipse(to)) =
+            (&curve.curve, &geometry)
+        {
+            self.plan_ellipse_axes(plan, &curve.helper_lines, from, to)?;
+        }
         let mut reshaped = curve;
         reshaped.curve = geometry;
         plan.set(SketchEntity::Curve(reshaped));
+        Ok(())
+    }
+
+    /// Plan the ends of an ellipse's axis lines onto the ellipse `to` it becomes.
+    fn plan_ellipse_axes(
+        &self,
+        plan: &mut EditPlan,
+        lines: &[EntityId],
+        from: &Ellipse3D,
+        to: &Ellipse3D,
+    ) -> Result<(), SketchError> {
+        let frame = |e: &Ellipse3D| {
+            let u = e.major_axis().normalized();
+            (u, e.normal().cross(u).normalized())
+        };
+        let ((u, v), (s, t)) = (frame(from), frame(to));
+        // The axes may trade places when a radius changes: an end keeps its direction then.
+        let turned = u.cross(s).length() > SOLVE_TOL && u.cross(t).length() > SOLVE_TOL;
+        for line in lines {
+            let Some(c) = self.planned_curve(plan, *line) else {
+                continue;
+            };
+            for r in &c.point_refs {
+                let Some(p) = self.planned_point(plan, *r) else {
+                    continue;
+                };
+                let d = p - from.center();
+                if d.length() <= SOLVE_TOL {
+                    continue;
+                }
+                let d = d.normalized();
+                let d = if turned {
+                    s * d.dot(u) + t * d.dot(v)
+                } else {
+                    d
+                };
+                let reach = (d.dot(s) / to.major_radius()).hypot(d.dot(t) / to.minor_radius());
+                plan.move_point(self, *r, to.center() + d * (1.0 / reach))?;
+            }
+        }
         Ok(())
     }
 
