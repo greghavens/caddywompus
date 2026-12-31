@@ -58,8 +58,41 @@ impl GraphicsView for Capture {
         )
     }
     fn capture(&mut self, width: u32, height: u32, aa: bool, transparent: bool) -> Vec<u8> {
+        self.prepare(width, height, aa, transparent)
+            .map_or_else(Vec::new, |p| p.draw())
+    }
+}
+
+/// A capture with all it needs, to draw away from the window.
+pub(crate) struct Prepared {
+    size: (u32, u32),
+    /// Pixels drawn for one of the image along a side.
+    scale: usize,
+    clear: Color32,
+    meshes: BodyMeshes,
+    camera: Camera,
+    rect: ViewRect,
+    selected: Vec<String>,
+    edge: Color32,
+    style: crate::scene::Style,
+    dimming: i32,
+    colors: Vec<Option<([f32; 3], u8)>>,
+    /// What is drawn over the bodies, and the letters it uses.
+    over: Vec<egui::ClippedPrimitive>,
+    atlas: Option<egui::ColorImage>,
+}
+
+impl Capture {
+    /// Gets a capture of `width` by `height` pixels ready; none for a size out of range.
+    pub(crate) fn prepare(
+        &self,
+        width: u32,
+        height: u32,
+        aa: bool,
+        transparent: bool,
+    ) -> Option<Prepared> {
         if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) {
-            return Vec::new();
+            return None;
         }
         let rect = ViewRect {
             width: f64::from(width),
@@ -89,16 +122,44 @@ impl GraphicsView for Capture {
         });
         // Text samples the font atlas directly. No GPU uploads are needed.
         frame.textures_delta.clear();
-        // Supersample the opaque body triangles and strokes. Averaging
-        // premultiplied samples keeps the transparent silhouette clean.
-        let scale = if aa { 2 } else { 1 };
-        let w = width as usize * scale;
-        let h = height as usize * scale;
-        let clear = if transparent {
-            Color32::TRANSPARENT
-        } else {
-            self.background
-        };
+        let over = ctx.tessellate(frame.shapes, frame.pixels_per_point);
+        let letters = over.iter().any(|c| match &c.primitive {
+            egui::epaint::Primitive::Mesh(m) => {
+                m.vertices.iter().any(|v| v.uv != egui::epaint::WHITE_UV)
+            }
+            _ => false,
+        });
+        Some(Prepared {
+            size: (width, height),
+            // Supersample the opaque body triangles and strokes. Averaging premultiplied
+            // samples keeps the transparent silhouette clean.
+            scale: if aa { 2 } else { 1 },
+            clear: if transparent {
+                Color32::TRANSPARENT
+            } else {
+                self.background
+            },
+            meshes: BodyMeshes::clone(&self.meshes),
+            camera: self.camera,
+            rect,
+            selected: self.selected.clone(),
+            edge: self.edge,
+            style: self.style,
+            dimming: self.dimming,
+            colors: self.colors.clone(),
+            atlas: letters.then(|| ctx.fonts(|f| f.image())),
+            over,
+        })
+    }
+}
+
+impl Prepared {
+    /// The image as rows of RGBA from the top. It is drawn some rows at a time, so that a
+    /// large one never lies in memory at its full fineness.
+    pub(crate) fn draw(&self) -> Vec<u8> {
+        const ROWS: usize = 256;
+        let (width, height) = (self.size.0 as usize, self.size.1 as usize);
+        let (scale, w) = (self.scale, width * self.scale);
         let look = crate::scene::Look {
             style: self.style,
             selected: &self.selected,
@@ -107,42 +168,51 @@ impl GraphicsView for Capture {
             dimming: self.dimming,
             color: &|i| self.colors.get(i).copied().flatten(),
         };
-        let mut pixels = crate::scene::draw(&self.meshes, &self.camera, rect, scale as f64, &look);
-        for p in &mut pixels {
-            *p = clear.blend(*p);
-        }
-        let mut atlas = None;
-        for clipped in ctx.tessellate(frame.shapes, frame.pixels_per_point) {
-            if let egui::epaint::Primitive::Mesh(mesh) = clipped.primitive {
+        let mut result = Vec::with_capacity(width * height * 4);
+        for top in (0..height).step_by(ROWS) {
+            let part = top * scale..height.min(top + ROWS) * scale;
+            let fine = scale as f64;
+            let first = part.start as f32;
+            let mut pixels = crate::scene::draw_rows(
+                &self.meshes,
+                &self.camera,
+                self.rect,
+                fine,
+                &look,
+                part.clone(),
+            );
+            for p in &mut pixels {
+                *p = self.clear.blend(*p);
+            }
+            for clipped in &self.over {
+                let egui::epaint::Primitive::Mesh(mesh) = &clipped.primitive else {
+                    continue;
+                };
                 for ids in mesh.indices.as_chunks::<3>().0 {
                     let v = ids.map(|i| mesh.vertices[i as usize]);
-                    let points = v.map(|p| p.pos * scale as f32);
-                    let texture = if v.iter().any(|p| p.uv != egui::epaint::WHITE_UV) {
-                        Some(&*atlas.get_or_insert_with(|| ctx.fonts(|f| f.image())))
-                    } else {
-                        None
-                    };
+                    let points = v.map(|p| p.pos * scale as f32 - egui::vec2(0.0, first));
+                    let lettered = v.iter().any(|p| p.uv != egui::epaint::WHITE_UV);
+                    let texture = self.atlas.as_ref().filter(|_| lettered);
                     fill(&mut pixels, w, points, v, texture);
                 }
             }
-        }
-        let mut result = Vec::with_capacity(width as usize * height as usize * 4);
-        for y in (0..h).step_by(scale) {
-            for x in (0..w).step_by(scale) {
-                let i = y * w + x;
-                let color = if aa {
-                    let mut sums = [0_u16; 4];
-                    for index in [i, i + 1, i + w, i + w + 1] {
-                        for (sum, v) in sums.iter_mut().zip(pixels[index].to_array()) {
-                            *sum += u16::from(v);
+            for y in (0..part.len()).step_by(scale) {
+                for x in (0..w).step_by(scale) {
+                    let i = y * w + x;
+                    let color = if scale == 2 {
+                        let mut sums = [0_u16; 4];
+                        for index in [i, i + 1, i + w, i + w + 1] {
+                            for (sum, v) in sums.iter_mut().zip(pixels[index].to_array()) {
+                                *sum += u16::from(v);
+                            }
                         }
-                    }
-                    let [r, g, b, a] = sums.map(|v| ((v + 2) / 4) as u8);
-                    Color32::from_rgba_premultiplied(r, g, b, a)
-                } else {
-                    pixels[i]
-                };
-                result.extend(color.to_srgba_unmultiplied());
+                        let [r, g, b, a] = sums.map(|v| ((v + 2) / 4) as u8);
+                        Color32::from_rgba_premultiplied(r, g, b, a)
+                    } else {
+                        pixels[i]
+                    };
+                    result.extend(color.to_srgba_unmultiplied());
+                }
             }
         }
         result
