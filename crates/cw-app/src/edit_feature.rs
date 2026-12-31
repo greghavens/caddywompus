@@ -753,6 +753,23 @@ impl Shell {
         normal: [f64; 3],
     ) -> Option<Selection> {
         let meshes = self.selectable_meshes();
+        // The face it was placed on, wherever that is now: the point goes with it.
+        if let Some((body, face)) = wanted
+            && let Some(f) = meshes
+                .faces
+                .iter()
+                .find(|f| f.body == body && f.face == face)
+            && let Some((on, n)) = f.plane
+            && let Some((point, _)) = cw_design::geometry::drill_on(
+                &([on.x, on.y, on.z], [n.x, n.y, n.z]),
+                origin,
+                normal.map(|c| -c),
+            )
+        {
+            let mut pick = face_pick(body, face);
+            pick.point = Some(point);
+            return Some(pick);
+        }
         let mut faces: Vec<_> = meshes.faces.iter().collect();
         if let Some((body, face)) = wanted {
             faces.sort_by_key(|f| (f.body != body, f.face != face));
@@ -1538,6 +1555,58 @@ mod tests {
         run(&mut ui, "EditFeatureCommand", &timeline_entity_id(hole));
         ok(&mut ui).unwrap();
         assert_eq!(design(&mut ui).feature_geometry(hole).unwrap(), before);
+    }
+
+    #[test]
+    fn a_hole_goes_with_its_face_when_that_moves() {
+        let mut ui = shell();
+        let (_, extrude) = block(&mut ui);
+        let meshes = ui.body_meshes();
+        let top = meshes
+            .faces
+            .iter()
+            .find(|f| f.plane.is_some_and(|(_, n)| n.z > 0.9))
+            .unwrap();
+        let mut pick = face_pick(top.body, top.face);
+        pick.point = Some([0.9, 0.9, 1.]);
+        select(&mut ui, [pick]);
+        run(&mut ui, "FusionHoleCommand", "");
+        let Some(FeatureDialog::Hole { diameter, depth }) = ui.feature_dialog.as_mut() else {
+            panic!("{}", ui.status)
+        };
+        (*diameter, *depth) = ("2 mm".to_owned(), "3 mm".to_owned());
+        ok(&mut ui).unwrap();
+        let taken = 4. - volumes(&mut ui)[0];
+        assert!(taken > 0.009, "{taken}");
+        let hole = *design(&mut ui).entries().last().unwrap();
+        let height = design(&mut ui).entry_parameters(extrude)[0];
+        design(&mut ui)
+            .set_parameter_expression(height, "20 mm")
+            .unwrap();
+        // Blind from the new top: the same amount taken, and an opening at the top.
+        assert!((8. - volumes(&mut ui)[0] - taken).abs() < 1e-9);
+        let deepest = |ui: &mut Shell| {
+            let bodies = design(ui).solid_bodies();
+            let at = bodies[0].vertices().len();
+            let topo = bodies[0].topology();
+            assert!(at > 8);
+            bodies[0]
+                .vertices()
+                .into_iter()
+                .filter_map(|v| topo.vertex(v))
+                .map(|v| v.point.z)
+                .filter(|z| *z > 1e-6)
+                .fold(f64::MAX, f64::min)
+        };
+        assert!(deepest(&mut ui) > 1.5);
+        run(&mut ui, "EditFeatureCommand", &timeline_entity_id(hole));
+        let doc = ui.app.documents.active().unwrap();
+        let picks: Vec<_> = doc.selection.iter().cloned().collect();
+        assert_eq!(picks.len(), 1);
+        assert!(close(picks[0].point.unwrap(), [0.9, 0.9, 2.]));
+        ok(&mut ui).unwrap();
+        assert!((8. - volumes(&mut ui)[0] - taken).abs() < 1e-9);
+        assert!(deepest(&mut ui) > 1.5);
     }
 
     #[test]
