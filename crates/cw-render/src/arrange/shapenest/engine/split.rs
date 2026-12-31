@@ -271,7 +271,7 @@ impl Engine {
     /// against all of the second shape; each crossing found is added at `*count` to
     /// `ox`/`oy` with the step's number in the shape (`steps`), the outline point of the
     /// second shape it was found from (`tags`) and `-*owner` (`owners`), all `i16`. Arc
-    /// steps take their box from the second store's window, as the original does.
+    /// steps take their box from the second store's window.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn split_shape(
         &mut self,
