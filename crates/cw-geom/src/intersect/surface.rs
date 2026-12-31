@@ -8,8 +8,8 @@
 //! that turns out planar is replaced by the exact conic of its plane.
 //!
 //! A march starts from the caller's seeds (the points where the edges of one body meet the
-//! faces of the other) and from the sign changes and extremes of the distance to one
-//! surface over a grid on the other, which find the loops no edge crosses. It ends where it
+//! faces of the other), from the sign changes of the distance to one surface over a grid on
+//! the other, and from a search that finds every loop no edge crosses or fails (see `seek`). It ends where it
 //! closes, leaves the region or a bounded patch, or reaches a point where the surfaces touch
 //! and branches of the intersection meet.
 
@@ -20,6 +20,7 @@ use cw_nurbs::NurbsCurve3;
 use crate::curve3d::{Circle3D, Curve3D, Ellipse3D, Line3D};
 use crate::error::GeomError;
 use crate::intersect::hits::SurfaceIntersection;
+use crate::intersect::seek::closed_curve_seeds;
 use crate::intersect::tracer::hermite;
 use crate::surface::ruled::RuledCore;
 use crate::surface::{Plane, Surface};
@@ -190,21 +191,18 @@ pub fn curve_meets_surface(
             .and_then(|d| surface.offset_of(d.point))
             .is_some_and(|o| o.distance.abs() <= tolerance && o.beyond <= tolerance)
     };
-    let n = match curve {
-        Curve3D::Nurbs(c) => (c.knots().len() * 4).clamp(64, 2048),
-        Curve3D::Polyline(_) => 512,
-        _ => 64,
-    };
-    let at = |k: usize| range.start + (range.end - range.start) * k as f64 / n as f64;
-    let samples: Vec<(f64, Option<f64>)> = (0..=n).map(|k| (at(k), g(at(k)))).collect();
+    let even = even_samples(curve, range);
+    let samples: Vec<(f64, Option<f64>)> = even.iter().map(|&t| (t, g(t))).collect();
     if samples
         .iter()
-        .enumerate()
-        .all(|(k, s)| s.1.is_none_or(|v| v.abs() <= tolerance) && (s.1.is_none() || on(at(k))))
-        && samples.iter().filter(|s| s.1.is_some()).count() > n / 2
+        .all(|s| s.1.is_none_or(|v| v.abs() <= tolerance && on(s.0)))
+        && samples.iter().filter(|s| s.1.is_some()).count() > samples.len() / 2
     {
         return CurveMeets::Along;
     }
+    let samples = refined(curve, surface, samples, &g);
+    let n = samples.len() - 1;
+    let at = |k: usize| samples[k].0;
     let bisect = |mut a: f64, mut b: f64, fa: f64| -> f64 {
         for _ in 0..100 {
             let m = 0.5 * (a + b);
@@ -285,6 +283,80 @@ pub fn curve_meets_surface(
         }
     }
     CurveMeets::At(out)
+}
+
+/// Parameters along a range to sample a curve at: evenly over it, or over every stretch
+/// between two knots of a spline, which can hold a bend of its own.
+#[must_use]
+pub fn even_samples(curve: &Curve3D, range: Interval) -> Vec<f64> {
+    let over = |a: f64, b: f64, n: usize| (0..n).map(move |k| a + (b - a) * k as f64 / n as f64);
+    let mut out: Vec<f64> = match curve {
+        Curve3D::Nurbs(c) => {
+            let mut stops: Vec<f64> = c
+                .knots()
+                .iter()
+                .copied()
+                .filter(|&k| k > range.start && k < range.end)
+                .collect();
+            stops.push(range.start);
+            stops.push(range.end);
+            stops.sort_by(f64::total_cmp);
+            stops.dedup_by(|a, b| (*a - *b).abs() <= 1e-12 * range.length());
+            let each = (64 / stops.len().max(1)).max(4);
+            stops
+                .windows(2)
+                .flat_map(|w| over(w[0], w[1], each))
+                .collect()
+        }
+        Curve3D::Polyline(_) => over(range.start, range.end, 512).collect(),
+        _ => over(range.start, range.end, 64).collect(),
+    };
+    out.push(range.end);
+    out
+}
+
+/// The shortest stretch of curve (cm) looked into for a crossing its ends do not show.
+const SHORTEST: f64 = 1e-3;
+
+/// More samples wherever the curve could reach the surface between two of them: a stretch no
+/// longer than the distances of its two ends from the surface together cannot.
+fn refined(
+    curve: &Curve3D,
+    surface: &Surface,
+    samples: Vec<(f64, Option<f64>)>,
+    g: &dyn Fn(f64) -> Option<f64>,
+) -> Vec<(f64, Option<f64>)> {
+    let place = |t: f64| curve.evaluate(t, 0).ok().map(|d| d.point);
+    // The offset is a distance, but for the stretch of an elliptical section.
+    let least = core_of(surface).map_or(1.0, |c| c.a.min(c.b) / c.a.max(c.b));
+    let far = |v: Option<f64>| v.map_or(0.0, |v| v.abs() * least);
+    let mut out: Vec<(f64, Option<f64>)> = Vec::with_capacity(samples.len());
+    for w in samples.windows(2) {
+        out.push(w[0]);
+        let (Some(p), Some(q)) = (place(w[0].0), place(w[1].0)) else {
+            continue;
+        };
+        let mut left = vec![(w[0], p, w[1], q)];
+        while let Some((a, p, b, q)) = left.pop() {
+            // A little over the chord, for the bulge between two samples.
+            let long = 1.2 * p.distance_to(q);
+            let t = 0.5 * (a.0 + b.0);
+            let mid = place(t);
+            let long = long.max(mid.map_or(0.0, |m| 1.05 * (m.distance_to(p) + m.distance_to(q))));
+            if long <= SHORTEST || far(a.1) + far(b.1) > long || out.len() > 200_000 {
+                if a.0 != w[0].0 {
+                    out.push(a);
+                }
+                continue;
+            }
+            let Some(m) = mid else { continue };
+            let c = (t, g(t));
+            left.push((c, m, b, q));
+            left.push((a, p, c, m));
+        }
+    }
+    out.extend(samples.last());
+    out
 }
 
 // ----- exact curves -----
@@ -1096,7 +1168,7 @@ fn patch(s: &Surface, region: &BoundingBox3) -> Option<(Interval, Interval)> {
     (u.is_bounded() && v.is_bounded()).then_some((u, v))
 }
 
-/// Points of the intersection on every curve a grid over `g` finds.
+/// Points of the intersection where a grid over `g` changes sides of `f`.
 fn grid_seeds(pair: &Pair<'_>, g: &Surface, f: &Surface) -> Vec<Point3> {
     let Some((ur, vr)) = patch(g, pair.region) else {
         return Vec::new();
@@ -1162,62 +1234,57 @@ fn grid_seeds(pair: &Pair<'_>, g: &Surface, f: &Surface) -> Vec<Point3> {
                     cross(uv(i, j), uv(k, l), f0);
                 }
             }
-            // The other surface's closest approach here: a loop smaller than a cell.
-            let s = if f0 < 0.0 { -1.0 } else { 1.0 };
-            let least = (-1i64..=1).all(|di| {
-                (-1i64..=1).all(|dj| {
-                    let (k, l) = (i as i64 + di, j as i64 + dj);
-                    if k < 0 || l < 0 || k >= side as i64 || l >= side as i64 {
-                        return true;
-                    }
-                    at(k as usize, l as usize).is_none_or(|v| v * s >= f0 * s)
-                })
-            });
-            if !least {
-                continue;
-            }
-            let start = uv(i, j);
-            let (mut best, mut low) = (start, f0 * s);
-            let mut step = (ur.length() / GRID as f64, vr.length() / GRID as f64);
-            for _ in 0..200 {
-                let mut moved = false;
-                for (du, dv) in [
-                    (1.0, 0.0),
-                    (-1.0, 0.0),
-                    (0.0, 1.0),
-                    (0.0, -1.0),
-                    (1.0, 1.0),
-                    (-1.0, -1.0),
-                    (1.0, -1.0),
-                    (-1.0, 1.0),
-                ] {
-                    let q = Point2::new(best.x + du * step.0, best.y + dv * step.1);
-                    let in_u = pu || (q.x >= ur.start && q.x <= ur.end);
-                    let in_v = pv || (q.y >= vr.start && q.y <= vr.end);
-                    if in_u
-                        && in_v
-                        && let Some(v) = value(q)
-                        && v * s < low
-                    {
-                        (best, low, moved) = (q, v * s, true);
-                    }
-                }
-                if low < 0.0 {
-                    break;
-                }
-                if !moved {
-                    step = (0.5 * step.0, 0.5 * step.1);
-                    if step.0 <= 1e-12 * ur.length() && step.1 <= 1e-12 * vr.length() {
-                        break;
-                    }
-                }
-            }
-            if low < -ON {
-                cross(start, best, f0);
-            }
         }
     }
     seeds
+}
+
+/// A fitted curve with its points at the knots.
+struct Followed {
+    curve: NurbsCurve3,
+    stops: Vec<(f64, Point3)>,
+}
+
+impl Followed {
+    fn new(curve: NurbsCurve3) -> Self {
+        let mut knots = curve.knots().to_vec();
+        knots.dedup();
+        let stops = knots
+            .into_iter()
+            .filter_map(|t| Some((t, curve.point_at(t).ok()?)))
+            .collect();
+        Self { curve, stops }
+    }
+
+    /// Whether the curve passes within `reach` of `p`: from the foot on each of the chords
+    /// near it. A span turns by less than [`MAX_TURN`], so it bulges little from its chord.
+    fn passes(&self, p: Point3, reach: f64) -> bool {
+        self.stops.windows(2).any(|w| {
+            let ((a, p0), (b, p1)) = (w[0], w[1]);
+            let d = p1 - p0;
+            let l = d.length();
+            let f = ((p - p0).dot(d) / (l * l).max(1e-300)).clamp(0.0, 1.0);
+            if (p0 + d * f).distance_to(p) > 0.1 * l + reach {
+                return false;
+            }
+            let mut t = a + (b - a) * f;
+            for _ in 0..20 {
+                let Ok(c) = self.curve.evaluate(t, 1) else {
+                    return false;
+                };
+                let step = (p - c.point).dot(c.d1) / c.d1.length_squared().max(1e-300);
+                let next = (t + step).clamp(a, b);
+                let still = (next - t).abs() <= 1e-13 * (1.0 + t.abs());
+                t = next;
+                if still {
+                    break;
+                }
+            }
+            self.curve
+                .point_at(t)
+                .is_ok_and(|q| q.distance_to(p) <= reach)
+        })
+    }
 }
 
 fn march_all(
@@ -1234,7 +1301,11 @@ fn march_all(
     };
     // Sample the surface that is dear to measure from: a spline.
     let (g, f) = match (a, b) {
+        (Surface::Nurbs(_), _) => (a, b),
         (_, Surface::Nurbs(_)) => (b, a),
+        // The search is sharpest against a surface that is round one way all over.
+        (Surface::Torus(_), _) => (a, b),
+        (_, Surface::Torus(_)) => (b, a),
         _ if patch(a, region).is_some() => (a, b),
         _ => (b, a),
     };
@@ -1243,14 +1314,20 @@ fn march_all(
         .filter_map(|&p| pair.project(p, None).filter(|q| q.distance_to(p) <= 1e-5))
         .collect();
     starts.extend(grid_seeds(&pair, g, f));
+    let span = match core_of(g) {
+        Some(_) => match patch(g, region) {
+            Some((u, _)) => Some(u),
+            None => return Ok(Vec::new()),
+        },
+        None => None,
+    };
+    let found = closed_curve_seeds(g, f, [core_of(g), core_of(f)], span, region)?;
+    starts.extend(found.iter().filter_map(|&p| pair.project(p, None)));
     let quadric = |s: &Surface| core_of(s).is_some() || matches!(s, Surface::Sphere(_));
     let mut out: Vec<Curve3D> = Vec::new();
-    let mut fitted: Vec<NurbsCurve3> = Vec::new();
+    let mut fitted: Vec<Followed> = Vec::new();
     for p in starts {
-        let covered = fitted.iter().any(|c| {
-            c.point_at(c.closest_parameter(p))
-                .is_ok_and(|q| q.distance_to(p) <= 1e-6)
-        });
+        let covered = fitted.iter().any(|c| c.passes(p, 1e-6));
         // At a meeting of branches no curve starts: its branches have seeds of their own.
         if covered || pair.tangent(p).is_none_or(|t| t.1 < 1e-5) {
             continue;
@@ -1287,7 +1364,17 @@ fn march_all(
             }
             None => out.push(Curve3D::Nurbs(curve.clone())),
         }
-        fitted.push(curve);
+        fitted.push(Followed::new(curve));
+    }
+    // Every point the search found is on a curve now, but for touches: a curve that got away
+    // must not pass for none.
+    let lost = found.iter().any(|&p| {
+        pair.inside(p)
+            && pair.tangent(p).is_some_and(|t| t.1 > 1e-3)
+            && !fitted.iter().any(|c| c.passes(p, 1e-5))
+    });
+    if lost {
+        return Err(LOST);
     }
     Ok(out)
 }
