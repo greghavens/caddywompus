@@ -1041,6 +1041,7 @@ impl Shell {
                     split.cameras[a] = d.camera;
                     d.camera = split.cameras[i];
                     split.active = i;
+                    self.release_view();
                 }
             }
         }
