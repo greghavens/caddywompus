@@ -56,6 +56,23 @@ pub(super) struct StudyDialog {
     used_row: Option<usize>,
     /// The inventory cell being typed in: its row and text.
     inventory_text: Option<(usize, String)>,
+    /// Whether the desired yield, as last changed, is out of its range.
+    yield_invalid: bool,
+}
+
+/// The tolerance of the command inputs' range checks.
+const LIMIT_TOLERANCE: f64 = 1e-8;
+
+/// Whether a desired yield (%) is within the input's range: above 0 and at most 99.
+fn yield_valid(percent: f64) -> bool {
+    let above_zero = (percent - 0.).abs() >= LIMIT_TOLERANCE && percent > 0.;
+    let at_most = (percent - 99.).abs() < LIMIT_TOLERANCE || percent < 99.;
+    above_zero && at_most
+}
+
+/// Whether a single job quantity is a positive whole number of at least 1.
+fn job_quantity_valid(jobs: f64) -> bool {
+    jobs >= 1. && jobs.fract() == 0.
 }
 
 /// A study or nest to generate.
@@ -141,12 +158,16 @@ fn inventory_cell(
             Some((r, t)) if *r == row => t.clone(),
             _ => shown.clone(),
         };
+        let before = text.clone();
         let field = ui.add(
             egui::TextEdit::singleline(&mut text)
                 .id_salt(("nest inventory text", row))
                 .desired_width(56.),
         );
-        text.retain(|c| c.is_ascii_digit() || c.to_string() == settings::UNLIMITED_TEXT);
+        // an edit the validator finds invalid is refused
+        if settings::quantity_input(&text) == settings::QuantityInput::Invalid {
+            text = before;
+        }
         if field.lost_focus() {
             if let Some(v) = settings::accept_quantity(&text) {
                 *inventory = v;
@@ -231,14 +252,18 @@ impl StudyDialog {
             bind: true,
             used_row: None,
             inventory_text: None,
+            yield_invalid: false,
         })
     }
 
     /// Why OK cannot be pressed (`None`: it can).
     pub(super) fn invalid(&self) -> Option<&'static str> {
         let jobs = self.study.props.get("jobQuantity").copied().unwrap_or(0.);
-        if self.study.single_job_quantity && jobs < 1. {
-            return Some("the job quantity must be at least 1");
+        if self.study.single_job_quantity && !job_quantity_valid(jobs) {
+            return Some("the job quantity must be a whole number of at least 1");
+        }
+        if self.yield_invalid {
+            return Some("the desired yield must be above 0 and at most 99 %");
         }
         if !self.study.single_job_quantity
             && self.study.components.iter().any(|c| c.job_quantity < 1)
@@ -250,6 +275,15 @@ impl StudyDialog {
 
     fn show(&mut self, ui: &mut egui::Ui) {
         self.show_with(ui, Self::show_tabs);
+    }
+
+    /// Takes a desired yield (%) the user entered. Its range is checked when it is changed,
+    /// not as the study set it.
+    fn change_yield(&mut self, percent: f64) {
+        self.study
+            .props
+            .insert("desiredYield".into(), percent / 100.);
+        self.yield_invalid = !yield_valid(percent);
     }
 
     /// Shows the dialog with `tabs`, then writes the properties it changed.
@@ -316,7 +350,7 @@ impl StudyDialog {
                 ui.label("");
                 let jobs = prop(s, "jobQuantity");
                 let field = ui.add(egui::DragValue::new(jobs).speed(1).range(0..=i32::MAX));
-                if *jobs < 1. {
+                if !job_quantity_valid(*jobs) {
                     field.highlight();
                 }
                 ui.end_row();
@@ -342,7 +376,7 @@ impl StudyDialog {
             .num_columns(2)
             .show(ui, |ui| {
                 ui.label("Stack size");
-                ui.add(egui::DragValue::new(prop(s, "stackSize")).range(1..=i32::MAX));
+                ui.add(egui::DragValue::new(prop(s, "stackSize")).range(0..=i32::MAX));
                 ui.end_row();
                 ui.label("Automatically calculate nest");
                 ui.checkbox(&mut self.calculate, "").on_hover_text(
@@ -512,6 +546,8 @@ impl StudyDialog {
     }
 
     fn show_parameters(&mut self, ui: &mut egui::Ui) {
+        let yield_invalid = self.yield_invalid;
+        let mut entered_yield = None;
         let s = &mut self.study;
         egui::Grid::new("nest parameters")
             .num_columns(2)
@@ -524,17 +560,13 @@ impl StudyDialog {
                 ui.add(egui::DragValue::new(prop(s, "maxRunTime")).suffix(" s"));
                 ui.end_row();
                 ui.label("Desired yield (%)");
-                let fraction = prop(s, "desiredYield");
-                let mut percent = *fraction * 100.;
-                if ui
-                    .add(
-                        egui::DragValue::new(&mut percent)
-                            .fixed_decimals(2)
-                            .range(0.0..=99.0),
-                    )
-                    .changed()
-                {
-                    *fraction = percent / 100.;
+                let mut percent = *prop(s, "desiredYield") * 100.;
+                let field = ui.add(egui::DragValue::new(&mut percent).fixed_decimals(2));
+                if field.changed() {
+                    entered_yield = Some(percent);
+                }
+                if entered_yield.map_or(yield_invalid, |p| !yield_valid(p)) {
+                    field.highlight();
                 }
                 ui.end_row();
                 choice(
@@ -544,6 +576,9 @@ impl StudyDialog {
                     &REMNANTS,
                 );
             });
+        if let Some(percent) = entered_yield {
+            self.change_yield(percent);
+        }
     }
 
     /// Makes the study on the document; the status line it reports.
@@ -807,6 +842,7 @@ mod tests {
             bind: true,
             used_row: None,
             inventory_text: None,
+            yield_invalid: false,
         };
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -817,6 +853,115 @@ mod tests {
         out.textures_delta.clear();
         assert_eq!(remembered_values()["MAGNestStudy.dialogShowTest"], 9.);
         assert_eq!(dialog.study.props["dialogShowTest"], 9.);
+    }
+
+    #[test]
+    fn the_inputs_are_checked_against_the_command_s_limits() {
+        // desired yield: above 0 and at most 99, within 1e-8
+        for (percent, valid) in [
+            (0., false),
+            (5e-9, false),
+            (2e-8, true),
+            (-1., false),
+            (50., true),
+            (99., true),
+            (99. + 5e-9, true),
+            (99. + 2e-8, false),
+            (100., false),
+        ] {
+            assert_eq!(yield_valid(percent), valid, "{percent}");
+        }
+        // job quantity: a whole number of at least 1
+        for (jobs, valid) in [
+            (0., false),
+            (1., true),
+            (1.5, false),
+            (2., true),
+            (-1., false),
+        ] {
+            assert_eq!(job_quantity_valid(jobs), valid, "{jobs}");
+        }
+        let mut dialog = StudyDialog {
+            draft: NestingAsset::default(),
+            study: StudyRecord {
+                label: "S".into(),
+                props: BTreeMap::from([("jobQuantity".into(), 1.), ("desiredYield".into(), 0.)]),
+                comment: String::new(),
+                single_job_quantity: true,
+                components: vec![],
+                packagings: vec![],
+                nests: vec![],
+                compute_status: 0,
+                ignored_shapes: vec![],
+                ignored_packagings: vec![],
+            },
+            tab: Tab::GlobalParameters,
+            calculate: true,
+            bind: true,
+            used_row: None,
+            inventory_text: None,
+            yield_invalid: false,
+        };
+        // the study's own yield of 0 is not checked; an entered 0 is
+        assert_eq!(dialog.invalid(), None);
+        dialog.change_yield(0.);
+        assert!(dialog.invalid().is_some());
+        dialog.change_yield(85.);
+        assert_eq!(dialog.invalid(), None);
+        assert!((dialog.study.props["desiredYield"] - 0.85).abs() < 1e-12);
+        dialog.change_yield(100.);
+        assert!(dialog.invalid().is_some());
+        assert_eq!(dialog.study.props["desiredYield"], 1.);
+        dialog.change_yield(99.);
+        // a fractional job quantity cannot be accepted
+        dialog.study.props.insert("jobQuantity".into(), 1.5);
+        assert!(dialog.invalid().is_some());
+        dialog.study.props.insert("jobQuantity".into(), 2.);
+        assert_eq!(dialog.invalid(), None);
+        // typed into the dialog's fields
+        let key = |key: egui::Key, modifiers: egui::Modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let frame = |ctx: &egui::Context, events: Vec<egui::Event>, dialog: &mut StudyDialog| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| dialog.show(ui));
+            out.textures_delta.clear();
+        };
+        // focuses the `n`th field past the five tabs and types `text` into it
+        let type_into = |n: usize, text: &str, dialog: &mut StudyDialog| {
+            let ctx = egui::Context::default();
+            frame(&ctx, vec![], dialog);
+            for _ in 0..5 + n {
+                frame(
+                    &ctx,
+                    vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
+                    dialog,
+                );
+            }
+            let typed = vec![
+                key(egui::Key::A, egui::Modifiers::COMMAND),
+                egui::Event::Text(text.into()),
+                key(egui::Key::Enter, egui::Modifiers::NONE),
+            ];
+            frame(&ctx, typed, dialog);
+            frame(&ctx, vec![], dialog);
+        };
+        // the yield, after the corner position and the two compute times
+        type_into(4, "0", &mut dialog);
+        assert_eq!(dialog.study.props["desiredYield"], 0.);
+        assert!(dialog.invalid().is_some());
+        // the stack size, after the comments and the two job quantity fields, spins from 0
+        dialog.tab = Tab::Study;
+        dialog.study.props.insert("stackSize".into(), 3.);
+        type_into(4, "0", &mut dialog);
+        assert_eq!(dialog.study.props["stackSize"], 0.);
     }
 
     #[test]
@@ -844,7 +989,8 @@ mod tests {
         frame(vec![tab], &mut inventory, &mut editing);
         frame(vec![], &mut inventory, &mut editing);
         let id = ctx.memory(|m| m.focused()).expect("the text has the focus");
-        // select the unlimited sign and type over it; letters are dropped
+        // select the unlimited sign and paste over it: a text the validator finds invalid is
+        // refused as a whole
         let all = egui::Event::Key {
             key: egui::Key::A,
             physical_key: None,
@@ -853,10 +999,20 @@ mod tests {
             modifiers: egui::Modifiers::COMMAND,
         };
         frame(
-            vec![all, egui::Event::Text("1x2".into())],
+            vec![all.clone(), egui::Event::Text("1x2".into())],
             &mut inventory,
             &mut editing,
         );
+        assert_eq!(editing, Some((0, settings::UNLIMITED_TEXT.to_string())));
+        // typed key by key, only the letter is refused
+        frame(vec![all], &mut inventory, &mut editing);
+        for key in ["1", "x", "2"] {
+            frame(
+                vec![egui::Event::Text(key.into())],
+                &mut inventory,
+                &mut editing,
+            );
+        }
         assert_eq!(editing, Some((0, "12".to_string())));
         assert_eq!(inventory, UNLIMITED_INVENTORY);
         ctx.memory_mut(|m| m.surrender_focus(id));
