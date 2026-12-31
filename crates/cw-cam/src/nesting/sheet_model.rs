@@ -459,18 +459,19 @@ impl NestingAsset {
                     hi = (hi.0.max(x), hi.1.max(y));
                 }
                 let (lower, upper) = (sheet.lower, sheet.upper);
-                // where the nester chose the corner, the parts are nearer to it
-                let corner = self.nest_property(study, nest, "cornerPosition") as i32;
-                let pushed = pushed_to(corner).unwrap_or((
-                    upper.0 - hi.0 < lo.0 - lower.0,
-                    upper.1 - hi.1 < lo.1 - lower.1,
-                ));
+                // as the sheet was nested, whatever the study and the material say now
+                let pushed = sheet.pushed_to.unwrap_or_else(|| {
+                    pushed_to(self.nest_property(study, nest, "cornerPosition") as i32)
+                });
+                let frame = sheet
+                    .frame
+                    .unwrap_or_else(|| self.nest_property(study, nest, "frameWidth"));
                 let segments = remnant_cuts(
                     self.nest_property(study, nest, "requestedMinimization") as i32,
                     pushed,
                     [lo, hi],
                     [(lower.0, lower.1), (upper.0, upper.1)],
-                    self.nest_property(study, nest, "frameWidth"),
+                    frame,
                 );
                 if !segments.is_empty() {
                     sketches.push(ModelSketch {
