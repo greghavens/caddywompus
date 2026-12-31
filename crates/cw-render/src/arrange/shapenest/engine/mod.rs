@@ -1,0 +1,263 @@
+//! The nester's storage, its record files and its call frames.
+//!
+//! The nester passes every argument by reference and keeps nearly all of its state in
+//! fixed common storage whose arrays are addressed with the same offsets in every routine,
+//! overlapping where the layout makes them overlap. The engine keeps one byte memory laid
+//! out the same way: its initialised statics and constants, then the common storage, then
+//! a stack for the locals routines pass to one another. An argument is an offset into that
+//! memory ([`Ptr`]), so aliasing between arguments and storage behaves exactly as it does
+//! in the nester. The constants below name slots by byte offset into the memory.
+//!
+//! Pages of shapes, points, parts and plates are swapped through direct-access record
+//! files of fixed-length records, kept in memory by file unit and record number.
+
+use std::collections::HashMap;
+
+use super::arcs::{Consts, turn_angle};
+use super::mem::Block;
+
+mod fit;
+pub(crate) mod layout;
+mod segs;
+mod side;
+
+/// An offset into the engine memory.
+pub(crate) type Ptr = isize;
+
+/// Bytes of the statics, constants and common storage.
+pub(crate) const STORAGE_LEN: usize = 0x0120_e490;
+/// Bytes of the call stack that follows the storage.
+pub(crate) const STACK_LEN: usize = 0x0040_0000;
+/// Bytes of the engine memory.
+pub(crate) const MEM_LEN: usize = STORAGE_LEN + STACK_LEN;
+/// Bytes of one record of the direct-access files.
+pub(crate) const RECORD_LEN: usize = 2048;
+
+/// Offset of the start of the common storage.
+pub(crate) const COMMON: Ptr = 0x1b000;
+pub(crate) use layout::CONSTS;
+
+/// The nester's state.
+#[derive(Clone)]
+pub(crate) struct Engine {
+    /// Statics, common storage and stack.
+    pub(crate) m: Block,
+    /// Lowest offset in use on the stack; frames grow downward from the end of memory.
+    pub(crate) sp: Ptr,
+    /// Records by file unit, then record number.
+    pub(crate) files: HashMap<i32, HashMap<i32, Vec<u8>>>,
+}
+
+impl Default for Engine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Engine {
+    /// A zeroed engine with an empty stack.
+    pub(crate) fn new() -> Self {
+        Self {
+            m: Block::new(MEM_LEN),
+            sp: MEM_LEN as Ptr,
+            files: HashMap::new(),
+        }
+    }
+
+    /// Reserves `n` zeroed bytes of stack (8-byte aligned) and returns their offset; give
+    /// them back with [`Engine::release`] and the [`Engine::mark`] taken before.
+    pub(crate) fn alloc(&mut self, n: usize) -> Ptr {
+        let n = n.div_ceil(8) * 8;
+        self.sp -= n as Ptr;
+        assert!(self.sp >= STORAGE_LEN as Ptr, "engine stack exhausted");
+        for k in 0..n as Ptr {
+            self.m.set_b(self.sp + k, 0);
+        }
+        self.sp
+    }
+
+    /// The current stack mark.
+    pub(crate) fn mark(&self) -> Ptr {
+        self.sp
+    }
+
+    /// Releases the stack back to `mark`.
+    pub(crate) fn release(&mut self, mark: Ptr) {
+        self.sp = mark;
+    }
+
+    /// A stack slot holding the `i32` `v`.
+    pub(crate) fn int(&mut self, v: i32) -> Ptr {
+        let p = self.alloc(4);
+        self.m.set_i(p, v);
+        p
+    }
+
+    /// A stack slot holding the `f32` `v`.
+    pub(crate) fn real(&mut self, v: f32) -> Ptr {
+        let p = self.alloc(4);
+        self.m.set_f(p, v);
+        p
+    }
+
+    /// The `i32` at `p`.
+    pub(crate) fn i(&self, p: Ptr) -> i32 {
+        self.m.i(p)
+    }
+
+    /// Stores the `i32` `v` at `p`.
+    pub(crate) fn set_i(&mut self, p: Ptr, v: i32) {
+        self.m.set_i(p, v);
+    }
+
+    /// The `f32` at `p`.
+    pub(crate) fn f(&self, p: Ptr) -> f32 {
+        self.m.f(p)
+    }
+
+    /// Stores the `f32` `v` at `p`.
+    pub(crate) fn set_f(&mut self, p: Ptr, v: f32) {
+        self.m.set_f(p, v);
+    }
+
+    /// The `i16` at `p`.
+    pub(crate) fn h(&self, p: Ptr) -> i16 {
+        self.m.h(p)
+    }
+
+    /// Stores the `i16` `v` at `p`.
+    pub(crate) fn set_h(&mut self, p: Ptr, v: i16) {
+        self.m.set_h(p, v);
+    }
+
+    /// The single-precision run-time constants.
+    pub(crate) fn consts(&self) -> Consts {
+        Consts {
+            pi: self.f(CONSTS + 24),
+            two_pi: self.f(CONSTS + 32),
+            tol: self.f(CONSTS + 36),
+            unit: self.f(CONSTS + 40),
+        }
+    }
+
+    /// The signed area under the polyline of `*n` points at `xs`, `ys` (`f32` each) with
+    /// point kinds at `kinds` (`i16` each), stored at `out`. Each arc stretch adds the
+    /// sector its turn covers: a point of kind ±1 makes the stretch from it to the next
+    /// point an arc turning that way.
+    pub(crate) fn polyline_area(&mut self, xs: Ptr, ys: Ptr, kinds: Ptr, n: Ptr, out: Ptr) {
+        let k = self.consts();
+        self.set_f(out, 0.0);
+        let n = self.i(n);
+        // The previous stretch's direction; an arc can only follow a first stretch, which
+        // sets it, so its starting value is never used by a well-formed polyline.
+        let (mut pdx, mut pdy) = (0.0f32, 0.0f32);
+        let mut i: Ptr = 2;
+        while i as i32 <= n {
+            let dx = self.f(xs + 4 * (i - 1)) - self.f(xs + 4 * (i - 2));
+            let y1 = self.f(ys + 4 * (i - 1));
+            let y0 = self.f(ys + 4 * (i - 2));
+            let dy = y1 - y0;
+            self.set_f(out, (y1 + y0) * 0.5 * dx + self.f(out));
+            if self.h(kinds + 2 * (i - 1)) == 0 {
+                let turn = self.h(kinds + 2 * (i - 2));
+                if turn.wrapping_abs() == 1 {
+                    let mut a = if turn < 1 {
+                        turn_angle(&k, dx, dy, pdx, pdy)
+                    } else {
+                        turn_angle(&k, pdx, pdy, dx, dy)
+                    };
+                    if a.abs() < 0.001 {
+                        a = k.two_pi;
+                    }
+                    let v = (dx * dx + dy * dy) * a * f32::from(turn) * 0.5 + self.f(out);
+                    self.set_f(out, v);
+                }
+            }
+            pdx = dx;
+            pdy = dy;
+            i += 1;
+        }
+    }
+}
+
+/// The result of a routine run by [`dev_call`].
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DevResult {
+    /// Integer result, if the routine has one.
+    pub int: Option<i64>,
+    /// Floating-point result, if the routine has one.
+    pub real: Option<f32>,
+}
+
+/// Runs the ported routine `name` on engine memory `mem` ([`MEM_LEN`] bytes) with its
+/// arguments `args` (offsets into it), the stack in use from `sp` up (comparison tooling
+/// only).
+#[doc(hidden)]
+pub fn dev_call(name: &str, mem: &mut Vec<u8>, args: &[isize], sp: isize) -> DevResult {
+    let mut e = Engine {
+        m: Block::from_raw(mem, MEM_LEN),
+        sp,
+        files: HashMap::new(),
+    };
+    let a = |i: usize| args[i];
+    let r = DevResult::default();
+    match name {
+        "polyline_area" => e.polyline_area(a(0), a(1), a(2), a(3), a(4)),
+        "box_corner" => e.box_corner(a(0), a(1), a(2), a(3)),
+        "corner_next" => e.corner_next(a(0), a(1), a(2)),
+        "insert_break" => e.insert_break(a(0), a(1), a(2), a(3), a(4)),
+        "clip_breaks" => e.clip_breaks(a(0), a(1), a(2), a(3), a(4), a(5), a(6)),
+        "score_fit" => e.score_fit(
+            a(0),
+            a(1),
+            a(5),
+            a(6),
+            a(7),
+            a(8),
+            a(9),
+            a(10),
+            a(11),
+            a(12),
+            a(13),
+            a(14),
+        ),
+        "best_of_two" => e.best_of_two(
+            a(0),
+            a(1),
+            a(2),
+            a(3),
+            a(4),
+            a(5),
+            a(6),
+            a(7),
+            a(8),
+            a(9),
+            a(10),
+            a(11),
+            a(12),
+            a(13),
+            a(14),
+            a(15),
+            a(16),
+            a(17),
+            a(18),
+            a(19),
+            a(20),
+            a(21),
+            a(22),
+            a(23),
+        ),
+        "chop_segment" => e.chop_segment(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7)),
+        _ => panic!("unknown routine {name}"),
+    }
+    *mem = e.m.raw().to_vec();
+    r
+}
+
+/// Bytes of engine memory, for the comparison tooling.
+#[doc(hidden)]
+pub const DEV_MEM_LEN: usize = MEM_LEN;
+/// Bytes of storage before the stack, for the comparison tooling.
+#[doc(hidden)]
+pub const DEV_STORAGE_LEN: usize = STORAGE_LEN;
