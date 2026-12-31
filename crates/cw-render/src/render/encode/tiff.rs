@@ -196,6 +196,20 @@ fn entry(tag: u16, kind: u16, count: usize, bytes: Vec<u8>) -> Entry {
 #[must_use]
 #[allow(clippy::too_many_lines)]
 pub fn encode(dib: &Dib) -> Vec<u8> {
+    write(dib, ASSOCIATED)
+}
+
+/// As [`encode`], of an image whose colours are not multiplied by their alpha, and says so.
+#[must_use]
+pub fn encode_straight(dib: &Dib) -> Vec<u8> {
+    write(dib, UNASSOCIATED)
+}
+
+/// What the fourth channel of a pixel is: alpha the colours are multiplied by, or not.
+const ASSOCIATED: u16 = 1;
+const UNASSOCIATED: u16 = 2;
+
+fn write(dib: &Dib, extra_sample: u16) -> Vec<u8> {
     let w = dib.width as usize;
     let h = dib.height as usize;
     let spp = dib.channels();
@@ -266,7 +280,7 @@ pub fn encode(dib: &Dib) -> Vec<u8> {
         entry(339, SHORT, spp, shorts(&vec![1; spp])),
     ];
     if spp == 4 {
-        entries.push(entry(338, SHORT, 1, shorts(&[1])));
+        entries.push(entry(338, SHORT, 1, shorts(&[extra_sample])));
     }
 
     if out.len() % 2 == 1 {
