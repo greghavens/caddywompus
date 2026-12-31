@@ -530,6 +530,10 @@ pub struct CamDocument {
     machines: Vec<MachineDefinition>,
     machine_assets: BTreeMap<MachineId, MachineAsset>,
     name_counters: BTreeMap<String, u32>,
+    /// The document's nesting: its nestable sources, materials, packagings and nest studies
+    /// (absent from documents saved before nesting was stored).
+    #[serde(default)]
+    pub nesting: crate::nesting::model::NestingAsset,
 }
 
 impl Default for CamDocument {
@@ -561,6 +565,7 @@ impl CamDocument {
             machines: Vec::new(),
             machine_assets: BTreeMap::new(),
             name_counters: BTreeMap::new(),
+            nesting: crate::nesting::model::NestingAsset::default(),
         }
     }
 
