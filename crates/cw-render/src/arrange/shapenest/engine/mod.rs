@@ -18,6 +18,7 @@ use super::mem::Block;
 
 mod angle;
 mod breaks;
+mod build;
 mod clear;
 mod clip;
 mod contour;
@@ -1124,6 +1125,19 @@ pub fn dev_call(
             e.set_f(a(6), v);
         }
         "store_empty" => r.int = Some(i64::from(e.store_empty(a(0)))),
+        "build_shape" => {
+            let outline = |k: usize| build::Outline {
+                xs: a(k),
+                ys: a(k + 1),
+                kinds: a(k + 2),
+                ux: a(k + 3),
+                uy: a(k + 4),
+                by_step: a(k + 5),
+                n: a(k + 6),
+            };
+            e.build_shape(outline(0), outline(7), a(14), a(15), a(16), a(19), a(20));
+        }
+        "string_text" => e.string_text(a(0), a(1), args[2] as i32),
         "untangle_lanes" => {
             let page = |k: usize| region::ShapePage {
                 a: a(k),
