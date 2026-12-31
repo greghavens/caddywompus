@@ -607,9 +607,11 @@ impl Shell {
             self.in_canvas_state(ctx, canvas);
         }
         let (status, unsaved) = (&mut self.status, &mut self.in_canvas.unsaved);
-        self.in_canvas
-            .saving
-            .retain(|(saving, told)| match told.try_recv() {
+        // The status speaks of the last one asked for.
+        let mut later = self.in_canvas.saving.len();
+        self.in_canvas.saving.retain(|(saving, told)| {
+            later -= 1;
+            match told.try_recv() {
                 Ok(outcome) => {
                     let said = match outcome {
                         Ok(saved) => saved,
@@ -619,7 +621,7 @@ impl Shell {
                         }
                     };
                     // Another command's message stays.
-                    if status.is_empty() || status == saving {
+                    if status.is_empty() || later == 0 && status == saving {
                         *status = said;
                     }
                     // The message is drawn with the next frame.
@@ -627,7 +629,8 @@ impl Shell {
                     false
                 }
                 Err(e) => e == std::sync::mpsc::TryRecvError::Empty,
-            });
+            }
+        });
         self.unsaved_images(ctx, canvas);
         if self.in_canvas.settings_open {
             self.in_canvas_settings(ctx, canvas);
@@ -1250,6 +1253,16 @@ mod tests {
         shell.save_image(dir.path().join("a.png"), |_| Err("no room".to_owned()));
         until(&ctx, &mut shell, |s| s.in_canvas.saving.is_empty());
         assert_eq!(shell.status, "a.png: no room");
+        shell.save_image(dir.path().join("a.png"), |_| Err("no room".to_owned()));
+        until(&ctx, &mut shell, |s| s.in_canvas.saving.is_empty());
+        // two of one name in two folders
+        shell.save_image(dir.path().join("a").join("same.png"), |_| Ok(()));
+        shell.save_image(dir.path().join("b").join("same.png"), |_| {
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            Err("no room".to_owned())
+        });
+        until(&ctx, &mut shell, |s| s.in_canvas.saving.is_empty());
+        assert_eq!(shell.status, "same.png: no room");
         shell.save_image(dir.path().join("a.png"), |_| Err("no room".to_owned()));
         shell.status = "Click the point".to_owned();
         until(&ctx, &mut shell, |s| s.in_canvas.saving.is_empty());
