@@ -60,15 +60,14 @@ pub struct DesignExporter<S: SolidSource = ComputedSolids> {
     pub preferences: Preferences,
     /// The session's USD texture toggle (1024 rather than 256 pixels).
     pub high_quality_usd_textures: bool,
-    /// The display colour of a body; the design knows its appearances by name only, so
-    /// the caller that holds the libraries resolves them. Without it bodies go out
-    /// uncoloured.
+    /// The look of a body; the design knows its appearances by name only, so the caller
+    /// that holds the libraries resolves them. Without it bodies go out uncoloured.
     pub body_color: Option<BodyColor>,
     source: S,
 }
 
-/// Resolves the display colour of a body.
-pub type BodyColor = fn(&Design, BodyKey) -> Option<Rgba>;
+/// Resolves the name and the colour of a body's appearance.
+pub type BodyColor = fn(&Design, BodyKey) -> Option<(String, Rgba)>;
 
 impl Default for DesignExporter<ComputedSolids> {
     fn default() -> Self {
@@ -201,6 +200,23 @@ fn matrix(t: &Transform) -> Matrix4 {
     Matrix4::from_array(t).unwrap_or(Matrix4::IDENTITY)
 }
 
+/// The unit a file is written in: the one the design shows lengths in.
+const fn file_unit(unit: DistanceUnits) -> AtfUnit {
+    match unit {
+        DistanceUnits::Millimeter => AtfUnit::Millimeter,
+        DistanceUnits::Centimeter => AtfUnit::Centimeter,
+        DistanceUnits::Meter => AtfUnit::Meter,
+        DistanceUnits::Inch => AtfUnit::Inch,
+        DistanceUnits::Foot => AtfUnit::Foot,
+        DistanceUnits::Yard => AtfUnit::Yard,
+        DistanceUnits::Micron => AtfUnit::Micrometer,
+        DistanceUnits::Hectometer => AtfUnit::Hectometer,
+        DistanceUnits::Mile => AtfUnit::Mile,
+        DistanceUnits::Mil => AtfUnit::Mil,
+        DistanceUnits::NauticalMile => AtfUnit::NauticalMile,
+    }
+}
+
 /// The component an export's own bodies belong to: the exported component, else the
 /// root component.
 fn export_root(request: &ExportRequest<'_>) -> ComponentKey {
@@ -324,7 +340,7 @@ fn structured(
         }
     }
     let mut out = LocalDesign::new(design.component_name(root)?);
-    out.length_unit = AtfUnit::Centimeter;
+    out.length_unit = file_unit(design.distance_display_units());
     let mut s = Structure {
         design,
         out,
@@ -375,7 +391,10 @@ fn build_local_design<S: SolidSource>(
         );
         body.solid = solid;
         body.visible = visible;
-        body.appearance = color.and_then(|c| c(design, b.body));
+        if let Some((name, rgba)) = color.and_then(|c| c(design, b.body)) {
+            body.appearance = Some(rgba);
+            body.appearance_name = Some(name);
+        }
         body
     };
     if matches!(
@@ -387,7 +406,7 @@ fn build_local_design<S: SolidSource>(
         return out;
     }
     let mut out = LocalDesign::new(design.component_name(root).unwrap_or_default());
-    out.length_unit = AtfUnit::Centimeter;
+    out.length_unit = file_unit(design.distance_display_units());
     // One part per component, one occurrence per distinct placement.
     let mut parts: BTreeMap<ComponentKey, usize> = BTreeMap::new();
     let mut part_bodies: BTreeMap<ComponentKey, Vec<BodyKey>> = BTreeMap::new();
@@ -810,7 +829,7 @@ mod tests {
                 .create_step_export_options(path.to_str().unwrap(), None)
                 .unwrap();
             let mut exporter = DesignExporter {
-                body_color: Some(|_, _| Some(Rgba::rgb(10, 200, 30))),
+                body_color: Some(|_, _| Some(("Leaf".into(), Rgba::rgb(10, 200, 30)))),
                 ..DesignExporter::default()
             };
             let bodies = Vec::new();
@@ -822,6 +841,11 @@ mod tests {
             };
             assert_eq!(exporter.local_design(&request).components.len(), parts);
             assert!(d.execute_export_with(&mut o, &mut [&mut exporter]).unwrap());
+            // The file states the design's length unit and names the appearance.
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(text.contains("SI_UNIT(.MILLI.,.METRE.)"));
+            assert!(text.contains("COLOUR_RGB('Leaf',"));
+            assert!(text.contains("FILL_AREA_STYLE('Leaf',"));
             let back = read_brep_file(&path, ImportMode::Open, &Preferences::default()).unwrap();
             let found = back.body_occurrences(true);
             assert_eq!(found.len(), 5);
