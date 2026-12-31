@@ -97,12 +97,14 @@ pub fn fixed4(v: f64) -> String {
 }
 
 /// What a segment of a result is.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Kind {
     /// A line.
     Line,
     /// An arc about a centre, clockwise or not.
     Arc { center: [f64; 3], clockwise: bool },
+    /// Straight runs through the points between the ends.
+    Polyline { points: Vec<[f64; 3]> },
 }
 
 /// A segment of a result: its ends (millimetres) and kind on a result layer.
@@ -222,7 +224,7 @@ fn write_result(segments: &[Segment], units: i32, layer_map: &[(i32, String)]) -
                 let _ = write!(out, "{code}\n{}\n", f(*v));
             }
         };
-        match s.kind {
+        match &s.kind {
             Kind::Line => entity(
                 "LINE",
                 &[
@@ -235,6 +237,7 @@ fn write_result(segments: &[Segment], units: i32, layer_map: &[(i32, String)]) -
                 ],
             ),
             Kind::Arc { center, clockwise } => {
+                let (center, clockwise) = (*center, *clockwise);
                 let radius = distance(center, s.start);
                 let circle = same(s.start, s.end);
                 entity(
@@ -250,6 +253,21 @@ fn write_result(segments: &[Segment], units: i32, layer_map: &[(i32, String)]) -
                     let (a, b) = arc_angles(s.start, s.end, center, clockwise);
                     let _ = write!(out, "50\n{}\n51\n{}\n", fixed4(a), fixed4(b));
                 }
+            }
+            Kind::Polyline { points } => {
+                // a polyline closed when its ends are the same, then a vertex at its start
+                // and at the end of each run
+                let header = format!("0\nPOLYLINE\n8\n{name}\n62\n{pen}\n");
+                out.push_str(&header);
+                out.push_str("10\n0.0\n20\n0.0\n30\n0.0\n66\n1\n70\n");
+                out.push_str(if same(s.start, s.end) { "1\n" } else { "0\n" });
+                for p in std::iter::once(&s.start).chain(points).chain([&s.end]) {
+                    let _ = write!(out, "0\nVERTEX\n8\n{name}\n62\n{pen}\n");
+                    for (code, v) in [(10, p[0]), (20, p[1]), (30, p[2])] {
+                        let _ = write!(out, "{code}\n{}\n", f(v));
+                    }
+                }
+                out.push_str("0\nSEQEND\n");
             }
         }
     }
@@ -282,6 +300,21 @@ fn convert(sheet: &ResultSheet, units: i32, layer_map: &[(i32, String)]) -> Resu
                     Kind::Arc {
                         center: at(center),
                         clockwise,
+                    },
+                    layer,
+                    pen,
+                ),
+                NestSegment::Spline {
+                    start,
+                    end,
+                    points,
+                    layer,
+                    pen,
+                } => (
+                    start,
+                    end,
+                    Kind::Polyline {
+                        points: points.into_iter().map(at).collect(),
                     },
                     layer,
                     pen,
@@ -429,6 +462,43 @@ mod tests {
         let text = write_result(segments, units, &[(1, "CUT".to_string())]);
         let at = text.find("ENTITIES\n").unwrap() + "ENTITIES\n".len();
         text[at..text.len() - "0\nENDSEC\n0\nEOF\n".len()].to_owned()
+    }
+
+    #[test]
+    fn splines_are_written_as_polylines_closed_when_their_ends_meet() {
+        let spline = |end: [f64; 2]| Segment {
+            start: [10.0, 0.0, 0.0],
+            end: [end[0], end[1], 0.0],
+            kind: Kind::Polyline {
+                points: vec![[0.0, 5.0, 0.0], [-10.0, 0.0, 0.0]],
+            },
+            layer: 1,
+            pen: 0,
+        };
+        let vertex =
+            |x: &str, y: &str| format!("0\nVERTEX\n8\nCUT\n62\n1\n10\n{x}\n20\n{y}\n30\n0.0000\n");
+        let head = "0\nPOLYLINE\n8\nCUT\n62\n1\n10\n0.0\n20\n0.0\n30\n0.0\n66\n1\n70\n";
+        let body = |end: (&str, &str)| {
+            [
+                vertex("10.0000", "0.0000"),
+                vertex("0.0000", "5.0000"),
+                vertex("-10.0000", "0.0000"),
+                vertex(end.0, end.1),
+            ]
+            .concat()
+        };
+        assert_eq!(
+            entities(&[spline([0.0, -5.0])], 4),
+            format!("{head}0\n{}0\nSEQEND\n", body(("0.0000", "-5.0000")))
+        );
+        // ends within 0.001 in each coordinate: closed
+        assert_eq!(
+            entities(&[spline([10.0009, 0.0])], 4),
+            format!("{head}1\n{}0\nSEQEND\n", body(("10.0009", "0.0000")))
+        );
+        // vertices follow the output units
+        let text = entities(&[spline([0.0, -25.4])], 1);
+        assert!(text.contains("10\n0.0000\n20\n-1.0000\n"), "{text}");
     }
 
     #[test]
