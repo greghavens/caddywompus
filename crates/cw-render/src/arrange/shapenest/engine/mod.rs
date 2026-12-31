@@ -1354,6 +1354,7 @@ pub fn dev_job(
             cost: 0.0,
             trims: [0.0; 4],
             edge: 1,
+            pieces: Vec::new(),
         })
         .collect();
     let mut e = Engine::new();
