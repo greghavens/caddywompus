@@ -278,7 +278,7 @@ struct Structure<'a> {
 }
 
 /// The sketches of a component in its own space: every curve and the points the user
-/// placed, each sketch shown as the design shows it.
+/// placed.
 fn component_sketches(design: &Design, component: ComponentKey) -> Vec<DesignSketch> {
     let mut out = Vec::new();
     for entry in design.component_entries(component).unwrap_or_default() {
@@ -312,7 +312,9 @@ fn component_sketches(design: &Design, component: ComponentKey) -> Vec<DesignSke
                 .filter(|p| p.user)
                 .map(|p| placement.transform_point(p.point))
                 .collect(),
-            visible: design.sketch_is_visible(entry).unwrap_or(false),
+            // The part may stand in shown and hidden occurrences alike; each occurrence's
+            // own light bulb decides for all it holds.
+            visible: design.sketch_is_shown(entry).unwrap_or(false),
         });
     }
     out
