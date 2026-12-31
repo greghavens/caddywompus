@@ -113,6 +113,7 @@ fn tube() -> BRepBody {
         },
     ];
     let x = XBody {
+        wires: Vec::new(),
         vertices,
         edges,
         lumps: vec![vec![XShell {
@@ -472,6 +473,7 @@ fn half_turn_cylinder() -> BRepBody {
         },
     ];
     let x = XBody {
+        wires: Vec::new(),
         vertices,
         edges,
         lumps: vec![vec![XShell {
@@ -590,6 +592,11 @@ fn a_history_header_does_not_rescale_the_body() {
     let (min, max) = with("2", "10");
     let (hmin, hmax) = with("3", "80");
     assert!(hmin.distance_to(min) < 1e-12 && hmax.distance_to(max) < 1e-12);
+    // A value that is no unit leaves the coordinates as they are.
+    for none in ["NaN", "0", "-1", "inf"] {
+        let (nmin, nmax) = with("2", none);
+        assert!(nmin.distance_to(min) < 1e-12 && nmax.distance_to(max) < 1e-12);
+    }
     let (smin, smax) = with("3", "20");
     assert!(smin.distance_to(Point3::new(min.x * 2.0, min.y * 2.0, min.z * 2.0)) < 1e-12);
     assert!(smax.distance_to(Point3::new(max.x * 2.0, max.y * 2.0, max.z * 2.0)) < 1e-12);
