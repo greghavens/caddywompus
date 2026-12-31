@@ -489,7 +489,7 @@ impl Sketch {
         Ok(changed)
     }
 
-    /// The tangent, smooth and symmetry constraints the geometry meets now.
+    /// The constraints only [`Self::contact_holds`] checks that the geometry meets now.
     pub(crate) fn contacts(&self) -> Vec<GeometricConstraint> {
         let plan = EditPlan::default();
         self.constraints
@@ -500,6 +500,8 @@ impl Sketch {
                     GeometricConstraint::Tangent { .. }
                         | GeometricConstraint::Smooth { .. }
                         | GeometricConstraint::Symmetry { .. }
+                        | GeometricConstraint::HorizontalPoints { .. }
+                        | GeometricConstraint::VerticalPoints { .. }
                 ) && self.contact_holds(&plan, c) == Some(true)
             })
             .cloned()
@@ -543,6 +545,18 @@ impl Sketch {
                         second: *first,
                         line: *line,
                     },
+                    GeometricConstraint::HorizontalPoints { first, second } => {
+                        GeometricConstraint::HorizontalPoints {
+                            first: *second,
+                            second: *first,
+                        }
+                    }
+                    GeometricConstraint::VerticalPoints { first, second } => {
+                        GeometricConstraint::VerticalPoints {
+                            first: *second,
+                            second: *first,
+                        }
+                    }
                     other => other.clone(),
                 };
                 // The edited entity stays where the edit put it.
@@ -552,17 +566,28 @@ impl Sketch {
                 } else {
                     [c, &swapped]
                 };
-                let done = order.into_iter().any(|c| {
-                    let mut plan = EditPlan::default();
-                    let planned = self
-                        .plan_contact(&mut plan, c)
-                        .and_then(|()| self.reattach(&mut plan, None))
-                        .and_then(|()| self.verify_plan_without(&plan, None, None, &[], &[]));
-                    let ok = planned.is_ok() && self.contact_holds(&plan, c) != Some(false);
-                    if ok {
-                        self.commit_plan(plan);
-                    }
-                    ok
+                // A move that leaves the other constraints met comes before one that breaks
+                // them for the next round.
+                let done = [true, false].into_iter().any(|strict| {
+                    order.into_iter().any(|c| {
+                        let mut plan = EditPlan::default();
+                        let planned = self
+                            .plan_contact(&mut plan, c)
+                            .and_then(|()| self.reattach(&mut plan, None))
+                            .and_then(|()| self.verify_plan_without(&plan, None, None, &[], &[]));
+                        let now = EditPlan::default();
+                        let ok = planned.is_ok()
+                            && self.contact_holds(&plan, c) != Some(false)
+                            && !(strict
+                                && contacts.iter().any(|o| {
+                                    self.contact_holds(&now, o) == Some(true)
+                                        && self.contact_holds(&plan, o) == Some(false)
+                                }));
+                        if ok {
+                            self.commit_plan(plan);
+                        }
+                        ok
+                    })
                 });
                 if !done {
                     *self = left;
@@ -837,6 +862,32 @@ mod tests {
             Some(SketchEntity::Point(q)) => q.point,
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_constraint_that_would_break_a_tangency_is_refused() {
+        let mut s = sketch();
+        let (a, b) = (circle(&mut s, p(0., 0.), 1.), circle(&mut s, p(3., 0.), 2.));
+        s.add_radial_dimension(a, p(0., 2.), true).unwrap();
+        s.add_radial_dimension(b, p(3., 3.), true).unwrap();
+        s.add_tangent(Some(a), Some(b)).unwrap();
+        let before = s.positions();
+        assert_eq!(
+            s.add_concentric(Some(a), Some(b)),
+            Err(SketchError::InvalidGeometry("constraint_conflict"))
+        );
+        assert_eq!(s.positions(), before);
+        assert_eq!(s.constraints().len(), 1);
+        // One that the tangency can follow is taken, and both hold.
+        let l = line(&mut s, p(-5., -4.), p(5., -4.));
+        s.add_tangent(Some(l), Some(b)).unwrap();
+        let plan = EditPlan::default();
+        assert_eq!(s.constraints().len(), 2);
+        assert!(
+            s.constraints()
+                .iter()
+                .all(|c| s.contact_holds(&plan, c) == Some(true))
+        );
     }
 
     #[test]
