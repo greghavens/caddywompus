@@ -502,8 +502,7 @@ fn scattered(n: usize) -> usize {
 /// of the ends and middles of its segments the first clear of the outer contour is taken, or
 /// else the farthest from it of some. When they all lie on it, the two run along each other all
 /// the way, and the inner one lies inside when both have their insides on the same side. Only a
-/// corner of the outer contour would not tell that, so of one more places than there are
-/// corners near, the one farthest from them is taken.
+/// corner of the outer contour would not tell that, so a place well off the corners is taken.
 fn encloses(
     outer: (&[ShapeSegment], &Measure),
     inner: (&[ShapeSegment], &Measure),
@@ -550,26 +549,20 @@ fn encloses(
     if let ShapeSegment::Curve { between, .. } = side {
         avoid.extend_from_slice(between);
     }
-    // Those farther off than the side is long are never the nearest that matter.
-    let (middle, length) = (along(side, 0.5), long(side));
-    avoid.retain(|c| (c.0 - middle.0).hypot(c.1 - middle.1) <= 2.0 * length);
+    // A place as far from all of them as can be asked for, within a factor of two. Of one more
+    // places than there are corners one is off them all by a part of the distance between two.
+    let marks: Vec<_> = avoid
+        .iter()
+        .map(|&c| ShapeSegment::Line { from: c, to: c })
+        .collect();
+    let marks = Track::new(&marks);
     let places = avoid.len() + 1;
-    let mut best = (-1.0, 0.5);
-    for i in 0..places {
-        let k = (i as f64 + 0.5) / places as f64;
-        let p = along(side, k);
-        let near = avoid
-            .iter()
-            .map(|c| (c.0 - p.0).hypot(c.1 - p.1))
-            .fold(f64::INFINITY, f64::min);
-        if near > best.0 {
-            best = (near, k);
-        }
-        if near > size * 1e-3 {
-            break;
-        }
-    }
-    let p = along(side, best.1);
+    let step = scattered(places);
+    let place = |i: usize| along(side, ((i * step % places) as f64 + 0.5) / places as f64);
+    let p = std::iter::successors(Some(size * 1e-3), |gap| Some(gap / 2.0))
+        .take_while(|gap| *gap > size * 1e-12)
+        .find_map(|gap| (0..places).map(place).find(|p| marks.clear(*p, gap)))
+        .unwrap_or_else(|| along(side, 0.5));
     let (far, theirs) = nearest(outer.0, p);
     if far > size * 1e-9 {
         return holds(outer.0, p);
@@ -925,6 +918,35 @@ mod tests {
             // Looking at every arc from every place took several seconds with optimization.
             assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
         }
+        // An outline of many sides that all but touches a hole of four arcs at their ends and
+        // middles.
+        let quarter = |i: u32| {
+            let a = f64::from(i % 4) * std::f64::consts::FRAC_PI_2;
+            (10_000.0 * a.cos(), 10_000.0 * a.sin())
+        };
+        let quarters: Vec<_> = (0..4)
+            .map(|i| ShapeSegment::Arc {
+                from: quarter(i),
+                to: quarter(i + 1),
+                center: (0.0, 0.0),
+                clockwise: false,
+            })
+            .collect();
+        let outline: Vec<_> = (0..25_000u32)
+            .map(|i| {
+                let a = f64::from(i) * std::f64::consts::TAU / 25_000.0;
+                let r = if i % 3125 == 0 {
+                    10_000.000_02
+                } else {
+                    10_001.0
+                };
+                (r * a.cos(), r * a.sin())
+            })
+            .collect();
+        let started = std::time::Instant::now();
+        let pieces = arranged(&[polygon(&outline), quarters]);
+        assert_eq!((pieces.len(), pieces[0].len()), (1, 2));
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
         for n in [1, 2, 3, 10, 64, 1000, 20_000] {
             let mut seen: Vec<usize> = (0..n).map(|i| i * scattered(n) % n).collect();
             seen.sort_unstable();
