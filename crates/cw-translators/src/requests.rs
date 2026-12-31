@@ -327,6 +327,22 @@ fn run(
     run_reported(producer, consumer, options, multithread, fail, passed_on).map(|_| ())
 }
 
+/// Runs an export so that its files appear whole or not at all. A folder that takes no
+/// temporary folder leaves the export to report the target itself.
+fn placed<T>(path: &Path, export: impl Fn(&Path) -> Result<T>) -> Result<T> {
+    use cw_design::export::place::{Allowed, PlaceError, place};
+    match place(path, Allowed::Any, &export) {
+        Ok((made, _)) => Ok(made),
+        Err(PlaceError::Write(e)) => Err(e),
+        Err(PlaceError::Folder(..)) => export(path),
+        Err(PlaceError::InTheWay(files)) => Err(TranslatorError::failed(format!(
+            "{} files are in the way",
+            files.len()
+        ))),
+        Err(PlaceError::Move(file, e)) => Err(TranslatorError::io(&file, &e, true)),
+    }
+}
+
 /// [`run`], giving the text of every error the run went on after: what the result lacks.
 fn run_reported(
     producer: &mut dyn Producer,
@@ -416,6 +432,15 @@ pub fn export_step(
     save: Option<&StepSaveOptions>,
     prefs: &Preferences,
 ) -> Result<()> {
+    placed(path, |path| write_step(design, path, save, prefs))
+}
+
+fn write_step(
+    design: &LocalDesign,
+    path: &Path,
+    save: Option<&StepSaveOptions>,
+    prefs: &Preferences,
+) -> Result<()> {
     let ap242 = save.is_none_or(|s| s.use_ap242);
     let mut po = NeutronProducerOptions {
         output_temp_ids: save.is_some_and(|s| s.want_temp_ids),
@@ -465,6 +490,10 @@ pub fn export_step(
 /// # Errors
 /// The translation failed (`CollectComponentsForExportIGESError`).
 pub fn export_iges(design: &LocalDesign, path: &Path, prefs: &Preferences) -> Result<()> {
+    placed(path, |path| write_iges(design, path, prefs))
+}
+
+fn write_iges(design: &LocalDesign, path: &Path, prefs: &Preferences) -> Result<()> {
     let po = NeutronProducerOptions {
         export_sketches_enabled: prefs.export_sketches_enabled,
         ..NeutronProducerOptions::default()
@@ -489,6 +518,15 @@ pub fn export_iges(design: &LocalDesign, path: &Path, prefs: &Preferences) -> Re
 /// A `.sat` target with another version (the invalid-version id, posted before any
 /// translation), or a failed translation (the SAT or SMT export id).
 pub fn export_sat(
+    design: &LocalDesign,
+    path: &Path,
+    save: Option<&SatSaveOptions>,
+    prefs: &Preferences,
+) -> Result<()> {
+    placed(path, |path| write_sat(design, path, save, prefs))
+}
+
+fn write_sat(
     design: &LocalDesign,
     path: &Path,
     save: Option<&SatSaveOptions>,
@@ -533,6 +571,17 @@ pub fn export_sat(
 /// An unacceptable target name or folder (`NonAlnumStringForExportUsdError`), an unknown
 /// suffix, or a failed translation (`CollectComponentsForExportUsdError`).
 pub fn export_usd(
+    design: &LocalDesign,
+    path: &Path,
+    high_quality_textures: bool,
+    prefs: &Preferences,
+) -> Result<()> {
+    placed(path, |path| {
+        write_usd(design, path, high_quality_textures, prefs)
+    })
+}
+
+fn write_usd(
     design: &LocalDesign,
     path: &Path,
     high_quality_textures: bool,
@@ -864,6 +913,21 @@ pub fn mesh_files(design: &LocalDesign, path: &Path, save: &MeshExportOptions) -
 /// Nothing to write (`ExportMeshEmpty`) or a failed translation (the format's export
 /// id).
 pub fn export_mesh(
+    design: &LocalDesign,
+    path: &Path,
+    format: MeshFormat,
+    save: Option<&MeshExportOptions>,
+    prefs: &Preferences,
+) -> Result<Vec<PathBuf>> {
+    // The files are named in the temporary folder; they stand beside `path`.
+    let written = placed(path, |path| write_mesh(design, path, format, save, prefs))?;
+    Ok(written
+        .into_iter()
+        .map(|f| f.file_name().map_or(f.clone(), |n| path.with_file_name(n)))
+        .collect())
+}
+
+fn write_mesh(
     design: &LocalDesign,
     path: &Path,
     format: MeshFormat,
@@ -1772,6 +1836,32 @@ mod tests {
         assert_eq!(rest.body_occurrences(true).len(), 2);
         assert_eq!(missing.len(), 1, "{missing:?}");
         assert!(missing[0].contains(&id(solid)), "{missing:?}");
+        // Every record that ties the assembly together, taken out in turn.
+        for kind in [
+            "NEXT_ASSEMBLY_USAGE_OCCURRENCE",
+            "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION",
+            "ITEM_DEFINED_TRANSFORMATION",
+            "PRODUCT_DEFINITION_SHAPE",
+            "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION",
+            "SHAPE_DEFINITION_REPRESENTATION",
+        ] {
+            let mut found = 0;
+            for line in text.lines().filter(|l| l.contains(kind)) {
+                found += 1;
+                std::fs::write(&p, text.replacen(&format!("{line}\n"), "", 1)).unwrap();
+                match read_brep_file_reported(&p, ImportMode::Open, &prefs) {
+                    // The top assembly has no geometry of its own to lose.
+                    Ok((d, missing)) => assert!(
+                        !missing.is_empty()
+                            || (kind == "SHAPE_DEFINITION_REPRESENTATION"
+                                && d.body_occurrences(true).len() == 3),
+                        "{line}"
+                    ),
+                    Err(e) => assert!(!e.detail.is_empty(), "{line}"),
+                }
+            }
+            assert!(found > 0, "{kind}");
+        }
         // The same for a surface of an IGES file.
         let p = dir.join("a.igs");
         export_iges(&design(), &p, &prefs).unwrap();
@@ -1785,6 +1875,52 @@ mod tests {
         );
         std::fs::write(dir.join("deep.step"), deep).unwrap();
         assert!(read_brep_file(&dir.join("deep.step"), ImportMode::Open, &prefs).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_curve_that_passes_its_start_again_goes_out_as_a_wire() {
+        use crate::neutron::DesignSketch;
+        use cw_geom::{Curve3D, NurbsCurve3};
+        let dir = scratch("figure_eight");
+        // A figure of eight whose start, middle and end are the crossing.
+        let points: Vec<Point3> = [
+            (0.0, 0.0),
+            (1.0, 2.0),
+            (3.0, 2.0),
+            (3.0, -2.0),
+            (1.0, -2.0),
+            (-1.0, 2.0),
+            (-3.0, 2.0),
+            (-3.0, -2.0),
+            (-1.0, -2.0),
+            (0.0, 0.0),
+        ]
+        .iter()
+        .map(|&(x, y)| Point3::new(x, y, 0.0))
+        .collect();
+        let knots: Vec<f64> = [0.0; 4]
+            .into_iter()
+            .chain((1..=6).map(f64::from))
+            .chain([7.0; 4])
+            .collect();
+        let eight = NurbsCurve3::create_non_rational(&points, 3, &knots, false).unwrap();
+        let mut d = design();
+        d.root_mut().sketches.push(DesignSketch {
+            name: "Eight".into(),
+            transform: Matrix4::IDENTITY,
+            curves: vec![Curve3D::Nurbs(eight)],
+            points: Vec::new(),
+            visible: true,
+        });
+        let prefs = Preferences {
+            export_sketches_enabled: true,
+            ..Preferences::default()
+        };
+        let p = dir.join("a.sat");
+        export_sat(&d, &p, None, &prefs).unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert_eq!(text.matches("\nwire ").count(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1823,6 +1959,7 @@ mod tests {
                 ("0", 25.0),
                 ("NaN", 25.0),
                 ("inf", 25.0),
+                ("ten", 25.0),
             ] {
                 // Each version through its own entry point.
                 let got = size(&file, &with(unit));
