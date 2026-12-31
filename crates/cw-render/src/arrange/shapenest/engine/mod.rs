@@ -24,6 +24,7 @@ mod fit;
 mod inter;
 mod io;
 pub(crate) mod layout;
+mod merge;
 mod offset;
 mod outline;
 mod overlap;
@@ -788,6 +789,37 @@ pub fn dev_call(
         }
         "sort_crossings" => {
             e.sort_crossings(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7), a(8), a(9))
+        }
+        "trace_outline" => {
+            let line = merge::Points {
+                x: a(0),
+                y: a(1),
+                k: a(2),
+            };
+            let cross = merge::Crossings {
+                x: a(4),
+                y: a(5),
+                a: a(6),
+                b: a(7),
+                tag: a(8),
+            };
+            let out = merge::Points {
+                x: a(11),
+                y: a(12),
+                k: a(13),
+            };
+            e.trace_outline(
+                line,
+                a(3),
+                cross,
+                a(9),
+                a(10),
+                out,
+                a(14),
+                a(15),
+                a(16),
+                a(17),
+            );
         }
         "apply_matrix" => e.apply_matrix(a(0), a(1), a(2), a(3)),
         "save_outline" => e.save_outline(a(0), a(1), a(2), a(3)),
