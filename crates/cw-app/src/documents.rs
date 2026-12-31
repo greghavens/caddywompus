@@ -536,6 +536,8 @@ pub struct Documents {
     notices: Vec<DocumentNotice>,
     /// The units of designs made from exchange files.
     pub new_units: cw_design::units::DefaultUnitsPreferences,
+    /// What the file opened last holds and its design lacks, until the user is told.
+    pub(crate) missing: Vec<String>,
     /// The scene orientation new designs get.
     pub new_scene: Option<SceneOrientation>,
     /// The documents that remember the render workspace, by creation id.
@@ -783,7 +785,9 @@ impl Documents {
                 .is_some_and(|e| e.eq_ignore_ascii_case("f3d"));
             let exchange = crate::exchange::opens(path);
             let doc = if exchange {
-                Document::new(crate::exchange::open_design(path, self.new_units)?.0)
+                let (design, missing) = crate::exchange::open_design(path, self.new_units)?;
+                self.missing = missing;
+                Document::new(design)
             } else if is_f3d {
                 Document::import_f3d(path)?
             } else {
