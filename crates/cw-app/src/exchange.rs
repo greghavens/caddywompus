@@ -60,7 +60,9 @@ pub const IDS: [&str; 7] = [
 ];
 
 /// The files that open as a new design through a translator.
-pub const OPEN_EXTENSIONS: [&str; 6] = ["stp", "step", "igs", "iges", "sat", "smt"];
+pub const OPEN_EXTENSIONS: [&str; 10] = [
+    "stp", "step", "ste", "igs", "iges", "ige", "sat", "smt", "sab", "smb",
+];
 
 /// The mesh files a design cannot take yet.
 const MESH_EXTENSIONS: [&str; 3] = ["stl", "obj", "3mf"];
@@ -1613,6 +1615,18 @@ mod tests {
         let path = dir.path().join("none.step");
         assert!(export_design(&Design::new_parametric(), "none", &path).is_err());
         assert!(!path.exists());
+        // Binary modeller files open too.
+        let mut d = Design::new_parametric();
+        solid(&mut d, PrimitiveShape::Box, &["1 cm", "2 cm", "3 cm"]);
+        let bytes = cw_translators::formats::acis::sab_bytes(
+            &d.solid_bodies(),
+            &cw_translators::formats::acis::SaveOptions::now(SMT_VERSION),
+        )
+        .unwrap();
+        let binary = dir.path().join("box.smb");
+        std::fs::write(&binary, bytes).unwrap();
+        let (d, _) = open_design(&binary, DefaultUnitsPreferences::default()).unwrap();
+        assert!((measure(&d).0 - 6.).abs() < 1e-9);
         let garbage = dir.path().join("bad.step");
         std::fs::write(&garbage, "not a STEP file").unwrap();
         assert!(open_design(&garbage, DefaultUnitsPreferences::default()).is_err());
@@ -1704,6 +1718,13 @@ mod tests {
         assert_eq!(ExportType::Step.named("a.STP"), "a.STP");
         assert_eq!(ExportType::Stl.named("a.step"), "a.step.stl");
         assert_eq!(ExportType::Usd.label(), "USD Files (*.usdz)");
+        for ext in OPEN_EXTENSIONS {
+            assert!(
+                opens(Path::new(&format!("a.{}", ext.to_uppercase()))),
+                "{ext}"
+            );
+        }
+        assert!(!opens(Path::new("a.c3d")) && !opens(Path::new("a")));
         // After the archive the list runs by caption.
         let captions: Vec<_> = EXPORT_TYPES[1..].iter().map(|t| t.caption()).collect();
         assert!(captions.is_sorted());
