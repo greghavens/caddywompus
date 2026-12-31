@@ -78,6 +78,26 @@ fn png_round_trips() {
 }
 
 #[test]
+fn tiff_files_tell_which_alpha_they_carry() {
+    let tag = |bytes: &[u8]| {
+        let half = |i: usize| u16::from_le_bytes([bytes[i], bytes[i + 1]]);
+        let dir = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+        (0..usize::from(half(dir)))
+            .map(|k| dir + 2 + 12 * k)
+            .find(|e| half(*e) == 338)
+            .map(|e| half(e + 8))
+    };
+    let img = gradient(9, 5, true);
+    assert_eq!(tag(&tiff_enc::encode(&img)), Some(1));
+    assert_eq!(tag(&tiff_enc::encode_straight(&img)), Some(2));
+    assert_eq!(decode_tiff(&tiff_enc::encode_straight(&img)), img);
+    assert_eq!(
+        tag(&tiff_enc::encode_straight(&gradient(9, 5, false))),
+        None
+    );
+}
+
+#[test]
 fn tiff_round_trips() {
     for (w, h) in [(37, 19), (1500, 9)] {
         let img = gradient(w, h, false);
