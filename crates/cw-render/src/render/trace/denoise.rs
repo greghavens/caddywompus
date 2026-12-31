@@ -56,17 +56,20 @@ pub fn filter(f: &Features, strength: f32) -> Vec<V3> {
     filter_until(f, strength, &|| false).unwrap_or_default()
 }
 
-/// What `make` gives for each of `n` places, or `None` as soon as `stop` says so.
-pub(super) fn each<T: Send>(
+/// What `make` gives for each of `n` places, or `None` as soon as `stop` says so. Each is
+/// written where it stays, so that nothing is left to do after the last.
+pub(super) fn each<T: Send + Default>(
     n: usize,
     stop: &(dyn Fn() -> bool + Sync),
     make: impl Fn(usize) -> T + Sync,
 ) -> Option<Vec<T>> {
     use rayon::prelude::*;
+    let mut out = Vec::new();
     (0..n)
         .into_par_iter()
-        .map(|i| (!stop()).then(|| make(i)))
-        .collect()
+        .map(|i| if stop() { T::default() } else { make(i) })
+        .collect_into_vec(&mut out);
+    (!stop()).then_some(out)
 }
 
 /// As [`filter`], or `None` as soon as `stop` says so.
