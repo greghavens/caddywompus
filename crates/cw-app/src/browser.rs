@@ -70,6 +70,22 @@ pub enum NodeKind {
     /// A bend-line body of a component's flat pattern: the extent lines when the flag is
     /// set, else the centre lines.
     FlatLines(ComponentKey, bool),
+    /// The Manufacture workspace's root.
+    CamRoot,
+    /// The design's models in the Manufacture workspace.
+    Models,
+    /// The manufacturing models folder, which holds the nest studies.
+    ManufacturingModels,
+    /// A nest study, by its label.
+    NestStudy(String),
+    /// A nest, by its study's label and its own.
+    Nest(String, String),
+    /// A nest's result sheet, by its study's and nest's labels and its own.
+    NestSheet(String, String, String),
+    /// The setups folder.
+    Setups,
+    /// A setup, folder or operation of the Manufacture workspace.
+    CamObject(cw_cam::document::ObjectId),
 }
 
 /// The open flat pattern's bend-line bodies: its component and whether the centre-line
@@ -87,17 +103,26 @@ pub struct Node {
     pub kind: NodeKind,
     /// The light bulb, for nodes that have one.
     pub bulb: Option<bool>,
+    /// Whether the node is expanded when it first appears.
+    pub starts_open: bool,
     /// The children in display order.
     pub children: Vec<Self>,
 }
 
 impl Node {
-    fn new(parent: &str, tag: &str, label: String, kind: NodeKind, bulb: Option<bool>) -> Self {
+    pub(crate) fn new(
+        parent: &str,
+        tag: &str,
+        label: String,
+        kind: NodeKind,
+        bulb: Option<bool>,
+    ) -> Self {
         Self {
             key: format!("{parent}/{tag}"),
             label,
             kind,
             bulb,
+            starts_open: false,
             children: Vec::new(),
         }
     }
@@ -147,6 +172,7 @@ pub fn build(
         label: document_name.to_owned(),
         kind: NodeKind::Document(root),
         bulb: None,
+        starts_open: true,
         children: Vec::new(),
     };
     let mut settings = Node::new(
@@ -176,23 +202,7 @@ pub fn build(
         None,
     ));
     node.children.push(settings);
-    let mut views = Node::new(
-        &node.key,
-        "views",
-        "Named Views".to_owned(),
-        NodeKind::NamedViews,
-        None,
-    );
-    for (i, v) in named_views.iter().enumerate() {
-        views.children.push(Node::new(
-            &views.key,
-            &format!("view{i}"),
-            v.clone(),
-            NodeKind::NamedView(v.clone()),
-            None,
-        ));
-    }
-    node.children.push(views);
+    node.children.push(named_views_node(&node.key, named_views));
     let key = node.key.clone();
     add_component(design, root, true, &key, &mut node.children);
     if let Some((component, (centre, extent))) = flat {
@@ -225,14 +235,41 @@ pub fn build(
             node.children.push(group);
         }
     }
-    let occurrences = design.component_occurrences(root).unwrap_or_default();
-    for occ in occurrences {
-        add_occurrence(design, OccurrencePath::from(occ), &key, &mut node.children);
-    }
+    add_occurrences(design, &key, &mut node.children);
     node
 }
 
-fn add_component(
+/// The named views folder with its views.
+pub(crate) fn named_views_node(parent: &str, named_views: &[String]) -> Node {
+    let mut views = Node::new(
+        parent,
+        "views",
+        "Named Views".to_owned(),
+        NodeKind::NamedViews,
+        None,
+    );
+    for (i, v) in named_views.iter().enumerate() {
+        views.children.push(Node::new(
+            &views.key,
+            &format!("view{i}"),
+            v.clone(),
+            NodeKind::NamedView(v.clone()),
+            None,
+        ));
+    }
+    views
+}
+
+/// Adds the root component's occurrences.
+pub(crate) fn add_occurrences(design: &Design, parent: &str, out: &mut Vec<Node>) {
+    let root = design.root_component_key();
+    for occ in design.component_occurrences(root).unwrap_or_default() {
+        add_occurrence(design, OccurrencePath::from(occ), parent, out);
+    }
+}
+
+/// Adds the folders of a component.
+pub(crate) fn add_component(
     design: &Design,
     component: ComponentKey,
     is_root: bool,
@@ -377,12 +414,15 @@ pub fn set_bulb(design: &mut Design, kind: &NodeKind, on: bool) -> AppResult<boo
 #[derive(Clone, Debug)]
 pub struct BrowserView {
     expanded: BTreeSet<String>,
+    /// The nodes that start open and have been shown.
+    met: BTreeSet<String>,
 }
 
 impl Default for BrowserView {
     fn default() -> Self {
         Self {
             expanded: BTreeSet::from(["doc".to_owned()]),
+            met: BTreeSet::from(["doc".to_owned()]),
         }
     }
 }
@@ -403,6 +443,15 @@ impl BrowserView {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Expands the nodes of `root` that start open and have not been shown before.
+    pub fn meet(&mut self, root: &Node) {
+        for (_, node) in root.walk() {
+            if node.starts_open && self.met.insert(node.key.clone()) {
+                self.expanded.insert(node.key.clone());
+            }
+        }
     }
 
     /// Whether the node with `key` is expanded.
