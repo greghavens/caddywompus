@@ -2,17 +2,19 @@
 //!
 //! While in-canvas rendering is on, a worker traces the visible bodies as the viewport shows
 //! them and the canvas shows its picture, better with every pass. A change of the view, the
-//! model or the scene starts it over. In Advanced mode it ends at the chosen quality; in Fast
-//! mode it goes on until it is stopped.
+//! model or the scene starts it over. In Advanced mode it rests at the chosen quality, which
+//! can be raised to go on; in Fast mode it goes on until it is stopped. It belongs to the
+//! active viewport of the document it was started in, and ends when that leaves the Render
+//! workspace.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 use cw_render::render::in_canvas::{InCanvasRendering, rapid_render_settings};
 use cw_render::render::rendering::ImageFormat;
-use cw_render::render::trace::render::{self, Image, Options, Progress};
+use cw_render::render::trace::render::{self, Image, Options};
 use cw_render::render::trace::scene::Scene;
 use eframe::egui;
 
@@ -43,40 +45,82 @@ const FILES: [(&str, &str, ImageFormat); 3] = [
 struct Shared {
     /// The newest picture, until the canvas takes it.
     picture: Option<Image>,
-    progress: Option<Progress>,
-    done: bool,
+    progress: Option<Passes>,
     /// Why nothing can be traced.
     failure: Option<String>,
+}
+
+/// Where a trace stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Passes {
+    iterations: u32,
+    /// The quality reached, a share.
+    reached: f32,
+    /// Time spent tracing, without pauses.
+    seconds: u64,
+}
+
+/// What the window tells the worker while it traces.
+struct Wishes {
+    cancel: AtomicBool,
+    paused: AtomicBool,
+    /// The quality to rest at, as the bits of a share; above 1 for none.
+    quality: AtomicU32,
+}
+
+impl Wishes {
+    fn quality(&self) -> f32 {
+        f32::from_bits(self.quality.load(Ordering::Relaxed))
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+
+    /// Whether a trace that has reached a quality rests now.
+    fn rests(&self, reached: Option<f32>) -> bool {
+        self.paused.load(Ordering::Relaxed) || reached.is_some_and(|r| r >= self.quality())
+    }
+}
+
+/// The share of the best quality a noise ratio (dB) stands for.
+fn quality_of(pnr: f32) -> f32 {
+    ((pnr - render::pnr_from_percent(0.0))
+        / (render::pnr_from_percent(100.0) - render::pnr_from_percent(0.0)))
+    .clamp(0.0, 1.0)
 }
 
 /// A trace under way.
 struct Worker {
     shared: Arc<Mutex<Shared>>,
-    stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
+    wishes: Arc<Wishes>,
+    thread: JoinHandle<()>,
 }
 
 impl Worker {
-    /// Traces the scene `make` gives at `size` up to `quality` (a share), or on and on when
-    /// there is none.
+    /// Traces the scene `make` gives at `size`, resting at `quality` (a share; above 1 never),
+    /// once the `earlier` ones, told to stop, have ended: two never run at a time.
     fn start(
+        earlier: Vec<JoinHandle<()>>,
         make: impl FnOnce() -> Result<Scene, String> + Send + 'static,
         size: (u32, u32),
-        quality: Option<f32>,
+        quality: f32,
         wake: impl Fn() + Send + 'static,
     ) -> Self {
         let shared = Arc::new(Mutex::new(Shared::default()));
-        let stop = Arc::new(AtomicBool::new(false));
-        let (theirs, halt) = (Arc::clone(&shared), Arc::clone(&stop));
+        let wishes = Arc::new(Wishes {
+            cancel: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+            quality: AtomicU32::new(quality.to_bits()),
+        });
+        let (theirs, told) = (Arc::clone(&shared), Arc::clone(&wishes));
         let thread = std::thread::spawn(move || {
-            let options = Options {
-                width: size.0 as usize,
-                height: size.1 as usize,
-                target_pnr: render::pnr_from_percent(f64::from(quality.unwrap_or(1.0)) * 100.0),
-                noise_reduction: 1.0,
-                max_runtime: None,
-                seed: 1,
-            };
+            for e in earlier {
+                let _ = e.join();
+            }
+            if told.cancelled() {
+                return;
+            }
             let lock = || theirs.lock().unwrap_or_else(PoisonError::into_inner);
             let scene = match make() {
                 Ok(scene) => scene,
@@ -86,42 +130,65 @@ impl Worker {
                     return;
                 }
             };
-            if halt.load(Ordering::Relaxed) {
-                return;
-            }
-            let image = render::render_watched(&scene, &options, &mut |p, picture| {
-                let wanted = {
-                    let mut s = lock();
-                    s.progress = Some(*p);
-                    s.picture.is_none()
-                };
-                if wanted {
-                    let made = picture();
-                    lock().picture = Some(made);
-                }
-                wake();
-                !halt.load(Ordering::Relaxed)
-            });
-            if !halt.load(Ordering::Relaxed) {
+            let options = Options {
+                width: size.0 as usize,
+                height: size.1 as usize,
+                // Fast mode has no end: a noise ratio no picture gets to.
+                target_pnr: if quality > 1.0 {
+                    90.0
+                } else {
+                    render::pnr_from_percent(100.0)
+                },
+                noise_reduction: 1.0,
+                max_runtime: None,
+                seed: 1,
+            };
+            let mut paused = std::time::Duration::ZERO;
+            let mut passes = Passes::default();
+            let image =
+                render::render_watched(&scene, &options, &told.cancel, &mut |p, picture| {
+                    let reached = (p.pnr > 0.0).then(|| quality_of(p.pnr));
+                    passes = Passes {
+                        iterations: p.iterations,
+                        reached: reached.unwrap_or(0.0),
+                        seconds: p.elapsed.saturating_sub(paused).as_secs(),
+                    };
+                    let mut rests = told.rests(reached);
+                    let wanted = {
+                        let mut s = lock();
+                        s.progress = Some(passes);
+                        s.picture.is_none() || rests
+                    };
+                    if wanted {
+                        // A picture to rest at is a finished one.
+                        let made = picture(if rests { 1.0 } else { 0.0 });
+                        lock().picture = Some(made);
+                    }
+                    wake();
+                    let since = std::time::Instant::now();
+                    while rests && !told.cancelled() {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                        rests = told.rests(reached);
+                    }
+                    paused += since.elapsed();
+                    !told.cancelled()
+                });
+            if let Some(image) = image {
                 let mut s = lock();
                 s.picture = Some(image);
-                s.done = true;
+                if quality <= 1.0 {
+                    passes.reached = 1.0;
+                }
+                s.progress = Some(passes);
+                drop(s);
+                wake();
             }
-            wake();
         });
         Self {
             shared,
-            stop,
-            thread: Some(thread),
+            wishes,
+            thread,
         }
-    }
-}
-
-impl Drop for Worker {
-    /// Tells the trace to stop; it ends by itself after its present pass.
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        drop(self.thread.take());
     }
 }
 
@@ -135,22 +202,116 @@ pub(crate) struct InCanvas {
     changed: Option<std::time::Instant>,
     meshes: Option<std::rc::Rc<crate::bodies::BodyMeshes>>,
     worker: Option<Worker>,
+    /// Traces told to stop that may not have ended yet.
+    retired: Vec<JoinHandle<()>>,
+    /// The document it was started in.
+    document: Option<crate::documents::DocId>,
     picture: Option<(Image, egui::TextureHandle)>,
-    progress: Option<Progress>,
+    progress: Option<Passes>,
     /// The camera held while the view is locked.
     held: Option<Camera>,
     settings_open: bool,
     capture: Option<CaptureDialog>,
+    /// The image being written, and what came of it.
+    saving: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
+}
+
+impl InCanvas {
+    /// Tells the trace to stop; the next one starts when it has.
+    fn retire(&mut self) {
+        if let Some(w) = self.worker.take() {
+            w.wishes.cancel.store(true, Ordering::Relaxed);
+            self.retired.push(w.thread);
+        }
+        self.retired.retain(|t| !t.is_finished());
+        self.progress = None;
+        self.picture = None;
+    }
+}
+
+impl Drop for InCanvas {
+    fn drop(&mut self) {
+        self.retire();
+    }
+}
+
+/// The sizes Capture Image offers besides the viewport's and a typed one.
+const SIZES: [(&str, u32, u32); 9] = [
+    ("256 x 256 (1:1)", 256, 256),
+    ("512 x 512 (1:1)", 512, 512),
+    ("1024 x 1024 (1:1)", 1024, 1024),
+    ("640 x 480 (4:3)", 640, 480),
+    ("800 x 600 (4:3)", 800, 600),
+    ("1024 x 768 (4:3)", 1024, 768),
+    ("1280 x 1024 (4:3)", 1280, 1024),
+    ("1280 x 720 (16:9)", 1280, 720),
+    ("1920 x 1080 (16:9)", 1920, 1080),
+];
+
+/// How the size of a captured image is chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ImageSize {
+    /// The viewport's.
+    Viewport,
+    /// One of [`SIZES`].
+    Preset(usize),
+    /// A typed one.
+    Custom,
+}
+
+impl ImageSize {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Viewport => "Current Document Window Size",
+            Self::Preset(i) => SIZES[i].0,
+            Self::Custom => "Custom",
+        }
+    }
 }
 
 /// The Capture Image dialog.
 #[derive(Clone, Debug, PartialEq)]
 struct CaptureDialog {
-    /// The viewport's size, or a typed one.
+    size: ImageSize,
+    /// The typed size.
     width: String,
     height: String,
+    /// Whether the typed sides keep the viewport's proportions.
+    locked: bool,
     transparent: bool,
     smooth: bool,
+}
+
+impl CaptureDialog {
+    /// Keeps the other side in the viewport's proportions after one was typed.
+    fn follow(&mut self, width_typed: bool, viewport: (u32, u32)) {
+        if !self.locked {
+            return;
+        }
+        let share = f64::from(viewport.0) / f64::from(viewport.1.max(1));
+        let (from, to, by) = if width_typed {
+            (&self.width, &mut self.height, 1.0 / share)
+        } else {
+            (&self.height, &mut self.width, share)
+        };
+        if let Ok(v) = from.trim().parse::<u32>() {
+            *to = (f64::from(v) * by).round().max(1.0).to_string();
+        }
+    }
+
+    /// The image's size in pixels.
+    fn pixels(&self, viewport: (u32, u32)) -> Result<(u32, u32), String> {
+        let side = |t: &str| {
+            (t.trim().parse::<u32>().ok())
+                .filter(|v| (1..=4096).contains(v))
+                .ok_or_else(|| "The image size must be 1 to 4096 pixels".to_owned())
+        };
+        match self.size {
+            ImageSize::Viewport => Ok((viewport.0.clamp(1, 4096), viewport.1.clamp(1, 4096))),
+            ImageSize::Preset(i) => Ok((SIZES[i].1, SIZES[i].2)),
+            ImageSize::Custom => Ok((side(&self.width)?, side(&self.height)?)),
+        }
+    }
 }
 
 /// A picture asked of the canvas: where to write it and how.
@@ -159,22 +320,7 @@ pub(crate) struct CaptureRequest {
     path: std::path::PathBuf,
     size: (u32, u32),
     transparent: bool,
-    pub(crate) smooth: bool,
-}
-
-impl CaptureRequest {
-    pub(crate) const fn size(&self) -> (u32, u32) {
-        self.size
-    }
-
-    pub(crate) const fn transparent(&self) -> bool {
-        self.transparent
-    }
-
-    /// Writes rows of RGBA from the top as the file its name says.
-    pub(crate) fn write(&self, rgba: &[u8]) -> Result<(), String> {
-        write_image(&self.path, self.size, rgba, self.transparent)
-    }
+    smooth: bool,
 }
 
 /// The format a file name asks for.
@@ -188,26 +334,41 @@ fn format_of(path: &Path) -> Option<ImageFormat> {
     FILES.iter().find(|f| f.1 == ext).map(|f| f.2)
 }
 
-fn write_image(path: &Path, size: (u32, u32), rgba: &[u8], alpha: bool) -> Result<(), String> {
+/// The file an image goes to: a name without one of the known endings gets that of a PNG
+/// file added.
+fn image_path(path: &Path) -> std::path::PathBuf {
+    if format_of(path).is_some() {
+        return path.to_owned();
+    }
+    let mut name = path.as_os_str().to_owned();
+    name.push(".png");
+    name.into()
+}
+
+fn write_image(path: &Path, image: &Image, alpha: bool) -> Result<(), String> {
     let format = format_of(path).ok_or("The file must be a PNG, JPG or TIFF file")?;
-    // A JPG file has no transparency.
-    let alpha = alpha && !matches!(format, ImageFormat::Jpeg);
-    let (w, h) = (size.0 as usize, size.1 as usize);
-    if w == 0 || h == 0 || rgba.len() != w * h * 4 {
+    if image.rgba.is_empty() {
         return Err("The image is empty".to_owned());
     }
-    let image = Image {
-        width: w,
-        height: h,
+    // A JPG file has no transparency.
+    let alpha = alpha && !matches!(format, ImageFormat::Jpeg);
+    let dib = cw_render::render::queue::image_dib(image, alpha);
+    let bytes = cw_render::render::encode::encode(&dib, format);
+    std::fs::write(path, bytes).map_err(|e| e.to_string())
+}
+
+/// Rows of RGBA bytes from the top as an image.
+fn from_bytes((width, height): (u32, u32), rgba: &[u8]) -> Image {
+    Image {
+        width: width as usize,
+        height: height as usize,
         rgba: rgba
             .as_chunks::<4>()
             .0
             .iter()
-            .map(|p| [0, 1, 2, 3].map(|k| f32::from(p[k]) / 255.0))
+            .map(|p| p.map(|v| f32::from(v) / 255.0))
             .collect(),
-    };
-    let dib = cw_render::render::queue::image_dib(&image, alpha);
-    std::fs::write(path, cw_render::render::encode::encode(&dib, format)).map_err(|e| e.to_string())
+    }
 }
 
 /// The image's pixels for the screen.
@@ -240,8 +401,10 @@ impl Shell {
             _ => {
                 let (w, h) = self.capture_size();
                 self.in_canvas.capture = Some(CaptureDialog {
+                    size: ImageSize::Viewport,
                     width: w.to_string(),
                     height: h.to_string(),
+                    locked: true,
                     transparent: false,
                     smooth: true,
                 });
@@ -262,39 +425,55 @@ impl Shell {
     }
 
     fn start_in_canvas(&mut self, quality: f64) {
+        if !(self.app.documents.active()).is_some_and(|d| d.workspace == RENDER_WORKSPACE) {
+            self.status = "In-canvas Render works in the Render workspace".to_owned();
+            return;
+        }
         if let Err(e) = self.in_canvas.session.start(quality, 0, (0, 0)) {
             self.status = e.to_string();
             return;
         }
+        self.in_canvas.document = self.app.documents.active_id();
         self.in_canvas.key.clear();
         self.in_canvas.held = None;
     }
 
     fn stop_in_canvas(&mut self) {
-        let settings = self.in_canvas.settings_open;
-        self.in_canvas.session.stop();
-        self.in_canvas.worker = None;
-        self.in_canvas.picture = None;
-        self.in_canvas.progress = None;
-        self.in_canvas.meshes = None;
-        self.in_canvas.held = None;
-        self.in_canvas.settings_open = settings;
+        let c = &mut self.in_canvas;
+        c.session.stop();
+        c.retire();
+        c.document = None;
+        c.meshes = None;
+        c.changed = None;
+        c.held = None;
     }
 
-    /// Whether the canvas shows a traced picture now.
+    /// Whether the canvas shows a traced picture now, or is about to.
     fn in_canvas_shown(&self) -> bool {
         self.in_canvas.session.is_running()
-            && self
-                .app
-                .documents
-                .active()
-                .is_some_and(|d| d.workspace == RENDER_WORKSPACE)
     }
 
-    /// Keeps the camera in place while the view is locked and a picture is traced.
+    /// Ends the rendering when its document is no longer the active one or has left the
+    /// Render workspace.
+    fn end_stray_rendering(&mut self) {
+        let here = self.app.documents.active().is_some_and(|d| {
+            Some(d.id()) == self.in_canvas.document && d.workspace == RENDER_WORKSPACE
+        });
+        if self.in_canvas_shown() && !here {
+            self.stop_in_canvas();
+        }
+    }
+
+    /// The camera kept while the view is locked and a picture is traced, for the active
+    /// viewport; put back after every navigation.
     pub(crate) fn hold_view(&mut self) {
         if !self.in_canvas_shown() || !self.in_canvas.session.lock_view() {
             self.in_canvas.held = None;
+            return;
+        }
+        if !self.pane_active
+            || Some(self.app.documents.active_id()) != Some(self.in_canvas.document)
+        {
             return;
         }
         if let Some(doc) = self.app.documents.active_mut() {
@@ -310,10 +489,8 @@ impl Shell {
         canvas: egui::Rect,
         meshes: &std::rc::Rc<crate::bodies::BodyMeshes>,
     ) -> bool {
-        if !self.in_canvas_shown() {
-            // Another workspace: the trace rests, and starts over on return.
-            self.in_canvas.worker = None;
-            self.in_canvas.key.clear();
+        self.end_stray_rendering();
+        if !self.in_canvas_shown() || !self.pane_active {
             return false;
         }
         let ctx = painter.ctx().clone();
@@ -332,10 +509,8 @@ impl Shell {
         };
         let design = doc.design();
         let key = format!(
-            "{:?}{:?}{size:?}{}{}{:?}{:?}{:?}{:?}",
-            self.app.documents.active_id(),
+            "{:?}{size:?}{}{:?}{:?}{:?}{:?}",
             doc.camera,
-            settings.quality,
             settings.advanced,
             doc.render.scene,
             doc.render.lights,
@@ -346,9 +521,7 @@ impl Shell {
             && (self.in_canvas.meshes.as_ref()).is_some_and(|m| std::rc::Rc::ptr_eq(m, meshes));
         if !same {
             // Until things rest the canvas shows the bodies as usual.
-            self.in_canvas.worker = None;
-            self.in_canvas.progress = None;
-            self.in_canvas.picture = None;
+            self.in_canvas.retire();
             self.in_canvas.key = key;
             self.in_canvas.meshes = Some(std::rc::Rc::clone(meshes));
             self.in_canvas.changed = Some(std::time::Instant::now());
@@ -360,13 +533,29 @@ impl Shell {
                 return false;
             }
             self.in_canvas.changed = None;
-            match doc.traced_scene(viewport, size) {
+            let isolated = self.isolated.get(&doc.id());
+            let shown = |body: Option<cw_design::types::BodyKey>, path: &[u64]| {
+                isolated.is_none_or(|items| {
+                    items.iter().any(|node| match node {
+                        crate::browser::NodeKind::Body(k) => body == Some(*k),
+                        crate::browser::NodeKind::Occurrence(p) => path.starts_with(p.indices()),
+                        _ => false,
+                    })
+                })
+            };
+            match doc.traced_scene(viewport, size, &shown) {
                 Ok(make) => {
                     let wake = ctx.clone();
-                    let quality = settings.advanced.then_some(settings.quality);
-                    self.in_canvas.worker = Some(Worker::start(make, size, quality, move || {
-                        wake.request_repaint();
-                    }));
+                    let quality = if settings.advanced {
+                        settings.quality
+                    } else {
+                        2.0
+                    };
+                    let earlier = std::mem::take(&mut self.in_canvas.retired);
+                    self.in_canvas.worker =
+                        Some(Worker::start(earlier, make, size, quality, move || {
+                            wake.request_repaint();
+                        }));
                 }
                 Err(e) => {
                     self.status = e.to_string();
@@ -377,9 +566,9 @@ impl Shell {
         }
         let taken = self.in_canvas.worker.as_ref().map(|w| {
             let mut s = w.shared.lock().unwrap_or_else(PoisonError::into_inner);
-            (s.picture.take(), s.progress, s.done, s.failure.take())
+            (s.picture.take(), s.progress, s.failure.take())
         });
-        if let Some((picture, progress, done, failure)) = taken {
+        if let Some((picture, progress, failure)) = taken {
             if let Some(e) = failure {
                 self.status = e;
                 self.stop_in_canvas();
@@ -388,23 +577,16 @@ impl Shell {
             if let Some(p) = progress {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
                 self.in_canvas.session.report_progress(
-                    if done {
-                        100
-                    } else {
-                        (p.fraction * 99.0) as i32
-                    },
-                    p.elapsed.as_secs() as i32,
+                    (p.reached * 100.0) as i32,
+                    p.seconds as i32,
                     p.iterations as f32,
                 );
             }
             self.in_canvas.progress = progress;
             if let Some(image) = picture {
-                let texture =
-                    ctx.load_texture("in-canvas", screen(&image), egui::TextureOptions::LINEAR);
+                let options = egui::TextureOptions::LINEAR;
+                let texture = ctx.load_texture("in-canvas", screen(&image), options);
                 self.in_canvas.picture = Some((image, texture));
-            }
-            if done {
-                self.in_canvas.worker = None;
             }
         }
         let Some((_, texture)) = &self.in_canvas.picture else {
@@ -417,22 +599,21 @@ impl Shell {
 
     /// The state of the trace, the settings dialog and the capture dialog.
     pub(crate) fn in_canvas_windows(&mut self, ctx: &egui::Context, canvas: egui::Rect) {
+        self.end_stray_rendering();
         if self.in_canvas_shown() {
-            let text = self.in_canvas_text();
-            let mut stop = false;
-            egui::Window::new("in-canvas-state")
-                .title_bar(false)
-                .resizable(false)
-                .fixed_pos(egui::pos2(canvas.left() + 8.0, canvas.bottom() - 40.0))
-                .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(text);
-                        stop = ui.button("Stop").clicked();
-                    });
-                });
-            if stop {
-                self.stop_in_canvas();
-            }
+            self.in_canvas_state(ctx, canvas);
+        }
+        if let Some(saved) = self
+            .in_canvas
+            .saving
+            .as_ref()
+            .and_then(|r| r.try_recv().ok())
+        {
+            self.in_canvas.saving = None;
+            self.status = match saved {
+                Ok(()) => "The image was saved".to_owned(),
+                Err(e) => e,
+            };
         }
         if self.in_canvas.settings_open {
             self.in_canvas_settings(ctx, canvas);
@@ -440,24 +621,71 @@ impl Shell {
         self.capture_window(ctx, canvas);
     }
 
+    /// The bar at the foot of the canvas: how far the trace is, pause and resume, the quality
+    /// to rest at, and stop.
+    fn in_canvas_state(&mut self, ctx: &egui::Context, canvas: egui::Rect) {
+        let text = self.in_canvas_text();
+        let paused = (self.in_canvas.worker.as_ref())
+            .is_some_and(|w| w.wishes.paused.load(Ordering::Relaxed));
+        let advanced = self.in_canvas.session.is_advanced();
+        let mut quality = rapid_render_settings().quality * 100.0;
+        let (mut stop, mut toggle, mut chosen) = (false, false, false);
+        egui::Window::new("in-canvas-state")
+            .title_bar(false)
+            .resizable(false)
+            .fixed_pos(egui::pos2(canvas.left() + 8.0, canvas.bottom() - 40.0))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    toggle = ui.button(if paused { "Resume" } else { "Pause" }).clicked();
+                    ui.label(text);
+                    if advanced {
+                        let slider = egui::Slider::new(&mut quality, 0.0..=100.0).suffix(" %");
+                        chosen = ui.add(slider).changed();
+                    }
+                    stop = ui.button("Stop").clicked();
+                });
+            });
+        if chosen {
+            self.set_in_canvas_quality(quality / 100.0);
+        }
+        if toggle && let Some(w) = &self.in_canvas.worker {
+            w.wishes.paused.store(!paused, Ordering::Relaxed);
+        }
+        if stop {
+            self.stop_in_canvas();
+        }
+    }
+
+    /// Sets the quality to rest at, also of a trace under way: it goes on when it has not
+    /// reached it yet, and rests when it has.
+    fn set_in_canvas_quality(&mut self, quality: f32) {
+        let s = &mut self.in_canvas.session;
+        let running = s.is_running();
+        let _ = s.start(f64::from(quality), 0, (0, 0));
+        if !running {
+            s.stop();
+        }
+        if s.is_advanced()
+            && let Some(w) = &self.in_canvas.worker
+        {
+            w.wishes.quality.store(quality.to_bits(), Ordering::Relaxed);
+        }
+    }
+
     fn in_canvas_text(&self) -> String {
-        let mode = if self.in_canvas.session.is_advanced() {
-            "Advanced"
-        } else {
-            "Fast"
-        };
+        let advanced = self.in_canvas.session.is_advanced();
+        let mode = if advanced { "Advanced" } else { "Fast" };
         let Some(p) = &self.in_canvas.progress else {
             return format!("In-canvas Render: {mode}");
         };
-        let state = if self.in_canvas.worker.is_none() {
-            "complete".to_owned()
+        let reached = if advanced {
+            format!(", {:.0} % reached", p.reached * 100.0)
         } else {
-            format!("{:.0} %", f64::from(p.fraction) * 100.0)
+            String::new()
         };
         format!(
-            "In-canvas Render: {mode}, {state}, {} s, {} iterations",
-            p.elapsed.as_secs(),
-            p.iterations
+            "In-canvas Render: {mode}{reached}, {} s, {} iterations",
+            p.seconds, p.iterations
         )
     }
 
@@ -508,11 +736,7 @@ impl Shell {
         s.set_lock_view(lock);
         let _ = s.set_limit_resolution(limit);
         if (quality - now.quality * 100.0).abs() > 1e-3 {
-            let running = s.is_running();
-            let _ = s.start(f64::from(quality) / 100.0, 0, (0, 0));
-            if !running {
-                s.stop();
-            }
+            self.set_in_canvas_quality(quality / 100.0);
         }
         if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.in_canvas.settings_open = false;
@@ -525,6 +749,7 @@ impl Shell {
         };
         // A traced picture is written as it is.
         let traced = self.in_canvas_shown() && self.in_canvas.picture.is_some();
+        let viewport = self.capture_size();
         let (mut ok, mut cancel) = (false, false);
         let title = crate::labels::label("lclzSaveAsImageCommandText").to_uppercase();
         egui::Window::new(egui::RichText::new(title).size(11.0))
@@ -538,11 +763,37 @@ impl Shell {
                     .num_columns(2)
                     .spacing([12.0, 6.0])
                     .show(ui, |ui| {
-                        for (name, text) in [("Width", &mut d.width), ("Height", &mut d.height)] {
-                            ui.label(name);
-                            ui.add_enabled(!traced, egui::TextEdit::singleline(text));
+                        ui.label("Image Resolution");
+                        ui.add_enabled_ui(!traced, |ui| {
+                            egui::ComboBox::from_id_salt("capture-size")
+                                .selected_text(d.size.name())
+                                .show_ui(ui, |ui| {
+                                    let presets = (0..SIZES.len()).map(ImageSize::Preset);
+                                    let all = [ImageSize::Viewport, ImageSize::Custom]
+                                        .into_iter()
+                                        .chain(presets);
+                                    for size in all {
+                                        ui.selectable_value(&mut d.size, size, size.name());
+                                    }
+                                });
+                        });
+                        ui.end_row();
+                        let typed = !traced && d.size == ImageSize::Custom;
+                        for width in [true, false] {
+                            ui.label(if width { "Width" } else { "Height" });
+                            let text = if width { &mut d.width } else { &mut d.height };
+                            let edit = egui::TextEdit::singleline(text);
+                            if ui.add_enabled(typed, edit).changed() {
+                                d.follow(width, viewport);
+                            }
                             ui.end_row();
                         }
+                        ui.label("Lock Aspect Ratio");
+                        let lock = egui::Checkbox::without_text(&mut d.locked);
+                        if ui.add_enabled(typed, lock).changed() {
+                            d.follow(true, viewport);
+                        }
+                        ui.end_row();
                         ui.label("Transparent Background");
                         ui.add_enabled(!traced, egui::Checkbox::without_text(&mut d.transparent));
                         ui.end_row();
@@ -571,12 +822,9 @@ impl Shell {
         for (label, ext, _) in FILES {
             dialog = dialog.add_filter(crate::labels::label(label), &[ext]);
         }
-        let Some(mut path) = dialog.save_file() else {
+        let Some(path) = dialog.save_file() else {
             return;
         };
-        if path.extension().is_none() {
-            path.set_extension("png");
-        }
         match self.capture_image(&d, &path) {
             Ok(()) => self.in_canvas.capture = None,
             Err(e) => self.status = e,
@@ -585,35 +833,48 @@ impl Shell {
 
     /// Writes the traced picture, or asks the canvas for one as the dialog says.
     fn capture_image(&mut self, d: &CaptureDialog, path: &Path) -> Result<(), String> {
-        if format_of(path).is_none() {
-            return Err("The file must be a PNG, JPG or TIFF file".to_owned());
-        }
+        let path = image_path(path);
         if self.in_canvas_shown()
             && let Some((image, _)) = &self.in_canvas.picture
         {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let bytes: Vec<u8> = image
-                .rgba
-                .iter()
-                .flatten()
-                .map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
-                .collect();
-            #[allow(clippy::cast_possible_truncation)]
-            let size = (image.width as u32, image.height as u32);
-            return write_image(path, size, &bytes, false);
+            let image = image.clone();
+            self.save_image(move || write_image(&path, &image, false));
+            return Ok(());
         }
-        let side = |t: &str| {
-            (t.trim().parse::<u32>().ok())
-                .filter(|v| (1..=4096).contains(v))
-                .ok_or_else(|| "The image size must be 1 to 4096 pixels".to_owned())
-        };
         self.capture_request = Some(CaptureRequest {
-            path: path.to_owned(),
-            size: (side(&d.width)?, side(&d.height)?),
+            size: d.pixels(self.capture_size())?,
+            path,
             transparent: d.transparent,
             smooth: d.smooth,
         });
         Ok(())
+    }
+
+    /// Writes an image away from the window, which says so when it is done.
+    fn save_image(&mut self, write: impl FnOnce() -> Result<(), String> + Send + 'static) {
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tell.send(write());
+        });
+        self.in_canvas.saving = Some(told);
+        self.status = "Saving the image".to_owned();
+    }
+
+    /// Draws and writes the picture asked for, as `capture` shows the canvas.
+    pub(crate) fn write_capture(
+        &mut self,
+        request: CaptureRequest,
+        capture: &crate::mcp_view::Capture,
+    ) {
+        let (w, h) = request.size;
+        let Some(ready) = capture.prepare(w, h, request.smooth, request.transparent) else {
+            self.status = "The image size must be 1 to 4096 pixels".to_owned();
+            return;
+        };
+        self.save_image(move || {
+            let image = from_bytes(request.size, &ready.draw());
+            write_image(&request.path, &image, request.transparent)
+        });
     }
 }
 
@@ -711,12 +972,16 @@ mod tests {
         for file in ["a.png", "a.jpg", "a.tiff"] {
             let path = dir.path().join(file);
             let dialog = CaptureDialog {
+                size: ImageSize::Custom,
+                locked: false,
                 width: "10".to_owned(),
                 height: "10".to_owned(),
                 transparent: true,
                 smooth: true,
             };
             shell.capture_image(&dialog, &path).unwrap();
+            until(&ctx, &mut shell, |s| s.in_canvas.saving.is_none());
+            assert_eq!(shell.status, "The image was saved");
             let bytes = std::fs::read(&path).unwrap();
             assert!(bytes.len() > 100, "{file}");
             if file == "a.png" {
@@ -740,6 +1005,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("view.png");
         let mut dialog = CaptureDialog {
+            size: ImageSize::Custom,
+            locked: false,
             width: "120".to_owned(),
             height: "80".to_owned(),
             transparent: true,
@@ -747,16 +1014,18 @@ mod tests {
         };
         shell.capture_image(&dialog, &path).unwrap();
         frame(&ctx, &mut shell);
+        until(&ctx, &mut shell, |s| s.in_canvas.saving.is_none());
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
         assert_eq!((bytes[19], bytes[23]), (120, 80));
         // With transparency the file has four channels.
         assert_eq!(bytes[25], 6);
-        assert!(
-            shell
-                .capture_image(&dialog, &dir.path().join("view.bmp"))
-                .is_err()
+        // An ending that is not an image's gets one added.
+        assert_eq!(
+            image_path(Path::new("a/view.bmp")),
+            Path::new("a/view.bmp.png")
         );
+        assert_eq!(image_path(Path::new("a/view.TIF")), Path::new("a/view.TIF"));
         dialog.width = "0".to_owned();
         assert!(shell.capture_image(&dialog, &path).is_err());
         for id in IDS {
@@ -765,5 +1034,100 @@ mod tests {
         }
         shell.stop_in_canvas();
         assert!(!shell.run_in_canvas_command("Extrude"));
+    }
+
+    #[test]
+    fn capture_sizes_follow_the_viewport_a_preset_or_what_is_typed() {
+        let mut d = CaptureDialog {
+            size: ImageSize::Viewport,
+            width: "800".to_owned(),
+            height: "400".to_owned(),
+            locked: true,
+            transparent: false,
+            smooth: true,
+        };
+        assert_eq!(d.pixels((800, 400)), Ok((800, 400)));
+        d.size = ImageSize::Preset(8);
+        assert_eq!(d.pixels((800, 400)), Ok((1920, 1080)));
+        d.size = ImageSize::Custom;
+        d.width = "1000".to_owned();
+        d.follow(true, (800, 400));
+        assert_eq!(d.pixels((800, 400)), Ok((1000, 500)));
+        d.height = "300".to_owned();
+        d.follow(false, (800, 400));
+        assert_eq!(d.pixels((800, 400)), Ok((600, 300)));
+        d.locked = false;
+        d.height = "1".to_owned();
+        d.follow(false, (800, 400));
+        assert_eq!(d.pixels((800, 400)), Ok((600, 1)));
+        d.width = "5000".to_owned();
+        assert!(d.pixels((800, 400)).is_err());
+    }
+
+    #[test]
+    fn a_trace_rests_at_its_quality_pauses_and_ends_with_its_workspace() {
+        let ctx = egui::Context::default();
+        let mut shell = window();
+        frame(&ctx, &mut shell);
+        shell.in_canvas.session.set_limit_resolution(20.0).unwrap();
+        shell.start_in_canvas(0.05);
+        let reached = |s: &Shell| s.in_canvas.progress.map_or(0.0, |p| p.reached);
+        until(&ctx, &mut shell, |s| reached(s) >= 0.05);
+        let passes = |s: &Shell| s.in_canvas.progress.unwrap().iterations;
+        let at = passes(&shell);
+        for _ in 0..20 {
+            frame(&ctx, &mut shell);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(passes(&shell), at, "it rests");
+        // A higher quality goes on from there.
+        let key = shell.in_canvas.key.clone();
+        shell.set_in_canvas_quality(1.0);
+        until(&ctx, &mut shell, |s| passes(s) > at);
+        assert_eq!(shell.in_canvas.key, key);
+        // Paused it stays where it is.
+        let w = shell.in_canvas.worker.as_ref().unwrap();
+        w.wishes.paused.store(true, Ordering::Relaxed);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        frame(&ctx, &mut shell);
+        let at = passes(&shell);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        frame(&ctx, &mut shell);
+        assert_eq!(passes(&shell), at);
+        // Leaving the workspace ends it, and coming back does not start it.
+        let id = shell.app.documents.active_id().unwrap();
+        let documents = &mut shell.app.documents;
+        documents.set_workspace(id, crate::documents::DEFAULT_WORKSPACE);
+        frame(&ctx, &mut shell);
+        assert!(!shell.in_canvas.session.is_running() && shell.in_canvas.worker.is_none());
+        shell.app.documents.set_workspace(id, RENDER_WORKSPACE);
+        frame(&ctx, &mut shell);
+        assert!(!shell.in_canvas.session.is_running());
+        // So does another document.
+        shell.start_in_canvas(0.05);
+        frame(&ctx, &mut shell);
+        assert!(shell.in_canvas.session.is_running());
+        shell.app.documents.add(cw_design::Design::new_parametric());
+        frame(&ctx, &mut shell);
+        assert!(!shell.in_canvas.session.is_running());
+    }
+
+    #[test]
+    fn an_isolated_body_is_traced_alone() {
+        let mut shell = window();
+        let doc = shell.app.documents.active_mut().unwrap();
+        doc.design_mut()
+            .add_primitive(
+                PrimitiveShape::Box,
+                SketchPlane::XY,
+                &["9 cm", "1 cm", "1 cm"],
+                BodyOperation::NewBody.api_value(),
+            )
+            .unwrap();
+        let key = *doc.design().solid_body_keys().get(&0).unwrap();
+        assert_eq!(doc.render_bodies(&|_, _| true).unwrap().len(), 2);
+        let alone = doc.render_bodies(&|b, _| b == Some(key)).unwrap();
+        assert_eq!(alone.len(), 1);
+        assert!(alone[0].0.bounding_box().max.x < 4.1);
     }
 }
