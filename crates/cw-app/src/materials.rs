@@ -228,8 +228,24 @@ impl Libraries {
     }
 }
 
-/// Linear RGB and straight alpha for a recipe's eight-digit sRGB appearance.
+/// Linear RGB and straight alpha of an appearance that is a plain sRGB colour: a recipe's
+/// eight digits, or an imported body's `Opaque(red,green,blue)`.
 pub(crate) fn recipe_color(name: &str) -> Option<([f32; 3], u8)> {
+    if let Some(list) = name
+        .strip_prefix("Opaque(")
+        .and_then(|n| n.strip_suffix(')'))
+    {
+        let parts: Vec<u8> = list
+            .split(',')
+            .map(str::parse)
+            .collect::<Result<_, _>>()
+            .ok()?;
+        let rgb: [u8; 3] = parts.try_into().ok()?;
+        return Some((
+            rgb.map(cw_render::render::trace::material::srgb_decode),
+            255,
+        ));
+    }
     let hex = name.strip_prefix('#')?;
     if hex.len() != 8 || !hex.bytes().all(|v| v.is_ascii_hexdigit()) {
         return None;
