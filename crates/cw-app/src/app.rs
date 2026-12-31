@@ -273,6 +273,7 @@ impl Application {
 
     /// Applies the preferences that shape new documents.
     pub fn apply_preferences(&mut self) {
+        self.documents.new_units = self.preferences.default_units;
         self.documents.new_scene = Some(
             if self.preferences.general.default_modeling_orientation() == Z_UP_ORIENTATION {
                 SceneOrientation::z_up()
