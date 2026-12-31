@@ -538,9 +538,9 @@ fn legacy_shape(url: &str) -> Vec<&str> {
 /// Renames the design sources an earlier version keyed by occurrence path to the key of the
 /// source now at that path, everywhere the asset names them (studies, their left-out shapes
 /// and placed items), so a study saved then still finds its components. A key whose path no
-/// longer exists, because an occurrence or the design was renamed since, goes to the one
-/// source not yet taken whose path has the same depth and occurrence numbers, when no other
-/// such key shares that shape.
+/// longer exists, because an occurrence or the design was renamed since, goes to a source
+/// not yet taken whose path has the same depth and occurrence numbers: the keys of such a
+/// shape and its sources pair up in order when there are as many of each.
 fn upgrade_legacy_urls(asset: &mut NestingAsset, sources: &[NestSource]) {
     let mut renames: Vec<(String, String)> = Vec::new();
     let mut unresolved = Vec::new();
@@ -559,35 +559,44 @@ fn upgrade_legacy_urls(asset: &mut NestingAsset, sources: &[NestSource]) {
         };
         renames.push((old.url.clone(), new.url.clone()));
     }
-    for &old in &unresolved {
-        let shape = legacy_shape(old);
-        if unresolved
-            .iter()
-            .filter(|&&other| legacy_shape(other) == shape)
-            .count()
-            > 1
-        {
+    // Keys of one shape pair up, in order, with the sources of that shape not yet taken: a
+    // rename leaves the order the design lists its sources in, which the saved ones follow.
+    let mut shapes: Vec<Vec<&str>> = Vec::new();
+    for &first in &unresolved {
+        let shape = legacy_shape(first);
+        if shapes.contains(&shape) {
             continue;
         }
-        let mut candidates = sources.iter().filter(|s| {
-            // the root's own source is keyed by the design's occurrence alone, whatever the
-            // design is called now
-            let root = s
-                .url
-                .split_once("?componentId=")
-                .is_some_and(|(r, c)| r == c);
-            !renames.iter().any(|(_, new)| *new == s.url)
-                && s.occurrence.as_deref().is_some_and(|o| {
-                    let current = if root {
-                        o.to_owned()
-                    } else {
-                        format!("top:1+{o}")
-                    };
-                    legacy_shape(&current) == shape
-                })
-        });
-        if let (Some(new), None) = (candidates.next(), candidates.next()) {
-            renames.push((old.to_owned(), new.url.clone()));
+        shapes.push(shape.clone());
+        let olds: Vec<&str> = unresolved
+            .iter()
+            .copied()
+            .filter(|other| legacy_shape(other) == shape)
+            .collect();
+        let candidates: Vec<&NestSource> = sources
+            .iter()
+            .filter(|s| {
+                // the root's own source is keyed by the design's occurrence alone, whatever the
+                // design is called now
+                let root = s
+                    .url
+                    .split_once("?componentId=")
+                    .is_some_and(|(r, c)| r == c);
+                !renames.iter().any(|(_, new)| *new == s.url)
+                    && s.occurrence.as_deref().is_some_and(|o| {
+                        let current = if root {
+                            o.to_owned()
+                        } else {
+                            format!("top:1+{o}")
+                        };
+                        legacy_shape(&current) == shape
+                    })
+            })
+            .collect();
+        if olds.len() == candidates.len() {
+            for (old, new) in olds.into_iter().zip(candidates) {
+                renames.push((old.to_owned(), new.url.clone()));
+            }
         }
     }
     if renames.is_empty() {
@@ -1368,6 +1377,35 @@ mod tests {
         asset.studies[0].components[0].url.clone_from(&legacy);
         synchronize(&mut asset, &d, false);
         assert_eq!(asset.studies[0].components[0].url, current);
+        // two first occurrences both renamed: their keys share a shape and pair up with
+        // the sources in the order the design lists them
+        let mut d = Design::new_parametric();
+        let root = d.root_component_key();
+        let mut parts = Vec::new();
+        for (name, size) in [("A", "0.2 cm"), ("B", "0.3 cm")] {
+            let (o, c) = component(&mut d, root);
+            named(&mut d, o, name);
+            block(&mut d, &["4 cm", "3 cm", size]);
+            parts.push(c);
+        }
+        let mut asset = NestingAsset::default();
+        synchronize(&mut asset, &d, false);
+        asset.create_study().unwrap();
+        let current: Vec<String> = asset.sources.iter().map(|s| s.url.clone()).collect();
+        for (i, legacy) in ["Untitled:1+A:1", "Untitled:1+B:1"].into_iter().enumerate() {
+            asset.sources[i].url = legacy.into();
+            asset.studies[0].components[i].url = legacy.into();
+        }
+        d.set_component_name(parts[0], "X").unwrap();
+        d.set_component_name(parts[1], "Y").unwrap();
+        synchronize(&mut asset, &d, false);
+        let urls: Vec<String> = asset.studies[0]
+            .components
+            .iter()
+            .map(|c| c.url.clone())
+            .collect();
+        assert_eq!(urls, current);
+        assert!(asset.generate_study(0).error.is_empty());
     }
 
     #[test]
