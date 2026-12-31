@@ -40,6 +40,7 @@ mod segs;
 mod side;
 mod slide;
 mod split;
+mod untangle;
 
 /// An offset into the engine memory.
 pub(crate) type Ptr = isize;
@@ -1123,6 +1124,32 @@ pub fn dev_call(
             e.set_f(a(6), v);
         }
         "store_empty" => r.int = Some(i64::from(e.store_empty(a(0)))),
+        "untangle_lanes" => {
+            let page = |k: usize| region::ShapePage {
+                a: a(k),
+                b: a(k + 1),
+                bx: a(k + 2),
+                c: a(k + 3),
+                d: a(k + 4),
+                kind: a(k + 5),
+                e: a(k + 6),
+                f: a(k + 7),
+                first: a(k + 8),
+            };
+            e.untangle_lanes(
+                a(0),
+                a(1),
+                a(2),
+                a(3),
+                page(4),
+                a(13),
+                a(14),
+                a(15),
+                a(16),
+                page(17),
+                a(26),
+            );
+        }
         "duplicate_group" => {
             let page = |k: usize| region::ShapePage {
                 a: a(k),
