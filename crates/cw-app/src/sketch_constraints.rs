@@ -125,6 +125,17 @@ impl Item {
     }
 }
 
+/// The centre of a picked circle, or of an arc by three of its points.
+fn centre_of(item: &Item) -> Option<P> {
+    match item {
+        Item::Curve(_, CurveKind::Circle, SketchCurve::Circle { center, .. }) => Some(*center),
+        Item::Curve(_, CurveKind::Arc, SketchCurve::Polyline(p)) if p.len() >= 3 => {
+            crate::sketch_tools::circumcenter(p[0], p[p.len() / 2], p[p.len() - 1])
+        }
+        _ => None,
+    }
+}
+
 const fn point(id: usize) -> SketchPointRef {
     SketchPointRef::Entity(id)
 }
@@ -319,6 +330,8 @@ const DISTANCE: &[(Measure, &str)] = &[
 ];
 const CIRCLE: &[(Measure, &str)] = &[(Measure::Default, "Diameter"), (Measure::Other, "Radius")];
 const ARC: &[(Measure, &str)] = &[(Measure::Default, "Radius"), (Measure::Other, "Diameter")];
+const FROM_CENTER_LINE: &[(Measure, &str)] =
+    &[(Measure::Default, "Distance"), (Measure::Other, "Diameter")];
 const ELLIPSE: &[(Measure, &str)] = &[
     (Measure::Default, "Major Radius"),
     (Measure::Other, "Minor Radius"),
@@ -334,8 +347,13 @@ fn beside(a: P, b: P) -> [f64; 3] {
     ]
 }
 
-/// The dimension of the picked entities, or what the command needs picked.
-pub(crate) fn dimension(items: &[Item], measure: Measure) -> Result<Dimension, &'static str> {
+/// The dimension of the picked entities, or what the command needs picked. A distance from
+/// one of the `centerlines` can be a diameter about it.
+pub(crate) fn dimension(
+    items: &[Item],
+    measure: Measure,
+    centerlines: &[usize],
+) -> Result<Dimension, &'static str> {
     use SketchDimensionInput as D;
     let need = "a line, circle or arc, or two points, lines or circles";
     let distance = |a: SketchPointRef, p: P, b: SketchPointRef, q: P| Dimension {
@@ -362,6 +380,19 @@ pub(crate) fn dimension(items: &[Item], measure: Measure) -> Result<Dimension, &
                 SketchCurve::Line { start, .. } => *start,
             };
             Some((SketchPointRef::Center(*i), at))
+        }
+    };
+    // The diameter about a centre line, when that is asked for.
+    let about = |line: usize, entity: SketchItem, text: [f64; 3], plain: D| {
+        let center = centerlines.contains(&line);
+        Dimension {
+            input: if center && measure == Measure::Other {
+                D::LinearDiameter { line, entity, text }
+            } else {
+                plain
+            },
+            angle: false,
+            choices: if center { FROM_CENTER_LINE } else { &[] },
         }
     };
     match items {
@@ -419,15 +450,19 @@ pub(crate) fn dimension(items: &[Item], measure: Measure) -> Result<Dimension, &
                 // Parallel lines are a distance apart. Others meet at an angle: the text
                 // lies in the sector the two segments span.
                 return Ok(if sine.abs() <= 1e-9 {
-                    Dimension {
-                        input: D::Offset {
-                            line: i,
-                            other: j,
-                            text: [between[0], between[1], 0.0],
-                        },
-                        angle: false,
-                        choices: &[],
-                    }
+                    let text = [between[0], between[1], 0.0];
+                    // The centre line is the one measured from.
+                    let (line, other) = if centerlines.contains(&j) && !centerlines.contains(&i) {
+                        (j, i)
+                    } else {
+                        (i, j)
+                    };
+                    about(
+                        line,
+                        SketchItem::Curve(other),
+                        text,
+                        D::Offset { line, other, text },
+                    )
                 } else {
                     Dimension {
                         input: D::Angular {
@@ -440,14 +475,18 @@ pub(crate) fn dimension(items: &[Item], measure: Measure) -> Result<Dimension, &
                 });
             }
             let to_line = |line: (usize, P, P), item: &Item| {
-                place(item).map(|(p, at)| Dimension {
-                    input: D::PointOffset {
-                        line: line.0,
-                        point: p,
-                        text: beside(at, line.1),
-                    },
-                    angle: false,
-                    choices: &[],
+                place(item).map(|(p, at)| {
+                    let text = beside(at, line.1);
+                    about(
+                        line.0,
+                        SketchItem::Point(p),
+                        text,
+                        D::PointOffset {
+                            line: line.0,
+                            point: p,
+                            text,
+                        },
+                    )
                 })
             };
             if let Some(line) = a.line() {
@@ -455,6 +494,28 @@ pub(crate) fn dimension(items: &[Item], measure: Measure) -> Result<Dimension, &
             }
             if let Some(line) = b.line() {
                 return to_line(line, a).ok_or(need);
+            }
+            // Circles or arcs of one centre are a gap apart.
+            if let (
+                Item::Curve(i, CurveKind::Circle | CurveKind::Arc, one),
+                Item::Curve(j, CurveKind::Circle | CurveKind::Arc, _),
+            ) = (a, b)
+                && i != j
+                && let (Some(at), Some(to)) = (centre_of(a), centre_of(b))
+                && len(at, to) <= 1e-9
+            {
+                let text = match one {
+                    SketchCurve::Circle { center, radius } => [center[0] + radius, center[1], 0.0],
+                    _ => [at[0], at[1], 0.0],
+                };
+                return Ok(Dimension {
+                    input: D::ConcentricCircles {
+                        circles: [*i, *j],
+                        text,
+                    },
+                    angle: false,
+                    choices: &[],
+                });
             }
             match (place(a), place(b)) {
                 (Some((p, at)), Some((q, to))) if a != b => Ok(distance(p, at, q, to)),
@@ -699,6 +760,21 @@ impl Shell {
                     let p = design.sketch_point(key, i).ok()?.geometry();
                     Some(Item::Point(i, [p.x, p.y]))
                 }
+            })
+            .collect()
+    }
+
+    /// The centre lines of the open sketch.
+    pub(crate) fn centerlines(&self) -> Vec<usize> {
+        let (Some(session), Some(doc)) = (&self.sketch, self.app.documents.active()) else {
+            return Vec::new();
+        };
+        let design = doc.design();
+        (0..design.sketch_curve_count(session.sketch).unwrap_or(0))
+            .filter(|i| {
+                design
+                    .sketch_curve_flags(session.sketch, *i)
+                    .is_ok_and(|f| f.centerline)
             })
             .collect()
     }
@@ -1114,6 +1190,25 @@ mod tests {
         dimension(&mut ui, picks, "", Measure::Default).unwrap();
         let dims = design(&mut ui).sketch_dimensions(k).unwrap().len();
         assert_eq!(dims, 6);
+        // Two circles of one centre: the gap between them.
+        let ring = design(&mut ui)
+            .add_sketch_circle(k, [40., 0., 0.], 2.)
+            .unwrap();
+        let outer = design(&mut ui)
+            .add_sketch_circle(k, [40., 0., 0.], 3.)
+            .unwrap();
+        let picks = vec![curve_pick(k, ring), curve_pick(k, outer)];
+        dimension(&mut ui, picks, "25", Measure::Default).unwrap();
+        assert!((radius(&mut ui, outer) - radius(&mut ui, ring) - 2.5).abs() < 1e-7);
+        // The diameter about a centre line is twice the distance from it.
+        let axis = line(&mut ui, k, [50., 0.], [50., 9.]);
+        let side = line(&mut ui, k, [52., 0.], [52., 9.]);
+        design(&mut ui)
+            .set_sketch_line_centerline(k, axis, true)
+            .unwrap();
+        let picks = vec![curve_pick(k, side), curve_pick(k, axis)];
+        dimension(&mut ui, picks, "60", Measure::Other).unwrap();
+        assert!((ends(&mut ui, k, side).0[0] - 53.).abs() < 1e-7);
         assert!(dimension(&mut ui, Vec::new(), "1", Measure::Default).is_err());
     }
 
