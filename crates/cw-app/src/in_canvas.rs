@@ -28,6 +28,9 @@ const IDS: [&str; 4] = [
     "SaveAsImageCommand",
 ];
 
+/// How long the view and the model must rest before a trace of them starts.
+const REST: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// The file types Capture Image writes: the name shown, the extension and the format.
 const FILES: [(&str, &str, ImageFormat); 3] = [
     ("SaveImageAsPNG", "png", ImageFormat::Png),
@@ -42,6 +45,8 @@ struct Shared {
     picture: Option<Image>,
     progress: Option<Progress>,
     done: bool,
+    /// Why nothing can be traced.
+    failure: Option<String>,
 }
 
 /// A trace under way.
@@ -52,9 +57,10 @@ struct Worker {
 }
 
 impl Worker {
-    /// Traces `scene` at `size` up to `quality` (a share), or on and on when there is none.
+    /// Traces the scene `make` gives at `size` up to `quality` (a share), or on and on when
+    /// there is none.
     fn start(
-        scene: Scene,
+        make: impl FnOnce() -> Result<Scene, String> + Send + 'static,
         size: (u32, u32),
         quality: Option<f32>,
         wake: impl Fn() + Send + 'static,
@@ -72,6 +78,17 @@ impl Worker {
                 seed: 1,
             };
             let lock = || theirs.lock().unwrap_or_else(PoisonError::into_inner);
+            let scene = match make() {
+                Ok(scene) => scene,
+                Err(e) => {
+                    lock().failure = Some(e);
+                    wake();
+                    return;
+                }
+            };
+            if halt.load(Ordering::Relaxed) {
+                return;
+            }
             let image = render::render_watched(&scene, &options, &mut |p, picture| {
                 let wanted = {
                     let mut s = lock();
@@ -114,6 +131,8 @@ pub(crate) struct InCanvas {
     session: InCanvasRendering,
     /// What the running or finished picture shows; changes start it over.
     key: String,
+    /// When that changed last, until the trace of it starts.
+    changed: Option<std::time::Instant>,
     meshes: Option<std::rc::Rc<crate::bodies::BodyMeshes>>,
     worker: Option<Worker>,
     picture: Option<(Image, egui::TextureHandle)>,
@@ -326,16 +345,26 @@ impl Shell {
         let same = key == self.in_canvas.key
             && (self.in_canvas.meshes.as_ref()).is_some_and(|m| std::rc::Rc::ptr_eq(m, meshes));
         if !same {
-            let scene = doc.traced_scene(viewport, size);
+            // Until things rest the canvas shows the bodies as usual.
             self.in_canvas.worker = None;
             self.in_canvas.progress = None;
+            self.in_canvas.picture = None;
             self.in_canvas.key = key;
             self.in_canvas.meshes = Some(std::rc::Rc::clone(meshes));
-            match scene {
-                Ok(scene) => {
+            self.in_canvas.changed = Some(std::time::Instant::now());
+        }
+        if let Some(changed) = self.in_canvas.changed {
+            let rested = changed.elapsed();
+            if rested < REST {
+                ctx.request_repaint_after(REST - rested);
+                return false;
+            }
+            self.in_canvas.changed = None;
+            match doc.traced_scene(viewport, size) {
+                Ok(make) => {
                     let wake = ctx.clone();
                     let quality = settings.advanced.then_some(settings.quality);
-                    self.in_canvas.worker = Some(Worker::start(scene, size, quality, move || {
+                    self.in_canvas.worker = Some(Worker::start(make, size, quality, move || {
                         wake.request_repaint();
                     }));
                 }
@@ -348,9 +377,14 @@ impl Shell {
         }
         let taken = self.in_canvas.worker.as_ref().map(|w| {
             let mut s = w.shared.lock().unwrap_or_else(PoisonError::into_inner);
-            (s.picture.take(), s.progress, s.done)
+            (s.picture.take(), s.progress, s.done, s.failure.take())
         });
-        if let Some((picture, progress, done)) = taken {
+        if let Some((picture, progress, done, failure)) = taken {
+            if let Some(e) = failure {
+                self.status = e;
+                self.stop_in_canvas();
+                return false;
+            }
             if let Some(p) = progress {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
                 self.in_canvas.session.report_progress(
@@ -658,6 +692,8 @@ mod tests {
         turn(&mut shell);
         frame(&ctx, &mut shell);
         assert_ne!(shell.in_canvas.key, key);
+        // Meanwhile the bodies are drawn as usual.
+        assert!(shell.in_canvas.picture.is_none());
         shell.in_canvas.session.set_lock_view(true);
         frame(&ctx, &mut shell);
         let camera = shell.app.documents.active().unwrap().camera;
