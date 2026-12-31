@@ -735,6 +735,25 @@ pub(crate) fn drive_sketch_dimensions(state: &mut State) {
     }
 }
 
+/// A profile's boundary as exact curves in sketch space.
+#[derive(Clone, Debug)]
+pub struct ProfileBoundary {
+    /// The profile's area (cm²), holes taken off.
+    pub area: f64,
+    /// Its loops: the holes, then the outer loop.
+    pub loops: Vec<ProfileBoundaryLoop>,
+}
+
+/// A closed loop of a [`ProfileBoundary`].
+#[derive(Clone, Debug)]
+pub struct ProfileBoundaryLoop {
+    /// Whether this is the profile's outer loop.
+    pub is_outer: bool,
+    /// The curves in the order the loop runs, each with the parameters it runs from and to
+    /// (from the larger one to the smaller when it runs against its curve).
+    pub curves: Vec<(cw_geom::Curve3D, f64, f64)>,
+}
+
 impl Design {
     fn placed_sketch(&self, sketch: EntryKey) -> DesignResult<(u64, &SketchGeometry)> {
         let index = self.entry_index(sketch)?;
@@ -1235,6 +1254,48 @@ impl Design {
             Ok(profile
                 .area_properties(cw_sketch::CalculationAccuracy::default())
                 .area())
+        })
+    }
+
+    /// The boundaries of a sketch's profiles, in profile order. A profile with a curve that
+    /// cannot be built is left out.
+    ///
+    /// # Errors
+    /// Code 3 for a stale handle or a sketch without a plane.
+    pub fn sketch_profile_boundaries(
+        &self,
+        sketch: EntryKey,
+    ) -> DesignResult<Vec<ProfileBoundary>> {
+        api(|| {
+            let (_, g) = self.placed_sketch(sketch)?;
+            let profiles = g.sketch.profiles();
+            Ok(profiles
+                .iter()
+                .filter_map(|profile| {
+                    let loops = profile
+                        .profile_loops()
+                        .iter()
+                        .map(|l| {
+                            let curves = l
+                                .profile_curves()
+                                .iter()
+                                .map(|c| {
+                                    let curve = c.geometry().to_curve3d()?;
+                                    Some((curve, c.start_parameter(), c.end_parameter()))
+                                })
+                                .collect::<Option<Vec<_>>>()?;
+                            Some(ProfileBoundaryLoop {
+                                is_outer: l.is_outer(),
+                                curves,
+                            })
+                        })
+                        .collect::<Option<Vec<_>>>()?;
+                    let area = profile
+                        .area_properties(cw_sketch::CalculationAccuracy::default())
+                        .area();
+                    Some(ProfileBoundary { area, loops })
+                })
+                .collect())
         })
     }
 
