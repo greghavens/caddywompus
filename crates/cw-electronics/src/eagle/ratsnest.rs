@@ -433,12 +433,9 @@ fn airwires(
                     }
                     None => g.span(p.at, stack, 0, u16::MAX, Item::Pad),
                 }
-                let tag = match e.attr("routetag").filter(|t| !t.is_empty()) {
-                    Some(t) => Some(t.to_owned()),
-                    None => (e.attr("route") == Some("any")).then(|| "?".to_owned()),
-                };
-                if let Some(t) = tag {
-                    tags.push((p.at, (el.to_owned(), t)));
+                let tag = super::canon::route_tag(e);
+                if !tag.is_empty() {
+                    tags.push((p.at, (el.to_owned(), tag)));
                 }
             }
             _ => {}
