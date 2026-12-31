@@ -1,0 +1,528 @@
+//! What nesting takes from a design component: its type, the body and nesting face it is
+//! nested by, its authored sketches, and whether it or its descendants have anything to nest.
+//!
+//! A component's nest authoring is kept as an entity value on the component; the authored
+//! body, nesting face and sketches carry their own marks.
+
+use cw_brep::BRepBody;
+use cw_design::attributes::AttributeTarget;
+use cw_design::types::{BodyKey, ComponentKey, EntryKey};
+use cw_design::{Design, DesignResult, EntryKind};
+use cw_topology::FaceId;
+
+use super::authoring::{ComponentContents, NestAuthoring, NestComponentType, detected_type};
+use super::nesting_face::largest_area_planar_face;
+
+/// The key of a component's nest authoring, and the mark of an authored sketch.
+pub const AUTHORING_KEY: &str = "nest.authoring";
+/// The mark of a component's authored body.
+pub const BODY_MARK: &str = "nest.body";
+/// The mark of an authored body's nesting face.
+pub const FACE_MARK: &str = "nest.face";
+
+/// A body nesting takes: a design body, or a flat pattern's flat body.
+#[derive(Clone, Debug)]
+pub struct NestBody {
+    /// The design body (`None` for a flat body).
+    pub key: Option<BodyKey>,
+    /// Its exact shape.
+    pub brep: BRepBody,
+}
+
+/// The component's nest authoring (none when it has none or it cannot be read).
+#[must_use]
+pub fn authoring(design: &Design, component: ComponentKey) -> NestAuthoring {
+    design
+        .entity_value(&AttributeTarget::Component(component), AUTHORING_KEY)
+        .ok()
+        .flatten()
+        .map_or_else(NestAuthoring::default, |t| NestAuthoring::parse(&t))
+}
+
+/// The component's sketches that exist at the marker, in timeline order.
+#[must_use]
+pub fn sketches(design: &Design, component: ComponentKey) -> Vec<EntryKey> {
+    design
+        .component_entries(component)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|&e| {
+            design.entry_kind(e) == Some(EntryKind::Sketch)
+                && !design.is_rolled_back(e).unwrap_or(true)
+        })
+        .collect()
+}
+
+/// The component's distinct descendant components, each once, depth first in occurrence
+/// order.
+#[must_use]
+pub fn descendants(design: &Design, component: ComponentKey) -> Vec<ComponentKey> {
+    let mut found = Vec::new();
+    let mut stack = vec![component];
+    while let Some(c) = stack.pop() {
+        let children = design.component_occurrences(c).unwrap_or_default();
+        for o in children.into_iter().rev() {
+            if let Ok(child) = design.occurrence_component(o)
+                && !found.contains(&child)
+            {
+                found.push(child);
+                stack.push(child);
+            }
+        }
+    }
+    found
+}
+
+/// A body's exact shape.
+fn brep(design: &Design, body: BodyKey) -> Option<BRepBody> {
+    let index = design
+        .solid_body_keys()
+        .into_iter()
+        .find_map(|(i, k)| (k == body).then_some(i))?;
+    design.solid_bodies().get(index).cloned()
+}
+
+/// The flat body of the component's flat pattern, when it has one that builds (only a sheet
+/// of the component's has one).
+fn flat_body(design: &Design, component: ComponentKey) -> Option<BRepBody> {
+    let pattern = design.component_flat_pattern(component).ok()??;
+    Some(pattern.flat_body().clone())
+}
+
+/// What the component holds, for detecting its type.
+#[must_use]
+pub fn contents(design: &Design, component: ComponentKey) -> ComponentContents {
+    let root = design.root_component_key();
+    let has_children = !design
+        .component_occurrences(component)
+        .unwrap_or_default()
+        .is_empty();
+    let root_has_children = !design
+        .component_occurrences(root)
+        .unwrap_or_default()
+        .is_empty();
+    ComponentContents {
+        sheet_metal_with_flat: flat_body(design, component).is_some(),
+        has_body: !design
+            .component_bodies(component)
+            .unwrap_or_default()
+            .is_empty(),
+        has_sketch: !sketches(design, component).is_empty(),
+        has_children,
+        is_root: component == root,
+        aggregated_under_root: component != root && root_has_children,
+    }
+}
+
+/// The type the component is nested as.
+#[must_use]
+pub fn effective_type(design: &Design, component: ComponentKey) -> NestComponentType {
+    authoring(design, component).effective_type(detected_type(&contents(design, component)))
+}
+
+/// The body nesting takes when nothing is authored: a sheet-metal component's flat body, or
+/// else the first of the component's bodies (none for a sketch component).
+#[must_use]
+pub fn automatic_body(design: &Design, component: ComponentKey) -> Option<NestBody> {
+    match effective_type(design, component) {
+        NestComponentType::SheetMetal => {
+            flat_body(design, component).map(|brep| NestBody { key: None, brep })
+        }
+        NestComponentType::Sketch => None,
+        _ => {
+            let key = *design.component_bodies(component).ok()?.first()?;
+            Some(NestBody {
+                key: Some(key),
+                brep: brep(design, key)?,
+            })
+        }
+    }
+}
+
+/// The authored body: the first of the component's bodies that carries the body mark, when
+/// the authoring records one.
+#[must_use]
+pub fn authored_body(design: &Design, component: ComponentKey) -> Option<NestBody> {
+    if !authoring(design, component).has_body() {
+        return None;
+    }
+    let key = design
+        .component_bodies(component)
+        .ok()?
+        .into_iter()
+        .find(|&b| {
+            design
+                .entity_value(&AttributeTarget::Body(b), BODY_MARK)
+                .ok()
+                .flatten()
+                .is_some()
+        })?;
+    Some(NestBody {
+        key: Some(key),
+        brep: brep(design, key)?,
+    })
+}
+
+/// Whether the component's own authoring names its type.
+fn is_authored(design: &Design, component: ComponentKey) -> bool {
+    authoring(design, component).component_type() != NestComponentType::Automatic
+}
+
+/// The body the component is nested by: the authored body for a component authored as a
+/// body, or else the automatic body.
+#[must_use]
+pub fn effective_body(design: &Design, component: ComponentKey) -> Option<NestBody> {
+    if effective_type(design, component) == NestComponentType::Body
+        && is_authored(design, component)
+    {
+        authored_body(design, component)
+    } else {
+        automatic_body(design, component)
+    }
+}
+
+/// The authored nesting face: the authored body's face that carries the face mark, when the
+/// authoring records one.
+#[must_use]
+pub fn authored_face(design: &Design, component: ComponentKey) -> Option<(NestBody, FaceId)> {
+    if !authoring(design, component).has_face() {
+        return None;
+    }
+    let body = authored_body(design, component)?;
+    let key = body.key?;
+    let face = body.brep.faces().into_iter().find(|f| {
+        design
+            .entity_value(
+                &AttributeTarget::Face {
+                    body: key,
+                    id: f.index(),
+                },
+                FACE_MARK,
+            )
+            .ok()
+            .flatten()
+            .is_some()
+    })?;
+    Some((body, face))
+}
+
+/// The face the component is nested on: for a component authored as a body, the authored
+/// face, or else the authored body's largest planar face; otherwise the automatic body's
+/// largest planar face.
+#[must_use]
+pub fn effective_face(
+    design: &Design,
+    component: ComponentKey,
+    z_up: bool,
+) -> Option<(NestBody, FaceId)> {
+    let body = if effective_type(design, component) == NestComponentType::Body
+        && is_authored(design, component)
+    {
+        if let Some(found) = authored_face(design, component) {
+            return Some(found);
+        }
+        authored_body(design, component)?
+    } else {
+        automatic_body(design, component)?
+    };
+    let face = largest_area_planar_face(&body.brep, z_up)?;
+    Some((body, face))
+}
+
+/// The component's authored sketches: its sketches that carry the authoring mark, in
+/// timeline order.
+#[must_use]
+pub fn authored_sketches(design: &Design, component: ComponentKey) -> Vec<EntryKey> {
+    sketches(design, component)
+        .into_iter()
+        .filter(|&s| {
+            design
+                .entity_value(&AttributeTarget::Entry(s), AUTHORING_KEY)
+                .ok()
+                .flatten()
+                .is_some()
+        })
+        .collect()
+}
+
+/// Whether the component has something to nest: a body component with a nesting face, an
+/// authored sketch, or a body and a sketch; a sheet-metal component with a flat body; a
+/// sketch component with a sketch.
+#[must_use]
+pub fn has_nestable_geometry(design: &Design, component: ComponentKey, z_up: bool) -> bool {
+    match effective_type(design, component) {
+        NestComponentType::Body => {
+            effective_face(design, component, z_up).is_some()
+                || !authored_sketches(design, component).is_empty()
+                || (effective_body(design, component).is_some()
+                    && !sketches(design, component).is_empty())
+        }
+        NestComponentType::SheetMetal => automatic_body(design, component).is_some(),
+        NestComponentType::Sketch => !sketches(design, component).is_empty(),
+        _ => false,
+    }
+}
+
+/// Whether the component or any of its descendants has something to nest.
+#[must_use]
+pub fn has_nestable_geometry_in_descendants(
+    design: &Design,
+    component: ComponentKey,
+    z_up: bool,
+) -> bool {
+    has_nestable_geometry(design, component, z_up) || is_assembly(design, component, z_up)
+}
+
+/// Whether any of the component's descendants has something to nest.
+#[must_use]
+pub fn is_assembly(design: &Design, component: ComponentKey, z_up: bool) -> bool {
+    descendants(design, component)
+        .into_iter()
+        .any(|c| has_nestable_geometry(design, c, z_up))
+}
+
+/// Records the component's nest authoring as one undo step named `label`; an empty
+/// authoring removes it.
+///
+/// # Errors
+/// As [`Design::set_entity_value`].
+pub fn set_authoring(
+    design: &mut Design,
+    label: &str,
+    component: ComponentKey,
+    authoring: &NestAuthoring,
+) -> DesignResult<()> {
+    let text = (!authoring.is_empty()).then(|| authoring.to_text());
+    design.set_entity_value(
+        label,
+        &AttributeTarget::Component(component),
+        AUTHORING_KEY,
+        text.as_deref(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::nesting::authoring::IGNORE_SKETCH;
+    use cw_design::geometry::{PrimitiveShape, SketchPlane};
+    use cw_design::sheet_metal::SheetSide;
+    use cw_design::types::{OccurrenceKey, translation};
+
+    /// A new component under `parent`, made active.
+    fn component(d: &mut Design, parent: ComponentKey) -> (OccurrenceKey, ComponentKey) {
+        let o = d
+            .add_new_component(parent, translation(0., 0., 0.))
+            .unwrap();
+        let c = d.occurrence_component(o).unwrap();
+        d.activate_occurrence(o).unwrap();
+        (o, c)
+    }
+
+    fn block(d: &mut Design, size: &[&str; 3]) {
+        d.add_primitive(PrimitiveShape::Box, SketchPlane::XY, size, 3)
+            .unwrap();
+    }
+
+    fn sketch(d: &mut Design) -> EntryKey {
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        d.add_sketch_two_point_rectangle(k, [0., 0.], [1., 1.])
+            .unwrap();
+        k
+    }
+
+    fn author(d: &mut Design, c: ComponentKey, f: impl FnOnce(&mut NestAuthoring)) {
+        let mut a = authoring(d, c);
+        f(&mut a);
+        set_authoring(d, "Nest", c, &a).unwrap();
+    }
+
+    fn mark(d: &mut Design, target: AttributeTarget, key: &str) {
+        d.set_entity_value("Mark", &target, key, Some("")).unwrap();
+    }
+
+    #[test]
+    fn components_are_typed_by_what_they_hold_and_sketches_are_ignored_by_default() {
+        let mut d = Design::new_parametric();
+        let root = d.root_component_key();
+        // a root that holds only a body is nested as a body
+        block(&mut d, &["2 cm", "3 cm", "1 cm"]);
+        assert_eq!(effective_type(&d, root), NestComponentType::Body);
+        assert!(has_nestable_geometry(&d, root, false));
+        let (_, part) = component(&mut d, root);
+        block(&mut d, &["2 cm", "3 cm", "1 cm"]);
+        let (_, drawn) = component(&mut d, root);
+        sketch(&mut d);
+        let (_, empty) = component(&mut d, root);
+        // with children the root is left out; its children are typed by what they hold
+        assert_eq!(effective_type(&d, root), NestComponentType::Ignore);
+        assert_eq!(effective_type(&d, part), NestComponentType::Body);
+        assert_eq!(effective_type(&d, empty), NestComponentType::Automatic);
+        assert!(!has_nestable_geometry(&d, empty, false));
+        // a sketch component is detected, then ignored by the default flags
+        assert_eq!(
+            detected_type(&contents(&d, drawn)),
+            NestComponentType::Sketch
+        );
+        assert_eq!(effective_type(&d, drawn), NestComponentType::Ignore);
+        assert!(!has_nestable_geometry(&d, drawn, false));
+        author(&mut d, drawn, |a| a.set_ignored_automatic_types(0));
+        assert_eq!(effective_type(&d, drawn), NestComponentType::Sketch);
+        assert!(has_nestable_geometry(&d, drawn, false));
+        assert_eq!(automatic_body(&d, drawn).map(|b| b.key), None);
+        author(&mut d, drawn, |a| {
+            a.set_ignored_automatic_types(IGNORE_SKETCH)
+        });
+        assert!(!has_nestable_geometry(&d, drawn, false));
+        // undoing the authoring restores the flags it replaced
+        d.undo().unwrap();
+        assert!(has_nestable_geometry(&d, drawn, false));
+    }
+
+    #[test]
+    fn an_assembly_has_nestable_geometry_in_its_descendants() {
+        let mut d = Design::new_parametric();
+        let root = d.root_component_key();
+        let (a, asm) = component(&mut d, root);
+        let (s, sub) = component(&mut d, asm);
+        let (p, part) = component(&mut d, sub);
+        assert!(!is_assembly(&d, asm, false));
+        // the part is edited through its path from the root
+        let s = d.create_occurrence_for_assembly_context(s, a).unwrap();
+        let p = d
+            .create_occurrence_for_assembly_context(p, s.clone())
+            .unwrap();
+        d.activate_occurrence(p).unwrap();
+        block(&mut d, &["2 cm", "3 cm", "1 cm"]);
+        assert_eq!(d.component_bodies(part).unwrap().len(), 1);
+        assert!(d.component_bodies(root).unwrap().is_empty());
+        assert_eq!(descendants(&d, asm), [sub, part]);
+        // the part two levels down makes both of its ancestors assemblies
+        for c in [asm, sub] {
+            assert!(is_assembly(&d, c, false));
+            assert!(!has_nestable_geometry(&d, c, false));
+            assert!(has_nestable_geometry_in_descendants(&d, c, false));
+        }
+        assert!(!is_assembly(&d, part, false));
+        assert!(has_nestable_geometry_in_descendants(&d, part, false));
+        // a component placed twice is one descendant
+        d.add_existing_component(sub, part, translation(5., 0., 0.))
+            .unwrap();
+        assert_eq!(descendants(&d, asm), [sub, part]);
+        // a body beside children is left out, the root having children
+        d.activate_occurrence(s).unwrap();
+        block(&mut d, &["2 cm", "3 cm", "1 cm"]);
+        assert_eq!(d.component_bodies(sub).unwrap().len(), 1);
+        assert_eq!(effective_type(&d, sub), NestComponentType::Ignore);
+        assert!(!has_nestable_geometry(&d, sub, false));
+    }
+
+    #[test]
+    fn an_authored_body_and_face_override_the_automatic_ones() {
+        let mut d = Design::new_parametric();
+        let root = d.root_component_key();
+        let (_, c) = component(&mut d, root);
+        block(&mut d, &["2 cm", "3 cm", "1 cm"]);
+        block(&mut d, &["4 cm", "5 cm", "1 cm"]);
+        let bodies = d.component_bodies(c).unwrap();
+        assert_eq!(effective_body(&d, c).unwrap().key, Some(bodies[0]));
+        // marks count only once the authoring records them, and only for a body component
+        mark(&mut d, AttributeTarget::Body(bodies[1]), BODY_MARK);
+        assert_eq!(effective_body(&d, c).unwrap().key, Some(bodies[0]));
+        author(&mut d, c, |a| a.set_has_body(true));
+        assert_eq!(effective_body(&d, c).unwrap().key, Some(bodies[0]));
+        author(&mut d, c, |a| a.set_component_type(NestComponentType::Body));
+        let body = effective_body(&d, c).unwrap();
+        assert_eq!(body.key, Some(bodies[1]));
+        let largest = largest_area_planar_face(&body.brep, false).unwrap();
+        let (on, face) = effective_face(&d, c, false).unwrap();
+        assert_eq!((on.key, face), (Some(bodies[1]), largest));
+        // a marked face of the authored body, once the authoring records it
+        let other = body
+            .brep
+            .faces()
+            .into_iter()
+            .find(|&f| f != largest)
+            .unwrap();
+        mark(
+            &mut d,
+            AttributeTarget::Face {
+                body: bodies[1],
+                id: other.index(),
+            },
+            FACE_MARK,
+        );
+        assert_eq!(effective_face(&d, c, false).unwrap().1, largest);
+        author(&mut d, c, |a| a.set_has_face(true));
+        assert_eq!(effective_face(&d, c, false).unwrap().1, other);
+        // an authored body that is gone leaves nothing
+        author(&mut d, c, |a| a.set_has_body(false));
+        assert!(effective_body(&d, c).is_none());
+        assert!(effective_face(&d, c, false).is_none());
+        assert!(!has_nestable_geometry(&d, c, false));
+    }
+
+    #[test]
+    fn a_body_without_a_planar_face_is_nestable_only_with_a_sketch() {
+        let mut d = Design::new_parametric();
+        let root = d.root_component_key();
+        let (_, c) = component(&mut d, root);
+        d.add_primitive(PrimitiveShape::Sphere, SketchPlane::XY, &["2 cm"], 3)
+            .unwrap();
+        assert!(effective_body(&d, c).is_some());
+        assert!(effective_face(&d, c, false).is_none());
+        assert!(!has_nestable_geometry(&d, c, false));
+        sketch(&mut d);
+        assert!(has_nestable_geometry(&d, c, false));
+        // authored as sketches, the component is nested by its sketches and no body
+        author(&mut d, c, |a| {
+            a.set_component_type(NestComponentType::Sketch)
+        });
+        assert!(automatic_body(&d, c).is_none() && effective_body(&d, c).is_none());
+        assert!(has_nestable_geometry(&d, c, false));
+    }
+
+    #[test]
+    fn a_body_component_with_a_sketch_or_an_authored_sketch_is_nestable() {
+        let mut d = Design::new_parametric();
+        let root = d.root_component_key();
+        let (_, c) = component(&mut d, root);
+        let s = sketch(&mut d);
+        let t = sketch(&mut d);
+        assert_eq!(sketches(&d, c), [s, t]);
+        author(&mut d, c, |a| a.set_component_type(NestComponentType::Body));
+        assert!(!has_nestable_geometry(&d, c, false));
+        mark(&mut d, AttributeTarget::Entry(t), AUTHORING_KEY);
+        assert_eq!(authored_sketches(&d, c), [t]);
+        assert!(has_nestable_geometry(&d, c, false));
+        // a rolled back sketch is not the component's
+        d.roll_to(t, true).unwrap();
+        assert_eq!(sketches(&d, c), [s]);
+        assert!(authored_sketches(&d, c).is_empty());
+    }
+
+    #[test]
+    fn a_sheet_metal_component_is_nested_by_its_flat_body() {
+        let mut d = Design::new_parametric();
+        let root = d.root_component_key();
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        d.add_sketch_two_point_rectangle(k, [0., 0.], [10., 6.])
+            .unwrap();
+        d.add_base_flange(k, 0, "2 mm", "2 mm", SheetSide::Positive)
+            .unwrap();
+        // sheet metal without a flat pattern is a body
+        assert_eq!(effective_type(&d, root), NestComponentType::Body);
+        let sheet = d.component_bodies(root).unwrap()[0];
+        d.create_flat_pattern(sheet, None).unwrap();
+        assert_eq!(effective_type(&d, root), NestComponentType::SheetMetal);
+        let flat = automatic_body(&d, root).unwrap();
+        assert_eq!(flat.key, None);
+        assert!(has_nestable_geometry(&d, root, false));
+        let (_, face) = effective_face(&d, root, false).unwrap();
+        assert_eq!(largest_area_planar_face(&flat.brep, false), Some(face));
+        author(&mut d, root, |a| {
+            a.set_ignored_automatic_types(crate::nesting::authoring::IGNORE_SHEET_METAL);
+        });
+        assert_eq!(effective_type(&d, root), NestComponentType::Ignore);
+    }
+}
