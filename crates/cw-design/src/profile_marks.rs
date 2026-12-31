@@ -3,9 +3,10 @@
 //! A feature names a profile by its place in the sketch's profile order, and a change to the
 //! sketch can renumber the profiles. When a feature takes a profile, the curves of the
 //! profile's loops are noted with the way each one runs, which tells the regions on the two
-//! sides of a curve apart. After every change to the sketch the place is set again to the
-//! profile with the same outer curves, or to the one that has most of them; between equals
-//! the nearest one wins. A profile none of whose outer curves is left is a lost reference:
+//! sides of a curve apart, and with the crossings each piece lies between, which tell the
+//! regions of the same curves apart. After every change to the sketch the place is set again
+//! to the profile with the same outer curves, or to the one that has most of them; between
+//! equals the one that passes them in the same order and between the same crossings wins. A profile none of whose outer curves is left is a lost reference:
 //! the feature fails instead of taking another region, and finds the profile again when the
 //! sketch has it again.
 //!
@@ -13,7 +14,8 @@
 
 use std::collections::BTreeSet;
 
-use cw_sketch::{EntityId, Sketch};
+use cw_math::CurveEvaluator;
+use cw_sketch::{CurveGeometry, EntityId, ProfileCurve, Sketch};
 
 use crate::geometry::{FeatureGeometry, PathSection, loop_shape};
 use crate::sheet_metal::SheetSection;
@@ -27,12 +29,58 @@ const LOST_PROFILE: &str = "PROFILE_REFERENCE_LOST";
 /// What a profile is known by.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Mark {
-    /// The curves of the outer loop, and whether the loop runs along each one's direction.
-    outer: BTreeSet<(EntityId, bool)>,
+    /// The pieces of the outer loop, in loop order.
+    outer: Vec<Piece>,
     /// The curves of the inner loops.
-    inner: BTreeSet<(EntityId, bool)>,
-    /// Its centre of area.
-    centroid: [f64; 2],
+    inner: BTreeSet<Side>,
+}
+
+/// A curve, and whether the loop runs along its direction.
+type Side = (EntityId, bool);
+
+/// The part of a curve between two crossings that a loop runs along.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Piece {
+    side: Side,
+    /// The crossings it lies between, as fractions of the whole curve: they stay the same
+    /// while the curves move together.
+    span: [f64; 2],
+    /// Whether the curve closes on itself, its end being its start.
+    closed: bool,
+}
+
+impl Piece {
+    fn of(c: &ProfileCurve) -> Self {
+        let g = c.geometry();
+        let closed = matches!(g, CurveGeometry::Circle(_) | CurveGeometry::Ellipse(_));
+        let (low, high) = if closed {
+            (0.0, std::f64::consts::TAU)
+        } else {
+            g.to_curve3d()
+                .and_then(|g| g.parameter_extents())
+                .unwrap_or((0.0, 1.0))
+        };
+        let part = |t: f64| (t - low) / (high - low);
+        Self {
+            side: (c.sketch_entity(), c.runs_along_curve()),
+            span: [part(c.start_parameter()), part(c.end_parameter())],
+            closed,
+        }
+    }
+
+    /// How far the crossings of two pieces of one curve are apart.
+    fn apart(&self, other: &Self) -> f64 {
+        let gap = |i: usize| {
+            let d = (self.span[i] - other.span[i]).abs();
+            if self.closed {
+                let d = d.rem_euclid(1.0);
+                d.min(1.0 - d)
+            } else {
+                d
+            }
+        };
+        gap(0) + gap(1)
+    }
 }
 
 /// A profile a feature takes.
@@ -53,48 +101,79 @@ fn marks(sketch: &Sketch) -> Vec<Mark> {
                 .all(|l| loop_shape(l.profile_curves().iter()).is_some())
         })
         .map(|p| {
-            let (mut outer, mut inner) = (BTreeSet::new(), BTreeSet::new());
+            let mut mark = Mark {
+                outer: Vec::new(),
+                inner: BTreeSet::new(),
+            };
             for l in p.profile_loops().iter() {
-                let set = if l.is_outer() { &mut outer } else { &mut inner };
-                set.extend(
-                    l.profile_curves()
-                        .iter()
-                        .map(|c| (c.sketch_entity(), c.runs_along_curve())),
-                );
+                let pieces = l.profile_curves();
+                let pieces = pieces.iter().map(Piece::of);
+                if l.is_outer() {
+                    mark.outer.extend(pieces);
+                } else {
+                    mark.inner.extend(pieces.map(|p| p.side));
+                }
             }
-            let c = p
-                .area_properties(cw_sketch::CalculationAccuracy::default())
-                .centroid();
-            Mark {
-                outer,
-                inner,
-                centroid: [c.x, c.y],
-            }
+            mark
         })
         .collect()
 }
 
-/// The place of the profile `wanted` among `all`.
+/// Whether two loops pass the curves they have in common in one order, wherever each starts.
+fn same_order(a: &[Piece], b: &[Piece]) -> bool {
+    let shared = |own: &[Piece], other: &[Piece]| -> Vec<Side> {
+        own.iter()
+            .map(|p| p.side)
+            .filter(|s| other.iter().any(|q| q.side == *s))
+            .collect()
+    };
+    let (a, mut b) = (shared(a, b), shared(b, a));
+    a.len() == b.len()
+        && (0..a.len().max(1)).any(|_| {
+            let same = a == b;
+            if !b.is_empty() {
+                b.rotate_left(1);
+            }
+            same
+        })
+}
+
+/// The place of the profile `wanted` among `all`: the one with most of its curves, then the
+/// one that has its inner curves, passes the curves in its order and lies between its
+/// crossings.
 fn place(wanted: &Mark, all: &[Mark]) -> Option<usize> {
+    let sides = |m: &Mark| m.outer.iter().map(|p| p.side).collect::<BTreeSet<_>>();
+    let own = sides(wanted);
     #[allow(clippy::cast_precision_loss)]
     let likeness = |m: &Mark| {
-        let common = m.outer.intersection(&wanted.outer).count();
-        let either = m.outer.union(&wanted.outer).count();
+        let theirs = sides(m);
+        let common = own.intersection(&theirs).count();
+        let either = own.union(&theirs).count();
+        let apart: f64 = wanted
+            .outer
+            .iter()
+            .filter_map(|p| {
+                let same = m.outer.iter().filter(|q| q.side == p.side);
+                same.map(|q| p.apart(q)).min_by(f64::total_cmp)
+            })
+            .sum();
         (common > 0).then(|| {
             (
                 common as f64 / either as f64,
                 m.inner == wanted.inner,
-                -(m.centroid[0] - wanted.centroid[0]).hypot(m.centroid[1] - wanted.centroid[1]),
+                same_order(&wanted.outer, &m.outer),
+                -apart,
             )
         })
     };
-    let mut best: Option<(usize, (f64, bool, f64))> = None;
+    let mut best: Option<(usize, (f64, bool, bool, f64))> = None;
     for (i, m) in all.iter().enumerate() {
         if let Some(l) = likeness(m) {
             let better = best.as_ref().is_none_or(|(_, b)| {
                 l.0.total_cmp(&b.0)
                     .then(l.1.cmp(&b.1))
-                    .then(l.2.total_cmp(&b.2))
+                    .then(l.2.cmp(&b.2))
+                    .then(l.3.total_cmp(&b.3))
                     .is_gt()
             });
             if better {
@@ -366,6 +445,58 @@ mod tests {
             d.finish_sketch().unwrap();
             assert!((volume(&d) - area).abs() < 1e-3, "{}", volume(&d));
             d.delete_object(f).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_lobes_of_a_cut_lens_are_kept_when_the_sketch_moves() {
+        use crate::sketch_geometry::SketchItem;
+        // The area of a lobe, and its height above the centres.
+        let lobes = |d: &Design, k: EntryKey, y: f64| -> Vec<(usize, f64)> {
+            let shapes = d.sketch_shapes(k).unwrap();
+            shapes
+                .profiles
+                .iter()
+                .enumerate()
+                .filter_map(|(i, p)| {
+                    let pts = p.outer.points();
+                    let wide = pts.iter().map(|q| q[0].abs()).fold(0., f64::max);
+                    let high = pts.iter().map(|q| q[1] - y).fold(f64::MIN, f64::max);
+                    let low = pts.iter().map(|q| q[1] - y).fold(f64::MAX, f64::min);
+                    (wide < 0.99 && (high < 0. || low > 0.)).then_some((i, high + low))
+                })
+                .collect()
+        };
+        for upper in [true, false] {
+            for by in [[0., 10.], [0., -10.], [7., 3.]] {
+                let mut d = Design::new_parametric();
+                let k = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+                for (x, r) in [(-1., 2.), (1., 2.), (0., 1.2)] {
+                    d.add_sketch_circle(k, [x, 10., 0.], r).unwrap();
+                }
+                let both = lobes(&d, k, 10.);
+                assert_eq!(both.len(), 2, "{both:?}");
+                let wanted = both.iter().find(|l| (l.1 > 0.) == upper).unwrap().0;
+                let f = d.add_extrude_simple(k, wanted, "1 cm", 3).unwrap();
+                d.edit_sketch_entry(k).unwrap();
+                for (curve, x) in [(0, -1.), (1, 1.), (2, 0.)] {
+                    let centre = SketchItem::Point(SketchPointRef::Center(curve));
+                    d.drag_sketch_item(k, centre, [x, 10.], [x + by[0], 10. + by[1]])
+                        .unwrap();
+                }
+                d.finish_sketch().unwrap();
+                let (_, now, _) = d.feature_profile_input(f).unwrap().unwrap();
+                let shape = &d.sketch_shapes(k).unwrap().profiles[now];
+                let ys = shape.outer.points();
+                let mean = ys.iter().map(|q| q[1]).sum::<f64>() / ys.len() as f64;
+                let above = mean > 10. + by[1];
+                assert_eq!(above, upper, "moved {by:?}");
+                assert!(
+                    ys.iter().all(|q| (q[0] - by[0]).abs() < 0.99),
+                    "moved {by:?}: {:?} {ys:?}",
+                    d.sketch_shapes(k).unwrap().curves
+                );
+            }
         }
     }
 
