@@ -602,16 +602,6 @@ pub fn sketch_scene(design: &cw_design::Design) -> Vec<Primitive> {
         let plane = geometry.plane;
         let world = |p: [f64; 2]| p3(plane.to_world(p));
         let shown = design.sketch_shown(key).unwrap_or_default();
-        for (id, at) in shown.points {
-            out.push(Primitive {
-                shape: Shape::Point(world(at)),
-                source: Source::Sketch(key),
-                entity: Some(EntityRef::new(
-                    "SketchPoints",
-                    format!("point:{key:?}:{id}"),
-                )),
-            });
-        }
         for (i, profile) in geometry.profiles.iter().enumerate() {
             let pts: Vec<Point3> = loop_points(&profile.outer).into_iter().map(world).collect();
             if pts.len() >= 3 {
@@ -653,6 +643,16 @@ pub fn sketch_scene(design: &cw_design::Design) -> Vec<Primitive> {
                     }
                 }
             }
+        }
+        for (id, at) in shown.points {
+            out.push(Primitive {
+                shape: Shape::Point(world(at)),
+                source: Source::Sketch(key),
+                entity: Some(EntityRef::new(
+                    "SketchPoints",
+                    format!("point:{key:?}:{id}"),
+                )),
+            });
         }
     }
     out
