@@ -43,6 +43,7 @@ mod profile_marks;
 pub mod properties;
 pub mod recipe;
 pub mod recompute;
+mod removal;
 pub mod selection_sets;
 pub mod sheet_metal;
 pub mod sheet_rules;
