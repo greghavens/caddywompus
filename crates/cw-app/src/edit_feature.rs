@@ -1639,6 +1639,232 @@ mod tests {
         unchanged(&mut ui, "boss", boss, true);
     }
 
+    /// The ends of a body's straight edges, by edge slot.
+    fn straight_edges(d: &Design, body: usize) -> Vec<(usize, [f64; 3], [f64; 3])> {
+        use cw_design::construction::{ConstructionEntity, CurveGeometry};
+        let solids = d.solid_bodies();
+        (0..solids[body].edges().len())
+            .filter_map(|i| {
+                match crate::construction_cmds::body_entity(&solids, &edge_id(body, i))? {
+                    ConstructionEntity::Edge(e) => match e.curve {
+                        CurveGeometry::Line { start, end } => Some((i, start, end)),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
+    /// A 10 x 6 cm sheet of 2 mm; the sketch and the flange.
+    fn sheet(ui: &mut Shell, side: SheetSide) -> (EntryKey, EntryKey) {
+        let d = design(ui);
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        d.add_sketch_two_point_rectangle(k, [0., 0.], [10., 6.])
+            .unwrap();
+        let base = d.add_base_flange(k, 0, "2 mm", "2 mm", side).unwrap();
+        (k, base)
+    }
+
+    #[test]
+    fn the_other_sheet_features_reopen_with_their_inputs() {
+        use cw_design::sheet_metal::{
+            BendMode, CornerTreatment, LoftForm, LoftedSize, RipKind, SheetSection,
+        };
+        // Rounded corners.
+        for kind in [CornerTreatment::Fillet, CornerTreatment::Chamfer] {
+            let mut ui = shell();
+            let (_, base) = sheet(&mut ui, SheetSide::Positive);
+            let d = design(&mut ui);
+            let corners: Vec<usize> = straight_edges(d, 0)
+                .into_iter()
+                .filter(|(_, a, b)| (a[2] - b[2]).abs() > 0.19 && a[0].abs() < 1e-8)
+                .map(|(i, ..)| i)
+                .collect();
+            let cut = d.add_sheet_corners(base, &corners, kind, "5 mm").unwrap();
+            unchanged(&mut ui, "corners", cut, true);
+        }
+        // Folds and a jog along a sketch line.
+        for mode in [BendMode::Start, BendMode::Center, BendMode::Jog] {
+            let mut ui = shell();
+            let (_, base) = sheet(&mut ui, SheetSide::Negative);
+            let top = crate::bodies::BodyMeshes::build(&design(&mut ui).solid_bodies())
+                .faces
+                .iter()
+                .find(|f| f.plane.is_some_and(|(_, n)| n.z > 0.99))
+                .unwrap()
+                .face;
+            let d = design(&mut ui);
+            let marks = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+            let line = d
+                .add_sketch_line(marks, [4., -1., 0.], [4., 7., 0.])
+                .unwrap();
+            let offset = (mode == BendMode::Jog).then_some("12 mm");
+            let bend = d
+                .add_sheet_bend(base, top, (marks, line), "80 deg", mode, offset)
+                .unwrap();
+            unchanged(&mut ui, "bend", bend, true);
+        }
+        // Two walls, then an unfold of one bend and a rip of the other.
+        let mut ui = shell();
+        let (_, base) = sheet(&mut ui, SheetSide::Positive);
+        let d = design(&mut ui);
+        let long: Vec<usize> = straight_edges(d, 0)
+            .into_iter()
+            .filter(|(_, a, b)| (a[0] - b[0]).abs() > 9.9 && a[2].abs() < 1e-7 && b[2].abs() < 1e-7)
+            .map(|(i, ..)| i)
+            .collect();
+        let walls = d
+            .add_edge_flange(base, &long, "20 mm", "90 deg", false)
+            .unwrap();
+        unchanged(&mut ui, "walls", walls, true);
+        let meshes = crate::bodies::BodyMeshes::build(&design(&mut ui).solid_bodies());
+        let flat = meshes
+            .faces
+            .iter()
+            .find(|f| f.plane.is_some_and(|(_, n)| n.z.abs() > 0.99))
+            .unwrap()
+            .face;
+        let bend = meshes
+            .faces
+            .iter()
+            .find(|f| f.plane.is_none())
+            .unwrap()
+            .face;
+        let open = design(&mut ui).add_unfold(walls, flat, &[bend]).unwrap();
+        unchanged(&mut ui, "unfold", open, true);
+        design(&mut ui).undo().unwrap();
+        design(&mut ui).undo().unwrap();
+        let rip = design(&mut ui)
+            .add_sheet_rip(walls, RipKind::Face(bend), "", ["", ""])
+            .unwrap();
+        unchanged(&mut ui, "rip", rip, true);
+        // A lofted flange between two circles.
+        let mut ui = shell();
+        let d = design(&mut ui);
+        let mut sections = Vec::new();
+        for (z, r) in [(0., 2.), (5., 1.)] {
+            let k = d
+                .add_sketch_on_frame(
+                    None,
+                    SketchPlane {
+                        origin: [0., 0., z],
+                        ..SketchPlane::XY
+                    },
+                )
+                .unwrap();
+            d.add_sketch_circle(k, [0.; 3], r).unwrap();
+            sections.push((k, SheetSection::Profile(0)));
+        }
+        let loft = d
+            .add_lofted_flange(
+                sections.try_into().unwrap(),
+                LoftedSize {
+                    thickness: "1 mm",
+                    radius: "1 mm",
+                    side: SheetSide::Positive,
+                    forming: LoftForm::Count,
+                    limit: "8",
+                },
+            )
+            .unwrap();
+        unchanged(&mut ui, "lofted flange", loft, true);
+        // A contour flange along an open chain.
+        let mut ui = shell();
+        let d = design(&mut ui);
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        d.add_sketch_line(k, [0.; 3], [5., 0., 0.]).unwrap();
+        d.add_sketch_line(k, [5., 0., 0.], [5., 4., 0.]).unwrap();
+        let contour = d
+            .add_contour_flange(
+                k,
+                &[0, 1],
+                cw_design::sheet_metal::ContourSize {
+                    height: "3 cm",
+                    thickness: "2 mm",
+                    radius: "2 mm",
+                    side: SheetSide::Negative,
+                    symmetric: true,
+                },
+            )
+            .unwrap();
+        unchanged(&mut ui, "contour flange", contour, true);
+        run(&mut ui, "EditFeatureCommand", &timeline_entity_id(contour));
+        assert!(ui.sheet_dialog.is_some());
+        run(&mut ui, "CancelCommand", "");
+        assert!(ui.sheet_dialog.is_none());
+    }
+
+    #[test]
+    fn rests_lips_and_snaps_reopen_with_their_inputs() {
+        use cw_design::plastics::{Landing, Rim, SnapStyle};
+        let mut ui = shell();
+        let d = design(&mut ui);
+        let below = SketchPlane {
+            origin: [0., 0., -1.],
+            ..SketchPlane::XY
+        };
+        let plate = d.add_sketch_on_frame(None, below).unwrap();
+        d.add_sketch_two_point_rectangle(plate, [-5., -3.], [5., 3.])
+            .unwrap();
+        d.add_extrude_simple(plate, 0, "1 cm", 3).unwrap();
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        d.add_sketch_two_point_rectangle(k, [-2., -1.], [2., 1.])
+            .unwrap();
+        let path = d
+            .add_sketch_line(k, [-2., -2.5, 0.], [2., -2.5, 0.])
+            .unwrap();
+        let p = d.add_sketch_point(k, [1., 1.5, 0.]).unwrap();
+        let rest = d
+            .add_rest(
+                0,
+                k,
+                0,
+                Landing {
+                    height: "10 mm",
+                    thickness: "2 mm",
+                    wall: "2 mm",
+                    platform_draft: "0 deg",
+                    clearance_draft: "0 deg",
+                    offset: "0 mm",
+                },
+            )
+            .unwrap();
+        unchanged(&mut ui, "rest", rest, true);
+        design(&mut ui).undo().unwrap();
+        design(&mut ui).undo().unwrap();
+        let lip = design(&mut ui)
+            .add_lip(
+                0,
+                &[(k, path)],
+                Rim {
+                    height: "2 mm",
+                    width: "1 mm",
+                    shoulder: "1 mm",
+                    inside_angle: "0 deg",
+                    outside_angle: "0 deg",
+                    clearance: None,
+                    reverse: false,
+                },
+            )
+            .unwrap();
+        unchanged(&mut ui, "lip", lip, true);
+        design(&mut ui).undo().unwrap();
+        design(&mut ui).undo().unwrap();
+        select(&mut ui, [body_pick(0), point_pick(k, p)]);
+        run(&mut ui, "FusionSnapFitCommand", "");
+        ok(&mut ui).unwrap();
+        let snap = *design(&mut ui).entries().last().unwrap();
+        assert!(matches!(
+            design(&mut ui).feature_geometry(snap).unwrap(),
+            Some(FeatureGeometry::SnapFit {
+                style: SnapStyle::Cantilever,
+                ..
+            })
+        ));
+        unchanged(&mut ui, "snap fit", snap, true);
+    }
+
     #[test]
     fn the_timeline_menu_offers_what_the_item_can_do() {
         use crate::canvas::{MenuContext, MenuSource, context_groups};
