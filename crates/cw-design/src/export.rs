@@ -15,6 +15,7 @@
 
 use std::path::Path;
 
+pub use cw_c3d::place;
 use cw_units::{DistanceUnits, UnitSystem};
 
 use crate::attributes::AttributeTarget;
@@ -1275,12 +1276,14 @@ impl Design {
     ) -> DesignResult<Option<ExportWritten>> {
         let design = self.export_design(geometry)?;
         let bytes = crate::document::export_f3d_bytes(&design)?;
-        Ok(std::fs::write(Path::new(path), bytes)
-            .ok()
-            .map(|()| ExportWritten {
-                files: vec![path.to_owned()],
-                manifest: None,
-            }))
+        Ok(place::place(Path::new(path), place::Allowed::Any, |p| {
+            std::fs::write(p, &bytes)
+        })
+        .ok()
+        .map(|_| ExportWritten {
+            files: vec![path.to_owned()],
+            manifest: None,
+        }))
     }
 
     fn write_c3d(
