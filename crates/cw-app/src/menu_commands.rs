@@ -548,27 +548,40 @@ mod tests {
         d.add_sketch_line(k, [0.; 3], [4., 0., 0.]).unwrap();
         d.add_sketch_line(k, [0., 1., 0.], [4., 1., 0.]).unwrap();
         d.set_sketch_curve_construction(k, 1, true).unwrap();
-        d.add_sketch_point(k, [2., 3., 0.]).unwrap();
+        let point = d.add_sketch_point(k, [2., 3., 0.]).unwrap();
         doc.selection.replace(Selection::new(
             EntityRef::new("SketchCurves", crate::modeling::curve_id(k, 0)),
             None,
         ));
-        // The curves and the placed point.
+        // The curves, their four ends and the point by itself.
         let count = |ui: &Shell| {
             crate::modeling::sketch_scene(ui.app.documents.active().unwrap().design()).len()
         };
-        assert_eq!(count(&ui), 3);
-        for (hide, show) in [
-            ("HideConstructionGeometries", "ShowConstructionGeometries"),
-            ("HideSketchPoints", "ShowSketchPoints"),
+        assert_eq!(count(&ui), 2 + 4 + 1);
+        for (hide, show, left) in [
+            // The construction line goes with its ends.
+            (
+                "HideConstructionGeometries",
+                "ShowConstructionGeometries",
+                1 + 2 + 1,
+            ),
+            // The ends go; the point by itself stays.
+            ("HideSketchPoints", "ShowSketchPoints", 2 + 1),
         ] {
             let offered = |ui: &Shell, id: &str| ui.menu_context(MenuSource::Canvas).applies(id);
             assert!(offered(&ui, hide) && !offered(&ui, show));
             assert!(ui.run_menu_command(hide));
-            assert_eq!(count(&ui), 2, "{hide}");
+            assert_eq!(count(&ui), left, "{hide}");
+            let lone = format!("point:{k:?}:{point}");
+            let scene = crate::modeling::sketch_scene(ui.app.documents.active().unwrap().design());
+            assert!(
+                scene
+                    .iter()
+                    .any(|p| p.entity.as_ref().is_some_and(|e| e.id() == lone))
+            );
             assert!(!offered(&ui, hide) && offered(&ui, show));
             assert!(ui.run_menu_command(show));
-            assert_eq!(count(&ui), 3, "{show}");
+            assert_eq!(count(&ui), 7, "{show}");
         }
         // The sketch being edited shows everything, and none of the commands is for it.
         assert!(ui.run_menu_command("HideConstructionGeometries"));
