@@ -170,3 +170,10 @@ pub(crate) const PART_SAVES: Ptr = 0xa3e240;
 /// The first point of the next shape page while a saved part is loaded (`i32`, kept
 /// between calls).
 pub(crate) const LOAD_NEXT_FIRST: Ptr = 0x12d780;
+/// The open record of the saved part names, sorted, 78 a record: names (20 characters
+/// from +0), each name's turn list record (`i32` from +0x614) and its entries (`i16` from
+/// +0x756), by one-based entry; then the next and previous records of the chain (+0x750,
+/// +0x754), the record held (+0x800), whether it changed (+0x804), the names saved
+/// (+0x808), the held record's place in the chain (+0x80c), the saved-stream file's next
+/// free record (+0x810) and its unit (+0x814).
+pub(crate) const PART_NAMES: Ptr = 0xa0f040;
