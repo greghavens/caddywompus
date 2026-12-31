@@ -434,7 +434,7 @@ impl Lexer<'_> {
                     self.i += 1;
                 }
                 let v = String::from_utf8_lossy(&self.s[st..self.i]).to_ascii_uppercase();
-                self.i += 1;
+                self.expect(b'.')?;
                 Ok(Param::Enum(v))
             }
             b'#' => {
@@ -456,7 +456,7 @@ impl Lexer<'_> {
                     self.i += 1;
                 }
                 let v = String::from_utf8_lossy(&self.s[st..self.i]).into_owned();
-                self.i += 1;
+                self.expect(b'"')?;
                 Ok(Param::Binary(v))
             }
             b'(' => Ok(Param::List(self.list()?)),
@@ -580,7 +580,8 @@ fn decode_string(raw: &[u8]) -> Result<String> {
                 // UTF-16 surrogate pairs inside `\X2\`.
                 if w == 4 && (0xD800..0xDC00).contains(&cp) {
                     let lo = raw.get(i + 4..i + 8).and_then(hex).ok_or_else(bad)?;
-                    let full = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                    let lo = lo.checked_sub(0xDC00).ok_or_else(bad)?;
+                    let full = 0x10000 + ((cp - 0xD800) << 10) + lo;
                     out.push(char::from_u32(full).ok_or_else(bad)?);
                     i += 8;
                 } else {
@@ -595,9 +596,9 @@ fn decode_string(raw: &[u8]) -> Result<String> {
             i += 5;
         } else if rest.starts_with(b"\\S\\") {
             let b = *raw.get(i + 3).ok_or_else(bad)?;
-            out.push(char::from(b + 128));
+            out.push(char::from(b | 128));
             i += 4;
-        } else if rest.len() >= 3 && rest[1] == b'P' && rest[3] == b'\\' {
+        } else if rest.len() > 3 && rest[1] == b'P' && rest[3] == b'\\' {
             // Code-page selection: the following `\S\` runs use it; Latin-1 assumed.
             i += 4;
         } else {
@@ -701,6 +702,13 @@ mod tests {
             );
         }
         assert_eq!(decode_string(b"\\X\\E9t\\S\\i").unwrap(), "\u{e9}t\u{e9}");
+        // Directives cut short, and half of a pair with something else after it.
+        for cut in ["\\P\\", "\\X2\\D83D", "\\X2\\D83D0041\\X0\\", "\\S\\"] {
+            let _ = decode_string(cut.as_bytes());
+        }
+        assert_eq!(decode_string(b"\\P\\").unwrap(), "\\P\\");
+        assert!(decode_string(b"\\X2\\D83D0041\\X0\\").is_err());
+        assert!(parse(b"ISO-10303-21;DATA;#1=A(.B").is_err());
         assert_eq!(decode_string(b"\\X2\\D83DDE00\\X0\\").unwrap(), "😀");
     }
 
