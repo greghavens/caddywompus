@@ -72,6 +72,9 @@ pub struct NestSource {
     pub segments: Vec<NestSegment>,
     /// Default quantity of the shape.
     pub quantity: i32,
+    /// The direction (radians) of the grain in the shape's own coordinates.
+    #[serde(default)]
+    pub grain: f64,
 }
 
 /// A segment of a shape's profile or of a placed result (points in mm).
@@ -134,6 +137,50 @@ fn first() -> i16 {
 }
 
 impl NestSegment {
+    /// The start and end points.
+    #[must_use]
+    pub fn ends(&self) -> ((f64, f64), (f64, f64)) {
+        match self {
+            Self::Line { start, end, .. }
+            | Self::Arc { start, end, .. }
+            | Self::Spline { start, end, .. } => (*start, *end),
+        }
+    }
+
+    /// The result layer it is cut on.
+    #[must_use]
+    pub fn layer(&self) -> i16 {
+        match self {
+            Self::Line { layer, .. } | Self::Arc { layer, .. } | Self::Spline { layer, .. } => {
+                *layer
+            }
+        }
+    }
+
+    /// The segment run the other way.
+    #[must_use]
+    pub fn reversed(mut self) -> Self {
+        match &mut self {
+            Self::Line { start, end, .. } => std::mem::swap(start, end),
+            Self::Arc {
+                start,
+                end,
+                clockwise,
+                ..
+            } => {
+                std::mem::swap(start, end);
+                *clockwise = !*clockwise;
+            }
+            Self::Spline {
+                start, end, points, ..
+            } => {
+                std::mem::swap(start, end);
+                points.reverse();
+            }
+        }
+        self
+    }
+
     /// The segment placed by mirroring in the y axis when `mirrored`, turning by `angle`
     /// (radians) and moving by `(x, y)`; a mirrored arc turns the other way.
     #[must_use]
@@ -1322,6 +1369,7 @@ mod tests {
                 outline: vec![(0., 0.), (1., 0.), (1., 1.)],
                 segments: Vec::new(),
                 quantity: 2,
+                grain: 0.0,
             });
         }
         // the active packagings of the sources' materials, in document order
@@ -1409,6 +1457,7 @@ mod tests {
                 outline: vec![(0., 0.), (1., 0.), (1., 1.)],
                 segments: Vec::new(),
                 quantity: 1,
+                grain: 0.0,
             });
         }
         for (id, t) in [("m", 1.0), ("n", 2.0)] {
@@ -1477,6 +1526,7 @@ mod tests {
                 outline: vec![(0., 0.), (1., 0.), (1., 1.)],
                 segments: Vec::new(),
                 quantity: 1,
+                grain: 0.0,
             });
         }
         for (id, t) in [("m", 1.0), ("n", 2.0), ("o", 3.0)] {
@@ -1618,6 +1668,7 @@ mod tests {
                 outline: vec![(0., 0.), (1., 0.), (1., 1.)],
                 segments: Vec::new(),
                 quantity: 1,
+                grain: 0.0,
             });
         }
         for (id, t) in [("m", 4.0), ("n", 6.0), ("o", 8.0)] {
@@ -1662,6 +1713,7 @@ mod tests {
                 outline: vec![(0., 0.), (1., 0.), (1., 1.)],
                 segments: Vec::new(),
                 quantity: 1,
+                grain: 0.0,
             });
         }
         let s = a.create_study().unwrap();
@@ -1690,6 +1742,7 @@ mod tests {
                 outline: vec![(0., 0.), (1., 0.), (1., 1.)],
                 segments: Vec::new(),
                 quantity: 1,
+                grain: 0.0,
             });
         }
         for (id, t) in [("m", 1.0), ("n", 2.0)] {
