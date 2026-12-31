@@ -2,6 +2,7 @@
 
 use super::engine::Engine;
 use super::engine::job::{Kit, Options, Sheet};
+use super::engine::results::Nest;
 use super::shape::{ShapeSegment, arranged};
 
 /// A part to nest.
@@ -27,7 +28,7 @@ pub struct ShapeSheet {
     pub length: f64,
     /// See [`Self::length`].
     pub width: f64,
-    /// How many there are; a negative number for no limit.
+    /// How many there are; 999 for a negative number.
     pub quantity: i32,
     /// What one costs, a square metre.
     pub cost: f64,
@@ -136,15 +137,32 @@ fn seconds() -> i32 {
 /// Sheets counted for a stock without a limit.
 const PLENTY: i32 = 999;
 
-/// A grain angle as the nester takes it: written with six digits and read as a whole number,
-/// which one with a fraction left is not; that is none.
+/// A grain angle as the nester takes it: written with six digits, half a digit rounded away
+/// from zero, and read as a whole number. One with a fraction left, or written with an
+/// exponent, is not; that is none.
 fn whole_degrees(angle: f64) -> f64 {
-    let written: f64 = format!("{angle:.5e}").parse().unwrap_or(0.0);
-    if written.fract() == 0.0 && written.abs() < 1e6 {
-        written
-    } else {
-        0.0
-    }
+    let written = format!("{:.40e}", angle.abs());
+    let Some((digits, power)) = written.split_once('e') else {
+        return 0.0;
+    };
+    let digits: Vec<u32> = digits.chars().filter_map(|c| c.to_digit(10)).collect();
+    let (Ok(power), true) = (power.parse::<i32>(), digits.len() > 6) else {
+        return 0.0;
+    };
+    let kept = digits[..6].iter().fold(0, |n, d| 10 * n + d) + u32::from(digits[6] > 4);
+    let whole = match power {
+        5 if kept < 1_000_000 => kept,
+        0..5 => {
+            let unit = 10_u32.pow(power.abs_diff(5));
+            if !kept.is_multiple_of(unit) {
+                return 0.0;
+            }
+            kept / unit
+        }
+        -1 if kept == 1_000_000 => 1,
+        _ => return 0.0,
+    };
+    f64::from(whole).copysign(angle)
 }
 
 fn turns(v: [bool; 3]) -> i32 {
@@ -152,6 +170,18 @@ fn turns(v: [bool; 3]) -> i32 {
         .enumerate()
         .map(|(k, on)| i32::from(*on) << k)
         .sum()
+}
+
+/// The nests of a job that ran, or why it could not be finished.
+fn outcome(e: &mut Engine) -> Result<Vec<Nest>, String> {
+    let nests = e.nests();
+    if let Some(fault) = e.fault.take() {
+        return Err(fault);
+    }
+    if e.ran_out_of_points() {
+        return Err("an outline has too many points to nest".into());
+    }
+    Ok(nests)
 }
 
 /// Nests `parts` on `sheets`: every order of the parts and every cost rule is tried for each
@@ -238,13 +268,7 @@ pub fn nest_shapes(
     e.set_up(&kits, &sheets, &options);
     e.clock = Some(seconds);
     e.run_job();
-    let nests = e.nests();
-    if let Some(fault) = e.fault.take() {
-        return Err(fault);
-    }
-    if e.ran_out_of_points() {
-        return Err("an outline has too many points to nest".into());
-    }
+    let nests = outcome(&mut e)?;
     Ok(nests
         .into_iter()
         .map(|n| ShapeNest {
@@ -360,6 +384,27 @@ mod tests {
     }
 
     #[test]
+    fn grain_angles_are_written_with_six_digits() {
+        for (angle, whole) in [
+            (0.0, 0.0),
+            (15.0, 15.0),
+            (-90.0, -90.0),
+            (0.5, 0.0),
+            (359.999, 0.0),
+            (359.999_999, 360.0),
+            (0.999_999_9, 1.0),
+            (100_000.5, 100_001.0),
+            (100_001.499, 100_001.0),
+            (999_999.5, 0.0),
+            (1e6, 0.0),
+            (1e-9, 0.0),
+            (f64::NAN, 0.0),
+        ] {
+            assert_eq!(whole_degrees(angle), whole, "{angle}");
+        }
+    }
+
+    #[test]
     fn sheets_below_none_never_run_out() {
         let parts = [part(rectangle(80.0, 80.0), 3)];
         let nests = nest_shapes(&parts, &[sheet(100.0, 100.0, -1)], &settings()).expect("nests");
@@ -395,8 +440,38 @@ mod tests {
     }
 
     #[test]
+    fn a_job_that_ran_out_of_points_is_an_error() {
+        let mut e = Engine::new();
+        let kit = Kit {
+            pieces: arranged(&[rectangle(50.0, 20.0)]),
+            name: "shape 1".into(),
+            quantity: 1,
+            turn: 0.0,
+            deviation: 0.0,
+            increment: 0.0,
+            turns: 0,
+            priority: 1,
+        };
+        let stock = Sheet {
+            length: 200.0,
+            width: 200.0,
+            quantity: 1,
+            cost: 0.0,
+            trims: [0.0; 4],
+            edge: 1,
+            pieces: Vec::new(),
+        };
+        e.set_up(&[kit], &[stock], &Options::default());
+        e.run_job();
+        assert_eq!(outcome(&mut e).expect("nests").len(), 1);
+        e.set_i(crate::arrange::shapenest::engine::layout::POINT_OVERFLOW, 1);
+        assert!(outcome(&mut e).is_err());
+    }
+
+    #[test]
+    #[ignore = "half a minute"]
     fn an_outline_too_long_to_nest_is_an_error() {
-        // Four of them placed side by side merge into one outline.
+        // Two of them placed side by side merge into one outline.
         let nests = |points: u32| {
             // Teeth all round keep the merged outline long.
             let mut comb = Vec::new();
@@ -405,14 +480,14 @@ mod tests {
                 let r = if k % 2 == 0 { 100.0 } else { 80.0 };
                 comb.push((r * a.cos(), r * a.sin()));
             }
-            let parts = [part(polygon(&comb), 4)];
+            let parts = [part(polygon(&comb), 2)];
             let quick = ShapeSettings {
                 run_time: (0, 1),
                 ..settings()
             };
             nest_shapes(&parts, &[sheet(2000.0, 206.0, 1)], &quick)
         };
-        assert_eq!(copies(&nests(40).expect("nests")), 4);
+        assert_eq!(copies(&nests(40).expect("nests")), 2);
         let long = nests(300);
         assert!(long.is_err(), "{:?}", long.map(|n| copies(&n)));
     }
