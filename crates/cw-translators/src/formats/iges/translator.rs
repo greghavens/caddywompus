@@ -144,7 +144,7 @@ mod tests {
     use crate::atf::model::{AtfData, AtfNode, RenderStyle, Rgba};
     use crate::atf::processor::{HostProductInfo, TranslationProcessor};
     use crate::atf::settings::TessellationSettings;
-    use crate::formats::iges::file::parse;
+    use crate::formats::iges::file::{Entity, Param, parse};
     use crate::tess::{mesh_volume, tessellate_body};
     use crate::units::AtfUnit;
     use cw_brep::{BRepBody, OrientedBoundingBox3D, TemporaryBRepManager};
@@ -274,6 +274,38 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// A surface whose counts outrun its data and a solid of a kind that is not read are
+    /// each reported, and the rest of the file is read.
+    #[test]
+    fn what_is_lost_is_reported_as_an_error() {
+        let text = write_with(
+            &universe(AtfUnit::Millimeter, true),
+            &IgesConsumerOptions::default(),
+        );
+        let (mut f, _) = parse(text.as_bytes()).unwrap();
+        let surface = f.entities.iter_mut().find(|e| e.kind == 128).unwrap();
+        surface.params[0] = Param::Int(9_000_000_000_000_000);
+        f.entities
+            .push(Entity::new(158, 0, vec![Param::Real(1.0); 4]));
+        let mut ev = EventManager::default();
+        let back = read(
+            f.write().as_bytes(),
+            "t",
+            &IgesProducerOptions::default(),
+            &mut ev,
+        )
+        .unwrap();
+        assert!(!breps(&back).is_empty());
+        let lost: Vec<&str> = ev
+            .events()
+            .iter()
+            .filter(|e| e.severity == Severity::Error)
+            .map(|e| e.message.as_str())
+            .collect();
+        assert!(lost.iter().any(|m| m.contains("type 158")), "{lost:?}");
+        assert!(lost.iter().any(|m| m.contains("entity 128")), "{lost:?}");
     }
 
     #[test]
