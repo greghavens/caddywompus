@@ -197,7 +197,14 @@ pub fn read_rotation(text: &str) -> Option<String> {
             'S' | 's' => spin = true,
             'R' | 'r' => {
                 // The number is read from the text with its white space runs made single.
-                let simple = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                // A trailing `deg`, in any case, is left out once.
+                let mut simple = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                if simple.len() >= 3
+                    && simple.is_char_boundary(simple.len() - 3)
+                    && simple[simple.len() - 3..].eq_ignore_ascii_case("deg")
+                {
+                    simple.truncate(simple.len() - 3);
+                }
                 let rest: String = simple.chars().skip(i + 1).collect();
                 let mut d = read_local_double(&rest)?;
                 if d.is_infinite() && d < 0.0 {
@@ -326,6 +333,12 @@ mod reading {
         assert_eq!(r("SMR270").as_deref(), Some("SMR270"));
         assert_eq!(r("MSR0").as_deref(), Some("SMR0"));
         assert_eq!(r("R100").as_deref(), Some("R100"));
+        // a trailing `deg`, in any case, is left out once
+        assert_eq!(r("R90deg").as_deref(), Some("R90"));
+        assert_eq!(r("MR45.5DEG").as_deref(), Some("MR45.5"));
+        assert_eq!(r("R-90Deg").as_deref(), Some("R270"));
+        assert_eq!(r("R90degdeg"), None);
+        assert_eq!(r("Rdeg"), None);
         for bad in ["90", "R", "", "MR", " R90", "XR90", "Rx"] {
             assert_eq!(r(bad), None, "{bad}");
         }
