@@ -6,8 +6,11 @@
 //! Any other is halved until its normals and the other surface's can nowhere be parallel. A
 //! closed curve of the intersection has a point inside it where they are, the farthest from
 //! the other surface, so none closes within such a patch: the halving goes on round that
-//! point until the patches about it lie to either side of the surface, and a patch whose
-//! corners lie to both sides gives a point of the curve on its rim.
+//! point until the patches about it lie to either side of the surface. The sides of every
+//! patch the halving ends at are settled the same way: each is halved until its hull is clear
+//! of the other surface or it runs towards or away from it all along, when its two ends tell
+//! whether it crosses. So a curve that only comes over a fold between two patches, and leaves
+//! by the side it came in, is found as well.
 //!
 //! The search says so when it runs out of room: a curve is never missed in silence.
 
@@ -506,7 +509,7 @@ pub(super) fn closed_curve_seeds(
         .into_iter()
         .map(|p| (p, facing.clone()))
         .collect();
-    let mut seen = 0;
+    let mut seen: usize = 0;
     while let Some((patch, mut facing)) = left.pop() {
         seen += 1;
         if seen > MOST_PATCHES {
@@ -519,26 +522,7 @@ pub(super) fn closed_curve_seeds(
         let ball = Ball::of(&points);
         let fan = patch.normals(2.0 * ball.r);
         let (done, touch) = if splines {
-            // Only the other's patches this one can meet, none much larger than it.
-            let own = fan.map(|f| f.0);
-            let mut met = Vec::new();
-            while let Some(q) = facing.pop() {
-                seen += 1;
-                let mut likely = vec![Vector3::X, Vector3::Y, Vector3::Z];
-                likely.extend(own);
-                likely.extend(q.fan.map(|f| f.0));
-                likely.push(q.points[0] - points[0]);
-                if parted(&points, &q.points, &likely) {
-                    continue;
-                }
-                if q.r > 2.0 * ball.r && q.r > TOUCH {
-                    let [a, b] = q.patch.split(wider(&q.patch, &q.points, 2.0 * q.r));
-                    facing.extend([Facing::of(a), Facing::of(b)]);
-                } else {
-                    met.push(q);
-                }
-            }
-            facing = met;
+            facing = met(&points, ball.r, fan.map(|f| f.0), facing, &mut seen);
             if facing.is_empty() {
                 continue;
             }
@@ -566,7 +550,7 @@ pub(super) fn closed_curve_seeds(
         };
         if done || touch || ball.r <= TOUCH {
             for line in patch.sides() {
-                seeds.extend(crossing(&line, &side));
+                seen += settle(line, &other, &facing, &side, &mut seeds)?;
             }
             continue;
         }
@@ -605,6 +589,128 @@ fn wider(patch: &Patch, points: &[Point3], size: f64) -> bool {
         length * (patch.steps(along_u, size).map_or(2.0, |f| f.1) + 0.02)
     };
     bend(true) >= bend(false)
+}
+
+/// Those of the other spline's patches the hull of `points` can meet, halved until none is
+/// much larger than it. `own` is a likely direction to part them along.
+fn met(
+    points: &[Point3],
+    r: f64,
+    own: Option<Vector3>,
+    mut facing: Vec<Facing>,
+    seen: &mut usize,
+) -> Vec<Facing> {
+    let mut out = Vec::new();
+    while let Some(q) = facing.pop() {
+        *seen += 1;
+        let mut likely = vec![Vector3::X, Vector3::Y, Vector3::Z];
+        likely.extend(own);
+        likely.extend(q.fan.map(|f| f.0));
+        likely.push(q.points[0] - points[0]);
+        if parted(points, &q.points, &likely) {
+            continue;
+        }
+        if q.r > 2.0 * r && q.r > TOUCH {
+            let [a, b] = q.patch.split(wider(&q.patch, &q.points, 2.0 * q.r));
+            facing.extend([Facing::of(a), Facing::of(b)]);
+        } else {
+            out.push(q);
+        }
+    }
+    out
+}
+
+/// The directions of a curve: those of its control polygon, widened by unequal weights.
+fn course(line: &[[f64; 4]], points: &[Point3], size: f64) -> Option<Fan> {
+    let axis = (points[points.len() - 1] - points[0]).try_normalized()?;
+    let mut widest: f64 = 0.0;
+    for (h, p) in line.windows(2).zip(points.windows(2)) {
+        let d = p[1] - p[0];
+        let slack = ((h[1][3] - h[0][3]) / h[1][3]).abs() * size;
+        let along = d.dot(axis) - slack;
+        let across = (d - axis * d.dot(axis)).length() + slack;
+        if across <= 1e-14 * size && along >= -1e-14 * size {
+            continue;
+        }
+        if along <= 0.0 {
+            return None;
+        }
+        widest = widest.max(across.atan2(along));
+    }
+    Some((axis, widest))
+}
+
+/// Finds every crossing of a side of a patch with the other surface; the work done.
+///
+/// # Errors
+/// [`GeomError::InternalValidation`] when the search runs out of room.
+fn settle(
+    line: Vec<[f64; 4]>,
+    other: &Other<'_>,
+    facing: &[Facing],
+    side: &dyn Fn(Point3) -> Option<f64>,
+    seeds: &mut Vec<Point3>,
+) -> Result<usize, GeomError> {
+    let splines = matches!(other, Other::Spline);
+    let mut seen = 0;
+    let mut left = vec![(line, facing.to_vec())];
+    while let Some((line, mut facing)) = left.pop() {
+        seen += 1;
+        if seen > MOST_PATCHES {
+            return Err(UNRESOLVED);
+        }
+        let points: Vec<Point3> = line.iter().map(|&h| place(h)).collect();
+        let ball = Ball::of(&points);
+        if ball.r <= 1e-14 {
+            continue; // a side drawn together to a point
+        }
+        let toward = if splines {
+            facing = met(&points, ball.r, None, facing, &mut seen);
+            if facing.is_empty() {
+                continue;
+            }
+            facing.iter().map(|q| q.fan).collect::<Option<Vec<_>>>()
+        } else {
+            if other.clear_of(&points, &ball) {
+                continue;
+            }
+            other.normals(&ball).map(|n| vec![n])
+        };
+        // Nowhere square to the other surface's normals, the curve only comes nearer or only
+        // goes away.
+        let steady = course(&line, &points, 2.0 * ball.r)
+            .zip(toward)
+            .is_some_and(|(c, fans)| {
+                let lean = |n: &Fan| {
+                    let a = c.0.dot(n.0).clamp(-1.0, 1.0).acos();
+                    let room = std::f64::consts::FRAC_PI_2 - c.1 - n.1 - 1e-9;
+                    if a < room {
+                        1
+                    } else if std::f64::consts::PI - a < room {
+                        -1
+                    } else {
+                        0
+                    }
+                };
+                let first = fans.first().map_or(0, lean);
+                first != 0 && fans.iter().all(|n| lean(n) == first)
+            });
+        let (a, b) = (side(points[0]), side(points[points.len() - 1]));
+        if (steady && a.is_some() && b.is_some()) || ball.r <= TOUCH {
+            seeds.extend(crossing(&line, side));
+            continue;
+        }
+        let on = |p: &Point3| side(*p).is_some_and(|v| v.abs() <= TOUCH);
+        if ball.r < 0.05 && points.iter().all(on) {
+            // Along the other surface: a curve of the intersection if they cross here.
+            seeds.push(points[0]);
+            continue;
+        }
+        let (low, high) = halves(&line);
+        left.push((high, facing.clone()));
+        left.push((low, facing));
+    }
+    Ok(seen)
 }
 
 /// Where a side of a patch whose ends lie to both sides of the other surface crosses it.
