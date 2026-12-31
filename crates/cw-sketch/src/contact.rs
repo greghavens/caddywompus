@@ -703,7 +703,7 @@ mod tests {
                     PointArg::Raw(p(0., 2.)),
                 )
                 .unwrap();
-            let mut pts = vec![
+            let mut pts = [
                 p(0., 2.),
                 p(-1., 3.),
                 p(-2., 3.),
