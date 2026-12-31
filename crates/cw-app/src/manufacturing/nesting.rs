@@ -1,6 +1,7 @@
 //! Nest studies of the design's flat parts: the Create Nest Study dialog, which edits a new
 //! study of every nestable component and generates its nests on OK when asked, and Generate,
 //! which calculates the studies and nests selected in the browser.
+use super::library::{LIBRARY, LibraryDialog};
 use super::*;
 use cw_cam::nesting::design_source;
 use cw_cam::nesting::dxf::sheet_file_names;
@@ -89,6 +90,8 @@ pub(super) enum Target {
 pub(super) enum Action {
     /// A new study of every nestable component.
     Create(Box<StudyDialog>),
+    /// The process material library.
+    Library(Box<LibraryDialog>),
 }
 
 fn choice(ui: &mut egui::Ui, label: &str, value: &mut f64, items: &[(f64, &str)]) {
@@ -640,20 +643,26 @@ impl Action {
     pub fn start(id: &str, doc: &mut OpenDocument) -> Option<Result<Self, String>> {
         Some(match id {
             CREATE => StudyDialog::start(doc).map(|d| Self::Create(Box::new(d))),
+            LIBRARY => doc
+                .manufacturing()
+                .map(|(cam, _)| Self::Library(Box::new(LibraryDialog::new(&cam.nesting))))
+                .map_err(|e| e.message().to_owned()),
             _ => return None,
         })
     }
 
     /// Why OK cannot be pressed (`None`: it can).
-    pub fn invalid(&self) -> Option<&'static str> {
+    pub fn invalid(&self) -> Option<String> {
         match self {
-            Self::Create(dialog) => dialog.invalid(),
+            Self::Create(dialog) => dialog.invalid().map(str::to_owned),
+            Self::Library(dialog) => dialog.invalid(),
         }
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui) {
         match self {
             Self::Create(dialog) => dialog.show(ui),
+            Self::Library(dialog) => dialog.show(ui),
         }
     }
 
@@ -661,6 +670,10 @@ impl Action {
     pub fn run(&self, doc: &mut OpenDocument) -> Result<String, String> {
         match self {
             Self::Create(dialog) => dialog.run(doc),
+            Self::Library(dialog) => {
+                let (cam, _) = doc.manufacturing().map_err(|e| e.message().to_owned())?;
+                dialog.run(&mut cam.nesting)
+            }
         }
     }
 }
@@ -833,6 +846,7 @@ mod tests {
             is_active: true,
             cost: 1.,
             remnant_value: 0.,
+            details: Default::default(),
         };
         add_packaging(&mut study, &p);
         add_packaging(&mut study, &p);
