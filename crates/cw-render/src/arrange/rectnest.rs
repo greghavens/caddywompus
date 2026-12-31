@@ -183,6 +183,12 @@ struct Nester {
     trace: Option<Vec<String>>,
 }
 
+/// A quantity as the nester counts it, in 16 bits: of more than 32767 only the low bits
+/// remain, and a negative rest is none.
+const fn counted(quantity: i32) -> i32 {
+    quantity as i16 as i32
+}
+
 /// Nests the parts on the sheets: lays out sheet after sheet until the parts or the sheets run
 /// out, decreases the parts' remaining quantities, and returns the layouts in order.
 #[must_use]
@@ -200,22 +206,28 @@ pub fn nest_sheets_traced(
 ) -> Vec<RectLayout> {
     let mut out = Vec::new();
     let mut lines = Vec::new();
-    let mut sheets_left = sheet.quantity;
+    let mut sheets_left = counted(sheet.quantity);
+    let mut left: Vec<i32> = parts.iter().map(|p| counted(p.quantity)).collect();
     while sheets_left > 0 {
         // Every sheet starts afresh with only the parts that still have copies.
-        let live: Vec<usize> = (0..parts.len())
-            .filter(|&k| parts[k].quantity > 0)
-            .collect();
+        let live: Vec<usize> = (0..parts.len()).filter(|&k| left[k] > 0).collect();
         if live.is_empty() || live.len() + 2 > MAX_PARTS {
             break;
         }
-        let job: Vec<RectPart> = live.iter().map(|&k| parts[k]).collect();
+        let job: Vec<RectPart> = live
+            .iter()
+            .map(|&k| RectPart {
+                quantity: left[k],
+                ..parts[k]
+            })
+            .collect();
         let mut one = *sheet;
         one.quantity = sheets_left;
         let mut rn = Nester::new(&job, &one, trace.is_some());
         let layout = rn.nest_one_sheet();
         for (j, &k) in live.iter().enumerate() {
-            parts[k].quantity = rn.left[j + 1];
+            parts[k].quantity -= left[k] - rn.left[j + 1];
+            left[k] = rn.left[j + 1];
         }
         if let Some(mine) = rn.trace.take() {
             lines.extend(mine);
@@ -2017,6 +2029,24 @@ mod tests {
             vec![(1, false, 11.5_f32, 11.5_f32)],
         ];
         assert_eq!(got, want);
+    }
+
+    #[test]
+    fn quantities_count_in_sixteen_bits() {
+        let sheets = |parts: i32, sheets: i32| {
+            run(
+                &[(60.0, 60.0, parts, 1)],
+                (100.0, 100.0, sheets),
+                0.0,
+                0.0,
+                true,
+            )
+            .len()
+        };
+        assert_eq!(sheets(2, 1000), 2);
+        assert_eq!(sheets(2, 65_537), 1);
+        assert_eq!(sheets(2, 40_000), 0);
+        assert_eq!(sheets(65_538, 100), 2);
     }
 
     #[test]
