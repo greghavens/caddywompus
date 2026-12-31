@@ -111,6 +111,15 @@ impl Shell {
         if elapsed < interval {
             return Some(interval - elapsed);
         }
+        // An edit in progress has the timeline rolled: the backup waits for its end.
+        let editing = self
+            .app
+            .documents
+            .iter()
+            .any(|d| d.design().edited_feature().is_some());
+        if editing {
+            return Some(Duration::from_secs(5));
+        }
         self.backup_now();
         self.last_backup = Some(now);
         Some(interval)
