@@ -355,6 +355,9 @@ mod tests {
             costs: Default::default(),
             items: vec![],
             result_file: "[[[0,0],[1,0],[1,1]]]".into(),
+            marks: Vec::new(),
+            frame: None,
+            pushed_to: None,
             working_model: None,
             model_by_command: false,
         }
