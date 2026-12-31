@@ -13,6 +13,9 @@ use crate::journal::Op;
 use crate::recompute::supported_dependencies;
 use crate::state::State;
 use crate::types::{BodyKey, ComponentKey, EntryKey, OccurrencePath};
+use cw_brep::BRepBody;
+use cw_math::{CurveEvaluator, Point3};
+use cw_topology::{EdgeId, FaceId};
 
 /// The selector whose edges lead to the entries that go with a deleted one.
 const DEPENDENT_SELECTOR: u32 = 3;
@@ -78,6 +81,34 @@ impl FeatureGeometry {
     fn body_slots(&self) -> Vec<usize> {
         let mut copy = self.clone();
         copy.body_slots_mut().into_iter().map(|b| *b).collect()
+    }
+
+    /// The edges and faces the feature was given by their number in a body: the body's place,
+    /// whether it is an edge, and the number.
+    fn picks_mut(&mut self) -> Vec<(usize, bool, &mut usize)> {
+        match self {
+            Self::Hole {
+                face: Some((body, face)),
+                ..
+            } => vec![(*body, false, face)],
+            Self::SolidBlend { groups, .. } => groups
+                .iter_mut()
+                .flatten()
+                .map(|(body, edge)| (*body, true, edge))
+                .collect(),
+            Self::SolidShell { body, openings, .. } => {
+                openings.iter_mut().map(|f| (*body, false, f)).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn picks(&self) -> Vec<(usize, bool, usize)> {
+        let mut copy = self.clone();
+        copy.picks_mut()
+            .into_iter()
+            .map(|(body, edge, item)| (body, edge, *item))
+            .collect()
     }
 
     /// The entries named by the feature itself, besides its sketches.
@@ -184,6 +215,36 @@ impl State {
         Ok(())
     }
 
+    /// Tells a feature the numbers its edges and faces have now.
+    pub(crate) fn set_picks(&mut self, entry: u64, items: &[usize]) -> DesignResult<()> {
+        let picks = (self.feature_geometry.get_mut(&entry))
+            .map(FeatureGeometry::picks_mut)
+            .unwrap_or_default();
+        if picks.len() != items.len() {
+            return Err(DesignError::internal(
+                "the feature has other edges or faces",
+            ));
+        }
+        for ((_, _, pick), item) in picks.into_iter().zip(items) {
+            *pick = *item;
+        }
+        Ok(())
+    }
+
+    /// The bodies a feature was given, by its places among those before it.
+    fn given_bodies(&self, at: usize) -> Vec<Option<Slot>> {
+        let entry = &self.entries[at];
+        let slots = (self.feature_geometry.get(&entry.index))
+            .map(FeatureGeometry::body_slots)
+            .unwrap_or_default();
+        if slots.is_empty() {
+            return Vec::new();
+        }
+        let before = self.slots_before(at);
+        let own: Vec<&Slot> = before.iter().filter(|b| b.0 == entry.component).collect();
+        slots.iter().map(|i| own.get(*i).map(|b| **b)).collect()
+    }
+
     /// Takes bodies out of a direct design.
     pub(crate) fn remove_direct_bodies(&mut self, bodies: &[(u64, u32)]) {
         self.direct_bodies.retain(|b| {
@@ -225,25 +286,169 @@ impl Design {
         Ok(picked)
     }
 
+    /// Moves the marker without an undo step of its own.
+    fn move_marker(&mut self, to: usize) -> DesignResult<()> {
+        if self.state.marker == to {
+            return Ok(());
+        }
+        self.commit("delete", true, vec![Op::SetMarker(to)])
+    }
+
+    /// The bodies of the active component as they are before an entry, by what they are.
+    fn bodies_before(&mut self, entry: u64) -> DesignResult<BTreeMap<Slot, BRepBody>> {
+        let at = self
+            .state
+            .pos(entry)
+            .ok_or_else(|| DesignError::internal("the feature no longer exists"))?;
+        self.move_marker(at)?;
+        let (bodies, owners) = (self.solid_bodies(), self.solid_body_components());
+        Ok((self.solid_body_keys().into_iter())
+            .map(|(i, k)| ((owners[i].index, k.source, k.ordinal), bodies[i].clone()))
+            .collect())
+    }
+
+    /// Deletes entries inside an open transaction group. The features that stay keep the
+    /// bodies, edges and faces they were given; those that lost an edge or a face are
+    /// returned.
+    fn delete_and_follow(&mut self, picked: &BTreeSet<u64>) -> DesignResult<Vec<u64>> {
+        let marker = self.state.marker;
+        let gone_before = (self.state.entries.iter().take(marker))
+            .filter(|e| picked.contains(&e.index))
+            .count();
+        self.move_marker(self.state.entries.len())?;
+        // What the features were given.
+        let stay: Vec<(usize, u64)> = (self.state.entries.iter().enumerate())
+            .filter(|(_, e)| !picked.contains(&e.index))
+            .map(|(at, e)| (at, e.index))
+            .collect();
+        let given: Vec<(u64, Vec<Option<Slot>>)> = (stay.iter())
+            .map(|(at, e)| (*e, self.state.given_bodies(*at)))
+            .filter(|(_, bodies)| !bodies.is_empty())
+            .collect();
+        let changed: BTreeSet<(u64, u32)> = (picked.iter())
+            .flat_map(|e| self.state.modified_bodies(*e))
+            .collect();
+        let mut held = Vec::new();
+        for (entry, bodies) in &given {
+            let picks = self.state.feature_geometry[entry].picks();
+            let touched = |b: &Option<Slot>| b.is_some_and(|b| changed.contains(&(b.1, b.2)));
+            if !picks.is_empty() && bodies.iter().any(touched) {
+                held.push((*entry, picks));
+            }
+        }
+        let mut shapes = Vec::new();
+        for (entry, picks) in held {
+            let component = (self.state.entry(entry)).map_or(0, |e| e.component);
+            let before = self.bodies_before(entry)?;
+            let own: Vec<(&Slot, &BRepBody)> =
+                before.iter().filter(|(s, _)| s.0 == component).collect();
+            // In the order of the component's bodies, as the places count them.
+            let at = self.state.pos(entry).unwrap_or(0);
+            let order: Vec<Slot> = (self.state.slots_before(at).into_iter())
+                .filter(|s| s.0 == component)
+                .collect();
+            let picks: Vec<_> = (picks.iter())
+                .map(|(body, edge, item)| {
+                    let slot = *order.get(*body)?;
+                    let shape = own.iter().find(|(s, _)| **s == slot)?.1.clone();
+                    Some((slot, shape, *edge, *item))
+                })
+                .collect();
+            shapes.push((entry, picks));
+        }
+        self.move_marker(self.state.entries.len())?;
+        let plan = self.state.plan_removal(picked, false);
+        // Consumers go before what they consume.
+        let doomed: Vec<u64> = (self.state.entries.iter().rev())
+            .map(|e| e.index)
+            .filter(|i| picked.contains(i))
+            .collect();
+        let mut ops = vec![Op::DeleteEntries(doomed)];
+        ops.extend(
+            plan.moved
+                .into_iter()
+                .map(|(entry, places)| Op::SetBodySlots { entry, places }),
+        );
+        self.commit("delete", true, ops)?;
+        self.follow_bodies(&given)?;
+        let mut lost = Vec::new();
+        for (entry, picks) in shapes {
+            let now = self.bodies_before(entry)?;
+            let items: Vec<usize> = (picks.iter())
+                .map(|pick| {
+                    let (slot, was, edge, item) = pick.as_ref()?;
+                    same_item(was, *item, now.get(slot)?, *edge)
+                })
+                .map(|item| item.unwrap_or(GONE))
+                .collect();
+            if items.contains(&GONE) {
+                lost.push(entry);
+            }
+            let old = self.state.feature_geometry[&entry].picks();
+            if old.iter().map(|p| p.2).ne(items.iter().copied()) {
+                self.commit("delete", true, vec![Op::SetPicks { entry, items }])?;
+            }
+        }
+        self.move_marker(self.state.entries.len())?;
+        self.follow_bodies(&given)?;
+        self.move_marker(marker - gone_before)?;
+        Ok(lost)
+    }
+
+    /// Checks the places of the bodies features were given against the bodies there are, in
+    /// timeline order, and corrects them.
+    fn follow_bodies(&mut self, given: &[(u64, Vec<Option<Slot>>)]) -> DesignResult<()> {
+        for (entry, bodies) in given {
+            let Some(at) = self.state.pos(*entry) else {
+                continue;
+            };
+            let component = self.state.entries[at].component;
+            let own: Vec<Slot> = (self.state.slots_before(at).into_iter())
+                .filter(|b| b.0 == component)
+                .collect();
+            let places: Vec<usize> = (bodies.iter())
+                .map(|b| own.iter().position(|k| Some(*k) == *b).unwrap_or(GONE))
+                .collect();
+            if self.state.feature_geometry[entry].body_slots() != places {
+                let entry = *entry;
+                self.commit("delete", true, vec![Op::SetBodySlots { entry, places }])?;
+            }
+        }
+        Ok(())
+    }
+
     /// The entries that depend on some, directly or through others, in timeline order: they
-    /// use a body, a sketch or a value of theirs.
+    /// use a body, an edge, a face, a sketch or a value of theirs.
     ///
     /// # Errors
     /// Code 3 for a stale or foreign object.
     pub fn deletion_dependents(&mut self, keys: &[EntryKey]) -> DesignResult<Vec<EntryKey>> {
         api(|| {
             let picked = self.deletable_entries(keys)?;
-            let plan = self.at_end(|s| s.plan_removal(&picked, true))?;
-            Ok(plan
-                .dependents
-                .into_iter()
+            let mut all = picked.clone();
+            loop {
+                let plan = self.at_end(|s| s.plan_removal(&all, true))?;
+                all.extend(plan.dependents);
+                // Deleted for a try, to see which features miss an edge or a face.
+                self.begin_transaction("delete");
+                let lost = self.delete_and_follow(&all);
+                self.abort_transaction()?;
+                let lost = lost?;
+                if lost.is_empty() {
+                    break;
+                }
+                all.extend(lost);
+            }
+            Ok((self.state.entries.iter())
+                .map(|e| e.index)
+                .filter(|i| all.contains(i) && !picked.contains(i))
                 .map(|i| self.state.entry_key(i))
                 .collect())
         })
     }
 
-    /// Deletes entries as one undo step; the features that stay keep their bodies. False
-    /// without a change when one of them cannot be deleted.
+    /// Deletes entries as one undo step; the features that stay keep their bodies, edges and
+    /// faces. False without a change when one of them cannot be deleted.
     ///
     /// # Errors
     /// Code 3 for a stale or foreign object.
@@ -253,19 +458,12 @@ impl Design {
             if picked.is_empty() || picked.iter().any(|i| !self.deletable(*i)) {
                 return Ok(false);
             }
-            let plan = self.at_end(|s| s.plan_removal(&picked, false))?;
-            // Consumers go before what they consume.
-            let doomed: Vec<u64> = (self.state.entries.iter().rev())
-                .map(|e| e.index)
-                .filter(|i| picked.contains(i))
-                .collect();
-            let mut ops = vec![Op::DeleteEntries(doomed)];
-            ops.extend(
-                plan.moved
-                    .into_iter()
-                    .map(|(entry, places)| Op::SetBodySlots { entry, places }),
-            );
-            self.commit("delete", true, ops)?;
+            self.begin_transaction("delete");
+            if let Err(e) = self.delete_and_follow(&picked) {
+                self.abort_transaction()?;
+                return Err(e);
+            }
+            self.commit_transaction();
             Ok(true)
         })
     }
@@ -359,6 +557,100 @@ impl Design {
     }
 }
 
+/// How far a point may be off a surface to lie on it, cm.
+const ON_SURFACE: f64 = 1e-6;
+
+/// Points along an edge: its ends and some between.
+fn edge_samples(body: &BRepBody, edge: EdgeId) -> Vec<Point3> {
+    let topology = body.topology();
+    let Some(e) = topology.edge(edge) else {
+        return Vec::new();
+    };
+    let mut out: Vec<Point3> = [e.start, e.end]
+        .iter()
+        .filter_map(|v| topology.vertex(*v).map(|v| v.point))
+        .collect();
+    if let Some(curve) = &e.curve {
+        let range = e.range.unwrap_or_else(|| curve.parameter_range());
+        if range.is_bounded() {
+            out.extend((1..4).filter_map(|i| {
+                let t = range.start + (range.end - range.start) * f64::from(i) / 4.0;
+                curve.point_at(t).ok()
+            }));
+        }
+    }
+    out
+}
+
+/// The middle of points.
+fn middle(points: &[Point3]) -> [f64; 3] {
+    let n = points.len().max(1) as f64;
+    let sum = |c: fn(&Point3) -> f64| points.iter().map(c).sum::<f64>() / n;
+    [sum(|p| p.x), sum(|p| p.y), sum(|p| p.z)]
+}
+
+/// A face by its surface and points on its border.
+fn face_samples(body: &BRepBody, face: FaceId) -> Vec<Point3> {
+    (body.topology().face_edges(face).into_iter())
+        .flat_map(|e| edge_samples(body, e))
+        .collect()
+}
+
+/// Whether two faces of two bodies lie on one surface.
+fn on_one_surface(a: (&BRepBody, FaceId), b: (&BRepBody, FaceId)) -> bool {
+    let lies = |p: (&BRepBody, FaceId), q: (&BRepBody, FaceId)| {
+        q.0.topology().face(q.1).is_some_and(|f| {
+            face_samples(p.0, p.1)
+                .iter()
+                .all(|p| f.surface.distance_to(*p) <= ON_SURFACE)
+        })
+    };
+    lies(a, b) && lies(b, a)
+}
+
+/// The number an edge or a face of a body has in the body as it is `now`: the nearest of
+/// those between the same surfaces, or on the same one.
+fn same_item(was: &BRepBody, item: usize, now: &BRepBody, edge: bool) -> Option<usize> {
+    let far = |a: &[Point3], b: &[Point3]| {
+        let (a, b) = (middle(a), middle(b));
+        (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>()
+    };
+    let nearest = |found: Vec<(f64, usize)>| {
+        (found.into_iter())
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|f| f.1)
+    };
+    if !edge {
+        let id = *was.faces().get(item)?;
+        let points = face_samples(was, id);
+        return nearest(
+            (now.faces().iter().enumerate())
+                .filter(|(_, f)| on_one_surface((was, id), (now, **f)))
+                .map(|(i, f)| (far(&points, &face_samples(now, *f)), i))
+                .collect(),
+        );
+    }
+    let id = *was.edges().get(item)?;
+    let points = edge_samples(was, id);
+    let sides = was.topology().edge_faces(id);
+    nearest(
+        (now.edges().iter().enumerate())
+            .filter(|(_, e)| {
+                let others = now.topology().edge_faces(**e);
+                let meets = |a: FaceId, b: FaceId| on_one_surface((was, a), (now, b));
+                match (sides.as_slice(), others.as_slice()) {
+                    ([a, b], [c, d]) => {
+                        meets(*a, *c) && meets(*b, *d) || meets(*a, *d) && meets(*b, *c)
+                    }
+                    ([a], [c]) => meets(*a, *c),
+                    _ => false,
+                }
+            })
+            .map(|(i, e)| (far(&points, &edge_samples(now, *e)), i))
+            .collect(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -414,6 +706,59 @@ mod tests {
         assert!(d.delete_object(keys[0]).unwrap());
         d.move_to_end().unwrap();
         assert_eq!(volumes(&d), [shelled]);
+    }
+
+    #[test]
+    fn a_tool_that_comes_back_does_not_take_the_place_of_a_new_half() {
+        let (mut d, keys) = boxes(&["2 cm", "3 cm", "4 cm"]);
+        let cut = d.add_combine(2, &[1], 1, false).unwrap();
+        d.add_split_body(0, [0.0; 3], [1.0, 0.0, 0.0]).unwrap();
+        let half = d.solid_body_keys()[&1];
+        let away = [
+            1., 0., 0., 50., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+        ];
+        d.add_move_bodies(&[1], away, false).unwrap();
+        assert_eq!(d.deletion_dependents(&[keys[2]]).unwrap(), [cut]);
+        assert!(d.delete_objects(&[keys[2], cut]).unwrap());
+        let bodies = d.solid_bodies();
+        for (i, key) in d.solid_body_keys() {
+            let far = bodies[i].bounding_box().min.x > 40.0;
+            assert_eq!(far, key == half, "{key:?}");
+        }
+    }
+
+    #[test]
+    fn a_fillet_goes_with_the_chamfer_whose_edge_it_rounds() {
+        let (mut d, _) = boxes(&["4 cm"]);
+        let group = |slot| crate::EdgeGroup {
+            slots: vec![(0, slot)],
+            size: "2 mm".to_owned(),
+            tangent: false,
+        };
+        let square = d.solid_bodies()[0].clone();
+        let chamfer = d.blend_solid_edges(&[group(0)], true, true).unwrap();
+        let beveled = d.solid_bodies()[0].clone();
+        // an edge the chamfer made, and one there was before that it did not reach
+        let old: Vec<Option<usize>> = (0..beveled.edges().len())
+            .map(|e| same_item(&beveled, e, &square, true))
+            .collect();
+        let made = old.iter().position(Option::is_none).unwrap();
+        let (kept, before) = (old.iter().enumerate())
+            .filter_map(|(now, was)| was.map(|w| (now, w)))
+            .find(|(now, was)| now != was)
+            .unwrap();
+        let on_chamfer = d.blend_solid_edges(&[group(made)], false, true).unwrap();
+        assert_eq!(d.deletion_dependents(&[chamfer]).unwrap(), [on_chamfer]);
+        assert!(d.delete_object(on_chamfer).unwrap());
+        let other = d.blend_solid_edges(&[group(kept)], false, true).unwrap();
+        assert_eq!(d.deletion_dependents(&[chamfer]).unwrap(), []);
+        assert!(d.delete_object(chamfer).unwrap());
+        let Some(FeatureGeometry::SolidBlend { groups, .. }) = d.feature_geometry(other).unwrap()
+        else {
+            panic!("a blend")
+        };
+        assert_eq!(groups, [[(0, before)]]);
+        assert!(volumes(&d)[0] < 8.0);
     }
 
     #[test]
