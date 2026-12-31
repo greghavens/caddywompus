@@ -930,6 +930,7 @@ pub fn dev_call(
             let v = e.trace_contour(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7));
             r.int = Some(i64::from(v));
         }
+        "side_point" => e.side_point(a(0), a(1), a(2), a(3), a(4), a(5), a(6)),
         "apply_matrix" => e.apply_matrix(a(0), a(1), a(2), a(3)),
         "save_outline" => e.save_outline(a(0), a(1), a(2), a(3)),
         "wrap_angle" => e.wrap_angle(a(0)),
