@@ -862,6 +862,66 @@ mod tests {
     }
 
     #[test]
+    fn generate_calculates_the_nest_selected_when_synchronizing_moves_nests() {
+        let mut d = Design::new_parametric();
+        let root = d.root_component_key();
+        let t = d
+            .add_user_parameter("t", &cw_design::ValueInput::Real(0.4), "cm", "")
+            .unwrap();
+        for size in [["4 cm", "3 cm", "t"], ["5 cm", "2 cm", "6 mm"]] {
+            let o = d
+                .add_new_component(root, cw_design::types::translation(0., 0., 0.))
+                .unwrap();
+            d.activate_occurrence(o).unwrap();
+            d.add_primitive(PrimitiveShape::Box, SketchPlane::XY, &size, 3)
+                .unwrap();
+        }
+        let mut docs = Documents::new();
+        docs.add(d);
+        let doc = docs.active_mut().unwrap();
+        let mut create = Dialog::start(doc, nesting::CREATE).unwrap();
+        let Request::Nest(nesting::Action::Create(dialog)) = &mut create.request else {
+            panic!("not the study dialog");
+        };
+        dialog.study.props.insert("jobQuantity".into(), 1.);
+        dialog.calculate = false;
+        create.run(doc).unwrap();
+        let nests = |doc: &mut OpenDocument| {
+            doc.manufacturing().unwrap().0.nesting.studies[0]
+                .nests
+                .iter()
+                .map(|n| (n.material_id.clone(), n.sheets.len()))
+                .collect::<Vec<_>>()
+        };
+        let before = nests(doc);
+        assert_eq!(before.len(), 2);
+        let six = before
+            .iter()
+            .position(|(m, _)| m.ends_with(" 6mm"))
+            .unwrap();
+        // the 4 mm plate goes to 8 mm: synchronizing removes its nest and adds one for 8 mm,
+        // so the 6 mm nest's place in the list changes
+        doc.design_mut()
+            .set_parameter_expression(t, "8 mm")
+            .unwrap();
+        let mut generate = Dialog::start(doc, nesting::GENERATE).unwrap();
+        let Request::Nest(nesting::Action::Generate { targets }) = &mut generate.request else {
+            panic!("not the generate dialog");
+        };
+        *targets = vec![nesting::Target::Nest(0, six)];
+        generate.run(doc).unwrap();
+        let after = nests(doc);
+        let calculated: Vec<_> = after
+            .iter()
+            .filter(|(_, sheets)| *sheets > 0)
+            .map(|(m, _)| m.as_str())
+            .collect();
+        assert_eq!(calculated.len(), 1);
+        assert!(calculated[0].ends_with(" 6mm"), "{after:?}");
+        assert!(after.iter().any(|(m, _)| m.ends_with(" 8mm")), "{after:?}");
+    }
+
+    #[test]
     fn additive_setup_generates_layer_sections_and_local_scene_files() {
         let mut docs = part();
         let doc = docs.active_mut().unwrap();
