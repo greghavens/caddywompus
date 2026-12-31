@@ -469,6 +469,7 @@ impl MenuContext {
                     pick.push("Sketches".to_owned());
                 }
             }
+            Some(cw_design::EntryKind::Construction(_)) => self.editable = true,
             Some(cw_design::EntryKind::Feature(_)) => {
                 self.editable = true;
                 self.profile_sketch = document.is_some_and(|d| {
