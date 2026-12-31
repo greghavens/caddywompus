@@ -66,7 +66,7 @@ pub(crate) struct Engine {
     /// The first error that ends the run (a record past the end of its file and the like);
     /// the run's results are not used once it is set.
     pub(crate) fault: Option<String>,
-    /// What the reference leaves in the stack words a contour start reads without
+    /// What the nester leaves in the stack words a contour start reads without
     /// setting (see [`Engine::first_contour`]).
     pub(crate) contour_leftover: contour::Leftover,
 }
