@@ -1,5 +1,11 @@
 //! Sheet features on the active design and a read-only developed view.
-use crate::{bodies::BodyMeshes, documents::DocId, shell::Shell};
+use crate::{
+    bodies::BodyMeshes,
+    documents::DocId,
+    edit_feature::{Inputs, curve_pick, edge_pick, entry_of, face_pick, profile_pick, vertex_pick},
+    selection::Selection,
+    shell::Shell,
+};
 use cw_design::{
     Design, EntryKey,
     sheet_metal::{
@@ -32,22 +38,52 @@ const SHEET_CHAMFER: &str = "FusionSheetMetalChamferCommand";
 const FOLD: &str = "SheetMetalFoldCmd";
 const JOG: &str = "FusionSheetMetalJogCommand";
 
+/// Whether an id is one of the sheet metal commands.
+pub(crate) fn is_command(id: &str) -> bool {
+    matches!(
+        id,
+        FLANGE
+            | LOFT
+            | HEM
+            | FOLD
+            | JOG
+            | RULES
+            | RULE_LIBRARY
+            | SHEET_FILLET
+            | SHEET_CHAMFER
+            | RIP
+            | JOIN
+            | CLOSURE
+            | FLAT
+            | FINISH
+            | UNFOLD
+            | REFOLD
+    )
+}
+
 #[derive(Clone, Copy)]
 enum Operation {
     Flange,
+    /// The selection of an unfold being edited (a new one applies at once).
+    Unfold,
     Rip,
     Join,
     Loft(LoftForm),
     Hem(HemStyle),
     Bend(BendMode),
     Corners(CornerTreatment),
-    Closure { overlap: bool },
-    Rules { library: bool },
+    Closure {
+        overlap: bool,
+    },
+    Rules {
+        library: bool,
+    },
 }
 impl Operation {
     fn command(self) -> &'static str {
         match self {
             Self::Flange => FLANGE,
+            Self::Unfold => UNFOLD,
             Self::Rip => RIP,
             Self::Join => JOIN,
             Self::Loft(_) => LOFT,
@@ -219,6 +255,9 @@ impl Picks {
                     .map_err(|e| e.message().to_owned())?;
             }
             return Ok(());
+        }
+        if matches!(fields.operation, Operation::Unfold) {
+            return self.change_bends(d, UNFOLD);
         }
         let distance = |text: &str| {
             let text = text.trim();
@@ -1030,26 +1069,9 @@ impl Shell {
             .filter(|_| self.in_flat_pattern())
             .map(|v| Rc::clone(&v.meshes))
     }
+    /// Runs a sheet metal command; returns whether `id` is one.
     pub(crate) fn run_sheet_command(&mut self, id: &str) -> bool {
-        if !matches!(
-            id,
-            FLANGE
-                | LOFT
-                | HEM
-                | FOLD
-                | JOG
-                | RULES
-                | RULE_LIBRARY
-                | SHEET_FILLET
-                | SHEET_CHAMFER
-                | RIP
-                | JOIN
-                | CLOSURE
-                | FLAT
-                | FINISH
-                | UNFOLD
-                | REFOLD
-        ) {
+        if !is_command(id) {
             return false;
         }
         let Some(doc) = self.app.documents.active() else {
@@ -1205,12 +1227,12 @@ impl Shell {
             return;
         }
         let picks = Picks::capture(self);
-        let unit = crate::grid_dialogs::active_unit(self).unit().to_string();
         let mut accept = false;
         let mut cancel = false;
         let id = fields.operation.command();
         let title = crate::labels::label(id);
-        egui::Window::new(egui::RichText::new(title.to_uppercase()).size(11.))
+        let heading = self.dialog_heading(&title);
+        egui::Window::new(egui::RichText::new(heading).size(11.))
             .id(egui::Id::unique(id))
             .collapsible(false)
             .resizable(false)
@@ -1281,6 +1303,12 @@ impl Shell {
                                 ui.checkbox(&mut fields.flip, "");
                                 ui.end_row();
                             }
+                            return;
+                        }
+                        if matches!(fields.operation, Operation::Unfold) {
+                            ui.label("Stationary face and bends");
+                            ui.label(picks.faces.len().to_string());
+                            ui.end_row();
                             return;
                         }
                         if matches!(fields.operation, Operation::Join) {
@@ -1478,26 +1506,262 @@ impl Shell {
         if cancel {
             return;
         }
-        if accept && let Some(doc) = self.app.documents.active_mut() {
-            match picks.apply(doc.design_mut(), &fields, &unit) {
-                Ok(()) => {
-                    doc.selection.clear();
-                    return;
-                }
+        if accept {
+            match self.apply_sheet_dialog(&mut fields) {
+                Ok(()) => return,
                 Err(msg) => self.status = format!("{title}: {msg}"),
             }
         }
         self.sheet_dialog = Some(fields);
+    }
+
+    /// Applies a sheet dialog to the selection; the selection clears when it succeeds.
+    /// While a feature is being edited the dialog changes that feature.
+    pub(crate) fn apply_sheet_dialog(&mut self, fields: &mut Flange) -> Result<(), String> {
+        let picks = Picks::capture(self);
+        let unit = crate::grid_dialogs::active_unit(self).unit().to_string();
+        let keep = self.kept_roles();
+        let doc = self.app.documents.active_mut().ok_or("Open a design")?;
+        doc.design_mut()
+            .redefine_feature(&keep, |d| picks.apply(d, fields, &unit))?;
+        doc.selection.clear();
+        Ok(())
+    }
+
+    /// Opens the sheet dialog with the inputs of a sheet feature: the entities it was made
+    /// from, or `None` for geometry that is not a sheet feature's.
+    pub(crate) fn refill_sheet(
+        &mut self,
+        geometry: &cw_design::geometry::FeatureGeometry,
+        inputs: &mut Inputs,
+    ) -> Result<Option<Vec<Selection>>, String> {
+        use cw_design::geometry::FeatureGeometry as G;
+        let command = match geometry {
+            G::BaseFlange { .. }
+            | G::ContourFlange { .. }
+            | G::EdgeFlange { .. }
+            | G::DetailedFlange { .. } => FLANGE,
+            G::Hem { .. } => HEM,
+            G::SheetBend {
+                mode: BendMode::Jog,
+                ..
+            } => JOG,
+            G::SheetBend { .. } => FOLD,
+            // The unfold's fields are the selection alone.
+            G::Unfold { .. } => FOLD,
+            G::SheetCorners {
+                kind: CornerTreatment::Fillet,
+                ..
+            } => SHEET_FILLET,
+            G::SheetCorners { .. } => SHEET_CHAMFER,
+            G::CornerClosure { .. } => CLOSURE,
+            G::LoftedFlange { .. } => LOFT,
+            G::SheetRip { .. } => RIP,
+            G::JoinBend { .. } => JOIN,
+            G::Refold { .. } => return Err("a refold has no inputs to edit".into()),
+            _ => return Ok(None),
+        };
+        let design = self.app.documents.active().ok_or("Open a design")?.design();
+        let sketch = |index| entry_of(design, index);
+        let edges = |inputs: &Inputs, body: usize, slots: &[usize]| {
+            let body = inputs.body(body)?;
+            Ok::<_, String>(
+                slots
+                    .iter()
+                    .map(|e| edge_pick(body, *e))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let picks = match geometry {
+            G::BaseFlange {
+                sketch: k, profile, ..
+            } => vec![profile_pick(sketch(*k)?, *profile)],
+            G::ContourFlange {
+                sketch: k, chain, ..
+            } => {
+                if inputs.has("HeightTwo") {
+                    return Err("the dialog cannot show two different extents".into());
+                }
+                let k = sketch(*k)?;
+                chain.iter().map(|i| curve_pick(k, *i)).collect()
+            }
+            G::EdgeFlange {
+                body, edges: list, ..
+            } => edges(inputs, *body, list)?,
+            G::DetailedFlange {
+                body,
+                edges: list,
+                modes,
+                placement,
+                ..
+            } => {
+                let plain = cw_design::sheet_metal::WallPlacement {
+                    flipped: placement.flipped,
+                    ..Default::default()
+                };
+                if *placement != plain
+                    || modes
+                        .iter()
+                        .any(|m| *m != cw_design::sheet_metal::WidthMode::Full)
+                {
+                    return Err("the dialog cannot show the widths of these walls".into());
+                }
+                edges(inputs, *body, list)?
+            }
+            G::Hem { body, edge, .. } => edges(inputs, *body, &[*edge])?,
+            G::SheetBend {
+                body,
+                face,
+                sketch: k,
+                line,
+                ..
+            } => vec![
+                face_pick(inputs.body(*body)?, *face),
+                curve_pick(sketch(*k)?, *line),
+            ],
+            G::Unfold {
+                body,
+                stationary,
+                bends,
+                ..
+            } => {
+                let body = inputs.body(*body)?;
+                std::iter::once(stationary)
+                    .chain(bends)
+                    .map(|f| face_pick(body, *f))
+                    .collect()
+            }
+            G::SheetCorners {
+                body, edges: list, ..
+            } => edges(inputs, *body, list)?,
+            G::CornerClosure {
+                body, edges: list, ..
+            } => edges(inputs, *body, list)?,
+            G::LoftedFlange { sections, .. } => {
+                let mut picks = Vec::new();
+                for (k, section) in sections {
+                    let k = sketch(*k)?;
+                    match section {
+                        SheetSection::Profile(i) => picks.push(profile_pick(k, *i)),
+                        SheetSection::Chain(chain) => {
+                            picks.extend(chain.iter().map(|i| curve_pick(k, *i)));
+                        }
+                    }
+                }
+                picks
+            }
+            G::SheetRip { body, cut, .. } => {
+                let body = inputs.body(*body)?;
+                let end = |e: &RipEnd| match e {
+                    RipEnd::Vertex(v) => vertex_pick(body, *v),
+                    RipEnd::Edge(e) => edge_pick(body, *e),
+                };
+                match cut {
+                    RipKind::Face(f) => vec![face_pick(body, *f)],
+                    RipKind::Along(e) => vec![edge_pick(body, *e)],
+                    RipKind::Between(a, b) => vec![end(a), end(b)],
+                }
+            }
+            G::JoinBend {
+                body, mate, edges, ..
+            } => vec![
+                edge_pick(inputs.body(*body)?, edges[0]),
+                edge_pick(inputs.body(*mate)?, edges[1]),
+            ],
+            _ => return Ok(None),
+        };
+        self.run_sheet_command(command);
+        let fields = self
+            .sheet_dialog
+            .as_mut()
+            .ok_or("the sheet dialog cannot open here")?;
+        match geometry {
+            G::BaseFlange { side, .. } | G::ContourFlange { side, .. } => {
+                fields.side = *side;
+                fields.symmetric = matches!(
+                    geometry,
+                    G::ContourFlange {
+                        symmetric: true,
+                        ..
+                    }
+                );
+                inputs.fill(&mut fields.gauge, "Thickness");
+                inputs.fill(&mut fields.radius, "BendRadius");
+                inputs.fill(&mut fields.height, "Height");
+            }
+            G::EdgeFlange { flipped, .. } => {
+                fields.flip = *flipped;
+                inputs.fill(&mut fields.height, "Height");
+                inputs.fill(&mut fields.angle, "BendAngle");
+            }
+            G::DetailedFlange { placement, .. } => {
+                fields.flip = placement.flipped;
+                inputs.fill(&mut fields.height, "Height");
+                inputs.fill(&mut fields.angle, "BendAngle");
+            }
+            G::Hem {
+                style,
+                flipped,
+                tangent,
+                ..
+            } => {
+                fields.operation = Operation::Hem(*style);
+                fields.flip = *flipped;
+                fields.tangent = *tangent;
+                inputs.fill(&mut fields.height, "Height");
+                inputs.fill(&mut fields.gap, "Gap");
+                inputs.fill(&mut fields.radius, "BendRadius");
+                inputs.fill(&mut fields.angle, "BendAngle");
+                inputs.fill(&mut fields.setback, "Setback");
+            }
+            G::SheetBend { mode, .. } => {
+                fields.operation = Operation::Bend(*mode);
+                inputs.fill(&mut fields.angle, "BendAngle");
+                inputs.fill(&mut fields.height, "Offset");
+            }
+            G::Unfold { .. } => fields.operation = Operation::Unfold,
+            G::SheetCorners { .. } => {
+                inputs.fill(&mut fields.radius, "Radius");
+                inputs.fill(&mut fields.radius, "Distance");
+            }
+            G::CornerClosure { overlap, .. } => {
+                fields.operation = Operation::Closure {
+                    overlap: overlap.is_some(),
+                };
+                fields.flip = overlap.unwrap_or(false);
+                inputs.fill(&mut fields.gap, "Gap");
+                inputs.fill(&mut fields.fraction, "Overlap");
+            }
+            G::LoftedFlange { side, forming, .. } => {
+                fields.operation = Operation::Loft(*forming);
+                fields.side = *side;
+                inputs.fill(&mut fields.gauge, "Thickness");
+                inputs.fill(&mut fields.radius, "BendRadius");
+                for role in [
+                    "FacetCount",
+                    "ChordTolerance",
+                    "FacetAngle",
+                    "FacetDistance",
+                ] {
+                    inputs.fill(&mut fields.facet, role);
+                }
+            }
+            G::SheetRip { .. } => {
+                inputs.fill(&mut fields.gap, "Gap");
+                inputs.fill(&mut fields.height, "OffsetOne");
+                inputs.fill(&mut fields.setback, "OffsetTwo");
+            }
+            G::JoinBend { .. } => inputs.fill(&mut fields.radius, "BendRadius"),
+            _ => {}
+        }
+        Ok(Some(picks))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        app::Application,
-        selection::{EntityRef, Selection},
-    };
+    use crate::{app::Application, selection::EntityRef};
     use cw_design::geometry::SketchPlane;
     #[test]
     fn join_command_retains_the_first_of_two_selected_sheets() {
