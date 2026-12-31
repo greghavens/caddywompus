@@ -31,7 +31,7 @@ fn rectangle(length: f64, width: f64) -> Vec<Vec<ShapeSegment>> {
 fn quantity(stock: &SheetStock) -> i32 {
     stock
         .quantity
-        .map_or(PLENTY, |q| i32::try_from(q).unwrap_or(PLENTY).min(PLENTY))
+        .map_or(PLENTY, |q| i32::try_from(q).unwrap_or(i32::MAX))
 }
 
 /// Hands out the sheets of each stock in order: `next(stock)` is the number of the next one.
@@ -321,6 +321,20 @@ mod tests {
             let mut placed: Vec<_> = out.iter().map(|p| (p.part, p.sheet)).collect();
             placed.sort_unstable();
             assert_eq!(placed, [(1, 0), (1, 1)], "true shape: {true_shape}");
+        }
+    }
+
+    #[test]
+    fn a_long_stock_is_used_to_the_last_sheet() {
+        for true_shape in [false, true] {
+            let j = job(
+                true_shape,
+                vec![stock(10.0, 10.0, Some(1000))],
+                vec![part(6.0, 6.0, 1000)],
+            );
+            let out = NestingSheetPacker.pack(&j).expect("nests");
+            assert_eq!(out.len(), 1000, "true shape: {true_shape}");
+            assert_eq!(out.iter().map(|p| p.sheet).max(), Some(999));
         }
     }
 
