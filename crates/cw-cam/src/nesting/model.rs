@@ -593,11 +593,37 @@ impl NestingAsset {
     }
 
     /// The label of a new object of an engine class: its default label and the class's
-    /// next number.
+    /// next number. A class not yet counted in the asset (one saved before labels were
+    /// counted) starts after the largest number its objects' labels already carry.
     pub fn next_label(&mut self, class: &str, default_label: &str) -> String {
+        if !self.label_counters.contains_key(class) {
+            let prefix = format!("{default_label}.");
+            let used = self
+                .labels_of(class)
+                .filter_map(|l| l.strip_prefix(&prefix)?.parse::<u32>().ok())
+                .max()
+                .unwrap_or(0);
+            self.label_counters.insert(class.to_string(), used);
+        }
         let n = self.label_counters.entry(class.to_string()).or_insert(0);
         *n += 1;
         format!("{default_label}.{n}")
+    }
+
+    /// The labels of the asset's objects of an engine class.
+    fn labels_of(&self, class: &str) -> Box<dyn Iterator<Item = &str> + '_> {
+        match class {
+            "MAGNestStudy" => Box::new(self.studies.iter().map(|s| s.label.as_str())),
+            "MAGNestFeature" => Box::new(
+                self.studies
+                    .iter()
+                    .flat_map(|s| &s.nests)
+                    .map(|n| n.label.as_str()),
+            ),
+            "MAGNestSourceFile" => Box::new(self.sources.iter().map(|s| s.label.as_str())),
+            "MAGMatPackaging" => Box::new(self.packagings.iter().map(|p| p.name.as_str())),
+            _ => Box::new(std::iter::empty()),
+        }
     }
 
     /// Adds a material with a default packaging: a 1000 × 500 mm sheet costing 1, active,
@@ -1030,6 +1056,76 @@ mod tests {
         assert_eq!(a.studies.len(), 1);
         assert_eq!(a.create_study(), Some(1));
         assert_eq!(a.studies[1].label, "Nesting Study.3");
+    }
+
+    #[test]
+    fn an_asset_saved_without_counters_numbers_on_from_its_labels() {
+        let mut a = NestingAsset {
+            manufacture_ready: true,
+            ..Default::default()
+        };
+        for (url, material) in [("a", "m"), ("b", "n")] {
+            a.sources.push(NestSource {
+                label: if url == "a" {
+                    "Source File.4".into()
+                } else {
+                    String::new()
+                },
+                url: url.into(),
+                occurrence: None,
+                data_file: None,
+                material_id: material.into(),
+                kind: SourceKind::Body,
+                outline: vec![(0., 0.), (1., 0.), (1., 1.)],
+                segments: Vec::new(),
+                quantity: 1,
+            });
+        }
+        for (id, t) in [("m", 1.0), ("n", 2.0)] {
+            a.add_material(NestMaterial {
+                id: id.into(),
+                material_type: id.into(),
+                thickness: t,
+                nesting: None,
+            });
+        }
+        a.create_study().unwrap();
+        // as an earlier version saved it: labels, no counters
+        let mut text: serde_json::Value = serde_json::to_value(&a).unwrap();
+        text.as_object_mut().unwrap().remove("label_counters");
+        let study = &mut text["studies"][0];
+        study["label"] = "Nesting Study.3".into();
+        study["nests"][0]["label"] = "Nest.7".into();
+        study["nests"][1]["label"] = "Nest.x".into();
+        text["packagings"][1]["name"] = "Packaging.5".into();
+        let mut b: NestingAsset = serde_json::from_value(text).unwrap();
+        assert!(b.label_counters.is_empty());
+        let made = b.create_study().unwrap();
+        assert_eq!(b.studies[made].label, "Nesting Study.4");
+        let nests: Vec<&str> = b.studies[made]
+            .nests
+            .iter()
+            .map(|n| n.label.as_str())
+            .collect();
+        assert_eq!(nests, ["Nest.8", "Nest.9"]);
+        b.add_material(NestMaterial {
+            id: "p".into(),
+            material_type: "p".into(),
+            thickness: 3.,
+            nesting: None,
+        });
+        assert_eq!(b.packagings[2].name, "Packaging.6");
+        assert_eq!(
+            b.next_label("MAGNestSourceFile", "Source File"),
+            "Source File.5"
+        );
+        // an unknown class, and a counted class, are plain counters
+        assert_eq!(b.next_label("Other", "Nesting Study"), "Nesting Study.1");
+        b.label_counters.insert("MAGNestStudy".into(), 1);
+        assert_eq!(
+            b.next_label("MAGNestStudy", "Nesting Study"),
+            "Nesting Study.2"
+        );
     }
 
     #[test]
