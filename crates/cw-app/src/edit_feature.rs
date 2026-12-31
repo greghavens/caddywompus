@@ -361,7 +361,11 @@ impl Shell {
         };
         let text = |inputs: &mut Inputs, role: &'static str| inputs.text(role).unwrap_or_default();
         match geometry {
-            G::Hole { point, direction } => {
+            G::Hole {
+                point,
+                direction,
+                face,
+            } => {
                 self.feature_dialog = Some(FeatureDialog::Hole {
                     diameter: text(inputs, "HoleDiameter"),
                     depth: text(inputs, "HoleDepth"),
@@ -369,7 +373,11 @@ impl Shell {
                 let normal = direction.map(|c| -c);
                 // A hole starts on a face, also where a construction plane lies on it.
                 Ok(self
-                    .planar_face_pick(*point, normal)
+                    .planar_face_pick(
+                        face.and_then(|(slot, f)| Some((inputs.body(slot).ok()?, f))),
+                        *point,
+                        normal,
+                    )
                     .or_else(|| self.hold_plane(SketchPlane::from_normal(*point, normal)))
                     .into_iter()
                     .collect())
@@ -652,7 +660,7 @@ impl Shell {
                     factor: text(inputs, "ScaleFactor"),
                 });
                 let mut picks = bodies(inputs, scaled)?;
-                let meshes = self.body_meshes();
+                let meshes = self.selectable_meshes();
                 let vertex = (0..meshes.vertices.len()).find(|i| {
                     let p = meshes.vertices[*i];
                     close([p.x, p.y, p.z], *origin)
@@ -733,13 +741,23 @@ impl Shell {
         if !SketchPlane::from_normal(origin, normal).is_some_and(|p| same(&p)) {
             return None;
         }
-        self.planar_face_pick(origin, normal)
+        self.planar_face_pick(None, origin, normal)
     }
 
-    /// The planar face at a point with a normal.
-    fn planar_face_pick(&mut self, origin: [f64; 3], normal: [f64; 3]) -> Option<Selection> {
-        let meshes = self.body_meshes();
-        meshes.faces.iter().find_map(|f| {
+    /// The planar face at a point with a normal: the one `wanted` names (body and face), else
+    /// one of its body, else any.
+    fn planar_face_pick(
+        &mut self,
+        wanted: Option<(usize, usize)>,
+        origin: [f64; 3],
+        normal: [f64; 3],
+    ) -> Option<Selection> {
+        let meshes = self.selectable_meshes();
+        let mut faces: Vec<_> = meshes.faces.iter().collect();
+        if let Some((body, face)) = wanted {
+            faces.sort_by_key(|f| (f.body != body, f.face != face));
+        }
+        faces.into_iter().find_map(|f| {
             let (on, n) = f.plane?;
             let n = [n.x, n.y, n.z];
             let off = [origin[0] - on.x, origin[1] - on.y, origin[2] - on.z];
@@ -796,7 +814,7 @@ impl Shell {
                 lines.push((a.origin, a.direction, Selection::new(e, None)));
             }
         }
-        for sketch in crate::modeling::live_sketches(design) {
+        for sketch in crate::modeling::placed_sketches(design) {
             for (_, i, _, _) in design.sketch_curves(sketch).unwrap_or_default() {
                 if let Ok((o, d)) = design.sketch_line_axis(sketch, i) {
                     lines.push((o, d, curve_pick(sketch, i)));
@@ -1449,6 +1467,126 @@ mod tests {
     }
 
     #[test]
+    fn a_pattern_keeps_its_hidden_directions() {
+        use cw_design::construction::OriginItem;
+        let mut ui = shell();
+        block(&mut ui);
+        let d = design(&mut ui);
+        let root = d.root_component_key();
+        let axes =
+            [OriginItem::XAxis, OriginItem::YAxis].map(|a| d.origin_construction(root, a).unwrap());
+        for a in &axes {
+            d.set_construction_light_bulb(a, true).unwrap();
+        }
+        let mut picks = vec![body_pick(0)];
+        picks.extend(
+            axes.iter()
+                .map(|a| Selection::new(viewport::construction_entity(a), None)),
+        );
+        select(&mut ui, picks);
+        run(&mut ui, "PatternRectangular", "");
+        let set = |ui: &mut Shell, by: &str| {
+            let Some(FeatureDialog::RectangularPattern {
+                quantity, distance, ..
+            }) = ui.feature_dialog.as_mut()
+            else {
+                panic!("{}", ui.status)
+            };
+            *quantity = ["2".to_owned(), "2".to_owned()];
+            *distance = [by.to_owned(), by.to_owned()];
+        };
+        set(&mut ui, "30");
+        ok(&mut ui).unwrap();
+        assert_eq!(volumes(&mut ui).len(), 4);
+        let pattern = *design(&mut ui).entries().last().unwrap();
+        design(&mut ui)
+            .set_construction_light_bulb(&axes[1], false)
+            .unwrap();
+        run(&mut ui, "EditFeatureCommand", &timeline_entity_id(pattern));
+        set(&mut ui, "50");
+        ok(&mut ui).unwrap();
+        assert_eq!(volumes(&mut ui).len(), 4);
+        let far = design(&mut ui)
+            .solid_bodies()
+            .iter()
+            .map(|b| b.bounding_box())
+            .fold(0., |m: f64, b| m.max(b.max.y));
+        assert!((far - 7.).abs() < 1e-6, "{far}");
+    }
+
+    #[test]
+    fn features_keep_inputs_of_hidden_bodies_and_sketches() {
+        let mut ui = shell();
+        let (sketch, extrude) = block(&mut ui);
+        let hide = |ui: &mut Shell, e: cw_design::Entity| {
+            design(ui).set_light_bulb_on(&[e], false).unwrap();
+        };
+        hide(&mut ui, cw_design::Entity::Feature(sketch));
+        run(&mut ui, "EditFeatureCommand", &timeline_entity_id(extrude));
+        if let Some(FeatureDialog::Extrude { distance, .. }) = ui.feature_dialog.as_mut() {
+            *distance = "20".to_owned();
+        }
+        ok(&mut ui).unwrap();
+        assert!(near(&volumes(&mut ui), &[8.0]));
+        // A hole in the top, by the face, while its body is hidden.
+        let hole = design(&mut ui)
+            .add_hole_on(Some((0, 1)), [0.5, 0.5, 2.], [0., 0., -1.], "3 mm", "5 mm")
+            .unwrap();
+        let before = design(&mut ui).feature_geometry(hole).unwrap();
+        let key = design(&mut ui).solid_body_keys()[&0];
+        hide(&mut ui, cw_design::Entity::Body(key));
+        run(&mut ui, "EditFeatureCommand", &timeline_entity_id(hole));
+        ok(&mut ui).unwrap();
+        assert_eq!(design(&mut ui).feature_geometry(hole).unwrap(), before);
+    }
+
+    #[test]
+    fn a_hole_reopens_on_the_body_it_was_placed_on() {
+        let mut ui = shell();
+        block(&mut ui);
+        let d = design(&mut ui);
+        d.add_primitive(
+            PrimitiveShape::Box,
+            SketchPlane {
+                origin: [1., 1., 0.],
+                ..SketchPlane::XY
+            },
+            &["2 cm", "2 cm", "1 cm"],
+            3,
+        )
+        .unwrap();
+        let meshes = ui.body_meshes();
+        let tops: Vec<_> = meshes
+            .faces
+            .iter()
+            .filter(|f| {
+                f.plane
+                    .is_some_and(|(p, n)| n.z > 0.9 && (p.z - 1.).abs() < 1e-9)
+            })
+            .map(|f| (f.body, f.face))
+            .collect();
+        assert_eq!(tops.len(), 2);
+        for (body, face) in tops {
+            let mut pick = face_pick(body, face);
+            pick.point = Some([0.9, 0.9, 1.]);
+            select(&mut ui, [pick]);
+            run(&mut ui, "FusionHoleCommand", "");
+            let Some(FeatureDialog::Hole { diameter, depth }) = ui.feature_dialog.as_mut() else {
+                panic!("{}", ui.status)
+            };
+            (*diameter, *depth) = ("2 mm".to_owned(), "3 mm".to_owned());
+            ok(&mut ui).unwrap();
+            let hole = *design(&mut ui).entries().last().unwrap();
+            run(&mut ui, "EditFeatureCommand", &timeline_entity_id(hole));
+            let doc = ui.app.documents.active().unwrap();
+            let picks: Vec<_> = doc.selection.iter().map(|s| s.entity.id()).collect();
+            assert_eq!(picks, [face_id(body, face)]);
+            run(&mut ui, "CancelCommand", "");
+            design(&mut ui).undo().unwrap();
+        }
+    }
+
+    #[test]
     fn a_plane_reopens_with_the_hidden_plane_it_comes_from() {
         let mut ui = shell();
         let d = design(&mut ui);
@@ -1492,7 +1630,7 @@ mod tests {
         block(&mut ui);
         let d = design(&mut ui);
         let hole = d
-            .add_hole([0.5, 0.5, 1.], [0., 0., -1.], "3 mm", "5 mm")
+            .add_hole_on(Some((0, 1)), [0.5, 0.5, 1.], [0., 0., -1.], "3 mm", "5 mm")
             .unwrap();
         let fillet = d
             .blend_solid_edges(
