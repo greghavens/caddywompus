@@ -14,4 +14,5 @@ pub mod nesting_face;
 pub mod post;
 pub mod settings;
 mod shape;
+pub mod sheet_model;
 pub mod sketch_shape;
