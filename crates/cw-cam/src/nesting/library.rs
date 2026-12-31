@@ -91,7 +91,7 @@ impl MaterialLibrary {
     /// default packaging; returns its place.
     pub fn add_material(&mut self) -> usize {
         let mut material = NestMaterial::new_default();
-        material.details.label = self.asset.next_label("MAGMatMaterial", "Material");
+        material.details.label = self.asset.next_label("Material", "Material");
         material.details.color = Some(random_color());
         material.update_id();
         self.materials.push(LibraryMaterial {
@@ -108,7 +108,7 @@ impl MaterialLibrary {
     /// Adds a packaging of the default size, not active, to a material; returns its place.
     pub fn add_packaging(&mut self, material: usize) -> usize {
         let packaging = DocumentPackaging {
-            name: self.asset.next_label("MAGMatPackaging", "Packaging"),
+            name: self.asset.next_label("Packaging", "Packaging"),
             material_id: String::new(),
             length: super::model::DEFAULT_PACKAGING.0,
             width: super::model::DEFAULT_PACKAGING.1,
@@ -143,7 +143,7 @@ impl MaterialLibrary {
         copy.material.details.color = Some(random_color());
         for p in &mut copy.packagings {
             p.original = None;
-            p.packaging.name = self.asset.next_label("MAGMatPackaging", "Packaging");
+            p.packaging.name = self.asset.next_label("Packaging", "Packaging");
         }
         self.materials.push(copy);
         self.materials.len() - 1
@@ -152,7 +152,7 @@ impl MaterialLibrary {
     /// Copies a packaging to the end of a material's packagings; returns its place.
     pub fn copy_packaging(&mut self, packaging: &DocumentPackaging, material: usize) -> usize {
         let mut copy = packaging.clone();
-        copy.name = self.asset.next_label("MAGMatPackaging", "Packaging");
+        copy.name = self.asset.next_label("Packaging", "Packaging");
         let list = &mut self.materials[material].packagings;
         list.push(LibraryPackaging {
             original: None,
@@ -607,7 +607,7 @@ mod tests {
         );
         // the numbers given in the library are spent
         assert_eq!(MaterialLibrary::new(&a).add_material(), 3);
-        assert_eq!(a.next_label("MAGMatPackaging", "Packaging"), "Packaging.10");
+        assert_eq!(a.next_label("Packaging", "Packaging"), "Packaging.10");
     }
 
     #[test]
