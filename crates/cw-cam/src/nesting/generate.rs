@@ -131,6 +131,47 @@ fn new_nest(material_id: &str, s: &StudyRecord) -> NestRecord {
 }
 
 impl NestingAsset {
+    /// Adds a nest for each material of the study's nested components that has none, in
+    /// component order; returns how many were added.
+    fn add_missing_nests(&self, study: &mut StudyRecord) -> Result<usize, String> {
+        let mut added = 0;
+        for i in 0..study.components.len() {
+            let url = &study.components[i].url;
+            if study.ignored_shapes.contains(url) {
+                continue;
+            }
+            let m = &self.source(url).ok_or("missing source")?.material_id;
+            if !study.nests.iter().any(|n| n.material_id == *m) {
+                let nest = new_nest(m, study);
+                study.nests.push(nest);
+                added += 1;
+            }
+        }
+        Ok(added)
+    }
+
+    /// Adds the study's nests without calculating them, one per material of its nested
+    /// components that has none; returns how many were added.
+    ///
+    /// # Errors
+    /// A reason when the study or a component's source is missing.
+    pub fn create_study_nests(&mut self, study: usize) -> Result<usize, String> {
+        let mut snapshot = self
+            .studies
+            .get(study)
+            .ok_or("missing nesting study")?
+            .clone();
+        let added = self.add_missing_nests(&mut snapshot)?;
+        if added > 0 {
+            self.transact("Create Nests", |asset| {
+                asset.studies[study] = snapshot;
+                Some(())
+            })
+            .ok_or("could not create the nests")?;
+        }
+        Ok(added)
+    }
+
     /// Generate all materials of a study.
     pub fn generate_study(&mut self, study: usize) -> NestGenerateFuture {
         self.generate_request(study, None)
@@ -155,15 +196,7 @@ impl NestingAsset {
             .ok_or("missing nesting study")?
             .clone();
         if target.is_none() {
-            for component in &snapshot.components {
-                let m = &self
-                    .source(&component.url)
-                    .ok_or("missing source")?
-                    .material_id;
-                if !snapshot.nests.iter().any(|n| n.material_id == *m) {
-                    snapshot.nests.push(new_nest(m, &snapshot));
-                }
-            }
+            self.add_missing_nests(&mut snapshot)?;
         }
         let targets = target.map_or_else(
             || (0..snapshot.nests.len()).collect::<Vec<_>>(),
@@ -199,6 +232,9 @@ impl NestingAsset {
         let mut parts = Vec::new();
         let mut sources = Vec::new();
         for c in &study.components {
+            if study.ignored_shapes.contains(&c.url) {
+                continue;
+            }
             let src = self.source(&c.url).ok_or("missing nest source")?;
             if src.material_id != nest.material_id {
                 continue;
@@ -223,7 +259,13 @@ impl NestingAsset {
             packages.extend(
                 self.packagings
                     .iter()
-                    .filter(|p| p.material_id == nest.material_id && p.is_active)
+                    .filter(|p| {
+                        p.material_id == nest.material_id
+                            && p.is_active
+                            && !study.ignored_packagings.iter().any(|(name, material)| {
+                                *name == p.name && *material == p.material_id
+                            })
+                    })
                     .map(|p| PackagingEntry {
                         name: p.name.clone(),
                         material_id: p.material_id.clone(),
@@ -580,6 +622,8 @@ mod tests {
             packagings: vec![],
             nests: vec![],
             compute_status: 3,
+            ignored_shapes: vec![],
+            ignored_packagings: vec![],
         });
         a
     }
@@ -620,6 +664,58 @@ mod tests {
         let before = a.studies.clone();
         assert!(a.generate_nest(0, 0).result(&a).is_none());
         assert_eq!(a.studies, before);
+    }
+    #[test]
+    fn nests_are_added_uncalculated_and_ignored_inputs_are_left_out() {
+        let mut a = asset();
+        a.manufacture_ready = true;
+        let mut q = a.sources[0].clone();
+        q.url = "q".into();
+        q.material_id = "n".into();
+        a.sources.push(q);
+        a.materials.push(NestMaterial {
+            id: "n".into(),
+            material_type: "n".into(),
+            thickness: 1.,
+            nesting: None,
+        });
+        let mut c = a.studies[0].components[0].clone();
+        c.url = "q".into();
+        a.studies[0].components.push(c);
+        // an ignored shape gets no nest
+        a.studies[0].ignored_shapes.push("q".into());
+        assert_eq!(a.create_study_nests(0), Ok(1));
+        let nest = &a.studies[0].nests[0];
+        assert_eq!(nest.material_id, "m");
+        assert!(nest.sheets.is_empty() && nest.report.is_none() && nest.out_of_date);
+        assert_eq!(nest.compute_status, 3);
+        assert_eq!(
+            a.transactions.last().map(String::as_str),
+            Some("Create Nests")
+        );
+        // nothing more to add: no change is made
+        let depth = a.undo_depth();
+        assert_eq!(a.create_study_nests(0), Ok(0));
+        assert_eq!(a.undo_depth(), depth);
+        assert!(a.create_study_nests(1).is_err());
+        // the shape back in, its material gets a nest too
+        a.studies[0].ignored_shapes.clear();
+        assert_eq!(a.create_study_nests(0), Ok(1));
+        assert_eq!(a.studies[0].nests[1].material_id, "n");
+        // an ignored shape is not nested, even in a nested material
+        a.studies[0].nests.truncate(1);
+        a.sources[1].material_id = "m".into();
+        a.studies[0].ignored_shapes.push("q".into());
+        a.studies[0].props.insert("jobQuantity".into(), 1.);
+        let result = a.generate_study(0).result(&a).unwrap();
+        assert_eq!(result.nests.len(), 1);
+        assert_eq!(result.nests[0].report.as_ref().unwrap().number_of_parts, 2);
+        // a packaging taken out of the study is not used
+        a.studies[0]
+            .ignored_packagings
+            .push(("stock".into(), "m".into()));
+        a.studies[0].nests.clear();
+        assert!(a.generate_study(0).result(&a).is_none());
     }
     #[test]
     fn two_triangles_share_an_envelope() {
