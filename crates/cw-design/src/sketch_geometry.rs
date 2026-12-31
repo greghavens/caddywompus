@@ -261,6 +261,13 @@ pub enum SketchOp {
     },
     /// Close the open sketch: the timeline rolls to where it was.
     Close,
+    /// A closed chain of lines that share their corner points.
+    ClosedLines {
+        /// The sketch entry index.
+        sketch: u64,
+        /// The corners, in order.
+        corners: Vec<[f64; 2]>,
+    },
 }
 
 /// The geometry of one sketch entry.
@@ -644,6 +651,42 @@ impl State {
             }
             SketchOp::Open { sketch } => self.open_sketch(*sketch)?,
             SketchOp::Close => self.close_sketch()?,
+            SketchOp::ClosedLines { sketch, corners } => {
+                let g = self.sketch_geometry_mut(*sketch)?;
+                let n = corners.len();
+                let mut ends: Vec<EntityId> = Vec::with_capacity(n);
+                for k in 0..n {
+                    let at = |i: usize| p3([corners[i][0], corners[i][1], 0.0]);
+                    let arg = |s: &Sketch, point: Option<&EntityId>, i: usize| match point {
+                        Some(id) => {
+                            PointArg::Handle(cw_sketch::SketchPointHandle::new(s.id(), *id, at(i)))
+                        }
+                        None => PointArg::Raw(at(i)),
+                    };
+                    // Each line starts at the end point of the one before it, and the last
+                    // ends at the first one's start.
+                    let last = k + 1 == n;
+                    let start = arg(&g.sketch, if k == 0 { None } else { ends.last() }, k);
+                    let end = arg(
+                        &g.sketch,
+                        if last { ends.first() } else { None },
+                        (k + 1) % n,
+                    );
+                    let id = g
+                        .sketch
+                        .add_line_by_two_points(Some(start), Some(end))
+                        .map_err(|e| sketch_failure(&e))?;
+                    g.curves.push(id);
+                    let refs = match g.sketch.entity_by_id(id) {
+                        Some(SketchEntity::Curve(c)) => c.point_refs().to_vec(),
+                        _ => Vec::new(),
+                    };
+                    if k == 0 {
+                        ends.extend(refs.first());
+                    }
+                    ends.extend(refs.get(1));
+                }
+            }
             SketchOp::Curve { sketch, curve } => {
                 self.sketch_geometry_mut(*sketch)?
                     .apply_curve_input(curve)?;
