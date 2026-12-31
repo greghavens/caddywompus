@@ -113,6 +113,7 @@ fn rectangle(source: &NestSource, quantity: i32) -> Result<RectPart, String> {
 }
 fn new_nest(material_id: &str, s: &StudyRecord) -> NestRecord {
     NestRecord {
+        label: String::new(),
         material_id: material_id.into(),
         props: s.props.clone(),
         comment: String::new(),
@@ -133,7 +134,7 @@ fn new_nest(material_id: &str, s: &StudyRecord) -> NestRecord {
 impl NestingAsset {
     /// Adds a nest for each material of the study's nested components that has none, in
     /// component order; returns how many were added.
-    fn add_missing_nests(&self, study: &mut StudyRecord) -> Result<usize, String> {
+    pub(super) fn add_missing_nests(&self, study: &mut StudyRecord) -> Result<usize, String> {
         let mut added = 0;
         for i in 0..study.components.len() {
             let url = &study.components[i].url;
@@ -165,6 +166,7 @@ impl NestingAsset {
         if added > 0 {
             self.transact("Create Nests", |asset| {
                 asset.studies[study] = snapshot;
+                asset.label_new_nests(study);
                 Some(())
             })
             .ok_or("could not create the nests")?;
@@ -219,6 +221,7 @@ impl NestingAsset {
         };
         self.transact("SaveNestFeatureProcessorResults", |asset| {
             asset.studies[study] = snapshot;
+            asset.label_new_nests(study);
             Some(())
         })
         .ok_or_else(|| "could not save nesting results".into())
@@ -686,7 +689,10 @@ mod tests {
         a.studies[0].ignored_shapes.push("q".into());
         assert_eq!(a.create_study_nests(0), Ok(1));
         let nest = &a.studies[0].nests[0];
-        assert_eq!(nest.material_id, "m");
+        assert_eq!(
+            (nest.label.as_str(), nest.material_id.as_str()),
+            ("Nest.1", "m")
+        );
         assert!(nest.sheets.is_empty() && nest.report.is_none() && nest.out_of_date);
         assert_eq!(nest.compute_status, 3);
         assert_eq!(
@@ -701,7 +707,25 @@ mod tests {
         // the shape back in, its material gets a nest too
         a.studies[0].ignored_shapes.clear();
         assert_eq!(a.create_study_nests(0), Ok(1));
-        assert_eq!(a.studies[0].nests[1].material_id, "n");
+        let nest = &a.studies[0].nests[1];
+        assert_eq!(
+            (nest.label.as_str(), nest.material_id.as_str()),
+            ("Nest.2", "n")
+        );
+        // a generation labels the nests it adds
+        a.studies[0].nests.truncate(1);
+        a.studies[0].props.insert("jobQuantity".into(), 1.);
+        a.packagings.push(DocumentPackaging {
+            name: "n stock".into(),
+            material_id: "n".into(),
+            length: 24.,
+            width: 14.,
+            is_active: true,
+            cost: 1.,
+            remnant_value: 0.,
+        });
+        let result = a.generate_study(0).result(&a).unwrap();
+        assert_eq!(result.nests[1].label, "Nest.3");
         // an ignored shape is not nested, even in a nested material
         a.studies[0].nests.truncate(1);
         a.sources[1].material_id = "m".into();
