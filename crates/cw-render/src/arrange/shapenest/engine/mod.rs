@@ -28,6 +28,7 @@ mod depth;
 mod fit;
 mod inter;
 mod io;
+pub(crate) mod job;
 mod lanes;
 pub(crate) mod layout;
 mod merge;
@@ -1319,3 +1320,52 @@ pub const DEV_MEM_LEN: usize = MEM_LEN;
 /// Bytes of storage before the stack, for the comparison tooling.
 #[doc(hidden)]
 pub const DEV_STORAGE_LEN: usize = STORAGE_LEN;
+
+/// A job as the comparison tooling gives it: the parts (contours, quantity, start turn,
+/// quarter turns, priority), the sheets (length, width, quantity) and the gap, margin,
+/// material quarter turns and corner.
+#[doc(hidden)]
+#[allow(clippy::type_complexity)]
+pub fn dev_job(
+    parts: &[(Vec<Vec<super::shape::ShapeSegment>>, i32, f32, i32, i32)],
+    sheets: &[(f32, f32, i32)],
+    settings: (f32, f32, i32, i32),
+) -> (Vec<u8>, HashMap<i32, Vec<u8>>, Option<String>) {
+    let kits: Vec<job::Kit> = parts
+        .iter()
+        .enumerate()
+        .map(|(k, p)| job::Kit {
+            pieces: super::shape::arranged(&p.0),
+            name: format!("shape {}", k + 1),
+            quantity: p.1,
+            turn: p.2,
+            deviation: 0.0,
+            increment: 0.0,
+            turns: p.3,
+            priority: p.4,
+        })
+        .collect();
+    let sheets: Vec<job::Sheet> = sheets
+        .iter()
+        .map(|s| job::Sheet {
+            length: s.0,
+            width: s.1,
+            quantity: s.2,
+            cost: 0.0,
+            trims: [0.0; 4],
+        })
+        .collect();
+    let mut e = Engine::new();
+    e.set_up(
+        &kits,
+        &sheets,
+        &job::Options {
+            separation: settings.0,
+            frame: settings.1,
+            turns: settings.2,
+            corner: settings.3,
+            ..job::Options::default()
+        },
+    );
+    (e.m.raw().to_vec(), e.files, e.fault)
+}
