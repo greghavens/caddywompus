@@ -760,12 +760,9 @@ impl Shell {
                 .iter()
                 .find(|f| f.body == body && f.face == face)
             && let Some((on, n)) = f.plane
-            && let Some((point, _)) = cw_design::geometry::drill_on(
-                &([on.x, on.y, on.z], [n.x, n.y, n.z]),
-                origin,
-                normal.map(|c| -c),
-            )
         {
+            let plane = ([on.x, on.y, on.z], [n.x, n.y, n.z]);
+            let (point, _) = cw_design::geometry::drill_on(&plane, origin);
             let mut pick = face_pick(body, face);
             pick.point = Some(point);
             return Some(pick);
@@ -1607,6 +1604,58 @@ mod tests {
         ok(&mut ui).unwrap();
         assert!((8. - volumes(&mut ui)[0] - taken).abs() < 1e-9);
         assert!(deepest(&mut ui) > 1.5);
+    }
+
+    #[test]
+    fn a_hole_goes_with_its_face_when_that_turns() {
+        use cw_design::sketch_geometry::SketchItem;
+        let mut ui = shell();
+        let d = design(&mut ui);
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        let corners = [[0., 0.], [5., 0.], [-1., 5.]];
+        d.add_sketch_closed_polyline(k, &corners).unwrap();
+        d.add_extrude_simple(k, 0, "10 mm", 3).unwrap();
+        let meshes = ui.body_meshes();
+        let side = meshes
+            .faces
+            .iter()
+            .find(|f| f.plane.is_some_and(|(_, n)| n.y < -0.9))
+            .unwrap();
+        let mut pick = face_pick(side.body, side.face);
+        pick.point = Some([1.5, 0., 0.5]);
+        select(&mut ui, [pick]);
+        run(&mut ui, "FusionHoleCommand", "");
+        let Some(FeatureDialog::Hole { diameter, depth }) = ui.feature_dialog.as_mut() else {
+            panic!("{}", ui.status)
+        };
+        (*diameter, *depth) = ("1 mm".to_owned(), "1 mm".to_owned());
+        let whole = volumes(&mut ui)[0];
+        ok(&mut ui).unwrap();
+        let taken = whole - volumes(&mut ui)[0];
+        assert!(taken > 7e-4, "{taken}");
+        let hole = *design(&mut ui).entries().last().unwrap();
+        // The far end of the line along X turns it by 70 degrees.
+        let d = design(&mut ui);
+        d.edit_sketch_entry(k).unwrap();
+        let corner = SketchItem::Point(SketchPointRef::End(0));
+        assert!(
+            d.drag_sketch_item(k, corner, [5., 0.], [1.71, 4.7])
+                .unwrap()
+        );
+        d.finish_sketch().unwrap();
+        let now = |ui: &mut Shell| design(ui).sketch_profile_area(k, 0).unwrap() - volumes(ui)[0];
+        assert!((now(&mut ui) - taken).abs() < 1e-6, "{}", now(&mut ui));
+        run(&mut ui, "EditFeatureCommand", &timeline_entity_id(hole));
+        let doc = ui.app.documents.active().unwrap();
+        let picks: Vec<_> = doc.selection.iter().cloned().collect();
+        assert_eq!(picks.len(), 1);
+        // On the turned line: 1.5 along X from its start, projected.
+        let length = 1.71_f64.hypot(4.7);
+        let (x, y) = (1.71 / length, 4.7 / length);
+        let along = 1.5 * x;
+        assert!(close(picks[0].point.unwrap(), [along * x, along * y, 0.5]));
+        ok(&mut ui).unwrap();
+        assert!((now(&mut ui) - taken).abs() < 1e-6);
     }
 
     #[test]
