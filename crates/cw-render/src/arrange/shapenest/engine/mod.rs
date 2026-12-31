@@ -572,6 +572,7 @@ pub fn dev_call(
             a(12),
             a(13),
         ),
+        "clip_turns" => e.clip_turns(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7)),
         "chop_segment" => e.chop_segment(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7)),
         _ => panic!("unknown routine {name}"),
     }
