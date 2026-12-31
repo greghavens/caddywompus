@@ -2,8 +2,8 @@
 
 use super::layout::{
     CONSTS, KIT_PART_CURSOR, KITS, NEST_OPTIONS, PAIR_TOGGLE, PAIR_TOGGLE_PLATE, PICK, PICKS,
-    PLATE_PAGE, PLATE_USE, PLATES, QTY_PAGE, QTY_PAGE_BASE, SHEET, STRING_ENDS, STRING_POOL,
-    UNIT_COUNTS, UNIT_ITEMS,
+    PLATE_PAGE, PLATE_USE, PLATES, QTY_PAGE, QTY_PAGE_BASE, SAVE_NEXT, SHEET, STRING_ENDS,
+    STRING_POOL, UNIT_COUNTS, UNIT_ITEMS,
 };
 use super::{Engine, Ptr};
 
@@ -622,6 +622,84 @@ impl Engine {
                 while j <= end {
                     let v = self.m.b(buf + j as Ptr - 1);
                     self.m.set_b(dst + (at - p) as Ptr + j as Ptr - 2, v);
+                    j += 1;
+                }
+                if p < end {
+                    at = at - p + end;
+                }
+                self.set_i(pos, end);
+            }
+            if q < c {
+                break;
+            }
+            c += 1;
+        }
+        self.release(mark);
+    }
+
+    /// Appends `*n` bytes from `src` to a record stream: they go into `buf`, `*len` bytes a
+    /// record, from byte `*pos`; when a record is full it is written as record `*rec`, then
+    /// with `*mode` 1 the record number steps by `*step`, otherwise its last four bytes
+    /// first take the next free record of the saved-stream file, which becomes `*rec`
+    /// while the free record moves `*step` on.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn pack(
+        &mut self,
+        buf: Ptr,
+        len: Ptr,
+        pos: Ptr,
+        rec: Ptr,
+        unit: Ptr,
+        src: Ptr,
+        n: Ptr,
+        step: Ptr,
+        mode: Ptr,
+    ) {
+        let total = self.i(n);
+        if total <= 0 {
+            return;
+        }
+        let mut l = self.i(len);
+        if self.i(mode) != 1 {
+            l -= 4;
+        }
+        let q = (total + self.i(pos) - 1) / l;
+        let chunks = q + 1;
+        if chunks <= 0 {
+            return;
+        }
+        let mark = self.mark();
+        let zero = self.int(0);
+        let mut at = 1;
+        let mut c = 1;
+        loop {
+            let mut copy = true;
+            if self.i(pos) == l {
+                self.set_i(pos, 0);
+                if self.i(mode) == 1 {
+                    self.write_record(unit, rec, buf, len, step);
+                } else {
+                    let next = self.i(SAVE_NEXT);
+                    self.set_i(buf + l as Ptr, next);
+                    self.write_record(unit, rec, buf, len, zero);
+                    let next = self.i(SAVE_NEXT);
+                    self.set_i(rec, next);
+                    let s = self.i(step);
+                    self.set_i(SAVE_NEXT, next.wrapping_add(s));
+                }
+                copy = c != 1;
+            }
+            if copy {
+                let end = if c == chunks {
+                    self.i(n) + self.i(pos) - at + 1
+                } else {
+                    l
+                };
+                let p = self.i(pos);
+                let mut j = p + 1;
+                while j <= end {
+                    let v = self.m.b(src + (at - p) as Ptr + j as Ptr - 2);
+                    self.m.set_b(buf + j as Ptr - 1, v);
                     j += 1;
                 }
                 if p < end {
