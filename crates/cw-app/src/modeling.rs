@@ -624,6 +624,15 @@ impl Shell {
             return flat;
         }
 
+        if let Some(meshes) = self
+            .app
+            .documents
+            .active_mut()
+            .and_then(crate::manufacturing::sheet_models::meshes)
+        {
+            return meshes;
+        }
+
         let raw = self.raw_body_meshes();
         let placements = self.body_placements(&raw);
         if let Some((cached, key, meshes)) = &self.placed_meshes
