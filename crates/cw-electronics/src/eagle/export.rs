@@ -617,7 +617,12 @@ fn drill_table(board: &Element) -> Element {
         .with_attr("symbolwidth", "8128");
     let defaults: Vec<_> = (4..=21).filter(|v| *v != 19).map(|v| v * 16000).collect();
     let mut extra = BTreeSet::new();
-    for e in board.descendants() {
+    // Drills of the objects that are drilled; a net class's drill is a rule, not a hole.
+    for e in board
+        .descendants()
+        .into_iter()
+        .filter(|e| matches!(e.name.as_str(), "via" | "pad" | "hole"))
+    {
         if let Some(d) = e.attr("drill").and_then(mm_text_to_units)
             && !defaults.contains(&d)
         {
@@ -1025,7 +1030,7 @@ mod tests {
     #[test]
     fn board_manager_defers_validation_and_exports_a_copy() {
         let file = drawing(
-            r#"<board><designrules><param name="mlViaStopLimit" value="5mil"/><param name="maxErrors" value="30"/></designrules><signals><signal name="X"><via drill="0.81"/><via drill="0.127"/><via drill="-1"/></signal></signals></board>"#,
+            r#"<board><designrules><param name="mlViaStopLimit" value="5mil"/><param name="maxErrors" value="30"/></designrules><classes><class number="0" name="default" width="0" drill="0.5"/></classes><signals><signal name="X"><via drill="0.81"/><via drill="0.127"/><via drill="-1"/></signal></signals></board>"#,
         );
         let manager = file.export_manager();
         assert!(manager.create_eagle_sch_export_options("x").is_none());
@@ -1055,7 +1060,7 @@ mod tests {
                 .any(|n| n.attr("diameter") == Some("259200"))
         );
         // A via whose drill the reader did not take has drill 0, which is listed too,
-        // before the larger drills.
+        // before the larger drills. A net class's drill is not listed.
         let extra: Vec<_> = settings
             .children_named("drill")
             .skip(17)
