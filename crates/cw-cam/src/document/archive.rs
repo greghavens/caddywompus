@@ -177,4 +177,44 @@ mod tests {
         assert!(CamDocument::from_native(&doc.to_native()?).is_err());
         Ok(())
     }
+    #[test]
+    fn nest_studies_are_kept_and_older_data_opens_without_them() -> CamResult<()> {
+        use crate::nesting::model::{NestSource, SourceKind};
+        let mut doc = CamDocument::new();
+        doc.nesting.manufacture_ready = true;
+        doc.nesting.sources.push(NestSource {
+            url: "D:1+P:1".into(),
+            occurrence: Some("P:1".into()),
+            data_file: None,
+            material_id: "Steel".into(),
+            kind: SourceKind::Body,
+            outline: vec![(0., 0.), (4., 0.), (4., 3.)],
+            segments: Vec::new(),
+            quantity: 2,
+        });
+        doc.nesting
+            .settings
+            .insert("MAGNestStudy.minRunTime".into(), 90.);
+        doc.nesting.create_study().unwrap();
+        let bytes = doc.to_native()?;
+        let reopened = CamDocument::from_native(&bytes)?;
+        assert_eq!(reopened.nesting.studies, doc.nesting.studies);
+        assert_eq!(reopened.nesting.sources, doc.nesting.sources);
+        // user settings and the undo history are not part of the document
+        assert!(reopened.nesting.settings.is_empty());
+        assert!(reopened.nesting.transactions.is_empty());
+        assert_eq!(reopened.nesting.undo_depth(), 0);
+        // data written before nesting was stored
+        let mut value: ciborium::Value =
+            ciborium::from_reader(bytes.strip_prefix(FORMAT).unwrap()).unwrap();
+        let ciborium::Value::Map(fields) = &mut value else {
+            panic!()
+        };
+        fields.retain(|(k, _)| k.as_text() != Some("nesting"));
+        let mut older = FORMAT.to_vec();
+        ciborium::into_writer(&value, &mut older).unwrap();
+        let opened = CamDocument::from_native(&older)?;
+        assert!(opened.nesting.studies.is_empty() && !opened.nesting.prepared);
+        Ok(())
+    }
 }
