@@ -669,7 +669,7 @@ impl Action {
     /// Runs the action on the document; the status line it reports.
     pub fn run(&self, doc: &mut OpenDocument) -> Result<String, String> {
         match self {
-            Self::Create(dialog) => dialog.run(doc),
+            Self::Create(dialog) => super::sheet_models::synchronized(doc, |doc| dialog.run(doc)),
             Self::Library(dialog) => {
                 let (cam, _) = doc.manufacturing().map_err(|e| e.message().to_owned())?;
                 dialog.run(&mut cam.nesting)
@@ -741,8 +741,13 @@ pub(super) fn export_selected(
         .join(" · "))
 }
 
-/// Generates studies and nests of the document; the status line it reports.
+/// Generates studies and nests of the document, and brings the manufacturing models in line
+/// with the new sheets; the status line it reports.
 pub(super) fn generate(doc: &mut OpenDocument, targets: &[Target]) -> Result<String, String> {
+    super::sheet_models::synchronized(doc, |doc| calculate(doc, targets))
+}
+
+fn calculate(doc: &mut OpenDocument, targets: &[Target]) -> Result<String, String> {
     let z_up = doc.scene.up == cw_math::Vector3::Z;
     let (sources, materials) = design_source::nest_sources(doc.design(), z_up);
     let (cam, _) = doc.manufacturing().map_err(|e| e.message().to_owned())?;
