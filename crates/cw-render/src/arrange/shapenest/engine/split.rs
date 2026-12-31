@@ -1,6 +1,6 @@
 //! Splitting outline steps where other steps cross them.
 
-use super::inter::equal_within;
+use super::inter::{equal_within, seg_box};
 use super::layout::CONSTS;
 use super::{Engine, Ptr};
 
@@ -249,6 +249,143 @@ impl Engine {
         }
         if arc {
             swap(self);
+        }
+        self.release(mark);
+    }
+
+    /// Whether box `a` (x high, y high, x low, y low at `a`) touches box `b` widened by
+    /// `w` on every side.
+    fn box_touches(&self, a: [f32; 4], b: Ptr, w: f32) -> bool {
+        let lo_x = self.f(b + 8) - w;
+        let lo_y = self.f(b + 12) - w;
+        let hi_x = w + self.f(b);
+        let hi_y = w + self.f(b + 4);
+        !(a[0] < lo_x) && a[2] <= hi_x && !(a[1] < lo_y) && a[3] <= hi_y
+    }
+
+    /// Splits the steps of one shape where the steps of another cross them. The first
+    /// shape has box `box1`, points `rec1[0]` to `rec1[1]` (`i16`) in store `*b1` whose
+    /// window is `x1`/`y1`/`k1`; the second likewise from `box2`, `rec2`, `x2`/`y2`/`k2`
+    /// and `*b2`. When the boxes touch, every step of the first shape whose box touches
+    /// the second's box (widened by five tolerances) is split by [`Self::split_step`]
+    /// against all of the second shape; each crossing found is added at `*count` to
+    /// `ox`/`oy` with the step's number in the shape (`steps`), the outline point of the
+    /// second shape it was found from (`tags`) and `-*owner` (`owners`), all `i16`. Arc
+    /// steps take their box from the second store's window, as the original does.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn split_shape(
+        &mut self,
+        box1: Ptr,
+        rec1: Ptr,
+        x1: Ptr,
+        y1: Ptr,
+        k1: Ptr,
+        b1: Ptr,
+        owner: Ptr,
+        box2: Ptr,
+        rec2: Ptr,
+        x2: Ptr,
+        y2: Ptr,
+        k2: Ptr,
+        b2: Ptr,
+        ox: Ptr,
+        oy: Ptr,
+        steps: Ptr,
+        tags: Ptr,
+        owners: Ptr,
+        count: Ptr,
+    ) {
+        let tol = self.f(CONSTS + 0x24);
+        let a = [
+            self.f(box1),
+            self.f(box1 + 4),
+            self.f(box1 + 8),
+            self.f(box1 + 12),
+        ];
+        if !self.box_touches(a, box2, tol) {
+            return;
+        }
+        let mark = self.mark();
+        let n1 = self.int(i32::from(self.h(rec1 + 2)) - 1);
+        let s1 = self.alloc(4);
+        self.point_slot(n1, s1, b1);
+        let back1 = self.i(n1) - i32::from(self.h(rec1));
+        let step = self.int(i32::from(self.h(rec1)) - self.i(n1));
+        self.next_point(s1, step, b1);
+        let n2 = self.int(i32::from(self.h(rec2 + 2)) - 1);
+        let s2 = self.alloc(4);
+        self.point_slot(n2, s2, b2);
+        let span2 = self.i(n2) - i32::from(self.h(rec2));
+        let step = self.int(i32::from(self.h(rec2)) - self.i(n2));
+        self.next_point(s2, step, b2);
+        let last2 = self.int(span2 + 1);
+        let start = self.i(s1);
+        let end = back1 + start;
+        let k = self.int(start);
+        let one = self.int(1);
+        let found = self.int(0);
+        while self.i(k) < end {
+            let kv = self.i(k) as Ptr;
+            let here_arc = self.h(k1 + 2 * (kv - 1)).wrapping_abs() == 1;
+            if !here_arc {
+                let bx = if self.h(k1 + 2 * kv).wrapping_abs() == 1 {
+                    let (p, q) = (kv - 1, kv + 1);
+                    seg_box(
+                        self.f(x2 + 4 * p),
+                        self.f(y2 + 4 * p),
+                        self.f(x2 + 4 * q),
+                        self.f(y2 + 4 * q),
+                        tol,
+                    )
+                } else {
+                    let (p, q) = (kv - 1, kv);
+                    seg_box(
+                        self.f(x1 + 4 * p),
+                        self.f(y1 + 4 * p),
+                        self.f(x1 + 4 * q),
+                        self.f(y1 + 4 * q),
+                        tol,
+                    )
+                };
+                if self.box_touches(bx, box2, 5.0 * tol) {
+                    self.set_i(found, 0);
+                    let c = self.i(count) as Ptr;
+                    let s = self.i(s2) as Ptr - 1;
+                    self.split_step(
+                        x1 + 4 * (kv - 1),
+                        y1 + 4 * (kv - 1),
+                        k1 + 2 * kv,
+                        k,
+                        x2 + 4 * s,
+                        y2 + 4 * s,
+                        k2 + 2 * s,
+                        one,
+                        last2,
+                        ox + 4 * c,
+                        oy + 4 * c,
+                        tags + 2 * c,
+                        found,
+                    );
+                    let got = self.i(found);
+                    if 0 < got {
+                        let num = (self.i(k) as i16)
+                            .wrapping_add(1)
+                            .wrapping_sub(start as i16);
+                        let who = (self.i(owner) as i16).wrapping_neg();
+                        let c0 = self.i(count);
+                        for e in c0..c0 + got {
+                            let e = e as Ptr;
+                            self.set_h(steps + 2 * e, num);
+                            let t = self.h(tags + 2 * e).wrapping_neg();
+                            self.set_h(tags + 2 * e, t);
+                            self.set_h(owners + 2 * e, who);
+                        }
+                        self.set_i(count, c0 + got);
+                    }
+                }
+            }
+            let v = self.i(k) + 1;
+            self.set_i(k, v);
         }
         self.release(mark);
     }
