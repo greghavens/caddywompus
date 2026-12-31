@@ -465,7 +465,8 @@ pub fn export_iges(design: &LocalDesign, path: &Path, prefs: &Preferences) -> Re
     )
 }
 
-/// Exports a design to SAT (`.sat`, version 7 only) or SMT (`.smt`, any listed version).
+/// Exports a design to SAT (`.sat`, version 7 only) or SMT (`.smt`, any listed version),
+/// both as text.
 ///
 /// # Errors
 /// A `.sat` target with another version (the invalid-version id, posted before any
@@ -491,7 +492,6 @@ pub fn export_sat(
     };
     let co = SatConsumerOptions {
         sat_version: save.version,
-        is_binary: ext != "sat",
         ..SatConsumerOptions::default()
     };
     let fail = crate::formats::sat::export_error_message(path);
@@ -1022,11 +1022,11 @@ pub enum ImportMode {
 /// The B-Rep exchange formats a design can be read from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BrepFormat {
-    /// STEP (`.stp`, `.step`).
+    /// STEP (`.stp`, `.step`, `.ste`).
     Step,
-    /// IGES (`.igs`, `.iges`).
+    /// IGES (`.igs`, `.iges`, `.ige`).
     Iges,
-    /// SAT or SMT (`.sat`, `.smt`).
+    /// SAT or SMT as text (`.sat`, `.smt`) or binary (`.sab`, `.smb`).
     Sat,
 }
 
@@ -1036,9 +1036,9 @@ impl BrepFormat {
     pub fn from_path(path: &Path) -> Option<Self> {
         let ext = path.extension()?.to_string_lossy().to_lowercase();
         match ext.as_str() {
-            "stp" | "step" => Some(Self::Step),
-            "igs" | "iges" => Some(Self::Iges),
-            "sat" | "smt" => Some(Self::Sat),
+            "stp" | "step" | "ste" => Some(Self::Step),
+            "igs" | "iges" | "ige" => Some(Self::Iges),
+            "sat" | "smt" | "sab" | "smb" => Some(Self::Sat),
             _ => None,
         }
     }
