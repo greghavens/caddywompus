@@ -7,7 +7,7 @@ use serde_json::Value as Json;
 use std::path::{Path, PathBuf};
 
 use crate::atf::filter::ProcessorOptions;
-use crate::atf::processor::{Consumer, HostProductInfo, Producer, TranslationProcessor};
+use crate::atf::processor::{Consumer, HostProductInfo, Producer, Severity, TranslationProcessor};
 use crate::atf::settings::{TessellationSettings, UnitScaleSettings};
 use crate::error::{Result, TranslatorError};
 use crate::neutron::{
@@ -324,6 +324,18 @@ fn run(
     fail: &'static str,
     passed_on: &[&'static str],
 ) -> Result<()> {
+    run_reported(producer, consumer, options, multithread, fail, passed_on).map(|_| ())
+}
+
+/// [`run`], giving the text of every error the run went on after: what the result lacks.
+fn run_reported(
+    producer: &mut dyn Producer,
+    consumer: &mut dyn Consumer,
+    options: ProcessorOptions,
+    multithread: bool,
+    fail: &'static str,
+    passed_on: &[&'static str],
+) -> Result<Vec<String>> {
     let mut p = TranslationProcessor::new(
         HostProductInfo::new(HOST_PRODUCT),
         producer,
@@ -332,7 +344,12 @@ fn run(
     );
     p.disable_multi_thread(!multithread);
     if p.process() {
-        return Ok(());
+        return Ok(p
+            .events()
+            .iter()
+            .filter(|e| e.severity == Severity::Error)
+            .map(|e| e.message.clone())
+            .collect());
     }
     let events = p.events();
     for id in passed_on {
@@ -740,9 +757,11 @@ pub struct BodyFile {
 
 /// The files of a per-body export, in export order: for every occurrence (depth first,
 /// then the root component itself with an empty occurrence name), its component's
-/// B-Rep bodies in list order and then its other bodies. Each file is named
+/// B-Rep bodies in list order and then its other bodies. Hidden bodies and everything in
+/// a hidden occurrence stay out. Each file is named
 /// `<path without extension>_<root>_<occurrence>_<body>.<ext>`, the occurrence part
-/// left out when empty.
+/// left out when empty; a name taken by an earlier body gets a number, so that no body
+/// replaces another.
 #[must_use]
 pub fn per_body_files(design: &LocalDesign, path: &Path, ext: &str) -> Vec<BodyFile> {
     let mut paths: Vec<Vec<usize>> = Vec::new();
@@ -754,7 +773,8 @@ pub fn per_body_files(design: &LocalDesign, path: &Path, ext: &str) -> Vec<BodyF
         out: &mut Vec<Vec<usize>>,
     ) {
         for (k, o) in design.components[component].occurrences.iter().enumerate() {
-            if o.component >= design.components.len() || stack.contains(&o.component) {
+            if !o.visible || o.component >= design.components.len() || stack.contains(&o.component)
+            {
                 continue;
             }
             prefix.push(k);
@@ -772,6 +792,7 @@ pub fn per_body_files(design: &LocalDesign, path: &Path, ext: &str) -> Vec<BodyF
     paths.push(Vec::new());
     let root = design.root().name.as_str();
     let mut out = Vec::new();
+    let mut taken = std::collections::HashSet::new();
     for occ in paths {
         let Some((component, _)) = design.resolve_path(&occ) else {
             continue;
@@ -795,23 +816,45 @@ pub fn per_body_files(design: &LocalDesign, path: &Path, ext: &str) -> Vec<BodyF
             .iter()
             .enumerate()
             .filter(|(_, b)| !matches!(b.geometry, BodyGeometry::Brep(_)));
-        for (i, b) in breps.chain(others) {
+        for (i, b) in breps.chain(others).filter(|(_, b)| b.visible) {
+            let named = |body: &str| {
+                crate::formats::mesh::per_body_file(path, root, &occurrence_name, body, ext)
+            };
+            let mut file = named(&b.name);
+            let mut n = 1;
+            while !taken.insert(file.to_string_lossy().to_lowercase()) {
+                n += 1;
+                file = named(&format!("{}_{n}", b.name));
+            }
             out.push(BodyFile {
                 path: OccurrencePath {
                     occurrences: occ.clone(),
                     body: Some(i),
                 },
-                file: crate::formats::mesh::per_body_file(
-                    path,
-                    root,
-                    &occurrence_name,
-                    &b.name,
-                    ext,
-                ),
+                file,
             });
         }
     }
     out
+}
+
+/// Every file [`export_mesh`] may write for these arguments: the file of each body, or the
+/// one mesh file and, beside an OBJ file, the material file its colours go to (the files
+/// of single bodies carry no colours).
+#[must_use]
+pub fn mesh_files(design: &LocalDesign, path: &Path, save: &MeshExportOptions) -> Vec<PathBuf> {
+    let format = save.format();
+    if save.mesh().want_one_file_per_instance {
+        return per_body_files(design, path, format.extension())
+            .into_iter()
+            .map(|f| f.file)
+            .collect();
+    }
+    let mut files = vec![path.to_path_buf()];
+    if format == MeshFormat::Obj {
+        files.push(crate::formats::obj::mtl_path(path));
+    }
+    files
 }
 
 /// Exports a design as a mesh file, or one file per body when the options ask for it.
@@ -869,6 +912,10 @@ pub fn export_mesh(
     } else {
         vec![(path.to_path_buf(), OccurrencePath::default())]
     };
+    if jobs.is_empty() {
+        return Err(TranslatorError::failed("nothing to export")
+            .with_message_id(message_ids::EXPORT_MESH_EMPTY));
+    }
     let defaults = MeshSaveOptions::default();
     let mesh = save.as_ref().map_or(&defaults, MeshExportOptions::mesh);
     let tessellation = consumer_tessellation(mesh);
@@ -947,7 +994,7 @@ pub fn export_mesh(
                     format.fail_id(),
                     &passed,
                 )?;
-                written.push(file);
+                written.extend_from_slice(c.written());
             }
             MeshFormat::ThreeMf => {
                 let mut scale = UnitScaleSettings {
@@ -1083,6 +1130,19 @@ pub fn brep_consumer_options(
 /// # Errors
 /// An unknown extension, or a failed translation (the format's import or open id).
 pub fn read_brep_file(path: &Path, mode: ImportMode, prefs: &Preferences) -> Result<LocalDesign> {
+    read_brep_file_reported(path, mode, prefs).map(|(design, _)| design)
+}
+
+/// [`read_brep_file`] with a line for each part of the file that could not be read and
+/// that the design therefore lacks.
+///
+/// # Errors
+/// As [`read_brep_file`].
+pub fn read_brep_file_reported(
+    path: &Path,
+    mode: ImportMode,
+    prefs: &Preferences,
+) -> Result<(LocalDesign, Vec<String>)> {
     let format = BrepFormat::from_path(path).ok_or_else(|| {
         TranslatorError::file(
             crate::error::FileErrorCode::UnsupportedSuffix,
@@ -1099,31 +1159,32 @@ pub fn read_brep_file(path: &Path, mode: ImportMode, prefs: &Preferences) -> Res
         }
     }
     let fail = format.fail_id(mode);
-    match format {
+    let missing = match format {
         BrepFormat::Step => {
             let mut p = crate::formats::step::translator::StepProducer::new(
                 path,
                 crate::options::StepProducerOptions::default(),
             );
-            run(&mut p, &mut consumer, o, prefs.multithread, fail, &[])?;
+            run_reported(&mut p, &mut consumer, o, prefs.multithread, fail, &[])?
         }
         BrepFormat::Iges => {
             let mut p = crate::formats::iges::translator::IgesProducer::new(
                 path,
                 crate::options::IgesProducerOptions::default(),
             );
-            run(&mut p, &mut consumer, o, prefs.multithread, fail, &[])?;
+            run_reported(&mut p, &mut consumer, o, prefs.multithread, fail, &[])?
         }
         BrepFormat::Sat => {
             let mut p = crate::formats::sat::SatProducer::new(
                 path,
                 crate::options::SatProducerOptions::default(),
             );
-            run(&mut p, &mut consumer, o, prefs.multithread, fail, &[])?;
+            run_reported(&mut p, &mut consumer, o, prefs.multithread, fail, &[])?
         }
-    }
+    };
     consumer
         .take_design()
+        .map(|design| (design, missing))
         .ok_or_else(|| TranslatorError::failed("the file gave no design").with_message_id(fail))
 }
 
@@ -1348,6 +1409,7 @@ mod tests {
         assert_eq!(s.version, 5);
     }
 
+    use crate::atf::model::Rgba;
     use crate::neutron::{DesignBody, DesignComponent, DesignOccurrence};
     use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
     use cw_math::{Matrix4, Point3, Vector3};
@@ -1678,6 +1740,182 @@ mod tests {
         let e = read_brep_file(&bad, ImportMode::Import, &prefs).unwrap_err();
         assert_eq!(e.message_id, Some(message_ids::IMPORT_STEP));
         assert!(read_brep_file(&dir.join("x.dwg"), ImportMode::Open, &prefs).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_part_that_cannot_be_read_is_reported_beside_the_rest() {
+        let dir = scratch("partial");
+        let prefs = Preferences::default();
+        let p = dir.join("a.step");
+        export_step(&design(), &p, Some(&StepSaveOptions::default()), &prefs).unwrap();
+        let (whole, missing) = read_brep_file_reported(&p, ImportMode::Open, &prefs).unwrap();
+        assert_eq!(whole.body_occurrences(true).len(), 3);
+        assert!(missing.is_empty(), "{missing:?}");
+        // The last solid's shell names a face the file does not hold.
+        let text = std::fs::read_to_string(&p).unwrap();
+        let at = text.rfind("CLOSED_SHELL('',(#").unwrap() + "CLOSED_SHELL('',(#".len();
+        let end = at + text[at..].find(',').unwrap();
+        let broken = format!("{}999999{}", &text[..at], &text[end..]);
+        std::fs::write(&p, broken).unwrap();
+        let (rest, missing) = read_brep_file_reported(&p, ImportMode::Open, &prefs).unwrap();
+        assert_eq!(rest.body_occurrences(true).len(), 2);
+        assert_eq!(missing.len(), 1, "{missing:?}");
+        // The same for a surface of an IGES file.
+        let p = dir.join("a.igs");
+        export_iges(&design(), &p, &prefs).unwrap();
+        let (_, missing) = read_brep_file_reported(&p, ImportMode::Open, &prefs).unwrap();
+        assert!(missing.is_empty(), "{missing:?}");
+        // Lists nested without end are refused, not followed.
+        let deep = text.replacen(
+            "CLOSED_SHELL('',(",
+            &format!("CLOSED_SHELL('',{}", "(".repeat(200_000)),
+            1,
+        );
+        std::fs::write(dir.join("deep.step"), deep).unwrap();
+        assert!(read_brep_file(&dir.join("deep.step"), ImportMode::Open, &prefs).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sat_coordinates_are_in_the_unit_of_the_header() {
+        let dir = scratch("sat_units");
+        let prefs = Preferences::default();
+        let mut d = LocalDesign::new("box");
+        d.root_mut()
+            .bodies
+            .push(DesignBody::new("Box", block(25.0, 25.0, 25.0)));
+        let p = dir.join("a.sat");
+        let size = |text: &str| {
+            std::fs::write(&p, text).unwrap();
+            let back = read_brep_file(&p, ImportMode::Open, &prefs).unwrap();
+            let BodyGeometry::Brep(b) = &back.root().bodies[0].geometry else {
+                panic!("a B-Rep body");
+            };
+            b.bounding_box().max.x - b.bounding_box().min.x
+        };
+        for (version, name) in [(7, "a.sat"), (232, "a.smt")] {
+            let file = dir.join(name);
+            let save = SatSaveOptions {
+                version,
+                ..SatSaveOptions::default()
+            };
+            export_sat(&d, &file, Some(&save), &prefs).unwrap();
+            let text = std::fs::read_to_string(&file).unwrap();
+            let line = text.lines().nth(2).unwrap().to_owned();
+            assert!(line.starts_with("10 "), "{line}");
+            let with = |unit: &str| text.replacen(&line, &line.replacen("10", unit, 1), 1);
+            for (unit, want) in [("10", 25.0), ("1", 2.5), ("25.4", 63.5), ("-1", 25.0)] {
+                let got = size(&with(unit));
+                assert!((got - want).abs() < 1e-6, "{name} {unit}: {got}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sat_bodies_keep_their_colour() {
+        let dir = scratch("sat_colour");
+        let prefs = Preferences::default();
+        let mut d = LocalDesign::new("box");
+        d.root_mut()
+            .bodies
+            .push(DesignBody::new("Box", block(1.0, 1.0, 1.0)));
+        for (version, attribute, want) in [
+            (
+                7,
+                "rgb_color-st-attrib $-1 -1 $-1 $-1 $-1 $0 0.2 0.4 1 #",
+                Rgba::rgb(51, 102, 255),
+            ),
+            (
+                232,
+                "rgb_color-st-attrib $-1 -1 $-1 $-1 $-1 $0 1 0 0 0.5019607843 #",
+                Rgba {
+                    r: 255,
+                    g: 0,
+                    b: 0,
+                    a: 128,
+                },
+            ),
+            (
+                7,
+                "colour-tsl-attrib $-1 -1 $-1 $-1 $-1 $0 6 #",
+                Rgba::rgb(255, 0, 255),
+            ),
+        ] {
+            let p = dir.join(if version == 7 { "a.sat" } else { "a.smt" });
+            let save = SatSaveOptions {
+                version,
+                ..SatSaveOptions::default()
+            };
+            export_sat(&d, &p, Some(&save), &prefs).unwrap();
+            let text = std::fs::read_to_string(&p).unwrap();
+            // The new record goes last and the body points to it.
+            let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+            let first = 3;
+            let end = lines.iter().position(|l| l.starts_with("End-of")).unwrap();
+            let records = lines[first..end]
+                .iter()
+                .filter(|l| l.ends_with('#'))
+                .count();
+            let body = lines
+                .iter()
+                .position(|l| l.starts_with("body $-1"))
+                .unwrap();
+            lines[body] = lines[body].replacen("$-1", &format!("${records}"), 1);
+            lines.insert(end, attribute.to_owned());
+            std::fs::write(&p, lines.join("\n")).unwrap();
+            let back = read_brep_file(&p, ImportMode::Open, &prefs).unwrap();
+            assert_eq!(back.root().bodies[0].appearance, Some(want), "{attribute}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn one_file_per_body_leaves_hidden_bodies_out_and_loses_none() {
+        let dir = scratch("per_body");
+        let prefs = Preferences::default();
+        let mut d = design();
+        let hidden = DesignOccurrence {
+            name: "Part:2".into(),
+            visible: false,
+            ..d.root().occurrences[0].clone()
+        };
+        d.root_mut().occurrences.push(hidden);
+        // Two bodies of one name, and a hidden one.
+        d.root_mut()
+            .bodies
+            .push(DesignBody::new("base", block(1.0, 1.0, 1.0)));
+        let mut off = DesignBody::new("Off", block(1.0, 1.0, 1.0));
+        off.visible = false;
+        d.root_mut().bodies.push(off);
+        for b in &mut d.root_mut().bodies {
+            b.appearance = Some(Rgba::rgb(1, 2, 3));
+        }
+        let mut save = ObjSaveOptions::default();
+        save.mesh.want_one_file_per_instance = true;
+        save.mesh.want_convert_materials_to_color = true;
+        let mut whole = save;
+        whole.mesh.want_one_file_per_instance = false;
+        let p = dir.join("a.obj");
+        // The plan names every file the export writes.
+        let bodies = MeshExportOptions::Obj(save);
+        let written = export_mesh(&d, &p, MeshFormat::Obj, Some(&bodies), &prefs).unwrap();
+        assert_eq!(written, mesh_files(&d, &p, &bodies));
+        let names: std::collections::HashSet<_> = written.iter().collect();
+        assert_eq!(names.len(), 4, "{written:?}");
+        assert!(
+            !written
+                .iter()
+                .any(|f| f.to_string_lossy().contains("Part:2"))
+        );
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 4);
+        // One file for the whole design brings its material file.
+        let whole = MeshExportOptions::Obj(whole);
+        let written = export_mesh(&d, &p, MeshFormat::Obj, Some(&whole), &prefs).unwrap();
+        assert_eq!(written, [p.clone(), dir.join("a.mtl")]);
+        assert_eq!(written, mesh_files(&d, &p, &whole));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 6);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
