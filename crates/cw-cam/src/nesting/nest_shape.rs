@@ -493,10 +493,9 @@ pub fn nest_shape(body: &BRepBody, frame: &ShapeFrame) -> NestShape {
 
 impl NestSource {
     /// A design body as a nest source: its shape on its nesting face (`face`, or the body's
-    /// largest planar face by the nesting-face rule, seen through `to_world` in a scene that
-    /// is Z up or not). `None` when the body has no planar face or covers no area.
+    /// largest planar face by the nesting-face rule, in a scene that is Z up or not). `None`
+    /// when the body has no planar face or covers no area.
     #[must_use]
-    #[allow(clippy::too_many_arguments)]
     pub fn from_body(
         url: String,
         occurrence: Option<String>,
@@ -504,12 +503,11 @@ impl NestSource {
         quantity: i32,
         body: &BRepBody,
         face: Option<FaceId>,
-        to_world: impl Fn(Vector3) -> Vector3,
         z_up: bool,
     ) -> Option<Self> {
         let face = match face {
             Some(f) => f,
-            None => largest_area_planar_face(body, to_world, z_up)?,
+            None => largest_area_planar_face(body, z_up)?,
         };
         let shape = nest_shape(body, &ShapeFrame::of_face(body, face)?);
         (!shape.outline.is_empty()).then_some(NestSource {
@@ -551,7 +549,7 @@ mod tests {
     }
 
     fn shape(body: &BRepBody) -> Vec<NestSegment> {
-        let face = largest_area_planar_face(body, |v| v, false).expect("a nesting face");
+        let face = largest_area_planar_face(body, false).expect("a nesting face");
         nest_segments(
             body,
             &ShapeFrame::of_face(body, face).expect("a planar face"),
