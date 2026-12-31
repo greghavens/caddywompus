@@ -743,6 +743,7 @@ fn converted(src: &EagleFile, kind: DrawingKind) -> Result<XmlDocument, EcadErro
             .unwrap_or(board.children.len());
         board.children.insert(at, Node::Element(colors));
     }
+    super::spline::write_as_wires(d);
     convert_nodes(d, stop)?;
     Ok(doc)
 }
@@ -756,6 +757,33 @@ mod tests {
         ))
         .unwrap()
     }
+    #[test]
+    fn a_board_is_exported_with_its_splines_as_wires() {
+        let file = drawing(
+            r#"<board><plain><spline width="200" layer="21"><vertex x="80" y="3"/><vertex x="81" y="4"/><vertex x="82" y="3"/><vertex x="83" y="4"/></spline><text x="1" y="1" size="1" layer="25">T</text></plain></board>"#,
+        );
+        let doc = converted(&file, DrawingKind::Board).unwrap();
+        let plain = doc.root.path(&["drawing", "board", "plain"]).unwrap();
+        let wires: Vec<_> = plain.children_named("wire").collect();
+        assert_eq!(wires.len(), 12);
+        assert!(plain.child("spline").is_none());
+        assert_eq!(plain.elements().last().unwrap().name, "text");
+        assert_eq!(
+            wires[0].attrs,
+            [
+                ("x1", "80"),
+                ("y1", "3"),
+                ("x2", "80.1875"),
+                ("y2", "3.165040625"),
+                ("width", "200"),
+                ("layer", "20")
+            ]
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+        );
+        // The file itself keeps its spline.
+        assert!(file.board().unwrap().path(&["plain", "spline"]).is_some());
+    }
+
     #[test]
     fn board_manager_defers_validation_and_exports_a_copy() {
         let file = drawing(
