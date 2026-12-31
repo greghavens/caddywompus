@@ -865,6 +865,10 @@ pub enum FeatureGeometry {
         point: [f64; 3],
         /// The drilling direction (into the material).
         direction: [f64; 3],
+        /// The face it was placed on: the body's place among the component's bodies before
+        /// the hole and the face's in the body. Absent for a hole placed at a point.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        face: Option<(usize, usize)>,
     },
     /// A constant-radius fillet or an equal-distance chamfer of straight edges between
     /// two planar faces.
@@ -2192,7 +2196,9 @@ pub(crate) fn build_bodies<'a>(
                     tools.extend(cutters.into_iter().map(|tool| (f.index, tool)));
                 }
             }
-            FeatureGeometry::Hole { point, direction } => {
+            FeatureGeometry::Hole {
+                point, direction, ..
+            } => {
                 let (Some(diameter), Some(depth)) = (
                     role(&f.parameters, "HoleDiameter"),
                     role(&f.parameters, "HoleDepth"),
