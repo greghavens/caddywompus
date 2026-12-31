@@ -184,6 +184,14 @@ fn spec(id: &str) -> Option<&'static Spec> {
     SPECS.iter().find(|s| s.id == id)
 }
 
+#[cfg(test)]
+impl ConstructionDialog {
+    /// Types the value.
+    pub(crate) fn set_value(&mut self, value: &str) {
+        self.value = value.to_owned();
+    }
+}
+
 impl Shell {
     /// Opens the dialog of `id` when it is one of [`IDS`]; returns whether it was.
     pub(crate) fn run_construction_command(&mut self, id: &str) -> bool {
@@ -207,8 +215,9 @@ impl Shell {
         };
         let picked = selected_entities(self);
         let title = crate::labels::label(spec.id);
+        let heading = self.dialog_heading(&title);
         let (mut ok, mut cancel) = (false, false);
-        egui::Window::new(egui::RichText::new(title.to_uppercase()).size(11.0))
+        egui::Window::new(egui::RichText::new(heading).size(11.0))
             .id(egui::Id::unique("construction-dialog"))
             .collapsible(false)
             .resizable(false)
@@ -261,133 +270,288 @@ impl Shell {
             self.construction_dialog = Some(dialog);
             return;
         }
-        match self.add_construction(spec, &dialog.value, &picked) {
-            Ok(()) => {
-                if let Some(doc) = self.app.documents.active_mut() {
-                    doc.selection.clear();
-                }
-            }
-            Err(e) => {
-                self.status = format!("{title}: {}", e.message());
-                self.construction_dialog = Some(dialog);
-            }
+        if let Err(message) = self.apply_construction_dialog(&dialog) {
+            self.status = format!("{title}: {message}");
+            self.construction_dialog = Some(dialog);
         }
     }
 
-    fn add_construction(
+    /// Applies a construction dialog to the selection; the selection clears when it
+    /// succeeds. While a plane, axis or point is being edited the dialog changes it.
+    pub(crate) fn apply_construction_dialog(
         &mut self,
-        spec: &Spec,
-        value: &str,
-        picked: &[ConstructionEntity],
-    ) -> Result<(), DesignError> {
-        if picked.len() < spec.fields.len() {
-            return Err(DesignError::new(
-                ErrorCode::BadApiCall,
-                format!("Select {}", spec.fields[picked.len()]),
-            ));
-        }
-        let Some(doc) = self.app.documents.active_mut() else {
-            return Ok(());
-        };
-        let design = doc.design_mut();
-        let root = design.active_component();
-        let value = value.trim();
-        let angle = ValueInput::Expression(if value.parse::<f64>().is_ok() {
-            format!("{value} deg")
-        } else {
-            value.to_owned()
-        });
-        let fraction = ValueInput::Expression(value.to_owned());
-        let p = |i: usize| &picked[i];
-        match spec.kind {
-            Kind::Plane => {
-                let mut input = design.create_construction_plane_input(root, None)?;
-                match spec.id {
-                    "ConstructionPlaneAtAngleCommand" => {
-                        input.set_by_angle(design, p(0), &angle, None)?;
-                    }
-                    "ConstructionTangentPlaneCommand" => {
-                        input.set_by_tangent(design, p(0), &angle, None)?;
-                    }
-                    "ConstructionPlanePerpendicularToPlaneCommand" => {
-                        input.set_by_perpendicular_to_plane(
-                            design,
-                            p(0),
-                            None,
-                            Some(p(1)),
-                            false,
-                        )?;
-                    }
-                    "ConstructionPlaneFromTwoEdgesCommand" => {
-                        input.set_by_two_edges(design, p(0), p(1))?;
-                    }
-                    "ConstructionPlaneFromThreePointsCommand" => {
-                        input.set_by_three_points(design, p(0), p(1), p(2))?;
-                    }
-                    _ => {
-                        input.set_by_path(
-                            design,
-                            p(0),
-                            PathDistanceType::Proportional,
-                            &fraction,
-                        )?;
-                    }
-                }
-                design.add_construction_plane(&input)?;
-            }
-            Kind::Axis => {
-                let mut input = design.create_construction_axis_input(root, None)?;
-                match spec.id {
-                    "ConstructionAxisThroughCylinderCommand" => {
-                        input.set_by_circular_face(design, p(0))?;
-                    }
-                    "ConstructionAxisNormalToFaceCommand" => {
-                        input.set_by_normal_to_face_at_point(design, p(0), p(1))?;
-                    }
-                    "ConstructionAxisFromTwoPlanesCommand" => {
-                        input.set_by_two_planes(design, p(0), p(1))?;
-                    }
-                    "ConstructionAxisThroughTwoPointsCommand" => {
-                        input.set_by_two_points(design, p(0), p(1))?;
-                    }
-                    _ => {
-                        input.set_by_edge(design, p(0))?;
-                    }
-                }
-                design.add_construction_axis(&input)?;
-            }
-            Kind::Point => {
-                let mut input = design.create_construction_point_input(root, None)?;
-                match spec.id {
-                    "ConstructionPointFromPointCommand" => {
-                        input.set_by_point(design, p(0))?;
-                    }
-                    "ConstructionPointThroughTwoEdgesCommand" => {
-                        input.set_by_two_edges(design, p(0), p(1))?;
-                    }
-                    "ConstructionPointFromThreePlanesCommand" => {
-                        input.set_by_three_planes(design, p(0), p(1), p(2))?;
-                    }
-                    "ConstructionPointFromCircleOrSphereCommand" => {
-                        input.set_by_center(design, p(0))?;
-                    }
-                    "ConstructionPointAtEdgeAndPlaneCommand" => {
-                        input.set_by_edge_plane(design, p(0), p(1))?;
-                    }
-                    _ => {
-                        input.set_by_path(
-                            design,
-                            p(0),
-                            PathDistanceType::Proportional,
-                            &fraction,
-                        )?;
-                    }
-                }
-                design.add_construction_point(&input)?;
-            }
-        }
+        dialog: &ConstructionDialog,
+    ) -> Result<(), String> {
+        let spec = spec(dialog.id).ok_or("unknown construction command")?;
+        let picked = selected_entities(self);
+        let doc = self.app.documents.active_mut().ok_or("no design is open")?;
+        doc.design_mut().redefine_feature(&[], |design| {
+            add_construction(design, spec, &dialog.value, &picked)
+                .map_err(|e| e.message().to_owned())
+        })?;
+        doc.selection.clear();
         Ok(())
     }
+
+    /// Opens the dialog that makes a plane, axis or point with the inputs of its
+    /// definition; the entities among them that are there to select.
+    pub(crate) fn refill_construction(
+        &mut self,
+        setting: &cw_design::construction::defs::DefinitionSetting,
+    ) -> Result<Vec<crate::selection::Selection>, String> {
+        use cw_design::construction::defs::DefinitionSetting as D;
+        use cw_design::construction::input::{
+            AxisSetting as A, PlaneSetting as P, PointSetting as Q,
+        };
+        let text = |v: &ValueInput| match v {
+            ValueInput::Expression(e) => e.clone(),
+            ValueInput::Real(r) => r.to_string(),
+            ValueInput::Boolean(b) => b.to_string(),
+        };
+        let none = || "0".to_owned();
+        let (id, inputs, value) = match setting {
+            D::Plane(P::Offset { planar, offset }) => {
+                self.design_dialog = Some(crate::design_cmds::DesignDialog::OffsetPlane {
+                    distance: text(offset),
+                });
+                return Ok(self.entity_picks(&[planar]));
+            }
+            D::Plane(P::TwoPlanes { one, two }) => {
+                self.design_dialog = Some(crate::design_cmds::DesignDialog::Midplane);
+                return Ok(self.entity_picks(&[one, two]));
+            }
+            D::Plane(P::Angle { linear, angle, .. }) => {
+                ("ConstructionPlaneAtAngleCommand", vec![linear], text(angle))
+            }
+            D::Plane(P::AngleOnCurvedFace { face, angle, .. }) => {
+                ("ConstructionPlaneAtAngleCommand", vec![face], text(angle))
+            }
+            D::Plane(P::Tangent { face, angle, .. }) => {
+                ("ConstructionTangentPlaneCommand", vec![face], text(angle))
+            }
+            D::Plane(P::PerpendicularToPlane {
+                planar,
+                reference: Some(reference),
+                ..
+            }) => (
+                "ConstructionPlanePerpendicularToPlaneCommand",
+                vec![planar, reference],
+                none(),
+            ),
+            D::Plane(P::TwoEdges { one, two }) => (
+                "ConstructionPlaneFromTwoEdgesCommand",
+                vec![one, two],
+                none(),
+            ),
+            D::Plane(P::ThreePoints { one, two, three }) => (
+                "ConstructionPlaneFromThreePointsCommand",
+                vec![one, two, three],
+                none(),
+            ),
+            D::Plane(P::Path {
+                path,
+                distance_type: PathDistanceType::Proportional,
+                distance,
+            }) => (
+                "ConstructionPlaneAlongPathCommand",
+                vec![path],
+                text(distance),
+            ),
+            D::Axis(A::CircularFace(face)) => {
+                ("ConstructionAxisThroughCylinderCommand", vec![face], none())
+            }
+            D::Axis(A::NormalToFaceAtPoint { face, point }) => (
+                "ConstructionAxisNormalToFaceCommand",
+                vec![face, point],
+                none(),
+            ),
+            D::Axis(A::TwoPlanes { one, two }) => (
+                "ConstructionAxisFromTwoPlanesCommand",
+                vec![one, two],
+                none(),
+            ),
+            D::Axis(A::TwoPoints { one, two }) => (
+                "ConstructionAxisThroughTwoPointsCommand",
+                vec![one, two],
+                none(),
+            ),
+            D::Axis(A::Edge(edge)) => ("ConstructionAxisThroughEdgeCommand", vec![edge], none()),
+            D::Point(Q::Point(point)) => ("ConstructionPointFromPointCommand", vec![point], none()),
+            D::Point(Q::TwoEdges { one, two }) => (
+                "ConstructionPointThroughTwoEdgesCommand",
+                vec![one, two],
+                none(),
+            ),
+            D::Point(Q::ThreePlanes { one, two, three }) => (
+                "ConstructionPointFromThreePlanesCommand",
+                vec![one, two, three],
+                none(),
+            ),
+            D::Point(Q::Center(entity)) => (
+                "ConstructionPointFromCircleOrSphereCommand",
+                vec![entity],
+                none(),
+            ),
+            D::Point(Q::EdgePlane { edge, plane }) => (
+                "ConstructionPointAtEdgeAndPlaneCommand",
+                vec![edge, plane],
+                none(),
+            ),
+            D::Point(Q::Path {
+                path,
+                distance_type: PathDistanceType::Proportional,
+                distance,
+            }) => (
+                "ConstructionPointAlongPathCommand",
+                vec![path],
+                text(distance),
+            ),
+            _ => return Err("the dialog cannot show how this was made".to_owned()),
+        };
+        let picks = self.entity_picks(&inputs);
+        self.construction_dialog = Some(ConstructionDialog { id, value });
+        Ok(picks)
+    }
+
+    /// The selections of construction inputs: construction entities, and the body faces,
+    /// edges and vertices that are the ones the input names.
+    fn entity_picks(&self, inputs: &[&ConstructionEntity]) -> Vec<crate::selection::Selection> {
+        use crate::selection::{EntityRef, Selection};
+        use cw_design::construction::PathMember;
+        let Some(doc) = self.app.documents.active() else {
+            return Vec::new();
+        };
+        let design = doc.design();
+        let scene = viewport::construction_scene(design);
+        let bodies = design.solid_bodies();
+        let find = |wanted: &ConstructionEntity| {
+            bodies.iter().enumerate().find_map(|(b, body)| {
+                let kinds = [
+                    ("face", "PlanarFaces", body.faces().len()),
+                    ("edge", "LinearEdges", body.edges().len()),
+                    ("vertex", "Vertices", body.vertices().len()),
+                ];
+                kinds.into_iter().find_map(|(kind, category, count)| {
+                    (0..count)
+                        .map(|i| format!("{kind}:{b}:{i}"))
+                        .find_map(|id| {
+                            (body_entity(&bodies, &id).as_ref() == Some(wanted))
+                                .then(|| Selection::new(EntityRef::new(category, id), None))
+                        })
+                })
+            })
+        };
+        inputs
+            .iter()
+            .filter_map(|input| match input {
+                ConstructionEntity::Construction(k) => scene
+                    .iter()
+                    .find(|p| p.source == Source::Construction(k.clone()))
+                    .and_then(|p| p.entity.clone())
+                    .map(|e| Selection::new(e, None)),
+                ConstructionEntity::Path(members) => match members.as_slice() {
+                    [PathMember::Edge(e)] => find(&ConstructionEntity::Edge(e.clone())),
+                    _ => None,
+                },
+                other => find(other),
+            })
+            .collect()
+    }
+}
+
+fn add_construction(
+    design: &mut cw_design::Design,
+    spec: &Spec,
+    value: &str,
+    picked: &[ConstructionEntity],
+) -> Result<(), DesignError> {
+    if picked.len() < spec.fields.len() {
+        return Err(DesignError::new(
+            ErrorCode::BadApiCall,
+            format!("Select {}", spec.fields[picked.len()]),
+        ));
+    }
+    let root = design.active_component();
+    let value = value.trim();
+    let angle = ValueInput::Expression(if value.parse::<f64>().is_ok() {
+        format!("{value} deg")
+    } else {
+        value.to_owned()
+    });
+    let fraction = ValueInput::Expression(value.to_owned());
+    let p = |i: usize| &picked[i];
+    match spec.kind {
+        Kind::Plane => {
+            let mut input = design.create_construction_plane_input(root, None)?;
+            match spec.id {
+                "ConstructionPlaneAtAngleCommand" => {
+                    input.set_by_angle(design, p(0), &angle, None)?;
+                }
+                "ConstructionTangentPlaneCommand" => {
+                    input.set_by_tangent(design, p(0), &angle, None)?;
+                }
+                "ConstructionPlanePerpendicularToPlaneCommand" => {
+                    input.set_by_perpendicular_to_plane(design, p(0), None, Some(p(1)), false)?;
+                }
+                "ConstructionPlaneFromTwoEdgesCommand" => {
+                    input.set_by_two_edges(design, p(0), p(1))?;
+                }
+                "ConstructionPlaneFromThreePointsCommand" => {
+                    input.set_by_three_points(design, p(0), p(1), p(2))?;
+                }
+                _ => {
+                    input.set_by_path(design, p(0), PathDistanceType::Proportional, &fraction)?;
+                }
+            }
+            design.add_construction_plane(&input)?;
+        }
+        Kind::Axis => {
+            let mut input = design.create_construction_axis_input(root, None)?;
+            match spec.id {
+                "ConstructionAxisThroughCylinderCommand" => {
+                    input.set_by_circular_face(design, p(0))?;
+                }
+                "ConstructionAxisNormalToFaceCommand" => {
+                    input.set_by_normal_to_face_at_point(design, p(0), p(1))?;
+                }
+                "ConstructionAxisFromTwoPlanesCommand" => {
+                    input.set_by_two_planes(design, p(0), p(1))?;
+                }
+                "ConstructionAxisThroughTwoPointsCommand" => {
+                    input.set_by_two_points(design, p(0), p(1))?;
+                }
+                _ => {
+                    input.set_by_edge(design, p(0))?;
+                }
+            }
+            design.add_construction_axis(&input)?;
+        }
+        Kind::Point => {
+            let mut input = design.create_construction_point_input(root, None)?;
+            match spec.id {
+                "ConstructionPointFromPointCommand" => {
+                    input.set_by_point(design, p(0))?;
+                }
+                "ConstructionPointThroughTwoEdgesCommand" => {
+                    input.set_by_two_edges(design, p(0), p(1))?;
+                }
+                "ConstructionPointFromThreePlanesCommand" => {
+                    input.set_by_three_planes(design, p(0), p(1), p(2))?;
+                }
+                "ConstructionPointFromCircleOrSphereCommand" => {
+                    input.set_by_center(design, p(0))?;
+                }
+                "ConstructionPointAtEdgeAndPlaneCommand" => {
+                    input.set_by_edge_plane(design, p(0), p(1))?;
+                }
+                _ => {
+                    input.set_by_path(design, p(0), PathDistanceType::Proportional, &fraction)?;
+                }
+            }
+            design.add_construction_point(&input)?;
+        }
+    }
+    Ok(())
 }
 
 /// The selected construction entities of the active design, in selection order: its
