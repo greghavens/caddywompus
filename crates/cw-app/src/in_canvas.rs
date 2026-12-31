@@ -201,7 +201,7 @@ pub(crate) struct InCanvas {
     capture: Option<CaptureDialog>,
     /// The images being written, one after the other, and what came of each.
     saving: Vec<std::sync::mpsc::Receiver<Result<String, String>>>,
-    /// What went wrong with those written since none was left to write.
+    /// What went wrong with images, shown until it is closed.
     unsaved: Vec<String>,
     /// The thread that writes the last of them.
     writer: Option<JoinHandle<()>>,
@@ -608,26 +608,47 @@ impl Shell {
         let (status, unsaved) = (&mut self.status, &mut self.in_canvas.unsaved);
         self.in_canvas.saving.retain(|told| match told.try_recv() {
             Ok(outcome) => {
-                // A failure stays to be read beside what comes after it.
-                let mut said = unsaved.clone();
                 match outcome {
-                    Ok(saved) => said.push(saved),
-                    Err(e) => {
-                        unsaved.push(e.clone());
-                        said.push(e);
-                    }
+                    Ok(saved) => *status = saved,
+                    Err(e) => unsaved.push(e),
                 }
-                *status = said.join("; ");
                 // The message is drawn with the next frame.
                 ctx.request_repaint();
                 false
             }
             Err(e) => e == std::sync::mpsc::TryRecvError::Empty,
         });
+        self.unsaved_images(ctx, canvas);
         if self.in_canvas.settings_open {
             self.in_canvas_settings(ctx, canvas);
         }
         self.capture_window(ctx, canvas);
+    }
+
+    /// The images that could not be written and why, until the message is closed.
+    fn unsaved_images(&mut self, ctx: &egui::Context, canvas: egui::Rect) {
+        if self.in_canvas.unsaved.is_empty() {
+            return;
+        }
+        let mut close = false;
+        let title = crate::labels::label("lclzSaveAsImageCommandText");
+        egui::Window::new(title)
+            .id(egui::Id::unique("unsaved-images"))
+            .collapsible(false)
+            .resizable(false)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(canvas.center())
+            .show(ctx, |ui| {
+                for e in &self.in_canvas.unsaved {
+                    ui.label(e);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    close = ui.button("Close").clicked();
+                });
+            });
+        if close {
+            self.in_canvas.unsaved.clear();
+        }
     }
 
     /// The bar at the foot of the canvas: how far the trace is, pause and resume, the quality
@@ -884,12 +905,7 @@ impl Shell {
         let before = self.in_canvas.writer.take();
         let wake = self.ctx.clone();
         let name = (path.file_name()).map_or_else(String::new, |n| n.to_string_lossy().into());
-        if self.in_canvas.saving.is_empty() {
-            self.in_canvas.unsaved.clear();
-        }
-        let mut said = self.in_canvas.unsaved.clone();
-        said.push(format!("Saving {name}"));
-        self.status = said.join("; ");
+        self.status = format!("Saving {name}");
         self.in_canvas.writer = Some(std::thread::spawn(move || {
             if let Some(before) = before {
                 let _ = before.join();
@@ -1216,13 +1232,13 @@ mod tests {
         until(&ctx, &mut shell, |s| s.in_canvas.saving.is_empty());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "second");
         assert_eq!(shell.status, "turn.txt was saved");
-        // a failure is not covered by the success after it, and gone with the next image
+        // a failure stays in sight, whatever comes after it, until it is closed
         shell.save_image(dir.path().join("a.png"), |_| Err("no room".to_owned()));
         shell.save_image(dir.path().join("b.png"), |_| Ok(()));
         until(&ctx, &mut shell, |s| s.in_canvas.saving.is_empty());
-        assert_eq!(shell.status, "a.png: no room; b.png was saved");
-        shell.save_image(dir.path().join("c.png"), |_| Ok(()));
-        until(&ctx, &mut shell, |s| s.in_canvas.saving.is_empty());
-        assert_eq!(shell.status, "c.png was saved");
+        assert_eq!(shell.status, "b.png was saved");
+        shell.status.clear();
+        frame(&ctx, &mut shell);
+        assert_eq!(shell.in_canvas.unsaved, ["a.png: no room"]);
     }
 }
