@@ -566,6 +566,9 @@ impl Shell {
                     self.request_close(id);
                 }
                 Act::UndoSteps(n) => {
+                    if self.before_command("UndoCommand") {
+                        continue;
+                    }
                     for _ in 0..n {
                         let r = self.app.undo();
                         if self.report_result("Undo", r) != Some(true) {
@@ -574,6 +577,9 @@ impl Shell {
                     }
                 }
                 Act::Timeline(action) => {
+                    // The timeline is not worked on while an edit has it rolled.
+                    self.complete_feature_edit();
+                    self.leave_sketch();
                     if let Some(doc) = self.app.documents.active_mut() {
                         let r = timeline::apply(doc.design_mut(), &action);
                         self.report_result("Timeline", r);
@@ -1469,7 +1475,7 @@ impl Shell {
                     .line_segment([rect.left_bottom(), rect.right_top()], Stroke::new(1.0, c));
             }
             if r.double_clicked() {
-                acts.push(Act::Run("EditFeatureCommand".to_owned(), item.name.clone()));
+                acts.push(Act::Run("EditFeatureCommand".to_owned(), id.clone()));
             } else if r.clicked() {
                 let m = ui.input(|i| i.modifiers);
                 acts.push(Act::PickItem(
@@ -1485,6 +1491,7 @@ impl Shell {
                 ctx.picks.push(vec!["Features".to_owned()]);
                 ctx.suppressed = item.is_suppressed;
                 ctx.group = item.is_group;
+                ctx.timeline_item(item.key, item.kind.as_ref(), self.app.documents.active());
                 let menu = crate::canvas::context_groups(&ctx);
                 for (gi, group) in menu.into_iter().enumerate() {
                     if gi > 0 {
@@ -1496,7 +1503,10 @@ impl Shell {
                         }
                         acts.push(match cmd {
                             "FusionEditFeatureCommand" => {
-                                Act::Run("EditFeatureCommand".to_owned(), item.name.clone())
+                                Act::Run("EditFeatureCommand".to_owned(), id.clone())
+                            }
+                            edit if crate::edit_feature::IDS.contains(&edit) => {
+                                Act::Run(edit.to_owned(), id.clone())
                             }
                             "FusionRenameTimelineEntryCommand" => {
                                 Act::StartRename(item.key, item.name.clone())
