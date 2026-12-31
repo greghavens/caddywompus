@@ -1018,6 +1018,42 @@ impl Sketch {
         Ok(self.push_curve(CurveKind::Arc, CurveGeometry::Arc(arc), point_refs))
     }
 
+    /// Makes `point` the centre (0), start (1) or end (2) point of the arc `arc`, in place
+    /// of the arc's own; the two lie at one place.
+    pub fn share_arc_point(
+        &mut self,
+        arc: EntityId,
+        slot: usize,
+        point: EntityId,
+    ) -> Result<(), SketchError> {
+        let at = match self.entity_by_id(point) {
+            Some(SketchEntity::Point(p)) => p.point,
+            _ => return Err(SketchError::InvalidArgument("point")),
+        };
+        let own = match self.entity_by_id(arc) {
+            Some(SketchEntity::Curve(c)) if c.kind == CurveKind::Arc => c.point_refs.get(slot),
+            _ => None,
+        };
+        let own = *own.ok_or(SketchError::InvalidArgument("arc"))?;
+        if own == point {
+            return Ok(());
+        }
+        let near = matches!(self.entity_by_id(own), Some(SketchEntity::Point(p))
+            if p.point.distance_to(at) <= Tolerance::GLOBAL.equal_point);
+        if !near {
+            return Err(SketchError::InvalidGeometry("arc_points"));
+        }
+        for e in &mut self.entities {
+            if let SketchEntity::Curve(c) = e
+                && c.id == arc
+            {
+                c.point_refs[slot] = point;
+            }
+        }
+        self.entities.retain(|e| e.id() != own);
+        Ok(())
+    }
+
     /// `Sketch::mirror(sketchEntities, mirrorLine)` — spec §6.6. Every input check fails the
     /// whole call with code 3 and an empty result (the crate returns `Err`; the API-level
     /// empty array is §2.4), checked in this order:
