@@ -221,7 +221,8 @@ fn measure(contour: &[ShapeSegment]) -> Measure {
     m
 }
 
-/// Whether `p` lies inside the contour, its curves taken by points along them.
+/// Whether a closed contour holds a point: inside the polygon of its segments' ends, turned
+/// about for each arc that has the point between it and its chord.
 fn holds(contour: &[ShapeSegment], p: (f64, f64)) -> bool {
     let mut inside = false;
     let mut edge = |a: (f64, f64), b: (f64, f64)| {
@@ -229,6 +230,7 @@ fn holds(contour: &[ShapeSegment], p: (f64, f64)) -> bool {
             inside = !inside;
         }
     };
+    let mut bulges = 0;
     for s in contour {
         let mut at = s.from();
         match s {
@@ -239,12 +241,13 @@ fn holds(contour: &[ShapeSegment], p: (f64, f64)) -> bool {
                 center,
                 clockwise,
             } => {
-                let (sweep, start, r) = turn_of(*from, *to, *center, *clockwise);
-                for k in 1..32 {
-                    let q = start + sweep * f64::from(k) / 32.0;
-                    let next = (center.0 + r * q.cos(), center.1 + r * q.sin());
-                    edge(at, next);
-                    at = next;
+                let (sweep, _, r) = turn_of(*from, *to, *center, *clockwise);
+                let (dx, dy) = (p.0 - center.0, p.1 - center.1);
+                // The side of the chord the point is on, against the arc's.
+                let side = (to.0 - from.0) * (p.1 - from.1) - (to.1 - from.1) * (p.0 - from.0);
+                let whole = sweep.abs() >= std::f64::consts::TAU - 1e-9;
+                if dx * dx + dy * dy < r * r && (whole || (side < 0.0) == (sweep > 0.0)) {
+                    bulges += 1;
                 }
             }
             ShapeSegment::Curve { between, .. } => {
@@ -256,7 +259,7 @@ fn holds(contour: &[ShapeSegment], p: (f64, f64)) -> bool {
         }
         edge(at, s.to());
     }
-    inside
+    inside != (bulges % 2 == 1)
 }
 
 /// Orders a part's contours as the nester wants them: by piece of the part, each piece's
@@ -357,4 +360,43 @@ pub(crate) fn geometry(contours: &[Vec<ShapeSegment>]) -> Geo {
     g.set_n_splines(curves);
     g.set_n_arcs(arcs);
     g
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hole_close_under_an_arc_is_inside() {
+        // The hole's first point lies between the arc and any chord of a coarse polygon.
+        let whole = |r: f64, c: (f64, f64), at: f64| {
+            let p = (c.0 + r * at.cos(), c.1 + r * at.sin());
+            vec![ShapeSegment::Arc {
+                from: p,
+                to: p,
+                center: c,
+                clockwise: false,
+            }]
+        };
+        let a = std::f64::consts::PI / 32.0;
+        let hole = whole(1.0, (998.0 * a.cos(), 998.0 * a.sin()), a);
+        let pieces = arranged(&[whole(1000.0, (0.0, 0.0), 0.0), hole.clone()]);
+        assert_eq!((pieces.len(), pieces[0].len()), (1, 2));
+        // Halves of the circle, either way round.
+        for clockwise in [false, true] {
+            let half = |from: f64, to: f64| ShapeSegment::Arc {
+                from: (from, 0.0),
+                to: (to, 0.0),
+                center: (0.0, 0.0),
+                clockwise,
+            };
+            let outer = vec![half(1000.0, -1000.0), half(-1000.0, 1000.0)];
+            assert!(holds(&outer, hole[0].from()));
+            assert!(!holds(&outer, (1001.0 * a.cos(), 1001.0 * a.sin())));
+            assert!(!holds(
+                &outer[..1],
+                (0.0, if clockwise { 1.0 } else { -1.0 })
+            ));
+        }
+    }
 }
