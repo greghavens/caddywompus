@@ -1287,15 +1287,16 @@ impl Shell {
             .collect()
     }
 
-    /// Removes the selected curves of the sketch being edited; returns whether any curve
-    /// was selected.
+    /// Removes the selected constraints, dimensions or curves of the sketch being edited;
+    /// returns whether any was selected.
     pub(crate) fn delete_selected_curves(&mut self) -> bool {
+        let marks = self.delete_selected_marks();
         let curves = self.selected_curves();
         let Some(key) = self.sketch.as_ref().map(|s| s.sketch) else {
             return false;
         };
         if curves.is_empty() {
-            return false;
+            return marks;
         }
         if let Some(doc) = self.app.documents.active_mut() {
             match doc.design_mut().delete_sketch_curves(key, &curves) {
