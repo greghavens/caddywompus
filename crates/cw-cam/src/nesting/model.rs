@@ -188,13 +188,105 @@ impl NestSegment {
 }
 
 /// The nesting extension of a material: the nest parameters nests of that material follow
-/// while they do not override material parameters.
+/// while they do not override material parameters, and how its parts may be turned.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct MaterialNesting {
     /// Frame width (mm).
     pub frame_width: f64,
     /// Item separation (mm).
     pub item_separation: f64,
+    /// Grain orientation of the sheet (radians).
+    pub grain_orientation: f64,
+    /// The material has the same finish on both sides.
+    pub double_sided: bool,
+    /// Parts may be turned 90 degrees against the grain.
+    pub grain_90: bool,
+    /// Parts may be turned 180 degrees against the grain.
+    pub grain_180: bool,
+    /// Parts may be turned 270 degrees against the grain.
+    pub grain_270: bool,
+    /// Largest deviation from an allowed orientation (radians).
+    pub max_deviation: f64,
+    /// The step the deviation is tried in (radians).
+    pub deviation_increment: f64,
+}
+
+impl Default for MaterialNesting {
+    /// The extension a new material is given.
+    fn default() -> Self {
+        Self {
+            frame_width: 10.0,
+            item_separation: 5.0,
+            grain_orientation: 0.0,
+            double_sided: true,
+            grain_90: true,
+            grain_180: true,
+            grain_270: true,
+            max_deviation: 0.0,
+            deviation_increment: 0.0,
+        }
+    }
+}
+
+/// What the material library keeps of a material beside what nesting needs.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct MaterialDetails {
+    /// The name the material's id is made from (empty: its type).
+    pub label: String,
+    /// The id was entered by hand: it no longer follows the thickness.
+    pub id_customized: bool,
+    /// Category.
+    pub category: String,
+    /// Density.
+    pub density: f64,
+    /// Comment.
+    pub comment: String,
+    /// Nesting colour (`None`: not chosen yet).
+    pub color: Option<[u8; 3]>,
+}
+
+impl Default for MaterialDetails {
+    fn default() -> Self {
+        Self {
+            label: String::new(),
+            id_customized: false,
+            category: "Metal".into(),
+            density: 0.1,
+            comment: String::new(),
+            color: None,
+        }
+    }
+}
+
+/// The form of a packaging.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum PackagingForm {
+    /// A sheet.
+    #[default]
+    Rectangular,
+    /// A roll.
+    Roll,
+}
+
+/// What the material library keeps of a packaging beside its size and cost.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct PackagingDetails {
+    /// Form.
+    pub form: PackagingForm,
+    /// Comment.
+    pub comment: String,
+    /// Left trim (mm): how near the left edge of the sheet parts may be placed, when that is
+    /// more than the frame width; likewise the other trims.
+    pub left_trim: f64,
+    /// Right trim (mm).
+    pub right_trim: f64,
+    /// Top trim (mm).
+    pub top_trim: f64,
+    /// Bottom trim (mm).
+    pub bottom_trim: f64,
 }
 
 /// A material of the document.
@@ -209,6 +301,53 @@ pub struct NestMaterial {
     pub thickness: f64,
     /// Nesting extension (`None`: nests of this material are never linked).
     pub nesting: Option<MaterialNesting>,
+    /// What only the material library shows.
+    #[serde(default)]
+    pub details: MaterialDetails,
+}
+
+/// The type of a new material.
+pub const DEFAULT_MATERIAL_TYPE: &str = "Generic";
+
+/// The thickness (mm) of a new material.
+pub const DEFAULT_MATERIAL_THICKNESS: f64 = 0.5;
+
+/// A colour picked at random.
+pub(super) fn random_color() -> [u8; 3] {
+    let bytes = uuid::Uuid::new_v4().into_bytes();
+    [bytes[0], bytes[1], bytes[2]]
+}
+
+impl NestMaterial {
+    /// A material as it is before anything is entered.
+    #[must_use]
+    pub fn new_default() -> Self {
+        let mut material = Self {
+            id: String::new(),
+            material_type: DEFAULT_MATERIAL_TYPE.into(),
+            thickness: DEFAULT_MATERIAL_THICKNESS,
+            nesting: Some(MaterialNesting::default()),
+            details: MaterialDetails::default(),
+        };
+        material.update_id();
+        material
+    }
+
+    /// Makes the id from the material's name and thickness (`<name> - <thickness>mm`, the
+    /// thickness with six significant digits), unless it was entered by hand.
+    pub fn update_id(&mut self) {
+        if !self.details.id_customized {
+            let name = if self.details.label.is_empty() {
+                &self.material_type
+            } else {
+                &self.details.label
+            };
+            self.id = format!(
+                "{name} - {}mm",
+                crate::sim::format::format_g(self.thickness, 6)
+            );
+        }
+    }
 }
 
 /// A packaging (sheet stock) of the document.
@@ -228,6 +367,9 @@ pub struct DocumentPackaging {
     pub cost: f64,
     /// Remnant value of one sheet (unit as entered).
     pub remnant_value: f64,
+    /// What only the material library shows.
+    #[serde(default)]
+    pub details: PackagingDetails,
 }
 
 /// A packaging entry of a study or nest (key: name + material id).
@@ -478,8 +620,13 @@ pub struct NestingAsset {
     undo_stack: Vec<NestingAssetState>,
 }
 
+/// The materials before a material library edit, with the material id of each source.
+type SavedMaterials = (Vec<NestMaterial>, Vec<(String, String)>);
+
 #[derive(Clone, Debug, PartialEq)]
 struct NestingAssetState {
+    /// Only a material library edit saves them.
+    materials: Option<SavedMaterials>,
     prepared: bool,
     studies: Vec<StudyRecord>,
     packagings: Vec<DocumentPackaging>,
@@ -534,7 +681,31 @@ impl NestingAsset {
         label: &str,
         f: impl FnOnce(&mut NestingAsset) -> Option<T>,
     ) -> Option<T> {
+        self.transact_saving(label, None, f)
+    }
+
+    /// [`Self::transact`] for an edit of the materials, which are saved for undo too.
+    pub(super) fn transact_materials<T>(
+        &mut self,
+        label: &str,
+        f: impl FnOnce(&mut NestingAsset) -> Option<T>,
+    ) -> Option<T> {
+        let ids = |s: &NestSource| (s.url.clone(), s.material_id.clone());
+        let materials = (
+            self.materials.clone(),
+            self.sources.iter().map(ids).collect(),
+        );
+        self.transact_saving(label, Some(materials), f)
+    }
+
+    fn transact_saving<T>(
+        &mut self,
+        label: &str,
+        materials: Option<SavedMaterials>,
+        f: impl FnOnce(&mut NestingAsset) -> Option<T>,
+    ) -> Option<T> {
         let saved = NestingAssetState {
+            materials,
             prepared: self.prepared,
             studies: self.studies.clone(),
             packagings: self.packagings.clone(),
@@ -547,11 +718,30 @@ impl NestingAsset {
                 Some(v)
             }
             None => {
-                self.prepared = saved.prepared;
-                self.studies = saved.studies;
-                self.packagings = saved.packagings;
-                self.label_counters = saved.label_counters;
+                self.restore(saved);
                 None
+            }
+        }
+    }
+
+    /// Puts a saved state back. The materials of sources that came after a material library
+    /// edit was made are kept with their sources.
+    fn restore(&mut self, saved: NestingAssetState) {
+        self.prepared = saved.prepared;
+        self.studies = saved.studies;
+        self.packagings = saved.packagings;
+        self.label_counters = saved.label_counters;
+        let Some((materials, ids)) = saved.materials else {
+            return;
+        };
+        let later = std::mem::replace(&mut self.materials, materials);
+        for source in &mut self.sources {
+            if let Some((_, id)) = ids.iter().find(|(url, _)| *url == source.url) {
+                source.material_id.clone_from(id);
+            } else if !self.materials.iter().any(|m| m.id == source.material_id)
+                && let Some(m) = later.iter().find(|m| m.id == source.material_id)
+            {
+                self.materials.push(m.clone());
             }
         }
     }
@@ -566,10 +756,7 @@ impl NestingAsset {
     pub fn undo(&mut self) -> bool {
         match self.undo_stack.pop() {
             Some(s) => {
-                self.prepared = s.prepared;
-                self.studies = s.studies;
-                self.packagings = s.packagings;
-                self.label_counters = s.label_counters;
+                self.restore(s);
                 self.transactions.pop();
                 true
             }
@@ -599,6 +786,13 @@ impl NestingAsset {
     /// next number. A class not yet counted in the asset (one saved before labels were
     /// counted) starts after the largest number its objects' labels already carry.
     pub fn next_label(&mut self, class: &str, default_label: &str) -> String {
+        let n = self.label_counter(class, default_label);
+        *n += 1;
+        format!("{default_label}.{n}")
+    }
+
+    /// The last number given to a label of an engine class (see [`Self::next_label`]).
+    pub(super) fn label_counter(&mut self, class: &str, default_label: &str) -> &mut u32 {
         if !self.label_counters.contains_key(class) {
             let prefix = format!("{default_label}.");
             let used = self
@@ -608,9 +802,7 @@ impl NestingAsset {
                 .unwrap_or(0);
             self.label_counters.insert(class.to_string(), used);
         }
-        let n = self.label_counters.entry(class.to_string()).or_insert(0);
-        *n += 1;
-        format!("{default_label}.{n}")
+        self.label_counters.entry(class.to_string()).or_insert(0)
     }
 
     /// The labels of the asset's objects of an engine class.
@@ -625,15 +817,28 @@ impl NestingAsset {
             ),
             "MAGNestSourceFile" => Box::new(self.sources.iter().map(|s| s.label.as_str())),
             "MAGMatPackaging" => Box::new(self.packagings.iter().map(|p| p.name.as_str())),
+            "MAGMatMaterial" => Box::new(self.materials.iter().map(|m| m.details.label.as_str())),
             _ => Box::new(std::iter::empty()),
         }
     }
 
     /// Adds a material with a default packaging: a 1000 × 500 mm sheet costing 1, active,
-    /// labelled `Packaging.<n>`.
-    pub fn add_material(&mut self, material: NestMaterial) {
+    /// labelled `Packaging.<n>`. A material without a colour is given one at random.
+    pub fn add_material(&mut self, mut material: NestMaterial) {
         self.add_default_packaging(&material.id);
+        // every material made takes a number, also one named after a design material
+        self.next_label("MAGMatMaterial", "Material");
+        material.details.color.get_or_insert_with(random_color);
         self.materials.push(material);
+    }
+
+    /// Sets the document up for nesting, the first time: it is given its default stock, a
+    /// material of the default type and thickness with a default packaging.
+    pub fn initialize(&mut self) {
+        if !self.manufacture_ready {
+            self.add_material(NestMaterial::new_default());
+            self.manufacture_ready = true;
+        }
     }
 
     /// Adds a material's default packaging, a 1000 × 500 mm sheet costing 1, active,
@@ -648,6 +853,7 @@ impl NestingAsset {
             is_active: true,
             cost: DEFAULT_PACKAGING_COST,
             remnant_value: 0.0,
+            details: PackagingDetails::default(),
         });
         self.packagings.len() - 1
     }
@@ -1115,6 +1321,7 @@ mod tests {
                 material_type: id.into(),
                 thickness: t,
                 nesting: None,
+                details: MaterialDetails::default(),
             });
         }
         let mut idle = a.packagings[1].clone();
@@ -1200,6 +1407,7 @@ mod tests {
                 material_type: id.into(),
                 thickness: t,
                 nesting: None,
+                details: MaterialDetails::default(),
             });
         }
         a.create_study().unwrap();
@@ -1226,6 +1434,7 @@ mod tests {
             material_type: "p".into(),
             thickness: 3.,
             nesting: None,
+            details: MaterialDetails::default(),
         });
         assert_eq!(b.packagings[2].name, "Packaging.6");
         assert_eq!(
@@ -1266,6 +1475,7 @@ mod tests {
                 material_type: id.into(),
                 thickness: t,
                 nesting: None,
+                details: MaterialDetails::default(),
             });
         }
         // a second, active, packaging for n: the first is the one a new nest takes
@@ -1406,6 +1616,7 @@ mod tests {
                 material_type: id.into(),
                 thickness: t,
                 nesting: None,
+                details: MaterialDetails::default(),
             });
         }
         let s = a.create_study_with(true, |_| {}).unwrap();
@@ -1477,6 +1688,7 @@ mod tests {
                 material_type: id.into(),
                 thickness: t,
                 nesting: None,
+                details: MaterialDetails::default(),
             });
         }
         assert_eq!(a.create_study(), Some(0));
@@ -1553,6 +1765,7 @@ mod tests {
                 material_type: "Steel".into(),
                 thickness: t,
                 nesting: None,
+                details: MaterialDetails::default(),
             });
         }
         assert_eq!(
@@ -1569,6 +1782,7 @@ mod tests {
                 is_active: true,
                 cost: 1.0,
                 remnant_value: 0.0,
+                details: PackagingDetails::default(),
             })
         );
         assert_eq!(a.materials.len(), 2);
