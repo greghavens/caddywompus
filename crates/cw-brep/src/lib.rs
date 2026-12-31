@@ -31,6 +31,7 @@ mod file_io;
 mod kernel;
 mod mass;
 mod prism;
+mod solid;
 
 pub use bbox::{BoundingBox3D, OrientedBoundingBox3D};
 pub use body::{BRepBody, BRepEntity, BooleanType, FaceRef};
@@ -49,3 +50,4 @@ pub use face_eval::FaceEvaluator;
 pub use file_io::{bodies_from_bytes, bodies_to_bytes, geometry_revision};
 pub use manager::{ImprintOutput, TemporaryBRepManager};
 pub use mass::{MassProperties, PrincipalMoments, principal_moments_of_inertia};
+pub use solid::Shadow;
