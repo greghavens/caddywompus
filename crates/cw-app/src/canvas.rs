@@ -419,6 +419,8 @@ pub struct MenuContext {
     pub units: bool,
     /// Whether the menu is for the design type setting.
     pub design_type: bool,
+    /// The design itself, or an empty place in the canvas, was clicked.
+    pub root: bool,
     /// Whether the menu is for the named views folder.
     pub named_views: bool,
     /// Whether anything is isolated.
@@ -446,6 +448,7 @@ impl MenuContext {
             sketch_commands: Vec::new(),
             units: false,
             design_type: false,
+            root: matches!(source, MenuSource::Canvas),
             named_views: false,
             anything_isolated: false,
             isolated_picked: false,
@@ -497,6 +500,7 @@ impl MenuContext {
         let picked = !self.picks.is_empty();
         let canvas = self.source == MenuSource::Canvas;
         let deletable = picked && !self.units && !self.design_type;
+        let root = self.root && !(canvas && picked);
         match id {
             "PanCommand" | "ZoomCommand" => canvas && !picked,
             "ConstrainedOrbitCommand" | "SetOrbitCenterCommand" | "ResetOrbitCenterCommand" => {
@@ -552,6 +556,10 @@ impl MenuContext {
                     && self.source != MenuSource::Timeline
             }
             "RenameBrowserCmd" => self.source == MenuSource::Browser && deletable,
+            "FusionSaveAsSTLCommand" => self.any("Bodies") || self.any("Occurrences"),
+            "SketchExportToDXFCommand" => self.any("Sketches"),
+            crate::exchange::CAPTURE_HISTORY => root && self.direct_modeling,
+            crate::exchange::DROP_HISTORY => root && !self.direct_modeling,
             _ => false,
         }
     }
@@ -585,7 +593,10 @@ pub fn browser_context(
         NodeKind::Units => ctx.units = true,
         NodeKind::DesignType => ctx.design_type = true,
         NodeKind::NamedViews => ctx.named_views = true,
-        NodeKind::Document(_) => ctx.picks.push(vec!["Occurrences".to_owned()]),
+        NodeKind::Document(_) => {
+            ctx.root = true;
+            ctx.picks.push(vec!["Occurrences".to_owned()]);
+        }
         _ => {}
     }
     if let Some(e) = entity {
@@ -1548,6 +1559,9 @@ impl Shell {
         } else {
             Color32::BLACK
         };
+        let style = crate::scene::Style::of(self.visual_style());
+        let graphics = self.app.preferences.graphics.settings();
+        let (dimming, smooth) = (graphics.hidden_edge_dimming, graphics.effects.anti_aliasing);
         let component_colors = self.component_colors;
         // Bodies show the root component's appearance, or its material's.
         let body_color = self.app.documents.active().and_then(|d| {
@@ -1606,17 +1620,19 @@ impl Shell {
                     .is_some_and(|doc| session.paint(doc, &painter, &camera, rect, origin))
             });
         if !study_view && !stock_view {
-            crate::modeling::paint_bodies(
-                &painter,
-                &meshes,
-                &camera,
-                rect,
-                origin,
-                &selected,
-                hovered.as_deref(),
-                model_edge,
-                &color,
+            let look = crate::scene::Look {
+                style,
+                selected: &selected,
+                hovered: hovered.as_deref(),
+                edge: model_edge,
+                dimming,
+                color: &color,
+            };
+            let mut pictures = std::mem::take(&mut self.pictures);
+            pictures.show(
+                &painter, slot, canvas, &meshes, &camera, rect, &look, smooth,
             );
+            self.pictures = pictures;
         }
         if let Some(doc) = self.app.documents.active() {
             doc.paint_graphics(&painter, &camera, rect, origin, model_edge);
@@ -1673,6 +1689,8 @@ impl Shell {
                 graphics: doc.graphics_instances(),
                 background: env.background,
                 edge: model_edge,
+                style,
+                dimming,
                 colors: (0..count).map(color).collect(),
             }));
             self.mcp_capture = true;
