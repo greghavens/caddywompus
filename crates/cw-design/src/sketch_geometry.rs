@@ -1088,13 +1088,14 @@ fn sketch_frame_of(frame: PlaneFrame, target: &crate::construction::entity::Targ
 pub struct SketchShown {
     /// The creation indexes of the curves it keeps hidden.
     pub hidden: std::collections::BTreeSet<usize>,
-    /// The placed points it shows: entity id and position.
+    /// The points it shows: entity id and position.
     pub points: Vec<(usize, [f64; 2])>,
 }
 
 impl Design {
-    /// The creation indexes of the curves a finished sketch keeps hidden, and the points
-    /// placed in it, which no curve uses, where it shows them. The open sketch hides nothing.
+    /// The creation indexes of the curves a finished sketch keeps hidden, and the points it
+    /// shows: those of the curves shown, unless its points are hidden, and always those no
+    /// curve uses. The open sketch hides nothing.
     ///
     /// # Errors
     /// Code 3 for a stale handle or a sketch without a plane.
@@ -1106,28 +1107,33 @@ impl Design {
             if self.state.open_sketch.is_some_and(|o| o.sketch == index) {
                 return Ok(shown);
             }
-            let mut used = std::collections::BTreeSet::new();
+            // The points of curves, and whether a curve that is shown has them.
+            let mut used = BTreeMap::new();
             for e in g.sketch.iter() {
                 let SketchEntity::Curve(c) = e else {
                     continue;
                 };
-                used.extend(c.point_refs().iter().copied());
-                if ((c.is_construction() && !display.construction)
-                    || (c.is_projected() && !display.projected))
-                    && let Some(i) = g.curves.iter().position(|id| *id == e.id())
-                {
+                let hides = (c.is_construction() && !display.construction)
+                    || (c.is_projected() && !display.projected);
+                for p in c.point_refs() {
+                    *used.entry(*p).or_insert(false) |= !hides;
+                }
+                if hides && let Some(i) = g.curves.iter().position(|id| *id == e.id()) {
                     shown.hidden.insert(i);
                 }
             }
-            if display.points {
-                shown.points.extend(g.sketch.iter().filter_map(|e| match e {
-                    SketchEntity::Point(p) if !p.is_projected() && !used.contains(&e.id()) => {
-                        let at = p.geometry();
-                        Some((e.id(), [at.x, at.y]))
-                    }
-                    _ => None,
-                }));
-            }
+            shown.points.extend(g.sketch.iter().filter_map(|e| {
+                let SketchEntity::Point(p) = e else {
+                    return None;
+                };
+                let on = used
+                    .get(&e.id())
+                    .is_none_or(|shown| *shown && display.points)
+                    && p.is_visible()
+                    && (display.projected || !p.is_projected());
+                let at = p.geometry();
+                on.then_some((e.id(), [at.x, at.y]))
+            }));
             Ok(shown)
         })
     }
