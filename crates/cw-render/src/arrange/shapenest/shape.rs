@@ -281,57 +281,89 @@ fn holds(contour: &[ShapeSegment], p: (f64, f64)) -> bool {
     inside
 }
 
-/// A point just inside a closed contour, beside the middle of its longest segment: contours
-/// may touch, but this point lies on none of them. It lies in by a millionth of the segment's
-/// length, or less in a contour so thin that this could lead out on the other side.
-fn point_within(contour: &[ShapeSegment], size: &Measure) -> (f64, f64) {
-    let turns_left = size.area2 > 0.0;
-    // Area over length is at most half the width of the contour.
-    let thin = size.area2.abs() * 0.5 / size.length * 0.1;
-    let inward = |long: f64| (long * 1e-6).min(thin);
-    let mut best = (-1.0, contour[0].from());
-    let mut line = |a: (f64, f64), b: (f64, f64)| {
+/// How far a point is from a contour.
+fn distance(contour: &[ShapeSegment], p: (f64, f64)) -> f64 {
+    let to_line = |a: (f64, f64), b: (f64, f64)| {
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-        let long = dx.hypot(dy);
-        if long > best.0 {
-            let k = inward(long) / long * if turns_left { 1.0 } else { -1.0 };
-            let middle = ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5);
-            best = (long, (middle.0 - dy * k, middle.1 + dx * k));
+        let long = dx * dx + dy * dy;
+        let along = (p.0 - a.0) * dx + (p.1 - a.1) * dy;
+        let t = if long > 0.0 {
+            (along / long).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (p.0 - a.0 - dx * t).hypot(p.1 - a.1 - dy * t)
+    };
+    let mut nearest = f64::INFINITY;
+    for s in contour {
+        let near = match s {
+            ShapeSegment::Line { from, to } => to_line(*from, *to),
+            ShapeSegment::Curve { from, to, between } => {
+                let ends = std::iter::once(from).chain(between);
+                let next = between.iter().chain([to]);
+                ends.zip(next)
+                    .map(|(&a, &b)| to_line(a, b))
+                    .fold(f64::INFINITY, f64::min)
+            }
+            ShapeSegment::Arc {
+                from,
+                to,
+                center,
+                clockwise,
+            } => {
+                let (sweep, start, r) = turn_of(*from, *to, *center, *clockwise);
+                let (dx, dy) = (p.0 - center.0, p.1 - center.1);
+                let turn = (dy.atan2(dx) - start) * sweep.signum();
+                if turn.rem_euclid(std::f64::consts::TAU) <= sweep.abs() {
+                    (dx.hypot(dy) - r).abs()
+                } else {
+                    to_line(*from, *from).min(to_line(*to, *to))
+                }
+            }
+        };
+        nearest = nearest.min(near);
+    }
+    nearest
+}
+
+/// Whether `outer` holds `inner`, two contours that may touch but do not cross. Any point
+/// of the inner one that is not on the outer one tells; the one farthest from it is taken.
+fn encloses(outer: &[ShapeSegment], inner: &[ShapeSegment]) -> bool {
+    let mut best = (-1.0, inner[0].from());
+    let mut look = |p: (f64, f64)| {
+        let far = distance(outer, p);
+        if far > best.0 {
+            best = (far, p);
         }
     };
-    for s in contour {
+    let middle = |a: (f64, f64), b: (f64, f64)| ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5);
+    for s in inner {
+        look(s.from());
         match s {
-            ShapeSegment::Line { from, to } => line(*from, *to),
+            ShapeSegment::Line { from, to } => look(middle(*from, *to)),
             ShapeSegment::Curve { from, to, between } => {
                 let mut a = *from;
                 for &b in between.iter().chain([to]) {
-                    line(a, b);
+                    look(middle(a, b));
+                    look(b);
                     a = b;
                 }
             }
-            ShapeSegment::Arc { .. } => {}
-        }
-    }
-    for s in contour {
-        if let ShapeSegment::Arc {
-            from,
-            to,
-            center,
-            clockwise,
-        } = s
-        {
-            let (sweep, start, r) = turn_of(*from, *to, *center, *clockwise);
-            let long = sweep.abs() * r;
-            if long > best.0 {
-                // Towards the centre when the arc turns the way the contour does.
-                let k = if turns_left == *clockwise { 1.0 } else { -1.0 };
-                let (y, x) = (start + sweep * 0.5).sin_cos();
-                let reach = r + k * inward(long.min(r));
-                best = (long, (center.0 + reach * x, center.1 + reach * y));
+            ShapeSegment::Arc {
+                from,
+                to,
+                center,
+                clockwise,
+            } => {
+                let (sweep, start, r) = turn_of(*from, *to, *center, *clockwise);
+                for k in [0.25, 0.5, 0.75] {
+                    let (y, x) = (start + sweep * k).sin_cos();
+                    look((center.0 + r * x, center.1 + r * y));
+                }
             }
         }
     }
-    best.1
+    holds(outer, best.1)
 }
 
 /// Orders a part's contours as the nester wants them: by piece of the part, each piece's
@@ -341,10 +373,22 @@ pub(crate) fn arranged(contours: &[Vec<ShapeSegment>]) -> Vec<Vec<Vec<ShapeSegme
     let contours: Vec<_> = contours.iter().filter(|c| !c.is_empty()).collect();
     let sizes: Vec<Measure> = contours.iter().map(|c| measure(c)).collect();
     let areas: Vec<f64> = sizes.iter().map(|m| m.area2).collect();
+    let boxed = |k: usize, o: usize| {
+        let (a, b) = (&sizes[k], &sizes[o]);
+        let slack = 1e-9 * (b.high.0 - b.low.0 + b.high.1 - b.low.1);
+        a.low.0 >= b.low.0 - slack
+            && a.low.1 >= b.low.1 - slack
+            && a.high.0 <= b.high.0 + slack
+            && a.high.1 <= b.high.1 + slack
+    };
     let around = |k: usize| {
-        let p = point_within(contours[k], &sizes[k]);
         (0..contours.len())
-            .filter(|&o| o != k && areas[k].abs() < areas[o].abs() && holds(contours[o], p))
+            .filter(|&o| {
+                o != k
+                    && areas[k].abs() < areas[o].abs()
+                    && boxed(k, o)
+                    && encloses(contours[o], contours[k])
+            })
             .collect::<Vec<_>>()
     };
     let depth: Vec<usize> = (0..contours.len()).map(|k| around(k).len()).collect();
@@ -499,6 +543,32 @@ mod tests {
             let inside = sliver.map(|(x, y)| (x, y - 1.0));
             assert_eq!(arranged(&[plate.clone(), polygon(&inside)]).len(), 1);
         }
+        // A tongue in a slot a hundredth of a millimetre wide.
+        let slotted = polygon(&[
+            (0.0, 0.0),
+            (1e4, 0.0),
+            (1e4, -0.002),
+            (1.0, -0.002),
+            (1.0, -0.008),
+            (1e4, -0.008),
+            (1e4, -0.208),
+            (0.0, -0.208),
+        ]);
+        let tongue = polygon(&[
+            (4000.0, -0.003),
+            (10_001.0, -0.003),
+            (10_001.0, 100.0),
+            (11_000.0, 100.0),
+            (11_000.0, -100.0),
+            (10_001.0, -100.0),
+            (10_001.0, -0.007),
+            (4000.0, -0.007),
+        ]);
+        assert_eq!(arranged(&[slotted, tongue]).len(), 2);
+        // A hole that shares most of a side with the outline.
+        let square = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        let along = [(0.0, 1.0), (5.0, 5.0), (0.0, 9.0)];
+        assert_eq!(arranged(&[polygon(&square), polygon(&along)]).len(), 1);
         // Halves of the circle, either way round.
         for clockwise in [false, true] {
             let half = |from: f64, to: f64| ShapeSegment::Arc {
