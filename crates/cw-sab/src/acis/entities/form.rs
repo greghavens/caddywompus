@@ -73,9 +73,66 @@ pub struct XBody {
     pub edges: Vec<XEdge>,
     /// The lumps, each a list of shells (the first one outer).
     pub lumps: Vec<Vec<XShell>>,
+    /// The wires: chains of edges that bound no face, each in a lump of its own.
+    pub wires: Vec<Vec<XCoedge>>,
 }
 
 impl XBody {
+    /// A body of one wire along `curve`; `None` for a curve without ends, or one of no
+    /// length.
+    #[must_use]
+    pub fn wire(curve: &Curve3D) -> Option<Self> {
+        if matches!(curve, Curve3D::InfiniteLine(_)) {
+            return None;
+        }
+        let r = curve.parameter_range();
+        let at = |t: f64| curve.evaluate(t, 0).ok().map(|d| d.point);
+        let (a, m, b) = (at(r.start)?, at((r.start + r.end) / 2.0)?, at(r.end)?);
+        // Ends closer than the kernel's resolution are one vertex.
+        let closed = a.distance_to(b) <= 1e-6;
+        if closed && a.distance_to(m) <= 1e-6 {
+            return None;
+        }
+        Some(Self {
+            vertices: if closed { vec![a] } else { vec![a, b] },
+            edges: vec![XEdge {
+                curve: curve.clone(),
+                start: 0,
+                end: usize::from(!closed),
+                degenerate: false,
+                params: None,
+                discontinuities: None,
+            }],
+            lumps: Vec::new(),
+            wires: vec![vec![XCoedge {
+                edge: 0,
+                forward: true,
+            }]],
+        })
+    }
+
+    /// A body of one wire that stands on a single point: an edge without a curve.
+    #[must_use]
+    pub fn wire_point(p: Point3) -> Option<Self> {
+        let along = cw_geom::Line3D::create(p, p + cw_math::Vector3::new(1.0, 0.0, 0.0)).ok()?;
+        Some(Self {
+            vertices: vec![p],
+            edges: vec![XEdge {
+                curve: Curve3D::Line(along),
+                start: 0,
+                end: 0,
+                degenerate: true,
+                params: None,
+                discontinuities: None,
+            }],
+            lumps: Vec::new(),
+            wires: vec![vec![XCoedge {
+                edge: 0,
+                forward: true,
+            }]],
+        })
+    }
+
     /// True when every shell is closed.
     #[must_use]
     pub fn is_solid(&self) -> bool {
