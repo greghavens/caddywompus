@@ -14,6 +14,7 @@ use super::authoring::{ComponentContents, NestAuthoring, NestComponentType, dete
 use super::model::{NestMaterial, NestSource, NestingAsset, SourceKind};
 use super::nest_shape::ShapeFrame;
 use super::nesting_face::largest_area_planar_face;
+use super::sketch_shape::sketch_shape;
 use cw_math::{Matrix4, Point3};
 
 /// The key of a component's nest authoring, and the mark of an authored sketch.
@@ -247,6 +248,24 @@ pub fn authored_sketches(design: &Design, component: ComponentKey) -> Vec<EntryK
         .collect()
 }
 
+/// The sketch the component is nested by when it has no face to nest by: a sketch
+/// component's first sketch; for a body component, the first authored sketch when its type is
+/// authored, or else its first sketch.
+///
+/// A component nested by a face is nested by its body's profile alone: sketches authored
+/// beside the body are no part of the nested shape.
+#[must_use]
+pub fn effective_sketch(design: &Design, component: ComponentKey) -> Option<EntryKey> {
+    match effective_type(design, component) {
+        NestComponentType::Sketch => sketches(design, component).first().copied(),
+        NestComponentType::Body if is_authored(design, component) => {
+            authored_sketches(design, component).first().copied()
+        }
+        NestComponentType::Body => sketches(design, component).first().copied(),
+        _ => None,
+    }
+}
+
 /// Whether the component has something to nest: a body component with a nesting face, an
 /// authored sketch, or a body and a sketch; a sheet-metal component with a flat body; a
 /// sketch component with a sketch.
@@ -465,10 +484,11 @@ pub fn source_url(design: &Design, component: ComponentKey) -> String {
     )
 }
 
-/// The nest sources of a design, as [`study_sources`] lists them, each with the material it
-/// is nested in (the two lists run in step). A source is named by [`source_url`] and shown
-/// by the path of its first occurrence from the design's own occurrence (`<root>:1`); a
-/// component with no shape to nest is left out.
+/// The nest sources of a design, as [`study_sources`] lists them, each by its nesting face or
+/// else its [`effective_sketch`], and with the material it is nested in (the two lists run
+/// in step). A source is named by [`source_url`] and shown by the path of its first
+/// occurrence from the design's own occurrence (`<root>:1`); a component with no shape to
+/// nest is left out.
 #[must_use]
 pub fn nest_sources(design: &Design, z_up: bool) -> (Vec<NestSource>, Vec<NestMaterial>) {
     let root = design.root_component_key();
@@ -476,31 +496,48 @@ pub fn nest_sources(design: &Design, z_up: bool) -> (Vec<NestSource>, Vec<NestMa
     let mut sources = Vec::new();
     let mut materials: Vec<NestMaterial> = Vec::new();
     for s in study_sources(design, z_up) {
-        let Some((body, face)) = effective_face(design, s.component, z_up) else {
-            continue;
-        };
         let material = nest_material(design, s.component, z_up);
-        let flipped = effective_type(design, s.component) != NestComponentType::SheetMetal
-            && authoring(design, s.component).is_flipped();
+        let kind = effective_type(design, s.component);
         let url = source_url(design, s.component);
         let occurrence = if s.first_path.is_empty() {
             top.clone()
         } else {
             s.first_path.join("+")
         };
-        if let Some(mut source) = NestSource::from_body(
-            url,
-            Some(occurrence),
-            material.id.clone(),
-            s.quantity,
-            &body.brep,
-            Some(face),
-            z_up,
-            flipped,
-        ) {
-            if effective_type(design, s.component) == NestComponentType::SheetMetal {
-                source.kind = SourceKind::SheetMetalWithFlatPattern;
-            }
+        let source = if let Some((body, face)) = effective_face(design, s.component, z_up) {
+            let flipped = kind != NestComponentType::SheetMetal
+                && authoring(design, s.component).is_flipped();
+            NestSource::from_body(
+                url,
+                Some(occurrence),
+                material.id.clone(),
+                s.quantity,
+                &body.brep,
+                Some(face),
+                z_up,
+                flipped,
+            )
+        } else {
+            effective_sketch(design, s.component)
+                .and_then(|sketch| sketch_shape(design, sketch))
+                .map(|shape| NestSource {
+                    label: String::new(),
+                    url,
+                    occurrence: Some(occurrence),
+                    data_file: None,
+                    material_id: material.id.clone(),
+                    kind: SourceKind::Body,
+                    outline: shape.outline,
+                    segments: shape.segments,
+                    quantity: s.quantity,
+                })
+        };
+        if let Some(mut source) = source {
+            source.kind = match kind {
+                NestComponentType::SheetMetal => SourceKind::SheetMetalWithFlatPattern,
+                NestComponentType::Sketch => SourceKind::Sketch,
+                _ => SourceKind::Body,
+            };
             sources.push(source);
             materials.push(material);
         }
@@ -1504,5 +1541,88 @@ mod tests {
         // and not made again
         synchronize(&mut asset, &d, false);
         assert_eq!((asset.materials.len(), asset.packagings.len()), (2, 1));
+    }
+
+    #[test]
+    fn a_sketch_component_is_nested_by_its_first_sketch() {
+        let mut d = Design::new_parametric();
+        let root = d.root_component_key();
+        let (_, drawn) = component(&mut d, root);
+        let first = d.add_sketch_on_frame(None, SketchPlane::XZ).unwrap();
+        d.add_sketch_two_point_rectangle(first, [0., 0.], [4., 3.])
+            .unwrap();
+        d.add_sketch_circle(first, [2., 1., 0.], 0.5).unwrap();
+        let second = sketch(&mut d);
+        assert!(nest_sources(&d, false).0.is_empty());
+        author(&mut d, drawn, |a| {
+            a.set_component_type(NestComponentType::Sketch)
+        });
+        assert_eq!(effective_sketch(&d, drawn), Some(first));
+        let (sources, materials) = nest_sources(&d, false);
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].kind, SourceKind::Sketch);
+        assert_eq!(sources[0].kind.type_number(), 3);
+        assert_eq!(sources[0].segments.len(), 5);
+        assert!((area(&sources[0].outline) - 1200.).abs() < 1e-6);
+        // no body to measure: the thickness is an inch
+        assert_eq!(materials[0].thickness, 25.4);
+        // it nests and exports like any other source
+        let mut asset = NestingAsset::default();
+        apply(&mut asset, sources, materials);
+        let study = asset
+            .create_study_with(true, |s| {
+                s.props.insert("jobQuantity".into(), 1.);
+            })
+            .unwrap();
+        assert_eq!(asset.generate_study(study).error, "");
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sheet.dxf");
+        asset.studies[study].nests[0].sheets[0]
+            .export_dxf(&path, d.unit_system())
+            .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(text.matches("0\nCIRCLE\n").count(), 1);
+        assert_eq!(text.matches("0\nLINE\n").count(), 4);
+        // with an authored body type and no body, only an authored sketch is nested
+        author(&mut d, drawn, |a| {
+            a.set_component_type(NestComponentType::Body)
+        });
+        assert_eq!(effective_sketch(&d, drawn), None);
+        assert!(nest_sources(&d, false).0.is_empty());
+        mark(&mut d, AttributeTarget::Entry(second), AUTHORING_KEY);
+        let (sources, _) = nest_sources(&d, false);
+        assert_eq!(sources[0].kind, SourceKind::Body);
+        assert!((area(&sources[0].outline) - 100.).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_body_without_a_planar_face_is_nested_by_its_first_sketch() {
+        let mut d = Design::new_parametric();
+        let root = d.root_component_key();
+        let (_, ball) = component(&mut d, root);
+        d.add_primitive(PrimitiveShape::Sphere, SketchPlane::XY, &["2 cm"], 3)
+            .unwrap();
+        assert!(nest_sources(&d, false).0.is_empty());
+        let k = sketch(&mut d);
+        assert_eq!(effective_sketch(&d, ball), Some(k));
+        let (sources, _) = nest_sources(&d, false);
+        assert!((area(&sources[0].outline) - 100.).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_sketch_authored_beside_a_plate_is_no_part_of_its_shape() {
+        let mut d = Design::new_parametric();
+        let root = d.root_component_key();
+        let (_, plate) = component(&mut d, root);
+        block(&mut d, &["4 cm", "3 cm", "1 cm"]);
+        let plain = nest_sources(&d, false).0;
+        let k = sketch(&mut d);
+        mark(&mut d, AttributeTarget::Entry(k), AUTHORING_KEY);
+        assert_eq!(authored_sketches(&d, plate), [k]);
+        let with_sketch = nest_sources(&d, false).0;
+        assert_eq!(with_sketch[0].segments, plain[0].segments);
+        assert_eq!(with_sketch[0].outline, plain[0].outline);
     }
 }
