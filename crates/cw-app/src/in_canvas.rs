@@ -621,7 +621,7 @@ impl Shell {
                         }
                     };
                     // Another command's message stays.
-                    if status.is_empty() || later == 0 && status == saving {
+                    if later == 0 && (status.is_empty() || status == saving) {
                         *status = said;
                     }
                     // The message is drawn with the next frame.
@@ -958,6 +958,13 @@ mod tests {
     use crate::app::Application;
     use cw_design::geometry::{BodyOperation, PrimitiveShape, SketchPlane};
 
+    /// Held by a test that traces: whether the mode is the advanced one is a setting of the
+    /// whole application.
+    fn tracing() -> std::sync::MutexGuard<'static, ()> {
+        static ONE: Mutex<()> = Mutex::new(());
+        ONE.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// A window on a box in the Render workspace.
     fn window() -> Shell {
         let mut design = cw_design::Design::new_parametric();
@@ -1148,6 +1155,7 @@ mod tests {
 
     #[test]
     fn a_trace_rests_at_its_quality_pauses_and_ends_with_its_workspace() {
+        let _turn = tracing();
         let ctx = egui::Context::default();
         let mut shell = window();
         frame(&ctx, &mut shell);
@@ -1215,6 +1223,7 @@ mod tests {
 
     #[test]
     fn a_view_without_noise_is_traced_on_in_fast_mode() {
+        let _turn = tracing();
         let ctx = egui::Context::default();
         let mut shell = Shell::new(Application::start(None));
         let id = shell.app.documents.add(cw_design::Design::new_parametric());
@@ -1263,6 +1272,15 @@ mod tests {
         });
         until(&ctx, &mut shell, |s| s.in_canvas.saving.is_empty());
         assert_eq!(shell.status, "same.png: no room");
+        // also when the line was cleared meanwhile
+        shell.save_image(dir.path().join("a.png"), |_| Ok(()));
+        shell.save_image(dir.path().join("b.png"), |_| {
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            Err("no room".to_owned())
+        });
+        shell.status.clear();
+        until(&ctx, &mut shell, |s| s.in_canvas.saving.is_empty());
+        assert_eq!(shell.status, "b.png: no room");
         shell.save_image(dir.path().join("a.png"), |_| Err("no room".to_owned()));
         shell.status = "Click the point".to_owned();
         until(&ctx, &mut shell, |s| s.in_canvas.saving.is_empty());
