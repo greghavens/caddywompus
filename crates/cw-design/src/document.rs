@@ -29,6 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use cw_c3d::Container;
+use cw_c3d::place::{Allowed, PlaceError, place};
 use cw_f3d::manifest::{DESIGN_SEGMENT_TYPE, FORMAT_CONSTANT_2707, segment_folder};
 use cw_f3d::meta::BUILD_VERSION_2707;
 use cw_f3d::{
@@ -639,12 +640,51 @@ impl Document {
             if self.design.notify_saving(true) {
                 return Err(DesignError::bad_call("the save was cancelled"));
             }
-            let container =
-                Container::create(path).map_err(|e| c3d_error("cannot create the file", &e))?;
-            self.container = Some(container);
-            self.path = Some(path.to_path_buf());
+            // The file gets its name when it is whole; until then, and when that fails, the
+            // document stays on its earlier file.
+            let before = (
+                self.container.take(),
+                self.path.replace(path.to_path_buf()),
+                self.saved_history.clone(),
+                self.saved_manufacturing.clone(),
+                self.saved_simulation.clone(),
+            );
             self.design.set_root_name_from(path);
-            self.write(message)
+            let created = |e: &cw_c3d::Error| c3d_error("cannot create the file", e);
+            let saved = place(path, Allowed::Only(&[]), |p| {
+                self.container = Some(Container::create(p).map_err(|e| created(&e))?);
+                let version = self.write(message);
+                self.container = None;
+                version
+            });
+            let opened = match saved {
+                Ok((version, _)) => Container::open(path)
+                    .map(|c| (version, c))
+                    .map_err(|e| created(&e)),
+                Err(PlaceError::Write(e)) => Err(e),
+                Err(PlaceError::InTheWay(_)) => {
+                    Err(DesignError::bad_call("the file already exists"))
+                }
+                Err(e) => Err(DesignError::bad_call(format!(
+                    "cannot create the file: {e}"
+                ))),
+            };
+            match opened {
+                Ok((version, container)) => {
+                    self.container = Some(container);
+                    Ok(version)
+                }
+                Err(e) => {
+                    (
+                        self.container,
+                        self.path,
+                        self.saved_history,
+                        self.saved_manufacturing,
+                        self.saved_simulation,
+                    ) = before;
+                    Err(e)
+                }
+            }
         })
     }
 
@@ -708,7 +748,7 @@ impl Document {
                 self.manufacturing_data(),
                 self.simulation_data(),
             )?;
-            std::fs::write(path, bytes)
+            place(path, Allowed::Any, |p| std::fs::write(p, &bytes))
                 .map_err(|e| DesignError::bad_call(format!("cannot write the file: {e}")))?;
             Ok(true)
         })
