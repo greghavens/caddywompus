@@ -71,14 +71,70 @@ impl std::error::Error for EagleFileError {}
 /// The attributes the reader takes as coordinates.
 const COORDINATES: [&str; 8] = ["x", "y", "x1", "y1", "x2", "y2", "x3", "y3"];
 
-/// Applies the reader's coordinate rule to every element: a coordinate that is not a number,
-/// or lies beyond ±2000 mm, is not taken and the object keeps its zero.
+/// The largest circle radius the reader takes: 1000 mm.
+const RADIUS_LIMIT_U: i32 = 320_000_000;
+
+/// The lengths the reader checks, by element and attribute: the largest value it takes
+/// (none below zero), and what the object keeps when the value is not taken, as it is
+/// written back (`None`: left out, the object's default).
+const LENGTHS: [(&str, &str, i32, Option<&str>); 20] = [
+    ("circle", "radius", RADIUS_LIMIT_U, Some("0")),
+    ("circle", "width", crate::units::WIDTH_LIMIT_U, Some("0")),
+    ("wire", "width", crate::units::WIDTH_LIMIT_U, Some("0")),
+    ("text", "size", crate::units::WIDTH_LIMIT_U, Some("0")),
+    ("attribute", "size", crate::units::WIDTH_LIMIT_U, Some("0")),
+    ("hole", "drill", crate::units::WIDTH_LIMIT_U, Some("0")),
+    ("smd", "dx", crate::units::WIDTH_LIMIT_U, Some("0")),
+    ("smd", "dy", crate::units::WIDTH_LIMIT_U, Some("0")),
+    ("pad", "drill", crate::units::WIDTH_LIMIT_U, Some("0")),
+    ("pad", "diameter", crate::units::WIDTH_LIMIT_U, None),
+    ("via", "drill", crate::units::WIDTH_LIMIT_U, Some("0")),
+    ("via", "diameter", crate::units::WIDTH_LIMIT_U, None),
+    (
+        "dimension",
+        "textsize",
+        crate::units::WIDTH_LIMIT_U,
+        Some("3.5"),
+    ),
+    ("dimension", "width", crate::units::WIDTH_LIMIT_U, None),
+    ("dimension", "extwidth", crate::units::WIDTH_LIMIT_U, None),
+    ("dimension", "extlength", crate::units::WIDTH_LIMIT_U, None),
+    ("dimension", "extoffset", crate::units::WIDTH_LIMIT_U, None),
+    (
+        "polygon",
+        "width",
+        crate::units::WIDTH_LIMIT_U,
+        Some("0.1524"),
+    ),
+    ("polygon", "spacing", crate::units::WIDTH_LIMIT_U, None),
+    ("polygon", "isolate", crate::units::WIDTH_LIMIT_U, None),
+];
+
+/// Applies the reader's value rules to every element: a coordinate that is not a number,
+/// or lies beyond ±2000 mm, is not taken and the object keeps its zero; a checked length
+/// that is not a number, is below zero or above its limit is not taken and the object
+/// keeps its own value.
 fn read_coordinates(e: &mut Element) {
     for k in COORDINATES {
         if let Some(v) = e.attr(k)
             && !number::mm_text_to_units(v).is_some_and(crate::units::coord_ok)
         {
             e.set_attr(k, "0");
+        }
+    }
+    for (element, k, limit, kept) in LENGTHS {
+        if e.name != element {
+            continue;
+        }
+        if let Some(v) = e.attr(k)
+            && !number::mm_text_to_units(v).is_some_and(|u| (0..=limit).contains(&u))
+        {
+            match kept {
+                Some(text) => e.set_attr(k, text),
+                None => {
+                    e.remove_attr(k);
+                }
+            }
         }
     }
     for c in e.elements_mut() {
@@ -173,6 +229,63 @@ impl EagleFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_length_out_of_range_is_not_taken() {
+        let f = EagleFile::parse(
+            r#"<eagle version="9.7.0"><drawing><board><plain>
+<circle x="10" y="10" radius="1100" width="0.2" layer="21"/>
+<circle x="11" y="10" radius="-1" width="0.2" layer="21"/>
+<circle x="12" y="10" radius="1" width="250" layer="21"/>
+<circle x="13" y="10" radius="1" width="-0.1" layer="21"/>
+<circle x="14" y="10" radius="1000" width="200" layer="21"/>
+<circle x="15" y="10" radius="1000.01" width="200.01" layer="21"/>
+<circle x="16" y="10" radius="abc" width="xyz" layer="21"/>
+<wire x1="1" y1="1" x2="2" y2="1" width="250" layer="21"/>
+<wire x1="1" y1="3" x2="2" y2="3" width="200" layer="21"/>
+<text x="20" y="1" size="-1" layer="25">S</text>
+<hole x="30" y="1" drill="250"/>
+<dimension x1="40" y1="1" x2="41" y2="1" x3="40" y3="2" textsize="250" width="-1" extwidth="250" extlength="-1" extoffset="250" layer="47"/>
+<dimension x1="40" y1="3" x2="41" y2="3" x3="40" y3="4" textsize="200" width="200" extwidth="200" extlength="200" extoffset="200" layer="47"/>
+<polygon width="250" layer="21" spacing="-1" isolate="250"><vertex x="50" y="1"/></polygon>
+<polygon width="-1" layer="21" spacing="200" isolate="200"><vertex x="50" y="3"/></polygon>
+</plain><libraries><library name="l"><packages><package name="p">
+<smd name="3" x="3" y="0" dx="250" dy="-1" layer="1"/>
+<smd name="4" x="4" y="0" dx="200" dy="200.01" layer="1"/>
+<pad name="5" x="5" y="0" drill="-1" diameter="250"/>
+</package></packages></library></libraries><elements><element name="E" x="0" y="0">
+<attribute name="NAME" x="1" y="1" size="250" layer="25"/>
+</element></elements><signals><signal name="S">
+<via x="5" y="5" extent="1-16" drill="250" diameter="-1"/>
+</signal></signals></board></drawing></eagle>"#,
+        )
+        .unwrap();
+        let text = f.to_text("\n");
+        for kept in [
+            r#"<circle x="10" y="10" radius="0" width="0.2""#,
+            r#"<circle x="11" y="10" radius="0" width="0.2""#,
+            r#"<circle x="12" y="10" radius="1" width="0""#,
+            r#"<circle x="13" y="10" radius="1" width="0""#,
+            r#"<circle x="14" y="10" radius="1000" width="200""#,
+            r#"<circle x="15" y="10" radius="0" width="0""#,
+            r#"<circle x="16" y="10" radius="0" width="0""#,
+            r#"<wire x1="1" y1="1" x2="2" y2="1" width="0""#,
+            r#"<wire x1="1" y1="3" x2="2" y2="3" width="200""#,
+            r#"<text x="20" y="1" size="0""#,
+            r#"<hole x="30" y="1" drill="0"/>"#,
+            r#"x3="40" y3="2" textsize="3.5" layer="47"/>"#,
+            r#"textsize="200" width="200" extwidth="200" extlength="200" extoffset="200""#,
+            r#"<polygon width="0.1524" layer="21">"#,
+            r#"<polygon width="0.1524" layer="21" spacing="200" isolate="200">"#,
+            r#"<smd name="3" x="3" y="0" dx="0" dy="0""#,
+            r#"<smd name="4" x="4" y="0" dx="200" dy="0""#,
+            r#"<pad name="5" x="5" y="0" drill="0"/>"#,
+            r#"<attribute name="NAME" x="1" y="1" size="0""#,
+            r#"<via x="5" y="5" extent="1-16" drill="0"/>"#,
+        ] {
+            assert!(text.contains(kept), "{kept} not in {text}");
+        }
+    }
 
     /// Every engine-written XML file under `CW_EAGLE_SAMPLES_DIR` (a folder of
     /// `.brd`, `.sch`, `.lbr`, `.edru` files, searched recursively) reads and
