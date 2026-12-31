@@ -78,6 +78,21 @@ pub(crate) fn line_types(design: &Design) -> std::collections::HashMap<String, L
     out
 }
 
+/// The curve or point of a sketch a selection id names.
+pub(crate) fn sketch_item(sketch: EntryKey, id: &str) -> Option<SketchItem> {
+    let (kind, rest) = id.split_once(':')?;
+    let (owner, index) = rest.rsplit_once(':')?;
+    let index = index.parse().ok()?;
+    if owner != format!("{sketch:?}") {
+        return None;
+    }
+    match kind {
+        "curve" => Some(SketchItem::Curve(index)),
+        "point" => Some(SketchItem::Point(point(index))),
+        _ => None,
+    }
+}
+
 /// A picked entity of the open sketch.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Item {
@@ -1041,6 +1056,65 @@ mod tests {
         let dims = design(&mut ui).sketch_dimensions(k).unwrap().len();
         assert_eq!(dims, 6);
         assert!(dimension(&mut ui, Vec::new(), "1", Measure::Default).is_err());
+    }
+
+    #[test]
+    fn a_drag_in_the_canvas_moves_the_sketch_in_one_step() {
+        use eframe::egui;
+        let (mut ui, k) = sketching();
+        let a = line(&mut ui, k, [0., 0.], [3., 0.]);
+        let doc = ui.app.documents.active_mut().unwrap();
+        doc.camera = crate::canvas::look_along(&doc.camera, &doc.scene, cw_math::Vector3::Z);
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut frame = |ui: &mut Shell, events: Vec<egui::Event>| {
+            time += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 800.0),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(input, |u| ui.draw(u)).textures_delta.clear();
+        };
+        frame(&mut ui, Vec::new());
+        frame(&mut ui, Vec::new());
+        // Where the canvas shows a point of the sketch.
+        let on_screen = |ui: &Shell, p: P| {
+            let doc = ui.app.documents.active().unwrap();
+            let s = crate::viewport::project(
+                &doc.camera,
+                ui.rect,
+                cw_math::Point3::new(p[0], p[1], 0.),
+            )
+            .unwrap();
+            // The canvas lies below the application bar and the toolbar.
+            use crate::theme::size;
+            egui::pos2(s[0] as f32, size::APP_BAR + size::TOOLBAR + s[1] as f32)
+        };
+        let steps = design(&mut ui).undo_labels().len();
+        let (from, to) = (on_screen(&ui, [3., 0.]), on_screen(&ui, [3., 2.]));
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        frame(&mut ui, vec![egui::Event::PointerMoved(from)]);
+        frame(&mut ui, vec![button(from, true)]);
+        frame(&mut ui, vec![egui::Event::PointerMoved(from.lerp(to, 0.5))]);
+        frame(&mut ui, vec![egui::Event::PointerMoved(to)]);
+        assert!(ui.sketch.as_ref().unwrap().drag.is_some());
+        // Nothing is in the design until the pointer lets go.
+        assert!(near(ends(&mut ui, k, a).1, [3., 0.]));
+        frame(&mut ui, vec![button(to, false)]);
+        frame(&mut ui, Vec::new());
+        let (s, e) = ends(&mut ui, k, a);
+        assert!(near(s, [0., 0.]) && len(e, [3., 2.]) < 0.1, "{e:?}");
+        assert_eq!(design(&mut ui).undo_labels().len(), steps + 1);
     }
 
     #[test]
