@@ -147,6 +147,12 @@ pub(crate) fn drawn(
                         .map(|(p, q)| vec![[p, at], [q, at]]);
                     (format!("{}°", number(value.to_degrees())), lines)
                 }
+                DimensionKind::AngularPoints { first, second, .. } => {
+                    let lines = point(*first)
+                        .zip(point(*second))
+                        .map(|(p, q)| vec![[p, at], [q, at]]);
+                    (format!("{}°", number(value.to_degrees())), lines)
+                }
                 DimensionKind::ConcentricCircle { circle_one, .. } => {
                     let lines = curve(*circle_one).and_then(|c| match c {
                         SketchCurve::Circle { center, radius } => {
