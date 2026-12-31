@@ -281,6 +281,56 @@ fn holds(contour: &[ShapeSegment], p: (f64, f64)) -> bool {
     inside
 }
 
+/// A point just inside a closed contour, beside the middle of its longest segment: contours
+/// may touch, but this point lies on none of them. `turns_left` tells which side is inside.
+fn point_within(contour: &[ShapeSegment], turns_left: bool) -> (f64, f64) {
+    // How far inside, in lengths of the segment.
+    const IN: f64 = 1e-6;
+    let mut best = (-1.0, contour[0].from());
+    let mut line = |a: (f64, f64), b: (f64, f64)| {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let long = dx.hypot(dy);
+        if long > best.0 {
+            let k = if turns_left { IN } else { -IN };
+            let middle = ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5);
+            best = (long, (middle.0 - dy * k, middle.1 + dx * k));
+        }
+    };
+    for s in contour {
+        match s {
+            ShapeSegment::Line { from, to } => line(*from, *to),
+            ShapeSegment::Curve { from, to, between } => {
+                let mut a = *from;
+                for &b in between.iter().chain([to]) {
+                    line(a, b);
+                    a = b;
+                }
+            }
+            ShapeSegment::Arc { .. } => {}
+        }
+    }
+    for s in contour {
+        if let ShapeSegment::Arc {
+            from,
+            to,
+            center,
+            clockwise,
+        } = s
+        {
+            let (sweep, start, r) = turn_of(*from, *to, *center, *clockwise);
+            let long = sweep.abs() * r;
+            if long > best.0 {
+                // Towards the centre when the arc turns the way the contour does.
+                let k = if turns_left == *clockwise { IN } else { -IN };
+                let (y, x) = (start + sweep * 0.5).sin_cos();
+                let reach = r + k * long.min(r);
+                best = (long, (center.0 + reach * x, center.1 + reach * y));
+            }
+        }
+    }
+    best.1
+}
+
 /// Orders a part's contours as the nester wants them: by piece of the part, each piece's
 /// holes, turning counter-clockwise, then its outer contour, turning clockwise. A contour
 /// inside another of a larger area is a hole of the smallest such one that is not a hole.
@@ -288,7 +338,7 @@ pub(crate) fn arranged(contours: &[Vec<ShapeSegment>]) -> Vec<Vec<Vec<ShapeSegme
     let contours: Vec<_> = contours.iter().filter(|c| !c.is_empty()).collect();
     let areas: Vec<f64> = contours.iter().map(|c| measure(c).area2).collect();
     let around = |k: usize| {
-        let p = contours[k][0].from();
+        let p = point_within(contours[k], areas[k] > 0.0);
         (0..contours.len())
             .filter(|&o| o != k && areas[k].abs() < areas[o].abs() && holds(contours[o], p))
             .collect::<Vec<_>>()
@@ -401,6 +451,29 @@ mod tests {
         let hole = whole(1.0, (998.0 * a.cos(), 998.0 * a.sin()), a);
         let pieces = arranged(&[whole(1000.0, (0.0, 0.0), 0.0), hole.clone()]);
         assert_eq!((pieces.len(), pieces[0].len()), (1, 2));
+        // A hole that starts on the line between the ends of the circle's halves.
+        let halves = |clockwise: bool| {
+            let half = |from: f64, to: f64| ShapeSegment::Arc {
+                from: (from, 0.0),
+                to: (to, 0.0),
+                center: (0.0, 0.0),
+                clockwise,
+            };
+            vec![half(100.0, -100.0), half(-100.0, 100.0)]
+        };
+        let low = whole(5.0, (0.0, -5.0), std::f64::consts::FRAC_PI_2);
+        for clockwise in [false, true] {
+            assert_eq!(arranged(&[halves(clockwise), low.clone()]).len(), 1);
+        }
+        // Circles that touch: beside each other wherever they start, or one in the other.
+        let round = |c: (f64, f64), r: f64, at: f64| whole(r, c, at);
+        for at in [0.0, 1.0, std::f64::consts::PI] {
+            let big = round((0.0, 0.0), 100.0, 0.0);
+            let beside = arranged(&[big.clone(), round((-110.0, 0.0), 10.0, at)]);
+            assert_eq!(beside.len(), 2, "{at}");
+            let within = arranged(&[big, round((-90.0, 0.0), 10.0, at)]);
+            assert_eq!((within.len(), within[0].len()), (1, 2), "{at}");
+        }
         // Halves of the circle, either way round.
         for clockwise in [false, true] {
             let half = |from: f64, to: f64| ShapeSegment::Arc {
