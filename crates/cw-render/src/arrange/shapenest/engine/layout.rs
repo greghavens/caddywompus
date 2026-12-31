@@ -226,3 +226,79 @@ pub(crate) const PART_NAMES: Ptr = 0xa0f040;
 /// `f32`, two for an arc), the swept step's offsets turned (x at +16, y at +28, `f32`,
 /// three for an arc) and the kind of step swept (+40, `i32`: 2 a line, 3 an arc).
 pub(crate) const SWEEP: Ptr = 0xd6bbe0;
+/// Which of the two lists of nests is being filled (`i32`, 1 or 2).
+pub(crate) const NEST_LIST: Ptr = 0x12f914;
+/// The records the nest file has been written up to (`i32`).
+pub(crate) const NEST_RECORDS: Ptr = 0x12fb1c;
+/// The unit of the current sheet's saved outlines (`i32`).
+pub(crate) const UNIT_OUTLINES: Ptr = 0x12fb24;
+/// Set when offcuts are tried from both corners (`i32`).
+pub(crate) const OFFCUT_CORNERS: Ptr = 0x12fb28;
+/// The stack options packed in one number (`i32`).
+pub(crate) const STACK_OPTIONS: Ptr = 0x12fb54;
+/// Set when an offcut is nested where it was cut (`i32`).
+pub(crate) const OFFCUT_IN_PLACE: Ptr = 0x12fb5c;
+/// The run's cutting options as one number of bits (`i32`; 8 one torch only, 4 pairs,
+/// 2 a check per torch).
+pub(crate) const CUT_OPTIONS: Ptr = 0x1acc00;
+/// Set when no mirrored pass is made (`i32`).
+pub(crate) const ONE_PASS: Ptr = 0x22df48;
+/// The orders: names (`i32` from +0), pieces wanted (`i16` from +4000) and left by list and
+/// side (four `i16` an order from +5998 + 2 a list or side), sheets started on (from
+/// +13998, the same way), whether each is closed (`i32` from +22000), their number
+/// (+26000), the pick that broke an order (+26004) and its record (+26008), pieces placed
+/// by side (two `i16` an order from +26010) and whether an order was finished (+30012).
+pub(crate) const ORDERS: Ptr = 0x2f9cc0;
+/// The split pair under way: whether there is one (+0), its place in the sequence (+4), its
+/// name (+8) and the totals of the sheet before its first half (+12 to +60).
+pub(crate) const SPLIT: Ptr = 0x307680;
+/// The open page of holes to fill: the sheet pick (`i16` from +0), the hole's shape
+/// (`i16` from +682) and the place in the sequence (`i16` from +1364), 341 a page; the
+/// first record (+2048), the holes waiting (+2052), the record held (+2056) and whether it
+/// changed (+2060). The hole being filled follows ([`HOLE`]).
+pub(crate) const HOLES: Ptr = 0x3683a0;
+/// The sequences: the kits in each (`i32` from -4 + 4 a sequence), each one's first record
+/// (`i32` from +20 + 4 a sequence), whether the page changed (+48), the record held (+60)
+/// and the sequence it is of (+72).
+pub(crate) const SEQUENCES: Ptr = 0x389420;
+/// The open page of a sequence, 113 kits: the kit (`i16`, negative for a kit's share), the
+/// rotations allowed (`i16` from +226), the first and last angle (`f32` pairs from +904)
+/// and the priority (`i16` from +1808).
+pub(crate) const SEQUENCE_PAGE: Ptr = 0xd6bc20;
+/// Free offcut numbers: used number (`i16` by range), the range in use (+516) and the
+/// ranges (+512).
+pub(crate) const OFFCUT_NUMBERS: Ptr = 0xa146a0;
+/// The sheet choices of a filled gang: whether every sheet is taken (+8), or as many as
+/// asked for (+12).
+pub(crate) const GANG: Ptr = 0x302860;
+/// The switch that filters kits by the width in their name (`i32`, on at -1).
+pub(crate) const WIDTH_FILTER: Ptr = 0x301244;
+/// The run's progress: the sheet area (+4), the best use so far (+16).
+pub(crate) const PROGRESS: Ptr = 0x301d80;
+/// The pair of parts last swept against each other (`i32` or `f32` words): the second
+/// part's kit (+0), its first and last item (+4, +8), the item and shape last read of it
+/// (+0x30, and +0x10 to +0x1c its shape's first point, lead, tail and last point) and the
+/// contours read (+0x20); the same of the first part (+0xc its item, +0x4c its shape,
+/// +0x34 to +0x40, +0x44), which part it was (+0x24), its items (+0x28, +0x2c) and what
+/// it is (+0x48); then both parts' turns (+0x50, +0x54) and places (+0x58, +0x5c, +0x60,
+/// +0x64), point counts (+0x68, +0x6c) and mirror flags (+0x70, +0x74).
+pub(crate) const LAST_PAIR: Ptr = 0x976120;
+/// The first part's points, loaded to be swept: x, y, step directions, step lengths (`f32`
+/// each) and kinds (`i16`).
+pub(crate) const FIXED_POINTS: [Ptr; 6] =
+    [0xd6c420, 0xd882d4, 0xda4188, 0xdc003c, 0xddbef0, 0xe83728];
+/// The second part's points: as [`FIXED_POINTS`].
+pub(crate) const MOVING_POINTS: [Ptr; 6] =
+    [TRIED_X, TRIED_Y, 0xe2fb0c, 0xe4b9c0, 0xe67874, TRIED_KIND];
+/// Whether the second part is swept by its box alone (`i32`; never set).
+pub(crate) const BY_BOX: Ptr = 0xd58c0;
+/// What the union of a sheet's picks last placed (`i32` or `f32` words): the torch
+/// spacing (+0), torch count (+4), mirror flag (+8), then the second part's kit (+12),
+/// name (+16) and side (+20), the part (+24), the second part's turn (+28), then where
+/// the part stood (y +32, x +36, turn +40).
+pub(crate) const UNION_LAST: Ptr = 0x1bee0;
+/// What the last pick added on its own: y (+0), x (+4), the sides asked for (+8), the
+/// second part's turn (+12), the part's turn (+16) and the part (+20).
+pub(crate) const ADDED_LAST: Ptr = 0x1bec0;
+/// Whether [`ADDED_LAST`] may be used again (+0) and its mirror flag (+4), `i32` each.
+pub(crate) const ADDED_AGAIN: Ptr = 0x20;
