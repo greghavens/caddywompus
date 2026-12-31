@@ -9,8 +9,8 @@ use super::super::shape::{ShapeSegment, geometry, reversed};
 use super::super::store::{AddCtx, PartSums, Store};
 use super::layout::{
     ADDED_AGAIN, CONSTS, FIT_EDGE_MODE, KITS, LAST_PAIR, NEST_OPTIONS, OFFCUT_NUMBERS, PART_NAMES,
-    PART_PAGE, PART_STREAM, PICKS, PLATES, POINT_PAGE, QTY_PAGE, ROTATION, SAVED_STORES,
-    SEQUENCE_PAGE, SEQUENCES, SHAPE_PAGE, START_CORNER, UNIT_COUNTS, UNIT_ITEMS,
+    PART_PAGE, PART_STREAM, PICKS, PLATES, POINT_OVERFLOW, POINT_PAGE, QTY_PAGE, ROTATION,
+    SAVED_STORES, SEQUENCE_PAGE, SEQUENCES, SHAPE_PAGE, START_CORNER, UNIT_COUNTS, UNIT_ITEMS,
 };
 use super::{Engine, Ptr, RECORD_LEN};
 
@@ -27,6 +27,9 @@ const ITEMS_PER_KIT: i32 = 10_000;
 const STEPS: i32 = 15;
 /// Records a run's saved regions start past the pick pages.
 const PICK_RECORDS: i32 = 446;
+/// The shortest and longest seconds spent on a sheet, in the options.
+const SHORTEST: Ptr = 0x38;
+const LONGEST: Ptr = 0x3c;
 /// The open page of sheet counts: use (+0) and count (`i16` from +1024) by sheet, whether
 /// it changed (+2048), the first record (+2052), the record held (+2056), the sheets (+2060).
 const SHEET_COUNTS: Ptr = 0x389d00;
@@ -407,8 +410,8 @@ impl Engine {
             (0x2c, 1),
             (0x30, o.sheet_choice),
             (0x34, o.turns),
-            (0x38, o.min_time),
-            (0x3c, o.max_time),
+            (SHORTEST, o.min_time),
+            (LONGEST, o.max_time),
             (0x40, o.sheet_use),
             (0x44, o.offcut_use),
             (0x48, 1),
@@ -513,7 +516,7 @@ impl Engine {
                 let q = kits
                     .get(page * COUNTS_PER_PAGE + k)
                     .map_or(0, |v| v.quantity);
-                total += q.max(0);
+                total += i32::from(q as i16).max(0);
                 self.set_h(QTY_PAGE + 2 * k as Ptr, q as i16);
             }
             for set in 0..2 {
@@ -676,7 +679,7 @@ impl Engine {
         let mut size = 0.0f32;
         for (page, list) in kits.chunks(KITS_PER_PAGE).enumerate() {
             self.get_page(UNIT_ITEMS, page as i32 + 1, KITS);
-            let v = self.i(PART_PAGE + 0x80c) as i16 + 1;
+            let v = (self.i(PART_PAGE + 0x80c) as i16).wrapping_add(1);
             self.set_h(KITS + 0x7b0, v);
             for (j, kit) in list.iter().enumerate() {
                 let s = j as Ptr;
@@ -701,7 +704,7 @@ impl Engine {
                             self.put_page(UNIT_ITEMS, held, PART_PAGE);
                         }
                         self.set_i(PART_PAGE + 0x804, held + 1);
-                        let v = store.shapes.i(0x80c) as i16 + 1;
+                        let v = (store.shapes.i(0x80c) as i16).wrapping_add(1);
                         self.set_h(PART_PAGE + 0x74e, v);
                         self.set_i(PART_PAGE + 0x808, 1);
                     }
@@ -743,7 +746,10 @@ impl Engine {
                     }
                     self.set_h(PART_PAGE + 1700 + 2 * p, sums.extra_count);
                     let shape_count = store.shapes.i(0x80c);
-                    self.set_h(PART_PAGE + 0x750 + 2 * p, shape_count as i16 + 1);
+                    self.set_h(
+                        PART_PAGE + 0x750 + 2 * p,
+                        (shape_count as i16).wrapping_add(1),
+                    );
                     let total = self.i(PART_PAGE + 0x80c) + 1;
                     self.set_i(PART_PAGE + 0x80c, total);
                     // The kit's totals: all its shapes, then its outer contour alone.
@@ -874,7 +880,7 @@ impl Engine {
             let page = page as i32;
             self.get_page(UNIT_ITEMS, first + page, PLATES);
             self.set_i(PLATES + 0x808, 1);
-            self.set_h(PLATES + 0x7b0, stored as i16 + 1);
+            self.set_h(PLATES + 0x7b0, (stored as i16).wrapping_add(1));
             for (s, shape) in list.iter().enumerate() {
                 let s = s as Ptr;
                 let l = self.f(PLATES + 0xc0 + 4 * s);
@@ -901,7 +907,7 @@ impl Engine {
                 for (at, v) in fields {
                     self.set_f(PLATES + at + 4 * s, v);
                 }
-                self.set_h(PLATES + 0x7b2 + 2 * s, stored as i16 + 1);
+                self.set_h(PLATES + 0x7b2 + 2 * s, (stored as i16).wrapping_add(1));
             }
             self.set_i(PLATES + 0x804, first + page);
             // The last page stays open, to be written when another is wanted.
@@ -1074,17 +1080,42 @@ impl Engine {
         self.put_page(UNIT_COUNTS, end, PICKS);
     }
 
-    /// Runs a job that is set up.
+    /// Runs a job that is set up. With a longest time below the shortest, each order and each
+    /// cost rule is first tried on the whole job by itself and with each of the others.
     pub(crate) fn run_job(&mut self) {
-        let stop = self.int(0);
-        self.nest_sheets(
-            NEST_OPTIONS + 0x2b0,
-            NEST_OPTIONS + 0x2c8,
-            NEST_OPTIONS + 0x2bc,
-            NEST_OPTIONS + 0x2cc,
-            stop,
-        );
+        let (orders, rules) = (NEST_OPTIONS + 0x2b0, NEST_OPTIONS + 0x2bc);
+        let (n_orders, n_rules) = (NEST_OPTIONS + 0x2c8, NEST_OPTIONS + 0x2cc);
         let one = self.int(1);
+        let stop = self.int(0);
+        let mut passes = Vec::new();
+        if self.i(NEST_OPTIONS + LONGEST) < self.i(NEST_OPTIONS + SHORTEST) {
+            let each = |n: i32| 0..n.max(0) as Ptr;
+            for i in each(self.i(n_orders)) {
+                passes.push((orders + 2 * i, one, rules, n_rules));
+                for j in each(self.i(n_rules)) {
+                    passes.push((orders + 2 * i, one, rules + 2 * j, one));
+                }
+            }
+            for j in each(self.i(n_rules)) {
+                passes.push((orders, n_orders, rules + 2 * j, one));
+            }
+        }
+        for (seqs, nseq, costs, ncost) in passes {
+            self.nest_sheets(seqs, nseq, costs, ncost, stop);
+            if self.ran_out_of_points() || self.fault.is_some() {
+                return;
+            }
+            self.restart_list(one);
+            if 4 < self.i(stop) {
+                return;
+            }
+        }
+        self.nest_sheets(orders, n_orders, rules, n_rules, stop);
         self.restart_list(one);
+    }
+
+    /// Whether an outline outgrew its room.
+    pub(crate) fn ran_out_of_points(&self) -> bool {
+        self.i(POINT_OVERFLOW) != 0
     }
 }
