@@ -221,45 +221,64 @@ fn measure(contour: &[ShapeSegment]) -> Measure {
     m
 }
 
-/// Whether a closed contour holds a point: inside the polygon of its segments' ends, turned
-/// about for each arc that has the point between it and its chord.
+/// Whether a closed contour holds a point: a ray from it towards greater x crosses the
+/// contour an odd number of times. An arc is taken by its rising and falling pieces, so it
+/// follows the same rule as a straight edge where it starts and ends.
 fn holds(contour: &[ShapeSegment], p: (f64, f64)) -> bool {
+    use std::f64::consts::{FRAC_PI_2, PI};
     let mut inside = false;
-    let mut edge = |a: (f64, f64), b: (f64, f64)| {
-        if (a.1 > p.1) != (b.1 > p.1) && p.0 < (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) + a.0 {
+    // An edge from `a` to `b`, met at the height of `p` where `x` says.
+    let mut edge = |a: f64, b: f64, x: &dyn Fn() -> f64| {
+        if (a > p.1) != (b > p.1) && p.0 < x() {
             inside = !inside;
         }
     };
-    let mut bulges = 0;
     for s in contour {
-        let mut at = s.from();
-        match s {
-            ShapeSegment::Line { .. } => {}
+        let points: &[(f64, f64)] = match s {
+            ShapeSegment::Line { .. } => &[],
+            ShapeSegment::Curve { between, .. } => between,
             ShapeSegment::Arc {
                 from,
                 to,
                 center,
                 clockwise,
             } => {
-                let (sweep, _, r) = turn_of(*from, *to, *center, *clockwise);
-                let (dx, dy) = (p.0 - center.0, p.1 - center.1);
-                // The side of the chord the point is on, against the arc's.
-                let side = (to.0 - from.0) * (p.1 - from.1) - (to.1 - from.1) * (p.0 - from.0);
-                let whole = sweep.abs() >= std::f64::consts::TAU - 1e-9;
-                if dx * dx + dy * dy < r * r && (whole || (side < 0.0) == (sweep > 0.0)) {
-                    bulges += 1;
+                let (sweep, start, r) = turn_of(*from, *to, *center, *clockwise);
+                let dy = p.1 - center.1;
+                let (mut at, mut angle) = (from.1, start);
+                while angle != start + sweep {
+                    // On to the next highest or lowest point, or the end.
+                    let quarter = (angle - FRAC_PI_2) / PI;
+                    let turn = if sweep > 0.0 {
+                        FRAC_PI_2 + PI * ((quarter + 1e-12).floor() + 1.0)
+                    } else {
+                        FRAC_PI_2 + PI * ((quarter - 1e-12).ceil() - 1.0)
+                    };
+                    let last = if sweep > 0.0 {
+                        turn >= start + sweep
+                    } else {
+                        turn <= start + sweep
+                    };
+                    let (next, y) = if last {
+                        (start + sweep, to.1)
+                    } else {
+                        (turn, center.1 + r * turn.sin().signum())
+                    };
+                    let half = (r * r - dy * dy).max(0.0).sqrt();
+                    let right = ((angle + next) * 0.5).cos() > 0.0;
+                    edge(at, y, &|| center.0 + if right { half } else { -half });
+                    (at, angle) = (y, next);
                 }
+                continue;
             }
-            ShapeSegment::Curve { between, .. } => {
-                for next in between {
-                    edge(at, *next);
-                    at = *next;
-                }
-            }
+        };
+        let mut a = s.from();
+        for &b in points.iter().chain([&s.to()]) {
+            edge(a.1, b.1, &|| (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) + a.0);
+            a = b;
         }
-        edge(at, s.to());
     }
-    inside != (bulges % 2 == 1)
+    inside
 }
 
 /// Orders a part's contours as the nester wants them: by piece of the part, each piece's
